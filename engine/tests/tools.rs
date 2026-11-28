@@ -244,6 +244,27 @@ fn a_shovel_never_cuts_a_thin_wooden_deck_it_reaches() {
     // A saw at the same place may cut it.
     let saw = act(&mut world, &mut body, Action::Sculpt { edit: Edit { tool: Tool::Saw, ..dig }, hit: dig.center, tool: Tool::Saw, target: SculptTarget::Terrain { aimed: None } });
     assert!(!matches!(&saw, Outcome::Denied(why) if why.contains("wood")), "a saw is not stopped by wood: {saw:?}");
+
+    // Played by hand again: once carved, the bridge is in the SDF layer, and its planks are as
+    // thin there. A pickaxe or a shovel beside the cut still stops at the wood.
+    let from = [27.66f32, 4.0, 38.49];
+    let (_, t) = world.scene.raycast_placed_owner(from, [0.0, -1.0, 0.0], 8.0).expect("the deck is under");
+    let on_deck = [from[0], from[1] - t, from[2]];
+    let notch = Edit { tool: Tool::Saw, ..Edit::carve(Shape::Sphere { radius: 0.08 }, on_deck, 0.01, None, PERSON) };
+    let sawn = act(&mut world, &mut body, Action::Sculpt { edit: notch, hit: on_deck, tool: Tool::Saw, target: SculptTarget::Element(bridge) });
+    assert!(world.find(bridge).unwrap().is_promoted(), "the saw carved the bridge: {sawn:?}");
+    let carved_into = |world: &World| world.graph.relations().filter(|r| r.to == plateau_engine::graph::Node::Element(bridge) && r.kind == plateau_engine::graph::Kind::CarvedInto).count();
+    let before = carved_into(&world);
+    for (k, tool) in [Tool::Pickaxe, Tool::Shovel].into_iter().enumerate() {
+        let near = Edit { center: [dig.center[0] + 0.05 * (k + 1) as f32, dig.center[1], dig.center[2]], tool, ..dig };
+        let res = act(&mut world, &mut body, Action::Sculpt { edit: near, hit: near.center, tool, target: SculptTarget::Terrain { aimed: None } });
+        match &res {
+            Outcome::Denied(why) => assert!(why.contains("wood"), "a refusal names the wood: {why}"),
+            Outcome::Done(s) => assert!(s.said.as_deref().is_some_and(|w| w.contains("wood")), "{tool:?} shrunk at the wood: {s:?}"),
+            Outcome::Unchanged(_) => {}
+        }
+        assert_eq!(carved_into(&world), before, "{tool:?} carved nothing more into the bridge: {res:?}");
+    }
 }
 
 #[test]
@@ -652,7 +673,7 @@ fn undoing_an_add_gives_back_only_what_it_took() {
     let mut world = open(garden_save(WorldMode::World));
     let mut body = person(&mut world);
     let mound = Edit::add(Shape::Sphere { radius: 0.25 }, [LAWN[0] + 2.0, 0.15, LAWN[2]], 0.05, Material::Soil, PERSON).with_tool(Tool::Shovel);
-    let need = estimate_add_mass_kg(&mound, Material::Soil, &mut BrushTarget::World { region: &mut world.region, unpromoted: &[] }).unwrap();
+    let need = estimate_add_mass_kg(&mound, Material::Soil, &mut BrushTarget::World { region: &mut world.region, near: &[] }).unwrap();
     // A pack a rounding's slack short of what the mound takes: allowed, and emptied.
     let short = need * (1.0 - 0.5e-4);
     world.inventories.entry("local".into()).or_default().add(Material::Soil, short);

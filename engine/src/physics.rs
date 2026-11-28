@@ -93,7 +93,7 @@ impl Tool {
 
     pub fn short_name(self) -> &'static str {
         match self {
-            Tool::All => "Workshop",
+            Tool::All => "Any (no limits)",
             Tool::Saw => "Saw",
             Tool::Pickaxe => "Pickaxe",
             Tool::Shovel => "Shovel",
@@ -381,10 +381,11 @@ const SHRINK_STEPS: [f32; 4] = [0.75, 0.50, 0.35, 0.25];
 /// What a brush stroke is checked against (`WORLD_PLAN.md`, phase H): only what the stroke will
 /// actually change, so a tool is refused, and material is paid or yielded, for that alone.
 pub enum BrushTarget<'a> {
-    /// The SDF layer (terrain, landforms, promoted elements) in world space, with the exact solids
-    /// of the unpromoted scene elements the stroke reaches (a terrain carve promotes and cuts them).
-    /// The base areas' own scene meshes are never carved, so they are not counted.
-    World { region: &'a mut dyn Region, unpromoted: &'a [(PlacementTransform, Arc<MeshSdf>)] },
+    /// The SDF layer (terrain, landforms, promoted elements) in world space, with the scene
+    /// elements the stroke reaches (`NearSolid`): the unpromoted ones' exact solids join it (a
+    /// terrain carve promotes and cuts them), and all of them are asked for what is too thin for
+    /// its points. The base areas' own scene meshes are never carved, so they are not counted.
+    World { region: &'a mut dyn Region, near: &'a [NearSolid] },
     /// One element alone, in its own frame: its solid, carved by `edits` in order. Brushes and
     /// points given are in the element's frame; volumes count `scale³` times (its world size).
     Element { sdf: &'a MeshSdf, edits: &'a [Edit], scale: f32 },
@@ -393,10 +394,10 @@ pub enum BrushTarget<'a> {
 impl BrushTarget<'_> {
     fn sample(&mut self, pts: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
         match self {
-            BrushTarget::World { region, unpromoted } => {
+            BrushTarget::World { region, near } => {
                 chunk::sample(&mut **region, pts, size, out)?;
                 for (p, ans) in pts.iter().zip(out.iter_mut()) {
-                    *ans = sample_with_unpromoted(*p, *ans, unpromoted);
+                    *ans = sample_with_unpromoted(*p, *ans, near);
                 }
             }
             BrushTarget::Element { sdf, edits, .. } => {
@@ -422,12 +423,32 @@ impl BrushTarget<'_> {
     }
 }
 
-/// Combines `sdf` (from `region`) with exact signed distances of any unpromoted `MeshSdf` elements.
-fn sample_with_unpromoted(p: [f32; 3], mut sdf: Answer, unpromoted: &[(PlacementTransform, Arc<MeshSdf>)]) -> Answer {
-    for (tf, msdf) in unpromoted {
-        let lp = tf.world_to_local_point(p);
-        if let Some(ans) = msdf.sample(lp, f32::INFINITY) {
-            let d = ans.distance * tf.scale;
+/// A placed scene element a terrain stroke reaches, in world space: where it stands, its solid (cut
+/// to its piece, `ClipPlane`s) and what carves it in its frame (its own strokes and the terrain's
+/// since it was promoted, as `World::carving_of` has them; none unless `promoted`). A promoted
+/// element is already in the SDF layer; an unpromoted one is not.
+pub struct NearSolid {
+    pub tf: PlacementTransform,
+    pub sdf: Arc<MeshSdf>,
+    pub edits: Vec<crate::edit::Edit>,
+    pub promoted: bool,
+}
+
+impl NearSolid {
+    /// Its solid at the world point `p`, as carved: a distance bound (exact if uncarved).
+    pub fn answer(&self, p: [f32; 3]) -> Option<Answer> {
+        let lp = self.tf.world_to_local_point(p);
+        let a = self.sdf.sample(lp, f32::INFINITY)?;
+        let a = self.edits.iter().fold(a, |a, e| e.apply(lp, a));
+        Some(Answer { distance: a.distance * self.tf.scale, ..a })
+    }
+}
+
+/// Combines `sdf` (from `region`) with exact signed distances of the unpromoted elements of `near`.
+fn sample_with_unpromoted(p: [f32; 3], mut sdf: Answer, near: &[NearSolid]) -> Answer {
+    for n in near.iter().filter(|n| !n.promoted) {
+        if let Some(ans) = n.answer(p) {
+            let d = ans.distance;
             if d < sdf.distance || (sdf.material == Material::Water && d <= 0.0) {
                 sdf = Answer { distance: d, material: ans.material };
             }
@@ -483,9 +504,8 @@ fn probe_carve_volume(tool: Tool, edit: &Edit, target: &mut BrushTarget<'_>) -> 
     }
     if blocked.is_none() && tool != Tool::All {
         blocked = match target {
-            BrushTarget::World { unpromoted, .. } => unpromoted.iter().find_map(|(tf, msdf)| {
-                thin_blocked(tool, edit, |p| msdf.sample(tf.world_to_local_point(p), f32::INFINITY).map(|a| Answer { distance: a.distance * tf.scale, ..a }))
-            }),
+            // The elements it reaches, promoted or not: a carved bridge's planks are as thin.
+            BrushTarget::World { near, .. } => near.iter().find_map(|n| thin_blocked(tool, edit, |p| n.answer(p))),
             // Sculpting one element: its solid as carved so far (its edits keep it a distance bound).
             BrushTarget::Element { sdf, edits, .. } => thin_blocked(tool, edit, |p| {
                 sdf.sample(p, f32::INFINITY).map(|a| edits.iter().fold(a, |a, e| e.apply(p, a)))

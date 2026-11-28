@@ -195,7 +195,7 @@ pub fn verify_save_edits(
             break;
         }
         let edit = save.edits[edit_idx];
-        if let Err(why) = verify_edit_tool(&edit, &mut BrushTarget::World { region: &mut world.region, unpromoted: &[] })? {
+        if let Err(why) = verify_edit_tool(&edit, &mut BrushTarget::World { region: &mut world.region, near: &[] })? {
             return Ok(Err(format!("edit #{edit_idx} ({} with {}): {why}", edit.op.name(), edit.tool.save_name())));
         }
         // Apply this edit to the running world so subsequent edits see its result.

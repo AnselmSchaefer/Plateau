@@ -12,7 +12,9 @@ mod carry;
 mod chunks;
 mod figure;
 mod flags;
+mod hang;
 mod place;
+mod replay;
 mod scene;
 mod sculpt;
 mod surface;
@@ -39,7 +41,7 @@ use plateau_engine::atlas::{CompiledAtlas, Side};
 use plateau_engine::body::{self, Body, Intent};
 use plateau_engine::cut::format_mass;
 use plateau_engine::edit::{Op, SavedTile, WorldSave, surface_normal};
-use plateau_engine::fit::fit_to_site;
+use plateau_engine::fit::{fit_to_site, wall_fit};
 use plateau_engine::graph::Opening;
 use plateau_engine::laws::length;
 use plateau_engine::live::{self, ActionLog, Actor, LayerChange, Outcome, SculptTarget, World};
@@ -76,6 +78,8 @@ fn main() {
     let mut module_check = ModuleCheck::Strict;
     let mut mode_arg: Option<WorldMode> = None;
     let mut log_arg: Option<PathBuf> = None;
+    let mut replay_arg: Option<PathBuf> = None;
+    let mut replay_until: Option<u64> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--seed" => seed = args.next().and_then(|s| s.parse().ok()).expect("--seed takes a number"),
@@ -90,6 +94,8 @@ fn main() {
             "--save" => save_arg = Some(PathBuf::from(args.next().expect("--save takes a file path"))),
             "--accept-changed-modules" => module_check = ModuleCheck::AcceptChanged,
             "--log" => log_arg = Some(PathBuf::from(args.next().expect("--log takes a file path"))),
+            "--replay" => replay_arg = Some(PathBuf::from(args.next().expect("--replay takes a log file"))),
+            "--replay-until" => replay_until = Some(args.next().and_then(|s| s.parse().ok()).expect("--replay-until takes an action number")),
             "--trace" => {
                 let _ = trace::TRACE_TO.set(PathBuf::from(args.next().expect("--trace takes a file path")));
             }
@@ -153,6 +159,8 @@ fn main() {
     // Carved elements are drawn on a thread of their own: a stroke or a cut never waits for them.
     world.carve_in_background(true);
     if let Some(path) = &log_arg {
+        // A log already there is a session played before: kept, this one written beside it.
+        let path = &unused_name(path);
         world.set_log(Some(ActionLog::create(path).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()))));
         eprintln!("logging actions to {}", path.display());
     }
@@ -188,6 +196,7 @@ fn main() {
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
         .insert_resource(ClearColor(SKY))
+        .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
         .insert_resource(GlobalAmbientLight { brightness: 500.0, ..default() })
         .insert_resource(Area {
             atlas: world.atlas.clone(),
@@ -216,9 +225,10 @@ fn main() {
         .insert_resource(figure::Gait::default())
         .insert_non_send(Live(world))
         .add_systems(Startup, setup)
+        .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, show_world_changes, step, frame, draw, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, hud).chain(),
+            (look_and_ask, show_world_changes, step, frame, draw, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, hud, after_hud).chain(),
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
@@ -226,7 +236,23 @@ fn main() {
     } else {
         app.add_systems(Update, (grab_the_mouse.after(look_and_ask), screenshot));
     }
+    if let Some(path) = replay_arg {
+        let log = ActionLog::read(&path).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        eprintln!("replaying {} actions from {}", log.len(), path.display());
+        app.insert_resource(replay::Replay::new(log, replay_until)).add_systems(Update, replay::replay_log.before(step));
+    }
+    hang::watch();
     app.run();
+}
+
+/// `path`, or if a file is there, the first of `name-2.ext`, `name-3.ext`… that is not.
+fn unused_name(path: &std::path::Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("log");
+    let ext = path.extension().and_then(|s| s.to_str()).map_or(String::new(), |e| format!(".{e}"));
+    (2..).map(|k| path.with_file_name(format!("{stem}-{k}{ext}"))).find(|p| !p.exists()).expect("a free name")
 }
 
 /// The loaded area atlas: compiled tiles for chunk worker threads, tile names, and world-space places.
@@ -329,7 +355,9 @@ fn setup(
     carry::spawn_visuals(&mut commands, &mut meshes, &mut materials, surface_opaque);
     let sun = Vec3::new(0.48, 0.70, 0.53).normalize();
     commands.spawn((
-        DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, ..default() },
+        // Biased more than Bevy's defaults, for the far cascades' wide texels: with them, walls far
+        // off shadowed themselves in blotches (played by hand, 2026-11-28).
+        DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, shadow_depth_bias: 0.04, shadow_normal_bias: 3.2, ..default() },
         Transform::default().looking_to(-sun, Vec3::Y),
         CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 6.0, maximum_distance: 220.0, ..default() }.build(),
         Sun,
@@ -447,6 +475,7 @@ fn show_world_changes(
     mut world: NonSendMut<Live>,
     mut player: ResMut<Player>,
 ) {
+    hang::at("showing changes (show_world_changes)");
     let world = &mut world.0;
     let changes = world.take_changes();
     if changes.is_empty() {
@@ -712,7 +741,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                         module: elem.module.clone(),
                         transform: fitted.tf,
                         summary: summary.clone(),
-                        opening,
+                        opening: Some(opening),
                         params: fitted.params,
                     });
                     player.say(format!(
@@ -722,8 +751,46 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                         length(rim.most)
                     ));
                 }
-                other => {
-                    // Fallback: if this element was authored for a specific site (`element.site` beside `.wasm`), snap to it.
+                // Aimed at a wall, not an opening: what has a flat back (a sign, a shelf) hangs
+                // where it was aimed, its back on the wall (`fit::wall_fit`), as the site's frame
+                // has it: facing out of the wall, upright.
+                Some(Ok((site, Err(_)))) if site.cavity.is_none() && !elem.is_sdf() => {
+                    let world = &mut ctx.world.0;
+                    match wall_fit(&mut world.region, &world.scene, &elem.preview_scene, site.frame, psize) {
+                        Ok(Ok(())) => {
+                            ctx.place.fitted = Some(FittedSnap {
+                                module: elem.module.clone(),
+                                transform: site.frame,
+                                summary: format!("hung on the wall: {}", site.summary()),
+                                opening: None,
+                                params: Vec::new(),
+                            });
+                            player.say(format!("hung {} on the wall — LMB to place", elem.name));
+                        }
+                        Ok(Err(why)) => {
+                            ctx.place.fitted = None;
+                            player.say(format!("cannot fit or hang {} here: {why}", elem.name));
+                        }
+                        Err(e) => {
+                            ctx.place.fitted = None;
+                            player.say(format!("wall check failed: {e}"));
+                        }
+                    }
+                }
+                // Aimed at an opening it cannot fit: why, never a snap elsewhere. (Snapped to the
+                // site it was made for, a round door showed that site's "round opening" over a
+                // square one it was aimed at; played by hand, 2026-11-28.)
+                Some(Ok((_, Err(why)))) => {
+                    ctx.place.fitted = None;
+                    player.say(format!("cannot fit {}: {why}", elem.name));
+                }
+                Some(Err(e)) => {
+                    ctx.place.fitted = None;
+                    player.say(format!("fit measure failed: {e}"));
+                }
+                // Aimed at nothing: if it was made for a site of its own (`element.site` beside
+                // its `.wasm`), it is snapped there.
+                None => {
                     let authored = ctx.place.element_site_path(&elem.module, &ctx.world.0.root).and_then(|p| SiteContext::load(&p).ok());
                     if let Some(saved_site) = authored {
                         let summary = saved_site.summary();
@@ -731,18 +798,13 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                             module: elem.module.clone(),
                             transform: saved_site.frame,
                             summary,
-                            opening: Opening { target: saved_site.target, normal: saved_site.normal, size: saved_site.size },
+                            opening: Some(Opening { target: saved_site.target, normal: saved_site.normal, size: saved_site.size }),
                             params: saved_site.params(),
                         });
-                        player.say(format!("snapped {} to its authored site — LMB to place", elem.name));
+                        player.say(format!("snapped {} to the site it was made for — LMB to place", elem.name));
                     } else {
                         ctx.place.fitted = None;
-                        match other {
-                            Some(Ok((_, Err(why)))) => player.say(format!("cannot fit {}: {why}", elem.name)),
-                            Some(Err(e)) => player.say(format!("fit measure failed: {e}")),
-                            None => player.say("aim at a carved opening to auto-fit (O)"),
-                            _ => {}
-                        }
+                        player.say("aim at a carved opening to auto-fit (O)");
                     }
                 }
             }
@@ -753,7 +815,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         {
             let fitted_snap = ctx.place.fitted.clone().filter(|s| s.module == elem.module);
             let placement = if let Some(snap) = fitted_snap {
-                Some((snap.transform.pos, 0.0, Some(snap.transform.rot), snap.transform.scale, Some(snap.opening), snap.params))
+                Some((snap.transform.pos, 0.0, Some(snap.transform.rot), snap.transform.scale, snap.opening, snap.params))
             } else {
                 ctx.place.aim.map(|(h, _)| {
                     ([h[0] as f32, h[1] as f32, h[2] as f32], ctx.place.yaw, None, ctx.place.placement_scale(psize), None, Vec::new())
@@ -965,6 +1027,7 @@ fn look_and_ask(
     mut player: ResMut<Player>,
     mut ctx: EditCtx,
 ) {
+    hang::at("input and actions (look_and_ask)");
     if tour.is_some() {
         return;
     }
@@ -1184,6 +1247,7 @@ fn apply_side_effects(player: &mut Player, applied: &Applied) {
 
 /// The runtime plugins (all base area tiles + placed elements) ticked and the body moved on in steps.
 fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, mut world: NonSendMut<Live>) {
+    hang::at("elements and walking (step)");
     let world = &mut world.0;
     let dt = time.delta_secs().min(0.1);
     live.elapsed += dt;
@@ -1272,6 +1336,7 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
 }
 
 fn frame(time: Res<Time>, mut player: ResMut<Player>, mut world: NonSendMut<Live>) {
+    hang::at("camera (frame)");
     let want = if player.third { BEHIND } else { 0.0 };
     let size = player.body.size;
     let per = (size / DRAWN_AS) as f64;
@@ -1338,6 +1403,7 @@ fn draw(
     >,
     mut camera: Query<(&mut Transform, &mut DistanceFog), With<Camera3d>>,
 ) {
+    hang::at("chunks and drawing (draw)");
     let size = player.body.size;
     let eye = player.eye.unwrap_or(player.body.eye());
     let look_vec = player.looking();
@@ -1376,6 +1442,11 @@ fn size_name(size: f32) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// What runs after the HUD is Bevy's own: animation, transforms, rendering.
+fn after_hud() {
+    hang::at("Bevy, after the HUD (transforms, rendering)");
+}
+
 fn hud(
     mut text: Query<&mut Text, With<Hud>>,
     cursor: Query<&CursorOptions, With<PrimaryWindow>>,
@@ -1389,6 +1460,7 @@ fn hud(
     area: Res<Area>,
     world: NonSend<Live>,
 ) {
+    hang::at("the HUD (hud)");
     let world = &world.0;
     let Ok(mut text) = text.single_mut() else { return };
     let b = &player.body;
@@ -1494,14 +1566,14 @@ fn hud(
             let kind = if el.is_sdf() { "SDF" } else { "Scene" };
             if let Some(snap) = place.fitted.as_ref().filter(|s| s.module == el.module) {
                 s += &format!(
-                    "\nPLACE: {} [FITTED {:.3}x]  /  {}  (LMB place, O re-fit, R/T or Wheel free)",
+                    "\nPLACE: {} [FITTED {:.3}x]  /  {}  (LMB place, O again, R/T or Wheel free)",
                     el.name, snap.transform.scale, snap.summary
                 );
             } else {
                 let sc = place.placement_scale(b.size);
                 let deg = (place.yaw.to_degrees().rem_euclid(360.0)).round() as i32;
                 s += &format!(
-                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening, RMB/X remove, Tab next, R/T rotate, Wheel scale, Ctrl+R rescan)",
+                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, R/T rotate, Wheel scale, Ctrl+R rescan)",
                     el.name
                 );
             }

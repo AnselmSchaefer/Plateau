@@ -41,13 +41,27 @@ weeks. Phases continue the lettering of A–C.
 ```
 D groundwork ─► E World::apply + log ─► F world graph ─► G support & falling
                     │                       ├─────────► I parametric elements & fit
-                    │                       └─────────► K inspector (needs E's log and F's graph)
+                    │                       ├─────────► K inspector (needs E's log and F's graph)
+                    │                       └─────────► O relations players define
                     ├─► H materials & tools (masked carve finished in J)
                     └─► J brick cache & performance (uses E's tracing spans)
+
+The end goal (after J):
+L characters players make ─► M seats, controls, what a character works ─► N physics from parts
+                                        ▲
+                     O relations players define (M's seats and controls are kinds of it)
 ```
 
 D and E come first and block everything else. After E, H and J can run alongside F and G. K starts
 once F's graph is saved; it is a separate project that only reads what the engine writes.
+
+L to O are **the end goal** (stated 2026-11-28): a player makes their own character and its
+capabilities, and changes them later; makes elements such as a car; the car meets the world, and
+above all the character, in intricate ways (getting in, driving, not fitting, being thrown out).
+Physics has clear rules (a car cannot fly or swim, a boat cannot drive, wheels must turn to move a
+car, a car cannot pass through rock but a plane passes through a cloud), and most of them come from
+parts put together, not from what a thing is called. L comes first; M needs L's characters; N
+needs M's controls; O can start once F's graph is saved, and M's seats and controls are its kinds.
 
 ---
 
@@ -651,6 +665,42 @@ covers param ranges.
   person carries (≈1 t; a tiny's 2.3 g against 1.4 g), so brush size, yield and capacity must be
   balanced together, or the pack made weightless, or the excess left as a heap.
 
+*Played by hand again 2026-11-28 (after J; `--replay <log>` plays a log again in the window):*
+
+- **Fixed: a pickaxe dug the planks of a bridge once it was carved**: the thin-solid check asked
+  only unpromoted elements; a promoted one is in the SDF layer, where the brush grid misses its
+  planks again. `physics::NearSolid` gives every element a stroke reaches, promoted or not (with
+  what carves it), to `thin_blocked`. Test: `a_shovel_never_cuts_a_thin_wooden_deck_it_reaches`.
+- **Fixed: a tree felled toward the pond stood on its crown**: a fall that ran out of budget went
+  on in the next settle with the cut's push given again, and tipped on over the crown. A push is
+  given once. Test: `a_tree_felled_toward_the_pond_lies_on_its_side`.
+- **Fixed: the pond's water showed darker patches with straight edges**: water was shaded as a
+  hollow under the lily pads' distance bound (a slab 10 cm over the whole pond), on the finer
+  chunks only. Water is not shaded.
+- **Changed, to see by hand: blotches on far walls** are not materials or shading (both measured
+  clean at every level) but the sun's shadows: a 4096 shadow map, and more depth and normal bias.
+- **Open: "not responding" while digging fast with a big brush**: not in the engine (a 4.7 m
+  stroke takes 0.2 ms); not reproduced replaying the session that kept its log. The window now
+  prints any part of a frame that takes over a second (`play/src/hang.rs`), and a log already there
+  is kept (the new one is `name-2.jsonl`).
+- **Open: cut pieces "hang on" and overlap**: replayed, pieces set down on each other overlap 1–6
+  cm (`Drop` takes the carried ghost's place and does not push out of what it meets).
+- **Explained**: the triangles that stay at 450–550 k are the chunks'; the carved elements' share
+  (the "scene" count, the levels of J) was 2 k in that session. A tiny among carvings drew 1.17 M
+  (the chunks' still: J's "simplify flat regions" is not done).
+- **Fixed: `O` at a square doorway in an oak showed a "round opening"**: the Oak Hollow Door (made
+  for one round opening, no params) could not fit it, and the window then snapped it to the site it
+  was made for and showed that site. Measured headless, the opening is square-cornered, 2.6 × 2.6
+  cm, and the parametric hobbit door fits it. Aimed at an opening, `O` now says why it cannot fit;
+  only aimed at nothing does it snap to an element's own site.
+- **Fixed: signs stood off the wall**: hung with a plain click (upright where aimed). `O` aimed at a
+  wall now hangs what has a flat back there, by the site's frame, if `wall_fit` holds (else why).
+- **Changed**: the workshop's tool is shown as "Any (no limits)", not "Workshop".
+- **Open: a dug lawn seen from a little way off showed brown, straight-edged shapes beyond the dig**,
+  gone near. Measured headless after the same strokes (and 47 undos), each level shows as much bare
+  ground as there is (8–15% against 13.4%), and undo invalidates as a stroke does; not found.
+  `--replay <log> --replay-until N` plays a log to `N` and leaves the window to play, to look.
+
 ### J. Brick cache and performance (one to one and a half weeks)
 
 - **Measure first**: per frame, chunk build time split into WASM sampling, edits, elements and
@@ -830,6 +880,116 @@ through in order; the code map is made by `inspect/gen.sh` with nothing written 
 `plateau inspect why` gives an agent the same history as text.
 
 ---
+
+### L. Characters players make (two weeks)
+
+A character is made as an element is: a sandboxed `.wasm` module, by a player with Claude, and
+changed later. What it can do is bounded data the engine reads; what it does with it is the
+engine's physics, never the module's.
+
+- **`plateau:character@0.1.0`** (WIT): `body()` (height, mass, a capsule or a few balls for
+  collision, its mesh), `capabilities()` (walk, run and swim speeds, jump height, strength as the
+  mass it carries, reach, grip; at most a fixed number, each finite and in range, checked on load
+  as element outputs are) and `abilities()` (named, each made of the engine's verbs: a tiny's
+  climb is a grip on steep ground, a giant's stomp an impulse). No host capability beyond its seed
+  and params.
+- **Sizes become a range**: `Body` takes its height and capabilities from the character, not from
+  `Size` (`CONCEPT.md`'s open question, decided for a range); what the three sizes do today becomes
+  three made characters.
+- **The rule book caps capabilities** per area (`RuleBook`: most height, speed, strength, which
+  abilities), as it caps sculpting today; a character beyond a cap is held to it there.
+- **Changing it later**: `Action::Become { character, params }`, logged and undone like any action.
+  Everything the character is part of is asked again, as a refit is (`live/refit.rs`): what it
+  carries it may no longer hold, a seat it may no longer fit; a body with no room to grow is
+  refused, as today.
+- **In the graph**: players' nodes become characters' (`plays_as(player, character)`); ownership
+  stays the player's.
+- **Saved**: `character @player module sha256 params …`.
+- **Laws**: capabilities within their caps; a body never inside a solid after a change; a
+  character's log replays.
+
+**Done when** two characters made with `plateau make-character` (a nimble tiny that climbs, a
+strong slow giant) are played and swapped mid-session; carrying and speed follow their strength; a
+character grown too large for where it stands is refused; the session replays bit for bit.
+
+### M. Seats, controls, and what a character can work (one and a half weeks)
+
+An element says, as data, what it offers a character; the engine matches the two and carries what
+each does to the other. Neither module calls the other.
+
+- **Affordances** (`affordances()` in `plateau:region`, beside `params`): seats (where, facing, the
+  heights and masses they fit), controls (named axes and buttons, where they are reached from),
+  handles, doors. Checked on load.
+- **Matching**: a character takes a seat it fits and reaches a control it can reach (`reach`,
+  height); a control may ask for a key (`owned_by`, or a declared kind, O). A tiny does not reach a
+  person's pedals unless the element offers a tiny's cockpit; the engine says why.
+- **Actions**: `Sit { id, seat }`, `Work { id, inputs }`, `Leave`. While a character works an
+  element's controls, its `Intent` goes to the element (`control(inputs)` → commands the engine
+  clamps), not to `Body::step`. Today's boat (`Pilot`, `Steer`) becomes the first element so worked.
+- **Both ways**: an element tells who sits in it what befalls them (`Command::Jolt { seat,
+  impulse }`); the character's module says what it does about it (holds on, is thrown out), within
+  the engine's clamps.
+- **In the graph**: `seated_in(character, element, seat)` and `works(character, element)`: held up
+  by it, moving with it, ended when it is cut apart or the character no longer fits (L's change).
+- **Laws**: whoever sits fits their seat; no one sits in what is being carried; a worked element
+  is worked by one character at a time.
+
+**Done when** a bench is sat on, a rowboat with two seats is rowed by working its oars (no `Pilot`
+left), and a cart is pushed by its handle; a tiny is refused a person's seat and told why; a
+character made larger stands up; all of it logged and replayed.
+
+### N. Physics from parts (two weeks)
+
+No rule is written about cars or boats. An element is made of parts the engine knows, each pushing
+only in the medium it is in; what it can and cannot do follows.
+
+- **Fixed laws, kept by the engine**: no force but gravity, contact, buoyancy, and what parts make;
+  each part works only in its medium; solids block; limits follow from a part's size, the
+  element's mass and what it touches.
+- **Media**: air everywhere, water (today's), and volumes that are not solid (cloud, mist) as
+  materials with a density and a drag; every material gains a grip.
+- **Parts** (declared as data, `parts()`): wheel (radius, driven, steered, braked: pushes only where
+  it touches solid ground, as far as grip allows), hull (what it displaces floats it: today's
+  buoyancy), paddle and propeller (push only in water), wing and rotor (lift only moving through
+  air), sail (wind), leg, jet; a motor's power fed to the parts it drives. The element's
+  `control()` (M) sets the inputs; the engine works out what the parts do.
+- **A body for each such element**: a rigid body stepped at a fixed rate, deterministically, within
+  a budget per frame as settling is (`SETTLE_BUDGET`), meeting the terrain and every element as
+  falls do.
+- **The rule book sets strengths, not laws**: gravity, wind, grip; "no flying here".
+- **Laws**: nothing moves itself without a part working in its medium; nothing enters a solid; a
+  vehicle's session replays bit for bit.
+
+**Done when** a car (four wheels, a motor) drives on the lawn, cannot climb a wall, cannot fly, and
+sinks or floats as its body would; a boat rows but cannot drive; a plane (wings, a propeller) flies
+through a cloud and not through rock; an amphibious car made of wheels, a hull and a propeller does
+both with no rule written for it; every run replays bit for bit.
+
+### O. Relations players define (one week)
+
+The graph's kinds (`graph::Kind`) are closed today, each answering fixed questions in code (does it
+hold up, may it join these, does it go when its end moves, is it history). Players may add kinds of
+their own, each declaring its answers; the engine handles every kind by those answers alone.
+
+- **Two tiers**: engine kinds (`rests_on`, `derived_from`, `carved_into`, `uprooted`, …) are facts
+  only the engine writes, so laws such as `rests_are_contacts` keep holding; declared kinds
+  (namespaced, `module/name`) are declared by an element module or a world's rule book.
+- **A declared kind is properties, not code**: endpoints (element, character, terrain); cardinality
+  (one per from, one per to, many); holds up; moves with; on a cut (each piece keeps it, the piece
+  with its anchor, or it ends); on removal or moving (ends, or stays as history); acyclic; a few
+  bounded numbers or a short token of data.
+- **Written through `apply`**: `Relate { kind, to, data }` and `Unrelate`, checked against the
+  declaration and capped per element and per world, journaled into the action's `GraphDelta` (so
+  logged, undone, replayed).
+- **Read by elements**: an element's `tick` and `interact` are given its relations; the rule book
+  may ask them as it asks `owned_by`.
+- **Saved**: `relkind module/name …` once, then `rel module/name a b [data]`.
+- **Laws**: every declared kind's properties hold (cardinality, acyclic, endpoints); no declared
+  kind writes an engine kind.
+
+**Done when** a rope tethers a raft (moves with) and ends when cut, a crank powers a lantern (kept
+by the piece with its socket when cut), both declared by their modules; saves round-trip, logs
+replay, and an engine kind declared by a module is refused.
 
 ## Measures
 

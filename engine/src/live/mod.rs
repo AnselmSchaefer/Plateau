@@ -586,26 +586,34 @@ impl World {
         }
     }
 
-    /// Exact `MeshSdf`s of unpromoted solid scene elements that `edit` (or `target_id`) overlaps,
-    /// so whole-brush tool checks and material yields see exact signed distance and per-triangle
-    /// materials inside unpromoted objects without promoting them.
-    pub(super) fn unpromoted_sdfs_near(&mut self, edit: &Edit, target_id: Option<u32>) -> Vec<(PlacementTransform, Arc<crate::mesh_sdf::MeshSdf>)> {
+    /// The solid scene elements that `edit` (or `target_id`) overlaps (`NearSolid`): whole-brush
+    /// tool checks and material yields see the unpromoted ones' exact solids and materials without
+    /// promoting them, and every one's planks and rails however thin, carved or not.
+    pub(super) fn solids_near(&mut self, edit: &Edit, target_id: Option<u32>) -> Vec<crate::physics::NearSolid> {
         let (elo, ehi) = edit.influence_bounds();
         let mut ids = self.scene.solid_placed_overlapping(elo, ehi);
+        // Promoted ones are solid in the SDF layer, not the scene's.
+        for e in self.sdf_entries_near(elo, ehi, None) {
+            if e.placed.is_promoted() && !ids.contains(&e.placed.id) {
+                ids.push(e.placed.id);
+            }
+        }
         if let Some(id) = target_id
             && !ids.contains(&id)
         {
             ids.push(id);
         }
+        ids.sort_unstable();
         let mut out = Vec::new();
         for id in ids {
             let Some(pl) = self.find(id).cloned() else { continue };
-            if pl.is_promoted() || self.is_sdf_element(&pl) {
+            if self.is_sdf_element(&pl) {
                 continue;
             }
-            if let Ok(Some(msdf)) = self.catalog.mesh_sdf_of(&pl) {
-                out.push((pl.transform(), msdf));
-            }
+            let Ok(Some(sdf)) = self.catalog.mesh_sdf_of(&pl) else { continue };
+            // What carves it now: its own strokes and the terrain's since it was promoted.
+            let edits = if pl.is_promoted() { self.carving_of(&pl).map_or_else(|| pl.local_edits.clone(), |c| c.edits) } else { Vec::new() };
+            out.push(crate::physics::NearSolid { tf: pl.transform(), sdf, edits, promoted: pl.is_promoted() });
         }
         out
     }

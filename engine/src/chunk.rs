@@ -403,8 +403,12 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3
             *open -= 0.9 * (alone - a.distance).max(0.0) / alone / (1 << k) as f32;
         }
     }
-    for open in &mut mesh.open {
-        *open = open.clamp(0.15, 1.0);
+    // Water is open to the sky, flat and glossy: what is near it (a bank, a lily pad, or where an
+    // area's distance only bounds where pads could be) does not darken it. Shaded, the finer chunks
+    // of a pond showed darker than the coarser ones beside them, in straight-edged patches (played
+    // by hand, 2026-11-28).
+    for (open, m) in mesh.open.iter_mut().zip(&mesh.materials) {
+        *open = if *m == Material::Water { 1.0 } else { open.clamp(0.15, 1.0) };
     }
     Ok(asked)
 }

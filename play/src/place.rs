@@ -34,8 +34,9 @@ pub struct FittedSnap {
     pub module: String,
     pub transform: PlacementTransform,
     pub summary: String,
-    /// Where the opening it fits was measured (it fills it once placed).
-    pub opening: Opening,
+    /// Where the opening it fits was measured (it fills it once placed); none for what hangs on a
+    /// wall.
+    pub opening: Option<Opening>,
     /// What it is given to fit it (`host.params`): the site's, if it makes itself for them.
     pub params: Vec<f32>,
 }

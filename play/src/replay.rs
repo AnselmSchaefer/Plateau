@@ -1,0 +1,97 @@
+//! `--replay <log>.jsonl`: plays a session's action log again in the window, one action every
+//! `EVERY` seconds (a held stroke's pace), from where and as whom each was done, so what a player
+//! saw (chunks remade, carved elements drawn, settling) is seen again at its pace. Slow frames are
+//! printed with the action they followed; the worst is printed at the end, and the window closes,
+//! unless `--replay-until N` is given: then it stops after action `N` and the window is played on
+//! by hand from there.
+
+use std::time::{Duration, Instant};
+
+use bevy::prelude::*;
+use plateau_engine::live::{Actor, Logged};
+
+use crate::chunks::Chunks;
+use crate::{Live, Player};
+
+/// Seconds between actions: a held stroke's pace (`sculpt_input`'s 0.14 s).
+const EVERY: f32 = 0.14;
+/// A frame slower than this is printed.
+const SLOW: Duration = Duration::from_millis(50);
+
+#[derive(Resource)]
+pub struct Replay {
+    pub log: Vec<Logged>,
+    pub next: usize,
+    pub wait: f32,
+    pub last: Option<Instant>,
+    pub worst: (Duration, u64),
+    pub slow: usize,
+    pub done_at: Option<Instant>,
+    /// The last action played, if not all; the window is then left to play.
+    pub until: Option<u64>,
+}
+
+impl Replay {
+    pub fn new(log: Vec<Logged>, until: Option<u64>) -> Replay {
+        let log = match until {
+            Some(n) => log.into_iter().take_while(|l| l.seq <= n).collect(),
+            None => log,
+        };
+        Replay { log, next: 0, wait: 2.0, last: None, worst: (Duration::ZERO, 0), slow: 0, done_at: None, until }
+    }
+}
+
+pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut world: NonSendMut<Live>, chunks: Res<Chunks>, time: Res<Time>, mut exit: MessageWriter<AppExit>) {
+    // Played to its end, the window left to play by hand.
+    if replay.next == usize::MAX {
+        return;
+    }
+    let now = Instant::now();
+    let seq = replay.next.checked_sub(1).and_then(|i| replay.log.get(i)).map_or(0, |l| l.seq);
+    if let Some(last) = replay.last.replace(now) {
+        let took = now - last;
+        if took > SLOW && replay.next > 0 {
+            replay.slow += 1;
+            eprintln!("slow frame {:.0} ms after action {seq} ({} chunks waiting)", took.as_secs_f32() * 1000.0, chunks.counts.waiting);
+        }
+        if took > replay.worst.0 && replay.next > 0 {
+            replay.worst = (took, seq);
+        }
+    }
+    if let Some(at) = replay.done_at {
+        if replay.until.is_some() {
+            if replay.next != usize::MAX {
+                eprintln!("replayed {} actions (to {}); the window is yours", replay.log.len(), replay.until.unwrap_or(0));
+                replay.next = usize::MAX;
+            }
+            return;
+        }
+        if at.elapsed() > Duration::from_secs(3) && chunks.counts.waiting == 0 {
+            eprintln!("replayed {} actions; worst frame {:.0} ms after action {}; {} slow frames", replay.log.len(), replay.worst.0.as_secs_f32() * 1000.0, replay.worst.1, replay.slow);
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
+    replay.wait -= time.delta_secs();
+    if replay.wait > 0.0 {
+        return;
+    }
+    replay.wait = EVERY;
+    let Some(line) = replay.log.get(replay.next).cloned() else {
+        replay.done_at = Some(now);
+        return;
+    };
+    replay.next += 1;
+    let player = &mut *player;
+    player.body.feet = line.player.feet;
+    player.body.size = line.player.size;
+    player.body.yaw = line.player.yaw;
+    player.body.velocity = [0.0; 3];
+    let action = line.action.clone();
+    let started = Instant::now();
+    let outcome = world.0.apply(Actor { id: &line.player.id, body: &mut player.body }, action);
+    let took = started.elapsed();
+    if took > SLOW {
+        eprintln!("action {} took {:.0} ms: {:?}", line.seq, took.as_secs_f32() * 1000.0, outcome.said());
+    }
+}

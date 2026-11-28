@@ -769,14 +769,15 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    built with `-O` (`--release`), dev (`opt-level=1`), or `-O0` (`-C opt-level=0`).
     //    Made again 2026-11-28: an element's cells are made in its own frame (`cells_of`), a tip
     //    turns up to 15° a step, and settling has a budget (`SETTLE_BUDGET`, the rest settled by
-    //    `Action::Settle`), so where pieces come to rest moved a little.
-    const KEPT_SAVE_SHA: &str = "66f440df3e006fb3bd73c33d89805ec1c10831469be8e4bbeb4e06f0c162d7a7";
+    //    `Action::Settle`), so where pieces come to rest moved a little. Made again the same day:
+    //    a cut's push is given once, not again when a fall goes on in a later settle.
+    const KEPT_SAVE_SHA: &str = "f7ac1936d1ed9db5a8e50ed0bab451cd1ab5d9519b895762e6a772e7c69eaee2";
     const KEPT_LOG_SHA: &str = "414a11a1d3b0f14669b13d7e6d0e1e6c5277c56576521306d9e022c82b34e3fe";
     const KEPT_SDF: [u64; 8] = [
         0xa4ec_3407_8b19_e715,
         0xf95f_54d6_4d05_8f32,
-        0x2fda_e637_b38f_9eae,
-        0x3b2e_9f05_76b0_33b0,
+        0x13ff_fc4e_885a_a1d2,
+        0x0842_5944_399a_b209,
         0xad22_e1d9_c1a5_30a9,
         0x7730_4848_da99_720f,
         0xfc51_0a71_f0c2_e9fd,
@@ -1036,4 +1037,28 @@ fn settling_left_for_later_settles_and_is_undone_with_its_action() {
     let mut again = open(start);
     replay(&mut again, &log).unwrap();
     assert_eq!(again.to_save().to_text(), settled);
+}
+
+/// Played by hand (2026-11-28): a tree felled toward the pond tipped over the stump, then, its push
+/// given again when its fall went on in the next frame (out of budget), on over its crown into the
+/// water, and stood on it, trunk up. Its push is given once: it lies on its side, as on the lawn.
+#[test]
+fn a_tree_felled_toward_the_pond_lies_on_its_side() {
+    let mut world = open(garden_save());
+    let mut body = person(&mut world);
+    for x in [29.0f32, 30.0, 31.0] {
+        let ground = body::look(&mut world.combined(), [x as f64, 5.0, 36.0], [0.0, -1.0, 0.0], PERSON, 20.0).unwrap().unwrap();
+        let at = [x, ground[1] as f32, 36.0];
+        let tree = place(&mut world, &mut body, TREE, at, 0.0);
+        // Sawn a metre up, from the shore's side, the saw going on towards the water.
+        let s = done(act(&mut world, &mut body, Action::Cut { id: tree, hit: [at[0] + 0.257, at[1] + 1.042, at[2]], dir: [-0.903, -0.421, 0.084], tool: Tool::Saw, material: Some(Material::Wood) }));
+        let top = *s.added.iter().max().unwrap();
+        let tf = world.find(top).unwrap().transform();
+        let (o, u) = (tf.local_to_world_point([0.0; 3]), tf.local_to_world_point([0.0, 1.0, 0.0]));
+        let up = [u[0] - o[0], u[1] - o[1], u[2] - o[2]];
+        assert!(up[1].abs() < 0.5 && up[0] < -0.8, "felled at x {x}, its top lies on its side towards the water, its up now {up:?}");
+        laws_hold(&mut world);
+        world.apply(Actor { id: "local", body: &mut body }, Action::Undo);
+        world.apply(Actor { id: "local", body: &mut body }, Action::Undo);
+    }
 }

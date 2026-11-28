@@ -1136,7 +1136,7 @@ impl World {
     /// it, then over the edge its centre of mass overhangs (first the way `push` says, if given),
     /// until it stands; then onto water. What rested on it is shaken; it rests on what it now
     /// touches. Whether it moved.
-    fn fall(&mut self, id: u32, push: Option<([f32; 2], Option<[f32; 3]>)>, shown: &mut Vec<Shown>) -> bool {
+    fn fall(&mut self, id: u32, push: &mut Option<([f32; 2], Option<[f32; 3]>)>, shown: &mut Vec<Shown>) -> bool {
         let _span = tracing::info_span!("fall").entered();
         if self.footing(id) != Some(Footing::Loose) {
             return false;
@@ -1165,14 +1165,14 @@ impl World {
             return false;
         }
         let com_local = cells.as_ref().and_then(|c| support::mean(&c.centres)).unwrap_or(phys.local_center);
-        let (mut tf, mut pivot, mut push) = (start, None, push);
+        let (mut tf, mut pivot) = (start, None);
         for _ in 0..8 {
             if self.settle_spent >= SETTLE_BUDGET {
                 break;
             }
             // Broken at a known edge, it first tips over that edge.
-            if let Some((u, Some(edge))) = push {
-                push = None;
+            if let Some((u, Some(edge))) = *push {
+                *push = None;
                 let (next, angle) = self.tip(id, &local, &radii, tf, edge, u, span, size);
                 if angle >= 0.5 * MIN_TIP_STEP {
                     pivot.get_or_insert(edge);
@@ -1321,7 +1321,16 @@ impl World {
                 if !grounded.contains(&id) && self.footing(id) == Some(Footing::Loose) {
                     self.settle_relations(id);
                 }
-                if self.fall(id, pushed.get(&id).copied(), &mut shown) {
+                // A push is given once: a fall that used it, and goes on later (out of budget), goes
+                // on as it then stands. (Given again, a felled tree tipped on over its crown into
+                // the pond, and stood on it; played by hand, 2026-11-28.)
+                let mut push = pushed.get(&id).copied();
+                let fell = self.fall(id, &mut push, &mut shown);
+                match push {
+                    Some(p) => pushed.insert(id, p),
+                    None => pushed.remove(&id),
+                };
+                if fell {
                     falls += 1;
                     changed = true;
                     if !settled.fell.contains(&id) {

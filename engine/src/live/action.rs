@@ -11,23 +11,22 @@ use tracing::info_span;
 
 use super::{ElementBrush, Invalidation, World, WorldAction};
 use crate::body::Body;
-use crate::compose::{PlacedElement, PlacementTransform};
-use crate::mesh_sdf::MeshSdf;
+use crate::compose::PlacedElement;
 use crate::cut::{local_edit_to_world, world_edit_to_local};
 use crate::edit::{Edit, Op};
 use crate::graph::{GraphDelta, Opening, Relation};
 use crate::laws::length;
-use crate::physics::{BrushCheck, BrushTarget, Tool, WorldMode, carve_yield_kg, check_carve_brush, estimate_add_mass_kg};
+use crate::physics::{BrushCheck, BrushTarget, NearSolid, Tool, WorldMode, carve_yield_kg, check_carve_brush, estimate_add_mass_kg};
 use crate::rules::Action as Rule;
 use crate::water::WaterLog;
 use crate::Material;
 
 /// What a stroke is checked against when its tool is checked: the element as its save records it
 /// (what `verify_save_edits` checks again), or the world.
-fn recorded_target<'a>(region: &'a mut dyn crate::Region, brush: &'a Option<ElementBrush>, unpromoted: &'a [(PlacementTransform, Arc<MeshSdf>)]) -> BrushTarget<'a> {
+fn recorded_target<'a>(region: &'a mut dyn crate::Region, brush: &'a Option<ElementBrush>, near: &'a [NearSolid]) -> BrushTarget<'a> {
     match brush {
         Some((tf, sdf, recorded, _)) => BrushTarget::Element { sdf, edits: recorded, scale: tf.scale },
-        None => BrushTarget::World { region, unpromoted },
+        None => BrushTarget::World { region, near },
     }
 }
 
@@ -397,8 +396,8 @@ impl World {
         if self.is_duplicate_stamp(target, &stroke) {
             return Outcome::Unchanged(String::new());
         }
-        let unpromoted = match (target, &brush) {
-            (SculptTarget::Terrain { aimed }, None) => self.unpromoted_sdfs_near(&edit, aimed),
+        let near = match (target, &brush) {
+            (SculptTarget::Terrain { aimed }, None) => self.solids_near(&edit, aimed),
             _ => Vec::new(),
         };
 
@@ -409,7 +408,7 @@ impl World {
         match edit.op {
             Op::Carve => {
                 let _span = info_span!("tool").entered();
-                let check = check_carve_brush(tool, stroke, stroke_hit, &mut recorded_target(&mut self.region, &brush, &unpromoted));
+                let check = check_carve_brush(tool, stroke, stroke_hit, &mut recorded_target(&mut self.region, &brush, &near));
                 match check {
                     Ok(BrushCheck::Ok { yield_kg }) => carve_yield = yield_kg,
                     Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
@@ -444,7 +443,7 @@ impl World {
                 if self.rules.economy {
                     let need = match &brush {
                         Some((tf, sdf, _, carving)) => estimate_add_mass_kg(&stroke, mat, &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }),
-                        None => estimate_add_mass_kg(&stroke, mat, &mut recorded_target(&mut self.region, &brush, &unpromoted)),
+                        None => estimate_add_mass_kg(&stroke, mat, &mut recorded_target(&mut self.region, &brush, &near)),
                     };
                     let need_kg = match need {
                         Ok(kg) => kg,
