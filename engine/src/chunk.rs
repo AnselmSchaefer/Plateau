@@ -342,11 +342,6 @@ fn net(distance: &[f32], material: &[Material], voxel: f32, with_collar: bool) -
     (mesh, slopes, collar)
 }
 
-/// Darkens each vertex as nearby surfaces close it in: the area asked a little way out along the
-/// normal, three times as far each time (up to a third of the viewer's height), and any surface
-/// nearer than the
-/// vertex's own would be there takes away some of the sky. Hollows, cracks and the feet of walls
-/// are darker (spike: "hollows need shading to be seen"). Gives how many points it asked.
 /// How far below the surface a vertex's material is asked: under the thinnest coat an area lays
 /// (moss on a wall, a few centimetres), and a small share of a fine voxel.
 const MATERIAL_DEPTH: f32 = 0.002;
@@ -385,10 +380,19 @@ fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], ori
     Ok(2 * at.len())
 }
 
+/// Darkens each vertex as nearby surfaces close it in: the area asked a way out along the normal,
+/// then three times as far (up to a third of the viewer's height), and any surface nearer than the
+/// vertex's own would be there takes away some of the sky. Hollows and the feet of walls are darker
+/// (spike: "hollows need shading to be seen"). Gives how many points it asked.
 fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3], size: f32) -> Result<usize> {
     let mut asked = 0;
     let mut out = Vec::new();
-    for (k, reach) in [0.04, 0.12, 0.36].into_iter().enumerate() {
+    // Asked from 2.4 voxels out, never nearer: an area's distance may be short (never too long),
+    // and near its surface it often is, by a step where its detail begins (the garden's wall: 5 cm
+    // short from 10 cm out). Asked at 0.8 of a voxel, each vertex fell one side of that step or the
+    // other, and the finest chunks of a wall showed blotches, 0.6 and 0.9, the coarser smooth
+    // (played by hand, 2026-11-28).
+    for (k, reach) in [0.12, 0.36].into_iter().enumerate() {
         let reach = size * reach;
         let points: Vec<[f32; 3]> = mesh
             .positions
@@ -400,7 +404,7 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3
         asked += points.len();
         for ((open, a), slope) in mesh.open.iter_mut().zip(&out).zip(slopes) {
             let alone = reach * slope.clamp(0.3, 1.0);
-            *open -= 0.9 * (alone - a.distance).max(0.0) / alone / (1 << k) as f32;
+            *open -= 0.9 * (alone - a.distance).max(0.0) / alone / (2 << k) as f32;
         }
     }
     // Water is open to the sky, flat and glossy: what is near it (a bank, a lily pad, or where an

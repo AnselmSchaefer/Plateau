@@ -677,8 +677,11 @@ covers param ranges.
 - **Fixed: the pond's water showed darker patches with straight edges**: water was shaded as a
   hollow under the lily pads' distance bound (a slab 10 cm over the whole pond), on the finer
   chunks only. Water is not shaded.
-- **Changed, to see by hand: blotches on far walls** are not materials or shading (both measured
-  clean at every level) but the sun's shadows: a 4096 shadow map, and more depth and normal bias.
+- **Fixed: blotches on walls, on some stretches and not others**: the shading of a chunk's
+  vertices (`chunk::shade`), on the finest chunks only (measured first on a coarser level, and
+  taken for the sun's shadows, which got a 4096 map and more bias; seen again). Its nearest ask,
+  0.8 of a voxel out, fell on the wall's step from its rough face to a bound 5 cm short, 10 cm out,
+  each vertex one side or the other (0.6 or 0.9). Shading is now asked from 2.4 voxels out.
 - **Open: "not responding" while digging fast with a big brush**: not in the engine (a 4.7 m
   stroke takes 0.2 ms); not reproduced replaying the session that kept its log. The window now
   prints any part of a frame that takes over a second (`play/src/hang.rs`), and a log already there
