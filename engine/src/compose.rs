@@ -681,6 +681,17 @@ impl<R, L> Composed<R, L> {
     }
 }
 
+thread_local! {
+    static ELEMENT_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The work asking placed SDF elements has taken on this thread, ever: a bounds test for each
+/// element a batch passes, and a point for each point of a batch an element is asked at or
+/// searched through (`Composed::sample`). Counted, not timed, for budgets.
+pub fn element_work() -> u64 {
+    ELEMENT_WORK.with(|c| c.get())
+}
+
 impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
     fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
         use crate::spent::{Part, add};
@@ -726,6 +737,13 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         let mut local_pts: Vec<[f32; 3]> = Vec::new();
         let mut active_idx: Vec<usize> = Vec::new();
         let mut elem_out: Vec<Answer> = Vec::new();
+        // The farthest any point of the batch says the surface is, while nothing has changed since
+        // it was found: an element whose bounds are further than that from the batch's changes
+        // nothing in it. Found again only after the edits or an element have changed the answers,
+        // so an element far off costs a bounds test, not a pass over the batch: 200 elements about
+        // the area cost a batch what 20 did (`WORLD_PLAN.md`, phase J).
+        let mut farthest: Option<f32> = None;
+        let mut work = 0u64;
 
         for entry in &log.sdf_elements {
             let end = entry.placed.sdf_after_edits().min(log.edits.len());
@@ -734,18 +752,23 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                 log.edits.apply_batch_range_baked(cursor, end, points, out, &mut usable);
                 in_edits += t.elapsed();
                 cursor = end;
+                farthest = None;
             }
 
+            work += 1;
             let box_d = aabb_to_aabb_distance(blo, bhi, entry.world_lo, entry.world_hi);
             if box_d > 0.0 {
-                let mut batch_max_d = f32::NEG_INFINITY;
-                for ans in out.iter() {
-                    batch_max_d = max_f32(batch_max_d, ans.distance);
-                }
+                let batch_max_d = *farthest.get_or_insert_with(|| {
+                    work += out.len() as u64;
+                    out.iter().fold(f32::NEG_INFINITY, |m, a| max_f32(m, a.distance))
+                });
                 if batch_max_d <= box_d - entry.world_blend {
                     continue;
                 }
             }
+            // It may change the answers: what is farthest is found again after it.
+            farthest = None;
+            work += points.len() as u64;
 
             let tf = entry.placed.transform();
             let scale = entry.placed.scale;
@@ -832,6 +855,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
             }
         }
 
+        ELEMENT_WORK.with(|c| c.set(c.get() + work));
         let t = Instant::now();
         if cursor < log.edits.len() {
             log.edits.apply_batch_range_baked(cursor, log.edits.len(), points, out, &mut usable);

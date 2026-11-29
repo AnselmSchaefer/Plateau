@@ -729,6 +729,14 @@ covers param ranges.
 - **Masked carve** (from H) on bricks: exact at material boundaries, so `never_too_long` holds.
 - **Placed SDF elements indexed**: a BVH over `sdf_elements` like the edit log's, keeping their
   chronological order.
+  *Done 2026-11-29, more simply:* what each element cost a batch was not finding it but a pass
+  over the batch's answers (the farthest any point said the surface was), made again for every
+  element. `Composed::sample` now keeps that farthest distance until the edits or an element change
+  the answers, so an element far off costs one bounds test; order is kept, as edits and smooth
+  unions between elements need it. Counted (`compose::element_work`): 20 hills far off 1.005 a
+  point, 200 hills 1.049 (it was a pass per element: 20 and 200). A BVH would save the bounds
+  tests too, which matters only at thousands of elements. Test:
+  `many_elements_far_off_cost_a_sample_what_a_few_do`.
 - **Triangles**: simplify flat regions per chunk (the tiny's 350–535k), keeping seams matched.
   *Done 2026-11-29:* `chunk::simplify`: a vertex whose faces lie in one plane (2°) and whose
   neighbours are all drawn alike (material, normal within 3.6°, shading within 0.04) is collapsed

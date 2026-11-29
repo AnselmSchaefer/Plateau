@@ -108,3 +108,39 @@ fn a_long_dig_asks_no_more_of_its_edits_late_than_early() {
     }
     assert!(asked_at[1] <= 1.5 * asked_at[0], "asked {:.1} a point after 2,000 strokes, {:.1} after 500", asked_at[1], asked_at[0]);
 }
+
+/// Phase J (`WORLD_PLAN.md`): 200 placed SDF elements cost a batch of points what 20 did, where none
+/// is near. Each element used to cost a pass over the whole batch (the farthest any point said the
+/// surface was, found again for every element); now only those that may change the batch do.
+#[test]
+fn many_elements_far_off_cost_a_sample_what_a_few_do() {
+    use plateau_engine::compose::{Composed, element_work};
+    // Points over the lawn about (38, 0, 50), in a 4 m square.
+    let points: Vec<[f32; 3]> = (0..4096).map(|k| [36.0 + (k % 64) as f32 / 16.0, 0.05 * ((k / 64) % 8) as f32, 48.0 + (k / 512) as f32 * 0.5]).collect();
+    let mut per_point = Vec::new();
+    for count in [20usize, 200] {
+        let mut world = garden(WorldMode::Workshop);
+        let mut body = Body::of_size(1.7);
+        body.feet = [32.0, 0.0, 32.0];
+        // Small hills in rows outside the walls' north-west corner, far from the lawn.
+        let mut placed = 0;
+        for k in 0..count {
+            let pos = [2.0 + (k % 20) as f32 * 0.4, 0.0, 2.0 + (k / 20) as f32 * 0.4];
+            let outcome = world.apply(
+                Actor { id: "local", body: &mut body },
+                Action::Place { module: "elements/modules/hill.wasm".into(), pos, yaw: 0.0, rot: None, scale: 0.05, fitted: false, opening: None, seed: Some(k as u64), params: Vec::new() },
+            );
+            placed += matches!(outcome, Outcome::Done(_)) as usize;
+        }
+        let log = world.composed();
+        assert_eq!(log.sdf_elements.len(), placed, "the hills are SDF elements");
+        assert!(placed * 10 >= count * 9, "only {placed} of {count} hills placed");
+        let mut composed = Composed::new(world.atlas.instantiate().unwrap(), log);
+        let before = element_work();
+        let mut out = Vec::new();
+        composed.sample(&points, 1.7, &mut out).unwrap();
+        per_point.push((element_work() - before) as f64 / points.len() as f64);
+    }
+    println!("element work per point: 20 elements {:.3}, 200 elements {:.3}", per_point[0], per_point[1]);
+    assert!(per_point[1] <= per_point[0] + 0.1, "200 elements far off cost {} a point, 20 cost {}", per_point[1], per_point[0]);
+}
