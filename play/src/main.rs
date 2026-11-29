@@ -1075,6 +1075,14 @@ fn look_and_ask(
     if tour.is_some() {
         return;
     }
+    // The input of a frame that may act (a key pressed, a button held, a boat steered, settling
+    // left over): its own span, holding the action it asks (`apply`), so a trace shows what the
+    // window did before the engine (`plateau inspect trace`). Frames that only walk open none.
+    let pressed: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
+    let held_buttons: Vec<MouseButton> = buttons.get_pressed().copied().collect();
+    let steering = ctx.world.0.piloting.is_some() && keys.get_pressed().next().is_some();
+    let _input = (!pressed.is_empty() || !held_buttons.is_empty() || steering || ctx.world.0.unsettled())
+        .then(|| bevy::log::info_span!("input", keys = ?pressed, buttons = ?held_buttons).entered());
     ctx.world.0.tick_falling(time.delta_secs().min(0.1), &mut player.body);
     ctx.world.0.sync_viewer_size(player.body.size);
 
@@ -1460,16 +1468,30 @@ fn draw(
         ahead.extend([(eye, change.to), (there, change.to)]);
     }
     let started = Instant::now();
+    // Each part of a frame's chunk work its own span (`plateau inspect spans chunks`).
+    let frame = bevy::log::info_span!("chunks", ahead = ahead.len()).entered();
     let world = &mut world.0;
+    let opening = bevy::log::info_span!("rings_open").entered();
     let mut open = |e: [f64; 3], s: f32| rings::open(&mut world.region, e, s).expect("the area asked");
     let here = open(eye, size);
     let ahead: Vec<_> = ahead.into_iter().map(|(e, s)| (e, s, open(e, s))).collect();
+    drop(opening);
     let scale = (DRAWN_AS / size) as f64;
     let origin = player.origin;
     chunks.materials.sync_eye(&mut surface_materials, origin, scale);
-    chunks.update(eye, origin, look_dir, size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
-    chunks.place(origin, scale, &mut transforms);
-    scene::sync(&mut commands, &mut visuals, &world.scene, origin, scale, &mut static_q, &mut dynamic_q, &mut light_q);
+    {
+        let _span = bevy::log::info_span!("chunks_update").entered();
+        chunks.update(eye, origin, look_dir, size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
+    }
+    {
+        let _span = bevy::log::info_span!("chunks_place").entered();
+        chunks.place(origin, scale, &mut transforms);
+    }
+    {
+        let _span = bevy::log::info_span!("scene_sync").entered();
+        scene::sync(&mut commands, &mut visuals, &world.scene, origin, scale, &mut static_q, &mut dynamic_q, &mut light_q);
+    }
+    drop(frame);
     chunks.counts.longest = chunks.counts.longest.max(started.elapsed());
     if let Ok((mut camera, mut fog)) = camera.single_mut() {
         camera.rotation = look(player.body.yaw, player.pitch);

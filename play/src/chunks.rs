@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::log::info_span;
 use bevy::prelude::*;
 use plateau_engine::atlas::{Atlas, CompiledAtlas};
 use plateau_engine::chunk::{self, Key, Made};
@@ -212,11 +213,13 @@ impl Chunks {
                 };
                 (bucket, k.level, dist)
             };
-            keys.sort_by(|a, b| {
-                let (sa, sb) = (score(a), score(b));
-                sa.0.cmp(&sb.0).then(sa.1.cmp(&sb.1)).then(sa.2.total_cmp(&sb.2))
-            });
+            // Each scored once, not at every comparison (a tiny's 1,300 keys took 0.7 ms a frame).
+            let mut scored: Vec<((u8, i32, f64), Key)> = keys.iter().map(|k| (score(k), *k)).collect();
+            scored.sort_unstable_by(|(a, ka), (b, kb)| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)).then(ka.at.cmp(&kb.at)).then(ka.asked.cmp(&kb.asked)));
+            keys.clear();
+            keys.extend(scored.into_iter().map(|(_, k)| k));
         };
+        let choosing = info_span!("chunks_choose").entered();
         let mut wanted = self.rings.wanted_open(eye, size, open);
         order(&mut wanted, eye);
         self.wanted = wanted.iter().copied().collect();
@@ -256,6 +259,8 @@ impl Chunks {
                 self.queue.more.notify_all();
             }
         }
+        drop(choosing);
+        let taking = info_span!("chunks_take").entered();
         let mut fresh = HashSet::new();
         let mut spawned_this_frame: Vec<(Key, Entity)> = Vec::new();
         let made: Vec<Done> = self.done.lock().unwrap().try_iter().take(MOST_A_FRAME).collect();
@@ -379,6 +384,8 @@ impl Chunks {
                 self.fading_out.remove(&done.key);
             }
         }
+        drop(taking);
+        let showing = info_span!("chunks_show").entered();
         let prev_shown = std::mem::take(&mut self.shown);
         let (shown, holes) = rings::shown_over(&wanted, &self.tiles, &|k| self.known.contains_key(&k) && !fresh.contains(&k));
         self.shown = shown.into_iter().collect();
@@ -416,6 +423,8 @@ impl Chunks {
             }
         }
 
+        drop(showing);
+        let _evicting = info_span!("chunks_evict", known = self.known.len()).entered();
         let later: HashSet<Key> = later.into_iter().collect();
         if self.known.len() > MOST_KEPT {
             let mut old: Vec<(u64, Key)> = self

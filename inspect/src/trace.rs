@@ -93,8 +93,22 @@ fn seq_of(s: &Span) -> Option<u64> {
     .filter(|&n| n > 0)
 }
 
-/// Each span's line: its `apply`'s, if it is in one; else the last action that ended before it began.
+/// Each span's line: its `apply`'s, if it is in one or holds one (the window's `input` about it);
+/// else the last action that ended before it began. A span of a name that holds actions, holding
+/// none (a frame's input that asked nothing), is no action's.
 fn belong(spans: &mut [Span]) {
+    let mut wraps: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
+    let mut wrapper_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for i in 0..spans.len() {
+        if let Some(q) = seq_of(&spans[i]) {
+            let mut up = spans[i].parent;
+            while let Some(j) = up {
+                wraps.entry(j).or_insert(q);
+                wrapper_names.insert(spans[j].name.clone());
+                up = spans[j].parent;
+            }
+        }
+    }
     let mut last: (u64, f64) = (0, f64::NEG_INFINITY);
     let mut applies: Vec<(f64, f64, u64)> = spans.iter().filter_map(|s| seq_of(s).map(|q| (s.ts, s.ts + s.dur, q))).collect();
     applies.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -109,8 +123,12 @@ fn belong(spans: &mut [Span]) {
             }
             up = spans[j].parent;
         }
-        if let Some(q) = inside {
+        if let Some(q) = inside.or_else(|| wraps.get(&i).copied()) {
             spans[i].seq = q;
+            continue;
+        }
+        if spans[i].parent.is_none() && wrapper_names.contains(&spans[i].name) {
+            spans[i].seq = 0;
             continue;
         }
         while next < applies.len() && applies[next].1 <= spans[i].ts {
@@ -139,6 +157,8 @@ mod tests {
 {"name":"chunk","ph":"X","ts":60.0,"dur":9.0,"tid":7,"args":{"level":-4}},
 {"name":"chunk_mesh","ph":"X","ts":63.0,"dur":4.0,"tid":7,"args":{}},
 {"name":"apply","ph":"X","ts":80.0,"dur":5.0,"tid":1,"args":{"action":"undo","seq":"2"}},
+{"name":"input","ph":"X","ts":79.0,"dur":7.0,"tid":1,"args":{"keys":"[KeyZ]"}},
+{"name":"input","ph":"X","ts":90.0,"dur":1.0,"tid":1,"args":{"keys":"[KeyB]"}},
 "#;
         let spans = read_trace(text).unwrap();
         let by = |n: &str| spans.iter().find(|s| s.name == n).unwrap();
@@ -148,5 +168,8 @@ mod tests {
         assert_eq!((by("chunk").seq, by("chunk").following), (1, true));
         assert_eq!(by("chunk_mesh").parent, Some(by("chunk").id));
         assert_eq!(spans.iter().filter(|s| s.name == "apply").map(|s| s.seq).collect::<Vec<_>>(), [1, 2]);
+        // The window's input about an action is that action's, its first stage; one asking none, no one's.
+        let inputs: Vec<(u64, bool, usize)> = spans.iter().filter(|s| s.name == "input").map(|s| (s.seq, s.following, s.depth)).collect();
+        assert_eq!(inputs, [(2, false, 0), (0, false, 0)]);
     }
 }

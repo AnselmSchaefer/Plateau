@@ -786,7 +786,14 @@ the cave, 181 on the pond, 138 running along the wall; people and giants 165–2
 target holds**. (A first run read 57 for the person in the reeds and 96–132 for the tiny; it was
 made while the engine and its tests were being compiled on the same machine.) Still seen: the two
 running stops' worst frames, 26 ms, with choosing and placing chunks up to 10.5 ms in a frame
-while a tiny runs; the engine's `tick` is never over 0.9 ms. Left from
+while a tiny runs; the engine's `tick` is never over 0.9 ms. *Looked into 2026-11-29:* measured
+apart headless, a running tiny's frame chose its 1,290 chunks in 0.006 ms, sorted them in 0.7 ms
+(twice when running: where it is and where it will be), chose what to show in 0.3 ms, and made 64
+finished chunks Bevy's meshes in 0.5 ms; so most of the 10.5 ms is elsewhere. The sort now scores
+each chunk once (it scored both at every comparison), and each part of a frame's chunk work is a
+span of `play`'s (`chunks`: `rings_open`, `chunks_update` with `chunks_choose`, `chunks_take`,
+`chunks_show`, `chunks_evict`; `chunks_place`, `scene_sync`), read with `plateau inspect spans
+chunks`: the next traced tour says where the rest goes. Left from
 the steps above: baking an element's own edits (tried; kept by element instead), a BVH over
 elements for settling. Far points outside the bake are bounded (step 3, 2026-11-29).
 
@@ -1064,9 +1071,15 @@ through in order; the code map is made by `inspect/gen.sh` with nothing written 
   order, each linked to its code, then its chunks; the graph at any line; the save, log and trace
   readers; places, uses and the glossary of the code map.
 
-Not done: a trace from `play` with the window's own input (`look_and_ask` opens no span yet, so
-"input" is not a stage); the inspector run over a played session and its trace; queries across
-many worlds (no need yet).
+*Second slice 2026-11-29:* `play` opens an `input` span on a frame that may act (a key pressed, a
+button held, a boat steered, settling left over), with the keys and buttons, about the `apply` it
+asks; the inspector counts what holds an action as that action's, its first stage (`input` →
+`apply` → …), and a span of that name holding no action as no action's. `plateau inspect spans
+NAME [--top N]`: the longest spans of a name, each with its log line and what it holds, by name
+(on the pond tour's trace: the slowest chunk 362 ms on a worker, 246 of it sampling).
+
+Not done: the inspector run over a session played by hand with `--log` and `--trace` (and saved);
+queries across many worlds (no need yet).
 
 ---
 

@@ -271,6 +271,54 @@ fn render(out: &mut String, groups: &[Vec<i64>], by_id: &BTreeMap<i64, &Value>, 
     }
 }
 
+/// The `top` longest spans named `name` (a frame's `chunks`, an action's `apply`, a `chunk`), each
+/// with the log line it belongs to and where its time went: what it holds, by name, how many and how
+/// long (`spans chunks`: the slowest frames' chunk work, part by part).
+pub fn slowest(conn: &Connection, name: &str, top: i64) -> Result<Value> {
+    let all = rows(conn, "SELECT COUNT(*) AS n, AVG(dur) AS mean, MAX(dur) AS most FROM spans WHERE name = ?1", &[&name])?.remove(0);
+    let mut out = Vec::new();
+    for mut s in rows(conn, "SELECT id, dur, ts, seq, following, args FROM spans WHERE name = ?1 ORDER BY dur DESC LIMIT ?2", &[&name, &top])? {
+        // Everything under it, by name, in the order each first began.
+        let id = s["id"].as_i64().unwrap_or_default();
+        let held = rows(
+            conn,
+            "WITH RECURSIVE under(id) AS (SELECT id FROM spans WHERE parent = ?1 UNION ALL SELECT s.id FROM spans s JOIN under u ON s.parent = u.id)
+             SELECT s.name, COUNT(*) AS count, SUM(s.dur) AS dur, MIN(s.depth) AS depth, MIN(s.id) AS first FROM spans s JOIN under u ON s.id = u.id GROUP BY s.name ORDER BY first",
+            &[&id],
+        )?;
+        s["held"] = json!(held);
+        out.push(s);
+    }
+    Ok(json!({ "name": name, "count": all["n"], "mean": all["mean"], "most": all["most"], "slowest": out, "sites": sites(conn, name)? }))
+}
+
+pub fn slowest_text(v: &Value) -> String {
+    let mut out = format!(
+        "{}: {} spans, {} on average, {} the longest{}\n",
+        v["name"].as_str().unwrap_or("?"),
+        v["count"],
+        ms(&v["mean"]),
+        ms(&v["most"]),
+        v["sites"].as_array().filter(|a| !a.is_empty()).map(|a| format!("  ({})", a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" · "))).unwrap_or_default()
+    );
+    for s in v["slowest"].as_array().into_iter().flatten() {
+        let args = s["args"].as_str().filter(|a| *a != "{}").map(|a| format!(" {a}")).unwrap_or_default();
+        let at = match (s["seq"].as_i64(), s["following"].as_i64()) {
+            (Some(0), _) | (None, _) => String::new(),
+            (Some(q), Some(1)) => format!(", after log line {q}"),
+            (Some(q), _) => format!(", in log line {q}"),
+        };
+        out += &format!("  {} at {:.2} s{at}{args}\n", ms(&s["dur"]), s["ts"].as_f64().unwrap_or_default() / 1e6);
+        let base = s["held"].as_array().and_then(|h| h.iter().filter_map(|x| x["depth"].as_i64()).min()).unwrap_or_default();
+        for h in s["held"].as_array().into_iter().flatten() {
+            let depth = (h["depth"].as_i64().unwrap_or_default() - base) as usize;
+            let count = h["count"].as_i64().unwrap_or(1);
+            out += &format!("    {:indent$}{}{}  {}\n", "", h["name"].as_str().unwrap_or("?"), if count > 1 { format!(" ×{count}") } else { String::new() }, ms(&h["dur"]), indent = 2 * depth);
+        }
+    }
+    out
+}
+
 /// The module `asked` names: its path, the end of one (`edit`, `live::falls`), or its file.
 fn module_named(conn: &Connection, asked: &str) -> Result<(String, Vec<String>)> {
     let tail = format!("%::{asked}");

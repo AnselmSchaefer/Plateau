@@ -12,10 +12,12 @@
 //! - `plateau-inspect trace <seq>`: an action's path: the stages it passed through, in order, with
 //!   where each is in the code, what followed it, and what it changed.
 //! - `plateau-inspect owns <module>`: what a module owns and who uses it.
+//! - `plateau-inspect spans <name> [--top N]`: the longest spans of a name (`chunks`: a frame's chunk
+//!   work in `play`), each with where its time went.
 //! - `plateau-inspect graph <seq>`: the world's graph after that line, as JSON.
 //! - `plateau-inspect serve [--port N]`: the views, at `http://127.0.0.1:N/` (7878).
 //!
-//! `--json` gives `why`, `trace` and `owns` as data. The store is `target/inspect/inspect.db`
+//! `--json` gives `why`, `trace`, `owns` and `spans` as data. The store is `target/inspect/inspect.db`
 //! unless `--db` says otherwise. `plateau inspect …` runs this.
 
 mod codemap;
@@ -118,6 +120,10 @@ fn run(args: &Args) -> Result<String, String> {
         Some("trace") => {
             let seq: i64 = args.word(1, "a line of the log (its seq)")?.parse().map_err(|_| "a seq is a number".to_string())?;
             Ok(print(query::action_path(&db::open(&args.db())?, seq)?, query::action_path_text))
+        }
+        Some("spans") => {
+            let top = args.one("top").and_then(|t| t.to_string_lossy().parse().ok()).unwrap_or(5);
+            Ok(print(query::slowest(&db::open(&args.db())?, &args.word(1, "a span's name")?, top)?, query::slowest_text))
         }
         Some("owns") => Ok(print(query::owns(&db::open(&args.db())?, &args.word(1, "a module")?)?, query::owns_text)),
         Some("graph") => {
