@@ -184,3 +184,22 @@ fn a_tiny_dig_is_baked_in_few_bricks() {
     println!("{} strokes baked in {bricks} bricks", bake.upto);
     assert!(bricks <= bake.upto * 16, "{} strokes baked in {bricks} bricks", bake.upto);
 }
+
+/// Played by hand 2026-11-29 (`tests/corpus/tiny-pickaxe-in-rock.jsonl`, 104 actions): a tiny dug
+/// into the mossy rock by the heron's pond with the tools in hand; seven of the strokes reached a
+/// material their tool may not take, and each was made a masked carve. Its field asked, for each of
+/// its 36,000 grid points, every cell within its reach for the nearest crossing: 5 to 9 s a stroke,
+/// the window not responding; the nearest crossings are now found in a tree (`MaskField::bake`), the
+/// same field to the bit, and the session replays in a second. Played again, every outcome is as it
+/// was.
+#[test]
+fn the_tiny_pickaxe_session_replays_with_its_masked_carves() {
+    use plateau_engine::live::replay;
+    let log = ActionLog::read(&repo_root().join("engine/tests/corpus/tiny-pickaxe-in-rock.jsonl")).unwrap();
+    let mut save = WorldSave::new("The heron's pond", 7, Vec::new());
+    save.tiles = vec![SavedTile { at: [0, 0], module: "made/pond-sketched/area.wasm".into(), seed: 7 }];
+    let mut world = World::open(save, None, &repo_root(), Limits::default(), ModuleCheck::Strict, 0.017).unwrap().0;
+    replay(&mut world, &log).unwrap();
+    let masked = world.edits.edits().iter().filter(|e| e.only.is_some()).count();
+    assert!(masked >= 7, "{masked} masked carves");
+}

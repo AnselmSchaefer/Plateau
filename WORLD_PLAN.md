@@ -744,6 +744,13 @@ covers param ranges.
   its tool may. Test: `shovel_aimed_at_moss_over_stone_takes_the_moss_and_leaves_the_stone` (the
   wall's moss and the lawn's soil go, the stone stays; distances change no faster than the point
   moves; the save read back answers the same to the bit).
+  *Played by hand 2026-11-29:* a tiny digging the mossy rock by the pond stopped the window for
+  4.7–8.7 s at seven strokes, each a masked carve (found with the inspector: `plateau inspect spans
+  apply`, all of it in `mask`). The field asked, for each of its 36,000 grid points, the cells about
+  it ring by ring for the nearest crossing, all 16 rings where none was within reach. Now found in a
+  k-d tree of the crossings (and every grid edge halved at once, a batch a step): the same field to
+  the bit, the session's 104 actions replayed in 1.2 s (were 45). Test:
+  `the_tiny_pickaxe_session_replays_with_its_masked_carves` (`tests/corpus/tiny-pickaxe-in-rock.jsonl`).
 - **Placed SDF elements indexed**: a BVH over `sdf_elements` like the edit log's, keeping their
   chronological order.
   *Done 2026-11-29, more simply:* what each element cost a batch was not finding it but a pass
@@ -1087,8 +1094,10 @@ asks; the inspector counts what holds an action as that action's, its first stag
 NAME [--top N]`: the longest spans of a name, each with its log line and what it holds, by name
 (on the pond tour's trace: the slowest chunk 362 ms on a worker, 246 of it sampling).
 
-Not done: the inspector run over a session played by hand with `--log` and `--trace` (and saved);
-queries across many worlds (no need yet).
+*Used on a session played by hand 2026-11-29* (a tiny digging by the pond, 104 actions, 184,160
+spans): `spans apply` named the stalls' stage at once (`mask`), and `trace 103` read `input` (the
+`X` key) → `apply` → … → `mask` 8.7 s, then the 17 chunks it made stale. Not done: queries across
+many worlds (no need yet).
 
 ---
 

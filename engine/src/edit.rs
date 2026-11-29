@@ -333,6 +333,37 @@ pub struct MaskField {
     values: Vec<f32>,
 }
 
+/// Orders `points` as a k-d tree, in place: the middle one (along the axis of `depth`) between
+/// those below it and those above, and each half so in turn.
+fn nearest_tree(points: &mut [[f32; 3]], depth: usize) {
+    if points.len() <= 1 {
+        return;
+    }
+    let (mid, axis) = (points.len() / 2, depth % 3);
+    points.select_nth_unstable_by(mid, |a, b| a[axis].total_cmp(&b[axis]));
+    let (below, rest) = points.split_at_mut(mid);
+    nearest_tree(below, depth + 1);
+    nearest_tree(&mut rest[1..], depth + 1);
+}
+
+/// The least squared distance from `p` to a point of the tree (`nearest_tree`), into `best` if
+/// less: a half whose dividing plane is no nearer than the best found is passed over.
+fn nearest_in(points: &[[f32; 3]], depth: usize, p: [f32; 3], best: &mut f32) {
+    if points.is_empty() {
+        return;
+    }
+    let (mid, axis) = (points.len() / 2, depth % 3);
+    let c = points[mid];
+    let d2 = (0..3).map(|a| (c[a] - p[a]) * (c[a] - p[a])).sum::<f32>();
+    *best = min_f32(*best, d2);
+    let off = p[axis] - c[axis];
+    let (near, far) = if off < 0.0 { (&points[..mid], &points[mid + 1..]) } else { (&points[mid + 1..], &points[..mid]) };
+    nearest_in(near, depth + 1, p, best);
+    if off * off < *best {
+        nearest_in(far, depth + 1, p, best);
+    }
+}
+
 /// Points along each side of a `MaskField`'s grid, at most.
 const MASK_POINTS: usize = 33;
 /// Halvings of a grid edge to find where the material changes along it.
@@ -367,8 +398,11 @@ impl MaskField {
         let mut out = Vec::new();
         region.sample(&points, size, &mut out)?;
         let inside: Vec<bool> = out.iter().map(may).collect();
-        // Where the material changes along each grid edge, by halving.
-        let mut crossings: Vec<[f32; 3]> = Vec::new();
+        // Where the material changes along each grid edge, by halving: every edge halved at once,
+        // a batch a step. Asked a point at a time, a tiny's stroke across a boundary (some 3,000
+        // edges, 8 steps each) stopped the world for 5 to 9 s (played by hand, 2026-11-29); the
+        // points asked are the same, so the field is.
+        let mut edges: Vec<([f32; 3], [f32; 3], bool)> = Vec::new();
         for x in 0..dims[0] {
             for y in 0..dims[1] {
                 for z in 0..dims[2] {
@@ -379,54 +413,33 @@ impl MaskField {
                         if j[axis] >= dims[axis] || inside[index(i)] == inside[index(j)] {
                             continue;
                         }
-                        let (mut a, mut b) = (at(i), at(j));
-                        let a_in = inside[index(i)];
-                        for _ in 0..MASK_STEPS {
-                            let mid = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
-                            let mut one = Vec::new();
-                            region.sample(&[mid], size, &mut one)?;
-                            if may(&one[0]) == a_in { a = mid } else { b = mid }
-                        }
-                        crossings.push([0, 1, 2].map(|k| 0.5 * (a[k] + b[k])));
+                        edges.push((at(i), at(j), inside[index(i)]));
                     }
                 }
             }
         }
-        // The distance to the nearest crossing, found in the cells about each point.
-        let reach = edit.shape.radius() + edit.blend;
-        let bucket = |p: [f32; 3]| [0, 1, 2].map(|a| ((p[a] - origin[a]) / cell).floor() as i64);
-        let mut buckets: HashMap<[i64; 3], Vec<[f32; 3]>> = HashMap::new();
-        for c in &crossings {
-            buckets.entry(bucket(*c)).or_default().push(*c);
+        let mut mids = Vec::with_capacity(edges.len());
+        for _ in 0..MASK_STEPS {
+            mids.clear();
+            mids.extend(edges.iter().map(|(a, b, _)| [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]))));
+            region.sample(&mids, size, &mut out)?;
+            for ((a, b, a_in), (mid, answer)) in edges.iter_mut().zip(mids.iter().zip(&out)) {
+                if may(answer) == *a_in { *a = *mid } else { *b = *mid }
+            }
         }
-        let rings = (reach / cell).ceil() as i64 + 1;
+        let crossings: Vec<[f32; 3]> = edges.iter().map(|(a, b, _)| [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]))).collect();
+        // The distance to the nearest crossing (or the edit's reach, if none is nearer), found in a
+        // tree of them. Found in rings of cells about each point, a point far from every crossing
+        // asked all 16 rings, some 36,000 cells, each of 36,000 points: a tiny's stroke in rock, 5
+        // to 9 s. The same squared distances, the least of them: the same field to the bit.
+        let reach = edit.shape.radius() + edit.blend;
+        let mut tree = crossings;
+        nearest_tree(&mut tree, 0);
         let margin = 0.25 * cell;
         let mut values = vec![0.0f32; points.len()];
         for (k, &p) in points.iter().enumerate() {
-            let b = bucket(p);
             let mut best = reach * reach;
-            for ring in 0..=rings {
-                // Nothing in a further ring can be nearer than the best found.
-                let near = (ring - 1).max(0) as f32 * cell;
-                if near * near > best {
-                    break;
-                }
-                for dx in -ring..=ring {
-                    for dy in -ring..=ring {
-                        for dz in -ring..=ring {
-                            if dx.abs().max(dy.abs()).max(dz.abs()) != ring {
-                                continue;
-                            }
-                            if let Some(cs) = buckets.get(&[b[0] + dx, b[1] + dy, b[2] + dz]) {
-                                for c in cs {
-                                    let d2 = (0..3).map(|a| (c[a] - p[a]) * (c[a] - p[a])).sum::<f32>();
-                                    best = min_f32(best, d2);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            nearest_in(&tree, 0, p, &mut best);
             let d = best.sqrt();
             values[k] = if inside[k] { -max_f32(d - margin, 0.0) } else { max_f32(d - margin, 0.01 * cell) };
         }
