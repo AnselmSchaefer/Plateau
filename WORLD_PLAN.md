@@ -839,6 +839,20 @@ Still to do, in order:
    close to a person's carving sees it finest, a giant far coarser. Redrawn in the background like
    any carving. Test: `a_carved_element_is_drawn_in_its_budget_and_coarser_far_away` (a bridge
    carved 120 times: 37,862 triangles nearest, 6,101 farthest).
+   *Played by hand 2026-11-29:* a tiny sawed 330 strokes of 12.75 mm into a cut piece of an oak.
+   Its grid was no finer than the original tree's length ÷ 1024 (7.8 mm, three cells across a
+   stroke), and at stroke 260 the whole piece passed the budget and went a level coarser all over
+   (15.6 mm): pits drawn as a few flat facets where the tiny stood. Each stroke made the finest
+   level's bricks, then threw them away. *Done:* the grid is bound to the strokes and their maker
+   (`FINEST_ALONG` 16,384: 2 mm here), and each brick is drawn at the level its own distance
+   from the eye asks (`Carver::carve_seen`; finest within 4 viewer heights, `BRICK_FINEST_WITHIN`),
+   a coarser brick standing for eight finer. Over budget, the rings about the eye narrow first
+   (`RING_SHRINKS`), then every brick goes a level coarser; each source remembers how far it had
+   to go, and the remade surface is counted before anything is kept. Where bricks of two levels
+   meet, skirts hung into the solid close the seam. `set_view` draws a carved element again once
+   the eye has moved a viewer height. Kept triangles ask only the edits near them. The session's
+   last strokes: 551 → 164 ms each (made in the background in `play`), near the eye a 2 mm grid
+   all along, within the budget. Test: `a_long_dig_is_drawn_finest_about_the_eye_within_the_budget`.
 6. **Budgets are laws.** A heavy-play corpus (sessions like this one, kept as logs and replayed) holds
    every action under a time budget and every element under a triangle budget, so growth is caught
    by tests, not by playing.

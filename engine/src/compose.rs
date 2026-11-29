@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use wasmtime::{bail, format_err};
 
-use crate::carved::{Carver, Carving};
+use crate::carved::{Carver, Carving, Eye};
 use crate::cut::{ClipPlane, ObjectPhysics, clip_scene, cull_non_solid_by_mask};
 use crate::edit::{Edit, EditLog, Op};
 use crate::mesh_sdf::MeshSdf;
@@ -866,6 +866,9 @@ struct LiveElement {
     generation: u64,
     /// The detail level its carving is drawn at (`carved::Carver::carve_at`; `set_view`).
     level: u32,
+    /// Where the viewer's eyes were and how tall they were when it was last drawn: its bricks are
+    /// drawn finer near them (`carved::Carver::carve_seen`).
+    seen: Option<([f64; 3], f32)>,
     physics: ObjectPhysics,
     wasm: Wasm,
     held: bool,
@@ -899,6 +902,9 @@ pub struct ElementRuntime {
 /// Viewer heights away within which a carved element is drawn at its finest; each doubling of that
 /// is a level coarser (`carved::MAX_LEVEL` at most).
 const FINEST_WITHIN: f64 = 8.0;
+/// Viewer heights the viewer moves (or a change in their height) before a carved element near
+/// enough to be drawn finer about them is drawn again for where they are.
+const REDRAW_HEIGHTS: f64 = 1.0;
 /// How far past (or short of) a level's distance an element must be to be drawn at the next level:
 /// it does not flicker between two as one walks about the line.
 const LEVEL_HYSTERESIS: f64 = 1.25;
@@ -931,6 +937,7 @@ struct CarveJob {
     id: u32,
     generation: u64,
     level: u32,
+    eye: Option<Eye>,
     scene: Scene,
     carving: Carving,
 }
@@ -959,7 +966,7 @@ impl CarveWorker {
                 let mut carver = Carver::new();
                 for job in inbox {
                     let current = still.lock().map(|w| w.get(&job.id) == Some(&job.generation)).unwrap_or(false);
-                    let made = current.then(|| carver.carve_at(&job.scene, &job.carving, job.level));
+                    let made = current.then(|| carver.carve_seen(&job.scene, &job.carving, job.level, job.eye));
                     if outbox.send((job.id, job.generation, made)).is_err() {
                         return;
                     }
@@ -969,11 +976,11 @@ impl CarveWorker {
         CarveWorker { jobs, done, wanted, pending: 0 }
     }
 
-    fn ask(&mut self, id: u32, generation: u64, level: u32, scene: &Scene, carving: &Carving) {
+    fn ask(&mut self, id: u32, generation: u64, level: u32, eye: Option<Eye>, scene: &Scene, carving: &Carving) {
         if let Ok(mut w) = self.wanted.lock() {
             w.insert(id, generation);
         }
-        if self.jobs.send(CarveJob { id, generation, level, scene: scene.clone(), carving: carving.clone() }).is_ok() {
+        if self.jobs.send(CarveJob { id, generation, level, eye, scene: scene.clone(), carving: carving.clone() }).is_ok() {
             self.pending += 1;
         }
     }
@@ -1053,13 +1060,15 @@ impl ElementRuntime {
                 continue;
             }
             let level = level_for(&l.placed, &l.physics, eye, size, Some(l.level));
-            if level == l.level {
+            let moved = l.seen.is_none_or(|(e, s)| s != size || (0..3).map(|a| (e[a] - eye[a]).powi(2)).sum::<f64>().sqrt() > REDRAW_HEIGHTS * size as f64);
+            // At the coarsest level all over, where the eyes are changes nothing.
+            if level == l.level && (!moved || level >= crate::carved::MAX_LEVEL) {
                 continue;
             }
             l.level = level;
             let meanwhile = l.drawn_scene.clone();
             let asked = self.worker.is_some();
-            Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, l, meanwhile);
+            Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, l, meanwhile, self.view);
             if !asked && !l.held {
                 out.push((l.placed.id, transform_scene(&l.drawn_scene, l.placed.transform())));
             }
@@ -1080,9 +1089,12 @@ impl ElementRuntime {
     /// What `l` should draw for `carving`: made now, or asked of the worker while it draws
     /// `meanwhile` (what it drew before; for a new element, its scene uncarved). Bumps its generation
     /// either way, so a carving still being made for what it was is not shown.
-    fn draw(carver: &mut Carver, worker: &mut Option<CarveWorker>, generations: &mut u64, l: &mut LiveElement, meanwhile: Scene) {
+    fn draw(carver: &mut Carver, worker: &mut Option<CarveWorker>, generations: &mut u64, l: &mut LiveElement, meanwhile: Scene, view: Option<([f64; 3], f32)>) {
         *generations += 1;
         l.generation = *generations;
+        l.seen = view;
+        let tf = l.placed.transform();
+        let eye = view.map(|(e, size)| Eye { at: tf.world_to_local_point(e.map(|c| c as f32)), size: size / tf.scale.max(1e-6) });
         match (&l.carving, worker) {
             (None, w) => {
                 if let Some(w) = w {
@@ -1090,9 +1102,9 @@ impl ElementRuntime {
                 }
                 l.drawn_scene = l.local_scene.clone();
             }
-            (Some(c), None) => l.drawn_scene = carver.carve_at(&l.local_scene, c, l.level),
+            (Some(c), None) => l.drawn_scene = carver.carve_seen(&l.local_scene, c, l.level, eye),
             (Some(c), Some(w)) => {
-                w.ask(l.placed.id, l.generation, l.level, &l.local_scene, c);
+                w.ask(l.placed.id, l.generation, l.level, eye, &l.local_scene, c);
                 l.drawn_scene = meanwhile;
             }
         }
@@ -1179,8 +1191,8 @@ impl ElementRuntime {
             None => self.live.iter().find(|l| l.placed.id == placed.id).map_or_else(|| local_scene.clone(), |l| l.drawn_scene.clone()),
         };
         let level = self.view.map_or(0, |(eye, size)| level_for(&placed, &physics, eye, size, None));
-        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, physics, wasm, held: false, solid_proxy };
-        Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile);
+        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, held: false, solid_proxy };
+        Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile, self.view);
         let world_scene = transform_scene(&l.drawn_scene, tf);
         self.live.push(l);
         Ok(world_scene)
@@ -1202,7 +1214,7 @@ impl ElementRuntime {
         l.carving = carving;
         let meanwhile = l.drawn_scene.clone();
         let asked = self.worker.is_some() && l.carving.is_some();
-        Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, l, meanwhile);
+        Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, l, meanwhile, self.view);
         // Made in the background, it is shown when done (`finished_carvings`).
         if asked {
             return None;
@@ -1295,7 +1307,7 @@ impl ElementRuntime {
             l.solid_proxy = false;
             if l.carving.take().is_some() {
                 let meanwhile = l.local_scene.clone();
-                Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, l, meanwhile);
+                Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, l, meanwhile, self.view);
             }
         }
         let tf = l.placed.transform();

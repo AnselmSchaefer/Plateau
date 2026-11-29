@@ -22,6 +22,11 @@
 //! - **Made once.** The grid is made in bricks of `BRICK` cells, each kept by the edits that reach
 //!   it, so another stroke makes again only the bricks it reaches; and the whole carved mesh is kept
 //!   by all its edits, so moving or dropping a carved piece makes nothing again.
+//! - **Finest where it is seen from.** Seen from an eye (`carve_seen`), each brick is drawn at the
+//!   level its own distance from the eye asks (`level_at`): a coarser brick is eight finer ones'
+//!   space at twice the cell. Within the budget (`MAX_CARVED_TRIANGLES`) the rings about the eye
+//!   narrow first, then every brick goes a level coarser. Where bricks of two levels meet, skirts
+//!   hung into the solid close the seam (`skirt`).
 //!
 //! The SDF is unchanged: what the carved mesh draws is the surface physics stands on.
 
@@ -55,7 +60,7 @@ const CELLS_PER_FEATURE: f32 = 6.0;
 const CELLS_PER_STAMP: f32 = 40.0;
 /// The grid is never finer than the element's longest side over this, nor coarser than it over
 /// `COARSEST_ALONG`.
-const FINEST_ALONG: f32 = 1024.0;
+const FINEST_ALONG: f32 = 16384.0;
 const COARSEST_ALONG: f32 = 24.0;
 /// A coarser level of detail (`Carver::carve_at`) is no coarser than this many cells along.
 const COARSEST_ALONG_FAR: f32 = 6.0;
@@ -74,7 +79,7 @@ const MAX_CACHED_BRICKS: usize = 8192;
 /// At most this many remade triangles for one element (the rest of a too-large carve is not drawn).
 const MAX_PATCH_TRIS: usize = 600_000;
 /// Changes whenever what is made changes, so nothing kept from before is reused.
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 
 const CUBE: [[i32; 3]; 8] = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
 const CUBE_EDGES: [(usize, usize); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
@@ -128,6 +133,10 @@ pub struct Carver {
     bricks: HashMap<u64, Arc<Vec<Tri>>>,
     /// Bricks made (not found kept), ever: what a carving cost.
     made: usize,
+    /// How many steps coarser each source (`Carving::source`) was last drawn for the budget: the
+    /// next carving of it starts there, not at the finest, so the bricks of a level it would only
+    /// throw away are not made at every stroke.
+    coarser: HashMap<u64, u32>,
 }
 
 impl Carver {
@@ -151,16 +160,19 @@ impl Carver {
     /// the finest), or coarser if that would draw more than `MAX_CARVED_TRIANGLES`
     /// (`WORLD_PLAN.md`, phase J: a carved element is drawn in a budget, and coarser far away).
     pub fn carve_at(&mut self, scene: &Scene, carving: &Carving, level: u32) -> Scene {
+        self.carve_seen(scene, carving, level, None)
+    }
+
+    /// `carve_at`, each brick no finer than `level` and, seen from `eye`, as fine as its own
+    /// distance from the eye asks (`level_at`): about a viewer the carve is drawn at its finest,
+    /// further off coarser, so a long dig is drawn finely where it is seen from within the budget.
+    /// Where bricks of two levels meet, skirts hide the seam (`brick`).
+    pub fn carve_seen(&mut self, scene: &Scene, carving: &Carving, level: u32, eye: Option<Eye>) -> Scene {
         let _span = tracing::info_span!("carve", edits = carving.edits.len(), level).entered();
         if !scene.instances.iter().any(|i| i.solid) {
             return scene.clone();
         }
-        let mut level = level.min(MAX_LEVEL);
-        let mut solid = self.solid_mesh(scene, carving, level);
-        while solid.indices.len() / 3 > MAX_CARVED_TRIANGLES && level < MAX_LEVEL {
-            level += 1;
-            solid = self.solid_mesh(scene, carving, level);
-        }
+        let solid = self.solid_mesh(scene, carving, level.min(MAX_LEVEL), eye);
         let mut out = Scene {
             meshes: scene.meshes.clone(),
             instances: scene.instances.iter().filter(|i| !i.solid).copied().collect(),
@@ -180,51 +192,111 @@ impl Carver {
         out
     }
 
-    /// The solid triangles of `scene`, carved.
-    fn solid_mesh(&mut self, scene: &Scene, carving: &Carving, level: u32) -> Arc<MeshData> {
-        let mut key = DefaultHasher::new();
-        (VERSION, carving.source, level).hash(&mut key);
-        for c in &carving.clips {
-            c.key_bits().hash(&mut key);
-        }
-        for e in &carving.edits {
-            hash_edit(e, &mut key);
-        }
-        let key = key.finish();
-        if let Some(m) = self.solids.get(&key) {
-            return m.clone();
-        }
+    /// The solid triangles of `scene`, carved: each brick at the level `base` and the eye ask, a
+    /// step coarser (`Wanted`) while that draws more than the budget.
+    fn solid_mesh(&mut self, scene: &Scene, carving: &Carving, base: u32, eye: Option<Eye>) -> Arc<MeshData> {
         let tris = solid_tris(scene);
-        let mesh = if carving.edits.is_empty() {
-            to_mesh(&tris)
-        } else {
-            let h = cell_size(&carving.edits, &carving.sdf, level);
-            let reach: Vec<Reach> = carving.edits.iter().map(|&e| Reach::new(e)).collect();
-            let mut out = Vec::with_capacity(tris.len() * 3);
+        if carving.edits.is_empty() {
+            let mut key = DefaultHasher::new();
+            (VERSION, carving.source, "uncarved").hash(&mut key);
+            for c in &carving.clips {
+                c.key_bits().hash(&mut key);
+            }
+            let key = key.finish();
+            if let Some(m) = self.solids.get(&key) {
+                return m.clone();
+            }
+            return self.keep_solid(key, to_mesh(&tris));
+        }
+        let grid = Grid::new(&carving.edits, &carving.sdf);
+        let reach: Vec<Reach> = carving.edits.iter().map(|&e| Reach::new(e)).collect();
+        let field = Field { sdf: &carving.sdf, clips: &carving.clips, edits: &carving.edits };
+        let remembered = self.coarser.get(&carving.source).copied().unwrap_or(0);
+        let mut coarser = remembered;
+        loop {
+            let wanted = Wanted { grid, base, coarser, eye };
+            let bricks = {
+                let _span = tracing::info_span!("carve_find_bricks").entered();
+                let mut bricks = Vec::new();
+                if let Some((lo, size)) = root(&reach, grid.h(grid.most)) {
+                    collect_bricks(&field, &reach, &wanted, lo, size, &mut bricks);
+                }
+                bricks
+            };
+            let mut key = DefaultHasher::new();
+            (VERSION, carving.source, base, coarser, &bricks).hash(&mut key);
+            for c in &carving.clips {
+                c.key_bits().hash(&mut key);
+            }
+            for e in &carving.edits {
+                hash_edit(e, &mut key);
+            }
+            let key = key.finish();
+            if let Some(m) = self.solids.get(&key) {
+                return m.clone();
+            }
+            // Nothing coarser to draw it at: at the coarsest about the eye, and (seen from one) the
+            // rings about it as narrow as they go.
+            let last = wanted.level(0.0) >= grid.most && (eye.is_none() || coarser >= RING_SHRINKS);
+            let at: std::collections::HashSet<(u32, [i32; 3])> = bricks.iter().copied().collect();
+            // The level of the brick holding `p`, if one is drawn there.
+            let level_at_point = |p: [f32; 3]| -> Option<u32> {
+                (0..=grid.most).find(|&level| {
+                    let h = grid.h(level);
+                    at.contains(&(level, p.map(|c| ((c / h).floor() as i32).div_euclid(BRICK) * BRICK)))
+                })
+            };
+            let mut out = Vec::new();
+            {
+                let _span = tracing::info_span!("carve_bricks", n = bricks.len()).entered();
+                for &(level, lo) in &bricks {
+                    let h = grid.h(level);
+                    // The faces it meets a brick of another level across, asked at the middles of
+                    // their quarters just beyond them.
+                    let faces: [bool; 6] = std::array::from_fn(|f| {
+                        let (axis, high) = (f / 2, f % 2 == 1);
+                        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                        [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].iter().any(|&(a, b)| {
+                            let mut p = [0.0f32; 3];
+                            p[axis] = if high { (lo[axis] + BRICK) as f32 * h + 0.25 * h } else { lo[axis] as f32 * h - 0.25 * h };
+                            p[u] = (lo[u] as f32 + a * BRICK as f32) * h;
+                            p[v] = (lo[v] as f32 + b * BRICK as f32) * h;
+                            level_at_point(p).is_some_and(|l| l != level)
+                        })
+                    });
+                    let made = self.brick(carving, &field, &reach, h, lo, faces);
+                    out.extend(made.iter().copied());
+                    if out.len() > MAX_PATCH_TRIS {
+                        break;
+                    }
+                }
+            }
+            // Past the budget with the remade surface alone: coarser, before keeping anything.
+            if out.len() > MAX_CARVED_TRIANGLES && !last {
+                coarser += 1;
+                continue;
+            }
             {
                 let _span = tracing::info_span!("carve_keep").entered();
+                // Where no brick is drawn (no remade surface), the level about the eye: what is
+                // kept there does not hang on where the eye is, which the key does not hold.
+                let h_at = |p: [f32; 3]| -> f32 { grid.h(level_at_point(p).unwrap_or_else(|| wanted.level(0.0))) };
                 for &t in &tris {
-                    keep_outside(t, &reach, h, 0, &mut out);
+                    keep_outside(t, &reach, &h_at, 0, &mut out);
                 }
             }
-            let field = Field { sdf: &carving.sdf, clips: &carving.clips, edits: &carving.edits };
-            let mut bricks = Vec::new();
-            if let Some((lo, size)) = root(&reach, h) {
-                let _span = tracing::info_span!("carve_find_bricks").entered();
-                collect_bricks(&field, &reach, h, lo, size, &mut bricks);
+            if out.len() > MAX_CARVED_TRIANGLES && !last {
+                coarser += 1;
+                continue;
             }
-            let _span = tracing::info_span!("carve_bricks", n = bricks.len()).entered();
-            let mut patch = 0usize;
-            for b in bricks {
-                let made = self.brick(carving, &field, &reach, h, b);
-                patch += made.len();
-                if patch > MAX_PATCH_TRIS {
-                    break;
-                }
-                out.extend(made.iter().copied());
-            }
-            to_mesh(&out)
-        };
+            // Well within the budget: the next carving tries a step finer.
+            let next = if coarser > 0 && out.len() * 3 < MAX_CARVED_TRIANGLES { coarser - 1 } else { coarser };
+            self.coarser.insert(carving.source, next);
+            return self.keep_solid(key, to_mesh(&out));
+        }
+    }
+
+    fn keep_solid(&mut self, key: u64, mesh: MeshData) -> Arc<MeshData> {
         let mesh = Arc::new(mesh);
         if self.solids.len() >= MAX_CACHED_SOLIDS {
             self.solids.clear();
@@ -234,12 +306,12 @@ impl Carver {
     }
 
     /// The remade surface in the brick at cell `lo`, kept by what reaches it.
-    fn brick(&mut self, carving: &Carving, field: &Field, reach: &[Reach], h: f32, lo: [i32; 3]) -> Arc<Vec<Tri>> {
+    fn brick(&mut self, carving: &Carving, field: &Field, reach: &[Reach], h: f32, lo: [i32; 3], faces: [bool; 6]) -> Arc<Vec<Tri>> {
         let pad = 8.0 * h;
         let blo = lo.map(|c| (c - 1) as f32 * h - pad);
         let bhi = lo.map(|c| (c + BRICK + 1) as f32 * h + pad);
         let mut key = DefaultHasher::new();
-        (VERSION, carving.source, h.to_bits(), lo).hash(&mut key);
+        (VERSION, carving.source, h.to_bits(), lo, faces).hash(&mut key);
         // What the brick is made of, and kept by: the edits that reach it (and its pad), in order.
         // Those beyond change no sign in it, nor any distance near its surface, so the brick is
         // asked of these alone: one stroke beside a much-carved element asks its few, not all.
@@ -268,7 +340,9 @@ impl Carver {
         let field = Field { sdf: field.sdf, clips: &clips, edits: &edits };
         let mut contour = Contour::new(&field, &near, h);
         contour.visit(lo, BRICK);
-        let made = Arc::new(contour.finish());
+        let mut made = contour.finish();
+        skirt(&mut made, &field, lo, h, faces);
+        let made = Arc::new(made);
         if self.bricks.len() >= MAX_CACHED_BRICKS {
             self.bricks.clear();
         }
@@ -395,19 +469,105 @@ fn root(reach: &[Reach], h: f32) -> Option<([i32; 3], i32)> {
     Some((lo, size))
 }
 
-fn collect_bricks(field: &Field, reach: &[Reach], h: f32, lo: [i32; 3], s: i32, out: &mut Vec<[i32; 3]>) {
-    if pruned(field, reach, h, lo, s) {
+/// The bricks (each its level and its lowest cell on that level's grid) that may hold remade
+/// surface in the block of `s` cells of the coarsest level from cell `lo`: each as coarse as
+/// `wanted` allows it, a brick of a level made of eight of the next finer where it asks finer.
+fn collect_bricks(field: &Field, reach: &[Reach], wanted: &Wanted, lo: [i32; 3], s: i32, out: &mut Vec<(u32, [i32; 3])>) {
+    let most = wanted.grid.most;
+    if pruned(field, reach, wanted.grid.h(most), lo, s) {
         return;
     }
     if s <= BRICK {
-        out.push(lo);
+        finer_bricks(field, reach, wanted, most, lo, out);
         return;
     }
     let half = s / 2;
     for k in 0..8 {
         let child = [0, 1, 2].map(|a| lo[a] + ((k >> a) & 1) * half);
-        collect_bricks(field, reach, h, child, half, out);
+        collect_bricks(field, reach, wanted, child, half, out);
     }
+}
+
+/// The brick at `level` from cell `lo` (not pruned), or the bricks of finer levels within it that
+/// `wanted` asks for.
+fn finer_bricks(field: &Field, reach: &[Reach], wanted: &Wanted, level: u32, lo: [i32; 3], out: &mut Vec<(u32, [i32; 3])>) {
+    let h = wanted.grid.h(level);
+    let box_lo = lo.map(|c| c as f32 * h);
+    let box_hi = lo.map(|c| (c + BRICK) as f32 * h);
+    if level == 0 || wanted.level_of_box(box_lo, box_hi) >= level {
+        out.push((level, lo));
+        return;
+    }
+    let finer = level - 1;
+    let fh = wanted.grid.h(finer);
+    for k in 0..8 {
+        let child = [0, 1, 2].map(|a| lo[a] * 2 + ((k >> a) & 1) * BRICK);
+        if !pruned(field, reach, fh, child, BRICK) {
+            finer_bricks(field, reach, wanted, finer, child, out);
+        }
+    }
+}
+
+/// Hangs a strip into the solid from every edge where the brick's surface ends at the `faces` it
+/// meets a brick of another level across (its outermost cells there; in the order low x, high x,
+/// low y, …), facing as the surface does: the other's surface lies a little apart, and the strip
+/// closes the gap (as `chunk::skirt` does between chunks).
+/// Each end hangs two cells deep, or to where the solid beneath it is deepest if that is nearer,
+/// so nothing hung from one face of a thin wall comes out of the other (`chunk::deepest`).
+fn skirt(tris: &mut Vec<Tri>, field: &Field, lo: [i32; 3], h: f32, faces: [bool; 6]) {
+    if !faces.contains(&true) {
+        return;
+    }
+    let key = |v: &Vertex| v.pos.map(f32::to_bits);
+    let mut edges: HashMap<([u32; 3], [u32; 3]), (usize, Vertex, Vertex)> = HashMap::new();
+    for t in tris.iter() {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (ka, kb) = (key(&a), key(&b));
+            let e = edges.entry(if ka < kb { (ka, kb) } else { (kb, ka) }).or_insert((0, a, b));
+            e.0 += 1;
+        }
+    }
+    let eps = 1e-3 * h;
+    let low = lo.map(|c| c as f32 * h + eps);
+    let high = lo.map(|c| (c + BRICK - 1) as f32 * h - eps);
+    let on_face = |a: &Vertex, b: &Vertex| {
+        (0..3).any(|k| (faces[2 * k] && a.pos[k] <= low[k] && b.pos[k] <= low[k]) || (faces[2 * k + 1] && a.pos[k] >= high[k] && b.pos[k] >= high[k]))
+    };
+    let mut hung: HashMap<[u32; 3], Vertex> = HashMap::new();
+    let mut lowered = |v: Vertex| -> Vertex {
+        *hung.entry(key(&v)).or_insert_with(|| {
+            let depth = deepest(field, v.pos, v.normal, 2.0 * h);
+            Vertex { pos: [0, 1, 2].map(|k| v.pos[k] - v.normal[k] * depth), ..v }
+        })
+    };
+    let mut open: Vec<(Vertex, Vertex)> = edges.into_values().filter(|(n, a, b)| *n == 1 && on_face(a, b)).map(|(_, a, b)| (a, b)).collect();
+    open.sort_by(|x, y| (key(&x.0), key(&x.1)).cmp(&(key(&y.0), key(&y.1))));
+    for (a, b) in open {
+        let (a2, b2) = (lowered(a), lowered(b));
+        if a2.pos == a.pos && b2.pos == b.pos {
+            continue;
+        }
+        tris.push([b, a, a2]);
+        tris.push([b, a2, b2]);
+    }
+}
+
+/// How deep below `p` along `-n` the solid is deepest, no deeper than `most`, asked a sixth of it at
+/// a time until the line leaves the solid.
+fn deepest(field: &Field, p: [f32; 3], n: [f32; 3], most: f32) -> f32 {
+    const STEPS: usize = 6;
+    let (mut best, mut lowest) = (0.0, f32::INFINITY);
+    for k in 1..=STEPS {
+        let t = most * k as f32 / STEPS as f32;
+        let d = field.value([0, 1, 2].map(|a| p[a] - n[a] * t));
+        if d >= 0.0 {
+            break;
+        }
+        if d < lowest {
+            (best, lowest) = (t, d);
+        }
+    }
+    best
 }
 
 /// Dual contouring of one brick (with what it asks of the cells about it).
@@ -656,9 +816,14 @@ impl<'a> Contour<'a> {
 /// its middle is wholly on one side of a reach's edge when `g` at the middle is further than `rad`
 /// from `keep`; nor does a reach cross a triangle beyond its bounding ball. Dividing every triangle near an edit down to a cell, as before, made a few dozen
 /// plank triangles of a carved and cut bridge into 1.2 million (played by hand, 2026-11-28).
-fn keep_outside(t: Tri, reach: &[Reach], h: f32, depth: u32, out: &mut Vec<Tri>) {
-    let keep = KEEP * h;
+fn keep_outside(t: Tri, reach: &[Reach], h_at: &dyn Fn([f32; 3]) -> f32, depth: u32, out: &mut Vec<Tri>) {
     let mid = [0, 1, 2].map(|a| (t[0].pos[a] + t[1].pos[a] + t[2].pos[a]) / 3.0);
+    let h = h_at(mid);
+    let keep = KEEP * h;
+    // Only the reaches whose bounds come within `keep` of the triangle's can cut it.
+    let (tlo, thi) = ([0, 1, 2].map(|a| t[0].pos[a].min(t[1].pos[a]).min(t[2].pos[a]) - keep), [0, 1, 2].map(|a| t[0].pos[a].max(t[1].pos[a]).max(t[2].pos[a]) + keep));
+    let near: Vec<Reach> = reach.iter().filter(|r| (0..3).all(|a| r.hi[a] >= tlo[a] && r.lo[a] <= thi[a])).copied().collect();
+    let reach = &near[..];
     let rad = t.iter().map(|v| dist2(v.pos, mid)).fold(0.0f32, f32::max).sqrt();
     let mut crossed = false;
     for r in reach {
@@ -690,7 +855,7 @@ fn keep_outside(t: Tri, reach: &[Reach], h: f32, depth: u32, out: &mut Vec<Tri>)
     let bc = lerp_vertex(t[1], t[2], 0.5);
     let ca = lerp_vertex(t[2], t[0], 0.5);
     for child in [[t[0], ab, ca], [ab, t[1], bc], [ca, bc, t[2]], [ab, bc, ca]] {
-        keep_outside(child, reach, h, depth + 1, out);
+        keep_outside(child, reach, h_at, depth + 1, out);
     }
 }
 
@@ -718,39 +883,113 @@ fn clip_keep(t: Tri, s: [f32; 3], out: &mut Vec<Tri>) {
     }
 }
 
-/// The grid's cell: a sixth of the smallest edit, but no finer than its maker's size allows
-/// (`CELLS_PER_STAMP` to their height), a power of two (in the element's units), within what the
-/// element's size allows.
-///
-/// Bound to the maker's size, the grid stays the same while one size carves: a small stroke among
-/// a person's strokes used to make the whole grid finer, and every brick was made again (a third
-/// of a second to three seconds a stroke, played by hand 2026-11-28).
-fn cell_size(edits: &[Edit], sdf: &MeshSdf, level: u32) -> f32 {
-    let mut h = f32::INFINITY;
-    for e in edits {
-        let feature = match e.shape {
-            Shape::Sphere { radius } => radius,
-            Shape::Box { half, .. } => half[0].min(half[1]).min(half[2]),
-            Shape::Cylinder { radius, half_height, .. } => radius.min(half_height),
-        };
-        // `stamp_size` is the maker's height, in the element's units as the edit is.
-        let finest = e.stamp_size / CELLS_PER_STAMP;
-        h = h.min((feature / CELLS_PER_FEATURE).max(finest));
-    }
-    let (lo, hi) = (sdf.lo(), sdf.hi());
-    let longest = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-3);
-    let h = h.clamp(longest / FINEST_ALONG, longest / COARSEST_ALONG).max(1e-4);
-    // The power of two at or below (a positive, normal float's exponent alone); a coarser level
-    // doubles it each time, to no coarser than its longest side over `COARSEST_ALONG_FAR`.
-    let h = f32::from_bits(h.to_bits() & 0x7f80_0000);
-    let mut out = h;
-    for _ in 0..level {
-        if out * 2.0 > longest / COARSEST_ALONG_FAR {
-            break;
+/// The grids a carving is remade on: the finest cell `fine`, and how many times it may be doubled
+/// (`most`, up to `MAX_LEVEL`) for a coarser level.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    fine: f32,
+    most: u32,
+}
+
+impl Grid {
+    /// The finest cell: a sixth of the smallest edit, but no finer than its maker's size allows
+    /// (`CELLS_PER_STAMP` to their height), a power of two (in the element's units), within what
+    /// the element's size allows. Each level doubles it, to no coarser than its longest side over
+    /// `COARSEST_ALONG_FAR`.
+    ///
+    /// Bound to the maker's size, the grid stays the same while one size carves: a small stroke
+    /// among a person's strokes used to make the whole grid finer, and every brick was made again
+    /// (a third of a second to three seconds a stroke, played by hand 2026-11-28).
+    fn new(edits: &[Edit], sdf: &MeshSdf) -> Grid {
+        let mut h = f32::INFINITY;
+        for e in edits {
+            let feature = match e.shape {
+                Shape::Sphere { radius } => radius,
+                Shape::Box { half, .. } => half[0].min(half[1]).min(half[2]),
+                Shape::Cylinder { radius, half_height, .. } => radius.min(half_height),
+            };
+            // `stamp_size` is the maker's height, in the element's units as the edit is.
+            let finest = e.stamp_size / CELLS_PER_STAMP;
+            h = h.min((feature / CELLS_PER_FEATURE).max(finest));
         }
-        out *= 2.0;
+        let (lo, hi) = (sdf.lo(), sdf.hi());
+        let longest = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-3);
+        let h = h.clamp(longest / FINEST_ALONG, longest / COARSEST_ALONG).max(1e-4);
+        // The power of two at or below (a positive, normal float's exponent alone).
+        let fine = f32::from_bits(h.to_bits() & 0x7f80_0000);
+        let mut most = 0;
+        while most < MAX_LEVEL && fine * 2f32.powi(most as i32 + 1) <= longest / COARSEST_ALONG_FAR {
+            most += 1;
+        }
+        Grid { fine, most }
     }
-    out
+
+    /// The cell of `level` (no coarser than the coarsest).
+    fn h(&self, level: u32) -> f32 {
+        self.fine * 2f32.powi(level.min(self.most) as i32)
+    }
+}
+
+/// Where a carved element is seen from, in its own frame and units: the viewer's eyes, and how tall
+/// they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    pub at: [f32; 3],
+    pub size: f32,
+}
+
+/// Viewer heights from the eye within which a brick of a carving is drawn at its finest; each
+/// doubling of that is a level coarser (`MAX_LEVEL` at most). Half what the whole element is drawn
+/// finest within (`compose`'s `FINEST_WITHIN`): a tiny's long dig, all within eight of their heights,
+/// drew more than the budget at its finest and went a level coarser all over (played by hand,
+/// 2026-11-29).
+pub const BRICK_FINEST_WITHIN: f32 = 4.0;
+
+/// The level of detail asked of a brick `heights` viewer heights from the eye (`BRICK_FINEST_WITHIN`).
+pub fn level_at(heights: f32) -> u32 {
+    let mut level = 0;
+    while level < MAX_LEVEL && heights > BRICK_FINEST_WITHIN * 2f32.powi(level as i32) {
+        level += 1;
+    }
+    level
+}
+
+/// How many times the budget halves the distances from the eye a carving is drawn finest within
+/// (`Wanted::level`) before it makes every brick a level coarser.
+const RING_SHRINKS: u32 = 2;
+
+/// The level each place is asked to be drawn at: no finer than `base`, nor than the eye asks of
+/// it, `coarser` steps coarser for the budget: seen from an eye, first the rings about it
+/// narrower (up to `RING_SHRINKS` halvings: what is about the eye stays finest), then every brick
+/// a level coarser.
+#[derive(Clone, Copy)]
+struct Wanted {
+    grid: Grid,
+    base: u32,
+    coarser: u32,
+    eye: Option<Eye>,
+}
+
+impl Wanted {
+    /// The level asked at `heights` viewer heights from the eye.
+    fn level(&self, heights: f32) -> u32 {
+        let (seen, shift) = match self.eye {
+            Some(_) => (level_at(heights * 2f32.powi(self.coarser.min(RING_SHRINKS) as i32)), self.coarser.saturating_sub(RING_SHRINKS)),
+            None => (0, self.coarser),
+        };
+        (self.base.max(seen) + shift).min(self.grid.most)
+    }
+
+    fn level_of_box(&self, lo: [f32; 3], hi: [f32; 3]) -> u32 {
+        match self.eye {
+            Some(e) => {
+                let d = len3([0, 1, 2].map(|a| (lo[a] - e.at[a]).max(e.at[a] - hi[a]).max(0.0)));
+                self.level(d / e.size.max(1e-6))
+            }
+            None => self.level(0.0),
+        }
+    }
+
 }
 
 /// Every solid triangle of `scene`, in its frame.

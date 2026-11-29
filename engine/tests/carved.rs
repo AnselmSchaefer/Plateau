@@ -431,3 +431,149 @@ fn a_carved_element_is_drawn_in_its_budget_and_coarser_far_away() {
     world.set_view(at(3.0), 0.017);
     assert_eq!(world.runtime.level_of(tree), Some(MAX_LEVEL));
 }
+
+/// Where a ray from `from` toward the trunk (west), at height `y` and depth `z`, first meets the
+/// surface of `f`: stepped by the distance, which is never too long, so nothing thin is passed over.
+fn east_hit(f: &dyn Fn([f32; 3]) -> f32, from: f32, y: f32, z: f32) -> Option<f32> {
+    let mut x = from;
+    for _ in 0..2000 {
+        let d = f([x, y, z]);
+        if d < 2e-5 {
+            return Some(x);
+        }
+        x -= d.max(2e-5);
+        if x < from - 1.0 {
+            return None;
+        }
+    }
+    None
+}
+
+/// A tiny's long dig (WORLD_PLAN.md, phase J; played by hand 2026-11-29): drawn at one grid all
+/// over, it passed the budget and went a level coarser everywhere, its pits four cells across
+/// where the tiny stood. Seen from an eye, it is drawn finest about the eye and coarser off, within
+/// the budget, with no crack where bricks of two levels meet.
+#[test]
+fn a_long_dig_is_drawn_finest_about_the_eye_within_the_budget() {
+    use plateau_engine::carved::{Eye, MAX_CARVED_TRIANGLES};
+    const TINY: f32 = 0.017;
+    let mut catalog = ElementCatalog::new(repo_root(), Limits::default());
+    let scene = tree_scene(&mut catalog);
+    let sdf = catalog.get_or_build_mesh_sdf(TREE, 7, &[], &[]).unwrap().unwrap();
+    let bare = |p: [f32; 3]| sdf.sample(p, f32::INFINITY).unwrap().distance;
+    // Pits 2.5 cm wide, 2 cm apart, over 24 cm of bark a metre up, each centred on the bark.
+    let r = 0.0125;
+    let east = bark_east(&sdf, 1.0);
+    let mut edits = Vec::new();
+    for i in 0..12 {
+        for j in 0..12 {
+            let (y, z) = (0.89 + 0.02 * i as f32, -0.11 + 0.02 * j as f32);
+            let x = east_hit(&bare, east + 0.1, y, z).unwrap();
+            edits.push(Edit::carve(Shape::Sphere { radius: r }, [x, y, z], 0.001, None, TINY));
+        }
+    }
+    let carving = Carving { source: Carving::source_of(TREE, 7, &[]), sdf: sdf.clone(), clips: Vec::new(), edits: edits.clone() };
+    // The tiny stands at one corner of the dig, looking at it.
+    let first = edits[0].center;
+    let eye = [first[0] + 0.02, first[1], first[2]];
+    let mut carver = Carver::new();
+    let carved = carver.carve_seen(&scene, &carving, 0, Some(Eye { at: eye, size: TINY }));
+    let mesh = solid_mesh(&carved);
+    let drawn = tris(mesh);
+    println!("{} triangles drawn", drawn.len());
+    assert!(drawn.len() <= MAX_CARVED_TRIANGLES, "drawn within the budget: {}", drawn.len());
+
+    // The remade surface's triangles: about the eye a cell (2 mm) or so across, far off coarser.
+    let fine = 2f32.powi(-9);
+    let dist = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+    let longest = |t: &[[f32; 3]; 3]| dist(t[0], t[1]).max(dist(t[1], t[2])).max(dist(t[2], t[0]));
+    // On a pit's wall: every corner on some pit's sphere, inside the bark.
+    let carved_at = |t: &[[f32; 3]; 3]| t.iter().all(|&p| bare(p) < -0.002 && edits.iter().any(|e| e.distance(p).abs() < 0.001));
+    let mid = |t: &[[f32; 3]; 3]| [0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
+    let (mut near, mut far) = (0.0f32, 0.0f32);
+    for t in drawn.iter().filter(|t| carved_at(t)) {
+        let heights = dist(mid(t), eye) / TINY;
+        if heights < 2.0 {
+            near = near.max(longest(t));
+        } else if heights > 16.0 {
+            far = far.max(longest(t));
+        }
+    }
+    println!("longest edge carved near the eye {near}, far off {far} (a fine cell {fine})");
+    assert!(near > 0.0 && near <= 3.0 * fine, "about the eye, drawn at the finest: edges up to {near}");
+    assert!(far > 3.0 * fine, "far off, coarser: edges up to {far}");
+
+    // No crack: a ray from the east meets the drawn surface where it meets the carved one, all over
+    // the dig and across every line between levels. The drawn triangles are binned by where they
+    // lie across the ray (y, z), a centimetre a bin.
+    let carved_field = |p: [f32; 3]| field(&sdf, &edits, p);
+    let bin = |y: f32, z: f32| ((y / 0.01).floor() as i32, (z / 0.01).floor() as i32);
+    let mut bins: std::collections::HashMap<(i32, i32), Vec<[[f32; 3]; 3]>> = Default::default();
+    for t in &drawn {
+        let (lo, hi) = (bin(t[0][1].min(t[1][1]).min(t[2][1]), t[0][2].min(t[1][2]).min(t[2][2])), bin(t[0][1].max(t[1][1]).max(t[2][1]), t[0][2].max(t[1][2]).max(t[2][2])));
+        for by in lo.0..=hi.0 {
+            for bz in lo.1..=hi.1 {
+                bins.entry((by, bz)).or_default().push(*t);
+            }
+        }
+    }
+    // The nearest drawn triangle along the ray from the east at (y, z), by its x.
+    let drawn_hit = |y: f32, z: f32| -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for t in bins.get(&bin(y, z))? {
+            // Barycentric in (y, z): the ray is along x.
+            let (a, b, c) = (t[0], t[1], t[2]);
+            let det = (b[1] - a[1]) * (c[2] - a[2]) - (c[1] - a[1]) * (b[2] - a[2]);
+            if det.abs() < 1e-14 {
+                continue;
+            }
+            let u = ((y - a[1]) * (c[2] - a[2]) - (c[1] - a[1]) * (z - a[2])) / det;
+            let v = ((b[1] - a[1]) * (z - a[2]) - (y - a[1]) * (b[2] - a[2])) / det;
+            if u < -1e-5 || v < -1e-5 || u + v > 1.0 + 1e-5 {
+                continue;
+            }
+            let x = a[0] + u * (b[0] - a[0]) + v * (c[0] - a[0]);
+            best = Some(best.map_or(x, |m: f32| m.max(x)));
+        }
+        best
+    };
+    let mut asked = 0;
+    for i in 0..60 {
+        for j in 0..60 {
+            let (y, z) = (0.885 + 0.23 * i as f32 / 59.0, -0.115 + 0.23 * j as f32 / 59.0);
+            if east_hit(&carved_field, east + 0.1, y, z).is_none() {
+                continue;
+            }
+            asked += 1;
+            // Where it meets the drawn surface is on the carved one (measured across it, not along
+            // the ray, which may graze a pit's wall); through a crack it would go on deep inside.
+            let got = drawn_hit(y, z).map(|x| carved_field([x, y, z]));
+            assert!(got.is_some_and(|d| d.abs() < 0.004), "a crack at ({y}, {z}): the drawn surface met {got:?} from the carved one");
+        }
+    }
+    assert!(asked > 3000, "enough of the dig was asked ({asked})");
+    // And densely across every face a brick may have there (bricks are 16 cells, of 2, 4, 8 and
+    // 16 mm: their faces lie on multiples of 3.125 cm), where a seam between two levels would be.
+    let mut across = 0;
+    for axis in 0..2 {
+        let (lo, hi) = if axis == 0 { (0.885f32, 1.115f32) } else { (-0.115f32, 0.115f32) };
+        let mut face = (lo / 0.03125).ceil() * 0.03125;
+        while face < hi {
+            for k in -6..=6 {
+                for m in 0..24 {
+                    let along = lo + (hi - lo) * m as f32 / 23.0;
+                    let at = face + 0.0003 * k as f32;
+                    let (y, z) = if axis == 0 { (at, along) } else { (along, at) };
+                    if east_hit(&carved_field, east + 0.1, y, z).is_none() {
+                        continue;
+                    }
+                    across += 1;
+                    let got = drawn_hit(y, z).map(|x| carved_field([x, y, z]));
+                    assert!(got.is_some_and(|d| d.abs() < 0.004), "a crack across a brick's face at ({y}, {z}): the drawn surface met {got:?} from the carved one");
+                }
+            }
+            face += 0.03125;
+        }
+    }
+    assert!(across > 2000, "enough of the faces were asked ({across})");
+}
