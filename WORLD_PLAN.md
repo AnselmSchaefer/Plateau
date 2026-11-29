@@ -46,10 +46,10 @@ D groundwork ─► E World::apply + log ─► F world graph ─► G support &
                     ├─► H materials & tools (masked carve finished in J)
                     └─► J brick cache & performance (uses E's tracing spans)
 
-The end goal (after J):
-L characters players make ─► M seats, controls, what a character works ─► N physics from parts
-                                        ▲
-                     O relations players define (M's seats and controls are kinds of it)
+The end goal (after J), on one way things move:
+P one way things move ─► L characters players make ─► M seats, controls, what a character works ─► N physics from parts
+                                                                  ▲
+                                   O relations players define (M's seats and controls are kinds of it)
 ```
 
 D and E come first and block everything else. After E, H and J can run alongside F and G. K starts
@@ -62,6 +62,10 @@ Physics has clear rules (a car cannot fly or swim, a boat cannot drive, wheels m
 car, a car cannot pass through rock but a plane passes through a cloud), and most of them come from
 parts put together, not from what a thing is called. L comes first; M needs L's characters; N
 needs M's controls; O can start once F's graph is saved, and M's seats and controls are its kinds.
+
+P comes before them all (added 2026-11-29, from a session played by hand): things already move in
+five ways, each checking solids and carrying riders its own way or not at all, and the end goal is
+things meeting one another. L to O build on P's one move instead of each inventing its own.
 
 ---
 
@@ -1101,6 +1105,58 @@ many worlds (no need yet).
 
 ---
 
+### P. One way things move (one week; before L)
+
+Played by hand 2026-11-29 on `pond-sketched`: a person stood on the raft and pressed `F`; the raft
+glided off to the other end of the pond, the person stayed where they were and fell into the water;
+the raft came to rest 5 cm inside the stone of the mossy rock's shelf. Investigated:
+
+- The raft is the area's own solid scene object (`made/pond-sketched/area.rs:249`); `F` starts it,
+  and the area's `tick` sends a `SetTransform` each frame along a straight line (`area.rs:350`). The
+  engine puts it where it is told (`scene.rs`, `apply_for`): against nothing, carrying nothing.
+  `Body::step` collides with where solids are, knowing nothing of the ground moving under it.
+- The motion is in `tick`, outside `World::apply`: `Action::Interact` only asks the rule book, the
+  script is called apart from it. Neither the log nor the save holds the raft's journey.
+- It is one of five ways things move, each with its own rules:
+
+| How it moves | Checked against | Carries what is on it |
+|---|---|---|
+| A script's `SetTransform` (areas and elements) | nothing | nothing |
+| A boat paddled (`Steer`, `physics::step_floating_move`) | water depth and one probe at the bow, the terrain alone | its pilot alone |
+| Falls and tips (`live/falls`) | the terrain and placed elements, not an area's own solids | nothing moves along; what rested on it falls after |
+| Set down (`Drop`, `lifted_clear`) | the terrain and SDF elements; scene meshes only roughly (1–6 cm overlap open) | — |
+| Bobbing (`animate`) | shown only | — |
+
+So "nothing enters a solid" and "what stands on a thing goes with it" hold in some paths and not
+others, and a script breaks both freely. `AGENTS.md` asks for `Command` verbs to be engine-clamped.
+
+- **One move** (`World::move_solid(what, to)`): every mover goes through it (a script's
+  `SetTransform` of a solid, `Steer`, a fall's step, a set-down). Swept from where it is toward
+  where it is asked, against the terrain, every element and every solid scene object (an area's
+  too), it stops at first contact: a script asks, the engine decides. The raft stops at the shelf.
+- **What rests on it goes with it**: a body standing on it (a contact as `standing_on_placed`, for
+  any solid, an area's objects too) and the elements resting on it (`rests_on`, followed through the
+  graph: a log on a boat), by the same move and turn, each swept in its turn. What is blocked is
+  left, and falls as anything does. `Steer`'s carrying of its pilot becomes this.
+- **A body in the way** is pushed if it may be (as `ApplyImpulse` is clamped), or the mover stops.
+- **Scripted motion on the world's clock**: a solid's motion that a script starts (`F` on the raft)
+  is stepped by the world at a fixed rate, deterministically, within a budget per frame as settling
+  is; started by a logged action and advanced by logged steps (as `Action::Settle` carries settling
+  over), so a session riding the raft replays bit for bit. Where a moved solid rests is saved.
+  Motion only shown (bobbing, swaying reeds) stays shown only.
+- **In the graph**: a body or element carried is `rests_on` the mover while it rides; the inspector
+  shows a ride as one history ("stood on the raft, carried 11 m, left at the shelf").
+- **Laws**, kept by every test world: nothing a move leaves is inside a solid (past a tolerance of
+  its size); a rider standing on a mover before a move stands on it after, unless blocked; a moved
+  solid's place replays.
+
+**Done when** `engine/tests/moves.rs`: the pond's raft, started with a person on it, carries them
+across and stops at the rock's shelf with no part in the stone, the person still aboard; a log laid
+on a paddled boat goes with it and is left on the shore when the boat meets a stone too low to pass
+under; a falling piece meets an area's solid object (the raft) rather than passing through; a
+script asking a solid into a wall is stopped at the wall; the session played by hand
+(`tests/corpus/`) replays bit for bit, and the inspector tells the ride.
+
 ### L. Characters players make (two weeks)
 
 A character is made as an element is: a sandboxed `.wasm` module, by a player with Claude, and
@@ -1224,6 +1280,7 @@ replay, and an engine kind declared by a module is refused.
 | Determinism | Every `Delta`, fall and save the same on every machine, `-O` and `-O0` |
 | The log | Every action logged; a log replays to its save bit for bit; tracing changes no hash |
 | Following a change | Any object's history and any action's path shown by the inspector, from made data only |
+| Things meeting things | Nothing moved ends inside a solid; what stands on a mover goes with it (laws, P) |
 
 ## Risks
 
