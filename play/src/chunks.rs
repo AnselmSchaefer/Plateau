@@ -1,5 +1,5 @@
 //! The area's surface about the player, made off the frame (POC_PLAN.md, steps 2, 7, and 8):
-//! view-directed `6×4×6` rings shifted forward along the look direction, frustum-prioritized chunk
+//! `6×4×6` rings about the body (where one looks changes none of them), frustum-prioritized chunk
 //! streaming, complementary 4×4 Bayer dithered LOD cross-fades, and live targeted chunk
 //! invalidation for scale-stamped SDF edits & placed SDF `.wasm` elements with zero-flicker
 //! in-place mesh swaps.
@@ -41,6 +41,8 @@ struct Jobs {
     todo: Vec<Key>,
     making: HashMap<Key, u64>,
     composed: Arc<ComposedLog>,
+    /// The finest level of the viewer the chunks are shaded for (`chunk::make_for`).
+    shade: i32,
     stop: bool,
 }
 
@@ -52,6 +54,7 @@ struct Queue {
 struct Done {
     key: Key,
     revision: u64,
+    shade: i32,
     made: Result<Made, String>,
     took: Duration,
 }
@@ -86,6 +89,9 @@ pub struct Chunks {
     composed_rev: u64,
     tiles: Vec<[i32; 2]>,
     rings: rings::Rings,
+    /// The finest level of the viewer every chunk is shaded for: when it changes (the viewer grew
+    /// or shrank), the chunks are made again for it, each shown as it was until then.
+    shade: i32,
     wanted: HashSet<Key>,
     shown: HashSet<Key>,
     fading_in: HashMap<Key, f32>,
@@ -98,7 +104,7 @@ pub struct Chunks {
 impl Chunks {
     pub fn new(atlas: Arc<CompiledAtlas>, composed: Arc<ComposedLog>, materials: Materials) -> Chunks {
         let queue = Arc::new(Queue {
-            jobs: Mutex::new(Jobs { todo: Vec::new(), making: HashMap::new(), composed: drawn(&composed), stop: false }),
+            jobs: Mutex::new(Jobs { todo: Vec::new(), making: HashMap::new(), composed: drawn(&composed), shade: rings::COARSEST, stop: false }),
             more: Condvar::new(),
         });
         let (tell, done) = channel();
@@ -117,6 +123,7 @@ impl Chunks {
             stale_wait_frames: 0,
             composed_rev: 0,
             rings: rings::Rings::with_tiles(tiles.clone()),
+            shade: rings::COARSEST,
             tiles,
             wanted: HashSet::new(),
             shown: HashSet::new(),
@@ -167,6 +174,7 @@ impl Chunks {
     pub fn update(
         &mut self,
         eye: [f64; 3],
+        origin: [f64; 3],
         look: [f64; 3],
         size: f32,
         scale: f64,
@@ -177,6 +185,14 @@ impl Chunks {
         meshes: &mut Assets<Mesh>,
     ) {
         self.frame += 1;
+        let shade = rings::finest(size);
+        if shade != self.shade {
+            self.shade = shade;
+            self.queue.jobs.lock().unwrap().shade = shade;
+            for &key in self.known.keys() {
+                self.stale.insert(key, self.composed_rev);
+            }
+        }
         let order = |keys: &mut Vec<Key>, eye: [f64; 3]| {
             let score = |k: &Key| -> (u8, i32, f64) {
                 let m = k.middle();
@@ -198,13 +214,12 @@ impl Chunks {
                 sa.0.cmp(&sb.0).then(sa.1.cmp(&sb.1)).then(sa.2.total_cmp(&sb.2))
             });
         };
-        let look2 = [look[0], look[2]];
-        let mut wanted = self.rings.wanted_looking(eye, look2, size, open);
+        let mut wanted = self.rings.wanted_open(eye, size, open);
         order(&mut wanted, eye);
         self.wanted = wanted.iter().copied().collect();
         let mut later = Vec::new();
         for &(e, s, o) in ahead {
-            let mut keys: Vec<Key> = self.rings.clone().wanted_looking(e, look2, s, o).into_iter().filter(|k| !self.wanted.contains(k)).collect();
+            let mut keys: Vec<Key> = self.rings.clone().wanted_open(e, s, o).into_iter().filter(|k| !self.wanted.contains(k)).collect();
             order(&mut keys, e);
             later.extend(keys);
         }
@@ -254,6 +269,14 @@ impl Chunks {
             self.counts.total += done.took;
 
             if self.known.get(&done.key).is_some_and(|k| k.revision() > done.revision) {
+                continue;
+            }
+            // Shaded for a viewer of another size: made again; shown meanwhile only if nothing is.
+            if done.shade != self.shade {
+                self.stale.insert(done.key, self.composed_rev);
+                if !self.known.contains_key(&done.key) {
+                    ready_to_apply.push(done);
+                }
                 continue;
             }
             let was_stale = if let Some(&need) = self.stale.get(&done.key) {
@@ -307,9 +330,9 @@ impl Chunks {
                         let o = done.key.origin();
                         let tf = Transform {
                             translation: Vec3::new(
-                                ((o[0] - eye[0]) * scale) as f32,
-                                ((o[1] - eye[1]) * scale) as f32,
-                                ((o[2] - eye[2]) * scale) as f32,
+                                ((o[0] - origin[0]) * scale) as f32,
+                                ((o[1] - origin[1]) * scale) as f32,
+                                ((o[2] - origin[2]) * scale) as f32,
                             ),
                             scale: Vec3::splat(scale as f32),
                             ..default()
@@ -473,7 +496,7 @@ impl Drop for Chunks {
 fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas) {
     let mut composed: Option<Composed<Atlas<Wasm>, Arc<ComposedLog>>> = None;
     loop {
-        let (key, log) = {
+        let (key, log, shade) = {
             let mut jobs = queue.jobs.lock().unwrap();
             loop {
                 if jobs.stop {
@@ -482,7 +505,7 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas) {
                 if let Some(key) = jobs.todo.pop() {
                     let log = jobs.composed.clone();
                     jobs.making.insert(key, log.revision());
-                    break (key, log);
+                    break (key, log, jobs.shade);
                 }
                 jobs = queue.more.wait(jobs).unwrap();
             }
@@ -499,11 +522,11 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas) {
             }
             None => atlas.instantiate().map(|a| composed.insert(Composed::new(a, log))),
         }
-        .and_then(|c| chunk::make(c, key));
+        .and_then(|c| chunk::make_for(c, key, shade));
         if made.is_err() {
             composed = None;
         }
-        if tell.send(Done { key, revision, made: made.map_err(|e| format!("{e:#}")), took: started.elapsed() }).is_err() {
+        if tell.send(Done { key, revision, shade, made: made.map_err(|e| format!("{e:#}")), took: started.elapsed() }).is_err() {
             return;
         }
     }

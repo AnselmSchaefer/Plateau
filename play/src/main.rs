@@ -59,6 +59,9 @@ use surface::{Materials, SurfaceMaterial};
 const HZ: f32 = 120.0;
 /// A person's height: the world is drawn scaled so the player is always this tall.
 const DRAWN_AS: f32 = 1.7;
+/// Renderer units (a person's height is 1.7 of them) the eye goes from what the world is drawn
+/// about before it is drawn about the eye again (`Player::recentre`).
+const RECENTRE: f64 = 64.0;
 /// How far ahead, in seconds, the chunks where the player is going are made.
 const AHEAD: f32 = 0.75;
 /// Seen from behind: camera pivot & arm length in person-scaled renderer units.
@@ -221,6 +224,8 @@ fn main() {
             back: 0.0,
             lift: PIVOT,
             flags: tour.is_none() || behind,
+            origin: [0.0; 3],
+            origin_scale: 0.0,
         })
         .insert_resource(figure::Gait::default())
         .insert_non_send(Live(world))
@@ -292,11 +297,38 @@ struct Player {
     back: f32,
     lift: f32,
     flags: bool,
+    /// Where the world is drawn about (`recentre`): everything is placed at `(p - origin) × scale`
+    /// and the camera moves within it, so the world stands still under the sun's shadow maps.
+    origin: [f64; 3],
+    /// The scale `origin` was set for.
+    origin_scale: f64,
 }
 
 impl Player {
     fn say(&mut self, what: impl Into<String>) {
         self.said = Some((what.into(), Instant::now() + Duration::from_secs(3)));
+    }
+
+    /// Draws the world about the eye again once the eye has gone `RECENTRE` renderer units from
+    /// where it is drawn about, or the viewer's size changed. Drawn about the eye itself every
+    /// frame, the world slid under the shadow maps' texels as one walked, and every shadow's edge
+    /// crawled; Bevy keeps each cascade on whole texels, which holds only while the world stands
+    /// still in the renderer (played by hand, 2026-11-29).
+    fn recentre(&mut self) {
+        let eye = self.eye.unwrap_or(self.body.eye());
+        let scale = (DRAWN_AS / self.body.size) as f64;
+        let far = (0..3).map(|a| ((eye[a] - self.origin[a]) * scale).powi(2)).sum::<f64>().sqrt();
+        if scale != self.origin_scale || far > RECENTRE {
+            self.origin = eye;
+            self.origin_scale = scale;
+        }
+    }
+
+    /// Where the eye is in the renderer: from what the world is drawn about.
+    fn eye_drawn(&self) -> Vec3 {
+        let eye = self.eye.unwrap_or(self.body.eye());
+        let s = self.origin_scale;
+        Vec3::new(((eye[0] - self.origin[0]) * s) as f32, ((eye[1] - self.origin[1]) * s) as f32, ((eye[2] - self.origin[2]) * s) as f32)
     }
 
     fn looking(&self) -> Vec3 {
@@ -355,9 +387,13 @@ fn setup(
     carry::spawn_visuals(&mut commands, &mut meshes, &mut materials, surface_opaque);
     let sun = Vec3::new(0.48, 0.70, 0.53).normalize();
     commands.spawn((
-        // Biased more than Bevy's defaults, for the far cascades' wide texels: with them, walls far
-        // off shadowed themselves in blotches (played by hand, 2026-11-28).
-        DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, shadow_depth_bias: 0.04, shadow_normal_bias: 3.2, ..default() },
+        // Biased less than Bevy's defaults. The normal bias is in texels of each cascade (times √2),
+        // and at 3.2 it moved what was asked 15 cm off a wall 20 to 66 m away: past the 10 cm its
+        // coping stands out, whose shadow then showed only nearer than 20 m, the line moving with
+        // the camera (played by hand, 2026-11-29). It had been raised for blotches on far walls that
+        // were the chunks' own shading (`chunk::shade`), since fixed. Gaussian filtering keeps the
+        // edges soft and free of acne at this bias.
+        DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, shadow_depth_bias: 0.02, shadow_normal_bias: 1.0, ..default() },
         Transform::default().looking_to(-sun, Vec3::Y),
         CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 6.0, maximum_distance: 220.0, ..default() }.build(),
         Sun,
@@ -366,6 +402,13 @@ fn setup(
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection { fov: 75f32.to_radians(), near: 0.02, ..default() }),
         DistanceFog { color: SKY, falloff: FogFalloff::from_visibility(400.0), ..default() },
+        bevy::light::ShadowFilteringMethod::Gaussian,
+        // Contact shading, the same at every level of detail and, as the world is drawn at the
+        // viewer's size, at every size (the chunks' own shading reaches further, for hollows:
+        // `chunk::shade`). It needs MSAA off; FXAA smooths the edges instead.
+        bevy::pbr::ScreenSpaceAmbientOcclusion { quality_level: bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Low, ..default() },
+        Msaa::Off,
+        bevy::anti_alias::fxaa::Fxaa::default(),
         Transform::default(),
     ));
     let text = |size: f32| TextFont { font_size: bevy::text::FontSize::Px(size), ..default() };
@@ -1362,6 +1405,7 @@ fn frame(time: Res<Time>, mut player: ResMut<Player>, mut world: NonSendMut<Live
     };
     let target = room.clamp(0.0, want);
     player.back = if target < player.back { target } else { player.back + (target - player.back) * (1.0 - (-4.0 * time.delta_secs()).exp()) };
+    player.recentre();
 }
 
 /// Where the chunks are drawn, and whether: everything but the camera, sun, ghosts, carried item, and procedural scene.
@@ -1420,14 +1464,15 @@ fn draw(
     let here = open(eye, size);
     let ahead: Vec<_> = ahead.into_iter().map(|(e, s)| (e, s, open(e, s))).collect();
     let scale = (DRAWN_AS / size) as f64;
-    chunks.materials.sync_eye(&mut surface_materials, eye, scale);
-    chunks.update(eye, look_dir, size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
-    chunks.place(eye, scale, &mut transforms);
-    scene::sync(&mut commands, &mut visuals, &world.scene, eye, scale, &mut static_q, &mut dynamic_q, &mut light_q);
+    let origin = player.origin;
+    chunks.materials.sync_eye(&mut surface_materials, origin, scale);
+    chunks.update(eye, origin, look_dir, size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
+    chunks.place(origin, scale, &mut transforms);
+    scene::sync(&mut commands, &mut visuals, &world.scene, origin, scale, &mut static_q, &mut dynamic_q, &mut light_q);
     chunks.counts.longest = chunks.counts.longest.max(started.elapsed());
     if let Ok((mut camera, mut fog)) = camera.single_mut() {
         camera.rotation = look(player.body.yaw, player.pitch);
-        camera.translation = if player.third { Vec3::Y * player.lift - player.looking() * player.back } else { Vec3::ZERO };
+        camera.translation = player.eye_drawn() + if player.third { Vec3::Y * player.lift - player.looking() * player.back } else { Vec3::ZERO };
         fog.falloff = FogFalloff::from_visibility((200.0 + 60.0 * size) * DRAWN_AS / size);
     }
 }

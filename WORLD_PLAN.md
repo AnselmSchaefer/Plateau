@@ -732,6 +732,37 @@ covers param ranges.
 re-meshes its chunks in under 20 ms; 200 promoted trees cost no more per sample than 20 did; every
 law and hash still holds.
 
+#### What is seen stays put (from the session played by hand 2026-11-29)
+
+Standing still, the band under the garden wall's coping came and went; from afar a line showed on
+the bench. Four causes, each measured in the garden, and fixed:
+
+- **Where one looked chose the levels.** Each level's block was shifted 0.45 of its width along
+  the view: turning on the spot moved the lines between levels across the wall (25 cm and 50 cm
+  voxels, 14 times in a turn of 120° and back). The blocks are now about the body alone
+  (`Rings::wanted_open`; the view only orders what is made first).
+- **Each level shaded differently.** `chunk::shade` reached a share of each level's own viewer,
+  from the vertex; under the coping a person saw 0.84 on 3 cm voxels, 1.0 on 25 cm. Now one reach
+  for the viewer (`chunk::make_for`, 0.36 of their height, never under a voxel), from the surface
+  under each vertex; every level agrees within 0.07. `play` makes its chunks for the viewer's
+  level and makes them again, each shown meanwhile, when the viewer grows or shrinks. Contact
+  shading is the renderer's: screen-space ambient occlusion (low; MSAA off, FXAA on), the same at
+  every level and every size. Test: `every_level_a_viewer_sees_is_shaded_alike`.
+- **The sun's shadows were biased away.** Bevy's normal bias is in texels of each cascade; at 3.2
+  it moved what was asked 15 cm off a wall 20–66 m away, past the coping's 10 cm, so its shadow
+  showed only within 20 m. It had been raised for blotches that were the chunks' own shading.
+  Now 1.0, with Gaussian filtering; no acne in the tour's views.
+- **The world slid under the shadow maps.** Everything was drawn about the eye each frame, so
+  Bevy's whole-texel cascades could not hold edges still while walking. The world is now drawn
+  about an origin that moves only when the eye is 64 renderer units from it (`Player::recentre`),
+  and the camera moves within it.
+
+And skirts no longer come out of what is thinner than two voxels (the bench's line):
+`chunk::skirt` asks the area how deep the solid is beneath each end.
+
+Still seen, by design: detail finer than a level's voxel (the 15 cm coping on 25 cm voxels) is
+not drawn by that level; where the levels meet is now fixed while one stands or turns.
+
 #### Bounded cost under heavy play (from the session played by hand 2026-11-28)
 
 Players will carve, cut and pile things up all the time. **The rule: what an action costs follows

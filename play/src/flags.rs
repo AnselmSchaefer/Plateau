@@ -62,7 +62,8 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
 /// The flags placed about the eye the world is drawn from, facing the player; shown unless hidden.
 pub fn place(player: Res<Player>, mut flags: Query<(&Flag, &mut Transform, &mut Visibility)>) {
     let size = player.body.size;
-    let eye = player.eye.unwrap_or(player.body.eye());
+    // What the world is drawn about (`Player::recentre`).
+    let eye = player.origin;
     let scale = (DRAWN_AS / size) as f64;
     for (flag, mut t, mut visibility) in &mut flags {
         visibility.set_if_neq(if player.flags { Visibility::Visible } else { Visibility::Hidden });

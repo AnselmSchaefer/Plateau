@@ -242,8 +242,8 @@ fn stitched_atlas_keeps_sdf_laws_and_seamless_chunks_across_border() {
         (-11, [4096, 20, 768]), // tiny chunk right east of x = 64
     ] {
         let key = Key::new(level, at);
-        let coarse = chunk::make_with(&mut atlas, key, Making { coarse: true, skirts: false, shading: false }).unwrap();
-        let full = chunk::make_with(&mut atlas, key, Making { coarse: false, skirts: false, shading: false }).unwrap();
+        let coarse = chunk::make_with(&mut atlas, key, Making { coarse: true, skirts: false, shading: false, shade: None }).unwrap();
+        let full = chunk::make_with(&mut atlas, key, Making { coarse: false, skirts: false, shading: false, shade: None }).unwrap();
         assert_eq!(coarse.mesh, full.mesh, "coarse vs full mismatch at {key:?}");
     }
 

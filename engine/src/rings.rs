@@ -103,31 +103,25 @@ impl Rings {
     /// Every chunk a viewer with their eye at `eye`, `size` tall, sees, finest first, each level's
     /// block about the middle of their body: only chunks over the world's tiles.
     pub fn wanted(&mut self, eye: [f64; 3], size: f32) -> Vec<Key> {
-        self.wanted_looking(eye, [0.0, 0.0], size, COARSEST)
+        self.wanted_open(eye, size, COARSEST)
     }
 
-    /// The same, every level coarser than `open` asked for its viewer (`open`, `Key::capped`).
+    /// The same, every level coarser than `open` asked for its viewer (`open`, `Key::capped`):
+    /// each level is 6 chunks wide horizontally (3 parent chunks) and 4 chunks tall vertically.
+    ///
+    /// Where the viewer looks plays no part. The blocks used to be shifted forward along the view,
+    /// and turning on the spot moved the lines between levels across what was seen: the garden's
+    /// wall went from voxels of 25 cm to 50 cm and back 14 times in a turn of 120° and back, its
+    /// coping drawn as a shelf, a chamfer or not at all, and its shadow with it (played by hand,
+    /// 2026-11-29).
     pub fn wanted_open(&mut self, eye: [f64; 3], size: f32, open: i32) -> Vec<Key> {
-        self.wanted_looking(eye, [0.0, 0.0], size, open)
-    }
-
-    /// The same, shifted forward along the horizontal view direction `look` (unit `[x, z]` or
-    /// `[0, 0]` for symmetric): each level is 6 chunks wide horizontally (3 parent chunks) and 4
-    /// chunks tall vertically, placing fine detail ~4 chunks ahead of the camera.
-    pub fn wanted_looking(&mut self, eye: [f64; 3], look: [f64; 2], size: f32, open: i32) -> Vec<Key> {
         let finest = finest(size);
         let middle_of_body = [eye[0], eye[1] - MIDDLE * size as f64, eye[2]];
-        let look_len = (look[0] * look[0] + look[1] * look[1]).sqrt();
-        let dir = if look_len > 1e-6 { [look[0] / look_len, look[1] / look_len] } else { [0.0, 0.0] };
         let mut blocks = Vec::new();
         let mut outer: Option<[i32; 3]> = None;
         for level in (finest..=COARSEST).rev() {
             let between = 2.0 * 2f64.powi(level) * CELLS as f64;
-            let ideal = [
-                (middle_of_body[0] + dir[0] * 0.45 * between) / between - 1.5,
-                middle_of_body[1] / between,
-                (middle_of_body[2] + dir[1] * 0.45 * between) / between - 1.5,
-            ];
+            let ideal = [middle_of_body[0] / between - 1.5, middle_of_body[1] / between, middle_of_body[2] / between - 1.5];
             let mut at = match self.middles.get(&level) {
                 Some(&m) => [0, 1, 2].map(|a| if (ideal[a] - m[a] as f64).abs() > 0.5 + LAG { ideal[a].round() as i32 } else { m[a] }),
                 None => ideal.map(|c| c.round() as i32),

@@ -293,7 +293,8 @@ pub fn place_ghost(
         }
     }
     let player_size = player.body.size;
-    let eye = player.eye.unwrap_or(player.body.eye());
+    // What the world is drawn about (`Player::recentre`).
+    let eye = player.origin;
     let draw_scale = (crate::DRAWN_AS / player_size) as f64;
     if let Some(snap) = snapped {
         let stf = snap.transform;

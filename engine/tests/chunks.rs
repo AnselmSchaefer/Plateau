@@ -37,7 +37,7 @@ fn made(key: Key, making: Making) -> (Option<Mesh>, usize) {
 
 #[test]
 fn the_coarse_pass_makes_the_same_surface_asking_far_less() {
-    let plain = Making { coarse: false, skirts: false, shading: false };
+    let plain = Making { coarse: false, skirts: false, shading: false, shade: None };
     let (mut all, mut fewer, mut meshes) = (0, 0, 0);
     for key in chunks() {
         let (a, n) = made(key, plain);
@@ -268,7 +268,7 @@ fn blocks_lag_behind_a_walker_and_still_fill_the_space_once() {
             let look = [angle.cos(), angle.sin()];
             eye[0] = (eye[0] + look[0] * 0.35 * size as f64).clamp(1.0, WIDTH as f64 - 1.0);
             eye[2] = (eye[2] + look[1] * 0.35 * size as f64).clamp(1.0, WIDTH as f64 - 1.0);
-            let keys = rings.wanted_looking(eye, look, size, COARSEST);
+            let keys = rings.wanted(eye, size);
             fill_once(&keys, eye, size, rings.reach().unwrap(), 800);
         }
     }
@@ -449,4 +449,41 @@ fn a_rough_wall_grazing_a_level_boundary_has_no_holes() {
     let cleft_zs = [26.795, 26.800, 26.805];
     let open_rays = cast(&mut area, [37.03, 0.515, 26.80], &cleft_ys, &cleft_zs);
     assert_eq!(open_rays, cleft_ys.len() * cleft_zs.len(), "the cleft was plugged by the collar");
+}
+
+#[test]
+fn every_level_a_viewer_sees_is_shaded_alike() {
+    // The shading of a chunk's vertices was a share of each level's own viewer, asked from the
+    // vertex: under the garden wall's coping a person saw 0.84 on voxels of 3 cm and 1.0 on 25 cm,
+    // its face 1.0 and 0.65, and the band moved with the line between levels (played by hand,
+    // 2026-11-29). Shaded for one viewer, from the surface, every level agrees.
+    let person = plateau_engine::rings::finest(1.7);
+    let spots: [([f64; 3], [f32; 3]); 4] = [
+        ([53.7, 1.2, 30.0], [-1.0, 0.0, 0.0]), // the wall's face
+        ([53.7, 2.3, 30.0], [-1.0, 0.0, 0.0]), // under its coping
+        ([53.2, 0.0, 30.0], [0.0, 1.0, 0.0]),  // the lawn at its foot
+        ([44.0, 0.0, 30.0], [0.0, 1.0, 0.0]),  // the open lawn
+    ];
+    for (p, n) in spots {
+        let mut by_level = Vec::new();
+        for level in -5..=-1 {
+            let key = holding(p, level);
+            let mesh = chunk::make_for(&mut played::area("garden", SEED), key, person).unwrap().mesh.unwrap();
+            let o = key.origin();
+            let near = 0.15 + 0.6 * key.voxel();
+            let open: Vec<f32> = (0..mesh.positions.len())
+                .filter(|&i| {
+                    let q = mesh.positions[i];
+                    let d = (0..3).map(|a| (o[a] + q[a] as f64 - p[a]).powi(2)).sum::<f64>().sqrt();
+                    let m = mesh.normals[i];
+                    d < near && m[0] * n[0] + m[1] * n[1] + m[2] * n[2] > 0.7
+                })
+                .map(|i| mesh.open[i])
+                .collect();
+            assert!(!open.is_empty(), "level {level} has no surface at {p:?}");
+            by_level.push(open.iter().sum::<f32>() / open.len() as f32);
+        }
+        let (lo, hi) = by_level.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        assert!(hi - lo <= 0.1, "at {p:?} the levels shade {by_level:?}");
+    }
 }

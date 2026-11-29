@@ -127,17 +127,19 @@ pub struct Made {
     pub samples: usize,
 }
 
-/// How a chunk is made: the coarse pass and skirts can be turned off, to compare.
+/// How a chunk is made: the coarse pass and skirts can be turned off, to compare; and the level of
+/// the viewer it is shaded for (`shade`; its own asked level if `None`).
 #[derive(Clone, Copy, Debug)]
 pub struct Making {
     pub coarse: bool,
     pub skirts: bool,
     pub shading: bool,
+    pub shade: Option<i32>,
 }
 
 impl Default for Making {
     fn default() -> Self {
-        Making { coarse: true, skirts: true, shading: true }
+        Making { coarse: true, skirts: true, shading: true, shade: None }
     }
 }
 
@@ -145,6 +147,13 @@ impl Default for Making {
 pub fn make(area: &mut dyn Region, key: Key) -> Result<Made> {
     let _span = tracing::info_span!("chunk", level = key.level).entered();
     make_with(area, key, Making::default())
+}
+
+/// The chunk `key` of `area`, shaded for the viewer whose finest level is `viewer` (`shade`): every
+/// level a viewer sees is shaded alike.
+pub fn make_for(area: &mut dyn Region, key: Key, viewer: i32) -> Result<Made> {
+    let _span = tracing::info_span!("chunk", level = key.level).entered();
+    make_with(area, key, Making { shade: Some(viewer), ..Making::default() })
 }
 
 pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
@@ -229,9 +238,11 @@ pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made
     if mesh.indices.is_empty() && collar.is_empty() {
         return Ok(Made { mesh: None, samples });
     }
-    samples += surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
+    let (asked, to_surface) = surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
+    samples += asked;
     if making.shading {
-        samples += shade(area, &mut mesh, &slopes, origin, size)?;
+        let reach = (SHADE_REACH * level_size(making.shade.unwrap_or(key.asked))).max(SHADE_VOXELS * voxel as f32);
+        samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach)?;
     }
     if making.skirts {
         samples += skirt(area, &mut mesh, 2.0 * voxel as f32, origin, size)?;
@@ -355,59 +366,60 @@ const MATERIAL_DEPTH: f32 = 0.002;
 /// 2026-11-28). Each vertex is moved along its normal by the distance asked there (no farther than
 /// a voxel) to the surface, and the material asked `MATERIAL_DEPTH` beneath it. Where that lands
 /// outside the solid or in water (a feature thinner than the step), the corner's material stays.
-fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3], size: f32, voxel: f32) -> Result<usize> {
+/// With how many points it asked, how far each vertex is from the surface along its normal.
+fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3], size: f32, voxel: f32) -> Result<(usize, Vec<f32>)> {
     if mesh.positions.is_empty() {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     }
     let at: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32)).collect();
     let mut out = Vec::new();
     sample(area, &at, size, &mut out)?;
     let depth = MATERIAL_DEPTH.min(0.05 * voxel);
-    let below: Vec<[f32; 3]> = at
-        .iter()
-        .zip(&mesh.normals)
-        .zip(&out)
-        .zip(slopes)
-        .map(|(((p, n), a), slope)| {
-            let to_surface = (a.distance / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel);
-            [0, 1, 2].map(|i| p[i] - n[i] * (to_surface + depth))
-        })
-        .collect();
+    let to_surface: Vec<f32> = out.iter().zip(slopes).map(|(a, slope)| (a.distance / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel)).collect();
+    let below: Vec<[f32; 3]> = at.iter().zip(&mesh.normals).zip(&to_surface).map(|((p, n), t)| [0, 1, 2].map(|i| p[i] - n[i] * (t + depth))).collect();
     sample(area, &below, size, &mut out)?;
     for (m, a) in mesh.materials.iter_mut().zip(&out) {
         if a.distance <= 0.0 && a.material != Material::Water {
             *m = a.material;
         }
     }
-    Ok(2 * at.len())
+    Ok((2 * at.len(), to_surface))
 }
 
-/// Darkens each vertex as nearby surfaces close it in: the area asked a way out along the normal,
-/// then three times as far (up to a third of the viewer's height), and any surface nearer than the
-/// vertex's own would be there takes away some of the sky. Hollows and the feet of walls are darker
-/// (spike: "hollows need shading to be seen"). Gives how many points it asked.
-fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3], size: f32) -> Result<usize> {
-    let mut asked = 0;
+/// How far out from the surface `shade` asks, in heights of the viewer a chunk is shaded for.
+const SHADE_REACH: f32 = 0.36;
+/// And never nearer than this many voxels of the chunk: an area's distance may be short (never too
+/// long), and near its surface it often is, by a step where its detail begins (the garden's wall:
+/// 5 cm short from 10 cm out); asked a voxel out from the surface (not the vertex, which a coarse
+/// chunk places up to half a voxel off it), that is a twentieth of the sky at most.
+const SHADE_VOXELS: f32 = 1.0;
+/// How much of the sky a surface `reach` away takes at most.
+const SHADE_WEIGHT: f32 = 0.5;
+
+/// Darkens each vertex as nearby surfaces close it in: the area asked `reach` out along the normal
+/// from the surface under the vertex (`to_surface`), and any surface nearer than the vertex's own
+/// would be there takes away some of the sky. Hollows and the feet of walls are darker (spike:
+/// "hollows need shading to be seen"). Gives how many points it asked.
+///
+/// One reach for every level a viewer sees (`Making::shade`), from the surface, not the vertex: it
+/// was a share of each chunk's own viewer (0.12 and 0.36 of twenty voxels), asked from the vertex,
+/// so the finer levels darkened what the coarser did not, and the line between them showed as a
+/// band that came and went (the garden wall's coping: 0.6 on voxels of 6 cm, 1.0 on 25 cm; played
+/// by hand, 2026-11-29). The fine contact shading is the renderer's (screen-space ambient
+/// occlusion), the same at every level.
+fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f32], origin: [f64; 3], size: f32, reach: f32) -> Result<usize> {
     let mut out = Vec::new();
-    // Asked from 2.4 voxels out, never nearer: an area's distance may be short (never too long),
-    // and near its surface it often is, by a step where its detail begins (the garden's wall: 5 cm
-    // short from 10 cm out). Asked at 0.8 of a voxel, each vertex fell one side of that step or the
-    // other, and the finest chunks of a wall showed blotches, 0.6 and 0.9, the coarser smooth
-    // (played by hand, 2026-11-28).
-    for (k, reach) in [0.12, 0.36].into_iter().enumerate() {
-        let reach = size * reach;
-        let points: Vec<[f32; 3]> = mesh
-            .positions
-            .iter()
-            .zip(&mesh.normals)
-            .map(|(p, n)| [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32 + n[a] * reach))
-            .collect();
-        sample(area, &points, size, &mut out)?;
-        asked += points.len();
-        for ((open, a), slope) in mesh.open.iter_mut().zip(&out).zip(slopes) {
-            let alone = reach * slope.clamp(0.3, 1.0);
-            *open -= 0.9 * (alone - a.distance).max(0.0) / alone / (2 << k) as f32;
-        }
+    let points: Vec<[f32; 3]> = mesh
+        .positions
+        .iter()
+        .zip(&mesh.normals)
+        .zip(to_surface)
+        .map(|((p, n), t)| [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32 + n[a] * (reach - t)))
+        .collect();
+    sample(area, &points, size, &mut out)?;
+    for ((open, a), slope) in mesh.open.iter_mut().zip(&out).zip(slopes) {
+        let alone = reach * slope.clamp(0.3, 1.0);
+        *open -= SHADE_WEIGHT * (alone - a.distance).max(0.0) / alone;
     }
     // Water is open to the sky, flat and glossy: what is near it (a bank, a lily pad, or where an
     // area's distance only bounds where pads could be) does not darken it. Shaded, the finer chunks
@@ -416,8 +428,9 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3
     for (open, m) in mesh.open.iter_mut().zip(&mesh.materials) {
         *open = if *m == Material::Water { 1.0 } else { open.clamp(0.15, 1.0) };
     }
-    Ok(asked)
+    Ok(points.len())
 }
+
 
 /// Hangs a strip `depth` deep from every edge the mesh ends at, into the solid, facing away from
 /// the mesh: where a finer chunk meets a coarser one, the coarser one's skirt closes the gap. Each

@@ -187,7 +187,8 @@ pub fn place_ghost(
         return;
     };
     let player_size = player.body.size;
-    let eye = player.eye.unwrap_or(player.body.eye());
+    // What the world is drawn about (`Player::recentre`).
+    let eye = player.origin;
     let scale = (crate::DRAWN_AS / player_size) as f64;
     let r = sculpt.radius(player_size);
     let (shape, _) = sculpt.preset.shape_and_blend(r);

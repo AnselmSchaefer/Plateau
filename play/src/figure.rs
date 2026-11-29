@@ -249,9 +249,9 @@ pub fn animate(
     };
     let pose = walking.mix(air, g.air).mix(seated, g.sitting);
 
-    // Where: the body's feet (or the seat) from the eye the world is drawn about, in the renderer's
+    // Where: the body's feet (or the seat) from where the world is drawn about, in the renderer's
     // units, the figure always a person's height.
-    let eye = player.eye.unwrap_or(b.eye());
+    let eye = player.origin;
     let scale = (DRAWN_AS / h) as f64;
     let feet = b.seat.map_or(b.feet, |s| s.at);
     let at = Vec3::new(((feet[0] - eye[0]) * scale) as f32, ((feet[1] - eye[1]) * scale) as f32, ((feet[2] - eye[2]) * scale) as f32);

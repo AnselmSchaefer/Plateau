@@ -1161,7 +1161,7 @@ fn tiny_carving_person_scale_tree_at_grass_level_has_no_chunk_holes() {
     }
 
     // 3. Cast camera rays from a tiny player standing outside the trunk (`open == 0`) looking at the
-    // carved tree-grass seam against all multi-LOD `rings::wanted_looking` chunks to verify zero
+    // carved tree-grass seam against all multi-LOD `rings::wanted_open` chunks to verify zero
     // sky-blue holes leak through!
     let mut sky_leaks = 0usize;
     let eye = [32.0, grass_y as f64 + SIZES[0].1 as f64 * 0.9, 48.72];
@@ -1169,7 +1169,7 @@ fn tiny_carving_person_scale_tree_at_grass_level_has_no_chunk_holes() {
     let open = plateau_engine::rings::open(&mut composed, eye, SIZES[0].1).unwrap();
     assert_eq!(open, 0, "tiny player standing outside roots should have open == COARSEST");
     let mut rings = plateau_engine::rings::Rings::default();
-    let wanted = rings.wanted_looking(eye, [0.0, -1.0], SIZES[0].1, open);
+    let wanted = rings.wanted_open(eye, SIZES[0].1, open);
     let mut chunk_meshes: Vec<(chunk::Key, [f64; 3], chunk::Mesh)> = Vec::new();
     for &k in &wanted {
         let o = k.origin();

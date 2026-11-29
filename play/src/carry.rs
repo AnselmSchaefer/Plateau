@@ -129,7 +129,8 @@ pub fn sync_visuals(
     };
 
     let player_size = player.body.size;
-    let eye = player.eye.unwrap_or(player.body.eye());
+    // What the world is drawn about (`Player::recentre`).
+    let eye = player.origin;
     let draw_scale = (crate::DRAWN_AS / player_size) as f64;
     let target_rot = item.target_rot();
     let q_rot = Quat::from_array(target_rot).normalize();
@@ -151,7 +152,8 @@ pub fn sync_visuals(
         fwd * 1.15 + right * 0.58 - up * 0.42
     };
     let lc = Vec3::from_array(item.physics.local_center) * hand_scale;
-    held_tf.translation = anchor - q_rot * lc;
+    // Held before the camera, which is at the eye as drawn (`Player::eye_drawn`).
+    held_tf.translation = player.eye_drawn() + anchor - q_rot * lc;
     held_tf.rotation = q_rot;
     held_tf.scale = Vec3::splat(hand_scale);
     held_vis.set_if_neq(Visibility::Visible);
