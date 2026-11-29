@@ -232,7 +232,7 @@ pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made
         samples += shade(area, &mut mesh, &slopes, origin, size)?;
     }
     if making.skirts {
-        skirt(&mut mesh, 2.0 * voxel as f32);
+        skirt(&mut mesh, 2.0 * voxel as f32, &distance, voxel as f32);
         add_collar(&mut mesh, &collar, COLLAR_RECESS * voxel as f32);
     }
     Ok(Made { mesh: Some(mesh), samples })
@@ -418,8 +418,13 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3
 }
 
 /// Hangs a strip `depth` deep from every edge the mesh ends at, into the solid, facing away from
-/// the mesh: where a finer chunk meets a coarser one, the coarser one's skirt closes the gap.
-fn skirt(mesh: &mut Mesh, depth: f32) {
+/// the mesh: where a finer chunk meets a coarser one, the coarser one's skirt closes the gap. Each
+/// end hangs no deeper than the solid is deepest beneath it (`deepest`): a strip two voxels deep
+/// went through whatever is thinner than that (the garden's bench, 80 cm thick, in voxels of half a
+/// metre and a metre) and stood out of its far side, its normals facing away, as dark lines along
+/// the chunks' edges that went when one came near (played by hand, 2026-11-29).
+fn skirt(mesh: &mut Mesh, depth: f32, distance: &[f32], voxel: f32) {
+    let mut lowered = vec![u32::MAX; mesh.positions.len()];
     let mut edges: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(mesh.indices.len());
     for t in mesh.indices.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -435,19 +440,56 @@ fn skirt(mesh: &mut Mesh, depth: f32) {
         }
         if n == 1 {
             let (_, _, a, b) = edges[k];
-            let low = |v: u32, mesh: &mut Mesh| -> u32 {
+            let mut low = |v: u32, mesh: &mut Mesh| -> u32 {
+                if lowered[v as usize] != u32::MAX {
+                    return lowered[v as usize];
+                }
                 let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
+                let depth = deepest(distance, voxel, p, n, depth);
                 mesh.positions.push([0, 1, 2].map(|i| p[i] - n[i] * depth));
                 mesh.normals.push(n);
                 mesh.materials.push(mesh.materials[v as usize]);
                 mesh.open.push(mesh.open[v as usize]);
-                mesh.positions.len() as u32 - 1
+                lowered[v as usize] = mesh.positions.len() as u32 - 1;
+                lowered[v as usize]
             };
             let (a2, b2) = (low(a, mesh), low(b, mesh));
             mesh.indices.extend_from_slice(&[a, a2, b2, a, b2, b]);
         }
         k += n;
     }
+}
+
+/// How deep into the solid below `p` (a vertex, relative to the chunk's origin) along `-n` it is
+/// deepest, no deeper than `most`: the corners' distances read trilinearly a quarter of `most` at a
+/// time, until the line leaves the solid. Under the ground, `most`; in a slab thinner than that,
+/// about its middle, so nothing hung from one face comes out of the other.
+fn deepest(distance: &[f32], voxel: f32, p: [f32; 3], n: [f32; 3], most: f32) -> f32 {
+    const STEPS: usize = 8;
+    let at = |g: [f32; 3]| -> f32 {
+        // Corner `i` is at grid coordinate `i - 1`; the corners asked run from 0 to `CORNERS - 1`.
+        let g = g.map(|c| (c / voxel + 1.0).clamp(0.0, (CORNERS - 1) as f32 - 1e-3));
+        let i = g.map(|c| c.floor() as usize);
+        let f = [0, 1, 2].map(|a| g[a] - i[a] as f32);
+        let mut d = 0.0;
+        for o in CUBE {
+            let w: f32 = (0..3).map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] }).product();
+            d += w * distance[((i[0] + o[0]) * CORNERS + i[1] + o[1]) * CORNERS + i[2] + o[2]];
+        }
+        d
+    };
+    let (mut best, mut lowest) = (0.0, f32::INFINITY);
+    for k in 1..=STEPS {
+        let t = most * k as f32 / STEPS as f32;
+        let d = at([0, 1, 2].map(|a| p[a] - n[a] * t));
+        if d >= 0.0 {
+            break;
+        }
+        if d < lowest {
+            (best, lowest) = (t, d);
+        }
+    }
+    best
 }
 
 /// Appends the 1-cell border collar (`collar` indices into `mesh`'s shaded vertices) with every

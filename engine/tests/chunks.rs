@@ -137,6 +137,36 @@ fn skirts_hang_from_every_open_edge_and_hollows_are_darker() {
 }
 
 #[test]
+fn skirts_do_not_come_out_of_what_is_thinner_than_they_are_deep() {
+    // The bench (80 cm thick) and the wall, in voxels of half a metre and a metre: a skirt two
+    // voxels deep hung from one face stood out of the other, up to a metre, and showed as dark lines
+    // from afar (played by hand, 2026-11-29). What stands out now is within the coarse surface's
+    // own error (a quarter of a voxel).
+    let mut checked = 0;
+    for level in [-1, 0] {
+        let mut keys = HashSet::new();
+        for at in [[33.0, 1.0, 10.0], [35.0, 4.5, 16.4], [40.0, 7.5, 16.4], [45.0, 4.5, 18.0], [40.0, 4.5, 20.0]] {
+            keys.insert(holding(at, level));
+        }
+        for key in keys {
+            let (Some(bare), _) = made(key, Making { skirts: false, ..Making::default() }) else { continue };
+            let (Some(skirted), _) = made(key, Making::default()) else { panic!() };
+            let o = key.origin();
+            let hung: Vec<[f32; 3]> =
+                skirted.positions[bare.positions.len()..].iter().map(|p| [0, 1, 2].map(|a| (o[a] + p[a] as f64) as f32)).collect();
+            let mut out = Vec::new();
+            played::area("garden", SEED).sample(&hung, key.size(), &mut out).unwrap();
+            let voxel = key.voxel() as f32;
+            for (p, a) in hung.iter().zip(&out) {
+                assert!(a.distance < 0.4 * voxel, "{key:?}: a skirt or collar stands {} out of the solid at {p:?}", a.distance);
+            }
+            checked += hung.len();
+        }
+    }
+    assert!(checked > 1000, "only {checked} skirt and collar corners");
+}
+
+#[test]
 fn the_empty_sky_is_asked_once() {
     let key = holding([30.0, 40.0, 30.0], -4);
     let (mesh, samples) = made(key, Making::default());
