@@ -136,3 +136,37 @@ fn a_baked_dig_is_near_what_every_edit_gives() {
     assert!(near > 300);
     assert!(worst < 0.5 * cell, "baked {worst} m from exact near the surface");
 }
+
+/// Far from a baked dig, in no brick (deep under it, high over it), a point is not asked the baked
+/// edits but given a bound for them (`Bake::gap`): on the side every edit asked exactly puts it,
+/// and never farther from the surface than they say.
+#[test]
+fn far_from_a_baked_dig_a_point_is_on_its_side_and_never_too_long() {
+    let n = (BAKE_KEEP + 3 * BAKE_STEP + 10) as u32;
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    body.feet = [30.0, 0.0, 58.0];
+    dig(&mut world, &mut body, 0, n);
+    let bake = world.edits.bake().expect("baked").clone();
+    let exact_log = Arc::new(ComposedLog::with_edits(Arc::new(EditLog::from_edits(world.edits.edits().to_vec()).unwrap())));
+    let mut pts = points_near([DIG[0], -2.5, DIG[2]], 3.0, 3000, 31);
+    pts.extend(points_near([DIG[0], 3.0, DIG[2]], 3.0, 3000, 32));
+    pts.extend(points_near(DIG, 3.5, 3000, 33));
+    let baked = sampled(&mut world, &pts, 1.7);
+    let mut exact = Vec::new();
+    Composed::new(&mut world.region.region, exact_log).sample(&pts, 1.7, &mut exact).unwrap();
+    let (mut outside, mut cut) = (0, 0);
+    for ((p, b), e) in pts.iter().zip(&baked).zip(&exact) {
+        if bake.brick_at(*p).is_some() {
+            continue;
+        }
+        outside += 1;
+        assert_eq!(b.distance > 0.0, e.distance > 0.0, "at {p:?}: inside or out, as exactly: {b:?} against {e:?}");
+        assert!(b.distance.abs() <= e.distance.abs() + 1e-5, "at {p:?}: {} from the surface, exactly {}", b.distance, e.distance);
+        if b.distance.to_bits() != e.distance.to_bits() {
+            cut += 1;
+        }
+    }
+    println!("{outside} points in no brick, {cut} of them given the bound");
+    assert!(outside > 3000 && cut > 100);
+}

@@ -781,8 +781,8 @@ Frame rate on this machine's GTX 1650: the garden's tiny 87–148 frames a secon
 ambient occlusion and the patterns (117 at the crack), `pond-sketched` drawing fewer triangles than
 the garden at every stop (374–833 k against 528 k–1.28 M); the compositor held most tour runs to
 60 when the window was not shown, so `pond-sketched` is not yet measured unthrottled. Left from
-the steps above: mask-split pieces' carvings, baking an element's own edits, far points outside
-the bake, a BVH over elements for settling.
+the steps above: baking an element's own edits (tried; kept by element instead), a BVH over
+elements for settling. Far points outside the bake are bounded (step 3, 2026-11-29).
 
 #### What is seen stays put (from the session played by hand 2026-11-29)
 
@@ -888,6 +888,20 @@ Still to do, in order:
      3.2 → 9.4 ms over the same range); a lower bound there (the area's distance, or the bricks',
      whichever is nearer) would bound them too. An element's own edits (`local_edits`) are kept by
      place but not baked.
+     *Done 2026-11-29:* a point in no brick and farther from the surface than half the size it is
+     asked at (`EXACT_WITHIN_A_SIZE`: past the shading's reach, 0.36, and a voxel) is not asked the
+     baked edits but cut to how near they could bring it (`Bake::gap`), if that is farther too: the
+     nearest of where they reach in a brick (each brick's cover, their influence clipped to it), or
+     of a brick and its cell, whichever is farther, found in two small trees over the bricks. Outside
+     its shape an edit takes no point across the surface nor nearer than its shape and blend, smooth
+     or masked, so the cut is never too long and on the side every edit puts it, whatever the order
+     and the elements between; what is drawn and shaded asks only points within the exact reach,
+     and is as before. Then the edits since the bake, exactly. The dig of 2,000 strokes: about 5,000
+     points far under and over it ask 58 edits a point after 500 strokes and 40 after 2,000 (were
+     238 and 927), 4.9 and 4.6 ms (were 11 and 34). Points in that reach but still outside every
+     brick (a thin shell about a dug place, as far from it as the shading reaches) are asked
+     exactly, as before. Tests: `a_long_dig_asks_no_more_of_its_edits_late_than_early` (now far
+     points too), `far_from_a_baked_dig_a_point_is_on_its_side_and_never_too_long`.
    - *Found and fixed 2026-11-29:* a tiny digging the terrain stopped the world for 15.6 s at the
      192nd stroke and 12.4 s at the 320th: the bake's cell was a twentieth of the maker, and a
      tiny's stroke (three quarters of their height) needed 470 bricks. The cell is now no finer than
@@ -960,8 +974,9 @@ Still to do, in order:
    - `a_long_dig_asks_no_more_of_its_edits_late_than_early`: 2,000 strokes in one place; near its
      surface a point asks 48.9 edits after 500 and 48.0 after 2,000 (`edit::edits_asked`, a count
      per thread). Unbaked it was 186 and 680, and the test fails so.
-   - Not held to a budget yet: far points outside the bake (step 3), and wall time (kept out of
-     tests, as it differs by machine; the tracing spans measure it).
+   - `a_long_dig_asks_no_more_of_its_edits_late_than_early` holds far points outside the bake
+     too (step 3). Not held to a budget: wall time (kept out of tests, as it differs by machine;
+     the tracing spans measure it).
 
 ### K. The inspector (one to one and a half weeks)
 

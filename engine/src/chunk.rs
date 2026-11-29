@@ -561,7 +561,7 @@ fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], ori
 }
 
 /// How far out from the surface `shade` asks, in heights of the viewer a chunk is shaded for.
-const SHADE_REACH: f32 = 0.36;
+pub(crate) const SHADE_REACH: f32 = 0.36;
 /// And never nearer than this many voxels of the chunk: an area's distance may be short (never too
 /// long), and near its surface it often is, by a step where its detail begins (the garden's wall:
 /// 5 cm short from 10 cm out); asked a voxel out from the surface (not the vertex, which a coarse

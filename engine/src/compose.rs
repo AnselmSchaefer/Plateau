@@ -705,9 +705,10 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         self.region.sample(points, size, out)?;
         add(Part::Area, started);
         let log = self.log.borrow();
+        let exact_within = crate::edit::EXACT_WITHIN_A_SIZE * size;
         if log.sdf_elements.is_empty() {
             let started = Instant::now();
-            log.edits.apply_batch_range_baked(0, log.edits.len(), points, out, &mut |_| true);
+            log.edits.apply_batch_range_baked(0, log.edits.len(), points, out, exact_within, &mut |_| true);
             log.water.apply_batch(points, out);
             add(Part::Edits, started);
             return Ok(());
@@ -755,7 +756,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
             let end = entry.placed.sdf_after_edits().min(log.edits.len());
             if cursor < end {
                 let t = Instant::now();
-                log.edits.apply_batch_range_baked(cursor, end, points, out, &mut usable);
+                log.edits.apply_batch_range_baked(cursor, end, points, out, exact_within, &mut usable);
                 in_edits += t.elapsed();
                 cursor = end;
                 farthest = None;
@@ -817,7 +818,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                         elem_out.push(ans_local);
                     }
                     if has_local_edits && !local_pts.is_empty() {
-                        entry.local_edits.apply_batch_range_baked(0, entry.local_edits.len(), &local_pts, &mut elem_out, &mut |_| true);
+                        entry.local_edits.apply_batch_range_baked(0, entry.local_edits.len(), &local_pts, &mut elem_out, exact_within / scale, &mut |_| true);
                     }
                     for (&idx, ans_local) in active_idx.iter().zip(elem_out.iter()) {
                         let d_world = ans_local.distance * scale;
@@ -873,7 +874,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         ELEMENT_WORK.with(|c| c.set(c.get() + work));
         let t = Instant::now();
         if cursor < log.edits.len() {
-            log.edits.apply_batch_range_baked(cursor, log.edits.len(), points, out, &mut usable);
+            log.edits.apply_batch_range_baked(cursor, log.edits.len(), points, out, exact_within, &mut usable);
         }
         log.water.apply_batch(points, out);
         in_edits += t.elapsed();

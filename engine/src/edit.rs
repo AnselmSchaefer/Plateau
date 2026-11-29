@@ -644,7 +644,8 @@ impl BakeBrick {
 /// The edits before `upto` baked (`EditLog::rebaked`): sparse bricks over where they reach, each of
 /// the size of who made the edits there. A sample in a brick (and not near an element placed among
 /// them, `Composed`) takes the area as asked plus the change the bake made there, then the edits
-/// after `upto`; elsewhere every edit, as ever.
+/// after `upto`; one in a brick near such an element, every edit, as ever; one in no brick, a
+/// bound for the baked edits (`Bake::gap`), then the edits after `upto`.
 #[derive(Debug)]
 pub struct Bake {
     pub upto: usize,
@@ -652,6 +653,118 @@ pub struct Bake {
     levels: BTreeMap<i32, HashMap<[i32; 3], Arc<BakeBrick>>>,
     /// The farthest any baked edit can move a distance.
     pub reach: f32,
+    /// Level → brick → the bounds of where its baked edits reach in it (their influence, clipped
+    /// to it).
+    covers: BTreeMap<i32, HashMap<[i32; 3], Bounds>>,
+    /// The covers (each adding nothing) and the bricks (each adding its cell), for how near the
+    /// nearest is.
+    cover_tree: BrickTree,
+    brick_tree: BrickTree,
+}
+
+/// How far from the surface, as a share of the size asked at, a point's distance is always asked
+/// exactly, and the bound for baked edits (`Bake::gap`) never brings one: what is drawn and shaded
+/// asks no farther (`chunk::SHADE_REACH`, and a voxel, a twentieth), so it is drawn as every edit
+/// asked exactly would draw it.
+pub const EXACT_WITHIN_A_SIZE: f32 = 0.5;
+const _: () = assert!(chunk::SHADE_REACH < EXACT_WITHIN_A_SIZE && 1.0 / chunk::VOXELS_A_HEIGHT < EXACT_WITHIN_A_SIZE);
+
+/// Boxes a leaf of a `BrickTree` holds, at most.
+const TREE_LEAF: usize = 4;
+
+/// A box's least and greatest corners.
+type Bounds = ([f32; 3], [f32; 3]);
+
+/// A box, by level and brick, and a length it adds (`BrickTree`).
+type KeyedBox = (i32, [i32; 3], ([f32; 3], [f32; 3], f32));
+
+/// A node of a `BrickTree`: the bounds of the boxes under it and the least they add; a leaf holds
+/// `boxes[first..first + count]`, any other node its two children at `first` and `count`.
+#[derive(Clone, Copy, Debug)]
+struct TreeNode {
+    lo: [f32; 3],
+    hi: [f32; 3],
+    add: f32,
+    leaf: bool,
+    first: u32,
+    count: u32,
+}
+
+/// Boxes, each with a length it adds, in a tree (split at the middle along the longest side), so
+/// the least of how far a point is from one and what it adds costs a few boxes asked, not every
+/// one: as many as there are bricks about a point, however many edits were baked into them.
+#[derive(Clone, Debug, Default)]
+struct BrickTree {
+    boxes: Vec<([f32; 3], [f32; 3], f32)>,
+    nodes: Vec<TreeNode>,
+}
+
+impl BrickTree {
+    /// Of boxes keyed by level and brick: sorted by those, so the tree is the same however the
+    /// maps they came from were filled.
+    fn of(mut keyed: Vec<KeyedBox>) -> BrickTree {
+        keyed.sort_unstable_by_key(|a| (a.0, a.1));
+        let mut tree = BrickTree { boxes: keyed.into_iter().map(|(_, _, b)| b).collect(), nodes: Vec::new() };
+        if !tree.boxes.is_empty() {
+            let n = tree.boxes.len();
+            tree.build(0, n);
+        }
+        tree
+    }
+
+    /// Builds the node over `boxes[start..end]`, returning its index.
+    fn build(&mut self, start: usize, end: usize) -> u32 {
+        let (mut lo, mut hi, mut add) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], f32::INFINITY);
+        for &(blo, bhi, a) in &self.boxes[start..end] {
+            for k in 0..3 {
+                lo[k] = min_f32(lo[k], blo[k]);
+                hi[k] = max_f32(hi[k], bhi[k]);
+            }
+            add = min_f32(add, a);
+        }
+        let at = self.nodes.len();
+        self.nodes.push(TreeNode { lo, hi, add, leaf: true, first: start as u32, count: (end - start) as u32 });
+        if end - start <= TREE_LEAF {
+            return at as u32;
+        }
+        let axis = (0..3).fold(0, |m, a| if hi[a] - lo[a] > hi[m] - lo[m] { a } else { m });
+        self.boxes[start..end].sort_by(|x, y| (x.0[axis] + x.1[axis]).total_cmp(&(y.0[axis] + y.1[axis])));
+        let mid = start + (end - start) / 2;
+        let left = self.build(start, mid);
+        let right = self.build(mid, end);
+        self.nodes[at] = TreeNode { lo, hi, add, leaf: false, first: left, count: right };
+        at as u32
+    }
+
+    /// The least, over the boxes, of how far `p` is from one and what it adds; `within` if none is
+    /// less.
+    fn gap(&self, p: [f32; 3], within: f32) -> f32 {
+        let mut best = within;
+        if self.nodes.is_empty() {
+            return best;
+        }
+        let mut stack = vec![0u32];
+        while let Some(i) = stack.pop() {
+            let n = self.nodes[i as usize];
+            if point_to_aabb_distance(p, n.lo, n.hi) + n.add >= best {
+                continue;
+            }
+            if n.leaf {
+                for &(lo, hi, add) in &self.boxes[n.first as usize..(n.first + n.count) as usize] {
+                    best = min_f32(best, point_to_aabb_distance(p, lo, hi) + add);
+                }
+            } else {
+                let (a, b) = (self.nodes[n.first as usize], self.nodes[n.count as usize]);
+                // The nearer asked first (pushed last), so the farther is more often passed over.
+                if point_to_aabb_distance(p, a.lo, a.hi) + a.add <= point_to_aabb_distance(p, b.lo, b.hi) + b.add {
+                    stack.extend([n.count, n.first]);
+                } else {
+                    stack.extend([n.first, n.count]);
+                }
+            }
+        }
+        best
+    }
 }
 
 impl Bake {
@@ -673,6 +786,26 @@ impl Bake {
             }
         }
         None
+    }
+
+    /// How near the baked edits can bring a point `p` in no brick to a surface, if nearer than
+    /// `within`: the least of how far it is from where they reach in a brick (its cover), or the
+    /// least of how far it is from a brick and its cell, whichever is farther.
+    ///
+    /// The baked edits are all within the covers of the bricks of their level, blend and all, and
+    /// a cell in from those bricks' outer faces (`keys_for`). Outside its shape an edit never takes a point across the
+    /// surface, and never brings it nearer than the shape and its blend are, smooth or not (a
+    /// masked carve takes less than its shape): so after the baked edits, in any order and with
+    /// elements between them, a point in no brick is on the side it was, and at least as far from
+    /// the surface as the nearer of where it was and this. Its distance, cut to this, is never too
+    /// long. Points deep under a dug place, or high over it, so ask no baked edit, however many
+    /// reach them (`WORLD_PLAN.md`, phase J step 3); within a cell of the surface nothing changes.
+    pub fn gap(&self, p: [f32; 3], within: f32) -> f32 {
+        let covers = self.cover_tree.gap(p, within);
+        if covers >= within {
+            return within;
+        }
+        max_f32(covers, self.brick_tree.gap(p, within))
     }
 
     /// Every brick.
@@ -1020,13 +1153,13 @@ impl EditLog {
         let mut out = self.clone();
         // What it gives changed: whatever was kept by its revision is made again.
         out.revision += 1;
-        let (mut levels, from) = match &self.bake {
-            Some(b) if target > b.upto => (b.levels.clone(), b.upto),
+        let (mut levels, mut covers, from) = match &self.bake {
+            Some(b) if target > b.upto => (b.levels.clone(), b.covers.clone(), b.upto),
             Some(b) => {
                 changed.extend(b.bricks().map(|k| k.bounds()));
-                (BTreeMap::new(), 0)
+                (BTreeMap::new(), BTreeMap::new(), 0)
             }
-            None => (BTreeMap::new(), 0),
+            None => (BTreeMap::new(), BTreeMap::new(), 0),
         };
         if target == 0 {
             out.bake = None;
@@ -1059,13 +1192,21 @@ impl EditLog {
             let side = BAKE_CELLS as f32 * cell;
             let h = e.shape.half_extents();
             reach = max_f32(reach, (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt() + e.blend);
-            changed.push(e.influence_bounds());
+            let (ilo, ihi) = e.influence_bounds();
+            changed.push((ilo, ihi));
             let grid = levels.entry(level).or_default();
+            let level_covers = covers.entry(level).or_default();
             for key in keys {
+                let origin = key.map(|k| k as f32 * side);
+                // Where it reaches in this brick, if anywhere, is part of the brick's cover.
+                let (clo, chi) = ([0, 1, 2].map(|a| max_f32(ilo[a], origin[a])), [0, 1, 2].map(|a| min_f32(ihi[a], origin[a] + side)));
+                if (0..3).all(|a| clo[a] <= chi[a]) {
+                    let c = level_covers.entry(key).or_insert((clo, chi));
+                    *c = ([0, 1, 2].map(|a| min_f32(c.0[a], clo[a])), [0, 1, 2].map(|a| max_f32(c.1[a], chi[a])));
+                }
                 if grid.contains_key(&key) {
                     continue;
                 }
-                let origin = key.map(|k| k as f32 * side);
                 let pts = BakeBrick::points(origin, cell);
                 let size = cell * BAKE_CELLS_A_HEIGHT;
                 let mut ans = Vec::new();
@@ -1078,16 +1219,21 @@ impl EditLog {
                 grid.insert(key, Arc::new(brick));
             }
         }
-        out.bake = Some(Arc::new(Bake { upto: target, levels, reach }));
+        let cover_tree = BrickTree::of(covers.iter().flat_map(|(&l, g)| g.iter().map(move |(&k, &(lo, hi))| (l, k, (lo, hi, 0.0)))).collect());
+        let brick_tree = BrickTree::of(levels.iter().flat_map(|(&l, g)| g.iter().map(move |(&k, b)| (l, k, (b.bounds().0, b.bounds().1, b.cell)))).collect());
+        out.bake = Some(Arc::new(Bake { upto: target, levels, reach, covers, cover_tree, brick_tree }));
         Ok(Some((out, changed)))
     }
 
     /// `apply_batch_range`, with the bake: a point in a brick `usable` allows (no element placed
     /// among the baked edits near it) is given the bake's change (if `range_start` is 0: once, at
-    /// the first range asked) and the edits of the range after the bake; any other point, every
-    /// edit of the range.
-    pub fn apply_batch_range_baked(&self, range_start: usize, range_end: usize, points: &[[f32; 3]], out: &mut [Answer], usable: &mut dyn FnMut(&BakeBrick) -> bool) {
+    /// the first range asked) and the edits of the range after the bake; a point in no brick and
+    /// farther than `exact_within` from the surface, its distance cut to how near the baked edits
+    /// could bring it (`Bake::gap`) if that too is farther, then the edits of the range after the
+    /// bake; any other point, every edit of the range.
+    pub fn apply_batch_range_baked(&self, range_start: usize, range_end: usize, points: &[[f32; 3]], out: &mut [Answer], exact_within: f32, usable: &mut dyn FnMut(&BakeBrick) -> bool) {
         let Some(bake) = self.bake.as_ref() else { return self.apply_batch_range(range_start, range_end, points, out) };
+        let bounds_baked = range_start < bake.upto.min(range_end);
         let (mut baked, mut exact) = (Vec::new(), Vec::new());
         for (i, &p) in points.iter().enumerate() {
             match bake.brick_at(p) {
@@ -1097,7 +1243,23 @@ impl EditLog {
                     }
                     baked.push(i);
                 }
-                _ => exact.push(i),
+                Some(_) => exact.push(i),
+                None => {
+                    let d = out[i].distance;
+                    if !bounds_baked || abs_f32(d) <= exact_within {
+                        exact.push(i);
+                        continue;
+                    }
+                    let g = bake.gap(p, abs_f32(d));
+                    if g < exact_within {
+                        exact.push(i);
+                        continue;
+                    }
+                    if g < abs_f32(d) {
+                        out[i].distance = g.copysign(d);
+                    }
+                    baked.push(i);
+                }
             }
         }
         if baked.is_empty() {

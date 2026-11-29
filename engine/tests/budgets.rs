@@ -4,7 +4,8 @@
 //!
 //! - every carved element is drawn within `MAX_CARVED_TRIANGLES`, and all of them within a whole;
 //! - settling asks no more than its budget allows an action (`SETTLE_BUDGET`, and one step past it);
-//! - a long dig in one place asks no more of its edits, near the surface, late than early (`Bake`).
+//! - a long dig in one place asks no more of its edits, near the surface or far from it, late than
+//!   early (`Bake`).
 
 use std::path::PathBuf;
 
@@ -83,12 +84,13 @@ fn stroke(k: u32) -> Edit {
 
 /// Asking the ground near the surface of a much-dug place costs no more after 2,000 strokes than
 /// after 500: what was dug long ago is baked. (Before, the edits asked grew with every stroke.)
+/// Nor does asking points far from it, deep under or high over it (`Bake::gap`).
 #[test]
 fn a_long_dig_asks_no_more_of_its_edits_late_than_early() {
     let mut world = garden(WorldMode::Workshop);
     let mut body = Body::of_size(1.7);
     body.feet = [30.0, 0.0, 58.0];
-    let mut asked_at = Vec::new();
+    let (mut asked_at, mut far_asked_at) = (Vec::new(), Vec::new());
     for k in 0..2000u32 {
         let e = stroke(k);
         let outcome = world.apply(Actor { id: "local", body: &mut body }, Action::Sculpt { edit: e, hit: e.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
@@ -104,9 +106,23 @@ fn a_long_dig_asks_no_more_of_its_edits_late_than_early() {
             let per_point = (edits_asked() - before) as f64 / near.len() as f64;
             println!("after {} strokes: {:.1} edits asked a point near the surface ({} points)", k + 1, per_point, near.len());
             asked_at.push(per_point);
+            // And points far from it, deep under the dug place and high over it, outside every
+            // brick: they asked every edit within their distance (3.2 → 9.4 ms for 2,000 of them
+            // over the same range), and now a bound for what was baked.
+            let mut far: Vec<[f32; 3]> = points_near([38.0, -3.0, 50.0], 2.0, 3000, 6);
+            far.extend(points_near([38.0, 3.5, 50.0], 2.0, 3000, 7));
+            world.combined().sample(&far, 1.7, &mut out).unwrap();
+            let bake = world.edits.bake().expect("a long dig is baked");
+            let far: Vec<[f32; 3]> = far.iter().zip(&out).filter(|(p, a)| a.distance.abs() > 1.0 && bake.brick_at(**p).is_none()).map(|(p, _)| *p).collect();
+            let before = edits_asked();
+            world.combined().sample(&far, 1.7, &mut out).unwrap();
+            let per_point = (edits_asked() - before) as f64 / far.len() as f64;
+            println!("after {} strokes: {:.1} edits asked a point far from the surface ({} points)", k + 1, per_point, far.len());
+            far_asked_at.push(per_point);
         }
     }
     assert!(asked_at[1] <= 1.5 * asked_at[0], "asked {:.1} a point after 2,000 strokes, {:.1} after 500", asked_at[1], asked_at[0]);
+    assert!(far_asked_at[1] <= 1.5 * far_asked_at[0] + 1.0, "asked {:.1} a far point after 2,000 strokes, {:.1} after 500", far_asked_at[1], far_asked_at[0]);
 }
 
 /// Phase J (`WORLD_PLAN.md`): 200 placed SDF elements cost a batch of points what 20 did, where none
