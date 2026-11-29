@@ -29,6 +29,11 @@ impl MaterialExtension for SurfaceExt {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Path("embedded://plateau_play/surface.wesl".into())
     }
+
+    // The prepass and shadows drop the cross-fade's pixels too (`surface_prepass.wesl`).
+    fn prepass_fragment_shader() -> ShaderRef {
+        ShaderRef::Path("embedded://plateau_play/surface_prepass.wesl".into())
+    }
 }
 
 #[derive(Clone)]
@@ -70,6 +75,7 @@ impl Materials {
         for handle in std::iter::once(&self.opaque).chain(&self.fade_in).chain(&self.fade_out) {
             if let Some(mut mat) = assets.get_mut(handle) {
                 mat.extension.params.eye_mod = eye_mod;
+                mat.extension.params.fade_mode.w = scale as f32;
             }
         }
     }

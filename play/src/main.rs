@@ -196,6 +196,7 @@ fn main() {
         DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }).set(LogPlugin { custom_layer: trace::layer, ..default() }),
     );
     embedded_asset!(app, "play/src", "surface.wesl");
+    embedded_asset!(app, "play/src", "surface_prepass.wesl");
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
         .insert_resource(ClearColor(SKY))

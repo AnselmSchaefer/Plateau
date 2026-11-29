@@ -3,10 +3,12 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    mesh_view_bindings::lights,
 };
 
 struct SurfaceParams {
-    // x = fade (0..1), y = mode (0 opaque, +1 fade in, -1 fade out), z = grain_scale, w = unused
+    // x = fade (0..1), y = mode (0 opaque, +1 fade in, -1 fade out), z = grain_scale,
+    // w = renderer units a metre
     fade_mode: vec4<f32>,
     // xyz = world-locked offset in renderer units (eye * scale mod period), w = period
     eye_mod: vec4<f32>,
@@ -145,6 +147,18 @@ fn fragment(
 
     var in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // A chunk of a cross-fade asks the sun's shadow one of its voxels nearer the sun
+    // (`ATTRIBUTE_UV_1`'s second: its voxel, in metres). Both levels cast shadows while they fade,
+    // and the one lies inside the other by up to the coarser one's voxel, a pebble's height for the
+    // tiny: in the other's shadow, stones and the grass about them went dark while one walked
+    // (played by hand, 2026-11-29).
+    @if(VERTEX_UVS_B) {
+        if abs(mode) > 0.5 && lights.n_directional_lights > 0u {
+            let lift = in.uv_b.y * surface.fade_mode.w;
+            let to_sun = normalize(lights.directional_lights[0].direction_to_light);
+            pbr_input.world_position = vec4<f32>(pbr_input.world_position.xyz + to_sun * lift, pbr_input.world_position.w);
+        }
+    }
 
     let period = max(surface.eye_mod.w, 1.0);
     let wp = in.world_position.xyz + surface.eye_mod.xyz;
