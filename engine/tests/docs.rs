@@ -8,8 +8,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The crates mapped: their package name, folder, and the name other crates use them by.
-const CRATES: [(&str, &str, &str); 4] =
-    [("plateau-sdk", "sdk", "plateau_sdk"), ("plateau-engine", "engine", "plateau_engine"), ("plateau-play", "play", "plateau_play"), ("plateau-make", "make", "plateau_make")];
+const CRATES: [(&str, &str, &str); 5] = [
+    ("plateau-sdk", "sdk", "plateau_sdk"),
+    ("plateau-engine", "engine", "plateau_engine"),
+    ("plateau-play", "play", "plateau_play"),
+    ("plateau-make", "make", "plateau_make"),
+    ("plateau-inspect", "inspect", "plateau_inspect"),
+];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()

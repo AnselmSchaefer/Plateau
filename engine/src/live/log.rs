@@ -75,6 +75,11 @@ impl ActionLog {
         Ok(ActionLog { out, seq: 0 })
     }
 
+    /// The `seq` the next line written will have.
+    pub fn next_seq(&self) -> u64 {
+        self.seq + 1
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn write(&mut self, id: &str, feet: [f64; 3], size: f32, yaw: f32, action: &Action, outcome: &Outcome, before: u64, after: u64) -> Result<()> {
         self.seq += 1;

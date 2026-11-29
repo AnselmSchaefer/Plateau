@@ -968,6 +968,7 @@ impl World {
     /// Promotes or demotes the element `id` (`Some(edit index)` / `None`), its layer made again
     /// (carved as it now is).
     pub fn set_promoted(&mut self, id: u32, state: Option<usize>) {
+        let _span = info_span!("promote", id).entered();
         if let Some(pos) = self.index_of(id) {
             self.placed[pos].promoted = state;
         }

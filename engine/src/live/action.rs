@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tracing::info_span;
 
-use super::{ElementBrush, Invalidation, World, WorldAction};
+use super::{ActionLog, ElementBrush, Invalidation, World, WorldAction};
 use crate::body::Body;
 use crate::compose::PlacedElement;
 use crate::cut::{local_edit_to_world, world_edit_to_local};
@@ -181,7 +181,10 @@ impl World {
     /// Makes the change `action` asks for, as `actor`: checked by the rule book and the tool, made,
     /// and followed by what it entails. Written to the action log if one is open.
     pub fn apply(&mut self, mut actor: Actor<'_>, action: Action) -> Outcome {
-        let _span = info_span!("apply", action = action.name()).entered();
+        // The log line it will be (0 if none is written), so a trace's spans and the log read
+        // together (the inspector, phase K).
+        let seq = self.log.as_ref().map_or(0, ActionLog::next_seq);
+        let _span = info_span!("apply", action = action.name(), seq).entered();
         // A topple under way has ended by the time anything else is done, seen or not: so a world
         // replayed without frames between its actions is the world that was played.
         self.finish_all_falls(None);
@@ -534,7 +537,10 @@ impl World {
         let tf = pl.transform();
         let newly_promoted = (!pl.is_promoted()).then_some(edit_idx);
         let pos = self.placed.iter().position(|e| e.id == id).unwrap();
-        self.placed[pos].local_edits.push(local_edit);
+        {
+            let _span = info_span!("edit_log").entered();
+            self.placed[pos].local_edits.push(local_edit);
+        }
         self.dirty = true;
         if let Some(idx) = newly_promoted {
             self.set_promoted(id, Some(idx));
@@ -596,9 +602,12 @@ impl World {
             },
             None => None,
         };
-        let pushed = match &mask {
-            Some(field) => next.push_masked(edit, field.clone()),
-            None => next.push(edit),
+        let pushed = {
+            let _span = info_span!("edit_log").entered();
+            match &mask {
+                Some(field) => next.push_masked(edit, field.clone()),
+                None => next.push(edit),
+            }
         };
         if let Err(e) = pushed {
             return Outcome::Denied(format!("sculpt error: {e}"));

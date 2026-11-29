@@ -1,0 +1,152 @@
+//! A world save (`plateau-world 1` or `2`) as the inspector reads it: its area, the elements in it,
+//! its edits counted, and the relations of its graph. Read from the text alone, as the engine
+//! writes it (`edit::WorldSave::to_text`), so nothing of the engine is linked.
+
+use std::collections::BTreeMap;
+
+/// An element as a save holds it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Element {
+    pub id: u32,
+    pub module: String,
+    pub seed: u64,
+    pub pos: [f64; 3],
+    pub promoted: bool,
+    pub clips: usize,
+    pub own_edits: usize,
+    pub author: Option<String>,
+}
+
+/// A relation of the world graph: its kind, its two ends as the save names them (`3`, `terrain`,
+/// `@name`, `edit:2`, `water:1`), and anything after them.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rel {
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    pub data: String,
+}
+
+/// What the inspector keeps of a save.
+#[derive(Clone, Debug, Default)]
+pub struct Save {
+    pub version: String,
+    pub area: String,
+    pub seed: u64,
+    pub edits: usize,
+    pub elements: BTreeMap<u32, Element>,
+    pub relations: Vec<Rel>,
+}
+
+/// A node as the inspector names it everywhere: `element:3`, `terrain`, `player:name`, `edit:2`,
+/// `water:1`, from a save's token.
+pub fn node_of_token(token: &str) -> String {
+    if token == "terrain" {
+        "terrain".into()
+    } else if let Some(p) = token.strip_prefix('@') {
+        format!("player:{p}")
+    } else if token.starts_with("edit:") || token.starts_with("water:") {
+        token.into()
+    } else {
+        format!("element:{token}")
+    }
+}
+
+/// A node as the inspector names it, from the log's JSON (`{"Element":3}`, `"Terrain"`, …).
+pub fn node_of_json(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.to_lowercase(),
+        serde_json::Value::Object(m) => match m.iter().next() {
+            Some((k, v)) => {
+                let value = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+                format!("{}:{value}", k.to_lowercase())
+            }
+            None => "?".into(),
+        },
+        other => other.to_string(),
+    }
+}
+
+impl Save {
+    pub fn parse(text: &str) -> Result<Save, String> {
+        let mut lines = text.lines();
+        let version = lines.next().unwrap_or_default().trim().to_string();
+        if !version.starts_with("plateau-world ") {
+            return Err(format!("not a world save: `{version}`"));
+        }
+        let mut save = Save { version, ..Save::default() };
+        for line in lines {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words.first().copied() {
+                Some("area") => save.area = line["area".len()..].trim().to_string(),
+                Some("seed") => save.seed = words.get(1).and_then(|s| s.parse().ok()).unwrap_or_default(),
+                Some("sdf") => save.edits += 1,
+                Some("element") => {
+                    let e = parse_element(&words);
+                    save.elements.insert(e.id, e);
+                }
+                Some("el-sdf") => {
+                    if let Some(e) = words.get(1).and_then(|s| s.parse().ok()).and_then(|id: u32| save.elements.get_mut(&id)) {
+                        e.own_edits += 1;
+                    }
+                }
+                Some("rel") if words.len() >= 4 => save.relations.push(Rel {
+                    kind: words[1].to_string(),
+                    from: node_of_token(words[2]),
+                    to: node_of_token(words[3]),
+                    data: words[4..].join(" "),
+                }),
+                _ => {}
+            }
+        }
+        Ok(save)
+    }
+}
+
+/// `element <id> <module> seed <s> pos <x> <y> <z> … [promoted <n>] [clip <a> <b> <c> <d>]… [author <a>]`
+fn parse_element(words: &[&str]) -> Element {
+    let mut e = Element { id: words.get(1).and_then(|s| s.parse().ok()).unwrap_or_default(), module: words.get(2).unwrap_or(&"").to_string(), ..Element::default() };
+    let mut i = 3;
+    while i < words.len() {
+        match words[i] {
+            "seed" => e.seed = words.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or_default(),
+            "pos" => {
+                for a in 0..3 {
+                    e.pos[a] = words.get(i + 1 + a).and_then(|s| s.parse().ok()).unwrap_or_default();
+                }
+            }
+            "promoted" => e.promoted = true,
+            "clip" => e.clips += 1,
+            "author" => e.author = words.get(i + 1).map(|s| s.to_string()),
+            _ => {}
+        }
+        i += 1;
+    }
+    e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_is_read_for_its_elements_and_relations() {
+        let text = "plateau-world 2\narea The walled garden\nseed 7\nsdf add sphere 42 -0.4 50 1.2 blend 0.3 mat soil size 1.7\n\
+            element 3 elements/modules/tree.wasm seed 218 pos 29.7 -0.1 43.3 yaw 0 scale 1 size 1.7 after 0 promoted 2 clip 0 1 0 0.9 author local\n\
+            el-sdf 3 carve sphere 0 0.3 0 0.02 blend 0.007 mat none size 0.017 tool saw\n\
+            rel derived_from 3 1 clip 0 1 0 0.9\nrel owned_by 3 @local\nrel carved_into edit:1 terrain\n";
+        let save = Save::parse(text).unwrap();
+        assert_eq!((save.area.as_str(), save.seed, save.edits), ("The walled garden", 7, 1));
+        let e = &save.elements[&3];
+        assert!(e.promoted && e.clips == 1 && e.own_edits == 1 && e.author.as_deref() == Some("local"));
+        assert_eq!(save.relations[0], Rel { kind: "derived_from".into(), from: "element:3".into(), to: "element:1".into(), data: "clip 0 1 0 0.9".into() });
+        assert_eq!((save.relations[1].to.as_str(), save.relations[2].from.as_str()), ("player:local", "edit:1"));
+    }
+
+    #[test]
+    fn nodes_are_named_alike_from_a_save_and_from_a_log() {
+        for (token, json) in [("3", r#"{"Element":3}"#), ("terrain", r#""Terrain""#), ("@local", r#"{"Player":"local"}"#), ("edit:2", r#"{"Edit":2}"#), ("water:1", r#"{"Water":1}"#)] {
+            assert_eq!(node_of_token(token), node_of_json(&serde_json::from_str(json).unwrap()));
+        }
+    }
+}

@@ -186,6 +186,8 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
     let mut samples = 0;
     let mut out = Vec::new();
 
+    // Each stage its own span, so a trace shows an action's sampling apart from its meshing.
+    let sampling = tracing::info_span!("chunk_sample").entered();
     // The corners to ask one by one, after the coarse pass has set aside the blocks it proves.
     let mut ask: Vec<[usize; 3]> = Vec::new();
     if making.coarse {
@@ -250,21 +252,28 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
         distance[index(i)] = out[k].distance;
         material[index(i)] = out[k].material;
     }
+    drop(sampling);
 
+    let meshing = tracing::info_span!("chunk_mesh").entered();
     let (mut mesh, slopes, mut collar) = net(&distance, &material, voxel as f32, making.skirts);
+    drop(meshing);
     if mesh.indices.is_empty() && collar.is_empty() {
         return Ok(Made { mesh: None, samples, spent: Spent::default() });
     }
+    let shading = tracing::info_span!("chunk_shade").entered();
     let (asked, to_surface) = surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
     samples += asked;
     if making.shading {
         let reach = (SHADE_REACH * level_size(making.shade.unwrap_or(key.asked))).max(SHADE_VOXELS * voxel as f32);
         samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach)?;
     }
+    drop(shading);
     if making.simplify {
+        let _span = tracing::info_span!("chunk_simplify").entered();
         simplify(&mut mesh, &mut collar, voxel as f32);
     }
     if making.skirts {
+        let _span = tracing::info_span!("chunk_skirt").entered();
         samples += skirt(area, &mut mesh, 2.0 * voxel as f32, origin, size)?;
         add_collar(&mut mesh, &collar, COLLAR_RECESS * voxel as f32);
     }

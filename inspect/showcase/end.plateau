@@ -1,0 +1,16 @@
+plateau-world 2
+area The walled garden
+seed 7
+tile 0 0 areas/modules/garden.wasm seed 7
+sdf add sphere 42 -0.4 50 1.2 blend 0.3 mat soil size 1.7 tool all author local
+sdf carve sphere 42 0.5 50 0.3 blend 0.1 mat none size 1.7 tool shovel author local
+element 2 elements/modules/tree.wasm seed 218 pos 38 0 50 yaw 0 scale 1 size 1.7 after 0 promoted 1 clip -0 -1 -0 -0.9 author local
+el-sdf 2 carve sphere 0 0.3 0 0.02 blend 0.007 mat none size 0.017 tool saw
+element 3 elements/modules/tree.wasm seed 218 pos 29.74108 -0.16167314 43.316143 yaw 0 scale 1 size 1.7 after 0 rot 0.55453515 0.056696184 0.056696188 0.82828856 promoted 2 clip 0 1 0 0.9 author local
+el-sdf 3 carve sphere 0 0.3 0 0.02 blend 0.007 mat none size 0.017 tool saw
+rel derived_from 2 1 clip -0 -1 -0 -0.9
+rel derived_from 3 1 clip 0 1 0 0.9
+rel rests_on 3 terrain
+rel owned_by 2 @local
+rel owned_by 3 @local
+rel carved_into edit:1 terrain

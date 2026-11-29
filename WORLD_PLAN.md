@@ -1015,6 +1015,53 @@ and laid as a bridge, each linked to its log line; the carve's path shows every 
 through in order; the code map is made by `inspect/gen.sh` with nothing written by hand; and
 `plateau inspect why` gives an agent the same history as text.
 
+*First slice done 2026-11-29 (the done-when met; read, not yet used by hand on a played session):*
+
+- **The engine's side**: an action's `apply` span names its line of the log (`seq`,
+  `ActionLog::next_seq`), and the stages are spans of their own: `edit_log` (terrain and element),
+  `promote` (also when a carve into an element promotes it), and a chunk's `chunk_sample`,
+  `chunk_mesh`, `chunk_shade`, `chunk_simplify`, `chunk_skirt` beside `tool`, `rules`, `water`,
+  `commit`, `bake`, `support`. Nothing else changed: every kept hash holds.
+- **The showcase kept** (`inspect/showcase/`, made by `engine/tests/showcase.rs`, `PLATEAU_KEEP=1`
+  to write again): a tree placed, a hill raised, a tiny's home carved into the trunk, a cave dug, a
+  shovel refused, the tree chopped, the trunk carried and laid down, undone and redone; the save it
+  began from and ended with, its log, and a Chrome trace with the chunks each action made stale made
+  again at a person's levels, as `play` would. The test fails if the saves or log made are not the
+  ones kept, and checks every line has its `apply` span.
+- **`inspect/` (`plateau-inspect`)**, a crate that links nothing of Plateau's (SQLite through
+  `rusqlite`, `tiny_http`, `serde_json`): it reads saves (`save`), logs (`history`: what happened
+  to each object, in words, following who holds what from `Grab` to `Drop`) and traces (`trace`:
+  nested by time on each thread; inside an `apply`, that action's; after it, until the next, what
+  followed from it), into one store (`db`), and answers from it (`query`):
+  - `plateau inspect why 3`: the trunk, from its original on: placed (log 1), carved by a tiny with
+    a saw and promoted (3), a shovel's cut refused (5), cut into #2 and #3 (6), cut from #1, fell,
+    carried (7), laid down (8), undone and redone (9, 10), with every relation each line added or
+    took away (`+rests_on #3 the terrain`), and what holds now.
+  - `plateau inspect trace 3`: the carve's path: `apply` → `mesh_sdf` → `tool` → `rules` →
+    `edit_log` → `promote` → `carve` (12 bricks) → `commit` → `bake` → `support`, each with its time
+    and where it is opened (`engine/src/live/action.rs:541`), then the 39 chunks it made stale made
+    again (sampling 122 ms, meshing 13 ms, shading 47 ms).
+  - `plateau inspect owns live::falls`: its doc, the concepts placed on it, its types, functions and
+    constants, the spans it opens, what it uses and who uses it.
+  - `serve`: four views on `127.0.0.1` (Cytoscape.js): the crates and modules coloured by layer, a
+    glossary word lighting where it lives, a module clicked saying what it owns; an action's path;
+    an object's history; the world's graph at any line, by a slider (the end save's relations with
+    later lines undone).
+- **The code map, made by `inspect/gen.sh`** (`plateau inspect gen`), nothing written by hand:
+  crates and what each is built with (`cargo metadata`); modules, docs, types and functions with
+  their lines (rustdoc JSON with private items, asked with `RUSTC_BOOTSTRAP=1` of the pinned
+  toolchain in `target/inspect/cargo`; 3.5 min the first time, for `play`'s Bevy); which module
+  uses which and the 56 places spans are opened (the sources); all 41 glossary words placed on their
+  modules (every place found); the two layers from `ARCHITECTURE.md`. Written to `target/`, never
+  kept, so it cannot drift; the inspector's tests make one from the sources alone.
+- Tests: `inspect` (11): the trunk's history in order, each step by its line; the carve's stages in
+  order, each linked to its code, then its chunks; the graph at any line; the save, log and trace
+  readers; places, uses and the glossary of the code map.
+
+Not done: a trace from `play` with the window's own input (`look_and_ask` opens no span yet, so
+"input" is not a stage); the inspector run over a played session and its trace; queries across
+many worlds (no need yet).
+
 ---
 
 ### L. Characters players make (two weeks)

@@ -15,6 +15,8 @@
 //! - `plateau check-element NAME`: an element changed by hand, built and held to the laws, and to the
 //!   site it was made for (`element.site` beside it) or one given.
 //! - `plateau measure [--out FILE.site]`: a site measured and printed, nothing made.
+//! - `plateau inspect …`: the inspector (`inspect/`, `WORLD_PLAN.md` phase K): `gen` makes the code
+//!   map; `load`, `why ID`, `trace SEQ`, `owns MODULE`, `serve` are `plateau-inspect`'s.
 //!
 //! A site is `--site FILE.site` (as `plateau-play` writes them with `I`; the world beside it, as
 //! `FILE.plateau`, is used if it is there), or `--at X,Y,Z` in `--save WORLD.plateau` and/or `--area
@@ -187,11 +189,32 @@ fn main() {
                 None => Ok(()),
             }
         }),
+        Some("inspect") => inspect(&repo, &args[1..]),
         _ => usage(),
     };
     if let Err(e) = result {
         eprintln!("plateau: {e}");
         std::process::exit(1);
+    }
+}
+
+/// `plateau inspect …`: the inspector (`inspect/`, phase K), run as its own program so that nothing
+/// of it is linked here: `gen` makes the code map (`inspect/gen.sh`); anything else is
+/// `plateau-inspect`'s, from beside this program if it was built, else through cargo.
+fn inspect(repo: &Path, args: &[String]) -> Result<(), String> {
+    let status = if args.first().map(String::as_str) == Some("gen") {
+        std::process::Command::new(repo.join("inspect/gen.sh")).args(&args[1..]).status()
+    } else {
+        let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("plateau-inspect"))).filter(|p| p.exists());
+        match beside {
+            Some(exe) => std::process::Command::new(exe).args(args).status(),
+            None => std::process::Command::new("cargo").args(["run", "-q", "--release", "--manifest-path"]).arg(repo.join("Cargo.toml")).args(["-p", "plateau-inspect", "--"]).args(args).status(),
+        }
+    };
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("the inspector stopped: {s}")),
+        Err(e) => Err(format!("the inspector: {e}")),
     }
 }
 
@@ -204,6 +227,7 @@ fn usage() -> ! {
          plateau check-pair AREA_A SIDE AREA_B\n\
          plateau check-element NAME [SITE [--fit auto|cavity|ground|span|wall|none]]\n\
          plateau measure SITE [--out FILE.site]\n\
+         plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
          SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|giant|METRES]"
     );
     std::process::exit(2)

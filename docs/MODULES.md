@@ -77,3 +77,16 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `claude` | Claude, asked through the Claude Code command line (`claude -p`), with the owner's own login (POC_PLAN.md, "Decisions": a subscription, not an API key). |  |
 | `lib` | Claude makes an area (POC_PLAN.md, step 5). | engine::`atlas`, engine::`check`, engine::`compose`, engine::`fit`, engine::`laws`, engine::`picture`, engine::`points`, engine::`reach`, engine::`scene`, engine::`site`, engine::`sketch`, engine::`world` |
 | `main` | `plateau`, Plateau's command line (POC_PLAN.md, steps 5 and 6). | engine::`atlas`, engine::`body`, engine::`edit`, engine::`graph`, engine::`laws`, engine::`live`, engine::`modules`, engine::`rules`, engine::`sketch` |
+
+## plateau-inspect (`inspect/`)
+
+| Module | What it is | Uses |
+|---|---|---|
+| `codemap` | The code map, made from the code (`inspect/gen.sh`), never written by hand: the workspace's crates and which uses which (`cargo metadata`); each crate's modules, what each says it is, and its types and functions with where they are (rustdoc JSON, or the sources if there is none); which modules each uses (its `use` lines); the spans the engine's traces are made of and where each is opened (`info_span!` in the sources); each concept of `ARCHITECTURE.md`'s glossary placed on its module; and which layer (SDF or scene) a module belongs to, as `ARCHITECTURE.md` says. |  |
+| `db` | The inspector's store: one SQLite file (`plateau-inspect load`) holding a code map and one world's session (the saves it began and ended with, its action log, its trace), so views and the command line ask the same tables. | `history`, `save`, `trace` |
+| `history` | What the action log (`plateau-log 1`) says happened to each object, in words: placed, carved, cut, cut from, carried, laid down, fell, refused, undone, redone. | `save` |
+| `main` | `plateau-inspect`, Plateau's inspector (`WORLD_PLAN.md`, phase K): how the SDK, the engine, `play` and `make` work together, and why the world is as it is. | `codemap`, `db`, `query`, `serve` |
+| `query` | What the inspector is asked, from its store: an object's history (`why`), an action's path through the engine (`trace`), what a module owns and who uses it (`owns`), the world's graph at any line of the log, and the code map. | `db` |
+| `save` | A world save (`plateau-world 1` or `2`) as the inspector reads it: its area, the elements in it, its edits counted, and the relations of its graph. |  |
+| `serve` | `plateau-inspect serve`: the views (`page.html`) and what they ask (`/api/…`, JSON), on `127.0.0.1` alone. | `db`, `query` |
+| `trace` | A Chrome trace of the engine's spans (`play --trace`, or the showcase's), as the inspector reads it: each span, what it is inside (by time, on its thread), and the line of the action log it belongs to. |  |

@@ -1,0 +1,16 @@
+# The inspector (WORLD_PLAN.md, phase K): reads what the engine and tools write (code map, action
+# log, traces, saves) into SQLite and shows how it all works together. Links nothing of Plateau's.
+[package]
+name = "plateau-inspect"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "plateau-inspect"
+path = "src/main.rs"
+
+[dependencies]
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde_json = "1.0.154"
+tiny_http = "0.12.0"

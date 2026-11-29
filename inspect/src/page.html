@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plateau inspector</title>
+<script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<style>
+:root {
+  --bg: #f7f6f3; --panel: #ffffff; --ink: #1f2328; --muted: #6a6f76; --line: #d9d7d0;
+  --accent: #2f6f9f; --sdf: #3a78b5; --scene: #3c9a5f; --both: #2e8f8f; --none: #8a8f96;
+  --bar: #c9dced; --bad: #b5483a;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #16181b; --panel: #1e2125; --ink: #e6e6e3; --muted: #9aa0a6; --line: #34383d;
+    --accent: #7fb3dc; --sdf: #6ea6dc; --scene: #6cc58c; --both: #5cc3c3; --none: #8a8f96; --bar: #2a4258; --bad: #e07a6c; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, sans-serif; }
+header { display: flex; gap: 4px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0 16px 0 0; }
+header button { background: none; border: 1px solid transparent; color: var(--ink); padding: 5px 10px; border-radius: 6px; cursor: pointer; font: inherit; }
+header button.on { border-color: var(--line); background: var(--panel); }
+#what { margin-left: auto; color: var(--muted); font-size: 12px; }
+main { display: grid; grid-template-columns: 260px 1fr; height: calc(100vh - 49px); }
+aside { border-right: 1px solid var(--line); overflow: auto; padding: 8px; }
+aside .row { padding: 5px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; }
+aside .row:hover { background: var(--panel); }
+aside .row.on { background: var(--panel); outline: 1px solid var(--line); }
+aside .row small { color: var(--muted); }
+.denied { color: var(--bad); }
+section { overflow: auto; padding: 16px; display: grid; gap: 12px; align-content: start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.card h2 { font-size: 14px; margin: 0 0 8px; }
+.muted { color: var(--muted); }
+code, .mono { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.stage { display: grid; grid-template-columns: 1fr 90px 1fr; gap: 10px; align-items: center; padding: 1px 0; }
+.stage .bar { height: 8px; background: var(--bar); border-radius: 2px; }
+.stage a, .site { color: var(--accent); text-decoration: none; font: 12px ui-monospace, monospace; }
+.step { display: grid; grid-template-columns: 56px 80px 1fr; gap: 8px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.step:last-child { border-bottom: 0; }
+#cy { height: min(calc(100vh - 140px), 680px); min-height: 320px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+input[type=range] { width: 100%; }
+@media (max-width: 720px) { main { grid-template-columns: 1fr; height: auto; } aside { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Plateau inspector</h1>
+  <button data-view="architecture" class="on">Architecture</button>
+  <button data-view="action">An action's path</button>
+  <button data-view="object">An object's history</button>
+  <button data-view="graph">The world's graph</button>
+  <span id="what"></span>
+</header>
+<main><aside id="list"></aside><section id="view"></section></main>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const api = async p => { const r = await fetch('/api/' + p); const j = await r.json(); if (j.error) throw new Error(j.error); return j; };
+const ms = us => (us / 1000).toFixed(2) + ' ms';
+const named = n => n === 'terrain' ? 'the terrain' : n.startsWith('element:') ? '#' + n.slice(8) : n.startsWith('player:') ? '@' + n.slice(7) : n.replace(':', ' ');
+let index = null, view = 'architecture', cy = null;
+
+function rows(items, render, pick, start = 0) {
+  const list = $('#list');
+  list.innerHTML = '';
+  for (const it of items) {
+    const d = document.createElement('div');
+    d.className = 'row';
+    d.innerHTML = render(it);
+    d.onclick = () => { list.querySelectorAll('.row').forEach(r => r.classList.remove('on')); d.classList.add('on'); pick(it); };
+    list.appendChild(d);
+  }
+  list.children[start]?.click();
+}
+
+function graph(elements, style, layout) {
+  $('#view').insertAdjacentHTML('beforeend', '<div id="cy"></div>');
+  if (!window.cytoscape) { $('#cy').innerHTML = '<p class="muted" style="padding:12px">Cytoscape.js did not load (offline?): the lists still work.</p>'; return null; }
+  return cytoscape({ container: $('#cy'), elements, style, layout, wheelSensitivity: 0.3, maxZoom: 1.6 });
+}
+
+async function architecture() {
+  const a = await api('architecture');
+  // Plateau's own crates (the spikes and the areas' test crate are left out of the picture).
+  const ours = new Set(a.crates.filter(c => c.name.startsWith('plateau-')).map(c => c.ident));
+  a.crates = a.crates.filter(c => ours.has(c.ident));
+  a.modules = a.modules.filter(m => ours.has(m.path.split('::')[0]));
+  const top = p => p.split('::').slice(0, 2).join('::');
+  const layer = m => (m.layers || '').includes('sdf') ? ((m.layers || '').includes('scene') ? 'both' : 'sdf') : (m.layers || '').includes('scene') ? 'scene' : 'none';
+  const tops = new Map();
+  for (const m of a.modules) { const t = top(m.path); if (!tops.has(t)) tops.set(t, { ...m, path: t, inner: 0 }); else tops.get(t).inner++; if (m.path === t) Object.assign(tops.get(t), m, { inner: tops.get(t).inner }); }
+  const edges = new Set();
+  for (const u of a.module_uses) { const f = top(u.from_module), t = top(u.to_module); if (f !== t && tops.has(f) && tops.has(t)) edges.add(f + '|' + t); }
+  $('#view').innerHTML = `<div class="card"><h2>Crates and modules</h2><p class="muted">${a.crates.map(c => `<b>${esc(c.name)}</b> (${esc(c.folder)}/) uses ${c.ident && a.crate_uses.filter(u => u.from_crate === c.name).map(u => esc(u.to_crate)).join(', ') || 'none of the others'}`).join(' · ')}</p>
+    <div class="legend"><span><i style="background:${css('--sdf')}"></i>SDF layer</span><span><i style="background:${css('--scene')}"></i>scene layer</span><span><i style="background:${css('--both')}"></i>both</span><span><i style="background:${css('--none')}"></i>neither</span><span>an arrow: uses · a concept on the left lights where it lives · a module, clicked, says what it owns</span></div></div>
+    <div class="card" id="concept"></div>`;
+  const colour = { sdf: css('--sdf'), scene: css('--scene'), both: css('--both'), none: css('--none') };
+  const els = [];
+  // A column for each crate (as they use one another: the SDK first, the inspector last), its
+  // modules in a grid within it, in order of their names.
+  const order = ['plateau_sdk', 'plateau_engine', 'plateau_play', 'plateau_make', 'plateau_inspect'];
+  const crates = [...a.crates].sort((x, y) => ((order.indexOf(x.ident) + 1) || 99) - ((order.indexOf(y.ident) + 1) || 99));
+  let x0 = 0;
+  for (const c of crates) {
+    els.push({ data: { id: 'crate:' + c.ident, label: c.name } });
+    const mods = [...tops.keys()].filter(p => p.split('::')[0] === c.ident).sort();
+    const cols = mods.length > 16 ? 4 : mods.length > 4 ? 2 : 1;
+    mods.forEach((p, i) => els.push({ data: { id: p, label: p.split('::').slice(1).join('::') || '(root)', parent: 'crate:' + c.ident, colour: colour[layer(tops.get(p))] }, position: { x: x0 + (i % cols) * 120, y: Math.floor(i / cols) * 46 } }));
+    x0 += cols * 120 + 90;
+  }
+  for (const e of edges) { const [f, t] = e.split('|'); els.push({ data: { id: e, source: f, target: t } }); }
+  cy = graph(els, [
+    { selector: 'node', style: { label: 'data(label)', 'font-size': 12, color: css('--ink'), 'background-color': 'data(colour)', width: 14, height: 14, 'text-valign': 'bottom', 'text-margin-y': 3 } },
+    { selector: ':parent', style: { 'background-opacity': 0.06, 'background-color': css('--ink'), 'border-color': css('--line'), label: 'data(label)', 'text-valign': 'top', 'font-size': 13, 'font-weight': 600, padding: 18 } },
+    { selector: 'edge', style: { width: 0.5, 'line-color': css('--line'), 'target-arrow-color': css('--line'), 'target-arrow-shape': 'triangle', 'arrow-scale': 0.6, 'curve-style': 'bezier', opacity: 0.35 } },
+    { selector: '.hit', style: { 'border-width': 3, 'border-color': css('--bad'), width: 22, height: 22 } },
+    { selector: '.near', style: { 'line-color': css('--accent'), 'target-arrow-color': css('--accent'), width: 1.6, opacity: 1 } },
+  ], { name: 'preset', fit: true, padding: 24 });
+  $('#view').insertAdjacentHTML('beforeend', '<div class="card" id="owns"><span class="muted">Click a module.</span></div>');
+  rows([...a.concepts], c => `<span>${esc(c.word)}</span>`, c => {
+    const where = c.places.filter(p => p.module).map(p => top(p.module));
+    $('#concept').innerHTML = `<h2>${esc(c.word)}</h2><p>${esc(c.meaning)}</p><p class="mono">${c.places.map(p => esc(p.place) + (p.module ? ' → ' + esc(p.item || p.module) : ' (not found in the code)')).join('<br>')}</p>`;
+    if (cy) { cy.elements().removeClass('hit'); for (const w of where) cy.getElementById(w).addClass('hit'); }
+  });
+  cy?.on('tap', 'node', async ev => {
+    const id = ev.target.id(); if (id.startsWith('crate:')) return;
+    cy.elements().removeClass('near'); ev.target.connectedEdges().addClass('near');
+    const o = await api('owns/' + encodeURIComponent(id));
+    const list = (t, xs, f) => xs.length ? `<p><b>${t}</b><br>${xs.map(f).join('<br>')}</p>` : '';
+    $('#owns').innerHTML = `<h2 class="mono">${esc(o.module.path)}</h2><p>${esc(o.module.doc)} <span class="site">${esc(o.module.file)}</span></p>`
+      + list('Concepts placed on it', o.concepts, c => esc(c.word))
+      + list('It owns', o.items, i => `<span class="mono">${esc(i.kind)} ${esc(i.path.split('::').pop())}</span> <span class="site">:${i.line}</span> <span class="muted">${esc(i.doc)}</span>`)
+      + list('Modules in it', o.submodules, m => `<span class="mono">${esc(m.path)}</span> <span class="muted">${esc(m.doc)}</span>`)
+      + list('Spans it opens', o.spans, s => `<span class="mono">${esc(s.name)}</span> <span class="site">:${s.line}</span>`)
+      + list('Used by', o.used_by, m => `<span class="mono">${esc(m.path)}</span>`);
+  });
+}
+
+async function action() {
+  $('#view').innerHTML = '<div class="card" id="act"></div>';
+  rows(index.actions, l => `<span class="mono">${l.seq}</span><span class="${l.outcome === 'denied' ? 'denied' : ''}">${esc(l.name)}</span><small>${esc(l.said).slice(0, 34)}</small>`, async l => {
+    const v = await api('action/' + l.seq);
+    const most = Math.max(1, ...v.stages.map(s => s.dur));
+    const stages = v.stages.map(s => `<div class="stage"><span class="mono" style="padding-left:${s.depth * 14}px">${esc(s.name)} <span class="muted">${s.args !== '{}' ? esc(s.args) : ''}</span></span>
+      <span><div class="bar" style="width:${Math.max(2, 90 * s.dur / most)}px"></div><small class="muted">${ms(s.dur)}</small></span><span class="site">${s.sites.map(esc).join(' · ')}</span></div>`).join('');
+    const following = v.following.map(f => `<div class="stage"><span class="mono" style="padding-left:${(f.depth || 0) * 0}px">${esc(f.name)} ×${f.count}</span><span><small class="muted">${ms(f.dur)}</small></span><span class="site">${f.sites.map(esc).join(' · ')}</span></div>`).join('');
+    const line = v.line;
+    $('#act').innerHTML = `<h2>Log line ${line.seq}: ${esc(line.name)} by @${esc(line.player)} (${(+line.size).toFixed(2)} m)</h2>
+      <p class="${line.outcome === 'denied' ? 'denied' : ''}">${esc(line.outcome)}${line.said ? ': ' + esc(line.said) : ''} <span class="muted">· revision ${line.rev_before} → ${line.rev_after}</span></p>
+      <p class="mono muted" style="white-space:pre-wrap">${esc(line.fields)}</p>
+      <h2>Stages, in order</h2>${stages || '<p class="muted">No trace of it loaded.</p>'}
+      ${following ? '<h2 style="margin-top:12px">Then, until the next action</h2>' + following : ''}
+      <h2 style="margin-top:12px">What it changed</h2>${v.events.map(e => `<div>#${e.object} ${esc(e.what)} <span class="muted">${esc(e.detail)}</span></div>`).join('')}
+      ${v.changes.map(c => `<div class="mono">${esc(c.op)}${esc(c.kind)} ${esc(named(c.from_node))} → ${esc(named(c.to_node))} <span class="muted">${esc(c.data)}</span></div>`).join('') || ''}`;
+  });
+}
+
+async function object() {
+  $('#view').innerHTML = '<div class="card" id="obj"></div>';
+  rows(index.objects, o => `<span class="mono">#${o.id}</span><span>${esc((o.module || '').split('/').pop())}</span><small>${o.alive ? '' : 'gone'}</small>`, async o => {
+    const v = await api('object/' + o.id);
+    const steps = v.steps.map(s => s.change
+      ? `<div class="step"><span class="mono muted">log ${s.seq}</span><span></span><span class="mono">${esc(s.change.op)}${esc(s.change.kind)} ${esc(named(s.change.from_node))} → ${esc(named(s.change.to_node))} <span class="muted">${esc(s.change.data)}</span></span></div>`
+      : `<div class="step"><span class="mono">log ${s.seq}</span><span class="${s.what.includes('refused') ? 'denied' : ''}">${esc(s.action)}</span><span><b>#${s.object} ${esc(s.what)}</b> <span class="muted">${esc(s.detail)}</span></span></div>`).join('');
+    const ob = v.object;
+    $('#obj').innerHTML = `<h2>#${ob.id} ${esc(ob.module)}</h2><p class="muted">${ob.alive ? 'In the world' : 'No longer in the world'}${v.lineage.length > 1 ? ' · descended from ' + v.lineage.map(x => '#' + x).join(' → ') : ''}</p>${steps}
+      ${v.now.length ? '<p><b>Now</b><br>' + v.now.map(r => `<span class="mono">${esc(r.kind)} ${esc(named(r.from_node))} → ${esc(named(r.to_node))}</span>`).join('<br>') + '</p>' : ''}`;
+  });
+}
+
+async function graphView() {
+  const last = index.actions.length ? index.actions[index.actions.length - 1].seq : 0;
+  $('#view').innerHTML = `<div class="card"><h2 id="gseq"></h2><input type="range" id="seq" min="0" max="${last}" value="${last}"><div class="legend" id="kinds"></div></div>`;
+  const kinds = ['derived_from', 'rests_on', 'owned_by', 'attached_to', 'fills', 'carved_into', 'flooded_by', 'uprooted'];
+  // One colour a kind, mid-toned to read on light and dark alike.
+  const palette = ['#3a78b5', '#3c9a5f', '#b5483a', '#8a5cc2', '#c28a2e', '#7a8089', '#2e9a9a', '#b0447e'];
+  const kc = k => palette[kinds.indexOf(k)] || '#7a8089';
+  $('#kinds').innerHTML = kinds.map(k => `<span><i style="background:${kc(k)}"></i>${k}</span>`).join('');
+  async function draw(seq) {
+    const g = await api('graph/' + seq);
+    const line = index.actions.find(a => a.seq == seq);
+    $('#gseq').textContent = `After log line ${seq}${line ? ': ' + line.name + (line.said ? ' — ' + line.said : '') : ' (the start)'}`;
+    const els = g.nodes.map(n => ({ data: { id: n.id, label: n.label, kind: n.kind } }))
+      .concat(g.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, label: e.kind, colour: kc(e.kind) } })));
+    if (cy) cy.destroy();
+    $('#cy')?.remove();
+    cy = graph(els, [
+      { selector: 'node', style: { label: 'data(label)', 'font-size': 11, color: css('--ink'), 'background-color': css('--none'), width: 18, height: 18 } },
+      { selector: 'node[kind = "element"]', style: { 'background-color': css('--accent') } },
+      { selector: 'node[kind = "terrain"]', style: { 'background-color': css('--scene'), shape: 'round-rectangle', width: 34 } },
+      { selector: 'edge', style: { label: 'data(label)', 'font-size': 9, color: css('--muted'), width: 1.4, 'line-color': 'data(colour)', 'target-arrow-color': 'data(colour)', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier' } },
+    ], { name: 'circle', padding: 50, avoidOverlap: true, radius: Math.max(140, 34 * g.nodes.length), sort: (a, b) => a.data('id').localeCompare(b.data('id')) });
+  }
+  $('#seq').oninput = e => draw(+e.target.value);
+  rows(index.actions, l => `<span class="mono">${l.seq}</span><span>${esc(l.name)}</span>`, l => { $('#seq').value = l.seq; draw(l.seq); }, index.actions.length - 1);
+}
+
+async function show(v) {
+  view = v;
+  document.querySelectorAll('header button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  if (cy) { cy.destroy(); cy = null; }
+  $('#list').innerHTML = ''; $('#view').innerHTML = '';
+  try { await ({ architecture, action, object, graph: graphView })[v](); }
+  catch (e) { $('#view').innerHTML = `<div class="card"><p class="denied">${esc(e.message)}</p><p class="muted">Load something first: <code>plateau inspect load --code target/inspect/codemap.json --dir inspect/showcase</code></p></div>`; }
+}
+
+document.querySelectorAll('header button').forEach(b => b.onclick = () => { location.hash = b.dataset.view; });
+window.onhashchange = () => show(location.hash.slice(1) || 'architecture');
+(async () => {
+  try { index = await api('index'); } catch (e) { index = { actions: [], objects: [], saves: [], meta: [] }; }
+  const end = index.saves.find(s => s.role === 'end') || index.saves[0];
+  $('#what').textContent = (end ? `${end.area}: ${end.elements} elements, ${end.edits} edits · ` : '') + `${index.actions.length} log lines`;
+  show(['architecture', 'action', 'object', 'graph'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'architecture');
+})();
+</script>
+</body>
+</html>

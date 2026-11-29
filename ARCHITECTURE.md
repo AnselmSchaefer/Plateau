@@ -13,6 +13,7 @@ plan is `WORLD_PLAN.md`.
 | `engine/` (`plateau-engine`) | Everything a world is and does, without a window: modules checked and run in a sandbox, the SDF made into chunks, bodies, the laws, pictures, and the live world (`live::World`) | The SDK's interface (`sdk/wit/region.wit`), never Bevy |
 | `play/` (`plateau-play`) | The window (Bevy): input, aiming, ghosts, the surface drawn, what changed shown | The engine |
 | `make/` (`plateau-make`, the `plateau` command) | Claude makes areas and elements: writes the source, builds it with the SDK, judges it by the laws, pictures it, asks again | The engine (to judge and picture) |
+| `inspect/` (`plateau-inspect`, `plateau inspect`) | The inspector: reads what the others write (the code map `inspect/gen.sh` makes, action logs, traces, saves) into SQLite, and says why an object is as it is (`why`), an action's path through the engine (`trace`), what a module owns (`owns`); views on `127.0.0.1` | Nothing of Plateau's: only the files they write |
 | `areas/`, `elements/`, `made/` | Hand-written and Claude-made areas and elements, as source and `.wasm` | The SDK |
 
 ## Two layers of geometry
@@ -86,7 +87,12 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   elements near by, in words, saved in the `.site` file (`near` lines) and given to Claude in
   `describe_for_prompt`. `play`'s `I` fills it; `make --place` places through `World::apply`.
 - `--log actions.jsonl` writes every action and what came of it; `--trace trace.json` writes the
-  engine's spans for the Perfetto UI.
+  engine's spans for the Perfetto UI. An action's `apply` span names its line of the log (`seq`), and
+  its stages are spans of their own (`tool`, `rules`, `edit_log`, `promote`, `water`, `commit`,
+  `support`; a chunk's `chunk_sample`, `chunk_mesh`, `chunk_shade`, …), so the inspector reads a log
+  and a trace together. `inspect/showcase/` keeps the showcase's saves, log and trace
+  (`engine/tests/showcase.rs`): `plateau inspect gen`, then `plateau inspect load --code
+  target/inspect/codemap.json --dir inspect/showcase`, then `plateau inspect why 3` or `serve`.
 
 ## Invariants (from `AGENTS.md`)
 
@@ -139,4 +145,6 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Piece, original | The two elements a cut makes, and the element they were cut from (gone, its id kept) | `live::objects`, `graph` |
 | Action, outcome | A change asked of the live world, and what came of it | `live::action` |
 | Action log | `plateau-log 1`: one JSON line an action | `live::log` |
+| Trace, span | The engine's spans, as Chrome trace events: an action's `apply` (naming its log line, `seq`), the stages inside it, and the chunks made after it | `live::action`, `chunk` |
+| Inspector, code map | What reads the code map, logs, traces and saves and says why the world is as it is; the code map made from the code by `inspect/gen.sh` | `inspect` |
 | Changes | What the window must show after actions: SDF snapshots, layers, words | `live::Changes` |

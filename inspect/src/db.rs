@@ -1,0 +1,167 @@
+//! The inspector's store: one SQLite file (`plateau-inspect load`) holding a code map and one
+//! world's session (the saves it began and ended with, its action log, its trace), so views and the
+//! command line ask the same tables. Made again from its inputs at every load.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, params};
+use serde_json::Value;
+
+use crate::{history, save, trace};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+const SCHEMA: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE crates (name TEXT PRIMARY KEY, ident TEXT, folder TEXT, doc TEXT);
+CREATE TABLE crate_uses (from_crate TEXT, to_crate TEXT);
+CREATE TABLE modules (path TEXT PRIMARY KEY, crate TEXT, file TEXT, doc TEXT, layers TEXT);
+CREATE TABLE module_uses (from_module TEXT, to_module TEXT);
+CREATE TABLE items (path TEXT PRIMARY KEY, module TEXT, kind TEXT, file TEXT, line INTEGER, doc TEXT);
+CREATE TABLE concepts (word TEXT PRIMARY KEY, meaning TEXT);
+CREATE TABLE concept_places (word TEXT, place TEXT, module TEXT, item TEXT);
+CREATE TABLE span_sites (name TEXT, module TEXT, file TEXT, line INTEGER);
+CREATE TABLE saves (role TEXT PRIMARY KEY, path TEXT, version TEXT, area TEXT, seed INTEGER, edits INTEGER, elements INTEGER);
+CREATE TABLE objects (id INTEGER PRIMARY KEY, module TEXT, seed INTEGER, alive INTEGER, x REAL, y REAL, z REAL, promoted INTEGER, clips INTEGER, own_edits INTEGER, author TEXT);
+CREATE TABLE relations (role TEXT, kind TEXT, from_node TEXT, to_node TEXT, data TEXT);
+CREATE TABLE actions (seq INTEGER PRIMARY KEY, player TEXT, size REAL, x REAL, y REAL, z REAL, name TEXT, fields TEXT, outcome TEXT, summary TEXT, said TEXT, rev_before INTEGER, rev_after INTEGER);
+CREATE TABLE graph_changes (seq INTEGER, op TEXT, kind TEXT, from_node TEXT, to_node TEXT, data TEXT);
+CREATE TABLE events (n INTEGER PRIMARY KEY, object INTEGER, seq INTEGER, what TEXT, detail TEXT);
+CREATE TABLE spans (id INTEGER PRIMARY KEY, name TEXT, ts REAL, dur REAL, tid INTEGER, args TEXT, parent INTEGER, depth INTEGER, seq INTEGER, following INTEGER);
+CREATE INDEX spans_seq ON spans (seq);
+CREATE INDEX events_object ON events (object);
+CREATE INDEX changes_seq ON graph_changes (seq);
+";
+
+/// What to load: a code map (`gen.sh`'s `codemap.json`), the saves a session began and ended with,
+/// its action log and its trace. Any may be left out.
+#[derive(Clone, Debug, Default)]
+pub struct Inputs {
+    pub code: Option<PathBuf>,
+    pub start: Option<PathBuf>,
+    pub end: Option<PathBuf>,
+    pub log: Option<PathBuf>,
+    pub trace: Option<PathBuf>,
+}
+
+impl Inputs {
+    /// A folder's: `start.plateau`, `end.plateau`, `session.jsonl`, `trace.json`, those there are.
+    pub fn of_folder(dir: &Path) -> Inputs {
+        let have = |name: &str| Some(dir.join(name)).filter(|p| p.exists());
+        Inputs { code: None, start: have("start.plateau"), end: have("end.plateau"), log: have("session.jsonl"), trace: have("trace.json") }
+    }
+}
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
+    r.map_err(|e| e.to_string())
+}
+
+pub fn open(db: &Path) -> Result<Connection> {
+    if !db.exists() {
+        return Err(format!("{}: nothing loaded yet (plateau-inspect load)", db.display()));
+    }
+    sql(Connection::open(db))
+}
+
+/// Makes `db` again from `inputs`; what it holds, in words.
+pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
+    if let Some(parent) = db.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_file(db);
+    let mut conn = sql(Connection::open(db))?;
+    sql(conn.execute_batch(SCHEMA))?;
+    let tx = sql(conn.transaction())?;
+    let mut said = Vec::new();
+    if let Some(path) = &inputs.code {
+        let map: Value = serde_json::from_str(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        said.push(load_code(&tx, &map)?);
+        sql(tx.execute("INSERT INTO meta VALUES ('code', ?1)", params![path.display().to_string()]))?;
+    }
+    for (role, path) in [("start", &inputs.start), ("end", &inputs.end)] {
+        if let Some(path) = path {
+            let s = save::Save::parse(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+            sql(tx.execute("INSERT INTO saves VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![role, path.display().to_string(), s.version, s.area, s.seed as i64, s.edits as i64, s.elements.len() as i64]))?;
+            for r in &s.relations {
+                sql(tx.execute("INSERT INTO relations VALUES (?1, ?2, ?3, ?4, ?5)", params![role, r.kind, r.from, r.to, r.data]))?;
+            }
+            for e in s.elements.values() {
+                sql(tx.execute(
+                    "INSERT INTO objects VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(id) DO UPDATE SET alive = excluded.alive, x = excluded.x, y = excluded.y, z = excluded.z, promoted = excluded.promoted, clips = excluded.clips, own_edits = excluded.own_edits",
+                    params![e.id, e.module, e.seed as i64, (role == "end") as i64, e.pos[0], e.pos[1], e.pos[2], e.promoted as i64, e.clips as i64, e.own_edits as i64, e.author],
+                ))?;
+            }
+            said.push(format!("the {role} save ({}: {} elements, {} edits, {} relations)", s.area, s.elements.len(), s.edits, s.relations.len()));
+        }
+    }
+    if let Some(path) = &inputs.log {
+        let lines = history::read_log(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        for l in &lines {
+            sql(tx.execute(
+                "INSERT INTO actions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![l.seq as i64, l.player, l.size, l.feet[0], l.feet[1], l.feet[2], l.name, l.fields.to_string(), l.outcome, l.summary.to_string(), l.said, l.revision[0] as i64, l.revision[1] as i64],
+            ))?;
+        }
+        for c in history::changes(&lines) {
+            sql(tx.execute("INSERT INTO graph_changes VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![c.seq as i64, c.op.to_string(), c.kind, c.from, c.to, c.data]))?;
+        }
+        let events = history::events(&lines);
+        for e in &events {
+            sql(tx.execute("INSERT INTO events (object, seq, what, detail) VALUES (?1, ?2, ?3, ?4)", params![e.object, e.seq as i64, e.what, e.detail]))?;
+            // An object the log made and no save holds (an original that was cut): known, gone.
+            let module = lines.iter().find(|l| l.seq == e.seq).and_then(|l| l.fields["module"].as_str()).unwrap_or_default().to_string();
+            sql(tx.execute("INSERT OR IGNORE INTO objects (id, module, alive) VALUES (?1, ?2, 0)", params![e.object, module]))?;
+        }
+        // A piece's module is its original's.
+        sql(tx.execute_batch(
+            "UPDATE objects SET module = (SELECT o.module FROM graph_changes g JOIN objects o ON g.to_node = 'element:' || o.id WHERE g.kind = 'derived_from' AND g.from_node = 'element:' || objects.id AND o.module != '' LIMIT 1) WHERE module = '' OR module IS NULL;",
+        ))?;
+        said.push(format!("the log ({} actions, {} events, {} relation changes)", lines.len(), events.len(), history::changes(&lines).len()));
+    }
+    if let Some(path) = &inputs.trace {
+        let spans = trace::read_trace(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut stmt = sql(tx.prepare("INSERT INTO spans VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"))?;
+        for s in &spans {
+            sql(stmt.execute(params![s.id as i64, s.name, s.ts, s.dur, s.tid as i64, s.args.to_string(), s.parent.map(|p| p as i64), s.depth as i64, s.seq as i64, s.following as i64]))?;
+        }
+        drop(stmt);
+        said.push(format!("the trace ({} spans)", spans.len()));
+    }
+    sql(tx.commit())?;
+    Ok(format!("{}: {}", db.display(), if said.is_empty() { "nothing".to_string() } else { said.join("; ") }))
+}
+
+fn load_code(tx: &rusqlite::Transaction, map: &Value) -> Result<String> {
+    let list = |k: &str| map[k].as_array().cloned().unwrap_or_default();
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    for c in list("crates") {
+        sql(tx.execute("INSERT INTO crates VALUES (?1, ?2, ?3, ?4)", params![s(&c["name"]), s(&c["ident"]), s(&c["folder"]), s(&c["doc"])]))?;
+        for u in c["uses"].as_array().cloned().unwrap_or_default() {
+            sql(tx.execute("INSERT INTO crate_uses VALUES (?1, ?2)", params![s(&c["name"]), s(&u)]))?;
+        }
+    }
+    for m in list("modules") {
+        let layers: Vec<String> = m["layers"].as_array().map(|a| a.iter().map(s).collect()).unwrap_or_default();
+        sql(tx.execute("INSERT INTO modules VALUES (?1, ?2, ?3, ?4, ?5)", params![s(&m["path"]), s(&m["crate"]), s(&m["file"]), s(&m["doc"]), layers.join(",")]))?;
+        for u in m["uses"].as_array().cloned().unwrap_or_default() {
+            sql(tx.execute("INSERT INTO module_uses VALUES (?1, ?2)", params![s(&m["path"]), s(&u)]))?;
+        }
+    }
+    for i in list("items") {
+        sql(tx.execute("INSERT OR IGNORE INTO items VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![s(&i["path"]), s(&i["module"]), s(&i["kind"]), s(&i["file"]), i["line"].as_i64(), s(&i["doc"])]))?;
+    }
+    for c in list("concepts") {
+        sql(tx.execute("INSERT OR IGNORE INTO concepts VALUES (?1, ?2)", params![s(&c["word"]), s(&c["meaning"])]))?;
+        for p in c["places"].as_array().cloned().unwrap_or_default() {
+            sql(tx.execute("INSERT INTO concept_places VALUES (?1, ?2, ?3, ?4)", params![s(&c["word"]), s(&p["text"]), p["module"].as_str(), p["item"].as_str()]))?;
+        }
+    }
+    for sp in list("spans") {
+        sql(tx.execute("INSERT INTO span_sites VALUES (?1, ?2, ?3, ?4)", params![s(&sp["name"]), s(&sp["module"]), s(&sp["file"]), sp["line"].as_i64()]))?;
+    }
+    Ok(format!("the code map ({} crates, {} modules, {} items, {} concepts, {} span sites)", list("crates").len(), list("modules").len(), list("items").len(), list("concepts").len(), list("spans").len()))
+}
