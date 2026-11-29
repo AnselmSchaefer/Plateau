@@ -797,7 +797,11 @@ chunks`. The traced tour: a frame's chunk work 0.5 ms at the median and over 5.7
 hundred, the time in whichever part was running (`chunks_evict` 9.4 ms with nothing to evict,
 5,544 chunks kept of 12,000), always while every chunk thread was making a chunk: the frame waited
 for a core. The chunk threads (as many as the cores less two, beside Bevy's) now run at a lower
-priority (`CHUNK_NICENESS`, Linux), taking what the frame leaves. To be measured by the next tour.
+priority (`CHUNK_NICENESS`, Linux), taking what the frame leaves. The next tour: frames whose chunk
+work passed 3 ms 253 → 155, one in a hundred over 5.7 → 4.0 ms, `chunks_show` over 3 ms 65 → 15
+and `chunks_evict` 19 → 4; the running stops' worst frames 28.7 → 16.0 ms (a person) and 24.6 →
+23.5 ms (the tiny, whose chunk work is now 7.2 ms at most); chunks made as fast (9.0 ms each, no
+frame with a hole), every stop 138–251 frames a second.
 Left from
 the steps above: baking an element's own edits (tried; kept by element instead), a BVH over
 elements for settling. Far points outside the bake are bounded (step 3, 2026-11-29).
