@@ -764,6 +764,12 @@ covers param ranges.
   `neighbouring_chunks_of_a_level_meet_without_a_seam`.
 - **Look, cheaply**: per-material textures projected from three sides, screen-space ambient
   occlusion, sky and fog that scale with size. Stylised and coherent, not photoreal.
+  *Done 2026-11-29:* each vertex carries its material (`ATTRIBUTE_UV_1`, chunks and elements
+  alike), and `surface.wesl` draws a pattern for it projected from the three sides: specks for
+  soil and mud, blades for grass, a fine grain for sand, cracks and a mottle for stone, grain for
+  wood, blotches for moss and leaves; in the renderer's units and repeating with the grain, so
+  each viewer sees them at their own size. Screen-space ambient occlusion (low), and the fog's
+  distance a share of the viewer's height (`draw`), as before.
 
 **Done when** the tiny holds ≥ 90 FPS on the GTX 1650 on `pond-sketched`; a person-size stroke
 re-meshes its chunks in under 20 ms; 200 promoted trees cost no more per sample than 20 did; every

@@ -556,11 +556,14 @@ fn to_bevy(mesh: chunk::Mesh) -> Mesh {
         })
         .collect();
     let uvs: Vec<[f32; 2]> = mesh.materials.iter().map(|&m| properties(m)).collect();
+    let which: Vec<[f32; 2]> = mesh.materials.iter().map(|&m| [m as u8 as f32, 0.0]).collect();
     let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
     out.insert_attribute(Mesh::ATTRIBUTE_POSITION, mesh.positions);
     out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, mesh.normals);
     out.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
     out.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    // Which material, for its pattern (`surface.wesl`).
+    out.insert_attribute(Mesh::ATTRIBUTE_UV_1, which);
     out.insert_indices(Indices::U32(mesh.indices));
     out
 }

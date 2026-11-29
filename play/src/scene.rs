@@ -76,17 +76,20 @@ pub fn to_bevy_mesh(m: &MeshData) -> Option<Mesh> {
     let mut normals = Vec::with_capacity(m.vertices.len());
     let mut colors = Vec::with_capacity(m.vertices.len());
     let mut uvs = Vec::with_capacity(m.vertices.len());
+    let mut which = Vec::with_capacity(m.vertices.len());
     for v in &m.vertices {
         positions.push(v.pos);
         normals.push(Vec3::from_array(v.normal).normalize_or(Vec3::Y).to_array());
         colors.push(vertex_color(v.material, v.tint));
         uvs.push(properties(v.material));
+        which.push([v.material as u8 as f32, 0.0]);
     }
     let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
     out.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     out.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     out.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    out.insert_attribute(Mesh::ATTRIBUTE_UV_1, which);
     out.insert_indices(Indices::U32(m.indices.clone()));
     Some(out)
 }
@@ -96,6 +99,7 @@ pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usiz
     let mut normals = Vec::new();
     let mut colors = Vec::new();
     let mut uvs = Vec::new();
+    let mut which = Vec::new();
     let mut indices = Vec::new();
 
     for inst in &scene.instances {
@@ -125,6 +129,7 @@ pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usiz
             normals.push(n.to_array());
             colors.push(vertex_color(v.material, v.tint));
             uvs.push(properties(v.material));
+            which.push([v.material as u8 as f32, 0.0]);
         }
         for tri in m.indices.as_chunks::<3>().0 {
             if flip {
@@ -144,6 +149,7 @@ pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usiz
     out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     out.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     out.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    out.insert_attribute(Mesh::ATTRIBUTE_UV_1, which);
     out.insert_indices(Indices::U32(indices));
     Some((out, tris))
 }

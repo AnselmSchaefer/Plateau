@@ -60,6 +60,73 @@ fn noise3(p: vec3<f32>, tile: f32) -> f32 {
     return mix(nxy0, nxy1, u.z) * 2.0 - 1.0;
 }
 
+fn hash2(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(0.1031, 0.1030));
+    let r = q + dot(q, q.yx + 33.33);
+    return fract((r.x + r.y) * r.x);
+}
+
+fn wrap2(p: vec2<f32>, tile: f32) -> vec2<f32> {
+    return p - floor(p / tile) * tile;
+}
+
+// Value noise in [-1, 1], repeating every `tile` (so it meets itself where the world-locked
+// coordinates wrap).
+fn noise2(p: vec2<f32>, tile: f32) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let i0 = wrap2(i, tile);
+    let i1 = wrap2(i + vec2<f32>(1.0), tile);
+    let a = hash2(vec2<f32>(i0.x, i0.y));
+    let b = hash2(vec2<f32>(i1.x, i0.y));
+    let c = hash2(vec2<f32>(i0.x, i1.y));
+    let d = hash2(vec2<f32>(i1.x, i1.y));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+// A material's pattern on one face of the projection: a factor on its colour about 1. Its scale is
+// in the renderer's units, so it is the same to every viewer: the world is drawn at their size.
+fn pattern(m: u32, uv: vec2<f32>, period: f32) -> f32 {
+    switch m {
+        // Soil and mud: specks, in clods.
+        case 0u, 3u: {
+            return 1.0 + 0.10 * noise2(uv * 9.0, period * 9.0) * (0.6 + 0.4 * noise2(uv * 2.0, period * 2.0));
+        }
+        // Grass: blades, drawn out across the face.
+        case 1u: {
+            return 1.0 + 0.08 * noise2(vec2<f32>(uv.x * 26.0, uv.y * 5.0), period * 26.0) + 0.04 * noise2(uv * 3.0, period * 3.0);
+        }
+        // Sand: a fine grain.
+        case 2u: {
+            return 1.0 + 0.05 * noise2(uv * 30.0, period * 30.0);
+        }
+        // Stone: cracks between blocks, and a mottle.
+        case 4u: {
+            let crack = 1.0 - smoothstep(0.0, 0.07, abs(noise2(uv * 1.3, period * 1.3)));
+            return 1.0 - 0.18 * crack + 0.05 * noise2(uv * 5.0, period * 5.0);
+        }
+        // Wood: grain, wavering.
+        case 5u: {
+            return 1.0 + 0.07 * sin(uv.x * 30.0 + 5.0 * noise2(uv * vec2<f32>(2.0, 0.6), period * 2.0));
+        }
+        // Leaf and moss: blotches.
+        case 6u, 7u: {
+            return 1.0 + 0.12 * noise2(uv * 2.5, period * 2.5) + 0.05 * noise2(uv * 11.0, period * 11.0);
+        }
+        default: {
+            return 1.0;
+        }
+    }
+}
+
+// The pattern projected from the three sides, each as much as the surface faces it.
+fn triplanar(m: u32, p: vec3<f32>, n: vec3<f32>, period: f32) -> f32 {
+    var w = pow(abs(n), vec3<f32>(4.0));
+    w = w / max(w.x + w.y + w.z, 1e-5);
+    return w.x * pattern(m, p.zy, period) + w.y * pattern(m, p.xz, period) + w.z * pattern(m, p.xy, period);
+}
+
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
@@ -89,7 +156,11 @@ fn fragment(
     let rough = clamp(in.uv.x, 0.06, 0.98);
     let amp = in.uv.y;
 
-    let shade = clamp(1.0 + grain * amp, 0.80, 1.20);
+    var shade = clamp(1.0 + grain * amp, 0.80, 1.20);
+    // Each material's pattern (`ATTRIBUTE_UV_1`: which material).
+    @if(VERTEX_UVS_B) {
+        shade = shade * triplanar(u32(round(in.uv_b.x)), p_mod, normalize(in.world_normal), period);
+    }
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * shade, pbr_input.material.base_color.a);
     pbr_input.material.perceptual_roughness = clamp(rough + grain * amp * 0.6, 0.05, 0.98);
     if rough < 0.2 {
