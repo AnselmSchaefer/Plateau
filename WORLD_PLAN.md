@@ -47,7 +47,7 @@ D groundwork ─► E World::apply + log ─► F world graph ─► G support &
                     └─► J brick cache & performance (uses E's tracing spans)
 
 The end goal (after J), on one way things move:
-P one way things move ─► L characters players make ─► M seats, controls, what a character works ─► N physics from parts
+P one way things move ─► Q detail at the viewer's size ─► L characters players make (giant dropped) ─► M seats, controls, what a character works ─► N physics from parts
                                                                   ▲
                                    O relations players define (M's seats and controls are kinds of it)
 ```
@@ -65,7 +65,10 @@ needs M's controls; O can start once F's graph is saved, and M's seats and contr
 
 P comes before them all (added 2026-11-29, from a session played by hand): things already move in
 five ways, each checking solids and carrying riders its own way or not at all, and the end goal is
-things meeting one another. L to O build on P's one move instead of each inventing its own.
+things meeting one another. L to O build on P's one move instead of each inventing its own. Q
+follows P (added 2026-11-29, played by hand): the tiny sees grass stand up only a hand's breadth
+about them; with L's range of sizes every small character would. The giant is dropped in L
+(decided 2026-11-29): L makes the sizes characters, two of them, not three.
 
 ---
 
@@ -1157,7 +1160,46 @@ under; a falling piece meets an area's solid object (the raft) rather than passi
 script asking a solid into a wall is stopped at the wall; the session played by hand
 (`tests/corpus/`) replays bit for bit, and the inspector tells the ride.
 
-### L. Characters players make (two weeks)
+### Q. Detail at the viewer's size (one to one and a half weeks; after P, before L)
+
+Played by hand 2026-11-29 on `pond-sketched`: the tiny saw blades of grass stand up only close by;
+a little further off they were stumps, and new blades rose out of the ground as the tiny walked.
+Investigated:
+
+- Each ring of chunks about a viewer is asked for as a viewer of its own level would see it
+  (`Key::asked`, `chunk::level_size`): the tiny's own ring (voxels of 1 mm) reaches about 10 cm,
+  six of their heights; the next is asked for a 3.9 cm viewer, the one after for 7.8 cm.
+- The pond grows its blades in `sample` and fades them by `view.sees(0.005)` (`area.rs:1021`): full
+  in the tiny's ring, 28% of their height in the next (the stumps), none beyond.
+- So what is a forest to the tiny counts as detail finer than a viewer sees one ring out. Right for
+  a person's or a giant's world (each ring shows what its viewer would see, and `sizes_agree`
+  holds), wrong for the tiny. And it breaks `AGENTS.md`'s layer rule: thin, repeated details
+  (grass blades, reeds, flowers) belong to the scene layer, not to `sample`.
+
+- **A scatter layer**: an area or element declares, as data, what it scatters (`scatter()` in
+  `plateau:region`: a mesh made with `MeshBuilder`, how dense, on which materials and slopes, at
+  which sizes of viewer, how it leans and varies), checked and capped on load as scenes are. The
+  engine places the instances chunk by chunk about the viewer, at the viewer's own size whatever
+  the ring, on the surface the chunk found, seeded by place, so the same on every machine;
+  thinned with distance (fewer, not shorter), faded in over a ring rather than popping, drawn
+  instanced. What the terrain carves away takes its scatter with it (a chunk made again makes its
+  scatter again).
+- **Not solid, not carved**: scatter is seen (and may sway), never collided with or saved; a solid
+  repeated thing stays a scene instance.
+- **The pond and the garden move their blades, reeds and flowers to it**; `make/GUIDE.md` tells
+  Claude to scatter what is thin and repeated and to keep `sample` for what can be carved. A law:
+  a made area's `sample` holds no detail thinner than its finest level's voxel for the sizes it is
+  played at, measured, as `sizes_agree` is.
+- **Budgets**: instances drawn about a viewer within a number (a tiny's meadow, a person's), and
+  the frame rate of J kept (≥ 90 for the tiny on `pond-sketched`).
+
+**Done when** the tiny on `pond-sketched`'s meadow sees blades standing at their full height out
+to where the chunks end, thinning with distance, none rising out of the ground as they walk (the
+tour's frames compared as they move); carving the meadow takes its blades; a person sees the same
+meadow as grass, not as stumps; every kept hash of what is carved holds; the tour holds ≥ 90 frames
+a second for the tiny.
+
+### L. Characters players make (two weeks; the giant dropped)
 
 A character is made as an element is: a sandboxed `.wasm` module, by a player with Claude, and
 changed later. What it can do is bounded data the engine reads; what it does with it is the
@@ -1167,11 +1209,17 @@ engine's physics, never the module's.
   collision, its mesh), `capabilities()` (walk, run and swim speeds, jump height, strength as the
   mass it carries, reach, grip; at most a fixed number, each finite and in range, checked on load
   as element outputs are) and `abilities()` (named, each made of the engine's verbs: a tiny's
-  climb is a grip on steep ground, a giant's stomp an impulse). No host capability beyond its seed
+  climb is a grip on steep ground, a strong person's shove an impulse). No host capability beyond its seed
   and params.
 - **Sizes become a range**: `Body` takes its height and capabilities from the character, not from
-  `Size` (`CONCEPT.md`'s open question, decided for a range); what the three sizes do today becomes
-  three made characters.
+  `Size` (`CONCEPT.md`'s open question, decided for a range); what the tiny and the person do today
+  become two made characters.
+- **The giant is dropped first** (decided 2026-11-29), before any character is made for it: the
+  `Size::Giant` size, `3` and its tour stops, the giant's laws and kept hashes (`sizes_agree` asked
+  of two sizes), the rings' coarsest levels kept only as far as a person needs, the giant's
+  abilities and caps, and what areas, elements, `make/GUIDE.md` and `CONCEPT.md` say of
+  it (about a hundred places in the engine, `play`, `make` and the SDK; a dozen areas and elements).
+  Areas made for three sizes keep working: what they give a giant is simply never asked.
 - **The rule book caps capabilities** per area (`RuleBook`: most height, speed, strength, which
   abilities), as it caps sculpting today; a character beyond a cap is held to it there.
 - **Changing it later**: `Action::Become { character, params }`, logged and undone like any action.
@@ -1184,9 +1232,10 @@ engine's physics, never the module's.
 - **Laws**: capabilities within their caps; a body never inside a solid after a change; a
   character's log replays.
 
-**Done when** two characters made with `plateau make-character` (a nimble tiny that climbs, a
-strong slow giant) are played and swapped mid-session; carrying and speed follow their strength; a
-character grown too large for where it stands is refused; the session replays bit for bit.
+**Done when** the giant is gone (no `Giant` left, every law and kept hash holding for two sizes);
+two characters made with `plateau make-character` (a nimble tiny that climbs, a strong slow person)
+are played and swapped mid-session; carrying and speed follow their strength; a character grown too
+large for where it stands is refused; the session replays bit for bit.
 
 ### M. Seats, controls, and what a character can work (one and a half weeks)
 
