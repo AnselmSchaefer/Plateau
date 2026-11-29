@@ -718,6 +718,11 @@ covers param ranges.
 
 - **Measure first**: per frame, chunk build time split into WASM sampling, edits, elements and
   meshing; triangles and draw calls by size. Written to `tour.txt` as in step 2.
+  *Done 2026-11-29:* `plateau_engine::spent` (per thread, added to by `Composed::sample` and
+  `chunk::make_with`; `Made::spent`), summed by `play` and written per stop with the meshes drawn.
+  The garden tour: asking the area's module is 70–90% of a chunk (2–10 ms), meshing about 1 ms.
+  A person's stroke on the lawn makes 8 chunks again (31 ms one after another, 5 ms the slowest):
+  on the ten chunk threads, well inside 20 ms, so the base area is not kept in bricks (below).
 - **Sparse bricks**: per chunk level, 8³ blocks of baked distance and material, sampled once from
   the base area. Edits re-bake only the bricks they touch; the edit list stays the save format, and
   bricks are a cache made again from it (same bits).
@@ -725,6 +730,13 @@ covers param ranges.
 - **Placed SDF elements indexed**: a BVH over `sdf_elements` like the edit log's, keeping their
   chronological order.
 - **Triangles**: simplify flat regions per chunk (the tiny's 350–535k), keeping seams matched.
+  *Done 2026-11-29:* `chunk::simplify`: a vertex whose faces lie in one plane (2°) and whose
+  neighbours are all drawn alike (material, normal within 3.6°, shading within 0.04) is collapsed
+  onto one of them (no face turning over or out of the plane, the link condition kept); the two
+  outer layers of cells never move, so chunks meet exactly. The tour's tiny: 1.29 M → 1.0 M
+  triangles at the crack, 0.89 M → 0.53 M on the pond. Tests:
+  `flat_stretches_are_drawn_with_fewer_triangles_and_the_surface_stays` (a twentieth of a voxel),
+  `neighbouring_chunks_of_a_level_meet_without_a_seam`.
 - **Look, cheaply**: per-material textures projected from three sides, screen-space ambient
   occlusion, sky and fog that scale with size. Stylised and coherent, not photoreal.
 

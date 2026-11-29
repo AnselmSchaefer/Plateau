@@ -17,6 +17,7 @@
 //! - **Deterministic local↔world transforms**: uses deterministic IEEE-754 + polynomial `sin`/`cos`
 //!   matching `plateau-sdk` so chunks and physics are bit-identical across machines and builds.
 
+use std::time::Instant;
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -682,13 +683,20 @@ impl<R, L> Composed<R, L> {
 
 impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
     fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+        use crate::spent::{Part, add};
+        let started = Instant::now();
         self.region.sample(points, size, out)?;
+        add(Part::Area, started);
         let log = self.log.borrow();
         if log.sdf_elements.is_empty() {
+            let started = Instant::now();
             log.edits.apply_batch_range_baked(0, log.edits.len(), points, out, &mut |_| true);
             log.water.apply_batch(points, out);
+            add(Part::Edits, started);
             return Ok(());
         }
+        let started = Instant::now();
+        let mut in_edits = std::time::Duration::ZERO;
         // A bake brick is used where no element placed among the baked edits could change what
         // they made: none nearer than a distance there can grow to (`EditLog::rebaked`).
         let reach = log.edits.bake().map_or(0.0, |b| b.reach);
@@ -722,7 +730,9 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         for entry in &log.sdf_elements {
             let end = entry.placed.sdf_after_edits().min(log.edits.len());
             if cursor < end {
+                let t = Instant::now();
                 log.edits.apply_batch_range_baked(cursor, end, points, out, &mut usable);
+                in_edits += t.elapsed();
                 cursor = end;
             }
 
@@ -822,10 +832,15 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
             }
         }
 
+        let t = Instant::now();
         if cursor < log.edits.len() {
             log.edits.apply_batch_range_baked(cursor, log.edits.len(), points, out, &mut usable);
         }
         log.water.apply_batch(points, out);
+        in_edits += t.elapsed();
+        // What was not the edits was the elements.
+        add(Part::Edits, Instant::now() - in_edits);
+        add(Part::Elements, started + in_edits);
         Ok(())
     }
 

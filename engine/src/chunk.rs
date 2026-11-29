@@ -21,6 +21,7 @@
 //!   to blocks of four corners. The surface is two-dimensional and the chunk three, so most of a
 //!   chunk is never asked.
 
+use crate::spent::Spent;
 use crate::{LARGEST, Material, Region, Result, SMALLEST};
 
 /// Cells along each side of a chunk.
@@ -125,6 +126,9 @@ pub struct Mesh {
 pub struct Made {
     pub mesh: Option<Mesh>,
     pub samples: usize,
+    /// Where its time went (`spent`): asking the area, the edits and the elements (as `Composed`
+    /// counts them; all `area` for any other region), and meshing.
+    pub spent: Spent,
 }
 
 /// How a chunk is made: the coarse pass and skirts can be turned off, to compare; and the level of
@@ -135,11 +139,13 @@ pub struct Making {
     pub skirts: bool,
     pub shading: bool,
     pub shade: Option<i32>,
+    /// Whether flat stretches are drawn with fewer triangles (`simplify`).
+    pub simplify: bool,
 }
 
 impl Default for Making {
     fn default() -> Self {
-        Making { coarse: true, skirts: true, shading: true, shade: None }
+        Making { coarse: true, skirts: true, shading: true, shade: None, simplify: true }
     }
 }
 
@@ -157,6 +163,17 @@ pub fn make_for(area: &mut dyn Region, key: Key, viewer: i32) -> Result<Made> {
 }
 
 pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
+    let started = std::time::Instant::now();
+    crate::spent::take();
+    let mut made = make_timed(area, key, making)?;
+    // A region that is not `Composed` does not tell its asking apart: it counts as meshing.
+    let mut spent = crate::spent::take();
+    spent.meshing = started.elapsed().saturating_sub(spent.area + spent.edits + spent.elements);
+    made.spent = spent;
+    Ok(made)
+}
+
+fn make_timed(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
     let size = key.size();
     let origin = key.origin();
     let voxel = key.voxel();
@@ -234,9 +251,9 @@ pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made
         material[index(i)] = out[k].material;
     }
 
-    let (mut mesh, slopes, collar) = net(&distance, &material, voxel as f32, making.skirts);
+    let (mut mesh, slopes, mut collar) = net(&distance, &material, voxel as f32, making.skirts);
     if mesh.indices.is_empty() && collar.is_empty() {
-        return Ok(Made { mesh: None, samples });
+        return Ok(Made { mesh: None, samples, spent: Spent::default() });
     }
     let (asked, to_surface) = surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
     samples += asked;
@@ -244,11 +261,14 @@ pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made
         let reach = (SHADE_REACH * level_size(making.shade.unwrap_or(key.asked))).max(SHADE_VOXELS * voxel as f32);
         samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach)?;
     }
+    if making.simplify {
+        simplify(&mut mesh, &mut collar, voxel as f32);
+    }
     if making.skirts {
         samples += skirt(area, &mut mesh, 2.0 * voxel as f32, origin, size)?;
         add_collar(&mut mesh, &collar, COLLAR_RECESS * voxel as f32);
     }
-    Ok(Made { mesh: Some(mesh), samples })
+    Ok(Made { mesh: Some(mesh), samples, spent: Spent::default() })
 }
 
 const CUBE: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
@@ -353,6 +373,160 @@ fn net(distance: &[f32], material: &[Material], voxel: f32, with_collar: bool) -
         }
     }
     (mesh, slopes, collar)
+}
+
+/// A flat stretch is one whose faces turn from one another by no more than this (cos; about 2°).
+const FLAT: f32 = 0.9994;
+/// Vertices are drawn as one only if their normals agree this well (cos)…
+const SAME_NORMAL: f32 = 0.998;
+/// …and their shading this well.
+const SAME_OPEN: f32 = 0.04;
+
+/// Draws flat stretches with fewer triangles (`WORLD_PLAN.md`, phase J: the tiny's 1.3 million):
+/// a vertex every face about which lies in one plane, and every vertex about which is drawn as it
+/// is (material, normal and shading), is moved onto one of them and its two faces between them
+/// dropped, as long as no face turns over or out of the plane. Vertices in the two outermost layers
+/// of cells (those a neighbouring chunk makes too, and the next) are never moved, so chunks still
+/// meet exactly; the collar's quads are kept, renumbered. The surface drawn is the same, up to the
+/// flatness allowed; vertices no face uses are dropped.
+fn simplify(mesh: &mut Mesh, collar: &mut Vec<u32>, voxel: f32) {
+    let n = mesh.positions.len();
+    if mesh.indices.is_empty() {
+        return;
+    }
+    // A vertex may be moved if its cell is two or more from every side of the chunk's.
+    let fixed: Vec<bool> = mesh
+        .positions
+        .iter()
+        .map(|p| p.iter().any(|&c| {
+            let cell = (c / voxel + 1.0).floor() as i64;
+            cell <= 1 || cell >= CELLS as i64 - 1
+        }))
+        .collect();
+    let mut tris: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
+    let mut alive = vec![true; tris.len()];
+    let mut around: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (t, tri) in tris.iter().enumerate() {
+        for &v in tri {
+            around[v as usize].push(t as u32);
+        }
+    }
+    let face = |positions: &[[f32; 3]], t: [u32; 3]| -> Option<[f32; 3]> {
+        let [a, b, c] = t.map(|v| positions[v as usize]);
+        let (u, w) = ([0, 1, 2].map(|i| b[i] - a[i]), [0, 1, 2].map(|i| c[i] - a[i]));
+        let x = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        let len = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+        (len > 1e-12).then(|| x.map(|c| c / len))
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for _pass in 0..4 {
+        let mut moved = 0;
+        for v in 0..n {
+            if fixed[v] {
+                continue;
+            }
+            let fan: Vec<u32> = around[v].iter().copied().filter(|&t| alive[t as usize]).collect();
+            if fan.len() < 3 {
+                continue;
+            }
+            // Its faces all in one plane, and its fan closed (every edge from it has two faces).
+            let Some(plane) = face(&mesh.positions, tris[fan[0] as usize]) else { continue };
+            if !fan.iter().all(|&t| face(&mesh.positions, tris[t as usize]).is_some_and(|f| dot(f, plane) >= FLAT)) {
+                continue;
+            }
+            let mut edges: Vec<u32> = Vec::new();
+            for &t in &fan {
+                for &w in &tris[t as usize] {
+                    if w as usize != v {
+                        edges.push(w);
+                    }
+                }
+            }
+            edges.sort_unstable();
+            let closed = edges.chunks(2).all(|c| c.len() == 2 && c[0] == c[1]) && edges.windows(3).all(|w| !(w[0] == w[1] && w[1] == w[2]));
+            if !closed {
+                continue;
+            }
+            edges.dedup();
+            // Every vertex about it drawn as it is: the faces left stretch from one to another, and
+            // a moss vertex left at a corner of a long face streaked the stone wall across it.
+            let same = |u: usize| {
+                mesh.materials[u] == mesh.materials[v]
+                    && (mesh.open[u] - mesh.open[v]).abs() <= SAME_OPEN
+                    && dot(mesh.normals[u], mesh.normals[v]) >= SAME_NORMAL
+            };
+            if !edges.iter().all(|&u| same(u as usize)) {
+                continue;
+            }
+            // Onto a neighbour, if no face left turns over or out of the plane.
+            let onto = edges.iter().copied().find(|&u| {
+                fan.iter().all(|&t| {
+                    let tri = tris[t as usize];
+                    if tri.contains(&u) {
+                        return true;
+                    }
+                    let moved = tri.map(|w| if w as usize == v { u } else { w });
+                    face(&mesh.positions, moved).is_some_and(|f| dot(f, plane) >= FLAT)
+                })
+            });
+            let Some(u) = onto else { continue };
+            // The link condition: the vertices next to both are only the two faces' third corners.
+            let next_to = |x: u32| -> Vec<u32> {
+                let mut s: Vec<u32> = around[x as usize].iter().filter(|&&t| alive[t as usize]).flat_map(|&t| tris[t as usize]).filter(|&w| w != x).collect();
+                s.sort_unstable();
+                s.dedup();
+                s
+            };
+            let (nv, nu) = (next_to(v as u32), next_to(u));
+            let shared = nv.iter().filter(|w| nu.binary_search(w).is_ok()).count();
+            if shared != 2 {
+                continue;
+            }
+            for &t in &fan {
+                let tri = &mut tris[t as usize];
+                if tri.contains(&u) {
+                    alive[t as usize] = false;
+                } else {
+                    for w in tri.iter_mut() {
+                        if *w as usize == v {
+                            *w = u;
+                        }
+                    }
+                    around[u as usize].push(t);
+                }
+            }
+            around[v].clear();
+            moved += 1;
+        }
+        if moved == 0 {
+            break;
+        }
+    }
+    // Renumber the vertices still used, by the faces and the collar.
+    let mut new_of = vec![u32::MAX; n];
+    let mut out = Mesh::default();
+    let mut keep = |v: u32, out: &mut Mesh| -> u32 {
+        if new_of[v as usize] == u32::MAX {
+            new_of[v as usize] = out.positions.len() as u32;
+            out.positions.push(mesh.positions[v as usize]);
+            out.normals.push(mesh.normals[v as usize]);
+            out.materials.push(mesh.materials[v as usize]);
+            out.open.push(mesh.open[v as usize]);
+        }
+        new_of[v as usize]
+    };
+    for (t, tri) in tris.iter().enumerate() {
+        if alive[t] {
+            for &v in tri {
+                let k = keep(v, &mut out);
+                out.indices.push(k);
+            }
+        }
+    }
+    for c in collar.iter_mut() {
+        *c = keep(*c, &mut out);
+    }
+    *mesh = out;
 }
 
 /// How far below the surface a vertex's material is asked: under the thinnest coat an area lays

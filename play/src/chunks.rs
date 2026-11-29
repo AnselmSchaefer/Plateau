@@ -16,6 +16,7 @@ use plateau_engine::atlas::{Atlas, CompiledAtlas};
 use plateau_engine::chunk::{self, Key, Made};
 use plateau_engine::compose::{Composed, ComposedLog};
 use plateau_engine::live::Invalidation;
+use plateau_engine::spent::Spent;
 use plateau_engine::picture::colour;
 use plateau_engine::{Wasm, rings};
 
@@ -71,6 +72,8 @@ pub struct Counts {
     pub made: usize,
     pub slowest: Duration,
     pub total: Duration,
+    /// Where the chunks made spent their time (`plateau_engine::spent`).
+    pub spent: Spent,
 }
 
 #[derive(Resource)]
@@ -267,6 +270,9 @@ impl Chunks {
             self.counts.made += 1;
             self.counts.slowest = self.counts.slowest.max(done.took);
             self.counts.total += done.took;
+            if let Ok(m) = &done.made {
+                self.counts.spent += m.spent;
+            }
 
             if self.known.get(&done.key).is_some_and(|k| k.revision() > done.revision) {
                 continue;
@@ -428,7 +434,7 @@ impl Chunks {
             }
         }
         let c = self.counts;
-        let mut counts = Counts { made: c.made, slowest: c.slowest, total: c.total, longest: c.longest, holes, ..Counts::default() };
+        let mut counts = Counts { made: c.made, slowest: c.slowest, total: c.total, longest: c.longest, spent: c.spent, holes, ..Counts::default() };
         for key in &self.wanted {
             match self.known.get(key) {
                 Some(Known::Shown { .. }) if !self.stale.contains_key(key) => counts.shown += 1,
@@ -450,6 +456,7 @@ impl Chunks {
 
     pub fn clear_made(&mut self) {
         (self.counts.made, self.counts.slowest, self.counts.total, self.counts.longest) = (0, Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        self.counts.spent = Spent::default();
     }
 
     pub fn place<F: bevy::ecs::query::QueryFilter>(

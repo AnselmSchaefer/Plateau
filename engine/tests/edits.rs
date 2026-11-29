@@ -145,8 +145,8 @@ fn raise_hill_and_dig_tiny_cave_and_walk() {
     let side = 2f64.powi(level) * chunk::CELLS as f64;
     let floor_pt = [chamber[0] as f64, (chamber[1] - 0.03) as f64, chamber[2] as f64];
     let key = Key::new(level, [0, 1, 2].map(|a| (floor_pt[a] / side).floor() as i32));
-    let coarse = chunk::make_with(&mut edited, key, Making { coarse: true, skirts: false, shading: false, shade: None }).unwrap();
-    let full = chunk::make_with(&mut edited, key, Making { coarse: false, skirts: false, shading: false, shade: None }).unwrap();
+    let coarse = chunk::make_with(&mut edited, key, Making { coarse: true, skirts: false, shading: false, shade: None, simplify: false }).unwrap();
+    let full = chunk::make_with(&mut edited, key, Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false }).unwrap();
     assert!(coarse.mesh.is_some(), "tiny cave floor chunk must produce visible geometry");
     assert_eq!(coarse.mesh, full.mesh, "coarse pass must match full grid inside carved cave");
 

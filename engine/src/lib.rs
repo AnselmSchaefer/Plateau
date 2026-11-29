@@ -34,6 +34,7 @@ pub mod rings;
 pub mod rules;
 pub mod scene;
 pub mod site;
+pub mod spent;
 pub mod sketch;
 pub mod support;
 pub mod wasm;

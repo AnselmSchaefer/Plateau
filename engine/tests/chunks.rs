@@ -37,7 +37,7 @@ fn made(key: Key, making: Making) -> (Option<Mesh>, usize) {
 
 #[test]
 fn the_coarse_pass_makes_the_same_surface_asking_far_less() {
-    let plain = Making { coarse: false, skirts: false, shading: false, shade: None };
+    let plain = Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false };
     let (mut all, mut fewer, mut meshes) = (0, 0, 0);
     for key in chunks() {
         let (a, n) = made(key, plain);
@@ -468,7 +468,9 @@ fn every_level_a_viewer_sees_is_shaded_alike() {
         let mut by_level = Vec::new();
         for level in -5..=-1 {
             let key = holding(p, level);
-            let mesh = chunk::make_for(&mut played::area("garden", SEED), key, person).unwrap().mesh.unwrap();
+            // Not simplified: its vertices are asked where they are.
+            let making = Making { shade: Some(person), simplify: false, ..Making::default() };
+            let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.unwrap();
             let o = key.origin();
             let near = 0.15 + 0.6 * key.voxel();
             let open: Vec<f32> = (0..mesh.positions.len())
@@ -486,4 +488,63 @@ fn every_level_a_viewer_sees_is_shaded_alike() {
         let (lo, hi) = by_level.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
         assert!(hi - lo <= 0.1, "at {p:?} the levels shade {by_level:?}");
     }
+}
+
+/// How far `p` is from the triangle `t`.
+fn to_triangle(p: [f32; 3], t: [[f32; 3]; 3]) -> f32 {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let segment = |a: [f32; 3], b: [f32; 3]| {
+        let (ab, ap) = (sub(b, a), sub(p, a));
+        let t = (dot(ap, ab) / dot(ab, ab).max(1e-20)).clamp(0.0, 1.0);
+        let q = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+        dot(sub(p, q), sub(p, q)).sqrt()
+    };
+    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+    let inside = (0..3).all(|k| dot(cross(sub(t[(k + 1) % 3], t[k]), sub(p, t[k])), n) >= 0.0);
+    if inside && dot(n, n) > 1e-20 {
+        dot(sub(p, t[0]), n).abs() / dot(n, n).sqrt()
+    } else {
+        segment(t[0], t[1]).min(segment(t[1], t[2])).min(segment(t[2], t[0]))
+    }
+}
+
+#[test]
+fn flat_stretches_are_drawn_with_fewer_triangles_and_the_surface_stays() {
+    // WORLD_PLAN.md, phase J: the tiny drew 1.3 million triangles, most of them flat lawn. Chunks
+    // still meet exactly (`neighbouring_chunks_of_a_level_meet_without_a_seam` makes them so).
+    // The lawn's height at (38, 50), asked of the area.
+    let (mut lo, mut hi) = (-1.0f32, 1.0f32);
+    let mut area = played::area("garden", SEED);
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi);
+        let mut out = Vec::new();
+        area.sample(&[[38.0, mid, 50.0]], 0.017, &mut out).unwrap();
+        if out[0].distance < 0.0 { lo = mid } else { hi = mid }
+    }
+    let ground = 0.5 * (lo + hi) as f64;
+    let (mut all, mut fewer) = (0, 0);
+    for (at, level) in [([38.0, ground, 50.0], -11), ([38.0, ground, 50.0], -6), ([38.0, ground, 50.0], -4), ([53.7, 1.2, 30.0], -6), ([53.7, 1.2, 30.0], -4)] {
+        let key = holding(at, level);
+        let bare = Making { skirts: false, ..Making::default() };
+        let (Some(plain), _) = made(key, Making { simplify: false, ..bare }) else { panic!("nothing at {at:?}") };
+        let (Some(simple), _) = made(key, bare) else { panic!() };
+        all += plain.indices.len() / 3;
+        fewer += simple.indices.len() / 3;
+        // Every vertex of the full surface (a sample of them) lies on the simplified one, to a
+        // twentieth of a voxel.
+        let v = key.voxel() as f32;
+        let tris: Vec<[[f32; 3]; 3]> = simple.indices.as_chunks::<3>().0.iter().map(|t| t.map(|k| simple.positions[k as usize])).collect();
+        let mut used: Vec<u32> = plain.indices.clone();
+        used.sort_unstable();
+        used.dedup();
+        for &k in used.iter().step_by((used.len() / 150).max(1)) {
+            let p = plain.positions[k as usize];
+            let d = tris.iter().map(|&t| to_triangle(p, t)).fold(f32::MAX, f32::min);
+            assert!(d < 0.05 * v, "level {level}: a vertex of the full surface is {d} from the simplified one");
+        }
+    }
+    println!("{all} triangles drawn as {fewer}");
+    assert!(fewer * 10 <= all * 7, "lawn and wall drawn with {fewer} triangles of {all}");
 }

@@ -1677,7 +1677,7 @@ struct Tour {
 enum Phase {
     Arrive,
     Wait(Instant),
-    Measure { arrived: Instant, settled: Instant, made: usize, took: (Duration, Duration), frames: Vec<f32>, holey: usize, most: usize },
+    Measure { arrived: Instant, settled: Instant, made: usize, took: (Duration, Duration, plateau_engine::spent::Spent), frames: Vec<f32>, holey: usize, most: usize },
     Shot(usize),
 }
 
@@ -1711,6 +1711,7 @@ fn go_on_tour(
     mut chunks: ResMut<Chunks>,
     time: Res<Time>,
     mut exit: MessageWriter<AppExit>,
+    drawn: Query<&ViewVisibility, With<Mesh3d>>,
 ) {
     let tour = &mut *tour;
     match &mut tour.phase {
@@ -1740,7 +1741,7 @@ fn go_on_tour(
             if still && chunks.counts.waiting == 0 && waited > Duration::from_millis(200) || waited > Duration::from_secs(60) {
                 let c = chunks.counts;
                 tour.phase =
-                    Phase::Measure { arrived: *arrived, settled: Instant::now(), made: c.made, took: (c.total, c.slowest), frames: Vec::new(), holey: 0, most: 0 };
+                    Phase::Measure { arrived: *arrived, settled: Instant::now(), made: c.made, took: (c.total, c.slowest, c.spent), frames: Vec::new(), holey: 0, most: 0 };
             }
         }
         Phase::Measure { arrived, settled, made, took, frames, holey, most } => {
@@ -1777,16 +1778,23 @@ fn go_on_tour(
             frames.sort_by(f32::total_cmp);
             let mean = frames.iter().sum::<f32>() / frames.len() as f32;
             let c = chunks.counts;
+            let calls = drawn.iter().filter(|v| v.get()).count();
+            let each = |d: Duration| d.as_secs_f32() * 1000.0 / (*made).max(1) as f32;
+            let spent = took.2;
             tour.written += &format!(
-                "{}: {:.0} frames a second (worst frame {:.1} ms); {} chunks shown, {}k triangles; {made} chunks made in {:.2} s, \
-                 {:.1} ms each, the slowest {:.0} ms{walked}\n",
+                "{}: {:.0} frames a second (worst frame {:.1} ms); {} chunks shown, {}k triangles, {calls} meshes drawn; {made} chunks made in {:.2} s, \
+                 {:.1} ms each (asking the area {:.1}, edits {:.1}, elements {:.1}, meshing {:.1}), the slowest {:.0} ms{walked}\n",
                 stop.name,
                 1.0 / mean,
                 frames[frames.len() - 1] * 1000.0,
                 c.shown,
                 c.triangles / 1000,
                 (*settled - *arrived).as_secs_f32(),
-                took.0.as_secs_f32() * 1000.0 / (*made).max(1) as f32,
+                each(took.0),
+                each(spent.area),
+                each(spent.edits),
+                each(spent.elements),
+                each(spent.meshing),
                 took.1.as_secs_f32() * 1000.0,
             );
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(tour.folder.join(format!("{}.png", stop.name))));
