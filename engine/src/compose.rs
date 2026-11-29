@@ -571,6 +571,13 @@ impl SdfElementEntry {
     }
 
     pub fn from_promoted_mesh(placed: PlacedElement, mesh_sdf: Arc<MeshSdf>) -> SdfElementEntry {
+        let local_edits = Arc::new(EditLog::from_edits(placed.local_edits.clone()).unwrap_or_default());
+        SdfElementEntry::from_promoted_mesh_with(placed, mesh_sdf, local_edits)
+    }
+
+    /// `from_promoted_mesh`, its own edits given as a log already made of them (baked, perhaps:
+    /// `World::local_log`).
+    pub fn from_promoted_mesh_with(placed: PlacedElement, mesh_sdf: Arc<MeshSdf>, local_edits: Arc<EditLog>) -> SdfElementEntry {
         let mut bounds = mesh_sdf.bounds();
         let mut has_local_add = false;
         for e in &placed.local_edits {
@@ -583,7 +590,6 @@ impl SdfElementEntry {
                 }
             }
         }
-        let local_edits = Arc::new(EditLog::from_edits(placed.local_edits.clone()).unwrap_or_default());
         let tf = placed.transform();
         let (world_lo, world_hi) = tf.world_bounds(bounds);
         SdfElementEntry {
@@ -786,7 +792,13 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                     let inv_scale = 1.0 / scale;
                     let has_local_edits = !entry.local_edits.is_empty();
                     let has_local_add = entry.has_local_add;
-                    for (&p, cur) in points.iter().zip(out.iter_mut()) {
+                    // Its solid at every point it may change, then its own edits on them all at
+                    // once (kept by place, and baked past many: `World::local_log`), not one
+                    // point at a time.
+                    local_pts.clear();
+                    active_idx.clear();
+                    elem_out.clear();
+                    for (idx, (&p, cur)) in points.iter().zip(out.iter()).enumerate() {
                         let pd = point_to_aabb_distance(p, entry.world_lo, entry.world_hi);
                         if pd > 0.0 && cur.distance <= pd {
                             continue;
@@ -795,19 +807,22 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                         // Tight upper bound: only care about triangles closer than `cur.distance`
                         // when outside, or any distance when inside the element AABB (`pd == 0`).
                         let max_local = if pd > 0.0 && !has_local_add { cur.distance * inv_scale } else { f32::INFINITY };
-                        let mut ans_local = match mesh_sdf.sample(local_p, max_local) {
+                        let ans_local = match mesh_sdf.sample(local_p, max_local) {
                             Some(a) => a,
                             None if has_local_add => Answer { distance: 1e4, material: cur.material },
                             None => continue,
                         };
-                        if has_local_edits {
-                            let mut one = [ans_local];
-                            entry.local_edits.apply_batch(&[local_p], &mut one);
-                            ans_local = one[0];
-                        }
+                        active_idx.push(idx);
+                        local_pts.push(local_p);
+                        elem_out.push(ans_local);
+                    }
+                    if has_local_edits && !local_pts.is_empty() {
+                        entry.local_edits.apply_batch_range_baked(0, entry.local_edits.len(), &local_pts, &mut elem_out, &mut |_| true);
+                    }
+                    for (&idx, ans_local) in active_idx.iter().zip(elem_out.iter()) {
                         let d_world = ans_local.distance * scale;
-                        if d_world < cur.distance {
-                            *cur = Answer { distance: d_world, material: ans_local.material };
+                        if d_world < out[idx].distance {
+                            out[idx] = Answer { distance: d_world, material: ans_local.material };
                         }
                     }
                 }

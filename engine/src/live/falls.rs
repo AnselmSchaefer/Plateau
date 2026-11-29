@@ -321,7 +321,8 @@ impl World {
             if pl.is_promoted() { self.edits.edits()[pl.sdf_after_edits().min(self.edits.len())..].iter().filter(|e| e.op == Op::Carve).copied().collect() } else { Vec::new() };
         let mut alone = pl.clone();
         alone.promoted = Some(0);
-        let entry = SdfElementEntry::from_promoted_mesh(alone, mesh);
+        let local = self.local_log(&alone, &mesh);
+        let entry = SdfElementEntry::from_promoted_mesh_with(alone, mesh, local);
         let log = ComposedLog::new_with_water(Arc::new(EditLog::from_edits(carves).ok()?), vec![entry], Arc::new(WaterLog::new()), 0);
         Some(Solid { log: Arc::new(log), size: pl.scale.clamp(SMALLEST, LARGEST) })
     }
@@ -352,7 +353,8 @@ impl World {
         at_home.set_transform(own);
         let mut alone = at_home.clone();
         alone.promoted = Some(0);
-        let entry = SdfElementEntry::from_promoted_mesh(alone, mesh);
+        let local = self.local_log(&alone, &mesh);
+        let entry = SdfElementEntry::from_promoted_mesh_with(alone, mesh, local);
         let log = ComposedLog::new_with_water(Arc::new(EditLog::from_edits(carves.clone()).ok()?), vec![entry], Arc::new(WaterLog::new()), 0);
         Some((Solid { log: Arc::new(log), size: pl.scale.clamp(SMALLEST, LARGEST) }, at_home, carves))
     }

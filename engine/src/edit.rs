@@ -576,8 +576,13 @@ pub const BAKE_STEP: usize = 128;
 /// Cells a side of a bake brick.
 const BAKE_CELLS: usize = 8;
 /// A bake brick's cell is a twentieth of the height of who made its edits (as the terrain's voxel
-/// is for them, `chunk::VOXELS_A_HEIGHT`), a power of two.
+/// is for them, `chunk::VOXELS_A_HEIGHT`), a power of two…
 const BAKE_CELLS_A_HEIGHT: f32 = 20.0;
+/// …and no finer than this share of the edit's own radius: a tiny's stroke is three quarters of
+/// their height, and in cells of a twentieth each needed 470 bricks; 128 of them baked at once
+/// stopped the world for 15 s (played by hand, 2026-11-29). A person's strokes are a fifth of
+/// their height or less, and keep their cells.
+const BAKE_CELLS_A_RADIUS: f32 = 4.0;
 
 /// A brick of a bake: `BAKE_CELLS + 1` points a side, `cell` apart from `origin`, where the area
 /// asked at `size` was (`base`) and what the baked edits made of it (`made`, its materials).
@@ -650,8 +655,8 @@ pub struct Bake {
 }
 
 impl Bake {
-    fn level_of(stamp: f32) -> i32 {
-        let cell = stamp / BAKE_CELLS_A_HEIGHT;
+    fn level_of(edit: &Edit) -> i32 {
+        let cell = max_f32(edit.stamp_size / BAKE_CELLS_A_HEIGHT, edit.shape.radius() / BAKE_CELLS_A_RADIUS);
         let mut level = -30;
         while 2f32.powi(level + 1) <= cell && level < 20 {
             level += 1;
@@ -677,7 +682,7 @@ impl Bake {
 
     /// The bricks `edit` needs, at its level: those its reach (and a cell) overlaps.
     fn keys_for(edit: &Edit) -> (i32, Vec<[i32; 3]>) {
-        let level = Self::level_of(edit.stamp_size);
+        let level = Self::level_of(edit);
         let cell = 2f32.powi(level);
         let side = BAKE_CELLS as f32 * cell;
         let (lo, hi) = edit.influence_bounds();

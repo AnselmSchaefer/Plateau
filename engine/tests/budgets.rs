@@ -144,3 +144,27 @@ fn many_elements_far_off_cost_a_sample_what_a_few_do() {
     println!("element work per point: 20 elements {:.3}, 200 elements {:.3}", per_point[0], per_point[1]);
     assert!(per_point[1] <= per_point[0] + 0.1, "200 elements far off cost {} a point, 20 cost {}", per_point[1], per_point[0]);
 }
+
+/// Phase J, step 3: a tiny's strokes are baked in cells of their own size, not only of the tiny's:
+/// at a twentieth of the tiny, each of the 128 strokes baked at once needed 470 bricks, and the
+/// world stopped for 15 s at the 192nd stroke (played by hand, 2026-11-29). Counted, not timed.
+#[test]
+fn a_tiny_dig_is_baked_in_few_bricks() {
+    use plateau_engine::edit::EditLog;
+    let mut world = garden(WorldMode::Workshop);
+    let edits: Vec<Edit> = (0..192u32)
+        .map(|k| {
+            let h = k.wrapping_mul(2_654_435_761);
+            let (dx, dz) = (((h & 1023) as f32 / 1023.0 - 0.5) * 0.3, (((h >> 10) & 1023) as f32 / 1023.0 - 0.5) * 0.3);
+            let dy = -(((h >> 20) & 255) as f32 / 255.0) * 0.1;
+            Edit::carve(Shape::Sphere { radius: 0.0125 }, [38.0 + dx, -0.03 + dy, 50.0 + dz], 0.0, None, 0.017)
+        })
+        .collect();
+    let log = EditLog::from_edits(edits).unwrap();
+    let area = &mut world.region.region;
+    let (baked, _) = log.rebaked(&mut |pts, size, out| area.sample(pts, size, out)).unwrap().expect("192 edits are baked");
+    let bake = baked.bake().unwrap();
+    let bricks = bake.bricks().count();
+    println!("{} strokes baked in {bricks} bricks", bake.upto);
+    assert!(bricks <= bake.upto * 16, "{} strokes baked in {bricks} bricks", bake.upto);
+}

@@ -888,6 +888,15 @@ Still to do, in order:
      3.2 → 9.4 ms over the same range); a lower bound there (the area's distance, or the bricks',
      whichever is nearer) would bound them too. An element's own edits (`local_edits`) are kept by
      place but not baked.
+   - *Found and fixed 2026-11-29:* a tiny digging the terrain stopped the world for 15.6 s at the
+     192nd stroke and 12.4 s at the 320th: the bake's cell was a twentieth of the maker, and a
+     tiny's stroke (three quarters of their height) needed 470 bricks. The cell is now no finer than
+     a quarter of the stroke's radius (`BAKE_CELLS_A_RADIUS`): 0.55 s and 0.34 s, about 12 bricks a
+     stroke; a person's strokes keep their cells. Test: `a_tiny_dig_is_baked_in_few_bricks`.
+   - *Tried 2026-11-29:* baking an element's own edits the same way (on its solid): the piece of an
+     oak a tiny had dug stopped for 22 s at its bake. Not kept. Kept instead: each element's edits
+     as a log kept by element and moved on (`World::local_log`, not made again at every commit),
+     and asked of a whole batch of points at once in `Composed`, not one at a time.
 4. **Settling has a budget.** Tipping advances by the clearance a broad phase finds (fewer, larger
    steps), and obstacle queries go through a BVH over elements, so cost follows contacts, not pile
    size; `FALL_LIMIT` stays as the hard stop.

@@ -48,6 +48,7 @@ use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, Plac
 use crate::carved::Carving;
 use crate::cut::{ObjectPhysics, check_carry_with_load, max_carry_mass_kg, world_edit_to_local};
 use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldSave};
+use crate::MeshSdf;
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
 use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy, player_mass_kg};
@@ -257,6 +258,8 @@ pub struct World {
     cells: BTreeMap<u32, (PlacedElement, Vec<Edit>, falls::Cells)>,
     /// SDF elements asked alone (`entry_distances`), by id, with the edits' revision and the element.
     alone: BTreeMap<u32, (u64, PlacedElement, Arc<ComposedLog>)>,
+    /// Each promoted element's own edits as a log (`local_log`), with the solid it was baked on.
+    local_logs: BTreeMap<u32, (Arc<MeshSdf>, Arc<EditLog>)>,
 }
 
 impl World {
@@ -338,6 +341,7 @@ impl World {
             pending: falls::Pending::default(),
             cells: BTreeMap::new(),
             alone: BTreeMap::new(),
+            local_logs: BTreeMap::new(),
         };
         // Pieces cut from elements no longer in the world keep their ids, so none is used again.
         world.next_id = world.next_id.max(world.graph.relations().filter_map(|r| r.to.element()).max().map_or(0, |m| m + 1));
@@ -710,7 +714,8 @@ impl World {
         exclude.extend_from_slice(left_out);
         self.composed_revision += 1;
         let mut sdf_elements = Vec::new();
-        for pl in &self.placed {
+        let placed = self.placed.clone();
+        for pl in &placed {
             if exclude.contains(&pl.id) {
                 continue;
             }
@@ -720,11 +725,44 @@ impl World {
                 } else if pl.is_promoted()
                     && let Ok(Some(mesh_sdf)) = self.catalog.mesh_sdf_of(pl)
                 {
-                    sdf_elements.push(SdfElementEntry::from_promoted_mesh(pl.clone(), mesh_sdf));
+                    let local = self.local_log(pl, &mesh_sdf);
+                    sdf_elements.push(SdfElementEntry::from_promoted_mesh_with(pl.clone(), mesh_sdf, local));
                 }
             }
         }
         Arc::new(ComposedLog::new_with_water(self.edits.clone(), sdf_elements, self.water.clone(), self.composed_revision))
+    }
+
+    /// The promoted element `pl`'s own edits as a log, kept by element: moving on, the edits since
+    /// are added (the log is not made again from all of them at every commit); otherwise (an undo,
+    /// another solid) made again.
+    ///
+    /// Not baked: baked as the terrain's are (`EditLog::rebaked` on its solid), the piece of an oak
+    /// a tiny had dug 192 strokes into stopped for 22 s at the bake, its bricks a twentieth of the
+    /// tiny (`WORLD_PLAN.md`, phase J, step 3).
+    pub(super) fn local_log(&mut self, pl: &PlacedElement, mesh: &Arc<MeshSdf>) -> Arc<EditLog> {
+        let edits = &pl.local_edits;
+        let log = match self.local_logs.get(&pl.id) {
+            Some((m, log)) if Arc::ptr_eq(m, mesh) && log.len() <= edits.len() && log.edits() == &edits[..log.len()] => {
+                if log.len() == edits.len() {
+                    return log.clone();
+                }
+                let mut next = (**log).clone();
+                for e in &edits[log.len()..] {
+                    if next.push(*e).is_err() {
+                        return Arc::new(EditLog::from_edits(edits.clone()).unwrap_or_default());
+                    }
+                }
+                next
+            }
+            _ => match EditLog::from_edits(edits.clone()) {
+                Ok(log) => log,
+                Err(_) => return Arc::new(EditLog::default()),
+            },
+        };
+        let log = Arc::new(log);
+        self.local_logs.insert(pl.id, (mesh.clone(), log.clone()));
+        log
     }
 
     /// A new SDF snapshot from the edits, water and every placed SDF element not carried or falling,
