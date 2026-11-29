@@ -775,6 +775,15 @@ covers param ranges.
 re-meshes its chunks in under 20 ms; 200 promoted trees cost no more per sample than 20 did; every
 law and hash still holds.
 
+*Where it stands, 2026-11-29:* a person's stroke makes its 8 chunks again in 5 ms the slowest, on
+ten threads; 200 SDF elements cost a sample what 20 do (counted); every law and kept hash holds.
+Frame rate on this machine's GTX 1650: the garden's tiny 87–148 frames a second with screen-space
+ambient occlusion and the patterns (117 at the crack), `pond-sketched` drawing fewer triangles than
+the garden at every stop (374–833 k against 528 k–1.28 M); the compositor held most tour runs to
+60 when the window was not shown, so `pond-sketched` is not yet measured unthrottled. Left from
+the steps above: mask-split pieces' carvings, baking an element's own edits, far points outside
+the bake, a BVH over elements for settling.
+
 #### What is seen stays put (from the session played by hand 2026-11-29)
 
 Standing still, the band under the garden wall's coping came and went; from afar a line showed on
@@ -846,7 +855,9 @@ Still to do, in order:
    keys by `params` (it ignored them: two fitted doors of one module and seed shared bricks).
    Test: `a_piece_is_drawn_from_its_originals_bricks_made_again_only_along_the_cut`.
    Not done: pieces of a mask split (`Data::Split`) still carry all their original's edits and
-   make their carving whole; and pieces do not yet drop the edits that no longer reach them.
+   make their carving whole. *Done 2026-11-29:* a piece's carving leaves out the carves that no
+   longer reach its bounds (`World::carving_of`; adds kept); test
+   `a_piece_is_carved_only_by_the_edits_that_reach_it`.
 3. **Edits are compacted.** Past a number of edits, an element's (and a region's) edits are baked into
    sparse bricks of distance and material (the bricks above), so a sample costs the same after
    1,000 strokes as after 10. Saves keep the edits; bricks are a cache made again from them.

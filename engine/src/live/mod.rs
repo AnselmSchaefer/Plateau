@@ -781,8 +781,23 @@ impl World {
         // Drawn from its module's uncut solid and its cut planes, so a piece shares its original's
         // bricks (`carved::Carving::clips`).
         let sdf = self.catalog.get_or_build_mesh_sdf(&pl.module, pl.seed, &pl.params, &[]).ok().flatten()?;
-        let mut edits = pl.local_edits.clone();
-        if let Some(bounds) = self.sdf_bounds_of(pl) {
+        // Its own edits, but for the carves that no longer reach it: a piece of a cut keeps all its
+        // original's, and those on the other piece change nothing it draws (`WORLD_PLAN.md`,
+        // phase J, step 2). Adds are kept: they may make it larger.
+        let own = self.sdf_bounds_of(pl);
+        let mut edits: Vec<Edit> = match own {
+            Some(b) => pl
+                .local_edits
+                .iter()
+                .filter(|e| {
+                    let (lo, hi) = e.influence_bounds();
+                    e.op != Op::Carve || (0..3).all(|a| hi[a] >= b.lo[a] - b.blend && lo[a] <= b.hi[a] + b.blend)
+                })
+                .copied()
+                .collect(),
+            None => pl.local_edits.clone(),
+        };
+        if let Some(bounds) = own {
             let tf = pl.transform();
             let (blo, bhi) = tf.world_bounds(bounds);
             for e in &self.edits.edits()[pl.sdf_after_edits().min(self.edits.len())..] {

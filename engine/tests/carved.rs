@@ -577,3 +577,32 @@ fn a_long_dig_is_drawn_finest_about_the_eye_within_the_budget() {
     }
     assert!(across > 2000, "enough of the faces were asked ({across})");
 }
+
+/// Phase J, step 2 (`WORLD_PLAN.md`): a piece of a cut keeps all its original's edits, and those
+/// on the other piece change nothing it draws: its carving leaves them out.
+#[test]
+fn a_piece_is_carved_only_by_the_edits_that_reach_it() {
+    let mut world = garden();
+    let mut body = Body::standing(&mut world.combined(), [LAWN[0] as f64 - 3.0, 40.0, LAWN[2] as f64], PERSON).unwrap();
+    let tree = done(world.apply(
+        Actor { id: "local", body: &mut body },
+        Action::Place { module: TREE.into(), pos: LAWN, yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() },
+    ))
+    .added[0];
+    // Two notches in the trunk, at 0.4 m and 1.6 m, from the east.
+    for y in [0.4f32, 1.6] {
+        let east = body::look(&mut world.combined(), [LAWN[0] as f64 + 2.0, y as f64, LAWN[2] as f64], [-1.0, 0.0, 0.0], PERSON, 4.0).unwrap().unwrap()[0] as f32;
+        let edit = Edit::carve(Shape::Sphere { radius: 0.08 }, [east, y, LAWN[2]], 0.0, None, PERSON);
+        done(world.apply(Actor { id: "local", body: &mut body }, Action::Sculpt { edit, hit: [east, y, LAWN[2]], tool: Tool::Saw, target: SculptTarget::Element(tree) }));
+    }
+    // Sawn through at 0.9 m: a stump with the low notch, a trunk with the high one.
+    let pos = world.find(tree).unwrap().pos;
+    let cut = done(world.apply(Actor { id: "local", body: &mut body }, Action::Cut { id: tree, hit: [pos[0], pos[1] + 0.9, pos[2]], dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) }));
+    for &piece in &cut.added {
+        let pl = world.find(piece).unwrap().clone();
+        assert_eq!(pl.local_edits.len(), 2, "each piece keeps both notches among its edits");
+        let carving = world.carving_of(&pl).expect("a carved piece");
+        let ys: Vec<f32> = carving.edits.iter().map(|e| e.center[1]).collect();
+        assert_eq!(ys.len(), 1, "piece {piece} is carved by the notch on its side only, not {ys:?}");
+    }
+}
