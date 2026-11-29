@@ -686,8 +686,18 @@ covers param ranges.
   stroke takes 0.2 ms); not reproduced replaying the session that kept its log. The window now
   prints any part of a frame that takes over a second (`play/src/hang.rs`), and a log already there
   is kept (the new one is `name-2.jsonl`).
-- **Open: cut pieces "hang on" and overlap**: replayed, pieces set down on each other overlap 1–6
-  cm (`Drop` takes the carried ghost's place and does not push out of what it meets).
+- **Fixed: wood set down on the wall was left in it**, 8 cm where the carried ghost was, and 24 cm
+  after tipping off its top: a tip asked only what went down, and a log's end swung across into the
+  wall's face. `Drop` now lifts what it sets down out of the terrain and SDF elements
+  (`World::lifted_clear`); a tip asks every point that moves; and what hangs over an edge, stopped
+  as it starts to turn (leaning on the face below), slides off the way it overhangs (`slid`). Test:
+  `a_log_set_down_on_a_wall_is_not_left_in_it`.
+- **Fixed: a stump's piece set down in the pond stood on the water**: the area's water stops a fall
+  at its surface (as ground), and water then floats what may float; but nothing whose shape has
+  roots was floated, even pulled up and carried. Water now asks `carry_physics` (rooted only while
+  its roots hold). Test: `a_stump_pulled_up_and_set_down_in_the_pond_goes_into_the_water`.
+- **Open: pieces set down on unpromoted pieces still overlap 1–6 cm**: a scene element's meshes
+  give an unsigned distance, so `lifted_clear` cannot tell it is inside them.
 - **Explained**: the triangles that stay at 450–550 k are the chunks'; the carved elements' share
   (the "scene" count, the levels of J) was 2 k in that session. A tiny among carvings drew 1.17 M
   (the chunks' still: J's "simplify flat regions" is not done).

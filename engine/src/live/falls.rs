@@ -61,6 +61,8 @@ const STOP: f32 = 0.01;
 const MAX_TIP: f32 = std::f32::consts::FRAC_PI_2;
 const MIN_TIP_STEP: f32 = 0.004;
 const MAX_TIP_STEP: f32 = 0.26;
+/// The most a body slides off an edge it hangs over, a tenth of its size each time, in one fall.
+const MAX_SLIDES: usize = 6;
 /// The farthest a body drops at once.
 const MAX_DROP: f32 = 256.0;
 /// Heights a carve's reach is asked at, and the most asked of one element.
@@ -1085,8 +1087,6 @@ impl World {
             let now = at(angle);
             let pts: Vec<[f32; 3]> = local.iter().map(|&p| now.local_to_world_point(p)).collect();
             let (mut step, mut met, mut pressed) = (MAX_TIP_STEP, false, false);
-            // Only what goes down as it turns can meet anything; what is on the line it turns
-            // about stays where it is. Only those are asked what is near.
             let (mut ask, mut ways, mut arms) = (Vec::new(), Vec::new(), Vec::new());
             for (i, p) in pts.iter().enumerate() {
                 let r = sub(*p, pivot);
@@ -1094,7 +1094,10 @@ impl World {
                 let rl = len([r[0] - along * k[0], r[1] - along * k[1], r[2] - along * k[2]]);
                 let v = cross(k, r);
                 let vl = len(v);
-                if rl < near || v[1] > -0.2 * vl {
+                // What turns about the line, or nearly, stays where it is. Everything else may meet
+                // something, going down or across: a log tipped off a wall's top swung its end into
+                // the wall's face, which was not asked (played by hand, 2026-11-28).
+                if rl < near || vl < 1e-9 {
                     continue;
                 }
                 ask.push(i);
@@ -1132,6 +1135,51 @@ impl World {
         (at(angle), angle)
     }
 
+    /// How far the body `pts` (balls `radii`) of the element `id` slides the way `u` (x, z) off an
+    /// edge it overhangs: a tenth of its size, if no point of it then enters anything.
+    fn slid(&mut self, id: u32, pts: &[[f32; 3]], radii: &[f32], u: [f32; 2], span: f32, size: f32) -> Option<[f32; 2]> {
+        let _span = tracing::info_span!("slid").entered();
+        let stop = (STOP * span).max(1e-4);
+        let step = 0.1 * span;
+        let moved: Vec<[f32; 3]> = pts.iter().map(|p| [p[0] + u[0] * step, p[1], p[2] + u[1] * step]).collect();
+        let (field, _) = self.obstacle_distances(id, &moved, size, 4.0 * stop);
+        let (now, _) = self.obstacle_distances(id, pts, size, 4.0 * stop);
+        // No point goes further into anything than it is.
+        let clear = field.iter().zip(&now).zip(radii).all(|((&d, &n), &r)| d - r >= -stop || d >= n - 0.5 * stop);
+        clear.then_some([u[0] * step, u[1] * step])
+    }
+
+    /// The element `id` at `tf`, lifted straight up out of what it was set into (the terrain, every
+    /// SDF element; a scene element's meshes say no more than how far they are, not whether it is in
+    /// them), a few times, as far as it went in: set down where the carried ghost was, a log was
+    /// left 7 cm into a wall (played by hand, 2026-11-28). No higher than twice its size.
+    pub(super) fn lifted_clear(&mut self, id: u32, tf: PlacementTransform) -> PlacementTransform {
+        let _span = tracing::info_span!("lifted_clear").entered();
+        let (Some(phys), Some(scene)) = (self.physics_of(id), self.runtime.local_scene_of(id).cloned()) else { return tf };
+        let span = phys.world_span.max(1e-4);
+        let size = span.clamp(SMALLEST, LARGEST);
+        let stop = (STOP * span).max(1e-4);
+        let (local, radii) = match self.cells_of(id) {
+            Some(c) if !c.solid.is_empty() => c.body(),
+            _ => {
+                let pts = solid_points(&scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
+                let n = pts.len();
+                (pts, vec![0.0; n])
+            }
+        };
+        let mut out = tf;
+        for _ in 0..4 {
+            let pts: Vec<[f32; 3]> = local.iter().map(|&p| out.local_to_world_point(p)).collect();
+            let (field, _) = self.obstacle_distances(id, &pts, size, span + 4.0 * stop);
+            let into = field.iter().zip(&radii).map(|(d, r)| r - d).fold(0.0f32, f32::max);
+            if into <= stop || out.pos[1] - tf.pos[1] > 2.0 * span {
+                break;
+            }
+            out.pos[1] += into + stop;
+        }
+        out
+    }
+
     /// Lets the element `id` fall, if it is loose, to where it comes to rest: down to what is beneath
     /// it, then over the edge its centre of mass overhangs (first the way `push` says, if given),
     /// until it stands; then onto water. What rested on it is shaken; it rests on what it now
@@ -1166,6 +1214,7 @@ impl World {
         }
         let com_local = cells.as_ref().and_then(|c| support::mean(&c.centres)).unwrap_or(phys.local_center);
         let (mut tf, mut pivot) = (start, None);
+        let mut slides = 0;
         for _ in 0..8 {
             if self.settle_spent >= SETTLE_BUDGET {
                 break;
@@ -1207,7 +1256,17 @@ impl World {
             let Some((u, k)) = tip else { break };
             let (next, angle) = self.tip(id, &local, &radii, tf, stand[k], u, span, size);
             if angle < 0.5 * MIN_TIP_STEP {
-                break;
+                // Its mass over the edge, but stopped as it starts to turn (leaning on the face
+                // below the edge, as a log hung over a wall's top): it slides off the way it
+                // overhangs, if nothing is in its way, and drops.
+                match self.slid(id, &pts, &radii, u, span, size) {
+                    Some(d) if slides < MAX_SLIDES => {
+                        slides += 1;
+                        tf.pos = [tf.pos[0] + d[0], tf.pos[1], tf.pos[2] + d[1]];
+                        continue;
+                    }
+                    _ => break,
+                }
             }
             pivot.get_or_insert(stand[k]);
             tf = next;

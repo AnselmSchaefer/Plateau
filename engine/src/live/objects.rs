@@ -131,7 +131,9 @@ impl World {
             return Outcome::Denied(denial.reason);
         }
         let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
-        self.release_held(PlacementTransform::with_rot(pos, rot, scale), true, Some(&mut *actor.body));
+        // Set down out of whatever the ghost was in, on it.
+        let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(pos, rot, scale));
+        self.release_held(tf, true, Some(&mut *actor.body));
         self.shaken(held.id);
         self.unrelate_moved(held.id);
         // Carried away, its roots hold in nothing: a half stump sawn down its length, set down

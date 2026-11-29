@@ -1106,7 +1106,9 @@ impl World {
             self.floating.remove(&id);
             return None;
         }
-        let phys = self.runtime.physics_of(id)?;
+        // Rooted by its shape, it floats once its roots hold in nothing (a stump pulled up and
+        // carried: kept from floating, it stood on the pond; played by hand, 2026-11-28).
+        let phys = self.carry_physics(id)?;
         if phys.rooted {
             self.floating.remove(&id);
             return None;
@@ -1184,7 +1186,7 @@ impl World {
             if pl.is_promoted() {
                 continue;
             }
-            let Some(phys) = self.runtime.physics_of(id) else { continue };
+            let Some(phys) = self.carry_physics(id) else { continue };
             if phys.rooted {
                 continue;
             }

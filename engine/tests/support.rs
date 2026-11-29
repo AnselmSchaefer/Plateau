@@ -770,16 +770,18 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    Made again 2026-11-28: an element's cells are made in its own frame (`cells_of`), a tip
     //    turns up to 15° a step, and settling has a budget (`SETTLE_BUDGET`, the rest settled by
     //    `Action::Settle`), so where pieces come to rest moved a little. Made again the same day:
-    //    a cut's push is given once, not again when a fall goes on in a later settle.
-    const KEPT_SAVE_SHA: &str = "f7ac1936d1ed9db5a8e50ed0bab451cd1ab5d9519b895762e6a772e7c69eaee2";
-    const KEPT_LOG_SHA: &str = "414a11a1d3b0f14669b13d7e6d0e1e6c5277c56576521306d9e022c82b34e3fe";
+    //    a cut's push is given once, not again when a fall goes on in a later settle. And again: a
+    //    tip asks every point that moves (not only what goes down), and what hangs over an edge
+    //    stopped as it starts to turn slides off.
+    const KEPT_SAVE_SHA: &str = "1df70c9682a590125b275cc9af92acfe63082b02dd23bc8b2fb2b3dc10c70972";
+    const KEPT_LOG_SHA: &str = "9a9daa7c79bbcb30df807b99c91eb27b33fa288f6c51b9d0bab18aba09f29343";
     const KEPT_SDF: [u64; 8] = [
         0xa4ec_3407_8b19_e715,
         0xf95f_54d6_4d05_8f32,
-        0x13ff_fc4e_885a_a1d2,
-        0x0842_5944_399a_b209,
-        0xad22_e1d9_c1a5_30a9,
-        0x7730_4848_da99_720f,
+        0x1bb1_95e5_b42a_2092,
+        0x5ef4_8b99_1a6c_3431,
+        0x458a_c3b1_6ce6_04a5,
+        0x14d4_ea32_bf9a_9a15,
         0xfc51_0a71_f0c2_e9fd,
         0x5835_b6f6_9e62_a7e9,
     ];
@@ -1060,5 +1062,103 @@ fn a_tree_felled_toward_the_pond_lies_on_its_side() {
         laws_hold(&mut world);
         world.apply(Actor { id: "local", body: &mut body }, Action::Undo);
         world.apply(Actor { id: "local", body: &mut body }, Action::Undo);
+    }
+}
+
+/// How far the element `id` is in the ground (the terrain and every SDF element), its solid
+/// sampled on a 40³ grid over its bounds.
+fn sunk_into_ground(world: &mut World, id: u32) -> f32 {
+    let pl = world.find(id).unwrap().clone();
+    let sdf = world.catalog.mesh_sdf_of(&pl).unwrap().unwrap();
+    let edits = world.carving_of(&pl).map(|c| c.edits).unwrap_or_default();
+    let tf = pl.transform();
+    let (lo, hi) = tf.world_bounds(sdf.bounds());
+    let n = 40;
+    let mut pts = Vec::new();
+    for x in 0..n {
+        for y in 0..n {
+            for z in 0..n {
+                let p = [0, 1, 2].map(|k| lo[k] + (hi[k] - lo[k]) * ([x, y, z][k] as f32 + 0.5) / n as f32);
+                let lp = tf.world_to_local_point(p);
+                if sdf.sample(lp, f32::INFINITY).map(|a| edits.iter().fold(a, |a, e| e.apply(lp, a))).is_some_and(|a| a.distance < 0.0) {
+                    pts.push(p);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    world.region.sample(&pts, PERSON, &mut out).unwrap();
+    out.iter().filter(|a| a.material != Material::Water).map(|a| -a.distance).fold(0.0, f32::max)
+}
+
+/// Played by hand (2026-11-28): a log set down on the garden wall's top was left 8 cm in it, where
+/// the carried ghost was (and, tipped off it, swung its end into the wall's face, which a tip did
+/// not ask: only what went down). Set down, it is lifted out of what it was in; tipped, every point
+/// that moves is asked.
+#[test]
+fn a_log_set_down_on_a_wall_is_not_left_in_it() {
+    let mut world = open(garden_save());
+    let mut body = person(&mut world);
+    let at = [14.76564f32, -0.15142554, 39.836823];
+    let tree = place(&mut world, &mut body, TREE, at, 0.0);
+    let s = done(act(&mut world, &mut body, Action::Cut { id: tree, hit: [at[0] + 0.257, at[1] + 1.042, at[2]], dir: [0.903, -0.421, 0.084], tool: Tool::Saw, material: Some(Material::Wood) }));
+    let top = *s.added.iter().max().unwrap();
+    // Its trunk sawn off below the crown: the log.
+    let tf = world.find(top).unwrap().transform();
+    let s = done(act(&mut world, &mut body, Action::Cut { id: top, hit: tf.local_to_world_point([0.0, 2.2, 0.0]), dir: tf.local_to_world_dir([0.0, 1.0, 0.0]), tool: Tool::Saw, material: Some(Material::Wood) }));
+    let log = *s.added.iter().min().unwrap();
+    body.feet = [12.6, 0.06, 35.8];
+    done(act(&mut world, &mut body, Action::Grab { id: log }));
+    // As it was set down by hand, on the west wall's top.
+    done(act(&mut world, &mut body, Action::Drop { pos: [10.9537325, 2.7096775, 35.79154], rot: [0.612077, -0.35406458, 0.35406455, 0.61207706] }));
+    let sunk = sunk_into_ground(&mut world, log);
+    assert!(sunk < 0.02, "the log is {sunk} m into the wall");
+    laws_hold(&mut world);
+}
+
+/// Played by hand (2026-11-28): a quarter of a stump, roots and all, set down in the pond stood on
+/// the water's surface, where its fall stopped: water floated nothing whose shape has roots, even
+/// pulled up. Pulled up, it floats, partly under.
+#[test]
+fn a_stump_pulled_up_and_set_down_in_the_pond_goes_into_the_water() {
+    let mut world = open(garden_save());
+    let mut body = person(&mut world);
+    let at = [14.76564f32, -0.15142554, 39.836823];
+    let off = |d: [f32; 3]| [at[0] + d[0], at[1] + d[1], at[2] + d[2]];
+    let tree = place(&mut world, &mut body, TREE, at, 0.0);
+    let s = done(act(&mut world, &mut body, Action::Cut { id: tree, hit: off([0.257, 1.042, 0.0]), dir: [0.903, -0.421, 0.084], tool: Tool::Saw, material: Some(Material::Wood) }));
+    let stump = *s.added.iter().min().unwrap();
+    // Its stump sawn down its length, and one half of it again, as by hand.
+    let s = done(act(&mut world, &mut body, Action::Cut { id: stump, hit: off([0.0009, 0.8064, 0.2741]), dir: [-0.1002823, -0.757842, -0.64468527], tool: Tool::Saw, material: Some(Material::Wood) }));
+    let half = *s.added.iter().min().unwrap();
+    let s = done(act(&mut world, &mut body, Action::Cut { id: half, hit: off([0.038, 1.0009, 0.2602]), dir: [-0.082678124, -0.68892086, -0.7201058], tool: Tool::Saw, material: Some(Material::Wood) }));
+    let piece = s.added.iter().copied().find(|&id| matches!(world.apply(Actor { id: "local", body: &mut body }, Action::Grab { id }), Outcome::Done(_))).expect("a quarter is carried");
+    assert!(world.physics_of(piece).unwrap().rooted, "its shape has roots");
+    for (x, deep) in [(17.43f32, false), (21.0, true)] {
+        done(act(&mut world, &mut body, Action::Drop { pos: [x, 0.236, 35.95], rot: [0.0, 0.60066324, 0.0, 0.79950213] }));
+        let pl = world.find(piece).unwrap().clone();
+        let sdf = world.catalog.mesh_sdf_of(&pl).unwrap().unwrap();
+        let tf = pl.transform();
+        let (lo, hi) = tf.world_bounds(sdf.bounds());
+        let (mut inside, mut under) = (0, 0);
+        let n = 30;
+        for i in 0..n {
+            for j in 0..n {
+                for k in 0..n {
+                    let p = [0, 1, 2].map(|a| lo[a] + (hi[a] - lo[a]) * ([i, j, k][a] as f32 + 0.5) / n as f32);
+                    if sdf.sample(tf.world_to_local_point(p), f32::INFINITY).is_some_and(|a| a.distance < 0.0) {
+                        inside += 1;
+                        under += (p[1] < -0.3) as usize;
+                    }
+                }
+            }
+        }
+        let share = under as f32 / inside as f32;
+        assert!(share > 0.05, "at x {x}: {:.0}% of it under the water's level, its lowest at {}", 100.0 * share, lo[1]);
+        if deep {
+            assert!(world.floating.contains_key(&piece), "at x {x}, in deep water, it floats");
+        }
+        laws_hold(&mut world);
+        done(act(&mut world, &mut body, Action::Grab { id: piece }));
     }
 }
