@@ -780,7 +780,13 @@ ten threads; 200 SDF elements cost a sample what 20 do (counted); every law and 
 Frame rate on this machine's GTX 1650: the garden's tiny 87–148 frames a second with screen-space
 ambient occlusion and the patterns (117 at the crack), `pond-sketched` drawing fewer triangles than
 the garden at every stop (374–833 k against 528 k–1.28 M); the compositor held most tour runs to
-60 when the window was not shown, so `pond-sketched` is not yet measured unthrottled. Left from
+60 when the window was not shown, so `pond-sketched` is not yet measured unthrottled. *Measured
+unthrottled 2026-11-29 (the tour shown, again with `--trace`):* the tiny 180 at the crack, 172 in
+the cave, 181 on the pond, 138 running along the wall; people and giants 165–252: **the frame-rate
+target holds**. (A first run read 57 for the person in the reeds and 96–132 for the tiny; it was
+made while the engine and its tests were being compiled on the same machine.) Still seen: the two
+running stops' worst frames, 26 ms, with choosing and placing chunks up to 10.5 ms in a frame
+while a tiny runs; the engine's `tick` is never over 0.9 ms. Left from
 the steps above: baking an element's own edits (tried; kept by element instead), a BVH over
 elements for settling. Far points outside the bake are bounded (step 3, 2026-11-29).
 
