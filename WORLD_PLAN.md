@@ -793,7 +793,12 @@ finished chunks Bevy's meshes in 0.5 ms; so most of the 10.5 ms is elsewhere. Th
 each chunk once (it scored both at every comparison), and each part of a frame's chunk work is a
 span of `play`'s (`chunks`: `rings_open`, `chunks_update` with `chunks_choose`, `chunks_take`,
 `chunks_show`, `chunks_evict`; `chunks_place`, `scene_sync`), read with `plateau inspect spans
-chunks`: the next traced tour says where the rest goes. Left from
+chunks`. The traced tour: a frame's chunk work 0.5 ms at the median and over 5.7 ms one frame in a
+hundred, the time in whichever part was running (`chunks_evict` 9.4 ms with nothing to evict,
+5,544 chunks kept of 12,000), always while every chunk thread was making a chunk: the frame waited
+for a core. The chunk threads (as many as the cores less two, beside Bevy's) now run at a lower
+priority (`CHUNK_NICENESS`, Linux), taking what the frame leaves. To be measured by the next tour.
+Left from
 the steps above: baking an element's own edits (tried; kept by element instead), a BVH over
 elements for settling. Far points outside the bake are bounded (step 3, 2026-11-29).
 

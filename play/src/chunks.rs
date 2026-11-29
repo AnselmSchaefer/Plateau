@@ -509,7 +509,25 @@ impl Drop for Chunks {
     }
 }
 
+/// How much less a chunk thread is given than the frame (Linux's niceness, 0 to 19). With as many
+/// chunk threads as cores less two, besides Bevy's own, a frame's work waited its turn while they
+/// made chunks: a tiny running had frames whose chunk work took 10 ms that took 0.5 ms otherwise,
+/// in whichever part of it was running (traced, 2026-11-29). Lower, they take every core the frame
+/// leaves, and yield it when the frame wants it.
+const CHUNK_NICENESS: i32 = 10;
+
+/// A chunk thread's own priority, lowered (`CHUNK_NICENESS`). On Linux `setpriority` with
+/// `PRIO_PROCESS` and 0 is the calling thread's alone.
+fn lower_priority() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: changes this thread's scheduling niceness only; no memory is touched.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, CHUNK_NICENESS);
+    }
+}
+
 fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas) {
+    lower_priority();
     let mut composed: Option<Composed<Atlas<Wasm>, Arc<ComposedLog>>> = None;
     loop {
         let (key, log, shade) = {
