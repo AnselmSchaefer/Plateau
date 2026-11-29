@@ -212,7 +212,15 @@ pub fn verify_save_edits(
             None
         };
         let mut next = (*world.edits).clone();
-        next.push(edit)?;
+        match edit.only {
+            Some(_) => {
+                let field = world.bake_mask(&edit)?;
+                next.push_masked(edit, field)?;
+            }
+            None => {
+                next.push(edit)?;
+            }
+        }
         world.edits = Arc::new(next);
         world.commit(Invalidation::Some { edits: vec![edit], bounds: Vec::new(), water: water_bounds });
     }

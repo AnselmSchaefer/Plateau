@@ -89,8 +89,11 @@ fn every_carried_area_keeps_materials_go_down() {
     }
 }
 
+/// Phases H and J (`WORLD_PLAN.md`): a shovel aimed at moss over stone takes the moss (and the
+/// soil and grass it reaches) and leaves the stone: a carve that takes only what the tool may
+/// (`Edit::only`), with no distance too long where it stops, the same when the save is opened.
 #[test]
-fn shovel_aimed_at_moss_over_stone_core_is_refused_or_shrunk_naming_stone() {
+fn shovel_aimed_at_moss_over_stone_takes_the_moss_and_leaves_the_stone() {
     let mut world = open(garden_save(WorldMode::World));
     let mut body = person(&mut world);
 
@@ -104,65 +107,90 @@ fn shovel_aimed_at_moss_over_stone_core_is_refused_or_shrunk_naming_stone() {
     assert_eq!(out[0].material, Material::Moss, "wall face around crack is mossy");
     assert_eq!(out[1].material, Material::Stone, "wall core behind moss is stone");
     assert!(out[1].distance < -0.1, "wall core is solid stone");
-
-    // Person-scale shovel brush (r = 0.45 m) aimed straight at the mossy patch penetrates into stone
-    // even at the smallest valid person-scale shrink -> refused, naming stone.
-    let big_shovel = Edit::carve(Shape::Sphere { radius: 0.45 }, moss_hit, 0.1, None, PERSON);
-    let res = act(&mut world, &mut body, Action::Sculpt {
-        edit: big_shovel,
-        hit: moss_hit,
-        tool: Tool::Shovel,
-        target: SculptTarget::Terrain { aimed: None },
-    });
-    match &res {
-        Outcome::Denied(why) => {
-            assert!(why.to_lowercase().contains("stone"), "denial must name stone: {why}");
-            assert!(why.contains("Shovel") || why.contains("Pickaxe"), "denial names tool: {why}");
+    // Where the moss ends and the stone begins, along the line into the wall.
+    let mut stone_at = moss_hit[0];
+    while stone_at < 54.0 {
+        let mut o = Vec::new();
+        world.region.sample(&[[stone_at, wall_y, 30.0]], PERSON, &mut o).unwrap();
+        if o[0].distance < 0.0 && o[0].material == Material::Stone {
+            break;
         }
-        other => panic!("expected person shovel on thin moss over stone to be refused, got {other:?}"),
+        stone_at += 0.002;
     }
-    assert!(world.edits.is_empty(), "refused stroke adds no edit");
 
-    // Tiny-scale shovel brush (r = 0.05 m) aimed at the mossy face reaches into stone at full size,
-    // so the engine shrinks it until it fits inside the 3 cm moss skin (naming stone).
-    let tiny_shovel = Edit::carve(Shape::Sphere { radius: 0.05 }, [53.695, wall_y, 30.0], 0.005, None, TINY);
-    let mut tiny_body = Body::of_size(TINY);
-    tiny_body.feet = [53.6, wall_y as f64, 30.0];
-    let tiny_res = act(&mut world, &mut tiny_body, Action::Sculpt {
-        edit: tiny_shovel,
-        hit: [53.695, wall_y, 30.0],
-        tool: Tool::Shovel,
-        target: SculptTarget::Terrain { aimed: None },
-    });
-    match &tiny_res {
-        Outcome::Done(summary) => {
-            let said = summary.said.as_deref().unwrap_or("");
-            assert!(said.to_lowercase().contains("stone") && said.contains("shrunk"), "expected shrunk message naming stone, got: {said}");
-            let stored = world.edits.edits().last().unwrap();
-            assert!(stored.shape.radius() < 0.05, "stored edit must be shrunk: {:?}", stored.shape);
-            assert_eq!(stored.tool, Tool::Shovel);
+    // A person's shovel (r = 0.45 m) aimed at the moss reaches into the stone: it takes the rest.
+    let big_shovel = Edit::carve(Shape::Sphere { radius: 0.45 }, moss_hit, 0.0, None, PERSON);
+    let res = act(&mut world, &mut body, Action::Sculpt { edit: big_shovel, hit: moss_hit, tool: Tool::Shovel, target: SculptTarget::Terrain { aimed: None } });
+    let said = match &res {
+        Outcome::Done(summary) => summary.said.clone().unwrap_or_default(),
+        other => panic!("expected the shovel to take the moss, got {other:?}"),
+    };
+    assert!(said.to_lowercase().contains("stone"), "it says it leaves the stone: {said}");
+    let stored = *world.edits.edits().last().unwrap();
+    assert_eq!(stored.only, Some(Tool::Shovel.may_carve()), "the edit takes only what a shovel may");
+    assert_eq!(stored.shape.radius(), 0.45, "not shrunk");
+
+    // The moss is gone; the stone behind it is all there, stone; the lawn's soil in reach is gone.
+    let mut out = Vec::new();
+    let behind = [stone_at + 0.03, wall_y, 30.0];
+    let soil = [53.45, -0.1, 30.0];
+    world.region.sample(&[moss_hit, behind, core_pt, soil], PERSON, &mut out).unwrap();
+    assert!(out[0].distance > 0.0, "the moss is taken: {:?}", out[0]);
+    assert!(out[1].distance < 0.0 && out[1].material == Material::Stone, "the stone behind it stays: {:?}", out[1]);
+    assert!(out[2].distance < -0.1 && out[2].material == Material::Stone, "the core stays: {:?}", out[2]);
+    assert!(out[3].distance > 0.0, "the soil in reach is taken: {:?}", out[3]);
+
+    // No distance too long about the carve: from point to point a distance changes no more than
+    // the point moves (with a sliver for rounding).
+    let step = 0.02f32;
+    let mut grid = Vec::new();
+    for x in 0..30 {
+        for y in 0..30 {
+            for z in 0..30 {
+                grid.push([53.25 + x as f32 * step, wall_y - 0.3 + y as f32 * step, 29.7 + z as f32 * step]);
+            }
         }
-        other => panic!("expected tiny shovel on 3 cm moss over stone to shrink and succeed, got {other:?}"),
     }
+    let mut d = Vec::new();
+    world.region.sample(&grid, PERSON, &mut d).unwrap();
+    let at = |x: usize, y: usize, z: usize| d[(x * 30 + y) * 30 + z].distance;
+    for x in 0..29 {
+        for y in 0..29 {
+            for z in 0..29 {
+                for (dx, dy, dz) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+                    let change = (at(x + dx, y + dy, z + dz) - at(x, y, z)).abs();
+                    assert!(change <= step * 1.02, "a distance changes {change} over {step} at {:?}", grid[(x * 30 + y) * 30 + z]);
+                }
+            }
+        }
+    }
+
+    // Opened again from its save (written out as text and read back), the world answers the
+    // same, to the bit.
+    let text = world.to_save().to_text();
+    assert!(text.contains("only "), "the save says what the carve takes");
+    let read = plateau_engine::edit::WorldSave::from_text(&text).unwrap();
+    assert_eq!(read.edits, world.to_save().edits, "the edits read back are those saved");
+    let again = open(read);
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    world.region.sample(&grid, PERSON, &mut a).unwrap();
+    let mut again = again;
+    again.region.sample(&grid, PERSON, &mut b).unwrap();
+    assert!(a.iter().zip(&b).all(|(p, q)| p.distance.to_bits() == q.distance.to_bits() && p.material == q.material), "the save opened answers otherwise");
 
     // 2. On the lawn (Grass 8 cm + Soil 70 cm over Stone bedrock), a deep 1.2 m shovel stroke
-    //    hits bedrock and shrinks to stay above the stone (naming stone), whereas Pickaxe digs deep.
+    //    takes the grass and soil and leaves the bedrock, whereas a pickaxe digs deep.
     let lawn_hit = [LAWN[0], 0.0, LAWN[2]];
     let deep_shovel = Edit::carve(Shape::Sphere { radius: 1.2 }, lawn_hit, 0.2, None, PERSON);
-    let lawn_res = act(&mut world, &mut body, Action::Sculpt {
-        edit: deep_shovel,
-        hit: lawn_hit,
-        tool: Tool::Shovel,
-        target: SculptTarget::Terrain { aimed: None },
-    });
-    match &lawn_res {
-        Outcome::Done(summary) => {
-            let said = summary.said.as_deref().unwrap_or("");
-            assert!(said.to_lowercase().contains("stone") && said.contains("shrunk"), "expected shrunk message naming stone: {said}");
-            assert!(world.edits.edits().last().unwrap().shape.radius() < 1.2);
-        }
-        other => panic!("expected shovel on deep lawn to shrink above stone bedrock, got {other:?}"),
-    }
+    let lawn_res = act(&mut world, &mut body, Action::Sculpt { edit: deep_shovel, hit: lawn_hit, tool: Tool::Shovel, target: SculptTarget::Terrain { aimed: None } });
+    assert!(lawn_res.is_done(), "the shovel digs the lawn down to the bedrock: {lawn_res:?}");
+    let stored = *world.edits.edits().last().unwrap();
+    assert_eq!((stored.shape.radius(), stored.only), (1.2, Some(Tool::Shovel.may_carve())));
+    let mut out = Vec::new();
+    world.region.sample(&[[LAWN[0], -0.4, LAWN[2]], [LAWN[0], -1.0, LAWN[2]]], PERSON, &mut out).unwrap();
+    assert!(out[0].distance > 0.0, "the soil is dug: {:?}", out[0]);
+    assert!(out[1].distance < 0.0 && out[1].material == Material::Stone, "the bedrock stays: {:?}", out[1]);
 
     // Pickaxe digs straight through into the stone bedrock at full 1.2 m radius without shrinking.
     let pick_hit = [LAWN[0] - 6.0, 0.0, LAWN[2]];

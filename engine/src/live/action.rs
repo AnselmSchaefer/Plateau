@@ -13,7 +13,7 @@ use super::{ElementBrush, Invalidation, World, WorldAction};
 use crate::body::Body;
 use crate::compose::PlacedElement;
 use crate::cut::{local_edit_to_world, world_edit_to_local};
-use crate::edit::{Edit, Op};
+use crate::edit::{Edit, MaskField, Op};
 use crate::graph::{GraphDelta, Opening, Relation};
 use crate::laws::length;
 use crate::physics::{BrushCheck, BrushTarget, NearSolid, Tool, WorldMode, carve_yield_kg, check_carve_brush, estimate_add_mass_kg};
@@ -408,7 +408,11 @@ impl World {
         match edit.op {
             Op::Carve => {
                 let _span = info_span!("tool").entered();
-                let check = check_carve_brush(tool, stroke, stroke_hit, &mut recorded_target(&mut self.region, &brush, &near));
+                // A terrain stroke with nothing placed in its reach may take only what the tool may
+                // (`Edit::only`): its field is then made of the areas and edits alone, as a save
+                // opened makes it again.
+                let may_mask = brush.is_none() && near.is_empty() && !self.sdf_elements_near(&stroke);
+                let check = check_carve_brush(tool, stroke, stroke_hit, &mut recorded_target(&mut self.region, &brush, &near), may_mask);
                 match check {
                     Ok(BrushCheck::Ok { yield_kg }) => carve_yield = yield_kg,
                     Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
@@ -419,6 +423,11 @@ impl World {
                         if self.is_duplicate_stamp(target, &stroke) {
                             return Outcome::Unchanged(String::new());
                         }
+                    }
+                    Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg }) => {
+                        stroke = masked;
+                        carve_yield = yield_kg;
+                        shrink_note = Some(format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
                     }
                     Ok(BrushCheck::Refused { reason, .. }) => return Outcome::Denied(reason),
                     Err(e) => return Outcome::Denied(format!("tool check failed: {e}")),
@@ -493,6 +502,24 @@ impl World {
         outcome
     }
 
+    /// Whether any placed SDF element reaches within the grid a carve's field would cover (its
+    /// bounds and a cell about them): the field is made without them, so it is not used there.
+    fn sdf_elements_near(&self, edit: &Edit) -> bool {
+        let (lo, hi) = edit.influence_bounds();
+        let pad = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max) * 0.1;
+        let log = self.composed();
+        log.sdf_elements.iter().any(|e| (0..3).all(|a| e.world_hi[a] + e.world_blend >= lo[a] - pad && e.world_lo[a] - e.world_blend <= hi[a] + pad))
+    }
+
+    /// The field of a carve that takes only some materials (`MaskField::bake`), made from the areas
+    /// and the edits so far, each applied exactly: what opening the save makes again.
+    pub(crate) fn bake_mask(&mut self, edit: &Edit) -> crate::Result<Arc<MaskField>> {
+        let _span = info_span!("mask").entered();
+        let edits = self.edits.clone();
+        let mut before = crate::edit::Edited::new(&mut self.region.region, &*edits);
+        Ok(Arc::new(MaskField::bake(&mut before, edit)?))
+    }
+
     /// Sculpts the element `id` itself: `edit` in world space, `local_edit` the same in its frame.
     fn sculpt_element(&mut self, actor: &Actor<'_>, id: u32, edit: Edit, local_edit: Edit) -> Outcome {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} to sculpt")) };
@@ -562,13 +589,24 @@ impl World {
             if edit.op == Op::Carve { self.promote_overlapping_scene_elements(&edit, aimed, edit_idx) } else { (Vec::new(), Vec::new(), Vec::new()) };
         let carved = self.carved_by_edit(&edit, &promoted_ids.iter().map(|&(id, _)| id).collect::<Vec<_>>());
         let mut next = (*self.edits).clone();
-        if let Err(e) = next.push(edit) {
+        let mask = match edit.only {
+            Some(_) => match self.bake_mask(&edit) {
+                Ok(field) => Some(field),
+                Err(e) => return Outcome::Denied(format!("sculpt error: {e}")),
+            },
+            None => None,
+        };
+        let pushed = match &mask {
+            Some(field) => next.push_masked(edit, field.clone()),
+            None => next.push(edit),
+        };
+        if let Err(e) = pushed {
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
         self.edits = Arc::new(next);
         self.edit_authors.push(Some(actor.id.to_string()));
         self.dirty = true;
-        self.history.push(WorldAction::SdfEdit { edit, promoted_ids: promoted_ids.clone() });
+        self.history.push(WorldAction::SdfEdit { edit, promoted_ids: promoted_ids.clone(), mask });
         for what in carved.iter().cloned() {
             self.relate(Relation::carved_into(edit_idx as u32, what));
         }
@@ -734,7 +772,7 @@ impl World {
     /// Undoes one change (its graph is reverted by `undo`): what to say, or why it could not be.
     fn undo_one(&mut self, action: WorldAction, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, promoted_ids } => {
+            WorldAction::SdfEdit { edit, promoted_ids, .. } => {
                 let mut next = (*self.edits).clone();
                 if next.pop().is_none() {
                     return Err(Refused::Unchanged("nothing to undo".into()));
@@ -837,11 +875,15 @@ impl World {
     /// Redoes one change (its graph is redone by `redo`): what to say, or why it could not be.
     fn redo_one(&mut self, action: WorldAction, author: &str, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, promoted_ids } => {
+            WorldAction::SdfEdit { edit, promoted_ids, mask } => {
                 let repromote: Vec<_> = promoted_ids.iter().map(|&(id, idx)| (id, Some(idx))).collect();
                 let bounds = self.set_elements_promoted(&repromote);
                 let mut next = (*self.edits).clone();
-                if let Err(e) = next.push(edit) {
+                let pushed = match mask {
+                    Some(field) => next.push_masked(edit, field),
+                    None => next.push(edit),
+                };
+                if let Err(e) = pushed {
                     return Err(Refused::Denied(format!("redo failed: {e}")));
                 }
                 self.edits = Arc::new(next);

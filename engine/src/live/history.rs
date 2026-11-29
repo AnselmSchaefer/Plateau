@@ -10,7 +10,8 @@ use crate::graph::GraphDelta;
 #[derive(Clone, Debug)]
 pub enum WorldAction {
     /// A stamp on the terrain, and the scene elements it promoted (id, edit index).
-    SdfEdit { edit: Edit, promoted_ids: Vec<(u32, usize)> },
+    /// A terrain edit; a carve that takes only some materials keeps its field, to be done again.
+    SdfEdit { edit: Edit, promoted_ids: Vec<(u32, usize)>, mask: Option<std::sync::Arc<crate::edit::MaskField>> },
     /// A stamp on a placed element, in its frame, and whether it promoted it (at that edit index).
     ElementSdfEdit { id: u32, edit: Edit, newly_promoted: Option<usize> },
     PlaceElement(PlacedElement),

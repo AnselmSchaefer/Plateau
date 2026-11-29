@@ -47,7 +47,7 @@ use crate::body::Body;
 use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
 use crate::carved::Carving;
 use crate::cut::{ObjectPhysics, check_carry_with_load, max_carry_mass_kg, world_edit_to_local};
-use crate::edit::{Edit, EditLog, Op, SavedTile, Shape, WorldSave};
+use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldSave};
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
 use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy, player_mass_kg};
@@ -291,7 +291,8 @@ impl World {
         let area_scenes = live.load_scenes_into(&mut scene)?;
         let mut catalog = ElementCatalog::new(root, limits);
         catalog.expect_hashes(&save.modules, check);
-        let edits = Arc::new(EditLog::from_edits(save.edits.clone())?);
+        // A carve that takes only some materials is given its field again, made as it was.
+        let edits = Arc::new(EditLog::from_edits_baking(save.edits.clone(), 0, &mut |before, e| MaskField::bake(&mut Edited::new(&mut live, before), e))?);
         let water = Arc::new(WaterLog::from_bodies(save.water.clone())?);
         let next_id = save.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1;
         let graph = Graph::from_relations(save.relations.iter().cloned())?;
@@ -394,7 +395,8 @@ impl World {
         self.modules = saved.modules.clone();
         self.catalog.expect_hashes(&saved.modules, self.module_check);
         let next_rev = self.edits.revision() + 1;
-        self.edits = Arc::new(EditLog::from_edits_with_revision(saved.edits, next_rev)?);
+        let region = &mut self.region.region;
+        self.edits = Arc::new(EditLog::from_edits_baking(saved.edits, next_rev, &mut |before, e| MaskField::bake(&mut Edited::new(&mut *region, before), e))?);
         self.edit_authors = saved.edit_authors;
         self.water = Arc::new(WaterLog::from_bodies(saved.water)?);
         self.rules = saved.rules;

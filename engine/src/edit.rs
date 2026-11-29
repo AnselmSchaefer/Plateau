@@ -163,6 +163,34 @@ impl Shape {
     }
 }
 
+/// A set of materials (bit `m as usize` for each material `m` in it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Mask(pub u16);
+
+impl Mask {
+    /// The materials `ms`.
+    pub fn of(ms: impl IntoIterator<Item = Material>) -> Mask {
+        Mask(ms.into_iter().fold(0u16, |b, m| b | (1 << m as u16)))
+    }
+
+    pub fn has(self, m: Material) -> bool {
+        self.0 & (1 << m as u16) != 0
+    }
+
+    /// Its materials' names, joined by commas (as saved).
+    pub fn names(self) -> String {
+        Material::ALL.into_iter().filter(|&m| self.has(m)).map(Material::name).collect::<Vec<_>>().join(",")
+    }
+
+    pub fn from_names(s: &str) -> Option<Mask> {
+        let mut ms = Vec::new();
+        for name in s.split(',') {
+            ms.push(material_from_name(name)?);
+        }
+        Some(Mask::of(ms))
+    }
+}
+
 /// One scale-stamped SDF sculpt or carve operation.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Edit {
@@ -182,15 +210,20 @@ pub struct Edit {
     /// edits), so a save that changed mode is verified edit by edit under the rules then in force.
     #[serde(default, skip_serializing_if = "WorldMode::is_workshop")]
     pub mode: WorldMode,
+    /// A carve that takes only these materials (`WORLD_PLAN.md`, phases H and J: a shovel takes the
+    /// moss off a stone wall and stops at the stone). Applied with its `MaskField`, kept beside it
+    /// in its `EditLog`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Mask>,
 }
 
 impl Edit {
     pub fn add(shape: Shape, center: [f32; 3], blend: f32, material: Material, stamp_size: f32) -> Edit {
-        Edit { op: Op::Add, shape, center, blend, material: Some(material), stamp_size, tool: Tool::All, mode: WorldMode::Workshop }
+        Edit { op: Op::Add, shape, center, blend, material: Some(material), stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None }
     }
 
     pub fn carve(shape: Shape, center: [f32; 3], blend: f32, material: Option<Material>, stamp_size: f32) -> Edit {
-        Edit { op: Op::Carve, shape, center, blend, material, stamp_size, tool: Tool::All, mode: WorldMode::Workshop }
+        Edit { op: Op::Carve, shape, center, blend, material, stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None }
     }
 
     pub fn with_tool(mut self, tool: Tool) -> Edit {
@@ -199,6 +232,9 @@ impl Edit {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.only.is_some() && self.op != Op::Carve {
+            bail!("only a carve can take only some materials");
+        }
         self.shape.validate()?;
         if !self.center.iter().all(|c| c.is_finite()) {
             bail!("edit center must be finite, got {:?}", self.center);
@@ -268,6 +304,150 @@ impl Edit {
                 Answer { distance: dist, material: mat }
             }
         }
+    }
+}
+
+impl Edit {
+    /// `apply` for a carve that takes only some materials: what it takes is where it reaches and
+    /// the material allowed is (`field`, baked from what was there before it), so the distance is
+    /// the carve's with that region in place of its shape. Both are distances never too long, and
+    /// so is their intersection, and the carve of it: no distance too long at the boundary between
+    /// what it takes and what it leaves, as taking where the material is allowed point by point
+    /// would give.
+    pub fn apply_masked(&self, p: [f32; 3], cur: Answer, field: &MaskField) -> Answer {
+        let taken = max_f32(self.distance(p), field.sample(p));
+        let dist = if self.blend > 0.0 { smooth_cut(cur.distance, taken, self.blend) } else { max_f32(cur.distance, -taken) };
+        Answer { distance: dist, material: cur.material }
+    }
+}
+
+/// Where a carve that takes only some materials may take (`Edit::only`): on a grid over its
+/// bounds, a distance to the boundary of what is open or of a material allowed, negative within it
+/// and never too long (`MaskField::bake`); asked between its points trilinearly. Beyond the grid
+/// nothing is taken.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskField {
+    origin: [f32; 3],
+    cell: f32,
+    dims: [usize; 3],
+    values: Vec<f32>,
+}
+
+/// Points along each side of a `MaskField`'s grid, at most.
+const MASK_POINTS: usize = 33;
+/// Halvings of a grid edge to find where the material changes along it.
+const MASK_STEPS: usize = 8;
+
+impl MaskField {
+    /// The field of `edit` (its `only`), from `region` as it was before it (asked at the edit's
+    /// stamp size): open space or an allowed material is where it may take, anything else where it
+    /// may not. Where the material changes along each grid edge is found by halving; each point
+    /// takes the distance to the nearest such crossing within the edit's reach (or that reach), less
+    /// a quarter of a cell, never across to the other side: on the side it may not take, no less
+    /// than a hundredth of a cell, so nothing there is taken.
+    pub fn bake(region: &mut dyn Region, edit: &Edit) -> Result<MaskField> {
+        let mask = edit.only.unwrap_or_default();
+        let (lo, hi) = edit.influence_bounds();
+        let extent = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, max_f32);
+        let cell = max_f32(extent / (MASK_POINTS - 3) as f32, 1e-5);
+        let origin = lo.map(|c| c - cell);
+        let dims = [0, 1, 2].map(|a| (((hi[a] - lo[a]) / cell).ceil() as usize + 3).min(MASK_POINTS));
+        let at = |i: [usize; 3]| [0, 1, 2].map(|a| origin[a] + i[a] as f32 * cell);
+        let index = |i: [usize; 3]| (i[0] * dims[1] + i[1]) * dims[2] + i[2];
+        let mut points = Vec::with_capacity(dims[0] * dims[1] * dims[2]);
+        for x in 0..dims[0] {
+            for y in 0..dims[1] {
+                for z in 0..dims[2] {
+                    points.push(at([x, y, z]));
+                }
+            }
+        }
+        let size = edit.stamp_size;
+        let may = |a: &Answer| a.distance >= 0.0 || a.material == Material::Water || mask.has(a.material);
+        let mut out = Vec::new();
+        region.sample(&points, size, &mut out)?;
+        let inside: Vec<bool> = out.iter().map(may).collect();
+        // Where the material changes along each grid edge, by halving.
+        let mut crossings: Vec<[f32; 3]> = Vec::new();
+        for x in 0..dims[0] {
+            for y in 0..dims[1] {
+                for z in 0..dims[2] {
+                    let i = [x, y, z];
+                    for axis in 0..3 {
+                        let mut j = i;
+                        j[axis] += 1;
+                        if j[axis] >= dims[axis] || inside[index(i)] == inside[index(j)] {
+                            continue;
+                        }
+                        let (mut a, mut b) = (at(i), at(j));
+                        let a_in = inside[index(i)];
+                        for _ in 0..MASK_STEPS {
+                            let mid = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+                            let mut one = Vec::new();
+                            region.sample(&[mid], size, &mut one)?;
+                            if may(&one[0]) == a_in { a = mid } else { b = mid }
+                        }
+                        crossings.push([0, 1, 2].map(|k| 0.5 * (a[k] + b[k])));
+                    }
+                }
+            }
+        }
+        // The distance to the nearest crossing, found in the cells about each point.
+        let reach = edit.shape.radius() + edit.blend;
+        let bucket = |p: [f32; 3]| [0, 1, 2].map(|a| ((p[a] - origin[a]) / cell).floor() as i64);
+        let mut buckets: HashMap<[i64; 3], Vec<[f32; 3]>> = HashMap::new();
+        for c in &crossings {
+            buckets.entry(bucket(*c)).or_default().push(*c);
+        }
+        let rings = (reach / cell).ceil() as i64 + 1;
+        let margin = 0.25 * cell;
+        let mut values = vec![0.0f32; points.len()];
+        for (k, &p) in points.iter().enumerate() {
+            let b = bucket(p);
+            let mut best = reach * reach;
+            for ring in 0..=rings {
+                // Nothing in a further ring can be nearer than the best found.
+                let near = (ring - 1).max(0) as f32 * cell;
+                if near * near > best {
+                    break;
+                }
+                for dx in -ring..=ring {
+                    for dy in -ring..=ring {
+                        for dz in -ring..=ring {
+                            if dx.abs().max(dy.abs()).max(dz.abs()) != ring {
+                                continue;
+                            }
+                            if let Some(cs) = buckets.get(&[b[0] + dx, b[1] + dy, b[2] + dz]) {
+                                for c in cs {
+                                    let d2 = (0..3).map(|a| (c[a] - p[a]) * (c[a] - p[a])).sum::<f32>();
+                                    best = min_f32(best, d2);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let d = best.sqrt();
+            values[k] = if inside[k] { -max_f32(d - margin, 0.0) } else { max_f32(d - margin, 0.01 * cell) };
+        }
+        Ok(MaskField { origin, cell, dims, values })
+    }
+
+    /// The field at `p`: trilinear within the grid, not to be taken beyond it.
+    pub fn sample(&self, p: [f32; 3]) -> f32 {
+        let g = [0, 1, 2].map(|a| (p[a] - self.origin[a]) / self.cell);
+        if (0..3).any(|a| !(g[a] >= 0.0 && g[a] <= (self.dims[a] - 1) as f32)) {
+            return f32::INFINITY;
+        }
+        let i = [0, 1, 2].map(|a| (g[a].floor() as usize).min(self.dims[a] - 2));
+        let f = [0, 1, 2].map(|a| g[a] - i[a] as f32);
+        let mut v = 0.0;
+        for corner in 0..8 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let w: f32 = (0..3).map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] }).product();
+            v += w * self.values[((i[0] + o[0]) * self.dims[1] + i[1] + o[1]) * self.dims[2] + i[2] + o[2]];
+        }
+        v
     }
 }
 
@@ -523,6 +703,8 @@ pub struct EditLog {
     spatial: Spatial,
     revision: u64,
     bake: Option<Arc<Bake>>,
+    /// The field of each carve that takes only some materials, by its place in `edits`.
+    masks: HashMap<usize, Arc<MaskField>>,
 }
 
 impl EditLog {
@@ -535,15 +717,30 @@ impl EditLog {
     }
 
     pub fn from_edits_with_revision(edits: Vec<Edit>, revision: u64) -> Result<EditLog> {
+        EditLog::from_edits_baking(edits, revision, &mut |_, e| bail!("a carve that takes only {} needs what was there before it", e.only.unwrap_or_default().names()))
+    }
+
+    /// `from_edits_with_revision`, each carve that takes only some materials given the field
+    /// `bake` makes of it from the log of the edits before it.
+    pub fn from_edits_baking(edits: Vec<Edit>, revision: u64, bake: &mut dyn FnMut(&EditLog, &Edit) -> Result<MaskField>) -> Result<EditLog> {
         for e in &edits {
             e.validate()?;
         }
-        let mut log = EditLog { edits: Vec::new(), spatial: Spatial::default(), revision, bake: None };
+        let mut log = EditLog { edits: Vec::new(), spatial: Spatial::default(), revision, bake: None, masks: HashMap::new() };
         for e in edits {
+            if e.only.is_some() {
+                let field = bake(&log, &e)?;
+                log.masks.insert(log.edits.len(), Arc::new(field));
+            }
             log.spatial.push(&e);
             log.edits.push(e);
         }
         Ok(log)
+    }
+
+    /// The field of the carve at `index`, if it takes only some materials.
+    pub fn mask(&self, index: usize) -> Option<&Arc<MaskField>> {
+        self.masks.get(&index)
     }
 
     pub fn revision(&self) -> u64 {
@@ -564,7 +761,20 @@ impl EditLog {
 
     /// Validates and appends an edit, rebuilding the spatial index and bumping `revision`.
     pub fn push(&mut self, edit: Edit) -> Result<u64> {
+        if edit.only.is_some() {
+            bail!("a carve that takes only some materials is pushed with its field (`push_masked`)");
+        }
         edit.validate()?;
+        self.spatial.push(&edit);
+        self.edits.push(edit);
+        self.revision += 1;
+        Ok(self.revision)
+    }
+
+    /// Appends a carve that takes only some materials, with its field (`MaskField::bake`).
+    pub fn push_masked(&mut self, edit: Edit, field: Arc<MaskField>) -> Result<u64> {
+        edit.validate()?;
+        self.masks.insert(self.edits.len(), field);
         self.spatial.push(&edit);
         self.edits.push(edit);
         self.revision += 1;
@@ -574,6 +784,7 @@ impl EditLog {
     /// Removes and returns the most recent edit (undo), bumping `revision` if non-empty.
     pub fn pop(&mut self) -> Option<Edit> {
         let removed = self.edits.pop()?;
+        self.masks.remove(&self.edits.len());
         self.spatial.pop(&removed);
         self.revision += 1;
         // Baked past where it now ends, the bake is of edits it no longer has.
@@ -587,6 +798,7 @@ impl EditLog {
     pub fn clear(&mut self) {
         if !self.edits.is_empty() {
             self.edits.clear();
+            self.masks.clear();
             self.spatial = Spatial::default();
             self.bake = None;
             self.revision += 1;
@@ -686,7 +898,7 @@ impl EditLog {
         if !start.is_finite() {
             for i in range {
                 let (elo, ehi) = self.spatial.bounds[i];
-                Self::apply_one(&self.edits[i], elo, ehi, points, out, &mut 0.0);
+                Self::apply_one(&self.edits[i], self.masks.get(&i).map(|m| &**m), elo, ehi, points, out, &mut 0.0);
             }
             return;
         }
@@ -738,7 +950,7 @@ impl EditLog {
                 if gap > 0.0 && gap > into + edit.blend {
                     continue;
                 }
-                Self::apply_one(edit, elo, ehi, points, out, &mut 0.0);
+                Self::apply_one(edit, self.masks.get(&(i as usize)).map(|m| &**m), elo, ehi, points, out, &mut 0.0);
                 (above, below) = side(out);
                 most_above = max_f32(most_above, above);
                 most_below = max_f32(most_below, below);
@@ -754,7 +966,7 @@ impl EditLog {
 
     /// `edit` (its bounds `elo..ehi`) on each point it can change, as a sequential evaluation does;
     /// `seen`, the greatest distance (either sign) a point it changed now has, if greater.
-    fn apply_one(edit: &Edit, elo: [f32; 3], ehi: [f32; 3], points: &[[f32; 3]], out: &mut [Answer], seen: &mut f32) {
+    fn apply_one(edit: &Edit, mask: Option<&MaskField>, elo: [f32; 3], ehi: [f32; 3], points: &[[f32; 3]], out: &mut [Answer], seen: &mut f32) {
         EDITS_ASKED.with(|c| c.set(c.get() + points.len() as u64));
         let blend = edit.blend;
         for (&p, ans) in points.iter().zip(out.iter_mut()) {
@@ -766,7 +978,10 @@ impl EditLog {
             if pd > 0.0 && unreached {
                 continue;
             }
-            *ans = edit.apply(p, *ans);
+            *ans = match mask {
+                Some(field) => edit.apply_masked(p, *ans, field),
+                None => edit.apply(p, *ans),
+            };
             *seen = max_f32(*seen, abs_f32(ans.distance));
         }
     }
@@ -903,7 +1118,7 @@ impl EditLog {
         for i in range_start..range_end.min(self.edits.len()) {
             let edit = &self.edits[i];
             let (elo, ehi) = edit.bounds();
-            Self::apply_one(edit, elo, ehi, points, out, &mut 0.0);
+            Self::apply_one(edit, self.masks.get(&i).map(|m| &**m), elo, ehi, points, out, &mut 0.0);
         }
     }
 }
@@ -1280,6 +1495,10 @@ fn write_sdf_record(s: &mut String, prefix: &str, e: &Edit, author: Option<&str>
     let [cx, cy, cz] = e.center;
     let tool = format!(" tool {}", e.tool.save_name());
     let tool = if e.mode == WorldMode::World { format!("{tool} mode world") } else { tool };
+    let tool = match e.only {
+        Some(m) => format!("{tool} only {}", m.names()),
+        None => tool,
+    };
     let auth = author.map_or_else(String::new, |a| format!(" author {a}"));
     match e.shape {
         Shape::Sphere { radius } => {
@@ -1396,6 +1615,7 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
     let mut tool: Option<Tool> = None;
     let mut mode: Option<WorldMode> = None;
     let mut author: Option<String> = None;
+    let mut only: Option<Mask> = None;
     let mut idx = tail + 6;
     while idx < tok.len() {
         match tok[idx] {
@@ -1415,6 +1635,14 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
                 mode = Some(WorldMode::from_name(name).ok_or_else(|| wasmtime::format_err!("line {line_no}: unknown mode `{name}`"))?);
                 idx += 2;
             }
+            "only" => {
+                if only.is_some() {
+                    bail!("line {line_no}: duplicate `only` in sdf record");
+                }
+                let names = tok.get(idx + 1).copied().ok_or_else(|| wasmtime::format_err!("line {line_no}: missing materials after `only`"))?;
+                only = Some(Mask::from_names(names).ok_or_else(|| wasmtime::format_err!("line {line_no}: unknown material in `only {names}`"))?);
+                idx += 2;
+            }
             "author" => {
                 if author.is_some() {
                     bail!("line {line_no}: duplicate `author` in sdf record");
@@ -1426,7 +1654,7 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
             other => bail!("line {line_no}: trailing token `{other}` in sdf record"),
         }
     }
-    Ok((Edit { op, shape, center, blend, material, stamp_size, tool: tool.unwrap_or(Tool::All), mode: mode.unwrap_or_default() }, author))
+    Ok((Edit { op, shape, center, blend, material, stamp_size, tool: tool.unwrap_or(Tool::All), mode: mode.unwrap_or_default(), only }, author))
 }
 
 fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {

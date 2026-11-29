@@ -349,6 +349,7 @@ fn multi_area_scene_world_isolation_and_cross_border_sculpting() {
         stamp_size: 1.7,
         tool: plateau_engine::Tool::All,
         mode: plateau_engine::WorldMode::Workshop,
+        only: None,
     })
     .unwrap();
     let mut composed = Composed::new(atlas, Arc::new(ComposedLog::with_edits(Arc::new(log))));

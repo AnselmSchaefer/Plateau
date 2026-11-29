@@ -191,6 +191,11 @@ impl Tool {
         }
     }
 
+    /// The materials this tool may carve.
+    pub fn may_carve(self) -> crate::edit::Mask {
+        crate::edit::Mask::of(Material::ALL.into_iter().filter(|&m| self.can_carve(m).is_ok()))
+    }
+
     /// Checks whether this tool can carve/excavate an SDF surface of material `mat`.
     pub fn can_carve(self, mat: Material) -> std::result::Result<(), String> {
         if mat == Material::Water {
@@ -373,6 +378,9 @@ pub enum BrushCheck {
     Shrunk { edit: Edit, blocked: Material, yield_kg: [f32; 9] },
     /// Brush cannot fit at any valid size because of disallowed solid `blocked`.
     Refused { blocked: Material, reason: String },
+    /// Brush hit disallowed solid `blocked`, and takes all the rest of what it reaches: `edit`
+    /// takes only what the tool may (`Edit::only`; `WORLD_PLAN.md`, phases H and J).
+    Masked { edit: Edit, blocked: Material, yield_kg: [f32; 9] },
 }
 
 const BRUSH_GRID: usize = 5;
@@ -557,7 +565,10 @@ pub fn carve_yield_kg(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<[f32;
 /// `hit` until only allowed materials remain; if it still cannot fit (or `hit` itself is disallowed),
 /// refuses the stroke with a message naming the blocking material. `edit` and `hit` are in
 /// `target`'s frame.
-pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut BrushTarget<'_>) -> Result<BrushCheck> {
+///
+/// With `may_mask` (a terrain stroke with nothing placed in its reach), a brush that hits a
+/// disallowed solid is not shrunk: it takes everything else it reaches (`BrushCheck::Masked`).
+pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut BrushTarget<'_>, may_mask: bool) -> Result<BrushCheck> {
     if tool == Tool::Hands {
         return Ok(BrushCheck::Refused { blocked: Material::Stone, reason: tool.can_carve(Material::Stone).unwrap_err() });
     }
@@ -584,7 +595,20 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
         return Ok(BrushCheck::Ok { yield_kg });
     };
 
-    // 3. Try shrinking the brush toward `hit` until only allowed materials lie inside it.
+    // 3. Take what the tool may of what it reaches, if the stroke allows it.
+    if may_mask && matches!(target, BrushTarget::World { near, .. } if near.is_empty()) {
+        let only = tool.may_carve();
+        let masked = Edit { only: Some(only), ..edit };
+        let (pts, out) = brush_cells(&masked, target)?;
+        let per_cell_vol = masked.shape.volume_m3() * target.volume_scale() / pts.len() as f32;
+        let mut yield_kg = [0.0f32; 9];
+        for ans in out.iter().filter(|a| a.distance <= 0.0 && a.material != Material::Water && only.has(a.material)) {
+            yield_kg[ans.material as usize] += per_cell_vol * material_props(ans.material).density_kg_m3;
+        }
+        return Ok(BrushCheck::Masked { edit: masked, blocked: blocked_mat, yield_kg });
+    }
+
+    // 4. Try shrinking the brush toward `hit` until only allowed materials lie inside it.
     let min_radius = max_f32(0.05 * edit.stamp_size, 0.003);
     for &s in &SHRINK_STEPS {
         let shape = edit.shape.scaled(s);
@@ -654,6 +678,11 @@ pub fn verify_edit_tool(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<std
             }
             if edit.tool == Tool::Hands {
                 return Ok(Err(edit.tool.can_carve(Material::Stone).unwrap_err()));
+            }
+            // A carve that takes only some materials takes nothing else, whatever it reaches.
+            if let Some(only) = edit.only {
+                let may = edit.tool.may_carve();
+                return Ok(if only.0 & !may.0 == 0 { Ok(()) } else { Err(format!("{} cannot take {}", edit.tool.short_name(), crate::edit::Mask(only.0 & !may.0).names())) });
             }
             let (blocked, _, _) = probe_carve_volume(edit.tool, edit, target)?;
             match blocked {

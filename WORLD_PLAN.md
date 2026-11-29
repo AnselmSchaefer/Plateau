@@ -470,7 +470,8 @@ A shovel stops at the rock.
   player's inventory; adding uses it; carrying weight counts it.
 - **Masked carve** (`Op::Carve { only: MaterialMask }`): removes only the allowed materials.
   Analytic CSG gives distances that are too long at material boundaries (breaking `never_too_long`),
-  so this is done on the brick cache (J); until then the brush check above stands in.
+  so this is done on the brick cache (J); until then the brush check above stands in. *(Done in J:
+  `Edit::only` with its `MaskField`.)*
 
 **Done when** `engine/tests/tools.rs`: a shovel aimed at moss over a stone core is refused or
 shrunk; a saw cannot raise stone in `world` mode; replaying a save checks every edit's tool; every
@@ -726,7 +727,23 @@ covers param ranges.
 - **Sparse bricks**: per chunk level, 8³ blocks of baked distance and material, sampled once from
   the base area. Edits re-bake only the bricks they touch; the edit list stays the save format, and
   bricks are a cache made again from it (same bits).
+  *Done as far as needed:* the edits are baked into bricks (step 3 below, `edit::Bake`); the base
+  area is not, as measuring showed it unneeded for the target: a person's stroke makes 8 chunks
+  again, 5 ms the slowest, on ten threads (see "Measure first").
 - **Masked carve** (from H) on bricks: exact at material boundaries, so `never_too_long` holds.
+  *Done 2026-11-29:* `Edit::only` (a `Mask` of materials; saved as `only moss,soil,…`). Its
+  `MaskField` is baked on a grid over its bounds (33 points a side at most) from the areas and the
+  edits before it, applied exactly (`Edited`, not the bake): a distance to the boundary of open
+  space or an allowed material, crossings found along each grid edge by halving, a quarter of a
+  cell taken off and never below a hundredth of a cell where it may not take. The carve then takes
+  `max(its shape, the field)`: an intersection of distances never too long, carved, is never too
+  long. Kept beside the log by edit (`EditLog::push_masked`, `mask`), in the undo history for redo,
+  and made again when a save is opened or verified (`from_edits_baking`). The tool check takes the
+  rest of what it reaches (`BrushCheck::Masked`) where it shrank before, on terrain with no placed
+  element in reach (the field is made without them); verifying, a masked carve may take only what
+  its tool may. Test: `shovel_aimed_at_moss_over_stone_takes_the_moss_and_leaves_the_stone` (the
+  wall's moss and the lawn's soil go, the stone stays; distances change no faster than the point
+  moves; the save read back answers the same to the bit).
 - **Placed SDF elements indexed**: a BVH over `sdf_elements` like the edit log's, keeping their
   chronological order.
   *Done 2026-11-29, more simply:* what each element cost a batch was not finding it but a pass
