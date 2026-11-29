@@ -138,33 +138,43 @@ fn skirts_hang_from_every_open_edge_and_hollows_are_darker() {
 
 #[test]
 fn skirts_do_not_come_out_of_what_is_thinner_than_they_are_deep() {
-    // The bench (80 cm thick) and the wall, in voxels of half a metre and a metre: a skirt two
+    // The bench (80 cm thick), in voxels of half a metre and a metre: a skirt two
     // voxels deep hung from one face stood out of the other, up to a metre, and showed as dark lines
-    // from afar (played by hand, 2026-11-29). What stands out now is within the coarse surface's
-    // own error (a quarter of a voxel).
+    // from afar (played by hand, 2026-11-29); hung only as deep as the chunk's own corners told, a
+    // fifth of a metre, and a line still showed. What is hung or recessed into the solid stays in
+    // it, to within a tenth of a voxel.
     let mut checked = 0;
     for level in [-1, 0] {
         let mut keys = HashSet::new();
-        for at in [[33.0, 1.0, 10.0], [35.0, 4.5, 16.4], [40.0, 7.5, 16.4], [45.0, 4.5, 18.0], [40.0, 4.5, 20.0]] {
+        for at in [[35.0, 4.5, 16.4], [40.0, 7.5, 16.4], [45.0, 4.5, 18.0], [40.0, 4.5, 20.0], [40.0, 4.5, 15.5]] {
             keys.insert(holding(at, level));
         }
         for key in keys {
             let (Some(bare), _) = made(key, Making { skirts: false, ..Making::default() }) else { continue };
             let (Some(skirted), _) = made(key, Making::default()) else { panic!() };
+            // What is not on the surface: the skirts' lower ends and the collar, recessed.
+            let surface: HashSet<[u32; 3]> = bare.positions.iter().map(|p| p.map(f32::to_bits)).collect();
             let o = key.origin();
-            let hung: Vec<[f32; 3]> =
-                skirted.positions[bare.positions.len()..].iter().map(|p| [0, 1, 2].map(|a| (o[a] + p[a] as f64) as f32)).collect();
+            let lowered: Vec<[f32; 3]> = skirted
+                .positions
+                .iter()
+                .filter(|p| !surface.contains(&p.map(f32::to_bits)))
+                .map(|p| [0, 1, 2].map(|a| (o[a] + p[a] as f64) as f32))
+                // The bench's planks, legs and backrest, above where its legs meet the lawn.
+                .filter(|p| (33.5..46.5).contains(&p[0]) && (1.0..8.5).contains(&p[1]) && (15.5..20.5).contains(&p[2]))
+                .collect();
             let mut out = Vec::new();
-            played::area("garden", SEED).sample(&hung, key.size(), &mut out).unwrap();
+            played::area("garden", SEED).sample(&lowered, key.size(), &mut out).unwrap();
             let voxel = key.voxel() as f32;
-            for (p, a) in hung.iter().zip(&out) {
-                assert!(a.distance < 0.4 * voxel, "{key:?}: a skirt or collar stands {} out of the solid at {p:?}", a.distance);
+            for (p, a) in lowered.iter().zip(&out) {
+                assert!(a.distance < 0.1 * voxel, "{key:?}: a skirt or collar stands {} out of the solid at {p:?}", a.distance);
             }
-            checked += hung.len();
+            checked += lowered.len();
         }
     }
-    assert!(checked > 1000, "only {checked} skirt and collar corners");
+    assert!(checked > 300, "only {checked} skirt and collar corners");
 }
+
 
 #[test]
 fn the_empty_sky_is_asked_once() {

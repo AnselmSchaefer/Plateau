@@ -37,6 +37,8 @@ const NET: usize = CELLS + 2;
 const COLLAR_RECESS: f32 = 0.35;
 /// The smallest block of corners the coarse pass proves empty or full before asking every corner.
 const SMALLEST_BLOCK: usize = 4;
+/// Points asked down each end of a skirt for where the solid beneath it is deepest (`skirt`).
+const SKIRT_STEPS: usize = 8;
 /// A voxel is a twentieth of the height of the viewer the chunk is asked for (POC_PLAN.md,
 /// "Detail per size").
 pub const VOXELS_A_HEIGHT: f32 = 20.0;
@@ -232,7 +234,7 @@ pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made
         samples += shade(area, &mut mesh, &slopes, origin, size)?;
     }
     if making.skirts {
-        skirt(&mut mesh, 2.0 * voxel as f32, &distance, voxel as f32);
+        samples += skirt(area, &mut mesh, 2.0 * voxel as f32, origin, size)?;
         add_collar(&mut mesh, &collar, COLLAR_RECESS * voxel as f32);
     }
     Ok(Made { mesh: Some(mesh), samples })
@@ -419,12 +421,14 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3
 
 /// Hangs a strip `depth` deep from every edge the mesh ends at, into the solid, facing away from
 /// the mesh: where a finer chunk meets a coarser one, the coarser one's skirt closes the gap. Each
-/// end hangs no deeper than the solid is deepest beneath it (`deepest`): a strip two voxels deep
-/// went through whatever is thinner than that (the garden's bench, 80 cm thick, in voxels of half a
-/// metre and a metre) and stood out of its far side, its normals facing away, as dark lines along
-/// the chunks' edges that went when one came near (played by hand, 2026-11-29).
-fn skirt(mesh: &mut Mesh, depth: f32, distance: &[f32], voxel: f32) {
-    let mut lowered = vec![u32::MAX; mesh.positions.len()];
+/// end hangs no deeper than the solid is deepest beneath it, asked of the area `SKIRT_STEPS` times
+/// along the way down until the line leaves the solid: a strip two voxels deep went through
+/// whatever is thinner than that (the garden's bench, 80 cm thick, in voxels of half a metre and a
+/// metre) and stood out of its far side, its normals facing away, as dark lines along the chunks'
+/// edges that went when one came near (played by hand, 2026-11-29). Read from the chunk's own
+/// corners instead, the depth was no better than a voxel can tell, and a slab thinner than one still
+/// showed a line. Gives how many points it asked.
+fn skirt(area: &mut dyn Region, mesh: &mut Mesh, depth: f32, origin: [f64; 3], size: f32) -> Result<usize> {
     let mut edges: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(mesh.indices.len());
     for t in mesh.indices.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -432,6 +436,7 @@ fn skirt(mesh: &mut Mesh, depth: f32, distance: &[f32], voxel: f32) {
         }
     }
     edges.sort_unstable();
+    let mut open = Vec::new();
     let mut k = 0;
     while k < edges.len() {
         let mut n = 1;
@@ -439,57 +444,48 @@ fn skirt(mesh: &mut Mesh, depth: f32, distance: &[f32], voxel: f32) {
             n += 1;
         }
         if n == 1 {
-            let (_, _, a, b) = edges[k];
-            let mut low = |v: u32, mesh: &mut Mesh| -> u32 {
-                if lowered[v as usize] != u32::MAX {
-                    return lowered[v as usize];
-                }
-                let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
-                let depth = deepest(distance, voxel, p, n, depth);
-                mesh.positions.push([0, 1, 2].map(|i| p[i] - n[i] * depth));
-                mesh.normals.push(n);
-                mesh.materials.push(mesh.materials[v as usize]);
-                mesh.open.push(mesh.open[v as usize]);
-                lowered[v as usize] = mesh.positions.len() as u32 - 1;
-                lowered[v as usize]
-            };
-            let (a2, b2) = (low(a, mesh), low(b, mesh));
-            mesh.indices.extend_from_slice(&[a, a2, b2, a, b2, b]);
+            open.push((edges[k].2, edges[k].3));
         }
         k += n;
     }
-}
-
-/// How deep into the solid below `p` (a vertex, relative to the chunk's origin) along `-n` it is
-/// deepest, no deeper than `most`: the corners' distances read trilinearly a quarter of `most` at a
-/// time, until the line leaves the solid. Under the ground, `most`; in a slab thinner than that,
-/// about its middle, so nothing hung from one face comes out of the other.
-fn deepest(distance: &[f32], voxel: f32, p: [f32; 3], n: [f32; 3], most: f32) -> f32 {
-    const STEPS: usize = 8;
-    let at = |g: [f32; 3]| -> f32 {
-        // Corner `i` is at grid coordinate `i - 1`; the corners asked run from 0 to `CORNERS - 1`.
-        let g = g.map(|c| (c / voxel + 1.0).clamp(0.0, (CORNERS - 1) as f32 - 1e-3));
-        let i = g.map(|c| c.floor() as usize);
-        let f = [0, 1, 2].map(|a| g[a] - i[a] as f32);
-        let mut d = 0.0;
-        for o in CUBE {
-            let w: f32 = (0..3).map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] }).product();
-            d += w * distance[((i[0] + o[0]) * CORNERS + i[1] + o[1]) * CORNERS + i[2] + o[2]];
-        }
-        d
-    };
-    let (mut best, mut lowest) = (0.0, f32::INFINITY);
-    for k in 1..=STEPS {
-        let t = most * k as f32 / STEPS as f32;
-        let d = at([0, 1, 2].map(|a| p[a] - n[a] * t));
-        if d >= 0.0 {
-            break;
-        }
-        if d < lowest {
-            (best, lowest) = (t, d);
+    // Each end's line down, asked at once.
+    let mut ends: Vec<u32> = open.iter().flat_map(|&(a, b)| [a, b]).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let mut points = Vec::with_capacity(ends.len() * SKIRT_STEPS);
+    for &v in &ends {
+        let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
+        for k in 1..=SKIRT_STEPS {
+            let t = depth * k as f32 / SKIRT_STEPS as f32;
+            points.push([0, 1, 2].map(|a| (origin[a] + (p[a] - n[a] * t) as f64) as f32));
         }
     }
-    best
+    let mut out = Vec::new();
+    sample(area, &points, size, &mut out)?;
+    let mut lowered = vec![u32::MAX; mesh.positions.len()];
+    for (e, &v) in ends.iter().enumerate() {
+        let (mut best, mut lowest) = (0.0, f32::INFINITY);
+        for k in 1..=SKIRT_STEPS {
+            let d = out[e * SKIRT_STEPS + k - 1].distance;
+            if d >= 0.0 {
+                break;
+            }
+            if d < lowest {
+                (best, lowest) = (depth * k as f32 / SKIRT_STEPS as f32, d);
+            }
+        }
+        let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
+        mesh.positions.push([0, 1, 2].map(|i| p[i] - n[i] * best));
+        mesh.normals.push(n);
+        mesh.materials.push(mesh.materials[v as usize]);
+        mesh.open.push(mesh.open[v as usize]);
+        lowered[v as usize] = mesh.positions.len() as u32 - 1;
+    }
+    for (a, b) in open {
+        let (a2, b2) = (lowered[a as usize], lowered[b as usize]);
+        mesh.indices.extend_from_slice(&[a, a2, b2, a, b2, b]);
+    }
+    Ok(points.len())
 }
 
 /// Appends the 1-cell border collar (`collar` indices into `mesh`'s shaded vertices) with every
