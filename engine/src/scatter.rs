@@ -1,0 +1,329 @@
+//! What is thin and repeated, scattered over the surface at the viewer's own size (`WORLD_PLAN.md`,
+//! phase Q): grass blades, tufts, flowers, as an area declares them (`Region::scatter`, `Scatter`),
+//! placed by the engine chunk by chunk about the viewer (`place`), drawn with the chunk, never
+//! collided with, carved or saved.
+//!
+//! - **At the viewer's own size, whatever the ring.** A chunk far off is made at a coarser level,
+//!   for a larger viewer (`chunk::Key::size`), but what it scatters is chosen for the viewer it is
+//!   made for (`viewer`, their finest level): the tiny's blades stand full height out to where the
+//!   chunks end, as they stand at their feet.
+//! - **Seeded by place.** Each kind lays a grid over the world, a cell for each one at its density;
+//!   each cell's one is at a place in it, turned, tipped and sized as the cell's own numbers say, so
+//!   the same on every machine and in every chunk that holds it. It stands on the surface the chunk
+//!   found there (each level up that is upward enough and of a material it grows on), so what the
+//!   terrain carves away takes it with it, a pit's floor and walls are bare (whatever their
+//!   material: freshly dug), and a chunk made again makes it again.
+//! - **Fewer further off, never shorter.** Out to `FULL_HEIGHTS` of the viewer's height (or the
+//!   thing's, if it is taller) every one is placed; past it, about an eighth as many each time the
+//!   ring's distance doubles (`thinned`), so each ring holds about half as many as the last. Which are left is chosen down a tree of the grid's cells, four to one at each
+//!   step (`chosen`), so the ones a farther ring keeps are among those a nearer ring keeps: when a
+//!   ring comes nearer (its chunks fade from one level to the next) the ones it had stay where they
+//!   were, and the others fade in about them, none rising out of the ground.
+//! - **Bounded**: at most `MOST_A_CHUNK` in a chunk, and at most `MOST_CELLS` cells of a kind asked
+//!   of one (past them it is thinned as if further off).
+//!
+//! Only IEEE arithmetic and `math`: the same on every machine.
+
+use std::sync::Arc;
+
+use crate::chunk::{Key, Mesh, level_size};
+use crate::compose::ComposedLog;
+use crate::edit::{Edit, Op};
+use crate::{Material, Scatter, WIDTH, math};
+
+/// Out to how many of the viewer's heights (or the thing's, if it is taller) every one is placed.
+pub const FULL_HEIGHTS: f32 = 16.0;
+/// The most placed in one chunk.
+pub const MOST_A_CHUNK: usize = 4096;
+/// The most cells of a kind one chunk looks at.
+const MOST_CELLS: usize = 16_384;
+/// Bins along each side of a chunk, for finding the surface under a point.
+const BINS: usize = 16;
+
+/// One kind, where it grows: its scatter, the square of the world it is for (its area's tile, or a
+/// placed landform's bounds), and its seed.
+#[derive(Clone, Debug)]
+pub struct Kind {
+    pub scatter: Arc<Scatter>,
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+    pub seed: u64,
+    /// How tall one is at most, varied.
+    pub height: f32,
+}
+
+/// Every kind a world scatters.
+#[derive(Clone, Debug, Default)]
+pub struct Scatters {
+    pub kinds: Vec<Kind>,
+}
+
+impl Scatters {
+    /// What the tiles scatter (`Atlas::tile_scatters`), each on its own tile's square, seeded by
+    /// `seed`, the tile and the kind's place in its list.
+    pub fn of_tiles(tiles: Vec<([i32; 2], Vec<Scatter>)>, seed: u64) -> Scatters {
+        let mut kinds = Vec::new();
+        for (at, list) in tiles {
+            let lo = [at[0] as f32 * WIDTH, at[1] as f32 * WIDTH];
+            for (k, scatter) in list.into_iter().enumerate() {
+                let height = scatter.height() * (1.0 + scatter.vary);
+                let seed = mix(seed ^ mix(at[0] as u64 ^ (at[1] as u64) << 32) ^ mix(k as u64 + 0x5ca7));
+                kinds.push(Kind { scatter: Arc::new(scatter), lo, hi: [lo[0] + WIDTH, lo[1] + WIDTH], seed, height });
+            }
+        }
+        Scatters { kinds }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+}
+
+/// One placed: which kind, where its foot is (in the chunk's frame), how it is turned, how large,
+/// and how open to the sky the ground under it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub kind: u16,
+    pub pos: [f32; 3],
+    pub rot: [f32; 4],
+    pub scale: f32,
+    pub open: f32,
+}
+
+/// splitmix64's last steps: a number of its own for each.
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The number of a grid cell `(i, j)` at `level` of a kind's tree.
+fn cell(seed: u64, i: i64, j: i64, level: u32) -> u64 {
+    mix(seed ^ mix(i as u64 ^ mix(j as u64 ^ mix(level as u64))))
+}
+
+/// A number from 0 to 1 (less than 1) from 24 of `h`'s bits, the `k`th of them.
+fn unit(h: u64, k: u32) -> f32 {
+    let bits = mix(h ^ k as u64) >> 40;
+    bits as f32 / (1u64 << 24) as f32
+}
+
+/// The cell of the finest grid that the cell `(i, j)` `k` steps up the tree chooses: down the tree,
+/// at each step the one of its four its own number says.
+fn chosen(seed: u64, mut i: i64, mut j: i64, k: u32) -> (i64, i64) {
+    for level in (1..=k).rev() {
+        let q = cell(seed, i, j, level) & 3;
+        i = 2 * i + (q & 1) as i64;
+        j = 2 * j + (q >> 1) as i64;
+    }
+    (i, j)
+}
+
+/// The surface of a chunk's mesh seen from above, binned, for finding what is under a point.
+struct Ground<'a> {
+    mesh: &'a Mesh,
+    side: f32,
+    bins: Vec<Vec<u32>>,
+}
+
+/// Where the surface is under a point: how high, how upright, of what, how open.
+struct Hit {
+    y: f32,
+    up: f32,
+    material: Material,
+    open: f32,
+}
+
+impl Ground<'_> {
+    fn of(mesh: &Mesh, side: f32) -> Ground<'_> {
+        let mut bins = vec![Vec::new(); BINS * BINS];
+        let bin = |v: f32| ((v / side * BINS as f32).floor() as i64).clamp(0, BINS as i64 - 1) as usize;
+        for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let p = tri.map(|i| mesh.positions[i as usize]);
+            let n = normal(p);
+            if n[1] <= 0.0 {
+                continue;
+            }
+            let lo = [p[0][0].min(p[1][0]).min(p[2][0]), p[0][2].min(p[1][2]).min(p[2][2])];
+            let hi = [p[0][0].max(p[1][0]).max(p[2][0]), p[0][2].max(p[1][2]).max(p[2][2])];
+            if hi[0] < 0.0 || hi[1] < 0.0 || lo[0] >= side || lo[1] >= side {
+                continue;
+            }
+            for bx in bin(lo[0])..=bin(hi[0]) {
+                for bz in bin(lo[1])..=bin(hi[1]) {
+                    bins[bx * BINS + bz].push(t as u32);
+                }
+            }
+        }
+        Ground { mesh, side, bins }
+    }
+
+    /// Every upward surface over `(x, z)` (the chunk's frame), lowest first.
+    fn under(&self, x: f32, z: f32) -> Vec<Hit> {
+        let bin = |v: f32| ((v / self.side * BINS as f32).floor() as i64).clamp(0, BINS as i64 - 1) as usize;
+        let m = self.mesh;
+        let mut hits: Vec<Hit> = Vec::new();
+        for &t in &self.bins[bin(x) * BINS + bin(z)] {
+            let tri = m.indices.as_chunks::<3>().0[t as usize];
+            let p = tri.map(|i| m.positions[i as usize]);
+            // Where `(x, z)` is in the triangle, seen from above.
+            let (ax, az, bx, bz, cx, cz) = (p[0][0], p[0][2], p[1][0], p[1][2], p[2][0], p[2][2]);
+            let det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let w0 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det;
+            let w1 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            let w = [w0, w1, w2];
+            let y = w0 * p[0][1] + w1 * p[1][1] + w2 * p[2][1];
+            let most = if w0 >= w1 && w0 >= w2 { 0 } else if w1 >= w2 { 1 } else { 2 };
+            let open = (0..3).map(|k| w[k] * m.open[tri[k] as usize]).sum::<f32>();
+            if hits.iter().any(|h| (h.y - y).abs() < 1e-6) {
+                continue;
+            }
+            hits.push(Hit { y, up: normal(p)[1], material: m.materials[tri[most] as usize], open });
+        }
+        hits.sort_by(|a, b| a.y.total_cmp(&b.y));
+        hits
+    }
+}
+
+fn normal(p: [[f32; 3]; 3]) -> [f32; 3] {
+    let (u, v) = ([0, 1, 2].map(|a| p[1][a] - p[0][a]), [0, 1, 2].map(|a| p[2][a] - p[0][a]));
+    let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-20);
+    c.map(|x| x / l)
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// The height of a viewer whose finest level is `viewer`: the middle of the heights that level is
+/// the finest of (from twenty of its voxels to forty).
+pub fn viewer_size(viewer: i32) -> f32 {
+    level_size(viewer) * std::f32::consts::SQRT_2
+}
+
+/// How many times fewer than all a chunk of `key` keeps of a thing `height` tall, for the viewer
+/// whose finest level is `viewer`, as steps of four down the tree of cells: none out to
+/// `FULL_HEIGHTS` of the viewer's height or the thing's; then about eight times fewer each time
+/// the distance of the chunk's ring doubles (a step, then two, by turns), so each ring further off
+/// holds about half as many as the one before, each seen half as large.
+pub fn thinned(key: Key, viewer: i32, height: f32) -> u32 {
+    let ring = key.level - viewer;
+    if ring <= 0 {
+        return 0;
+    }
+    // A ring's inner edge is three of the next finer level's chunks from the middle of its block
+    // (`rings`: a level's block is six of its chunks wide).
+    let inner = 3.0 * 32.0 * 2f32.powi(key.level - 1);
+    let full = FULL_HEIGHTS * viewer_size(viewer).max(height);
+    let mut k = 0;
+    while full * 2f32.powi(k as i32) < inner && k < 16 {
+        k += 1;
+    }
+    3 * k / 2
+}
+
+/// The kinds a chunk `key` may hold: the areas' (`scatters`, in their order), then those of the
+/// placed landforms of `log` whose bounds reach it, each over its bounds, seeded by its placement.
+pub fn kinds_for(scatters: &Scatters, key: Key, log: Option<&ComposedLog>) -> Vec<Kind> {
+    let mut kinds = scatters.kinds.clone();
+    let Some(log) = log else { return kinds };
+    let (o, side) = (key.origin().map(|c| c as f32), key.side() as f32);
+    for e in log.sdf_elements.iter().filter(|e| !e.scatter.is_empty()) {
+        let reach = e.world_blend;
+        if e.world_hi[0] + reach < o[0] || e.world_lo[0] - reach > o[0] + side || e.world_hi[2] + reach < o[2] || e.world_lo[2] - reach > o[2] + side {
+            continue;
+        }
+        for (k, scatter) in e.scatter.iter().enumerate() {
+            let height = scatter.height() * (1.0 + scatter.vary);
+            let seed = mix(e.placed.seed ^ mix(e.placed.id as u64) ^ mix(k as u64 + 0xe1e));
+            let (lo, hi) = ([e.world_lo[0] - reach, e.world_lo[2] - reach], [e.world_hi[0] + reach, e.world_hi[2] + reach]);
+            kinds.push(Kind { scatter: Arc::new(scatter.clone()), lo, hi, seed, height });
+        }
+    }
+    kinds
+}
+
+/// What `kinds` (`kinds_for`) place on the chunk `key`'s surface `mesh` (in the chunk's frame,
+/// before it is simplified or skirted), for the viewer whose finest level is `viewer`: nowhere the
+/// terrain was carved (`carves`, the world's edits: a dug pit's floor is bare earth, whatever its
+/// material). Each `Placed::kind` is its place in `kinds`.
+pub fn place(kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]) -> Vec<Placed> {
+    let _span = tracing::info_span!("chunk_scatter").entered();
+    let mut out = Vec::new();
+    if kinds.is_empty() || mesh.indices.is_empty() {
+        return out;
+    }
+    let size = viewer_size(viewer);
+    let origin = key.origin().map(|c| c as f32);
+    let side = key.side() as f32;
+    let ground = Ground::of(mesh, side);
+    // The carves that reach the chunk; a point on what one carved (within a voxel of it) is bare.
+    let carved: Vec<&Edit> = carves.iter().filter(|e| e.op == Op::Carve && e.affects_chunk(key)).collect();
+    let bare_within = key.voxel() as f32;
+    let bare = |p: [f32; 3]| carved.iter().any(|e| e.distance(p) <= bare_within);
+    for (n, kind) in kinds.iter().enumerate() {
+        let s = &*kind.scatter;
+        if size < s.seen[0] || size > s.seen[1] {
+            continue;
+        }
+        // Not this chunk's, if its tile's square misses it.
+        if kind.hi[0] <= origin[0] || kind.lo[0] >= origin[0] + side || kind.hi[1] <= origin[2] || kind.lo[1] >= origin[2] + side {
+            continue;
+        }
+        let fine = 1.0 / s.density.sqrt();
+        let mut k = thinned(key, viewer, kind.height);
+        let mut coarse = fine * 2f32.powi(k as i32);
+        while ((side / coarse).ceil() as usize + 1).pow(2) > MOST_CELLS {
+            k += 1;
+            coarse *= 2.0;
+        }
+        let first = [(origin[0] / coarse).floor() as i64, (origin[2] / coarse).floor() as i64];
+        let last = [((origin[0] + side) / coarse).floor() as i64, ((origin[2] + side) / coarse).floor() as i64];
+        for ci in first[0]..=last[0] {
+            for cj in first[1]..=last[1] {
+                let (i, j) = chosen(kind.seed, ci, cj, k);
+                let h = cell(kind.seed, i, j, 0);
+                let x = (i as f32 + 0.1 + 0.8 * unit(h, 0)) * fine;
+                let z = (j as f32 + 0.1 + 0.8 * unit(h, 1)) * fine;
+                if x < origin[0] || x >= origin[0] + side || z < origin[2] || z >= origin[2] + side {
+                    continue;
+                }
+                if x < kind.lo[0] || x >= kind.hi[0] || z < kind.lo[1] || z >= kind.hi[1] {
+                    continue;
+                }
+                let (lx, lz) = (x - origin[0], z - origin[2]);
+                for hit in ground.under(lx, lz) {
+                    if hit.y < 0.0 || hit.y >= side || hit.up < s.upright || !s.grows_on(hit.material) || bare([x, origin[1] + hit.y, z]) {
+                        continue;
+                    }
+                    let yaw = unit(h, 2) * std::f32::consts::TAU;
+                    let tip = unit(h, 3) * s.lean;
+                    let way = unit(h, 4) * std::f32::consts::TAU;
+                    let q_yaw = [0.0, math::sin(0.5 * yaw), 0.0, math::cos(0.5 * yaw)];
+                    let (st, ct) = (math::sin(0.5 * tip), math::cos(0.5 * tip));
+                    let q_tip = [math::cos(way) * st, 0.0, math::sin(way) * st, ct];
+                    let scale = 1.0 + s.vary * (2.0 * unit(h, 5) - 1.0);
+                    out.push(Placed { kind: n as u16, pos: [lx, hit.y, lz], rot: quat_mul(q_tip, q_yaw), scale, open: hit.open });
+                    if out.len() >= MOST_A_CHUNK {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}

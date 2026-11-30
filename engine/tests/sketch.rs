@@ -126,9 +126,8 @@ fn reads_areas_places_and_arrows_with_direction_and_round_trips_png() {
     c.fill_rect(0.0, 0.0, 64.0, 26.0, Pen::Blue);
     c.fill_rect(0.0, 26.0, 64.0, 32.0, Pen::Grey);
     c.fill_rect(0.0, 32.0, 64.0, 64.0, Pen::Brown);
-    // An orange tiny place in the rock, and a purple giant place in the sea.
+    // An orange tiny place in the rock.
     c.fill_circle(40.0, 29.0, 2.0, Pen::Orange);
-    c.fill_circle(20.0, 14.0, 2.5, Pen::Purple);
     // A red arrow pointing east from (10, 10) to (46, 10) with two barbs at the east head.
     c.draw_line(10.0, 10.0, 46.0, 10.0, 2, Pen::Red);
     c.draw_line(46.0, 10.0, 40.0, 6.0, 2, Pen::Red);
@@ -145,9 +144,6 @@ fn reads_areas_places_and_arrows_with_direction_and_round_trips_png() {
     assert!((tiny.centre[0] - 40.0).abs() < 1.0 && (tiny.centre[1] - 29.0).abs() < 1.0, "{tiny:?}");
     assert_eq!(tiny.distance_to(&s, 40.0, 29.0), 0.0);
 
-    let giant = s.places.iter().find(|p| p.size == Size::Giant).expect("purple giant place");
-    assert!((giant.centre[0] - 20.0).abs() < 1.0 && (giant.centre[1] - 14.0).abs() < 1.0, "{giant:?}");
-
     assert_eq!(s.arrows.len(), 1, "{:?}", s.arrows);
     let arrow = &s.arrows[0];
     let tail = arrow.points[0];
@@ -157,7 +153,7 @@ fn reads_areas_places_and_arrows_with_direction_and_round_trips_png() {
 
     let desc = s.describe();
     assert!(desc.contains("**blue**") && desc.contains("**grey**") && desc.contains("**brown**"), "{desc}");
-    assert!(desc.contains("orange (tiny only)") && desc.contains("purple (giants only)"), "{desc}");
+    assert!(desc.contains("orange (tiny only)"), "{desc}");
     assert!(desc.contains("Arrows"), "{desc}");
 }
 
@@ -172,7 +168,7 @@ fn anti_aliased_black_text_on_white_is_not_mistaken_for_grey_rock() {
 }
 
 // A small test area matching the sketch below, made wrong one way at a time:
-// - North (z < 24): water (y = 0) with a stone sea stack at (20, 14) rising to y = 3.5 (for giants).
+// - North (z < 24): water (y = 0) with a stone sea stack at (20, 14) rising to y = 3.5.
 // - Middle (24 <= z < 32): stone cliff band (y = 0.5) with a tiny-only room at (40, 28) behind a 1.6 cm slot.
 // - South (z >= 32): grass land (y = 0).
 
@@ -182,7 +178,6 @@ const GRASS_CLIFF: u8 = 2;
 const FLOODED_LAND: u8 = 3;
 const MISSING_TINY_PLACE: u8 = 4;
 const OPEN_TINY_PLACE: u8 = 5;
-const LOW_STACK: u8 = 6;
 
 struct Coast<const KIND: u8>;
 
@@ -196,8 +191,6 @@ impl<const KIND: u8> Area for Coast<KIND> {
         if KIND != MISSING_TINY_PLACE {
             places.push(Place::new("the smugglers' crack", plateau_sdk::Size::Tiny, point(40.0, 0.5, 28.0)));
         }
-        let stack_h = if KIND == LOW_STACK { 0.15 } else { 3.5 };
-        places.push(Place::new("the sea stack", plateau_sdk::Size::Giant, point(20.0, stack_h, 14.0)));
         plateau_sdk::Description {
             name: "Coast".into(),
             places,
@@ -208,8 +201,7 @@ impl<const KIND: u8> Area for Coast<KIND> {
     fn sample(&self, p: Point, _view: &View) -> Answer {
         let is_water = (KIND == FLOODED_LAND && p.z > 32.0) || (KIND != NO_WATER && p.z < 24.0);
         let mut ground = if is_water {
-            // Shallow sea over a sandy seabed at y = -0.3, so a giant (and a person for LOW_STACK)
-            // can wade across.
+            // Shallow sea over a sandy seabed at y = -0.3.
             let water = Answer::new((p.y - 0.0) * 0.7, Material::Water);
             let bed = Answer::new((p.y + 0.3) * 0.7, Material::Sand);
             if p.y < -0.15 { bed } else { water }
@@ -223,8 +215,8 @@ impl<const KIND: u8> Area for Coast<KIND> {
             Answer::new((p.y - ground_y) * 0.7, mat)
         };
 
-        // Sea stack at (20, 14), rising from seabed to 3.5 m (or 0.15 m if LOW_STACK).
-        let stack_h = if KIND == LOW_STACK { 0.15 } else { 3.5 };
+        // Sea stack at (20, 14), rising from seabed to 3.5 m.
+        let stack_h = 3.5;
         let stack = cuboid(p - point(20.0, (stack_h - 1.5) * 0.5, 14.0), point(2.5, (stack_h + 1.5) * 0.5, 2.5));
         ground = ground.or(Answer::new(stack, Material::Stone));
 
@@ -254,7 +246,6 @@ fn coast_sketch() -> Sketch {
     c.fill_rect(0.0, 24.0, 64.0, 32.0, Pen::Grey);
     c.fill_rect(0.0, 32.0, 64.0, 64.0, Pen::Brown);
     c.fill_circle(40.0, 28.0, 2.0, Pen::Orange);
-    c.fill_circle(20.0, 14.0, 2.5, Pen::Purple);
     c.to_sketch()
 }
 
@@ -304,10 +295,6 @@ fn missing_or_reachable_places_break_sketch_places() {
     let (_, places) = check_coast::<OPEN_TINY_PLACE>(&sketch);
     let why = places.expect_err("person reaches orange");
     assert!(why.contains("orange mark") && why.contains("reached by a person"), "{why}");
-
-    let (_, places) = check_coast::<LOW_STACK>(&sketch);
-    let why = places.expect_err("person reaches purple");
-    assert!(why.contains("purple mark") && why.contains("reached by a person"), "{why}");
 }
 
 #[test]
@@ -319,7 +306,6 @@ fn the_repo_s_sketches_for_headland_and_pond_are_read_cleanly() {
     assert!(headland.regions.iter().any(|r| r.pen == Pen::Brown));
     assert!(headland.regions.iter().filter(|r| r.pen == Pen::Grey).count() >= 2);
     assert_eq!(headland.places.iter().filter(|p| p.size == Size::Tiny).count(), 1);
-    assert_eq!(headland.places.iter().filter(|p| p.size == Size::Giant).count(), 1);
     let words: String = headland.words.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" | ");
     if !headland.words.is_empty() {
         assert!(words.contains("lighthouse") && words.contains("cliff") && words.contains("sea stack"), "headland words: {words}");
@@ -330,7 +316,6 @@ fn the_repo_s_sketches_for_headland_and_pond_are_read_cleanly() {
     assert!(pond.regions.iter().any(|r| r.pen == Pen::Brown));
     assert!(pond.regions.iter().any(|r| r.pen == Pen::Grey));
     assert_eq!(pond.places.iter().filter(|p| p.size == Size::Tiny).count(), 1);
-    assert_eq!(pond.places.iter().filter(|p| p.size == Size::Giant).count(), 1);
     let words: String = pond.words.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" | ");
     if !pond.words.is_empty() {
         assert!(words.contains("lily pads") && words.contains("mossy rock") && words.contains("heron"), "pond words: {words}");

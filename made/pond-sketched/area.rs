@@ -227,17 +227,14 @@ impl Area for Pond {
 
         // 5: Curved multi-petal water-lily lotus flower (`ribbon` petals + golden center).
         let m_lotus = s.add_mesh(build_lotus());
-        // 6: Meadow grass tussock (`ellipsoid` mound + curved `ribbon` grass blades).
-        let m_tussock = s.add_mesh(build_tussock());
-        // 7: Meadow wildflower (`sweep_tube` curved stem + 5 `ribbon` petals).
-        let m_flower = s.add_mesh(build_wildflower());
-        // 8: Dandelion tuft (`sweep_tube` stem + fluffy `ellipsoid` seed head + basal `ribbon` leaves).
+        // (Meadow tussocks and wildflowers are scattered: `scatter`.)
+        // 6: Dandelion tuft (`sweep_tube` stem + fluffy `ellipsoid` seed head + basal `ribbon` leaves).
         let m_dandelion = s.add_mesh(build_dandelion());
-        // 9: Hanging hollow-willow cage lantern (`lathe` cap + struts + warm core).
+        // 7: Hanging hollow-willow cage lantern (`lathe` cap + struts + warm core).
         let m_willow_lantern = s.add_mesh(build_willow_lantern());
-        // 10: Tiny glowing grotto lantern-mushroom (`lathe` stem + bell cap).
+        // 8: Tiny glowing grotto lantern-mushroom (`lathe` stem + bell cap).
         let m_grotto_lantern = s.add_mesh(build_grotto_lantern());
-        // 11: Area-specific static details (heron legs/beak/crest, nest rim sticks, grotto stalagmites/mushrooms).
+        // 9: Area-specific static details (heron legs/beak/crest, nest rim sticks, grotto stalagmites/mushrooms).
         let m_details = s.add_mesh(self.build_static_details());
 
         // Dynamic swaying reed clumps along the pond shore (`id = 1..=24`).
@@ -268,36 +265,6 @@ impl Area for Pond {
             s.place(m_lotus, point(k.x, LEVEL + 0.006, k.z), Quat::from_y(i as f32 * 1.9), point(sc, sc, sc), false);
         }
 
-        // Static instanced meadow tussocks & curved wildflowers across the 64 m meadow.
-        let mut tseeds = Seeds::of(self.seed as u64, 71);
-        for iz in 0..29 {
-            for ix in 0..29 {
-                let cx = (ix as f32 + 0.5) * 2.2;
-                let cz = (iz as f32 + 0.5) * 2.2;
-                let (x, z) = (cx + tseeds.next(-0.7, 0.7), cz + tseeds.next(-0.7, 0.7));
-                if x < 1.5 || x > 62.5 || z < 1.5 || z > 62.5 {
-                    continue;
-                }
-                let lie = self.lie(x, z);
-                let dw = (point(x, 0.0, z) - WILLOW).flat_length();
-                let from_path = abs(x - (31.6 + 0.7 * sin(z * 0.45)));
-                let south = between(z, 44.0, 46.0);
-                let here = between(lie.s, 1.0, 4.0) * (1.0 - between(from_path, 3.2, 0.8) * south) * between(dw, 3.0, 6.0);
-                let r_mound = tseeds.next(0.75, 1.35) * here;
-                let has_mound = tseeds.next(0.0, 1.0) <= 0.6;
-                let has_flower = tseeds.next(0.0, 1.0) < 0.5;
-                let yaw = tseeds.next(0.0, TAU);
-                if here < 0.25 || !has_mound {
-                    continue;
-                }
-                s.place(m_tussock, point(x, lie.height, z), Quat::from_y(yaw), point(r_mound, r_mound, r_mound), false);
-                if has_flower {
-                    let fh = 0.8 + 0.45 * here;
-                    s.place(m_flower, point(x, lie.height, z), Quat::from_y(yaw + 0.9), point(fh, fh, fh), false);
-                }
-            }
-        }
-
         // Static meadow dandelions (interactive updraft spots!).
         for (i, &(dx, dy, dz)) in self.dandelions.iter().enumerate() {
             s.place(m_dandelion, point(dx, dy, dz), Quat::from_y(i as f32 * 2.1), point(1.0, 1.0, 1.0), false);
@@ -307,6 +274,16 @@ impl Area for Pond {
         s.place(m_details, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
 
         s.build()
+    }
+
+    /// What the meadow scatters (WORLD_PLAN.md, phase Q): to the tiny, tufts of blades a forest
+    /// about them, on the turf wherever they look; to everyone, tussocks and wildflowers.
+    fn scatter(&self) -> Vec<Scatter> {
+        vec![
+            Scatter::of(build_blades(self.seed as u64), 400.0, &[Material::Grass], 0.005, 0.12).lean(0.3, 0.35).sway(0.15),
+            Scatter::of(build_tussock(), 0.12, &[Material::Grass], 0.005, 40.0).lean(0.08, 0.3).upright(0.75),
+            Scatter::of(build_wildflower(), 0.06, &[Material::Grass], 0.005, 40.0).lean(0.15, 0.25).upright(0.75).sway(0.1),
+        ]
     }
 
     fn tick(&mut self, dt: f32, player: &PlayerState) -> Vec<Command> {
@@ -592,6 +569,31 @@ fn build_lotus() -> MeshData {
             ];
             m.ribbon(&knots, Material::Sand);
         }
+    }
+    m.build()
+}
+
+/// A tuft of three blades of grass, two to five centimetres: a forest to the tiny (scattered).
+fn build_blades(seed: u64) -> MeshData {
+    let mut s = Seeds::of(seed, 0x83);
+    let mut m = MeshBuilder::new();
+    for i in 0..3 {
+        let a = i as f32 * TAU / 3.0 + s.next(-0.5, 0.5);
+        let (c, sn) = (cos(a), sin(a));
+        let h = s.next(0.025, 0.053);
+        let bend = s.next(0.004, 0.014);
+        let (bx, bz) = (c * 0.004, sn * 0.004);
+        let n = point(-sn, 0.25, c);
+        let shade = s.next(0.0, 1.0);
+        m.tint((200.0 + 40.0 * shade) as u8, 250, (190.0 + 30.0 * shade) as u8);
+        m.ribbon(
+            &[
+                (point(bx, -0.004, bz), 0.0022, n),
+                (point(bx + c * bend * 0.4, h * 0.55, bz + sn * bend * 0.4), 0.0018, n),
+                (point(bx + c * bend, h, bz + sn * bend), 0.0003, n),
+            ],
+            Material::Grass,
+        );
     }
     m.build()
 }
@@ -1016,21 +1018,8 @@ impl Pond {
             });
             ground = ground.or(Answer::new(leaves * 0.65, Material::Leaf)).or(Answer::new(twigs * 0.65, Material::Wood));
         }
-        // Blades of grass, a forest to the tiny, sunk out of sight where the turf ends; a few
-        // islands of them on the path.
-        let blady = view.sees(0.005);
-        if blady > 0.0 && above < 0.16 && above > -0.02 {
-            let island = 0.7 * between(noise(point(p.x / 1.5, 0.5, p.z / 1.5), self.seed ^ 0x7d), 0.1, 0.7) * between(lie.s, wide, wide + 0.6);
-            let blady = blady * max(clamp(turf * 2.0 - 1.0, 0.0, 1.0), island);
-            if blady > 0.0 {
-                let blades = scatter(p, 0.05, self.seed ^ 0x83, |q, s| {
-                    let top = -0.01 + s.next(0.025, 0.053) * blady;
-                    let lean = point(s.next(-0.012, 0.012) * blady, top, s.next(-0.012, 0.012) * blady);
-                    capsule(point(q.x, above, q.z), point(0.0, -0.03, 0.0), lean, 0.0026)
-                });
-                ground = ground.or(Answer::new(blades * 0.6, Material::Grass));
-            }
-        }
+        // Blades of grass, a forest to the tiny, are scattered (`scatter`), not answered here: as
+        // detail of `sample` they stood only about the tiny, stumps further off (WORLD_PLAN.md, Q).
         ground
     }
 

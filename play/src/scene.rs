@@ -7,7 +7,7 @@
 //! - Dynamic instances (`id > 0`) share uploaded `Handle<Mesh>` assets per owner and update their
 //!   `Transform`, `Visibility`, and mesh index every frame from `SceneWorld`.
 //! - Dynamic point lights (`SceneWorld::lights`) are spawned/updated/despawned per `(owner, id)`
-//!   with physically scaled intensities (`intensity * scale²`) across tiny, person, and giant scales.
+//!   with physically scaled intensities (`intensity * scale²`) across every scale.
 
 use std::collections::{HashMap, HashSet};
 
@@ -224,7 +224,7 @@ pub fn spawn_layer(
     }
 
     // Only what the drawn scene still has: a promoted element's solid instances are drawn carved,
-    // in its static batch, even where `SceneWorld` keeps them to collide with (a giant's proxy).
+    // in its static batch, even where `SceneWorld` keeps them to collide with (a macro proxy).
     let drawn: HashSet<u32> = scene.instances.iter().filter(|i| i.id != 0).map(|i| i.id).collect();
     let mesh_handles: Vec<Option<Handle<Mesh>>> = scene.meshes.iter().map(|m| to_bevy_mesh(m).map(|bm| meshes.add(bm))).collect();
 
@@ -348,17 +348,19 @@ pub fn sync(
             vis.set_if_neq(Visibility::Hidden);
             continue;
         };
-        let p = live.instance.pos;
+        // Drawn where it is shown (a solid bobbing within its band), else where it is.
+        let drawn = live.drawn();
+        let p = drawn.pos;
         tf.translation = Vec3::new(
             ((p[0] as f64 - eye[0]) * scale) as f32,
             ((p[1] as f64 - eye[1]) * scale) as f32,
             ((p[2] as f64 - eye[2]) * scale) as f32,
         );
-        let q = Quat::from_array(live.instance.rot);
+        let q = Quat::from_array(drawn.rot);
         tf.rotation = if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY };
-        tf.scale = Vec3::from_array(live.instance.scale) * s;
+        tf.scale = Vec3::from_array(drawn.scale) * s;
         vis.set_if_neq(if live.visible { Visibility::Visible } else { Visibility::Hidden });
-        if let Some(Some(handle)) = visuals.layer_meshes.get(&di.owner).and_then(|v| v.get(live.instance.mesh as usize))
+        if let Some(Some(handle)) = visuals.layer_meshes.get(&di.owner).and_then(|v| v.get(drawn.mesh as usize))
             && mesh3d.0 != *handle
         {
             mesh3d.0 = handle.clone();

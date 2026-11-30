@@ -20,7 +20,7 @@
 //!
 //! A site is `--site FILE.site` (as `plateau-play` writes them with `I`; the world beside it, as
 //! `FILE.plateau`, is used if it is there), or `--at X,Y,Z` in `--save WORLD.plateau` and/or `--area
-//! AREA`, seen `--from X,Y,Z` (or from nowhere), by someone `--size tiny|person|giant` (or metres
+//! AREA`, seen `--from X,Y,Z` (or from nowhere), by someone `--size tiny|person` (or metres
 //! tall). `--fit auto|cavity|ground|span|wall|none` says which law of fitting it is held to; `--place` puts the
 //! element made into `--save`'s world, where it was made to go.
 //!
@@ -39,18 +39,19 @@ use plateau_engine::sketch::Sketch;
 use plateau_engine::{Limits, OpenWorld, SiteContext, SiteProbe, Size, Wasm, laws};
 use plateau_make::claude::{Agy, Claude};
 use plateau_make::{
-    Builder, FitLaw, Made, Neighbor, SEED, Settings, Site, Writer, element_guide, element_guide_at, guide, judge_element, judge_element_at,
-    judge_with_neighbors, load_neighbors, log, make_element, make_element_at, make_with_neighbors, pictures, save_neighbors, seam_pictures, site_pictures,
+    Builder, FitLaw, Made, Neighbor, SEED, Settings, Site, Writer, character_guide, element_guide, element_guide_at, guide, judge_character,
+    judge_element, judge_element_at, judge_with_neighbors, load_neighbors, log, make_character, make_element, make_element_at, make_with_neighbors,
+    pictures, save_neighbors, seam_pictures, site_pictures,
 };
 
 /// The test set (POC_PLAN.md, step 5): five requests, kept, made again whenever the guide or the
 /// SDK changes.
 const TEST_SET: [(&str, &str); 5] = [
-    ("table", "A giant's kitchen table with a village of tiny people living under it."),
+    ("table", "A wooden kitchen table with a village of tiny people living under it."),
     ("headland", "A headland ending in a cliff, a lighthouse on it, and smugglers' tunnels only the tiny fit."),
-    ("pond", "A pond with lily pads the tiny use as stepping stones, and a heron's nest only giants can reach."),
-    ("forest", "A forest where the trees are houses for the tiny and stools for giants."),
-    ("castle", "A ruined castle whose walls are hills to the tiny and whose keep a giant can look into."),
+    ("pond", "A pond with lily pads the tiny use as stepping stones, reeds, and a mossy rock."),
+    ("forest", "A forest where the trees' roots hold houses for the tiny and trails wind between trunks for a person."),
+    ("castle", "A ruined castle whose mossy stone cracks hold tiny chambers and whose keep a person can explore."),
 ];
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -181,6 +182,17 @@ fn main() {
             let name = args.get(1).cloned().unwrap_or_else(|| usage());
             site_of(&repo, &args).and_then(|site| check_element(&repo, &name, site))
         }
+        Some("make-character") => {
+            let words = args.get(1).cloned().unwrap_or_else(|| usage());
+            let name = flag(&args, "--name").unwrap_or_else(|| {
+                words.split_whitespace().take(4).collect::<Vec<_>>().join("-").to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '-', "")
+            });
+            one_character(&repo, &name, &words, &args).map(|made| println!("{}", log(&words, &made)))
+        }
+        Some("check-character") => {
+            let name = args.get(1).cloned().unwrap_or_else(|| usage());
+            check_character(&repo, &name)
+        }
         Some("measure") => site_of(&repo, &args).and_then(|site| {
             let site = site.ok_or("measure needs a site: --site FILE.site, or --at X,Y,Z with --save and/or --area")?;
             println!("{}\n\n{}", site.context.summary(), site.context.describe_for_prompt());
@@ -222,13 +234,15 @@ fn usage() -> ! {
     eprintln!(
         "plateau make \"<words>\" [--sketch MAP.png] [--name NAME] [--beside SIDE:AREA ...]\n\
          plateau make-element \"<words>\" [--name NAME] [SITE [--fit auto|cavity|ground|span|wall|none] [--place [--accept-changed-modules]]]\n\
+         plateau make-character \"<words>\" [--name NAME]\n\
          plateau test-set [NAME ...]\n\
          plateau check NAME [--sketch MAP.png] [--beside SIDE:AREA ...]\n\
          plateau check-pair AREA_A SIDE AREA_B\n\
          plateau check-element NAME [SITE [--fit auto|cavity|ground|span|wall|none]]\n\
+         plateau check-character NAME\n\
          plateau measure SITE [--out FILE.site]\n\
          plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
-         SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|giant|METRES]"
+         SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|METRES]"
     );
     std::process::exit(2)
 }
@@ -472,5 +486,65 @@ fn check_element(repo: &Path, name: &str, given: Option<Site>) -> Result<(), Str
         site_pictures(site, Some(&module), &made_dir.join("pictures"), Settings::default())?;
     }
     println!("{name} keeps every element law ({:.2} s); wrote {}", judged.seconds, out_wasm.display());
+    Ok(())
+}
+
+/// One player-made character authored into `made/characters/NAME/`.
+fn one_character(repo: &Path, name: &str, words: &str, args: &[String]) -> Result<Made, String> {
+    let dir = repo.join("made/characters").join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let work = repo.join("target/plateau-make/characters").join(name);
+    let builder = Builder::new(repo, &work)?;
+    let guide_file = work.join("character-guide.md");
+    std::fs::write(&guide_file, character_guide(repo)?).map_err(|e| e.to_string())?;
+    let mut writer = make_writer(&guide_file, &dir, args)?;
+    let mut say = |line: &str| eprintln!("{name}: {line}");
+    let made = make_character(&mut *writer, &builder, words, &dir, &mut say)?;
+    std::fs::write(dir.join("log.md"), log(words, &made)).map_err(|e| e.to_string())?;
+    std::fs::remove_dir_all(dir.join("build")).ok();
+    Ok(made)
+}
+
+/// Verifies `made/characters/NAME/character.rs`, `characters/NAME/character.rs`, or a `.wasm` path.
+fn check_character(repo: &Path, name: &str) -> Result<(), String> {
+    let direct = PathBuf::from(name);
+    let (module, out_wasm) = if direct.extension().and_then(|e| e.to_str()) == Some("wasm") && direct.exists() {
+        let bytes = std::fs::read(&direct).map_err(|e| format!("{}: {e}", direct.display()))?;
+        (bytes, None)
+    } else {
+        let made_dir = repo.join("made/characters").join(name);
+        let carried_dir = repo.join("characters").join(name);
+        let (src_path, out_wasm) = if made_dir.join("character.rs").exists() {
+            (made_dir.join("character.rs"), made_dir.join("character.wasm"))
+        } else if carried_dir.join("character.rs").exists() {
+            (carried_dir.join("character.rs"), repo.join("characters/modules").join(format!("{name}.wasm")))
+        } else {
+            return Err(format!("no character.rs found in {} or {}", made_dir.display(), carried_dir.display()));
+        };
+        let source = std::fs::read_to_string(&src_path).map_err(|e| format!("{}: {e}", src_path.display()))?;
+        let work = repo.join("target/plateau-make/characters").join(name);
+        let module = Builder::new(repo, &work)?.build_character(&source, &work.join("check"))?;
+        (module, Some(out_wasm))
+    };
+    let judged = judge_character(&module);
+    if !judged.kept() {
+        let broken: String = judged.broken.iter().map(|(law, why)| format!("\n- {law}: {why}")).collect();
+        return Err(format!("{name} breaks:{broken}"));
+    }
+    for note in &judged.notes {
+        eprintln!("note: {name}: {note}");
+    }
+    if let Some(out_wasm) = out_wasm {
+        if let Some(parent) = out_wasm.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&out_wasm, &module).map_err(|e| e.to_string())?;
+        println!("{name} keeps every character law ({:.2} s); wrote {}", judged.seconds, out_wasm.display());
+    } else {
+        println!("{name} keeps every character law ({:.2} s)", judged.seconds);
+    }
     Ok(())
 }

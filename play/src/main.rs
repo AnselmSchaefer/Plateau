@@ -20,7 +20,7 @@ mod sculpt;
 mod surface;
 mod trace;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,7 @@ fn main() {
     let (mut module, mut seed, mut tour, mut behind, mut save_arg) = (here.join("areas/modules/garden.wasm"), 7u64, None, false, None);
     let mut player_id = LOCAL_PLAYER.to_string();
     let mut extra_elements: Vec<PathBuf> = Vec::new();
+    let mut extra_characters: Vec<PathBuf> = Vec::new();
     let mut extra_tiles: Vec<([i32; 2], PathBuf)> = Vec::new();
     let mut module_given = false;
     let mut module_check = ModuleCheck::Strict;
@@ -103,6 +104,7 @@ fn main() {
                 let _ = trace::TRACE_TO.set(PathBuf::from(args.next().expect("--trace takes a file path")));
             }
             "--element" => extra_elements.push(PathBuf::from(args.next().expect("--element takes a .wasm path"))),
+            "--character" => extra_characters.push(PathBuf::from(args.next().expect("--character takes a .wasm path"))),
             "--north" => extra_tiles.push((Side::North.step(), PathBuf::from(args.next().expect("--north takes a .wasm path")))),
             "--east" => extra_tiles.push((Side::East.step(), PathBuf::from(args.next().expect("--east takes a .wasm path")))),
             "--south" => extra_tiles.push((Side::South.step(), PathBuf::from(args.next().expect("--south takes a .wasm path")))),
@@ -185,7 +187,20 @@ fn main() {
         let mut combined = world.combined();
         described.places.iter().filter(|p| flags::flagged(p.size)).map(|p| (p.size, flags::foot(&mut combined, p.at.map(|c| c as f64)))).collect()
     };
-    let body = Body::standing(&mut world.combined(), [START[0], 40.0, START[1]], SIZES[1].1).expect("the area asked");
+    let mut body = Body::standing(&mut world.combined(), [START[0], 40.0, START[1]], SIZES[1].1).expect("the area asked");
+    let char_palette = CharacterPalette::discover(&here, &extra_characters);
+    if let Some(first_char) = extra_characters.first() {
+        let rel = modules::relative_to_root(&first_char.to_string_lossy(), &here);
+        let outcome = world.apply(
+            Actor { id: &player_id, body: &mut body },
+            live::Action::Become { module: rel, params: Vec::new(), seed: None },
+        );
+        if !outcome.is_done() {
+            eprintln!("warning: --character {}: {:?}", first_char.display(), outcome);
+        }
+    } else if let Some(active) = world.active_character(&player_id).cloned() {
+        body.apply_character(&active.spec);
+    }
     let changed_note = (!world.changed_modules.is_empty())
         .then(|| (format!("changed since saved, loaded anyway: {}", world.changed_modules.join(", ")), Instant::now() + Duration::from_secs(10)));
 
@@ -211,6 +226,7 @@ fn main() {
         })
         .insert_resource(Sculpt::new(player_id, save_path, world.default_tool()))
         .insert_resource(place_mode)
+        .insert_resource(char_palette)
         .insert_resource(CarryState::default())
         .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, holding_use: false })
         .insert_resource(Player {
@@ -380,7 +396,7 @@ fn setup(
     commands.insert_resource(visuals);
     let composed = world.composed();
     let surface_opaque = surface.opaque.clone();
-    commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface));
+    commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
     figure::spawn(&mut commands, &mut meshes, &mut materials);
     flags::spawn(&mut commands, &mut meshes, &mut materials, &area.flags);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
@@ -417,7 +433,7 @@ fn setup(
     commands.spawn((
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site\n\
-             1 2 3 tiny, person, giant  /  Q E shrink, grow  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  C sit  /  V view  /  M flags  /  F12 shot",
+             1 2 tiny, person  /  Q E shrink, grow  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  C sit  /  V view  /  M flags  /  F12 shot",
         ),
         text(14.0),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
@@ -439,19 +455,59 @@ fn grab_the_mouse(mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>, bu
     }
 }
 
-/// The three sizes, smallest first.
-fn sizes() -> [f32; 3] {
+/// The two sizes, smallest first.
+fn sizes() -> [f32; 2] {
     SIZES.map(|(_, h)| h)
 }
 
 /// Bundled resources for world editing (`B` sculpt, `P` place element, `K` chop, `G` carry) to keep
 /// Bevy's system parameter count compact.
+/// Available player-made character `.wasm` modules (`WORLD_PLAN.md`, phase L) cycled with `J`.
+#[derive(Resource, Default)]
+struct CharacterPalette {
+    modules: Vec<String>,
+    selected: usize,
+}
+
+impl CharacterPalette {
+    fn discover(root: &Path, extra: &[PathBuf]) -> CharacterPalette {
+        let mut modules = Vec::new();
+        let mut push_path = |p: &Path| {
+            let rel = modules::relative_to_root(&p.to_string_lossy(), root);
+            if !modules.contains(&rel) {
+                modules.push(rel);
+            }
+        };
+        for p in extra {
+            if p.is_file() {
+                push_path(p);
+            }
+        }
+        if let Ok(rd) = std::fs::read_dir(root.join("characters/modules")) {
+            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("wasm")).collect();
+            entries.sort();
+            for p in entries {
+                push_path(&p);
+            }
+        }
+        if let Ok(rd) = std::fs::read_dir(root.join("made/characters")) {
+            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path().join("character.wasm")).filter(|p| p.is_file()).collect();
+            entries.sort();
+            for p in entries {
+                push_path(&p);
+            }
+        }
+        CharacterPalette { modules, selected: 0 }
+    }
+}
+
 #[derive(SystemParam)]
 struct EditCtx<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     preview: ResMut<'w, PreviewAssets>,
     sculpt: ResMut<'w, Sculpt>,
     place: ResMut<'w, PlaceMode>,
+    characters: ResMut<'w, CharacterPalette>,
     carry: ResMut<'w, CarryState>,
     carry_assets: Res<'w, CarryAssets>,
     live: ResMut<'w, LiveScene>,
@@ -1234,13 +1290,11 @@ fn look_and_ask(
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);
     let size = player.body.change.map_or(player.body.size, |c| c.to);
-    let [tiny, person, giant] = sizes();
+    let [tiny, person] = sizes();
     let to = if keys.just_pressed(KeyCode::Digit1) {
         Some(tiny)
     } else if keys.just_pressed(KeyCode::Digit2) {
         Some(person)
-    } else if keys.just_pressed(KeyCode::Digit3) {
-        Some(giant)
     } else if keys.just_pressed(KeyCode::KeyQ) {
         sizes().into_iter().rev().find(|&s| s < size * 0.99)
     } else if keys.just_pressed(KeyCode::KeyE) {
@@ -1251,6 +1305,22 @@ fn look_and_ask(
     if let Some(to) = to {
         let mut combined = ctx.world.0.combined();
         change_size(&mut player, &mut combined, to);
+    }
+    if !ctrl && keys.just_pressed(KeyCode::KeyJ) {
+        if ctx.characters.modules.is_empty() {
+            player.say("no character modules found — run ./characters/build.sh or plateau make-character");
+        } else {
+            let cur = ctx.world.0.active_character(&ctx.sculpt.player_id).map(|c| c.module.clone());
+            let idx = match cur.and_then(|m| ctx.characters.modules.iter().position(|x| x == &m)) {
+                Some(i) => (i + 1) % ctx.characters.modules.len(),
+                None => ctx.characters.selected % ctx.characters.modules.len(),
+            };
+            ctx.characters.selected = idx;
+            let module = ctx.characters.modules[idx].clone();
+            if ctx.apply(&mut player, live::Action::Become { module, params: Vec::new(), seed: None }).is_done() && ctx.world.0.held.is_none() {
+                ctx.carry.held = None;
+            }
+        }
     }
     if keys.just_pressed(KeyCode::KeyV) {
         player.third = !player.third;
@@ -1298,7 +1368,7 @@ fn apply_side_effects(player: &mut Player, applied: &Applied) {
 }
 
 /// The runtime plugins (all base area tiles + placed elements) ticked and the body moved on in steps.
-fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, mut world: NonSendMut<Live>) {
+fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>) {
     hang::at("elements and walking (step)");
     let world = &mut world.0;
     let dt = time.delta_secs().min(0.1);
@@ -1343,13 +1413,15 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
         time: live.elapsed,
     };
 
+    // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the
+    // world, carrying the body if it stands on it (`live::moves`).
     if dt > 0.0 {
-        for eff in world.tick(dt, &ps_world, hit_owner, hit_id) {
+        for eff in world.tick(dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
             apply_side_effects(&mut player, &eff);
         }
     }
     if std::mem::take(&mut live.interact_pressed) {
-        for eff in world.interact(&ps_world, hit_owner, hit_id) {
+        for eff in world.interact(live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
             apply_side_effects(&mut player, &eff);
         }
     }
@@ -1561,9 +1633,12 @@ fn hud(
     } else {
         String::new()
     };
+    let size_label = match world.active_character(&sculpt.player_id) {
+        Some(c) => format!("{} [{}]", size_name(b.size), c.spec.body.name),
+        None => size_name(b.size),
+    };
     let mut s = format!(
-        "{}  /  {doing}  /  mode: {} (U)  /  tool: {} (N){tile_note}{mods_note}\n{fps:.0} frames a second  /  {} chunks shown, {} being made{holes}, {} ahead  /  {}k triangles ({}k scene)\nat {:.3}, {:.3}, {:.3}",
-        size_name(b.size),
+        "{size_label}  /  {doing}  /  mode: {} (U)  /  tool: {} (N){tile_note}{mods_note}\n{fps:.0} frames a second  /  {} chunks shown, {} being made{holes}, {} ahead  /  {}k triangles ({}k scene)\nat {:.3}, {:.3}, {:.3}",
         world.mode.name(),
         sculpt.tool.short_name(),
         c.shown,
@@ -1706,8 +1781,8 @@ enum Phase {
 
 impl Tour {
     fn new(folder: PathBuf) -> Tour {
-        use std::f32::consts::{FRAC_PI_2, PI};
-        let [tiny, person, giant] = sizes();
+        use std::f32::consts::FRAC_PI_2;
+        let [tiny, person] = sizes();
         let stops = vec![
             Stop { name: "person-at-the-start", size: person, at: START, yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: None },
             Stop { name: "person-at-the-crack", size: person, at: [52.4, 30.0], yaw: -FRAC_PI_2, pitch: -0.55, sit: false, then: None, walk: None },
@@ -1716,11 +1791,13 @@ impl Tour {
             Stop { name: "tiny-at-the-crack", size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, sit: false, then: None, walk: None },
             Stop { name: "tiny-in-the-cave", size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, sit: false, then: None, walk: None },
             Stop { name: "tiny-on-the-pond", size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, sit: false, then: None, walk: None },
-            Stop { name: "giant-over-the-garden", size: giant, at: [30.0, 62.0], yaw: 0.0, pitch: -0.45, sit: false, then: None, walk: None },
-            Stop { name: "giant-on-the-bench", size: giant, at: [40.0, 23.5], yaw: PI, pitch: -0.4, sit: true, then: None, walk: None },
+            // The meadow of `pond-sketched` (the lawn outside the garden's wall): the tiny among
+            // the blades it scatters, standing and walking (`WORLD_PLAN.md`, phase Q).
+            Stop { name: "tiny-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, sit: false, then: None, walk: None },
+            Stop { name: "tiny-walking-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.57, pitch: -0.1, sit: false, then: None, walk: Some((4.0, false)) },
+            Stop { name: "person-in-the-meadow", size: person, at: [56.0, 56.0], yaw: 1.2, pitch: -0.2, sit: false, then: None, walk: None },
             Stop { name: "person-running-in-at-the-gate", size: person, at: START, yaw: 0.0, pitch: -0.1, sit: false, then: None, walk: Some((4.0, true)) },
             Stop { name: "tiny-running-along-the-wall", size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: Some((4.0, true)) },
-            Stop { name: "giant-walking-across-the-garden", size: giant, at: [20.0, 62.0], yaw: 0.3, pitch: -0.4, sit: false, then: None, walk: Some((3.0, false)) },
         ];
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new() }
     }

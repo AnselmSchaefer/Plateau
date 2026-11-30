@@ -26,9 +26,11 @@
 //! them, and saved.
 
 pub mod action;
+pub mod characters;
 mod falls;
 pub mod history;
 pub mod log;
+pub mod moves;
 mod near;
 mod objects;
 mod refit;
@@ -42,25 +44,28 @@ use tracing::info_span;
 use wasmtime::bail;
 
 use crate::atlas::{Atlas, CompiledAtlas, TileSpec};
-use crate::compose;
 use crate::body::Body;
-use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
 use crate::carved::Carving;
-use crate::cut::{ObjectPhysics, check_carry_with_load, max_carry_mass_kg, world_edit_to_local};
-use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldSave};
+use crate::character::CharacterCatalog;
+use crate::compose;
+use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
+use crate::cut::{ObjectPhysics, check_carry_with_strength, world_edit_to_local};
+use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedCharacter, SavedTile, Shape, WorldSave};
 use crate::MeshSdf;
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
 use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy, player_mass_kg};
 use crate::rules::RuleBook;
-use crate::scene::{Applied, Combined, SceneWorld, is_area_owner};
+use crate::scene::{Combined, SceneWorld};
 use crate::water::{WaterLog, bounds_affect_chunk};
-use crate::{Compiled, ElementBounds, Limits, Material, PlayerState, Result, Scene, Wasm, chunk, math};
+use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chunk, math};
 
 pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
+pub use characters::ActiveCharacter;
 pub use history::{History, WorldAction};
 pub use log::{ActionLog, LOG_VERSION, Logged, replay, verify_save_edits};
 pub use falls::{FALL_LIMIT, MAX_ROUNDS, SETTLE_BUDGET};
+pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
 
 /// A scene element as a brush meets it alone (`World::element_brush`): where it stands, its exact
 /// solid, the edits its save records on it, and all that carves it now.
@@ -260,6 +265,17 @@ pub struct World {
     alone: BTreeMap<u32, (u64, PlacedElement, Arc<ComposedLog>)>,
     /// Each promoted element's own edits as a log (`local_log`), with the solid it was baked on.
     local_logs: BTreeMap<u32, (Arc<MeshSdf>, Arc<EditLog>)>,
+    /// What the areas scatter over their surfaces (`scatter`, phase Q): for the chunks to place.
+    pub scatters: Arc<crate::scatter::Scatters>,
+    /// The world's clock for its scripts (`moves`): ticks run, and time owed to the next.
+    pub clock: u64,
+    clock_owed: f32,
+    /// The areas' solid objects, by `(owner, id)`: where each was spawned, what was refused.
+    objects: BTreeMap<(u32, u32), moves::ObjectState>,
+    /// Active player-made characters (`WORLD_PLAN.md`, phase L), keyed by player id.
+    pub characters: BTreeMap<String, ActiveCharacter>,
+    /// Compiled cache & hash checker for `plateau:character@0.1.0` `.wasm` modules.
+    pub char_catalog: CharacterCatalog,
 }
 
 impl World {
@@ -291,9 +307,34 @@ impl World {
         let atlas = Arc::new(CompiledAtlas::new(specs)?);
         let mut live = atlas.instantiate()?;
         let mut scene = SceneWorld::default();
+        scene.defer_solid_moves = true;
         let area_scenes = live.load_scenes_into(&mut scene)?;
+        let scatters = Arc::new(crate::scatter::Scatters::of_tiles(live.tile_scatters()?, save.seed));
         let mut catalog = ElementCatalog::new(root, limits);
         catalog.expect_hashes(&save.modules, check);
+        let mut char_catalog = CharacterCatalog::new(root.to_path_buf(), limits);
+        char_catalog.expect_hashes(&save.modules, check);
+        let mut characters = BTreeMap::new();
+        for sc in &save.characters {
+            let compiled = char_catalog.get_or_load_expected(&sc.module, sc.sha256.as_deref())?;
+            let raw = compiled.eval(sc.seed, &sc.params)?;
+            let spec = save.rules.capability_caps([0, 0]).clamp_spec(&raw);
+            characters.insert(
+                sc.player.clone(),
+                ActiveCharacter {
+                    module: sc.module.clone(),
+                    sha256: compiled.sha256.clone(),
+                    seed: sc.seed,
+                    params: sc.params.clone(),
+                    spec,
+                },
+            );
+        }
+        for name in &char_catalog.changed {
+            if !changed_modules.contains(name) {
+                changed_modules.push(name.clone());
+            }
+        }
         // A carve that takes only some materials is given its field again, made as it was.
         let edits = Arc::new(EditLog::from_edits_baking(save.edits.clone(), 0, &mut |before, e| MaskField::bake(&mut Edited::new(&mut live, before), e))?);
         let water = Arc::new(WaterLog::from_bodies(save.water.clone())?);
@@ -342,7 +383,15 @@ impl World {
             cells: BTreeMap::new(),
             alone: BTreeMap::new(),
             local_logs: BTreeMap::new(),
+            scatters,
+            clock: 0,
+            clock_owed: 0.0,
+            objects: BTreeMap::new(),
+            characters,
+            char_catalog,
         };
+        world.note_area_objects();
+        world.restore_objects(&save.objects.iter().map(|o| (o.owner, o.id, moves::Pose { pos: o.pos, rot: o.rot, scale: o.scale })).collect::<Vec<_>>());
         // Pieces cut from elements no longer in the world keep their ids, so none is used again.
         world.next_id = world.next_id.max(world.graph.relations().filter_map(|r| r.to.element()).max().map_or(0, |m| m + 1));
         for pl in save.elements {
@@ -370,6 +419,18 @@ impl World {
         save.edit_authors = self.edit_authors.clone();
         save.relations = self.graph.relations().collect();
         save.inventories = self.inventories.iter().filter(|(_, inv)| !inv.is_empty()).map(|(k, v)| (k.clone(), *v)).collect();
+        save.objects = self.moved_objects().into_iter().map(|(owner, id, p)| crate::edit::SavedObject { owner, id, pos: p.pos, rot: p.rot, scale: p.scale }).collect();
+        save.characters = self
+            .characters
+            .iter()
+            .map(|(player, c)| SavedCharacter {
+                player: player.clone(),
+                module: c.module.clone(),
+                sha256: Some(c.sha256.clone()),
+                seed: c.seed,
+                params: c.params.clone(),
+            })
+            .collect();
         save
     }
 
@@ -398,6 +459,23 @@ impl World {
         self.piloting = None;
         self.modules = saved.modules.clone();
         self.catalog.expect_hashes(&saved.modules, self.module_check);
+        self.char_catalog.expect_hashes(&saved.modules, self.module_check);
+        self.characters.clear();
+        for sc in &saved.characters {
+            let compiled = self.char_catalog.get_or_load_expected(&sc.module, sc.sha256.as_deref())?;
+            let raw = compiled.eval(sc.seed, &sc.params)?;
+            let spec = saved.rules.capability_caps([0, 0]).clamp_spec(&raw);
+            self.characters.insert(
+                sc.player.clone(),
+                ActiveCharacter {
+                    module: sc.module.clone(),
+                    sha256: compiled.sha256.clone(),
+                    seed: sc.seed,
+                    params: sc.params.clone(),
+                    spec,
+                },
+            );
+        }
         let next_rev = self.edits.revision() + 1;
         let region = &mut self.region.region;
         self.edits = Arc::new(EditLog::from_edits_baking(saved.edits, next_rev, &mut |before, e| MaskField::bake(&mut Edited::new(&mut *region, before), e))?);
@@ -407,6 +485,15 @@ impl World {
         self.mode = saved.mode;
         self.inventories = saved.inventories;
         self.graph = Graph::from_relations(saved.relations.iter().cloned())?;
+        // The areas' objects back where their scenes put them, then where the save says.
+        let spawned: Vec<((u32, u32), crate::Instance)> = self.objects.iter().map(|(k, o)| (*k, o.spawned)).collect();
+        for (k, inst) in spawned {
+            self.scene.place_dynamic(k, inst);
+            if let Some(o) = self.objects.get_mut(&k) {
+                o.refused = None;
+            }
+        }
+        self.restore_objects(&saved.objects.iter().map(|o| (o.owner, o.id, moves::Pose { pos: o.pos, rot: o.rot, scale: o.scale })).collect::<Vec<_>>());
         self.runtime.clear(&mut self.scene);
         self.changes.layers.push(LayerChange::DespawnAllPlaced);
         self.placed.clear();
@@ -511,14 +598,14 @@ impl World {
     }
 
     /// Movement speed multiplier in `[0.35..=1.0]` accounting for both any held object and carried
-    /// bulk materials in `world` mode (`WORLD_PLAN.md`, phase H).
+    /// bulk materials in `world` mode (`WORLD_PLAN.md`, phase H & L).
     pub fn carry_speed_factor(&self, player: &str, player_size: f32) -> f32 {
         let obj_kg = self.held.and_then(|h| self.physics_of(h.id)).map_or(0.0, |p| p.world_mass_kg);
         let total = obj_kg + self.carried_pack_kg(player);
         if total <= 0.0 {
             return 1.0;
         }
-        let max_m = max_carry_mass_kg(player_size).max(1e-9);
+        let max_m = self.player_strength_kg(player, player_size).max(1e-9);
         if total <= max_m {
             1.0 - 0.36 * (total / max_m).clamp(0.0, 1.0)
         } else {
@@ -528,12 +615,13 @@ impl World {
     }
 
     /// Whether `player` at `player_size` can still hold whatever object they are currently carrying
-    /// (counting their carried material pack in `world` mode).
+    /// (counting their carried material pack in `world` mode and active character strength).
     pub fn can_still_hold(&self, player: &str, player_size: f32) -> bool {
         let Some(held) = self.held else { return true };
         let Some(phys) = self.carry_physics(held.id) else { return false };
         let is_sdf = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
-        check_carry_with_load(&phys, is_sdf, player_size, self.carried_pack_kg(player)).is_allowed()
+        let max_m = self.player_strength_kg(player, player_size);
+        check_carry_with_strength(&phys, is_sdf, player_size, max_m, self.carried_pack_kg(player)).is_allowed()
     }
 
     /// The physics `id` is carried by: its own, but not rooted if its roots were found to hold in
@@ -721,7 +809,7 @@ impl World {
             }
             if let Ok(compiled) = self.catalog.get_or_load(&pl.module) {
                 if let Some(bounds) = compiled.sdf_bounds_for(&pl.params) {
-                    sdf_elements.push(SdfElementEntry::new(pl.clone(), compiled.compiled.clone(), bounds));
+                    sdf_elements.push(SdfElementEntry::new(pl.clone(), compiled.compiled.clone(), bounds).with_scatter(compiled.scatter.clone()));
                 } else if pl.is_promoted()
                     && let Ok(Some(mesh_sdf)) = self.catalog.mesh_sdf_of(pl)
                 {
@@ -1175,9 +1263,13 @@ impl World {
         // Water knows only the terrain: what rests on another element (a bridge over a channel, a
         // pier) is held up by it, and does not sink or float down through it. (Lifted off it by
         // water rising, it floats.)
-        if let BuoyancyState::Floating { target_y, .. } | BuoyancyState::Sinking { target_y, .. } = buoy
+        // Nor is it let down through what is above the water (a log let fall over the raft).
+        if let BuoyancyState::Floating { target_y, water_y, .. } | BuoyancyState::Sinking { target_y, water_y, .. } = buoy
             && target_y < old_tf.pos[1]
-            && self.contacts_at(id, old_tf).iter().any(|n| matches!(n, Node::Element(_)))
+            && (self.contacts_at(id, old_tf).iter().any(|n| matches!(n, Node::Element(_) | Node::Object(..))) || {
+                let lowest = old_tf.pos[1] + phys.rotated_y_extents(old_tf.rot, old_tf.scale).0;
+                lowest > water_y && self.blocked_going_to(id, old_tf.pos[1] - (lowest - water_y))
+            })
         {
             buoy = BuoyancyState::Dry { floor_y: old_tf.pos[1] };
         }
@@ -1281,27 +1373,6 @@ impl World {
                 body.feet[1] += (next - shown) as f64;
             }
         }
-    }
-
-    /// The areas' and elements' `tick` for `dt`, with the player as `ps` looking at `(hit_owner,
-    /// hit_id)`.
-    pub fn tick(&mut self, dt: f32, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
-        let _span = info_span!("tick").entered();
-        let mut effects = self.region.region.tick_all(dt, ps, hit_owner, hit_id, &mut self.scene);
-        effects.extend(self.runtime.tick_all(dt, ps, hit_owner, hit_id, &mut self.scene));
-        effects
-    }
-
-    /// `F` pressed on `(hit_owner, hit_id)`.
-    pub fn interact(&mut self, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
-        let mut effects = Vec::new();
-        if is_area_owner(hit_owner)
-            && let Some(eff) = self.region.region.interact_tile(ps, hit_owner, hit_id, &mut self.scene)
-        {
-            effects.push(eff);
-        }
-        effects.extend(self.runtime.interact(ps, hit_owner, hit_id, &mut self.scene));
-        effects
     }
 }
 

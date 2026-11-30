@@ -32,7 +32,7 @@ pub struct WaterBasin {
 impl WaterBasin {
     pub fn from_edit(edit: &Edit) -> WaterBasin {
         // Pad past the full `smooth_cut` blend radius proportionally to the edit's own scale
-        // (tiny 1.7 cm carves get millimetre padding; person/giant carves get proportionate padding)
+        // (tiny 1.7 cm carves get millimetre padding; person carves get proportionate padding)
         // so `d_body == p.y - level` across the entire transition band where `Op::Carve` touched
         // existing pond water (zero seam, zero recession at every scale!).
         let pad = edit.blend + max_f32(0.15 * edit.shape.radius(), 0.002);
@@ -569,8 +569,8 @@ impl WaterLog {
 ///
 /// Uses 17 horizontal columns (center + 8 inner ring + 8 outer ring) × 16 vertical strata plus a
 /// surface-transition pass at every air→solid crossing, so even a 0.5 mm razor-thin shoreline
-/// meniscus on a gently sloping `ground * 0.65` beach is detected reliably at Tiny (1.7 cm),
-/// Person (1.7 m), and Giant (17 m) scales.
+/// meniscus on a gently sloping `ground * 0.65` beach is detected reliably at Tiny (1.7 cm) and
+/// Person (1.7 m) scales.
 fn detect_connected_water(region: &mut dyn Region, edit: &Edit) -> Result<Option<(f32, [f32; 3])>> {
     let (lo, hi) = edit.influence_bounds();
     let r = edit.shape.radius();

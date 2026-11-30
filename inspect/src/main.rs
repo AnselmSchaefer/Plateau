@@ -15,6 +15,7 @@
 //! - `plateau-inspect spans <name> [--top N]`: the longest spans of a name (`chunks`: a frame's chunk
 //!   work in `play`), each with where its time went.
 //! - `plateau-inspect graph <seq>`: the world's graph after that line, as JSON.
+//! - `plateau-inspect rides`: who and what rode on what (phase P), each ride as one history.
 //! - `plateau-inspect serve [--port N]`: the views, at `http://127.0.0.1:N/` (7878).
 //!
 //! `--json` gives `why`, `trace`, `owns` and `spans` as data. The store is `target/inspect/inspect.db`
@@ -129,6 +130,12 @@ fn run(args: &Args) -> Result<String, String> {
         Some("graph") => {
             let seq: i64 = args.word(1, "a line of the log (its seq)")?.parse().map_err(|_| "a seq is a number".to_string())?;
             Ok(serde_json::to_string_pretty(&query::graph_at(&db::open(&args.db())?, seq)?).unwrap())
+        }
+        Some("rides") => {
+            let conn = db::open(&args.db())?;
+            let mut stmt = conn.prepare("SELECT text FROM rides ORDER BY n").map_err(|e| e.to_string())?;
+            let rows: Vec<String> = stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+            Ok(if rows.is_empty() { "no rides in the log".into() } else { rows.join("\n") })
         }
         Some("serve") => {
             let port = args.one("port").and_then(|p| p.to_string_lossy().parse().ok()).unwrap_or(7878);

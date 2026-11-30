@@ -1,7 +1,7 @@
 //! Scale-stamped SDF sculpting & digging overlay (POC_PLAN.md, step 8; AGENTS.md).
 //!
-//! Lets players raise hills, dig caves, and build rooms at their current size (tiny, person,
-//! giant) as an append-only list of exact SDF edits laid over any `Region` (`Edited<R>`).
+//! Lets players raise hills, dig caves, and build rooms at their current size (tiny to person)
+//! as an append-only list of exact SDF edits laid over any `Region` (`Edited<R>`).
 //!
 //! - **Deterministic & Lipschitz-safe**: every primitive (`Sphere`, `Box`, `Cylinder`) has an exact
 //!   Euclidean SDF (`|grad d| == 1`), combined with the same deterministic `min`/`max`/`smooth_union`
@@ -1342,6 +1342,10 @@ impl<R: Region, E: Borrow<EditLog>> Region for Edited<R, E> {
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         self.region.element_bounds()
     }
+
+    fn scatter(&mut self) -> Result<Vec<crate::Scatter>> {
+        self.region.scatter()
+    }
 }
 
 /// Estimates the unit outward surface normal of `area` at `at` (for a viewer `size` tall) using
@@ -1367,12 +1371,34 @@ pub const SAVE_VERSION: u32 = 2;
 /// Save versions still read: 1 (Steps 8a–9, phases A–C) has no `module` records.
 pub const READ_VERSIONS: [u32; 2] = [1, 2];
 
+/// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
+/// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedObject {
+    pub owner: u32,
+    pub id: u32,
+    pub pos: [f32; 3],
+    pub rot: [f32; 4],
+    pub scale: [f32; 3],
+}
+
 /// One base area tile in a multi-area world manifest (`tile <gx> <gz> <module> seed <u64>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedTile {
     pub at: [i32; 2],
     pub module: String,
     pub seed: u64,
+}
+
+/// A player's active character module (`WORLD_PLAN.md`, phase L):
+/// `character @<player> <module> [sha256 <hex>] [seed <u64>] [params <k> <v>...]`
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedCharacter {
+    pub player: String,
+    pub module: String,
+    pub sha256: Option<String>,
+    pub seed: u64,
+    pub params: Vec<f32>,
 }
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
@@ -1403,6 +1429,10 @@ pub struct WorldSave {
     pub relations: Vec<Relation>,
     /// Per-player carried materials (`inv <player> <mat> <kg>` records in `plateau-world 2`).
     pub inventories: BTreeMap<String, Inventory>,
+    /// Areas' objects moved from where their scenes put them (`object` records).
+    pub objects: Vec<SavedObject>,
+    /// Active player-made characters (`character` records in `plateau-world 2`).
+    pub characters: Vec<SavedCharacter>,
 }
 
 impl WorldSave {
@@ -1421,6 +1451,8 @@ impl WorldSave {
             elements: Vec::new(),
             relations: Vec::new(),
             inventories: BTreeMap::new(),
+            objects: Vec::new(),
+            characters: Vec::new(),
         }
     }
 
@@ -1439,6 +1471,8 @@ impl WorldSave {
             elements,
             relations: Vec::new(),
             inventories: BTreeMap::new(),
+            objects: Vec::new(),
+            characters: Vec::new(),
         }
     }
 
@@ -1503,6 +1537,26 @@ impl WorldSave {
                 s.push_str(&format!("inv {player} {} {kg}\n", mat.name()));
             }
         }
+        for o in &self.objects {
+            let ([px, py, pz], [qx, qy, qz, qw], [sx, sy, sz]) = (o.pos, o.rot, o.scale);
+            s.push_str(&format!("object {} {} pos {px} {py} {pz} rot {qx} {qy} {qz} {qw} scale {sx} {sy} {sz}\n", o.owner, o.id));
+        }
+        for c in &self.characters {
+            s.push_str(&format!("character @{} {}", c.player, c.module));
+            if let Some(hex) = &c.sha256 {
+                s.push_str(&format!(" sha256 {hex}"));
+            }
+            if c.seed != 0 {
+                s.push_str(&format!(" seed {}", c.seed));
+            }
+            if !c.params.is_empty() {
+                s.push_str(&format!(" params {}", c.params.len()));
+                for p in &c.params {
+                    s.push_str(&format!(" {p}"));
+                }
+            }
+            s.push('\n');
+        }
         s
     }
 
@@ -1522,6 +1576,8 @@ impl WorldSave {
         let mut elements: Vec<PlacedElement> = Vec::new();
         let mut relations: Vec<Relation> = Vec::new();
         let mut inventories: BTreeMap<String, Inventory> = BTreeMap::new();
+        let mut objects: Vec<SavedObject> = Vec::new();
+        let mut characters: Vec<SavedCharacter> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1562,6 +1618,12 @@ impl WorldSave {
                 };
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
+            } else if line.starts_with("caps ") {
+                if version == Some(1) {
+                    bail!("line {}: `caps` records need `plateau-world 2`", line_no + 1);
+                }
+                let (tile, caps) = crate::character::CapabilityCaps::parse_record(line, line_no + 1)?;
+                rules.set_caps(tile, caps);
             } else if line.starts_with("plot ") {
                 rules.set_plot(RuleBook::parse_plot_line(line, line_no + 1)?);
             } else if line.starts_with("water ") {
@@ -1610,7 +1672,8 @@ impl WorldSave {
                         GraphNode::Element(id) => (is_to && history) || elements.iter().any(|e| e.id == id),
                         GraphNode::Edit(i) => (i as usize) < edits.len(),
                         GraphNode::Water(id) => water.iter().any(|b| b.id == id),
-                        GraphNode::Terrain | GraphNode::Player(_) => true,
+                        // An area's object or a character module is external to the save's element list.
+                        GraphNode::Terrain | GraphNode::Player(_) | GraphNode::Object(..) | GraphNode::Character(_) => true,
                     };
                     if !there {
                         bail!("line {}: relation names {end}, not in the save", line_no + 1);
@@ -1625,6 +1688,24 @@ impl WorldSave {
                 if kg > 0.0 {
                     inventories.entry(player).or_default().add(mat, kg);
                 }
+            } else if line.starts_with("object ") {
+                if version == Some(1) {
+                    bail!("line {}: `object` records need `plateau-world 2`", line_no + 1);
+                }
+                let o = parse_object_line(line, line_no + 1)?;
+                if objects.iter().any(|x| (x.owner, x.id) == (o.owner, o.id)) {
+                    bail!("line {}: object {} {} recorded twice", line_no + 1, o.owner, o.id);
+                }
+                objects.push(o);
+            } else if line.starts_with("character ") {
+                if version == Some(1) {
+                    bail!("line {}: `character` records need `plateau-world 2`", line_no + 1);
+                }
+                let c = parse_character_line(line, line_no + 1)?;
+                if characters.iter().any(|x| x.player == c.player) {
+                    bail!("line {}: character for @{} recorded twice", line_no + 1, c.player);
+                }
+                characters.push(c);
             } else {
                 bail!("line {}: unknown record `{line}`", line_no + 1);
             }
@@ -1636,7 +1717,7 @@ impl WorldSave {
         }
         modules.sort();
         crate::graph::Graph::from_relations(relations.iter().cloned())?;
-        Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, relations, inventories })
+        Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, relations, inventories, objects, characters })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).
@@ -1656,6 +1737,80 @@ impl WorldSave {
         let text = std::fs::read_to_string(path)?;
         WorldSave::from_text(&text)
     }
+}
+
+fn parse_character_line(line: &str, line_no: usize) -> Result<SavedCharacter> {
+    let tok: Vec<&str> = line.split_whitespace().collect();
+    if tok.len() < 3 || tok[0] != "character" {
+        bail!("line {line_no}: expected `character @<player> <module> [sha256 <hex>] [seed <n>] [params <k> ...]`, got `{line}`");
+    }
+    let player = tok[1]
+        .strip_prefix('@')
+        .filter(|p| !p.is_empty() && !p.chars().any(char::is_whitespace))
+        .ok_or_else(|| wasmtime::format_err!("line {line_no}: bad character player `{}`", tok[1]))?
+        .to_string();
+    let module = tok[2].to_string();
+    let mut sha256 = None;
+    let mut seed = 0u64;
+    let mut params = Vec::new();
+    let mut i = 3;
+    while i < tok.len() {
+        match tok[i] {
+            "sha256" => {
+                if i + 1 >= tok.len() {
+                    bail!("line {line_no}: missing hex after `sha256`");
+                }
+                let h = tok[i + 1];
+                if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    bail!("line {line_no}: invalid character sha256 `{h}`");
+                }
+                sha256 = Some(h.to_ascii_lowercase());
+                i += 2;
+            }
+            "seed" => {
+                if i + 1 >= tok.len() {
+                    bail!("line {line_no}: missing value after `seed`");
+                }
+                seed = tok[i + 1].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad character seed: {e}"))?;
+                i += 2;
+            }
+            "params" => {
+                if i + 1 >= tok.len() {
+                    bail!("line {line_no}: missing count after `params`");
+                }
+                let k: usize = tok[i + 1].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad params count: {e}"))?;
+                if k > crate::wasm::MOST_PARAMS || i + 2 + k > tok.len() {
+                    bail!("line {line_no}: bad character params count {k}");
+                }
+                for j in 0..k {
+                    let v: f32 = tok[i + 2 + j].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad param: {e}"))?;
+                    if !v.is_finite() {
+                        bail!("line {line_no}: non-finite character param");
+                    }
+                    params.push(v);
+                }
+                i += 2 + k;
+            }
+            other => bail!("line {line_no}: unknown character field `{other}`"),
+        }
+    }
+    Ok(SavedCharacter { player, module, sha256, seed, params })
+}
+
+fn parse_object_line(line: &str, line_no: usize) -> Result<SavedObject> {
+    let tok: Vec<&str> = line.split_whitespace().collect();
+    let bad = || wasmtime::format_err!("line {line_no}: expected `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`, got `{line}`");
+    if tok.len() != 16 || tok[3] != "pos" || tok[7] != "rot" || tok[12] != "scale" {
+        return Err(bad());
+    }
+    let f = |i: usize| tok[i].parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(bad);
+    Ok(SavedObject {
+        owner: tok[1].parse().map_err(|_| bad())?,
+        id: tok[2].parse().map_err(|_| bad())?,
+        pos: [f(4)?, f(5)?, f(6)?],
+        rot: [f(8)?, f(9)?, f(10)?, f(11)?],
+        scale: [f(13)?, f(14)?, f(15)?],
+    })
 }
 
 fn parse_tile_line(line: &str, line_no: usize) -> Result<SavedTile> {

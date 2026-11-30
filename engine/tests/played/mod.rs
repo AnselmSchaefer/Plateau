@@ -115,4 +115,24 @@ impl Region for Native {
     fn interact(&mut self, player: &PlayerState) -> Result<Vec<Command>> {
         Ok(from_sdk_cmds(self.0.interact(&to_sdk_ps(player))))
     }
+
+    fn scatter(&mut self) -> Result<Vec<plateau_engine::Scatter>> {
+        Ok(self.0.scatter().into_iter().map(|s| plateau_engine::Scatter { mesh: from_sdk_mesh(s.mesh), density: s.density, on: s.on, upright: s.upright, seen: [s.seen_from, s.seen_to], lean: s.lean, vary: s.vary, sway: s.sway }).collect())
+    }
+}
+
+fn from_sdk_mesh(m: plateau_sdk::MeshData) -> MeshData {
+    MeshData {
+        vertices: m
+            .vertices
+            .into_iter()
+            .map(|v| Vertex {
+                pos: [v.pos.x, v.pos.y, v.pos.z],
+                normal: [v.normal.x, v.normal.y, v.normal.z],
+                material: Material::from_number(v.material as u8).unwrap(),
+                tint: [v.tint_r, v.tint_g, v.tint_b],
+            })
+            .collect(),
+        indices: m.indices,
+    }
 }

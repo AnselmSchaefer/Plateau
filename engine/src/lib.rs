@@ -1,8 +1,8 @@
 //! Plateau's engine (POC_PLAN.md). An area as the engine sees it: a `Region`, answering what is
 //! where for a viewer of a size and what it is, from its module (`Wasm`, checked on load by
 //! `check`, run in wasmtime with the limits the engine keeps) or, in tests, from its source played
-//! natively. The interface is the WIT world `plateau:region@0.2.0` (`sdk/wit/region.wit`; modules
-//! of `0.1.0` load as they did, given no params); the
+//! natively. The interface is the WIT world `plateau:region@0.3.0` (`sdk/wit/region.wit`; modules
+//! of `0.2.0` load as they did, scattering nothing, and of `0.1.0`, given no params too); the
 //! engine writes and reads its canonical ABI itself (`wasm`).
 //!
 //! What the engine makes of an area, without a window: the surface in chunks at the detail each
@@ -15,6 +15,7 @@
 pub mod atlas;
 pub mod body;
 pub mod carved;
+pub mod character;
 pub mod check;
 pub mod chunk;
 pub mod compose;
@@ -32,6 +33,7 @@ pub mod picture;
 pub mod reach;
 pub mod rings;
 pub mod rules;
+pub mod scatter;
 pub mod scene;
 pub mod site;
 pub mod spent;
@@ -42,9 +44,13 @@ pub mod water;
 pub mod world;
 
 pub use atlas::{Atlas, AtlasTile, BorderProfile, BorderSample, CompiledAtlas, SEAM_HALF, Side, TileSpec};
+pub use character::{
+    Ability, AbilityVerb, Ball, BodyShape, BodySpec, Capabilities, CapabilityCaps, CharacterCatalog, CharacterSpec, CompiledCharacter,
+    check_character,
+};
 pub use compose::{CompiledElement, Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, SdfSource};
-pub use cut::{CarryDecision, ClipPlane, ObjectPhysics, check_carry, check_carry_with_load};
-pub use edit::{Edit, EditLog, Edited, Op, SavedTile, Shape, WorldSave};
+pub use cut::{CarryDecision, ClipPlane, ObjectPhysics, check_carry, check_carry_with_load, check_carry_with_strength};
+pub use edit::{Edit, EditLog, Edited, Op, SavedCharacter, SavedTile, Shape, WorldSave};
 pub use fit::{CavityFit, RimFit, SiteRegion, cavity_fit, fit_check, fit_transform, ground_fit};
 pub use mesh_sdf::MeshSdf;
 pub use modules::{ModuleCheck, ModuleRead, SavedModule};
@@ -83,6 +89,10 @@ pub trait Region {
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         Ok(None)
     }
+    /// What it scatters over its surface (`Scatter`; `plateau:region@0.3.0`): asked once.
+    fn scatter(&mut self) -> Result<Vec<Scatter>> {
+        Ok(Vec::new())
+    }
 }
 
 impl<R: Region + ?Sized> Region for &mut R {
@@ -108,6 +118,10 @@ impl<R: Region + ?Sized> Region for &mut R {
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         (**self).element_bounds()
+    }
+
+    fn scatter(&mut self) -> Result<Vec<Scatter>> {
+        (**self).scatter()
     }
 }
 
@@ -135,22 +149,26 @@ impl<R: Region + ?Sized> Region for Box<R> {
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         (**self).element_bounds()
     }
+
+    fn scatter(&mut self) -> Result<Vec<Scatter>> {
+        (**self).scatter()
+    }
 }
 
 /// How wide an area is, along x and along z, in metres (the world's `region.wit`).
 pub const WIDTH: f32 = 64.0;
 
-/// The three sizes, by name, and their heights in metres (CONCEPT.md, "Three sizes").
-pub const SIZES: [(Size, f32); 3] = [(Size::Tiny, 0.017), (Size::Person, 1.7), (Size::Giant, 17.0)];
+/// The two sizes, by name, and their heights in metres (CONCEPT.md, "Two sizes").
+pub const SIZES: [(Size, f32); 2] = [(Size::Tiny, 0.017), (Size::Person, 1.7)];
 
 /// Where a player comes into an area, across the ground (x, z): the middle of its south edge, a
 /// little way in, facing north. Areas say nothing of it yet; borders will (step 9).
 pub const START: [f64; 2] = [32.0, 60.0];
 
 /// The smallest and largest a viewer may be, so an area is asked only at sizes it was made for:
-/// the tiny's height halved, a giant's doubled.
+/// the tiny's height halved, a person's doubled.
 pub const SMALLEST: f32 = 0.0085;
-pub const LARGEST: f32 = 34.0;
+pub const LARGEST: f32 = 3.4;
 
 /// The engine's materials, in the world's order: a material's number is its place here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -200,18 +218,17 @@ pub struct Answer {
 pub enum Size {
     Tiny,
     Person,
-    Giant,
 }
 
 impl Size {
-    pub const ALL: [Size; 3] = [Size::Tiny, Size::Person, Size::Giant];
+    pub const ALL: [Size; 2] = [Size::Tiny, Size::Person];
 
     pub fn height(self) -> f32 {
         SIZES[self as usize].1
     }
 
     pub fn name(self) -> &'static str {
-        ["tiny", "person", "giant"][self as usize]
+        ["tiny", "person"][self as usize]
     }
 }
 
@@ -289,6 +306,66 @@ pub struct Scene {
     pub meshes: Vec<MeshData>,
     pub instances: Vec<Instance>,
     pub lights: Vec<Light>,
+}
+
+/// One kind of thing an area scatters over its surface (`WORLD_PLAN.md`, phase Q; `region.wit`'s
+/// `scatter`): a mesh in its own frame (its foot at the origin, up +y), how many to a square metre,
+/// on which materials (`on`, one bit each) and how level a ground, for which heights of viewer,
+/// tipped and varied how much, swaying how far. Placed by the engine (`scatter::place`), seen only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scatter {
+    pub mesh: MeshData,
+    pub density: f32,
+    pub on: u32,
+    pub upright: f32,
+    pub seen: [f32; 2],
+    pub lean: f32,
+    pub vary: f32,
+    pub sway: f32,
+}
+
+impl Scatter {
+    /// The most kinds an area may scatter, and the most a kind's mesh may be.
+    pub const MOST_KINDS: usize = 8;
+    pub const MOST_VERTICES: usize = 2048;
+    pub const MOST_INDICES: usize = 6144;
+    /// The most a square metre (a blade every half centimetre).
+    pub const MOST_DENSITY: f32 = 40_000.0;
+
+    /// Whether it may be scattered as it says, and if not, why.
+    pub fn check(&self) -> Result<()> {
+        let m = &self.mesh;
+        if m.vertices.len() > Scatter::MOST_VERTICES || m.indices.len() > Scatter::MOST_INDICES || !m.indices.len().is_multiple_of(3) {
+            wasmtime::bail!("a scattered mesh has {} vertices and {} indices, more than the {} and {} it may", m.vertices.len(), m.indices.len(), Scatter::MOST_VERTICES, Scatter::MOST_INDICES);
+        }
+        if m.indices.iter().any(|&i| i as usize >= m.vertices.len()) || m.vertices.iter().any(|v| !v.pos.iter().chain(&v.normal).all(|c| c.is_finite() && c.abs() <= 64.0)) {
+            wasmtime::bail!("a scattered mesh has an index or a coordinate out of range");
+        }
+        let finite = [self.density, self.upright, self.seen[0], self.seen[1], self.lean, self.vary, self.sway].iter().all(|c| c.is_finite());
+        if !finite || !(self.density > 0.0 && self.density <= Scatter::MOST_DENSITY) {
+            wasmtime::bail!("a scatter's density is {}, not more than 0 and at most {}", self.density, Scatter::MOST_DENSITY);
+        }
+        if self.on == 0 || self.on >> Material::ALL.len() != 0 {
+            wasmtime::bail!("a scatter grows on materials {:#b}: at least one, and only the {} there are", self.on, Material::ALL.len());
+        }
+        if !(0.0..=1.0).contains(&self.upright) || !(self.seen[0] > 0.0 && self.seen[0] <= self.seen[1]) {
+            wasmtime::bail!("a scatter's upright is {} (0 to 1) and it is seen from {} to {} (above 0, in order)", self.upright, self.seen[0], self.seen[1]);
+        }
+        if !(0.0..=1.2).contains(&self.lean) || !(0.0..=0.9).contains(&self.vary) || !(0.0..=0.5).contains(&self.sway) {
+            wasmtime::bail!("a scatter's lean {} (0 to 1.2), vary {} (0 to 0.9) or sway {} (0 to 0.5) is out of range", self.lean, self.vary, self.sway);
+        }
+        Ok(())
+    }
+
+    /// Whether it grows on `m`.
+    pub fn grows_on(&self, m: Material) -> bool {
+        self.on >> m as u32 & 1 == 1
+    }
+
+    /// How tall its mesh is, at most.
+    pub fn height(&self) -> f32 {
+        self.mesh.vertices.iter().map(|v| v.pos[1]).fold(0.0, f32::max)
+    }
 }
 
 /// What the runtime WASM plugin senses about the player on each tick or interaction.

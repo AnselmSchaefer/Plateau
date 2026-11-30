@@ -1,0 +1,874 @@
+//! One way things move (`WORLD_PLAN.md`, phase P): every solid that moves goes through
+//! `World::move_solid`, whoever asks: a script's `SetTransform` of a solid (an area's raft, an
+//! element's part), a boat paddled (`Steer`), and what rides on either.
+//!
+//! - **Swept, stopped at first contact.** A move goes from where the solid is toward where it is
+//!   asked, a step at a time, each step as long as what is nearest allows (the distances of the
+//!   terrain without water, every SDF element, every placed element's exact solid, every solid of
+//!   an area's own scene, and a body in the way), and stops where a point of it would go into
+//!   something: a script asks, the engine decides. It never goes further in one move than its own
+//!   size, nor turns more than `MOST_TURN`.
+//! - **What rests on it goes with it.** A body standing on it, and the elements resting on it alone
+//!   (`rests_on`, followed through the graph: a log on a boat, a crate on the log), each moved as it
+//!   moved and swept in its turn. What is blocked is left where it was stopped, and falls as
+//!   anything does (`falls`); what rests on it and on something else is asked again where it is.
+//! - **A body in the way** is pushed along, if it has room where it would go, or the mover stops.
+//! - **Scripts on the world's clock.** Areas' and elements' `tick` is run by the world at `TICK_HZ`,
+//!   at most `TICKS_PER_FRAME` a frame (a long frame slows the world rather than leaping it), with
+//!   the world's time. What a script asks of a solid within its band about where it rests (bobbing,
+//!   rocking: `within_band`) is only shown; beyond it, it is a move, asked of `World::apply` as an
+//!   `Action::Move` and so logged, and a log replays it bit for bit without the script. Where a
+//!   moved area object rests is saved (`object` records).
+//!
+//! Only IEEE arithmetic and `math`: the same move on every machine.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::action::{Actor, Outcome, Summary};
+use super::{Footing, World};
+use crate::body::{Body, RADIUS, STEP};
+use crate::compose::{PlacementTransform, quat_conj, quat_mul, quat_normalize, quat_rotate};
+use crate::graph::{Node, Relation};
+use crate::scene::{AreaSolid, instance_local_to_world};
+use crate::scene::Applied;
+use crate::{Instance, LARGEST, PlayerState, Region, SMALLEST, math};
+
+/// How often the world runs its scripts, a second.
+pub const TICK_HZ: f32 = 60.0;
+/// The most ticks a frame runs: past it, the world runs slower than the clock.
+pub const TICKS_PER_FRAME: u32 = 4;
+/// The most a move turns a solid, in radians.
+pub const MOST_TURN: f32 = 0.5;
+/// A move stops this share of the solid's size short of what it meets.
+const STOP: f32 = 0.01;
+/// The most points a moving solid is asked about by.
+const MOVE_POINTS: usize = 768;
+/// The most steps one move is swept in.
+const MOST_STEPS: usize = 48;
+/// Band about where a solid rests within which a script's asking is only shown, as shares of its
+/// size: across, up and down, and turned (radians).
+const BAND_ACROSS: f32 = 0.005;
+const BAND_UP: f32 = 0.05;
+const BAND_TURN: f32 = 0.05;
+
+/// What moves: a placed element, or a solid object of a scene (an area's, or an element's part),
+/// by its owner and id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Mover {
+    Element(u32),
+    Object { owner: u32, id: u32 },
+}
+
+impl Mover {
+    /// The graph's node for it: an area's object is a node of its own; an element's part is the
+    /// element's.
+    pub fn node(self) -> Node {
+        match self {
+            Mover::Element(id) => Node::Element(id),
+            Mover::Object { owner, id } if crate::scene::is_area_owner(owner) => Node::Object(owner, id),
+            Mover::Object { owner, .. } => Node::Element(owner),
+        }
+    }
+}
+
+/// Where a solid is: its place, how it is turned, and how large (along each of its own axes).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pose {
+    pub pos: [f32; 3],
+    pub rot: [f32; 4],
+    pub scale: [f32; 3],
+}
+
+impl Pose {
+    pub fn of_transform(tf: PlacementTransform) -> Pose {
+        Pose { pos: tf.pos, rot: tf.rot, scale: [tf.scale; 3] }
+    }
+
+    pub fn of_instance(i: &Instance) -> Pose {
+        Pose { pos: i.pos, rot: i.rot, scale: i.scale }
+    }
+
+    pub fn transform(self) -> PlacementTransform {
+        PlacementTransform::with_rot(self.pos, self.rot, self.scale[0])
+    }
+
+    fn finite(&self) -> bool {
+        self.pos.iter().chain(&self.rot).chain(&self.scale).all(|c| c.is_finite())
+    }
+
+    /// A point of its own frame, in the world.
+    pub fn to_world(self, p: [f32; 3]) -> [f32; 3] {
+        let s = [p[0] * self.scale[0], p[1] * self.scale[1], p[2] * self.scale[2]];
+        let r = quat_rotate(self.rot, s);
+        [r[0] + self.pos[0], r[1] + self.pos[1], r[2] + self.pos[2]]
+    }
+
+    /// Part of the way from `self` to `to`.
+    fn toward(self, to: Pose, t: f32) -> Pose {
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        Pose {
+            pos: [0, 1, 2].map(|a| lerp(self.pos[a], to.pos[a])),
+            rot: nlerp(self.rot, to.rot, t),
+            scale: [0, 1, 2].map(|a| lerp(self.scale[a], to.scale[a])),
+        }
+    }
+}
+
+/// The way a solid moved, applied to what rode it: from where it was to where it is.
+#[derive(Clone, Copy, Debug)]
+struct Carry {
+    from: Pose,
+    to: Pose,
+}
+
+impl Carry {
+    /// The turn it made.
+    fn turn(&self) -> [f32; 4] {
+        quat_normalize(quat_mul(self.to.rot, quat_conj(self.from.rot)))
+    }
+
+    /// Where a point that rode it is now.
+    fn point(&self, p: [f32; 3]) -> [f32; 3] {
+        let d = [0, 1, 2].map(|a| p[a] - self.from.pos[a]);
+        let r = quat_rotate(self.turn(), d);
+        [0, 1, 2].map(|a| self.to.pos[a] + r[a])
+    }
+
+    /// Where a solid that rode it is now (its size unchanged).
+    fn pose(&self, p: Pose) -> Pose {
+        Pose { pos: self.point(p.pos), rot: quat_normalize(quat_mul(self.turn(), p.rot)), scale: p.scale }
+    }
+
+    /// How far it turned about the vertical, in radians.
+    fn yaw(&self) -> f32 {
+        let f = quat_rotate(self.turn(), [0.0, 0.0, -1.0]);
+        math::atan2(-f[0], -f[2])
+    }
+}
+
+/// How far into something a move may leave a solid, as a share of its size (`laws::moves_keep_clear`).
+pub const MOVE_TOLERANCE: f32 = 0.02;
+
+/// A solid a script asked to move, and where: what `Action::Move` carries, so a log replays the
+/// motion without the script.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asked {
+    pub what: Mover,
+    pub to: Pose,
+}
+
+/// What a move did, for the log and the inspector: what moved from where to where, whether it was
+/// stopped short and by what, and what it carried and what it left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    pub what: Node,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub met: Option<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushed: Vec<Node>,
+}
+
+/// What a move asks no question of: itself, and what rides it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Except {
+    pub elements: Vec<u32>,
+    pub objects: Vec<(u32, u32)>,
+}
+
+impl Except {
+    pub fn one(id: u32) -> Except {
+        Except { elements: vec![id], objects: Vec::new() }
+    }
+
+    fn of(m: Mover) -> Except {
+        match m {
+            Mover::Element(id) => Except::one(id),
+            Mover::Object { owner, id } => Except { elements: Vec::new(), objects: vec![(owner, id)] },
+        }
+    }
+
+    fn with(&self, m: Mover) -> Except {
+        let mut e = self.clone();
+        match m {
+            Mover::Element(id) => e.elements.push(id),
+            Mover::Object { owner, id } => e.objects.push((owner, id)),
+        }
+        e
+    }
+}
+
+/// A body in a move's way: where it stands and how tall it is.
+#[derive(Clone, Copy, Debug)]
+struct InTheWay {
+    feet: [f64; 3],
+    size: f32,
+}
+
+impl InTheWay {
+    /// The body as balls up its axis, as `Body` collides: the middles and how wide.
+    fn balls(&self) -> ([[f32; 3]; 5], f32) {
+        let (h, r) = (self.size, RADIUS * self.size);
+        let (low, high) = (STEP * h + r, h - r);
+        let f = self.feet.map(|c| c as f32);
+        let mut out = [[f[0], f[1] + r, f[2]]; 5];
+        for (k, o) in out.iter_mut().enumerate().skip(1) {
+            o[1] = f[1] + low + (high - low) * (k - 1) as f32 / 3.0;
+        }
+        (out, r)
+    }
+}
+
+/// An area's object as the world keeps it besides its scene: where its scene put it (so a save
+/// records it only once it has moved), the last place a script asked it to that was refused (so it
+/// is not asked again while the script asks the same), and its points.
+#[derive(Clone, Debug)]
+pub struct ObjectState {
+    pub spawned: Instance,
+    pub refused: Option<Instance>,
+    points: Option<Vec<[f32; 3]>>,
+}
+
+/// Whether `ask` is within `rest`'s band (a solid `span` large): only shown, not a move.
+fn within_band(rest: &Instance, ask: &Instance, span: f32) -> bool {
+    let d = [0, 1, 2].map(|a| ask.pos[a] - rest.pos[a]);
+    let across = (d[0] * d[0] + d[2] * d[2]).sqrt();
+    let q = quat_mul(quat_conj(quat_normalize(rest.rot)), quat_normalize(ask.rot));
+    let turn = 2.0 * math::atan2((q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt(), q[3].abs());
+    across <= BAND_ACROSS * span && d[1].abs() <= BAND_UP * span && turn <= BAND_TURN && ask.scale == rest.scale && ask.mesh == rest.mesh
+}
+
+/// What gives way to a solid moving through it, rather than stopping it: water, and leaves (a lily
+/// pad the raft glides over, a hedge's outer leaves), which bend aside. A body still stands on
+/// them, as the tiny stands on a lily pad.
+pub fn gives_way(m: crate::Material) -> bool {
+    matches!(m, crate::Material::Water | crate::Material::Leaf)
+}
+
+fn nlerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    let s = if dot < 0.0 { -1.0 } else { 1.0 };
+    quat_normalize([0, 1, 2, 3].map(|i| a[i] + (b[i] * s - a[i]) * t))
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Points over the triangles `tris`, evenly, at most about `n`: every corner once, and the corners
+/// of each face split along its longest edge until no edge is longer than the points' spacing, so
+/// a log whose faces are long thin strips is met all along its length, not only at its ends, and a
+/// thin rail between two corners is met.
+pub(crate) fn surface_points(tris: &[[[f32; 3]; 3]], n: usize) -> Vec<[f32; 3]> {
+    let area = |t: &[[f32; 3]; 3]| {
+        let (u, v) = ([0, 1, 2].map(|a| t[1][a] - t[0][a]), [0, 1, 2].map(|a| t[2][a] - t[0][a]));
+        let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+    };
+    let total: f32 = tris.iter().map(area).sum();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push = |p: [f32; 3], out: &mut Vec<[f32; 3]>| {
+        if seen.insert(p.map(f32::to_bits)) {
+            out.push(p);
+        }
+    };
+    for t in tris {
+        for c in t {
+            push(*c, &mut out);
+        }
+    }
+    // Spacing so that about `n` points cover the surface; each face split at most so far.
+    let h = (2.0 * total / n.max(1) as f32).sqrt().max(1e-6);
+    for t in tris {
+        let mut stack = vec![(*t, 0u32)];
+        while let Some((t, depth)) = stack.pop() {
+            let len = |a: usize, b: usize| dist(t[a], t[b]);
+            let edges = [(0, 1, len(0, 1)), (1, 2, len(1, 2)), (2, 0, len(2, 0))];
+            let (a, b, l) = edges.iter().copied().fold(edges[0], |m, e| if e.2 > m.2 { e } else { m });
+            if l <= h || depth >= 12 {
+                continue;
+            }
+            let c = 3 - a - b;
+            let mid = [0, 1, 2].map(|k| 0.5 * (t[a][k] + t[b][k]));
+            push(mid, &mut out);
+            stack.push(([t[a], mid, t[c]], depth + 1));
+            stack.push(([mid, t[b], t[c]], depth + 1));
+        }
+    }
+    if out.len() > n {
+        let step = out.len().div_ceil(n);
+        out = out.into_iter().step_by(step).collect();
+    }
+    out
+}
+
+impl World {
+    /// Where `what` is, if it is in the world.
+    pub fn pose_of(&self, what: Mover) -> Option<Pose> {
+        match what {
+            Mover::Element(id) => self.find(id).map(|pl| Pose::of_transform(pl.transform())),
+            Mover::Object { owner, id } => self.scene.dynamic.get(&(owner, id)).map(|l| Pose::of_instance(&l.instance)),
+        }
+    }
+
+    /// How large `what` is (its longest side, in the world).
+    pub fn span_of(&self, what: Mover) -> f32 {
+        match what {
+            Mover::Element(id) => self.physics_of(id).map_or(1.0, |p| p.world_span),
+            Mover::Object { owner, id } => self.scene.dynamic.get(&(owner, id)).map_or(1.0, |l| (0..3).map(|a| l.world_hi[a] - l.world_lo[a]).fold(0.0, f32::max)),
+        }
+        .max(1e-4)
+    }
+
+    /// `what`'s solid as points (and, for a carved element, balls) in its own frame.
+    fn points_of(&mut self, what: Mover) -> Option<(Vec<[f32; 3]>, Vec<f32>)> {
+        match what {
+            Mover::Element(id) => self.body_points(id),
+            Mover::Object { owner, id } => {
+                let mesh = self.scene.dynamic.get(&(owner, id))?.instance.mesh;
+                if let Some(pts) = self.objects.get(&(owner, id)).and_then(|o| o.points.clone()) {
+                    let n = pts.len();
+                    return Some((pts, vec![0.0; n]));
+                }
+                let pts = surface_points(&self.scene.mesh_triangles(owner, mesh), MOVE_POINTS);
+                if let Some(o) = self.objects.get_mut(&(owner, id)) {
+                    o.points = Some(pts.clone());
+                }
+                let n = pts.len();
+                Some((pts, vec![0.0; n]))
+            }
+        }
+    }
+
+    /// What a body `size` tall standing at `feet` stands on that moves: an area's object, or a
+    /// placed element.
+    pub fn standing_on(&self, feet: [f64; 3], size: f32) -> Option<Mover> {
+        if let Some((owner, id)) = self.scene.standing_on_area_object(feet, size) {
+            return Some(Mover::Object { owner, id });
+        }
+        self.scene.standing_on_placed(feet, size).filter(|id| self.held.is_none_or(|h| h.id != *id)).map(Mover::Element)
+    }
+
+    /// Signed distances from `pts` to everything solid but what `ex` names, at most `far`, as the
+    /// world now is: the terrain without water, every SDF element, every placed scene element's
+    /// exact solid, every solid of an area's scene, and `body` if it is in the way; with what each
+    /// point is nearest (`Node::Player` for the body).
+    pub(crate) fn solid_distances(&mut self, pts: &[[f32; 3]], size: f32, far: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (Vec<f32>, Vec<Node>) {
+        self.solid_distances_wet(pts, size, far, far, ex, body)
+    }
+
+    /// Distances from `pts` to the terrain (the areas and their sculpting, without the world's
+    /// water), where what gives way to a mover (`gives_way`: an area's own water, leaves) is no
+    /// solid: a point in it is clear by what its answer says, at most `wet` (an answer in water
+    /// says how far its surface is, not the floor's).
+    fn dry_terrain_distances(&mut self, pts: &[[f32; 3]], size: f32, wet: f32) -> Option<Vec<f32>> {
+        let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
+        let mut out = Vec::new();
+        crate::compose::Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
+        Some(out.iter().map(|a| if gives_way(a.material) { a.distance.abs().min(wet) } else { a.distance }).collect())
+    }
+
+    /// `solid_distances`, a point in an area's water clear by at most `wet`.
+    #[allow(clippy::too_many_arguments)]
+    fn solid_distances_wet(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (Vec<f32>, Vec<Node>) {
+        let _span = tracing::info_span!("solid_distances").entered();
+        let n = pts.len();
+        let mut best = self.dry_terrain_distances(pts, size, wet).unwrap_or_else(|| vec![far; n]);
+        let mut what = vec![Node::Terrain; n];
+        if n == 0 {
+            return (best, what);
+        }
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for p in pts {
+            for a in 0..3 {
+                lo[a] = lo[a].min(p[a]);
+                hi[a] = hi[a].max(p[a]);
+            }
+        }
+        let (qlo, qhi) = (lo.map(|v| v - far), hi.map(|v| v + far));
+        let carried = self.held.map(|h| h.id);
+        let skip = |id: u32| ex.elements.contains(&id) || Some(id) == carried;
+        for entry in self.sdf_entries_near(qlo, qhi, None) {
+            if skip(entry.placed.id) {
+                continue;
+            }
+            let near = |p: &[f32; 3]| {
+                let d = [0, 1, 2].map(|a| (entry.world_lo[a] - p[a]).max(p[a] - entry.world_hi[a]).max(0.0));
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - entry.world_blend
+            };
+            if pts.iter().zip(&best).all(|(p, &d)| near(p) >= d) {
+                continue;
+            }
+            if let Some(d) = self.entry_distances(&entry, pts, size) {
+                for i in 0..n {
+                    if d[i] < best[i] {
+                        best[i] = d[i];
+                        what[i] = Node::Element(entry.placed.id);
+                    }
+                }
+            }
+        }
+        for other in self.scene.solid_placed_overlapping(qlo, qhi) {
+            if skip(other) {
+                continue;
+            }
+            let Some(pl) = self.find(other).cloned() else { continue };
+            if pl.is_promoted() || self.is_sdf_element(&pl) {
+                continue;
+            }
+            let Ok(Some(msdf)) = self.catalog.mesh_sdf_of(&pl) else { continue };
+            let tf = pl.transform();
+            let inv = 1.0 / tf.scale.max(1e-4);
+            for i in 0..n {
+                let limit = if best[i] > 0.0 { best[i].min(far) * inv } else { f32::INFINITY };
+                if let Some(a) = msdf.sample(tf.world_to_local_point(pts[i]), limit) {
+                    let d = a.distance * tf.scale;
+                    if d < best[i] {
+                        best[i] = d;
+                        what[i] = Node::Element(other);
+                    }
+                }
+            }
+        }
+        for s in self.scene.area_solids_overlapping(qlo, qhi, &ex.objects) {
+            let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
+            for i in 0..n {
+                let limit = if best[i] > 0.0 { best[i].min(far) } else { far.max(1.0) * 4.0 };
+                if let Some(d) = self.scene.area_solid_distance(&s, pts[i], limit)
+                    && d < best[i]
+                {
+                    best[i] = d;
+                    what[i] = node.clone();
+                }
+            }
+        }
+        if let Some((who, b)) = body {
+            let (balls, r) = b.0.balls();
+            for i in 0..n {
+                for c in &balls {
+                    let d = dist(pts[i], *c) - r;
+                    if d < best[i] {
+                        best[i] = d;
+                        what[i] = Node::Player(who.to_string());
+                    }
+                }
+            }
+        }
+        (best, what)
+    }
+
+    /// How far (0 to 1) the solid of points `local` (balls `radii`) goes from `from` toward `to`
+    /// before a point of it would go into something but `ex` (and `body`, if in the way): and what
+    /// it met, if it was stopped.
+    #[allow(clippy::too_many_arguments)]
+    fn sweep(&mut self, local: &[[f32; 3]], radii: &[f32], from: Pose, to: Pose, span: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (f32, Option<Node>) {
+        let _span = tracing::info_span!("sweep").entered();
+        if local.is_empty() {
+            return (1.0, None);
+        }
+        let size = span.clamp(SMALLEST, LARGEST);
+        let stop = (STOP * span).max(1e-4);
+        let end: Vec<[f32; 3]> = local.iter().map(|&p| to.to_world(p)).collect();
+        let mut t = 0.0f32;
+        // How far each point may be in something: as far as it was as it set off, or a quarter of a
+        // stop (a raft the area moored a little into the sand is not stuck there), and no further,
+        // however many moves it is asked in.
+        let mut began: Option<Vec<f32>> = None;
+        for _ in 0..MOST_STEPS {
+            let at = from.toward(to, t);
+            let cur: Vec<[f32; 3]> = local.iter().map(|&p| at.to_world(p)).collect();
+            let disp: Vec<f32> = cur.iter().zip(&end).map(|(c, e)| dist(*c, *e)).collect();
+            let most = disp.iter().fold(0.0f32, |m, &d| m.max(d));
+            if most <= 1e-6 || t >= 1.0 {
+                return (1.0, None);
+            }
+            let far = most + 4.0 * stop;
+            let (d, what) = self.solid_distances_wet(&cur, size, far, 2.0 * stop, ex, body);
+            let clear: Vec<f32> = d.iter().zip(radii).map(|(d, r)| d - r).collect();
+            let began = began.get_or_insert_with(|| clear.iter().map(|&c| c.min(-0.25 * stop)).collect());
+            // Of the points within a stop of something, those that would go further into it.
+            let near: Vec<usize> = (0..cur.len()).filter(|&i| clear[i] <= stop && disp[i] > 1e-7).collect();
+            if !near.is_empty() {
+                let ahead: Vec<[f32; 3]> = near.iter().map(|&i| [0, 1, 2].map(|a| cur[i][a] + (end[i][a] - cur[i][a]) / disp[i] * stop)).collect();
+                let (da, _) = self.solid_distances_wet(&ahead, size, 4.0 * stop, 2.0 * stop, ex, body);
+                let mut met: Option<(f32, usize)> = None;
+                for (k, &i) in near.iter().enumerate() {
+                    let c = da[k] - radii[i];
+                    let deeper = c < clear[i] && c < began[i];
+                    if deeper && met.is_none_or(|(m, _)| c < m) {
+                        met = Some((c, i));
+                    }
+                }
+                if let Some((_, i)) = met {
+                    return (t, Some(what[i].clone()));
+                }
+            }
+            // As far on as every point is known to be free (a little less), at least half a stop.
+            let mut s = 1.0f32;
+            for i in 0..cur.len() {
+                if disp[i] > 1e-7 {
+                    s = s.min((0.9 * clear[i]).max(0.5 * stop) / disp[i]);
+                }
+            }
+            if s >= 1.0 {
+                return (1.0, None);
+            }
+            t += (1.0 - t) * s;
+        }
+        (t, None)
+    }
+
+    /// The elements riding `on`: resting on it, or on what rides it, and on nothing else; nearest
+    /// first.
+    fn riders_of(&self, on: Node) -> Vec<(u32, Node)> {
+        let mut riding: Vec<(u32, Node)> = Vec::new();
+        let mut moving: BTreeSet<Node> = BTreeSet::from([on]);
+        loop {
+            let before = riding.len();
+            for pl in &self.placed {
+                if riding.iter().any(|(r, _)| *r == pl.id) || self.footing(pl.id) != Some(Footing::Loose) {
+                    continue;
+                }
+                let supports = self.graph.supports_of(pl.id);
+                if !supports.is_empty() && supports.iter().all(|s| moving.contains(s)) {
+                    riding.push((pl.id, supports[0].clone()));
+                }
+            }
+            if riding.len() == before {
+                return riding;
+            }
+            for (r, _) in &riding[before..] {
+                moving.insert(Node::Element(*r));
+            }
+        }
+    }
+
+    /// Puts `what` at `pose` (where it is: what collides and is saved), shown there.
+    fn set_pose(&mut self, what: Mover, pose: Pose) {
+        match what {
+            Mover::Element(id) => {
+                let tf = pose.transform();
+                let sdf = self.find(id).is_some_and(|pl| pl.is_promoted() || self.is_sdf_element(pl));
+                if sdf {
+                    self.relocate_placed(id, tf, None);
+                } else {
+                    self.relocate_placed_fast(id, tf);
+                }
+            }
+            Mover::Object { owner, id } => {
+                if let Some(live) = self.scene.dynamic.get(&(owner, id)) {
+                    let inst = Instance { pos: pose.pos, rot: pose.rot, scale: pose.scale, ..live.instance };
+                    self.scene.place_dynamic((owner, id), inst);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Moves `what` toward `to`, swept and stopped at first contact, carrying what rides it (and
+    /// `rider`'s body if it stands on it, or always if `aboard`): what it did, or, if it did not
+    /// move at all, what stopped it (`None` if nothing did: it was already there, or is not).
+    pub(crate) fn move_solid(&mut self, what: Mover, to: Pose, mut rider: Option<(&str, &mut Body)>, aboard: bool) -> Result<Moved, Option<Node>> {
+        let _span = tracing::info_span!("move", what = ?what).entered();
+        let from = self.pose_of(what).ok_or(None)?;
+        if !to.finite() {
+            return Err(None);
+        }
+        let span = self.span_of(what);
+        // A move goes no further than the solid's size, nor turns more than `MOST_TURN`: what is
+        // asked beyond is reached by later moves.
+        let mut to = Pose { pos: to.pos, rot: quat_normalize(to.rot), scale: from.scale };
+        let travel = dist(from.pos, to.pos);
+        let turn = {
+            let q = quat_mul(quat_conj(from.rot), to.rot);
+            2.0 * math::atan2((q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt(), q[3].abs())
+        };
+        let k = (span / travel.max(1e-9)).min(MOST_TURN / turn.max(1e-9)).min(1.0);
+        if k < 1.0 {
+            to = from.toward(to, k);
+        }
+        if to.pos == from.pos && to.rot == from.rot {
+            return Err(None);
+        }
+        let (local, radii) = self.points_of(what).ok_or(None)?;
+        let node = what.node();
+        let riders = self.riders_of(node.clone());
+        let rides = rider.as_ref().is_some_and(|(_, b)| aboard || self.standing_on(b.feet, b.size) == Some(what));
+        let mut ex = Except::of(what);
+        ex.elements.extend(riders.iter().map(|(r, _)| *r));
+        let in_way = match &rider {
+            Some((who, b)) if !rides => Some((*who, InTheWayRef(InTheWay { feet: b.feet, size: b.size }))),
+            _ => None,
+        };
+        let (mut t, mut met) = self.sweep(&local, &radii, from, to, span, &ex, in_way);
+        let mut pushed = Vec::new();
+        // A body in the way is pushed along, if it has room, and the move goes on.
+        if let (Some(Node::Player(who)), Some((_, body))) = (met.clone(), rider.as_mut()) {
+            let reached = from.toward(to, t);
+            let carry = Carry { from: reached, to };
+            let f = body.feet.map(|c| c as f32);
+            let moved = carry.point(f);
+            let push = [moved[0] - f[0], 0.0, moved[2] - f[2]];
+            let len = (push[0] * push[0] + push[2] * push[2]).sqrt();
+            let margin = (0.05 * body.size).max(1e-3);
+            let to_feet = [0, 1, 2].map(|a| body.feet[a] + (push[a] + if len > 1e-9 { push[a] / len * margin } else { 0.0 }) as f64);
+            if len > 1e-9 && self.body_fits(to_feet, body.size, &ex.with(what)) {
+                body.feet = to_feet;
+                pushed.push(Node::Player(who));
+                let (t2, met2) = self.sweep(&local, &radii, from, to, span, &ex, None);
+                (t, met) = (t2, met2);
+            }
+        }
+        if t <= 1e-6 {
+            return Err(met);
+        }
+        let reached = if t >= 1.0 { to } else { from.toward(to, t) };
+        self.set_pose(what, reached);
+        // What rested on it, and on something else too, is asked again where it now is.
+        let dependents: Vec<u32> = self.graph.relations().filter(|r| r.to == node && crate::graph::Graph::rests_on_host(r.kind)).filter_map(|r| r.from.element()).collect();
+        for d in dependents {
+            if !riders.iter().any(|(r, _)| *r == d) {
+                self.pending.mend.insert(d);
+                self.pending.unsteady.insert(d);
+            }
+        }
+        // What rides it goes with it, each as what it rests on went, each swept in its turn.
+        let mut carries: BTreeMap<Node, Carry> = BTreeMap::from([(node.clone(), Carry { from, to: reached })]);
+        let (mut carried, mut left) = (Vec::new(), Vec::new());
+        for (r, on) in &riders {
+            let Some(c) = carries.get(on).copied() else { continue };
+            let Some(was) = self.pose_of(Mover::Element(*r)) else { continue };
+            let goal = c.pose(was);
+            let Some((rl, rr)) = self.points_of(Mover::Element(*r)) else { continue };
+            let rspan = self.span_of(Mover::Element(*r));
+            // Not asked of: itself, what it rides, and what rode before it (all moved alike).
+            let mut rex = Except::of(what);
+            rex.elements.push(*r);
+            rex.elements.extend(carries.keys().filter_map(|n| n.clone().element()));
+            let (rt, _) = self.sweep(&rl, &rr, was, goal, rspan, &rex, None);
+            let now = if rt >= 1.0 { goal } else { was.toward(goal, rt) };
+            if rt > 1e-6 {
+                self.set_pose(Mover::Element(*r), now);
+            }
+            if rt >= 1.0 {
+                carried.push(Node::Element(*r));
+                carries.insert(Node::Element(*r), Carry { from: was, to: now });
+            } else {
+                // Stopped: left where it was stopped, to fall as anything does.
+                left.push(Node::Element(*r));
+                self.unrelate(&Relation::rests_on(*r, on.clone()));
+                self.pending.mend.insert(*r);
+                self.pending.unsteady.insert(*r);
+            }
+        }
+        // The body standing on it, moved as it moved, if it has room there.
+        if rides && let Some((who, body)) = rider {
+            let c = Carry { from, to: reached };
+            let f = body.feet.map(|v| v as f32);
+            let p = c.point(f);
+            let feet = [0, 1, 2].map(|a| body.feet[a] + (p[a] - f[a]) as f64);
+            if self.body_fits(feet, body.size, &Except::default()) {
+                body.feet = feet;
+                body.yaw += c.yaw();
+                carried.push(Node::Player(who.to_string()));
+            } else {
+                left.push(Node::Player(who.to_string()));
+            }
+        }
+        Ok(Moved { what: node, from: from.pos, to: reached.pos, met: if t < 1.0 { met } else { None }, carried, left, pushed })
+    }
+
+    /// Whether the element `id` would meet something going straight down to `y` (water lets
+    /// nothing down through what is above it: a log let fall over the raft lands on the raft).
+    pub(super) fn blocked_going_to(&mut self, id: u32, y: f32) -> bool {
+        let Some(from) = self.pose_of(Mover::Element(id)) else { return false };
+        let Some((local, radii)) = self.points_of(Mover::Element(id)) else { return false };
+        let to = Pose { pos: [from.pos[0], y, from.pos[2]], ..from };
+        let span = self.span_of(Mover::Element(id));
+        self.sweep(&local, &radii, from, to, span, &Except::one(id), None).0 < 1.0
+    }
+
+    /// Whether a body `size` tall has room standing at `feet`: its balls above its step clear of
+    /// everything but `ex`.
+    fn body_fits(&mut self, feet: [f64; 3], size: f32, ex: &Except) -> bool {
+        let (balls, r) = InTheWay { feet, size }.balls();
+        let pts = balls[1..].to_vec();
+        let (d, _) = self.solid_distances(&pts, size.clamp(SMALLEST, LARGEST), 2.0 * r, ex, None);
+        d.iter().all(|&d| d >= 0.5 * r)
+    }
+
+    /// Moves what scripts asked (`Action::Move`), each in order: what each did.
+    pub(super) fn move_asked(&mut self, actor: &mut Actor<'_>, moves: &[Asked]) -> Outcome {
+        let mut done = Vec::new();
+        for m in moves {
+            let moved = self.move_solid(m.what, m.to, Some((actor.id, &mut *actor.body)), false);
+            if let Mover::Object { owner, id } = m.what
+                && let Some(o) = self.objects.get_mut(&(owner, id))
+            {
+                o.refused = moved.is_err().then_some(Instance { pos: m.to.pos, rot: m.to.rot, scale: m.to.scale, ..o.spawned });
+            }
+            if let Ok(mv) = moved {
+                done.push(mv);
+            }
+        }
+        if done.is_empty() {
+            return Outcome::Unchanged(String::new());
+        }
+        Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), moved: done, ..Summary::default() })
+    }
+
+    /// Keeps the areas' solid dynamic objects (`objects`): where each was spawned.
+    pub(super) fn note_area_objects(&mut self) {
+        let mut keys: Vec<(u32, u32)> = self.scene.dynamic.iter().filter(|((o, _), l)| crate::scene::is_area_owner(*o) && l.instance.solid).map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        for k in keys {
+            let inst = self.scene.dynamic[&k].instance;
+            self.objects.entry(k).or_insert(ObjectState { spawned: inst, refused: None, points: None });
+        }
+    }
+
+    /// The areas' and elements' scripts run for `dt` on the world's clock (`TICK_HZ`, at most
+    /// `TICKS_PER_FRAME`), with `ps` as the player stands (its time the world's); what they ask
+    /// of solids is shown or moved (`Action::Move`, as `actor`). What else they did, for the window.
+    pub fn tick(&mut self, dt: f32, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
+        let _span = tracing::info_span!("tick").entered();
+        let tick = 1.0 / TICK_HZ;
+        self.clock_owed = (self.clock_owed + dt.max(0.0)).min(TICKS_PER_FRAME as f32 * tick);
+        let mut effects = Vec::new();
+        let mut asked: BTreeMap<(u32, u32), Instance> = BTreeMap::new();
+        let mut ps = *ps;
+        for _ in 0..TICKS_PER_FRAME {
+            if self.clock_owed + 1e-6 < tick {
+                break;
+            }
+            self.clock_owed -= tick;
+            self.clock += 1;
+            ps.time = self.clock as f32 / TICK_HZ;
+            let mut ticked = self.region.region.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene);
+            ticked.extend(self.runtime.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene));
+            for mut a in ticked {
+                for (k, inst) in a.asked.drain(..) {
+                    asked.insert(k, inst);
+                }
+                effects.push(a);
+            }
+        }
+        self.ask_moves(actor, asked);
+        effects
+    }
+
+    /// `F` pressed on `(hit_owner, hit_id)`: the scripts' own answer; what they ask of solids is
+    /// shown or moved, as `tick`'s is.
+    pub fn interact(&mut self, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
+        let mut ps = *ps;
+        ps.time = self.clock as f32 / TICK_HZ;
+        let mut effects = Vec::new();
+        if crate::scene::is_area_owner(hit_owner)
+            && let Some(eff) = self.region.region.interact_tile(&ps, hit_owner, hit_id, &mut self.scene)
+        {
+            effects.push(eff);
+        }
+        effects.extend(self.runtime.interact(&ps, hit_owner, hit_id, &mut self.scene));
+        let mut asked = BTreeMap::new();
+        for a in &mut effects {
+            for (k, inst) in a.asked.drain(..) {
+                asked.insert(k, inst);
+            }
+        }
+        self.ask_moves(actor, asked);
+        effects
+    }
+
+    /// What scripts asked of solids: shown where within their band, else asked of the world.
+    fn ask_moves(&mut self, actor: Actor<'_>, asked: BTreeMap<(u32, u32), Instance>) {
+        let mut moves = Vec::new();
+        for (key, inst) in asked {
+            let Some(live) = self.scene.dynamic.get(&key) else { continue };
+            let rest = live.instance;
+            let span = (0..3).map(|a| live.world_hi[a] - live.world_lo[a]).fold(0.0f32, f32::max).max(1e-4);
+            if within_band(&rest, &inst, span) {
+                self.scene.show_at(key, Some(inst));
+                continue;
+            }
+            if self.objects.get(&key).and_then(|o| o.refused).is_some_and(|r| within_band(&r, &inst, span)) {
+                continue;
+            }
+            if inst.mesh != rest.mesh || inst.scale != rest.scale {
+                // A different mesh or size is not a move: it is shown, and it is where it was.
+                self.scene.show_at(key, Some(inst));
+                continue;
+            }
+            self.objects.entry(key).or_insert(ObjectState { spawned: rest, refused: None, points: None });
+            moves.push(Asked { what: Mover::Object { owner: key.0, id: key.1 }, to: Pose::of_instance(&inst) });
+        }
+        if !moves.is_empty() {
+            self.apply(actor, super::Action::Move { moves });
+        }
+    }
+
+    /// The areas' objects not where their scenes put them: what a save records (`object`).
+    pub fn moved_objects(&self) -> Vec<(u32, u32, Pose)> {
+        self.objects
+            .iter()
+            .filter_map(|(&(o, i), st)| {
+                let l = self.scene.dynamic.get(&(o, i))?;
+                (crate::scene::is_area_owner(o) && l.instance != st.spawned).then(|| (o, i, Pose::of_instance(&l.instance)))
+            })
+            .collect()
+    }
+
+    /// Puts the areas' objects where a save says they rest.
+    pub(super) fn restore_objects(&mut self, saved: &[(u32, u32, Pose)]) {
+        for &(o, i, pose) in saved {
+            if let Some(live) = self.scene.dynamic.get(&(o, i)) {
+                let inst = Instance { pos: pose.pos, rot: pose.rot, scale: pose.scale, ..live.instance };
+                self.scene.place_dynamic((o, i), inst);
+            }
+        }
+    }
+
+    /// Where the solid `s`'s mesh points are, in the world (for laws and pictures).
+    pub fn area_solid_points(&mut self, s: &AreaSolid) -> Vec<[f32; 3]> {
+        let pts = match self.objects.get(&(s.owner, s.id)).and_then(|o| o.points.clone()) {
+            Some(p) => p,
+            None => surface_points(&self.scene.mesh_triangles(s.owner, s.instance.mesh), MOVE_POINTS),
+        };
+        pts.iter().map(|&p| instance_local_to_world(p, &s.instance)).collect()
+    }
+
+    /// How far into solids `what` is where it now is: the deepest of its points, past nought
+    /// (nought if none is in anything), and what that is. For the law `laws::moves_clear`.
+    pub fn depth_in_solids(&mut self, what: Mover) -> Option<(f32, Option<Node>)> {
+        let pose = self.pose_of(what)?;
+        let (local, radii) = self.points_of(what)?;
+        let span = self.span_of(what);
+        let pts: Vec<[f32; 3]> = local.iter().map(|&p| pose.to_world(p)).collect();
+        let mut ex = Except::of(what);
+        // What it carries is let through: it rests on it, as it must.
+        if let Mover::Element(id) = what {
+            ex.elements.push(id);
+        }
+        let (d, who) = self.solid_distances(&pts, span.clamp(SMALLEST, LARGEST), span, &ex, None);
+        let mut worst = (0.0f32, None);
+        for i in 0..pts.len() {
+            let into = radii[i] - d[i];
+            if into > worst.0 {
+                worst = (into, Some(who[i].clone()));
+            }
+        }
+        Some(worst)
+    }
+}
+
+/// A body in the way, passed by value through the sweep.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InTheWayRef(InTheWay);

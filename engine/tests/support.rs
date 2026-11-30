@@ -772,8 +772,9 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    `Action::Settle`), so where pieces come to rest moved a little. Made again the same day:
     //    a cut's push is given once, not again when a fall goes on in a later settle. And again: a
     //    tip asks every point that moves (not only what goes down), and what hangs over an edge
-    //    stopped as it starts to turn slides off.
-    const KEPT_SAVE_SHA: &str = "1df70c9682a590125b275cc9af92acfe63082b02dd23bc8b2fb2b3dc10c70972";
+    //    stopped as it starts to turn slides off. Made again 2026-11-30 (phase L): the giant was
+    //    dropped (`LARGEST` 34 → 3.4 m, `garden.wasm` rebuilt without its giant place).
+    const KEPT_SAVE_SHA: &str = "b9cf976123e5711e2a6f261c38a7efd5f19a09a0067d88a98c5825dcc34b5832";
     const KEPT_LOG_SHA: &str = "9a9daa7c79bbcb30df807b99c91eb27b33fa288f6c51b9d0bab18aba09f29343";
     const KEPT_SDF: [u64; 8] = [
         0xa4ec_3407_8b19_e715,
@@ -782,10 +783,10 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
         0x5ef4_8b99_1a6c_3431,
         0x458a_c3b1_6ce6_04a5,
         0x14d4_ea32_bf9a_9a15,
-        0xfc51_0a71_f0c2_e9fd,
-        0x5835_b6f6_9e62_a7e9,
+        0x5977_5b61_0806_b6e0,
+        0x4a56_e6b9_5820_234c,
     ];
-    const KEPT_CHUNKS: [u64; 2] = [0x76ae_0037_39d4_e29a, 0xc6fe_fb32_24b4_afeb];
+    const KEPT_CHUNKS: [u64; 2] = [0x76ae_0037_39d4_e29a, 0x4c51_abbf_c213_159e];
 
     let save_sha = sha256_hex(save_o.as_bytes());
     let log_sha = sha256_hex(log_o.as_bytes());

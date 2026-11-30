@@ -227,10 +227,9 @@ fn the_chunks_a_viewer_wants_fill_the_space_about_them_once() {
             fill_once(&keys, eye, *size, rings.reach().unwrap(), 20_000);
         }
     }
-    // A tiny person sees twelve levels; a giant two.
+    // A tiny person sees eleven levels (-11..=-1); a person four (-4..=-1).
     assert_eq!(rings::finest(0.017), -11);
     assert_eq!(rings::finest(1.7), -4);
-    assert_eq!(rings::finest(17.0), -1);
 }
 
 #[test]

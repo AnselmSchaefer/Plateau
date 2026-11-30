@@ -8,7 +8,7 @@
 //! | Kind | From → to | Written by | Data |
 //! |---|---|---|---|
 //! | `derived_from` | a piece → the element it was cut from | `Cut`, and the support check (a part come away, a trunk broken at a notch) | the piece's own side of the cut (`clip`), or `split` for a non-planar component mask |
-//! | `rests_on` | an element → what holds it up (terrain or an element) | `Place`, `Drop`, `Cut`, and the support check (where what falls comes to rest, and what the world changed under), from real contacts | — |
+//! | `rests_on` | an element → what holds it up (terrain, an element, or an area's object) | `Place`, `Drop`, `Cut`, and the support check (where what falls comes to rest, and what the world changed under), from real contacts | — |
 //! | `owned_by` | an element → a player | `Place`; a cut piece inherits its original's owner, not the cutter | — |
 //! | `attached_to` | an element → what it is fixed to (terrain or an element): held up by it | `Place` fitted to an opening | — |
 //! | `fills` | an element → what the opening it fills is in | `Place` fitted to an opening | where the opening was measured |
@@ -19,7 +19,8 @@
 //! The graph changes only by `World::apply`: each change is a `GraphDelta` (relations added and
 //! removed), reported in the action's `Summary` and kept with its undo, which reverts it. Saved as
 //! `rel <kind> <from> <to> [data]` lines in `plateau-world 2`, where `3` is element 3, `terrain`
-//! the terrain, `@name` a player, `edit:4` the terrain's fifth edit, and `water:2` water body 2.
+//! the terrain, `@name` a player, `edit:4` the terrain's fifth edit, `water:2` water body 2, and
+//! `obj:0:100` the object 100 of the first area's own scene (the pond's raft).
 
 use std::collections::BTreeMap;
 
@@ -42,6 +43,11 @@ pub enum Node {
     Edit(u32),
     /// A water body, by id.
     Water(u32),
+    /// A solid object of an area's own scene, by its owner (the area's tile) and its id there: the
+    /// pond's raft (`WORLD_PLAN.md`, phase P). What rests on it is held up by it, as by the terrain.
+    Object(u32, u32),
+    /// A player-made character module (`WORLD_PLAN.md`, phase L), named by its module path.
+    Character(String),
 }
 
 impl Node {
@@ -52,7 +58,7 @@ impl Node {
         }
     }
 
-    /// As a save writes it: `3`, `terrain`, `@name`.
+    /// As a save writes it: `3`, `terrain`, `@name`, `char:<module>`.
     pub fn to_token(&self) -> String {
         match self {
             Node::Terrain => "terrain".into(),
@@ -60,6 +66,8 @@ impl Node {
             Node::Player(p) => format!("@{p}"),
             Node::Edit(i) => format!("edit:{i}"),
             Node::Water(i) => format!("water:{i}"),
+            Node::Object(o, i) => format!("obj:{o}:{i}"),
+            Node::Character(m) => format!("char:{m}"),
         }
     }
 
@@ -72,6 +80,11 @@ impl Node {
             i.parse().ok().map(Node::Edit)
         } else if let Some(i) = s.strip_prefix("water:") {
             i.parse().ok().map(Node::Water)
+        } else if let Some(rest) = s.strip_prefix("obj:") {
+            let (o, i) = rest.split_once(':')?;
+            Some(Node::Object(o.parse().ok()?, i.parse().ok()?))
+        } else if let Some(m) = s.strip_prefix("char:") {
+            valid_player(m).then(|| Node::Character(m.to_string()))
         } else {
             s.parse().ok().map(Node::Element)
         }
@@ -86,6 +99,9 @@ impl std::fmt::Display for Node {
             Node::Player(p) => write!(f, "{p}"),
             Node::Edit(i) => write!(f, "edit {i}"),
             Node::Water(i) => write!(f, "water body {i}"),
+            Node::Object(0, i) => write!(f, "the area's object {i}"),
+            Node::Object(o, i) => write!(f, "area {o}'s object {i}"),
+            Node::Character(m) => write!(f, "character {m}"),
         }
     }
 }
@@ -106,10 +122,21 @@ pub enum Kind {
     CarvedInto,
     FloodedBy,
     Uprooted,
+    PlaysAs,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [Kind::DerivedFrom, Kind::RestsOn, Kind::OwnedBy, Kind::AttachedTo, Kind::Fills, Kind::CarvedInto, Kind::FloodedBy, Kind::Uprooted];
+    pub const ALL: [Kind; 9] = [
+        Kind::DerivedFrom,
+        Kind::RestsOn,
+        Kind::OwnedBy,
+        Kind::AttachedTo,
+        Kind::Fills,
+        Kind::CarvedInto,
+        Kind::FloodedBy,
+        Kind::Uprooted,
+        Kind::PlaysAs,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -121,6 +148,7 @@ impl Kind {
             Kind::CarvedInto => "carved_into",
             Kind::FloodedBy => "flooded_by",
             Kind::Uprooted => "uprooted",
+            Kind::PlaysAs => "plays_as",
         }
     }
 
@@ -137,13 +165,17 @@ impl Kind {
     fn joins(self, from: &Node, to: &Node) -> bool {
         match self {
             Kind::DerivedFrom => matches!((from, to), (Node::Element(a), Node::Element(b)) if a != b),
-            Kind::RestsOn | Kind::AttachedTo | Kind::Fills => {
+            Kind::RestsOn => {
+                matches!((from, to), (Node::Element(a), Node::Terrain | Node::Element(_) | Node::Object(..)) if Node::Element(*a) != *to)
+            }
+            Kind::AttachedTo | Kind::Fills => {
                 matches!((from, to), (Node::Element(a), Node::Terrain) | (Node::Element(a), Node::Element(_)) if Node::Element(*a) != *to)
             }
             Kind::OwnedBy => matches!((from, to), (Node::Element(_), Node::Player(_))),
             Kind::CarvedInto => matches!((from, to), (Node::Edit(_), Node::Terrain | Node::Element(_))),
             Kind::FloodedBy => matches!((from, to), (Node::Water(_), Node::Edit(_))),
             Kind::Uprooted => matches!((from, to), (Node::Element(_), Node::Terrain)),
+            Kind::PlaysAs => matches!((from, to), (Node::Player(_), Node::Character(_))),
         }
     }
 }
@@ -234,6 +266,10 @@ impl Relation {
         Relation::new(Kind::Uprooted, Node::Element(id), Node::Terrain)
     }
 
+    pub fn plays_as(player: &str, module: &str) -> Relation {
+        Relation::new(Kind::PlaysAs, Node::Player(player.to_string()), Node::Character(module.to_string()))
+    }
+
     fn key(&self) -> (Kind, Node, Node) {
         (self.kind, self.from.clone(), self.to.clone())
     }
@@ -303,6 +339,7 @@ impl std::fmt::Display for Relation {
             Kind::CarvedInto => "carved into",
             Kind::FloodedBy => "came in through",
             Kind::Uprooted => "no longer has its roots in",
+            Kind::PlaysAs => "plays as",
         };
         write!(f, "{} {verb} {}", self.from, self.to)
     }
@@ -432,6 +469,15 @@ impl Graph {
         let from = Node::Element(id);
         self.relations.range((Kind::OwnedBy, from.clone(), Node::Terrain)..).take_while(|((k, f, _), _)| *k == Kind::OwnedBy && *f == from).find_map(|((_, _, to), _)| match to {
             Node::Player(p) => Some(p.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The character module `player` currently plays as, if any.
+    pub fn character_of(&self, player: &str) -> Option<&str> {
+        let from = Node::Player(player.to_string());
+        self.relations.range((Kind::PlaysAs, from.clone(), Node::Terrain)..).take_while(|((k, f, _), _)| *k == Kind::PlaysAs && *f == from).find_map(|((_, _, to), _)| match to {
+            Node::Character(m) => Some(m.as_str()),
             _ => None,
         })
     }

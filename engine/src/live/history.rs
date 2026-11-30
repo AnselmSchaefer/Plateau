@@ -25,6 +25,14 @@ pub enum WorldAction {
     /// An element fitted again to the opening it fills, once a change reached it (phase I): as it
     /// was, and as it was made for the opening as it is now (new params, where the new site is).
     Refit { before: PlacedElement, after: PlacedElement },
+    /// A player adopted a character module (phase L): previous character (if any), new character,
+    /// and previous body height so undo restores `Body` cleanly.
+    Become {
+        player: String,
+        before: Option<super::ActiveCharacter>,
+        after: super::ActiveCharacter,
+        before_size: f32,
+    },
     /// Several changes one action made (a cut, then what came apart and fell), in order.
     Many(Vec<WorldAction>),
 }

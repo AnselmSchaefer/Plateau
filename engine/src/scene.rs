@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use crate::compose::PlacementTransform;
+use crate::mesh_sdf::MeshSdf;
 use crate::{Answer, Command, Description, ElementBounds, Instance, Light, Material, MeshData, Region, Result, Scene};
 
 /// Owner namespace reserved for the base area's own `Scene` (tile 0). Placed elements use `1..AREA_OWNER_BASE`.
@@ -192,13 +193,21 @@ pub struct LiveInstance {
     pub world_hi: [f32; 3],
     /// Conservative minimum uniform scale for transforming local distances to world space.
     pub min_scale: f32,
+    /// Where it is drawn, if not where it is (`instance`): a solid's motion only shown, within its
+    /// band about where it rests (bobbing, rocking; `WORLD_PLAN.md`, phase P). Never collided with.
+    pub shown: Option<Instance>,
 }
 
 impl LiveInstance {
     fn new(owner: u32, instance: Instance, bounds: &MeshBounds) -> LiveInstance {
-        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0 };
+        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0, shown: None };
         live.recompute_aabb(bounds);
         live
+    }
+
+    /// Where it is drawn: where it is shown, else where it is.
+    pub fn drawn(&self) -> &Instance {
+        self.shown.as_ref().unwrap_or(&self.instance)
     }
 
     fn recompute_aabb(&mut self, bounds: &MeshBounds) {
@@ -237,6 +246,21 @@ pub struct SceneWorld {
     pub dynamic: HashMap<(u32, u32), LiveInstance>,
     /// Active point lights, keyed by `(owner, local_id)`.
     pub lights: HashMap<(u32, u32), Light>,
+    /// Whether a script's `SetTransform` of a solid instance is asked of the world rather than
+    /// made (`Applied::asked`): the live world sweeps it and decides (`WORLD_PLAN.md`, phase P).
+    /// Off for a scene world of its own (a fit's rig), where a script moves what it likes.
+    pub defer_solid_moves: bool,
+    /// The exact solids of the areas' solid meshes, by `(owner, mesh)`, in each mesh's own frame:
+    /// what a move, a fall or a contact meets of an area's objects (signed, unlike `bounds`).
+    area_sdfs: HashMap<(u32, u32), std::sync::Arc<MeshSdf>>,
+}
+
+/// One solid instance of an area's own scene, where it is: static (`id == 0`) or dynamic.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaSolid {
+    pub owner: u32,
+    pub id: u32,
+    pub instance: Instance,
 }
 
 /// Side effects from applying a batch of runtime WASM `Command`s that the player/renderer should act on.
@@ -246,6 +270,9 @@ pub struct Applied {
     pub said: Option<String>,
     pub dirty_instances: Vec<(u32, u32)>,
     pub dirty_lights: Vec<(u32, u32)>,
+    /// Solid instances a script asked to move, and where (world space), when moves are the
+    /// world's (`SceneWorld::defer_solid_moves`): solid where it is and asked to stay solid.
+    pub asked: Vec<((u32, u32), Instance)>,
 }
 
 impl SceneWorld {
@@ -298,6 +325,22 @@ impl SceneWorld {
             };
             if l.id > 0 && l.intensity > 0.0 {
                 self.lights.insert((owner, l.id), l);
+            }
+        }
+        if is_area_owner(owner) {
+            let mut solid_meshes: Vec<u32> = scene.instances.iter().filter(|i| i.solid).map(|i| i.mesh).collect();
+            solid_meshes.sort_unstable();
+            solid_meshes.dedup();
+            for m in solid_meshes {
+                let Some(mesh) = scene.meshes.get(m as usize) else { continue };
+                let one = Scene {
+                    meshes: vec![mesh.clone()],
+                    instances: vec![Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: true }],
+                    lights: Vec::new(),
+                };
+                if let Some(sdf) = MeshSdf::from_solid_scene(&one) {
+                    self.area_sdfs.insert((owner, m), std::sync::Arc::new(sdf));
+                }
             }
         }
         self.bounds.insert(owner, bounds);
@@ -382,6 +425,7 @@ impl SceneWorld {
             if inst.id > 0 {
                 if let Some(existing) = self.dynamic.get_mut(&(owner, inst.id)) {
                     existing.instance = inst;
+                    existing.shown = None;
                     existing.recompute_aabb(b);
                 } else {
                     self.dynamic.insert((owner, inst.id), live);
@@ -411,8 +455,104 @@ impl SceneWorld {
         true
     }
 
+
+    /// The areas' own solid instances (static, then dynamic and visible) whose world bounds meet
+    /// `lo..hi`, but `except` (by `(owner, id)`), in an order every machine walks alike.
+    pub fn area_solids_overlapping(&self, lo: [f32; 3], hi: [f32; 3], except: &[(u32, u32)]) -> Vec<AreaSolid> {
+        let overlaps = |l: &LiveInstance| (0..3).all(|i| l.world_hi[i] >= lo[i] && l.world_lo[i] <= hi[i]);
+        let mut owners: Vec<u32> = self.solid_static.keys().copied().filter(|&o| is_area_owner(o)).collect();
+        owners.sort_unstable();
+        let mut out = Vec::new();
+        for owner in owners {
+            for l in &self.solid_static[&owner] {
+                if overlaps(l) {
+                    out.push(AreaSolid { owner, id: 0, instance: l.instance });
+                }
+            }
+        }
+        let mut dynamic: Vec<(&(u32, u32), &LiveInstance)> =
+            self.dynamic.iter().filter(|((o, _), l)| is_area_owner(*o) && l.visible && l.instance.solid && overlaps(l)).collect();
+        dynamic.sort_by_key(|(k, _)| **k);
+        for (&(owner, id), l) in dynamic {
+            if !except.contains(&(owner, id)) {
+                out.push(AreaSolid { owner, id, instance: l.instance });
+            }
+        }
+        out
+    }
+
+    /// The exact solid of an area's mesh `mesh` (of `owner`), in the mesh's own frame.
+    pub fn area_sdf(&self, owner: u32, mesh: u32) -> Option<&std::sync::Arc<MeshSdf>> {
+        self.area_sdfs.get(&(owner, mesh))
+    }
+
+    /// Signed distance from `p` to the area's solid `s`, if nearer than `far` (or inside it).
+    pub fn area_solid_distance(&self, s: &AreaSolid, p: [f32; 3], far: f32) -> Option<f32> {
+        let sdf = self.area_sdfs.get(&(s.owner, s.instance.mesh))?;
+        let ms = s.instance.scale.iter().fold(f32::INFINITY, |m, c| m.min(c.abs())).max(1e-5);
+        let local = instance_world_to_local(p, &s.instance);
+        sdf.sample(local, far / ms).map(|a| a.distance * ms)
+    }
+
+    /// The triangles of the mesh `mesh` of `owner`, in its own frame.
+    pub fn mesh_triangles(&self, owner: u32, mesh: u32) -> Vec<[[f32; 3]; 3]> {
+        self.bounds.get(&owner).and_then(|v| v.get(mesh as usize)).map_or_else(Vec::new, |b| b.tris.iter().map(|&(a, b, c, _)| [a, b, c]).collect())
+    }
+
+    /// The area's dynamic solid instance directly under a body `size` tall standing at `feet`, if
+    /// any (the pond's raft): what it rides.
+    pub fn standing_on_area_object(&self, feet: [f64; 3], size: f32) -> Option<(u32, u32)> {
+        let lift = (0.18 * size).max(0.005);
+        let reach = (0.45 * size).max(0.025);
+        let origin = [feet[0] as f32, feet[1] as f32 + lift, feet[2] as f32];
+        let dir = [0.0, -1.0, 0.0];
+        let mut best: Option<(f32, (u32, u32))> = None;
+        let mut keys: Vec<&(u32, u32)> = self.dynamic.keys().filter(|(o, _)| is_area_owner(*o)).collect();
+        keys.sort_unstable();
+        for key in keys {
+            let live = &self.dynamic[key];
+            if !live.visible || !live.instance.solid || ray_aabb(origin, dir, live.world_lo, live.world_hi, reach).is_none() {
+                continue;
+            }
+            let Some(b) = self.bounds.get(&key.0).and_then(|v| v.get(live.instance.mesh as usize)) else { continue };
+            let ro = world_to_local(origin, &live.instance);
+            let rd = world_dir_to_local(dir, &live.instance);
+            for &(ta, tb, tc, _) in &b.tris {
+                // The same `t` in either frame: the frames are affine.
+                if let Some(world_t) = ray_triangle(ro, rd, ta, tb, tc, reach)
+                    && best.is_none_or(|(bt, _)| world_t < bt)
+                {
+                    best = Some((world_t, *key));
+                }
+            }
+        }
+        best.map(|(_, k)| k)
+    }
+
+    /// Shows the dynamic instance `key` at `shown` (drawn only; where it is does not change).
+    pub fn show_at(&mut self, key: (u32, u32), shown: Option<Instance>) -> bool {
+        match self.dynamic.get_mut(&key) {
+            Some(live) => {
+                live.shown = shown;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Puts the dynamic instance `key` at `inst` (where it is: collided with), shown there.
+    pub fn place_dynamic(&mut self, key: (u32, u32), inst: Instance) -> bool {
+        let Some(b) = self.bounds.get(&key.0).and_then(|v| v.get(inst.mesh as usize)) else { return false };
+        let Some(live) = self.dynamic.get_mut(&key) else { return false };
+        live.instance = inst;
+        live.shown = None;
+        live.recompute_aabb(b);
+        true
+    }
+
     /// Removes every mesh, static/dynamic instance, and light owned by `owner`.
     pub fn remove_layer(&mut self, owner: u32) {
+        self.area_sdfs.retain(|&(o, _), _| o != owner);
         self.bounds.remove(&owner);
         self.solid_static.remove(&owner);
         self.placed_static.remove(&owner);
@@ -440,7 +580,19 @@ impl SceneWorld {
                         continue;
                     }
                     let key = (owner, inst.id);
+                    if self.defer_solid_moves
+                        && inst.solid
+                        && let Some(live) = self.dynamic.get(&key)
+                        && live.instance.solid
+                        && live.visible
+                    {
+                        let mesh = if self.bounds.get(&owner).is_some_and(|v| (inst.mesh as usize) < v.len()) { inst.mesh } else { live.instance.mesh };
+                        applied.asked.retain(|(k, _)| *k != key);
+                        applied.asked.push((key, Instance { mesh, ..inst }));
+                        continue;
+                    }
                     if let Some(live) = self.dynamic.get_mut(&key) {
+                        live.shown = None;
                         let owner_bounds = self.bounds.get(&owner);
                         let mesh_len = owner_bounds.map_or(0, Vec::len);
                         let mesh_idx = if (inst.mesh as usize) < mesh_len { inst.mesh } else { live.instance.mesh };
@@ -722,6 +874,10 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         self.region.element_bounds()
     }
+
+    fn scatter(&mut self) -> Result<Vec<crate::Scatter>> {
+        self.region.scatter()
+    }
 }
 
 fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
@@ -734,6 +890,18 @@ fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
         v[1] + qw * ty + (qz * tx - qx * tz),
         v[2] + qw * tz + (qx * ty - qy * tx),
     ]
+}
+
+/// `p` (world) in the frame of the instance `inst`'s mesh.
+pub fn instance_world_to_local(p: [f32; 3], inst: &Instance) -> [f32; 3] {
+    world_to_local(p, inst)
+}
+
+/// `p`, in the frame of the instance `inst`'s mesh, in the world.
+pub fn instance_local_to_world(p: [f32; 3], inst: &Instance) -> [f32; 3] {
+    let s = [p[0] * inst.scale[0], p[1] * inst.scale[1], p[2] * inst.scale[2]];
+    let r = quat_rotate(inst.rot, s);
+    [r[0] + inst.pos[0], r[1] + inst.pos[1], r[2] + inst.pos[2]]
 }
 
 fn world_to_local(p: [f32; 3], inst: &Instance) -> [f32; 3] {

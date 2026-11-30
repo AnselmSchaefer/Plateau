@@ -93,6 +93,13 @@ pub(super) struct Pending {
     pub pushed: BTreeMap<u32, ([f32; 2], Option<[f32; 3]>)>,
 }
 
+impl Pending {
+    /// Whether anything was noted.
+    pub fn any(&self) -> bool {
+        !(self.reshaped.is_empty() && self.mend.is_empty() && self.unsteady.is_empty() && self.roots.is_empty() && self.pushed.is_empty())
+    }
+}
+
 /// What `settle_support` did.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Settled {
@@ -216,6 +223,21 @@ impl World {
         Some((local.iter().map(|&p| tf.local_to_world_point(p)).collect(), radii))
     }
 
+    /// The element `id`'s solid as points in its own frame, unscaled: the balls on its carved surface
+    /// (`Cells::body`) if it is made into cells, else its solid meshes' points.
+    pub(super) fn body_points(&mut self, id: u32) -> Option<(Vec<[f32; 3]>, Vec<f32>)> {
+        if self.find(id)?.is_promoted()
+            && let Some(c) = self.cells_of(id)
+            && !c.solid.is_empty()
+        {
+            return Some(c.body());
+        }
+        let scene = self.runtime.local_scene_of(id)?.clone();
+        let pts = solid_points(&scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
+        let n = pts.len();
+        (n > 0).then(|| (pts, vec![0.0; n]))
+    }
+
     /// The elements held up by what reaches the ground: SDF landforms, rooted, afloat or carried
     /// ones, and every loose one resting on or attached to the terrain or one of these.
     pub fn grounded(&self) -> BTreeSet<u32> {
@@ -236,7 +258,8 @@ impl World {
             for &id in &loose {
                 if !grounded.contains(&id)
                     && holds.iter().any(|(f, to)| *f == id && match to {
-                        Node::Terrain => true,
+                        // An area's object is held up by its area, as the terrain is.
+                        Node::Terrain | Node::Object(..) => true,
                         Node::Element(x) => grounded.contains(x),
                         _ => false,
                     })
@@ -455,6 +478,14 @@ impl World {
                     pts.iter().map(|&p| self.scene.distance_to_solids_of(*x, p, far).unwrap_or(far)).collect()
                 }
             }
+            Node::Object(o, i) => {
+                let lo = pts.iter().fold([f32::INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].min(p[a] - far)));
+                let hi = pts.iter().fold([f32::NEG_INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].max(p[a] + far)));
+                match self.scene.area_solids_overlapping(lo, hi, &[]).into_iter().find(|s| (s.owner, s.id) == (*o, *i)) {
+                    Some(s) => pts.iter().map(|&p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect(),
+                    None => vec![far; pts.len()],
+                }
+            }
             _ => vec![far; pts.len()],
         }
     }
@@ -494,6 +525,15 @@ impl World {
             for (i, p) in pts.iter().enumerate() {
                 if let Some(x) = self.scene.distance_to_solids_of(other, *p, meshes[i]) {
                     meshes[i] = meshes[i].min(x);
+                }
+            }
+        }
+        // The areas' own solids (the pond's raft, a stone of its scene), signed, as fields are.
+        for s in self.scene.area_solids_overlapping(qlo, qhi, &[]) {
+            for (i, p) in pts.iter().enumerate() {
+                let limit = if field[i] > 0.0 { field[i] } else { far };
+                if let Some(d) = self.scene.area_solid_distance(&s, *p, limit) {
+                    field[i] = field[i].min(d);
                 }
             }
         }
@@ -1172,7 +1212,9 @@ impl World {
         let mut out = tf;
         for _ in 0..4 {
             let pts: Vec<[f32; 3]> = local.iter().map(|&p| out.local_to_world_point(p)).collect();
-            let (field, _) = self.obstacle_distances(id, &pts, size, span + 4.0 * stop);
+            // Signed: the fields, every placed element's exact solid and the areas' objects (a
+            // scene element's meshes alone say how far, not whether it is in them).
+            let (field, _) = self.solid_distances(&pts, size, span + 4.0 * stop, &super::moves::Except::one(id), None);
             let into = field.iter().zip(&radii).map(|(d, r)| r - d).fold(0.0f32, f32::max);
             if into <= stop || out.pos[1] - tf.pos[1] > 2.0 * span {
                 break;

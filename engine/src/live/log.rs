@@ -127,6 +127,7 @@ pub fn replay(world: &mut World, log: &[Logged]) -> Result<()> {
         body.feet = line.player.feet;
         body.size = line.player.size;
         body.yaw = line.player.yaw;
+        world.sync_body_profile(&line.player.id, &mut body);
         let outcome = world.apply(Actor { id: &line.player.id, body: &mut body }, line.action.clone());
         if outcome != line.outcome {
             bail!("replaying action {} ({}): came out {:?}, logged {:?}", line.seq, line.action.name(), outcome, line.outcome);

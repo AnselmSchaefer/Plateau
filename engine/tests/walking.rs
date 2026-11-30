@@ -1,8 +1,7 @@
-//! Walking the walled garden at three sizes (POC_PLAN.md, step 2): a body as tall as its size,
+//! Walking the walled garden at two sizes (POC_PLAN.md, step 2): a body as tall as its size,
 //! colliding with the garden asked at that size. Each size finds its own garden: a person comes in
-//! at the gate and is stopped by the wall; a giant steps over it and sits on the bench, whose seat a
-//! person cannot reach; the tiny go in at the crack to the cave, which a person cannot; the tiny
-//! stand on the pond while a person wades to its floor; a giant sinks into the mud.
+//! at the gate and is stopped by the wall; the tiny go in at the crack to the cave, which a person
+//! cannot; the tiny stand on the pond while a person wades to its floor and sinks into the mud.
 
 mod played;
 
@@ -13,7 +12,6 @@ use plateau_engine::{Material, Region, START, SIZES};
 const SEED: u64 = 7;
 const TINY: f32 = SIZES[0].1;
 const PERSON: f32 = SIZES[1].1;
-const GIANT: f32 = SIZES[2].1;
 /// Steps of the engine's physics, a second.
 const HZ: f32 = 120.0;
 
@@ -87,15 +85,6 @@ fn a_person_walks_in_at_the_gate_and_is_stopped_by_the_wall() {
     assert!((body.feet[0] - 20.0).abs() < 0.5, "a person slid along the wall to x = {}", body.feet[0]);
 }
 
-#[test]
-fn a_giant_steps_over_the_wall() {
-    let mut garden = garden();
-    let mut body = place(&mut garden, [20.0, 62.0], GIANT, NORTH);
-    walk(&mut garden, &mut body, FORWARD, 2.0);
-    assert!(body.feet[2] < 50.0, "a giant got only to z = {}", body.feet[2]);
-    assert!(body.feet[1] < 1.0, "a giant is on top of something, at {}", body.feet[1]);
-}
-
 /// The cave behind the crack, and the ground's height there.
 fn cave(garden: &mut Native) -> [f64; 3] {
     let place = garden.describe().unwrap().places.into_iter().find(|p| p.name.contains("cave")).unwrap();
@@ -120,7 +109,7 @@ fn the_tiny_go_in_at_the_crack_to_the_cave_and_a_person_cannot() {
 }
 
 #[test]
-fn the_tiny_in_the_cave_cannot_grow_and_a_person_under_the_bench_cannot_grow_to_a_giant() {
+fn the_tiny_in_the_cave_cannot_grow_and_grow_in_the_open() {
     let mut garden = garden();
     let cave = cave(&mut garden);
     let mut tiny = place(&mut garden, [cave[0], cave[2]], TINY, EAST);
@@ -128,31 +117,16 @@ fn the_tiny_in_the_cave_cannot_grow_and_a_person_under_the_bench_cannot_grow_to_
     walk(&mut garden, &mut tiny, Intent::default(), 1.5);
     // The cave is 24 cm high: they grow until their head is at its roof.
     assert!(tiny.blocked && tiny.size < 0.27, "the tiny grew to {} m in the cave", tiny.size);
-    // Under the bench's seat (its underside 3.6 m up).
-    let mut person = place(&mut garden, [40.0, 17.5], PERSON, NORTH);
-    person.grow_to(GIANT);
-    walk(&mut garden, &mut person, Intent::default(), 1.5);
-    assert!(person.blocked && person.size < 4.5, "a person grew to {} m under the bench", person.size);
-    // In the open, they grow.
-    let mut person = place(&mut garden, START, PERSON, NORTH);
-    person.grow_to(GIANT);
-    walk(&mut garden, &mut person, Intent::default(), 1.5);
-    assert!(!person.blocked && person.size == GIANT, "a person in the open grew to {} m", person.size);
+    // In the open, they grow to a person.
+    let mut tiny = Body::standing(&mut garden, [START[0], 5.0, START[1]], TINY).unwrap();
+    tiny.grow_to(PERSON);
+    walk(&mut garden, &mut tiny, Intent::default(), 1.5);
+    assert!(!tiny.blocked && tiny.size == PERSON, "a tiny in the open grew to {} m", tiny.size);
 }
 
 #[test]
-fn a_giant_sits_on_the_bench_and_a_person_cannot() {
+fn a_person_cannot_sit_on_the_high_bench() {
     let mut garden = garden();
-    // In front of the bench (its seat 4.5 m up, from z = 16 to 20, the backrest to the north).
-    let mut giant = place(&mut garden, [40.0, 23.5], GIANT, NORTH);
-    assert!(giant.sit(&mut garden).unwrap(), "a giant found no seat at the bench");
-    let seat = giant.seat.unwrap();
-    assert!((seat.at[1] - 4.5).abs() < 0.3, "a giant sat at {}", seat.at[1]);
-    assert!((15.9..20.1).contains(&seat.at[2]), "a giant sat at z = {}", seat.at[2]);
-    // Sitting, the giant's eyes are above the seat; walking on, it stands where it was.
-    assert!(giant.eye()[1] > 4.5 + 8.0);
-    walk(&mut garden, &mut giant, FORWARD, 0.1);
-    assert!(giant.seat.is_none() && giant.feet[2] > 22.0);
     let mut person = place(&mut garden, [40.0, 21.0], PERSON, NORTH);
     assert!(!person.sit(&mut garden).unwrap(), "a person sat at {:?}", person.seat);
 }
@@ -187,26 +161,15 @@ fn the_tiny_stand_on_the_pond_and_a_person_wades_to_its_floor() {
 }
 
 #[test]
-fn a_giant_sinks_into_the_mud() {
-    let mut garden = garden();
-    let at = {
-        let tiny = open_water(&mut garden);
-        [tiny.feet[0], tiny.feet[2]]
-    };
-    let person = place(&mut garden, at, PERSON, NORTH);
-    let giant = place(&mut garden, at, GIANT, NORTH);
-    assert_eq!(giant.on, Some(Material::Mud));
-    let deeper = person.feet[1] - giant.feet[1];
-    let expected = (sinks(Material::Mud, GIANT) - sinks(Material::Mud, PERSON)) as f64;
-    assert!(expected > 0.9 && (deeper - expected).abs() < 0.1, "a giant stands {deeper} m deeper in the mud than a person, not {expected}");
-    // On the lawn, a giant sinks a little; on stone (the wall's top), not at all.
-    assert!(sinks(Material::Grass, GIANT) < 0.3 && sinks(Material::Stone, GIANT) == 0.0 && sinks(Material::Mud, TINY) == 0.0);
+fn a_person_sinks_into_mud_more_than_the_tiny() {
+    assert!(sinks(Material::Mud, PERSON) > 0.04 && sinks(Material::Stone, PERSON) == 0.0 && sinks(Material::Mud, TINY) == 0.0);
+    assert!(sinks(Material::Grass, PERSON) > 0.0 && sinks(Material::Grass, PERSON) < sinks(Material::Mud, PERSON));
 }
 
 #[test]
 fn a_body_jumps_its_proportion_and_lands() {
     let mut garden = garden();
-    for size in [TINY, PERSON, GIANT] {
+    for size in [TINY, PERSON] {
         let mut body = place(&mut garden, [30.0, 30.0], size, NORTH);
         let ground = body.feet[1];
         body.step(&mut garden, Intent { jump: true, ..Intent::default() }, 1.0 / HZ).unwrap();

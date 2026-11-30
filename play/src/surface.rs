@@ -50,6 +50,9 @@ impl Materials {
             perceptual_roughness: 0.92,
             reflectance: 0.3,
             cull_mode: None,
+            // Lit from whichever side is seen: a scattered blade of grass is one face thick
+            // (`plateau_engine::scatter`), and its back was drawn dark.
+            double_sided: true,
             ..default()
         };
         let mut make = |threshold: f32, mode: f32| {

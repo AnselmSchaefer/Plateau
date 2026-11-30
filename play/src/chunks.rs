@@ -19,6 +19,7 @@ use plateau_engine::compose::{Composed, ComposedLog};
 use plateau_engine::live::Invalidation;
 use plateau_engine::spent::Spent;
 use plateau_engine::picture::colour;
+use plateau_engine::scatter::{Kind, Placed, Scatters};
 use plateau_engine::{Wasm, rings};
 
 use crate::surface::{FADE_SECONDS, Materials, SurfaceMaterial, properties};
@@ -43,7 +44,8 @@ struct Jobs {
     todo: Vec<Key>,
     making: HashMap<Key, u64>,
     composed: Arc<ComposedLog>,
-    /// The finest level of the viewer the chunks are shaded for (`chunk::make_for`).
+    /// The finest level of the viewer the chunks are shaded and scattered for
+    /// (`chunk::make_scattered`).
     shade: i32,
     stop: bool,
 }
@@ -106,7 +108,7 @@ pub struct Chunks {
 }
 
 impl Chunks {
-    pub fn new(atlas: Arc<CompiledAtlas>, composed: Arc<ComposedLog>, materials: Materials) -> Chunks {
+    pub fn new(atlas: Arc<CompiledAtlas>, composed: Arc<ComposedLog>, materials: Materials, scatters: Arc<Scatters>) -> Chunks {
         let queue = Arc::new(Queue {
             jobs: Mutex::new(Jobs { todo: Vec::new(), making: HashMap::new(), composed: drawn(&composed), shade: rings::COARSEST, stop: false }),
             more: Condvar::new(),
@@ -114,8 +116,8 @@ impl Chunks {
         let (tell, done) = channel();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(1);
         for k in 0..threads {
-            let (queue, tell, atlas) = (queue.clone(), tell.clone(), atlas.clone());
-            std::thread::Builder::new().name(format!("chunks {k}")).spawn(move || work(&queue, &tell, &atlas)).expect("a thread to make chunks");
+            let (queue, tell, atlas, scatters) = (queue.clone(), tell.clone(), atlas.clone(), scatters.clone());
+            std::thread::Builder::new().name(format!("chunks {k}")).spawn(move || work(&queue, &tell, &atlas, &scatters)).expect("a thread to make chunks");
         }
         let tiles = atlas.tile_coords();
         Chunks {
@@ -526,7 +528,7 @@ fn lower_priority() {
     }
 }
 
-fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas) {
+fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Scatters) {
     lower_priority();
     let mut composed: Option<Composed<Atlas<Wasm>, Arc<ComposedLog>>> = None;
     loop {
@@ -556,7 +558,18 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas) {
             }
             None => atlas.instantiate().map(|a| composed.insert(Composed::new(a, log))),
         }
-        .and_then(|c| chunk::make_for(c, key, shade));
+        .and_then(|c| {
+            let log = c.log.clone();
+            chunk::make_scattered(c, key, shade, scatters, Some(&log))
+        })
+        .map(|mut made| {
+            // What is scattered is drawn with the chunk, in its mesh (`to_bevy`), so it fades in
+            // and out with it.
+            if let Some(mesh) = made.mesh.as_mut() {
+                scatter_into(mesh, &std::mem::take(&mut made.scattered), &made.scatter_kinds);
+            }
+            made
+        });
         if made.is_err() {
             composed = None;
         }
@@ -570,6 +583,32 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas) {
 /// (`plateau_engine::carved`), so a sculpted tree looks as it did before it was sculpted.
 fn drawn(composed: &Arc<ComposedLog>) -> Arc<ComposedLog> {
     if composed.sdf_elements.iter().any(|e| e.placed.is_promoted()) { Arc::new(composed.without_promoted()) } else { composed.clone() }
+}
+
+/// What is scattered on a chunk (`plateau_engine::scatter`), added to its mesh: each kind's mesh
+/// moved, turned and sized as it was placed, of its own materials, shaded as the ground under it
+/// is open to the sky.
+fn scatter_into(mesh: &mut chunk::Mesh, placed: &[Placed], kinds: &[Kind]) {
+    let rotate = |q: [f32; 4], v: [f32; 3]| -> [f32; 3] {
+        let [x, y, z, w] = q;
+        let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
+        [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])]
+    };
+    for p in placed {
+        let Some(kind) = kinds.get(p.kind as usize) else { continue };
+        let m = &kind.scatter.mesh;
+        let base = mesh.positions.len() as u32;
+        for v in &m.vertices {
+            let r = rotate(p.rot, v.pos.map(|c| c * p.scale));
+            mesh.positions.push([p.pos[0] + r[0], p.pos[1] + r[1], p.pos[2] + r[2]]);
+            mesh.normals.push(rotate(p.rot, v.normal));
+            mesh.materials.push(v.material);
+            // The tint, as the scene's props are drawn, and the ground's openness.
+            let t = v.tint.map(|c| c as f32 / 255.0);
+            mesh.open.push(p.open * (t[0] + t[1] + t[2]) / 3.0);
+        }
+        mesh.indices.extend(m.indices.iter().map(|&i| base + i));
+    }
 }
 
 fn to_bevy(mesh: chunk::Mesh, voxel: f32) -> Mesh {

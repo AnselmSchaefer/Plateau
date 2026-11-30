@@ -5,20 +5,26 @@
 use wit_bindgen_core::wit_parser::Resolve;
 use wit_bindgen_core::{Files, WorldGenerator};
 
-#[test]
-fn the_bindings_carried_are_made_again_the_same_from_the_wit() {
+fn check_wit(wit_dir: &str, world_name: &str, out_file: &str) {
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut resolve = Resolve::default();
-    let (package, _) = resolve.push_dir(here.join("wit")).unwrap();
-    let world = resolve.select_world(&[package], Some("region")).unwrap();
+    let (package, _) = resolve.push_dir(here.join(wit_dir)).unwrap();
+    let world = resolve.select_world(&[package], Some(world_name)).unwrap();
     let opts = wit_bindgen_rust::Opts { format: true, runtime_path: Some("crate::rt".into()), pub_export_macro: true, ..Default::default() };
     let mut files = Files::default();
     opts.build().generate(&mut resolve, world, &mut files).unwrap();
-    let (_, made) = files.iter().find(|(name, _)| *name == "region.rs").expect("region.rs made");
-    let path = here.join("src/bindings.rs");
+    let expected_name = format!("{world_name}.rs");
+    let (_, made) = files.iter().find(|(name, _)| *name == expected_name).expect("world bindings made");
+    let path = here.join(out_file);
     if std::env::var_os("PLATEAU_BLESS").is_some() {
         std::fs::write(&path, made).unwrap();
     }
     let carried = std::fs::read(&path).unwrap_or_default();
-    assert!(made == carried.as_slice(), "src/bindings.rs is not what wit/region.wit makes: make it again (see this file)");
+    assert!(made == carried.as_slice(), "{out_file} is not what {wit_dir} makes: make it again (see this file)");
+}
+
+#[test]
+fn the_bindings_carried_are_made_again_the_same_from_the_wit() {
+    check_wit("wit", "region", "src/bindings.rs");
+    check_wit("wit-character", "character", "src/character_bindings.rs");
 }

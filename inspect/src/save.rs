@@ -39,7 +39,7 @@ pub struct Save {
 }
 
 /// A node as the inspector names it everywhere: `element:3`, `terrain`, `player:name`, `edit:2`,
-/// `water:1`, from a save's token.
+/// `water:1`, `object:0:100` (an area's object), from a save's token.
 pub fn node_of_token(token: &str) -> String {
     if token == "terrain" {
         "terrain".into()
@@ -47,6 +47,10 @@ pub fn node_of_token(token: &str) -> String {
         format!("player:{p}")
     } else if token.starts_with("edit:") || token.starts_with("water:") {
         token.into()
+    } else if let Some(o) = token.strip_prefix("obj:") {
+        format!("object:{o}")
+    } else if let Some(c) = token.strip_prefix("char:") {
+        format!("character:{c}")
     } else {
         format!("element:{token}")
     }
@@ -58,7 +62,11 @@ pub fn node_of_json(v: &serde_json::Value) -> String {
         serde_json::Value::String(s) => s.to_lowercase(),
         serde_json::Value::Object(m) => match m.iter().next() {
             Some((k, v)) => {
-                let value = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+                // An area's object is `[owner, id]`: `object:0:100`, as a save's `obj:0:100`.
+                let value = match v {
+                    serde_json::Value::Array(a) => a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(":"),
+                    v => v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()),
+                };
                 format!("{}:{value}", k.to_lowercase())
             }
             None => "?".into(),
@@ -145,7 +153,7 @@ mod tests {
 
     #[test]
     fn nodes_are_named_alike_from_a_save_and_from_a_log() {
-        for (token, json) in [("3", r#"{"Element":3}"#), ("terrain", r#""Terrain""#), ("@local", r#"{"Player":"local"}"#), ("edit:2", r#"{"Edit":2}"#), ("water:1", r#"{"Water":1}"#)] {
+        for (token, json) in [("3", r#"{"Element":3}"#), ("terrain", r#""Terrain""#), ("@local", r#"{"Player":"local"}"#), ("edit:2", r#"{"Edit":2}"#), ("water:1", r#"{"Water":1}"#), ("obj:0:100", r#"{"Object":[0,100]}"#)] {
             assert_eq!(node_of_token(token), node_of_json(&serde_json::from_str(json).unwrap()));
         }
     }

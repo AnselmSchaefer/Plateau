@@ -1,5 +1,5 @@
 //! Flags over the places for the tiny, to find them by: what is meant for the tiny is too small to
-//! see from any distance, while a giant's place (a seat 4.5 m up) is plain to see. A flag is a pole
+//! see from any distance. A flag is a pole
 //! with a pennant in the tiny's colour (orange, as on the reach maps), standing on whatever is
 //! highest above the place. So the cave inside the garden's wall has its flag on the wall's top,
 //! straight over the crack, seen from across the garden.

@@ -2,7 +2,7 @@
 //!
 //! Lets players and Claude compose standalone sandboxed `.wasm` elements (trees, bridges,
 //! lanterns, carvable hills/arches, contraptions) onto any existing area at any scale
-//! (`tiny`, `person`, `giant`) without recompiling the base area:
+//! (`tiny` to `person`) without recompiling the base area:
 //!
 //! - **Same strict Wasmtime sandbox**: every element uses `plateau:region@0.2.0` or `0.1.0`
 //!   (`check::check`, fuel & memory caps, zero host capabilities beyond `seed()` and the pure data
@@ -39,10 +39,10 @@ use crate::{Answer, Command, Compiled, Description, ElementBounds, Instance, LAR
 pub const MAX_CLIPS: usize = 16;
 
 /// Maximum `viewer_size / placed.scale` ratio at which a lazily promoted `Scene` `MeshSdf` is
-/// rendered in Surface Nets SDF chunks. Above this ratio (e.g., a 17 m giant viewing a 1x-scale
-/// carved oak trunk whose diameter is smaller than a 0.5–1.0 m giant voxel), coarse SDF chunks
+/// rendered in Surface Nets SDF chunks. Above this ratio (e.g., a person viewing a tiny-scale
+/// carved oak trunk whose diameter is smaller than a 6 cm person voxel), coarse SDF chunks
 /// skip the sub-voxel `MeshSdf` while the element's crisp procedural `Scene` mesh takes over as a
-/// macro-scale proxy — preventing thin trunks/planks from disintegrating at giant LOD.
+/// macro-scale proxy — preventing thin trunks/planks from disintegrating at coarser LOD.
 pub const PROMOTED_SDF_MAX_SIZE_RATIO: f32 = 6.5;
 
 /// World placement transform of a standalone element: position, full 3D unit quaternion rotation,
@@ -328,6 +328,8 @@ pub struct CompiledElement {
     pub sdf_bounds: Option<ElementBounds>,
     /// Its scene given no params, to show before it is placed.
     pub preview_scene: Scene,
+    /// What it scatters over its own surface, a landform's (`Region::scatter`; phase Q).
+    pub scatter: Arc<Vec<crate::Scatter>>,
     /// Its bounds for each set of params asked (by their bits).
     bounds_by_params: std::sync::Mutex<HashMap<Vec<u32>, Option<ElementBounds>>>,
 }
@@ -345,7 +347,8 @@ impl CompiledElement {
         let desc = probe.describe()?;
         let sdf_bounds = probe.element_bounds()?;
         let preview_scene = probe.scene()?;
-        Ok(Arc::new(CompiledElement { module, name: desc.name, compiled, sdf_bounds, preview_scene, bounds_by_params: Default::default() }))
+        let scatter = Arc::new(probe.scatter()?);
+        Ok(Arc::new(CompiledElement { module, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, bounds_by_params: Default::default() }))
     }
 
     /// Its bounds in the SDF layer for a placement given `params`: an element with params may grow
@@ -551,6 +554,9 @@ pub struct SdfElementEntry {
     pub local_edits: Arc<EditLog>,
     /// True if `local_edits` contains at least one `Op::Add` (which can expand surface past `MeshSdf`).
     pub has_local_add: bool,
+    /// What it scatters over its surface (a landform's: `CompiledElement::scatter`), placed within
+    /// its bounds (`scatter::place`).
+    pub scatter: Arc<Vec<crate::Scatter>>,
 }
 
 impl SdfElementEntry {
@@ -567,7 +573,14 @@ impl SdfElementEntry {
             world_blend,
             local_edits: Arc::new(EditLog::new()),
             has_local_add: false,
+            scatter: Arc::new(Vec::new()),
         }
+    }
+
+    /// The same, scattering `scatter` over its surface.
+    pub fn with_scatter(mut self, scatter: Arc<Vec<crate::Scatter>>) -> SdfElementEntry {
+        self.scatter = scatter;
+        self
     }
 
     pub fn from_promoted_mesh(placed: PlacedElement, mesh_sdf: Arc<MeshSdf>) -> SdfElementEntry {
@@ -601,6 +614,7 @@ impl SdfElementEntry {
             world_blend: 0.0,
             local_edits,
             has_local_add,
+            scatter: Arc::new(Vec::new()),
         }
     }
 
@@ -784,7 +798,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
             match &entry.source {
                 SdfSource::PromotedMesh(mesh_sdf) => {
                     // Macro-LOD guard: when the chunk/viewer scale is far coarser than the promoted
-                    // element (e.g., giant 0.5–1.0 m voxels over a 1x-scale tree trunk), skip the
+                    // element (e.g., person voxels over a tiny-scale tree trunk), skip the
                     // sub-voxel `PromotedMesh` so thin trunks never disintegrate into floating shards;
                     // the crisp procedural `Scene` proxy renders & collides at macro scale instead.
                     if size > scale * PROMOTED_SDF_MAX_SIZE_RATIO {
@@ -902,6 +916,10 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         self.region.element_bounds()
+    }
+
+    fn scatter(&mut self) -> Result<Vec<crate::Scatter>> {
+        self.region.scatter()
     }
 }
 

@@ -115,9 +115,15 @@ fn lexical(p: &Path) -> PathBuf {
 }
 
 impl WorldSave {
-    /// The modules the save's tiles and placed elements name, each once, in order.
+    /// The modules the save's tiles, placed elements, and characters name, each once, in order.
     pub fn named_modules(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.tiles.iter().map(|t| t.module.clone()).chain(self.elements.iter().map(|e| e.module.clone())).collect();
+        let mut names: Vec<String> = self
+            .tiles
+            .iter()
+            .map(|t| t.module.clone())
+            .chain(self.elements.iter().map(|e| e.module.clone()))
+            .chain(self.characters.iter().map(|c| c.module.clone()))
+            .collect();
         names.sort();
         names.dedup();
         names
@@ -128,8 +134,9 @@ impl WorldSave {
         self.modules.iter().find(|m| m.path == module).map(|m| m.sha256.as_str())
     }
 
-    /// Makes the save stand on its own before it is written: every module its tiles and elements
-    /// name is renamed relative to `root` where it lies under it, and its bytes' hash recorded.
+    /// Makes the save stand on its own before it is written: every module its tiles, elements,
+    /// and characters name is renamed relative to `root` where it lies under it, and its bytes'
+    /// hash recorded.
     ///
     /// A module that cannot be read keeps the hash the save already had for it (loaded from an
     /// earlier save); one with neither is an error, naming it.
@@ -140,8 +147,21 @@ impl WorldSave {
         for e in &mut self.elements {
             e.module = relative_to_root(&e.module, root);
         }
-        let before: BTreeMap<String, String> =
+        for c in &mut self.characters {
+            c.module = relative_to_root(&c.module, root);
+        }
+        for r in &mut self.relations {
+            if let crate::graph::Node::Character(m) = &mut r.to {
+                *m = relative_to_root(m, root);
+            }
+        }
+        let mut before: BTreeMap<String, String> =
             self.modules.iter().map(|m| (relative_to_root(&m.path, root), m.sha256.clone())).collect();
+        for c in &self.characters {
+            if let Some(h) = &c.sha256 {
+                before.entry(c.module.clone()).or_insert_with(|| h.clone());
+            }
+        }
         let mut modules = Vec::new();
         for name in self.named_modules() {
             let sha256 = match locate(&name, root).and_then(|p| std::fs::read(&p).map_err(|e| format_err!("{}: {e}", p.display()))) {
@@ -152,6 +172,11 @@ impl WorldSave {
                 },
             };
             modules.push(SavedModule { path: name, sha256 });
+        }
+        for c in &mut self.characters {
+            if let Some(m) = modules.iter().find(|m| m.path == c.module) {
+                c.sha256 = Some(m.sha256.clone());
+            }
         }
         self.modules = modules;
         Ok(())

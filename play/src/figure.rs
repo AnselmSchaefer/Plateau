@@ -2,7 +2,7 @@
 //! falling, sitting and standing as the body does, and turning to face the way it goes.
 //!
 //! It is made once, a person's 1.7 m tall, and never scaled: the world is drawn scaled so the
-//! player is always that tall (`DRAWN_AS`), so the same figure is the tiny, a person and a giant.
+//! player is always that tall (`DRAWN_AS`), so the same figure works at every size.
 //! Its parts hang from joints (hips, chest, neck, shoulders, elbows, hips, knees), each turned every
 //! frame from the body's motion alone: how fast it goes across the ground in its own heights a
 //! second (walking at `WALK`, running at `RUN`), whether it is on the ground, whether it sits.

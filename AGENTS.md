@@ -9,10 +9,10 @@ Plateau is not just a read-only viewer for generated maps — players must be ab
 1. **Add elements to existing maps without recompiling the base map**
    - Support placing standalone elements (a tree, a hill, a bridge, a lantern, a contraption) onto an existing area as composable `.wasm` modules or SDF stamps, persisted in a save file alongside the base area + seed.
 2. **Sculpt & dig landforms at every scale**
-   - Players must be able to add landforms (e.g. a hill) and carve into them at their current size (e.g. a tiny person digging a 2 cm cave into a hill, or a giant carving a chasm).
+   - Players must be able to add landforms (e.g. a hill) and carve into them at their current size (e.g. a tiny person digging a 2 cm cave into a hill, or a person carving a tunnel).
    - Implement via a scale-stamped SDF edit overlay (`Edited<R>` wrapping `Region::sample`) with spatial indexing and targeted chunk invalidation, so rendering, physics (`Body::step`), and `reach` all see edits automatically.
 3. **Modify, cut, carry, and relocate physical objects**
-   - Players must be able to interact with and transform placed objects — e.g. **chop down a tree, carry it somewhere else, and place it down** as solid geometry (such as a bridge), with weight/carry behaviour aware of `player.size` (tiny, person, giant).
+   - Players must be able to interact with and transform placed objects — e.g. **chop down a tree, carry it somewhere else, and place it down** as solid geometry (such as a bridge), with weight/carry behaviour aware of `player.size` (tiny to person).
    - Design runtime `Command` verbs to stay small, orthogonal, and engine-clamped (building on `SetTransform`, `SetVisible`, `SetSolid`, `ApplyImpulse`, `SetLight`, `Say` — with future verbs like dynamic `SpawnInstance`/`DespawnInstance` and carry/drop attachment).
 
 ## 2. Hybrid Layer Ownership Rule

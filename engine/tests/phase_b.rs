@@ -2,7 +2,7 @@
 //! 1. Material physics table & material-aware Tool interactions (`Saw` vs `Pickaxe` vs `Shovel` vs `Hands`),
 //!    including mixed-material `SceneWorld::raycast_placed_surface_material` (TimberBridge wood deck vs stone abutment).
 //! 2. Archimedes buoyancy on real carried `.wasm` elements (`boat.wasm`, felled `tree.wasm`, `pillar.wasm`)
-//!    across empty, person-loaded, and giant-swamped weights.
+//!    across empty, person-loaded, and overloaded weights.
 //! 3. Navigating a floating `Wooden Rowboat` seamlessly from a base-area pond into a Phase A
 //!    dynamically expanded pond channel, stopping cleanly against solid shores.
 //! 4. Sandbox checks, watertight cutting, and `standing_on_placed` deck contact for the new carried elements.
@@ -124,7 +124,7 @@ fn tool_material_matrix_enforces_saw_vs_pickaxe_vs_shovel_on_real_elements() {
 }
 
 #[test]
-fn archimedes_buoyancy_floats_boat_and_felled_log_sinks_stone_and_swamps_under_giant() {
+fn archimedes_buoyancy_floats_boat_and_felled_log_sinks_stone_and_swamps_when_overloaded() {
     let boat = load_element("boat");
     let pillar = load_element("pillar");
     let tree = load_element("tree");
@@ -157,9 +157,10 @@ fn archimedes_buoyancy_floats_boat_and_felled_log_sinks_stone_and_swamps_under_g
         other => panic!("rowboat should easily carry one person, got {other:?}"),
     }
 
-    // 3. Giant (75,000 kg!) stepping onto a person-scale rowboat swamps it straight to the pond bed!
-    let giant_boat = compute_buoyancy(&boat_phys, pond_tf, &mut region, player_mass_kg(SIZES[2].1)).unwrap();
-    assert!(matches!(giant_boat, BuoyancyState::Sinking { .. }), "giant must swamp a person-scale boat, got {giant_boat:?}");
+    // 3. A person (75 kg) stepping onto a small (0.25x) rowboat swamps it straight to the pond bed!
+    let small_boat_phys = ObjectPhysics::compute(&boat.preview_scene, 0.25);
+    let swamped_boat = compute_buoyancy(&small_boat_phys, PlacementTransform::new([22.0, -0.30, 36.0], 0.0, 0.25), &mut region, player_mass_kg(SIZES[1].1)).unwrap();
+    assert!(matches!(swamped_boat, BuoyancyState::Sinking { .. }), "person must swamp a 0.25x boat, got {swamped_boat:?}");
 
     // 4. Felled horizontal oak log (solid Wood, 600 kg/m³ < 1000 kg/m³) floats ~60% submerged!
     let log_sc = clip_scene(&tree.preview_scene, &[ClipPlane::new([0.0, 1.0, 0.0], 0.6), ClipPlane::new([0.0, -1.0, 0.0], -3.6)]);

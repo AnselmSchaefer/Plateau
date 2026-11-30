@@ -1,17 +1,17 @@
 # Plateau: a concept
 
-An open world building game where tiny people, people and giants share one world, and where
+An open world building game where tiny people and people share one world, and where
 each area of it is a program Claude writes from a few words and a sketch, run in a sandbox. Some
-places can only be reached when you are tiny, some only when you are a giant, and many areas,
+places can only be reached when you are tiny, and many areas,
 made by many people, lie side by side and are built on together.
 
 Written 2026-11-21, from what was learned making Caprice's theme programs (see "What Plateau takes
-from Caprice" at the end).
+from Caprice" at the end). (The giant was dropped in phase L, 2026-11-29.)
 
 ## Why programs
 
-A world whose detail runs from a giant's view down to a tiny person's cannot be stored: at a
-thousand times the range, every square metre a giant crosses in a step holds a landscape for the
+A world whose detail runs from a person's view down to a tiny person's cannot be stored: at a
+hundred times the range, every square metre a person crosses in a step holds a landscape for the
 tiny. It can be *described*: by a program that makes, for whoever looks, the detail their size
 sees. A few words become a program, and the program becomes a world at every scale. That is the
 same idea as a Caprice theme (short request, program, endless output), in three dimensions and
@@ -24,31 +24,28 @@ nothing but answer the engine.
 
 ## The world
 
-### Three sizes
+### Two sizes
 
 | Size | Height | What the world is to them |
 |---|---|---|
-| Giant | about 17 m | rivers to step over, forests as gardens, a village as a toy |
 | Person | about 1.7 m | the world as we know it |
 | Tiny | about 1.7 cm | a crack in a wall is a cave, moss is a forest, a puddle is a lake |
 
-A range of a thousand. The ratios are to be tried in the PoC (`POC_PLAN.md`).
+A range of a hundred (and characters between them in phase L).
 
 ### Places only some sizes reach
 
 A gate is not a rule but geometry: a crack 2 cm wide is passable for the tiny and for nobody else;
-a ledge 12 m up is reachable for a giant; a bridge of planks holds a person and breaks under a
-giant. The engine never trusts an area that says "this is tiny-only": it measures what each size
-can reach (see "Laws").
+a low arch keeps larger bodies out. The engine never trusts an area that says "this is tiny-only":
+it measures what each size can reach (see "Laws").
 
 ### Physics that changes with size
 
 Owned by the engine, so every area has it without its author writing it:
 
 - The tiny walk on water (surface tension), ride a leaf, are blown by wind, fall without harm.
-- Giants sink into mud, break bridges, step over rivers, and are heavy for their size: weight grows
-  with the cube of size, strength with its square.
-- People are in between, as we are.
+- People wade water, sink slightly into mud, and carry heavier loads: weight grows with the cube of
+  size, strength with its square.
 
 This is where the game can be its own: what is a puzzle at one size is a step at another.
 
@@ -71,7 +68,7 @@ of this size?** Its answer is a signed distance (how far to the nearest surface)
 This is a signed distance field (SDF), as some engines already use (Media Molecule's Dreams, for
 one):
 
-- **Detail comes as you shrink.** Asked for a giant, a wall is smooth stone; asked for the tiny,
+- **Detail comes as you shrink.** Asked for a person, a wall is stone blocks; asked for the tiny,
   the program adds the cracks, pebbles that are boulders to them, moss that is a forest.
 - **Collision is the same question**, at the player's size.
 - **Far areas are cheap**: they are asked only at a coarse size.
@@ -120,7 +117,6 @@ A map from above with a few pens that each mean one thing, as planned for Capric
 | Black, with a word | a thing: "lighthouse", "table" |
 | Red, an arrow | something moves, along this path |
 | Orange | a place for the tiny only |
-| Purple | a place for giants only |
 
 It fixes where things are and how they move, never how they look. Because the engine knows
 materials, it can check the area against the sketch: water where the blue is, the orange places
@@ -133,7 +129,7 @@ are Caprice's laws again; the zoom bugs Caprice's themes had are this game's cen
 
 | Law | Holds | In Caprice |
 |---|---|---|
-| Sizes agree | Detail added for a smaller size never changes the shape a larger one sees beyond a tolerance: the crack a giant sees is where the tiny find the cave | T1, nothing slides with the zoom |
+| Sizes agree | Detail added for a smaller size never changes the shape a larger one sees beyond a tolerance: the crack a person sees is where the tiny find the cave | T1, nothing slides with the zoom |
 | Gates are real | For each size, the engine works out what it can reach (flood fill, path search); a place meant for one size is reachable by it and by no other | new |
 | No traps | From everywhere a size can reach, a size can get back out | new |
 | Borders match | Where two areas meet, ground, water and climate are continuous | T2, the edges |

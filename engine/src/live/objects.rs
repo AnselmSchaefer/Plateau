@@ -6,9 +6,9 @@ use super::{World, WorldAction};
 use crate::Material;
 use crate::compose::{PlacementTransform, quat_rotate};
 use crate::graph::Relation;
-use crate::cut::{CarryDecision, check_carry_with_load, check_cut_with_tool, choose_cut_plane, clip_scene, format_mass};
+use crate::cut::{CarryDecision, check_carry_with_strength, check_cut_with_tool, choose_cut_plane, clip_scene, format_mass};
 use crate::math;
-use crate::physics::{BuoyancyState, Tool, WorldMode, player_mass_kg, step_floating_move};
+use crate::physics::{BuoyancyState, Tool, WorldMode, step_floating_move};
 use crate::rules::Action as Rule;
 
 /// Whether `rot` lies its element on its side (its own up within 60° of level).
@@ -109,7 +109,8 @@ impl World {
         }
         let Some(phys) = self.carry_physics(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
         let extra_kg = self.carried_pack_kg(actor.id);
-        match check_carry_with_load(&phys, self.is_sdf_element(&pl), actor.body.size, extra_kg) {
+        let max_mass_kg = self.player_strength_kg(actor.id, actor.body.size);
+        match check_carry_with_strength(&phys, self.is_sdf_element(&pl), actor.body.size, max_mass_kg, extra_kg) {
             CarryDecision::Blocked(reason) => Outcome::Denied(reason),
             CarryDecision::Allowed { .. } => {
                 self.take_held(id);
@@ -193,7 +194,7 @@ impl World {
         if speed.abs() <= 1e-4 && turn_rate.abs() <= 1e-4 {
             return Outcome::Unchanged(String::new());
         }
-        let rider_kg = player_mass_kg(body.size) + self.carried_pack_kg(actor.id);
+        let rider_kg = self.player_mass_kg(actor.id, body.size) + self.carried_pack_kg(actor.id);
         let (new_tf, buoy) = match step_floating_move(&phys, old_tf, speed, turn_rate, dt, &mut self.region, rider_kg, 0.0) {
             Ok(stepped) => stepped,
             Err(e) => return Outcome::Denied(format!("paddling failed: {e}")),
@@ -206,18 +207,11 @@ impl World {
             let name = self.element_name(id);
             return Outcome::Done(self.said(format!("too heavy — {name} is sinking!")));
         }
-        let dyaw = turn_rate * dt.clamp(0.0, 0.1);
-        let d = [0, 1, 2].map(|a| (new_tf.pos[a] - old_tf.pos[a]) as f64);
-        let rx = body.feet[0] - old_tf.pos[0] as f64;
-        let rz = body.feet[2] - old_tf.pos[2] as f64;
-        let (s, c) = (math::sin(dyaw) as f64, math::cos(dyaw) as f64);
-        body.feet[0] = old_tf.pos[0] as f64 + (rx * c + rz * s) + d[0];
-        body.feet[1] += d[1];
-        body.feet[2] = old_tf.pos[2] as f64 + (-rx * s + rz * c) + d[2];
-        body.yaw += dyaw;
-        self.relocate_placed_fast(id, new_tf);
+        // Through the one move (phase P): swept against everything, and what is aboard (its pilot,
+        // what rests on it) carried.
         self.dirty = true;
-        Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() })
+        let moved = self.move_solid(super::Mover::Element(id), super::Pose::of_transform(new_tf), Some((actor.id, &mut *body)), true);
+        Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), moved: moved.into_iter().collect(), ..Summary::default() })
     }
 
     /// Whether the player may use (`F`) what is at `at`.

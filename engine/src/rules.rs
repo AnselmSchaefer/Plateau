@@ -8,12 +8,15 @@
 //!   e.g. a tiny home plot inside a shared forest), and protected `border_guard` / `spawn_guard`
 //!   buffers for non-owners.
 //! - **Scale caps**: orthogonal `sculpt_max`, `place_max`, and `water_max` (`None` or `Some(Size)`),
-//!   allowing e.g. tiny-only building inside a shared area while blocking giant terraforming.
+//!   allowing e.g. tiny-only building inside a shared area while blocking person-scale terraforming.
 //! - **Object ownership**: `CutCarryPolicy::{None, OwnOnly, Any}` so visitors can relocate or cut
 //!   their own placed objects without griefing others'.
 
+use std::collections::BTreeMap;
+
 use wasmtime::bail;
 
+use crate::character::CapabilityCaps;
 use crate::{Result, START, Size, WIDTH};
 
 /// Default player identifier in local single-player sessions.
@@ -85,14 +88,14 @@ impl RolePolicy {
         RolePolicy {
             visit: true,
             interact: true,
-            sculpt_max: Some(Size::Giant),
-            place_max: Some(Size::Giant),
-            water_max: Some(Size::Giant),
+            sculpt_max: Some(Size::Person),
+            place_max: Some(Size::Person),
+            water_max: Some(Size::Person),
             cut_carry: CutCarryPolicy::Any,
         }
     }
 
-    /// Standard trusted-builder permissions (up to person scale; no giant-scale destruction).
+    /// Standard trusted-builder permissions (up to person scale).
     pub fn builder() -> RolePolicy {
         RolePolicy {
             visit: true,
@@ -105,7 +108,7 @@ impl RolePolicy {
     }
 
     /// Tiny-friendly community visitor policy: visitors may carve/furnish tiny homes and carry
-    /// their own placed items without altering person/giant landmarks or water.
+    /// their own placed items without altering person-scale landmarks or water.
     pub fn tiny_visitor() -> RolePolicy {
         RolePolicy {
             visit: true,
@@ -159,8 +162,8 @@ impl RolePolicy {
             match parts[i] {
                 "none" => Ok(None),
                 "tiny" => Ok(Some(Size::Tiny)),
-                "person" => Ok(Some(Size::Person)),
-                "giant" => Ok(Some(Size::Giant)),
+                // Older saves may record "giant" as the top cap; map it to person.
+                "person" | "giant" => Ok(Some(Size::Person)),
                 other => bail!("invalid size `{other}` in RolePolicy"),
             }
         };
@@ -340,6 +343,8 @@ impl std::fmt::Display for Denial {
 pub struct RuleBook {
     pub areas: Vec<AreaPolicy>,
     pub plots: Vec<Plot>,
+    /// Per-tile capability caps for player-made characters (`WORLD_PLAN.md`, phase L).
+    pub caps: BTreeMap<[i32; 2], CapabilityCaps>,
     /// Whether material is counted in `world` mode (`WORLD_PLAN.md`, phase H): what is dug is
     /// carried (and weighs), and what is built is paid from it. Off unless a world switches it on
     /// (saved as `economy on`): digging then removes material, building makes it, nothing is
@@ -353,7 +358,26 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && !self.economy
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy
+    }
+
+    /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
+    pub fn set_caps(&mut self, tile: [i32; 2], caps: CapabilityCaps) {
+        if caps.is_empty() {
+            self.caps.remove(&tile);
+        } else {
+            self.caps.insert(tile, caps);
+        }
+    }
+
+    /// Capability caps for `tile`, or unconstrained defaults if none are set.
+    pub fn capability_caps(&self, tile: [i32; 2]) -> CapabilityCaps {
+        self.caps.get(&tile).cloned().unwrap_or_default()
+    }
+
+    /// Capability caps for the tile containing world position `pos`.
+    pub fn capability_caps_at(&self, pos: [f32; 3]) -> CapabilityCaps {
+        self.capability_caps(tile_of_point(pos))
     }
 
     /// Inserts or replaces the `AreaPolicy` for `policy.tile`.
@@ -506,10 +530,13 @@ impl RuleBook {
         for p in &self.plots {
             p.validate()?;
         }
+        for c in self.caps.values() {
+            c.validate()?;
+        }
         Ok(())
     }
 
-    /// Serializes all `policy` and `plot` records for `WorldSave`.
+    /// Serializes all `policy`, `plot`, and `caps` records for `WorldSave`.
     pub fn write_records(&self, out: &mut String) {
         if self.economy {
             out.push_str("economy on\n");
@@ -528,6 +555,12 @@ impl RuleBook {
                 a.border_guard,
                 a.spawn_guard
             ));
+        }
+        for (&tile, caps) in &self.caps {
+            if let Some(line) = caps.format_record(tile) {
+                out.push_str(&line);
+                out.push('\n');
+            }
         }
         for p in &self.plots {
             let owners = if p.owners.is_empty() { "-".into() } else { p.owners.join(",") };

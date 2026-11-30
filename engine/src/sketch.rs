@@ -1,11 +1,11 @@
 //! A sketched map of an area, from above (CONCEPT.md, "The sketch"; POC_PLAN.md, step 6): drawn
-//! in any paint program on a white background with the seven pens of `sketches/plateau.gpl`, north
+//! in any paint program on a white background with the six pens of `sketches/plateau.gpl`, north
 //! at the top (z = 0) and east to the right (x = 64).
 //!
 //! The engine classifies each pixel into its pen and reads:
 //! - **Areas** (`Brown` land/ground, `Grey` rock/cliff, `Blue` water): connected regions with
 //!   simplified polygon outlines in area metres.
-//! - **Places** (`Orange` tiny only, `Purple` giants only): connected marks with centres, bounds
+//! - **Places** (`Orange` tiny only): connected marks with centres, bounds
 //!   and outlines, held to the law `laws::sketch_places`.
 //! - **Arrows** (`Red`): paths traced from tail to arrowhead, in metres.
 //! - **Words and things** (`Black`): words read with `tesseract` when installed (on the black-only
@@ -28,7 +28,6 @@ pub enum Pen {
     Black,
     Red,
     Orange,
-    Purple,
 }
 
 impl Pen {
@@ -41,7 +40,6 @@ impl Pen {
             Pen::Black => "black",
             Pen::Red => "red",
             Pen::Orange => "orange",
-            Pen::Purple => "purple",
         }
     }
 
@@ -54,20 +52,18 @@ impl Pen {
             Pen::Black => "thing / word",
             Pen::Red => "moving path (arrow)",
             Pen::Orange => "place for the tiny only",
-            Pen::Purple => "place for giants only",
         }
     }
 }
 
-/// The seven pens of `sketches/plateau.gpl`, sRGB. Orange and purple match `picture::COLOURS`.
-pub const PALETTE: [(Pen, [u8; 3], &str); 7] = [
+/// The six pens of `sketches/plateau.gpl`, sRGB. Orange matches `picture::COLOURS`.
+pub const PALETTE: [(Pen, [u8; 3], &str); 6] = [
     (Pen::Brown, [140, 90, 43], "Brown — land, ground"),
     (Pen::Grey, [130, 130, 130], "Grey — rock, cliff"),
     (Pen::Blue, [45, 125, 225], "Blue — water"),
     (Pen::Black, [0, 0, 0], "Black — a thing, with a word"),
     (Pen::Red, [220, 35, 35], "Red — an arrow (path of motion)"),
     (Pen::Orange, [245, 140, 20], "Orange — a place for the tiny only"),
-    (Pen::Purple, [160, 70, 215], "Purple — a place for giants only"),
 ];
 
 /// Classifies one sRGBA pixel into a sketch pen. Exact palette colours match directly; hand-picked
@@ -120,7 +116,8 @@ pub fn classify(rgb: [u8; 3], alpha: u8) -> Pen {
         return Pen::Blue;
     }
     if (255.0..340.0).contains(&h) {
-        return Pen::Purple;
+        // Older sketches may carry retired purple marks; ignore them rather than misclassifying.
+        return Pen::None;
     }
 
     // Fall back to the nearest palette colour if close enough.
@@ -146,7 +143,7 @@ pub struct RegionShape {
     pub outline: Vec<[f32; 2]>,
 }
 
-/// A place mark for one size: Orange (tiny) or Purple (giants).
+/// A place mark for one size: Orange (tiny).
 #[derive(Clone, Debug)]
 pub struct PlaceMark {
     pub size: Size,
@@ -306,9 +303,9 @@ impl Sketch {
             regions.push(shape);
         }
 
-        // 2. Place marks: Orange (Tiny) and Purple (Giant).
+        // 2. Place marks: Orange (Tiny).
         let mut places = Vec::new();
-        for (pen, size) in [(Pen::Orange, Size::Tiny), (Pen::Purple, Size::Giant)] {
+        for (pen, size) in [(Pen::Orange, Size::Tiny)] {
             for comp in components(&pens, width, height, pen, true) {
                 if comp.len() < 4 {
                     continue;
@@ -409,9 +406,9 @@ impl Sketch {
             s += "\n";
         }
         if !self.places.is_empty() {
-            s += "### Places (orange = tiny only, purple = giants only)\n\n";
+            s += "### Places (orange = tiny only)\n\n";
             for p in &self.places {
-                let colour = if p.size == Size::Tiny { "orange (tiny only)" } else { "purple (giants only)" };
+                let colour = "orange (tiny only)";
                 s += &format!(
                     "- **{colour}**: centre ({:.1}, {:.1}), radius ~{:.1} m, bounds x=[{:.1}, {:.1}] z=[{:.1}, {:.1}]\n",
                     p.centre[0],

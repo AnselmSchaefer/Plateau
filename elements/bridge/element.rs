@@ -2,7 +2,7 @@
 //!
 //! Pure procedural `Scene` layer (`sdf_bounds() == None`): spans 4.8 m along Z with a gentle
 //! walkable arch (`solid: true` planks & stringers) plus decorative posts and rope/timber rails.
-//! Works at tiny (spanning a puddle), person (spanning a stream), or giant scale.
+//! Works at tiny (spanning a puddle) or person (spanning a stream) scale.
 
 use plateau_sdk::*;
 

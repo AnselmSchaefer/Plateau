@@ -5,22 +5,22 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.2.0;
+package plateau:region@0.3.0;
 
 interface types {
     /// A point in the area, in metres.
     record point { x: f32, y: f32, z: f32 }
 
     /// The engine's materials. Each has its physics at every size, owned by the engine: water holds
-    /// up the tiny, mud gives under a giant.
+    /// up the tiny, mud gives under heavier feet.
     enum material { soil, grass, sand, mud, stone, wood, leaf, moss, water }
 
     /// What is at a point: how far it is to the nearest surface (negative inside it), in metres, and
     /// that surface's material. The distance may be less than the true one, never more.
     record answer { distance: f32, material: material }
 
-    /// The three sizes: tiny about 1.7 cm tall, a person 1.7 m, a giant 17 m.
-    enum size { tiny, person, giant }
+    /// The two sizes: tiny about 1.7 cm tall, a person 1.7 m.
+    enum size { tiny, person }
 
     /// A place the area means for one size: a point it can stand at. The engine works out what each
     /// size can reach, and holds the area to it: this size, and no other, reaches it.
@@ -117,6 +117,33 @@ interface types {
         say(string),
     }
 
+    /// Something thin and repeated an area scatters over its surface instead of answering it in
+    /// `sample` (WORLD_PLAN.md, phase Q): grass blades, tufts, flowers. The engine places them chunk
+    /// by chunk about the viewer, at the viewer's own size whatever the distance, on the surface it
+    /// found there, each where its place's seed says, so the same on every machine; fewer further
+    /// off, never shorter. They are seen (and may sway), never collided with, carved or saved:
+    /// carving the ground takes them with it. Since 0.3.0.
+    record scatter {
+        /// One of them, in its own frame: its foot at the origin, up along +y, in metres.
+        mesh: mesh-data,
+        /// How many to a square metre where it grows (more than 0, at most 40 000).
+        density: f32,
+        /// The materials it grows on, one bit each: bit `k` for the `k`th of `material`.
+        on: u32,
+        /// How level the ground must be: the least upward part of its normal (0 grows on walls, 1
+        /// only on the level).
+        upright: f32,
+        /// The heights of the viewers it is for, in metres: from, and to.
+        seen-from: f32,
+        seen-to: f32,
+        /// How far each is tipped from upright at most, in radians (at most 1.2), and how much
+        /// larger or smaller each may be (0 to 0.9).
+        lean: f32,
+        vary: f32,
+        /// How far its top sways in the wind, as a share of its height (0 to 0.5; shown only).
+        sway: f32,
+    }
+
     /// Local SDF bounding box and smooth blend width for a standalone composable element.
     /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
     record element-bounds {
@@ -139,7 +166,7 @@ interface host {
 }
 
 world region {
-    use types.{point, answer, description, scene, player-state, command, element-bounds};
+    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter};
 
     import host;
 
@@ -162,4 +189,8 @@ world region {
 
     /// Local SDF bounds if this module is a standalone carvable landform element, or none.
     export element-bounds: func() -> option<element-bounds>;
+
+    /// What it scatters over its surface: at most 8 kinds, each a mesh of at most 2 048 vertices
+    /// and 6 144 indices. Asked once. Since 0.3.0.
+    export scatter: func() -> list<scatter>;
 }

@@ -125,6 +125,10 @@ pub struct Mesh {
 #[derive(Clone, Debug)]
 pub struct Made {
     pub mesh: Option<Mesh>,
+    /// What is scattered over it (`scatter::place`), in its frame, and the kinds each is one of
+    /// (`Placed::kind`): empty unless asked for.
+    pub scattered: Vec<crate::scatter::Placed>,
+    pub scatter_kinds: Vec<crate::scatter::Kind>,
     pub samples: usize,
     /// Where its time went (`spent`): asking the area, the edits and the elements (as `Composed`
     /// counts them; all `area` for any other region), and meshing.
@@ -162,10 +166,27 @@ pub fn make_for(area: &mut dyn Region, key: Key, viewer: i32) -> Result<Made> {
     make_with(area, key, Making { shade: Some(viewer), ..Making::default() })
 }
 
+/// The chunk `key` of `area`, shaded for the viewer whose finest level is `viewer`, with what
+/// `scatters` and the landforms placed in `log` scatter on it for that viewer, but where `log`'s
+/// edits dug (`scatter::place`, `WORLD_PLAN.md` phase Q).
+pub fn make_scattered(area: &mut dyn Region, key: Key, viewer: i32, scatters: &crate::scatter::Scatters, log: Option<&crate::compose::ComposedLog>) -> Result<Made> {
+    let _span = tracing::info_span!("chunk", level = key.level).entered();
+    let started = std::time::Instant::now();
+    crate::spent::take();
+    let kinds = crate::scatter::kinds_for(scatters, key, log);
+    let carves = log.map_or(&[][..], |l| l.edits.edits());
+    let mut made = make_timed(area, key, Making { shade: Some(viewer), ..Making::default() }, Some((&kinds, viewer, carves)))?;
+    made.scatter_kinds = kinds;
+    let mut spent = crate::spent::take();
+    spent.meshing = started.elapsed().saturating_sub(spent.area + spent.edits + spent.elements);
+    made.spent = spent;
+    Ok(made)
+}
+
 pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
     let started = std::time::Instant::now();
     crate::spent::take();
-    let mut made = make_timed(area, key, making)?;
+    let mut made = make_timed(area, key, making, None)?;
     // A region that is not `Composed` does not tell its asking apart: it counts as meshing.
     let mut spent = crate::spent::take();
     spent.meshing = started.elapsed().saturating_sub(spent.area + spent.edits + spent.elements);
@@ -173,7 +194,7 @@ pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made
     Ok(made)
 }
 
-fn make_timed(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
+fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(&[crate::scatter::Kind], i32, &[crate::edit::Edit])>) -> Result<Made> {
     let size = key.size();
     let origin = key.origin();
     let voxel = key.voxel();
@@ -258,7 +279,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
     let (mut mesh, slopes, mut collar) = net(&distance, &material, voxel as f32, making.skirts);
     drop(meshing);
     if mesh.indices.is_empty() && collar.is_empty() {
-        return Ok(Made { mesh: None, samples, spent: Spent::default() });
+        return Ok(Made { mesh: None, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() });
     }
     let shading = tracing::info_span!("chunk_shade").entered();
     let (asked, to_surface) = surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
@@ -268,6 +289,11 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
         samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach)?;
     }
     drop(shading);
+    // What is scattered stands on the surface as it was found, before it is simplified or skirted.
+    let scattered = match scatter {
+        Some((kinds, viewer, carves)) => crate::scatter::place(kinds, key, viewer, &mesh, carves),
+        None => Vec::new(),
+    };
     if making.simplify {
         let _span = tracing::info_span!("chunk_simplify").entered();
         simplify(&mut mesh, &mut collar, voxel as f32);
@@ -277,7 +303,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
         samples += skirt(area, &mut mesh, 2.0 * voxel as f32, origin, size)?;
         add_collar(&mut mesh, &collar, COLLAR_RECESS * voxel as f32);
     }
-    Ok(Made { mesh: Some(mesh), samples, spent: Spent::default() })
+    Ok(Made { mesh: Some(mesh), scattered, scatter_kinds: Vec::new(), samples, spent: Spent::default() })
 }
 
 const CUBE: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];

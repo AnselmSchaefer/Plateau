@@ -11,7 +11,7 @@
 //!   **any** discrete `Scene` element (wooden boats, felled oak logs, stone cairns) directly against
 //!   `Region` (`Composed<Atlas, ComposedLog>`), so boats and logs automatically float and sail across
 //!   **both** base area ponds and Phase A dynamically expanded pond channels, while stones sink and
-//!   oversized riders (e.g. a Giant stepping on a person-scale boat) swamp the hull!
+//!   oversized riders (e.g. a person stepping on a tiny-scale boat) swamp the hull!
 
 use std::sync::Arc;
 
@@ -812,11 +812,15 @@ pub fn compute_buoyancy(
 
     for lp in local_probes {
         let wp = tf.local_to_world_point(lp);
-        if let Some(wy) = probe_water_surface_y(region, wp[0], wp[2], scan_top, scan_bot, probe_size)? {
+        let surface = probe_water_surface_y(region, wp[0], wp[2], scan_top, scan_bot, probe_size)?;
+        if let Some(wy) = surface {
             water_sum += wy;
             water_hits += 1;
         }
-        if let Some(by) = probe_solid_floor_y(region, wp[0], wp[2], scan_top, scan_bot, probe_size)? {
+        // Where there is water, its floor is under it: a stone over it (a bar a boat passes under,
+        // `WORLD_PLAN.md` phase P) is no floor.
+        let floor_top = surface.map_or(scan_top, |wy| min_f32(scan_top, wy + 0.01 * scale));
+        if let Some(by) = probe_solid_floor_y(region, wp[0], wp[2], floor_top, scan_bot, probe_size)? {
             best_bed = max_f32(best_bed, by);
             any_bed = true;
         }
@@ -921,7 +925,8 @@ pub fn step_floating_move(
                 let probe_size = max_f32(min_f32(phys.world_span * 0.6, 17.0), 0.017);
                 let mut out = Vec::new();
                 chunk::sample(region, &[bow], probe_size, &mut out)?;
-                out[0].material == Material::Water || out[0].distance > 0.08 * scale
+                // Leaves give way: a boat noses through lily pads (`live::moves::gives_way`).
+                matches!(out[0].material, Material::Water | Material::Leaf) || out[0].distance > 0.08 * scale
             } else {
                 true
             };
@@ -1025,7 +1030,8 @@ fn probe_water_surface_y(
     Ok(Some(0.5 * (lo + hi)))
 }
 
-/// Finds the highest non-water solid surface Y along vertical column `(x, z)` from `top_y` down to `bot_y`.
+/// The floor under `(x, z)` between `top_y` and `bot_y`: the first solid going down, but water and
+/// leaves (a lily pad floats; a boat is not beached on it).
 fn probe_solid_floor_y(
     region: &mut dyn Region,
     x: f32,
@@ -1045,7 +1051,7 @@ fn probe_solid_floor_y(
 
     let mut hit_idx: Option<usize> = None;
     for (i, ans) in out.iter().enumerate() {
-        if ans.material != Material::Water && ans.distance <= 0.0 {
+        if !matches!(ans.material, Material::Water | Material::Leaf) && ans.distance <= 0.0 {
             hit_idx = Some(i);
             break;
         }
@@ -1059,7 +1065,7 @@ fn probe_solid_floor_y(
     for _ in 0..10 {
         let mid = 0.5 * (lo + hi);
         chunk::sample(region, &[[x, mid, z]], size, &mut out)?;
-        if out[0].material != Material::Water && out[0].distance <= 0.0 {
+        if !matches!(out[0].material, Material::Water | Material::Leaf) && out[0].distance <= 0.0 {
             lo = mid;
         } else {
             hi = mid;

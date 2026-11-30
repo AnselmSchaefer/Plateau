@@ -9,6 +9,7 @@ pub type Scene = plateau::region::types::Scene;
 pub type PlayerState = plateau::region::types::PlayerState;
 pub type Command = plateau::region::types::Command;
 pub type ElementBounds = plateau::region::types::ElementBounds;
+pub type Scatter = plateau::region::types::Scatter;
 #[doc(hidden)]
 #[allow(non_snake_case, unused_unsafe)]
 pub unsafe fn _export_sample_cabi<T_: Guest>(
@@ -1023,6 +1024,149 @@ pub unsafe fn _export_element_bounds_cabi<T_: Guest>() -> *mut u8 {
         ptr1
     }
 }
+#[doc(hidden)]
+#[allow(non_snake_case, unused_unsafe)]
+pub unsafe fn _export_scatter_cabi<T_: Guest>() -> *mut u8 {
+    unsafe {
+        #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+        let result0 = { T_::scatter() };
+        let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+        let vec9 = result0;
+        let len9 = vec9.len();
+        let layout9 = _rt::alloc::Layout::from_size_align(
+                vec9.len() * (32 + 4 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            )
+            .unwrap();
+        let (result9, _cleanup9) = crate::rt::Cleanup::new(layout9);
+        if let Some(cleanup) = _cleanup9 {
+            cleanup.forget();
+        }
+        for (i, e) in vec9.into_iter().enumerate() {
+            let base = result9.add(i * (32 + 4 * ::core::mem::size_of::<*const u8>()));
+            {
+                let plateau::region::types::Scatter {
+                    mesh: mesh2,
+                    density: density2,
+                    on: on2,
+                    upright: upright2,
+                    seen_from: seen_from2,
+                    seen_to: seen_to2,
+                    lean: lean2,
+                    vary: vary2,
+                    sway: sway2,
+                } = e;
+                let plateau::region::types::MeshData {
+                    vertices: vertices3,
+                    indices: indices3,
+                } = mesh2;
+                let vec7 = vertices3;
+                let len7 = vec7.len();
+                let layout7 = _rt::alloc::Layout::from_size_align(vec7.len() * 28, 4)
+                    .unwrap();
+                let (result7, _cleanup7) = crate::rt::Cleanup::new(layout7);
+                if let Some(cleanup) = _cleanup7 {
+                    cleanup.forget();
+                }
+                for (i, e) in vec7.into_iter().enumerate() {
+                    let base = result7.add(i * 28);
+                    {
+                        let plateau::region::types::Vertex {
+                            pos: pos4,
+                            normal: normal4,
+                            material: material4,
+                            tint_r: tint_r4,
+                            tint_g: tint_g4,
+                            tint_b: tint_b4,
+                        } = e;
+                        let plateau::region::types::Point { x: x5, y: y5, z: z5 } = pos4;
+                        *base.add(0).cast::<f32>() = _rt::as_f32(x5);
+                        *base.add(4).cast::<f32>() = _rt::as_f32(y5);
+                        *base.add(8).cast::<f32>() = _rt::as_f32(z5);
+                        let plateau::region::types::Point { x: x6, y: y6, z: z6 } = normal4;
+                        *base.add(12).cast::<f32>() = _rt::as_f32(x6);
+                        *base.add(16).cast::<f32>() = _rt::as_f32(y6);
+                        *base.add(20).cast::<f32>() = _rt::as_f32(z6);
+                        *base.add(24).cast::<u8>() = (material4.clone() as i32) as u8;
+                        *base.add(25).cast::<u8>() = (_rt::as_i32(tint_r4)) as u8;
+                        *base.add(26).cast::<u8>() = (_rt::as_i32(tint_g4)) as u8;
+                        *base.add(27).cast::<u8>() = (_rt::as_i32(tint_b4)) as u8;
+                    }
+                }
+                *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len7;
+                *base.add(0).cast::<*mut u8>() = result7;
+                let vec8 = <_ as Into<_rt::Vec<_>>>::into(indices3).into_boxed_slice();
+                let ptr8 = vec8.as_ptr().cast::<u8>();
+                let len8 = vec8.len();
+                ::core::mem::forget(vec8);
+                *base.add(3 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len8;
+                *base.add(2 * ::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr8
+                    .cast_mut();
+                *base.add(4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    density2,
+                );
+                *base.add(4 + 4 * ::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                    on2,
+                );
+                *base.add(8 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    upright2,
+                );
+                *base.add(12 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    seen_from2,
+                );
+                *base.add(16 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    seen_to2,
+                );
+                *base.add(20 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    lean2,
+                );
+                *base.add(24 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    vary2,
+                );
+                *base.add(28 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    sway2,
+                );
+            }
+        }
+        *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len9;
+        *ptr1.add(0).cast::<*mut u8>() = result9;
+        ptr1
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_scatter<T_: Guest>(arg0: *mut u8) {
+    unsafe {
+        let l0 = *arg0.add(0).cast::<*mut u8>();
+        let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
+        let base8 = l0;
+        let len8 = l1;
+        for i in 0..len8 {
+            let base = base8.add(i * (32 + 4 * ::core::mem::size_of::<*const u8>()));
+            {
+                let l2 = *base.add(0).cast::<*mut u8>();
+                let l3 = *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
+                let base4 = l2;
+                let len4 = l3;
+                _rt::cabi_dealloc(base4, len4 * 28, 4);
+                let l5 = *base
+                    .add(2 * ::core::mem::size_of::<*const u8>())
+                    .cast::<*mut u8>();
+                let l6 = *base
+                    .add(3 * ::core::mem::size_of::<*const u8>())
+                    .cast::<usize>();
+                let base7 = l5;
+                let len7 = l6;
+                _rt::cabi_dealloc(base7, len7 * 4, 4);
+            }
+        }
+        _rt::cabi_dealloc(
+            base8,
+            len8 * (32 + 4 * ::core::mem::size_of::<*const u8>()),
+            ::core::mem::size_of::<*const u8>(),
+        );
+    }
+}
 pub trait Guest {
     /// What is at each point, in order, for a viewer `size` metres tall: one answer a point. The
     /// detail a viewer sees grows as they shrink; what a smaller viewer sees is the larger one's
@@ -1044,6 +1188,10 @@ pub trait Guest {
     /// Local SDF bounds if this module is a standalone carvable landform element, or none.
     #[allow(async_fn_in_trait)]
     fn element_bounds() -> ::core::option::Option<ElementBounds>;
+    /// What it scatters over its surface: at most 8 kinds, each a mesh of at most 2 048 vertices
+    /// and 6 144 indices. Asked once. Since 0.3.0.
+    #[allow(async_fn_in_trait)]
+    fn scatter() -> _rt::Vec<Scatter>;
 }
 #[doc(hidden)]
 #[macro_export]
@@ -1074,7 +1222,11 @@ macro_rules! __export_world_region_cabi {
         u8,) { unsafe { $($path_to_types)*:: __post_return_interact::<$ty > (arg0) } }
         #[unsafe (export_name = "element-bounds")] unsafe extern "C" fn
         export_element_bounds() -> * mut u8 { unsafe { $($path_to_types)*::
-        _export_element_bounds_cabi::<$ty > () } } };
+        _export_element_bounds_cabi::<$ty > () } } #[unsafe (export_name = "scatter")]
+        unsafe extern "C" fn export_scatter() -> * mut u8 { unsafe { $($path_to_types)*::
+        _export_scatter_cabi::<$ty > () } } #[unsafe (export_name = "cabi_post_scatter")]
+        unsafe extern "C" fn _post_return_scatter(arg0 : * mut u8,) { unsafe {
+        $($path_to_types)*:: __post_return_scatter::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -1104,7 +1256,7 @@ pub mod plateau {
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.2.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.3.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -1138,7 +1290,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.2.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.3.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -1187,7 +1339,7 @@ pub mod plateau {
                 }
             }
             /// The engine's materials. Each has its physics at every size, owned by the engine: water holds
-            /// up the tiny, mud gives under a giant.
+            /// up the tiny, mud gives under heavier feet.
             #[repr(u8)]
             #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
             pub enum Material {
@@ -1258,13 +1410,12 @@ pub mod plateau {
                         .finish()
                 }
             }
-            /// The three sizes: tiny about 1.7 cm tall, a person 1.7 m, a giant 17 m.
+            /// The two sizes: tiny about 1.7 cm tall, a person 1.7 m.
             #[repr(u8)]
             #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
             pub enum Size {
                 Tiny,
                 Person,
-                Giant,
             }
             impl ::core::fmt::Debug for Size {
                 fn fmt(
@@ -1274,7 +1425,6 @@ pub mod plateau {
                     match self {
                         Size::Tiny => f.debug_tuple("Size::Tiny").finish(),
                         Size::Person => f.debug_tuple("Size::Person").finish(),
-                        Size::Giant => f.debug_tuple("Size::Giant").finish(),
                     }
                 }
             }
@@ -1287,7 +1437,6 @@ pub mod plateau {
                     match val {
                         0 => Size::Tiny,
                         1 => Size::Person,
-                        2 => Size::Giant,
                         _ => panic!("invalid enum discriminant"),
                     }
                 }
@@ -1573,6 +1722,51 @@ pub mod plateau {
                     }
                 }
             }
+            /// Something thin and repeated an area scatters over its surface instead of answering it in
+            /// `sample` (WORLD_PLAN.md, phase Q): grass blades, tufts, flowers. The engine places them chunk
+            /// by chunk about the viewer, at the viewer's own size whatever the distance, on the surface it
+            /// found there, each where its place's seed says, so the same on every machine; fewer further
+            /// off, never shorter. They are seen (and may sway), never collided with, carved or saved:
+            /// carving the ground takes them with it. Since 0.3.0.
+            #[derive(Clone)]
+            pub struct Scatter {
+                /// One of them, in its own frame: its foot at the origin, up along +y, in metres.
+                pub mesh: MeshData,
+                /// How many to a square metre where it grows (more than 0, at most 40 000).
+                pub density: f32,
+                /// The materials it grows on, one bit each: bit `k` for the `k`th of `material`.
+                pub on: u32,
+                /// How level the ground must be: the least upward part of its normal (0 grows on walls, 1
+                /// only on the level).
+                pub upright: f32,
+                /// The heights of the viewers it is for, in metres: from, and to.
+                pub seen_from: f32,
+                pub seen_to: f32,
+                /// How far each is tipped from upright at most, in radians (at most 1.2), and how much
+                /// larger or smaller each may be (0 to 0.9).
+                pub lean: f32,
+                pub vary: f32,
+                /// How far its top sways in the wind, as a share of its height (0 to 0.5; shown only).
+                pub sway: f32,
+            }
+            impl ::core::fmt::Debug for Scatter {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Scatter")
+                        .field("mesh", &self.mesh)
+                        .field("density", &self.density)
+                        .field("on", &self.on)
+                        .field("upright", &self.upright)
+                        .field("seen-from", &self.seen_from)
+                        .field("seen-to", &self.seen_to)
+                        .field("lean", &self.lean)
+                        .field("vary", &self.vary)
+                        .field("sway", &self.sway)
+                        .finish()
+                }
+            }
             /// Local SDF bounding box and smooth blend width for a standalone composable element.
             /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
             #[repr(C)]
@@ -1732,44 +1926,46 @@ macro_rules! __export_region_impl {
         $($path_to_types_root)*:: __export_world_region_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:region@0.2.0:region:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:region@0.3.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 1433] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 1554] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x9c\x0a\x01A\x02\x01\
-A\"\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x19plateau:region/host@0.2.0\x05\0\x01B)\x01r\x03\x01xv\x01yv\x01zv\x04\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x95\x0b\x01A\x02\x01\
+A'\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
+\x02\x03\0\x19plateau:region/host@0.3.0\x05\0\x01B+\x01r\x03\x01xv\x01yv\x01zv\x04\
 \0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04wood\x04\
 leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x02\x08distancev\x08mater\
-ial\x03\x04\0\x06answer\x03\0\x04\x01m\x03\x04tiny\x06person\x05giant\x04\0\x04s\
-ize\x03\0\x06\x01r\x03\x04names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01\
-pv\x01kv\x01r\x02\x06ground\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05\
-north\x0d\x04east\x0d\x05south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\
-\x01r\x03\x04names\x06places\x10\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01\
-r\x06\x03pos\x01\x06normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\
-\0\x06vertex\x03\0\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\
-\0\x09mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-y\
-v\x05rot-zv\x05rot-wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\
-\x07\x02idy\x03pos\x01\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\
-\x03\0\x1b\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06\
-lights\x1f\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08\
-velocity\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04\
-timev\x04\0\x0cplayer-state\x03\0\"\x01o\x02y\x7f\x01q\x06\x0dset-transform\x01\x1a\
-\0\x0bset-visible\x01$\0\x09set-solid\x01$\0\x0dapply-impulse\x01\x01\0\x09set-l\
-ight\x01\x1c\0\x03say\x01s\0\x04\0\x07command\x03\0%\x01r\x03\x02lo\x01\x02hi\x01\
-\x05blendv\x04\0\x0eelement-bounds\x03\0'\x03\0\x1aplateau:region/types@0.2.0\x05\
-\x01\x02\x03\0\x01\x05point\x03\0\x05point\x03\0\x02\x02\x03\0\x01\x06answer\x03\
-\0\x06answer\x03\0\x04\x02\x03\0\x01\x0bdescription\x03\0\x0bdescription\x03\0\x06\
-\x02\x03\0\x01\x05scene\x03\0\x05scene\x03\0\x08\x02\x03\0\x01\x0cplayer-state\x03\
-\0\x0cplayer-state\x03\0\x0a\x02\x03\0\x01\x07command\x03\0\x07command\x03\0\x0c\
-\x02\x03\0\x01\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0e\x01p\x03\x01p\
-\x05\x01@\x02\x06points\x10\x04sizev\0\x11\x04\0\x06sample\x01\x12\x01@\0\0\x07\x04\
-\0\x08describe\x01\x13\x01@\0\0\x09\x04\0\x05scene\x01\x14\x01p\x0d\x01@\x02\x02\
-dtv\x06player\x0b\0\x15\x04\0\x04tick\x01\x16\x01@\x01\x06player\x0b\0\x15\x04\0\
-\x08interact\x01\x17\x01k\x0f\x01@\0\0\x18\x04\0\x0eelement-bounds\x01\x19\x04\0\
-\x1bplateau:region/region@0.2.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09prod\
-ucers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x06\
-0.63.0";
+ial\x03\x04\0\x06answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\
+\x06\x01r\x03\x04names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01k\
+v\x01r\x02\x06ground\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\
+\x04east\x0d\x05south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\
+\x04names\x06places\x10\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03\
+pos\x01\x06normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06\
+vertex\x03\0\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09\
+mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05r\
+ot-zv\x05rot-wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02\
+idy\x03pos\x01\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\
+\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\
+\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocit\
+y\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04timev\
+\x04\0\x0cplayer-state\x03\0\"\x01o\x02y\x7f\x01q\x06\x0dset-transform\x01\x1a\0\
+\x0bset-visible\x01$\0\x09set-solid\x01$\0\x0dapply-impulse\x01\x01\0\x09set-lig\
+ht\x01\x1c\0\x03say\x01s\0\x04\0\x07command\x03\0%\x01r\x09\x04mesh\x18\x07densi\
+tyv\x02ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\
+\x07scatter\x03\0'\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bound\
+s\x03\0)\x03\0\x1aplateau:region/types@0.3.0\x05\x01\x02\x03\0\x01\x05point\x03\0\
+\x05point\x03\0\x02\x02\x03\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\x03\0\x01\
+\x0bdescription\x03\0\x0bdescription\x03\0\x06\x02\x03\0\x01\x05scene\x03\0\x05s\
+cene\x03\0\x08\x02\x03\0\x01\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\x02\
+\x03\0\x01\x07command\x03\0\x07command\x03\0\x0c\x02\x03\0\x01\x0eelement-bounds\
+\x03\0\x0eelement-bounds\x03\0\x0e\x02\x03\0\x01\x07scatter\x03\0\x07scatter\x03\
+\0\x10\x01p\x03\x01p\x05\x01@\x02\x06points\x12\x04sizev\0\x13\x04\0\x06sample\x01\
+\x14\x01@\0\0\x07\x04\0\x08describe\x01\x15\x01@\0\0\x09\x04\0\x05scene\x01\x16\x01\
+p\x0d\x01@\x02\x02dtv\x06player\x0b\0\x17\x04\0\x04tick\x01\x18\x01@\x01\x06play\
+er\x0b\0\x17\x04\0\x08interact\x01\x19\x01k\x0f\x01@\0\0\x1a\x04\0\x0eelement-bo\
+unds\x01\x1b\x01p\x11\x01@\0\0\x1c\x04\0\x07scatter\x01\x1d\x04\0\x1bplateau:reg\
+ion/region@0.3.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09producers\x01\x0cpr\
+ocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -1778,41 +1974,43 @@ pub use __export_region_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.2.0:region-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.3.0:region-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1346] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa5\x09\x01A\x02\x01\
-A\x12\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x19plateau:region/host@0.2.0\x05\0\x01B)\x01r\x03\x01xv\x01yv\x01zv\x04\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1447] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x8a\x0a\x01A\x02\x01\
+A\x14\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
+\x02\x03\0\x19plateau:region/host@0.3.0\x05\0\x01B+\x01r\x03\x01xv\x01yv\x01zv\x04\
 \0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04wood\x04\
 leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x02\x08distancev\x08mater\
-ial\x03\x04\0\x06answer\x03\0\x04\x01m\x03\x04tiny\x06person\x05giant\x04\0\x04s\
-ize\x03\0\x06\x01r\x03\x04names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01\
-pv\x01kv\x01r\x02\x06ground\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05\
-north\x0d\x04east\x0d\x05south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\
-\x01r\x03\x04names\x06places\x10\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01\
-r\x06\x03pos\x01\x06normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\
-\0\x06vertex\x03\0\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\
-\0\x09mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-y\
-v\x05rot-zv\x05rot-wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\
-\x07\x02idy\x03pos\x01\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\
-\x03\0\x1b\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06\
-lights\x1f\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08\
-velocity\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04\
-timev\x04\0\x0cplayer-state\x03\0\"\x01o\x02y\x7f\x01q\x06\x0dset-transform\x01\x1a\
-\0\x0bset-visible\x01$\0\x09set-solid\x01$\0\x0dapply-impulse\x01\x01\0\x09set-l\
-ight\x01\x1c\0\x03say\x01s\0\x04\0\x07command\x03\0%\x01r\x03\x02lo\x01\x02hi\x01\
-\x05blendv\x04\0\x0eelement-bounds\x03\0'\x03\0\x1aplateau:region/types@0.2.0\x05\
-\x01\x02\x03\0\x01\x05point\x03\0\x05point\x03\0\x02\x02\x03\0\x01\x06answer\x03\
-\0\x06answer\x03\0\x04\x02\x03\0\x01\x0bdescription\x03\0\x0bdescription\x03\0\x06\
-\x02\x03\0\x01\x05scene\x03\0\x05scene\x03\0\x08\x02\x03\0\x01\x0cplayer-state\x03\
-\0\x0cplayer-state\x03\0\x0a\x02\x03\0\x01\x07command\x03\0\x07command\x03\0\x0c\
-\x02\x03\0\x01\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0e\x04\0;plateau\
-:region/region-with-all-of-its-exports-removed@0.2.0\x04\0\x0b,\x01\0&region-wit\
-h-all-of-its-exports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0d\
-wit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+ial\x03\x04\0\x06answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\
+\x06\x01r\x03\x04names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01k\
+v\x01r\x02\x06ground\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\
+\x04east\x0d\x05south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\
+\x04names\x06places\x10\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03\
+pos\x01\x06normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06\
+vertex\x03\0\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09\
+mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05r\
+ot-zv\x05rot-wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02\
+idy\x03pos\x01\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\
+\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\
+\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocit\
+y\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04timev\
+\x04\0\x0cplayer-state\x03\0\"\x01o\x02y\x7f\x01q\x06\x0dset-transform\x01\x1a\0\
+\x0bset-visible\x01$\0\x09set-solid\x01$\0\x0dapply-impulse\x01\x01\0\x09set-lig\
+ht\x01\x1c\0\x03say\x01s\0\x04\0\x07command\x03\0%\x01r\x09\x04mesh\x18\x07densi\
+tyv\x02ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\
+\x07scatter\x03\0'\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bound\
+s\x03\0)\x03\0\x1aplateau:region/types@0.3.0\x05\x01\x02\x03\0\x01\x05point\x03\0\
+\x05point\x03\0\x02\x02\x03\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\x03\0\x01\
+\x0bdescription\x03\0\x0bdescription\x03\0\x06\x02\x03\0\x01\x05scene\x03\0\x05s\
+cene\x03\0\x08\x02\x03\0\x01\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\x02\
+\x03\0\x01\x07command\x03\0\x07command\x03\0\x0c\x02\x03\0\x01\x0eelement-bounds\
+\x03\0\x0eelement-bounds\x03\0\x0e\x02\x03\0\x01\x07scatter\x03\0\x07scatter\x03\
+\0\x10\x04\0;plateau:region/region-with-all-of-its-exports-removed@0.3.0\x04\0\x0b\
+,\x01\0&region-with-all-of-its-exports-removed\x03\0\0\0G\x09producers\x01\x0cpr\
+ocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

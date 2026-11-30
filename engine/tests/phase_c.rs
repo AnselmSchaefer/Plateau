@@ -1,7 +1,7 @@
 //! Integration tests for Phase C: site & cavity measurement (`site`), the fit laws (`fit`), saved
 //! worlds opened without a window (`world`), and the carried round door (`hobbit-door`):
 //! 1. A tiny's round tunnel into an oak's trunk is measured the same from wherever it is pointed at,
-//!    kept bit for bit by its file; square, hill and giant-scale openings are measured for what they
+//!    kept bit for bit by its file; square and hill openings are measured for what they
 //!    are; a lawn and a pond's edge have none.
 //! 2. The round door goes into each to scale; the law refuses it too small, too large, aside, too far
 //!    out, and where the opening is not round.
@@ -25,7 +25,6 @@ use plateau_engine::{Limits, Material, PlayerState, Region, SIZES, hash, laws};
 
 const TINY: f32 = SIZES[0].1;
 const PERSON: f32 = SIZES[1].1;
-const GIANT: f32 = SIZES[2].1;
 
 type World = Composed<played::Native, Arc<ComposedLog>>;
 
@@ -227,7 +226,7 @@ fn openings_are_measured_for_what_they_are_and_level_ground_has_none() {
     let water = shore.water.as_ref().expect("the pond");
     assert!(shore.cavity.is_none() && (water.level + 0.3).abs() < 0.03 && water.depth > 0.3 && water.toward[1] < -0.5, "{water:?}");
     assert!(shore.summary().contains("water"), "{}", shore.summary());
-    for size in [TINY, GIANT] {
+    for size in [TINY, PERSON] {
         assert!(measured(&mut garden, [46.0, 0.5 * size, 48.0], [0.0, -0.6, -0.8], size).cavity.is_none(), "{size}");
     }
 }
@@ -236,21 +235,15 @@ fn openings_are_measured_for_what_they_are_and_level_ground_has_none() {
 fn the_round_door_goes_into_round_openings_of_every_scale_and_nothing_else() {
     let door = load_element("hobbit-door");
     let world = SceneWorld::default();
-    // The trunk's; a person's into the soil block; a giant's into a hill of their own.
+    // The trunk's; a person's into the soil block.
     let person = {
         let mut edits = vec![block()];
         edits.extend(tunnel([32.0, 1.15, 49.0], [0.0, 0.0, -1.0], 8, PERSON));
         garden_with(&edits, Vec::new())
     };
-    let giant = {
-        let mut edits = vec![Edit::add(Shape::Sphere { radius: 30.0 }, [32.0, 0.0, 12.0], 0.0, Material::Stone, GIANT)];
-        edits.extend(bore([32.0, 10.0, 40.0], [0.0, 0.0, -1.0], 5, GIANT, 10.4));
-        garden_with(&edits, Vec::new())
-    };
     for (what, mut area, from, size) in [
         ("tiny", trunk_home(), [32.0, 0.505, SOUTH + 0.06], TINY),
         ("person", person, [32.0, 1.6, 53.0], PERSON),
-        ("giant", giant, [32.0, 12.0, 66.0], GIANT),
     ] {
         let site = measured(&mut area, from, [0.0, 0.0, -1.0], size);
         let c = site.cavity.clone().unwrap_or_else(|| panic!("{what}: no opening"));

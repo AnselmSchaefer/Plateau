@@ -1,7 +1,7 @@
 //! The making loop (POC_PLAN.md, step 5) with a stand-in for Claude: it never calls Claude
 //! (POC_PLAN.md, "Tests"). The stand-in answers with what each test scripts, and the tests look at
 //! what it was asked and what was kept. The area answered is small, so it is judged quickly: a
-//! stone block with a room for the tiny behind a slot, and a pillar only a giant steps onto.
+//! stone block with a room for the tiny behind a slot.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -12,17 +12,18 @@ use plateau_engine::edit::{Edit, EditLog, Edited, Shape, surface_normal};
 use plateau_engine::site::{SiteContext, SiteProbe};
 use plateau_engine::{Material, SIZES, body};
 use plateau_make::{
-    Builder, FitLaw, Made, Neighbor, Reply, SEED, Settings, Site, Writer, element_guide_at, judge_element, judge_element_at, load_neighbors, make, make_element,
-    make_element_at, make_with_neighbors, source_of,
+    Builder, FitLaw, Made, Neighbor, Reply, SEED, Settings, Site, Writer, character_guide, element_guide_at, judge_character, judge_element,
+    judge_element_at, load_neighbors, make, make_character, make_element, make_element_at, make_with_neighbors, source_of,
 };
 
-/// The area, with the pillar `PILLAR` metres high: 3 m keeps every law; half a metre, a person
-/// jumps onto it.
+/// The area, with a stone block holding a room for the tiny behind a slot `SLOT` metres half-wide
+/// (`0.008` keeps every law; `0.5` lets a person walk straight in).
 const AREA: &str = r#"use plateau_sdk::*;
 
 struct Blocks;
 
-const PILLAR: f32 = 3.0;
+const SLOT: f32 = 0.008;
+const SLOT_H: f32 = 0.0155;
 
 impl Area for Blocks {
     fn new(_: u64) -> Blocks {
@@ -32,10 +33,7 @@ impl Area for Blocks {
     fn describe(&self) -> Description {
         Description {
             name: "Blocks".into(),
-            places: vec![
-                Place::new("the room in the block", Size::Tiny, point(40.0, 0.0, 30.0)),
-                Place::new("the top of the pillar", Size::Giant, point(20.0, PILLAR, 20.0)),
-            ],
+            places: vec![Place::new("the room in the block", Size::Tiny, point(40.0, 0.0, 30.0))],
             borders: Borders::of_ground(|_, _| 0.0),
         }
     }
@@ -43,16 +41,15 @@ impl Area for Blocks {
     fn sample(&self, p: Point, _view: &View) -> Answer {
         let ground_mat = strata(-p.y, &[(Material::Grass, 0.08), (Material::Soil, 0.6), (Material::Stone, 0.0)]);
         let ground = Answer::new(p.y, ground_mat);
-        // A block of stone 40 cm a side; inside, a room 6 cm a side, and a slot 1.6 cm wide and
-        // 3 cm high from its west face into the room, each cut from a millimetre below the ground
-        // (so no lid is left where it meets it) and the slot from beyond the face.
+        // A block of stone 40 cm a side; inside, a room 6 cm a side, and a slot from its west face
+        // into the room, each cut from a millimetre below the ground (so no lid is left where it
+        // meets it) and the slot from beyond the face.
         let block = cuboid(p - point(40.0, 0.2, 30.0), point(0.2, 0.2, 0.2));
         let room = cuboid(p - point(40.0, 0.0295, 30.0), point(0.03, 0.0305, 0.03));
-        let slot = cuboid(p - point(39.85, 0.0145, 30.0), point(0.17, 0.0155, 0.008));
+        let slot = cuboid(p - point(39.85, SLOT_H - 0.001, 30.0), point(0.17, SLOT_H, SLOT));
         let stone = cut(block, union(room, slot));
         let ground = ground.cut(union(room, slot));
-        let pillar = cuboid(p - point(20.0, PILLAR * 0.5, 20.0), point(1.5, PILLAR * 0.5, 1.5));
-        ground.or(Answer::new(stone, Material::Stone)).or(Answer::new(pillar, Material::Stone))
+        ground.or(Answer::new(stone, Material::Stone))
     }
 }
 
@@ -63,8 +60,10 @@ fn right() -> String {
     format!("Here it is.\n\n```rust\n{AREA}```\n")
 }
 
-fn low_pillar() -> String {
-    right().replace("const PILLAR: f32 = 3.0;", "const PILLAR: f32 = 0.5;")
+fn wide_slot() -> String {
+    right()
+        .replace("const SLOT: f32 = 0.008;", "const SLOT: f32 = 0.5;")
+        .replace("const SLOT_H: f32 = 0.0155;", "const SLOT_H: f32 = 1.0;")
 }
 
 const BROKEN: &str = "```rust\nuse plateau_sdk::*;\nfn broken( {\n```";
@@ -122,7 +121,7 @@ fn an_area_that_keeps_every_law_at_once_is_shown_its_pictures_once_and_kept() {
     assert_eq!(made.kept.as_deref(), source_of(&right()).as_deref());
     // The look: told where the pictures are, and given them to read.
     let (look, pictures) = &writer.asked[1];
-    assert!(look.contains("keeps every law") && look.contains("reach.png") && look.contains("giant-over-the-area.png"), "{look}");
+    assert!(look.contains("keeps every law") && look.contains("reach.png") && look.contains("over-the-area.png"), "{look}");
     assert_eq!(pictures.as_deref(), Some(dir.join("pictures").as_path()));
     assert!(writer.asked[0].1.is_none(), "no pictures to write from");
     for file in ["area.rs", "area.wasm", "pictures/reach.png", "rounds/1.rs", "rounds/2-look-answer.md"] {
@@ -144,17 +143,17 @@ fn what_does_not_build_goes_back_with_the_compiler_s_words_and_the_fix_is_kept()
 
 #[test]
 fn a_broken_law_goes_back_in_its_own_words() {
-    let (made, writer, _) = made("law", &[low_pillar(), right(), right()]);
+    let (made, writer, _) = made("law", &[wide_slot(), right(), right()]);
     let came: Vec<_> = made.rounds.iter().map(|r| r.came.as_str()).collect();
     assert_eq!(came, ["breaks: gates are real", "keeps every law", "keeps every law"]);
     let laws = &writer.asked[1].0;
-    assert!(laws.contains("**gates are real**") && laws.contains("\"the top of the pillar\"") && laws.contains("is reached by a person"), "{laws}");
+    assert!(laws.contains("**gates are real**") && laws.contains("\"the room in the block\"") && laws.contains("is reached by a person"), "{laws}");
     assert_eq!(made.kept.as_deref(), source_of(&right()).as_deref());
 }
 
 #[test]
 fn after_three_fixes_nothing_is_kept_if_nothing_kept_every_law() {
-    let (made, writer, dir) = made("never", &[BROKEN.into(), BROKEN.into(), low_pillar(), low_pillar()]);
+    let (made, writer, dir) = made("never", &[BROKEN.into(), BROKEN.into(), wide_slot(), wide_slot()]);
     assert_eq!((made.rounds.len(), made.fixes, made.looked), (4, 3, false));
     assert!(made.kept.is_none() && !dir.join("area.rs").exists());
     assert_eq!(writer.asked.len(), 4);
@@ -163,7 +162,7 @@ fn after_three_fixes_nothing_is_kept_if_nothing_kept_every_law() {
 #[test]
 fn a_better_version_that_breaks_a_law_is_fixed_or_the_last_good_one_kept() {
     // Kept, looked at, made "better" but breaking a law, then fixed: the fix is kept.
-    let (made, _, _) = made("better", &[right(), low_pillar(), right()]);
+    let (made, _, _) = made("better", &[right(), wide_slot(), right()]);
     let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
     assert_eq!(came, [("write", "keeps every law"), ("look", "breaks: gates are real"), ("laws", "keeps every law")]);
     assert!(made.kept.is_some() && made.looked);
@@ -173,7 +172,7 @@ fn write_test_sketch(path: &Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (w, h) = (128usize, 128usize);
     let mut rgba = vec![[140u8, 90, 43, 255]; w * h]; // all brown land
-    // Orange dot at (40, 30) and purple dot at (20, 20), matching AREA.
+    // Orange dot at (40, 30), matching AREA.
     let paint = |rgba: &mut [[u8; 4]], cx: f32, cz: f32, r: f32, c: [u8; 4]| {
         for j in 0..h {
             for i in 0..w {
@@ -186,7 +185,6 @@ fn write_test_sketch(path: &Path) {
         }
     };
     paint(&mut rgba, 40.0, 30.0, 2.0, [245, 140, 20, 255]);
-    paint(&mut rgba, 20.0, 20.0, 2.5, [160, 70, 215, 255]);
     let mut f = std::fs::File::create(path).unwrap();
     let mut enc = png::Encoder::new(&mut f, w as u32, h as u32);
     enc.set_color(png::ColorType::Rgba);
@@ -198,16 +196,20 @@ fn write_test_sketch(path: &Path) {
 fn with_a_sketch_claude_gets_its_picture_and_shapes_and_is_held_to_its_laws() {
     let sketch_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/plateau-make-tests/test-sketch.png");
     write_test_sketch(&sketch_path);
-    // First answer moves the pillar away from the purple mark (20, 20) -> breaks sketch places.
-    let moved_pillar = right().replace("point(20.0, PILLAR, 20.0)", "point(50.0, PILLAR, 20.0)").replace("point(20.0, PILLAR * 0.5, 20.0)", "point(50.0, PILLAR * 0.5, 20.0)");
-    let (made, writer, dir) = made_with_sketch("sketched", Some(&sketch_path), &[moved_pillar, right(), right()]);
+    // First answer moves the room away from the orange mark (40, 30) -> breaks sketch places.
+    let moved_room = right()
+        .replace("point(40.0, 0.0, 30.0)", "point(50.0, 0.0, 30.0)")
+        .replace("point(40.0, 0.2, 30.0)", "point(50.0, 0.2, 30.0)")
+        .replace("point(40.0, 0.0295, 30.0)", "point(50.0, 0.0295, 30.0)")
+        .replace("point(39.85, SLOT_H - 0.001, 30.0)", "point(49.85, SLOT_H - 0.001, 30.0)");
+    let (made, writer, dir) = made_with_sketch("sketched", Some(&sketch_path), &[moved_room, right(), right()]);
     let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
     assert_eq!(came, [("write", "breaks: sketch places"), ("laws", "keeps every law"), ("look", "keeps every law")]);
     // Round 1 got the sketch path, shapes in metres, and Read permission on the folder.
     assert!(writer.asked[0].0.contains("sketch.png") && writer.asked[0].0.contains("orange (tiny only)"), "{}", writer.asked[0].0);
     assert_eq!(writer.asked[0].1.as_deref(), Some(dir.as_path()));
     // Round 2 got the sketch places failure in its own words.
-    assert!(writer.asked[1].0.contains("**sketch places**") && writer.asked[1].0.contains("purple mark"), "{}", writer.asked[1].0);
+    assert!(writer.asked[1].0.contains("**sketch places**") && writer.asked[1].0.contains("orange mark"), "{}", writer.asked[1].0);
     // Round 3 (look) compares against the sketch.
     assert!(writer.asked[2].0.contains("sketch.png"), "{}", writer.asked[2].0);
     assert!(dir.join("sketch.png").exists() && dir.join("pictures/sketch.png").exists());
@@ -396,9 +398,7 @@ fn with_a_neighbour_claude_gets_its_border_and_is_held_to_borders_match() {
         .replace("point(40.0, 0.0, 30.0)", "point(40.0, 0.6, 30.0)")
         .replace("point(40.0, 0.2, 30.0)", "point(40.0, 0.8, 30.0)")
         .replace("point(40.0, 0.0295, 30.0)", "point(40.0, 0.6295, 30.0)")
-        .replace("point(39.85, 0.0145, 30.0)", "point(39.85, 0.6145, 30.0)")
-        .replace("point(20.0, PILLAR, 20.0)", "point(20.0, PILLAR + 0.6, 20.0)")
-        .replace("point(20.0, PILLAR * 0.5, 20.0)", "point(20.0, PILLAR * 0.5 + 0.6, 20.0)");
+        .replace("point(39.85, SLOT_H - 0.001, 30.0)", "point(39.85, SLOT_H + 0.599, 30.0)");
 
     let mut writer = StandIn { answers: vec![bad_border, right(), right()].into(), asked: Vec::new() };
     let made = make_with_neighbors(&mut writer, builder(), "two blocks beside west", None, &[neighbor], &dir, QUICK, &mut |_| {}).unwrap();
@@ -460,4 +460,30 @@ fn an_element_that_reads_its_params_is_held_to_openings_like_its_site_s_too() {
     let fixed = std::fs::read(root.join("made/elements/oak-hollow-door/element.wasm")).unwrap();
     assert!(!plateau_engine::check::reads_params(&fixed));
     assert!(plateau_engine::check::reads_params(&std::fs::read(root.join("elements/modules/hobbit-door.wasm")).unwrap()));
+}
+
+#[test]
+fn a_character_with_out_of_bounds_height_is_refused_and_fixed() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    assert!(character_guide(&root).unwrap().contains("plateau:character@0.1.0"));
+    let good = std::fs::read_to_string(root.join("characters/nimble-tiny/character.rs")).unwrap();
+    // Break height to 17.0 m (giant is dropped, max is 3.4 m).
+    let too_tall = good.replace("else { TINY }", "else { 17.0 }");
+    assert_ne!(too_tall, good);
+
+    let dir = root.join("target/plateau-make-tests/make-character");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut writer = StandIn {
+        answers: VecDeque::from([
+            format!("```rust\n{too_tall}```\n"),
+            format!("```rust\n{good}```\n"),
+        ]),
+        asked: Vec::new(),
+    };
+    let made = make_character(&mut writer, builder(), "a tiny wall-climbing explorer", &dir, &mut |_| {}).unwrap();
+    assert!(made.kept.is_some());
+    assert_eq!(made.fixes, 1);
+    assert!(writer.asked[1].0.contains("character bounds"), "{}", writer.asked[1].0);
+    let wasm = std::fs::read(dir.join("character.wasm")).unwrap();
+    assert!(judge_character(&wasm).kept());
 }

@@ -4,7 +4,7 @@
 //! shows the world that size sees. Lit by a low sun, with soft shadows, darkened in hollows.
 //!
 //! - **Views** (`Camera`): from an eye, hazed with distance. `views` gives an area's fixed views
-//!   from what it describes: a giant over the whole area, each size at the start, and each place
+//!   from what it describes: an overview over the whole area, each size at the start, and each place
 //!   as the size it is for sees it, from wherever there is a clear sight of it.
 //! - **Plans** (`Plan`): straight down, north at the top and east to the right, cut away above a
 //!   height, so what is under a roof (a cave in a wall) shows; what is cut shows flat and dark.
@@ -312,19 +312,19 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// Each size's colour on a reach map, sRGB: the tiny orange and giants purple, as the sketch's
 /// pens for their places (CONCEPT.md, "The sketch"); persons yellow, which no pen is.
-pub const COLOURS: [[u8; 3]; 3] = [[245, 140, 20], [245, 225, 60], [160, 70, 215]];
+pub const COLOURS: [[u8; 3]; 2] = [[245, 140, 20], [245, 225, 60]];
 
 /// A name made of words for a file: lower case, words joined by hyphens.
 pub fn slug(name: &str) -> String {
     name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join("-")
 }
 
-/// An area's fixed views (POC_PLAN.md, step 4), each named: a giant over the whole area from the
-/// south; each size standing at the start, looking in; and each place the area describes, as the
-/// size it is for sees it, from the first viewpoint with a clear sight of it (`viewpoint`; a place
-/// with none is left out).
+/// An area's fixed views (POC_PLAN.md, step 4), each named: an overview over the whole area from
+/// the south; each size standing at the start, looking in; and each place the area describes, as
+/// the size it is for sees it, from the first viewpoint with a clear sight of it (`viewpoint`; a
+/// place with none is left out).
 pub fn views(area: &mut dyn Region, d: &Description) -> Result<Vec<(String, Camera)>> {
-    let mut views = vec![("giant-over-the-area".to_string(), Camera { eye: [32.0, 42.0, 94.0], at: [32.0, 0.0, 30.0], fov: 60.0, size: SIZES[2].1 })];
+    let mut views = vec![("over-the-area".to_string(), Camera { eye: [32.0, 42.0, 94.0], at: [32.0, 0.0, 30.0], fov: 60.0, size: SIZES[1].1 })];
     for (size, h) in SIZES {
         let body = Body::standing(area, [START[0], 40.0, START[1]], h)?;
         let eye = body.eye().map(|c| c as f32);
@@ -379,7 +379,7 @@ pub fn viewpoint(area: &mut dyn Region, at: [f32; 3], size: f32) -> Result<Optio
 }
 
 /// Which sizes can stand in each pixel of a plan `width` pixels square, as bits (1 the tiny, 2 a
-/// person, 4 a giant): the stands `reach` reached on the floor seen from above, each filling its
+/// person): the stands `reach` reached on the floor seen from above, each filling its
 /// column (with `bodies`, as wide as a body standing there: a person's feet keep off a wall, their
 /// body does not), where the finest column found at a pixel has a floor at its height with room
 /// for it. The floor seen is the highest of its column between `low` and `high` (where the
@@ -401,9 +401,8 @@ pub fn reached(world: &World, reach: &Reach, plan: &Plan, low: f32, high: f32, w
         let half = 0.5 * cell(s.size) + if bodies { crate::body::RADIUS * s.size.height() } else { 0.0 };
         let (Some((i0, i1)), Some((j0, j1))) = (span(x, half, plan.middle[0]), span(z, half, plan.middle[1])) else { continue };
         // A stand fills a pixel only where the finest column found there (of its size or smaller)
-        // has a floor at its height too, with room over it for this size: a giant on the lawn beside
-        // a wall does not fill the wall, nor a cave level with the lawn; a person on a wall's top does
-        // not fill the lawn below its edge.
+        // has a floor at its height too, with room over it for this size: a person on a wall's top
+        // does not fill the lawn below its edge.
         let finer: Vec<Size> = Size::ALL.into_iter().filter(|f| f.height() <= s.size.height()).collect();
         let near = SAME_FLOOR * s.size.height();
         for j in j0..=j1 {
@@ -421,17 +420,14 @@ pub fn reached(world: &World, reach: &Reach, plan: &Plan, low: f32, high: f32, w
 
 /// What each size opens, in each pixel, as bits (as `reached`'s): `all` is who can stand there,
 /// being any size (`reached`, from `World::reach` of every size); `without[s]`, who can that is
-/// never size `s`. A size opens what is reached, but not by anyone who is never it. Where only the
-/// tiny stand, a person is not said to open it: without persons, the tiny are not searched.
-pub fn opens(all: &[u8], without: [&[u8]; 3]) -> Vec<u8> {
+/// never size `s`. With two sizes (tiny and person), a person is the baseline size everywhere they
+/// stand; the tiny open what is reached only by shrinking.
+pub fn opens(all: &[u8], without: [&[u8]; 2]) -> Vec<u8> {
     (0..all.len())
         .map(|k| {
-            let only_tiny = all[k] == 1;
             let mut bits = 0;
-            for (s, never) in without.iter().enumerate() {
-                if all[k] != 0 && never[k] == 0 && !(s == Size::Person as usize && only_tiny) {
-                    bits |= 1 << s;
-                }
+            if all[k] != 0 && without[Size::Tiny as usize][k] == 0 {
+                bits |= 1 << Size::Tiny as usize;
             }
             bits
         })
@@ -448,7 +444,7 @@ pub fn tint(pixels: &mut [[u8; 3]], map: &Map, plan: &Plan, width: usize, places
     let mix = |a: [u8; 3], b: [u8; 3], t: f32| [0, 1, 2].map(|c| (a[c] as f32 + (b[c] as f32 - a[c] as f32) * t) as u8);
     for (k, p) in pixels.iter_mut().enumerate() {
         let (i, j) = (k % width, k / width);
-        let needs: Vec<usize> = (0..3).filter(|&s| opens[k] >> s & 1 == 1).collect();
+        let needs: Vec<usize> = (0..Size::ALL.len()).filter(|&s| opens[k] >> s & 1 == 1).collect();
         *p = if all[k] == 0 && near[k] == 0 && anywhere[k] != 0 {
             mix(*p, [128, 128, 128], 0.6)
         } else if all[k] == 0 && near[k] == 0 {
@@ -486,7 +482,7 @@ pub fn tint(pixels: &mut [[u8; 3]], map: &Map, plan: &Plan, width: usize, places
 /// the size it is for sees it, thirty of their heights each way (the whole area at most), cut away
 /// ten of their heights above it, counting the floors from a fifth of their height (and 20 cm)
 /// below it up to the cut. So a cave inside a wall shows, and the wall's top above it does not
-/// count, nor the ground under a giant's seat.
+/// count.
 pub fn plans(d: &Description) -> Vec<(String, Plan, (f32, f32))> {
     let whole = Plan { middle: [32.0, 32.0], half: 32.0, top: crate::reach::HIGHEST, size: SIZES[1].1 };
     let mut plans = vec![("plan".to_string(), whole, (f32::NEG_INFINITY, f32::INFINITY))];
@@ -499,7 +495,7 @@ pub fn plans(d: &Description) -> Vec<(String, Plan, (f32, f32))> {
     plans
 }
 
-/// A plan's reach map, pixel by pixel, each as bits by size (1 the tiny, 2 a person, 4 a giant):
+/// A plan's reach map, pixel by pixel, each as bits by size (1 the tiny, 2 a person):
 /// who can stand there being any size, at the plan's heights (`all`); whose body standing near
 /// reaches it, at the plan's heights (`near`) and at any (`anywhere`); and what each size opens,
 /// by where bodies reach (`opens`).
@@ -515,10 +511,8 @@ pub fn map(world: &World, reaches: &Reaches, plan: &Plan, (low, high): (f32, f32
     let all = reached(world, &reaches.all, plan, low, high, width, false);
     let near = reached(world, &reaches.all, plan, low, high, width, true);
     let anywhere = reached(world, &reaches.all, plan, f32::NEG_INFINITY, f32::INFINITY, width, true);
-    // What each size opens, by bodies: a person's feet keep off a wall that a giant's wide column
-    // reaches, but their bodies both come to it.
     let without: Vec<_> = reaches.without.iter().map(|r| reached(world, r, plan, low, high, width, true)).collect();
-    let opens = opens(&near, [&without[0], &without[1], &without[2]]);
+    let opens = opens(&near, [&without[0], &without[1]]);
     Map { all, near, anywhere, opens }
 }
 

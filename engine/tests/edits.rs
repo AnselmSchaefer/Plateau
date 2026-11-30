@@ -28,8 +28,8 @@ fn bvh_matches_bruteforce_bit_for_bit() {
         state as f32 / u32::MAX as f32
     };
 
-    // Mix 60 edits across tiny, person, and giant scales, all 3 shapes, sharp & smooth blends.
-    let sizes = [SIZES[0].1, SIZES[1].1, SIZES[2].1];
+    // Mix 60 edits across tiny, medium, and person scales, all 3 shapes, sharp & smooth blends.
+    let sizes = [SIZES[0].1, 0.17, SIZES[1].1];
     for i in 0..60 {
         let stamp_size = sizes[i % 3];
         let cx = 20.0 + next() * 24.0;
@@ -156,14 +156,14 @@ fn raise_hill_and_dig_tiny_cave_and_walk() {
 }
 
 /// Made again equals played: saving and reloading a `WorldSave` produces bit-exact identical
-/// answers and chunk meshes at tiny, person, and giant scales.
+/// answers and chunk meshes at tiny and person scales.
 #[test]
 fn made_again_equals_played_save_and_reload() {
-    let [tiny, person, giant] = SIZES.map(|(_, h)| h);
+    let [tiny, person] = SIZES.map(|(_, h)| h);
     let mut log = EditLog::new();
     log.push(Edit::add(Shape::Sphere { radius: 3.1234567 }, [32.0, 0.2, 48.0], 0.75, Material::Soil, person)).unwrap();
     log.push(Edit::carve(Shape::Box { half: [0.03, 0.025, 0.05], round: 0.004 }, [32.0, 0.5, 51.0], 0.005, None, tiny)).unwrap();
-    log.push(Edit::add(Shape::Cylinder { radius: 5.5, half_height: 4.0, round: 0.8 }, [18.0, 1.5, 44.0], 1.2, Material::Stone, giant)).unwrap();
+    log.push(Edit::add(Shape::Cylinder { radius: 2.5, half_height: 2.0, round: 0.4 }, [18.0, 1.5, 44.0], 0.6, Material::Stone, person)).unwrap();
     log.push(Edit::carve(Shape::Cylinder { radius: 1.5, half_height: 2.0, round: 0.2 }, [18.0, 2.0, 44.0], 0.3, Some(Material::Moss), person)).unwrap();
 
     let save = WorldSave::new("garden", 7, log.edits().to_vec());
@@ -181,7 +181,7 @@ fn made_again_equals_played_save_and_reload() {
     let mut played_area = Edited::new(garden(), Arc::new(log));
     let mut reloaded_area = Edited::new(garden(), Arc::new(EditLog::from_edits(from_disk.edits).unwrap()));
 
-    for &size in &[tiny, person, giant] {
+    for &size in &[tiny, person] {
         let pts = points_near([32.0, 0.5, 51.0], size * 2.0, 2000, 42);
         let (mut a, mut b) = (Vec::new(), Vec::new());
         played_area.sample(&pts, size, &mut a).unwrap();
@@ -231,13 +231,13 @@ fn targeted_chunk_invalidation_is_sound_and_local() {
 /// Edited worlds preserve Plateau's distance laws (`never_too_long`, `has_inside`).
 #[test]
 fn edited_area_keeps_distance_laws() {
-    let [tiny, person, giant] = SIZES.map(|(_, h)| h);
+    let [tiny, person] = SIZES.map(|(_, h)| h);
     let mut log = EditLog::new();
     // Raise a hill, carve a cave into it, and build a stone block beside it.
     log.push(Edit::add(Shape::Sphere { radius: 2.5 }, [32.0, 0.0, 48.0], 0.6, Material::Grass, person)).unwrap();
     log.push(Edit::carve(Shape::Sphere { radius: 1.2 }, [32.0, 0.8, 49.8], 0.2, Some(Material::Stone), person)).unwrap();
     log.push(Edit::add(Shape::Box { half: [0.6, 0.8, 0.6], round: 0.05 }, [28.0, 0.7, 50.0], 0.0, Material::Wood, person)).unwrap();
-    log.push(Edit::add(Shape::Cylinder { radius: 4.0, half_height: 2.5, round: 0.5 }, [16.0, 0.5, 42.0], 0.8, Material::Soil, giant)).unwrap();
+    log.push(Edit::add(Shape::Cylinder { radius: 2.5, half_height: 1.8, round: 0.4 }, [16.0, 0.5, 42.0], 0.6, Material::Soil, person)).unwrap();
     log.push(Edit::carve(Shape::Sphere { radius: 0.03 }, [32.0, 2.5, 48.0], 0.005, None, tiny)).unwrap();
 
     let mut edited = Edited::new(garden(), Arc::new(log));
@@ -318,7 +318,7 @@ fn raising_a_hill_on_the_player_lifts_smoothly_without_catapulting() {
 
 /// The edit log asks only the edits near each cluster of points (`EditLog::apply_batch_range`,
 /// kept by place), yet every answer is the one every edit in order gives (`apply_batch_reference`),
-/// to the bit: tiny to giant edits, blended or not, adding and carving (with a material or not), on
+/// to the bit: tiny to person edits, blended or not, adding and carving (with a material or not), on
 /// points at the surface, deep inside, far above, in batches large and small, over any range.
 #[test]
 fn edits_asked_by_place_answer_as_every_edit_in_order_does() {

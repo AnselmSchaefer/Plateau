@@ -7,6 +7,7 @@
 //! | Law | Holds |
 //! |---|---|
 //! | `sizes_agree` | What a smaller viewer sees is the larger's world with more in it: seen from the larger's air, the two find the same surfaces within the larger's detail |
+//! | `rings_agree` | What a viewer sees about itself, the next rings of chunks it sees show too, within their voxels: nothing thin and repeated is answered in `sample` that stands only about the viewer |
 //! | `gates_are_real` | Each place the area describes is reached by the size it names, and by nobody who is never that size |
 //! | `no_traps` | From everywhere a body reaches, it can get back to the start, at some size |
 //! | `same_everywhere` | The answers of a fixed set of chunks hash as they are kept in the repo |
@@ -15,7 +16,7 @@
 //! | `surfaces_have_an_inside` | Wherever the distance comes to nought, something is solid right by it |
 //! | `materials_go_down` | Below every solid surface reached, thin surface coats (grass, moss, leaf) give way to subsoil or core material (soil, mud, sand, stone, wood) |
 //! | `sketch_materials` | Blue is water, grey is stone rock/cliff, brown is land (not water), within a tolerance |
-//! | `sketch_places` | Every orange mark is reached by the tiny alone, and every purple mark by giants alone |
+//! | `sketch_places` | Every orange mark is reached by the tiny alone |
 //! | `borders_match` | Ground height, water level, and surface material are continuous along a shared edge with a neighbouring area |
 //!
 //! And those a live world's graph keeps (`WORLD_PLAN.md`, phase F; `world_graph` asks them all):
@@ -38,9 +39,9 @@ use crate::{Answer, Description, Material, Region, Result, SIZES, START, Size, W
 /// A law kept, or broken and why.
 pub type Verdict = std::result::Result<(), String>;
 
-/// Sizes from the tiny to a giant, each about three times the one before: the three sizes and
+/// Sizes from the tiny to a person, each about three times the one before: the two sizes and
 /// those between, which a player passes through growing and shrinking.
-pub const LADDER: [f32; 7] = [0.017, 0.054, 0.17, 0.54, 1.7, 5.4, 17.0];
+pub const LADDER: [f32; 5] = [0.017, 0.054, 0.17, 0.54, 1.7];
 
 /// A length in words: in metres, centimetres or millimetres, as suits it.
 pub fn length(m: f32) -> String {
@@ -136,7 +137,7 @@ fn thick(area: &mut dyn Region, rays: &[([f32; 3], [f32; 3])], size: f32, r: f32
 }
 
 /// **Sizes agree**: what a smaller viewer sees is the larger one's world with more in it, never
-/// another world (CONCEPT.md: "the crack a giant sees is where the tiny find the cave").
+/// another world (CONCEPT.md: "the crack a person sees is where the tiny find the cave").
 ///
 /// For each size of `LADDER` and the next one up, `rays` looks from the larger's open air, each a
 /// ball as wide as the larger's detail (a twentieth of its height, so neither sees into gaps the
@@ -215,6 +216,124 @@ pub fn sizes_agree(area: &mut dyn Region, description: &Description, seed: u32, 
              the same way at every size."
         )),
     })
+}
+
+/// How many rings past a viewer's own `rings_agree` asks: about eight of their heights.
+pub const RINGS_ASKED: i32 = 3;
+
+/// Points on the ground all over the area, a grid of `n` a side, as a viewer `size` tall finds it
+/// looking straight down from high above: where `rings_agree` looks.
+fn ground_spots(area: &mut dyn Region, n: usize, size: f32) -> Result<Vec<[f32; 3]>> {
+    let rays: Vec<([f32; 3], [f32; 3])> =
+        (0..n * n).map(|k| ([(k % n) as f32 * WIDTH / n as f32 + 0.5 * WIDTH / n as f32, 30.0, (k / n) as f32 * WIDTH / n as f32 + 0.5 * WIDTH / n as f32], [0.0, -1.0, 0.0])).collect();
+    let hits = thick(area, &rays, size, 0.0, 60.0)?;
+    Ok(rays.iter().zip(hits).filter_map(|(r, t)| t.map(|t| along(r, t))).collect())
+}
+
+/// **Rings agree** (`WORLD_PLAN.md`, phase Q): what a viewer sees about itself, the rings of chunks
+/// it sees further off show too, within those rings' own voxels.
+///
+/// A viewer's own chunks are asked for their size, the next ring's for twice it, and so on
+/// (`chunk::Key::size`). Detail that a viewer's own level holds but the next rings' do not is seen
+/// only about them: a meadow's blades of grass answered in `sample` stood at the tiny's feet and
+/// were stumps a little further off, rising out of the ground as they walked. For each size a
+/// player is, and each of its next `RINGS_ASKED` rings, `rays` look from just above the ground all
+/// over the area, each a ball as wide as the ring's voxel, as the viewer's own level and the ring's
+/// see it; where one stops at a surface, the other must see one there too, within two of the
+/// ring's voxels. Thin, repeated things belong to `Area::scatter`, placed at the viewer's own size
+/// in every ring; `sample` keeps what can be carved.
+pub fn rings_agree(area: &mut dyn Region, description: &Description, seed: u32, rays_a_ring: usize) -> Result<Verdict> {
+    let mut next = numbers(seed);
+    let (mut worst, mut broken, mut looked): (Option<(f32, String)>, usize, usize) = (None, 0, 0);
+    let _ = description;
+    for &(_, played) in &SIZES {
+        let own = rings::finest(played);
+        let small = chunk::level_size(own);
+        let spots = ground_spots(area, 16, small)?;
+        if spots.is_empty() {
+            continue;
+        }
+        for ring in 1..=RINGS_ASKED {
+            let level = own + ring;
+            if level > rings::COARSEST {
+                break;
+            }
+            let large = chunk::level_size(level);
+            let voxel = 2f32.powi(level);
+            let (r, tolerance) = (voxel, 2.0 * voxel);
+            // From just above the ground, looking down and about.
+            let all: Vec<([f32; 3], [f32; 3])> = (0..rays_a_ring)
+                .map(|k| {
+                    let s = spots[k % spots.len()];
+                    let o = [s[0] + (next() * 2.0 - 1.0) * 3.0 * played, s[1] + (0.3 + 1.7 * next()) * played, s[2] + (next() * 2.0 - 1.0) * 3.0 * played];
+                    let d = [next() * 2.0 - 1.0, next() * 1.3 - 1.0, next() * 2.0 - 1.0];
+                    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+                    (o, d.map(|c| c / l))
+                })
+                .collect();
+            let origins: Vec<_> = all.iter().map(|r| r.0).collect();
+            let (clear_large, clear_small) = (answers(area, &origins, large)?, answers(area, &origins, small)?);
+            let rays: Vec<_> = all.into_iter().zip(clear_large.iter().zip(&clear_small)).filter(|(_, (a, b))| a.distance > 2.0 * r && b.distance > 2.0 * r).map(|(r, _)| r).collect();
+            looked += rays.len();
+            let far = 6.0 * played;
+            let (by_own, by_ring) = (thick(area, &rays, small, r, far)?, thick(area, &rays, large, r, far)?);
+            let mut bad = std::collections::HashSet::new();
+            for (which, (stops, asked)) in [(&by_own, large), (&by_ring, small)].into_iter().enumerate() {
+                let found: Vec<(usize, [f32; 3])> = stops.iter().enumerate().filter_map(|(k, t)| t.map(|t| (k, along(&rays[k], t)))).collect();
+                let points: Vec<_> = found.iter().map(|f| f.1).collect();
+                let other = answers(area, &points, asked)?;
+                for (&(k, p), a) in found.iter().zip(&other) {
+                    let over = a.distance - (r + tolerance);
+                    if over <= 0.0 {
+                        continue;
+                    }
+                    bad.insert(k);
+                    let why = if which == 0 {
+                        format!(
+                            "at {} {} sees, at their own level (asked as {} sees), a surface that the ring of chunks {ring} out from them (asked as {} sees) does not: to it the nearest surface there is {} away",
+                            at(p, played),
+                            a_size_of(played),
+                            length(small),
+                            length(large),
+                            length(a.distance - r)
+                        )
+                    } else {
+                        format!(
+                            "at {} the ring of chunks {ring} out from {} (asked as {} sees) shows a surface that their own level (asked as {} sees) does not: to it the nearest surface there is {} away",
+                            at(p, played),
+                            a_size_of(played),
+                            length(large),
+                            length(small),
+                            length(a.distance - r)
+                        )
+                    };
+                    if worst.as_ref().is_none_or(|(w, _)| over / voxel > *w) {
+                        worst = Some((over / voxel, format!("{why}, more than the {} allowed", length(tolerance))));
+                    }
+                }
+            }
+            broken += bad.len();
+        }
+    }
+    Ok(match worst {
+        None => Ok(()),
+        Some((_, why)) => Err(format!(
+            "rings do not agree: {why} ({broken} of {looked} looks found such a place; seed {seed}). A viewer sees chunks further off \
+             made for larger viewers; detail their own level holds and those rings do not is seen only about them, and rises out of \
+             the ground as they walk. What is thin and repeated (blades of grass, reeds, flowers) is scattered, not answered: give it \
+             in `Area::scatter` (`Scatter::of`), which the engine places at the viewer's own size however far off; keep `sample` for \
+             what can be carved."
+        )),
+    })
+}
+
+/// A size in words, with an article: `a tiny (1.7 cm)`.
+fn a_size_of(size: f32) -> String {
+    if size < 0.1 {
+        format!("a tiny ({})", length(size))
+    } else {
+        format!("a person ({})", length(size))
+    }
 }
 
 /// **Distances never too long** (found in step 2): no answer's distance is longer than the way to
@@ -586,11 +705,11 @@ fn way(world: &World, way: &[Stand]) -> String {
 }
 
 fn a_size(size: Size) -> &'static str {
-    ["a tiny person", "a person", "a giant"][size as usize]
+    ["a tiny person", "a person"][size as usize]
 }
 
 fn never(size: Size) -> &'static str {
-    ["never tiny", "never a person", "never a giant"][size as usize]
+    ["never tiny", "never a person"][size as usize]
 }
 
 fn nobody_who_is_never(size: Size) -> String {
@@ -612,9 +731,8 @@ fn nearest(world: &World, reach: &Reach, size: Size, p: [f32; 3]) -> Option<(Sta
 
 /// **Gates are real**: each place the area describes is reached by the size it names (changing size
 /// on the way as the player may), and by nobody who is never that size (`reach`, whose rulings
-/// these are: the tiny are searched about their own places, and elsewhere go where a person goes;
-/// so a place for a person is held only to giants). On failure, says the first place that fails
-/// and the shortest way that shows it.
+/// these are: the tiny are searched about their own places, and elsewhere go where a person goes).
+/// On failure, says the first place that fails and the shortest way that shows it.
 /// `all` is what `world` reaches being any size.
 pub fn gates_are_real(world: &mut World, all: &Reach, description: &Description) -> Result<Verdict> {
     let mut without = std::collections::HashMap::new();
@@ -1062,9 +1180,7 @@ pub fn sketch_materials(area: &mut dyn Region, sketch: &Sketch) -> Result<Verdic
 }
 
 /// **Sketch places** (POC_PLAN.md, step 6): every orange mark on the sketch has a place for the
-/// tiny within `SKETCH_TOLERANCE` metres reached by the tiny and by nobody who is never tiny;
-/// every purple mark has a place for giants within `SKETCH_TOLERANCE` metres reached by giants and
-/// by nobody who is never a giant.
+/// tiny within `SKETCH_TOLERANCE` metres reached by the tiny and by nobody who is never tiny.
 pub fn sketch_places(world: &mut World, all: &Reach, description: &Description, sketch: &Sketch) -> Result<Verdict> {
     if sketch.places.is_empty() {
         return Ok(Ok(()));
@@ -1072,7 +1188,7 @@ pub fn sketch_places(world: &mut World, all: &Reach, description: &Description, 
     let mut without = std::collections::HashMap::new();
     for mark in &sketch.places {
         let size = mark.size;
-        let pen = if size == Size::Tiny { "orange" } else { "purple" };
+        let pen = "orange";
         let matching: Vec<_> = description
             .places
             .iter()
@@ -1363,7 +1479,8 @@ pub fn relations_are_whole(world: &crate::live::World) -> Verdict {
                 Node::Element(id) => (is_to && history) || world.find(id).is_some(),
                 Node::Edit(i) => (i as usize) < world.edits.len(),
                 Node::Water(id) => world.water.bodies().iter().any(|b| b.id == id),
-                Node::Terrain | Node::Player(_) => true,
+                Node::Object(o, i) => world.scene.dynamic.contains_key(&(o, i)),
+                Node::Terrain | Node::Player(_) | Node::Character(_) => true,
             };
             if !there {
                 return Err(format!("`{}`: {end} is not in the world", r.to_record()));
@@ -1462,11 +1579,98 @@ pub fn graph_round_trips(world: &crate::live::World) -> Result<Verdict> {
     Ok(Ok(()))
 }
 
+/// What moves left is not inside a solid (`WORLD_PLAN.md`, phase P): each solid `moved` says moved
+/// (an element, an area's object) and every element it carried, no further into anything than
+/// `live::MOVE_TOLERANCE` of its size.
+pub fn moves_keep_clear(world: &mut crate::live::World, moved: &[crate::live::Moved]) -> Verdict {
+    use crate::graph::Node;
+    use crate::live::Mover;
+    let mover = |n: &Node| match *n {
+        Node::Element(id) => Some(Mover::Element(id)),
+        Node::Object(owner, id) => Some(Mover::Object { owner, id }),
+        _ => None,
+    };
+    for m in moved {
+        for what in std::iter::once(&m.what).chain(&m.carried).filter_map(mover) {
+            let span = world.span_of(what);
+            let Some((into, of)) = world.depth_in_solids(what) else { continue };
+            if into > crate::live::MOVE_TOLERANCE * span {
+                let of = of.map_or("something".to_string(), |n| n.to_string());
+                return Err(format!("{what:?}, moved to {}, is {} into {of}", at(m.to, 1.7), length(into)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every area object moved from where its scene put it rests clear of solids (phase P).
+pub fn objects_clear(world: &mut crate::live::World) -> Verdict {
+    use crate::live::Mover;
+    for (owner, id, p) in world.moved_objects() {
+        let what = Mover::Object { owner, id };
+        let span = world.span_of(what);
+        if let Some((into, of)) = world.depth_in_solids(what)
+            && into > crate::live::MOVE_TOLERANCE * span
+        {
+            let of = of.map_or("something".to_string(), |n| n.to_string());
+            return Err(format!("the area's object {id} rests at {}, {} into {of}", at(p.pos, 1.7), length(into)));
+        }
+    }
+    Ok(())
+}
+
 /// Every law of the world graph, the first broken said.
 pub fn world_graph(world: &mut crate::live::World) -> Result<Verdict> {
-    let verdict = relations_are_whole(world).and_then(|_| rests_are_contacts(world)).and_then(|_| none_unsupported(world)).and_then(|_| cuts_are_derived(world));
+    let verdict =
+        relations_are_whole(world).and_then(|_| rests_are_contacts(world)).and_then(|_| none_unsupported(world)).and_then(|_| cuts_are_derived(world)).and_then(|_| objects_clear(world));
     if verdict.is_err() {
         return Ok(verdict);
     }
     graph_round_trips(world)
+}
+
+/// Phase L law: a character's effective spec stays within the area's `CapabilityCaps`.
+pub fn character_within_caps(spec: &crate::character::CharacterSpec, caps: &crate::character::CapabilityCaps) -> Verdict {
+    caps.check_spec(spec)
+}
+
+/// Phase L law: a body stands clear of solids (for example after `Action::Become` or growth).
+pub fn body_clear(area: &mut dyn Region, body: &crate::body::Body) -> Result<Verdict> {
+    if body.is_clear(area)? {
+        Ok(Ok(()))
+    } else {
+        Ok(Err(format!("body of height {:.3} m at {} is inside a solid", body.size, at(body.feet.map(|c| c as f32), body.size))))
+    }
+}
+
+/// Phase L law: a character module evaluates bit-identically with and without NaN canonicalization.
+pub fn character_nans_unseen(bytes: &[u8], seed: u64, params: &[f32]) -> Result<Verdict> {
+    let a = crate::character::CompiledCharacter::load("a", bytes, crate::Limits { canonical_nans: false, ..crate::Limits::default() })?.eval(seed, params)?;
+    let b = crate::character::CompiledCharacter::load("b", bytes, crate::Limits { canonical_nans: true, ..crate::Limits::default() })?.eval(seed, params)?;
+    let same = a.body.name == b.body.name
+        && a.body.height.to_bits() == b.body.height.to_bits()
+        && a.body.mass.to_bits() == b.body.mass.to_bits()
+        && a.body.eye.to_bits() == b.body.eye.to_bits()
+        && a.body.shape == b.body.shape
+        && a.body.mesh.vertices.len() == b.body.mesh.vertices.len()
+        && a.body.mesh.indices == b.body.mesh.indices
+        && a.body.mesh.vertices.iter().zip(&b.body.mesh.vertices).all(|(x, y)| {
+            x.pos.map(f32::to_bits) == y.pos.map(f32::to_bits)
+                && x.normal.map(f32::to_bits) == y.normal.map(f32::to_bits)
+                && x.material == y.material
+                && x.tint == y.tint
+        })
+        && a.capabilities.walk.to_bits() == b.capabilities.walk.to_bits()
+        && a.capabilities.run.to_bits() == b.capabilities.run.to_bits()
+        && a.capabilities.swim.to_bits() == b.capabilities.swim.to_bits()
+        && a.capabilities.jump.to_bits() == b.capabilities.jump.to_bits()
+        && a.capabilities.strength.to_bits() == b.capabilities.strength.to_bits()
+        && a.capabilities.reach.to_bits() == b.capabilities.reach.to_bits()
+        && a.capabilities.grip.to_bits() == b.capabilities.grip.to_bits()
+        && a.abilities == b.abilities;
+    if same {
+        Ok(Ok(()))
+    } else {
+        Ok(Err("character output depends on NaN bit patterns (differs with canonical_nans)".into()))
+    }
 }

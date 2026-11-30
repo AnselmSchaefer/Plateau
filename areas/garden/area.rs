@@ -1,14 +1,13 @@
 //! The walled garden (POC_PLAN.md, step 1), the first area, written by hand: a lawn inside a stone
-//! wall 2.4 m high, a gate to the south, a pond with lily pads, and a giant's bench. Outside the
-//! wall the ground rises into low hills to the area's edges.
+//! wall 2.4 m high, a gate to the south, a pond with lily pads, and a tall timber bench. Outside
+//! the wall the ground rises into low hills to the area's edges.
 //!
 //! Each size has its own garden:
 //! - **The tiny** find a crack at the foot of the east wall, by a patch of moss, a little over a
 //!   centimetre wide: it leads into a cave inside the wall. Lily pads are rafts; pebbles are
 //!   boulders; the mortar between the stones is a ravine, the grain of the bench's wood ridges.
-//! - **A person** walks in at the gate, around the pond, and under the bench, whose seat is far
-//!   out of reach. The crack is too small to see; the moss shows where it is.
-//! - **A giant** steps over the wall, and sits on the bench: its seat is 4.5 m up.
+//! - **A person** walks in at the gate, around the pond, and under the tall bench, whose seat is
+//!   4.5 m up. The crack is too small to see; the moss shows where it is.
 
 use plateau_sdk::*;
 
@@ -51,10 +50,7 @@ impl Area for Garden {
     fn describe(&self) -> Description {
         Description {
             name: "The walled garden".into(),
-            places: vec![
-                Place::new("the cave behind the crack", Size::Tiny, point(CAVE.x, self.floor, CAVE.z)),
-                Place::new("the giant's seat", Size::Giant, point(BENCH.x, SEAT, BENCH.z)),
-            ],
+            places: vec![Place::new("the cave behind the crack", Size::Tiny, point(CAVE.x, self.floor, CAVE.z))],
             borders: Borders::of_ground(|x, z| self.height(x, z)),
         }
     }
@@ -65,9 +61,61 @@ impl Area for Garden {
         let water = Answer::new(self.water(p), Material::Water).cut(solid.distance);
         solid.or(self.bench(p, view)).or(water).or(self.pads(p, view))
     }
+
+    /// What the lawn scatters (WORLD_PLAN.md, phase Q): to the tiny, tufts of blades a forest about
+    /// them wherever they look; to the tiny and a person, daisies.
+    fn scatter(&self) -> Vec<Scatter> {
+        vec![
+            Scatter::of(blades(self.seed), 300.0, &[Material::Grass], 0.005, 0.12).lean(0.3, 0.35).sway(0.15),
+            Scatter::of(daisy(), 1.5, &[Material::Grass], 0.005, 4.0).lean(0.2, 0.25).upright(0.8).sway(0.1),
+        ]
+    }
 }
 
 area!(Garden);
+
+/// A tuft of three blades of grass, two to four centimetres: a forest to the tiny (scattered).
+fn blades(seed: u32) -> MeshData {
+    let mut s = Seeds::of(seed as u64, 0x8b);
+    let mut m = MeshBuilder::new();
+    for i in 0..3 {
+        let a = i as f32 * TAU / 3.0 + s.next(-0.5, 0.5);
+        let (c, sn) = (cos(a), sin(a));
+        let h = s.next(0.02, 0.04);
+        let bend = s.next(0.003, 0.012);
+        let (bx, bz) = (c * 0.004, sn * 0.004);
+        let n = point(-sn, 0.25, c);
+        let shade = s.next(0.0, 1.0);
+        m.tint((190.0 + 40.0 * shade) as u8, 245, (180.0 + 30.0 * shade) as u8);
+        m.ribbon(
+            &[
+                (point(bx, -0.004, bz), 0.002, n),
+                (point(bx + c * bend * 0.4, h * 0.55, bz + sn * bend * 0.4), 0.0016, n),
+                (point(bx + c * bend, h, bz + sn * bend), 0.0003, n),
+            ],
+            Material::Grass,
+        );
+    }
+    m.build()
+}
+
+/// A daisy, seven centimetres: a stem, a golden heart, eight white petals.
+fn daisy() -> MeshData {
+    let mut m = MeshBuilder::new();
+    m.tint(210, 240, 190);
+    m.sweep_tube(&[(point(0.0, -0.01, 0.0), 0.0025), (point(0.004, 0.035, 0.002), 0.002), (point(0.008, 0.068, 0.004), 0.0015)], 4, false, Material::Grass);
+    let head = point(0.008, 0.07, 0.004);
+    m.tint(250, 205, 70);
+    m.ellipsoid(head, point(0.0045, 0.003, 0.0045), 6, 3, Material::Sand);
+    m.tint(255, 255, 250);
+    for i in 0..8 {
+        let a = i as f32 * TAU / 8.0;
+        let (c, sn) = (cos(a), sin(a));
+        let n = point(-c * 0.15, 1.0, -sn * 0.15);
+        m.ribbon(&[(head + point(c * 0.003, 0.0, sn * 0.003), 0.0018, n), (head + point(c * 0.011, 0.001, sn * 0.011), 0.0022, n), (head + point(c * 0.016, -0.001, sn * 0.016), 0.0006, n)], Material::Sand);
+    }
+    m.build()
+}
 
 impl Garden {
     /// The ground's height, without its roughness: a lawn nearly flat inside the wall, the pond's
@@ -189,8 +237,8 @@ impl Garden {
         max(p.y - LEVEL, (p - POND).flat_length() - POND_REACH)
     }
 
-    /// Lily pads afloat on the pond: rafts to the tiny, leaves to a person, unseen by a giant. Thin
-    /// as a leaf to the tiny, and as thick as a person's eye needs to see them.
+    /// Lily pads afloat on the pond: rafts to the tiny, leaves to a person. Thin as a leaf to the
+    /// tiny, and as thick as a person's eye needs to see them.
     fn pads(&self, p: Point, view: &View) -> Answer {
         let seen = view.sees(0.4);
         let far = Answer::new(max(abs(p.y - LEVEL) - 0.1, (p - POND).flat_length() - 6.0), Material::Leaf);
@@ -217,7 +265,7 @@ impl Garden {
         Answer::new(max(pads, (p - POND).flat_length() - 5.5), Material::Leaf)
     }
 
-    /// The giant's bench: a seat of four planks 4.5 m up on four legs, a backrest behind; the grain
+    /// The tall bench: a seat of four planks 4.5 m up on four legs, a backrest behind; the grain
     /// of its wood for the tiny.
     fn bench(&self, p: Point, view: &View) -> Answer {
         let q = p - BENCH;
@@ -225,12 +273,11 @@ impl Garden {
         if bound > 0.5 {
             return Answer::new(bound, Material::Wood);
         }
-        // Four planks along x, 4 cm apart, 90 cm thick: thinner, and a giant's view (drawn in voxels
-        // of half a metre near it, a metre further off) breaks them up.
+        // Four planks along x, 4 cm apart, 90 cm thick: sturdy even at coarse distance levels.
         // The gaps between them, and their rounded edges, are detail: closed for whoever is too
         // large to see them, or a coarse view would fall in the gaps and miss the seat. Closed, they
         // overlap: planks that only touched would be a surface inside the seat, where the distance
-        // is nought, and a coarse view that asks there (a giant's asks on whole metres) finds none.
+        // is nought, and a coarse view that asks there finds none.
         let seen = view.sees(0.04);
         let plank = |k: f32| rounded_cuboid(q - point(0.0, SEAT - 0.45, -1.5 + k), point(6.0, 0.45, 0.48 + 0.04 * (1.0 - seen)), 0.05 * seen);
         let seat = union(union(plank(0.0), plank(1.0)), union(plank(2.0), plank(3.0)));

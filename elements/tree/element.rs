@@ -2,7 +2,7 @@
 //!
 //! Pure procedural `Scene` layer (`sdf_bounds() == None`): sturdy flared trunk & branches (`id = 1`,
 //! `solid: true`) and layered leafy canopy (`id = 2`), authored around `(0, 0, 0)` with base at
-//! `y = 0` so it composes cleanly at tiny, person, or giant scale and is ready for cutting/carrying.
+//! `y = 0` so it composes cleanly at tiny or person scale and is ready for cutting/carrying.
 
 use plateau_sdk::*;
 

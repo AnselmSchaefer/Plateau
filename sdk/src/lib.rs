@@ -8,8 +8,8 @@
 //! An area is 64 m square (`WIDTH`): x and z from 0 to 64, y up, in metres, the ground about y = 0.
 //!
 //! **Detail grows as the viewer shrinks.** A viewer `size` tall sees detail down to about a tenth
-//! of their height (`View::finest`): a giant (17 m) sees smooth stone, a person (1.7 m) its blocks,
-//! the tiny (1.7 cm) its cracks and grains. Add a detail only where `View::sees` says it is seen,
+//! of their height (`View::finest`): a person (1.7 m) sees stone blocks, the tiny (1.7 cm) their
+//! cracks and grains. Add a detail only where `View::sees` says it is seen,
 //! and fade it in by that, so nothing jumps as a viewer grows or shrinks, and so what a smaller
 //! viewer sees is the larger one's world with more in it, never another world.
 //!
@@ -30,6 +30,11 @@
 #[allow(clippy::all, dead_code, unused_imports, unused_unsafe)]
 #[rustfmt::skip]
 pub mod bindings;
+pub mod character;
+#[doc(hidden)]
+#[allow(clippy::all, dead_code, unused_imports, unused_unsafe)]
+#[rustfmt::skip]
+pub mod character_bindings;
 pub mod mesh;
 #[doc(hidden)]
 pub mod rt;
@@ -37,17 +42,16 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Answer, Borders, Command, Description, Edge, ElementBounds, Instance, Light, Material, MeshData, Place, PlayerState, Point, Scene, Size, Vertex,
+    Answer, Borders, Command, Description, Edge, ElementBounds, Instance, Light, Material, MeshData, Place, PlayerState, Point, Scatter, Scene, Size, Vertex,
 };
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
 /// How wide an area is, along x and along z, in metres.
 pub const WIDTH: f32 = 64.0;
 
-/// The three sizes' heights, in metres.
+/// The two sizes' heights, in metres.
 pub const TINY: f32 = 0.017;
 pub const PERSON: f32 = 1.7;
-pub const GIANT: f32 = 17.0;
 
 /// An area: made once when it is loaded, with its seed, then asked what is where, what procedural
 /// meshes/instances it builds (`scene`), and how it behaves at runtime (`tick`, `interact`).
@@ -75,6 +79,42 @@ pub trait Area: 'static {
     fn element_bounds(&self) -> Option<ElementBounds> {
         None
     }
+    /// What it scatters over its surface (`Scatter`, `scatter`): what is thin and repeated (grass
+    /// blades, tufts, flowers) belongs here, not in `sample`, which keeps what can be carved.
+    /// Asked once.
+    fn scatter(&self) -> Vec<Scatter> {
+        Vec::new()
+    }
+}
+
+impl Scatter {
+    /// One kind of thing to scatter over the surface (`Area::scatter`): `mesh` (made with
+    /// `MeshBuilder`, its foot at the origin and up +y), `density` a square metre, on the materials
+    /// `on`, for viewers from `seen_from` to `seen_to` tall. Grows on ground at least half upright,
+    /// each tipped up to a tenth of a radian and a fifth larger or smaller, swaying a little; say
+    /// otherwise with `upright`, `lean` and `sway`.
+    pub fn of(mesh: MeshData, density: f32, on: &[Material], seen_from: f32, seen_to: f32) -> Scatter {
+        Scatter { mesh, density, on: on.iter().fold(0u32, |m, &k| m | 1 << k as u32), upright: 0.5, seen_from, seen_to, lean: 0.1, vary: 0.2, sway: 0.05 }
+    }
+
+    /// How level the ground must be: the least upward part of its normal.
+    pub fn upright(mut self, upright: f32) -> Scatter {
+        self.upright = upright;
+        self
+    }
+
+    /// How far each is tipped from upright at most (radians), and how much larger or smaller.
+    pub fn lean(mut self, lean: f32, vary: f32) -> Scatter {
+        self.lean = lean;
+        self.vary = vary;
+        self
+    }
+
+    /// How far its top sways, as a share of its height.
+    pub fn sway(mut self, sway: f32) -> Scatter {
+        self.sway = sway;
+        self
+    }
 }
 
 impl ElementBounds {
@@ -84,7 +124,7 @@ impl ElementBounds {
 }
 
 /// A standalone composable `.wasm` element that can be placed onto any existing area at any size
-/// (tiny, person, giant) without recompiling the base area.
+/// (tiny to person) without recompiling the base area.
 ///
 /// Authored in element-local space centered around `(0, 0, 0)` with its base at `y = 0`:
 /// - **Procedural `Scene` objects** (trees, bridges, lanterns, contraptions): leave `sdf_bounds()`
@@ -111,9 +151,13 @@ pub trait Element: 'static {
     fn interact(&mut self, _player: &PlayerState) -> Vec<Command> {
         Vec::new()
     }
+    /// What it scatters over its own surface, a landform's (`Area::scatter`): asked once.
+    fn scatter(&self) -> Vec<Scatter> {
+        Vec::new()
+    }
 }
 
-/// What this placement was given to fit (`plateau:region@0.2.0`, WORLD_PLAN.md phase I): at most
+/// What this placement was given to fit (`plateau:region@0.2.0` on, WORLD_PLAN.md phase I): at most
 /// 64 finite numbers, the same for as long as the placement is, empty for an area or an element
 /// placed with none. Ask once, in `new`. For a site they are its measures, in the order
 /// `make/ELEMENT_GUIDE.md` ("Params") gives; `param` reads one with a default.
@@ -134,7 +178,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.2.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.3.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {
@@ -167,6 +211,9 @@ macro_rules! element {
             }
             fn element_bounds(&self) -> ::core::option::Option<$crate::ElementBounds> {
                 <$ty as $crate::Element>::sdf_bounds(&self.0)
+            }
+            fn scatter(&self) -> ::std::vec::Vec<$crate::Scatter> {
+                <$ty as $crate::Element>::scatter(&self.0)
             }
         }
 
@@ -239,6 +286,10 @@ macro_rules! area {
                 fn element_bounds() -> ::core::option::Option<$crate::ElementBounds> {
                     with(|a| $crate::Area::element_bounds(a))
                 }
+
+                fn scatter() -> ::std::vec::Vec<$crate::Scatter> {
+                    with(|a| $crate::Area::scatter(a))
+                }
             }
 
             $crate::__export_region_impl!(Exports with_types_in $crate::bindings);
@@ -259,7 +310,7 @@ pub fn sample_all<A: Area>(area: &A, points: &[Point], size: f32) -> Vec<Answer>
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod native {
-    use crate::{Answer, Area, Command, Description, ElementBounds, PlayerState, Point, Scene};
+    use crate::{Answer, Area, Command, Description, ElementBounds, PlayerState, Point, Scatter, Scene};
 
     thread_local!(pub(crate) static PARAMS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) });
 
@@ -288,6 +339,9 @@ pub mod native {
         fn element_bounds(&self) -> Option<ElementBounds> {
             None
         }
+        fn scatter(&self) -> Vec<Scatter> {
+            Vec::new()
+        }
     }
 
     impl<T: Area> Played for T {
@@ -308,6 +362,9 @@ pub mod native {
         }
         fn element_bounds(&self) -> Option<ElementBounds> {
             Area::element_bounds(self)
+        }
+        fn scatter(&self) -> Vec<Scatter> {
+            Area::scatter(self)
         }
     }
 }

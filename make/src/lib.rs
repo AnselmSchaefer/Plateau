@@ -108,6 +108,24 @@ pub fn element_guide_at(repo: &Path) -> Result<String, String> {
     Ok(format!("{}\n\n# Example fitted Scene element: `elements/hobbit-door/element.rs`\n\n```rust\n{door}```\n", element_guide(repo)?))
 }
 
+/// The guide Claude is given when authoring a player-made `.wasm` character (`WORLD_PLAN.md`, phase L).
+pub fn character_guide(repo: &Path) -> Result<String, String> {
+    let read = |p: &str| std::fs::read_to_string(repo.join(p)).map_err(|e| format!("{p}: {e}"));
+    Ok(format!(
+        "{}\n\n# The character SDK: `sdk/src/character.rs`\n\n```rust\n{}```\n\n\
+         # The procedural mesh builder: `sdk/src/mesh.rs`\n\n```rust\n{}```\n\n\
+         # The character interface: `sdk/wit-character/character.wit`\n\n```wit\n{}```\n\n\
+         # Example climbing tiny character: `characters/nimble-tiny/character.rs`\n\n```rust\n{}```\n\n\
+         # Example strong slow person: `characters/strong-person/character.rs`\n\n```rust\n{}```\n",
+        read("make/CHARACTER_GUIDE.md")?,
+        read("sdk/src/character.rs")?,
+        read("sdk/src/mesh.rs")?,
+        read("sdk/wit-character/character.wit")?,
+        read("characters/nimble-tiny/character.rs")?,
+        read("characters/strong-person/character.rs")?
+    ))
+}
+
 /// The area's source in an answer: its last ```rust block.
 pub fn source_of(text: &str) -> Option<String> {
     let start = text.rfind("```rust")?;
@@ -204,6 +222,36 @@ impl Builder {
             return Err(words);
         }
         std::fs::read(dir.join("build/element.wasm")).map_err(|e| e.to_string())
+    }
+
+    /// Builds a player-made character (`dir/character.rs`) to `dir/build/character.wasm`, returning
+    /// the bytes or the compiler's words.
+    pub fn build_character(&self, source: &str, dir: &Path) -> Result<Vec<u8>, String> {
+        std::fs::create_dir_all(dir.join("build")).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("character.rs"), source).map_err(|e| e.to_string())?;
+        let out = Command::new("rustc")
+            .current_dir(&self.repo)
+            .args(["--crate-name", "character"])
+            .args(FIXED)
+            .args(["--crate-type", "cdylib", "-C", "link-arg=--max-memory=67108864", "-A", "warnings", "--remap-path-prefix"])
+            .arg(format!("{}=/character", dir.display()))
+            .arg("--extern")
+            .arg(format!("plateau_sdk={}", self.sdk.display()))
+            .arg(dir.join("character.rs"))
+            .arg("-o")
+            .arg(dir.join("build/character.wasm"))
+            .output()
+            .map_err(|e| format!("rustc: {e}"))?;
+        if !out.status.success() {
+            let mut words = String::from_utf8_lossy(&out.stderr).into_owned();
+            if words.len() > MOST_WORDS {
+                let cut = (0..=MOST_WORDS).rev().find(|&i| words.is_char_boundary(i)).unwrap_or(0);
+                words.truncate(cut);
+                words += "\n[... the rest left out]";
+            }
+            return Err(words);
+        }
+        std::fs::read(dir.join("build/character.wasm")).map_err(|e| e.to_string())
     }
 }
 
@@ -333,6 +381,7 @@ pub fn judge_with_neighbors(module: &[u8], sketch: Option<&Sketch>, neighbors: &
         };
     }
     with!("sizes agree", |a: &mut Wasm| laws::sizes_agree(a, &d, 1, settings.rays));
+    with!("rings agree", |a: &mut Wasm| laws::rings_agree(a, &d, 1, settings.rays));
     with!("distances never too long", |a: &mut Wasm| laws::never_too_long(a, &d, 1, settings.rays));
     with!("surfaces have an inside", |a: &mut Wasm| laws::surfaces_have_an_inside(a, &d, 1, settings.rays));
     with!("materials go down", |a: &mut Wasm| laws::materials_go_down(a, &d, 1, settings.rays));
@@ -466,7 +515,7 @@ pub fn judge_element(module: &[u8], _settings: Settings) -> Judged {
             let mut clip_err = None;
             let mut has_solid = false;
             let mut lip_err = None;
-            for size in [Size::Tiny.height(), Size::Person.height(), Size::Giant.height()] {
+            for size in [Size::Tiny.height(), Size::Person.height()] {
                 if let Err(e) = sdf_wasm.sample(&face_pts, size, &mut out) {
                     judged.broken.push(("sampling SDF bounds".into(), format!("{e:#}")));
                     break;
@@ -792,8 +841,8 @@ pub fn pictures(module: &[u8], into: &Path, settings: Settings) -> Result<Vec<(S
     let (w, h) = (settings.view_width, settings.view_width * 9 / 16);
     for (name, camera) in views(&mut area, &d).map_err(e)? {
         let Camera { size, .. } = camera;
-        let what = if name == "giant-over-the-area" {
-            "the whole area from above its south edge, as a giant sees it".to_string()
+        let what = if name == "over-the-area" {
+            "the whole area from above its south edge".to_string()
         } else if name.ends_with("-at-the-start") {
             format!("standing at the start, looking north into the area, as {} sees it", a_size(size))
         } else {
@@ -815,7 +864,7 @@ pub fn pictures(module: &[u8], into: &Path, settings: Settings) -> Result<Vec<(S
         shown.push((
             write(&reach, &pixels, side, side)?,
             format!(
-                "{about}'s reach map: tinted orange where only those who have been tiny get to, yellow persons, purple giants; \
+                "{about}'s reach map: tinted orange where only those who have been tiny get to; \
                  left as it is where anyone gets; greyed where nobody stands at these heights, darkened where nobody stands at \
                  all; each place ringed in its size's colour"
             ),
@@ -884,10 +933,8 @@ pub fn seam_pictures(module: &[u8], neighbors: &[Neighbor], into: &Path, setting
 fn a_size(size: f32) -> &'static str {
     if size < 0.1 {
         "a tiny person"
-    } else if size < 5.0 {
-        "a person"
     } else {
-        "a giant"
+        "a person"
     }
 }
 
@@ -955,9 +1002,9 @@ fn look_said(dir: &Path, shown: &[(String, String)], has_sketch: bool, has_neigh
     };
     format!(
         "It builds and keeps every law. These are pictures of it, as the engine draws it (read them with your Read tool; start with \
-         `giant-over-the-area.png`, `plan.png`, `reach.png`, and each place's view and reach map):\n\n\
+         `over-the-area.png`, `plan.png`, `reach.png`, and each place's view and reach map):\n\n\
          {list}\nLook at them as the one who asked for it would.{sketch_note}{neighbor_note} Does it look like what was asked? Is each size's world \
-         worth walking: the tiny's, a person's, a giant's? Is anything missing, wrong, too plain, or broken up? Then answer with the \
+         worth walking: the tiny's and a person's? Is anything missing, wrong, too plain, or broken up? Then answer with the \
          whole of `area.rs` again, made better, in one ```rust block, keeping every law. If it is already as good as you can make \
          it, answer with it unchanged."
     )
@@ -971,8 +1018,8 @@ fn first_prompt(words: &str, sketch: Option<(&Path, &Sketch)>, neighbors: &[Neig
             "A sketch map from above is at `{}` — read it with your Read tool before writing. North is at the top (z = 0), south at \
              the bottom (z = 64), west on the left (x = 0), east on the right (x = 64). Below are the shapes the engine read from \
              the sketch in area metres:\n\n{}\
-             Follow the sketch's layout and keep its two laws (materials within 3 m; orange places for the tiny only and purple \
-             places for giants only), while making the world natural, rich and finished at every size.\n\n",
+             Follow the sketch's layout and keep its two laws (materials within 3 m; orange places for the tiny only), \
+             while making the world natural, rich and finished at every size.\n\n",
             path.display(),
             s.describe()
         ));
@@ -980,7 +1027,7 @@ fn first_prompt(words: &str, sketch: Option<(&Path, &Sketch)>, neighbors: &[Neig
     if !neighbors.is_empty() {
         prompt.push_str(
             "This area lies side by side with existing Plateau areas. Match every shared border below (ground height within 15 cm, \
-             water level within 5 cm, and surface material continuous) so players of every size (`tiny`, `person`, `giant`) can walk \
+             water level within 5 cm, and surface material continuous) so players of every size (`tiny`, `person`) can walk \
              straight across with no visible or physical seam:\n\n",
         );
         for n in neighbors {
@@ -1296,6 +1343,137 @@ fn make_element_with(
             }
             made.fixes += 1;
         }
+        asked = kind;
+        prompt = words;
+    }
+    made.seconds = started.elapsed().as_secs_f64();
+    Ok(made)
+}
+
+/// Verifies a player-made character `.wasm` module (`plateau:character@0.1.0`): static sandbox
+/// check, body/capability/ability bounds, and `character_nans_unseen`.
+pub fn judge_character(module: &[u8]) -> Judged {
+    let started = Instant::now();
+    let mut judged = Judged::default();
+    if let Err(why) = plateau_engine::character::check_character(module) {
+        judged.broken.push(("the engine's character check".into(), why.join("; ")));
+        judged.seconds = started.elapsed().as_secs_f64();
+        return judged;
+    }
+    let compiled = match plateau_engine::character::CompiledCharacter::load("character.wasm", module, Limits::default()) {
+        Ok(c) => c,
+        Err(e) => {
+            judged.broken.push(("loading the character".into(), format!("{e:#}")));
+            judged.seconds = started.elapsed().as_secs_f64();
+            return judged;
+        }
+    };
+    match compiled.eval(SEED, &[]) {
+        Ok(spec) => {
+            judged.notes.push(format!(
+                "{}: height {:.3} m, mass {:.3} kg, walk {:.3} m/s, run {:.3} m/s, carry {:.3} kg, {} abilities, {} tris",
+                spec.body.name,
+                spec.body.height,
+                spec.body.mass,
+                spec.capabilities.walk,
+                spec.capabilities.run,
+                spec.capabilities.strength,
+                spec.abilities.len(),
+                spec.body.mesh.indices.len() / 3
+            ));
+        }
+        Err(e) => {
+            judged.broken.push(("character bounds".into(), format!("{e:#}")));
+            judged.seconds = started.elapsed().as_secs_f64();
+            return judged;
+        }
+    }
+    match laws::character_nans_unseen(module, SEED, &[]) {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => judged.broken.push(("NaNs unseen".into(), why)),
+        Err(e) => judged.broken.push(("NaNs unseen".into(), format!("{e:#}"))),
+    }
+    judged.seconds = started.elapsed().as_secs_f64();
+    judged
+}
+
+/// Makes a player-made `.wasm` character (`plateau:character@0.1.0`) from `words` into `dir`
+/// (`dir/character.rs`, `dir/character.wasm`, `dir/rounds/...`), verifying it with `judge_character`.
+pub fn make_character(
+    writer: &mut dyn Writer,
+    builder: &Builder,
+    words: &str,
+    dir: &Path,
+    say: &mut dyn FnMut(&str),
+) -> Result<Made, String> {
+    let started = Instant::now();
+    let rounds_dir = dir.join("rounds");
+    std::fs::create_dir_all(&rounds_dir).map_err(|e| e.to_string())?;
+    let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0 };
+    let mut prompt = format!(
+        "Make this Plateau character (`plateau:character@0.1.0`): {words}\n\n\
+         Answer with the whole of `character.rs` in one ```rust block."
+    );
+    let mut asked = "write";
+    loop {
+        say(&format!("round {}: asking Claude ({asked})", made.rounds.len() + 1));
+        let reply = match writer.write(&prompt, None) {
+            Ok(reply) => reply,
+            Err(e) if made.kept.is_some() => {
+                say(&format!("round {}: stopped ({e}); keeping the last valid version", made.rounds.len() + 1));
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        let n = made.rounds.len() + 1;
+        std::fs::write(rounds_dir.join(format!("{n}-{asked}-asked.md")), &prompt).ok();
+        std::fs::write(rounds_dir.join(format!("{n}-{asked}-answer.md")), &reply.text).ok();
+        say(&format!("round {n}: answered in {:.0} s, reckoned at ${:.2}", reply.seconds, reply.cost));
+
+        let (came, next): (String, Option<(&'static str, String)>) = match source_of(&reply.text) {
+            None => (
+                "no source".into(),
+                Some(("compile", "There is no ```rust block in your answer. Answer with the whole of `character.rs` in one ```rust block.".into())),
+            ),
+            Some(source) => {
+                std::fs::write(rounds_dir.join(format!("{n}.rs")), &source).ok();
+                match builder.build_character(&source, &dir.join("build")) {
+                    Err(words) => (
+                        "does not build".into(),
+                        Some((
+                            "compile",
+                            format!("It does not build. The compiler says:\n\n```\n{words}\n```\n\nAnswer with the whole of `character.rs` again, fixed, in one ```rust block."),
+                        )),
+                    ),
+                    Ok(module) => {
+                        let judged = judge_character(&module);
+                        if judged.kept() {
+                            std::fs::write(dir.join("character.rs"), &source).map_err(|e| e.to_string())?;
+                            std::fs::write(dir.join("character.wasm"), &module).map_err(|e| e.to_string())?;
+                            made.kept = Some(source);
+                            ("keeps every character law".into(), None)
+                        } else {
+                            let names: Vec<_> = judged.broken.iter().map(|b| b.0.clone()).collect();
+                            let list: String = judged.broken.iter().map(|(law, why)| format!("- **{law}**: {why}\n")).collect();
+                            (
+                                format!("breaks: {}", names.join(", ")),
+                                Some((
+                                    "laws",
+                                    format!("It builds, but it breaks:\n\n{list}\nAnswer with the whole of `character.rs` again, fixed, in one ```rust block."),
+                                )),
+                            )
+                        }
+                    }
+                }
+            }
+        };
+        say(&format!("round {n}: {came}"));
+        made.rounds.push(Round { asked, reply, came });
+        let Some((kind, words)) = next else { break };
+        if made.fixes >= MOST_FIXES {
+            break;
+        }
+        made.fixes += 1;
         asked = kind;
         prompt = words;
     }

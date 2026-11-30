@@ -1,0 +1,108 @@
+/// The interface between Plateau's engine and a player-made character (WORLD_PLAN.md, phase L).
+/// A character is bounded data the engine reads (body, capabilities, abilities); what it does with
+/// it is the engine's physics, never the module's. Zero host capabilities beyond its seed and
+/// placement/customisation params.
+package plateau:character@0.1.0;
+
+interface types {
+    /// A point in character-local metres (feet at y = 0, facing -z, +y up).
+    record point { x: f32, y: f32, z: f32 }
+
+    /// The engine's materials (matching `plateau:region`).
+    enum material { soil, grass, sand, mud, stone, wood, leaf, moss, water }
+
+    /// One vertex of the character's visual mesh.
+    record vertex {
+        pos: point,
+        normal: point,
+        material: material,
+        tint-r: u8,
+        tint-g: u8,
+        tint-b: u8,
+    }
+
+    /// A raw procedural triangle mesh built in WASM.
+    record mesh-data {
+        vertices: list<vertex>,
+        indices: list<u32>,
+    }
+
+    /// One collision ball in character-local metres.
+    record ball {
+        center: point,
+        radius: f32,
+    }
+
+    /// The character's collision body: a vertical capsule (its radius, in metres) or up to 8 balls.
+    variant shape {
+        capsule(f32),
+        balls(list<ball>),
+    }
+
+    /// The character's physical body and look: name, standing height (metres), mass (kg), eye
+    /// height as a share of height (0.5..=0.98), collision shape, and visual mesh.
+    record body-spec {
+        name: string,
+        height: f32,
+        mass: f32,
+        eye: f32,
+        shape: shape,
+        mesh: mesh-data,
+    }
+
+    /// What the character can do, in engine units (validated and clamped against caps on load):
+    /// - `walk`, `run`, `swim`: speeds in metres a second
+    /// - `jump`: jump height in metres
+    /// - `strength`: maximum mass it can carry, in kg
+    /// - `reach`: interaction / sculpting reach, in metres
+    /// - `grip`: steep-surface grip, 0 (standard slopes) to 1 (vertical climbing)
+    record capabilities {
+        walk: f32,
+        run: f32,
+        swim: f32,
+        jump: f32,
+        strength: f32,
+        reach: f32,
+        grip: f32,
+    }
+
+    /// One of the engine's ability verbs, bounded on load.
+    variant verb {
+        /// Extra grip on steep surfaces and walls (0..=1).
+        climb(f32),
+        /// Bounded horizontal shove impulse (m/s).
+        shove(f32),
+        /// Extra jump multiplier (1..=2).
+        leap(f32),
+    }
+
+    /// A named ability made of one engine verb (at most 8 per character).
+    record ability {
+        name: string,
+        verb: verb,
+    }
+}
+
+/// What a character module may ask of the engine: only its seed and pure-data params.
+interface host {
+    /// Deterministic seed for this character.
+    seed: func() -> u64;
+
+    /// Pure-data customisation params (at most 64 finite numbers).
+    params: func() -> list<f32>;
+}
+
+world character {
+    use types.{body-spec, capabilities, ability};
+
+    import host;
+
+    /// The character's physical body and mesh. Asked once on load.
+    export body: func() -> body-spec;
+
+    /// The character's movement, carrying, reach, and grip capabilities. Asked once on load.
+    export capabilities: func() -> capabilities;
+
+    /// Named abilities built from the engine's verbs. Asked once on load.
+    export abilities: func() -> list<ability>;
+}

@@ -45,8 +45,8 @@ fn the_garden_s_module_answers_as_its_source_played_natively_at_every_size() {
     let points = where_asked();
     let mut native = played::area("garden", SEED);
     let mut wasm = Wasm::new(&module("garden"), SEED, Limits::default()).unwrap();
-    // The three sizes, and sizes between, as a viewer grows or shrinks.
-    for size in SIZES.map(|(_, h)| h).into_iter().chain([0.05, 0.4, 5.0]) {
+    // The two sizes, and sizes between, as a viewer grows or shrinks.
+    for size in SIZES.map(|(_, h)| h).into_iter().chain([0.05, 0.4, 2.5]) {
         let (a, b) = (answers(&mut native, &points, size), answers(&mut wasm, &points, size));
         if let Some(i) = (0..points.len()).find(|&i| !laws::same(a[i], b[i])) {
             panic!("at {:?} for {size} m the source answers {:?} and the module {:?}", points[i], a[i], b[i]);
@@ -62,7 +62,7 @@ fn the_garden_describes_itself_the_same_natively_and_as_a_module() {
     assert_eq!(described, played::area("garden", SEED).describe().unwrap());
     assert_eq!(described.name, "The walled garden");
     let places: Vec<_> = described.places.iter().map(|p| (p.name.as_str(), p.size)).collect();
-    assert_eq!(places, [("the cave behind the crack", Size::Tiny), ("the giant's seat", Size::Giant)]);
+    assert_eq!(places, [("the cave behind the crack", Size::Tiny)]);
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn each_size_sees_its_own_garden() {
     let points = where_asked();
     let mut native = played::area("garden", SEED);
     let hashes = SIZES.map(|(_, h)| hash(&answers(&mut native, &points, h)));
-    assert!(hashes[0] != hashes[1] && hashes[1] != hashes[2], "{hashes:x?}");
+    assert!(hashes[0] != hashes[1], "{hashes:x?}");
 }
 
 #[test]

@@ -1,14 +1,15 @@
 //! An area's module in wasmtime, with the limits the engine keeps (POC_PLAN.md, "Running areas"):
 //! fuel for each batch, a memory limit, no SIMD and no threads, NaNs left as the machine makes them
 //! (the law `laws::nans_unseen` stands in for making them one). The engine writes the points and
-//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.2.0`'s
-//! types (`0.1.0`'s are the same, without `params`), checking every pointer, length and number the area gives back.
+//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.3.0`'s
+//! types (`0.2.0`'s are the same, without `scatter`; `0.1.0`'s without `params` too), checking every
+//! pointer, length and number the area gives back.
 
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, MOST_MEMORY};
-use crate::{Answer, Borders, Command, Description, Edge, ElementBounds, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scene, Size, Vertex};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, MOST_MEMORY};
+use crate::{Answer, Borders, Command, Description, Edge, ElementBounds, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -96,10 +97,12 @@ impl Compiled {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        linker.func_wrap(HOST, "params", give_params)?;
+        for host in [HOST_0_2, HOST] {
+            linker.func_wrap(host, "params", give_params)?;
+        }
         let instance = linker.instantiate(&mut store, &self.module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
@@ -115,6 +118,10 @@ impl Compiled {
             _ => None,
         };
         let element_bounds = instance.get_typed_func(&mut store, "element-bounds").ok();
+        let scatter = match (instance.get_typed_func(&mut store, "scatter"), instance.get_typed_func(&mut store, "cabi_post_scatter")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
         Ok(Wasm {
             realloc: instance.get_typed_func(&mut store, "cabi_realloc").context("the area's cabi_realloc")?,
             sample: instance.get_typed_func(&mut store, "sample").context("the area's sample")?,
@@ -125,6 +132,7 @@ impl Compiled {
             tick,
             interact,
             element_bounds,
+            scatter,
             store,
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
@@ -190,6 +198,7 @@ pub struct Wasm {
     tick: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     interact: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     element_bounds: Option<TypedFunc<(), u32>>,
+    scatter: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     fuel_per_sample: Option<u64>,
 }
 
@@ -275,7 +284,9 @@ impl Region for Wasm {
             let size = match places[k as usize * 24 + 8] {
                 0 => Size::Tiny,
                 1 => Size::Person,
-                2 => Size::Giant,
+                // Areas made before the giant was dropped (WORLD_PLAN.md, phase L) keep working:
+                // places meant for a giant are simply skipped.
+                2 => continue,
                 n => return Err(format_err!("the area's place is for size {n}, which is not one of the engine's")),
             };
             read.push(Place { name: d.name(at)?, size, at: [d.f32(at + 12)?, d.f32(at + 16)?, d.f32(at + 20)?] });
@@ -324,39 +335,16 @@ impl Region for Wasm {
         let mut total_indices = 0usize;
         let mut meshes = Vec::with_capacity(meshes_len);
         for m in 0..meshes_len as u32 {
-            let base = meshes_ptr + m * 16;
-            let (vptr, vlen) = (d.u32(base)?, d.u32(base + 4)? as usize);
-            let (iptr, ilen) = (d.u32(base + 8)?, d.u32(base + 12)? as usize);
-            total_verts = total_verts.saturating_add(vlen);
-            total_indices = total_indices.saturating_add(ilen);
+            let mesh = read_mesh(&d, meshes_ptr + m * 16)?;
+            total_verts = total_verts.saturating_add(mesh.vertices.len());
+            total_indices = total_indices.saturating_add(mesh.indices.len());
             if total_verts > MOST_VERTICES {
                 return Err(format_err!("the area's meshes exceed {MOST_VERTICES} total vertices"));
             }
-            if total_indices > MOST_INDICES || !ilen.is_multiple_of(3) {
+            if total_indices > MOST_INDICES {
                 return Err(format_err!("the area's mesh indices are invalid or exceed {MOST_INDICES}"));
             }
-            let raw_v = d.slice(vptr, vlen, 28)?;
-            let mut vertices = Vec::with_capacity(vlen);
-            for b in raw_v.as_chunks::<28>().0 {
-                let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-                let pos = [f(0), f(4), f(8)];
-                let normal = [f(12), f(16), f(20)];
-                let material = Material::from_number(b[24]).ok_or_else(|| format_err!("vertex material {} is invalid", b[24]))?;
-                if !pos.iter().chain(&normal).all(|v| v.is_finite() && v.abs() <= 256.0) {
-                    return Err(format_err!("a mesh vertex has a non-finite or out-of-range coordinate"));
-                }
-                vertices.push(Vertex { pos, normal, material, tint: [b[25], b[26], b[27]] });
-            }
-            let raw_i = d.slice(iptr, ilen, 4)?;
-            let mut indices = Vec::with_capacity(ilen);
-            for b in raw_i.as_chunks::<4>().0 {
-                let idx = u32::from_le_bytes(*b);
-                if idx as usize >= vlen {
-                    return Err(format_err!("mesh {m} has out-of-bounds vertex index {idx} (vertices: {vlen})"));
-                }
-                indices.push(idx);
-            }
-            meshes.push(MeshData { vertices, indices });
+            meshes.push(mesh);
         }
 
         let raw_inst = d.slice(inst_ptr, inst_len, 52)?;
@@ -437,6 +425,63 @@ impl Region for Wasm {
             n => Err(format_err!("element-bounds option tag was {n}")),
         }
     }
+
+    fn scatter(&mut self) -> Result<Vec<Scatter>> {
+        let Some((call, post)) = self.scatter.clone() else {
+            return Ok(Vec::new());
+        };
+        self.fuel(|_| FUEL_TO_DESCRIBE)?;
+        let ret = call.call(&mut self.store, ())?;
+        let d = Bytes(self.memory.data(&self.store));
+        let (ptr, len) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
+        if len > Scatter::MOST_KINDS {
+            return Err(format_err!("the area scatters {len} kinds, more than the {} it may", Scatter::MOST_KINDS));
+        }
+        let mut out = Vec::with_capacity(len);
+        for k in 0..len as u32 {
+            // A `scatter` is its mesh (16 bytes) and eight numbers of four.
+            let base = ptr + k * 48;
+            d.slice(base, 12, 4)?;
+            let mesh = read_mesh(&d, base)?;
+            let f = |o: u32| d.f32(base + o);
+            let s = Scatter { mesh, density: f(16)?, on: d.u32(base + 20)?, upright: f(24)?, seen: [f(28)?, f(32)?], lean: f(36)?, vary: f(40)?, sway: f(44)? };
+            s.check()?;
+            out.push(s);
+        }
+        post.call(&mut self.store, ret)?;
+        Ok(out)
+    }
+}
+
+/// A `mesh-data` at `base`: its vertices (28 bytes each) and indices, every one checked.
+fn read_mesh(d: &Bytes<'_>, base: u32) -> Result<MeshData> {
+    let (vptr, vlen) = (d.u32(base)?, d.u32(base + 4)? as usize);
+    let (iptr, ilen) = (d.u32(base + 8)?, d.u32(base + 12)? as usize);
+    if vlen > MOST_VERTICES || ilen > MOST_INDICES || !ilen.is_multiple_of(3) {
+        return Err(format_err!("a mesh of {vlen} vertices and {ilen} indices is more than a mesh may be, or not of triangles"));
+    }
+    let raw_v = d.slice(vptr, vlen, 28)?;
+    let mut vertices = Vec::with_capacity(vlen);
+    for b in raw_v.as_chunks::<28>().0 {
+        let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let pos = [f(0), f(4), f(8)];
+        let normal = [f(12), f(16), f(20)];
+        let material = Material::from_number(b[24]).ok_or_else(|| format_err!("vertex material {} is invalid", b[24]))?;
+        if !pos.iter().chain(&normal).all(|v| v.is_finite() && v.abs() <= 256.0) {
+            return Err(format_err!("a mesh vertex has a non-finite or out-of-range coordinate"));
+        }
+        vertices.push(Vertex { pos, normal, material, tint: [b[25], b[26], b[27]] });
+    }
+    let raw_i = d.slice(iptr, ilen, 4)?;
+    let mut indices = Vec::with_capacity(ilen);
+    for b in raw_i.as_chunks::<4>().0 {
+        let idx = u32::from_le_bytes(*b);
+        if idx as usize >= vlen {
+            return Err(format_err!("a mesh has out-of-bounds vertex index {idx} (vertices: {vlen})"));
+        }
+        indices.push(idx);
+    }
+    Ok(MeshData { vertices, indices })
 }
 
 fn read_instance(b: &[u8; 52], meshes_len: usize) -> Result<Instance> {

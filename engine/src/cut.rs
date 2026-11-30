@@ -7,7 +7,7 @@
 //! - Watertight 2D boundary-loop chaining + ear-clipping cross-section caps so cut pieces look
 //!   solid and remain watertight for lazy Scene → SDF promotion (`MeshSdf`).
 //! - Deterministic physical volume, mass, span, and rooting derived from solid mesh triangles and
-//!   engine material densities, scaled against `player.size` (`tiny`, `person`, `giant`).
+//!   engine material densities, scaled against `player.size` (`tiny` to `person`).
 
 use std::collections::BTreeMap;
 
@@ -278,7 +278,7 @@ impl CarryDecision {
 }
 
 /// Maximum mass (kg) a player of height `player_size` can carry.
-/// Scales with `size^3` so tiny/person/giant experience identical physics on scale-matched objects.
+/// Scales with `size^3` so every size experiences identical physics on scale-matched objects.
 pub fn max_carry_mass_kg(player_size: f32) -> f32 {
     let r = max_f32(player_size / PERSON_HEIGHT, 1e-4);
     1400.0 * r * r * r
@@ -296,7 +296,7 @@ pub fn max_carry_span(player_size: f32) -> f32 {
     8.5 * r
 }
 
-/// Formats a physical mass nicely across tiny (mg/g), person (kg), and giant (t) scales.
+/// Formats a physical mass nicely across milligram, gram, kilogram, and tonne scales.
 pub fn format_mass(kg: f32) -> String {
     if kg < 0.001 {
         format!("{:.1} mg", kg * 1_000_000.0)
@@ -319,10 +319,22 @@ pub fn check_carry(phys: &ObjectPhysics, is_sdf: bool, player_size: f32) -> Carr
 /// Checks whether a player of height `player_size` who already carries `extra_mass_kg` of bulk
 /// materials in their pack can pick up and carry this element (`WORLD_PLAN.md`, phase H).
 pub fn check_carry_with_load(phys: &ObjectPhysics, is_sdf: bool, player_size: f32, extra_mass_kg: f32) -> CarryDecision {
+    check_carry_with_strength(phys, is_sdf, player_size, max_carry_mass_kg(player_size), extra_mass_kg)
+}
+
+/// Checks whether a player with explicit carry capacity `max_mass_kg` (e.g. from a character
+/// module's `capabilities.strength`) can pick up and carry this element (`WORLD_PLAN.md`, phase L).
+pub fn check_carry_with_strength(
+    phys: &ObjectPhysics,
+    is_sdf: bool,
+    player_size: f32,
+    max_mass_kg: f32,
+    extra_mass_kg: f32,
+) -> CarryDecision {
     if is_sdf {
         return CarryDecision::Blocked("Rooted in terrain — sculpt with B".into());
     }
-    let max_mass = max_carry_mass_kg(player_size);
+    let max_mass = max_f32(max_mass_kg, 0.0);
     let max_span = max_carry_span(player_size);
     let extra = max_f32(extra_mass_kg, 0.0);
     let total_mass = phys.world_mass_kg + extra;
@@ -337,14 +349,14 @@ pub fn check_carry_with_load(phys: &ObjectPhysics, is_sdf: bool, player_size: f3
             ));
         }
         return CarryDecision::Blocked(format!(
-            "Too heavy at this size ({} > {}) — grow larger or chop smaller (K)",
+            "Too heavy ({} > {}) — need more strength or chop smaller (K)",
             format_mass(total_mass),
             format_mass(max_mass)
         ));
     }
-    let uproot = max_uproot_mass_kg(player_size);
+    let uproot = max_mass * (260.0 / 1400.0);
     if phys.rooted && phys.world_mass_kg > uproot {
-        return CarryDecision::Blocked("Rooted in the ground — press K to chop free (or grow larger)".into());
+        return CarryDecision::Blocked("Rooted in the ground — press K to chop free (or grow stronger)".into());
     }
     let load = clamp_f32(total_mass / max_f32(max_mass, 1e-9), 0.0, 1.0);
     let speed_factor = 1.0 - 0.36 * load;

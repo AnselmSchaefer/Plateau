@@ -1160,6 +1160,76 @@ under; a falling piece meets an area's solid object (the raft) rather than passi
 script asking a solid into a wall is stopped at the wall; the session played by hand
 (`tests/corpus/`) replays bit for bit, and the inspector tells the ride.
 
+*Done 2026-11-29 (headless tests only; not yet played by hand):* `live::moves`.
+
+- **The one move** `World::move_solid(Mover, Pose, rider, aboard)`: a `Mover` is a placed element
+  or a scene's solid object (`Mover::Object { owner, id }`: the pond's raft is `(0, 100)`). Swept
+  from where it is toward where it is asked, a step at a time (as far as every one of its points is
+  known to be clear, `0.9` of it, at least half a stop), against `World::solid_distances`: the
+  terrain without the world's water, every SDF element, every placed scene element's exact solid
+  (`MeshSdf`, signed), every solid of an area's own scene (`SceneWorld::area_solids_overlapping`,
+  each area's solid meshes made exact solids once, at load), and a body in the way. A point within
+  a stop (1 % of the mover's size) of something that would go deeper than it was as it set off, or
+  a quarter of a stop, stops the move (`sweep`): a raft the pond moored 1.4 cm into its beach is not
+  stuck there, and no move ever takes a point further in. A move goes at most its own size and
+  turns at most half a radian (the rest is reached by later moves). What gives way is no obstacle
+  (`gives_way`: water, and leaves — the raft glides over the lily pads; a body still stands on
+  them). Its points: every corner of its solid meshes and the corners of their faces split along
+  their longest edges to the points' spacing (`surface_points`), so a log's long thin faces are met
+  all along it; a carved element by its cells, as falls ask it.
+- **What rests on it goes with it**: the body standing on it (`World::standing_on`: an area's object
+  or a placed element), and every element resting on it alone, or on what rides it, followed through
+  the graph (`riders_of`), each moved as what it rests on moved and swept in its turn. What is
+  stopped is left where it was stopped, its `rests_on` taken, and settles (falls, floats) with the
+  move; what rests on it and on something else is asked again where it now is. A body in the way is
+  pushed along if it has room there; else the mover stops at it.
+- **Scripts on the world's clock**: `World::tick(dt, actor, ps, …)` runs the areas' and elements'
+  `tick` at `TICK_HZ` (60), at most `TICKS_PER_FRAME` (4) a frame, with the world's time
+  (`World::clock`). A script's `SetTransform` of a solid instance that stays solid is no longer made
+  by the scene (`SceneWorld::defer_solid_moves`): within its band about where the solid rests (half
+  a percent of its size across, five up and down, 0.05 rad turned) it is only shown
+  (`LiveInstance::shown`, drawn by `play`, never collided with); beyond it, it is asked of
+  `World::apply` as `Action::Move { moves }` (each `Asked { what, to }`) and so logged, and the log
+  replays the motion without the script. A move refused at once is not logged; while the script
+  asks the same refused place, it is not asked again. `F` on the raft is `Action::Interact`, then
+  the script's own `interact` (`World::interact`, with the actor, for what it asks of solids).
+- `Steer` paddles through the same move (`step_floating_move` says where the water takes the boat;
+  the move sweeps it there, carrying its pilot and what is aboard). Water's floor is looked for
+  under the water, not above it (a bar of stone over the pond is no floor), and lily pads are not
+  floors or bows' walls (`physics::probe_solid_floor_y`): the garden's boat had stopped at the
+  first pad. Something let down onto water is not let down through what is above the water
+  (`World::blocked_going_to`): a log placed over the raft fell onto it, not through it to float.
+- Falls meet the areas' objects (`obstacle_distances`: their exact solids, signed, as fields), and
+  contacts find them (`touching`): what rests on the raft `rests_on obj:0:100` (`Node::Object`),
+  held up as by the terrain (`grounded`). A set-down is lifted out of every placed element's exact
+  solid and the areas' objects (`lifted_clear`), not only out of the fields. `solid_points` (what
+  falls and contacts touch with) is `surface_points` now: a two-metre log across a boat touches its
+  gunwales, not only the water beyond them.
+- **Summary**: `moved` (`Moved { what, from, to, met, carried, left, pushed }`). **Saved**: `object
+  <owner> <id> pos … rot … scale …` for each area object not where its scene put it; opened or
+  reloaded, it is put back there. **Inspector**: `history::rides` (a rider carried by one mover over
+  consecutive moves, as one history), `plateau inspect rides`, and a `rode` event in each element's
+  history: "@local stood on the area's object 100 (lines 2 to 555), carried 10.34 m from (33.20,
+  -0.31, 41.60) to (36.47, -0.32, 31.79); still aboard; the area's object 100 stopped where it met
+  the terrain".
+- **Laws** (`laws`): `moves_keep_clear` (every solid an outcome moved and everything it carried is
+  no further into anything than `MOVE_TOLERANCE`, 2 % of its size), `objects_clear` (in
+  `world_graph`, kept by every test world: every area object moved rests clear). The rider staying
+  aboard is asked frame by frame in `moves.rs`.
+- `engine/tests/moves.rs`: the raft, pushed off with a person aboard, goes 10.3 m and stops at the
+  shelf, clear of the stone, the person aboard every frame; a felled log (a new element,
+  `elements/log`) let down across the garden's boat rests on it, is carried 0.97 m as the boat is
+  paddled east and left at a bar of stone sculpted over the pond above the gunwale and below the
+  log's top, falls into the water and floats there while the boat goes on under the bar to the
+  shore; a log let fall over the raft rests on it; a wall sculpted across the raft's way stops it
+  north of the wall; a ride logged replays bit for bit (the save's `object` record too), and opened
+  again the raft is where it was left. The kept session `tests/corpus/raft-ride.jsonl` is that
+  ride made headless, not played by hand.
+- Not done: a fall's step carries nothing (what rested on what falls falls after it, as before);
+  bodies are not graph nodes, so a body's ride is in the `Moved`s, not a `rests_on`; an element's
+  own scripted solid parts move through the move but are not saved; scale asked by a script is
+  shown, never made.
+
 ### Q. Detail at the viewer's size (one to one and a half weeks; after P, before L)
 
 Played by hand 2026-11-29 on `pond-sketched`: the tiny saw blades of grass stand up only close by;
@@ -1199,6 +1269,68 @@ tour's frames compared as they move); carving the meadow takes its blades; a per
 meadow as grass, not as stumps; every kept hash of what is carved holds; the tour holds ≥ 90 frames
 a second for the tiny.
 
+*Done 2026-11-29 (headless tests and the tour; not yet played by hand; the frame rate not measured
+on mains):*
+
+- **`plateau:region@0.3.0`**: an optional export `scatter: func() -> list<scatter>`; a `scatter` is
+  a `mesh-data` (its foot at the origin, up +y), a density a square metre, the materials it grows on
+  (bits), how upright the ground must be, the heights of viewer it is for, lean, vary and sway. The
+  host is 0.2.0's (`check::HOST`, `HOST_0_2`, `HOST_0_1`: all three load; a `0.2.0` module scatters
+  nothing). Read and capped by `wasm::Wasm::scatter` (at most 8 kinds, 2 048 vertices and 6 144
+  indices each, a density up to 40 000, every number in range: `Scatter::check`). The SDK:
+  `Area::scatter`, `Element::scatter`, `Scatter::of(mesh, density, on, from, to)` with
+  `.lean(..)`, `.upright(..)`, `.sway(..)`; bindings made again.
+- **`scatter`** (engine): `Scatters::of_tiles` (each area's kinds on its own tile, seeded by place);
+  `kinds_for` adds a placed landform's kinds over its bounds (`CompiledElement::scatter`,
+  `SdfElementEntry::scatter`). `place`: a grid of cells a kind's density gives, one candidate a
+  cell at a place its numbers say, on every upward surface of the chunk under it that is upright
+  enough and of a material it grows on, in the chunk's own space (so neighbours never both place
+  one), at the viewer's own size (`viewer`, their finest level: a chunk asked for a 3.9 cm viewer
+  still scatters the tiny's blades), never within a voxel of a carve (a dug pit is bare, whatever
+  its material: the pond's turf is grass eight centimetres down). Thinning (`thinned`): every one
+  out to `FULL_HEIGHTS` (16) of the viewer's height or the thing's, then about an eighth each time
+  a ring's distance doubles, chosen down a tree of the grid's cells four to one, so a farther ring
+  keeps a subset of a nearer one's, each where it was, the same turn and size. `MOST_A_CHUNK`
+  (4 096). `chunk::make_scattered`; `Made::scattered`, `scatter_kinds`.
+- **`play`**: the chunk workers make chunks scattered for the viewer they are shaded for, and add
+  each placed thing's mesh to the chunk's own (`chunks::scatter_into`): it fades in and out with its
+  chunk (the 4×4 dithered cross-fade, so what a nearer ring adds fades in about what it keeps) and
+  casts shadows; the surface material is now lit on whichever face is seen (`double_sided`). Sway is
+  kept as data, not yet drawn. The tour has three stops in the meadow (outside the garden's wall):
+  `tiny-in-the-meadow`, `tiny-walking-in-the-meadow`, `person-in-the-meadow`.
+- **The pond** gives its blades (tufts of three, 400 a square metre, for viewers 5 mm to 12 cm),
+  tussocks and wildflowers (for everyone) as scatter; its `sample` no longer grows blades, and its
+  scene no longer places tussocks and flowers (the reeds stay scene instances: the pond's script
+  sways them). **The garden** scatters blades for the tiny and daisies for the tiny and a person
+  (it had none); its sample and kept hashes are unchanged. **The hill** element scatters moss
+  sprigs for the tiny and ferns for a person on its mossy shoulders.
+- **The law `rings_agree`** (`laws`, run by `plateau check`, `make/GUIDE.md`): for each size a
+  player is and its next three rings, rays from just above the ground all over the area (a 16×16
+  grid of spots found from above, not only the described places as `sizes_agree` looks), each a
+  ball the ring's voxel wide, as the viewer's own level and the ring's see it; a stop one sees the
+  other must see within two of the ring's voxels. The pond before Q broke it ("a tiny sees, at
+  their own level, a surface that the ring of chunks 2 out from them does not: 1.8 cm"); the pond
+  and the garden now keep it, and `plateau check pond-sketched` keeps every law.
+- `engine/tests/scatter.rs`: the tiny on the meadow sees blades in every ring out to the coarsest,
+  as tall as at their feet, 400 a square metre out to 1.5 m, then 96, 5.8, 1.2, 0.1 …; as the tiny
+  walks toward a spot its chunk is made at levels −4, −5, −6, −7, −11 and every blade a coarser one
+  had is in the finer at the same place, turn and size, its foot within two voxels, more about it
+  (none rises); a pit dug in the meadow has no blades; a person's rings hold tussocks and flowers
+  and no blades, and the pond keeps `rings_agree`; all a tiny's wanted chunks in the meadow hold
+  7 148 (at most 100 in one); a placed hill scatters its own sprigs within its bounds; an area
+  answering blades in `sample` breaks the law. Every kept hash holds (the garden's; the pond keeps
+  none); the corpus sessions replay (`tiny-pickaxe-in-rock`, by the pond, too).
+- **Frame rate**: measured this time on battery, the GTX 1650 held by its driver to 20 W (`SW Power
+  Cap`, 99 % busy), so every stop ran at a third of what was measured on mains (the tiny 172–181
+  then). Under the same cap, the same tour with the pond before Q against the pond with scatter:
+  the tiny at the crack 56 → 54 frames a second, in the cave 54 → 55, in the meadow 54 → 53,
+  walking there 46 → 45, running along the wall 45 → 45; triangles 827 k → 876 k at the crack.
+  Scattering costs about what the blades in `sample` did; ≥ 90 on mains is expected, not measured.
+  (A first version kept a quarter each ring and placed 33 000 about the tiny, 1.24 M triangles, 10 %
+  slower: thinned to an eighth.)
+- Not done: sway drawn (a vertex shader); scatter on promoted (carved) scene elements; the tour's
+  frames compared automatically (the engine test does it for the placed blades).
+
 ### L. Characters players make (two weeks; the giant dropped)
 
 A character is made as an element is: a sandboxed `.wasm` module, by a player with Claude, and
@@ -1236,6 +1368,24 @@ engine's physics, never the module's.
 two characters made with `plateau make-character` (a nimble tiny that climbs, a strong slow person)
 are played and swapped mid-session; carrying and speed follow their strength; a character grown too
 large for where it stands is refused; the session replays bit for bit.
+
+*Done (2026-11-30).*
+- **The giant dropped**: `Size` is now `[Tiny, Person]`, `LARGEST = 3.4`, `rings::COARSEST = -1`,
+  `3` and giant tour stops removed, `areas/garden/area.rs` rebuilt with all tiny/person hashes
+  bit-identical; older 3-size `.wasm` areas skip discriminant `2` on `describe`, and older saves
+  with `"giant"` in `RolePolicy` decode cleanly as `Person`.
+- **Characters players make**: `sdk/wit-character/character.wit` (`plateau:character@0.1.0`),
+  generated `sdk/src/character_bindings.rs`, `sdk/src/character.rs` (`Character` trait + `character!`
+  macro); `engine/src/character.rs` (`check_character`, `CompiledCharacter`, `CharacterCatalog`,
+  `CapabilityCaps`); `BodyProfile` + vertical wall climbing + `Body::fits_dimensions` in `body.rs`;
+  `check_carry_with_strength` in `cut.rs`; per-tile `caps` in `RuleBook`; `Node::Character` and
+  `Kind::PlaysAs` in `graph.rs`; `character @player <module> sha256 <hex> [seed] [params]` in
+  `WorldSave` and `modules::seal`; `Action::Become` with room checks, seat/held-item/boat refitting,
+  undo/redo, and bit-exact replay in `live/characters.rs`; `laws::{character_within_caps, body_clear,
+  character_nans_unseen}`; `plateau make-character` / `check-character` + `make/CHARACTER_GUIDE.md`;
+  two carried characters (`characters/modules/nimble-tiny.wasm`, `characters/modules/strong-person.wasm`)
+  cycled via `J` or `--character` in `play/`. Verified in `engine/tests/characters.rs` and
+  `make/tests/make.rs`.
 
 ### M. Seats, controls, and what a character can work (one and a half weeks)
 
@@ -1330,6 +1480,7 @@ replay, and an engine kind declared by a module is refused.
 | The log | Every action logged; a log replays to its save bit for bit; tracing changes no hash |
 | Following a change | Any object's history and any action's path shown by the inspector, from made data only |
 | Things meeting things | Nothing moved ends inside a solid; what stands on a mover goes with it (laws, P) |
+| Detail at the viewer's size | Nothing thin and repeated in `sample` (`rings_agree`); scattered things full height in every ring, at most `MOST_A_CHUNK` a chunk (Q) |
 
 ## Risks
 

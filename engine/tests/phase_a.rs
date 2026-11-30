@@ -29,7 +29,7 @@ fn rulebook_enforces_roles_scale_caps_guards_plots_and_object_ownership() {
         rules
             .check(
                 LOCAL_PLAYER,
-                &Action::Sculpt { lo: [30.0, -1.0, 30.0], hi: [34.0, 1.0, 34.0], player_size: SIZES[2].1, is_water: false },
+                &Action::Sculpt { lo: [30.0, -1.0, 30.0], hi: [34.0, 1.0, 34.0], player_size: SIZES[1].1, is_water: false },
             )
             .is_ok()
     );
@@ -55,17 +55,17 @@ fn rulebook_enforces_roles_scale_caps_guards_plots_and_object_ownership() {
     assert_eq!(a0.role_of("bob"), Role::Builder);
     assert_eq!(a0.role_of("eve"), Role::Visitor);
 
-    // Owner "alice" can sculpt at Giant scale even right at the spawn and border of her own tile.
+    // Owner "alice" can sculpt at Person scale even right at the spawn and border of her own tile.
     assert!(
         rules
             .check(
                 "alice",
-                &Action::Sculpt { lo: [30.0, -1.0, 58.0], hi: [34.0, 1.0, 62.0], player_size: SIZES[2].1, is_water: false },
+                &Action::Sculpt { lo: [30.0, -1.0, 58.0], hi: [34.0, 1.0, 62.0], player_size: SIZES[1].1, is_water: false },
             )
             .is_ok()
     );
 
-    // Builder "bob" can sculpt at Person scale in the middle, but NOT at Giant scale.
+    // Builder "bob" can sculpt at Person scale in the middle, but NOT above the Person scale cap.
     assert!(
         rules
             .check(
@@ -74,13 +74,13 @@ fn rulebook_enforces_roles_scale_caps_guards_plots_and_object_ownership() {
             )
             .is_ok()
     );
-    let err_giant = rules
+    let err_over = rules
         .check(
             "bob",
-            &Action::Sculpt { lo: [20.0, -2.0, 20.0], hi: [28.0, 2.0, 28.0], player_size: SIZES[2].1, is_water: false },
+            &Action::Sculpt { lo: [20.0, -2.0, 20.0], hi: [28.0, 2.0, 28.0], player_size: plateau_engine::LARGEST, is_water: false },
         )
         .unwrap_err();
-    assert!(err_giant.reason.contains("person"), "expected scale cap message, got: {}", err_giant.reason);
+    assert!(err_over.reason.contains("person"), "expected scale cap message, got: {}", err_over.reason);
 
     // Non-owner "bob" is blocked from sculpting inside spawn_guard (within 4m of (32, 60)) or border_guard (x < 2).
     assert!(
@@ -442,10 +442,12 @@ fn role_policy_encode_decode_round_trips() {
         interact: false,
         sculpt_max: Some(Size::Person),
         place_max: Some(Size::Tiny),
-        water_max: Some(Size::Giant),
+        water_max: Some(Size::Person),
         cut_carry: CutCarryPolicy::OwnOnly,
     };
     assert_eq!(RolePolicy::decode(&custom.encode()).unwrap(), custom);
+    // Older saves naming "giant" as a cap decode cleanly as Person.
+    assert_eq!(RolePolicy::decode("1,1,giant,giant,giant,any").unwrap(), RolePolicy::full());
 }
 
 #[test]

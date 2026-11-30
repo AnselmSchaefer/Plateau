@@ -4,13 +4,13 @@
 //!
 //! - **Everything in proportion.** A body's width, its step, its jump and its pace are fractions of
 //!   its height, and gravity is scaled with it, so each size moves through its own world as a
-//!   person moves through ours: a giant crosses the garden in a few strides, the tiny take a minute
-//!   to cross a paving stone.
+//!   person moves through ours: the tiny take a minute to cross a paving stone.
 //! - **The tiny stand on water**: surface tension holds up whoever is smaller than `FLOATS_BELOW`.
 //!   Anyone else wades through it to the floor, found where the area's answers turn from water to
 //!   a solid (an answer in water says how far the water's surface is, not the floor's).
-//! - **A giant sinks into soft ground**: weight grows with the cube of size and what holds it up
-//!   with the square, so the larger the body, the deeper it stands in mud, sand and soil (`sinks`).
+//! - **Heavier bodies sink into soft ground**: weight grows with the cube of size and what holds it
+//!   up with the square, so the larger the body, the deeper it stands in mud, sand and soil
+//!   (`sinks`).
 //!
 //! The feet are held up by the ground found under them (five rays down, from a step above the feet
 //! to a little below), so a body climbs anything lower than its step and follows the ground down
@@ -23,6 +23,7 @@
 //! a touch: it looks for the surface itself, with rays stepped as far as each distance allows,
 //! which stop only where a surface really is.
 
+use crate::character::CharacterSpec;
 use crate::{Answer, LARGEST, Material, Region, Result, SMALLEST, chunk, math};
 
 /// A body's proportions, as fractions of its height: its radius, its eye standing and seated
@@ -49,7 +50,7 @@ pub const SEAT_LOWEST: f32 = 0.15;
 pub const SEAT_HIGHEST: f32 = 0.45;
 pub const SEAT_REACH: f32 = 0.45;
 
-/// How far a giant's foot sinks into a material, as a fraction of its height.
+/// Maximum foot sink into a material, as a fraction of body height, at high ground pressure.
 pub fn give(m: Material) -> f32 {
     match m {
         Material::Mud => 0.06,
@@ -61,7 +62,7 @@ pub fn give(m: Material) -> f32 {
 }
 
 /// How far a body `size` tall sinks into a material, in metres: nothing for the tiny, a little for
-/// a person, `give` of its height for a giant, the pressure under a foot growing with size.
+/// a person, growing with ground pressure as size increases.
 pub fn sinks(m: Material, size: f32) -> f32 {
     give(m) * size * (math::log10(size / 0.17) * 0.5).clamp(0.0, 1.0)
 }
@@ -91,6 +92,77 @@ pub struct Seat {
     pub stood: [f64; 3],
 }
 
+/// Physical profile supplied by an active player-made character (`WORLD_PLAN.md`, phase L).
+/// When `Body::profile` is `None`, all methods use the legacy size-proportional constants so
+/// bodies without a character remain bit-for-bit identical to earlier versions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyProfile {
+    pub name: String,
+    pub radius: f32,
+    pub eye_ratio: f32,
+    pub mass_kg: f32,
+    pub walk: f32,
+    pub run: f32,
+    pub swim: f32,
+    pub jump: f32,
+    pub strength_kg: f32,
+    pub reach: f32,
+    pub grip: f32,
+    pub climb: f32,
+    pub shove: f32,
+}
+
+impl BodyProfile {
+    pub fn for_size(size: f32) -> BodyProfile {
+        let caps = crate::character::Capabilities::standard(size);
+        BodyProfile {
+            name: String::new(),
+            radius: RADIUS * size,
+            eye_ratio: EYE,
+            mass_kg: crate::physics::player_mass_kg(size),
+            walk: caps.walk,
+            run: caps.run,
+            swim: caps.swim,
+            jump: caps.jump,
+            strength_kg: caps.strength,
+            reach: caps.reach,
+            grip: caps.grip,
+            climb: 0.0,
+            shove: 0.0,
+        }
+    }
+
+    pub fn from_spec(spec: &CharacterSpec) -> BodyProfile {
+        BodyProfile {
+            name: spec.body.name.clone(),
+            radius: spec.body.shape.radius(),
+            eye_ratio: spec.body.eye,
+            mass_kg: spec.body.mass,
+            walk: spec.capabilities.walk,
+            run: spec.capabilities.run,
+            swim: spec.capabilities.swim,
+            jump: spec.effective_jump(),
+            strength_kg: spec.capabilities.strength,
+            reach: spec.capabilities.reach,
+            grip: spec.capabilities.grip,
+            climb: spec.effective_climb(),
+            shove: spec.effective_shove(),
+        }
+    }
+
+    fn scale_by(&mut self, factor: f32) {
+        let f3 = factor * factor * factor;
+        self.radius *= factor;
+        self.mass_kg *= f3;
+        self.walk *= factor;
+        self.run *= factor;
+        self.swim *= factor;
+        self.jump *= factor;
+        self.strength_kg *= f3;
+        self.reach *= factor;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Body {
     /// The bottom of the body, in the area's metres.
@@ -107,6 +179,8 @@ pub struct Body {
     pub change: Option<Change>,
     /// The last change of size stopped for want of room.
     pub blocked: bool,
+    /// Optional character profile overriding default size-proportional capabilities.
+    pub profile: Option<BodyProfile>,
 }
 
 /// What a ray found.
@@ -171,11 +245,93 @@ impl Body {
 
     /// A body `size` tall, nowhere yet: for asking what it touches (`reach`).
     pub fn of_size(size: f32) -> Body {
-        Body { feet: [0.0; 3], velocity: [0.0; 3], size, yaw: 0.0, on: None, seat: None, change: None, blocked: false }
+        Body { feet: [0.0; 3], velocity: [0.0; 3], size, yaw: 0.0, on: None, seat: None, change: None, blocked: false, profile: None }
+    }
+
+    /// Applies an already-capped character spec to this body, setting height and profile.
+    pub fn apply_character(&mut self, spec: &CharacterSpec) {
+        self.size = spec.body.height.clamp(SMALLEST, LARGEST);
+        self.change = None;
+        self.blocked = false;
+        self.profile = Some(BodyProfile::from_spec(spec));
+    }
+
+    /// Restores the body to plain size-proportional defaults with no character module active.
+    pub fn reset_to_size(&mut self, size: f32) {
+        self.size = size.clamp(SMALLEST, LARGEST);
+        self.change = None;
+        self.blocked = false;
+        self.profile = None;
     }
 
     pub fn radius(&self) -> f32 {
-        RADIUS * self.size
+        match &self.profile {
+            Some(p) => p.radius,
+            None => RADIUS * self.size,
+        }
+    }
+
+    pub fn walk_speed(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.walk,
+            None => WALK * self.size,
+        }
+    }
+
+    pub fn run_speed(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.run,
+            None => RUN * self.size,
+        }
+    }
+
+    pub fn swim_speed(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.swim,
+            None => 0.6 * self.size,
+        }
+    }
+
+    pub fn jump_height(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.jump,
+            None => JUMP * self.size,
+        }
+    }
+
+    pub fn mass_kg(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.mass_kg,
+            None => crate::physics::player_mass_kg(self.size),
+        }
+    }
+
+    pub fn strength_kg(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.strength_kg,
+            None => crate::cut::max_carry_mass_kg(self.size),
+        }
+    }
+
+    pub fn reach_distance(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.reach,
+            None => 3.0 * self.size,
+        }
+    }
+
+    pub fn climb_grip(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.climb.max(p.grip),
+            None => 0.0,
+        }
+    }
+
+    pub fn shove_impulse(&self) -> f32 {
+        match &self.profile {
+            Some(p) => p.shove,
+            None => 0.0,
+        }
     }
 
     /// Whether water holds it up.
@@ -185,9 +341,13 @@ impl Body {
 
     /// Where its eyes are.
     pub fn eye(&self) -> [f64; 3] {
+        let eye_ratio = match &self.profile {
+            Some(p) => p.eye_ratio,
+            None => EYE,
+        };
         match self.seat {
             Some(seat) => [seat.at[0], seat.at[1] + (SEATED_EYE * self.size) as f64, seat.at[2]],
-            None => [self.feet[0], self.feet[1] + (EYE * self.size) as f64, self.feet[2]],
+            None => [self.feet[0], self.feet[1] + (eye_ratio * self.size) as f64, self.feet[2]],
         }
     }
 
@@ -214,7 +374,6 @@ impl Body {
             self.seat = None;
         }
         self.change_size(area, dt)?;
-        let h = self.size;
         let [fx, fz] = self.forward();
         let (rx, rz) = (-fz, fx);
         let mut wish = [fx * intent.forward + rx * intent.right, fz * intent.forward + rz * intent.right];
@@ -222,12 +381,12 @@ impl Body {
         if len > 1.0 {
             wish = wish.map(|w| w / len);
         }
-        let pace = if intent.run { RUN } else { WALK } * h;
+        let pace = if intent.run { self.run_speed() } else { self.walk_speed() };
         let wish = wish.map(|w| w * pace);
         if self.on.is_some() {
             (self.velocity[0], self.velocity[2]) = (wish[0], wish[1]);
             if intent.jump {
-                self.velocity[1] = (2.0 * self.gravity() * JUMP * h).sqrt();
+                self.velocity[1] = (2.0 * self.gravity() * self.jump_height()).sqrt();
                 self.on = None;
             }
         } else {
@@ -235,10 +394,16 @@ impl Body {
             self.velocity[0] += (wish[0] - self.velocity[0]) * k;
             self.velocity[2] += (wish[1] - self.velocity[2]) * k;
         }
-        let speed = self.velocity.iter().map(|v| v * v).sum::<f32>().sqrt() + self.gravity() * dt;
+        let climb_grip = self.climb_grip();
+        let climb_speed = if climb_grip >= 0.5 && intent.forward > 0.1 {
+            self.walk_speed() * climb_grip
+        } else {
+            0.0
+        };
+        let speed = self.velocity.iter().map(|v| v * v).sum::<f32>().sqrt() + self.gravity() * dt + climb_speed;
         let substeps = ((speed * dt / (0.3 * self.radius())).ceil() as usize).clamp(1, 32);
         for _ in 0..substeps {
-            self.substep(area, dt / substeps as f32)?;
+            self.substep(area, dt / substeps as f32, climb_speed)?;
         }
         Ok(())
     }
@@ -247,7 +412,7 @@ impl Body {
         GRAVITY * self.size / PERSON
     }
 
-    fn substep(&mut self, area: &mut dyn Region, dt: f32) -> Result<()> {
+    fn substep(&mut self, area: &mut dyn Region, dt: f32, climb_speed: f32) -> Result<()> {
         let h = self.size;
         let was_on = self.on.is_some();
         if !was_on {
@@ -256,7 +421,15 @@ impl Body {
         for a in 0..3 {
             self.feet[a] += (self.velocity[a] * dt) as f64;
         }
-        self.resolve(area)?;
+        let hit_wall = self.resolve(area)?;
+        if climb_speed > 0.0 && hit_wall {
+            // Character with climbing grip pressed forward into a vertical surface climbs it.
+            self.feet[1] += (climb_speed * dt) as f64;
+            self.velocity[1] = 0.0;
+            self.resolve(area)?;
+            self.on = Some(Material::Stone);
+            return Ok(());
+        }
         let snap = if was_on && self.velocity[1] <= 0.0 { 0.1 * h } else { 0.0 };
         match self.ground(area, snap)? {
             Some((y, m)) if self.velocity[1] <= 0.0 || y > self.feet[1] => {
@@ -336,9 +509,11 @@ impl Body {
     }
 
     /// Pushes the spheres above the step out of what they touch, across the ground or down, never
-    /// up: the ground under the feet holds the body up.
-    fn resolve(&mut self, area: &mut dyn Region) -> Result<()> {
+    /// up: the ground under the feet holds the body up. Returns whether any sphere pushed off a
+    /// lateral wall.
+    fn resolve(&mut self, area: &mut dyn Region) -> Result<bool> {
         let r = self.radius() as f64;
+        let mut hit_wall = false;
         for _ in 0..3 {
             let touching = self.touching(area, &self.spheres(), r)?;
             if touching.iter().all(Option::is_none) {
@@ -353,6 +528,11 @@ impl Body {
                     least[a] = least[a].min(push[a]);
                 }
             }
+            let dx = most[0] + least[0];
+            let dz = most[2] + least[2];
+            if dx * dx + dz * dz > (1e-5 * r) * (1e-5 * r) {
+                hit_wall = true;
+            }
             for a in 0..3 {
                 self.feet[a] += most[a] + least[a];
             }
@@ -360,7 +540,7 @@ impl Body {
                 self.velocity[1] = 0.0;
             }
         }
-        Ok(())
+        Ok(hit_wall)
     }
 
     /// The ground under the feet: the highest surface found by five rays down (the middle of the
@@ -459,6 +639,19 @@ impl Body {
         Ok(self.touching(area, &self.spheres(), 0.7 * self.radius() as f64)?.iter().all(Option::is_none))
     }
 
+    /// Public check that the body is clear of solids at its current feet and dimensions.
+    pub fn is_clear(&self, area: &mut dyn Region) -> Result<bool> {
+        self.room(area)
+    }
+
+    /// Checks whether a body of `(height, radius)` has room to stand at `feet` without entering solids.
+    pub fn fits_dimensions(area: &mut dyn Region, feet: [f64; 3], height: f32, radius: f32) -> Result<bool> {
+        let mut probe = Body::of_size(height.clamp(SMALLEST, LARGEST));
+        probe.feet = feet;
+        probe.profile = Some(BodyProfile { radius, ..BodyProfile::for_size(probe.size) });
+        probe.room(area)
+    }
+
     /// If the body is embedded inside solid geometry (for example after raising terrain where the
     /// player stands), lifts `feet[1]` straight up to the first clear surface above `(feet[0],
     /// feet[2])` within `max_lift`, zeroing velocity so the player rises smoothly onto the new
@@ -501,9 +694,17 @@ impl Body {
         change.done = (change.done + dt / CHANGE_SECONDS).min(1.0);
         let t = change.done * change.done * (3.0 - 2.0 * change.done);
         let before = self.size;
-        self.size = if change.done >= 1.0 { change.to } else { change.from * math::pow(change.to / change.from, t) };
+        let next = if change.done >= 1.0 { change.to } else { change.from * math::pow(change.to / change.from, t) };
+        let prev_profile = self.profile.clone();
+        self.size = next;
+        if let Some(p) = &mut self.profile
+            && before > 0.0
+        {
+            p.scale_by(next / before);
+        }
         if self.size > before && !self.room(area)? {
             self.size = before;
+            self.profile = prev_profile;
             self.change = None;
             self.blocked = true;
             return Ok(());
@@ -513,7 +714,7 @@ impl Body {
     }
 
     /// Sits on the nearest seat within reach, if there is one: a surface at about knee height, with
-    /// room above it. Whether it sat. A giant's bench is a seat to a giant and a roof to a person.
+    /// room above it. Whether it sat. A pebble is a seat to the tiny and nothing to a person.
     pub fn sit(&mut self, area: &mut dyn Region) -> Result<bool> {
         if self.on.is_none() || self.seat.is_some() {
             return Ok(false);

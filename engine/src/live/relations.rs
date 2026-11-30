@@ -53,26 +53,37 @@ impl Region for Nothing {
 }
 
 /// Points of `scene`'s solid meshes (all its meshes if none is solid) at `tf`, in world space, at
-/// most `CONTACT_POINTS`, taken evenly.
+/// most `CONTACT_POINTS`, taken evenly: their corners, and where there are fewer corners than that,
+/// more across the faces (`moves::surface_points`), so a log whose only corners are at its ends
+/// still touches the gunwales it lies across (`WORLD_PLAN.md`, phase P).
 pub(super) fn solid_points(scene: &Scene, tf: PlacementTransform) -> Vec<[f32; 3]> {
     let has_solid = scene.instances.iter().any(|i| i.solid);
     let mut pts = Vec::new();
+    let mut tris = Vec::new();
     for inst in &scene.instances {
         if has_solid && !inst.solid {
             continue;
         }
         let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
-        for v in &mesh.vertices {
+        let at = |v: &crate::Vertex| {
             let s = [v.pos[0] * inst.scale[0], v.pos[1] * inst.scale[1], v.pos[2] * inst.scale[2]];
             let r = quat_rotate(inst.rot, s);
-            pts.push(tf.local_to_world_point([inst.pos[0] + r[0], inst.pos[1] + r[1], inst.pos[2] + r[2]]));
+            tf.local_to_world_point([inst.pos[0] + r[0], inst.pos[1] + r[1], inst.pos[2] + r[2]])
+        };
+        for v in &mesh.vertices {
+            pts.push(at(v));
+        }
+        for t in mesh.indices.as_chunks::<3>().0 {
+            if let [Some(a), Some(b), Some(c)] = t.map(|k| mesh.vertices.get(k as usize)) {
+                tris.push([at(a), at(b), at(c)]);
+            }
         }
     }
-    if pts.len() > CONTACT_POINTS {
+    if pts.len() >= CONTACT_POINTS {
         let step = pts.len().div_ceil(CONTACT_POINTS);
-        pts = pts.into_iter().step_by(step).collect();
+        return pts.into_iter().step_by(step).collect();
     }
-    pts
+    super::moves::surface_points(&tris, CONTACT_POINTS)
 }
 
 /// Which points distances `d` at them, and `up` at them raised by `tol`, show something beneath
@@ -261,6 +272,20 @@ impl World {
             let d: Vec<f32> = pts.iter().map(|&p| dist(p)).collect();
             let u: Vec<f32> = raise(tol).into_iter().map(dist).collect();
             note(Node::Element(other), touching_from_above(&less(d), &less(u), tol, depth), &mut touched);
+        }
+        // The areas' own solids: a dynamic one (the pond's raft) is a node of its own, a static one
+        // is the area's, as the terrain is. Signed, as fields are.
+        for s in self.scene.area_solids_overlapping(qlo, qhi, &[]) {
+            let ext = (0..3).map(|a| s.instance.scale[a]).fold(0.0f32, f32::max).max(1e-4);
+            let tol = (share * span.min(ext.max(span))).max(least);
+            let far = 4.0 * tol + depth;
+            let d: Vec<f32> = pts.iter().map(|&p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect();
+            if !less(d.clone()).iter().any(|&d| d <= tol) {
+                continue;
+            }
+            let low: Vec<f32> = lower(tol).into_iter().map(|p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect();
+            let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
+            note(node, on_field(less(d), low, tol), &mut touched);
         }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
             if Some(entry.placed.id) == carried {

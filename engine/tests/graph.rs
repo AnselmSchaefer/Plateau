@@ -511,18 +511,25 @@ fn carves_say_what_they_cut_and_floods_what_they_let_in() {
 #[test]
 fn what_is_set_down_tilted_with_roots_is_uprooted_and_tips_over() {
     let mut world = open(garden_save());
-    let mut giant = person(&mut world);
-    giant.size = 17.0;
-    let tree = place(&mut world, "local", &mut giant, TREE, LAWN);
+    let mut p = person(&mut world);
+    // Place a sapling-scale oak (0.3x, ~20 kg) so a person can uproot it whole without chopping.
+    let tree = match done(act_as(
+        &mut world,
+        "local",
+        &mut p,
+        Action::Place { module: TREE.into(), pos: LAWN, yaw: 0.0, rot: None, scale: 0.3, fitted: false, opening: None, seed: None, params: Vec::new() },
+    )) {
+        s => s.added[0],
+    };
     assert_eq!(world.footing(tree), Some(Footing::Rooted));
 
-    // A giant pulls the whole tree up and sets it down a little away, leaning 40° east.
-    done(act_as(&mut world, "local", &mut giant, Action::Grab { id: tree }));
+    // Pull the whole sapling up and set it down a little away, leaning 40° east.
+    done(act_as(&mut world, "local", &mut p, Action::Grab { id: tree }));
     let rot = euler_quat(0.0, 0.0, -40f32.to_radians());
     let aim = top_at(&mut world, LAWN[0] + 6.0, LAWN[2]);
     let phys = world.physics_of(tree).unwrap();
-    let at = placement_pos_for_aim(&phys, aim, rot, 1.0);
-    done(act_as(&mut world, "local", &mut giant, Action::Drop { pos: at, rot }));
+    let at = placement_pos_for_aim(&phys, aim, rot, 0.3);
+    done(act_as(&mut world, "local", &mut p, Action::Drop { pos: at, rot }));
 
     assert!(world.graph.contains(&Relation::uprooted(tree)), "carried away, its roots hold in nothing");
     assert_ne!(world.footing(tree), Some(Footing::Rooted));
@@ -531,6 +538,6 @@ fn what_is_set_down_tilted_with_roots_is_uprooted_and_tips_over() {
     graph_holds(&mut world);
 
     // Undone, it is carried again as it was, and its roots with it.
-    done(act_as(&mut world, "local", &mut giant, Action::Undo));
+    done(act_as(&mut world, "local", &mut p, Action::Undo));
     assert!(!world.graph.contains(&Relation::uprooted(tree)));
 }

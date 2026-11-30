@@ -1,6 +1,6 @@
 //! Step 9 tests: two areas side by side — border extraction, `borders_match` law,
 //! seamless C¹ `Atlas` SDF stitching, multi-tile chunks & `rings`, walking across the border
-//! at every size (`tiny`, `person`, `giant`), `reach::World::new_in`, multi-area `SceneWorld`
+//! at every size (`tiny`, `person`), `reach::World::new_in`, multi-area `SceneWorld`
 //! owner isolation, and cross-border sculpting.
 
 mod played;
@@ -225,7 +225,7 @@ fn stitched_atlas_keeps_sdf_laws_and_seamless_chunks_across_border() {
         places: vec![
             plateau_engine::Place { name: "seam-dry".into(), size: Size::Tiny, at: [WIDTH, shared_edge_height(12.0), 12.0] },
             plateau_engine::Place { name: "seam-water".into(), size: Size::Person, at: [WIDTH, STREAM_WATER, 32.0] },
-            plateau_engine::Place { name: "seam-south".into(), size: Size::Giant, at: [WIDTH, shared_edge_height(52.0), 52.0] },
+            plateau_engine::Place { name: "seam-south".into(), size: Size::Person, at: [WIDTH, shared_edge_height(52.0), 52.0] },
         ],
         borders: atlas.describe().unwrap().borders,
     };
@@ -264,12 +264,11 @@ fn walking_across_shared_border_at_every_size_and_reach() {
     let east = Native(Box::new(TileArea { height_offset: 0.08, ..TileArea::east() }));
     let mut atlas = Atlas::new(vec![([0, 0], west), ([1, 0], east)]).unwrap();
 
-    // Walk east across x = 64 at all three sizes: tiny (dry + over water!), person, and giant.
-    let cases: [(&str, f32, [f64; 2], f64, usize); 4] = [
+    // Walk east across x = 64 at both sizes: tiny (dry + over water!) and person.
+    let cases: [(&str, f32, [f64; 2], f64, usize); 3] = [
         ("tiny on dry land", SIZES[0].1, [63.85, 12.0], 64.15, 600),
         ("tiny on shared stream water", SIZES[0].1, [63.85, 32.0], 64.15, 600),
         ("person on dry land", SIZES[1].1, [60.0, 50.0], 68.0, 400),
-        ("giant across border", SIZES[2].1, [50.0, 50.0], 78.0, 200),
     ];
 
     for (label, size, start_xz, target_x, max_steps) in cases {
@@ -381,11 +380,10 @@ fn real_made_pair_pond_and_forest_walk_seamlessly_at_every_size() {
     assert_eq!(scenes.len(), 2);
     assert!(!sw.dynamic.is_empty(), "stitched real areas should populate dynamic instances");
 
-    // Walk east across x = 64.0 from pond-sketched into forest-beside-pond at all three sizes!
+    // Walk east across x = 64.0 from pond-sketched into forest-beside-pond at both sizes!
     for (label, size, start_x, target_x, z, max_steps) in [
         ("tiny", SIZES[0].1, 63.85, 64.15, 28.0, 600),
         ("person", SIZES[1].1, 61.0, 67.0, 28.0, 400),
-        ("giant", SIZES[2].1, 56.0, 72.0, 28.0, 200),
     ] {
         let mut body = Body::standing(&mut atlas, [start_x, 30.0, z], size).unwrap();
         assert!(body.on.is_some(), "{label}: should start grounded in pond-sketched");

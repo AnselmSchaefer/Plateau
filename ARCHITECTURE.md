@@ -9,12 +9,12 @@ plan is `WORLD_PLAN.md`.
 
 | Crate | What it is | Knows of |
 |---|---|---|
-| `sdk/` (`plateau-sdk`) | What an area's or element's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
-| `engine/` (`plateau-engine`) | Everything a world is and does, without a window: modules checked and run in a sandbox, the SDF made into chunks, bodies, the laws, pictures, and the live world (`live::World`) | The SDK's interface (`sdk/wit/region.wit`), never Bevy |
+| `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), `Character` (`plateau:character@0.1.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
+| `engine/` (`plateau-engine`) | Everything a world is and does, without a window: modules checked and run in a sandbox, the SDF made into chunks, bodies, player-made characters (`character`), the laws, pictures, and the live world (`live::World`) | The SDK's interfaces (`sdk/wit/region.wit`, `sdk/wit-character/character.wit`), never Bevy |
 | `play/` (`plateau-play`) | The window (Bevy): input, aiming, ghosts, the surface drawn, what changed shown | The engine |
-| `make/` (`plateau-make`, the `plateau` command) | Claude makes areas and elements: writes the source, builds it with the SDK, judges it by the laws, pictures it, asks again | The engine (to judge and picture) |
+| `make/` (`plateau-make`, the `plateau` command) | Claude makes areas, elements, and characters: writes the source, builds it with the SDK, judges it by the laws, pictures it, asks again | The engine (to judge and picture) |
 | `inspect/` (`plateau-inspect`, `plateau inspect`) | The inspector: reads what the others write (the code map `inspect/gen.sh` makes, action logs, traces, saves) into SQLite, and says why an object is as it is (`why`), an action's path through the engine (`trace`), what a module owns (`owns`); views on `127.0.0.1` | Nothing of Plateau's: only the files they write |
-| `areas/`, `elements/`, `made/` | Hand-written and Claude-made areas and elements, as source and `.wasm` | The SDK |
+| `areas/`, `elements/`, `characters/`, `made/` | Hand-written and Claude-made areas, elements, and characters, as source and `.wasm` | The SDK |
 
 ## Two layers of geometry
 
@@ -30,6 +30,16 @@ plan is `WORLD_PLAN.md`.
   still drawn from its own triangles, not by the terrain's chunks (which leave it out,
   `ComposedLog::without_promoted`): `carved` keeps every triangle away from the carves as made and
   dual-contours only the carved surface, sharp-rimmed, in bark and fresh-cut tints.
+- **Scatter** (`scatter`, phase Q) is the scene layer's thin, repeated detail over the ground:
+  blades of grass, tufts, moss sprigs, flowers. An area (or a placed landform) declares as data
+  what it scatters (`Region::scatter`, `region.wit`'s `scatter`, since `plateau:region@0.3.0`); the
+  engine places it chunk by chunk as each chunk is made (`chunk::make_scattered`, `scatter::place`),
+  at the viewer's own size whatever the ring (a chunk far off is made for a larger viewer, its
+  scatter for the one who sees it), on the surface the chunk found, seeded by place, fewer further
+  off (`scatter::thinned`, down a tree of cells so a farther ring keeps a subset of a nearer one's),
+  never where a carve dug. `play` draws it in the chunk's own mesh, so it fades with the chunk. Seen
+  only: never collided with, carved or saved. The law `rings_agree` finds thin detail left in
+  `sample`.
 
 ## How a change is made
 
@@ -39,7 +49,7 @@ play (input, aim)          engine (live::World)                                p
 key, ray, brush  ──Action──▶ apply ─▶ fall under way finished                   take_changes:
                             ├─ mode & tool (WorldMode, check_carve_brush, can_add) ─▶ Denied / Shrunk
                             ├─ rule book (rules::RuleBook) ─▶ Denied           ├─ SDF snapshot +
-                            ├─ the change (edit, place, cut, carry, steer)     │  Invalidation ─▶ chunks
+                            ├─ the change (edit, place, cut, carry, steer, move)│  Invalidation ─▶ chunks
                             ├─ material economy (Inventory yield/consume)      ├─ LayerChange ─▶ scene meshes
                             ├─ what follows (promotion, water, buoyancy)       └─ words ─▶ HUD
                             ├─ support (live::falls): mended, come apart, fallen
@@ -82,6 +92,17 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   asked next. At most `World::fall_limit` falls an action (`FALL_LIMIT`, 24); what is left falls
   with the next action. A chop (`K`) is a cut and a push the way the player faces: no scripted
   topple.
+- **One way things move** (`live::moves`, phase P): every solid that moves goes through
+  `World::move_solid` — a script's `SetTransform` of a solid (an area's raft), a boat paddled, and
+  what rides either. It is swept from where it is toward where it is asked against everything solid
+  (`World::solid_distances`: the terrain without water, SDF elements, placed elements' exact solids,
+  the areas' own solids, a body in the way) and stops at first contact; what gives way (water,
+  leaves) is no obstacle. What stands on it (a body) and what rests on it alone (`rests_on`,
+  through the graph) go with it, each swept in its turn; what is stopped is left and settles. The
+  areas' and elements' scripts run on the world's clock (`World::tick`, `TICK_HZ`); what they ask
+  of a solid within its band about where it rests is only shown (`LiveInstance::shown`), beyond it
+  it is an `Action::Move`, logged, so a ride replays without the script. A moved area object's place
+  is saved (`object` records).
 - **A site's neighbourhood** (`World::neighbourhood`, `live::near`): what a measured site is in and
   who owns it, what that was cut from, carves and water there, what already fills it, and the
   elements near by, in words, saved in the `.site` file (`near` lines) and given to Claude in
@@ -109,7 +130,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 |---|---|---|
 | Area | A 64 m square of world: one `.wasm` module answering `sample` and `describe` | `sdk`, `engine::wasm` |
 | Atlas | Areas side by side, their borders matched | `engine::atlas` |
-| Size | The player's height: tiny 1.7 cm, person 1.7 m, giant 17 m, or between | `engine::SIZES` |
+| Size | The player's height: tiny 1.7 cm, person 1.7 m, or between | `engine::SIZES` |
 | Sample | An area's answer at a point for a viewer of a size: distance to the surface and material | `Region::sample` |
 | Chunk | A cube of surface made by surface nets, at a level of detail for the viewer | `engine::chunk`, `rings` |
 | Edit, stamp | One brush stroke: add or carve a shape, made at the player's size (`stamp_size`), recording the `tool` that made it | `engine::edit` |
@@ -128,8 +149,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 2`: mode, tiles, module hashes, rules, water, edits (with `tool`), elements, relations (`rel`), player inventories (`inv`) | `edit::WorldSave`, `modules` |
-| World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`) | `engine::graph` |
+| World save | `plateau-world 2`: mode, tiles, module hashes, rules (with capability `caps`), water, edits (with `tool`), elements, relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`) | `edit::WorldSave`, `modules` |
+| World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |
 | Neighbourhood | A site's surroundings in the world, in words, for Claude | `live::near`, `SiteContext::near` |
 | Footing | How an element is held up: ground (an SDF landform), rooted, afloat, carried, or loose (resting on something) | `live::relations::Footing` |
@@ -148,3 +169,14 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Trace, span | The engine's spans, as Chrome trace events: an action's `apply` (naming its log line, `seq`), the stages inside it, and the chunks made after it | `live::action`, `chunk` |
 | Inspector, code map | What reads the code map, logs, traces and saves and says why the world is as it is; the code map made from the code by `inspect/gen.sh` | `inspect` |
 | Changes | What the window must show after actions: SDF snapshots, layers, words | `live::Changes` |
+| Scatter, kind | A thin repeated thing an area or landform scatters over its surface (a mesh, a density, the materials and slopes it grows on, the viewers it is for); placed by the engine per chunk at the viewer's own size, seen only | `scatter`, `Scatter`, `Region::scatter` |
+| Thinned | How much fewer of a kind a ring of chunks holds than all: none out to `FULL_HEIGHTS` of the viewer (or the thing), then about an eighth each time the ring's distance doubles | `scatter::thinned` |
+| Ring | The chunks of one level about a viewer: a block six chunks wide, less the finer level's block within it; each ring further off is made for a viewer twice as tall | `rings` |
+| Move, mover | A solid swept from where it is toward where it is asked, stopped at first contact (`World::move_solid`); a placed element, or a scene's solid object | `live::moves`, `live::Mover` |
+| Area object | A dynamic solid instance of an area's own scene (the pond's raft): a node of the graph (`obj:0:100`), moved only by the world, saved where it rests | `graph::Node::Object`, `live::moves` |
+| Rider | What goes with a mover: a body standing on it, and the elements resting on it alone (or on another rider) | `World::standing_on`, `riders_of` |
+| Band | How far a script may ask a solid from where it rests and be only shown (bobbing, rocking), not moved | `live::moves::within_band`, `LiveInstance::shown` |
+| World's clock | The fixed rate the world runs scripts at (`TICK_HZ`), at most `TICKS_PER_FRAME` a frame; their time is the world's | `World::tick`, `World::clock` |
+| Gives way | What a moving solid passes through rather than stops at: water, leaves | `live::moves::gives_way` |
+| Ride | A rider carried by one mover over consecutive moves, told by the inspector as one history | `inspect::history::rides` |
+| Character | A player-made `.wasm` module (`plateau:character@0.1.0`) returning bounded body, capabilities, and abilities; adopted through `Action::Become`, clamped by per-tile `CapabilityCaps`, saved with its SHA-256 hash | `engine::character`, `live::characters` |

@@ -1,6 +1,7 @@
 //! What the action log (`plateau-log 1`) says happened to each object, in words: placed, carved,
-//! cut, cut from, carried, laid down, fell, refused, undone, redone. Read from the log's lines
-//! alone, in order (who holds what is followed from `Grab` to `Drop`).
+//! cut, cut from, carried, laid down, fell, refused, undone, redone, rode, left behind. Read from
+//! the log's lines alone, in order (who holds what is followed from `Grab` to `Drop`; who rides
+//! what, from the moves of `Move` and `Steer`: `rides`).
 
 use std::collections::BTreeMap;
 
@@ -44,6 +45,100 @@ pub struct Event {
     pub seq: u64,
     pub what: String,
     pub detail: String,
+}
+
+/// A ride (`WORLD_PLAN.md`, phase P): something carried on a mover over consecutive moves, told
+/// as one history: who or what rode, on what, over which lines, how far, from where to where, and
+/// how it ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ride {
+    pub rider: String,
+    pub on: String,
+    pub from_seq: u64,
+    pub to_seq: u64,
+    pub metres: f64,
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+    pub ended: String,
+}
+
+/// A node in words: `#3`, `the terrain`, `@local`, `the area's object 100`.
+pub fn node_words(node: &str) -> String {
+    if node == "terrain" {
+        "the terrain".into()
+    } else if let Some(i) = node.strip_prefix("element:") {
+        format!("#{i}")
+    } else if let Some(p) = node.strip_prefix("player:") {
+        format!("@{p}")
+    } else if let Some(o) = node.strip_prefix("object:") {
+        match o.split_once(':') {
+            Some(("0", id)) => format!("the area's object {id}"),
+            Some((owner, id)) => format!("area {owner}'s object {id}"),
+            None => node.to_string(),
+        }
+    } else {
+        node.replace(':', " ")
+    }
+}
+
+fn xyz(v: &Value) -> [f64; 3] {
+    [0, 1, 2].map(|a| v[a].as_f64().unwrap_or_default())
+}
+
+/// The rides the log's moves tell: each rider carried by one mover over consecutive moves of it.
+pub fn rides(lines: &[Line]) -> Vec<Ride> {
+    let mut out: Vec<Ride> = Vec::new();
+    // Rides under way, by (rider, mover): their index in `out`.
+    let mut open: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for l in lines.iter().filter(|l| l.outcome == "done") {
+        for m in l.summary["moved"].as_array().into_iter().flatten() {
+            let on = node_of_json(&m["what"]);
+            let (from, to) = (xyz(&m["from"]), xyz(&m["to"]));
+            let step = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+            let carried: Vec<String> = m["carried"].as_array().into_iter().flatten().map(node_of_json).collect();
+            let left: Vec<String> = m["left"].as_array().into_iter().flatten().map(node_of_json).collect();
+            let met = m.get("met").map(node_of_json);
+            // A ride of this mover whose rider did not go with it this time is over.
+            let ending: Vec<(String, String)> = open.keys().filter(|(r, o)| *o == on && !carried.contains(r)).cloned().collect();
+            for key in ending {
+                let i = open.remove(&key).unwrap();
+                out[i].ended = if left.contains(&key.0) { format!("left behind at line {} where it was stopped", l.seq) } else { "stepped off".into() };
+            }
+            for rider in carried {
+                let i = *open.entry((rider.clone(), on.clone())).or_insert_with(|| {
+                    out.push(Ride { rider: rider.clone(), on: on.clone(), from_seq: l.seq, to_seq: l.seq, metres: 0.0, start: from, end: from, ended: "still aboard".into() });
+                    out.len() - 1
+                });
+                let r = &mut out[i];
+                r.to_seq = l.seq;
+                r.metres += step;
+                r.end = to;
+                r.ended = match &met {
+                    Some(m) => format!("still aboard; {} stopped where it met {}", node_words(&on), node_words(m)),
+                    None => "still aboard".into(),
+                };
+            }
+        }
+    }
+    out
+}
+
+/// A ride in words: `@local stood on the area's object 100 (lines 3 to 420), carried 10.34 m from
+/// (33.20, -0.31, 41.60) to (36.47, -0.32, 31.79); still aboard; …`.
+pub fn ride_text(r: &Ride) -> String {
+    let p = |v: [f64; 3]| format!("({:.2}, {:.2}, {:.2})", v[0], v[1], v[2]);
+    let how = if r.rider.starts_with("player:") { "stood on" } else { "rested on" };
+    format!(
+        "{} {how} {} (lines {} to {}), carried {:.2} m from {} to {}; {}",
+        node_words(&r.rider),
+        node_words(&r.on),
+        r.from_seq,
+        r.to_seq,
+        r.metres,
+        p(r.start),
+        p(r.end),
+        r.ended
+    )
 }
 
 /// A log's text read into its lines.
@@ -132,14 +227,12 @@ fn point(v: &Value) -> String {
     format!("({})", p.join(", "))
 }
 
-/// A size in words: `a tiny (1.7 cm)`, `a person (1.70 m)`, `a giant (17 m)`.
+/// A size in words: `a tiny (1.7 cm)`, `a person (1.70 m)`.
 fn who(size: f64) -> String {
     if size < 0.1 {
         format!("a tiny ({:.1} cm)", size * 100.0)
-    } else if size < 5.0 {
-        format!("a person ({size:.2} m)")
     } else {
-        format!("a giant ({size:.0} m)")
+        format!("a person ({size:.2} m)")
     }
 }
 
@@ -250,6 +343,13 @@ pub fn events(lines: &[Line]) -> Vec<Event> {
             push(id, l.seq, "fell", String::new());
         }
     }
+    // Each element's rides, as one event at the line its ride ended.
+    for r in rides(lines) {
+        if let Some(id) = r.rider.strip_prefix("element:").and_then(|i| i.parse().ok()) {
+            out.push(Event { object: id, seq: r.to_seq, what: "rode".into(), detail: ride_text(&r) });
+        }
+    }
+    out.sort_by_key(|e| e.seq);
     out
 }
 
@@ -279,5 +379,41 @@ mod tests {
         let c = changes(&lines);
         assert_eq!(c[0], Change { seq: 4, op: '+', kind: "derived_from".into(), from: "element:3".into(), to: "element:1".into(), data: "clip 0 1 0 0.9".into() });
         assert_eq!((c[1].to.as_str(), c[2].seq, c[2].to.as_str()), ("terrain", 7, "element:2"));
+    }
+
+    const RIDE: &str = r#"{"log":"plateau-log 1"}
+{"seq":1,"player":{"id":"local","feet":[33.5,-0.2,41.8],"size":1.7,"yaw":0.0},"action":{"Move":{"moves":[]}},"outcome":{"Done":{"edits":0,"elements":1,"moved":[{"what":{"Object":[0,100]},"from":[33.2,-0.3,41.6],"to":[33.2,-0.3,40.6],"carried":[{"Element":4},{"Player":"local"}]}]}},"revision":[1,1]}
+{"seq":2,"player":{"id":"local","feet":[33.5,-0.2,40.8],"size":1.7,"yaw":0.0},"action":{"Move":{"moves":[]}},"outcome":{"Done":{"edits":0,"elements":1,"moved":[{"what":{"Object":[0,100]},"from":[33.2,-0.3,40.6],"to":[33.2,-0.3,39.6],"met":"Terrain","carried":[{"Player":"local"}],"left":[{"Element":4}]}]}},"revision":[1,1]}
+"#;
+
+    #[test]
+    fn a_ride_is_told_as_one_history() {
+        let lines = read_log(RIDE).unwrap();
+        let rides = rides(&lines);
+        assert_eq!(rides.len(), 2);
+        let person = rides.iter().find(|r| r.rider == "player:local").unwrap();
+        assert_eq!((person.on.as_str(), person.from_seq, person.to_seq, person.metres), ("object:0:100", 1, 2, 2.0));
+        assert_eq!(
+            ride_text(person),
+            "@local stood on the area's object 100 (lines 1 to 2), carried 2.00 m from (33.20, -0.30, 41.60) to (33.20, -0.30, 39.60); still aboard; the area's object 100 stopped where it met the terrain"
+        );
+        let log = rides.iter().find(|r| r.rider == "element:4").unwrap();
+        assert_eq!((log.metres, log.ended.as_str()), (1.0, "left behind at line 2 where it was stopped"));
+        let told: Vec<_> = events(&lines).into_iter().filter(|e| e.object == 4).map(|e| e.what).collect();
+        assert_eq!(told, ["rode"]);
+    }
+
+    /// The ride kept in the engine's corpus (`engine/tests/moves.rs`): the person stood on the
+    /// pond's raft across the pond, and it stopped at the rock's shelf.
+    #[test]
+    fn the_kept_ride_on_the_raft_is_told() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/corpus/raft-ride.jsonl");
+        let lines = read_log(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rides = rides(&lines);
+        assert_eq!(rides.len(), 1, "{rides:?}");
+        let text = ride_text(&rides[0]);
+        assert!(text.starts_with("@local stood on the area's object 100"), "{text}");
+        assert!(rides[0].metres > 10.0 && rides[0].metres < 11.5, "{text}");
+        assert!(text.ends_with("still aboard; the area's object 100 stopped where it met the terrain"), "{text}");
     }
 }

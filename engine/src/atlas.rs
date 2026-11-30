@@ -626,6 +626,15 @@ impl<R: Region> Atlas<R> {
         Ok(out)
     }
 
+    /// What each tile scatters (`Region::scatter`), with where the tile is (`[gx, gz]`): asked once.
+    pub fn tile_scatters(&mut self) -> Result<Vec<([i32; 2], Vec<crate::Scatter>)>> {
+        let mut out = Vec::with_capacity(self.tiles.len());
+        for tile in &mut self.tiles {
+            out.push((tile.at, tile.region.scatter()?));
+        }
+        Ok(out)
+    }
+
     /// Describes every tile individually as `([gx, gz], Description)`.
     pub fn describe_tiles(&mut self) -> Result<Vec<([i32; 2], Description)>> {
         let mut out = Vec::with_capacity(self.tiles.len());
@@ -874,5 +883,13 @@ impl<R: Region> Region for Atlas<R> {
             return self.tiles[0].region.element_bounds();
         }
         Ok(None)
+    }
+
+    fn scatter(&mut self) -> Result<Vec<crate::Scatter>> {
+        if self.is_single_origin() {
+            return self.tiles[0].region.scatter();
+        }
+        // Each tile's scatter grows on its own ground alone: `Atlas::tile_scatters`.
+        Ok(Vec::new())
     }
 }

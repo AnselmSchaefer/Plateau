@@ -20,7 +20,7 @@ no `std::f32` maths functions.
   up or down is fine; nothing the players need should be more than about 40 m above it). North is
   z = 0, south is z = 64, east is x = 64.
 - **Players come in at the start**, (32, 60): the middle of the south edge, a little way in, facing
-  north. It must be open, firm ground a person and a giant can stand on, with room above.
+  north. It must be open, firm ground a person can stand on, with room above.
 - **`sample` answers for each point, for a viewer `view.size` metres tall:** how far it is to the
   nearest surface (negative inside a solid), and that surface's material. The engine makes the
   world's surface, its physics and its pictures from these answers alone.
@@ -28,7 +28,7 @@ no `std::f32` maths functions.
   `Borders::of_ground(|x, z| height)` gives them from the ground's height.
 - **Materials**, each with its physics, owned by the engine: soil, grass, sand, mud, stone, wood,
   leaf, moss, water. Water holds up the tiny (they walk on it); everyone else wades through it to
-  what is under it. A giant sinks a little into mud, sand and soil.
+  what is under it. Heavier feet sink a little into mud, sand and soil.
 - **Materials go down (strata below the surface).** Players dig into ground, banks, hills and
   rock with material-aware tools (a shovel digs turf and soil, then stops at the bedrock stone).
   Thin surface coats (`Material::Grass`, `Material::Moss`, `Material::Leaf`) belong on the outside
@@ -40,13 +40,12 @@ no `std::f32` maths functions.
   On mossy stone or rock, use `strata(-wall_dist, &[(Material::Moss, 0.03), (Material::Stone, 0.0)])`
   so the moss is a thin skin over real stone.
 
-## The three sizes
+## The two sizes
 
 | | Height | Its body is (a capsule) | It climbs a step of | It jumps | It sees detail down to |
 |---|---|---|---|---|---|
 | The tiny | 1.7 cm | 5 mm wide | 4 mm | 6 mm | about 2 mm |
 | A person | 1.7 m | 50 cm wide | 42 cm | 60 cm | about 17 cm |
-| A giant | 17 m | 5 m wide | 4.2 m | 6 m | about 1.7 m |
 
 Each body is a capsule as tall as the size, a third of its height wide (its radius is 0.15 of its
 height). It walks up anything lower than its step, jumps up to a third of its height, drops down
@@ -63,19 +62,14 @@ every place to this:
 
 - **Reached by its size**: a body of that size can get there from the start (being other sizes
   on the way is allowed).
-- **Reached by nobody who is never that size.** A place for the tiny must be closed to persons and
-  giants: inside something, reached only through an opening the tiny fit through (1 to 3 cm wide
+- **Reached by nobody who is never that size.** A place for the tiny must be closed to persons:
+  inside something, reached only through an opening the tiny fit through (1 to 3 cm wide
   and at least 2.5 cm high) and a person does not (under 30 cm wide, or under 1 m high), with every
-  step on the tiny's way no higher than 4 mm. A place for giants must be out of reach of
-  anyone who is never a giant: higher than a person can climb or jump from anything they can stand
-  on (so more than about 1 m up, with no steps, slopes or ledges a person or the tiny could climb),
-  with room for a giant's body above it. A person shrinking where a giant stands does not count
-  against it: a giant had to bring them.
-- **Places for a person** are held only against giants (under a roof lower than a giant, through a
-  door narrower than one). The tiny's world is searched only within 2 m of the tiny's places.
+  step on the tiny's way no higher than 4 mm. The tiny's world is searched only within 2 m of the
+  tiny's places.
 
-Two to four places is right for most requests: what the words promise each size, made real. Give
-each a name that says what it is ("the cave behind the crack", "the giant's seat").
+One to three places is right for most requests: what the words promise each size, made real. Give
+each a name that says what it is ("the cave behind the crack", "the smugglers' tunnel").
 
 **Mark a tiny entrance for larger sizes.** An opening 2 cm wide is invisible to a person (hidden
 by `sees`), so without a cue they cannot find where to shrink. Paint a visible mark where the
@@ -96,7 +90,6 @@ The pens mean:
 | Black (with a word) | a thing, named ("lighthouse", "heron's nest") |
 | Red (arrow) | a path or direction of movement |
 | Orange | a place for the tiny only |
-| Purple | a place for giants only |
 
 The sketch fixes **where** things lie, never how they look: keep the area rich, natural and
 finished at every size, with organic shorelines and detail rather than literal painted blobs.
@@ -105,8 +98,7 @@ When a sketch is given, two extra laws hold:
 - **Sketch materials**: where the sketch is blue, the surface seen from above must be water;
   where grey, stone (rock or cliff face); where brown, dry land (not water), each within 3 m.
 - **Sketch places**: every orange mark must have a `Size::Tiny` place (in `describe().places`)
-  within 3 m, reached by the tiny and by nobody who is never tiny; every purple mark must have a
-  `Size::Giant` place within 3 m, reached by giants and by nobody who is never a giant.
+  within 3 m, reached by the tiny and by nobody who is never tiny.
 
 ## Neighbour borders (when given)
 
@@ -127,7 +119,7 @@ When a neighbour border is given, the law **Borders match** holds along that sha
   transition naturally into your interior materials a few metres in.
 - **Fade roughness & keep obstacles back**: fade terrain `detail()` and pebbles smoothly to zero
   at the edge (`between(dist_from_edge, 0.0, 2.0)`), and keep walls, boulders, trees, and sheer
-  cliffs at least 3 m back from the seam so tiny people, people, and giants walk straight across
+  cliffs at least 3 m back from the seam so tiny people and people walk straight across
   with no step or seam.
 - **Report real heights**: return your actual ground height from `describe().borders`.
 
@@ -136,8 +128,8 @@ When a neighbour border is given, the law **Borders match** holds along that sha
 A viewer `view.size` tall sees detail down to `view.finest`, a tenth of their height.
 `view.sees(width)` says how much of a detail `width` metres across they see: none at `finest` or
 below, all of it from twice that. **Give a detail only where it is seen, and fade it in by it** (the
-garden's pebbles, mortar, moss tufts, wood grain: `detail(...)` does this for roughness). So a giant
-sees smooth stone, a person its blocks, the tiny its cracks and grains.
+garden's pebbles, mortar, moss tufts, wood grain: `detail(...)` does this for roughness). So a
+person sees stone blocks, the tiny their cracks and grains.
 
 **What only the tiny should find, hide from the others by `sees`**: the garden's crack and cave are
 cut out only where `view.sees(0.06)` is more than nought, faded in by it. For a person the wall is
@@ -145,16 +137,46 @@ solid. What a smaller viewer sees must be the larger one's world with more in it
 raised, never taken away (the law "sizes agree").
 
 Anything a size should see and stand on must be **at least a tenth of that size's height thick**
-(a giant's bench plank 50 cm or more), or it breaks up when drawn. Pieces that are one thing must
+(a person's plank 17 cm or more), or it breaks up when drawn. Pieces that are one thing must
 **overlap**, not just touch: two planks that only touch have a surface inside the seat where the
 distance is nought.
+
+## What is thin and repeated is scattered (`scatter()`)
+
+`sample` keeps what can be carved: ground, rock, walls, caves, water. **What is thin and repeated —
+blades of grass, tufts, reeds, moss sprigs, flowers — is scattered, not answered.** A viewer sees
+chunks further off made for larger viewers (each ring of chunks twice the last), so a detail faded
+in by `view.sees` stands about the viewer and is a stump a ring away: the tiny saw blades of grass
+rise out of the ground as they walked. Give such things in `fn scatter(&self) -> Vec<Scatter>`
+instead: the engine places them over the surface chunk by chunk, at the viewer's own size however
+far off, fewer further away (never shorter), each where its place's seed says; they are seen (and
+may sway), never collided with, carved or saved, and a pit dug in the ground is bare.
+
+```rust
+fn scatter(&self) -> Vec<Scatter> {
+    vec![
+        // A tuft of blades 2–5 cm tall, 400 to a square metre on turf, for viewers 5 mm to 12 cm tall.
+        Scatter::of(blades(), 400.0, &[Material::Grass], 0.005, 0.12).lean(0.3, 0.35).sway(0.15),
+        // Tussocks for everyone, only on ground nearly level.
+        Scatter::of(tussock(), 0.12, &[Material::Grass], 0.005, 40.0).upright(0.75),
+    ]
+}
+```
+
+Each kind is a mesh made with `MeshBuilder` (its foot at the origin, up +y, in metres; at most
+2 048 vertices), how many to a square metre (at most 40 000), the materials it grows on, the
+heights of viewer it is for (`seen_from`, `seen_to`: a blade of grass is a forest to the tiny and
+only turf texture to a person, so give each size what it would see), and how much each is tipped (`lean`),
+varied (`vary`), and swayed (`sway`); at most 8 kinds. A solid repeated thing someone stands on (a
+stepping stone, a lily pad the tiny crosses) is not scattered: answer it in `sample`, or make it a
+scene instance. The law "rings agree" finds thin detail left in `sample`.
 
 ## Procedural scene (`scene()`) and runtime physics verbs (`tick()`, `interact()`)
 
 Solid landforms, caves, arches, water, boulders, and the walkable landscape belong in `sample()`
-(which drives the multi-scale SDF terrain and `reach` checks). Everything thin, repeating,
-architectural, delicate, animated, or interactive belongs in the **open procedural scene builder
-and sandboxed runtime plugin**:
+(which drives the multi-scale SDF terrain and `reach` checks). Grass, tufts and flowers covering
+the ground are scattered (above). Everything architectural, delicate, animated, or interactive
+belongs in the **open procedural scene builder and sandboxed runtime plugin**:
 
 ### 1. Building custom meshes and instancing (`fn scene(&self) -> Scene`)
 
@@ -192,6 +214,18 @@ engine-validated `Command` verbs:
 - `Command::ApplyImpulse(dv)` — gusts of wind, updrafts, jump pads, currents (engine-clamped)
 - `Command::SetLight(light(id, pos, [r, g, b], intensity, radius))` — light/snuff lanterns, fireflies (`intensity = 0.0` turns a light off)
 - `Command::Say(text)` — brief poetic feedback shown on the player's HUD
+
+**A solid that moves is the engine's to move** (`WORLD_PLAN.md`, phase P). `tick` runs on the
+world's clock (60 a second, `player.time` the world's time), not the window's. A `SetTransform` of
+an instance that is solid and stays solid (`solid: true` both before and after) is a request: the
+engine sweeps it from where it is toward where you ask and stops it where it first meets something
+(the terrain, a rock, a placed element, a wall a player built); whoever stands on it and whatever
+rests on it go with it. So ask for the whole path you mean (a raft gliding from the beach to the
+rock) and let the engine stop it short; never place a solid inside something on purpose. Small
+motion about where it rests — bobbing, rocking within a few percent of its size — is only shown
+and costs nothing. A thing that should pass through others while it moves (a door swinging) asks
+`solid: false` while it swings and `solid: true` where it comes to rest. Water and leaves give way
+to a moving solid (a raft glides over lily pads).
 
 ## Distances
 
@@ -237,6 +271,7 @@ the place and size where it broke and what to do.
 | Law | Holds |
 |---|---|
 | Sizes agree | Seen from the larger's open air, a smaller viewer finds the same surfaces as a larger one, within a tenth of the larger's height |
+| Rings agree | What each size sees about itself, the next rings of chunks it sees (made for viewers two, four and eight times its size) show too, within two of their voxels, looked at from just above the ground all over the area: nothing thin and repeated left in `sample` |
 | Gates are real | Each place is reached by its size, and by nobody who is never that size |
 | No traps | From everywhere a body can get to, it can get back to the start, at some size |
 | NaNs unseen | The same answers whatever the machine's NaNs |

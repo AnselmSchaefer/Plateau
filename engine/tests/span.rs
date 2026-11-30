@@ -1,6 +1,6 @@
 //! Phase I (WORLD_PLAN.md): `span_fit`, the law of a bridge: its ends rest on both banks, it spans
 //! a gap, and who it is for walks across it. The carried bridge spans a person's ditch and a tiny's,
-//! and is refused, and told why, on the level, over a ditch too wide, and too narrow for a giant.
+//! and is refused, and told why, on the level, over a ditch too wide, and too narrow for a person.
 
 mod played;
 
@@ -15,7 +15,6 @@ use plateau_engine::{Limits, Material, SIZES, Scene};
 
 const TINY: f32 = SIZES[0].1;
 const PERSON: f32 = SIZES[1].1;
-const GIANT: f32 = SIZES[2].1;
 /// The garden's open lawn, where the ditches are dug.
 const LAWN: [f32; 3] = [40.0, 0.0, 50.0];
 
@@ -85,8 +84,8 @@ fn a_bridge_that_spans_nothing_or_is_too_short_or_too_narrow_is_refused_and_told
     assert!(flat.contains("spans no gap"), "{flat}");
     let wide = span_fit(&mut ditch(6.0, 1.5, 1.0, PERSON), &world, &bridge, across(1.0), &[PERSON]).unwrap().unwrap_err();
     assert!(wide.contains("end does not rest on the bank"), "{wide}");
-    let giant = span_fit(&mut ditch(2.6, 1.5, 1.0, PERSON), &world, &bridge, across(1.0), &[GIANT]).unwrap().unwrap_err();
-    assert!(giant.contains("too narrow"), "{giant}");
+    let narrow = span_fit(&mut ditch(0.026, 0.015, 0.01, TINY), &world, &bridge, across(0.01), &[PERSON]).unwrap().unwrap_err();
+    assert!(narrow.contains("too narrow"), "{narrow}");
     // Turned across the ditch, it lies along it: both ends in the ditch, off any bank.
     let along = PlacementTransform { rot: plateau_engine::compose::euler_quat(std::f32::consts::FRAC_PI_2, 0.0, 0.0), ..across(1.0) };
     assert!(span_fit(&mut ditch(2.6, 1.5, 1.0, PERSON), &world, &bridge, along, &[PERSON]).unwrap().is_err());

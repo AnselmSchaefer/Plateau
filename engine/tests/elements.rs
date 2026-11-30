@@ -4,9 +4,9 @@
 //! 1. Carried showcase elements (`tree`, `bridge`, `lantern`, `hill`) pass sandbox checks & probe metadata.
 //! 2. Placing an SDF hill element at person scale + carving a tiny cave into it + walking inside
 //!    (and chronological ordering: pit dug before hill stays underneath; cave carved after cuts into hill).
-//! 3. Solid procedural collision on placed `bridge.wasm` across tiny, person, and giant scales.
+//! 3. Solid procedural collision on placed `bridge.wasm` across tiny and person scales.
 //! 4. Multi-placement isolation for `lantern.wasm` (`tick`, `interact`, local↔world transforms,
-//!    and physically scaled `PointLight` intensity & radius across tiny/person/giant scales).
+//!    and physically scaled `PointLight` intensity & radius across tiny and person scales).
 //! 5. `WorldSave` save/reload round-trip determinism ("made again equals played") with mixed base
 //!    area + SDF edits + SDF & Scene elements + Step 8a backward compatibility.
 //! 6. Targeted chunk invalidation soundness for SDF elements (and zero SDF overhead for pure-Scene elements).
@@ -145,7 +145,7 @@ fn placed_sdf_hill_carves_tiny_cave_and_preserves_chronological_order() {
 fn placed_bridge_is_walkable_solid_geometry_at_every_scale() {
     let bridge = load_element("bridge");
 
-    for (size_idx, scale) in [(0, 0.01f32), (1, 1.0f32), (2, 10.0f32)] {
+    for (size_idx, scale) in [(0, 0.01f32), (1, 1.0f32)] {
         let player_size = SIZES[size_idx].1;
         let garden = garden(7);
         // Place the bridge elevated cleanly above the lawn with open air beneath it so ONLY the
@@ -667,10 +667,10 @@ fn chop_oak_tree_splits_into_watertight_stump_and_felled_log_and_second_cut_trim
 }
 
 #[test]
-fn scale_aware_carry_and_cut_limits_across_tiny_person_and_giant() {
+fn scale_aware_carry_and_cut_limits_across_tiny_and_person() {
     let tree = load_element("tree");
     let lantern = load_element("lantern");
-    let [tiny, person, giant] = [SIZES[0].1, SIZES[1].1, SIZES[2].1];
+    let [tiny, person] = [SIZES[0].1, SIZES[1].1];
 
     let tree_standing = ObjectPhysics::compute(&tree.preview_scene, 1.0);
     let cut = ClipPlane::new([0.0, 1.0, 0.0], 0.7);
@@ -698,13 +698,13 @@ fn scale_aware_carry_and_cut_limits_across_tiny_person_and_giant() {
     // Light PostLantern can be picked up directly by a person without chopping!
     assert!(check_carry(&lantern_phys, false, person).is_allowed(), "person should lift post lantern directly");
 
-    // Giant (17 m) can pluck a whole uncut person-scale oak tree straight out of the ground effortlessly!
-    let giant_carry = check_carry(&tree_standing, false, giant);
-    assert!(giant_carry.is_allowed(), "giant must uproot standing person-scale tree: {giant_carry:?}");
-    assert!(giant_carry.speed_factor() > 0.99, "person-scale tree should feel feather-light to a giant");
+    // Person (1.7 m) can pluck a whole uncut tiny-scale oak tree straight out of the ground effortlessly!
+    let person_uproot = check_carry(&tiny_standing, false, person);
+    assert!(person_uproot.is_allowed(), "person must uproot standing tiny-scale tree: {person_uproot:?}");
+    assert!(person_uproot.speed_factor() > 0.99, "tiny-scale tree should feel feather-light to a person");
 
     // Native SDF landforms (`is_sdf == true`) are part of terrain and cannot be carried or chopped.
-    assert!(!check_carry(&tree_felled, true, giant).is_allowed());
+    assert!(!check_carry(&tree_felled, true, person).is_allowed());
     assert!(check_cut(&tree_felled, true, person).is_err());
 }
 
@@ -895,13 +895,15 @@ fn world_save_step_8c_round_trip_preserves_cuts_quaternions_and_backward_compat(
 }
 
 #[test]
-fn carved_trunk_stays_solid_at_giant_scale_and_tunnel_travels_when_chopped_and_relocated() {
+fn carved_trunk_stays_solid_at_coarse_scale_and_tunnel_travels_when_chopped_and_relocated() {
     let mut catalog = ElementCatalog::new(repo_root(), Limits::default());
     let tree = catalog.get_or_load("elements/modules/tree.wasm").unwrap();
 
-    // 1. Place standing OakTree at (32, 0, 48) and carve a tunnel through its trunk at y = 1.6 m.
-    let standing_tf = PlacementTransform::new([32.0, 0.0, 48.0], 0.0, 1.0);
-    let world_tunnel = Edit::carve(Shape::Sphere { radius: 0.22 }, [32.0, 1.6, 48.0], 0.02, Some(Material::Wood), SIZES[1].1);
+    // 1. Place a small (0.1x) standing OakTree at (32, 0, 48) and carve a tunnel through its trunk
+    // at y = 0.16 m (local y = 1.6).
+    let small_scale = 0.1;
+    let standing_tf = PlacementTransform::new([32.0, 0.0, 48.0], 0.0, small_scale);
+    let world_tunnel = Edit::carve(Shape::Sphere { radius: 0.022 }, [32.0, 0.16, 48.0], 0.002, Some(Material::Wood), 0.17);
     let local_tunnel = world_edit_to_local(&world_tunnel, standing_tf);
     let mut pl = PlacedElement {
         id: 1,
@@ -910,8 +912,8 @@ fn carved_trunk_stays_solid_at_giant_scale_and_tunnel_travels_when_chopped_and_r
         pos: [32.0, 0.0, 48.0],
         yaw: 0.0,
         rot: None,
-        scale: 1.0,
-        stamp_size: SIZES[1].1,
+        scale: small_scale,
+        stamp_size: 0.17,
         after_edits: 0,
         promoted: Some(0),
         clips: Vec::new(),
@@ -922,38 +924,38 @@ fn carved_trunk_stays_solid_at_giant_scale_and_tunnel_travels_when_chopped_and_r
 
     let mut world = SceneWorld::default();
     let mut runtime = ElementRuntime::new();
-    runtime.spawn_for_size(pl.clone(), &tree, &mut world, SIZES[1].1).unwrap();
+    runtime.spawn_for_size(pl.clone(), &tree, &mut world, 0.17).unwrap();
 
-    // At Person scale (1.7 m <= 1.0 * PROMOTED_SDF_MAX_SIZE_RATIO), the solid trunk collides via
-    // the SDF (skip_solid == true) so the carved tunnel is open (it is drawn carved, `carved`).
-    assert!(SIZES[1].1 <= pl.scale * PROMOTED_SDF_MAX_SIZE_RATIO);
+    // At 0.17 m scale (<= 0.1 * PROMOTED_SDF_MAX_SIZE_RATIO), the solid trunk collides via the SDF
+    // (skip_solid == true) so the carved tunnel is open (it is drawn carved, `carved`).
+    assert!(0.17 <= pl.scale * PROMOTED_SDF_MAX_SIZE_RATIO);
     assert!(runtime.should_skip_solid(1));
-    assert!(!world.dynamic.contains_key(&(1, 1)), "at person scale, promoted trunk lives in SDF");
+    assert!(!world.dynamic.contains_key(&(1, 1)), "at matching scale, promoted trunk lives in SDF");
 
-    // Switching to Giant scale (17.0 m > 1.0 * PROMOTED_SDF_MAX_SIZE_RATIO):
+    // Switching to Person scale (1.7 m > 0.1 * PROMOTED_SDF_MAX_SIZE_RATIO):
     // - Macro proxy automatically activates in SceneWorld so the trunk stays 100% solid & clickable!
-    // - Coarse giant SDF chunks skip the sub-voxel PromotedMesh so zero broken giant-voxel slivers appear!
-    let flipped = runtime.sync_macro_proxies(SIZES[2].1, &mut world);
+    // - Coarse person SDF chunks skip the sub-voxel PromotedMesh so zero broken coarse-voxel slivers appear!
+    let flipped = runtime.sync_macro_proxies(SIZES[1].1, &mut world);
     assert_eq!(flipped.len(), 1);
-    assert!(!flipped[0].2, "skip_solid must flip to false at giant scale");
-    assert!(world.dynamic.contains_key(&(1, 1)), "giant macro proxy must restore crisp trunk in SceneWorld");
+    assert!(!flipped[0].2, "skip_solid must flip to false at coarser scale");
+    assert!(world.dynamic.contains_key(&(1, 1)), "macro proxy must restore crisp trunk in SceneWorld");
     let mesh_sdf = catalog.mesh_sdf_of(&pl).unwrap().unwrap();
     let mut composed_standing = Composed::new(
         garden(7),
         Arc::new(ComposedLog::new(Arc::new(EditLog::new()), vec![SdfElementEntry::from_promoted_mesh(pl.clone(), mesh_sdf.clone())], 1)),
     );
     let mut out = Vec::new();
-    // At giant chunk size (10 m > 6.5 m), SDF skips the sub-voxel trunk cleanly (air at (32, 2.2, 48))!
-    composed_standing.sample(&[[32.0, 2.2, 48.0]], 10.0, &mut out).unwrap();
-    assert!(out[0].distance > 1.0, "giant SDF must skip sub-voxel promoted trunk: {:?}", out[0]);
-    // At person scale (1.7 m), SDF has solid trunk at y=2.2 and open carved tunnel at y=1.6!
-    composed_standing.sample(&[[32.0, 2.2, 48.0], [32.0, 1.6, 48.0]], SIZES[1].1, &mut out).unwrap();
-    assert!(out[0].distance < -0.10, "person SDF must show solid wood at y=2.2: {:?}", out[0]);
-    assert!(out[1].distance > 0.15, "person SDF must show carved tunnel at y=1.6: {:?}", out[1]);
+    // At person scale (1.7 m > 0.65 m), SDF skips the sub-voxel trunk cleanly (air at (32, 0.22, 48))!
+    composed_standing.sample(&[[32.0, 0.22, 48.0]], SIZES[1].1, &mut out).unwrap();
+    assert!(out[0].distance > 0.15, "coarse SDF must skip sub-voxel promoted trunk: {:?}", out[0]);
+    // At 0.17 m scale, SDF has solid trunk at y=0.22 and open carved tunnel at y=0.16!
+    composed_standing.sample(&[[32.0, 0.22, 48.0], [32.0, 0.16, 48.0]], 0.17, &mut out).unwrap();
+    assert!(out[0].distance < -0.01, "fine SDF must show solid wood at y=0.22: {:?}", out[0]);
+    assert!(out[1].distance > 0.015, "fine SDF must show carved tunnel at y=0.16: {:?}", out[1]);
 
-    // 2. Now chop the tunneled tree at y = 0.7 m, relocate the felled upper trunk horizontally to
-    // (20, 2.0, 40) rotated +90° about X! The carved tunnel (local y = 1.6) must travel AND rotate
-    // to world (20, 2.0, 41.6)!
+    // 2. Now chop the tunneled tree at local y = 0.7, relocate the felled upper trunk horizontally
+    // at 1.0x scale to (20, 2.0, 40) rotated +90° about X! The carved tunnel (local y = 1.6) must
+    // travel AND rotate to world (20, 2.0, 41.6)!
     let cut = ClipPlane::new([0.0, 1.0, 0.0], 0.7);
     pl.clips.push(cut);
     let rot = euler_quat(0.0, std::f32::consts::FRAC_PI_2, 0.0);
@@ -968,20 +970,20 @@ fn carved_trunk_stays_solid_at_giant_scale_and_tunnel_travels_when_chopped_and_r
     assert!(out[0].distance < -0.10 && out[0].material == Material::Wood, "relocated felled trunk must be solid Wood: {:?}", out[0]);
     assert!(out[1].distance > 0.15, "carved tunnel must travel & rotate with felled trunk: {:?}", out[1]);
 
-    // Shrinking back to person scale hides the macro proxy again cleanly.
-    let back = runtime.sync_macro_proxies(SIZES[1].1, &mut world);
+    // Shrinking back to 0.17 m hides the macro proxy again cleanly.
+    let back = runtime.sync_macro_proxies(0.17, &mut world);
     assert_eq!(back.len(), 1);
-    assert!(back[0].2, "skip_solid must flip back to true at person scale");
+    assert!(back[0].2, "skip_solid must flip back to true at fine scale");
 }
 
 #[test]
-fn giant_tree_carved_by_person_has_no_coarse_pass_or_winding_distortions() {
+fn large_tree_carved_by_person_has_no_coarse_pass_or_winding_distortions() {
     let mut catalog = ElementCatalog::new(repo_root(), Limits::default());
     let tree = catalog.get_or_load("elements/modules/tree.wasm").unwrap();
 
-    // Giant-scale OakTree (10x, ~50 m tall, ~6 m trunk diameter) placed at (32, 0, 48).
-    let tf = PlacementTransform::new([32.0, 0.0, 48.0], 0.0, 10.0);
-    let carve = Edit::carve(Shape::Sphere { radius: 1.2 }, [32.0, 1.5, 50.0], 0.3, Some(Material::Wood), SIZES[1].1);
+    // Large OakTree (2x, ~10 m tall, ~1.2 m trunk diameter) placed at (32, 0, 48).
+    let tf = PlacementTransform::new([32.0, 0.0, 48.0], 0.0, 2.0);
+    let carve = Edit::carve(Shape::Sphere { radius: 0.4 }, [32.0, 0.6, 48.5], 0.1, Some(Material::Wood), SIZES[1].1);
     let local_carve = world_edit_to_local(&carve, tf);
     let pl = PlacedElement {
         id: 1,
@@ -990,8 +992,8 @@ fn giant_tree_carved_by_person_has_no_coarse_pass_or_winding_distortions() {
         pos: [32.0, 0.0, 48.0],
         yaw: 0.0,
         rot: None,
-        scale: 10.0,
-        stamp_size: SIZES[2].1,
+        scale: 2.0,
+        stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: Some(0),
         clips: Vec::new(),
@@ -1045,7 +1047,7 @@ fn giant_tree_carved_by_person_has_no_coarse_pass_or_winding_distortions() {
     }
     eprintln!("bad_inside = {bad_inside}, buried_seams = {buried_seams}, grazing_flips = {grazing_flips}");
 
-    // 2. Compare coarse=true vs coarse=false chunks around the carved giant trunk!
+    // 2. Compare coarse=true vs coarse=false chunks around the carved large trunk!
     let mut coarse_diffs = 0usize;
     for cx in 14..=18 {
         for cy in 0..=3 {
@@ -1064,7 +1066,7 @@ fn giant_tree_carved_by_person_has_no_coarse_pass_or_winding_distortions() {
     }
     eprintln!("coarse_diffs = {coarse_diffs}");
 
-    // 3. Check SDF distance laws on the carved giant trunk!
+    // 3. Check SDF distance laws on the carved large trunk!
     let d = composed.describe().unwrap();
     let ntl = laws::never_too_long(&mut composed, &d, 1, 400).unwrap();
     eprintln!("never_too_long = {ntl:?}");
@@ -1160,14 +1162,14 @@ fn tiny_carving_person_scale_tree_at_grass_level_has_no_chunk_holes() {
         }
     }
 
-    // 3. Cast camera rays from a tiny player standing outside the trunk (`open == 0`) looking at the
+    // 3. Cast camera rays from a tiny player standing outside the trunk (`open == COARSEST`) looking at the
     // carved tree-grass seam against all multi-LOD `rings::wanted_open` chunks to verify zero
     // sky-blue holes leak through!
     let mut sky_leaks = 0usize;
     let eye = [32.0, grass_y as f64 + SIZES[0].1 as f64 * 0.9, 48.72];
     let cam = [eye[0], eye[1] + SIZES[0].1 as f64 * 0.6, eye[2] + SIZES[0].1 as f64 * 3.5];
     let open = plateau_engine::rings::open(&mut composed, eye, SIZES[0].1).unwrap();
-    assert_eq!(open, 0, "tiny player standing outside roots should have open == COARSEST");
+    assert_eq!(open, plateau_engine::rings::COARSEST, "tiny player standing outside roots should have open == COARSEST");
     let mut rings = plateau_engine::rings::Rings::default();
     let wanted = rings.wanted_open(eye, SIZES[0].1, open);
     let mut chunk_meshes: Vec<(chunk::Key, [f64; 3], chunk::Mesh)> = Vec::new();

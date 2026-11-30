@@ -88,8 +88,19 @@ pub enum Action {
     Steer { forward: f32, turn: f32, dt: f32 },
     /// `F` on what is at `at`: allowed or not (what it does is the element's own, not the world's).
     Interact { at: [f32; 3] },
+    /// Solids moved where scripts asked them (`World::tick`, on the world's clock: phase P), each
+    /// swept from where it is and stopped at first contact, carrying what rides it.
+    Move { moves: Vec<super::Asked> },
     /// Switches between `world` mode (tools & material economy) and `workshop` mode (sandbox).
     SetMode { mode: WorldMode },
+    /// Adopts a player-made character `.wasm` module (`WORLD_PLAN.md`, phase L).
+    Become {
+        module: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        params: Vec<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u64>,
+    },
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -110,7 +121,9 @@ impl Action {
             Action::Pilot { .. } => "pilot",
             Action::Steer { .. } => "steer",
             Action::Interact { .. } => "interact",
+            Action::Move { .. } => "move",
             Action::SetMode { .. } => "set_mode",
+            Action::Become { .. } => "become",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
@@ -141,6 +154,10 @@ pub struct Summary {
     /// Net material mass deltas `(material, kg)` for the actor (phase H, `world` mode).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventory: Vec<(Material, f32)>,
+    /// What moved (phase P): a solid swept where it was asked, or as far as it went, with what it
+    /// carried, left, and pushed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<super::Moved>,
     /// What the player is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
@@ -210,7 +227,9 @@ impl World {
             Action::Pilot { id } => self.pilot(*id),
             Action::Steer { forward, turn, dt } => self.steer(&mut actor, *forward, *turn, *dt),
             Action::Interact { at } => self.may_interact(&actor, *at),
+            Action::Move { moves } => self.move_asked(&mut actor, moves),
             Action::SetMode { mode } => self.set_mode(&actor, *mode),
+            Action::Become { module, params, seed } => self.become_character(&mut actor, module, params, *seed),
             Action::Undo => self.undo(actor.body),
             Action::Redo => self.redo(&mut actor),
             Action::Settle => match self.unsettled {
@@ -240,7 +259,9 @@ impl World {
             }
         }
         // What it shook settles: what came apart, and what fell (undone with it).
-        if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::Steer { .. } | Action::SetMode { .. }) {
+        // A move, paddle stroke, or character swap settles only what it left or dropped.
+        let moving = matches!(action, Action::Steer { .. } | Action::Move { .. } | Action::Become { .. });
+        if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. }) && (!moving || self.pending.any()) {
             let settled = self.settle_support();
             if let Outcome::Done(summary) = &mut outcome
                 && !(settled.added.is_empty() && settled.fell.is_empty())
@@ -289,7 +310,12 @@ impl World {
             summary.graph = delta;
             summary.inventory = inv_delta.iter().filter(|(p, _, _)| p == &id).map(|(_, m, kg)| (*m, *kg)).collect();
         }
-        if let Some(log) = &mut self.log {
+        // A move that moved nothing changed nothing: a script asking its raft into the shelf it
+        // rests against again and again is not logged each time.
+        let unlogged = matches!(action, Action::Move { .. }) && !outcome.is_done();
+        if let Some(log) = &mut self.log
+            && !unlogged
+        {
             let after = self.region.log.revision();
             if let Err(e) = log.write(&id, feet, size, yaw, &action, &outcome, before, after) {
                 self.changes.said.push(format!("action log failed: {e}"));
@@ -327,7 +353,7 @@ impl World {
         outcome
     }
 
-    fn summary(&self, said: impl Into<String>) -> Summary {
+    pub(super) fn summary(&self, said: impl Into<String>) -> Summary {
         Summary { edits: self.edits.len(), elements: self.placed.len(), said: Some(said.into()), ..Summary::default() }
     }
 
@@ -841,6 +867,31 @@ impl World {
                 self.restore_placed(before);
                 "undo refit".into()
             }
+            WorldAction::Become { player, before, before_size, .. } => {
+                let (target_h, target_r) = match &before {
+                    Some(prev) => (prev.spec.body.height, prev.spec.body.shape.radius()),
+                    None => (before_size, crate::body::RADIUS * before_size),
+                };
+                if target_h > body.size + 1e-4 || target_r > body.radius() + 1e-4 {
+                    let check_feet = body.seat.map_or(body.feet, |s| s.stood);
+                    let mut combined = self.combined();
+                    if matches!(Body::fits_dimensions(&mut combined, check_feet, target_h, target_r), Ok(false)) {
+                        return Err(Refused::Denied("not enough room to undo character change here".into()));
+                    }
+                }
+                match before {
+                    Some(prev) => {
+                        body.apply_character(&prev.spec);
+                        self.characters.insert(player, prev);
+                    }
+                    None => {
+                        body.reset_to_size(before_size);
+                        self.characters.remove(&player);
+                    }
+                }
+                self.dirty = true;
+                "undo character".into()
+            }
             WorldAction::Many(actions) => {
                 let mut said = String::new();
                 for a in actions.into_iter().rev() {
@@ -953,6 +1004,21 @@ impl World {
             WorldAction::Refit { after, .. } => {
                 self.restore_placed(after);
                 "redo refit".into()
+            }
+            WorldAction::Become { player, after, .. } => {
+                let (target_h, target_r) = (after.spec.body.height, after.spec.body.shape.radius());
+                if target_h > body.size + 1e-4 || target_r > body.radius() + 1e-4 {
+                    let check_feet = body.seat.map_or(body.feet, |s| s.stood);
+                    let mut combined = self.combined();
+                    if matches!(Body::fits_dimensions(&mut combined, check_feet, target_h, target_r), Ok(false)) {
+                        return Err(Refused::Denied("not enough room to redo character change here".into()));
+                    }
+                }
+                body.apply_character(&after.spec);
+                let name = after.spec.body.name.clone();
+                self.characters.insert(player, after);
+                self.dirty = true;
+                format!("redo character ({name})")
             }
             WorldAction::Many(actions) => {
                 let mut said = String::new();

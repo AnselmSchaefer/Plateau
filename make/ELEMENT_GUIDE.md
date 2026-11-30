@@ -2,7 +2,7 @@
 
 A Plateau **element** is a single Rust file (`element.rs`) that compiles to a standalone sandboxed
 `.wasm` module and can be placed onto **any** existing Plateau area at **any** player size
-(`tiny`, `person`, or `giant`) without recompiling the base area.
+(`tiny` to `person`) without recompiling the base area.
 
 ## Hybrid Layer Ownership (choose the right layer!)
 
@@ -26,8 +26,10 @@ A Plateau **element** is a single Rust file (`element.rs`) that compiles to a st
     is positive on all six faces of `lo..hi` and never clips against its bounding box!
   - Distances must be **never too long** (`|grad d| <= 1.0`, scale down by `0.7..0.85` when adding
     `detail` roughness) and every surface must have an inside.
-  - An SDF landform element may *also* emit a procedural `Scene` (e.g., ferns or a lantern perched
-    on a rocky mound).
+  - An SDF landform element may *also* emit a procedural `Scene` (e.g., a lantern perched on a
+    rocky mound), and **scatter** what is thin and repeated over its own surface (`fn scatter(&self)
+    -> Vec<Scatter>`, as an area does, `make/GUIDE.md`: moss sprigs on its mossy shoulders, ferns):
+    placed by the engine within its bounds, at the viewer's own size, gone where it is dug.
 
 ## Coordinate System & Multi-Scale Design
 
@@ -36,7 +38,7 @@ A Plateau **element** is a single Rust file (`element.rs`) that compiles to a st
   element seats cleanly on sloped or uneven terrain without floating!).
 - Write at natural **person scale** (e.g. a lantern ~2.2 m tall, a bridge ~4.5 m long, a tree ~5 m
   tall, a hill ~4–6 m wide). The engine automatically scales, rotates (`yaw`), and translates your
-  element when placed by a tiny player (`0.01x`), a person (`1.0x`), or a giant (`10.0x`).
+  element when placed by a tiny player (`0.01x`) or a person (`1.0x`).
 - In `tick(dt, player)` and `interact(player)`, `player` (`feet`, `eye`, `look`, `velocity`, `aim`,
   `size`, `target`) is **already transformed into your element's local coordinates**, and any
   `SetTransform`, `SetLight`, or `ApplyImpulse` commands you emit are automatically transformed back

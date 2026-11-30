@@ -27,6 +27,7 @@ CREATE TABLE relations (role TEXT, kind TEXT, from_node TEXT, to_node TEXT, data
 CREATE TABLE actions (seq INTEGER PRIMARY KEY, player TEXT, size REAL, x REAL, y REAL, z REAL, name TEXT, fields TEXT, outcome TEXT, summary TEXT, said TEXT, rev_before INTEGER, rev_after INTEGER);
 CREATE TABLE graph_changes (seq INTEGER, op TEXT, kind TEXT, from_node TEXT, to_node TEXT, data TEXT);
 CREATE TABLE events (n INTEGER PRIMARY KEY, object INTEGER, seq INTEGER, what TEXT, detail TEXT);
+CREATE TABLE rides (n INTEGER PRIMARY KEY, rider TEXT, on_node TEXT, from_seq INTEGER, to_seq INTEGER, metres REAL, ended TEXT, text TEXT);
 CREATE TABLE spans (id INTEGER PRIMARY KEY, name TEXT, ts REAL, dur REAL, tid INTEGER, args TEXT, parent INTEGER, depth INTEGER, seq INTEGER, following INTEGER);
 CREATE INDEX spans_seq ON spans (seq);
 CREATE INDEX events_object ON events (object);
@@ -108,6 +109,12 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
         }
         for c in history::changes(&lines) {
             sql(tx.execute("INSERT INTO graph_changes VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![c.seq as i64, c.op.to_string(), c.kind, c.from, c.to, c.data]))?;
+        }
+        for r in history::rides(&lines) {
+            sql(tx.execute(
+                "INSERT INTO rides (rider, on_node, from_seq, to_seq, metres, ended, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![r.rider, r.on, r.from_seq as i64, r.to_seq as i64, r.metres, r.ended, history::ride_text(&r)],
+            ))?;
         }
         let events = history::events(&lines);
         for e in &events {

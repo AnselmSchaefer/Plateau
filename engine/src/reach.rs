@@ -3,7 +3,7 @@
 //! are kept against it (`laws`), and step 4's reach map is drawn from it.
 //!
 //! - **Stands.** The area is cut into columns as wide as a body's radius (`CELL` of its height),
-//!   and no wider than `WIDEST` (`cell`): a giant's are 40 cm, or it would stand on no wall.
+//!   and no wider than `WIDEST` (`cell`, 40 cm).
 //!   Down each, the floors are found as the body finds ground (water is a floor only to those it
 //!   holds up; anyone else goes through it to what is under it), each with the ceiling over it,
 //!   and whether a body fits standing there: its spheres above the step touch nothing within most
@@ -34,7 +34,7 @@ pub const LOWEST: f32 = -32.0;
 pub const HIGHEST: f32 = 64.0;
 /// A column's width, as a fraction of the size's height: the body's radius.
 pub const CELL: f32 = RADIUS;
-/// The widest a column is, in metres: no wider than a garden wall's top, which a giant stands on.
+/// The widest a column is, in metres: no wider than a garden wall's top.
 pub const WIDEST: f32 = 0.4;
 
 /// How wide a size's columns are, in metres.
@@ -122,7 +122,7 @@ impl Layer {
 /// An area's stands, found as the searches need them, kept between searches.
 pub struct World<'a> {
     area: &'a mut dyn Region,
-    layers: [Layer; 3],
+    layers: [Layer; 2],
     places: Vec<Place>,
     tiny_columns: usize,
     /// Whether the tiny walk straight from a stand of theirs to a person's, as found.
@@ -210,7 +210,7 @@ impl Reach {
 pub struct Reaches {
     pub all: Reach,
     /// By size: what is reached by those who are never it.
-    pub without: [Reach; 3],
+    pub without: [Reach; 2],
 }
 
 impl<'a> World<'a> {
@@ -221,8 +221,8 @@ impl<'a> World<'a> {
         for s in Size::ALL {
             without.push(self.reach(&Size::ALL.into_iter().filter(|&o| o != s).collect::<Vec<_>>())?);
         }
-        let [t, p, g]: [Reach; 3] = without.try_into().ok().expect("three sizes");
-        Ok(Reaches { all, without: [t, p, g] })
+        let [t, p]: [Reach; 2] = without.try_into().ok().expect("two sizes");
+        Ok(Reaches { all, without: [t, p] })
     }
 
     /// The stands of `area`, whose places are `places`, none found yet (over the default single
@@ -262,7 +262,7 @@ impl<'a> World<'a> {
             .collect();
         World {
             area,
-            layers: [layer(Size::Tiny, tiny), layer(Size::Person, whole.clone()), layer(Size::Giant, whole)],
+            layers: [layer(Size::Tiny, tiny), layer(Size::Person, whole)],
             places: places.to_vec(),
             tiny_columns: 0,
             walked: HashMap::new(),
@@ -382,8 +382,8 @@ impl<'a> World<'a> {
     }
 
     /// The stand of `size` at a place, if it can stand there: on a floor at the place's very point
-    /// (not just in its column: a giant's is two and a half metres wide) within `AT_PLACE` of the
-    /// smaller of the two sizes, with room; and the stand of its column on that same floor.
+    /// within `AT_PLACE` of the smaller of the two sizes, with room; and the stand of its column on
+    /// that same floor.
     pub fn at_place(&mut self, place: &Place, size: Size) -> Result<Option<Stand>> {
         let [x, y, z] = place.at;
         let h = size.height();
@@ -424,21 +424,18 @@ impl<'a> World<'a> {
     pub fn reach(&mut self, sizes: &[Size]) -> Result<Reach> {
         let mut reach = Reach::default();
         let mut wave = Vec::new();
-        for size in [Size::Person, Size::Giant] {
-            if sizes.contains(&size)
-                && let Some(s) = self.start(size)?
-            {
-                let (i, _) = reach.add(s, None);
-                reach.starts.push(i);
-                wave.push(i);
-            }
+        if sizes.contains(&Size::Person)
+            && let Some(s) = self.start(Size::Person)?
+        {
+            let (i, _) = reach.add(s, None);
+            reach.starts.push(i);
+            wave.push(i);
         }
-        // The tiny come and go where persons stand: without persons, they are not searched (to come
-        // from a giant shrinking, a tiny person would walk out of the giant's reach of every wall).
+        // The tiny come and go where persons stand: without persons, they are not searched.
         let tiny = sizes.contains(&Size::Tiny) && sizes.contains(&Size::Person);
         let mut tiny_done = false;
         loop {
-            self.spread(&mut reach, &mut wave, sizes)?;
+            self.spread(&mut reach, &mut wave)?;
             if !tiny || tiny_done {
                 break;
             }
@@ -453,36 +450,24 @@ impl<'a> World<'a> {
         Ok(reach)
     }
 
-    /// The search across the persons' and giants' columns, from the stands of `wave` on.
-    fn spread(&mut self, reach: &mut Reach, wave: &mut Vec<usize>, sizes: &[Size]) -> Result<()> {
-        let other = |s: Size| match s {
-            Size::Person if sizes.contains(&Size::Giant) => Some(Size::Giant),
-            Size::Giant if sizes.contains(&Size::Person) => Some(Size::Person),
-            _ => None,
-        };
+    /// The search across the persons' columns, from the stands of `wave` on.
+    fn spread(&mut self, reach: &mut Reach, wave: &mut Vec<usize>) -> Result<()> {
         while !wave.is_empty() {
-            for size in [Size::Person, Size::Giant] {
-                let mut needed = Vec::new();
-                let mut changed = Vec::new();
-                for &i in wave.iter() {
-                    let s = reach.stands[i];
-                    if s.size == size {
-                        needed.extend(around(s.at));
-                    } else if other(s.size) == Some(size) {
-                        changed.push(self.column_of(s, size));
-                    }
+            let mut needed = Vec::new();
+            for &i in wave.iter() {
+                let s = reach.stands[i];
+                if s.size == Size::Person {
+                    needed.extend(around(s.at));
                 }
-                self.find(size, needed.into_iter().chain(changed))?;
             }
+            self.find(Size::Person, needed)?;
             let mut next = Vec::new();
             for &i in wave.iter() {
                 let s = reach.stands[i];
                 if s.size == Size::Tiny {
                     continue;
                 }
-                let mut to = self.walk(s);
-                to.extend(other(s.size).and_then(|o| self.change(s, o)));
-                for t in to {
+                for t in self.walk(s) {
                     let (j, new) = reach.add(t, Some(i));
                     reach.link(i, j);
                     if new {
