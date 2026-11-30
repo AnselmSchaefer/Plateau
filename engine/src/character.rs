@@ -55,14 +55,11 @@ pub enum BodyShape {
 }
 
 impl BodyShape {
-    /// Effective horizontal collision radius (metres) used for capsule stepping and room checks.
+    /// Effective cross-section radius (metres) used for foot-ray spread and substep sizing.
     pub fn radius(&self) -> f32 {
         match self {
             BodyShape::Capsule(r) => *r,
-            BodyShape::Balls(balls) => balls
-                .iter()
-                .map(|b| (b.center[0] * b.center[0] + b.center[2] * b.center[2]).sqrt() + b.radius)
-                .fold(0.0f32, f32::max),
+            BodyShape::Balls(balls) => balls.iter().map(|b| b.radius).fold(0.0f32, f32::max),
         }
     }
 }

@@ -23,7 +23,7 @@
 //! a touch: it looks for the surface itself, with rays stepped as far as each distance allows,
 //! which stop only where a surface really is.
 
-use crate::character::CharacterSpec;
+use crate::character::{BodyShape, CharacterSpec};
 use crate::{Answer, LARGEST, Material, Region, Result, SMALLEST, chunk, math};
 
 /// A body's proportions, as fractions of its height: its radius, its eye standing and seated
@@ -98,6 +98,7 @@ pub struct Seat {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodyProfile {
     pub name: String,
+    pub shape: BodyShape,
     pub radius: f32,
     pub eye_ratio: f32,
     pub mass_kg: f32,
@@ -115,9 +116,11 @@ pub struct BodyProfile {
 impl BodyProfile {
     pub fn for_size(size: f32) -> BodyProfile {
         let caps = crate::character::Capabilities::standard(size);
+        let r = RADIUS * size;
         BodyProfile {
             name: String::new(),
-            radius: RADIUS * size,
+            shape: BodyShape::Capsule(r),
+            radius: r,
             eye_ratio: EYE,
             mass_kg: crate::physics::player_mass_kg(size),
             walk: caps.walk,
@@ -135,6 +138,7 @@ impl BodyProfile {
     pub fn from_spec(spec: &CharacterSpec) -> BodyProfile {
         BodyProfile {
             name: spec.body.name.clone(),
+            shape: spec.body.shape.clone(),
             radius: spec.body.shape.radius(),
             eye_ratio: spec.body.eye,
             mass_kg: spec.body.mass,
@@ -152,6 +156,15 @@ impl BodyProfile {
 
     fn scale_by(&mut self, factor: f32) {
         let f3 = factor * factor * factor;
+        match &mut self.shape {
+            BodyShape::Capsule(r) => *r *= factor,
+            BodyShape::Balls(balls) => {
+                for b in balls {
+                    b.center = b.center.map(|c| c * factor);
+                    b.radius *= factor;
+                }
+            }
+        }
         self.radius *= factor;
         self.mass_kg *= f3;
         self.walk *= factor;
@@ -447,11 +460,38 @@ impl Body {
         self.spheres_at(self.feet)
     }
 
-    /// The same, for the body standing at `feet`.
+    /// The same, for the body standing at `feet` (capsule path).
     pub(crate) fn spheres_at(&self, feet: [f64; 3]) -> [[f64; 3]; 4] {
-        let (h, r) = (self.size, self.radius());
+        let h = self.size;
+        let r = self.radius().min((1.0 - STEP) * 0.5 * h);
         let (low, high) = (STEP * h + r, h - r);
         [0.0, 1.0, 2.0, 3.0].map(|k| [feet[0], feet[1] + (low + (high - low) * k / 3.0) as f64, feet[2]])
+    }
+
+    /// Collision spheres `(center, radius)` for the body at `feet` and `self.yaw`, honoring
+    /// `BodyShape::Balls` (e.g. quadrupeds) while keeping every sphere clear of the step zone.
+    fn collision_spheres_at(&self, feet: [f64; 3]) -> Vec<([f64; 3], f64)> {
+        let h = self.size;
+        let max_r = (1.0 - STEP) * 0.5 * h;
+        if let Some(profile) = &self.profile
+            && let BodyShape::Balls(balls) = &profile.shape
+        {
+            let (s, c) = (math::sin(self.yaw), math::cos(self.yaw));
+            return balls
+                .iter()
+                .map(|b| {
+                    let eff_r = b.radius.min(max_r).max(1e-4);
+                    let lo = STEP * h + eff_r;
+                    let hi = (h - eff_r).max(lo);
+                    let wx = b.center[0] * c + b.center[2] * s;
+                    let wz = -b.center[0] * s + b.center[2] * c;
+                    let wy = b.center[1].clamp(lo, hi);
+                    ([feet[0] + wx as f64, feet[1] + wy as f64, feet[2] + wz as f64], eff_r as f64)
+                })
+                .collect();
+        }
+        let r = self.radius().min(max_r) as f64;
+        self.spheres_at(feet).into_iter().map(|m| (m, r)).collect()
     }
 
     /// The distance to a solid an answer says, for this body: none for water it does not float on.
@@ -462,27 +502,34 @@ impl Body {
     /// For each of `middles`, how far the nearest surface within `reach` is and which way, if one
     /// is: rays out in 26 directions, each from as far as the middle's distance says is clear.
     pub(crate) fn touching(&self, area: &mut dyn Region, middles: &[[f64; 3]], reach: f64) -> Result<Vec<Option<Touch>>> {
+        let spheres: Vec<([f64; 3], f64)> = middles.iter().map(|&m| (m, reach)).collect();
+        self.touching_spheres(area, &spheres, 1.0)
+    }
+
+    /// Generalized `touching` with per-sphere radii scaled by `reach_scale` (all rays cast in one batch).
+    fn touching_spheres(&self, area: &mut dyn Region, spheres: &[([f64; 3], f64)], reach_scale: f64) -> Result<Vec<Option<Touch>>> {
         let mut out = Vec::new();
-        let points: Vec<[f32; 3]> = middles.iter().map(|p| p.map(|c| c as f32)).collect();
+        let points: Vec<[f32; 3]> = spheres.iter().map(|(p, _)| p.map(|c| c as f32)).collect();
         chunk::sample(area, &points, self.size, &mut out)?;
         let clear: Vec<Option<f64>> = out.iter().map(|a| self.solid(a).map(|d| d as f64)).collect();
         let ways = around();
         let mut rays = Vec::new();
         let mut whose = Vec::new();
-        for (k, m) in middles.iter().enumerate() {
+        for (k, &(m, r)) in spheres.iter().enumerate() {
+            let reach = r * reach_scale;
             let start = clear[k].unwrap_or(0.0).max(0.0);
             if start >= reach {
                 continue;
             }
             for w in &ways {
                 rays.push(Ray { from: [0, 1, 2].map(|a| m[a] + w[a] * start), along: *w, length: reach - start });
-                whose.push((k, start));
+                whose.push((k, start, reach));
             }
         }
         let hits = self.cast(area, &rays)?;
-        let mut found: Vec<Option<Touch>> = vec![None; middles.len()];
-        let mut weights = vec![([0.0f64; 3], 0.0f64); middles.len()];
-        for ((ray, &(k, start)), hit) in rays.iter().zip(&whose).zip(&hits) {
+        let mut found: Vec<Option<Touch>> = vec![None; spheres.len()];
+        let mut weights = vec![([0.0f64; 3], 0.0f64); spheres.len()];
+        for ((ray, &(k, start, reach)), hit) in rays.iter().zip(&whose).zip(&hits) {
             let t = match *hit {
                 Hit::At(t, _) => start + t,
                 Hit::Inside(_) => start,
@@ -500,6 +547,7 @@ impl Body {
         }
         for (k, f) in found.iter_mut().enumerate() {
             if let Some((t, way)) = f {
+                let reach = spheres[k].1 * reach_scale;
                 let l = weights[k].0.iter().map(|c| c * c).sum::<f64>().sqrt();
                 *way = if l > 1e-6 * reach { weights[k].0.map(|c| c / l) } else { UP };
                 *t = (*t).min(reach);
@@ -512,16 +560,18 @@ impl Body {
     /// up: the ground under the feet holds the body up. Returns whether any sphere pushed off a
     /// lateral wall.
     fn resolve(&mut self, area: &mut dyn Region) -> Result<bool> {
-        let r = self.radius() as f64;
+        let r_ref = self.radius() as f64;
         let mut hit_wall = false;
         for _ in 0..3 {
-            let touching = self.touching(area, &self.spheres(), r)?;
+            let spheres = self.collision_spheres_at(self.feet);
+            let touching = self.touching_spheres(area, &spheres, 1.0)?;
             if touching.iter().all(Option::is_none) {
                 break;
             }
             let (mut most, mut least) = ([0f64; 3], [0f64; 3]);
-            for (t, way) in touching.into_iter().flatten() {
-                let mut push = way.map(|c| c * (r - t));
+            for ((_, r), hit) in spheres.iter().zip(touching) {
+                let Some((t, way)) = hit else { continue };
+                let mut push = way.map(|c| c * (*r - t));
                 push[1] = push[1].min(0.0);
                 for a in 0..3 {
                     most[a] = most[a].max(push[a]);
@@ -530,7 +580,7 @@ impl Body {
             }
             let dx = most[0] + least[0];
             let dz = most[2] + least[2];
-            if dx * dx + dz * dz > (1e-5 * r) * (1e-5 * r) {
+            if dx * dx + dz * dz > (1e-5 * r_ref) * (1e-5 * r_ref) {
                 hit_wall = true;
             }
             for a in 0..3 {
@@ -636,7 +686,8 @@ impl Body {
 
     /// Whether the spheres above the step are clear of anything solid within most of their radius.
     fn room(&self, area: &mut dyn Region) -> Result<bool> {
-        Ok(self.touching(area, &self.spheres(), 0.7 * self.radius() as f64)?.iter().all(Option::is_none))
+        let spheres = self.collision_spheres_at(self.feet);
+        Ok(self.touching_spheres(area, &spheres, 0.7)?.iter().all(Option::is_none))
     }
 
     /// Public check that the body is clear of solids at its current feet and dimensions.
@@ -648,7 +699,16 @@ impl Body {
     pub fn fits_dimensions(area: &mut dyn Region, feet: [f64; 3], height: f32, radius: f32) -> Result<bool> {
         let mut probe = Body::of_size(height.clamp(SMALLEST, LARGEST));
         probe.feet = feet;
-        probe.profile = Some(BodyProfile { radius, ..BodyProfile::for_size(probe.size) });
+        probe.profile = Some(BodyProfile { shape: BodyShape::Capsule(radius), radius, ..BodyProfile::for_size(probe.size) });
+        probe.room(area)
+    }
+
+    /// Checks whether a character `spec` has room to stand at `(feet, yaw)` without entering solids.
+    pub fn fits_spec(area: &mut dyn Region, feet: [f64; 3], yaw: f32, spec: &CharacterSpec) -> Result<bool> {
+        let mut probe = Body::of_size(spec.body.height.clamp(SMALLEST, LARGEST));
+        probe.feet = feet;
+        probe.yaw = yaw;
+        probe.apply_character(spec);
         probe.room(area)
     }
 

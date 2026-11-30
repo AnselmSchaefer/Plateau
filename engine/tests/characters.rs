@@ -370,3 +370,54 @@ fn character_session_replays_bit_for_bit() {
     )));
     assert!(Path::new(&log_path).exists());
 }
+
+#[test]
+fn quadruped_balls_character_fits_open_ground_and_refuses_tiny_cave() {
+    use plateau_engine::character::{Ball, BodyShape, BodySpec, Capabilities, CharacterSpec};
+    use plateau_engine::MeshData;
+
+    let mut world = open_garden();
+    // Exact quadruped ball layout of a 40 cm badger (nose ball extends to z = -0.32, r = 0.09).
+    let badger = CharacterSpec {
+        body: BodySpec {
+            name: "Badger".into(),
+            height: 0.40,
+            mass: 12.0,
+            eye: 0.70,
+            shape: BodyShape::Balls(vec![
+                Ball { center: [0.0, 0.15, 0.12], radius: 0.15 },
+                Ball { center: [0.0, 0.15, -0.10], radius: 0.15 },
+                Ball { center: [0.0, 0.26, -0.32], radius: 0.09 },
+            ]),
+            mesh: MeshData::default(),
+        },
+        capabilities: Capabilities::standard(0.40),
+        abilities: Vec::new(),
+    };
+    assert!((badger.body.shape.radius() - 0.15).abs() < 1e-5, "quadruped radius should be max ball radius, not nose-to-tail length");
+
+    // Standing at the garden start (32, _, 60) on open grass: must fit cleanly!
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 60.0], SIZES[1].1).unwrap();
+    assert!(
+        Body::fits_spec(&mut world.combined(), body.feet, body.yaw, &badger).unwrap(),
+        "40 cm quadruped badger must have room on open grass at {:?}",
+        body.feet
+    );
+    body.apply_character(&badger);
+    assert!(laws::body_clear(&mut world.combined(), &body).unwrap().is_ok());
+
+    // Walking forward 2 seconds on the lawn moves cleanly without getting stuck.
+    let start_z = body.feet[2];
+    for _ in 0..60 {
+        body.step(&mut world.combined(), Intent { forward: 1.0, ..Default::default() }, 1.0 / 30.0).unwrap();
+    }
+    assert!(start_z - body.feet[2] > 0.3, "badger should walk forward smoothly across grass");
+
+    // Inside the tiny cave, a 40 cm badger must be refused.
+    let desc = world.region.describe().unwrap();
+    let cave = desc.places.iter().find(|p| p.size == plateau_engine::Size::Tiny).unwrap();
+    assert!(
+        !Body::fits_spec(&mut world.combined(), cave.at.map(|c| c as f64), 0.0, &badger).unwrap(),
+        "40 cm badger must NOT fit inside the tiny cave"
+    );
+}

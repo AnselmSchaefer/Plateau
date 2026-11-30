@@ -12,11 +12,25 @@ use std::f32::consts::{PI, TAU};
 use bevy::prelude::*;
 use plateau_engine::body::{RUN, WALK};
 
-use crate::{DRAWN_AS, Player};
+use crate::scene::to_bevy_mesh;
+use crate::sculpt::Sculpt;
+use crate::surface::SurfaceMaterial;
+use crate::{DRAWN_AS, Live, Player};
 
 /// The figure's root: its feet, on the ground, facing -z.
 #[derive(Component)]
 pub struct Figure;
+
+/// Custom procedural character mesh (`plateau:character@0.1.0`) shown in place of `Figure` when
+/// the player adopts a character via `Action::Become`.
+#[derive(Component)]
+pub struct CustomFigure;
+
+/// Tracks which character mesh is currently uploaded to `CustomFigure`.
+#[derive(Resource, Default)]
+pub struct CustomCharacterMesh {
+    key: Option<(String, String, u64, Vec<u32>)>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Side {
@@ -92,7 +106,19 @@ impl Pose {
 }
 
 /// The figure made, standing at the origin, hidden until placed.
-pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
+pub fn spawn(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    surface_opaque: Handle<SurfaceMaterial>,
+) {
+    commands.spawn((
+        CustomFigure,
+        Mesh3d(meshes.add(Cuboid::new(0.01, 0.01, 0.01))),
+        MeshMaterial3d(surface_opaque),
+        Transform::default(),
+        Visibility::Hidden,
+    ));
     let mut paint = |r: f32, g: f32, b: f32, rough: f32| {
         materials.add(StandardMaterial { base_color: Color::srgb(r, g, b), perceptual_roughness: rough, ..default() })
     };
@@ -164,17 +190,26 @@ fn turn(a: f32, b: f32) -> f32 {
 type Root = (&'static mut Transform, &'static mut Visibility);
 
 /// The figure placed where the body is, turned and posed as it moves; hidden in first person, or
-/// when the camera is too close behind to see past it.
+/// when the camera is too close behind to see past it. When a player-made character is active,
+/// renders its procedural `MeshData` (`spec.body.mesh`) in place of the default jointed figure.
+#[allow(clippy::too_many_arguments)]
 pub fn animate(
     time: Res<Time>,
     player: Res<Player>,
+    sculpt: Res<Sculpt>,
+    world: NonSend<Live>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut gait: ResMut<Gait>,
-    mut figure: Query<Root, (With<Figure>, Without<Joint>)>,
-    mut joints: Query<(&Joint, &mut Transform), Without<Figure>>,
+    mut custom_state: ResMut<CustomCharacterMesh>,
+    mut figure: Query<Root, (With<Figure>, Without<Joint>, Without<CustomFigure>)>,
+    mut custom: Query<(&mut Mesh3d, &mut Transform, &mut Visibility), (With<CustomFigure>, Without<Figure>, Without<Joint>)>,
+    mut joints: Query<(&Joint, &mut Transform), (Without<Figure>, Without<CustomFigure>)>,
 ) {
     let Ok((mut root, mut visibility)) = figure.single_mut() else { return };
     let shown = player.third && player.back > 0.6;
-    visibility.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
+    let active_char = world.0.active_character(&sculpt.player_id);
+    let has_custom = active_char.is_some();
+    visibility.set_if_neq(if shown && !has_custom { Visibility::Visible } else { Visibility::Hidden });
     let dt = time.delta_secs().min(0.1);
     let b = &player.body;
     let h = b.size;
@@ -257,6 +292,32 @@ pub fn animate(
     let at = Vec3::new(((feet[0] - eye[0]) * scale) as f32, ((feet[1] - eye[1]) * scale) as f32, ((feet[2] - eye[2]) * scale) as f32);
     root.translation = at + Vec3::Y * pose.lift * DRAWN_AS;
     root.rotation = Quat::from_rotation_y(g.facing);
+
+    if let Ok((mut custom_mesh, mut custom_tf, mut custom_vis)) = custom.single_mut() {
+        if let Some(active) = active_char {
+            let key = (
+                active.module.clone(),
+                active.sha256.clone(),
+                active.seed,
+                active.params.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            );
+            if custom_state.key.as_ref() != Some(&key) {
+                if let Some(mesh) = to_bevy_mesh(&active.spec.body.mesh) {
+                    custom_mesh.0 = meshes.add(mesh);
+                }
+                custom_state.key = Some(key);
+            }
+            custom_vis.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
+            let bounce = (0.015 + 0.03 * r) * m * (2.0 * g.phase).sin().abs() * DRAWN_AS;
+            let lean = -0.06 * m - 0.10 * r * m + if g.air > 0.1 { if up { 0.12 } else { -0.10 } } else { 0.0 };
+            let waddle = g.phase.sin() * (0.04 + 0.04 * r) * m;
+            custom_tf.translation = at + Vec3::Y * bounce;
+            custom_tf.rotation = Quat::from_rotation_y(g.facing) * Quat::from_rotation_x(lean) * Quat::from_rotation_z(waddle);
+            custom_tf.scale = Vec3::splat(DRAWN_AS / active.spec.body.height.max(1e-4));
+        } else {
+            custom_vis.set_if_neq(Visibility::Hidden);
+        }
+    }
 
     let side = |s: Side| if s == Side::Left { 0 } else { 1 };
     for (joint, mut t) in &mut joints {

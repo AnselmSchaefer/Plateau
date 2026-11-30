@@ -80,10 +80,12 @@ impl World {
         // If seated, verify room at the standing position in case the new character must stand up.
         let check_feet = actor.body.seat.map_or(actor.body.feet, |s| s.stood);
         let new_radius = spec.body.shape.radius();
-        let growing = spec.body.height > actor.body.size + 1e-4 || new_radius > actor.body.radius() + 1e-4;
+        let growing = spec.body.height > actor.body.size + 1e-4
+            || new_radius > actor.body.radius() + 1e-4
+            || matches!(spec.body.shape, crate::character::BodyShape::Balls(_));
         if growing {
             let mut combined = self.combined();
-            match Body::fits_dimensions(&mut combined, check_feet, spec.body.height, new_radius) {
+            match Body::fits_spec(&mut combined, check_feet, actor.body.yaw, &spec) {
                 Ok(true) => {}
                 Ok(false) => {
                     return Outcome::Denied(format!(

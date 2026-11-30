@@ -245,6 +245,7 @@ fn main() {
             origin_scale: 0.0,
         })
         .insert_resource(figure::Gait::default())
+        .insert_resource(figure::CustomCharacterMesh::default())
         .insert_non_send(Live(world))
         .add_systems(Startup, setup)
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
@@ -397,7 +398,7 @@ fn setup(
     let composed = world.composed();
     let surface_opaque = surface.opaque.clone();
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
-    figure::spawn(&mut commands, &mut meshes, &mut materials);
+    figure::spawn(&mut commands, &mut meshes, &mut materials, surface_opaque.clone());
     flags::spawn(&mut commands, &mut meshes, &mut materials, &area.flags);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
     place::spawn_ghost(&mut commands, &mut meshes, &mut materials);

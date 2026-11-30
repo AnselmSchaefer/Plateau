@@ -875,7 +875,11 @@ impl World {
                 if target_h > body.size + 1e-4 || target_r > body.radius() + 1e-4 {
                     let check_feet = body.seat.map_or(body.feet, |s| s.stood);
                     let mut combined = self.combined();
-                    if matches!(Body::fits_dimensions(&mut combined, check_feet, target_h, target_r), Ok(false)) {
+                    let fits = match &before {
+                        Some(prev) => Body::fits_spec(&mut combined, check_feet, body.yaw, &prev.spec),
+                        None => Body::fits_dimensions(&mut combined, check_feet, target_h, target_r),
+                    };
+                    if matches!(fits, Ok(false)) {
                         return Err(Refused::Denied("not enough room to undo character change here".into()));
                     }
                 }
@@ -1010,7 +1014,7 @@ impl World {
                 if target_h > body.size + 1e-4 || target_r > body.radius() + 1e-4 {
                     let check_feet = body.seat.map_or(body.feet, |s| s.stood);
                     let mut combined = self.combined();
-                    if matches!(Body::fits_dimensions(&mut combined, check_feet, target_h, target_r), Ok(false)) {
+                    if matches!(Body::fits_spec(&mut combined, check_feet, body.yaw, &after.spec), Ok(false)) {
                         return Err(Refused::Denied("not enough room to redo character change here".into()));
                     }
                 }
