@@ -1652,13 +1652,18 @@ pub fn character_nans_unseen(bytes: &[u8], seed: u64, params: &[f32]) -> Result<
         && a.body.mass.to_bits() == b.body.mass.to_bits()
         && a.body.eye.to_bits() == b.body.eye.to_bits()
         && a.body.shape == b.body.shape
-        && a.body.mesh.vertices.len() == b.body.mesh.vertices.len()
-        && a.body.mesh.indices == b.body.mesh.indices
-        && a.body.mesh.vertices.iter().zip(&b.body.mesh.vertices).all(|(x, y)| {
-            x.pos.map(f32::to_bits) == y.pos.map(f32::to_bits)
-                && x.normal.map(f32::to_bits) == y.normal.map(f32::to_bits)
-                && x.material == y.material
-                && x.tint == y.tint
+        && a.body.parts.len() == b.body.parts.len()
+        && a.body.parts.iter().zip(&b.body.parts).all(|(x, y)| {
+            x.joint == y.joint
+                && x.pivot.map(f32::to_bits) == y.pivot.map(f32::to_bits)
+                && x.mesh.indices == y.mesh.indices
+                && x.mesh.vertices.len() == y.mesh.vertices.len()
+                && x.mesh.vertices.iter().zip(&y.mesh.vertices).all(|(u, v)| {
+                    u.pos.map(f32::to_bits) == v.pos.map(f32::to_bits)
+                        && u.normal.map(f32::to_bits) == v.normal.map(f32::to_bits)
+                        && u.material == v.material
+                        && u.tint == v.tint
+                })
         })
         && a.capabilities.walk.to_bits() == b.capabilities.walk.to_bits()
         && a.capabilities.run.to_bits() == b.capabilities.run.to_bits()

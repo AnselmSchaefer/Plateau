@@ -2,8 +2,8 @@
 //! (`plateau:character@0.1.0`) declaring its body, bounded capabilities, and abilities as data.
 
 pub use crate::character_bindings::plateau::character::types::{
-    Ability, Ball, BodySpec, Capabilities, Material as CharacterMaterial, MeshData as CharacterMeshData, Point as CharacterPoint, Shape, Verb,
-    Vertex as CharacterVertex,
+    Ability, Ball, BodySpec, Capabilities, Joint as CharacterJoint, Material as CharacterMaterial, MeshData as CharacterMeshData,
+    Part as CharacterPart, Point as CharacterPoint, Shape, Verb, Vertex as CharacterVertex,
 };
 
 /// A player-made character: made once on load with its seed (and optional `character_params()`),
@@ -32,8 +32,16 @@ pub fn character_params() -> Vec<f32> {
     }
 }
 
-/// Converts a `MeshBuilder`-produced `crate::MeshData` into `plateau:character`'s `MeshData`.
+/// Converts a `MeshBuilder`-produced `crate::MeshData` into `plateau:character`'s `MeshData`
+/// as a single `root` part: a static character that turns with the whole body only.
 pub fn to_character_mesh(m: crate::MeshData) -> CharacterMeshData {
+    to_character_parts(Vec::from([(CharacterJoint::Root, [0.0; 3], m)]))
+}
+
+/// Converts `(joint, pivot, mesh)` parts into `plateau:character`'s `MeshData`. Each part hangs
+/// from `joint` at `pivot` (character-local metres, feet at y = 0); its vertices stay in
+/// character-local coordinates and the renderer rotates them about the pivot.
+pub fn to_character_parts(parts: Vec<(CharacterJoint, [f32; 3], crate::MeshData)>) -> CharacterMeshData {
     let mat = |k: crate::Material| match k {
         crate::Material::Soil => CharacterMaterial::Soil,
         crate::Material::Grass => CharacterMaterial::Grass,
@@ -45,20 +53,85 @@ pub fn to_character_mesh(m: crate::MeshData) -> CharacterMeshData {
         crate::Material::Moss => CharacterMaterial::Moss,
         crate::Material::Water => CharacterMaterial::Water,
     };
+    let vertex = |v: crate::Vertex| CharacterVertex {
+        pos: CharacterPoint { x: v.pos.x, y: v.pos.y, z: v.pos.z },
+        normal: CharacterPoint { x: v.normal.x, y: v.normal.y, z: v.normal.z },
+        material: mat(v.material),
+        tint_r: v.tint_r,
+        tint_g: v.tint_g,
+        tint_b: v.tint_b,
+    };
     CharacterMeshData {
-        vertices: m
-            .vertices
+        parts: parts
             .into_iter()
-            .map(|v| CharacterVertex {
-                pos: CharacterPoint { x: v.pos.x, y: v.pos.y, z: v.pos.z },
-                normal: CharacterPoint { x: v.normal.x, y: v.normal.y, z: v.normal.z },
-                material: mat(v.material),
-                tint_r: v.tint_r,
-                tint_g: v.tint_g,
-                tint_b: v.tint_b,
+            .map(|(joint, pivot, m)| CharacterPart {
+                joint,
+                pivot: CharacterPoint { x: pivot[0], y: pivot[1], z: pivot[2] },
+                vertices: m.vertices.into_iter().map(vertex).collect(),
+                indices: m.indices,
             })
             .collect(),
-        indices: m.indices,
+    }
+}
+
+/// Builds an articulated character mesh part by part, so its legs and arms move like the built-in
+/// figure's: `part(joint, pivot)` closes the part being built and starts a new one hanging from
+/// `joint` at `pivot` (character-local metres, feet at y = 0). Every primitive added after goes
+/// into that part, still in character-local coordinates. All `MeshBuilder` calls work unchanged
+/// through `Deref`. Finish with `to_character_parts(pb.finish())` or use `pb.build()`.
+pub struct PartsBuilder {
+    parts: Vec<(CharacterJoint, [f32; 3], crate::MeshData)>,
+    mb: crate::MeshBuilder,
+    joint: CharacterJoint,
+    pivot: [f32; 3],
+}
+
+impl PartsBuilder {
+    pub fn new() -> Self {
+        Self { parts: Vec::new(), mb: crate::MeshBuilder::new(), joint: CharacterJoint::Root, pivot: [0.0; 3] }
+    }
+
+    /// Closes the current part (if it has any geometry) and starts a new one hanging from `joint`
+    /// at `pivot`.
+    pub fn part(&mut self, joint: CharacterJoint, pivot: [f32; 3]) -> &mut Self {
+        let mesh = std::mem::replace(&mut self.mb, crate::MeshBuilder::new()).build();
+        if !mesh.vertices.is_empty() {
+            self.parts.push((std::mem::replace(&mut self.joint, joint), std::mem::replace(&mut self.pivot, pivot), mesh));
+        }
+        self
+    }
+
+    /// The finished parts: `(joint, pivot, mesh)` each.
+    pub fn finish(mut self) -> Vec<(CharacterJoint, [f32; 3], crate::MeshData)> {
+        let mesh = std::mem::replace(&mut self.mb, crate::MeshBuilder::new()).build();
+        if !mesh.vertices.is_empty() {
+            self.parts.push((self.joint, self.pivot, mesh));
+        }
+        self.parts
+    }
+
+    /// The finished `plateau:character` mesh.
+    pub fn build(self) -> CharacterMeshData {
+        to_character_parts(self.finish())
+    }
+}
+
+impl Default for PartsBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::ops::Deref for PartsBuilder {
+    type Target = crate::MeshBuilder;
+    fn deref(&self) -> &Self::Target {
+        &self.mb
+    }
+}
+
+impl std::ops::DerefMut for PartsBuilder {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.mb
     }
 }
 

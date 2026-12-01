@@ -25,6 +25,10 @@ pub const MOST_CHAR_VERTICES: usize = 16_384;
 pub const MOST_CHAR_INDICES: usize = 49_152;
 pub const MOST_BALLS: usize = 8;
 pub const MOST_ABILITIES: usize = 8;
+/// The most mesh parts a character may declare.
+pub const MOST_PARTS: usize = 24;
+/// The most limb index a `shoulder`/`elbow`/`hip`/`knee` joint may carry (0..=7 limbs).
+pub const MOST_LIMB_INDEX: u32 = 8;
 
 const PERSON_H: f32 = 1.7;
 
@@ -64,6 +68,51 @@ impl BodyShape {
     }
 }
 
+/// Which joint a character mesh part hangs from (mirrors `plateau:character@0.1.0`'s `joint`).
+/// The renderer turns each joint every frame from the body's motion, as it does the built-in
+/// figure's joints; child joints hang from their parent (`Knee(i)` from `Hip(i)`,
+/// `Elbow(i)` from `Shoulder(i)`, `Neck` from `Chest`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Joint {
+    Root,
+    Chest,
+    Neck,
+    Shoulder(u32),
+    Elbow(u32),
+    Hip(u32),
+    Knee(u32),
+    Tail,
+}
+
+impl Joint {
+    /// The limb index of a `Shoulder`/`Elbow`/`Hip`/`Knee` joint, if it is one.
+    pub fn limb_index(&self) -> Option<u32> {
+        match self {
+            Joint::Shoulder(i) | Joint::Elbow(i) | Joint::Hip(i) | Joint::Knee(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// The joint this one hangs from, if any (`Root` hangs from the body itself).
+    pub fn parent(&self) -> Option<Joint> {
+        match self {
+            Joint::Root | Joint::Chest | Joint::Shoulder(_) | Joint::Hip(_) | Joint::Tail => None,
+            Joint::Neck => Some(Joint::Chest),
+            Joint::Elbow(i) => Some(Joint::Shoulder(*i)),
+            Joint::Knee(i) => Some(Joint::Hip(*i)),
+        }
+    }
+}
+
+/// One part of a character's visual mesh, hanging from `joint` at `pivot` (character-local
+/// metres, feet at y = 0); the renderer rotates the part's vertices about the pivot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub joint: Joint,
+    pub pivot: [f32; 3],
+    pub mesh: MeshData,
+}
+
 /// A character's physical body and mesh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodySpec {
@@ -72,7 +121,7 @@ pub struct BodySpec {
     pub mass: f32,
     pub eye: f32,
     pub shape: BodyShape,
-    pub mesh: MeshData,
+    pub parts: Vec<Part>,
 }
 
 /// Bounded movement, carry strength, reach, and grip capabilities (in engine units).
@@ -207,25 +256,42 @@ impl CharacterSpec {
                 }
             }
         }
-        if b.mesh.vertices.is_empty() || b.mesh.indices.is_empty() {
-            bail!("character visual mesh must not be empty");
+        if b.parts.is_empty() || b.parts.len() > MOST_PARTS {
+            bail!("character mesh must have 1..={MOST_PARTS} parts, got {}", b.parts.len());
         }
-        if b.mesh.vertices.len() > MOST_CHAR_VERTICES || b.mesh.indices.len() > MOST_CHAR_INDICES {
-            bail!("character mesh exceeds caps ({} verts / {} indices)", b.mesh.vertices.len(), b.mesh.indices.len());
-        }
-        if !b.mesh.indices.len().is_multiple_of(3) {
-            bail!("character mesh indices must be a multiple of 3");
-        }
-        let vlen = b.mesh.vertices.len() as u32;
-        for &idx in &b.mesh.indices {
-            if idx >= vlen {
-                bail!("character mesh index {idx} out of range ({vlen} vertices)");
+        let mut total_v = 0usize;
+        let mut total_i = 0usize;
+        for (i, p) in b.parts.iter().enumerate() {
+            if let Some(idx) = p.joint.limb_index()
+                && idx >= MOST_LIMB_INDEX
+            {
+                bail!("character mesh part #{i} joint {:?} has limb index {idx}, at most {}", p.joint, MOST_LIMB_INDEX - 1);
             }
-        }
-        for (i, v) in b.mesh.vertices.iter().enumerate() {
-            if !v.pos.iter().chain(&v.normal).all(|c| c.is_finite()) {
-                bail!("character mesh vertex #{i} has non-finite coordinates");
+            if !p.pivot.iter().all(|c| c.is_finite()) || p.pivot[1] < -0.1 * h || p.pivot[1] > h + 0.1 * h {
+                bail!("character mesh part #{i} pivot {:?} invalid for height {h} m", p.pivot);
             }
+            if p.mesh.vertices.is_empty() || p.mesh.indices.is_empty() {
+                bail!("character mesh part #{i} must not be empty");
+            }
+            if !p.mesh.indices.len().is_multiple_of(3) {
+                bail!("character mesh part #{i} indices must be a multiple of 3");
+            }
+            let vlen = p.mesh.vertices.len() as u32;
+            for &idx in &p.mesh.indices {
+                if idx >= vlen {
+                    bail!("character mesh part #{i} index {idx} out of range ({vlen} vertices)");
+                }
+            }
+            for (j, v) in p.mesh.vertices.iter().enumerate() {
+                if !v.pos.iter().chain(&v.normal).all(|c| c.is_finite()) {
+                    bail!("character mesh part #{i} vertex #{j} has non-finite coordinates");
+                }
+            }
+            total_v += p.mesh.vertices.len();
+            total_i += p.mesh.indices.len();
+        }
+        if total_v > MOST_CHAR_VERTICES || total_i > MOST_CHAR_INDICES {
+            bail!("character mesh exceeds caps ({total_v} verts / {total_i} indices)");
         }
         let c = self.capabilities;
         let check_range = |label: &str, v: f32, lo: f32, hi: f32| -> Result<()> {
@@ -656,29 +722,50 @@ impl CompiledCharacter {
                 }
                 tag => bail!("unknown character shape variant {tag}"),
             };
-            let (vptr, vlen) = (d.u32(ret + 32)?, d.u32(ret + 36)? as usize);
-            let (iptr, ilen) = (d.u32(ret + 40)?, d.u32(ret + 44)? as usize);
-            if vlen > MOST_CHAR_VERTICES {
-                bail!("character mesh has {vlen} vertices, more than {MOST_CHAR_VERTICES}");
+            let (pptr, plen) = (d.u32(ret + 32)?, d.u32(ret + 36)? as usize);
+            if plen > MOST_PARTS {
+                bail!("character mesh has {plen} parts, at most {MOST_PARTS}");
             }
-            if ilen > MOST_CHAR_INDICES {
-                bail!("character mesh has {ilen} indices, more than {MOST_CHAR_INDICES}");
+            let mut parts = Vec::with_capacity(plen);
+            for i in 0..plen as u32 {
+                let base = pptr + i * 36;
+                let joint = match d.u8(base)? {
+                    0 => Joint::Root,
+                    1 => Joint::Chest,
+                    2 => Joint::Neck,
+                    3 => Joint::Shoulder(d.u32(base + 4)?),
+                    4 => Joint::Elbow(d.u32(base + 4)?),
+                    5 => Joint::Hip(d.u32(base + 4)?),
+                    6 => Joint::Knee(d.u32(base + 4)?),
+                    7 => Joint::Tail,
+                    tag => bail!("unknown character mesh joint variant {tag}"),
+                };
+                let pivot = [d.f32(base + 8)?, d.f32(base + 12)?, d.f32(base + 16)?];
+                let (vptr, vlen) = (d.u32(base + 20)?, d.u32(base + 24)? as usize);
+                let (iptr, ilen) = (d.u32(base + 28)?, d.u32(base + 32)? as usize);
+                if vlen > MOST_CHAR_VERTICES {
+                    bail!("character mesh part {i} has {vlen} vertices, more than {MOST_CHAR_VERTICES}");
+                }
+                if ilen > MOST_CHAR_INDICES {
+                    bail!("character mesh part {i} has {ilen} indices, more than {MOST_CHAR_INDICES}");
+                }
+                let vbytes = d.slice(vptr, vlen, 28)?;
+                let mut vertices = Vec::with_capacity(vlen);
+                for chunk in vbytes.as_chunks::<28>().0 {
+                    let f = |o: usize| f32::from_le_bytes(chunk[o..o + 4].try_into().unwrap());
+                    let material = Material::from_number(chunk[24]).ok_or_else(|| format_err!("unknown material {}", chunk[24]))?;
+                    vertices.push(Vertex {
+                        pos: [f(0), f(4), f(8)],
+                        normal: [f(12), f(16), f(20)],
+                        material,
+                        tint: [chunk[25], chunk[26], chunk[27]],
+                    });
+                }
+                let ibytes = d.slice(iptr, ilen, 4)?;
+                let indices: Vec<u32> = ibytes.as_chunks::<4>().0.iter().map(|&b| u32::from_le_bytes(b)).collect();
+                parts.push(Part { joint, pivot, mesh: MeshData { vertices, indices } });
             }
-            let vbytes = d.slice(vptr, vlen, 28)?;
-            let mut vertices = Vec::with_capacity(vlen);
-            for chunk in vbytes.as_chunks::<28>().0 {
-                let f = |o: usize| f32::from_le_bytes(chunk[o..o + 4].try_into().unwrap());
-                let material = Material::from_number(chunk[24]).ok_or_else(|| format_err!("unknown material {}", chunk[24]))?;
-                vertices.push(Vertex {
-                    pos: [f(0), f(4), f(8)],
-                    normal: [f(12), f(16), f(20)],
-                    material,
-                    tint: [chunk[25], chunk[26], chunk[27]],
-                });
-            }
-            let ibytes = d.slice(iptr, ilen, 4)?;
-            let indices: Vec<u32> = ibytes.as_chunks::<4>().0.iter().map(|&b| u32::from_le_bytes(b)).collect();
-            BodySpec { name, height, mass, eye, shape, mesh: MeshData { vertices, indices } }
+            BodySpec { name, height, mass, eye, shape, parts }
         };
         post_body.call(&mut store, ret as i32)?;
 

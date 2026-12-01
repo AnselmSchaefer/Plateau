@@ -1379,7 +1379,7 @@ pub fn judge_character(module: &[u8]) -> Judged {
                 spec.capabilities.run,
                 spec.capabilities.strength,
                 spec.abilities.len(),
-                spec.body.mesh.indices.len() / 3
+                spec.body.parts.iter().map(|p| p.mesh.indices.len()).sum::<usize>() / 3
             ));
         }
         Err(e) => {

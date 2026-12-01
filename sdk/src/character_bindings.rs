@@ -57,51 +57,123 @@ pub unsafe fn _export_body_cabi<T_: Guest>() -> *mut u8 {
                     .cast::<*mut u8>() = ptr4.cast_mut();
             }
         }
-        let plateau::character::types::MeshData {
-            vertices: vertices6,
-            indices: indices6,
-        } = mesh2;
-        let vec10 = vertices6;
-        let len10 = vec10.len();
-        let layout10 = _rt::alloc::Layout::from_size_align(vec10.len() * 28, 4).unwrap();
-        let (result10, _cleanup10) = crate::rt::Cleanup::new(layout10);
-        if let Some(cleanup) = _cleanup10 {
+        let plateau::character::types::MeshData { parts: parts6 } = mesh2;
+        let vec15 = parts6;
+        let len15 = vec15.len();
+        let layout15 = _rt::alloc::Layout::from_size_align(
+                vec15.len() * (16 + 5 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            )
+            .unwrap();
+        let (result15, _cleanup15) = crate::rt::Cleanup::new(layout15);
+        if let Some(cleanup) = _cleanup15 {
             cleanup.forget();
         }
-        for (i, e) in vec10.into_iter().enumerate() {
-            let base = result10.add(i * 28);
+        for (i, e) in vec15.into_iter().enumerate() {
+            let base = result15.add(i * (16 + 5 * ::core::mem::size_of::<*const u8>()));
             {
-                let plateau::character::types::Vertex {
-                    pos: pos7,
-                    normal: normal7,
-                    material: material7,
-                    tint_r: tint_r7,
-                    tint_g: tint_g7,
-                    tint_b: tint_b7,
+                let plateau::character::types::Part {
+                    joint: joint7,
+                    pivot: pivot7,
+                    vertices: vertices7,
+                    indices: indices7,
                 } = e;
-                let plateau::character::types::Point { x: x8, y: y8, z: z8 } = pos7;
-                *base.add(0).cast::<f32>() = _rt::as_f32(x8);
-                *base.add(4).cast::<f32>() = _rt::as_f32(y8);
-                *base.add(8).cast::<f32>() = _rt::as_f32(z8);
-                let plateau::character::types::Point { x: x9, y: y9, z: z9 } = normal7;
-                *base.add(12).cast::<f32>() = _rt::as_f32(x9);
-                *base.add(16).cast::<f32>() = _rt::as_f32(y9);
-                *base.add(20).cast::<f32>() = _rt::as_f32(z9);
-                *base.add(24).cast::<u8>() = (material7.clone() as i32) as u8;
-                *base.add(25).cast::<u8>() = (_rt::as_i32(tint_r7)) as u8;
-                *base.add(26).cast::<u8>() = (_rt::as_i32(tint_g7)) as u8;
-                *base.add(27).cast::<u8>() = (_rt::as_i32(tint_b7)) as u8;
+                use plateau::character::types::Joint as V8;
+                match joint7 {
+                    V8::Root => {
+                        *base.add(0).cast::<u8>() = (0i32) as u8;
+                    }
+                    V8::Chest => {
+                        *base.add(0).cast::<u8>() = (1i32) as u8;
+                    }
+                    V8::Neck => {
+                        *base.add(0).cast::<u8>() = (2i32) as u8;
+                    }
+                    V8::Shoulder(e) => {
+                        *base.add(0).cast::<u8>() = (3i32) as u8;
+                        *base.add(4).cast::<i32>() = _rt::as_i32(e);
+                    }
+                    V8::Elbow(e) => {
+                        *base.add(0).cast::<u8>() = (4i32) as u8;
+                        *base.add(4).cast::<i32>() = _rt::as_i32(e);
+                    }
+                    V8::Hip(e) => {
+                        *base.add(0).cast::<u8>() = (5i32) as u8;
+                        *base.add(4).cast::<i32>() = _rt::as_i32(e);
+                    }
+                    V8::Knee(e) => {
+                        *base.add(0).cast::<u8>() = (6i32) as u8;
+                        *base.add(4).cast::<i32>() = _rt::as_i32(e);
+                    }
+                    V8::Tail => {
+                        *base.add(0).cast::<u8>() = (7i32) as u8;
+                    }
+                }
+                let plateau::character::types::Point { x: x9, y: y9, z: z9 } = pivot7;
+                *base.add(8).cast::<f32>() = _rt::as_f32(x9);
+                *base.add(12).cast::<f32>() = _rt::as_f32(y9);
+                *base.add(16).cast::<f32>() = _rt::as_f32(z9);
+                let vec13 = vertices7;
+                let len13 = vec13.len();
+                let layout13 = _rt::alloc::Layout::from_size_align(vec13.len() * 28, 4)
+                    .unwrap();
+                let (result13, _cleanup13) = crate::rt::Cleanup::new(layout13);
+                if let Some(cleanup) = _cleanup13 {
+                    cleanup.forget();
+                }
+                for (i, e) in vec13.into_iter().enumerate() {
+                    let base = result13.add(i * 28);
+                    {
+                        let plateau::character::types::Vertex {
+                            pos: pos10,
+                            normal: normal10,
+                            material: material10,
+                            tint_r: tint_r10,
+                            tint_g: tint_g10,
+                            tint_b: tint_b10,
+                        } = e;
+                        let plateau::character::types::Point {
+                            x: x11,
+                            y: y11,
+                            z: z11,
+                        } = pos10;
+                        *base.add(0).cast::<f32>() = _rt::as_f32(x11);
+                        *base.add(4).cast::<f32>() = _rt::as_f32(y11);
+                        *base.add(8).cast::<f32>() = _rt::as_f32(z11);
+                        let plateau::character::types::Point {
+                            x: x12,
+                            y: y12,
+                            z: z12,
+                        } = normal10;
+                        *base.add(12).cast::<f32>() = _rt::as_f32(x12);
+                        *base.add(16).cast::<f32>() = _rt::as_f32(y12);
+                        *base.add(20).cast::<f32>() = _rt::as_f32(z12);
+                        *base.add(24).cast::<u8>() = (material10.clone() as i32) as u8;
+                        *base.add(25).cast::<u8>() = (_rt::as_i32(tint_r10)) as u8;
+                        *base.add(26).cast::<u8>() = (_rt::as_i32(tint_g10)) as u8;
+                        *base.add(27).cast::<u8>() = (_rt::as_i32(tint_b10)) as u8;
+                    }
+                }
+                *base
+                    .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                    .cast::<usize>() = len13;
+                *base
+                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                    .cast::<*mut u8>() = result13;
+                let vec14 = <_ as Into<_rt::Vec<_>>>::into(indices7).into_boxed_slice();
+                let ptr14 = vec14.as_ptr().cast::<u8>();
+                let len14 = vec14.len();
+                ::core::mem::forget(vec14);
+                *base
+                    .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                    .cast::<usize>() = len14;
+                *base
+                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                    .cast::<*mut u8>() = ptr14.cast_mut();
             }
         }
-        *ptr1.add(8 + 7 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len10;
-        *ptr1.add(8 + 6 * ::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result10;
-        let vec11 = <_ as Into<_rt::Vec<_>>>::into(indices6).into_boxed_slice();
-        let ptr11 = vec11.as_ptr().cast::<u8>();
-        let len11 = vec11.len();
-        ::core::mem::forget(vec11);
-        *ptr1.add(8 + 9 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len11;
-        *ptr1.add(8 + 8 * ::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr11
-            .cast_mut();
+        *ptr1.add(8 + 7 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len15;
+        *ptr1.add(8 + 6 * ::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result15;
         ptr1
     }
 }
@@ -133,16 +205,36 @@ pub unsafe fn __post_return_body<T_: Guest>(arg0: *mut u8) {
             .add(8 + 6 * ::core::mem::size_of::<*const u8>())
             .cast::<*mut u8>();
         let l7 = *arg0.add(8 + 7 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
-        let base8 = l6;
-        let len8 = l7;
-        _rt::cabi_dealloc(base8, len8 * 28, 4);
-        let l9 = *arg0
-            .add(8 + 8 * ::core::mem::size_of::<*const u8>())
-            .cast::<*mut u8>();
-        let l10 = *arg0.add(8 + 9 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
-        let base11 = l9;
-        let len11 = l10;
-        _rt::cabi_dealloc(base11, len11 * 4, 4);
+        let base14 = l6;
+        let len14 = l7;
+        for i in 0..len14 {
+            let base = base14.add(i * (16 + 5 * ::core::mem::size_of::<*const u8>()));
+            {
+                let l8 = *base
+                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                    .cast::<*mut u8>();
+                let l9 = *base
+                    .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                    .cast::<usize>();
+                let base10 = l8;
+                let len10 = l9;
+                _rt::cabi_dealloc(base10, len10 * 28, 4);
+                let l11 = *base
+                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                    .cast::<*mut u8>();
+                let l12 = *base
+                    .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                    .cast::<usize>();
+                let base13 = l11;
+                let len13 = l12;
+                _rt::cabi_dealloc(base13, len13 * 4, 4);
+            }
+        }
+        _rt::cabi_dealloc(
+            base14,
+            len14 * (16 + 5 * ::core::mem::size_of::<*const u8>()),
+            ::core::mem::size_of::<*const u8>(),
+        );
     }
 }
 #[doc(hidden)]
@@ -290,10 +382,10 @@ pub use __export_world_character_cabi;
 #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
 #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
 struct _RetArea(
-    [::core::mem::MaybeUninit<u8>; 8 + 10 * ::core::mem::size_of::<*const u8>()],
+    [::core::mem::MaybeUninit<u8>; 8 + 8 * ::core::mem::size_of::<*const u8>()],
 );
 static mut _RET_AREA: _RetArea = _RetArea(
-    [::core::mem::MaybeUninit::uninit(); 8 + 10 * ::core::mem::size_of::<*const u8>()],
+    [::core::mem::MaybeUninit::uninit(); 8 + 8 * ::core::mem::size_of::<*const u8>()],
 );
 #[rustfmt::skip]
 #[allow(dead_code, clippy::all)]
@@ -469,21 +561,82 @@ pub mod plateau {
                         .finish()
                 }
             }
-            /// A raw procedural triangle mesh built in WASM.
+            /// Which joint a mesh part hangs from. The renderer turns each joint every frame from the
+            /// body's motion alone — walking, running, airborne, seated — exactly as it does the
+            /// built-in figure's joints, so a part with a limb joint moves like a real leg or arm.
+            /// `shoulder`/`elbow`/`hip`/`knee` take a limb index: 0 left, 1 right for a biped; a
+            /// quadruped uses 0..=3 (front-left, front-right, back-left, back-right, trotted in
+            /// diagonal pairs). Child joints hang from their parent: `knee(i)` from `hip(i)`,
+            /// `elbow(i)` from `shoulder(i)`, `neck` from `chest`.
+            #[derive(Clone, Copy)]
+            pub enum Joint {
+                /// No joint: the part turns with the whole body only.
+                Root,
+                Chest,
+                Neck,
+                Shoulder(u32),
+                Elbow(u32),
+                Hip(u32),
+                Knee(u32),
+                Tail,
+            }
+            impl ::core::fmt::Debug for Joint {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        Joint::Root => f.debug_tuple("Joint::Root").finish(),
+                        Joint::Chest => f.debug_tuple("Joint::Chest").finish(),
+                        Joint::Neck => f.debug_tuple("Joint::Neck").finish(),
+                        Joint::Shoulder(e) => {
+                            f.debug_tuple("Joint::Shoulder").field(e).finish()
+                        }
+                        Joint::Elbow(e) => {
+                            f.debug_tuple("Joint::Elbow").field(e).finish()
+                        }
+                        Joint::Hip(e) => f.debug_tuple("Joint::Hip").field(e).finish(),
+                        Joint::Knee(e) => f.debug_tuple("Joint::Knee").field(e).finish(),
+                        Joint::Tail => f.debug_tuple("Joint::Tail").finish(),
+                    }
+                }
+            }
+            /// One part of the character's visual mesh, hanging from a joint. `pivot` is the joint's
+            /// position in character-local metres (feet at y = 0); the part's vertices are given in the
+            /// same character-local coordinates as a flat mesh, and the renderer rotates them about the
+            /// pivot.
             #[derive(Clone)]
-            pub struct MeshData {
+            pub struct Part {
+                pub joint: Joint,
+                pub pivot: Point,
                 pub vertices: _rt::Vec<Vertex>,
                 pub indices: _rt::Vec<u32>,
+            }
+            impl ::core::fmt::Debug for Part {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Part")
+                        .field("joint", &self.joint)
+                        .field("pivot", &self.pivot)
+                        .field("vertices", &self.vertices)
+                        .field("indices", &self.indices)
+                        .finish()
+                }
+            }
+            /// A raw procedural triangle mesh built in WASM, as parts hanging from joints (a static
+            /// character is a single `root` part).
+            #[derive(Clone)]
+            pub struct MeshData {
+                pub parts: _rt::Vec<Part>,
             }
             impl ::core::fmt::Debug for MeshData {
                 fn fmt(
                     &self,
                     f: &mut ::core::fmt::Formatter<'_>,
                 ) -> ::core::fmt::Result {
-                    f.debug_struct("MeshData")
-                        .field("vertices", &self.vertices)
-                        .field("indices", &self.indices)
-                        .finish()
+                    f.debug_struct("MeshData").field("parts", &self.parts).finish()
                 }
             }
             /// One collision ball in character-local metres.
@@ -752,28 +905,31 @@ macro_rules! __export_character_impl {
         "wasm32")] #[unsafe (link_section =
         "component-type:wit-bindgen:0.63.0:plateau:character@0.1.0:character:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 873] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 989] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe9\x05\x01A\x02\x01\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xdd\x06\x01A\x02\x01\
 A\x11\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x1cplateau:character/host@0.1.0\x05\0\x01B\x17\x01r\x03\x01xv\x01yv\x01\
+\x02\x03\0\x1cplateau:character/host@0.1.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
-\x04\x01p\x05\x01py\x01r\x02\x08vertices\x06\x07indices\x07\x04\0\x09mesh-data\x03\
-\0\x08\x01r\x02\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0a\x01p\x0b\x01q\x02\
-\x07capsule\x01v\0\x05balls\x01\x0c\0\x04\0\x05shape\x03\0\x0d\x01r\x06\x04names\
-\x06heightv\x04massv\x03eyev\x05shape\x0e\x04mesh\x09\x04\0\x09body-spec\x03\0\x0f\
-\x01r\x07\x04walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\
-\0\x0ccapabilities\x03\0\x11\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01\
-v\0\x04\0\x04verb\x03\0\x13\x01r\x02\x04names\x04verb\x14\x04\0\x07ability\x03\0\
-\x15\x03\0\x1dplateau:character/types@0.1.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\
-\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\
-\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x01@\0\0\x03\x04\0\x04\
-body\x01\x08\x01@\0\0\x05\x04\0\x0ccapabilities\x01\x09\x01p\x07\x01@\0\0\x0a\x04\
-\0\x09abilities\x01\x0b\x04\0!plateau:character/character@0.1.0\x04\0\x0b\x0f\x01\
-\0\x09character\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\
-\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+\x04\x01q\x08\x04root\0\0\x05chest\0\0\x04neck\0\0\x08shoulder\x01y\0\x05elbow\x01\
+y\0\x03hip\x01y\0\x04knee\x01y\0\x04tail\0\0\x04\0\x05joint\x03\0\x06\x01p\x05\x01\
+py\x01r\x04\x05joint\x07\x05pivot\x01\x08vertices\x08\x07indices\x09\x04\0\x04pa\
+rt\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\x03\0\x0d\x01r\x02\
+\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0f\x01p\x10\x01q\x02\x07capsule\x01\
+v\0\x05balls\x01\x11\0\x04\0\x05shape\x03\0\x12\x01r\x06\x04names\x06heightv\x04\
+massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\x01r\x07\x04\
+walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\0\x0ccapabil\
+ities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01v\0\x04\0\x04\
+verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\x1a\x03\0\x1d\
+plateau:character/types@0.1.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
+pec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\0\x04\x02\x03\
+\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x01@\0\0\x03\x04\0\x04body\x01\x08\x01\
+@\0\0\x05\x04\0\x0ccapabilities\x01\x09\x01p\x07\x01@\0\0\x0a\x04\0\x09abilities\
+\x01\x0b\x04\0!plateau:character/character@0.1.0\x04\0\x0b\x0f\x01\0\x09characte\
+r\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10\
+wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -786,26 +942,29 @@ pub use __export_character_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 879] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xcf\x05\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 995] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc3\x06\x01A\x02\x01\
 A\x0a\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x1cplateau:character/host@0.1.0\x05\0\x01B\x17\x01r\x03\x01xv\x01yv\x01\
+\x02\x03\0\x1cplateau:character/host@0.1.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
-\x04\x01p\x05\x01py\x01r\x02\x08vertices\x06\x07indices\x07\x04\0\x09mesh-data\x03\
-\0\x08\x01r\x02\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0a\x01p\x0b\x01q\x02\
-\x07capsule\x01v\0\x05balls\x01\x0c\0\x04\0\x05shape\x03\0\x0d\x01r\x06\x04names\
-\x06heightv\x04massv\x03eyev\x05shape\x0e\x04mesh\x09\x04\0\x09body-spec\x03\0\x0f\
-\x01r\x07\x04walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\
-\0\x0ccapabilities\x03\0\x11\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01\
-v\0\x04\0\x04verb\x03\0\x13\x01r\x02\x04names\x04verb\x14\x04\0\x07ability\x03\0\
-\x15\x03\0\x1dplateau:character/types@0.1.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\
-\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\
-\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x04\0Aplateau:charact\
-er/character-with-all-of-its-exports-removed@0.1.0\x04\0\x0b/\x01\0)character-wi\
-th-all-of-its-exports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0d\
-wit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+\x04\x01q\x08\x04root\0\0\x05chest\0\0\x04neck\0\0\x08shoulder\x01y\0\x05elbow\x01\
+y\0\x03hip\x01y\0\x04knee\x01y\0\x04tail\0\0\x04\0\x05joint\x03\0\x06\x01p\x05\x01\
+py\x01r\x04\x05joint\x07\x05pivot\x01\x08vertices\x08\x07indices\x09\x04\0\x04pa\
+rt\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\x03\0\x0d\x01r\x02\
+\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0f\x01p\x10\x01q\x02\x07capsule\x01\
+v\0\x05balls\x01\x11\0\x04\0\x05shape\x03\0\x12\x01r\x06\x04names\x06heightv\x04\
+massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\x01r\x07\x04\
+walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\0\x0ccapabil\
+ities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01v\0\x04\0\x04\
+verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\x1a\x03\0\x1d\
+plateau:character/types@0.1.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
+pec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\0\x04\x02\x03\
+\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x04\0Aplateau:character/character-w\
+ith-all-of-its-exports-removed@0.1.0\x04\0\x0b/\x01\0)character-with-all-of-its-\
+exports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\
+\x070.262.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

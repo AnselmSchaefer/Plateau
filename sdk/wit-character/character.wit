@@ -21,10 +21,40 @@ interface types {
         tint-b: u8,
     }
 
-    /// A raw procedural triangle mesh built in WASM.
-    record mesh-data {
+    /// Which joint a mesh part hangs from. The renderer turns each joint every frame from the
+    /// body's motion alone — walking, running, airborne, seated — exactly as it does the
+    /// built-in figure's joints, so a part with a limb joint moves like a real leg or arm.
+    /// `shoulder`/`elbow`/`hip`/`knee` take a limb index: 0 left, 1 right for a biped; a
+    /// quadruped uses 0..=3 (front-left, front-right, back-left, back-right, trotted in
+    /// diagonal pairs). Child joints hang from their parent: `knee(i)` from `hip(i)`,
+    /// `elbow(i)` from `shoulder(i)`, `neck` from `chest`.
+    variant joint {
+        /// No joint: the part turns with the whole body only.
+        root,
+        chest,
+        neck,
+        shoulder(u32),
+        elbow(u32),
+        hip(u32),
+        knee(u32),
+        tail,
+    }
+
+    /// One part of the character's visual mesh, hanging from a joint. `pivot` is the joint's
+    /// position in character-local metres (feet at y = 0); the part's vertices are given in the
+    /// same character-local coordinates as a flat mesh, and the renderer rotates them about the
+    /// pivot.
+    record part {
+        joint: joint,
+        pivot: point,
         vertices: list<vertex>,
         indices: list<u32>,
+    }
+
+    /// A raw procedural triangle mesh built in WASM, as parts hanging from joints (a static
+    /// character is a single `root` part).
+    record mesh-data {
+        parts: list<part>,
     }
 
     /// One collision ball in character-local metres.

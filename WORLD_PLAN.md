@@ -1338,7 +1338,10 @@ changed later. What it can do is bounded data the engine reads; what it does wit
 engine's physics, never the module's.
 
 - **`plateau:character@0.1.0`** (WIT): `body()` (height, mass, a capsule or a few balls for
-  collision, its mesh), `capabilities()` (walk, run and swim speeds, jump height, strength as the
+  collision, its mesh as **parts hanging from joints** — `root`, `chest`, `neck`, `tail`, and
+  `shoulder`/`elbow`/`hip`/`knee` limbs indexed 0 left, 1 right, 0..=3 for a quadruped — so the
+  renderer turns a made character's legs and hands every frame exactly as it does the built-in
+  figure's), `capabilities()` (walk, run and swim speeds, jump height, strength as the
   mass it carries, reach, grip; at most a fixed number, each finite and in range, checked on load
   as element outputs are) and `abilities()` (named, each made of the engine's verbs: a tiny's
   climb is a grip on steep ground, a strong person's shove an impulse). No host capability beyond its seed
@@ -1386,6 +1389,14 @@ large for where it stands is refused; the session replays bit for bit.
   two carried characters (`characters/modules/nimble-tiny.wasm`, `characters/modules/strong-person.wasm`)
   cycled via `J` or `--character` in `play/`. Verified in `engine/tests/characters.rs` and
   `make/tests/make.rs`.
+- **Made characters move their limbs for real** (decided with the badger review): `mesh-data` is a
+  list of `part`s, each with a `joint` and a `pivot`; `play/src/figure.rs` builds one entity per
+  joint under `CustomFigure` and drives them from the same `Pose` as the built-in figure (biped
+  alternate legs, quadruped trots diagonal pairs 0+3 / 1+2; knees bend, arms counter-swing, tails
+  swish). The nimble tiny (2 hips + 2 knees + 2 shoulders + 2 elbows + neck) and the badger
+  (4 hips + 4 knees with the clawed front paws on the front knees, neck head, tail) are built with
+  `PartsBuilder`; the strong person stays a single static `root` part. Engine validates part count,
+  limb indices, pivots, and the same vertex/index caps across all parts.
 
 ### M. Seats, controls, and what a character can work (one and a half weeks)
 

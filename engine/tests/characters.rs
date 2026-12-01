@@ -59,6 +59,60 @@ fn carried_characters_pass_check_bounds_and_nans_unseen() {
     assert!(check_character(&bad_wasm).is_err(), "module with unknown import must be rejected");
 }
 
+#[test]
+fn articulated_meshes_decode_into_joints_and_parts() {
+    use plateau_engine::character::Joint;
+
+    let root = repo();
+    let load = |rel: &str| {
+        let bytes = std::fs::read(root.join(rel)).expect(rel);
+        CompiledCharacter::load(rel, &bytes, Limits::default()).expect("load").eval(SEED, &[]).expect("eval")
+    };
+
+    // The nimble tiny is a biped with real limbs: root torso, neck head, 2 shoulders + 2 elbows
+    // (arms with hands), 2 hips + 2 knees (legs with boots).
+    let tiny = load(nimble_path());
+    let joints: Vec<Joint> = tiny.body.parts.iter().map(|p| p.joint).collect();
+    assert_eq!(joints.iter().filter(|j| **j == Joint::Root).count(), 1, "one root part: {joints:?}");
+    assert_eq!(joints.iter().filter(|j| **j == Joint::Neck).count(), 1);
+    for j in [Joint::Shoulder(0), Joint::Shoulder(1), Joint::Elbow(0), Joint::Elbow(1), Joint::Hip(0), Joint::Hip(1), Joint::Knee(0), Joint::Knee(1)] {
+        assert!(joints.contains(&j), "nimble-tiny should have {j:?}, got {joints:?}");
+    }
+    for p in &tiny.body.parts {
+        assert!(!p.mesh.vertices.is_empty() && !p.mesh.indices.is_empty());
+        assert!(p.pivot[1] >= -0.1 * tiny.body.height && p.pivot[1] <= tiny.body.height + 0.1 * tiny.body.height);
+    }
+
+    // The badger is a quadruped: root body, tail, neck head, and 4 hips + 4 knees (front paws with
+    // claws ride the front knees).
+    let badger = load("made/characters/badger/character.wasm");
+    let bjoints: Vec<Joint> = badger.body.parts.iter().map(|p| p.joint).collect();
+    assert_eq!(bjoints.iter().filter(|j| **j == Joint::Root).count(), 1, "one root part: {bjoints:?}");
+    assert_eq!(bjoints.iter().filter(|j| **j == Joint::Tail).count(), 1);
+    assert_eq!(bjoints.iter().filter(|j| **j == Joint::Neck).count(), 1);
+    for i in 0..4 {
+        assert!(bjoints.contains(&Joint::Hip(i)) && bjoints.contains(&Joint::Knee(i)), "badger should have leg {i}, got {bjoints:?}");
+    }
+
+    // The strong person is articulated too: a root torso, a neck, two arms and two legs.
+    let strong = load(strong_path());
+    let sjoints: Vec<Joint> = strong.body.parts.iter().map(|p| p.joint).collect();
+    assert_eq!(sjoints.iter().filter(|j| **j == Joint::Root).count(), 1, "one root part: {sjoints:?}");
+    assert!(sjoints.contains(&Joint::Neck));
+    for i in 0..2 {
+        assert!(sjoints.contains(&Joint::Shoulder(i)) && sjoints.contains(&Joint::Elbow(i)), "arm {i}: {sjoints:?}");
+        assert!(sjoints.contains(&Joint::Hip(i)) && sjoints.contains(&Joint::Knee(i)), "leg {i}: {sjoints:?}");
+    }
+
+    // Validation refuses a limb index beyond the cap and an out-of-range pivot.
+    let mut bad = tiny.clone();
+    bad.body.parts[0].joint = Joint::Hip(8);
+    assert!(bad.validate().is_err(), "limb index 8 must be refused");
+    let mut bad = tiny.clone();
+    bad.body.parts[0].pivot[1] = 100.0 * tiny.body.height;
+    assert!(bad.validate().is_err(), "pivot above the character must be refused");
+}
+
 /// Minimal valid wasm binary importing `env::forbidden () -> ()`, built by hand (no extra crate).
 fn wat_bytes_with_disallowed_import() -> Vec<u8> {
     let mut b = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
@@ -373,7 +427,7 @@ fn character_session_replays_bit_for_bit() {
 
 #[test]
 fn quadruped_balls_character_fits_open_ground_and_refuses_tiny_cave() {
-    use plateau_engine::character::{Ball, BodyShape, BodySpec, Capabilities, CharacterSpec};
+    use plateau_engine::character::{Ball, BodyShape, BodySpec, Capabilities, CharacterSpec, Joint, Part};
     use plateau_engine::MeshData;
 
     let mut world = open_garden();
@@ -389,7 +443,7 @@ fn quadruped_balls_character_fits_open_ground_and_refuses_tiny_cave() {
                 Ball { center: [0.0, 0.15, -0.10], radius: 0.15 },
                 Ball { center: [0.0, 0.26, -0.32], radius: 0.09 },
             ]),
-            mesh: MeshData::default(),
+            parts: vec![Part { joint: Joint::Root, pivot: [0.0; 3], mesh: MeshData::default() }],
         },
         capabilities: Capabilities::standard(0.40),
         abilities: Vec::new(),
