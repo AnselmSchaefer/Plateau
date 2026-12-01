@@ -3,17 +3,17 @@
 //!
 //! It is made once, a person's 1.7 m tall, and never scaled: the world is drawn scaled so the
 //! player is always that tall (`DRAWN_AS`), so the same figure works at every size.
-//! Its parts hang from joints (hips, chest, neck, shoulders, elbows, hips, knees), each turned every
-//! frame from the body's motion alone: how fast it goes across the ground in its own heights a
-//! second (walking at `WALK`, running at `RUN`), whether it is on the ground, whether it sits.
+//! Its parts hang from joints (chest, neck, shoulders, elbows, hips, knees), each turned every
+//! frame from the body's motion alone: how fast it goes across the ground against its own walking
+//! and running paces, whether it is on the ground, whether it sits. The legs move as
+//! `plateau_engine::gait` says. A made character is drawn in its place, turned the same way.
 
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
-use plateau_engine::MeshData;
-use plateau_engine::gait;
-use plateau_engine::character::{Joint as CharJoint, Part};
+use plateau_engine::character::{BodySpec, Joint as CharJoint};
+use plateau_engine::gait::{self, Leg, MOST_LEGS};
 
 use crate::scene::to_bevy_mesh;
 use crate::sculpt::Sculpt;
@@ -24,7 +24,7 @@ use crate::{DRAWN_AS, Live, Player};
 #[derive(Component)]
 pub struct Figure;
 
-/// Custom procedural character mesh (`plateau:character@0.1.0`) shown in place of `Figure` when
+/// Custom procedural character mesh (`plateau:character@0.2.0`) shown in place of `Figure` when
 /// the player adopts a character via `Action::Become`. Its mesh parts hang from `CustomJoint`
 /// child entities, turned every frame exactly like the built-in figure's `Joint`s.
 #[derive(Component)]
@@ -35,18 +35,44 @@ pub struct CustomFigure;
 #[derive(Component, Clone, Copy)]
 pub struct CustomJoint(pub CharJoint);
 
-/// One mesh part of a custom character, a child of its `CustomJoint` entity, its vertices given
-/// relative to the part's pivot.
+/// One mesh part of a custom character, a child of its `CustomJoint` entity (of the
+/// `CustomFigure` itself for a `root` part), its vertices given from that joint's pivot.
 #[derive(Component)]
 pub struct CustomPart;
 
-/// The most limbs a side a character may have (a quadruped has 4 legs).
-const LIMBS: usize = 4;
+/// The most arms, or legs, a pose turns (a quadruped has 4 legs).
+const LIMBS: usize = MOST_LEGS;
 
-/// Tracks which character mesh is currently uploaded to `CustomFigure`.
+/// Tracks which character mesh is currently built under `CustomFigure`.
 #[derive(Resource, Default)]
 pub struct CustomCharacterMesh {
     key: Option<(String, String, u64, Vec<u32>)>,
+    /// What the pose needs of that character, read once as its mesh is built.
+    build: Option<Build>,
+}
+
+/// What the pose needs to know of the body it moves.
+struct Build {
+    /// None for a made character without hips.
+    legs: Vec<Leg>,
+    arms: usize,
+    /// How far it is lowered to sit, in its heights.
+    seat_drop: f32,
+}
+
+impl Build {
+    /// The built-in figure's.
+    fn person() -> Build {
+        Build { legs: vec![Leg::PERSON; 2], arms: 2, seat_drop: 0.5 }
+    }
+
+    fn made(body: &BodySpec) -> Build {
+        let arms = body.parts.iter().filter_map(|p| match p.joint {
+            CharJoint::Shoulder(i) | CharJoint::Elbow(i) => Some(i as usize + 1),
+            _ => None,
+        });
+        Build { legs: body.legs(), arms: arms.fold(2, usize::max).min(LIMBS), seat_drop: body.seat_drop() }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,9 +157,9 @@ pub fn spawn(
     materials: &mut Assets<StandardMaterial>,
     surface_opaque: Handle<SurfaceMaterial>,
 ) {
+    // No mesh of its own: a made character's parts are its children. It holds their material.
     commands.spawn((
         CustomFigure,
-        Mesh3d(meshes.add(Cuboid::new(0.01, 0.01, 0.01))),
         MeshMaterial3d(surface_opaque),
         Transform::default(),
         Visibility::Hidden,
@@ -223,33 +249,28 @@ pub fn animate(
     mut gait: ResMut<Gait>,
     mut custom_state: ResMut<CustomCharacterMesh>,
     mut figure: Query<Root, (With<Figure>, Without<Joint>, Without<CustomFigure>)>,
-    mut custom: Query<
-        (Entity, &mut Mesh3d, &mut Transform, &mut Visibility, &MeshMaterial3d<SurfaceMaterial>),
-        (With<CustomFigure>, Without<Figure>, Without<Joint>),
-    >,
+    mut custom: Query<(Entity, &mut Transform, &mut Visibility, &MeshMaterial3d<SurfaceMaterial>), (With<CustomFigure>, Without<Figure>, Without<Joint>)>,
     mut joints: Query<(&Joint, &mut Transform), (Without<Figure>, Without<CustomFigure>)>,
     mut custom_joints: Query<(&CustomJoint, &mut Transform), (Without<Figure>, Without<CustomFigure>, Without<Joint>)>,
-    custom_joint_ents: Query<(Entity, &CustomJoint)>,
 ) {
     let Ok((mut root, mut visibility)) = figure.single_mut() else { return };
     let shown = player.third && player.back > 0.6;
     let active_char = world.0.active_character(&sculpt.player_id);
     let has_custom = active_char.is_some();
-    // How many legs and arms the active character has (the built-in figure: two of each).
-    let mut n_legs = 2usize;
-    let mut n_arms = 2usize;
-    if let Some(active) = active_char {
-        for p in &active.spec.body.parts {
-            match p.joint {
-                CharJoint::Hip(i) | CharJoint::Knee(i) => n_legs = n_legs.max(i as usize + 1),
-                CharJoint::Shoulder(i) | CharJoint::Elbow(i) => n_arms = n_arms.max(i as usize + 1),
-                _ => {}
-            }
-        }
-    }
-    let n_legs = n_legs.min(LIMBS);
-    let n_arms = n_arms.min(LIMBS);
     visibility.set_if_neq(if shown && !has_custom { Visibility::Visible } else { Visibility::Hidden });
+    let Ok((custom_root, mut custom_tf, mut custom_vis, custom_material)) = custom.single_mut() else { return };
+    // The made character's parts, built again whenever the player becomes another.
+    let key = active_char.map(|a| (a.module.clone(), a.sha256.clone(), a.seed, a.params.iter().map(|v| v.to_bits()).collect::<Vec<_>>()));
+    if custom_state.key != key {
+        commands.entity(custom_root).despawn_related::<Children>();
+        if let Some(active) = active_char {
+            rebuild_custom_parts(&mut commands, custom_root, &mut meshes, &custom_material.0, &active.spec.body);
+        }
+        custom_state.build = active_char.map(|a| Build::made(&a.spec.body));
+        custom_state.key = key;
+    }
+    let person = Build::person();
+    let build = custom_state.build.as_ref().unwrap_or(&person);
     let dt = time.delta_secs().min(0.1);
     let b = &player.body;
     let h = b.size;
@@ -281,37 +302,17 @@ pub fn animate(
         g.facing += turn(g.facing, heading) * ease(12.0);
     }
     let (m, r) = (g.moving, g.running);
-    // The legs' bones in the body's own heights, from the rig: the thigh from hip to knee and the
-    // shin from the knee down to the ground. The built-in person's are about 0.27 and 0.26.
-    let (thigh, shin) = active_char
-        .and_then(|a| {
-            let hh = a.spec.body.height.max(1e-4);
-            let part = |j: CharJoint| a.spec.body.parts.iter().find(|p| p.joint == j).map(|p| p.pivot);
-            let (hip, knee) = (part(CharJoint::Hip(0))?, part(CharJoint::Knee(0))?);
-            let d = (0..3).map(|k| (hip[k] - knee[k]).powi(2)).sum::<f32>().sqrt();
-            Some((d / hh, knee[1] / hh))
-        })
-        .unwrap_or((0.27, 0.26));
     // One stride is the body's travel over a full left-and-right cycle, and the feet share it
-    // (see `gait`). A stride is about a height long walking, nearly two running, for a person.
-    let st = gait::stride(thigh + shin, r);
+    // (see `gait`). A stride is about a height long walking, nearly two running, for a person; the
+    // shortest legs set it, so that all can keep it.
+    let st = gait::stride(build.legs.iter().map(|l| l.hip).reduce(f32::min).unwrap_or(gait::PERSON_LEG), r);
     if b.on.is_some() {
-        g.phase = (g.phase + TAU * dt * speed / st.cycle).rem_euclid(TAU);
+        g.phase = (g.phase + TAU * dt * speed / gait::travel(st, m)).rem_euclid(TAU);
     }
-    // Each stance foot is planted and each swinging foot lifts on its own path through the stride
-    // (`gait::foot`), and inverse kinematics turns those into hip and knee turns. The hip drops only
-    // as far as the farthest-reaching leg needs, so no leg is asked for more than it can reach.
-    // A biped alternates legs; a quadruped trots in diagonal pairs (0 with 3, 1 with 2).
-    let leg_off = |i: usize| if n_legs == 4 { [0.0, PI, PI, 0.0][i] } else if i % 2 == 0 { 0.0 } else { PI };
-    let reach = st.reach * m;
-    let clear = 0.2 * (thigh + shin) * m;
-    let mut feet = [(0.0_f32, 0.0_f32); LIMBS];
-    for i in 0..n_legs {
-        feet[i] = gait::foot(g.phase + leg_off(i), st.duty, reach, clear);
-    }
-    let leg = thigh + shin;
-    let hip_h = feet[..n_legs].iter().fold(leg, |h, &(fwd, _)| h.min((leg * leg - fwd * fwd).max(0.0).sqrt()));
-    let dip = hip_h - leg;
+    // Planted feet stay on the ground and swinging ones lift; the body sinks as far as they need.
+    let walk = gait::walk(&build.legs, g.phase, st, m);
+    let n_legs = build.legs.len();
+    let n_arms = build.arms;
     let arm = (0.32 + 0.45 * r) * m;
     let breath = (g.time * 1.7).sin() * 0.012;
     let mut walking = Pose {
@@ -319,20 +320,15 @@ pub fn animate(
         neck: 0.03 * m + 0.15 * r * m,
         shoulder: [(0.0, 0.0); LIMBS],
         elbow: [0.0; LIMBS],
-        hip: [0.0; LIMBS],
-        knee: [0.0; LIMBS],
+        hip: walk.hip,
+        knee: walk.knee,
         // The hip drops as the stance legs reach out to their limit.
-        lift: dip,
+        lift: walk.dip,
     };
-    for i in 0..n_legs {
-        let (fwd, lift) = feet[i];
-        let (hip, knee) = gait::leg_ik(fwd, hip_h - lift, thigh, shin);
-        walking.hip[i] = hip;
-        walking.knee[i] = knee;
-    }
     for i in 0..n_arms {
-        // The arm swings against its same-side leg.
-        walking.shoulder[i] = (-(g.phase + leg_off(i)).sin() * arm, if i % 2 == 0 { -0.06 } else { 0.06 });
+        // The arm swings against its same-side leg, in step with that foot.
+        let leg = gait::swing(g.phase + gait::limb_offset(i, n_legs), st.duty);
+        walking.shoulder[i] = (-leg * arm, if i % 2 == 0 { -0.06 } else { 0.06 });
         walking.elbow[i] = 0.15 + 0.15 * m + 1.1 * r * m;
     }
     // Jumping or falling: knees drawn up, arms out.
@@ -361,7 +357,7 @@ pub fn animate(
         elbow: [0.0; LIMBS],
         hip: [0.0; LIMBS],
         knee: [0.0; LIMBS],
-        lift: -0.5,
+        lift: -build.seat_drop,
     };
     for i in 0..n_legs {
         seated.hip[i] = 1.5;
@@ -382,31 +378,22 @@ pub fn animate(
     root.translation = at + Vec3::Y * pose.lift * DRAWN_AS;
     root.rotation = Quat::from_rotation_y(g.facing);
 
-    if let Ok((root_ent, mut custom_mesh, mut custom_tf, mut custom_vis, custom_mat)) = custom.single_mut() {
-        if let Some(active) = active_char {
-            let key = (
-                active.module.clone(),
-                active.sha256.clone(),
-                active.seed,
-                active.params.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            );
-            if custom_state.key.as_ref() != Some(&key) {
-                despawn_custom_parts(&mut commands, &custom_joint_ents);
-                rebuild_custom_parts(&mut commands, root_ent, &mut custom_mesh, &mut meshes, &custom_mat.0, &active.spec.body.parts);
-                custom_state.key = Some(key);
-            }
-            custom_vis.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
+    if let Some(active) = active_char {
+        custom_vis.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
+        // A character with legs is moved by them: leaning or swaying the whole of it would take its
+        // planted feet off the ground. One without legs hops, leans and sways as a whole.
+        let (hop, sway) = if build.legs.is_empty() {
             let lean = -0.06 * m - 0.10 * r * m + if g.air > 0.1 { if up { 0.12 } else { -0.10 } } else { 0.0 };
             let waddle = g.phase.sin() * (0.04 + 0.04 * r) * m;
-            custom_tf.translation = at + Vec3::Y * dip * DRAWN_AS;
-            custom_tf.rotation = Quat::from_rotation_y(g.facing) * Quat::from_rotation_x(lean) * Quat::from_rotation_z(waddle);
-            custom_tf.scale = Vec3::splat(DRAWN_AS / active.spec.body.height.max(1e-4));
+            ((0.015 + 0.03 * r) * m * (2.0 * g.phase).sin().abs(), Quat::from_rotation_x(lean) * Quat::from_rotation_z(waddle))
         } else {
-            if custom_state.key.take().is_some() {
-                despawn_custom_parts(&mut commands, &custom_joint_ents);
-            }
-            custom_vis.set_if_neq(Visibility::Hidden);
-        }
+            (0.0, Quat::IDENTITY)
+        };
+        custom_tf.translation = at + Vec3::Y * (pose.lift + hop) * DRAWN_AS;
+        custom_tf.rotation = Quat::from_rotation_y(g.facing) * sway;
+        custom_tf.scale = Vec3::splat(DRAWN_AS / active.spec.body.height.max(1e-4));
+    } else {
+        custom_vis.set_if_neq(Visibility::Hidden);
     }
 
     let side = |s: Side| if s == Side::Left { 0 } else { 1 };
@@ -442,98 +429,30 @@ pub fn animate(
     }
 }
 
-/// Despawns a custom character's part hierarchy: only the top-level joint entities (those whose
-/// `parent()` is `None`, hanging directly off the `CustomFigure` root), since `despawn()` takes
-/// their descendants (neck/elbow/knee joints and part meshes) with them.
-fn despawn_custom_parts(commands: &mut Commands, ents: &Query<(Entity, &CustomJoint)>) {
-    for (e, cj) in ents {
-        if cj.0.parent().is_none() {
-            commands.entity(e).despawn();
-        }
-    }
-}
-
-/// How deep a custom joint sits in the part hierarchy (parents are spawned first).
-fn joint_depth(j: CharJoint) -> u8 {
-    match j {
-        CharJoint::Root => 0,
-        CharJoint::Neck | CharJoint::Elbow(_) | CharJoint::Knee(_) => 2,
-        _ => 1,
-    }
-}
-
-/// Rebuilds a custom character's articulated mesh under the `CustomFigure` root: one entity per
-/// joint (parents first, each hanging from its parent joint's entity, `root` aside), and one mesh
-/// child per part with its vertices relative to the part's pivot. `root`-joint parts merge onto
-/// the root entity's mesh, in place.
+/// Builds a made character's mesh under the `CustomFigure` root: an entity for each joint of its
+/// rig (`BodySpec::rig`, parents first), and a mesh for each part on its joint's entity (on the
+/// root for a `root` part), its vertices given from that joint's pivot.
 fn rebuild_custom_parts(
     commands: &mut Commands,
     root: Entity,
-    custom_mesh: &mut Mesh3d,
     meshes: &mut Assets<Mesh>,
     material: &Handle<SurfaceMaterial>,
-    parts: &[Part],
+    body: &BodySpec,
 ) {
-    let mut pivots: HashMap<CharJoint, [f32; 3]> = HashMap::new();
-    let mut needed: Vec<CharJoint> = Vec::new();
-    for p in parts {
-        if !needed.contains(&p.joint) {
-            needed.push(p.joint);
-        }
-        pivots.entry(p.joint).or_insert(p.pivot);
-        let mut j = p.joint;
-        while let Some(parent) = j.parent() {
-            if !needed.contains(&parent) {
-                needed.push(parent);
-            }
-            j = parent;
-        }
+    let mut joints: HashMap<CharJoint, (Entity, Vec3)> = HashMap::new();
+    for r in body.rig() {
+        let (parent, from) = r.parent.and_then(|p| joints.get(&p).copied()).unwrap_or((root, Vec3::ZERO));
+        let pivot = Vec3::from_array(r.pivot);
+        let joint = commands.spawn((CustomJoint(r.joint), Transform::from_translation(pivot - from), Visibility::Inherited, ChildOf(parent))).id();
+        joints.insert(r.joint, (joint, pivot));
     }
-    needed.sort_by_key(|j| joint_depth(*j));
-    let mut ents: HashMap<CharJoint, Entity> = HashMap::new();
-    for j in &needed {
-        if *j == CharJoint::Root {
-            continue;
-        }
-        let parent_ent = j.parent().and_then(|p| ents.get(&p).copied()).unwrap_or(root);
-        let pp = j.parent().and_then(|p| pivots.get(&p).copied()).unwrap_or([0.0; 3]);
-        let jp = pivots.get(j).copied().unwrap_or(pp);
-        let rel = Vec3::new(jp[0] - pp[0], jp[1] - pp[1], jp[2] - pp[2]);
-        let e = commands
-            .spawn((CustomJoint(*j), Transform::from_translation(rel), Visibility::Inherited))
-            .insert(ChildOf(parent_ent))
-            .id();
-        ents.insert(*j, e);
-    }
-    // Root parts merge onto the root entity's mesh, in place.
-    let mut root_mesh = MeshData::default();
-    for p in parts.iter().filter(|p| p.joint == CharJoint::Root) {
-        let off = root_mesh.vertices.len() as u32;
-        root_mesh.vertices.extend_from_slice(&p.mesh.vertices);
-        root_mesh.indices.extend(p.mesh.indices.iter().map(|i| i + off));
-    }
-    if let Some(mesh) = to_bevy_mesh(&root_mesh) {
-        custom_mesh.0 = meshes.add(mesh);
-    }
-    // Every other part becomes a mesh child of its joint entity, vertices relative to its pivot.
-    for p in parts.iter().filter(|p| p.joint != CharJoint::Root) {
+    for p in &body.parts {
+        let (base, pivot) = joints.get(&p.joint).copied().unwrap_or((root, Vec3::ZERO));
         let mut local = p.mesh.clone();
         for v in &mut local.vertices {
-            v.pos = [v.pos[0] - p.pivot[0], v.pos[1] - p.pivot[1], v.pos[2] - p.pivot[2]];
+            v.pos = (Vec3::from_array(v.pos) - pivot).to_array();
         }
         let Some(mesh) = to_bevy_mesh(&local) else { continue };
-        let jp = pivots.get(&p.joint).copied().unwrap_or([0.0; 3]);
-        let rel = Vec3::new(p.pivot[0] - jp[0], p.pivot[1] - jp[1], p.pivot[2] - jp[2]);
-        if let Some(&base) = ents.get(&p.joint) {
-            commands
-                .spawn((
-                    CustomPart,
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation(rel),
-                    Visibility::Inherited,
-                ))
-                .insert(ChildOf(base));
-        }
+        commands.spawn((CustomPart, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), Transform::default(), Visibility::Inherited, ChildOf(base)));
     }
 }

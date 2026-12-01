@@ -1,5 +1,5 @@
 //! Player-made characters (`WORLD_PLAN.md`, phase L): a sandboxed `.wasm` module
-//! (`plateau:character@0.1.0`) declaring its body, bounded capabilities, and abilities as data.
+//! (`plateau:character@0.2.0`) declaring its body, bounded capabilities, and abilities as data.
 
 pub use crate::character_bindings::plateau::character::types::{
     Ability, Ball, BodySpec, Capabilities, Joint as CharacterJoint, Material as CharacterMaterial, MeshData as CharacterMeshData,
@@ -20,7 +20,7 @@ pub trait Character: 'static {
     }
 }
 
-/// Pure-data customisation parameters passed to a character (`plateau:character/host@0.1.0`).
+/// Pure-data customisation parameters passed to a character (`plateau:character/host@0.2.0`).
 pub fn character_params() -> Vec<f32> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -92,18 +92,19 @@ impl PartsBuilder {
     }
 
     /// Closes the current part (if it has any geometry) and starts a new one hanging from `joint`
-    /// at `pivot`.
+    /// at `pivot`. The tint stays as it was set, as it does within a part.
     pub fn part(&mut self, joint: CharacterJoint, pivot: [f32; 3]) -> &mut Self {
-        let mesh = std::mem::replace(&mut self.mb, crate::MeshBuilder::new()).build();
+        let mesh = self.mb.take();
+        let closed = (std::mem::replace(&mut self.joint, joint), std::mem::replace(&mut self.pivot, pivot));
         if !mesh.vertices.is_empty() {
-            self.parts.push((std::mem::replace(&mut self.joint, joint), std::mem::replace(&mut self.pivot, pivot), mesh));
+            self.parts.push((closed.0, closed.1, mesh));
         }
         self
     }
 
     /// The finished parts: `(joint, pivot, mesh)` each.
     pub fn finish(mut self) -> Vec<(CharacterJoint, [f32; 3], crate::MeshData)> {
-        let mesh = std::mem::replace(&mut self.mb, crate::MeshBuilder::new()).build();
+        let mesh = self.mb.take();
         if !mesh.vertices.is_empty() {
             self.parts.push((self.joint, self.pivot, mesh));
         }
@@ -135,7 +136,7 @@ impl std::ops::DerefMut for PartsBuilder {
     }
 }
 
-/// Exports a type implementing `Character` as a standalone sandboxed `plateau:character@0.1.0`
+/// Exports a type implementing `Character` as a standalone sandboxed `plateau:character@0.2.0`
 /// `.wasm` module (`character!(NimbleTiny);`).
 #[macro_export]
 macro_rules! character {

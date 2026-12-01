@@ -274,7 +274,7 @@ pub struct World {
     objects: BTreeMap<(u32, u32), moves::ObjectState>,
     /// Active player-made characters (`WORLD_PLAN.md`, phase L), keyed by player id.
     pub characters: BTreeMap<String, ActiveCharacter>,
-    /// Compiled cache & hash checker for `plateau:character@0.1.0` `.wasm` modules.
+    /// Compiled cache & hash checker for `plateau:character@0.2.0` `.wasm` modules.
     pub char_catalog: CharacterCatalog,
 }
 

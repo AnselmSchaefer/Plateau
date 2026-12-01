@@ -1350,7 +1350,7 @@ fn make_element_with(
     Ok(made)
 }
 
-/// Verifies a player-made character `.wasm` module (`plateau:character@0.1.0`): static sandbox
+/// Verifies a player-made character `.wasm` module (`plateau:character@0.2.0`): static sandbox
 /// check, body/capability/ability bounds, and `character_nans_unseen`.
 pub fn judge_character(module: &[u8]) -> Judged {
     let started = Instant::now();
@@ -1397,7 +1397,7 @@ pub fn judge_character(module: &[u8]) -> Judged {
     judged
 }
 
-/// Makes a player-made `.wasm` character (`plateau:character@0.1.0`) from `words` into `dir`
+/// Makes a player-made `.wasm` character (`plateau:character@0.2.0`) from `words` into `dir`
 /// (`dir/character.rs`, `dir/character.wasm`, `dir/rounds/...`), verifying it with `judge_character`.
 pub fn make_character(
     writer: &mut dyn Writer,
@@ -1411,7 +1411,7 @@ pub fn make_character(
     std::fs::create_dir_all(&rounds_dir).map_err(|e| e.to_string())?;
     let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0 };
     let mut prompt = format!(
-        "Make this Plateau character (`plateau:character@0.1.0`): {words}\n\n\
+        "Make this Plateau character (`plateau:character@0.2.0`): {words}\n\n\
          Answer with the whole of `character.rs` in one ```rust block."
     );
     let mut asked = "write";

@@ -1,8 +1,9 @@
 //! The gait's laws: a leg's inverse kinematics reaches the foot it is asked for, a stance foot
-//! covers exactly the ground the body does (so it does not slide), and no stride asks a leg to
-//! reach past its length.
+//! covers exactly the ground the body does (so it does not slide, however slowly the body goes),
+//! no stride asks a leg to reach past its length, arms swing in step with the feet, and a body
+//! standing still stands as its rig was built.
 
-use plateau_engine::gait::{foot, leg_foot, leg_ik, stride, PERSON_LEG};
+use plateau_engine::gait::{Leg, PERSON_LEG, SHORTEST_STEP, foot, leg_foot, leg_ik, limb_offset, stride, swing, travel, walk};
 use std::f32::consts::TAU;
 
 #[test]
@@ -80,30 +81,125 @@ fn running_strides_are_longer_and_spend_less_time_on_the_ground() {
     assert!(stride(0.325, 0.0).cycle < walk.cycle);
 }
 
-/// The walk as the renderer drives it: two legs (or four in diagonal pairs), the hip at the height
-/// the farthest-reaching leg allows, and each foot's stride. Every stance foot must land on the
-/// ground, and every leg must be able to reach its foot.
+/// The built-in person, the badger's leaning legs (front forward, back backward), and a stub.
+fn rigs() -> Vec<Vec<Leg>> {
+    let badger = |x: f32, hip_z: f32, knee_z: f32| Leg::from_pivots([x, 0.13, hip_z], Some([x, 0.075, knee_z]), 0.4);
+    let stub = Leg::from_pivots([0.1, 0.2, 0.0], Some([0.1, 0.1, 0.0]), 1.7);
+    vec![
+        vec![Leg::PERSON; 2],
+        vec![badger(-0.09, -0.13, -0.1416), badger(0.09, -0.13, -0.1416), badger(-0.09, 0.15, 0.1616), badger(0.09, 0.15, 0.1616)],
+        vec![stub; 2],
+    ]
+}
+
+fn shortest(legs: &[Leg]) -> f32 {
+    legs.iter().map(|l| l.hip).fold(f32::MAX, f32::min)
+}
+
+/// Where each foot of `legs` is as `walk` turns them: forward of its hip, and above the ground.
+fn feet(legs: &[Leg], phase: f32, running: f32, moving: f32) -> Vec<(f32, f32)> {
+    let w = walk(legs, phase, stride(shortest(legs), running), moving);
+    legs.iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let (fwd, down) = leg_foot(w.hip[i] + l.tilt, w.knee[i], l.thigh, l.shin);
+            (fwd, l.hip + w.dip - down)
+        })
+        .collect()
+}
+
 #[test]
-fn planted_feet_reach_the_ground_at_every_moment_of_a_walk_and_a_run() {
-    for &(thigh, shin) in &[(0.27_f32, 0.26_f32), (0.13, 0.12), (0.2, 0.2)] {
-        let leg = thigh + shin;
-        for &r in &[0.0_f32, 1.0] {
-            let st = stride(leg, r);
-            let clear = 0.2 * leg;
-            let offs = [0.0, std::f32::consts::PI];
-            for k in 0..200 {
-                let phase = TAU * k as f32 / 200.0;
-                let feet: Vec<(f32, f32)> = offs.iter().map(|o| foot(phase + o, st.duty, st.reach, clear)).collect();
-                let hip_h = feet.iter().fold(leg, |h, &(f, _)| h.min((leg * leg - f * f).max(0.0).sqrt()));
-                for (&(fwd, lift), _) in feet.iter().zip(offs.iter()) {
-                    let (hip, knee) = leg_ik(fwd, hip_h - lift, thigh, shin);
-                    let (f, d) = leg_foot(hip, knee, thigh, shin);
-                    assert!((f - fwd).abs() < 2e-3, "foot forward {f} vs {fwd} at phase {phase}");
-                    assert!((hip_h - d - lift).abs() < 2e-3, "foot height off at phase {phase}");
-                    if lift == 0.0 {
-                        assert!((hip_h - d).abs() < 2e-3, "planted foot {d} should be {hip_h} below the hip");
+fn standing_still_is_the_rig_at_rest() {
+    for legs in rigs() {
+        for k in 0..20 {
+            let w = walk(&legs, TAU * k as f32 / 20.0, stride(shortest(&legs), 0.0), 0.0);
+            assert!(w.dip.abs() < 1e-4, "a standing body does not sink: {}", w.dip);
+            for i in 0..legs.len() {
+                assert!(w.hip[i].abs() < 3e-3 && w.knee[i].abs() < 3e-3, "leg {i} should rest: {} {}", w.hip[i], w.knee[i]);
+            }
+        }
+    }
+}
+
+#[test]
+fn planted_feet_stay_on_the_ground_and_no_foot_goes_below_it() {
+    for legs in rigs() {
+        for &running in &[0.0_f32, 0.5, 1.0] {
+            let st = stride(shortest(&legs), running);
+            for &moving in &[SHORTEST_STEP, 0.5, 1.0] {
+                for k in 0..200 {
+                    let phase = TAU * k as f32 / 200.0;
+                    for (i, &(_, height)) in feet(&legs, phase, running, moving).iter().enumerate() {
+                        let planted = (phase + limb_offset(i, legs.len())).rem_euclid(TAU) / TAU < st.duty;
+                        assert!(height > -2e-3, "foot {i} below the ground at {phase}: {height}");
+                        assert!(!planted || height < 2e-3, "planted foot {i} off the ground at {phase}: {height}");
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_planted_foot_keeps_pace_with_the_ground_at_every_speed() {
+    for legs in rigs() {
+        for &running in &[0.0_f32, 1.0] {
+            let st = stride(shortest(&legs), running);
+            for &moving in &[SHORTEST_STEP, 0.5, 1.0] {
+                for i in 0..legs.len() {
+                    // Early in leg i's stance; the body then goes a little way on.
+                    let phase = 0.2 * st.duty * TAU - limb_offset(i, legs.len());
+                    let gone = 0.05 * travel(st, moving);
+                    let turned = TAU * gone / travel(st, moving);
+                    let before = feet(&legs, phase, running, moving)[i].0;
+                    let after = feet(&legs, phase + turned, running, moving)[i].0;
+                    // Forward of the body it falls back by exactly what the body went.
+                    assert!((before - after - gone).abs() < 2e-3, "leg {i} slid {} (moving {moving})", before - after - gone);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn arms_swing_in_step_with_the_feet() {
+    for &running in &[0.0_f32, 1.0] {
+        let st = stride(PERSON_LEG, running);
+        let mut last = swing(0.0, st.duty);
+        for k in 0..=1000 {
+            let p = TAU * k as f32 / 1000.0;
+            let s = swing(p, st.duty);
+            assert!((s - last).abs() < 0.02, "the swing jumps at {p}");
+            last = s;
+        }
+        // Foremost, under the hip, and rearmost as the foot is.
+        for (p, want) in [(0.0, 1.0), (0.5 * st.duty, 0.0), (st.duty, -1.0), (0.5 * (1.0 + st.duty), 0.0)] {
+            let s = swing(p * TAU, st.duty);
+            let (f, _) = foot(p * TAU, st.duty, st.reach, 0.1);
+            assert!((s - want).abs() < 1e-2 && (f / st.reach - want).abs() < 1e-2, "at {p}: swing {s}, foot {f}");
+        }
+    }
+}
+
+#[test]
+fn a_degenerate_rig_still_moves_with_finite_turns() {
+    let rigs = [
+        // Hip and knee on one point, on the ground; the knee below the ground; the knee above the hip.
+        Leg::from_pivots([0.0, 0.0, 0.0], Some([0.0, 0.0, 0.0]), 1.0),
+        Leg::from_pivots([0.0, 0.5, 0.0], Some([0.0, -0.1, 0.0]), 1.0),
+        Leg::from_pivots([0.0, 0.2, 0.0], Some([0.0, 0.9, 0.4]), 1.0),
+        // No knee at all.
+        Leg::from_pivots([0.0, 0.5, 0.0], None, 1.0),
+    ];
+    for leg in rigs {
+        assert!(leg.thigh > 0.0 && leg.shin > 0.0, "{leg:?}");
+        let st = stride(leg.hip, 0.0);
+        assert!(travel(st, 0.0) > 0.0);
+        for k in 0..50 {
+            for moving in [0.0, 0.3, 1.0] {
+                let w = walk(&[leg; 2], TAU * k as f32 / 50.0, st, moving);
+                assert!(w.dip.is_finite() && w.dip <= 0.0);
+                assert!(w.hip.iter().chain(&w.knee).all(|a| a.is_finite()), "{leg:?} {w:?}");
             }
         }
     }

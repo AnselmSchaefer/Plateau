@@ -2,7 +2,7 @@
 /// A character is bounded data the engine reads (body, capabilities, abilities); what it does with
 /// it is the engine's physics, never the module's. Zero host capabilities beyond its seed and
 /// placement/customisation params.
-package plateau:character@0.1.0;
+package plateau:character@0.2.0;
 
 interface types {
     /// A point in character-local metres (feet at y = 0, facing -z, +y up).
@@ -27,7 +27,8 @@ interface types {
     /// `shoulder`/`elbow`/`hip`/`knee` take a limb index: 0 left, 1 right for a biped; a
     /// quadruped uses 0..=3 (front-left, front-right, back-left, back-right, trotted in
     /// diagonal pairs). Child joints hang from their parent: `knee(i)` from `hip(i)`,
-    /// `elbow(i)` from `shoulder(i)`, `neck` from `chest`.
+    /// `elbow(i)` from `shoulder(i)`, `neck` and `shoulder(i)` from `chest`. Where a character
+    /// has no part at the parent, the joint hangs from the next one up it has, else the body.
     variant joint {
         /// No joint: the part turns with the whole body only.
         root,

@@ -404,7 +404,7 @@ pub mod plateau {
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:character/host@0.1.0")]
+                    #[link(wasm_import_module = "plateau:character/host@0.2.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -435,7 +435,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:character/host@0.1.0")]
+                    #[link(wasm_import_module = "plateau:character/host@0.2.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -567,7 +567,8 @@ pub mod plateau {
             /// `shoulder`/`elbow`/`hip`/`knee` take a limb index: 0 left, 1 right for a biped; a
             /// quadruped uses 0..=3 (front-left, front-right, back-left, back-right, trotted in
             /// diagonal pairs). Child joints hang from their parent: `knee(i)` from `hip(i)`,
-            /// `elbow(i)` from `shoulder(i)`, `neck` from `chest`.
+            /// `elbow(i)` from `shoulder(i)`, `neck` and `shoulder(i)` from `chest`. Where a character
+            /// has no part at the parent, the joint hangs from the next one up it has, else the body.
             #[derive(Clone, Copy)]
             pub enum Joint {
                 /// No joint: the part turns with the whole body only.
@@ -903,13 +904,13 @@ macro_rules! __export_character_impl {
         $($path_to_types_root)*:: __export_world_character_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:character@0.1.0:character:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:character@0.2.0:character:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
         __WIT_BINDGEN_COMPONENT_TYPE : [u8; 989] = *
         b"\
 \0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xdd\x06\x01A\x02\x01\
 A\x11\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x1cplateau:character/host@0.1.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
+\x02\x03\0\x1cplateau:character/host@0.2.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
@@ -923,11 +924,11 @@ massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\x01r\x07\x04
 walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\0\x0ccapabil\
 ities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01v\0\x04\0\x04\
 verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\x1a\x03\0\x1d\
-plateau:character/types@0.1.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
+plateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
 pec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\0\x04\x02\x03\
 \0\x01\x07ability\x03\0\x07ability\x03\0\x06\x01@\0\0\x03\x04\0\x04body\x01\x08\x01\
 @\0\0\x05\x04\0\x0ccapabilities\x01\x09\x01p\x07\x01@\0\0\x0a\x04\0\x09abilities\
-\x01\x0b\x04\0!plateau:character/character@0.1.0\x04\0\x0b\x0f\x01\0\x09characte\
+\x01\x0b\x04\0!plateau:character/character@0.2.0\x04\0\x0b\x0f\x01\0\x09characte\
 r\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10\
 wit-bindgen-rust\x060.63.0";
         };
@@ -938,14 +939,14 @@ pub use __export_character_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:character@0.1.0:character-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:character@0.2.0:character-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
 pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 995] = *b"\
 \0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc3\x06\x01A\x02\x01\
 A\x0a\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x1cplateau:character/host@0.1.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
+\x02\x03\0\x1cplateau:character/host@0.2.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
@@ -959,10 +960,10 @@ massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\x01r\x07\x04
 walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\0\x0ccapabil\
 ities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01v\0\x04\0\x04\
 verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\x1a\x03\0\x1d\
-plateau:character/types@0.1.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
+plateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
 pec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\0\x04\x02\x03\
 \0\x01\x07ability\x03\0\x07ability\x03\0\x06\x04\0Aplateau:character/character-w\
-ith-all-of-its-exports-removed@0.1.0\x04\0\x0b/\x01\0)character-with-all-of-its-\
+ith-all-of-its-exports-removed@0.2.0\x04\0\x0b/\x01\0)character-with-all-of-its-\
 exports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\
 \x070.262.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]

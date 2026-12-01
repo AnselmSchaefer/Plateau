@@ -1,5 +1,5 @@
 //! Player-made characters (`WORLD_PLAN.md`, phase L): a sandboxed `.wasm` module
-//! (`plateau:character@0.1.0`) checked on load, run in Wasmtime with zero host capabilities beyond
+//! (`plateau:character@0.2.0`) checked on load, run in Wasmtime with zero host capabilities beyond
 //! its seed and pure-data params, returning bounded body, capability, and ability data that the
 //! engine turns into physics.
 
@@ -13,12 +13,15 @@ use wasmparser::{CompositeInnerType, ExternalKind, Parser, Payload, TypeRef, Val
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, bail, format_err};
 
 use crate::check::{MOST_BYTES, MOST_MEMORY, MOST_PAGES, features};
+use crate::gait::{Leg, MOST_LEGS};
 use crate::modules::{ModuleCheck, SavedModule, check_bytes, locate};
 use crate::wasm::{FUEL_PER_CALL, FUEL_TO_DESCRIBE, LONGEST_NAME, Limits, MOST_PARAMS};
 use crate::{LARGEST, Material, MeshData, Result, SMALLEST, Vertex};
 
-/// The character host interface (`plateau:character/host@0.1.0`).
-pub const HOST: &str = "plateau:character/host@0.1.0";
+/// The character host interface (`plateau:character/host@0.2.0`).
+pub const HOST: &str = "plateau:character/host@0.2.0";
+/// The host interface of any version, to say so when a module was made for another.
+const ANY_HOST: &str = "plateau:character/host@";
 
 /// Security caps for character outputs.
 pub const MOST_CHAR_VERTICES: usize = 16_384;
@@ -68,10 +71,11 @@ impl BodyShape {
     }
 }
 
-/// Which joint a character mesh part hangs from (mirrors `plateau:character@0.1.0`'s `joint`).
+/// Which joint a character mesh part hangs from (mirrors `plateau:character@0.2.0`'s `joint`).
 /// The renderer turns each joint every frame from the body's motion, as it does the built-in
 /// figure's joints; child joints hang from their parent (`Knee(i)` from `Hip(i)`,
-/// `Elbow(i)` from `Shoulder(i)`, `Neck` from `Chest`).
+/// `Elbow(i)` from `Shoulder(i)`, `Neck` and `Shoulder(i)` from `Chest`), if the character has a
+/// part there (`BodySpec::rig`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Joint {
     Root,
@@ -93,11 +97,12 @@ impl Joint {
         }
     }
 
-    /// The joint this one hangs from, if any (`Root` hangs from the body itself).
+    /// The joint this one hangs from where a character has both, if any (the others hang from the
+    /// body itself).
     pub fn parent(&self) -> Option<Joint> {
         match self {
-            Joint::Root | Joint::Chest | Joint::Shoulder(_) | Joint::Hip(_) | Joint::Tail => None,
-            Joint::Neck => Some(Joint::Chest),
+            Joint::Root | Joint::Chest | Joint::Hip(_) | Joint::Tail => None,
+            Joint::Neck | Joint::Shoulder(_) => Some(Joint::Chest),
             Joint::Elbow(i) => Some(Joint::Shoulder(*i)),
             Joint::Knee(i) => Some(Joint::Hip(*i)),
         }
@@ -122,6 +127,67 @@ pub struct BodySpec {
     pub eye: f32,
     pub shape: BodyShape,
     pub parts: Vec<Part>,
+}
+
+/// One joint of a character's rig: where it turns (character-local metres) and the joint it hangs
+/// from (`None`: the body).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigJoint {
+    pub joint: Joint,
+    pub parent: Option<Joint>,
+    pub pivot: [f32; 3],
+}
+
+impl BodySpec {
+    /// The joints the character's parts hang from, parents before their children. A joint hangs
+    /// from the nearest joint above it that the character has a part for, else from the body, so
+    /// nothing turns about a pivot the character did not give. A joint's pivot is its first part's.
+    pub fn rig(&self) -> Vec<RigJoint> {
+        let has = |j: Joint| self.parts.iter().any(|p| p.joint == j);
+        let mut rig: Vec<RigJoint> = Vec::new();
+        for p in &self.parts {
+            if p.joint == Joint::Root || rig.iter().any(|r| r.joint == p.joint) {
+                continue;
+            }
+            let mut parent = p.joint.parent();
+            while let Some(j) = parent
+                && !has(j)
+            {
+                parent = j.parent();
+            }
+            rig.push(RigJoint { joint: p.joint, parent, pivot: p.pivot });
+        }
+        // A joint is deeper than the one it hangs from.
+        rig.sort_by_key(|r| std::iter::successors(r.parent, Joint::parent).count());
+        rig
+    }
+
+    /// The legs the gait moves: none without a hip, else at least two and at most `MOST_LEGS`. An
+    /// index without a hip of its own is moved as the first leg there is.
+    pub fn legs(&self) -> Vec<Leg> {
+        let pivot = |j: Joint| self.parts.iter().find(|p| p.joint == j).map(|p| p.pivot);
+        let hips: Vec<u32> = (0..MOST_LEGS as u32).filter(|&i| pivot(Joint::Hip(i)).is_some()).collect();
+        let (Some(&first), Some(&last)) = (hips.first(), hips.last()) else { return Vec::new() };
+        (0..(last + 1).max(2))
+            .filter_map(|i| {
+                let j = if hips.contains(&i) { i } else { first };
+                Some(Leg::from_pivots(pivot(Joint::Hip(j))?, pivot(Joint::Knee(j)), self.height))
+            })
+            .collect()
+    }
+
+    /// How far (in heights) a sitting character is lowered, so that the underside of its torso
+    /// (its `root` and `chest` parts) rests on the seat, never further than its hips. A character
+    /// without legs is not lowered.
+    pub fn seat_drop(&self) -> f32 {
+        let Some(hip) = self.legs().iter().map(|l| l.hip).reduce(f32::min) else { return 0.0 };
+        self.parts
+            .iter()
+            .filter(|p| matches!(p.joint, Joint::Root | Joint::Chest))
+            .flat_map(|p| p.mesh.vertices.iter().map(|v| v.pos[1]))
+            .reduce(f32::min)
+            .map_or(0.9 * hip, |low| (low / self.height).clamp(0.0, hip))
+    }
 }
 
 /// Bounded movement, carry strength, reach, and grip capabilities (in engine units).
@@ -170,7 +236,7 @@ pub struct Ability {
     pub verb: AbilityVerb,
 }
 
-/// Validated character specification loaded from a `plateau:character@0.1.0` `.wasm` module.
+/// Validated character specification loaded from a `plateau:character@0.2.0` `.wasm` module.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterSpec {
     pub body: BodySpec,
@@ -496,7 +562,7 @@ impl CapabilityCaps {
     }
 }
 
-/// Strict static sandbox check for a `plateau:character@0.1.0` `.wasm` module.
+/// Strict static sandbox check for a `plateau:character@0.2.0` `.wasm` module.
 pub fn check_character(module: &[u8]) -> std::result::Result<(), Vec<String>> {
     if module.len() > MOST_BYTES {
         return Err(vec![format!("it is {} KB, more than the {} KB a character may be", module.len() / 1024, MOST_BYTES / 1024)]);
@@ -527,6 +593,17 @@ pub fn check_character(module: &[u8]) -> std::result::Result<(), Vec<String>> {
                         (TypeRef::Func(t), Some((name, params, results))) => {
                             if signature(&types, t) != Some((params.to_vec(), results.to_vec())) {
                                 why.push(format!("it asks the engine for {name} in another way than the engine answers"));
+                            }
+                            funcs.push(t);
+                        }
+                        (TypeRef::Func(t), None) if import.module.starts_with(ANY_HOST) && import.module != HOST => {
+                            let said = format!(
+                                "it was made for {}, and this engine reads {HOST}: build it again from its `character.rs` (`plateau check-character <name>`)",
+                                import.module
+                            );
+                            // Said once, however much it asks of that host.
+                            if !why.contains(&said) {
+                                why.push(said);
                             }
                             funcs.push(t);
                         }
@@ -572,14 +649,14 @@ pub fn check_character(module: &[u8]) -> std::result::Result<(), Vec<String>> {
             None => why.push(format!("it does not provide `{name}`")),
             Some((_, _, i)) => {
                 if funcs.get(*i as usize).and_then(|&t| signature(&types, t)) != Some((params.to_vec(), results.to_vec())) {
-                    why.push(format!("its `{name}` does not match plateau:character@0.1.0"));
+                    why.push(format!("its `{name}` does not match plateau:character@0.2.0"));
                 }
             }
         }
     }
     for (name, kind, _) in &exported {
         if *kind == ExternalKind::Func && !EXPORTS.iter().any(|(n, _, _)| n == name) {
-            why.push(format!("it gives `{name}`, which is not part of plateau:character@0.1.0"));
+            why.push(format!("it gives `{name}`, which is not part of plateau:character@0.2.0"));
         }
     }
     if why.is_empty() { Ok(()) } else { Err(why) }
@@ -644,7 +721,7 @@ impl<'a> Bytes<'a> {
     }
 }
 
-/// Compiled `plateau:character@0.1.0` module, checked and ready to evaluate for any seed & params.
+/// Compiled `plateau:character@0.2.0` module, checked and ready to evaluate for any seed & params.
 pub struct CompiledCharacter {
     engine: Engine,
     module: Module,

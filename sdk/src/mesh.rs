@@ -425,6 +425,12 @@ impl MeshBuilder {
     pub fn build(self) -> MeshData {
         MeshData { vertices: self.vertices, indices: self.indices }
     }
+
+    /// What has been built so far, leaving an empty builder with the same tint.
+    pub(crate) fn take(&mut self) -> MeshData {
+        let next = MeshBuilder { tint: self.tint, ..MeshBuilder::new() };
+        std::mem::replace(self, next).build()
+    }
 }
 
 /// High-level scene builder: registers reusable procedural meshes once and places static or

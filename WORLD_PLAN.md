@@ -1337,7 +1337,7 @@ A character is made as an element is: a sandboxed `.wasm` module, by a player wi
 changed later. What it can do is bounded data the engine reads; what it does with it is the
 engine's physics, never the module's.
 
-- **`plateau:character@0.1.0`** (WIT): `body()` (height, mass, a capsule or a few balls for
+- **`plateau:character@0.2.0`** (WIT): `body()` (height, mass, a capsule or a few balls for
   collision, its mesh as **parts hanging from joints** — `root`, `chest`, `neck`, `tail`, and
   `shoulder`/`elbow`/`hip`/`knee` limbs indexed 0 left, 1 right, 0..=3 for a quadruped — so the
   renderer turns a made character's legs and hands every frame exactly as it does the built-in
@@ -1377,7 +1377,7 @@ large for where it stands is refused; the session replays bit for bit.
   `3` and giant tour stops removed, `areas/garden/area.rs` rebuilt with all tiny/person hashes
   bit-identical; older 3-size `.wasm` areas skip discriminant `2` on `describe`, and older saves
   with `"giant"` in `RolePolicy` decode cleanly as `Person`.
-- **Characters players make**: `sdk/wit-character/character.wit` (`plateau:character@0.1.0`),
+- **Characters players make**: `sdk/wit-character/character.wit` (`plateau:character@0.2.0`),
   generated `sdk/src/character_bindings.rs`, `sdk/src/character.rs` (`Character` trait + `character!`
   macro); `engine/src/character.rs` (`check_character`, `CompiledCharacter`, `CharacterCatalog`,
   `CapabilityCaps`); `BodyProfile` + vertical wall climbing + `Body::fits_dimensions` in `body.rs`;
@@ -1393,10 +1393,15 @@ large for where it stands is refused; the session replays bit for bit.
   list of `part`s, each with a `joint` and a `pivot`; `play/src/figure.rs` builds one entity per
   joint under `CustomFigure` and drives them from the same `Pose` as the built-in figure (biped
   alternate legs, quadruped trots diagonal pairs 0+3 / 1+2; knees bend, arms counter-swing, tails
-  swish). The nimble tiny (2 hips + 2 knees + 2 shoulders + 2 elbows + neck) and the badger
-  (4 hips + 4 knees with the clawed front paws on the front knees, neck head, tail) are built with
-  `PartsBuilder`; the strong person stays a single static `root` part. Engine validates part count,
-  limb indices, pivots, and the same vertex/index caps across all parts.
+  swish). The nimble tiny and the strong person (2 hips + 2 knees + 2 shoulders + 2 elbows + neck)
+  and the badger (4 hips + 4 knees with the clawed front paws on the front knees, neck head, tail)
+  are built with `PartsBuilder`. Engine validates part count, limb indices, pivots, and the same
+  vertex/index caps across all parts.
+- **One gait** (`engine/src/gait.rs`): each foot follows a path through its stride, and two-bone leg
+  inverse kinematics from the rig's hip and knee pivots plants it; the body sinks only as far as the
+  farthest-reaching leg needs. The built-in figure walks on it too. `BodySpec::{rig, legs,
+  seat_drop}` say where parts hang and how a character stands and sits. The interface is
+  `plateau:character@0.2.0`; a module made for `0.1.0` is refused with a note to build it again.
 
 ### M. Seats, controls, and what a character can work (one and a half weeks)
 

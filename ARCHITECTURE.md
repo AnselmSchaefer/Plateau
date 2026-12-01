@@ -9,7 +9,7 @@ plan is `WORLD_PLAN.md`.
 
 | Crate | What it is | Knows of |
 |---|---|---|
-| `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), `Character` (`plateau:character@0.1.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
+| `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), `Character` (`plateau:character@0.2.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
 | `engine/` (`plateau-engine`) | Everything a world is and does, without a window: modules checked and run in a sandbox, the SDF made into chunks, bodies, player-made characters (`character`), the laws, pictures, and the live world (`live::World`) | The SDK's interfaces (`sdk/wit/region.wit`, `sdk/wit-character/character.wit`), never Bevy |
 | `play/` (`plateau-play`) | The window (Bevy): input, aiming, ghosts, the surface drawn, what changed shown | The engine |
 | `make/` (`plateau-make`, the `plateau` command) | Claude makes areas, elements, and characters: writes the source, builds it with the SDK, judges it by the laws, pictures it, asks again | The engine (to judge and picture) |
@@ -179,4 +179,4 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | World's clock | The fixed rate the world runs scripts at (`TICK_HZ`), at most `TICKS_PER_FRAME` a frame; their time is the world's | `World::tick`, `World::clock` |
 | Gives way | What a moving solid passes through rather than stops at: water, leaves | `live::moves::gives_way` |
 | Ride | A rider carried by one mover over consecutive moves, told by the inspector as one history | `inspect::history::rides` |
-| Character | A player-made `.wasm` module (`plateau:character@0.1.0`) returning bounded body, capabilities, and abilities; adopted through `Action::Become`, clamped by per-tile `CapabilityCaps`, saved with its SHA-256 hash | `engine::character`, `live::characters` |
+| Character | A player-made `.wasm` module (`plateau:character@0.2.0`) returning bounded body, capabilities, and abilities; adopted through `Action::Become`, clamped by per-tile `CapabilityCaps`, saved with its SHA-256 hash | `engine::character`, `live::characters` |

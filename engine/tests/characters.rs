@@ -1,11 +1,11 @@
-//! Phase L integration tests (`WORLD_PLAN.md`): player-made characters (`plateau:character@0.1.0`),
+//! Phase L integration tests (`WORLD_PLAN.md`): player-made characters (`plateau:character@0.2.0`),
 //! wall climbing, slow/strong carrying, mid-session swaps, room checks, `RuleBook` capability caps,
 //! world graph `plays_as` + `owned_by`, save/reload SHA-256 verification, and bit-for-bit log replay.
 
 use std::path::{Path, PathBuf};
 
 use plateau_engine::body::{Body, Intent};
-use plateau_engine::character::{CapabilityCaps, CompiledCharacter, check_character};
+use plateau_engine::character::{CapabilityCaps, CharacterSpec, CompiledCharacter, check_character};
 use plateau_engine::edit::{SavedTile, WorldSave};
 use plateau_engine::graph::{Kind, Node};
 use plateau_engine::live::{Action, ActionLog, Actor, Outcome, World, replay};
@@ -54,8 +54,8 @@ fn carried_characters_pass_check_bounds_and_nans_unseen() {
         assert!(laws::character_nans_unseen(&bytes, SEED, &[]).unwrap().is_ok(), "{rel} failed nans_unseen");
     }
 
-    // Disallowed import (wasi / host outside plateau:character/host@0.1.0) must be refused.
-    let bad_wasm = wat_bytes_with_disallowed_import();
+    // Disallowed import (wasi / host outside plateau:character/host@0.2.0) must be refused.
+    let bad_wasm = wat_bytes_importing("env", "forbidden");
     assert!(check_character(&bad_wasm).is_err(), "module with unknown import must be rejected");
 }
 
@@ -113,17 +113,96 @@ fn articulated_meshes_decode_into_joints_and_parts() {
     assert!(bad.validate().is_err(), "pivot above the character must be refused");
 }
 
-/// Minimal valid wasm binary importing `env::forbidden () -> ()`, built by hand (no extra crate).
-fn wat_bytes_with_disallowed_import() -> Vec<u8> {
+fn carried(rel: &str) -> CharacterSpec {
+    let bytes = std::fs::read(repo().join(rel)).expect(rel);
+    CompiledCharacter::load(rel, &bytes, Limits::default()).expect("load").eval(SEED, &[]).expect("eval")
+}
+
+const BADGER: &str = "made/characters/badger/character.wasm";
+
+#[test]
+fn every_part_of_the_carried_characters_keeps_its_tint() {
+    for rel in [nimble_path(), strong_path(), BADGER] {
+        for p in carried(rel).body.parts {
+            assert!(p.mesh.vertices.iter().all(|v| v.tint != [255; 3]), "{rel}: {:?} has untinted vertices", p.joint);
+        }
+    }
+}
+
+#[test]
+fn a_rig_hangs_each_joint_from_the_nearest_one_the_character_has() {
+    use plateau_engine::character::{Joint, Part};
+    let parent = |spec: &CharacterSpec, j: Joint| spec.body.rig().iter().find(|r| r.joint == j).expect("in the rig").parent;
+
+    // None of the carried characters has a chest, so nothing may hang from one.
+    for rel in [nimble_path(), strong_path(), BADGER] {
+        let spec = carried(rel);
+        for r in spec.body.rig() {
+            let has = |j| spec.body.parts.iter().any(|p| p.joint == j);
+            assert!(has(r.joint) && r.parent.is_none_or(has), "{rel}: {r:?} turns about a joint it does not have");
+        }
+        assert_eq!(parent(&spec, Joint::Neck), None, "{rel}");
+    }
+
+    let mut spec = carried(strong_path());
+    assert_eq!(parent(&spec, Joint::Elbow(0)), Some(Joint::Shoulder(0)));
+    assert_eq!(parent(&spec, Joint::Knee(1)), Some(Joint::Hip(1)));
+    assert_eq!(parent(&spec, Joint::Shoulder(0)), None);
+
+    // With a chest, the neck and shoulders hang from it, and it comes before them.
+    let torso = spec.body.parts.iter().find(|p| p.joint == Joint::Root).unwrap().mesh.clone();
+    spec.body.parts.push(Part { joint: Joint::Chest, pivot: [0.0, 1.0, 0.0], mesh: torso });
+    assert_eq!(parent(&spec, Joint::Neck), Some(Joint::Chest));
+    assert_eq!(parent(&spec, Joint::Shoulder(1)), Some(Joint::Chest));
+    let rig = spec.body.rig();
+    let at = |j| rig.iter().position(|r| r.joint == j).unwrap();
+    assert!(at(Joint::Chest) < at(Joint::Shoulder(0)) && at(Joint::Shoulder(0)) < at(Joint::Elbow(0)));
+
+    // An elbow without its shoulder hangs from the next joint up.
+    spec.body.parts.retain(|p| p.joint != Joint::Shoulder(0));
+    assert_eq!(parent(&spec, Joint::Elbow(0)), Some(Joint::Chest));
+    spec.body.parts.retain(|p| p.joint != Joint::Chest);
+    assert_eq!(parent(&spec, Joint::Elbow(0)), None);
+}
+
+#[test]
+fn legs_and_sitting_follow_the_rig() {
+    use plateau_engine::character::Joint;
+    let badger = carried(BADGER).body;
+    let legs = badger.legs();
+    assert_eq!(legs.len(), 4);
+    assert!(legs[0].tilt > 0.1 && legs[2].tilt < -0.1, "front legs lean forward, back legs back: {legs:?}");
+    // The belly's underside, 8 cm up on a 40 cm body.
+    assert!((badger.seat_drop() - 0.2).abs() < 0.01, "{}", badger.seat_drop());
+
+    let mut strong = carried(strong_path()).body;
+    assert_eq!(strong.legs().len(), 2);
+    assert!((strong.seat_drop() - 0.53 / 1.85).abs() < 0.01, "{}", strong.seat_drop());
+
+    // Without hips there are no legs to move, and nothing is lowered.
+    strong.parts.retain(|p| p.joint == Joint::Root);
+    assert!(strong.legs().is_empty());
+    assert_eq!(strong.seat_drop(), 0.0);
+}
+
+#[test]
+fn a_module_made_for_an_earlier_interface_is_refused_saying_so() {
+    let old = wat_bytes_importing("plateau:character/host@0.1.0", "seed");
+    let why = check_character(&old).expect_err("refused").join("; ");
+    assert!(why.contains("made for plateau:character/host@0.1.0") && why.contains("build it again"), "{why}");
+}
+
+/// Minimal wasm binary importing `module::name () -> ()`, built by hand (no extra crate).
+fn wat_bytes_importing(module: &str, name: &str) -> Vec<u8> {
     let mut b = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
     // Type section: 1 func type () -> ()
     b.extend([0x01, 0x04, 0x01, 0x60, 0x00, 0x00]);
-    // Import section: 1 import "env" "forbidden" func 0
+    // Import section: 1 import, a func of type 0 (both names under 128 bytes)
     let mut imp = vec![0x01];
-    imp.push(3);
-    imp.extend(b"env");
-    imp.push(9);
-    imp.extend(b"forbidden");
+    imp.push(module.len() as u8);
+    imp.extend(module.as_bytes());
+    imp.push(name.len() as u8);
+    imp.extend(name.as_bytes());
     imp.extend([0x00, 0x00]);
     b.push(0x02);
     b.push(imp.len() as u8);

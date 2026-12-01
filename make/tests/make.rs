@@ -465,7 +465,7 @@ fn an_element_that_reads_its_params_is_held_to_openings_like_its_site_s_too() {
 #[test]
 fn a_character_with_out_of_bounds_height_is_refused_and_fixed() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    assert!(character_guide(&root).unwrap().contains("plateau:character@0.1.0"));
+    assert!(character_guide(&root).unwrap().contains("plateau:character@0.2.0"));
     let good = std::fs::read_to_string(root.join("characters/nimble-tiny/character.rs")).unwrap();
     // Break height to 17.0 m (giant is dropped, max is 3.4 m).
     let too_tall = good.replace("else { TINY }", "else { 17.0 }");

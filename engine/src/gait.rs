@@ -1,11 +1,12 @@
 //! How a walking or running body's legs move, so its feet land and leave the ground where they
 //! should (a stance foot stays put on the ground while the body passes over it, and no leg is
 //! asked to reach further than it can). Lengths are in the body's own heights, as everywhere in
-//! `body`: a leg is `thigh + shin` tall from hip to ground.
+//! `body`.
 //!
 //! The renderer's legs turn about x only, so a leg lies in the sagittal plane and two-bone inverse
 //! kinematics (`leg_ik`) gives the hip and knee turns that put the foot where the stride says.
-//! Walking and running are one stride (`stride`) with a foot path (`foot`) through it.
+//! Walking and running are one stride (`stride`) with a foot path (`foot`) through it; `walk` puts
+//! them together for a body's legs.
 
 use std::f32::consts::PI;
 
@@ -18,6 +19,20 @@ fn acos(c: f32) -> f32 {
 
 /// The leg length (hip height, in heights) of a person, the reference a stride is scaled from.
 pub const PERSON_LEG: f32 = 0.53;
+
+/// The most legs a gait moves (a quadruped).
+pub const MOST_LEGS: usize = 4;
+
+/// The shortest a step gets, as a share of a walking step: slower than this, steps stay this long
+/// rather than come ever quicker as a body starts or stops.
+pub const SHORTEST_STEP: f32 = 0.2;
+
+/// How high a swinging foot lifts, as a share of the hip's height.
+const CLEAR: f32 = 0.2;
+/// The shortest hip height a rig is taken to have, and the farthest its leg may lean at rest
+/// (radians). A rig outside these is held to them, so every turn stays finite.
+const SHORTEST_LEG: f32 = 0.02;
+const MOST_TILT: f32 = 0.6;
 
 /// A stride: how far one full stride carries the body, and how the feet share it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,12 +50,38 @@ pub struct Stride {
 /// person strides), and a running foot is on the ground for less of each stride.
 pub fn stride(leg: f32, running: f32) -> Stride {
     let r = running.clamp(0.0, 1.0);
-    let cycle = (0.9 + 0.8 * r) * (leg / PERSON_LEG);
+    let cycle = (0.9 + 0.8 * r) * (leg.max(SHORTEST_LEG) / PERSON_LEG);
     let duty = 0.55 - 0.2 * r;
     // The stance foot covers exactly what the body covers while it is on the ground, so it does
     // not slide: duty * cycle = 2 * reach.
     let reach = 0.5 * duty * cycle;
     Stride { cycle, duty, reach }
+}
+
+/// Heights the body travels while the stride turns once, at `moving` (0 standing, 1 at walking pace
+/// or faster). Below walking pace the steps are shorter (`walk` sweeps the feet `moving` as far),
+/// so they come round sooner and a planted foot still keeps pace with the ground.
+pub fn travel(stride: Stride, moving: f32) -> f32 {
+    stride.cycle * moving.clamp(SHORTEST_STEP, 1.0)
+}
+
+/// How far ahead of the phase limb `i` of a body with `legs` legs is: a biped alternates, a
+/// quadruped trots in diagonal pairs (0 with 3, 1 with 2).
+pub fn limb_offset(i: usize, legs: usize) -> f32 {
+    if legs == MOST_LEGS {
+        [0.0, PI, PI, 0.0][i % MOST_LEGS]
+    } else if i.is_multiple_of(2) {
+        0.0
+    } else {
+        PI
+    }
+}
+
+/// How far forward a leg is at `phase`, from 1 (as it lands, foremost) to -1 (as it leaves the
+/// ground, rearmost): in step with `foot`, but turning smoothly. Arms swing against it.
+pub fn swing(phase: f32, duty: f32) -> f32 {
+    let p = phase.rem_euclid(2.0 * PI) / (2.0 * PI);
+    if p < duty { math::cos(PI * p / duty) } else { -math::cos(PI * (p - duty) / (1.0 - duty)) }
 }
 
 /// Where a foot is in its stride at `phase` (0 to 2 PI; the foot is planted for the first `duty`
@@ -59,9 +100,9 @@ pub fn foot(phase: f32, duty: f32, reach: f32, clear: f32) -> (f32, f32) {
 
 /// Two-bone leg inverse kinematics in the sagittal plane. `fwd` is the foot's forward offset from
 /// the hip (forward positive) and `down` how far below the hip it is; `thigh` and `shin` are the
-/// bone lengths. Returns the hip turn (about x, forward positive) and the knee turn (about x, relative
-/// to the thigh; negative bends the shin back). A foot out of reach is reached as far as the leg
-/// allows.
+/// bone lengths. Returns the hip turn (about x, forward positive, from straight down) and the knee
+/// turn (about x, relative to the thigh; negative bends the shin back). A foot out of reach is
+/// reached as far as the leg allows.
 pub fn leg_ik(fwd: f32, down: f32, thigh: f32, shin: f32) -> (f32, f32) {
     let d2 = fwd * fwd + down * down;
     let d = d2.sqrt().clamp(1e-5, (thigh + shin).max(1e-5));
@@ -82,4 +123,83 @@ pub fn leg_foot(hip: f32, knee: f32, thigh: f32, shin: f32) -> (f32, f32) {
     let a = hip + knee;
     let (sa, ca) = (math::sin(a), math::cos(a));
     (thigh * sh + shin * sa, thigh * ch + shin * ca)
+}
+
+/// One leg as it stands at rest, in the body's own heights. At rest it is straight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leg {
+    /// How high the hip stands above the ground.
+    pub hip: f32,
+    /// Hip to knee.
+    pub thigh: f32,
+    /// Knee to the ground.
+    pub shin: f32,
+    /// How far the leg leans forward from straight down at rest (radians).
+    pub tilt: f32,
+    /// Whether it bends at a knee.
+    pub knee: bool,
+}
+
+impl Leg {
+    /// The built-in person's legs.
+    pub const PERSON: Leg = Leg { hip: 0.91 / 1.7, thigh: 0.43 / 1.7, shin: 0.48 / 1.7, tilt: 0.0, knee: true };
+
+    /// A rig's leg from its hip and knee pivots (metres, feet at y = 0, facing -z) on a body
+    /// `height` metres tall. The knee says which way the straight leg leans and where it bends.
+    pub fn from_pivots(hip: [f32; 3], knee: Option<[f32; 3]>, height: f32) -> Leg {
+        let h = height.max(1e-4);
+        let up = (hip[1] / h).max(SHORTEST_LEG);
+        // From the hip to the knee: down, and forward (the body faces -z).
+        let (down, fwd) = knee.map_or((0.0, 0.0), |k| ((hip[1] - k[1]) / h, (hip[2] - k[2]) / h));
+        let to_knee = (down * down + fwd * fwd).sqrt();
+        let tilt = if to_knee > 1e-4 { math::atan2(fwd, down).clamp(-MOST_TILT, MOST_TILT) } else { 0.0 };
+        let length = up / math::cos(tilt);
+        let thigh = if knee.is_some() { to_knee.clamp(0.1 * length, 0.9 * length) } else { 0.5 * length };
+        Leg { hip: up, thigh, shin: length - thigh, tilt, knee: knee.is_some() }
+    }
+
+    /// The straight leg's length.
+    pub fn length(&self) -> f32 {
+        self.thigh + self.shin
+    }
+
+    /// Where the foot rests, forward of the hip.
+    pub fn rest(&self) -> f32 {
+        self.hip * math::sin(self.tilt) / math::cos(self.tilt)
+    }
+}
+
+/// What the legs do at one moment: each leg's hip and knee turns from rest (about x), and how far
+/// the body sinks to let them reach (heights, never above 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Walk {
+    pub hip: [f32; MOST_LEGS],
+    pub knee: [f32; MOST_LEGS],
+    pub dip: f32,
+}
+
+/// The first `MOST_LEGS` of `legs` at `phase` of `stride`, `moving` from 0 (standing, as at rest)
+/// to 1 (at walking pace or faster). The hip sinks only as far as the farthest-reaching leg needs,
+/// so every planted foot is on the ground. A leg without a knee swings stiff.
+pub fn walk(legs: &[Leg], phase: f32, stride: Stride, moving: f32) -> Walk {
+    let legs = &legs[..legs.len().min(MOST_LEGS)];
+    let m = moving.clamp(0.0, 1.0);
+    let mut out = Walk::default();
+    let mut feet = [(0.0_f32, 0.0_f32); MOST_LEGS];
+    for (i, leg) in legs.iter().enumerate() {
+        let (stepped, lift) = foot(phase + limb_offset(i, legs.len()), stride.duty, stride.reach * m, CLEAR * leg.hip * m);
+        // From where the foot rests when standing to under the hip as it walks.
+        let most = 0.95 * leg.length();
+        let fwd = (leg.rest() * (1.0 - m) + stepped).clamp(-most, most);
+        feet[i] = (fwd, lift);
+        out.dip = out.dip.min((leg.length() * leg.length() - fwd * fwd).max(0.0).sqrt() - leg.hip);
+    }
+    for (i, leg) in legs.iter().enumerate() {
+        let (fwd, lift) = feet[i];
+        let down = leg.hip + out.dip - lift;
+        let (hip, knee) = if leg.knee { leg_ik(fwd, down, leg.thigh, leg.shin) } else { (math::atan2(fwd, down), 0.0) };
+        out.hip[i] = hip - leg.tilt;
+        out.knee[i] = knee;
+    }
+    out
 }
