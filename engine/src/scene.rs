@@ -288,6 +288,9 @@ pub struct Applied {
     /// What it told whoever sits in its seats (`Command::Jolt`: the seat, an impulse in the world's
     /// frame): the world's to pass on (phase M).
     pub jolts: Vec<(u32, [f32; 3])>,
+    /// Inputs directed to declared physical parts (`Command::Drive`, phase N): the world's
+    /// rigid-body physics steps them.
+    pub drives: Vec<crate::PartInput>,
 }
 
 impl SceneWorld {
@@ -696,6 +699,11 @@ impl SceneWorld {
                     }
                 }
                 Command::Jolt(seat, dv) => applied.jolts.push((seat, dv)),
+                Command::Drive(inp) => {
+                    if !is_area_owner(owner) {
+                        applied.drives.push(inp.clamped());
+                    }
+                }
             }
         }
         applied

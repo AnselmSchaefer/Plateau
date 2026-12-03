@@ -126,6 +126,9 @@ pub enum Action {
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
     /// redone with that action.
     Settle,
+    /// Advances all awake parts-bearing rigid bodies (coasting, gliding, falling, sailing in wind)
+    /// for `steps` fixed substeps (`VEHICLE_DT`), deterministically within `VEHICLE_BUDGET` (phase N).
+    StepBodies { steps: u32 },
 }
 
 impl Action {
@@ -152,6 +155,7 @@ impl Action {
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
+            Action::StepBodies { .. } => "step_bodies",
         }
     }
 }
@@ -269,6 +273,7 @@ impl World {
                 Some(_) => Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() }),
                 None => Outcome::Unchanged("nothing to settle".into()),
             },
+            Action::StepBodies { steps } => self.step_bodies(&mut actor, *steps),
         };
         // Undone or redone, what was left unsettled is left as it is (it went with what was undone,
         // or is settled as it was when redone).
@@ -293,7 +298,7 @@ impl World {
         }
         // What it shook settles: what came apart, and what fell (undone with it).
         // A move, paddle stroke, or character swap settles only what it left or dropped.
-        let moving = matches!(action, Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave);
+        let moving = matches!(action, Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::StepBodies { .. });
         if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. }) && (!moving || self.pending.any()) {
             let settled = self.settle_support();
             if let Outcome::Done(summary) = &mut outcome
@@ -466,7 +471,7 @@ impl World {
         };
 
         // Whole-brush tool check and material economy (`WORLD_PLAN.md`, phase H).
-        let mut carve_yield = [0.0f32; 9];
+        let mut carve_yield = [0.0f32; Material::ALL.len()];
         let mut add_cost: Option<(Material, f32)> = None;
         let mut shrink_note: Option<String> = None;
         match edit.op {

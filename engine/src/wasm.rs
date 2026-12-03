@@ -9,7 +9,11 @@
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, MOST_MEMORY};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, MOST_MEMORY};
+use crate::parts::{
+    HullPart, JetPart, LegPart, MOST_PARTS, Medium, MotorPart, PaddlePart, Part, PartInput, PropellerPart, RotorPart, SailPart, WheelPart, WingPart,
+    check_parts,
+};
 use crate::{Affordances, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
@@ -102,10 +106,10 @@ impl Compiled {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        for host in [HOST_0_2, HOST_0_3, HOST] {
+        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST] {
             linker.func_wrap(host, "params", give_params)?;
         }
         let instance = linker.instantiate(&mut store, &self.module)?;
@@ -135,6 +139,10 @@ impl Compiled {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
         };
+        let parts = match (instance.get_typed_func(&mut store, "parts"), instance.get_typed_func(&mut store, "cabi_post_parts")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
         Ok(Wasm {
             realloc: instance.get_typed_func(&mut store, "cabi_realloc").context("the area's cabi_realloc")?,
             sample: instance.get_typed_func(&mut store, "sample").context("the area's sample")?,
@@ -148,6 +156,7 @@ impl Compiled {
             scatter,
             affordances,
             control,
+            parts,
             store,
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
@@ -216,6 +225,7 @@ pub struct Wasm {
     scatter: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     affordances: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
+    parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     fuel_per_sample: Option<u64>,
 }
 
@@ -562,6 +572,63 @@ impl Region for Wasm {
         post.call(&mut self.store, ret)?;
         Ok(out)
     }
+
+    fn parts(&mut self) -> Result<Vec<Part>> {
+        let Some((call, post)) = self.parts.clone() else {
+            return Ok(Vec::new());
+        };
+        self.fuel(|_| FUEL_TO_DESCRIBE)?;
+        let ret = call.call(&mut self.store, ())?;
+        let d = Bytes(self.memory.data(&self.store));
+        let (ptr, len) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
+        if len > MOST_PARTS {
+            return Err(format_err!("the element declares {len} parts, at most {MOST_PARTS}"));
+        }
+        let raw = d.slice(ptr, len, 36)?;
+        let mut out = Vec::with_capacity(len);
+        for b in raw.as_chunks::<36>().0 {
+            let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            let flag = |o: usize| -> Result<bool> {
+                match b[o] {
+                    0 => Ok(false),
+                    1 => Ok(true),
+                    n => Err(format_err!("part bool was {n}")),
+                }
+            };
+            let part = match b[0] {
+                0 => Part::Wheel(WheelPart {
+                    at: [f(4), f(8), f(12)],
+                    radius: f(16),
+                    driven: flag(20)?,
+                    steered: flag(21)?,
+                    braked: flag(22)?,
+                    max_steer: f(24),
+                }),
+                1 => Part::Hull(HullPart { at: [f(4), f(8), f(12)], volume: f(16), drag: f(20) }),
+                2 => Part::Paddle(PaddlePart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], area: f(28) }),
+                3 => {
+                    let medium = match b[32] {
+                        0 => Medium::Air,
+                        1 => Medium::Water,
+                        n => return Err(format_err!("propeller medium tag was {n}")),
+                    };
+                    Part::Propeller(PropellerPart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], radius: f(28), medium })
+                }
+                4 => Part::Wing(WingPart { at: [f(4), f(8), f(12)], normal: [f(16), f(20), f(24)], area: f(28), lift: f(32) }),
+                5 => Part::Rotor(RotorPart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], radius: f(28) }),
+                6 => Part::Sail(SailPart { at: [f(4), f(8), f(12)], normal: [f(16), f(20), f(24)], area: f(28) }),
+                7 => Part::Leg(LegPart { at: [f(4), f(8), f(12)], length: f(16), force: f(20) }),
+                8 => Part::Jet(JetPart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], thrust: f(28) }),
+                9 => Part::Motor(MotorPart { power: f(4), drives: u(8) }),
+                tag => return Err(format_err!("unknown part tag {tag}")),
+            };
+            out.push(part);
+        }
+        check_parts(&out)?;
+        post.call(&mut self.store, ret)?;
+        Ok(out)
+    }
 }
 
 /// A `mesh-data` at `base`: its vertices (28 bytes each) and indices, every one checked.
@@ -738,6 +805,15 @@ fn read_commands(d: Bytes<'_>, ret: u32) -> Result<Vec<Command>> {
                     dv = dv.map(|v| v * MAX_IMPULSE / mag);
                 }
                 Command::Jolt(seat, dv)
+            }
+            8 => {
+                let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                let part = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                let (effort, steer, brake) = (f(8), f(12), f(16));
+                if !effort.is_finite() || !steer.is_finite() || !brake.is_finite() {
+                    return Err(format_err!("drive had a non-finite value"));
+                }
+                Command::Drive(PartInput { part, effort, steer, brake }.clamped())
             }
             tag => return Err(format_err!("unknown command tag {tag}")),
         };

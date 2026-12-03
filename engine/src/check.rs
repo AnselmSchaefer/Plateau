@@ -11,9 +11,11 @@ pub const MOST_BYTES: usize = 4 << 20;
 pub const MOST_PAGES: u64 = 1024;
 pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 
-/// Where an area's imports come from: the world's `host`, as the interface is now (0.4.0 added
-/// `affordances` and `control`, exports, and the `propel` and `jolt` commands: its host is 0.2.0's).
-pub const HOST: &str = "plateau:region/host@0.4.0";
+/// Where an area's imports come from: the world's `host`, as the interface is now (0.5.0 added
+/// `parts`, `drive`, `cloud`, `mist`; 0.4.0 added `affordances`, `control`, `propel`, `jolt`).
+pub const HOST: &str = "plateau:region/host@0.5.0";
+/// The host of the interface that added `affordances` and `control`: modules built for it keep working.
+pub const HOST_0_4: &str = "plateau:region/host@0.4.0";
 /// The host of the interface that added `scatter`: modules built for it keep working (they offer
 /// nothing to sit on or work).
 pub const HOST_0_3: &str = "plateau:region/host@0.3.0";
@@ -28,10 +30,11 @@ type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 /// What an area may import, from each version of the host, and must export, as the canonical ABI
 /// flattens the world's functions: their parameters and results. `params` returns a list, so it
 /// is given where to write it (a pointer and a length) and returns nothing.
-const IMPORTS: [(&str, &[Signature]); 4] = [
+const IMPORTS: [(&str, &[Signature]); 5] = [
     (HOST_0_1, &[("seed", &[], &[I64])]),
     (HOST_0_2, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST_0_3, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
+    (HOST_0_4, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
 ];
 const EXPORTS: [Signature; 5] = [
@@ -42,7 +45,9 @@ const EXPORTS: [Signature; 5] = [
     ("cabi_realloc", &[I32, I32, I32, I32], &[I32]),
 ];
 /// Optional exports accepted when present (for backward compatibility with earlier modules).
-const OPTIONAL_EXPORTS: [Signature; 13] = [
+const OPTIONAL_EXPORTS: [Signature; 15] = [
+    ("parts", &[], &[I32]),
+    ("cabi_post_parts", &[I32], &[]),
     ("affordances", &[], &[I32]),
     ("cabi_post_affordances", &[I32], &[]),
     ("control", &[I32], &[I32]),
@@ -167,7 +172,7 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
 /// it can make itself for any site like the one it was made for, or only that one.
 pub fn reads_params(module: &[u8]) -> bool {
     Parser::new(0).parse_all(module).flatten().any(|payload| match payload {
-        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_3 || i.module == HOST_0_2) && i.name == "params"),
+        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_4 || i.module == HOST_0_3 || i.module == HOST_0_2) && i.name == "params"),
         _ => false,
     })
 }

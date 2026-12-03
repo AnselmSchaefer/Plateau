@@ -245,11 +245,11 @@ fn within_band(rest: &Instance, ask: &Instance, span: f32) -> bool {
     across <= BAND_ACROSS * span && d[1].abs() <= BAND_UP * span && turn <= BAND_TURN && ask.scale == rest.scale && ask.mesh == rest.mesh
 }
 
-/// What gives way to a solid moving through it, rather than stopping it: water, and leaves (a lily
-/// pad the raft glides over, a hedge's outer leaves), which bend aside. A body still stands on
-/// them, as the tiny stands on a lily pad.
+/// What gives way to a solid moving through it, rather than stopping it: water, cloud, mist, and
+/// leaves (a lily pad the raft glides over, a hedge's outer leaves), which bend aside. A body still
+/// stands on leaves and tiny on water; cloud and mist are passable air-like media (phase N).
 pub fn gives_way(m: crate::Material) -> bool {
-    matches!(m, crate::Material::Water | crate::Material::Leaf)
+    matches!(m, crate::Material::Water | crate::Material::Leaf | crate::Material::Cloud | crate::Material::Mist)
 }
 
 fn nlerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
@@ -374,7 +374,19 @@ impl World {
         let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
         let mut out = Vec::new();
         crate::compose::Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
-        Some(out.iter().map(|a| if gives_way(a.material) { a.distance.abs().min(wet) } else { a.distance }).collect())
+        Some(
+            out.iter()
+                .map(|a| {
+                    if a.material.is_vapor() {
+                        wet
+                    } else if gives_way(a.material) {
+                        a.distance.abs().min(wet)
+                    } else {
+                        a.distance
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// `solid_distances`, a point in an area's water clear by at most `wet`.

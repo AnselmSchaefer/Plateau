@@ -1573,6 +1573,53 @@ sinks or floats as its body would; a boat rows but cannot drive; a plane (wings,
 through a cloud and not through rock; an amphibious car made of wheels, a hull and a propeller does
 both with no rule written for it; every run replays bit for bit.
 
+*Done 2026-12-03:*
+
+- **Interface & SDK** (`plateau:region@0.5.0`, `sdk/wit/region.wit`, `sdk/src/lib.rs`, `engine/src/check.rs`,
+  `engine/src/wasm.rs`, backward-compatible with `0.1.0..0.4.0`): added non-solid vapor materials
+  `Material::Cloud` and `Material::Mist`, `enum medium { air, water }`, all ten physical part
+  declarations (`wheel`, `hull`, `paddle`, `propeller`, `wing`, `rotor`, `sail`, `leg`, `jet`,
+  `motor`) via optional export `parts() -> list<part>`, and `Command::Drive(PartInput)` (part
+  index, effort, steer, brake) inside the existing 56-byte `Command` slot. Validated on load
+  (`parts::check_parts`: at most 32 parts, all numbers finite and bounded, motor `drives` bitmask
+  and references valid); `make/ELEMENT_GUIDE.md` updated.
+- **Media & material properties** (`engine/src/physics.rs`, `engine/src/lib.rs`, `engine/src/live/moves.rs`,
+  `engine/src/live/relations.rs`): `Material::is_solid()` / `Material::is_vapor()`, `AIR_DENSITY`,
+  per-material `MaterialProps { solid, grip, drag }` for all 11 materials, `compute_buoyancy_with_hull`
+  using declared `Hull` displacement volume, and vapor passability across `gives_way`,
+  `dry_terrain_distances`, `entry_distances`, and `terrain_distances` so placed `Material::Cloud`
+  and `Material::Mist` SDF volumes never block solids, falls, or contacts while still reporting
+  their material to `sample()` and aerodynamic/probe queries.
+- **Deterministic rigid-body & part physics** (`engine/src/parts.rs`, `engine/src/live/vehicles.rs`,
+  `engine/src/live/action.rs`, `engine/src/live/seats.rs`): pure software-math `compute_part_forces`
+  (zero platform libm calls, verified by `the_engine_does_its_own_transcendental_maths`) enforcing
+  each part's medium (wheels push/steer/brake only on solid ground scaled by `MaterialProps::grip`
+  and `RuleBook::physics.grip`; paddles/water propellers push only in water; air propellers, wings,
+  and rotors lift/thrust only in air/vapor and honor `allow_flight`; sails push from `wind`; legs
+  step on ground; jets thrust in any medium; motors divide power across driven parts currently in
+  their working medium). Fixed-rate `VEHICLE_DT = 1/60 s` sub-stepping budgeted per action
+  (`VEHICLE_BUDGET`), colliding exclusively through `World::move_solid` (with riders/sitters
+  carried along), `Footing::Dynamic`, `Action::StepBodies { steps }` for coasting/wind/airborne
+  bodies, and `RigidBody` persistence (`body` lines in `plateau-world 2`). Elements declaring
+  `parts()` are driven exclusively through `step_vehicle` (ignoring `Propel`).
+- **Rule book strengths** (`engine/src/rules.rs`, `engine/src/edit.rs`): `PhysicsRules { gravity,
+  wind, grip, allow_flight }` saved and round-tripped via `phys` records in `plateau-world 2`.
+- **Elements & viewer**: converted `elements/boat` (`Hull` + 2 `Paddle`s via `Command::Drive`, no
+  `Propel`), added `elements/car` (4 `Wheel`s + `Motor`, stone-heavy sinking or wood-light floating
+  by param), `elements/plane` (`Motor` + air `Propeller` + main/elevator/rudder `Wing`s + passive
+  landing `Wheel`s), `elements/amphibian` (4 `Wheel`s + `Hull` + water `Propeller` + 1 `Motor`
+  driving both with zero vehicle-specific code), `elements/cloud` (volumetric SDF `Material::Cloud`),
+  and `elements/sailboat` (`Hull` + `Sail` + rudder `Paddle`). Updated `play` (`play/src/surface.rs`,
+  `play/src/main.rs`) for `Cloud`/`Mist` rendering, 3-axis controls (`Q`/`E`, `Up`/`Down`), brake
+  (`Shift`), and `Action::StepBodies` stepping.
+- **Laws & tests** (`engine/src/laws.rs`, `engine/tests/parts.rs`): added `laws::parts_valid` and
+  `laws::vehicles_clear` into `laws::world_graph`. Six integration tests verify: car drives on lawn,
+  steers, brakes, stops at walls, cannot fly, and sinks/floats by body density; boat rows on water
+  and cannot drive on dry land; plane takes off, flies through a placed `Material::Cloud` volume,
+  and stops at `Material::Stone`; amphibious car drives on land and propels on water via one motor;
+  `PhysicsRules` enforces `allow_flight = false`, wind-driven sailing, grip, and save round-trips;
+  and a multi-vehicle session replays bit for bit.
+
 ### O. Relations players define (one week)
 
 The graph's kinds (`graph::Kind`) are closed today, each answering fixed questions in code (does it

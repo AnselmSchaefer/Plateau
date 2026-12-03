@@ -42,8 +42,8 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Affordances, Answer, Borders, Command, Control, Description, Edge, ElementBounds, Inputs, Instance, Light, Material, MeshData, Place, PlayerState, Point, Scatter,
-    Scene, Seat, Size, Vertex,
+    Affordances, Answer, Borders, Command, Control, Description, Edge, ElementBounds, HullPart, Inputs, Instance, JetPart, LegPart, Light, Material, Medium, MeshData,
+    MotorPart, PaddlePart, Part, PartInput, Place, PlayerState, Point, PropellerPart, RotorPart, SailPart, Scatter, Scene, Seat, Size, Vertex, WheelPart, WingPart,
 };
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
@@ -92,8 +92,14 @@ pub trait Area: 'static {
         Affordances { seats: Vec::new(), controls: Vec::new() }
     }
     /// One of its controls worked by a character, each step (`plateau:region@0.4.0`): what it does
-    /// about it. `Command::Propel` moves the whole of it, `Command::Jolt` tells who sits in a seat.
+    /// about it. `Command::Drive` drives its parts (0.5.0); `Command::Propel` moves the whole of it;
+    /// `Command::Jolt` tells who sits in a seat.
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
+        Vec::new()
+    }
+    /// Physical parts the element is made of (`plateau:region@0.5.0`, WORLD_PLAN.md phase N):
+    /// wheels, hulls, paddles, propellers, wings, rotors, sails, legs, jets, motors. Asked once.
+    fn parts(&self) -> Vec<Part> {
         Vec::new()
     }
 }
@@ -174,6 +180,76 @@ pub trait Element: 'static {
     /// One of its controls worked, each step it is worked (`Area::control`).
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
         Vec::new()
+    }
+    /// Physical parts the element is made of (`Area::parts`, WORLD_PLAN.md phase N). Asked once.
+    fn parts(&self) -> Vec<Part> {
+        Vec::new()
+    }
+}
+
+impl Part {
+    /// A wheel at `at` of radius `radius`: driven by a motor, steered, braked, with `max_steer` rad.
+    pub fn wheel(at: Point, radius: f32, driven: bool, steered: bool, braked: bool, max_steer: f32) -> Part {
+        Part::Wheel(WheelPart { at, radius, driven, steered, braked, max_steer })
+    }
+
+    /// A buoyant hull cavity centered at `at`, displacing `volume` m³ with drag factor `drag`.
+    pub fn hull(at: Point, volume: f32, drag: f32) -> Part {
+        Part::Hull(HullPart { at, volume, drag })
+    }
+
+    /// An oar or paddle blade at `at`, pushing along `dir` when submerged in water, area `area` m².
+    pub fn paddle(at: Point, dir: Point, area: f32) -> Part {
+        Part::Paddle(PaddlePart { at, dir, area })
+    }
+
+    /// A propeller at `at`, pushing along `dir` in `medium` (Air or Water), radius `radius` m.
+    pub fn propeller(at: Point, dir: Point, radius: f32, medium: Medium) -> Part {
+        Part::Propeller(PropellerPart { at, dir, radius, medium })
+    }
+
+    /// A wing or aerodynamic surface at `at`, lifting along `normal` in air, area `area` m², lift efficiency `lift`.
+    pub fn wing(at: Point, normal: Point, area: f32, lift: f32) -> Part {
+        Part::Wing(WingPart { at, normal, area, lift })
+    }
+
+    /// A lifting rotor at `at`, pushing along `dir` in air, radius `radius` m.
+    pub fn rotor(at: Point, dir: Point, radius: f32) -> Part {
+        Part::Rotor(RotorPart { at, dir, radius })
+    }
+
+    /// A wind sail at `at`, neutral normal `normal`, area `area` m².
+    pub fn sail(at: Point, normal: Point, area: f32) -> Part {
+        Part::Sail(SailPart { at, normal, area })
+    }
+
+    /// A mechanical leg at `at`, reach `length` m, max ground force `force` N.
+    pub fn leg(at: Point, length: f32, force: f32) -> Part {
+        Part::Leg(LegPart { at, length, force })
+    }
+
+    /// A jet thruster at `at`, pushing along `dir` in air, max thrust `thrust` N.
+    pub fn jet(at: Point, dir: Point, thrust: f32) -> Part {
+        Part::Jet(JetPart { at, dir, thrust })
+    }
+
+    /// A motor supplying `power` W to parts in bitmask `drives` (`0` = all driven wheels, propellers, rotors).
+    pub fn motor(power: f32, drives: u32) -> Part {
+        Part::Motor(MotorPart { power, drives })
+    }
+}
+
+impl PartInput {
+    pub fn new(part: u32, effort: f32, steer: f32, brake: f32) -> PartInput {
+        PartInput { part, effort, steer, brake }
+    }
+
+    pub fn effort(part: u32, effort: f32) -> PartInput {
+        PartInput { part, effort, steer: 0.0, brake: 0.0 }
+    }
+
+    pub fn wheel(part: u32, steer: f32, brake: f32) -> PartInput {
+        PartInput { part, effort: 0.0, steer, brake }
     }
 }
 
@@ -284,6 +360,9 @@ macro_rules! element {
             fn control(&mut self, inputs: &$crate::Inputs, player: &$crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
                 <$ty as $crate::Element>::control(&mut self.0, inputs, player)
             }
+            fn parts(&self) -> ::std::vec::Vec<$crate::Part> {
+                <$ty as $crate::Element>::parts(&self.0)
+            }
         }
 
         $crate::area!(__PlateauElementArea);
@@ -367,6 +446,10 @@ macro_rules! area {
                 fn control(inputs: $crate::Inputs, player: $crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
                     with_mut(|a| $crate::Area::control(a, &inputs, &player))
                 }
+
+                fn parts() -> ::std::vec::Vec<$crate::Part> {
+                    with(|a| $crate::Area::parts(a))
+                }
             }
 
             $crate::__export_region_impl!(Exports with_types_in $crate::bindings);
@@ -425,6 +508,9 @@ pub mod native {
         fn control(&mut self, _inputs: &crate::Inputs, _player: &PlayerState) -> Vec<Command> {
             Vec::new()
         }
+        fn parts(&self) -> Vec<crate::Part> {
+            Vec::new()
+        }
     }
 
     impl<T: Area> Played for T {
@@ -454,6 +540,9 @@ pub mod native {
         }
         fn control(&mut self, inputs: &crate::Inputs, player: &PlayerState) -> Vec<Command> {
             Area::control(self, inputs, player)
+        }
+        fn parts(&self) -> Vec<crate::Part> {
+            Area::parts(self)
         }
     }
 }

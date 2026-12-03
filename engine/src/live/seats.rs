@@ -20,7 +20,7 @@ use super::moves::{Mover, Pose};
 use super::World;
 use crate::body::{Body, Seat};
 use crate::graph::{Data, Kind, Node, Relation};
-use crate::physics::{BuoyancyState, compute_buoyancy, step_floating_move};
+use crate::physics::{BuoyancyState, compute_buoyancy_with_hull, step_floating_move_with_hull};
 use crate::{ControlOffer, Inputs, PlayerState, SeatOffer, math};
 
 /// A seat as it is in the world: its offer held to the element's size, its top, which way the one
@@ -249,7 +249,7 @@ impl World {
         let load = mass + self.carried_pack_kg(actor.id) + self.aboard_kg(id, None);
         if self.floating.contains_key(&id)
             && let Some(phys) = self.runtime.physics_of(id)
-            && let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy(&phys, pl.transform(), &mut self.region, load)
+            && let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy_with_hull(&phys, pl.transform(), &mut self.region, load, self.runtime.hull_volume_of(id))
         {
             return Outcome::Denied(format!("{name} would sink under you"));
         }
@@ -265,7 +265,7 @@ impl World {
 
     /// What sits in `id`, in kg: each sitter as their character weighs, or a person (the world does
     /// not keep others' bodies); `actor` (a player and their height) as they are.
-    fn aboard_kg(&self, id: u32, actor: Option<(&str, f32)>) -> f32 {
+    pub(super) fn aboard_kg(&self, id: u32, actor: Option<(&str, f32)>) -> f32 {
         let sitters: Vec<String> = self
             .graph
             .relations()
@@ -389,7 +389,13 @@ impl World {
         self.dirty = true;
         let mut summary = self.summary("");
         summary.said = applied.said.clone();
-        if let Some((forward, turn)) = applied.propel
+        if self.runtime.has_parts(id) {
+            // Phase N: elements with declared `parts()` move strictly via their parts' rigid-body
+            // physics (`Command::Drive`), never by scripted `Propel`.
+            let steps = ((dt / crate::VEHICLE_DT).round() as u32).clamp(1, crate::MAX_VEHICLE_STEPS);
+            let (moved, _forces) = self.step_vehicle(actor, id, &applied.drives, steps);
+            summary.moved = moved;
+        } else if let Some((forward, turn)) = applied.propel
             && (forward.abs() > 1e-5 || turn.abs() > 1e-5)
         {
             summary.moved = self.propel(actor, id, forward, turn, dt);
@@ -474,7 +480,8 @@ impl World {
             && let Some(phys) = self.runtime.physics_of(id)
         {
             let load = self.aboard_kg(id, Some((actor.id, actor.body.size)));
-            let (new_tf, buoy) = match step_floating_move(&phys, tf, speed, turn, dt, &mut self.region, load, 0.0) {
+            let hull_vol = self.runtime.hull_volume_of(id);
+            let (new_tf, buoy) = match step_floating_move_with_hull(&phys, tf, speed, turn, dt, &mut self.region, load, 0.0, hull_vol) {
                 Ok(s) => s,
                 Err(_) => return Vec::new(),
             };

@@ -36,6 +36,7 @@ mod near;
 mod objects;
 mod refit;
 pub mod relations;
+mod vehicles;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -55,7 +56,7 @@ use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldS
 use crate::MeshSdf;
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
-use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy, player_mass_kg};
+use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy_with_hull, player_mass_kg};
 use crate::rules::RuleBook;
 use crate::scene::{Combined, SceneWorld};
 use crate::water::{WaterLog, bounds_affect_chunk};
@@ -280,6 +281,10 @@ pub struct World {
     pub characters: BTreeMap<String, ActiveCharacter>,
     /// Compiled cache & hash checker for `plateau:character@0.2.0` `.wasm` modules.
     pub char_catalog: CharacterCatalog,
+    /// Dynamic rigid-body state for placed elements declaring `parts()` (`WORLD_PLAN.md`, phase N).
+    pub bodies: BTreeMap<u32, crate::RigidBody>,
+    /// Latest per-part control inputs for elements declaring `parts()`.
+    part_inputs: BTreeMap<u32, Vec<crate::PartInput>>,
 }
 
 impl World {
@@ -382,6 +387,8 @@ impl World {
             unsolid: BTreeMap::new(),
             characters,
             char_catalog,
+            bodies: save.bodies.iter().copied().collect(),
+            part_inputs: BTreeMap::new(),
         };
         world.note_area_objects();
         world.restore_objects(&save.objects.iter().map(|o| (o.owner, o.id, moves::Pose { pos: o.pos, rot: o.rot, scale: o.scale })).collect::<Vec<_>>());
@@ -414,6 +421,7 @@ impl World {
         save.inventories = self.inventories.iter().filter(|(_, inv)| !inv.is_empty()).map(|(k, v)| (k.clone(), *v)).collect();
         save.objects = self.moved_objects().into_iter().map(|(owner, id, p)| crate::edit::SavedObject { owner, id, pos: p.pos, rot: p.rot, scale: p.scale }).collect();
         save.characters = self.characters.iter().map(|(player, c)| c.saved(player)).collect();
+        save.bodies = self.bodies.iter().filter(|(_, b)| !b.is_at_rest()).map(|(&id, &b)| (id, b)).collect();
         save
     }
 
@@ -440,6 +448,8 @@ impl World {
         self.floating.clear();
         self.shown.clear();
         self.piloting = None;
+        self.bodies = saved.bodies.iter().copied().collect();
+        self.part_inputs.clear();
         self.modules = saved.modules.clone();
         self.catalog.expect_hashes(&saved.modules, self.module_check);
         self.char_catalog.expect_hashes(&saved.modules, self.module_check);
@@ -985,6 +995,8 @@ impl World {
         self.falling.retain(|f| f.id != id);
         self.floating.remove(&id);
         self.shown.remove(&id);
+        self.bodies.remove(&id);
+        self.part_inputs.remove(&id);
         if self.piloting == Some(id) {
             self.piloting = None;
         }
@@ -1123,6 +1135,8 @@ impl World {
         self.unseat_from(id);
         self.floating.remove(&id);
         self.shown.remove(&id);
+        self.bodies.remove(&id);
+        self.part_inputs.remove(&id);
         if self.piloting == Some(id) {
             self.piloting = None;
         }
@@ -1236,14 +1250,19 @@ impl World {
         }
         let old_tf = pl.transform();
         let world_rev = self.world_rev();
-        let mut buoy = compute_buoyancy(&phys, old_tf, &mut self.region, extra_load_kg).ok()?;
+        let hull_vol = self.runtime.hull_volume_of(id);
+        let mut buoy = compute_buoyancy_with_hull(&phys, old_tf, &mut self.region, extra_load_kg, hull_vol).ok()?;
         // Water knows only the terrain: what rests on another element (a bridge over a channel, a
         // pier) is held up by it, and does not sink or float down through it. (Lifted off it by
         // water rising, it floats.)
         // Nor is it let down through what is above the water (a log let fall over the raft).
         if let BuoyancyState::Floating { target_y, water_y, .. } | BuoyancyState::Sinking { target_y, water_y, .. } = buoy
-            && target_y < old_tf.pos[1]
-            && (self.contacts_at(id, old_tf).iter().any(|n| matches!(n, Node::Element(_) | Node::Object(..))) || {
+            && target_y < old_tf.pos[1] - 1e-3
+            && (self.contacts_at(id, old_tf).iter().any(|n| match n {
+                Node::Element(other) => !self.graph.contains(&Relation::rests_on(*other, Node::Element(id))),
+                Node::Object(..) => true,
+                _ => false,
+            }) || {
                 let lowest = old_tf.pos[1] + phys.rotated_y_extents(old_tf.rot, old_tf.scale).0;
                 lowest > water_y && self.blocked_going_to(id, old_tf.pos[1] - (lowest - water_y))
             })
@@ -1324,7 +1343,7 @@ impl World {
             let load = if standing == Some(id) { rider_kg } else { 0.0 };
             let buoy = match self.floating.get(&id).copied() {
                 Some(c) if c.world_rev == world_rev && (c.rider_kg - load).abs() <= 1e-2 => Some(c.state),
-                _ => compute_buoyancy(&phys, rest, &mut self.region, load).ok(),
+                _ => compute_buoyancy_with_hull(&phys, rest, &mut self.region, load, self.runtime.hull_volume_of(id)).ok(),
             };
             let Some(buoy) = buoy else { continue };
             let (desired, rate) = match buoy {

@@ -79,6 +79,8 @@ pub fn colour(m: Material) -> [f32; 3] {
         Material::Leaf => [0.10, 0.35, 0.08],
         Material::Moss => [0.20, 0.38, 0.05],
         Material::Water => [0.04, 0.12, 0.22],
+        Material::Cloud => [0.92, 0.94, 0.97],
+        Material::Mist => [0.76, 0.82, 0.88],
     }
 }
 

@@ -31,6 +31,7 @@ pub mod live;
 pub mod math;
 pub mod mesh_sdf;
 pub mod modules;
+pub mod parts;
 pub mod physics;
 pub mod picture;
 pub mod reach;
@@ -57,11 +58,15 @@ pub use edit::{Edit, EditLog, Edited, Op, SavedCharacter, SavedTile, Shape, Worl
 pub use fit::{CavityFit, RimFit, SiteRegion, cavity_fit, fit_check, fit_transform, ground_fit};
 pub use mesh_sdf::MeshSdf;
 pub use modules::{ModuleCheck, ModuleRead, SavedModule};
+pub use parts::{
+    HullPart, JetPart, LegPart, MAX_ANG_SPEED, MAX_SPEED, MAX_VEHICLE_STEPS, MOST_PARTS, Medium, MotorPart, PaddlePart, Part, PartInput, PartProbe,
+    PropellerPart, RigidBody, RotorPart, SailPart, StepForces, VEHICLE_BUDGET, VEHICLE_DT, WheelPart, WingPart, check_parts, compute_part_forces,
+};
 pub use physics::{
-    BrushCheck, BuoyancyState, Inventory, MaterialProps, Tool, WATER_DENSITY, WorldMode, check_carve_brush, compute_buoyancy,
+    AIR_DENSITY, BrushCheck, BuoyancyState, Inventory, MaterialProps, Tool, WATER_DENSITY, WorldMode, check_carve_brush, compute_buoyancy,
     effective_displacement_m3, estimate_add_mass_kg, material_props, player_mass_kg, step_floating_move, verify_edit_tool,
 };
-pub use rules::{Action, AreaPolicy, CutCarryPolicy, Denial, LOCAL_PLAYER, Plot, Role, RolePolicy, RuleBook};
+pub use rules::{Action, AreaPolicy, CutCarryPolicy, Denial, LOCAL_PLAYER, PhysicsRules, Plot, Role, RolePolicy, RuleBook};
 pub use site::{Cavity, SiteContext, SiteProbe};
 pub use wasm::{Compiled, Limits, Wasm};
 pub use water::{WaterBasin, WaterBody, WaterLog};
@@ -104,6 +109,10 @@ pub trait Region {
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Result<Vec<Command>> {
         Ok(Vec::new())
     }
+    /// Physical parts the element is made of (`plateau:region@0.5.0`, phase N): asked once.
+    fn parts(&mut self) -> Result<Vec<Part>> {
+        Ok(Vec::new())
+    }
 }
 
 impl<R: Region + ?Sized> Region for &mut R {
@@ -141,6 +150,10 @@ impl<R: Region + ?Sized> Region for &mut R {
 
     fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
         (**self).control(inputs, player)
+    }
+
+    fn parts(&mut self) -> Result<Vec<Part>> {
+        (**self).parts()
     }
 }
 
@@ -180,6 +193,10 @@ impl<R: Region + ?Sized> Region for Box<R> {
     fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
         (**self).control(inputs, player)
     }
+
+    fn parts(&mut self) -> Result<Vec<Part>> {
+        (**self).parts()
+    }
 }
 
 /// How wide an area is, along x and along z, in metres (the world's `region.wit`).
@@ -210,10 +227,12 @@ pub enum Material {
     Leaf,
     Moss,
     Water,
+    Cloud,
+    Mist,
 }
 
 impl Material {
-    pub const ALL: [Material; 9] = [
+    pub const ALL: [Material; 11] = [
         Material::Soil,
         Material::Grass,
         Material::Sand,
@@ -223,6 +242,8 @@ impl Material {
         Material::Leaf,
         Material::Moss,
         Material::Water,
+        Material::Cloud,
+        Material::Mist,
     ];
 
     pub fn from_number(n: u8) -> Option<Material> {
@@ -230,7 +251,17 @@ impl Material {
     }
 
     pub fn name(self) -> &'static str {
-        ["soil", "grass", "sand", "mud", "stone", "wood", "leaf", "moss", "water"][self as usize]
+        ["soil", "grass", "sand", "mud", "stone", "wood", "leaf", "moss", "water", "cloud", "mist"][self as usize]
+    }
+
+    /// Whether this material is a solid surface (false for fluid/gas media: water, cloud, mist).
+    pub const fn is_solid(self) -> bool {
+        !matches!(self, Material::Water | Material::Cloud | Material::Mist)
+    }
+
+    /// Whether this material is a non-solid atmospheric volume (cloud or mist).
+    pub const fn is_vapor(self) -> bool {
+        matches!(self, Material::Cloud | Material::Mist)
     }
 }
 
@@ -433,6 +464,9 @@ pub enum Command {
     /// Whoever sits in seat `0` told what befalls them: an impulse (m/s, the element's frame),
     /// clamped to `MAX_IMPULSE`. Since 0.4.0.
     Jolt(u32, [f32; 3]),
+    /// Input to one declared physical part (`parts()`), clamped to `-1..1` (`brake` `0..1`).
+    /// Since 0.5.0.
+    Drive(PartInput),
 }
 
 /// A place a character may sit on an element (`plateau:region@0.4.0`, phase M), in its own frame.

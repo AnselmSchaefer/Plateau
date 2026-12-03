@@ -1436,6 +1436,8 @@ pub struct WorldSave {
     pub objects: Vec<SavedObject>,
     /// Active player-made characters (`character` records in `plateau-world 2`).
     pub characters: Vec<SavedCharacter>,
+    /// Active rigid-body vehicle velocities (`body` records in `plateau-world 2`; phase N).
+    pub bodies: Vec<(u32, crate::parts::RigidBody)>,
 }
 
 impl WorldSave {
@@ -1456,6 +1458,7 @@ impl WorldSave {
             inventories: BTreeMap::new(),
             objects: Vec::new(),
             characters: Vec::new(),
+            bodies: Vec::new(),
         }
     }
 
@@ -1476,6 +1479,7 @@ impl WorldSave {
             inventories: BTreeMap::new(),
             objects: Vec::new(),
             characters: Vec::new(),
+            bodies: Vec::new(),
         }
     }
 
@@ -1563,6 +1567,12 @@ impl WorldSave {
             }
             s.push('\n');
         }
+        for &(id, body) in &self.bodies {
+            if !body.is_at_rest() {
+                s.push_str(&body.format_record(id));
+                s.push('\n');
+            }
+        }
         s
     }
 
@@ -1584,6 +1594,7 @@ impl WorldSave {
         let mut inventories: BTreeMap<String, Inventory> = BTreeMap::new();
         let mut objects: Vec<SavedObject> = Vec::new();
         let mut characters: Vec<SavedCharacter> = Vec::new();
+        let mut bodies: Vec<(u32, crate::parts::RigidBody)> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1630,6 +1641,12 @@ impl WorldSave {
                 }
                 let (tile, caps) = crate::character::CapabilityCaps::parse_record(line, line_no + 1)?;
                 rules.set_caps(tile, caps);
+            } else if line.starts_with("phys ") {
+                if version == Some(1) {
+                    bail!("line {}: `phys` records need `plateau-world 2`", line_no + 1);
+                }
+                let (tile, phys) = crate::rules::PhysicsRules::parse_line(line, line_no + 1)?;
+                rules.set_physics(tile, phys);
             } else if line.starts_with("plot ") {
                 rules.set_plot(RuleBook::parse_plot_line(line, line_no + 1)?);
             } else if line.starts_with("water ") {
@@ -1712,6 +1729,15 @@ impl WorldSave {
                     bail!("line {}: character for @{} recorded twice", line_no + 1, c.player);
                 }
                 characters.push(c);
+            } else if line.starts_with("body ") {
+                if version == Some(1) {
+                    bail!("line {}: `body` records need `plateau-world 2`", line_no + 1);
+                }
+                let (id, b) = crate::parts::RigidBody::parse_record(line, line_no + 1)?;
+                if bodies.iter().any(|&(x, _)| x == id) {
+                    bail!("line {}: body for element {id} recorded twice", line_no + 1);
+                }
+                bodies.push((id, b));
             } else {
                 bail!("line {}: unknown record `{line}`", line_no + 1);
             }
@@ -1723,7 +1749,7 @@ impl WorldSave {
         }
         modules.sort();
         crate::graph::Graph::from_relations(relations.iter().cloned())?;
-        Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, relations, inventories, objects, characters })
+        Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, relations, inventories, objects, characters, bodies })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

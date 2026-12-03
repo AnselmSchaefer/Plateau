@@ -56,6 +56,12 @@ fn from_sdk_cmds(cmds: Vec<plateau_sdk::Command>) -> Vec<Command> {
             plateau_sdk::Command::Say(s) => Command::Say(s),
             plateau_sdk::Command::Propel((f, t)) => Command::Propel(f, t),
             plateau_sdk::Command::Jolt((k, p)) => Command::Jolt(k, [p.x, p.y, p.z]),
+            plateau_sdk::Command::Drive(d) => Command::Drive(plateau_engine::PartInput {
+                part: d.part,
+                effort: d.effort,
+                steer: d.steer,
+                brake: d.brake,
+            }),
         })
         .collect()
 }

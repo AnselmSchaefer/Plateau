@@ -154,6 +154,23 @@ fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
 At most 8 seats and 8 controls; every number finite and in range; a control's seat one you offer.
 A piece cut from an element offers nothing (half a bench is no bench).
 
+## Physical parts (`parts()`, `plateau:region@0.5.0`)
+
+Vehicles and contraptions that move themselves do so through declared **physical parts** (`fn parts(&self) -> Vec<Part>`), never by scripted `Propel`: each part works strictly in its medium and the engine computes all forces, torques, buoyancy, drag, and collisions deterministically. At most 32 parts per element:
+
+- `Part::wheel(at, radius, driven, steered, braked, max_steer)`: pushes only where its bottom touches solid ground, capped by material grip (`Grass`, `Stone`, `Mud`, etc.); `driven` wheels draw power from a `Motor`.
+- `Part::hull(at, volume, drag)`: buoyant hull cavity; displaces water up to its volume (bounded by the element's box). Without a hull, solid volume alone floats or sinks the element by its material density.
+- `Part::paddle(at, dir, area)`: oar/paddle blade; pushes only when submerged/dipping in `Material::Water`.
+- `Part::propeller(at, dir, radius, Medium::Water | Medium::Air)`: pushes only in its declared medium, powered by a `Motor` (optional `steer` vectors thrust like an outboard).
+- `Part::wing(at, normal, area, lift)`: lifts along `normal` only moving through air (or `Material::Cloud` / `Material::Mist`); `effort` deflects its control surface (elevator/flap/rudder). Disabled if the area's rule book sets `allow_flight: false`.
+- `Part::rotor(at, dir, radius)`: lifting rotor in air, powered by a `Motor` (respects `allow_flight`).
+- `Part::sail(at, normal, area)`: catches the world's wind (`RuleBook::physics.wind`) in air; `effort` trims its angle.
+- `Part::leg(at, length, force)`: pushes only when touching solid ground, capped by grip.
+- `Part::jet(at, dir, thrust)`: pushes in air (not submerged; respects `allow_flight`).
+- `Part::motor(power_watts, drives_bitmask)`: feeds mechanical power to driven wheels, propellers, and rotors in `drives` (`0` = all driven parts currently in their working medium).
+
+In `control()`, emit `Command::Drive(PartInput::new(part_index, effort, steer, brake))` (or `PartInput::effort` / `PartInput::wheel`). See `elements/car/element.rs`, `elements/boat/element.rs`, `elements/plane/element.rs`, and `elements/amphibian/element.rs`.
+
 ## Skeleton
 
 ```rust

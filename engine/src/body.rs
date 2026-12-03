@@ -57,7 +57,7 @@ pub fn give(m: Material) -> f32 {
         Material::Sand => 0.03,
         Material::Soil | Material::Moss => 0.02,
         Material::Grass => 0.015,
-        Material::Stone | Material::Wood | Material::Leaf | Material::Water => 0.0,
+        Material::Stone | Material::Wood | Material::Leaf | Material::Water | Material::Cloud | Material::Mist => 0.0,
     }
 }
 
@@ -508,9 +508,9 @@ impl Body {
         self.spheres_at(feet).into_iter().map(|m| (m, r)).collect()
     }
 
-    /// The distance to a solid an answer says, for this body: none for water it does not float on.
+    /// The distance to a solid an answer says, for this body: none for cloud/mist, or water it does not float on.
     fn solid(&self, a: &Answer) -> Option<f32> {
-        (a.material != Material::Water || self.floats()).then_some(a.distance)
+        (!a.material.is_vapor() && (a.material != Material::Water || self.floats())).then_some(a.distance)
     }
 
     /// For each of `middles`, how far the nearest surface within `reach` is and which way, if one

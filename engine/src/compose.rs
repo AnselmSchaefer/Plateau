@@ -959,6 +959,8 @@ struct LiveElement {
     /// What it offers a character (`Region::affordances`, phase M), in its own frame: nothing once
     /// it is cut apart (a piece of a bench is no bench).
     affordances: crate::Affordances,
+    /// Physical parts declared by the element (`Region::parts`, phase N): nothing once cut apart.
+    parts: Vec<crate::Part>,
     held: bool,
     /// When true for a promoted element (viewer size > `scale * PROMOTED_SDF_MAX_SIZE_RATIO`),
     /// keeps its solid mesh collidable in `SceneWorld` as a macro-scale proxy (the coarse SDF
@@ -1230,6 +1232,37 @@ impl ElementRuntime {
         self.live.iter().filter(|l| !l.held && !l.affordances.is_empty()).map(|l| l.placed.id).collect()
     }
 
+    /// Physical parts declared by element `id` (phase N), in its own frame.
+    pub fn parts_of(&self, id: u32) -> Option<&[crate::Part]> {
+        self.live.iter().find(|l| l.placed.id == id && !l.held).map(|l| l.parts.as_slice())
+    }
+
+    /// Whether element `id` declares physical parts (phase N) and is not held.
+    pub fn has_parts(&self, id: u32) -> bool {
+        self.parts_of(id).is_some_and(|p| !p.is_empty())
+    }
+
+    /// Total declared `Part::Hull` displacement volume (m³ at scale 1) if `id` declares any hulls.
+    pub fn hull_volume_of(&self, id: u32) -> Option<f32> {
+        let parts = self.parts_of(id)?;
+        let mut sum = 0.0f32;
+        let mut any = false;
+        for p in parts {
+            if let crate::Part::Hull(h) = *p {
+                sum += h.volume;
+                any = true;
+            }
+        }
+        any.then_some(sum)
+    }
+
+    /// All non-held placed element ids that declare physical parts (phase N).
+    pub fn part_bearers(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.live.iter().filter(|l| !l.held && !l.parts.is_empty()).map(|l| l.placed.id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// The element `id`'s control worked with `inputs` by whoever `player` is (phase M): what it did,
     /// its commands applied within its own layer (`propel` and `jolt` are the world's to do).
     pub fn control(&mut self, id: u32, inputs: &crate::Inputs, player: &PlayerState, world: &mut SceneWorld) -> Result<Applied> {
@@ -1282,6 +1315,7 @@ impl ElementRuntime {
         let mut wasm = compiled.compiled.instantiate_with(placed.seed, &placed.params)?;
         let raw_scene = wasm.scene()?;
         let affordances = if placed.clips.is_empty() { wasm.affordances()? } else { crate::Affordances::default() };
+        let parts = if placed.clips.is_empty() { wasm.parts()? } else { Vec::new() };
         let clipped = clip_scene(&raw_scene, &placed.clips);
         let physics = ObjectPhysics::compute(&clipped, placed.scale);
         let local_scene = if placed.is_promoted() && !placed.local_edits.is_empty() {
@@ -1300,7 +1334,7 @@ impl ElementRuntime {
             None => self.live.iter().find(|l| l.placed.id == placed.id).map_or_else(|| local_scene.clone(), |l| l.drawn_scene.clone()),
         };
         let level = self.view.map_or(0, |(eye, size)| level_for(&placed, &physics, eye, size, None));
-        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, affordances, held: false, solid_proxy };
+        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, affordances, parts, held: false, solid_proxy };
         Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile, self.view);
         let world_scene = transform_scene(&l.drawn_scene, tf);
         self.live.push(l);

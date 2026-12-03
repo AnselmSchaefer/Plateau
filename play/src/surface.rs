@@ -106,5 +106,7 @@ pub fn properties(m: AreaMaterial) -> [f32; 2] {
         AreaMaterial::Grass => [0.92, 0.07],
         AreaMaterial::Leaf => [0.88, 0.07],
         AreaMaterial::Moss => [0.94, 0.08],
+        AreaMaterial::Cloud => [0.96, 0.02],
+        AreaMaterial::Mist => [0.96, 0.02],
     }
 }

@@ -1253,17 +1253,32 @@ fn look_and_ask(
         ctx.live.working = None;
     }
     let worked = from_seat.or(ctx.live.working);
-    let axes = [if ctrl { 0.0 } else { held(KeyCode::KeyW) - held(KeyCode::KeyS) }, held(KeyCode::KeyA) - held(KeyCode::KeyD)];
+    let pitch_axis = held(KeyCode::KeyE) - held(KeyCode::KeyQ) + held(KeyCode::ArrowUp) - held(KeyCode::ArrowDown);
+    let axes = [
+        if ctrl { 0.0 } else { held(KeyCode::KeyW) - held(KeyCode::KeyS) },
+        held(KeyCode::KeyA) - held(KeyCode::KeyD),
+        pitch_axis.clamp(-1.0, 1.0),
+    ];
+    let btn_mask: u32 = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 1 } else { 0 };
+    let mut worked_vehicle_this_frame = false;
     if (seated.is_some() || ctx.live.working.is_some()) && keys.just_pressed(KeyCode::Space) {
         ctx.apply(&mut player, live::Action::Leave);
         ctx.live.working = None;
     } else if let Some((id, control)) = worked
-        && (axes[0] != 0.0 || axes[1] != 0.0)
+        && (axes[0] != 0.0 || axes[1] != 0.0 || axes[2] != 0.0 || btn_mask != 0)
     {
-        let inputs = plateau_engine::Inputs { control, axes: axes.to_vec(), buttons: 0 };
-        if !ctx.apply(&mut player, live::Action::Work { id, control, inputs, dt: dt.max(1e-3) }).is_done() {
+        let n_axes = ctx.world.0.control_place(id, control).map_or(2, |c| c.offer.axes.len());
+        let inputs = plateau_engine::Inputs { control, axes: axes[..n_axes.min(3)].to_vec(), buttons: btn_mask };
+        if ctx.apply(&mut player, live::Action::Work { id, control, inputs, dt: dt.max(1e-3) }).is_done() {
+            worked_vehicle_this_frame = ctx.world.0.runtime.has_parts(id);
+        } else {
             ctx.live.working = None;
         }
+    }
+    // Step any awake parts-driven rigid bodies (coasting, gliding, falling, sailing in wind) at fixed 60 Hz.
+    if !worked_vehicle_this_frame && ctx.world.0.has_awake_vehicles() {
+        let steps = ((dt / plateau_engine::VEHICLE_DT).round() as u32).clamp(1, live::TICKS_PER_FRAME);
+        ctx.apply(&mut player, live::Action::StepBodies { steps });
     }
     ctx.world.0.animate(dt, &mut player.body);
 
@@ -1770,7 +1785,12 @@ fn hud(
         // The seat's own control (the rower's oars): how to work it, as long as one sits there.
         let worked = world.runtime.affordances_of(id).and_then(|a| a.controls.iter().find(|c| c.seat == Some(k)).map(|c| c.axes.clone()));
         let keys = match worked {
-            Some(axes) if !axes.is_empty() => format!(" (W/S {}{}, C or Space get up)", axes[0], axes.get(1).map_or_else(String::new, |a| format!(", A/D {a}"))),
+            Some(axes) if !axes.is_empty() => format!(
+                " (W/S {}{}{}, C or Space get up)",
+                axes[0],
+                axes.get(1).map_or_else(String::new, |a| format!(", A/D {a}")),
+                axes.get(2).map_or_else(String::new, |a| format!(", Q/E {a}"))
+            ),
             _ => " (C or Space get up)".to_string(),
         };
         format!("sitting in {}'s {seat}{working}{keys}", world.element_name(id))

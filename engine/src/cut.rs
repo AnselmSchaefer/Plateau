@@ -71,6 +71,8 @@ pub(crate) fn cut_face_tint(mat: Material) -> [u8; 3] {
         Material::Sand => [240, 230, 205],
         Material::Grass | Material::Leaf | Material::Moss => [210, 232, 180],
         Material::Water => [220, 238, 248],
+        Material::Cloud => [240, 244, 248],
+        Material::Mist => [206, 218, 228],
     }
 }
 
@@ -111,7 +113,7 @@ impl ObjectPhysics {
         let mut total_vol = 0.0f32;
         let mut total_mass_unit = 0.0f32;
         let mut solid_triangles = 0usize;
-        let mut mat_vol = [0.0f32; 9];
+        let mut mat_vol = [0.0f32; Material::ALL.len()];
         let mut material_mask = 0u16;
 
         for inst in &scene.instances {
