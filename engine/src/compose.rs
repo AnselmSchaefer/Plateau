@@ -120,6 +120,19 @@ impl PlacementTransform {
         }
     }
 
+    /// The element-local `Instance` that `transform_instance` makes `inst` (world coordinates).
+    pub fn untransform_instance(self, inst: Instance) -> Instance {
+        let inv = 1.0 / self.scale;
+        Instance {
+            id: inst.id,
+            mesh: inst.mesh,
+            pos: self.world_to_local_point(inst.pos),
+            rot: quat_normalize(quat_mul(quat_conj(self.rot), inst.rot)),
+            scale: [inst.scale[0] * inv, inst.scale[1] * inv, inst.scale[2] * inv],
+            solid: inst.solid,
+        }
+    }
+
     /// Transforms an element-local `Light` into world coordinates with physically scaled intensity
     /// (`intensity * scale^2`) and range (`radius * scale`).
     pub fn transform_light(self, l: Light) -> Light {
@@ -1368,7 +1381,7 @@ impl ElementRuntime {
                 l.solid_proxy = want_proxy;
                 let tf = l.placed.transform();
                 let skip = l.skip_solid();
-                world.add_layer_filtered(l.placed.id, &l.local_scene, Some(tf), skip);
+                world.readd_layer(l.placed.id, &l.local_scene, tf, skip);
                 changed.push((l.placed.id, transform_scene(&l.drawn_scene, tf), skip));
             }
         }
@@ -1384,7 +1397,7 @@ impl ElementRuntime {
         let tf = l.placed.transform();
         l.physics = ObjectPhysics::compute(&l.local_scene, l.placed.scale);
         if !l.held {
-            world.add_layer_filtered(id, &l.local_scene, Some(tf), l.skip_solid());
+            world.readd_layer(id, &l.local_scene, tf, l.skip_solid());
         }
         Some(transform_scene(&l.drawn_scene, tf))
     }
@@ -1440,7 +1453,7 @@ impl ElementRuntime {
         }
         let tf = l.placed.transform();
         if !l.held {
-            world.add_layer_filtered(id, &l.local_scene, Some(tf), l.skip_solid());
+            world.readd_layer(id, &l.local_scene, tf, l.skip_solid());
         }
         Some(transform_scene(&l.drawn_scene, tf))
     }

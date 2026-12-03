@@ -196,11 +196,15 @@ pub struct LiveInstance {
     /// Where it is drawn, if not where it is (`instance`): a solid's motion only shown, within its
     /// band about where it rests (bobbing, rocking; `WORLD_PLAN.md`, phase P). Never collided with.
     pub shown: Option<Instance>,
+    /// Where it is in its owner's own frame, as last put there (by its script, or by the world):
+    /// what it is placed from again when its owner moves, so a wheel turned or a door opened stays
+    /// so however far its element goes, and nothing drifts however often it goes.
+    pub local: Instance,
 }
 
 impl LiveInstance {
-    fn new(owner: u32, instance: Instance, bounds: &MeshBounds) -> LiveInstance {
-        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0, shown: None };
+    fn new(owner: u32, local: Instance, instance: Instance, bounds: &MeshBounds) -> LiveInstance {
+        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0, shown: None, local };
         live.recompute_aabb(bounds);
         live
     }
@@ -246,6 +250,12 @@ pub struct SceneWorld {
     pub dynamic: HashMap<(u32, u32), LiveInstance>,
     /// Active point lights, keyed by `(owner, local_id)`.
     pub lights: HashMap<(u32, u32), Light>,
+    /// The same lights in their owners' own frames, as last set: what they are placed from again
+    /// when their owner moves.
+    light_local: HashMap<(u32, u32), Light>,
+    /// Where each placed owner's layer is (its placement): what a dynamic instance the world puts
+    /// somewhere is taken back into its owner's frame by. Areas' layers have none.
+    placed_at: HashMap<u32, PlacementTransform>,
     /// Whether a script's `SetTransform` of a solid instance is asked of the world rather than
     /// made (`Applied::asked`): the live world sweeps it and decides (`WORLD_PLAN.md`, phase P).
     /// Off for a scene world of its own (a fit's rig), where a script moves what it likes.
@@ -327,7 +337,7 @@ impl SceneWorld {
                 Some(tf) => tf.transform_instance(raw),
                 None => raw,
             };
-            let live = LiveInstance::new(owner, inst, b);
+            let live = LiveInstance::new(owner, raw, inst, b);
             if inst.id > 0 {
                 self.dynamic.insert((owner, inst.id), live);
             } else if inst.solid {
@@ -343,7 +353,11 @@ impl SceneWorld {
             };
             if l.id > 0 && l.intensity > 0.0 {
                 self.lights.insert((owner, l.id), l);
+                self.light_local.insert((owner, l.id), raw);
             }
+        }
+        if let Some(tf) = transform {
+            self.placed_at.insert(owner, tf);
         }
         if is_area_owner(owner) {
             let mut solid_meshes: Vec<u32> = scene.instances.iter().filter(|i| i.solid).map(|i| i.mesh).collect();
@@ -439,27 +453,32 @@ impl SceneWorld {
                 continue;
             }
             let inst = transform.transform_instance(raw);
-            let live = LiveInstance::new(owner, inst, b);
             if inst.id > 0 {
+                // A dynamic instance goes where it is in its owner's frame (as its script or the
+                // world last put it), not back where the scene first had it.
                 if let Some(existing) = self.dynamic.get_mut(&(owner, inst.id)) {
-                    existing.instance = inst;
+                    let at = transform.transform_instance(existing.local);
+                    existing.instance = Instance { pos: at.pos, rot: at.rot, scale: at.scale, ..existing.instance };
                     existing.shown = None;
-                    existing.recompute_aabb(b);
+                    if let Some(b) = bounds.get(existing.instance.mesh as usize) {
+                        existing.recompute_aabb(b);
+                    }
                 } else {
-                    self.dynamic.insert((owner, inst.id), live);
+                    self.dynamic.insert((owner, inst.id), LiveInstance::new(owner, raw, inst, b));
                 }
             } else if inst.solid {
-                solid_static.push(live);
+                solid_static.push(LiveInstance::new(owner, raw, inst, b));
             } else if !is_area_owner(owner) {
-                placed_static.push(live);
+                placed_static.push(LiveInstance::new(owner, raw, inst, b));
             }
         }
-        for &raw in &local_scene.lights {
-            let l = transform.transform_light(raw);
-            if l.id > 0 && l.intensity > 0.0 && self.lights.contains_key(&(owner, l.id)) {
-                self.lights.insert((owner, l.id), l);
+        // Its lights, as they were last set (where, how bright, what colour), go with it.
+        for (&key, &local) in self.light_local.iter().filter(|(k, _)| k.0 == owner) {
+            if self.lights.contains_key(&key) {
+                self.lights.insert(key, transform.transform_light(local));
             }
         }
+        self.placed_at.insert(owner, transform);
         if solid_static.is_empty() {
             self.solid_static.remove(&owner);
         } else {
@@ -574,9 +593,38 @@ impl SceneWorld {
         let Some(b) = self.bounds.get(&key.0).and_then(|v| v.get(inst.mesh as usize)) else { return false };
         let Some(live) = self.dynamic.get_mut(&key) else { return false };
         live.instance = inst;
+        live.local = self.placed_at.get(&key.0).map_or(inst, |tf| tf.untransform_instance(inst));
         live.shown = None;
         live.recompute_aabb(b);
         true
+    }
+
+    /// Adds `owner`'s layer again (`add_layer_filtered`, at `transform`), its dynamic instances and
+    /// lights kept as they were (where, shown or hidden, solid or not, which mesh; how lit), moved
+    /// with it: for an element whose script goes on (moved, carved, set down), not one begun anew.
+    pub fn readd_layer(&mut self, owner: u32, scene: &Scene, transform: PlacementTransform, skip_solid: bool) {
+        let kept: Vec<((u32, u32), LiveInstance)> = self.dynamic.iter().filter(|(k, _)| k.0 == owner).map(|(k, l)| (*k, l.clone())).collect();
+        let lights: Vec<((u32, u32), Light)> = self.light_local.iter().filter(|(k, _)| k.0 == owner).map(|(k, l)| (*k, *l)).collect();
+        let existed = self.bounds.contains_key(&owner);
+        self.add_layer_filtered(owner, scene, Some(transform), skip_solid);
+        for (key, old) in kept {
+            let Some(live) = self.dynamic.get_mut(&key) else { continue };
+            let Some(b) = self.bounds.get(&owner).and_then(|v| v.get(old.local.mesh as usize)) else { continue };
+            let at = transform.transform_instance(old.local);
+            live.local = old.local;
+            live.instance = Instance { solid: old.instance.solid && !skip_solid, ..at };
+            live.visible = old.visible;
+            live.shown = None;
+            live.recompute_aabb(b);
+        }
+        if existed {
+            self.lights.retain(|k, _| k.0 != owner);
+            self.light_local.retain(|k, _| k.0 != owner);
+            for (key, local) in lights {
+                self.lights.insert(key, transform.transform_light(local));
+                self.light_local.insert(key, local);
+            }
+        }
     }
 
     /// Removes every mesh, static/dynamic instance, and light owned by `owner`.
@@ -587,6 +635,8 @@ impl SceneWorld {
         self.placed_static.remove(&owner);
         self.dynamic.retain(|&(o, _), _| o != owner);
         self.lights.retain(|&(o, _), _| o != owner);
+        self.light_local.retain(|&(o, _), _| o != owner);
+        self.placed_at.remove(&owner);
     }
 
     /// Applies validated runtime `Command`s for the base area (`owner = 0`).
@@ -630,6 +680,10 @@ impl SceneWorld {
                         // only if the world finds room for it.
                         let becomes_solid = defer && inst.solid && !(live.instance.solid && live.visible) && live.visible;
                         live.instance = Instance { mesh: mesh_idx, solid: inst.solid && !becomes_solid, ..inst };
+                        live.local = match raw_cmd {
+                            Command::SetTransform(local) => Instance { mesh: mesh_idx, ..*local },
+                            _ => live.instance,
+                        };
                         if let Some(b) = owner_bounds.and_then(|v| v.get(mesh_idx as usize)) {
                             live.recompute_aabb(b);
                         }
@@ -684,8 +738,14 @@ impl SceneWorld {
                         let key = (owner, l.id);
                         if l.intensity <= 0.0 {
                             self.lights.remove(&key);
+                            self.light_local.remove(&key);
                         } else {
                             self.lights.insert(key, l);
+                            let local = match raw_cmd {
+                                Command::SetLight(local) => *local,
+                                _ => l,
+                            };
+                            self.light_local.insert(key, local);
                         }
                         applied.dirty_lights.push(key);
                     }

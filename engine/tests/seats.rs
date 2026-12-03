@@ -191,10 +191,26 @@ fn a_handcart_is_pushed_by_its_handle() {
     body.feet = behind.feet;
     let from = world.find(cart).unwrap().pos;
     let feet_from = body.feet;
+    // Its wheels' turn in its own frame (the angle between two, radians): they turn as it goes, not
+    // only when it is stopped (its moves once put them back as first made).
+    let wheel = |world: &World| {
+        let r = world.find(cart).unwrap().transform().rot;
+        let w = world.scene.dynamic[&(cart, 1)].instance.rot;
+        plateau_engine::compose::quat_mul(plateau_engine::compose::quat_conj(r), w)
+    };
+    let apart = |a: [f32; 4], b: [f32; 4]| 2.0 * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0).acos();
+    let mut turned = 0;
     for _ in 0..45 {
+        let before = wheel(&world);
+        // The world's clock runs on, as the window runs it each frame.
+        world.tick(1.0 / 30.0, Actor { id: LOCAL_PLAYER, body: &mut body }, &plateau_engine::PlayerState::default(), 0, 0);
         let o = work(&mut world, LOCAL_PLAYER, &mut body, cart, [1.0, 0.0]);
         assert!(o.is_done(), "{o:?}");
+        if apart(before, wheel(&world)) > 0.1 {
+            turned += 1;
+        }
     }
+    assert!(turned >= 40, "its wheels turned in only {turned} of 45 steps pushed");
     let to = world.find(cart).unwrap().pos;
     assert!(from[2] - to[2] > 0.8, "pushed north: {from:?} → {to:?}");
     assert!(feet_from[2] - body.feet[2] > 0.8, "whoever pushes goes with it: {feet_from:?} → {:?}", body.feet);
