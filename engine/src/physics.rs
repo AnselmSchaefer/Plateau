@@ -25,44 +25,44 @@ use crate::{Answer, Material, Region, Result, SIZES, math};
 const PERSON_HEIGHT: f32 = SIZES[1].1;
 /// Water density in kg/m³.
 pub const WATER_DENSITY: f32 = 1000.0;
-/// Standard dry air density in kg/m³ (`WORLD_PLAN.md`, phase N).
-pub const AIR_DENSITY: f32 = 1.225;
 
 /// Deterministic physical properties of one engine `Material`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialProps {
     /// Physical bulk density in kg/m³ (`< 1000.0` floats naturally in water).
     pub density_kg_m3: f32,
-    /// Relative hardness (`0` fluid/gas medium, `1` soft foliage, `2` loose earth, `3` fibrous wood, `4` stone).
+    /// Relative hardness (`0` liquid, `1` soft foliage, `2` loose earth, `3` fibrous wood, `4` stone).
     pub hardness: u8,
     /// Fibrous organic material cuttable by a Saw (`Wood`, `Grass`, `Leaf`, `Moss`).
     pub fibrous: bool,
     /// Loose earth/granules diggable by a Shovel (`Soil`, `Mud`, `Sand`, `Grass`, `Moss`).
     pub earthy: bool,
-    /// Naturally buoyant (`density_kg_m3 < WATER_DENSITY`, solid).
+    /// Naturally buoyant (`density_kg_m3 < WATER_DENSITY`).
     pub buoyant: bool,
-    /// Whether this material is a solid surface (`false` for non-solid media: `Water`, `Cloud`, `Mist`).
-    pub solid: bool,
-    /// Surface traction / grip coefficient for wheels and legs (`0.0` for non-solid media; phase N).
+    /// How well a wheel or a foot holds on it (`WORLD_PLAN.md`, phase N): the most it pushes along
+    /// it, as a share of how hard it is pressed. Nought for what is not solid.
     pub grip: f32,
-    /// Drag multiplier for non-solid media (`1.0` for air and water, `1.35` cloud, `1.15` mist; phase N).
+    /// How much more than its density alone it slows what moves through it (water and cloud; for
+    /// the solids, what they would be as a fluid: unused).
     pub drag: f32,
 }
 
 /// Returns the deterministic physical properties of `mat`.
 pub const fn material_props(mat: Material) -> MaterialProps {
     match mat {
-        Material::Wood => MaterialProps { density_kg_m3: 600.0, hardness: 3, fibrous: true, earthy: false, buoyant: true, solid: true, grip: 0.70, drag: 1.0 },
-        Material::Stone => MaterialProps { density_kg_m3: 2200.0, hardness: 4, fibrous: false, earthy: false, buoyant: false, solid: true, grip: 0.85, drag: 1.0 },
-        Material::Soil => MaterialProps { density_kg_m3: 1400.0, hardness: 2, fibrous: false, earthy: true, buoyant: false, solid: true, grip: 0.65, drag: 1.0 },
-        Material::Mud => MaterialProps { density_kg_m3: 1450.0, hardness: 2, fibrous: false, earthy: true, buoyant: false, solid: true, grip: 0.25, drag: 1.0 },
-        Material::Sand => MaterialProps { density_kg_m3: 1500.0, hardness: 2, fibrous: false, earthy: true, buoyant: false, solid: true, grip: 0.45, drag: 1.0 },
-        Material::Water => MaterialProps { density_kg_m3: WATER_DENSITY, hardness: 0, fibrous: false, earthy: false, buoyant: false, solid: false, grip: 0.0, drag: 1.0 },
-        Material::Grass => MaterialProps { density_kg_m3: 180.0, hardness: 1, fibrous: true, earthy: true, buoyant: true, solid: true, grip: 0.60, drag: 1.0 },
-        Material::Leaf => MaterialProps { density_kg_m3: 160.0, hardness: 1, fibrous: true, earthy: false, buoyant: true, solid: true, grip: 0.35, drag: 1.0 },
-        Material::Moss => MaterialProps { density_kg_m3: 190.0, hardness: 1, fibrous: true, earthy: true, buoyant: true, solid: true, grip: 0.40, drag: 1.0 },
-        Material::Cloud => MaterialProps { density_kg_m3: 1.35, hardness: 0, fibrous: false, earthy: false, buoyant: false, solid: false, grip: 0.0, drag: 1.35 },
-        Material::Mist => MaterialProps { density_kg_m3: 1.28, hardness: 0, fibrous: false, earthy: false, buoyant: false, solid: false, grip: 0.0, drag: 1.15 },
+        Material::Wood => MaterialProps { density_kg_m3: 600.0, hardness: 3, fibrous: true, earthy: false, buoyant: true, grip: 0.6, drag: 1.0 },
+        Material::Stone => MaterialProps { density_kg_m3: 2200.0, hardness: 4, fibrous: false, earthy: false, buoyant: false, grip: 0.8, drag: 1.0 },
+        Material::Soil => MaterialProps { density_kg_m3: 1400.0, hardness: 2, fibrous: false, earthy: true, buoyant: false, grip: 0.6, drag: 1.0 },
+        Material::Mud => MaterialProps { density_kg_m3: 1450.0, hardness: 2, fibrous: false, earthy: true, buoyant: false, grip: 0.25, drag: 1.0 },
+        Material::Sand => MaterialProps { density_kg_m3: 1500.0, hardness: 2, fibrous: false, earthy: true, buoyant: false, grip: 0.4, drag: 1.0 },
+        Material::Water => MaterialProps { density_kg_m3: WATER_DENSITY, hardness: 0, fibrous: false, earthy: false, buoyant: false, grip: 0.0, drag: 1.0 },
+        Material::Grass => MaterialProps { density_kg_m3: 180.0, hardness: 1, fibrous: true, earthy: true, buoyant: true, grip: 0.55, drag: 1.0 },
+        Material::Leaf => MaterialProps { density_kg_m3: 160.0, hardness: 1, fibrous: true, earthy: false, buoyant: true, grip: 0.3, drag: 1.0 },
+        Material::Moss => MaterialProps { density_kg_m3: 190.0, hardness: 1, fibrous: true, earthy: true, buoyant: true, grip: 0.35, drag: 1.0 },
+        // Cloud: about as dense as air, and slows what flies through it some eight times as much.
+        Material::Cloud => MaterialProps { density_kg_m3: 1.3, hardness: 0, fibrous: false, earthy: false, buoyant: false, grip: 0.0, drag: 8.0 },
+        // Mist: thinner, three times air's drag.
+        Material::Mist => MaterialProps { density_kg_m3: 1.25, hardness: 0, fibrous: false, earthy: false, buoyant: false, grip: 0.0, drag: 3.0 },
     }
 }
 
@@ -201,9 +201,10 @@ impl Tool {
         }
     }
 
-    /// The materials this tool may carve.
+    /// The materials this tool may carve (cloud is never named: what is not solid is always taken,
+    /// `Edit::only`, so masks are written as they were before it was a material).
     pub fn may_carve(self) -> crate::edit::Mask {
-        crate::edit::Mask::of(Material::ALL.into_iter().filter(|&m| self.can_carve(m).is_ok()))
+        crate::edit::Mask::of(Material::ALL.into_iter().filter(|&m| m != Material::Cloud && m != Material::Mist && self.can_carve(m).is_ok()))
     }
 
     /// Checks whether this tool can carve/excavate an SDF surface of material `mat`.
@@ -467,7 +468,7 @@ fn sample_with_unpromoted(p: [f32; 3], mut sdf: Answer, near: &[NearSolid]) -> A
     for n in near.iter().filter(|n| !n.promoted) {
         if let Some(ans) = n.answer(p) {
             let d = ans.distance;
-            if d < sdf.distance || (sdf.material == Material::Water && d <= 0.0) {
+            if d < sdf.distance || (!sdf.material.is_solid() && d <= 0.0) {
                 sdf = Answer { distance: d, material: ans.material };
             }
         }
@@ -592,7 +593,7 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
     let hit_margin = max_f32(0.05 * r, 0.01 * edit.stamp_size);
     let mut hit_out = Vec::new();
     target.sample(&[hit], edit.stamp_size, &mut hit_out)?;
-    let hit_mat = (hit_out[0].distance <= hit_margin && hit_out[0].material != Material::Water).then_some(hit_out[0].material);
+    let hit_mat = (hit_out[0].distance <= hit_margin && hit_out[0].material.is_solid()).then_some(hit_out[0].material);
     if let Some(m) = hit_mat
         && let Err(reason) = tool.can_carve(m)
     {
@@ -652,7 +653,7 @@ pub fn estimate_add_mass_kg(edit: &Edit, mat: Material, target: &mut BrushTarget
     let (pts, out) = brush_cells(edit, target)?;
     let mut changed = 0usize;
     for (&p, ans) in pts.iter().zip(&out) {
-        let occupied = ans.distance <= 0.0 && ans.material != Material::Water;
+        let occupied = ans.distance <= 0.0 && ans.material.is_solid();
         let takes_over = edit.distance(p) < ans.distance;
         if !occupied || (takes_over && ans.material != mat) {
             changed += 1;
@@ -794,18 +795,6 @@ pub fn compute_buoyancy(
     region: &mut dyn Region,
     extra_load_kg: f32,
 ) -> Result<BuoyancyState> {
-    compute_buoyancy_with_hull(phys, tf, region, extra_load_kg, None)
-}
-
-/// Like `compute_buoyancy`, with an optional declared hull displacement volume (`hull_vol_m3` at
-/// scale 1, from `Part::Hull` in phase N) overriding the heuristic hollow-hull estimate.
-pub fn compute_buoyancy_with_hull(
-    phys: &ObjectPhysics,
-    tf: PlacementTransform,
-    region: &mut dyn Region,
-    extra_load_kg: f32,
-    hull_vol_m3: Option<f32>,
-) -> Result<BuoyancyState> {
     let scale = max_f32(tf.scale, 1e-4);
     let (min_y, max_y) = phys.rotated_y_extents(tf.rot, scale);
     let height = max_f32(max_y - min_y, 0.02 * scale);
@@ -863,17 +852,7 @@ pub fn compute_buoyancy_with_hull(
     }
 
     let total_mass = phys.world_mass_kg + max_f32(extra_load_kg, 0.0);
-    let disp_m3 = match hull_vol_m3 {
-        Some(v) => {
-            let s3 = scale * scale * scale;
-            let aabb_v = (phys.local_hi[0] - phys.local_lo[0]).max(0.01)
-                * (phys.local_hi[1] - phys.local_lo[1]).max(0.01)
-                * (phys.local_hi[2] - phys.local_lo[2]).max(0.01)
-                * s3;
-            max_f32(phys.local_volume_m3 * s3, min_f32(v * s3, aabb_v * 0.85))
-        }
-        None => effective_displacement_m3(phys, tf.rot, scale),
-    };
+    let disp_m3 = effective_displacement_m3(phys, tf.rot, scale);
     let max_buoyant_kg = disp_m3 * WATER_DENSITY;
 
     if total_mass >= max_buoyant_kg {
@@ -883,7 +862,7 @@ pub fn compute_buoyancy_with_hull(
     // Archimedes draft: fraction of hull height submerged beneath `water_y`.
     // Upright hollow hulls keep a dry cockpit freeboard until heavily loaded (`raw_ratio > 0.75`).
     let solid_vol = max_f32(phys.local_volume_m3 * scale * scale * scale, 1e-9);
-    let is_hollow_hull = (hull_vol_m3.is_some() && disp_m3 > solid_vol * 1.05) || disp_m3 > solid_vol * 1.25;
+    let is_hollow_hull = disp_m3 > solid_vol * 1.25;
     let raw_ratio = total_mass / max_f32(max_buoyant_kg, 1e-9);
     let submerged_fraction = if is_hollow_hull && raw_ratio < 0.75 {
         0.10 + (raw_ratio / 0.75) * 0.18
@@ -915,22 +894,6 @@ pub fn step_floating_move(
     extra_load_kg: f32,
     elapsed_time: f32,
 ) -> Result<(PlacementTransform, BuoyancyState)> {
-    step_floating_move_with_hull(phys, cur_tf, forward_speed, turn_rate, dt, region, extra_load_kg, elapsed_time, None)
-}
-
-/// Like `step_floating_move`, honoring an element's declared `Part::Hull` displacement volume.
-#[allow(clippy::too_many_arguments)]
-pub fn step_floating_move_with_hull(
-    phys: &ObjectPhysics,
-    cur_tf: PlacementTransform,
-    forward_speed: f32,
-    turn_rate: f32,
-    dt: f32,
-    region: &mut dyn Region,
-    extra_load_kg: f32,
-    elapsed_time: f32,
-    hull_vol_m3: Option<f32>,
-) -> Result<(PlacementTransform, BuoyancyState)> {
     let dt = clamp_f32(dt, 0.0, 0.1);
     let dyaw = turn_rate * dt;
     let next_rot = if abs_f32(dyaw) > 1e-6 {
@@ -954,7 +917,7 @@ pub fn step_floating_move_with_hull(
     let scale = max_f32(cur_tf.scale, 1e-4);
 
     // Check buoyancy and ensure the bow/hull stays over navigable water (not driving onto dry land).
-    let cand_buoy = compute_buoyancy_with_hull(phys, candidate_tf, region, extra_load_kg, hull_vol_m3)?;
+    let cand_buoy = compute_buoyancy(phys, candidate_tf, region, extra_load_kg)?;
     let (min_y, max_y) = phys.rotated_y_extents(next_rot, scale);
     let height = max_f32(max_y - min_y, 0.02 * scale);
 
@@ -973,8 +936,8 @@ pub fn step_floating_move_with_hull(
                 let probe_size = max_f32(min_f32(phys.world_span * 0.6, 17.0), 0.017);
                 let mut out = Vec::new();
                 chunk::sample(region, &[bow], probe_size, &mut out)?;
-                // Leaves and vapor give way: a boat noses through lily pads (`live::moves::gives_way`).
-                !out[0].material.is_solid() || out[0].material == Material::Leaf || out[0].distance > 0.08 * scale
+                // Leaves give way: a boat noses through lily pads (`live::moves::gives_way`).
+                matches!(out[0].material, Material::Water | Material::Leaf | Material::Cloud | Material::Mist) || out[0].distance > 0.08 * scale
             } else {
                 true
             };
@@ -988,7 +951,7 @@ pub fn step_floating_move_with_hull(
     } else {
         // Blocked by shore: keep current XZ, still allow turning in place!
         let stay_tf = PlacementTransform::with_rot(cur_tf.pos, next_rot, cur_tf.scale);
-        ([cur_tf.pos[0], cur_tf.pos[2]], compute_buoyancy_with_hull(phys, stay_tf, region, extra_load_kg, hull_vol_m3)?)
+        ([cur_tf.pos[0], cur_tf.pos[2]], compute_buoyancy(phys, stay_tf, region, extra_load_kg)?)
     };
 
     candidate_pos[0] = final_xz[0];
@@ -1007,7 +970,7 @@ pub fn step_floating_move_with_hull(
 
 /// Finds the exact hydrostatic water surface Y along vertical column `(x, z)` between `top_y`
 /// and `bot_y`, returning `None` if no `Material::Water` exists in that column.
-pub(crate) fn probe_water_surface_y(
+fn probe_water_surface_y(
     region: &mut dyn Region,
     x: f32,
     z: f32,
@@ -1099,7 +1062,7 @@ fn probe_solid_floor_y(
 
     let mut hit_idx: Option<usize> = None;
     for (i, ans) in out.iter().enumerate() {
-        if ans.material.is_solid() && ans.material != Material::Leaf && ans.distance <= 0.0 {
+        if !matches!(ans.material, Material::Water | Material::Leaf | Material::Cloud | Material::Mist) && ans.distance <= 0.0 {
             hit_idx = Some(i);
             break;
         }
@@ -1113,7 +1076,7 @@ fn probe_solid_floor_y(
     for _ in 0..10 {
         let mid = 0.5 * (lo + hi);
         chunk::sample(region, &[[x, mid, z]], size, &mut out)?;
-        if out[0].material.is_solid() && out[0].material != Material::Leaf && out[0].distance <= 0.0 {
+        if !matches!(out[0].material, Material::Water | Material::Leaf | Material::Cloud | Material::Mist) && out[0].distance <= 0.0 {
             lo = mid;
         } else {
             hi = mid;

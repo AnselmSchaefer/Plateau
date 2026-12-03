@@ -286,7 +286,8 @@ fn a_chopped_trunk_is_carried_and_laid_as_a_bridge_and_the_session_replays() {
     }
 }
 
-/// A boat floats where it is put on the pond, is paddled east, let go, and the paddling replays.
+/// A boat floats where it is put on the pond, is rowed east (its oars worked from its thwart, the
+/// world's clock moving it: phase N), let go, and the rowing replays.
 #[test]
 fn a_boat_is_paddled_across_the_pond_and_the_paddling_replays() {
     let dir = scratch("boat");
@@ -310,23 +311,27 @@ fn a_boat_is_paddled_across_the_pond_and_the_paddling_replays() {
         Outcome::Done(s) => s.added[0],
         other => panic!("no boat: {other:?}"),
     };
-    assert!(world.floating.contains_key(&boat), "the boat floats");
+    assert!(world.find(boat).unwrap().pos[1] < -0.3, "the boat floats");
     let rest = world.find(boat).unwrap().pos;
 
-    // Bobbing is only shown: the boat's saved place does not move.
+    // Settled where it was put, it sleeps: the window's animating moves nothing saved.
     for _ in 0..30 {
         world.animate(1.0 / 30.0, &mut body);
     }
     assert_eq!(world.find(boat).unwrap().pos, rest);
 
-    assert!(matches!(act(&mut world, &mut body, Action::Steer { forward: 1.0, turn: 0.0, dt: 0.1 }), Outcome::Denied(_)), "not at the helm yet");
-    assert!(act(&mut world, &mut body, Action::Pilot { id: Some(boat) }).is_done());
-    for _ in 0..15 {
-        act(&mut world, &mut body, Action::Steer { forward: 1.0, turn: 0.2, dt: 1.0 / 30.0 });
+    let row = |turn: f32| Action::Work { id: boat, control: 0, inputs: plateau_engine::Inputs { control: 0, axes: vec![1.0, turn], buttons: 0 }, dt: 1.0 / 30.0 };
+    assert!(matches!(act(&mut world, &mut body, row(0.0)), Outcome::Denied(_)), "not at the oars yet");
+    let thwart = world.seat_place(boat, 0).unwrap().at;
+    body.feet = [thwart[0] as f64, thwart[1] as f64 + 0.2, thwart[2] as f64 + 0.5];
+    assert!(act(&mut world, &mut body, Action::Sit { id: boat, seat: 0 }).is_done());
+    for _ in 0..60 {
+        act(&mut world, &mut body, row(0.2));
+        act(&mut world, &mut body, Action::Drive { ticks: 2 });
     }
-    assert!(act(&mut world, &mut body, Action::Pilot { id: None }).is_done());
+    assert!(act(&mut world, &mut body, Action::Leave).is_done());
     let moved = world.find(boat).unwrap().pos;
-    assert!(moved[0] > rest[0] + 0.5, "paddled east: {rest:?} → {moved:?}");
+    assert!(moved[0] > rest[0] + 0.5, "rowed east: {rest:?} → {moved:?}");
     world.set_log(None);
 
     let log = ActionLog::read(&log_path).unwrap();

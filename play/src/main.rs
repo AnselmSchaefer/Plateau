@@ -241,7 +241,7 @@ fn main() {
         .insert_resource(place_mode)
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
-        .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, holding_use: false, working: None })
+        .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, holding_use: false, working: None, worked_axes: Vec::new() })
         .insert_resource(Player {
             body,
             pitch: -0.15,
@@ -319,6 +319,9 @@ struct LiveScene {
     /// A control taken hold of standing (`F` at a handcart's handle; phase M): worked with W A S D
     /// until let go (`F`, `Space`) or out of reach.
     working: Option<(u32, u32)>,
+    /// The axes last worked (phase N): a body of parts keeps what its parts were asked, so letting
+    /// go of the keys works it once more with nothing held.
+    worked_axes: Vec<f32>,
 }
 
 /// The live world (`plateau_engine::live::World`): its areas, sculpting, elements and their
@@ -1253,32 +1256,30 @@ fn look_and_ask(
         ctx.live.working = None;
     }
     let worked = from_seat.or(ctx.live.working);
-    let pitch_axis = held(KeyCode::KeyE) - held(KeyCode::KeyQ) + held(KeyCode::ArrowUp) - held(KeyCode::ArrowDown);
+    // W/S and A/D its first two axes; the arrow keys its third (up pushes, down pulls: a plane's
+    // stick, nose down and up).
     let axes = [
         if ctrl { 0.0 } else { held(KeyCode::KeyW) - held(KeyCode::KeyS) },
         held(KeyCode::KeyA) - held(KeyCode::KeyD),
-        pitch_axis.clamp(-1.0, 1.0),
+        held(KeyCode::ArrowDown) - held(KeyCode::ArrowUp),
     ];
-    let btn_mask: u32 = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 1 } else { 0 };
-    let mut worked_vehicle_this_frame = false;
+    // Shift holds its first button (a car's brake).
+    let held_buttons = u32::from(keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight));
     if (seated.is_some() || ctx.live.working.is_some()) && keys.just_pressed(KeyCode::Space) {
         ctx.apply(&mut player, live::Action::Leave);
         ctx.live.working = None;
+        ctx.live.worked_axes.clear();
     } else if let Some((id, control)) = worked
-        && (axes[0] != 0.0 || axes[1] != 0.0 || axes[2] != 0.0 || btn_mask != 0)
+        && (axes.iter().any(|&a| a != 0.0) || held_buttons != 0 || ctx.live.worked_axes.iter().any(|&a| a != 0.0))
     {
-        let n_axes = ctx.world.0.control_place(id, control).map_or(2, |c| c.offer.axes.len());
-        let inputs = plateau_engine::Inputs { control, axes: axes[..n_axes.min(3)].to_vec(), buttons: btn_mask };
-        if ctx.apply(&mut player, live::Action::Work { id, control, inputs, dt: dt.max(1e-3) }).is_done() {
-            worked_vehicle_this_frame = ctx.world.0.runtime.has_parts(id);
-        } else {
+        // Worked while a key is held, and once more when they are let go (a car's motor stops).
+        let inputs = plateau_engine::Inputs { control, axes: axes.to_vec(), buttons: held_buttons };
+        // The last of the axes is the button held, so letting go of it works it once more too.
+        ctx.live.worked_axes = axes.iter().copied().chain([held_buttons as f32]).collect();
+        if !ctx.apply(&mut player, live::Action::Work { id, control, inputs, dt: dt.max(1e-3) }).is_done() {
             ctx.live.working = None;
+            ctx.live.worked_axes.clear();
         }
-    }
-    // Step any awake parts-driven rigid bodies (coasting, gliding, falling, sailing in wind) at fixed 60 Hz.
-    if !worked_vehicle_this_frame && ctx.world.0.has_awake_vehicles() {
-        let steps = ((dt / plateau_engine::VEHICLE_DT).round() as u32).clamp(1, live::TICKS_PER_FRAME);
-        ctx.apply(&mut player, live::Action::StepBodies { steps });
     }
     ctx.world.0.animate(dt, &mut player.body);
 
@@ -1789,9 +1790,14 @@ fn hud(
                 " (W/S {}{}{}, C or Space get up)",
                 axes[0],
                 axes.get(1).map_or_else(String::new, |a| format!(", A/D {a}")),
-                axes.get(2).map_or_else(String::new, |a| format!(", Q/E {a}"))
-            ),
+                axes.get(2).map_or_else(String::new, |a| format!(", arrows {a}"))
+            ) + &world.runtime.affordances_of(id).and_then(|a| a.controls.iter().find(|c| c.seat == Some(k)).and_then(|c| c.buttons.first().cloned())).map_or_else(String::new, |b| format!(" (Shift {b})")),
             _ => " (C or Space get up)".to_string(),
+        };
+        // A body of parts: how fast it goes, and what it is in.
+        let keys = match world.vehicle(id) {
+            Some(v) if world.is_vehicle(id) => format!("{keys}, {:.1} m/s", (v.v[0] * v.v[0] + v.v[1] * v.v[1] + v.v[2] * v.v[2]).sqrt()),
+            _ => keys,
         };
         format!("sitting in {}'s {seat}{working}{keys}", world.element_name(id))
     } else if let Some((id, c)) = world.work_of(&sculpt.player_id) {

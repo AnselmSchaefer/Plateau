@@ -709,7 +709,7 @@ pub unsafe fn _export_tick_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
                         *base.add(0).cast::<u8>() = (8i32) as u8;
                         let plateau::region::types::PartInput {
                             part: part35,
-                            effort: effort35,
+                            throttle: throttle35,
                             steer: steer35,
                             brake: brake35,
                         } = e;
@@ -718,7 +718,7 @@ pub unsafe fn _export_tick_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(effort35);
+                            .cast::<f32>() = _rt::as_f32(throttle35);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
                             .cast::<f32>() = _rt::as_f32(steer35);
@@ -1032,7 +1032,7 @@ pub unsafe fn _export_interact_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
                         *base.add(0).cast::<u8>() = (8i32) as u8;
                         let plateau::region::types::PartInput {
                             part: part34,
-                            effort: effort34,
+                            throttle: throttle34,
                             steer: steer34,
                             brake: brake34,
                         } = e;
@@ -1041,7 +1041,7 @@ pub unsafe fn _export_interact_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(effort34);
+                            .cast::<f32>() = _rt::as_f32(throttle34);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
                             .cast::<f32>() = _rt::as_f32(steer34);
@@ -1863,7 +1863,7 @@ pub unsafe fn _export_control_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
                         *base.add(0).cast::<u8>() = (8i32) as u8;
                         let plateau::region::types::PartInput {
                             part: part39,
-                            effort: effort39,
+                            throttle: throttle39,
                             steer: steer39,
                             brake: brake39,
                         } = e;
@@ -1872,7 +1872,7 @@ pub unsafe fn _export_control_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(effort39);
+                            .cast::<f32>() = _rt::as_f32(throttle39);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
                             .cast::<f32>() = _rt::as_f32(steer39);
@@ -1935,195 +1935,52 @@ pub unsafe fn _export_parts_cabi<T_: Guest>() -> *mut u8 {
         #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
         let result0 = { T_::parts() };
         let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
-        let vec28 = result0;
-        let len28 = vec28.len();
-        let layout28 = _rt::alloc::Layout::from_size_align(vec28.len() * 36, 4).unwrap();
-        let (result28, _cleanup28) = crate::rt::Cleanup::new(layout28);
-        if let Some(cleanup) = _cleanup28 {
+        let vec6 = result0;
+        let len6 = vec6.len();
+        let layout6 = _rt::alloc::Layout::from_size_align(vec6.len() * 60, 4).unwrap();
+        let (result6, _cleanup6) = crate::rt::Cleanup::new(layout6);
+        if let Some(cleanup) = _cleanup6 {
             cleanup.forget();
         }
-        for (i, e) in vec28.into_iter().enumerate() {
-            let base = result28.add(i * 36);
+        for (i, e) in vec6.into_iter().enumerate() {
+            let base = result6.add(i * 60);
             {
-                use plateau::region::types::Part as V27;
-                match e {
-                    V27::Wheel(e) => {
-                        *base.add(0).cast::<u8>() = (0i32) as u8;
-                        let plateau::region::types::WheelPart {
-                            at: at2,
-                            radius: radius2,
-                            driven: driven2,
-                            steered: steered2,
-                            braked: braked2,
-                            max_steer: max_steer2,
-                        } = e;
-                        let plateau::region::types::Point { x: x3, y: y3, z: z3 } = at2;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x3);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y3);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z3);
-                        *base.add(16).cast::<f32>() = _rt::as_f32(radius2);
-                        *base.add(20).cast::<u8>() = (match driven2 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                        *base.add(21).cast::<u8>() = (match steered2 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                        *base.add(22).cast::<u8>() = (match braked2 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                        *base.add(24).cast::<f32>() = _rt::as_f32(max_steer2);
-                    }
-                    V27::Hull(e) => {
-                        *base.add(0).cast::<u8>() = (1i32) as u8;
-                        let plateau::region::types::HullPart {
-                            at: at4,
-                            volume: volume4,
-                            drag: drag4,
-                        } = e;
-                        let plateau::region::types::Point { x: x5, y: y5, z: z5 } = at4;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x5);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y5);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z5);
-                        *base.add(16).cast::<f32>() = _rt::as_f32(volume4);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(drag4);
-                    }
-                    V27::Paddle(e) => {
-                        *base.add(0).cast::<u8>() = (2i32) as u8;
-                        let plateau::region::types::PaddlePart {
-                            at: at6,
-                            dir: dir6,
-                            area: area6,
-                        } = e;
-                        let plateau::region::types::Point { x: x7, y: y7, z: z7 } = at6;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x7);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y7);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z7);
-                        let plateau::region::types::Point { x: x8, y: y8, z: z8 } = dir6;
-                        *base.add(16).cast::<f32>() = _rt::as_f32(x8);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(y8);
-                        *base.add(24).cast::<f32>() = _rt::as_f32(z8);
-                        *base.add(28).cast::<f32>() = _rt::as_f32(area6);
-                    }
-                    V27::Propeller(e) => {
-                        *base.add(0).cast::<u8>() = (3i32) as u8;
-                        let plateau::region::types::PropellerPart {
-                            at: at9,
-                            dir: dir9,
-                            radius: radius9,
-                            medium: medium9,
-                        } = e;
-                        let plateau::region::types::Point { x: x10, y: y10, z: z10 } = at9;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x10);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y10);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z10);
-                        let plateau::region::types::Point { x: x11, y: y11, z: z11 } = dir9;
-                        *base.add(16).cast::<f32>() = _rt::as_f32(x11);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(y11);
-                        *base.add(24).cast::<f32>() = _rt::as_f32(z11);
-                        *base.add(28).cast::<f32>() = _rt::as_f32(radius9);
-                        *base.add(32).cast::<u8>() = (medium9.clone() as i32) as u8;
-                    }
-                    V27::Wing(e) => {
-                        *base.add(0).cast::<u8>() = (4i32) as u8;
-                        let plateau::region::types::WingPart {
-                            at: at12,
-                            normal: normal12,
-                            area: area12,
-                            lift: lift12,
-                        } = e;
-                        let plateau::region::types::Point { x: x13, y: y13, z: z13 } = at12;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x13);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y13);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z13);
-                        let plateau::region::types::Point { x: x14, y: y14, z: z14 } = normal12;
-                        *base.add(16).cast::<f32>() = _rt::as_f32(x14);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(y14);
-                        *base.add(24).cast::<f32>() = _rt::as_f32(z14);
-                        *base.add(28).cast::<f32>() = _rt::as_f32(area12);
-                        *base.add(32).cast::<f32>() = _rt::as_f32(lift12);
-                    }
-                    V27::Rotor(e) => {
-                        *base.add(0).cast::<u8>() = (5i32) as u8;
-                        let plateau::region::types::RotorPart {
-                            at: at15,
-                            dir: dir15,
-                            radius: radius15,
-                        } = e;
-                        let plateau::region::types::Point { x: x16, y: y16, z: z16 } = at15;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x16);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y16);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z16);
-                        let plateau::region::types::Point { x: x17, y: y17, z: z17 } = dir15;
-                        *base.add(16).cast::<f32>() = _rt::as_f32(x17);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(y17);
-                        *base.add(24).cast::<f32>() = _rt::as_f32(z17);
-                        *base.add(28).cast::<f32>() = _rt::as_f32(radius15);
-                    }
-                    V27::Sail(e) => {
-                        *base.add(0).cast::<u8>() = (6i32) as u8;
-                        let plateau::region::types::SailPart {
-                            at: at18,
-                            normal: normal18,
-                            area: area18,
-                        } = e;
-                        let plateau::region::types::Point { x: x19, y: y19, z: z19 } = at18;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x19);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y19);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z19);
-                        let plateau::region::types::Point { x: x20, y: y20, z: z20 } = normal18;
-                        *base.add(16).cast::<f32>() = _rt::as_f32(x20);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(y20);
-                        *base.add(24).cast::<f32>() = _rt::as_f32(z20);
-                        *base.add(28).cast::<f32>() = _rt::as_f32(area18);
-                    }
-                    V27::Leg(e) => {
-                        *base.add(0).cast::<u8>() = (7i32) as u8;
-                        let plateau::region::types::LegPart {
-                            at: at21,
-                            length: length21,
-                            force: force21,
-                        } = e;
-                        let plateau::region::types::Point { x: x22, y: y22, z: z22 } = at21;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x22);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y22);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z22);
-                        *base.add(16).cast::<f32>() = _rt::as_f32(length21);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(force21);
-                    }
-                    V27::Jet(e) => {
-                        *base.add(0).cast::<u8>() = (8i32) as u8;
-                        let plateau::region::types::JetPart {
-                            at: at23,
-                            dir: dir23,
-                            thrust: thrust23,
-                        } = e;
-                        let plateau::region::types::Point { x: x24, y: y24, z: z24 } = at23;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(x24);
-                        *base.add(8).cast::<f32>() = _rt::as_f32(y24);
-                        *base.add(12).cast::<f32>() = _rt::as_f32(z24);
-                        let plateau::region::types::Point { x: x25, y: y25, z: z25 } = dir23;
-                        *base.add(16).cast::<f32>() = _rt::as_f32(x25);
-                        *base.add(20).cast::<f32>() = _rt::as_f32(y25);
-                        *base.add(24).cast::<f32>() = _rt::as_f32(z25);
-                        *base.add(28).cast::<f32>() = _rt::as_f32(thrust23);
-                    }
-                    V27::Motor(e) => {
-                        *base.add(0).cast::<u8>() = (9i32) as u8;
-                        let plateau::region::types::MotorPart {
-                            power: power26,
-                            drives: drives26,
-                        } = e;
-                        *base.add(4).cast::<f32>() = _rt::as_f32(power26);
-                        *base.add(8).cast::<i32>() = _rt::as_i32(drives26);
-                    }
-                }
+                let plateau::region::types::Part {
+                    kind: kind2,
+                    at: at2,
+                    axis: axis2,
+                    size: size2,
+                    mass: mass2,
+                    power: power2,
+                    drives: drives2,
+                    steers: steers2,
+                    brakes: brakes2,
+                } = e;
+                *base.add(0).cast::<u8>() = (kind2.clone() as i32) as u8;
+                let plateau::region::types::Point { x: x3, y: y3, z: z3 } = at2;
+                *base.add(4).cast::<f32>() = _rt::as_f32(x3);
+                *base.add(8).cast::<f32>() = _rt::as_f32(y3);
+                *base.add(12).cast::<f32>() = _rt::as_f32(z3);
+                let plateau::region::types::Point { x: x4, y: y4, z: z4 } = axis2;
+                *base.add(16).cast::<f32>() = _rt::as_f32(x4);
+                *base.add(20).cast::<f32>() = _rt::as_f32(y4);
+                *base.add(24).cast::<f32>() = _rt::as_f32(z4);
+                let plateau::region::types::Point { x: x5, y: y5, z: z5 } = size2;
+                *base.add(28).cast::<f32>() = _rt::as_f32(x5);
+                *base.add(32).cast::<f32>() = _rt::as_f32(y5);
+                *base.add(36).cast::<f32>() = _rt::as_f32(z5);
+                *base.add(40).cast::<f32>() = _rt::as_f32(mass2);
+                *base.add(44).cast::<f32>() = _rt::as_f32(power2);
+                *base.add(48).cast::<i32>() = _rt::as_i32(drives2);
+                *base.add(52).cast::<f32>() = _rt::as_f32(steers2);
+                *base.add(56).cast::<u8>() = (match brakes2 {
+                    true => 1,
+                    false => 0,
+                }) as u8;
             }
         }
-        *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len28;
-        *ptr1.add(0).cast::<*mut u8>() = result28;
+        *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len6;
+        *ptr1.add(0).cast::<*mut u8>() = result6;
         ptr1
     }
 }
@@ -2135,7 +1992,7 @@ pub unsafe fn __post_return_parts<T_: Guest>(arg0: *mut u8) {
         let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
         let base2 = l0;
         let len2 = l1;
-        _rt::cabi_dealloc(base2, len2 * 36, 4);
+        _rt::cabi_dealloc(base2, len2 * 60, 4);
     }
 }
 pub trait Guest {
@@ -2168,11 +2025,13 @@ pub trait Guest {
     #[allow(async_fn_in_trait)]
     fn affordances() -> Affordances;
     /// One of its controls worked by a character, each step it is worked: what it does about it
-    /// (`drive` its parts, `propel` itself, move its parts, `jolt` whoever sits in it). Since 0.4.0.
+    /// (`drive` its parts, `propel` itself, move its meshes, `jolt` whoever sits in it). Since 0.4.0.
     #[allow(async_fn_in_trait)]
     fn control(inputs: Inputs, player: PlayerState) -> _rt::Vec<Command>;
-    /// Physical parts the element is made of (WORLD_PLAN.md, phase N): wheels, hulls, paddles,
-    /// propellers, wings, rotors, sails, legs, jets, motors. Asked once per placement. Since 0.5.0.
+    /// What it is made of that moves it (WORLD_PLAN.md, phase N): at most 32 parts. An element with
+    /// parts is a body the engine steps, moved only by gravity, contact, what it is in, and what
+    /// its parts do there (its `propel` is then not heeded). Asked once, for each placement. Since
+    /// 0.5.0.
     #[allow(async_fn_in_trait)]
     fn parts() -> _rt::Vec<Part>;
 }
@@ -2336,8 +2195,9 @@ pub mod plateau {
                 }
             }
             /// The engine's materials. Each has its physics at every size, owned by the engine: water holds
-            /// up the tiny, mud gives under heavier feet; cloud and mist are non-solid media with density
-            /// and drag (WORLD_PLAN.md, phase N). Since 0.5.0: `cloud` and `mist`.
+            /// up the tiny, mud gives under heavier feet. Water, cloud and mist are not solid: what moves
+            /// passes through them, slowed as their density and drag say (cloud and mist since 0.5.0: answer
+            /// them as water is answered, where nothing solid is).
             #[repr(u8)]
             #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
             pub enum Material {
@@ -2683,378 +2543,6 @@ pub mod plateau {
                         .finish()
                 }
             }
-            /// Input to one declared physical part (`parts()`, WORLD_PLAN.md phase N), emitted by `control()`
-            /// and clamped by the engine: `effort` (-1..1), `steer` (-1..1), `brake` (0..1). Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct PartInput {
-                pub part: u32,
-                pub effort: f32,
-                pub steer: f32,
-                pub brake: f32,
-            }
-            impl ::core::fmt::Debug for PartInput {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("PartInput")
-                        .field("part", &self.part)
-                        .field("effort", &self.effort)
-                        .field("steer", &self.steer)
-                        .field("brake", &self.brake)
-                        .finish()
-                }
-            }
-            /// Orthogonal physical & world verbs a WASM plugin may request (validated & clamped by engine).
-            #[derive(Clone)]
-            pub enum Command {
-                /// Move, rotate, or scale a dynamic instance (`id > 0`).
-                SetTransform(Instance),
-                /// Show or hide a dynamic instance (`id > 0`).
-                SetVisible((u32, bool)),
-                /// Toggle collision on a dynamic instance (`id > 0`).
-                SetSolid((u32, bool)),
-                /// Apply a bounded velocity impulse (m/s) to the player.
-                ApplyImpulse(Point),
-                /// Add or update a dynamic point light (intensity <= 0 removes/disables it).
-                SetLight(Light),
-                /// Show a short message on the player's HUD.
-                Say(_rt::String),
-                /// Ask to move the whole element, in its own frame: forward (along its -z, metres a second
-                /// of its own) and turning (radians a second, counter-clockwise from above). The engine
-                /// clamps it and moves it as the medium it is in allows (afloat as water lets it, on the
-                /// ground over it), stopped at what it meets and carrying what is aboard. An area's is
-                /// ignored: an area does not move. Since 0.4.0.
-                Propel((f32, f32)),
-                /// Tell whoever sits in seat `seat` (`affordances`) what befalls them: an impulse (metres a
-                /// second, in the element's frame), clamped. They hold on, or are thrown out, as their
-                /// character's grip lets them. Since 0.4.0.
-                Jolt((u32, Point)),
-                /// Drive one physical part (`parts()`, index `part`) with bounded inputs (`effort`, `steer`,
-                /// `brake`): the engine works out what each part does in its medium (WORLD_PLAN.md, phase N).
-                /// Since 0.5.0.
-                Drive(PartInput),
-            }
-            impl ::core::fmt::Debug for Command {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        Command::SetTransform(e) => {
-                            f.debug_tuple("Command::SetTransform").field(e).finish()
-                        }
-                        Command::SetVisible(e) => {
-                            f.debug_tuple("Command::SetVisible").field(e).finish()
-                        }
-                        Command::SetSolid(e) => {
-                            f.debug_tuple("Command::SetSolid").field(e).finish()
-                        }
-                        Command::ApplyImpulse(e) => {
-                            f.debug_tuple("Command::ApplyImpulse").field(e).finish()
-                        }
-                        Command::SetLight(e) => {
-                            f.debug_tuple("Command::SetLight").field(e).finish()
-                        }
-                        Command::Say(e) => {
-                            f.debug_tuple("Command::Say").field(e).finish()
-                        }
-                        Command::Propel(e) => {
-                            f.debug_tuple("Command::Propel").field(e).finish()
-                        }
-                        Command::Jolt(e) => {
-                            f.debug_tuple("Command::Jolt").field(e).finish()
-                        }
-                        Command::Drive(e) => {
-                            f.debug_tuple("Command::Drive").field(e).finish()
-                        }
-                    }
-                }
-            }
-            /// The fluid medium a propeller works in (WORLD_PLAN.md, phase N). Since 0.5.0.
-            #[repr(u8)]
-            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-            pub enum Medium {
-                Air,
-                Water,
-            }
-            impl ::core::fmt::Debug for Medium {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        Medium::Air => f.debug_tuple("Medium::Air").finish(),
-                        Medium::Water => f.debug_tuple("Medium::Water").finish(),
-                    }
-                }
-            }
-            impl Medium {
-                #[doc(hidden)]
-                pub unsafe fn _lift(val: u8) -> Medium {
-                    if !cfg!(debug_assertions) {
-                        return unsafe { ::core::mem::transmute(val) };
-                    }
-                    match val {
-                        0 => Medium::Air,
-                        1 => Medium::Water,
-                        _ => panic!("invalid enum discriminant"),
-                    }
-                }
-            }
-            /// A wheel: pushes only where its bottom touches solid ground, as far as material grip allows.
-            /// Driven wheels receive power from motors; steered wheels turn up to `max-steer` rad. Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct WheelPart {
-                pub at: Point,
-                pub radius: f32,
-                pub driven: bool,
-                pub steered: bool,
-                pub braked: bool,
-                pub max_steer: f32,
-            }
-            impl ::core::fmt::Debug for WheelPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("WheelPart")
-                        .field("at", &self.at)
-                        .field("radius", &self.radius)
-                        .field("driven", &self.driven)
-                        .field("steered", &self.steered)
-                        .field("braked", &self.braked)
-                        .field("max-steer", &self.max_steer)
-                        .finish()
-                }
-            }
-            /// A buoyant hull cavity: what it displaces in water floats the element. Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct HullPart {
-                pub at: Point,
-                pub volume: f32,
-                pub drag: f32,
-            }
-            impl ::core::fmt::Debug for HullPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("HullPart")
-                        .field("at", &self.at)
-                        .field("volume", &self.volume)
-                        .field("drag", &self.drag)
-                        .finish()
-                }
-            }
-            /// An oar or paddle blade: pushes along `dir` only when `at` is in water. Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct PaddlePart {
-                pub at: Point,
-                pub dir: Point,
-                pub area: f32,
-            }
-            impl ::core::fmt::Debug for PaddlePart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("PaddlePart")
-                        .field("at", &self.at)
-                        .field("dir", &self.dir)
-                        .field("area", &self.area)
-                        .finish()
-                }
-            }
-            /// A propeller: pushes along `dir` only in its `medium` (`water` or `air`), powered by a motor.
-            /// Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct PropellerPart {
-                pub at: Point,
-                pub dir: Point,
-                pub radius: f32,
-                pub medium: Medium,
-            }
-            impl ::core::fmt::Debug for PropellerPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("PropellerPart")
-                        .field("at", &self.at)
-                        .field("dir", &self.dir)
-                        .field("radius", &self.radius)
-                        .field("medium", &self.medium)
-                        .finish()
-                }
-            }
-            /// A wing or aerodynamic surface: lifts along `normal` only moving through air (or cloud/mist);
-            /// its `effort` deflects its control surface (elevator, aileron, rudder). Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct WingPart {
-                pub at: Point,
-                pub normal: Point,
-                pub area: f32,
-                pub lift: f32,
-            }
-            impl ::core::fmt::Debug for WingPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("WingPart")
-                        .field("at", &self.at)
-                        .field("normal", &self.normal)
-                        .field("area", &self.area)
-                        .field("lift", &self.lift)
-                        .finish()
-                }
-            }
-            /// A lifting rotor: pushes along `dir` only in air (or cloud/mist), powered by a motor.
-            /// Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct RotorPart {
-                pub at: Point,
-                pub dir: Point,
-                pub radius: f32,
-            }
-            impl ::core::fmt::Debug for RotorPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("RotorPart")
-                        .field("at", &self.at)
-                        .field("dir", &self.dir)
-                        .field("radius", &self.radius)
-                        .finish()
-                }
-            }
-            /// A wind sail: catches the world's wind in air; `effort` trims its angle. Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct SailPart {
-                pub at: Point,
-                pub normal: Point,
-                pub area: f32,
-            }
-            impl ::core::fmt::Debug for SailPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("SailPart")
-                        .field("at", &self.at)
-                        .field("normal", &self.normal)
-                        .field("area", &self.area)
-                        .finish()
-                }
-            }
-            /// A mechanical leg: pushes along the ground only when touching solid ground, capped by grip.
-            /// Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct LegPart {
-                pub at: Point,
-                pub length: f32,
-                pub force: f32,
-            }
-            impl ::core::fmt::Debug for LegPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("LegPart")
-                        .field("at", &self.at)
-                        .field("length", &self.length)
-                        .field("force", &self.force)
-                        .finish()
-                }
-            }
-            /// A jet thruster: pushes along `dir` in air (not submerged in water). Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct JetPart {
-                pub at: Point,
-                pub dir: Point,
-                pub thrust: f32,
-            }
-            impl ::core::fmt::Debug for JetPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("JetPart")
-                        .field("at", &self.at)
-                        .field("dir", &self.dir)
-                        .field("thrust", &self.thrust)
-                        .finish()
-                }
-            }
-            /// A motor: feeds mechanical power (watts at scale 1) to the parts in `drives` (bitmask of part
-            /// indices; 0 drives all driven wheels, propellers, and rotors). Since 0.5.0.
-            #[repr(C)]
-            #[derive(Clone, Copy)]
-            pub struct MotorPart {
-                pub power: f32,
-                pub drives: u32,
-            }
-            impl ::core::fmt::Debug for MotorPart {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    f.debug_struct("MotorPart")
-                        .field("power", &self.power)
-                        .field("drives", &self.drives)
-                        .finish()
-                }
-            }
-            /// One physical part declared by an element (`parts()`, WORLD_PLAN.md phase N). The engine
-            /// computes all forces from these parts and the media they touch. Since 0.5.0.
-            #[derive(Clone, Copy)]
-            pub enum Part {
-                Wheel(WheelPart),
-                Hull(HullPart),
-                Paddle(PaddlePart),
-                Propeller(PropellerPart),
-                Wing(WingPart),
-                Rotor(RotorPart),
-                Sail(SailPart),
-                Leg(LegPart),
-                Jet(JetPart),
-                Motor(MotorPart),
-            }
-            impl ::core::fmt::Debug for Part {
-                fn fmt(
-                    &self,
-                    f: &mut ::core::fmt::Formatter<'_>,
-                ) -> ::core::fmt::Result {
-                    match self {
-                        Part::Wheel(e) => f.debug_tuple("Part::Wheel").field(e).finish(),
-                        Part::Hull(e) => f.debug_tuple("Part::Hull").field(e).finish(),
-                        Part::Paddle(e) => {
-                            f.debug_tuple("Part::Paddle").field(e).finish()
-                        }
-                        Part::Propeller(e) => {
-                            f.debug_tuple("Part::Propeller").field(e).finish()
-                        }
-                        Part::Wing(e) => f.debug_tuple("Part::Wing").field(e).finish(),
-                        Part::Rotor(e) => f.debug_tuple("Part::Rotor").field(e).finish(),
-                        Part::Sail(e) => f.debug_tuple("Part::Sail").field(e).finish(),
-                        Part::Leg(e) => f.debug_tuple("Part::Leg").field(e).finish(),
-                        Part::Jet(e) => f.debug_tuple("Part::Jet").field(e).finish(),
-                        Part::Motor(e) => f.debug_tuple("Part::Motor").field(e).finish(),
-                    }
-                }
-            }
             /// Something thin and repeated an area scatters over its surface instead of answering it in
             /// `sample` (WORLD_PLAN.md, phase Q): grass blades, tufts, flowers. The engine places them chunk
             /// by chunk about the viewer, at the viewer's own size whatever the distance, on the surface it
@@ -3199,6 +2687,213 @@ pub mod plateau {
                         .field("axes", &self.axes)
                         .field("buttons", &self.buttons)
                         .finish()
+                }
+            }
+            /// What kind of part an element is made of (WORLD_PLAN.md, phase N). No rule is written about
+            /// cars or boats: each part pushes only in the medium it is in, and what the element can and
+            /// cannot do follows. Since 0.5.0.
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum PartKind {
+                /// Rolls on solid ground and pushes along it, as far as the ground's grip allows. `size.x`
+                /// its radius; `axis` its axle.
+                Wheel,
+                /// A closed volume that displaces what it is in: water floats it. `size` its half extents
+                /// along the element's own axes, about `at`.
+                Hull,
+                /// A blade pushed through what it is in by whoever works the element, along `axis`:
+                /// `size.x` its area (m²). Much in water, next to nothing in air.
+                Paddle,
+                /// Pushes along `axis` through what it is in, by its motor's power: `size.x` its radius.
+                Propeller,
+                /// Lifts moving through what it is in: `axis` which way is up for it (its normal), its
+                /// chord along the element's forward; `size.x` its span, `size.z` its chord. Steered, it
+                /// turns its flap (an elevator, a rudder, ailerons).
+                Wing,
+                /// Lifts along `axis` by its motor's power, as a propeller pushes: `size.x` its radius.
+                Rotor,
+                /// Pushed by the wind: `axis` its normal, turned about the element's up when steered (its
+                /// trim); `size.x` its area.
+                Sail,
+                /// Stands on solid ground and walks along it, as far as the ground's grip allows: `size.x`
+                /// its foot's reach (a wheel that does not roll).
+                Leg,
+                /// Pushes along `axis` by its motor's power, only where it breathes air (air, cloud).
+                Jet,
+                /// Gives its `power` (watts) to the parts it `drives`; weighs `mass`.
+                Motor,
+            }
+            impl ::core::fmt::Debug for PartKind {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        PartKind::Wheel => f.debug_tuple("PartKind::Wheel").finish(),
+                        PartKind::Hull => f.debug_tuple("PartKind::Hull").finish(),
+                        PartKind::Paddle => f.debug_tuple("PartKind::Paddle").finish(),
+                        PartKind::Propeller => {
+                            f.debug_tuple("PartKind::Propeller").finish()
+                        }
+                        PartKind::Wing => f.debug_tuple("PartKind::Wing").finish(),
+                        PartKind::Rotor => f.debug_tuple("PartKind::Rotor").finish(),
+                        PartKind::Sail => f.debug_tuple("PartKind::Sail").finish(),
+                        PartKind::Leg => f.debug_tuple("PartKind::Leg").finish(),
+                        PartKind::Jet => f.debug_tuple("PartKind::Jet").finish(),
+                        PartKind::Motor => f.debug_tuple("PartKind::Motor").finish(),
+                    }
+                }
+            }
+            impl PartKind {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> PartKind {
+                    if !cfg!(debug_assertions) {
+                        return unsafe { ::core::mem::transmute(val) };
+                    }
+                    match val {
+                        0 => PartKind::Wheel,
+                        1 => PartKind::Hull,
+                        2 => PartKind::Paddle,
+                        3 => PartKind::Propeller,
+                        4 => PartKind::Wing,
+                        5 => PartKind::Rotor,
+                        6 => PartKind::Sail,
+                        7 => PartKind::Leg,
+                        8 => PartKind::Jet,
+                        9 => PartKind::Motor,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// One part, in the element's own frame and metres, at its scale of 1. Since 0.5.0.
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct Part {
+                pub kind: PartKind,
+                /// Where it is: a wheel's hub, a hull's middle, a blade's, a wing's.
+                pub at: Point,
+                /// Its axis, as its kind says (a wheel's axle, the way a propeller pushes, a wing's up).
+                pub axis: Point,
+                /// Its size, as its kind says (a radius, an area, a hull's half extents).
+                pub size: Point,
+                /// What it weighs beyond the element's meshes (kg): an engine block, a ballast keel.
+                pub mass: f32,
+                /// A motor's power (watts); nought for every other part.
+                pub power: f32,
+                /// A motor: the parts it drives, one bit each (bit `k` for the `k`th part). A part no motor
+                /// drives is driven by whoever works the element, as strong as they are.
+                pub drives: u32,
+                /// How far it turns when steered, in radians (a wheel, a rudder's flap, an outboard).
+                pub steers: f32,
+                /// Whether it can be braked (a wheel, a leg).
+                pub brakes: bool,
+            }
+            impl ::core::fmt::Debug for Part {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Part")
+                        .field("kind", &self.kind)
+                        .field("at", &self.at)
+                        .field("axis", &self.axis)
+                        .field("size", &self.size)
+                        .field("mass", &self.mass)
+                        .field("power", &self.power)
+                        .field("drives", &self.drives)
+                        .field("steers", &self.steers)
+                        .field("brakes", &self.brakes)
+                        .finish()
+                }
+            }
+            /// How hard a part is worked: `throttle` from -1 to 1 (backwards to forwards), `steer` from -1
+            /// to 1 (of its `steers`), `brake` from 0 to 1. Since 0.5.0.
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct PartInput {
+                pub part: u32,
+                pub throttle: f32,
+                pub steer: f32,
+                pub brake: f32,
+            }
+            impl ::core::fmt::Debug for PartInput {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("PartInput")
+                        .field("part", &self.part)
+                        .field("throttle", &self.throttle)
+                        .field("steer", &self.steer)
+                        .field("brake", &self.brake)
+                        .finish()
+                }
+            }
+            /// Orthogonal physical & world verbs a WASM plugin may request (validated & clamped by engine).
+            #[derive(Clone)]
+            pub enum Command {
+                /// Move, rotate, or scale a dynamic instance (`id > 0`).
+                SetTransform(Instance),
+                /// Show or hide a dynamic instance (`id > 0`).
+                SetVisible((u32, bool)),
+                /// Toggle collision on a dynamic instance (`id > 0`).
+                SetSolid((u32, bool)),
+                /// Apply a bounded velocity impulse (m/s) to the player.
+                ApplyImpulse(Point),
+                /// Add or update a dynamic point light (intensity <= 0 removes/disables it).
+                SetLight(Light),
+                /// Show a short message on the player's HUD.
+                Say(_rt::String),
+                /// Ask to move the whole element, in its own frame: forward (along its -z, metres a second
+                /// of its own) and turning (radians a second, counter-clockwise from above). The engine
+                /// clamps it and moves it as the medium it is in allows (afloat as water lets it, on the
+                /// ground over it), stopped at what it meets and carrying what is aboard. An area's is
+                /// ignored: an area does not move. Since 0.4.0.
+                Propel((f32, f32)),
+                /// Tell whoever sits in seat `seat` (`affordances`) what befalls them: an impulse (metres a
+                /// second, in the element's frame), clamped. They hold on, or are thrown out, as their
+                /// character's grip lets them. Since 0.4.0.
+                Jolt((u32, Point)),
+                /// Work one of its parts (`parts`, WORLD_PLAN.md phase N): how hard it is driven, steered
+                /// and braked, clamped. It stays so until asked again, or until no one works the element.
+                /// What the part then does is the engine's: a wheel pushes only where it touches solid
+                /// ground, as far as grip allows; a paddle or propeller only in what it is in. Since 0.5.0.
+                Drive(PartInput),
+            }
+            impl ::core::fmt::Debug for Command {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        Command::SetTransform(e) => {
+                            f.debug_tuple("Command::SetTransform").field(e).finish()
+                        }
+                        Command::SetVisible(e) => {
+                            f.debug_tuple("Command::SetVisible").field(e).finish()
+                        }
+                        Command::SetSolid(e) => {
+                            f.debug_tuple("Command::SetSolid").field(e).finish()
+                        }
+                        Command::ApplyImpulse(e) => {
+                            f.debug_tuple("Command::ApplyImpulse").field(e).finish()
+                        }
+                        Command::SetLight(e) => {
+                            f.debug_tuple("Command::SetLight").field(e).finish()
+                        }
+                        Command::Say(e) => {
+                            f.debug_tuple("Command::Say").field(e).finish()
+                        }
+                        Command::Propel(e) => {
+                            f.debug_tuple("Command::Propel").field(e).finish()
+                        }
+                        Command::Jolt(e) => {
+                            f.debug_tuple("Command::Jolt").field(e).finish()
+                        }
+                        Command::Drive(e) => {
+                            f.debug_tuple("Command::Drive").field(e).finish()
+                        }
+                    }
                 }
             }
             /// Local SDF bounding box and smooth blend width for a standalone composable element.
@@ -3362,11 +3057,11 @@ macro_rules! __export_region_impl {
         "wasm32")] #[unsafe (link_section =
         "component-type:wit-bindgen:0.63.0:plateau:region@0.5.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2555] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2167] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfe\x12\x01A\x02\x01\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfa\x0f\x01A\x02\x01\
 A4\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x19plateau:region/host@0.5.0\x05\0\x01BS\x01r\x03\x01xv\x01yv\x01zv\x04\
+\x02\x03\0\x19plateau:region/host@0.5.0\x05\0\x01B?\x01r\x03\x01xv\x01yv\x01zv\x04\
 \0\x05point\x03\0\0\x01m\x0b\x04soil\x05grass\x04sand\x03mud\x05stone\x04wood\x04\
 leaf\x04moss\x05water\x05cloud\x04mist\x04\0\x08material\x03\0\x02\x01r\x02\x08d\
 istancev\x08material\x03\x04\0\x06answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\
@@ -3382,47 +3077,38 @@ ices\x16\x04\0\x09mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot
 \0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09insta\
 nces\x1e\x06lights\x1f\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04\
 look\x01\x08velocity\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03\
-aim\x01\x04timev\x04\0\x0cplayer-state\x03\0\"\x01r\x04\x04party\x06effortv\x05s\
-teerv\x05brakev\x04\0\x0apart-input\x03\0$\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\
-\x01q\x09\x0dset-transform\x01\x1a\0\x0bset-visible\x01&\0\x09set-solid\x01&\0\x0d\
-apply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x01'\0\x04\
-jolt\x01(\0\x05drive\x01%\0\x04\0\x07command\x03\0)\x01m\x02\x03air\x05water\x04\
-\0\x06medium\x03\0+\x01r\x06\x02at\x01\x06radiusv\x06driven\x7f\x07steered\x7f\x06\
-braked\x7f\x09max-steerv\x04\0\x0awheel-part\x03\0-\x01r\x03\x02at\x01\x06volume\
-v\x04dragv\x04\0\x09hull-part\x03\0/\x01r\x03\x02at\x01\x03dir\x01\x04areav\x04\0\
-\x0bpaddle-part\x03\01\x01r\x04\x02at\x01\x03dir\x01\x06radiusv\x06medium,\x04\0\
-\x0epropeller-part\x03\03\x01r\x04\x02at\x01\x06normal\x01\x04areav\x04liftv\x04\
-\0\x09wing-part\x03\05\x01r\x03\x02at\x01\x03dir\x01\x06radiusv\x04\0\x0arotor-p\
-art\x03\07\x01r\x03\x02at\x01\x06normal\x01\x04areav\x04\0\x09sail-part\x03\09\x01\
-r\x03\x02at\x01\x06lengthv\x05forcev\x04\0\x08leg-part\x03\0;\x01r\x03\x02at\x01\
-\x03dir\x01\x06thrustv\x04\0\x08jet-part\x03\0=\x01r\x02\x05powerv\x06drivesy\x04\
-\0\x0amotor-part\x03\0?\x01q\x0a\x05wheel\x01.\0\x04hull\x010\0\x06paddle\x012\0\
-\x09propeller\x014\0\x04wing\x016\0\x05rotor\x018\0\x04sail\x01:\0\x03leg\x01<\0\
-\x03jet\x01>\0\x05motor\x01\xc0\0\0\x04\0\x04part\x03\0A\x01r\x09\x04mesh\x18\x07\
-densityv\x02ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\
-\x04\0\x07scatter\x03\0C\x01r\x06\x04names\x02at\x01\x06facingv\x08shortestv\x07\
-tallestv\x08heaviestv\x04\0\x04seat\x03\0E\x01ky\x01ps\x01r\x08\x04names\x04seat\
-\xc7\0\x02at\x01\x05reachv\x08shortestv\x07tallestv\x04axes\xc8\0\x07buttons\xc8\
-\0\x04\0\x07control\x03\0I\x01p\xc6\0\x01p\xca\0\x01r\x02\x05seats\xcb\0\x08cont\
-rols\xcc\0\x04\0\x0baffordances\x03\0M\x01r\x03\x07controly\x04axes\x0a\x07butto\
-nsy\x04\0\x06inputs\x03\0O\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eeleme\
-nt-bounds\x03\0Q\x03\0\x1aplateau:region/types@0.5.0\x05\x01\x02\x03\0\x01\x05po\
-int\x03\0\x05point\x03\0\x02\x02\x03\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\
-\x03\0\x01\x0bdescription\x03\0\x0bdescription\x03\0\x06\x02\x03\0\x01\x05scene\x03\
-\0\x05scene\x03\0\x08\x02\x03\0\x01\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\
-\x02\x03\0\x01\x07command\x03\0\x07command\x03\0\x0c\x02\x03\0\x01\x0eelement-bo\
-unds\x03\0\x0eelement-bounds\x03\0\x0e\x02\x03\0\x01\x07scatter\x03\0\x07scatter\
-\x03\0\x10\x02\x03\0\x01\x0baffordances\x03\0\x0baffordances\x03\0\x12\x02\x03\0\
-\x01\x06inputs\x03\0\x06inputs\x03\0\x14\x02\x03\0\x01\x04part\x03\0\x04part\x03\
-\0\x16\x01p\x03\x01p\x05\x01@\x02\x06points\x18\x04sizev\0\x19\x04\0\x06sample\x01\
-\x1a\x01@\0\0\x07\x04\0\x08describe\x01\x1b\x01@\0\0\x09\x04\0\x05scene\x01\x1c\x01\
-p\x0d\x01@\x02\x02dtv\x06player\x0b\0\x1d\x04\0\x04tick\x01\x1e\x01@\x01\x06play\
-er\x0b\0\x1d\x04\0\x08interact\x01\x1f\x01k\x0f\x01@\0\0\x20\x04\0\x0eelement-bo\
-unds\x01!\x01p\x11\x01@\0\0\"\x04\0\x07scatter\x01#\x01@\0\0\x13\x04\0\x0bafford\
-ances\x01$\x01@\x02\x06inputs\x15\x06player\x0b\0\x1d\x04\0\x07control\x01%\x01p\
-\x17\x01@\0\0&\x04\0\x05parts\x01'\x04\0\x1bplateau:region/region@0.5.0\x04\0\x0b\
-\x0c\x01\0\x06region\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-comp\
-onent\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+aim\x01\x04timev\x04\0\x0cplayer-state\x03\0\"\x01r\x09\x04mesh\x18\x07densityv\x02\
+ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\x07sc\
+atter\x03\0$\x01r\x06\x04names\x02at\x01\x06facingv\x08shortestv\x07tallestv\x08\
+heaviestv\x04\0\x04seat\x03\0&\x01ky\x01ps\x01r\x08\x04names\x04seat(\x02at\x01\x05\
+reachv\x08shortestv\x07tallestv\x04axes)\x07buttons)\x04\0\x07control\x03\0*\x01\
+p'\x01p+\x01r\x02\x05seats,\x08controls-\x04\0\x0baffordances\x03\0.\x01r\x03\x07\
+controly\x04axes\x0a\x07buttonsy\x04\0\x06inputs\x03\00\x01m\x0a\x05wheel\x04hul\
+l\x06paddle\x09propeller\x04wing\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09\
+part-kind\x03\02\x01r\x09\x04kind3\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05\
+powerv\x06drivesy\x06steersv\x06brakes\x7f\x04\0\x04part\x03\04\x01r\x04\x04part\
+y\x08throttlev\x05steerv\x05brakev\x04\0\x0apart-input\x03\06\x01o\x02y\x7f\x01o\
+\x02vv\x01o\x02y\x01\x01q\x09\x0dset-transform\x01\x1a\0\x0bset-visible\x018\0\x09\
+set-solid\x018\0\x0dapply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\
+\x06propel\x019\0\x04jolt\x01:\0\x05drive\x017\0\x04\0\x07command\x03\0;\x01r\x03\
+\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0=\x03\0\x1aplateau:r\
+egion/types@0.5.0\x05\x01\x02\x03\0\x01\x05point\x03\0\x05point\x03\0\x02\x02\x03\
+\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\x03\0\x01\x0bdescription\x03\0\x0b\
+description\x03\0\x06\x02\x03\0\x01\x05scene\x03\0\x05scene\x03\0\x08\x02\x03\0\x01\
+\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\x02\x03\0\x01\x07command\x03\0\x07\
+command\x03\0\x0c\x02\x03\0\x01\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0e\
+\x02\x03\0\x01\x07scatter\x03\0\x07scatter\x03\0\x10\x02\x03\0\x01\x0baffordance\
+s\x03\0\x0baffordances\x03\0\x12\x02\x03\0\x01\x06inputs\x03\0\x06inputs\x03\0\x14\
+\x02\x03\0\x01\x04part\x03\0\x04part\x03\0\x16\x01p\x03\x01p\x05\x01@\x02\x06poi\
+nts\x18\x04sizev\0\x19\x04\0\x06sample\x01\x1a\x01@\0\0\x07\x04\0\x08describe\x01\
+\x1b\x01@\0\0\x09\x04\0\x05scene\x01\x1c\x01p\x0d\x01@\x02\x02dtv\x06player\x0b\0\
+\x1d\x04\0\x04tick\x01\x1e\x01@\x01\x06player\x0b\0\x1d\x04\0\x08interact\x01\x1f\
+\x01k\x0f\x01@\0\0\x20\x04\0\x0eelement-bounds\x01!\x01p\x11\x01@\0\0\"\x04\0\x07\
+scatter\x01#\x01@\0\0\x13\x04\0\x0baffordances\x01$\x01@\x02\x06inputs\x15\x06pl\
+ayer\x0b\0\x1d\x04\0\x07control\x01%\x01p\x17\x01@\0\0&\x04\0\x05parts\x01'\x04\0\
+\x1bplateau:region/region@0.5.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09prod\
+ucers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x06\
+0.63.0";
         };
     };
 }
@@ -3435,10 +3121,10 @@ pub use __export_region_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2376] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xab\x11\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1988] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa7\x0e\x01A\x02\x01\
 A\x1a\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x19plateau:region/host@0.5.0\x05\0\x01BS\x01r\x03\x01xv\x01yv\x01zv\x04\
+\x02\x03\0\x19plateau:region/host@0.5.0\x05\0\x01B?\x01r\x03\x01xv\x01yv\x01zv\x04\
 \0\x05point\x03\0\0\x01m\x0b\x04soil\x05grass\x04sand\x03mud\x05stone\x04wood\x04\
 leaf\x04moss\x05water\x05cloud\x04mist\x04\0\x08material\x03\0\x02\x01r\x02\x08d\
 istancev\x08material\x03\x04\0\x06answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\
@@ -3454,41 +3140,32 @@ ices\x16\x04\0\x09mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot
 \0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09insta\
 nces\x1e\x06lights\x1f\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04\
 look\x01\x08velocity\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03\
-aim\x01\x04timev\x04\0\x0cplayer-state\x03\0\"\x01r\x04\x04party\x06effortv\x05s\
-teerv\x05brakev\x04\0\x0apart-input\x03\0$\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\
-\x01q\x09\x0dset-transform\x01\x1a\0\x0bset-visible\x01&\0\x09set-solid\x01&\0\x0d\
-apply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x01'\0\x04\
-jolt\x01(\0\x05drive\x01%\0\x04\0\x07command\x03\0)\x01m\x02\x03air\x05water\x04\
-\0\x06medium\x03\0+\x01r\x06\x02at\x01\x06radiusv\x06driven\x7f\x07steered\x7f\x06\
-braked\x7f\x09max-steerv\x04\0\x0awheel-part\x03\0-\x01r\x03\x02at\x01\x06volume\
-v\x04dragv\x04\0\x09hull-part\x03\0/\x01r\x03\x02at\x01\x03dir\x01\x04areav\x04\0\
-\x0bpaddle-part\x03\01\x01r\x04\x02at\x01\x03dir\x01\x06radiusv\x06medium,\x04\0\
-\x0epropeller-part\x03\03\x01r\x04\x02at\x01\x06normal\x01\x04areav\x04liftv\x04\
-\0\x09wing-part\x03\05\x01r\x03\x02at\x01\x03dir\x01\x06radiusv\x04\0\x0arotor-p\
-art\x03\07\x01r\x03\x02at\x01\x06normal\x01\x04areav\x04\0\x09sail-part\x03\09\x01\
-r\x03\x02at\x01\x06lengthv\x05forcev\x04\0\x08leg-part\x03\0;\x01r\x03\x02at\x01\
-\x03dir\x01\x06thrustv\x04\0\x08jet-part\x03\0=\x01r\x02\x05powerv\x06drivesy\x04\
-\0\x0amotor-part\x03\0?\x01q\x0a\x05wheel\x01.\0\x04hull\x010\0\x06paddle\x012\0\
-\x09propeller\x014\0\x04wing\x016\0\x05rotor\x018\0\x04sail\x01:\0\x03leg\x01<\0\
-\x03jet\x01>\0\x05motor\x01\xc0\0\0\x04\0\x04part\x03\0A\x01r\x09\x04mesh\x18\x07\
-densityv\x02ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\
-\x04\0\x07scatter\x03\0C\x01r\x06\x04names\x02at\x01\x06facingv\x08shortestv\x07\
-tallestv\x08heaviestv\x04\0\x04seat\x03\0E\x01ky\x01ps\x01r\x08\x04names\x04seat\
-\xc7\0\x02at\x01\x05reachv\x08shortestv\x07tallestv\x04axes\xc8\0\x07buttons\xc8\
-\0\x04\0\x07control\x03\0I\x01p\xc6\0\x01p\xca\0\x01r\x02\x05seats\xcb\0\x08cont\
-rols\xcc\0\x04\0\x0baffordances\x03\0M\x01r\x03\x07controly\x04axes\x0a\x07butto\
-nsy\x04\0\x06inputs\x03\0O\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eeleme\
-nt-bounds\x03\0Q\x03\0\x1aplateau:region/types@0.5.0\x05\x01\x02\x03\0\x01\x05po\
-int\x03\0\x05point\x03\0\x02\x02\x03\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\
-\x03\0\x01\x0bdescription\x03\0\x0bdescription\x03\0\x06\x02\x03\0\x01\x05scene\x03\
-\0\x05scene\x03\0\x08\x02\x03\0\x01\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\
-\x02\x03\0\x01\x07command\x03\0\x07command\x03\0\x0c\x02\x03\0\x01\x0eelement-bo\
-unds\x03\0\x0eelement-bounds\x03\0\x0e\x02\x03\0\x01\x07scatter\x03\0\x07scatter\
-\x03\0\x10\x02\x03\0\x01\x0baffordances\x03\0\x0baffordances\x03\0\x12\x02\x03\0\
-\x01\x06inputs\x03\0\x06inputs\x03\0\x14\x02\x03\0\x01\x04part\x03\0\x04part\x03\
-\0\x16\x04\0;plateau:region/region-with-all-of-its-exports-removed@0.5.0\x04\0\x0b\
-,\x01\0&region-with-all-of-its-exports-removed\x03\0\0\0G\x09producers\x01\x0cpr\
-ocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+aim\x01\x04timev\x04\0\x0cplayer-state\x03\0\"\x01r\x09\x04mesh\x18\x07densityv\x02\
+ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\x07sc\
+atter\x03\0$\x01r\x06\x04names\x02at\x01\x06facingv\x08shortestv\x07tallestv\x08\
+heaviestv\x04\0\x04seat\x03\0&\x01ky\x01ps\x01r\x08\x04names\x04seat(\x02at\x01\x05\
+reachv\x08shortestv\x07tallestv\x04axes)\x07buttons)\x04\0\x07control\x03\0*\x01\
+p'\x01p+\x01r\x02\x05seats,\x08controls-\x04\0\x0baffordances\x03\0.\x01r\x03\x07\
+controly\x04axes\x0a\x07buttonsy\x04\0\x06inputs\x03\00\x01m\x0a\x05wheel\x04hul\
+l\x06paddle\x09propeller\x04wing\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09\
+part-kind\x03\02\x01r\x09\x04kind3\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05\
+powerv\x06drivesy\x06steersv\x06brakes\x7f\x04\0\x04part\x03\04\x01r\x04\x04part\
+y\x08throttlev\x05steerv\x05brakev\x04\0\x0apart-input\x03\06\x01o\x02y\x7f\x01o\
+\x02vv\x01o\x02y\x01\x01q\x09\x0dset-transform\x01\x1a\0\x0bset-visible\x018\0\x09\
+set-solid\x018\0\x0dapply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\
+\x06propel\x019\0\x04jolt\x01:\0\x05drive\x017\0\x04\0\x07command\x03\0;\x01r\x03\
+\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0=\x03\0\x1aplateau:r\
+egion/types@0.5.0\x05\x01\x02\x03\0\x01\x05point\x03\0\x05point\x03\0\x02\x02\x03\
+\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\x03\0\x01\x0bdescription\x03\0\x0b\
+description\x03\0\x06\x02\x03\0\x01\x05scene\x03\0\x05scene\x03\0\x08\x02\x03\0\x01\
+\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\x02\x03\0\x01\x07command\x03\0\x07\
+command\x03\0\x0c\x02\x03\0\x01\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0e\
+\x02\x03\0\x01\x07scatter\x03\0\x07scatter\x03\0\x10\x02\x03\0\x01\x0baffordance\
+s\x03\0\x0baffordances\x03\0\x12\x02\x03\0\x01\x06inputs\x03\0\x06inputs\x03\0\x14\
+\x02\x03\0\x01\x04part\x03\0\x04part\x03\0\x16\x04\0;plateau:region/region-with-\
+all-of-its-exports-removed@0.5.0\x04\0\x0b,\x01\0&region-with-all-of-its-exports\
+-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.2\
+62.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

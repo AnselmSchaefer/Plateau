@@ -33,10 +33,11 @@ pub enum Footing {
     Floating,
     /// Carried.
     Held,
-    /// Actively moving as a parts-driven rigid body (e.g. airborne plane, rolling vehicle; phase N).
-    Dynamic,
     /// Held up only by what it rests on (`rests_on`).
     Loose,
+    /// A body of parts the world steps (phase N): held up by what it touches and what it is in, as
+    /// its own physics says (`live::vehicles`), not by support and falling.
+    Body,
 }
 
 /// A region with nothing in it, for asking one SDF element alone.
@@ -123,7 +124,9 @@ impl World {
         };
         let mut out = Vec::new();
         Composed::new(Nothing, log).sample(pts, size, &mut out).ok()?;
-        Some(out.iter().map(|a| if a.material.is_vapor() { 1e9 } else { a.distance }).collect())
+        // What is not solid (a cloud, a landform's water) holds nothing up and stops nothing: a point
+        // in it is as far from a solid as from its surface, at least.
+        Some(out.iter().map(|a| if a.material.is_solid() { a.distance } else { a.distance.abs() }).collect())
     }
 
     /// Distances from `pts` to the terrain alone (the areas with `edits`, no water, no elements), at
@@ -133,7 +136,7 @@ impl World {
         let log = ComposedLog::new_with_water(edits, Vec::new(), Arc::new(WaterLog::new()), 0);
         let mut out = Vec::new();
         Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
-        Some(out.iter().map(|a| if a.material.is_vapor() { 1e9 } else { a.distance }).collect())
+        Some(out.iter().map(|a| a.distance).collect())
     }
 
     /// The SDF elements (landforms and promoted ones) whose bounds come within `lo..hi`, but `except`.
@@ -181,12 +184,13 @@ impl World {
         if self.is_sdf_element(pl) {
             return Some(Footing::Ground);
         }
+        if self.is_vehicle(id) {
+            return Some(Footing::Body);
+        }
         let Some(phys) = self.physics_of(id) else { return Some(Footing::Ground) };
         // Rooted by its shape, unless its roots were found to hold in nothing (`uprooted`).
         Some(if phys.rooted && !self.graph.contains(&Relation::uprooted(id)) {
             Footing::Rooted
-        } else if self.bodies.get(&id).is_some_and(|b| b.awake) {
-            Footing::Dynamic
         } else if self.floating.contains_key(&id) {
             Footing::Floating
         } else {

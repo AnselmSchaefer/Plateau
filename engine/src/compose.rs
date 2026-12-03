@@ -358,8 +358,10 @@ impl CompiledElement {
         let sdf_bounds = probe.element_bounds()?;
         let preview_scene = probe.scene()?;
         let scatter = Arc::new(probe.scatter()?);
-        // What it offers a character is checked now, not when first sat in (phase M).
+        // What it offers a character is checked now, not when first sat in (phase M), and what it is
+        // made of that moves it (phase N).
         probe.affordances()?;
+        probe.parts()?;
         Ok(Arc::new(CompiledElement { module, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, bounds_by_params: Default::default() }))
     }
 
@@ -959,8 +961,9 @@ struct LiveElement {
     /// What it offers a character (`Region::affordances`, phase M), in its own frame: nothing once
     /// it is cut apart (a piece of a bench is no bench).
     affordances: crate::Affordances,
-    /// Physical parts declared by the element (`Region::parts`, phase N): nothing once cut apart.
-    parts: Vec<crate::Part>,
+    /// What it is made of that moves it (`Region::parts`, phase N), in its own frame: nothing once it
+    /// is cut apart (half a car is no car).
+    parts: crate::Parts,
     held: bool,
     /// When true for a promoted element (viewer size > `scale * PROMOTED_SDF_MAX_SIZE_RATIO`),
     /// keeps its solid mesh collidable in `SceneWorld` as a macro-scale proxy (the coarse SDF
@@ -1227,40 +1230,22 @@ impl ElementRuntime {
         self.live.iter().find(|l| l.placed.id == id && !l.held).map(|l| &l.affordances)
     }
 
-    /// The placed elements that offer a character anything, by id.
-    pub fn offering(&self) -> Vec<u32> {
-        self.live.iter().filter(|l| !l.held && !l.affordances.is_empty()).map(|l| l.placed.id).collect()
+    /// What the element `id` is made of that moves it (phase N), in its own frame: none if it is
+    /// carried or cut apart.
+    pub fn parts_of(&self, id: u32) -> Option<&crate::Parts> {
+        self.live.iter().find(|l| l.placed.id == id && !l.held).map(|l| &l.parts).filter(|p| !p.is_empty())
     }
 
-    /// Physical parts declared by element `id` (phase N), in its own frame.
-    pub fn parts_of(&self, id: u32) -> Option<&[crate::Part]> {
-        self.live.iter().find(|l| l.placed.id == id && !l.held).map(|l| l.parts.as_slice())
-    }
-
-    /// Whether element `id` declares physical parts (phase N) and is not held.
-    pub fn has_parts(&self, id: u32) -> bool {
-        self.parts_of(id).is_some_and(|p| !p.is_empty())
-    }
-
-    /// Total declared `Part::Hull` displacement volume (m³ at scale 1) if `id` declares any hulls.
-    pub fn hull_volume_of(&self, id: u32) -> Option<f32> {
-        let parts = self.parts_of(id)?;
-        let mut sum = 0.0f32;
-        let mut any = false;
-        for p in parts {
-            if let crate::Part::Hull(h) = *p {
-                sum += h.volume;
-                any = true;
-            }
-        }
-        any.then_some(sum)
-    }
-
-    /// All non-held placed element ids that declare physical parts (phase N).
-    pub fn part_bearers(&self) -> Vec<u32> {
+    /// The placed elements made of parts (phase N), by id, in order.
+    pub fn with_parts(&self) -> Vec<u32> {
         let mut ids: Vec<u32> = self.live.iter().filter(|l| !l.held && !l.parts.is_empty()).map(|l| l.placed.id).collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// The placed elements that offer a character anything, by id.
+    pub fn offering(&self) -> Vec<u32> {
+        self.live.iter().filter(|l| !l.held && !l.affordances.is_empty()).map(|l| l.placed.id).collect()
     }
 
     /// The element `id`'s control worked with `inputs` by whoever `player` is (phase M): what it did,
@@ -1315,7 +1300,7 @@ impl ElementRuntime {
         let mut wasm = compiled.compiled.instantiate_with(placed.seed, &placed.params)?;
         let raw_scene = wasm.scene()?;
         let affordances = if placed.clips.is_empty() { wasm.affordances()? } else { crate::Affordances::default() };
-        let parts = if placed.clips.is_empty() { wasm.parts()? } else { Vec::new() };
+        let parts = if placed.clips.is_empty() { wasm.parts()? } else { crate::Parts::default() };
         let clipped = clip_scene(&raw_scene, &placed.clips);
         let physics = ObjectPhysics::compute(&clipped, placed.scale);
         let local_scene = if placed.is_promoted() && !placed.local_edits.is_empty() {

@@ -8,7 +8,7 @@ use crate::compose::{PlacementTransform, quat_rotate};
 use crate::graph::Relation;
 use crate::cut::{CarryDecision, check_carry_with_strength, check_cut_with_tool, choose_cut_plane, clip_scene, format_mass};
 use crate::math;
-use crate::physics::{BuoyancyState, Tool, WorldMode, step_floating_move_with_hull};
+use crate::physics::{BuoyancyState, Tool, WorldMode, step_floating_move};
 use crate::rules::Action as Rule;
 
 /// How hard the ground holds back what is shoved across it (a sliding friction coefficient).
@@ -200,8 +200,7 @@ impl World {
             return Outcome::Unchanged(String::new());
         }
         let rider_kg = self.player_mass_kg(actor.id, body.size) + self.carried_pack_kg(actor.id);
-        let hull_vol = self.runtime.hull_volume_of(id);
-        let (new_tf, buoy) = match step_floating_move_with_hull(&phys, old_tf, speed, turn_rate, dt, &mut self.region, rider_kg, 0.0, hull_vol) {
+        let (new_tf, buoy) = match step_floating_move(&phys, old_tf, speed, turn_rate, dt, &mut self.region, rider_kg, 0.0) {
             Ok(stepped) => stepped,
             Err(e) => return Outcome::Denied(format!("paddling failed: {e}")),
         };
@@ -233,7 +232,7 @@ impl World {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to shove (X)".into()) };
         let name = self.element_name(id);
         match self.footing(id) {
-            Some(super::relations::Footing::Loose | super::relations::Footing::Dynamic) => {}
+            Some(super::relations::Footing::Loose | super::relations::Footing::Body) => {}
             Some(super::relations::Footing::Rooted) => return Outcome::Denied(format!("{name} is rooted: it does not budge")),
             Some(super::relations::Footing::Ground) => return Outcome::Denied(format!("{name} is ground: sculpt it with B")),
             Some(super::relations::Footing::Floating) => return Outcome::Denied(format!("{name} is afloat: paddle it")),
@@ -259,6 +258,11 @@ impl World {
             return Outcome::Denied(format!("{name} ({}) is too heavy to shove", format_mass(mass)));
         }
         let v = speed * (strength / mass).min(1.0);
+        // A body of parts is given the shove as a push, and its own physics does the rest (phase N).
+        if self.is_vehicle(id) {
+            self.push_vehicle(id, [dir[0] * v, 0.0, dir[1] * v]);
+            return Outcome::Done(self.said(format!("shoved {name}")));
+        }
         let far = v * v / (2.0 * SHOVE_FRICTION * crate::body::GRAVITY);
         if far < 0.01 * phys.world_span {
             return Outcome::Unchanged(format!("{name} barely moves"));

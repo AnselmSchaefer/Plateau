@@ -1,153 +1,154 @@
-//! Light timber monoplane (`elements/plane/element.rs`; WORLD_PLAN.md, phase N).
+//! A wood-and-fabric ultralight (`elements/plane/element.rs`), WORLD_PLAN.md phase N: wings and a
+//! propeller, and no rule written about flying. Its wings lift only moving through what they are in
+//! (air, cloud: so it flies through a cloud), its propeller pushes as hard as the air lets it, and
+//! the engine keeps it out of everything solid (so not through rock). Where the rule book gives no
+//! lift ("no flying here"), its wings lift nothing and it only rolls.
 //!
-//! Pure procedural `Scene` layer (`sdf_bounds() == None`, unrooted). Declares a nose air propeller
-//! powered by a motor, left and right lifting wings, horizontal tail elevator, vertical rudder,
-//! and three unpowered landing wheels. Accelerates along the lawn on its wheels, lifts off when
-//! airspeed builds wing lift above weight, flies through `Material::Cloud` volumes, stops at solid
-//! rock, and stays grounded when the area's rule book sets `allow_flight: false`.
+//! Its parts: a left and a right wing (their ailerons), a tailplane (its elevator), a fin (its
+//! rudder), a propeller at its nose, a nose wheel that steers and two main wheels, all braked, and a
+//! motor (30 kW, 40 kg) driving the propeller. What it offers a character (phase M): a pilot's
+//! seat, for a person (1 to 2.2 m), and its stick, worked from it: `throttle` (0 to 1: pulled back,
+//! idle), `turn` (left is positive: it banks and yaws that way), and `pitch` (positive: nose up).
+//!
+//! Pure procedural `Scene` layer (`sdf_bounds() == None`): its frame, seat, wings and tail are
+//! solid (fabric is `leaf`: light); its propeller is shown (id 1), spinning with the throttle.
 
 use plateau_sdk::*;
 
-struct Monoplane {
-    seed: u64,
+struct Plane {
     spin: f32,
     worked: f32,
 }
 
-const SEAT_Y: f32 = 0.62;
-const PROP_Z: f32 = -1.78;
-const PROP_Y: f32 = 0.90;
+/// The wings: their half span, chord, where their middles are (y, z), and how far ailerons turn.
+const SPAN: f32 = 6.4;
+const CHORD: f32 = 2.0;
+const WING_Y: f32 = 1.55;
+const WING_Z: f32 = -0.25;
+const AILERON: f32 = 0.22;
+/// The wings' incidence: their up tilted back so they meet the air rising a little, level.
+const INCIDENCE: f32 = 0.09;
+/// The tail: where it is (z), its tailplane's span and chord, its fin's height, and how far the
+/// elevator and the rudder turn; the elevator's trim (radians, for its cruising pitch).
+const TAIL_Z: f32 = 3.3;
+const TAIL_SPAN: f32 = 3.4;
+const TAIL_CHORD: f32 = 1.2;
+const FIN: f32 = 1.1;
+const ELEVATOR: f32 = 0.35;
+const RUDDER: f32 = 0.35;
+const TRIM: f32 = -0.08;
+/// The propeller, at the nose.
+const PROP: Point = point(0.0, 0.95, -2.15);
+const PROP_R: f32 = 0.85;
+const SEAT: Point = point(0.0, 0.62, -0.55);
 
-impl Element for Monoplane {
-    fn new(seed: u64) -> Self {
-        Monoplane { seed, spin: 0.0, worked: 0.0 }
+impl Element for Plane {
+    fn new(_seed: u64) -> Self {
+        Plane { spin: 0.0, worked: 0.0 }
     }
 
     fn name(&self) -> &str {
-        "Timber Monoplane"
+        "Ultralight"
     }
 
     fn scene(&self) -> Scene {
-        let mut s = Seeds::of(self.seed, 73);
-        let mut body = MeshBuilder::new();
-
-        // Slender light timber/canvas ultralight frame (y >= 0.0 so unrooted; low solid volume keeps
-        // empty mass ~130 kg so it lifts off cleanly inside a 64 m meadow!).
-        let shade = (208.0 + s.next(-10.0, 10.0)) as u8;
-        body.tint(shade, (shade as f32 * 0.85) as u8, (shade as f32 * 0.62) as u8);
-        // Open tubular fuselage spine & light cockpit floor.
-        body.capsule(point(0.0, 0.86, -1.62), point(0.0, 0.92, 2.25), 0.11, 8, Material::Wood);
-        body.cuboid(point(0.0, 0.58, 0.15), point(0.28, 0.035, 0.36), Material::Wood);
-        body.cuboid(point(0.0, 0.82, -1.20), point(0.22, 0.14, 0.42), Material::Leaf);
-
-        // Thin fabric-covered high main wings (Material::Leaf keeps mass realistic like doped canvas).
-        body.tint(238, 226, 192);
-        body.cuboid(point(0.0, 1.18, -0.15), point(3.65, 0.018, 0.78), Material::Leaf);
-        // Horizontal tailplane & vertical fin.
-        body.cuboid(point(0.0, 0.96, 2.20), point(1.15, 0.015, 0.32), Material::Leaf);
-        body.cuboid(point(0.0, 1.28, 2.22), point(0.015, 0.32, 0.28), Material::Leaf);
-
-        // Landing gear struts and three small wheels (bottom at y = 0.0).
-        body.tint(96, 78, 60);
-        body.capsule(point(-0.24, 0.58, -0.45), point(-0.75, 0.24, -0.45), 0.02, 5, Material::Wood);
-        body.capsule(point(0.24, 0.58, -0.45), point(0.75, 0.24, -0.45), 0.02, 5, Material::Wood);
-        body.capsule(point(0.0, 0.86, 2.05), point(0.0, 0.16, 2.05), 0.016, 5, Material::Wood);
-        body.tint(46, 46, 50);
-        for &(wx, wy, wz, r) in &[(-0.75f32, 0.24f32, -0.45f32, 0.24f32), (0.75, 0.24, -0.45, 0.24), (0.0, 0.16, 2.05, 0.16)] {
-            let mut wheel = Vec::new();
-            for k in 0..=14 {
-                let a = TAU * k as f32 / 14.0;
-                wheel.push((point(wx, wy + (r - 0.025) * sin(a), wz + (r - 0.025) * cos(a)), 0.025));
+        let mut frame = MeshBuilder::new();
+        // The keel of the frame from the nose to the tail, and the struts up to the wing.
+        frame.tint(150, 116, 80);
+        frame.capsule(point(0.0, 0.55, -2.0), point(0.0, 0.95, TAIL_Z), 0.04, 6, Material::Wood);
+        frame.capsule(point(0.0, 0.95, -2.0), point(0.0, 0.55, -2.0), 0.05, 6, Material::Wood);
+        for side in [-1.0f32, 1.0] {
+            frame.capsule(point(0.0, 0.55, -0.9), point(side * 1.4, WING_Y - 0.03, WING_Z), 0.03, 5, Material::Wood);
+            frame.capsule(point(0.0, 0.55, 0.3), point(side * 1.4, WING_Y - 0.03, WING_Z + 0.4), 0.03, 5, Material::Wood);
+            // The main wheels' legs.
+            frame.capsule(point(0.0, 0.55, 0.15), point(side * 0.9, 0.30, 0.15), 0.03, 5, Material::Wood);
+        }
+        frame.capsule(point(0.0, 0.55, -1.6), point(0.0, 0.25, -1.6), 0.03, 5, Material::Wood);
+        // The pilot's seat, and the motor's block behind the propeller.
+        frame.tint(176, 140, 96);
+        frame.cuboid(point(SEAT.x, SEAT.y - 0.05, SEAT.z), point(0.24, 0.05, 0.24), Material::Wood);
+        frame.cuboid(point(SEAT.x, SEAT.y + 0.3, SEAT.z + 0.28), point(0.24, 0.3, 0.03), Material::Wood);
+        frame.tint(80, 76, 72);
+        frame.cuboid(point(0.0, 0.95, -1.95), point(0.16, 0.14, 0.18), Material::Leaf);
+        // The fabric: wings, tailplane, fin (thin, and light).
+        let mut fabric = MeshBuilder::new();
+        fabric.tint(236, 226, 196);
+        fabric.cuboid(point(0.0, WING_Y, WING_Z), point(SPAN, 0.008, 0.5 * CHORD), Material::Leaf);
+        fabric.cuboid(point(0.0, 0.98, TAIL_Z), point(0.5 * TAIL_SPAN, 0.015, 0.5 * TAIL_CHORD), Material::Leaf);
+        fabric.tint(200, 60, 50);
+        fabric.cuboid(point(0.0, 0.98 + 0.5 * FIN, TAIL_Z + 0.1), point(0.015, 0.5 * FIN, 0.45), Material::Leaf);
+        // The wheels (solid: it stands on them).
+        let mut wheels = MeshBuilder::new();
+        wheels.tint(50, 46, 44);
+        for (x, z, r) in [(-0.9f32, 0.15f32, 0.3f32), (0.9, 0.15, 0.3), (0.0, -1.6, 0.25)] {
+            let mut tyre = Vec::new();
+            for k in 0..=16 {
+                let a = TAU * k as f32 / 16.0;
+                tyre.push((point(x, r + (r - 0.05) * sin(a), z + (r - 0.05) * cos(a)), 0.05));
             }
-            body.sweep_tube(&wheel, 5, false, Material::Leaf);
+            wheels.sweep_tube(&tyre, 6, false, Material::Wood);
         }
-
-        // Mesh 1: Non-solid wing struts, cockpit coaming, nose spinner.
-        let mut trim = MeshBuilder::new();
-        trim.tint(128, 92, 62);
-        trim.capsule(point(-0.30, 0.62, -0.15), point(-1.75, 1.15, -0.15), 0.02, 6, Material::Wood);
-        trim.capsule(point(0.30, 0.62, -0.15), point(1.75, 1.15, -0.15), 0.02, 6, Material::Wood);
-        trim.tint(182, 62, 52);
-        trim.ellipsoid(point(0.0, PROP_Y, PROP_Z + 0.08), point(0.14, 0.14, 0.20), 8, 6, Material::Wood);
-
-        // Mesh 2: Animated two-blade wooden propeller (id 1, non-solid).
+        // The propeller (shown, spinning).
         let mut prop = MeshBuilder::new();
-        prop.tint(164, 114, 72);
-        prop.cuboid(point(0.0, 0.0, 0.0), point(0.06, 0.74, 0.02), Material::Wood);
-        prop.tint(224, 198, 86);
-        prop.cuboid(point(0.0, 0.68, 0.0), point(0.055, 0.08, 0.022), Material::Wood);
-        prop.cuboid(point(0.0, -0.68, 0.0), point(0.055, 0.08, 0.022), Material::Wood);
-
-        let mut sc = SceneBuilder::new();
-        let m_body = sc.add_mesh(body.build());
-        let m_trim = sc.add_mesh(trim.build());
-        let m_prop = sc.add_mesh(prop.build());
-        sc.place(m_body, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
-        sc.place(m_trim, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
-        sc.spawn(1, m_prop, point(0.0, PROP_Y, PROP_Z), Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
-        sc.build()
-    }
-
-    fn affordances(&self) -> Affordances {
-        Affordances {
-            seats: vec![Seat::new("cockpit", point(0.0, SEAT_Y, 0.15), 0.0, 1.0, 2.4, 160.0)],
-            controls: vec![Control::from_seat("stick", 0, point(0.0, 0.85, -0.15), 1.0, 2.4, &["throttle", "yaw", "pitch"], &["brake"])],
+        prop.tint(190, 150, 96);
+        for k in 0..2 {
+            let a = PI * k as f32;
+            prop.capsule(point(0.0, 0.0, 0.0), point(PROP_R * cos(a), PROP_R * sin(a), 0.0), 0.045, 5, Material::Wood);
         }
+        let mut sc = SceneBuilder::new();
+        let m_frame = sc.add_mesh(frame.build());
+        let m_fabric = sc.add_mesh(fabric.build());
+        let m_wheels = sc.add_mesh(wheels.build());
+        let m_prop = sc.add_mesh(prop.build());
+        sc.place(m_frame, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
+        sc.place(m_fabric, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
+        sc.place(m_wheels, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
+        sc.spawn(1, m_prop, PROP, Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
+        sc.build()
     }
 
     fn parts(&self) -> Vec<Part> {
         vec![
-            // 0: Nose air propeller (works ONLY in air/cloud/mist).
-            Part::propeller(point(0.0, PROP_Y, PROP_Z), point(0.0, 0.0, -1.0), 0.78, Medium::Air),
-            // 1: Motor driving ONLY the air propeller (bit 0).
-            Part::motor(95_000.0, 1 << 0),
-            // 2, 3: Left and right main lifting wings (total 16.4 m², balanced just aft of CoM at z=0.40 for pitch stability).
-            Part::wing(point(-1.85, 1.18, 0.42), point(0.0, 1.0, 0.0), 8.2, 1.4),
-            Part::wing(point(1.85, 1.18, 0.42), point(0.0, 1.0, 0.0), 8.2, 1.4),
-            // 4: Horizontal tail elevator (symmetric airfoil, pitches nose up/down).
-            Part::wing(point(0.0, 0.96, 2.20), point(0.0, 1.0, 0.0), 1.6, 1.0),
-            // 5: Vertical tail fin / rudder (yaws left/right & weathervanes).
-            Part::wing(point(0.0, 1.28, 2.22), point(1.0, 0.0, 0.0), 1.1, 1.0),
-            // 6, 7, 8: Passive unpowered landing gear wheels.
-            Part::wheel(point(-0.75, 0.24, -0.45), 0.24, false, false, true, 0.0),
-            Part::wheel(point(0.75, 0.24, -0.45), 0.24, false, false, true, 0.0),
-            Part::wheel(point(0.0, 0.16, 2.05), 0.16, false, true, false, 0.45),
+            // 0, 1: the left and right wings (their ailerons); 2: the tailplane (its elevator);
+            // 3: the fin (its rudder: its up is across).
+            Part::wing(point(-0.5 * SPAN, WING_Y, WING_Z), point(0.0, cos(INCIDENCE), sin(INCIDENCE)), SPAN, CHORD).steers(AILERON),
+            Part::wing(point(0.5 * SPAN, WING_Y, WING_Z), point(0.0, cos(INCIDENCE), sin(INCIDENCE)), SPAN, CHORD).steers(AILERON),
+            Part::wing(point(0.0, 0.98, TAIL_Z), point(0.0, 1.0, 0.0), TAIL_SPAN, TAIL_CHORD).steers(ELEVATOR),
+            Part::wing(point(0.0, 0.98 + 0.5 * FIN, TAIL_Z + 0.1), point(1.0, 0.0, 0.0), FIN, 0.9).steers(RUDDER),
+            // 4: the propeller; 5: the nose wheel; 6, 7: the main wheels; 8: the motor.
+            Part::propeller(PROP, point(0.0, 0.0, -1.0), PROP_R),
+            Part::wheel(point(0.0, 0.25, -1.6), 0.25).steers(0.4).brakes().mass(5.0),
+            Part::wheel(point(-0.9, 0.30, 0.15), 0.30).brakes().mass(6.0),
+            Part::wheel(point(0.9, 0.30, 0.15), 0.30).brakes().mass(6.0),
+            Part::motor(point(0.0, 0.95, -1.95), 30_000.0, 40.0, &[4]),
         ]
     }
 
+    fn affordances(&self) -> Affordances {
+        Affordances {
+            seats: vec![Seat::new("pilot's seat", SEAT, 0.0, 1.0, 2.2, 140.0)],
+            controls: vec![Control::from_seat("stick", 0, point(0.0, 1.0, -0.95), 1.0, 2.2, &["throttle", "turn", "pitch"], &[])],
+        }
+    }
+
     fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
-        let throttle = clamp(inputs.axis(0), 0.0, 1.0);
-        let yaw = inputs.axis(1);
-        let pitch = inputs.axis(2);
-        let brake = if inputs.button(0) { 1.0 } else { 0.0 };
+        let (throttle, turn, pitch) = (clamp(inputs.axis(0), 0.0, 1.0), inputs.axis(1), inputs.axis(2));
         let dt = clamp(player.time - self.worked, 0.0, 0.1);
         self.worked = player.time;
-        self.spin += (2.0 + 34.0 * throttle) * dt;
-
-        // Elevator pitch authority (negative effort on tail pushes tail down -> nose up)
-        // plus gentle flap camber assist on climb.
-        let elev = clamp(-pitch * 0.75, -1.0, 1.0);
-        let flap = clamp(pitch * 0.55 + 0.12, -0.35, 0.75);
-
+        self.spin += 60.0 * throttle * dt;
+        // Turning left, the right wing lifts more (left aileron up), the rudder swings the nose left,
+        // the nose wheel steers left. Nose up, the elevator lifts the tail less.
+        let elevator = clamp(TRIM / ELEVATOR - pitch, -1.0, 1.0);
         vec![
-            Command::Drive(PartInput::effort(1, throttle)),
-            Command::Drive(PartInput::effort(2, flap)),
-            Command::Drive(PartInput::effort(3, flap)),
-            Command::Drive(PartInput::effort(4, elev)),
-            Command::Drive(PartInput::effort(5, yaw)),
-            Command::Drive(PartInput::wheel(6, 0.0, brake)),
-            Command::Drive(PartInput::wheel(7, 0.0, brake)),
-            Command::Drive(PartInput::wheel(8, -yaw, 0.0)),
-            Command::SetTransform(instance(
-                1,
-                2,
-                point(0.0, PROP_Y, PROP_Z),
-                Quat::from_axis_angle(point(0.0, 0.0, 1.0), self.spin),
-                point(1.0, 1.0, 1.0),
-                false,
-            )),
+            drive(0, 0.0, -turn, 0.0),
+            drive(1, 0.0, turn, 0.0),
+            drive(2, 0.0, elevator, 0.0),
+            drive(3, 0.0, turn, 0.0),
+            drive(4, throttle, 0.0, 0.0),
+            drive(5, 0.0, turn, 0.0),
+            Command::SetTransform(instance(1, 3, PROP, Quat::from_axis_angle(point(0.0, 0.0, 1.0), self.spin), point(1.0, 1.0, 1.0), false)),
         ]
     }
 }
 
-element!(Monoplane);
+element!(Plane);

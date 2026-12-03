@@ -107,7 +107,9 @@ fn a_rowboat_is_rowed_by_working_its_oars_carrying_who_sits_in_it() {
     let mut world = open(garden());
     let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
     let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, -0.3, 36.0], -std::f32::consts::FRAC_PI_2);
-    assert!(world.floating.contains_key(&boat), "the boat floats");
+    // Made of parts (a hull and its oars' blades), it floats as its hull displaces (phase N).
+    assert_eq!(world.footing(boat), Some(plateau_engine::live::Footing::Body), "the boat is a body of parts");
+    assert!(world.find(boat).unwrap().pos[1] < -0.3, "the boat floats in the pond");
     let offered = world.runtime.affordances_of(boat).unwrap().clone();
     assert_eq!((offered.seats.len(), offered.controls.len()), (2, 1));
     assert_eq!(offered.controls[0].axes, vec!["row".to_string(), "steer".to_string()]);
@@ -126,15 +128,15 @@ fn a_rowboat_is_rowed_by_working_its_oars_carrying_who_sits_in_it() {
     assert_eq!(body.seat.and_then(|s| s.facing).map(|f| (f - rower.facing).abs() < 1e-5), Some(true), "faces the stern");
     let from = world.find(boat).unwrap().pos;
     let mut worked = false;
-    for _ in 0..60 {
+    for _ in 0..90 {
         let o = work(&mut world, LOCAL_PLAYER, &mut body, boat, [1.0, 0.0]);
-        if let Outcome::Done(s) = &o {
+        assert!(o.is_done(), "rowing: {o:?}");
+        // The world's clock moves it, as its oars push (phase N).
+        if let Outcome::Done(s) = act(&mut world, LOCAL_PLAYER, &mut body, Action::Drive { ticks: 2 }) {
             worked = true;
             if let Err(e) = laws::moves_keep_clear(&mut world, &s.moved) {
                 panic!("{e}");
             }
-        } else {
-            panic!("rowing: {o:?}");
         }
     }
     assert!(worked);
@@ -258,6 +260,7 @@ fn sitting_rowing_and_pushing_replay_bit_for_bit() {
     for k in 0..40 {
         let steer = if k > 25 { 0.5 } else { 0.0 };
         world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Work { id: boat, control: 0, inputs: Inputs { control: 0, axes: vec![1.0, steer], buttons: 0 }, dt: 1.0 / 30.0 });
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 2 });
     }
     assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Leave).is_done());
     let cart = place(&mut world, &mut body, "elements/modules/cart.wasm", [32.0, 0.0, 42.0], 0.0);

@@ -51,7 +51,9 @@ pub fn to_character_parts(parts: Vec<(CharacterJoint, [f32; 3], crate::MeshData)
         crate::Material::Wood => CharacterMaterial::Wood,
         crate::Material::Leaf => CharacterMaterial::Leaf,
         crate::Material::Moss => CharacterMaterial::Moss,
-        crate::Material::Water | crate::Material::Cloud | crate::Material::Mist => CharacterMaterial::Water,
+        crate::Material::Water => CharacterMaterial::Water,
+        // A character has no cloud of its own: drawn as water is, pale and soft.
+        crate::Material::Cloud | crate::Material::Mist => CharacterMaterial::Water,
     };
     let vertex = |v: crate::Vertex| CharacterVertex {
         pos: CharacterPoint { x: v.pos.x, y: v.pos.y, z: v.pos.z },

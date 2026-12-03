@@ -1,556 +1,927 @@
-//! Parts-driven rigid-body vehicle physics in the live world (`WORLD_PLAN.md`, phase N).
+//! Bodies made of parts in the live world (`WORLD_PLAN.md`, phase N): an element that says what it
+//! is made of (`Region::parts`) is a rigid body the world steps, at a fixed rate on its clock
+//! (`TICK_HZ`, `vehicle::STEPS_PER_TICK` steps a tick), deterministically, within a budget each
+//! action (`DRIVE_BUDGET`) as settling is: what is left over is owed to the next.
 //!
-//! Every placed element that declares `parts()` is simulated by fixed-rate (`VEHICLE_DT = 1/60 s`)
-//! deterministic rigid-body dynamics within a per-action query budget (`VEHICLE_BUDGET`). All
-//! forces come strictly from gravity, buoyancy, ground contact, aerodynamic/hydrodynamic drag, and
-//! each declared part working only in its medium; every displacement is swept through Phase P's
-//! `World::move_solid` so nothing enters a solid and riders/cargo move along.
+//! - **What moves it** (`vehicle`): gravity, what it touches (its wheels and legs on their own
+//!   contacts, the rest of it by its solid's points), what it is in (buoyancy, drag), and what its
+//!   parts do there, each only in its own medium. Its `control` (phase M) works its parts
+//!   (`Command::Drive`), which keep what they were asked until asked again; with no one working it,
+//!   nothing drives it and what brakes is braked (parked).
+//! - **Nothing enters a solid.** It meets the terrain and every element as falls do
+//!   (`World::solid_distances`): a step that would leave a point of it deeper in something than
+//!   `PEN_MOST` of its size, and deeper than it was, is not taken, and what it was moving into it with
+//!   is taken away; a step is cut shorter where a point would cross more than the room it has.
+//! - **Logged.** `Action::Drive { ticks }` steps every body awake (`World::tick` asks it each frame,
+//!   for the ticks the clock ran), so a session replays bit for bit without the window; what parts
+//!   were asked comes from `Action::Work`. A body still for `STILL_TICKS` with nothing asked of its
+//!   parts sleeps, and costs nothing; what changes about it wakes it (`World::wake_near`).
+//! - **What rides it** goes with it at the end of each `Drive`, through the one move's carrying
+//!   (`World::carry_along`); who sits in it follows their seat.
+//! - **Held up by itself.** Its footing is `Footing::Body`: support and falling (`falls`) leave it
+//!   to its own physics, and so does buoyancy of old (`floating`).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 use super::action::{Actor, Outcome, Summary};
-use super::moves::{Except, Mover, Pose};
-use super::World;
-use crate::body::GRAVITY;
-use crate::compose::{PlacementTransform, quat_mul, quat_normalize};
-use crate::cut::ObjectPhysics;
-use crate::parts::{
-    MAX_ANG_SPEED, MAX_SPEED, MAX_VEHICLE_STEPS, Part, PartInput, PartProbe, RigidBody, StepForces, VEHICLE_BUDGET, VEHICLE_DT, add3,
-    compute_part_forces, dot3, len3, normalize3, quat_from_ang, scale3, sub3,
-};
-use crate::physics::{BuoyancyState, compute_buoyancy_with_hull, material_props, probe_water_surface_y};
-use crate::{Material, chunk};
+use super::moves::{Except, InTheWayRef, Mover, Pose};
+use super::{TICK_HZ, World};
+use crate::compose::{PlacementTransform, quat_conj, quat_rotate};
+use crate::graph::Node;
+use crate::physics::{WATER_DENSITY, material_props};
+use crate::rules::Strengths;
+use crate::vehicle::{self, Build, By, Contact, Medium, Pushes, State, add, cross, dot, len, scale, sub, unit};
+use crate::{Answer, LARGEST, Material, PartInput, PartKind, Parts, SMALLEST};
+
+/// The most points one `Drive` asks of the world, all its bodies together: beyond, the rest of their
+/// ticks are owed to the next.
+pub const DRIVE_BUDGET: usize = 240_000;
+/// The most ticks one `Drive` may ask, and a body may be owed.
+pub const MOST_DRIVE_TICKS: u32 = 16;
+/// Still this many ticks, with nothing asked of its parts, a body sleeps.
+pub const STILL_TICKS: u32 = 20;
+/// A body is still while no point of it goes faster than this (m/s, times the square root of its
+/// scale), and over `STILL_TICKS` none of it moved further than `STILL_SHARE` of its size: a body
+/// trembling on its springs is still, one rolling slowly away is not.
+const STILL_SPEED: f32 = 0.15;
+const STILL_SHARE: f32 = 0.003;
+/// A step is not taken that leaves a point of a body deeper in something than this share of its
+/// size (and deeper than it was): well within the one move's tolerance (`MOVE_TOLERANCE`).
+pub const PEN_MOST: f32 = 0.012;
+/// A point within this share of its size of something is touching it: its step is not shortened
+/// for it (its contact holds it).
+const NEAR: f32 = 0.01;
+/// The most of a body's points asked which way the surface they are in faces, each step.
+const MOST_NORMALS: usize = 32;
+/// How long a body placed or set down is let settle at once, in ticks (six seconds).
+pub const SETTLE_TICKS: u32 = 360;
+
+/// What a body's build was made for: its module, seed, params, scale and cuts.
+type BuildKey = (String, u64, Vec<u32>, u32, usize);
+
+/// A body of parts the world steps: how it moves, what its parts were last asked, and whether it is
+/// awake.
+#[derive(Clone, Default)]
+pub struct Vehicle {
+    pub v: [f32; 3],
+    pub w: [f32; 3],
+    /// What each part was last asked, by its place in the parts.
+    pub inputs: BTreeMap<u32, PartInput>,
+    pub awake: bool,
+    still: u32,
+    /// Where it was when it began to be still: its middle and its turn.
+    rest: Option<([f32; 3], [f32; 4])>,
+    /// What rested on it and was left behind (stopped going with it): no longer its cargo, but in
+    /// its way, for as long as it still rests on it.
+    dropped: std::collections::BTreeSet<u32>,
+    owed: u32,
+    build: Option<(BuildKey, Arc<Build>)>,
+}
+
+impl std::fmt::Debug for Vehicle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vehicle").field("v", &self.v).field("w", &self.w).field("inputs", &self.inputs).field("awake", &self.awake).field("still", &self.still).field("owed", &self.owed).finish()
+    }
+}
+
+/// What a body's `Drive` did, for the log and the law that nothing moves itself
+/// (`laws::moved_by_parts`): the energy it gained (moving, turning, its height: joules), what its
+/// parts gave it, and what what it is in gave it (buoyancy, drag, lift, wind), how heavy it was, and
+/// what its middle ended in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Driven {
+    pub id: u32,
+    pub ticks: u32,
+    pub gained: f32,
+    pub parts: f32,
+    pub medium: f32,
+    pub mass: f32,
+    pub within: String,
+}
+
+/// What the world answers about a body where it is, for one step.
+struct Query {
+    /// Each touching point's distance to what is solid, and what that is.
+    d: Vec<f32>,
+    nodes: Vec<Node>,
+    /// Whether each point's answer was the water's (or a cloud's) surface: how far what is solid is,
+    /// it does not say.
+    wet: Vec<bool>,
+    /// Which way the surface faces at each point in something (or touching it), by point, and how
+    /// fast its distance grows that way (an area's distances may be shorter than the truth: divided
+    /// by this, they are near it).
+    normals: BTreeMap<usize, ([f32; 3], f32)>,
+    /// Each ground part's contact, if it touches, by its place in the parts.
+    contacts: BTreeMap<usize, Contact>,
+    /// What each cell's top and middle are in, each driven part's point, and the middle.
+    cells: Vec<(Answer, Answer)>,
+    at_parts: BTreeMap<usize, Answer>,
+    middle: Answer,
+}
+
+/// What stays the same over a body's steps in one `Drive`.
+struct Ctx<'a> {
+    build: &'a Build,
+    parts: &'a Parts,
+    inputs: Vec<PartInput>,
+    power: Vec<f32>,
+    mass: f32,
+    inertia: [f32; 3],
+    strengths: Strengths,
+    ex: Except,
+    body: Option<(String, [f64; 3], f32)>,
+}
+
+/// The four corners of a tetrahedron about a point, for its distance and the way it falls off.
+const TETRA: [[f32; 3]; 4] = [[0.57735, 0.57735, 0.57735], [0.57735, -0.57735, -0.57735], [-0.57735, 0.57735, -0.57735], [-0.57735, -0.57735, 0.57735]];
 
 impl World {
-    /// Returns the rigid-body state of element `id`, if it has one.
-    pub fn rigid_body_of(&self, id: u32) -> Option<RigidBody> {
-        self.bodies.get(&id).copied()
+    /// Whether the element `id` is a body of parts the world steps: it has parts, is not carried,
+    /// and is not carved (a carved element is in the terrain's SDF, and falls as any does).
+    pub fn is_vehicle(&self, id: u32) -> bool {
+        self.runtime.parts_of(id).is_some() && self.held.is_none_or(|h| h.id != id) && self.find(id).is_some_and(|pl| !pl.is_promoted() && !self.is_sdf_element(pl))
     }
 
-    /// Whether any parts-driven element is currently awake (moving, airborne, or pushed by wind)
-    /// and should receive `Action::StepBodies`.
-    pub fn has_awake_vehicles(&self) -> bool {
-        for id in self.runtime.part_bearers() {
-            if self.bodies.get(&id).is_some_and(|b| b.awake) {
-                return true;
-            }
-            // A sailboat in non-zero wind should wake automatically.
-            if let (Some(parts), Some(pl)) = (self.runtime.parts_of(id), self.find(id)) {
-                let has_sail = parts.iter().any(|p| matches!(p, Part::Sail(_)));
-                if has_sail {
-                    let wind = self.rules.physics_rules_at(pl.pos).wind;
-                    if len3(wind) > 0.1 {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+    /// The body `id` as the world steps it, if it is one.
+    pub fn vehicle(&self, id: u32) -> Option<&Vehicle> {
+        self.vehicles.get(&id)
     }
 
-    /// Evaluates medium and ground-contact probes for all declared `parts` (and center) of `id`.
-    fn probe_parts(
-        &mut self,
-        id: u32,
-        parts: &[Part],
-        phys: &ObjectPhysics,
-        tf: PlacementTransform,
-        spent: &mut usize,
-    ) -> (Vec<PartProbe>, PartProbe) {
-        let s = tf.scale.max(1e-4);
-        let probe_size = (phys.world_span * 0.5).clamp(crate::SMALLEST, crate::LARGEST);
-        let com = tf.local_to_world_point(phys.local_center);
-        let (min_y_off, max_y_off) = phys.rotated_y_extents(tf.rot, s);
-        let body_h = (max_y_off - min_y_off).max(0.1 * s);
-
-        // 1. Batch-sample SDF at every part position + center to detect water / cloud / mist.
-        let mut pts = Vec::with_capacity(parts.len() + 1);
-        for p in parts {
-            pts.push(tf.local_to_world_point(p.at()));
-        }
-        pts.push(com);
-        let mut out = Vec::new();
-        let _ = chunk::sample(&mut self.region, &pts, probe_size, &mut out);
-        *spent += pts.len();
-
-        let make_base = |wp: [f32; 3], ans: Option<crate::Answer>| -> PartProbe {
-            let mut pr = PartProbe { world_pos: wp, ..PartProbe::default() };
-            if let Some(a) = ans
-                && a.distance <= 0.0
-            {
-                match a.material {
-                    Material::Water => {
-                        pr.in_water = true;
-                    }
-                    Material::Cloud | Material::Mist => {
-                        let mp = material_props(a.material);
-                        pr.air_material = Some(a.material);
-                        pr.air_density = mp.density_kg_m3;
-                        pr.air_drag = mp.drag;
-                    }
-                    _ => {}
-                }
-            }
-            pr
-        };
-
-        let mut probes: Vec<PartProbe> = (0..parts.len()).map(|i| make_base(pts[i], out.get(i).copied())).collect();
-        let mut center_probe = make_base(com, out.last().copied());
-
-        // 2. Water surface probe at center (and hulls if present) whenever near/in water or buoyant.
-        let scan_top = tf.pos[1] + max_y_off + body_h.max(0.8 * s);
-        let scan_bot = tf.pos[1] + min_y_off - (body_h * 2.5).max(1.5 * s);
-        let center_water = probe_water_surface_y(&mut self.region, com[0], com[2], scan_top, scan_bot, probe_size).ok().flatten();
-        *spent += 18;
-        center_probe.water_y = center_water;
-        if let Some(wy) = center_water
-            && com[1] <= wy
-        {
-            center_probe.in_water = true;
-        }
-        for (i, part) in parts.iter().enumerate() {
-            match *part {
-                Part::Hull(_) => {
-                    let wp = probes[i].world_pos;
-                    let wy = if len3(sub3(wp, com)) < 0.25 * s {
-                        center_water
-                    } else {
-                        *spent += 18;
-                        probe_water_surface_y(&mut self.region, wp[0], wp[2], scan_top, scan_bot, probe_size).ok().flatten()
-                    };
-                    probes[i].water_y = wy;
-                    if let Some(wy) = wy
-                        && wp[1] <= wy
-                    {
-                        probes[i].in_water = true;
-                    }
-                }
-                Part::Paddle(_) => {
-                    // An oar blade works only when water is present and the blade dips into/at it.
-                    let wp = probes[i].world_pos;
-                    let wy = if probes[i].in_water {
-                        center_water.or(Some(wp[1] + 0.1 * s))
-                    } else {
-                        *spent += 18;
-                        probe_water_surface_y(&mut self.region, wp[0], wp[2], wp[1] + 0.6 * s, wp[1] - 0.8 * s, probe_size).ok().flatten()
-                    };
-                    probes[i].water_y = wy;
-                    if let Some(wy) = wy
-                        && wp[1] <= wy + 0.25 * s
-                    {
-                        probes[i].in_water = true;
-                    }
-                }
-                Part::Propeller(prop) if prop.medium == crate::Medium::Water => {
-                    let wp = probes[i].world_pos;
-                    let wy = if probes[i].in_water {
-                        center_water.or(Some(wp[1] + 0.1 * s))
-                    } else {
-                        *spent += 18;
-                        probe_water_surface_y(&mut self.region, wp[0], wp[2], wp[1] + 0.8 * s, wp[1] - 0.8 * s, probe_size).ok().flatten()
-                    };
-                    probes[i].water_y = wy;
-                    if let Some(wy) = wy
-                        && wp[1] <= wy + prop.radius * s * 0.5
-                    {
-                        probes[i].in_water = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // 3. Ground contact probes for every `Wheel` and `Leg` against all solids (terrain + elements).
-        let mut ground_parts: Vec<(usize, [f32; 3], f32)> = Vec::new();
-        for (i, part) in parts.iter().enumerate() {
-            match *part {
-                Part::Wheel(w) => {
-                    let wp = probes[i].world_pos;
-                    let r_w = w.radius * s;
-                    ground_parts.push((i, [wp[0], wp[1] - r_w, wp[2]], (0.16 * r_w + 0.06 * s).max(0.05 * s)));
-                }
-                Part::Leg(l) => {
-                    let wp = probes[i].world_pos;
-                    let reach = l.length * s;
-                    ground_parts.push((i, [wp[0], wp[1] - reach, wp[2]], (0.15 * reach + 0.06 * s).max(0.05 * s)));
-                }
-                _ => {}
-            }
-        }
-        if !ground_parts.is_empty() {
-            let eps = (0.04 * s).max(0.01);
-            let offs = [[eps, -eps, -eps], [-eps, -eps, eps], [-eps, eps, -eps], [eps, eps, eps]];
-            let mut qpts = Vec::with_capacity(ground_parts.len() * 5);
-            for &(_, bot, _) in &ground_parts {
-                qpts.push(bot);
-                for o in offs {
-                    qpts.push([bot[0] + o[0], bot[1] + o[1], bot[2] + o[2]]);
-                }
-            }
-            let ex = Except::one(id);
-            let far = (0.6 * s).max(0.25);
-            let (dists, nodes) = self.solid_distances(&qpts, probe_size, far, &ex, None);
-            *spent += qpts.len();
-
-            // Sample terrain material at contacting points (non-terrain solids default to Wood/Stone).
-            let mut mat_pts = Vec::new();
-            let mut mat_map = Vec::new();
-            for (gi, &(pi, bot, tol)) in ground_parts.iter().enumerate() {
-                let d = dists[gi * 5];
-                if d <= tol && d >= -0.45 * s {
-                    mat_pts.push([bot[0], bot[1] - d.max(0.0) - 0.02 * s, bot[2]]);
-                    mat_map.push((gi, pi, bot, d, nodes[gi * 5].clone()));
-                }
-            }
-            let mut mat_out = Vec::new();
-            if !mat_pts.is_empty() {
-                let _ = chunk::sample(&mut self.region, &mat_pts, probe_size, &mut mat_out);
-                *spent += mat_pts.len();
-            }
-
-            for (mi, (gi, pi, bot, d, node)) in mat_map.into_iter().enumerate() {
-                let mut gvec = [0.0f32; 3];
-                for (oi, o) in offs.iter().enumerate() {
-                    let di = dists[gi * 5 + 1 + oi];
-                    for a in 0..3 {
-                        gvec[a] += o[a] * di;
-                    }
-                }
-                let normal = normalize3(gvec, [0.0, 1.0, 0.0]);
-                let mat = match node {
-                    crate::graph::Node::Element(other_id) => self.runtime.physics_of(other_id).map_or(Material::Wood, |p| p.dominant_material),
-                    crate::graph::Node::Object(..) => Material::Wood,
-                    _ => {
-                        let a = mat_out.get(mi).copied();
-                        a.filter(|ans| ans.material.is_solid()).map_or(Material::Soil, |ans| ans.material)
-                    }
-                };
-                if material_props(mat).solid && normal[1] >= 0.55 {
-                    probes[pi].ground = Some((bot[1] - d, normal, mat));
-                }
-            }
-        }
-
-        (probes, center_probe)
+    /// Whether any body is awake (or owed ticks, or has a sail the wind fills): the window asks
+    /// `Drive` while one is.
+    pub fn vehicles_awake(&self) -> bool {
+        self.vehicles.iter().any(|(&id, v)| (v.awake || v.owed > 0) && self.is_vehicle(id)) || self.runtime.with_parts().into_iter().any(|id| self.in_the_wind(id))
     }
 
-    /// Drives and steps a single parts-bearing element `id` for `steps` fixed substeps (`VEHICLE_DT`)
-    /// using `inputs` (from `Command::Drive`), carrying `actor` if seated/working it.
-    pub(super) fn step_vehicle(
-        &mut self,
-        actor: &mut Actor<'_>,
-        id: u32,
-        inputs: &[PartInput],
-        steps: u32,
-    ) -> (Vec<super::Moved>, StepForces) {
-        let _span = tracing::info_span!("vehicle_step", id, steps).entered();
-        let steps = steps.clamp(1, MAX_VEHICLE_STEPS);
-        let mut spent = 0usize;
-        let mut all_moved = Vec::new();
-        let mut last_forces = StepForces::default();
-
-        // Store the latest inputs for this element so `Action::StepBodies` knows nothing is stuck.
-        self.part_inputs.insert(id, inputs.to_vec());
-
-        for _ in 0..steps {
-            if spent >= VEHICLE_BUDGET {
-                break;
-            }
-            let (moved, forces) = self.step_one_vehicle_substep(id, inputs, Some(actor), &mut spent);
-            all_moved.extend(moved);
-            last_forces = forces;
-        }
-        (all_moved, last_forces)
+    /// Whether the body `id` has a sail and the wind blows where it is: it is never still for long.
+    fn in_the_wind(&self, id: u32) -> bool {
+        let Some(pl) = self.find(id) else { return false };
+        let w = self.rules.strengths_at(pl.pos).wind;
+        self.is_vehicle(id) && self.runtime.parts_of(id).is_some_and(|p| p.parts.iter().any(|q| q.kind == PartKind::Sail)) && len(w) > 0.1
     }
 
-    /// `Action::StepBodies { steps }`: advances all awake parts-bearing elements (coasting cars,
-    /// gliding/falling planes, sailboats in wind) for `steps` fixed substeps (`VEHICLE_DT`), within
-    /// `VEHICLE_BUDGET`.
-    pub(super) fn step_bodies(&mut self, actor: &mut Actor<'_>, steps: u32) -> Outcome {
-        let _span = tracing::info_span!("step_bodies", steps).entered();
-        let steps = steps.clamp(1, MAX_VEHICLE_STEPS);
-        let ids = self.runtime.part_bearers();
-        let mut awake_ids: Vec<u32> = Vec::new();
+    /// Wakes the body `id`, if it is one.
+    pub fn wake(&mut self, id: u32) {
+        if self.is_vehicle(id) {
+            let v = self.vehicles.entry(id).or_default();
+            v.awake = true;
+            v.still = 0;
+            v.rest = None;
+        }
+    }
+
+    /// Wakes every body whose box comes within its own size of `lo`..`hi`.
+    pub(super) fn wake_near(&mut self, lo: [f32; 3], hi: [f32; 3]) {
+        let ids: Vec<u32> = self.runtime.with_parts();
         for id in ids {
-            let is_awake = self.bodies.get(&id).is_some_and(|b| b.awake);
-            let wind_wake = !is_awake
-                && self.runtime.parts_of(id).is_some_and(|p| p.iter().any(|x| matches!(x, Part::Sail(_))))
-                && self.find(id).is_some_and(|pl| len3(self.rules.physics_rules_at(pl.pos).wind) > 0.1);
-            if is_awake || wind_wake {
-                awake_ids.push(id);
+            let Some((blo, bhi)) = self.world_box(id) else { continue };
+            let m = (0..3).map(|a| bhi[a] - blo[a]).fold(0.0f32, f32::max);
+            if (0..3).all(|a| bhi[a] + m >= lo[a] && blo[a] - m <= hi[a]) {
+                self.wake(id);
             }
         }
-        if awake_ids.is_empty() {
-            return Outcome::Unchanged("no vehicles in motion".into());
-        }
-        let mut spent = 0usize;
-        let mut moved = Vec::new();
-        for _ in 0..steps {
-            if spent >= VEHICLE_BUDGET {
-                break;
-            }
-            for &id in &awake_ids {
-                if spent >= VEHICLE_BUDGET {
-                    break;
-                }
-                // Coasting: no active player throttle unless the player is actively working it via `Work`.
-                let (m, _) = self.step_one_vehicle_substep(id, &[], Some(actor), &mut spent);
-                moved.extend(m);
-            }
-        }
-        self.dirty = true;
-        Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), moved, ..Summary::default() })
     }
 
-    /// Executes one deterministic `VEHICLE_DT` substep of element `id` with `inputs`.
-    fn step_one_vehicle_substep(
-        &mut self,
-        id: u32,
-        inputs: &[PartInput],
-        mut actor: Option<&mut Actor<'_>>,
-        spent: &mut usize,
-    ) -> (Vec<super::Moved>, StepForces) {
-        let Some(parts) = self.runtime.parts_of(id).map(|p| p.to_vec()) else {
-            return (Vec::new(), StepForces::default());
-        };
-        if parts.is_empty() {
-            return (Vec::new(), StepForces::default());
+    /// Wakes the bodies an action may have changed things about (`World::apply`): near what it
+    /// carved or added, and what was placed, moved or fell; every body, if something was taken away
+    /// or undone, or water changed.
+    pub(super) fn wake_after(&mut self, action: &super::Action, outcome: &Outcome, edits_before: usize, water_before: u64) {
+        use super::Action as A;
+        if self.runtime.with_parts().is_empty() {
+            return;
         }
-        let (Some(pl), Some(phys)) = (self.find(id).cloned(), self.runtime.physics_of(id)) else {
-            return (Vec::new(), StepForces::default());
-        };
-        let tf = pl.transform();
-        let s = tf.scale.max(1e-4);
-        let mut body = self.bodies.get(&id).copied().unwrap_or_default();
-        let rules = self.rules.physics_rules_at(tf.pos);
-
-        let aboard_kg = match &actor {
-            Some(a) => self.aboard_kg(id, Some((a.id, a.body.size))),
-            None => self.aboard_kg(id, None),
-        };
-
-        let (probes, center_probe) = self.probe_parts(id, &parts, &phys, tf, spent);
-        let forces = compute_part_forces(&parts, inputs, &probes, &center_probe, &phys, tf, &body, aboard_kg, &rules);
-
-        // Integrate velocities (semi-implicit Euler).
-        for a in 0..3 {
-            body.vel[a] += (forces.force[a] / forces.mass) * VEHICLE_DT;
-            body.ang_vel[a] += (forces.torque[a] / forces.inertia[a]) * VEHICLE_DT;
+        let everything = matches!(action, A::Remove { .. } | A::Cut { .. } | A::Grab { .. } | A::Undo | A::Redo | A::Settle)
+            || self.water.revision() != water_before
+            || self.edits.len() < edits_before;
+        if everything {
+            self.wake_all();
+            return;
         }
-        let grounded_drive = forces.grounded_contacts > 0
-            && forces.submerged < 0.5
-            && forces.aero_lift < forces.mass * GRAVITY * rules.gravity * 0.85
-            && body.vel[1] <= 0.15;
+        let boxes: Vec<([f32; 3], [f32; 3])> = self.edits.edits()[edits_before.min(self.edits.len())..].iter().map(|e| e.influence_bounds()).collect();
+        for (lo, hi) in boxes {
+            self.wake_near(lo, hi);
+        }
+        if let Outcome::Done(s) = outcome {
+            let mut ids: Vec<u32> = s.added.iter().chain(&s.fell).copied().collect();
+            ids.extend(s.moved.iter().filter_map(|m| m.what.clone().element()));
+            for id in ids {
+                // A body just placed or set down has settled already.
+                if self.is_vehicle(id) && matches!(action, A::Place { .. } | A::Drop { .. } | A::Return) {
+                    continue;
+                }
+                if let Some((lo, hi)) = self.world_box(id) {
+                    self.wake_near(lo, hi);
+                }
+            }
+        }
+    }
 
-        if grounded_drive {
-            // Do not accumulate downward velocity into the floor while wheels/legs support the body.
-            let vn = dot3(body.vel, forces.ground_normal);
-            if vn < 0.0 {
+    /// Wakes every body.
+    pub(super) fn wake_all(&mut self) {
+        for id in self.runtime.with_parts() {
+            self.wake(id);
+        }
+    }
+
+    /// The bodies moving now, as a save records them (`body` records): one at rest is not.
+    pub fn moving_bodies(&self) -> Vec<crate::SavedBody> {
+        self.vehicles.iter().filter(|(id, v)| v.awake && self.is_vehicle(**id)).map(|(&id, v)| crate::SavedBody { id, v: v.v, w: v.w }).collect()
+    }
+
+    /// Bodies a save says were moving: awake again, going as they went.
+    pub(super) fn restore_bodies(&mut self, saved: &[crate::SavedBody]) {
+        for b in saved {
+            if self.is_vehicle(b.id) {
+                let v = self.vehicles.entry(b.id).or_default();
+                v.v = b.v;
+                v.w = b.w;
+                v.awake = true;
+            }
+        }
+    }
+
+    /// Gives the body `id` a push: `dv` more velocity (m/s), and wakes it.
+    pub(super) fn push_vehicle(&mut self, id: u32, dv: [f32; 3]) {
+        if !self.is_vehicle(id) {
+            return;
+        }
+        let v = self.vehicles.entry(id).or_default();
+        v.v = add(v.v, dv);
+        self.wake(id);
+    }
+
+    /// Forgets the body `id` (gone, carried, cut apart).
+    pub(super) fn forget_vehicle(&mut self, id: u32) {
+        self.vehicles.remove(&id);
+    }
+
+    /// Asks the parts of `id` as its control asked (`Command::Drive`, clamped), and wakes it.
+    pub(super) fn ask_parts(&mut self, id: u32, asked: &[PartInput]) {
+        let n = self.runtime.parts_of(id).map_or(0, |p| p.parts.len()) as u32;
+        let v = self.vehicles.entry(id).or_default();
+        for a in asked {
+            if a.part < n {
+                v.inputs.insert(a.part, a.clamped());
+            }
+        }
+        self.wake(id);
+    }
+
+    /// The body `id`'s build (its mass, inertia, points and cells), as the world steps it.
+    pub fn vehicle_build(&mut self, id: u32) -> Option<Arc<Build>> {
+        if !self.is_vehicle(id) {
+            return None;
+        }
+        self.build_of(id)
+    }
+
+    /// The body `id`'s build (its mass, inertia, points and cells), made again when what it was made
+    /// for changed.
+    fn build_of(&mut self, id: u32) -> Option<Arc<Build>> {
+        let pl = self.find(id)?.clone();
+        let key: BuildKey = (pl.module.clone(), pl.seed, pl.params.iter().map(|p| p.to_bits()).collect(), pl.scale.to_bits(), pl.clips.len());
+        if let Some((k, b)) = self.vehicles.get(&id).and_then(|v| v.build.as_ref())
+            && *k == key
+        {
+            return Some(b.clone());
+        }
+        let parts = self.runtime.parts_of(id)?.clone();
+        let phys = self.physics_of(id)?;
+        let scene = self.runtime.local_scene_of(id)?.clone();
+        let solid = super::relations::solid_points(&scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
+        let sdf = self.catalog.mesh_sdf_of(&pl).ok().flatten();
+        let inside = |p: [f32; 3]| sdf.as_ref().and_then(|m| m.sample(p, 0.5)).is_some_and(|a| a.distance < 0.0);
+        let mid = [0, 1, 2].map(|a| 0.5 * (phys.local_lo[a] + phys.local_hi[a]));
+        let centre = vehicle::mass_centre(&scene).filter(|c| (0..3).all(|a| c[a] >= phys.local_lo[a] - 1e-3 && c[a] <= phys.local_hi[a] + 1e-3)).unwrap_or(mid);
+        let b = Arc::new(vehicle::build(&parts, pl.scale, &solid, centre, phys.local_lo, phys.local_hi, phys.local_volume_m3, phys.world_mass_kg, &inside));
+        self.vehicles.entry(id).or_default().build = Some((key, b.clone()));
+        Some(b)
+    }
+
+    /// The power of whoever works `id` (watts): as heavy and as strong as they are; nought if no one.
+    fn muscle_of(&self, id: u32, actor: Option<(&str, f32)>) -> f32 {
+        let Some(worker) = self.worker_of(id) else { return 0.0 };
+        let size = match actor {
+            Some((a, size)) if a == worker => size,
+            _ => self.characters.get(&worker).map_or(crate::SIZES[1].1, |c| c.spec.body.height),
+        };
+        let mass = self.player_mass_kg(&worker, size);
+        let usual = crate::cut::max_carry_mass_kg(size).max(1e-6);
+        let strength = (self.player_strength_kg(&worker, size) / usual).clamp(0.5, 3.0);
+        vehicle::MUSCLE_W_PER_KG * mass * strength
+    }
+
+    /// What `id`'s parts are asked now: as last asked while someone works it; with no one, nothing
+    /// driven and what brakes, braked.
+    fn inputs_of(&self, id: u32, parts: &Parts) -> Vec<PartInput> {
+        if self.worker_of(id).is_some() {
+            return self.vehicles.get(&id).map_or_else(Vec::new, |v| v.inputs.values().copied().collect());
+        }
+        parts.parts.iter().enumerate().filter(|(_, p)| p.brakes).map(|(k, _)| PartInput { part: k as u32, throttle: 0.0, steer: 0.0, brake: 1.0 }).collect()
+    }
+
+    /// What the medium is at `p` (world), for a viewer `size` tall: air, water, cloud, or solid.
+    pub fn medium_at(&mut self, p: [f32; 3], size: f32) -> Medium {
+        let mut out = Vec::new();
+        if crate::Region::sample(&mut self.region, &[p], size.clamp(SMALLEST, LARGEST), &mut out).is_err() {
+            return Medium::Air;
+        }
+        out.first().map_or(Medium::Air, |a| Medium::of(*a))
+    }
+
+    /// The terrain's height at `(x, z)` (through water and cloud), looked for from 30 m above to 30 m
+    /// below nought.
+    pub fn ground_height(&mut self, x: f32, z: f32) -> Option<f32> {
+        let first = self.ground_below(&[[x, 30.0, z]], 60.0, 1.7)[0]?;
+        self.ground_below(&[[x, first + 1.0, z]], 1.2, 0.2)[0]
+    }
+
+    /// Whether `id`, carrying `load` kg more, would sink where it is: in water, heavier than all it
+    /// may displace.
+    pub(super) fn would_sink(&mut self, id: u32, load: f32) -> bool {
+        let Some(b) = self.build_of(id) else { return false };
+        let Some(tf) = self.find(id).map(|p| p.transform()) else { return false };
+        let pts: Vec<[f32; 3]> = b.cells.iter().map(|c| tf.local_to_world_point(c.at)).collect();
+        let mut out = Vec::new();
+        let size = b.span.clamp(SMALLEST, LARGEST);
+        if crate::Region::sample(&mut self.region, &pts, size, &mut out).is_err() {
+            return false;
+        }
+        let wet = out.iter().any(|a| a.material == Material::Water && a.distance < 0.0);
+        let most: f32 = b.cells.iter().map(|c| c.volume).sum::<f32>() * WATER_DENSITY;
+        wet && b.mass + load > most
+    }
+
+    /// The state of `id` as the world keeps it: where its middle is, its turn, and how it moves.
+    fn state_of(&self, id: u32, b: &Build) -> Option<State> {
+        let tf = self.find(id)?.transform();
+        let v = self.vehicles.get(&id).cloned().unwrap_or_default();
+        Some(State { com: tf.local_to_world_point(b.com), rot: tf.rot, v: v.v, w: v.w })
+    }
+
+    /// The transform a body of `b` is at in `state`.
+    fn transform_of(b: &Build, state: &State) -> PlacementTransform {
+        let off = quat_rotate(state.rot, scale(b.com, b.scale));
+        PlacementTransform::with_rot(sub(state.com, off), state.rot, b.scale)
+    }
+
+    /// What the world answers about a body in `state`: its points' distances to what is solid (and,
+    /// for those in it or touching it, which way it faces), its ground parts' contacts, and what its
+    /// cells, its driven parts and its middle are in. The points it asked.
+    fn query(&mut self, ctx: &Ctx<'_>, state: &State, h: f32) -> (Query, usize) {
+        let b = ctx.build;
+        let tf = Self::transform_of(b, state);
+        let size = b.span.clamp(SMALLEST, LARGEST);
+        let mut pts: Vec<[f32; 3]> = b.points.iter().map(|&p| tf.local_to_world_point(p)).collect();
+        let n_body = pts.len();
+        let ground: Vec<usize> = (0..ctx.parts.parts.len()).filter(|&k| ctx.parts.parts[k].kind.touches_ground()).collect();
+        for &k in &ground {
+            let p = &ctx.parts.parts[k];
+            let hub = tf.local_to_world_point(p.at);
+            let hg = 0.25 * p.size[0] * b.scale;
+            for t in TETRA {
+                pts.push(add(hub, scale(t, hg)));
+            }
+        }
+        let speed = len(state.v) + len(state.w) * b.span;
+        let far = b.span.max(4.0 * speed * h);
+        let body = ctx.body.as_ref().map(|(who, feet, s)| (who.as_str(), InTheWayRef::of(*feet, *s)));
+        let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, &ctx.ex, body);
+        let mut spent = pts.len();
+        // Which way the surface faces where a point is in it, or touching it: the deepest first. A
+        // point in water (or cloud) touches nothing there: its answer is how far the water's surface
+        // is.
+        let near = NEAR * b.span;
+        let mut touching: Vec<usize> = (0..n_body).filter(|&i| d[i] < near && !gave[i]).collect();
+        touching.sort_by(|&i, &j| d[i].total_cmp(&d[j]).then(i.cmp(&j)));
+        touching.truncate(MOST_NORMALS);
+        let mut normals = BTreeMap::new();
+        if !touching.is_empty() {
+            let hg = (0.01 * b.span).max(1e-3);
+            let mut gp = Vec::with_capacity(touching.len() * 3);
+            for &i in &touching {
                 for a in 0..3 {
-                    body.vel[a] -= forces.ground_normal[a] * vn;
+                    let mut q = pts[i];
+                    q[a] += hg;
+                    gp.push(q);
+                }
+            }
+            let body = ctx.body.as_ref().map(|(who, feet, s)| (who.as_str(), InTheWayRef::of(*feet, *s)));
+            let (gd, _) = self.solid_distances(&gp, size, far, &ctx.ex, body);
+            spent += gp.len();
+            for (j, &i) in touching.iter().enumerate() {
+                let g = [0, 1, 2].map(|a| (gd[3 * j + a] - d[i]) / hg);
+                if len(g) > 1e-6 {
+                    normals.insert(i, (unit(g), len(g).clamp(0.3, 1.5)));
                 }
             }
         }
-
-        // Clamp speeds to prevent tunneling.
-        let spd = len3(body.vel);
-        if spd > MAX_SPEED {
-            body.vel = scale3(body.vel, MAX_SPEED / spd);
+        // The ground parts' contacts, from the distances about each hub; in water (where the area
+        // answers only how far the water's surface is), from the ground straight below the hub.
+        let mut contacts = BTreeMap::new();
+        let mut contact_pts = Vec::new();
+        let wet: Vec<usize> = ground.iter().enumerate().filter(|&(g, _)| (0..4).any(|i| gave[n_body + 4 * g + i])).map(|(_, &k)| k).collect();
+        if !wet.is_empty() {
+            let hubs: Vec<[f32; 3]> = wet.iter().map(|&k| tf.local_to_world_point(ctx.parts.parts[k].at)).collect();
+            let most = wet.iter().map(|&k| 1.5 * ctx.parts.parts[k].size[0] * b.scale).fold(0.0f32, f32::max);
+            let below = self.ground_below(&hubs, most, size);
+            spent += 8 * hubs.len();
+            for (j, &k) in wet.iter().enumerate() {
+                let r = ctx.parts.parts[k].size[0] * b.scale;
+                let Some(floor) = below[j] else { continue };
+                let depth = r - (hubs[j][1] - floor);
+                if depth > 0.0 {
+                    let point = [hubs[j][0], floor, hubs[j][2]];
+                    contact_pts.push((k, [point[0], floor - 0.05 * r, point[2]]));
+                    contacts.insert(k, Contact { depth, normal: [0.0, 1.0, 0.0], point, grip: 0.0 });
+                }
+            }
         }
-        let aspd = len3(body.ang_vel);
-        if aspd > MAX_ANG_SPEED {
-            body.ang_vel = scale3(body.ang_vel, MAX_ANG_SPEED / aspd);
-        }
-
-        let dpos = scale3(body.vel, VEHICLE_DT);
-        let drot = quat_from_ang(scale3(body.ang_vel, VEHICLE_DT));
-        let from = Pose::of_transform(tf);
-        let to_rot = quat_normalize(quat_mul(drot, from.rot));
-
-        let actor_rides = actor.as_ref().is_some_and(|a| {
-            self.seat_of(a.id).is_some_and(|(e, _)| e == id) || self.work_of(a.id).is_some_and(|(e, _)| e == id)
-        });
-
-        let mut moved = Vec::new();
-        let want_move = len3(dpos) > 1e-6 || len3(body.ang_vel) > 1e-5;
-        if want_move {
-            let do_move = |w: &mut World, target: Pose, act: &mut Option<&mut Actor<'_>>| {
-                let rider = if actor_rides {
-                    act.as_mut().map(|a| (a.id, &mut *a.body))
-                } else {
-                    None
-                };
-                w.move_solid(Mover::Element(id), target, rider, true)
+        for (g, &k) in ground.iter().enumerate() {
+            if wet.contains(&k) {
+                continue;
+            }
+            let p = &ctx.parts.parts[k];
+            let r = p.size[0] * b.scale;
+            let hg = 0.25 * r;
+            let ds = &d[n_body + 4 * g..n_body + 4 * g + 4];
+            let mean = 0.25 * (ds[0] + ds[1] + ds[2] + ds[3]);
+            let grad = [0, 1, 2].map(|a| 0.75 / hg * (TETRA[0][a] * ds[0] + TETRA[1][a] * ds[1] + TETRA[2][a] * ds[2] + TETRA[3][a] * ds[3]));
+            if len(grad) < 1e-6 {
+                continue;
+            }
+            // How far the ground truly is: its distance divided by how fast it grows.
+            let mean = mean / len(grad).clamp(0.3, 1.5);
+            let depth = r - mean;
+            if depth <= 0.0 {
+                continue;
+            }
+            let normal = unit(grad);
+            let hub = tf.local_to_world_point(p.at);
+            let point = sub(hub, scale(normal, mean.max(0.0)));
+            // How well what it touches holds: an element by what it is mostly made of; the terrain
+            // by what is just under the contact (asked below).
+            let nearest = (0..4).min_by(|&i, &j| ds[i].total_cmp(&ds[j])).map_or(Node::Terrain, |i| nodes[n_body + 4 * g + i].clone());
+            let grip = match nearest {
+                Node::Element(e) => self.physics_of(e).map_or(0.6, |ph| material_props(ph.dominant_material).grip),
+                Node::Player(_) => 0.3,
+                Node::Object(..) => material_props(Material::Wood).grip,
+                _ => {
+                    contact_pts.push((k, sub(point, scale(normal, 0.05 * r))));
+                    0.0
+                }
             };
+            contacts.insert(k, Contact { depth, normal, point, grip: grip * ctx.strengths.grip });
+        }
+        // What the cells, the driven parts, the terrain under contacts, and the middle are in.
+        let mut mp = Vec::new();
+        for c in &b.cells {
+            mp.push(tf.local_to_world_point([c.at[0], c.at[1] + c.half[1], c.at[2]]));
+            mp.push(tf.local_to_world_point(c.at));
+        }
+        let working: Vec<usize> = (0..ctx.parts.parts.len()).filter(|&k| !matches!(ctx.parts.parts[k].kind, PartKind::Wheel | PartKind::Leg | PartKind::Hull | PartKind::Motor)).collect();
+        for &k in &working {
+            mp.push(tf.local_to_world_point(ctx.parts.parts[k].at));
+        }
+        for (_, p) in &contact_pts {
+            mp.push(*p);
+        }
+        mp.push(state.com);
+        let mut out = Vec::new();
+        if crate::Region::sample(&mut self.region, &mp, size, &mut out).is_err() || out.len() != mp.len() {
+            out = vec![Answer { distance: 1.0, material: Material::Soil }; mp.len()];
+        }
+        spent += mp.len();
+        let nc = b.cells.len();
+        let cells = (0..nc).map(|i| (out[2 * i], out[2 * i + 1])).collect();
+        let at_parts = working.iter().enumerate().map(|(j, &k)| (k, out[2 * nc + j])).collect();
+        for (j, (k, _)) in contact_pts.iter().enumerate() {
+            let a = out[2 * nc + working.len() + j];
+            let grip = if a.material.is_solid() { material_props(a.material).grip } else { material_props(Material::Soil).grip };
+            if let Some(c) = contacts.get_mut(k) {
+                c.grip = grip * ctx.strengths.grip;
+            }
+        }
+        let middle = out[out.len() - 1];
+        (Query { d: d[..n_body].to_vec(), nodes: nodes[..n_body].to_vec(), wet: gave[..n_body].to_vec(), normals, contacts, cells, at_parts, middle }, spent)
+    }
 
-            if grounded_drive {
-                let hstep = (dpos[0] * dpos[0] + dpos[2] * dpos[2]).sqrt();
-                let rise = (0.32 * hstep).min(0.08 * s);
-                let target = Pose { pos: [from.pos[0] + dpos[0], from.pos[1] + dpos[1].max(0.0) + rise, from.pos[2] + dpos[2]], rot: to_rot, scale: from.scale };
-                match do_move(self, target, &mut actor) {
-                    Ok(m) => {
-                        let actual_h = ((m.to[0] - m.from[0]).powi(2) + (m.to[2] - m.from[2]).powi(2)).sqrt();
-                        let blocked_wall = m.met.is_some() && hstep > 1e-4 && actual_h < 0.45 * hstep;
-                        moved.push(m);
-                        // Settle gently back down onto the ground surface (if not taking off!).
-                        if rise > 1e-6
-                            && let Some(now) = self.pose_of(Mover::Element(id))
-                        {
-                            let down = Pose { pos: [now.pos[0], now.pos[1] - 1.35 * rise - 0.01 * s, now.pos[2]], ..now };
-                            if let Ok(md) = do_move(self, down, &mut actor) {
-                                moved.push(md);
-                            }
-                        }
-                        if blocked_wall {
-                            // Hit a wall or steep obstacle: kill horizontal velocity into it!
-                            body.vel[0] *= 0.1;
-                            body.vel[2] *= 0.1;
-                            body.ang_vel[1] *= 0.25;
-                        }
-                    }
-                    Err(_) => {
-                        // Blocked right against an obstacle: allow turning in place if clear, kill push into wall.
-                        let turn_only = Pose { rot: to_rot, ..from };
-                        if let Ok(mt) = do_move(self, turn_only, &mut actor) {
-                            moved.push(mt);
-                        }
-                        body.vel[0] = 0.0;
-                        body.vel[2] = 0.0;
-                    }
-                }
+    /// What pushes a body in `state` with `q` answered about it, over a step `h`.
+    fn pushes(ctx: &Ctx<'_>, state: &State, q: &Query, h: f32) -> Pushes {
+        let b = ctx.build;
+        let s = b.scale;
+        let tf = Self::transform_of(b, state);
+        let g = ctx.strengths.gravity;
+        let m = ctx.mass;
+        let mut out = Pushes::default();
+        out.push(state, state.com, [0.0, -g * m, 0.0], By::Gravity);
+        let axes = [state.dir([1.0, 0.0, 0.0]), state.dir([0.0, 1.0, 0.0]), state.dir([0.0, 0.0, 1.0])];
+        let forward = scale(axes[2], -1.0);
+        let input = |k: usize| ctx.inputs.iter().rev().find(|i| i.part as usize == k).copied().unwrap_or_default();
+        let wind = ctx.strengths.wind;
+        // Turned about the element's up by `steer` of `steers`.
+        let steered = |axis: [f32; 3], k: usize| {
+            let p = &ctx.parts.parts[k];
+            let a = input(k).steer * p.steers;
+            if a == 0.0 {
+                return unit(axis);
+            }
+            let (c, sn) = (crate::math::cos(a), crate::math::sin(a));
+            unit([axis[0] * c + axis[2] * sn, axis[1], -axis[0] * sn + axis[2] * c])
+        };
+        // Its wheels and legs, on their contacts.
+        let ground = ctx.parts.parts.iter().filter(|p| p.kind.touches_ground()).count().max(1) as f32;
+        let touching = q.contacts.len().max(1) as f32;
+        for (&k, c) in &q.contacts {
+            let p = &ctx.parts.parts[k];
+            let r = p.size[0] * s;
+            let stiff = m * g.max(1.0) / (ground * vehicle::WHEEL_REST * r);
+            let damp = 2.0 * 0.7 * (stiff * m / ground).sqrt();
+            let axle = tf.local_to_world_dir(steered(p.axis, k));
+            let v = state.velocity_at(c.point);
+            let i = input(k);
+            let along = dot(v, forward).abs().max(1.0);
+            let drive = if ctx.power[k] > 0.0 { i.throttle * ctx.power[k] / along } else { 0.0 };
+            let brake = if p.brakes { i.brake } else { 0.0 };
+            let rolls = p.kind == PartKind::Wheel;
+            let gravity = [0.0, -g, 0.0];
+            let all = vehicle::wheel_push(c, axle, forward, v, stiff, damp, m / touching, h, drive, brake, rolls, gravity);
+            if drive != 0.0 {
+                let held = vehicle::wheel_push(c, axle, forward, v, stiff, damp, m / touching, h, 0.0, brake, rolls, gravity);
+                out.push(state, c.point, held, By::Contact);
+                out.push(state, c.point, sub(all, held), By::Part);
             } else {
-                // Airborne, floating in water, or falling: strict 3D sweep!
-                let target = Pose { pos: add3(from.pos, dpos), rot: to_rot, scale: from.scale };
-                match do_move(self, target, &mut actor) {
-                    Ok(m) => {
-                        let blocked = m.met.is_some();
-                        let actual = sub3(m.to, m.from);
-                        moved.push(m);
-                        if blocked {
-                            // Resolve inelastic collision: if vertical fell onto ground/floor, keep horizontal slide;
-                            // if horizontal hit a wall/cliff, kill velocity into the wall.
-                            let h_want = (dpos[0] * dpos[0] + dpos[2] * dpos[2]).sqrt();
-                            let h_got = (actual[0] * actual[0] + actual[2] * actual[2]).sqrt();
-                            let v_blocked = dpos[1].abs() > 1e-4 && actual[1].abs() < 0.5 * dpos[1].abs();
-                            let h_blocked = h_want > 1e-4 && h_got < 0.5 * h_want;
-                            if v_blocked {
-                                body.vel[1] = 0.0;
-                                // If we hit ground while moving forward (landing!), try completing the horizontal slide.
-                                if !h_blocked
-                                    && h_want > 1e-4
-                                    && let Some(now) = self.pose_of(Mover::Element(id))
-                                {
-                                    let rem = Pose { pos: [now.pos[0] + dpos[0] - actual[0], now.pos[1], now.pos[2] + dpos[2] - actual[2]], ..now };
-                                    if let Ok(ms) = do_move(self, rem, &mut actor) {
-                                        moved.push(ms);
-                                    }
-                                }
-                            }
-                            if h_blocked {
-                                // Check whether rotation alone (e.g. tailwheel brushing ground on takeoff)
-                                // caused the stop; if pure translation ahead is clear, keep airspeed and damp rotation!
-                                let rem = sub3(dpos, actual);
-                                let now = self.pose_of(Mover::Element(id)).unwrap_or(from);
-                                let trans_rem = Pose { pos: add3(now.pos, rem), rot: from.rot, scale: from.scale };
-                                if let Ok(mt) = do_move(self, trans_rem, &mut actor) {
-                                    let got = len3(sub3(mt.to, mt.from));
-                                    moved.push(mt);
-                                    if got > 0.4 * len3(rem) {
-                                        body.ang_vel = scale3(body.ang_vel, 0.25);
-                                    } else {
-                                        body.vel[0] = 0.0;
-                                        body.vel[2] = 0.0;
-                                        body.ang_vel = scale3(body.ang_vel, 0.25);
-                                    }
-                                } else {
-                                    body.vel[0] = 0.0;
-                                    body.vel[2] = 0.0;
-                                    body.ang_vel = scale3(body.ang_vel, 0.25);
-                                }
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        // First try pure translation without rotation (e.g. tailwheel clipping grass during takeoff rotation).
-                        let trans_only = Pose { pos: add3(from.pos, dpos), rot: from.rot, scale: from.scale };
-                        if let Ok(mt) = do_move(self, trans_only, &mut actor) {
-                            body.ang_vel = scale3(body.ang_vel, 0.25);
-                            moved.push(mt);
-                        } else {
-                            // Try horizontal-only slide (resting on floor/ground) before killing velocity!
-                            let horiz = Pose { pos: [from.pos[0] + dpos[0], from.pos[1], from.pos[2] + dpos[2]], rot: from.rot, scale: from.scale };
-                            if dpos[1] <= 0.05 && let Ok(mh) = do_move(self, horiz, &mut actor) {
-                                body.vel[1] = 0.0;
-                                if mh.met.is_some() {
-                                    body.vel[0] *= 0.1;
-                                    body.vel[2] *= 0.1;
-                                }
-                                moved.push(mh);
-                            } else {
-                                // Try vertical-only (sliding down a vertical cliff face under gravity!).
-                                let vert = Pose { pos: [from.pos[0], from.pos[1] + dpos[1], from.pos[2]], rot: from.rot, scale: from.scale };
-                                if let Ok(mv) = do_move(self, vert, &mut actor) {
-                                    body.vel[0] = 0.0;
-                                    body.vel[2] = 0.0;
-                                    if mv.met.is_some() {
-                                        body.vel[1] = 0.0;
-                                    }
-                                    moved.push(mv);
-                                } else {
-                                    body.vel = [0.0; 3];
-                                    body.ang_vel = [0.0; 3];
-                                }
-                            }
-                        }
+                out.push(state, c.point, all, By::Contact);
+            }
+        }
+        // The rest of it, where its points are in something.
+        let pts: Vec<[f32; 3]> = b.points.iter().map(|&p| tf.local_to_world_point(p)).collect();
+        let n_expect = (pts.len() as f32 / 4.0).max(4.0);
+        let stiff = m * g.max(1.0) / (n_expect * vehicle::REST_DEPTH * b.span);
+        let damp = 2.0 * 0.7 * (stiff * m / n_expect).sqrt();
+        let pressed: Vec<usize> = q.normals.keys().copied().filter(|&i| q.d[i] < 0.0).collect();
+        let share = m / (pressed.len().max(1) as f32);
+        let mu = 0.5 * ctx.strengths.grip;
+        for &i in &pressed {
+            let (n, rate) = q.normals[&i];
+            let depth = (-q.d[i] / rate).min(0.1 * b.span);
+            let v = state.velocity_at(pts[i]);
+            let vn = dot(v, n);
+            let press = (stiff * depth - damp * vn).max(0.0);
+            if press <= 0.0 {
+                continue;
+            }
+            // Friction: what would stop it sliding (half its speed this step, and gravity along the
+            // surface as much as this point bears the weight), within its grip.
+            let gt = sub([0.0, -g, 0.0], scale(n, -g * n[1]));
+            let bears = press / (g * n[1]).abs().max(1e-3);
+            let want = add(scale(sub(v, scale(n, vn)), 0.5 * share / h), scale(gt, bears));
+            let t = len(want);
+            let fric = if t > 1e-6 { (mu * press).min(t) / t } else { 0.0 };
+            out.push(state, pts[i], sub(scale(n, press), scale(want, fric)), By::Contact);
+        }
+        // What displaces water: held up as much as it displaces, slowed as it goes through it.
+        for (c, (top, middle)) in b.cells.iter().zip(&q.cells) {
+            let wet = vehicle::wet_share(*top, *middle, c.half[1] * s);
+            if wet <= 0.0 {
+                continue;
+            }
+            let at = tf.local_to_world_point(c.at);
+            out.push(state, at, [0.0, WATER_DENSITY * g * c.volume * wet, 0.0], By::Medium);
+            let f = vehicle::cell_drag(c, axes, state.velocity_at(at), Medium::Water, wet);
+            out.push(state, at, f, By::Medium);
+        }
+        // The air (or cloud) it goes through, about its middle.
+        let around = Medium::of(q.middle);
+        if matches!(around, Medium::Air | Medium::Cloud | Medium::Mist) {
+            let rel = sub(state.v, wind);
+            let k = 0.5 * around.density() * around.drag() * 0.6 * b.frontal * len(rel);
+            out.push(state, state.com, scale(rel, -k), By::Medium);
+        }
+        // Its parts, each in what it is in.
+        for (&k, a) in &q.at_parts {
+            let p = &ctx.parts.parts[k];
+            if !vehicle::may_work(p.kind, &ctx.strengths) && p.kind != PartKind::Wing {
+                continue;
+            }
+            let medium = Medium::of(*a);
+            let at = tf.local_to_world_point(p.at);
+            let v = state.velocity_at(at);
+            let i = input(k);
+            match p.kind {
+                PartKind::Paddle | PartKind::Propeller | PartKind::Rotor => {
+                    let axis = tf.local_to_world_dir(steered(p.axis, k));
+                    let t = if p.kind == PartKind::Paddle {
+                        vehicle::paddle_thrust(ctx.power[k], i.throttle, p.size[0] * s * s, medium.density(), dot(v, axis))
+                    } else {
+                        let area = std::f32::consts::PI * (p.size[0] * s) * (p.size[0] * s);
+                        vehicle::thrust(ctx.power[k], i.throttle, area, medium.density(), dot(v, axis))
+                    };
+                    let t = if p.kind == PartKind::Rotor { t * ctx.strengths.lift } else { t };
+                    out.push(state, at, scale(axis, t), By::Part);
+                }
+                PartKind::Jet => {
+                    let axis = tf.local_to_world_dir(steered(p.axis, k));
+                    let t = vehicle::jet_thrust(ctx.power[k], i.throttle, medium.breathes());
+                    out.push(state, at, scale(axis, t), By::Part);
+                }
+                PartKind::Wing => {
+                    let up = tf.local_to_world_dir(unit(p.axis));
+                    let chord = unit(sub(forward, scale(up, dot(forward, up))));
+                    let air = if medium == Medium::Water { v } else { sub(v, wind) };
+                    let f = vehicle::wing_push(up, chord, p.size[0] * p.size[2] * s * s, medium.density(), air, i.steer * p.steers, ctx.strengths.lift);
+                    out.push(state, at, f, By::Medium);
+                }
+                PartKind::Sail => {
+                    let normal = tf.local_to_world_dir(steered(p.axis, k));
+                    let rel = if medium == Medium::Water { scale(v, -1.0) } else { sub(wind, v) };
+                    out.push(state, at, vehicle::sail_push(normal, p.size[0] * s * s, medium.density(), rel), By::Medium);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Takes away what a body in `state` moves into the surface facing `n` with, at the world point
+    /// `at` (an impact: it does not bounce).
+    fn stop_into(ctx: &Ctx<'_>, state: &mut State, at: [f32; 3], n: [f32; 3]) {
+        let r = sub(at, state.com);
+        let vn = dot(state.velocity_at(at), n);
+        if vn >= 0.0 {
+            return;
+        }
+        let inv_i = |x: [f32; 3]| {
+            let l = quat_rotate(quat_conj(state.rot), x);
+            quat_rotate(state.rot, [0, 1, 2].map(|a| l[a] / ctx.inertia[a].max(1e-9)))
+        };
+        let rn = cross(r, n);
+        let k = 1.0 / ctx.mass + dot(n, cross(inv_i(rn), r));
+        let j = -vn / k.max(1e-9);
+        state.v = add(state.v, scale(n, j / ctx.mass));
+        state.w = add(state.w, inv_i(scale(rn, j)));
+        state.w = scale(state.w, 0.5);
+    }
+
+    /// Steps a body `h` seconds from `state` (with `q` answered there, if known): in shorter steps
+    /// where a point of it would cross more than the room it has; a step that would leave a point
+    /// deeper than `PEN_MOST` of its size in something, and deeper than it was, not taken, and what
+    /// it moved into it with taken away. What its parts and its medium gave it (joules), and the
+    /// points it asked.
+    fn advance(&mut self, ctx: &Ctx<'_>, state: &mut State, q: &mut Option<Query>, h: f32) -> ((f32, f32), usize) {
+        let b = ctx.build;
+        let (mut left, mut spent, mut gave) = (h, 0usize, (0.0f32, 0.0f32));
+        for round in 0..8 {
+            if left <= 1e-7 {
+                break;
+            }
+            let now = match q.take() {
+                Some(now) => now,
+                None => {
+                    let (now, n) = self.query(ctx, state, left);
+                    spent += n;
+                    now
+                }
+            };
+            // As far as every point not touching anything has room to go.
+            let tf = Self::transform_of(b, state);
+            let mut safe = f32::INFINITY;
+            for (i, &p) in b.points.iter().enumerate() {
+                if now.d[i] > NEAR * b.span && !now.wet[i] {
+                    let sp = len(state.velocity_at(tf.local_to_world_point(p)));
+                    if sp > 1e-6 {
+                        safe = safe.min(now.d[i] / sp);
                     }
                 }
             }
-        }
-
-        // Update floating state for buoyancy / graph consistency.
-        if let Some(now_tf) = self.find(id).map(|p| p.transform()) {
-            let hull_vol = self.runtime.hull_volume_of(id);
-            if forces.submerged > 0.01 {
-                if let Ok(b @ BuoyancyState::Floating { .. }) = compute_buoyancy_with_hull(&phys, now_tf, &mut self.region, aboard_kg, hull_vol) {
-                    self.floating.insert(id, super::CachedBuoyancy { state: b, world_rev: self.edits.revision(), rider_kg: aboard_kg });
-                } else {
-                    self.floating.remove(&id);
+            let step = if round == 7 { left } else { left.min(safe.max(h / 8.0)) };
+            let pushes = Self::pushes(ctx, state, &now, step);
+            let next = vehicle::integrate(*state, &pushes, ctx.mass, ctx.inertia, step);
+            let (then, n) = self.query(ctx, &next, step);
+            spent += n;
+            // The deepest point it would go too deep into something.
+            let most = PEN_MOST * b.span;
+            let worst = (0..then.d.len()).filter(|&i| then.d[i] < -most && then.d[i] < now.d[i] - 0.05 * most).min_by(|&i, &j| then.d[i].total_cmp(&then.d[j]));
+            match worst {
+                Some(i) => {
+                    let ntf = Self::transform_of(b, &next);
+                    let at = ntf.local_to_world_point(b.points[i]);
+                    let n = then.normals.get(&i).map(|n| n.0).unwrap_or_else(|| unit(sub(tf.local_to_world_point(b.points[i]), at)));
+                    let mut kept = State { v: next.v, w: next.w, ..*state };
+                    Self::stop_into(ctx, &mut kept, tf.local_to_world_point(b.points[i]), n);
+                    *state = kept;
+                    *q = Some(now);
                 }
-            } else {
-                self.floating.remove(&id);
+                None => {
+                    gave.0 += pushes.parts * step;
+                    gave.1 += pushes.medium * step;
+                    *state = next;
+                    *q = Some(then);
+                }
+            }
+            left -= step;
+        }
+        (gave, spent)
+    }
+
+    /// `Action::Drive { ticks }`: every body awake (or owed ticks) stepped `ticks` ticks of the
+    /// world's clock and what it was owed, in order of id, within `DRIVE_BUDGET`; what rides each
+    /// goes with it. The actor's body is in the way of those it does not ride.
+    pub(super) fn drive(&mut self, actor: &mut Actor<'_>, ticks: u32) -> Outcome {
+        if ticks == 0 || ticks > MOST_DRIVE_TICKS {
+            return Outcome::Denied(format!("a drive is 1 to {MOST_DRIVE_TICKS} ticks"));
+        }
+        let mut ids: Vec<u32> = self.vehicles.iter().filter(|(_, v)| v.awake || v.owed > 0).map(|(&id, _)| id).collect();
+        for id in self.runtime.with_parts() {
+            if !ids.contains(&id) && self.in_the_wind(id) {
+                ids.push(id);
             }
         }
-
-        // Sleep vs awake decision: stay awake if moving, airborne, or under active forces.
-        let net_accel = len3(forces.force) / forces.mass;
-        let supported = forces.grounded_contacts > 0 || self.floating.contains_key(&id);
-        let slow = len3(body.vel) < 0.03 && len3(body.ang_vel) < 0.03;
-        if slow && supported && forces.working_parts == 0 && net_accel < 0.45 && inputs.iter().all(|i| i.effort.abs() < 1e-4) {
-            body.vel = [0.0; 3];
-            body.ang_vel = [0.0; 3];
-            body.awake = false;
-            self.bodies.insert(id, body);
-            self.settle_relations(id);
-        } else {
-            body.awake = true;
-            self.bodies.insert(id, body);
-            // While airborne or rolling briskly, keep rests_on fresh (clear stale contacts).
-            if !supported || len3(body.vel) > 0.25 {
-                let old: Vec<_> = self
-                    .graph
-                    .from_node(crate::graph::Kind::RestsOn, &crate::graph::Node::Element(id))
-                    .collect();
-                for r in old {
-                    self.unrelate(&r);
-                }
-            } else {
-                self.settle_relations(id);
+        ids.sort_unstable();
+        let mut spent = 0usize;
+        let mut summary = self.summary("");
+        summary.said = None;
+        for id in ids {
+            if !self.is_vehicle(id) {
+                self.vehicles.remove(&id);
+                continue;
+            }
+            let owed = self.vehicles.get(&id).map_or(0, |v| v.owed);
+            let n = (ticks + owed).min(MOST_DRIVE_TICKS * 2);
+            let left = if spent >= DRIVE_BUDGET { n } else { self.step_vehicle(id, n, Some(actor), &mut spent, &mut summary) };
+            if let Some(v) = self.vehicles.get_mut(&id) {
+                v.owed = left.min(MOST_DRIVE_TICKS);
             }
         }
-
-        // Keep any seated actor synchronized with the moved seat.
-        if let Some(a) = actor.as_mut() {
-            self.follow_seat(a.id, a.body);
+        if summary.moved.is_empty() && summary.driven.is_empty() {
+            return Outcome::Unchanged(String::new());
         }
+        Outcome::Done(summary)
+    }
 
-        (moved, forces)
+    /// Steps the body `id` up to `n` ticks (fewer if it falls asleep, or the budget is spent): the
+    /// ticks it did not step for want of budget. What it did goes into `summary`.
+    fn step_vehicle(&mut self, id: u32, n: u32, mut actor: Option<&mut Actor<'_>>, spent: &mut usize, summary: &mut Summary) -> u32 {
+        let Some(b) = self.build_of(id) else { return 0 };
+        let Some(parts) = self.runtime.parts_of(id).cloned() else { return 0 };
+        let Some(mut state) = self.state_of(id, &b) else { return 0 };
+        let Some(from) = self.find(id).map(|p| p.transform()) else { return 0 };
+        let who = actor.as_ref().map(|a| (a.id.to_string(), a.body.feet, a.body.size));
+        let rides_seat = who.as_ref().is_some_and(|(w, ..)| self.seat_of(w).is_some_and(|(e, _)| e == id));
+        let stands = actor.as_ref().is_some_and(|a| a.body.seat.is_none() && self.standing_on(a.body.feet, a.body.size) == Some(Mover::Element(id)));
+        let aboard = self.aboard_kg(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s))) + if stands { who.as_ref().map_or(0.0, |(w, _, s)| self.player_mass_kg(w, *s)) } else { 0.0 };
+        // What it left behind is in its way while it still rests on it, and no longer its cargo.
+        let still_on: Vec<u32> = self.vehicles.get(&id).map_or_else(Vec::new, |v| v.dropped.iter().copied().collect());
+        let kept: std::collections::BTreeSet<u32> = still_on.into_iter().filter(|&r| self.graph.supports_of(r).contains(&Node::Element(id))).collect();
+        if let Some(v) = self.vehicles.get_mut(&id) {
+            v.dropped = kept.clone();
+        }
+        let riders: Vec<(u32, Node)> = self.riders_of(Node::Element(id)).into_iter().filter(|(r, on)| !kept.contains(r) && on.clone().element().is_none_or(|e| !kept.contains(&e))).collect();
+        let mut ex = Except::one(id);
+        ex.elements.extend(riders.iter().map(|(r, _)| *r));
+        let inputs = self.inputs_of(id, &parts);
+        let muscle = self.muscle_of(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s)));
+        let power = vehicle::power_to(&parts, &inputs, muscle, b.scale);
+        let mass = b.mass + aboard;
+        let ctx = Ctx {
+            build: &b,
+            parts: &parts,
+            inputs: inputs.clone(),
+            power,
+            mass,
+            inertia: b.inertia.map(|i| i * mass / b.mass.max(1e-6)),
+            strengths: self.rules.strengths_at(state.com),
+            ex,
+            body: who.clone().filter(|_| !rides_seat && !stands),
+        };
+        let g = ctx.strengths.gravity;
+        let e0 = vehicle::energy(&state, ctx.mass, ctx.inertia, g);
+        let asks = inputs.iter().any(|i| i.throttle != 0.0) || self.in_the_wind(id);
+        let h = 1.0 / (TICK_HZ * vehicle::STEPS_PER_TICK as f32);
+        let (mut gave_parts, mut gave_medium) = (0.0f32, 0.0f32);
+        let mut q: Option<Query> = None;
+        let mut done = 0u32;
+        let mut asleep = false;
+        // What rides it goes with it each tick (so what is stopped is left no further into it than a
+        // tick's way); once something is left, the rest of its ticks wait for the next drive, which
+        // meets what was left.
+        let carrying = !riders.is_empty() || stands;
+        let mut tick_from = from;
+        let (mut carried, mut left_behind) = (Vec::new(), Vec::new());
+        while done < n {
+            if *spent >= DRIVE_BUDGET {
+                break;
+            }
+            for _ in 0..vehicle::STEPS_PER_TICK {
+                let ((p, m), used) = self.advance(&ctx, &mut state, &mut q, h);
+                gave_parts += p;
+                gave_medium += m;
+                *spent += used;
+            }
+            done += 1;
+            if carrying {
+                let now = Self::transform_of(&b, &state);
+                if now.pos != tick_from.pos || now.rot != tick_from.rot {
+                    let (pf, pt) = (Pose::of_transform(tick_from), Pose::of_transform(now));
+                    self.set_pose(Mover::Element(id), pt);
+                    let riding: Vec<(u32, Node)> = riders.iter().filter(|(r, _)| !left_behind.contains(&Node::Element(*r))).cloned().collect();
+                    let rider = if stands { actor.as_mut().map(|a| (a.id, &mut *a.body)) } else { None };
+                    let (c, l) = self.carry_along(Mover::Element(id), pf, pt, &riding, rider, stands);
+                    for node in c {
+                        if !carried.contains(&node) {
+                            carried.push(node);
+                        }
+                    }
+                    let stop = !l.is_empty();
+                    if let Some(v) = self.vehicles.get_mut(&id) {
+                        v.dropped.extend(l.iter().filter_map(|n| n.clone().element()));
+                    }
+                    left_behind.extend(l);
+                    tick_from = now;
+                    if stop {
+                        break;
+                    }
+                }
+            }
+            let slow = len(state.v) + 0.5 * b.span * len(state.w) < STILL_SPEED * b.scale.sqrt();
+            let v = self.vehicles.entry(id).or_default();
+            let (rest_com, rest_rot) = *v.rest.get_or_insert((state.com, state.rot));
+            let turned = {
+                let q = crate::compose::quat_mul(quat_conj(rest_rot), state.rot);
+                2.0 * crate::math::atan2((q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt(), q[3].abs())
+            };
+            let moved = len(sub(state.com, rest_com)) + 0.5 * b.span * turned;
+            if slow && !asks && moved < STILL_SHARE * b.span {
+                v.still += 1;
+            } else {
+                v.still = 0;
+                v.rest = Some((state.com, state.rot));
+            }
+            if v.still >= STILL_TICKS {
+                v.awake = false;
+                v.still = 0;
+                v.rest = None;
+                state.v = [0.0; 3];
+                state.w = [0.0; 3];
+                asleep = true;
+                break;
+            }
+        }
+        let e1 = vehicle::energy(&state, ctx.mass, ctx.inertia, g);
+        if let Some(v) = self.vehicles.get_mut(&id) {
+            v.v = state.v;
+            v.w = state.w;
+            if !asleep {
+                v.awake = true;
+            }
+        }
+        let to = Self::transform_of(&b, &state);
+        // Asleep, it is owed nothing.
+        let undone = if asleep { 0 } else { n - done };
+        if done > 0 {
+            let within = Medium::of(q.as_ref().map_or(Answer { distance: 1.0, material: Material::Soil }, |q| q.middle)).name().to_string();
+            summary.driven.push(Driven { id, ticks: done, gained: e1 - e0, parts: gave_parts, medium: gave_medium, mass: ctx.mass, within });
+        }
+        if to.pos != from.pos || to.rot != from.rot {
+            if !carrying {
+                let (pf, pt) = (Pose::of_transform(from), Pose::of_transform(to));
+                self.set_pose(Mover::Element(id), pt);
+                let (c, _) = self.carry_along(Mover::Element(id), pf, pt, &[], None, false);
+                carried = c;
+            }
+            let left = left_behind;
+            let met = q.as_ref().and_then(|q| (0..q.d.len()).filter(|&i| q.d[i] < 0.0).min_by(|&i, &j| q.d[i].total_cmp(&q.d[j])).map(|i| q.nodes[i].clone()));
+            summary.moved.push(super::Moved { what: Node::Element(id), from: from.pos, to: to.pos, met, carried, left, pushed: Vec::new() });
+        }
+        undone
+    }
+
+    /// Lets the body `id` settle where it was put (placed, set down): stepped until it sleeps, at
+    /// most `SETTLE_TICKS`, with no one in its way.
+    pub(super) fn settle_vehicle(&mut self, id: u32) {
+        if !self.is_vehicle(id) {
+            return;
+        }
+        let v = self.vehicles.entry(id).or_default();
+        v.v = [0.0; 3];
+        v.w = [0.0; 3];
+        v.awake = true;
+        v.still = 0;
+        let mut spent = 0usize;
+        let mut summary = Summary::default();
+        let mut left = SETTLE_TICKS;
+        while left > 0 && self.vehicles.get(&id).is_some_and(|v| v.awake) {
+            spent = 0;
+            let n = left.min(MOST_DRIVE_TICKS);
+            let undone = self.step_vehicle(id, n, None, &mut spent, &mut summary);
+            left = left.saturating_sub(n - undone);
+            if undone == n {
+                break;
+            }
+        }
+        let _ = spent;
     }
 }

@@ -13,7 +13,7 @@ use crate::cut::{check_carry_with_strength, format_mass};
 use crate::edit::SavedCharacter;
 use crate::graph::{Kind, Node, Relation};
 use crate::modules::relative_to_root;
-use crate::physics::{BuoyancyState, compute_buoyancy_with_hull};
+use crate::physics::{BuoyancyState, compute_buoyancy};
 use crate::rules::{RuleBook, tile_of_point};
 use crate::{LARGEST, Result, SMALLEST};
 
@@ -221,7 +221,7 @@ impl World {
             && let (Some(pl), Some(phys)) = (self.find(boat_id).cloned(), self.runtime.physics_of(boat_id))
         {
             let rider_kg = mass + self.carried_pack_kg(actor.id);
-            if let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy_with_hull(&phys, pl.transform(), &mut self.region, rider_kg, self.runtime.hull_volume_of(boat_id)) {
+            if let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy(&phys, pl.transform(), &mut self.region, rider_kg) {
                 let what = self.element_name(boat_id);
                 self.piloting = None;
                 notes.push(format!("dismounted {what} (too heavy)"));

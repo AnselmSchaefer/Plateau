@@ -338,107 +338,91 @@ impl std::fmt::Display for Denial {
     }
 }
 
-/// Per-tile physical environment strengths set by the rule book (`WORLD_PLAN.md`, phase N).
-/// The rule book sets strengths, not laws: gravity, wind, grip, and whether flying is allowed.
+/// The strengths of a world's physics (`WORLD_PLAN.md`, phase N): the rule book sets how strong
+/// gravity, the wind, grip and lift are, never what may move how. "No flying here" is lift at
+/// nought: a wing or a rotor lifts nothing, and what flew comes down; a car or a boat is no
+/// different for it. Saved as `strengths gravity G wind X Y Z grip K lift L` for the world, and
+/// `strengths <gx> <gz> …` for a tile of its own, when not the defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PhysicsRules {
-    /// Gravity multiplier (`1.0` = standard 9.81 m/s²; clamped `0.1..=4.0`).
+pub struct Strengths {
+    /// Metres a second a second, down.
     pub gravity: f32,
-    /// Ambient wind velocity in world m/s (`[vx, vy, vz]`; default `[0, 0, 0]`).
+    /// The wind, metres a second (what a sail is pushed by, and what moves through the air meets).
     pub wind: [f32; 3],
-    /// Surface grip multiplier (`1.0` = standard; clamped `0.05..=3.0`).
+    /// How well wheels and feet hold the ground, times each material's own grip.
     pub grip: f32,
-    /// Whether airborne flight (wing lift, rotors, airborne jets) is allowed here (`"no flying here"` sets `false`).
-    pub allow_flight: bool,
+    /// How much wings and rotors lift, times what they would.
+    pub lift: f32,
 }
 
-impl Default for PhysicsRules {
-    fn default() -> Self {
-        PhysicsRules { gravity: 1.0, wind: [0.0; 3], grip: 1.0, allow_flight: true }
+impl Default for Strengths {
+    fn default() -> Strengths {
+        Strengths { gravity: 9.81, wind: [0.0; 3], grip: 1.0, lift: 1.0 }
     }
 }
 
-impl PhysicsRules {
+impl Strengths {
     pub fn is_default(&self) -> bool {
-        *self == PhysicsRules::default()
+        *self == Strengths::default()
     }
 
+    /// Whether each is finite and within reason: gravity 0 to 50, the wind at most 60 m/s each way,
+    /// grip 0 to 4, lift 0 to 4.
     pub fn validate(&self) -> Result<()> {
-        if !self.gravity.is_finite() || !(0.1..=4.0).contains(&self.gravity) {
-            bail!("physics gravity multiplier {} must be in 0.1..=4.0", self.gravity);
-        }
-        if !self.wind.iter().all(|c| c.is_finite() && c.abs() <= 60.0) {
-            bail!("physics wind {:?} must be finite and within ±60 m/s", self.wind);
-        }
-        if !self.grip.is_finite() || !(0.05..=3.0).contains(&self.grip) {
-            bail!("physics grip multiplier {} must be in 0.05..=3.0", self.grip);
+        let ok = self.gravity.is_finite()
+            && (0.0..=50.0).contains(&self.gravity)
+            && self.wind.iter().all(|w| w.is_finite() && w.abs() <= 60.0)
+            && self.grip.is_finite()
+            && (0.0..=4.0).contains(&self.grip)
+            && self.lift.is_finite()
+            && (0.0..=4.0).contains(&self.lift);
+        if !ok {
+            bail!("strengths out of range: gravity {} (0 to 50), wind {:?} (60 m/s at most), grip {} and lift {} (0 to 4)", self.gravity, self.wind, self.grip, self.lift);
         }
         Ok(())
     }
 
-    pub fn format_record(&self, tile: [i32; 2]) -> Option<String> {
-        if self.is_default() {
-            return None;
-        }
-        let mut s = format!("phys {} {}", tile[0], tile[1]);
-        if (self.gravity - 1.0).abs() > 1e-6 {
-            s.push_str(&format!(" gravity {}", self.gravity));
-        }
-        if self.wind.iter().any(|c| c.abs() > 1e-6) {
-            s.push_str(&format!(" wind {} {} {}", self.wind[0], self.wind[1], self.wind[2]));
-        }
-        if (self.grip - 1.0).abs() > 1e-6 {
-            s.push_str(&format!(" grip {}", self.grip));
-        }
-        if !self.allow_flight {
-            s.push_str(" flight off");
-        }
-        Some(s)
+    /// The `strengths` record (for the tile `tile`, or the world), if they are not the defaults.
+    pub fn format_record(&self, tile: Option<[i32; 2]>) -> Option<String> {
+        (!self.is_default()).then(|| {
+            let w = self.wind;
+            let at = tile.map_or_else(String::new, |t| format!(" {} {}", t[0], t[1]));
+            format!("strengths{at} gravity {} wind {} {} {} grip {} lift {}", self.gravity, w[0], w[1], w[2], self.grip, self.lift)
+        })
     }
 
-    pub fn parse_line(line: &str, line_no: usize) -> Result<([i32; 2], PhysicsRules)> {
-        let tok: Vec<&str> = line.split_whitespace().collect();
-        if tok.len() < 3 || tok[0] != "phys" {
-            bail!("line {line_no}: expected `phys <gx> <gz> ...`");
-        }
-        let gx: i32 = tok[1].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad phys gx: {e}"))?;
-        let gz: i32 = tok[2].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad phys gz: {e}"))?;
-        let mut r = PhysicsRules::default();
-        let pf = |i: usize| -> Result<f32> {
-            tok.get(i)
-                .ok_or_else(|| wasmtime::format_err!("line {line_no}: missing float in phys record"))?
-                .parse::<f32>()
-                .map_err(|e| wasmtime::format_err!("line {line_no}: bad float in phys record: {e}"))
+    /// Reads a `strengths [<gx> <gz>] …` record (any of its fields, the rest the defaults): the tile
+    /// it is for, if it names one.
+    pub fn parse_record(line: &str, line_no: usize) -> Result<(Option<[i32; 2]>, Strengths)> {
+        let mut tok: Vec<&str> = line.split_whitespace().collect();
+        let tile = match (tok.get(1).and_then(|t| t.parse::<i32>().ok()), tok.get(2).and_then(|t| t.parse::<i32>().ok())) {
+            (Some(gx), Some(gz)) => {
+                tok.drain(1..3);
+                Some([gx, gz])
+            }
+            _ => None,
         };
-        let mut i = 3;
+        let mut s = Strengths::default();
+        let num = |t: Option<&&str>| -> Result<f32> {
+            let t = t.ok_or_else(|| wasmtime::format_err!("line {line_no}: a strength is missing its value"))?;
+            t.parse::<f32>().map_err(|e| wasmtime::format_err!("line {line_no}: bad strength `{t}`: {e}"))
+        };
+        let mut i = 1;
         while i < tok.len() {
             match tok[i] {
-                "gravity" => {
-                    r.gravity = pf(i + 1)?;
-                    i += 2;
-                }
+                "gravity" => s.gravity = num(tok.get(i + 1))?,
+                "grip" => s.grip = num(tok.get(i + 1))?,
+                "lift" => s.lift = num(tok.get(i + 1))?,
                 "wind" => {
-                    r.wind = [pf(i + 1)?, pf(i + 2)?, pf(i + 3)?];
-                    i += 4;
-                }
-                "grip" => {
-                    r.grip = pf(i + 1)?;
+                    s.wind = [num(tok.get(i + 1))?, num(tok.get(i + 2))?, num(tok.get(i + 3))?];
                     i += 2;
                 }
-                "flight" => {
-                    let v = tok.get(i + 1).copied().ok_or_else(|| wasmtime::format_err!("line {line_no}: missing flight value"))?;
-                    r.allow_flight = match v {
-                        "on" => true,
-                        "off" => false,
-                        other => bail!("line {line_no}: invalid flight value `{other}`"),
-                    };
-                    i += 2;
-                }
-                other => bail!("line {line_no}: unknown phys field `{other}`"),
+                other => bail!("line {line_no}: unknown strength `{other}`"),
             }
+            i += 2;
         }
-        r.validate()?;
-        Ok(([gx, gz], r))
+        s.validate()?;
+        Ok((tile, s))
     }
 }
 
@@ -449,13 +433,15 @@ pub struct RuleBook {
     pub plots: Vec<Plot>,
     /// Per-tile capability caps for player-made characters (`WORLD_PLAN.md`, phase L).
     pub caps: BTreeMap<[i32; 2], CapabilityCaps>,
-    /// Per-tile physical environment strengths (`WORLD_PLAN.md`, phase N): gravity, wind, grip, flight.
-    pub physics: BTreeMap<[i32; 2], PhysicsRules>,
     /// Whether material is counted in `world` mode (`WORLD_PLAN.md`, phase H): what is dug is
     /// carried (and weighs), and what is built is paid from it. Off unless a world switches it on
     /// (saved as `economy on`): digging then removes material, building makes it, nothing is
     /// counted, while the tools' rules still hold.
     pub economy: bool,
+    /// How strong gravity, the wind, grip and lift are (phase N), in the world, and in the tiles
+    /// that have their own.
+    pub strengths: Strengths,
+    pub tile_strengths: BTreeMap<[i32; 2], Strengths>,
 }
 
 impl RuleBook {
@@ -464,26 +450,7 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && self.physics.is_empty() && !self.economy
-    }
-
-    /// Inserts or replaces physical strengths for `tile` (removing the entry if default).
-    pub fn set_physics(&mut self, tile: [i32; 2], phys: PhysicsRules) {
-        if phys.is_default() {
-            self.physics.remove(&tile);
-        } else {
-            self.physics.insert(tile, phys);
-        }
-    }
-
-    /// Physical environment strengths for `tile`, or standard defaults.
-    pub fn physics_rules(&self, tile: [i32; 2]) -> PhysicsRules {
-        self.physics.get(&tile).copied().unwrap_or_default()
-    }
-
-    /// Physical environment strengths for the tile containing world position `pos`.
-    pub fn physics_rules_at(&self, pos: [f32; 3]) -> PhysicsRules {
-        self.physics_rules(tile_of_point(pos))
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty()
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -498,6 +465,20 @@ impl RuleBook {
     /// Capability caps for `tile`, or unconstrained defaults if none are set.
     pub fn capability_caps(&self, tile: [i32; 2]) -> CapabilityCaps {
         self.caps.get(&tile).cloned().unwrap_or_default()
+    }
+
+    /// How strong gravity, the wind, grip and lift are at `pos`: its tile's, or the world's.
+    pub fn strengths_at(&self, pos: [f32; 3]) -> Strengths {
+        self.tile_strengths.get(&tile_of_point(pos)).copied().unwrap_or(self.strengths)
+    }
+
+    /// Sets the strengths of `tile` (as the world's, if they are: the tile has none of its own).
+    pub fn set_strengths(&mut self, tile: [i32; 2], s: Strengths) {
+        if s == self.strengths {
+            self.tile_strengths.remove(&tile);
+        } else {
+            self.tile_strengths.insert(tile, s);
+        }
     }
 
     /// Capability caps for the tile containing world position `pos`.
@@ -658,16 +639,27 @@ impl RuleBook {
         for c in self.caps.values() {
             c.validate()?;
         }
-        for p in self.physics.values() {
-            p.validate()?;
+        self.strengths.validate()?;
+        for s in self.tile_strengths.values() {
+            s.validate()?;
         }
         Ok(())
     }
 
-    /// Serializes all `policy`, `plot`, `caps`, and `phys` records for `WorldSave`.
+    /// Serializes all `policy`, `plot`, and `caps` records for `WorldSave`.
     pub fn write_records(&self, out: &mut String) {
         if self.economy {
             out.push_str("economy on\n");
+        }
+        if let Some(line) = self.strengths.format_record(None) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        for (&tile, s) in &self.tile_strengths {
+            if let Some(line) = s.format_record(Some(tile)) {
+                out.push_str(&line);
+                out.push('\n');
+            }
         }
         for a in &self.areas {
             let owners = if a.owners.is_empty() { "-".into() } else { a.owners.join(",") };
@@ -686,12 +678,6 @@ impl RuleBook {
         }
         for (&tile, caps) in &self.caps {
             if let Some(line) = caps.format_record(tile) {
-                out.push_str(&line);
-                out.push('\n');
-            }
-        }
-        for (&tile, phys) in &self.physics {
-            if let Some(line) = phys.format_record(tile) {
                 out.push_str(&line);
                 out.push('\n');
             }

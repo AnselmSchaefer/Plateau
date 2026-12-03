@@ -297,7 +297,7 @@ impl Edit {
             }
             Op::Carve => {
                 let mat = match self.material {
-                    Some(m) if cur.material != Material::Water && -d > cur.distance => m,
+                    Some(m) if cur.material.is_solid() && -d > cur.distance => m,
                     _ => cur.material,
                 };
                 let dist = if self.blend > 0.0 { smooth_cut(cur.distance, d, self.blend) } else { max_f32(cur.distance, -d) };
@@ -394,7 +394,7 @@ impl MaskField {
             }
         }
         let size = edit.stamp_size;
-        let may = |a: &Answer| a.distance >= 0.0 || a.material == Material::Water || mask.has(a.material);
+        let may = |a: &Answer| a.distance >= 0.0 || !a.material.is_solid() || mask.has(a.material);
         let mut out = Vec::new();
         region.sample(&points, size, &mut out)?;
         let inside: Vec<bool> = out.iter().map(may).collect();
@@ -1382,6 +1382,15 @@ pub struct SavedObject {
     pub scale: [f32; 3],
 }
 
+/// A body of parts saved while it moved (`WORLD_PLAN.md`, phase N): its velocity and spin, so it
+/// goes on as it went: `body <id> vel x y z spin x y z`. One at rest is not recorded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedBody {
+    pub id: u32,
+    pub v: [f32; 3],
+    pub w: [f32; 3],
+}
+
 /// One base area tile in a multi-area world manifest (`tile <gx> <gz> <module> seed <u64>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedTile {
@@ -1436,8 +1445,8 @@ pub struct WorldSave {
     pub objects: Vec<SavedObject>,
     /// Active player-made characters (`character` records in `plateau-world 2`).
     pub characters: Vec<SavedCharacter>,
-    /// Active rigid-body vehicle velocities (`body` records in `plateau-world 2`; phase N).
-    pub bodies: Vec<(u32, crate::parts::RigidBody)>,
+    /// Bodies of parts that were moving when saved (`body` records, phase N).
+    pub bodies: Vec<SavedBody>,
 }
 
 impl WorldSave {
@@ -1548,6 +1557,10 @@ impl WorldSave {
             let ([px, py, pz], [qx, qy, qz, qw], [sx, sy, sz]) = (o.pos, o.rot, o.scale);
             s.push_str(&format!("object {} {} pos {px} {py} {pz} rot {qx} {qy} {qz} {qw} scale {sx} {sy} {sz}\n", o.owner, o.id));
         }
+        for b in &self.bodies {
+            let ([vx, vy, vz], [wx, wy, wz]) = (b.v, b.w);
+            s.push_str(&format!("body {} vel {vx} {vy} {vz} spin {wx} {wy} {wz}\n", b.id));
+        }
         for c in &self.characters {
             s.push_str(&format!("character @{} {}", c.player, c.module));
             if let Some(hex) = &c.sha256 {
@@ -1566,12 +1579,6 @@ impl WorldSave {
                 s.push_str(&format!(" own {own}"));
             }
             s.push('\n');
-        }
-        for &(id, body) in &self.bodies {
-            if !body.is_at_rest() {
-                s.push_str(&body.format_record(id));
-                s.push('\n');
-            }
         }
         s
     }
@@ -1593,8 +1600,8 @@ impl WorldSave {
         let mut relations: Vec<Relation> = Vec::new();
         let mut inventories: BTreeMap<String, Inventory> = BTreeMap::new();
         let mut objects: Vec<SavedObject> = Vec::new();
+        let mut bodies: Vec<SavedBody> = Vec::new();
         let mut characters: Vec<SavedCharacter> = Vec::new();
-        let mut bodies: Vec<(u32, crate::parts::RigidBody)> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1633,6 +1640,16 @@ impl WorldSave {
                     "off" => false,
                     other => bail!("line {}: `economy {other}`: on or off", line_no + 1),
                 };
+            } else if line.starts_with("strengths ") {
+                if version == Some(1) {
+                    bail!("line {}: `strengths` records need `plateau-world 2`", line_no + 1);
+                }
+                match crate::rules::Strengths::parse_record(line, line_no + 1)? {
+                    (Some(tile), s) => {
+                        rules.tile_strengths.insert(tile, s);
+                    }
+                    (None, s) => rules.strengths = s,
+                }
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
             } else if line.starts_with("caps ") {
@@ -1641,12 +1658,6 @@ impl WorldSave {
                 }
                 let (tile, caps) = crate::character::CapabilityCaps::parse_record(line, line_no + 1)?;
                 rules.set_caps(tile, caps);
-            } else if line.starts_with("phys ") {
-                if version == Some(1) {
-                    bail!("line {}: `phys` records need `plateau-world 2`", line_no + 1);
-                }
-                let (tile, phys) = crate::rules::PhysicsRules::parse_line(line, line_no + 1)?;
-                rules.set_physics(tile, phys);
             } else if line.starts_with("plot ") {
                 rules.set_plot(RuleBook::parse_plot_line(line, line_no + 1)?);
             } else if line.starts_with("water ") {
@@ -1720,6 +1731,15 @@ impl WorldSave {
                     bail!("line {}: object {} {} recorded twice", line_no + 1, o.owner, o.id);
                 }
                 objects.push(o);
+            } else if line.starts_with("body ") {
+                if version == Some(1) {
+                    bail!("line {}: `body` records need `plateau-world 2`", line_no + 1);
+                }
+                let b = parse_body_line(line, line_no + 1)?;
+                if bodies.iter().any(|x: &SavedBody| x.id == b.id) {
+                    bail!("line {}: body {} recorded twice", line_no + 1, b.id);
+                }
+                bodies.push(b);
             } else if line.starts_with("character ") {
                 if version == Some(1) {
                     bail!("line {}: `character` records need `plateau-world 2`", line_no + 1);
@@ -1729,15 +1749,6 @@ impl WorldSave {
                     bail!("line {}: character for @{} recorded twice", line_no + 1, c.player);
                 }
                 characters.push(c);
-            } else if line.starts_with("body ") {
-                if version == Some(1) {
-                    bail!("line {}: `body` records need `plateau-world 2`", line_no + 1);
-                }
-                let (id, b) = crate::parts::RigidBody::parse_record(line, line_no + 1)?;
-                if bodies.iter().any(|&(x, _)| x == id) {
-                    bail!("line {}: body for element {id} recorded twice", line_no + 1);
-                }
-                bodies.push((id, b));
             } else {
                 bail!("line {}: unknown record `{line}`", line_no + 1);
             }
@@ -1836,6 +1847,16 @@ fn parse_character_line(line: &str, line_no: usize) -> Result<SavedCharacter> {
         }
     }
     Ok(SavedCharacter { player, module, sha256, seed, params, own })
+}
+
+fn parse_body_line(line: &str, line_no: usize) -> Result<SavedBody> {
+    let tok: Vec<&str> = line.split_whitespace().collect();
+    let bad = || wasmtime::format_err!("line {line_no}: expected `body <id> vel x y z spin x y z`, got `{line}`");
+    if tok.len() != 10 || tok[2] != "vel" || tok[6] != "spin" {
+        return Err(bad());
+    }
+    let f = |i: usize| tok[i].parse::<f32>().ok().filter(|v| v.is_finite() && v.abs() <= 1e4).ok_or_else(bad);
+    Ok(SavedBody { id: tok[1].parse().map_err(|_| bad())?, v: [f(3)?, f(4)?, f(5)?], w: [f(7)?, f(8)?, f(9)?] })
 }
 
 fn parse_object_line(line: &str, line_no: usize) -> Result<SavedObject> {

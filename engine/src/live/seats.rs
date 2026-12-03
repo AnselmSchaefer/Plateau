@@ -20,7 +20,7 @@ use super::moves::{Mover, Pose};
 use super::World;
 use crate::body::{Body, Seat};
 use crate::graph::{Data, Kind, Node, Relation};
-use crate::physics::{BuoyancyState, compute_buoyancy_with_hull, step_floating_move_with_hull};
+use crate::physics::{BuoyancyState, compute_buoyancy, step_floating_move};
 use crate::{ControlOffer, Inputs, PlayerState, SeatOffer, math};
 
 /// A seat as it is in the world: its offer held to the element's size, its top, which way the one
@@ -202,7 +202,7 @@ impl World {
     }
 
     /// The player state a module is told of while `body` works it (phase M).
-    fn player_state_of(&self, body: &Body) -> PlayerState {
+    pub(super) fn player_state_of(&self, body: &Body) -> PlayerState {
         let feet = body.feet.map(|c| c as f32);
         let [fx, fz] = body.forward();
         PlayerState {
@@ -247,14 +247,19 @@ impl World {
         }
         // What floats must hold them up as well as whoever is in it already.
         let load = mass + self.carried_pack_kg(actor.id) + self.aboard_kg(id, None);
+        if self.is_vehicle(id) && self.would_sink(id, load) {
+            return Outcome::Denied(format!("{name} would sink under you"));
+        }
         if self.floating.contains_key(&id)
             && let Some(phys) = self.runtime.physics_of(id)
-            && let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy_with_hull(&phys, pl.transform(), &mut self.region, load, self.runtime.hull_volume_of(id))
+            && let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy(&phys, pl.transform(), &mut self.region, load)
         {
             return Outcome::Denied(format!("{name} would sink under you"));
         }
         self.unseat_player(actor.id);
         self.relate(Relation::seated_in(actor.id, id, seat));
+        // Heavier now, a body of parts settles under them (phase N).
+        self.wake(id);
         actor.body.seat = Some(Seat { at: place.at.map(|c| c as f64), stood: actor.body.feet, element: Some((id, seat)), facing: Some(place.facing) });
         actor.body.feet = place.at.map(|c| c as f64);
         actor.body.velocity = [0.0; 3];
@@ -319,6 +324,7 @@ impl World {
             if self.floating.contains_key(&id) {
                 let _ = self.settle_buoyancy_for(id, self.aboard_kg(id, None));
             }
+            self.wake(id);
             said = format!("got up from {name}");
         } else {
             self.unseat_player(actor.id);
@@ -381,7 +387,13 @@ impl World {
             axes: (0..c.axes.len()).map(|k| inputs.axes.get(k).copied().filter(|a| a.is_finite()).unwrap_or(0.0).clamp(-1.0, 1.0)).collect(),
             buttons: inputs.buttons & ((1u32 << c.buttons.len()) - 1),
         };
-        let ps = self.player_state_of(actor.body);
+        let mut ps = self.player_state_of(actor.body);
+        // Riding a body of parts, they move as it moves (and the element is told how fast it goes).
+        if self.seat_of(actor.id).is_some_and(|(e, _)| e == id)
+            && let Some(v) = self.vehicle(id)
+        {
+            ps.velocity = v.v;
+        }
         let applied = match self.runtime.control(id, &held, &ps, &mut self.scene) {
             Ok(a) => a,
             Err(e) => return Outcome::Denied(format!("{what} failed: {e:#}")),
@@ -389,12 +401,11 @@ impl World {
         self.dirty = true;
         let mut summary = self.summary("");
         summary.said = applied.said.clone();
-        if self.runtime.has_parts(id) {
-            // Phase N: elements with declared `parts()` move strictly via their parts' rigid-body
-            // physics (`Command::Drive`), never by scripted `Propel`.
-            let steps = ((dt / crate::VEHICLE_DT).round() as u32).clamp(1, crate::MAX_VEHICLE_STEPS);
-            let (moved, _forces) = self.step_vehicle(actor, id, &applied.drives, steps);
-            summary.moved = moved;
+        if self.is_vehicle(id) {
+            // Made of parts, it is moved by them (phase N): what it asked of them is kept, and the
+            // world's clock steps it (`Action::Drive`). It is not propelled.
+            let drives = applied.drives.clone();
+            self.ask_parts(id, &drives);
         } else if let Some((forward, turn)) = applied.propel
             && (forward.abs() > 1e-5 || turn.abs() > 1e-5)
         {
@@ -480,8 +491,7 @@ impl World {
             && let Some(phys) = self.runtime.physics_of(id)
         {
             let load = self.aboard_kg(id, Some((actor.id, actor.body.size)));
-            let hull_vol = self.runtime.hull_volume_of(id);
-            let (new_tf, buoy) = match step_floating_move_with_hull(&phys, tf, speed, turn, dt, &mut self.region, load, 0.0, hull_vol) {
+            let (new_tf, buoy) = match step_floating_move(&phys, tf, speed, turn, dt, &mut self.region, load, 0.0) {
                 Ok(s) => s,
                 Err(_) => return Vec::new(),
             };

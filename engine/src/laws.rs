@@ -638,7 +638,7 @@ pub fn materials_go_down(area: &mut dyn Region, description: &Description, seed:
     let mut worst: Option<(f32, String)> = None;
     let mut bad_hits = std::collections::HashSet::new();
     for (&(hi, depth, p), ans) in probes.iter().zip(&probe_out) {
-        // Only judge points genuinely deep inside a solid body (not air, water, cloud, mist, or thin leaves/pads).
+        // Only judge points genuinely deep inside a solid body (not air, water, or thin leaves/pads).
         if ans.distance > -0.10 || !ans.material.is_solid() {
             continue;
         }
@@ -1619,6 +1619,53 @@ pub fn objects_clear(world: &mut crate::live::World) -> Verdict {
     Ok(())
 }
 
+/// Phase N: nothing moves itself without a part working in its medium. Each body of parts a
+/// `Drive` stepped (`driven`) gained no more energy (moving, turning, and its height) than its parts
+/// gave it and what it is in gave it (buoyancy, lift, drag, the wind), but for what its contacts'
+/// springs held (a fiftieth of its weight times its size): with no part working, it only falls,
+/// floats, slows and settles.
+pub fn moved_by_parts(world: &crate::live::World, driven: &[crate::live::Driven]) -> Verdict {
+    for d in driven {
+        let g = world.find(d.id).map_or(world.rules.strengths, |p| world.rules.strengths_at(p.pos)).gravity.max(1.0);
+        let span = world.physics_of(d.id).map_or(1.0, |p| p.world_span);
+        let slack = 0.02 * d.mass * g * span + 1.0;
+        if !(d.gained.is_finite() && d.parts.is_finite() && d.medium.is_finite()) || d.gained > d.parts + d.medium + slack {
+            return Err(format!(
+                "{} (#{}) gained {:.0} J in {} ticks, but its parts gave it {:.0} J and what it is in ({}) {:.0} J",
+                world.element_name(d.id),
+                d.id,
+                d.gained,
+                d.ticks,
+                d.parts,
+                d.within,
+                d.medium
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Phase N: nothing enters a solid. Every body of parts rests no further into anything solid than
+/// `live::MOVE_TOLERANCE` of its size (its wheels pressed into the ground as far as they hold it).
+pub fn bodies_clear(world: &mut crate::live::World) -> Verdict {
+    use crate::live::Mover;
+    for id in world.runtime.with_parts() {
+        if !world.is_vehicle(id) {
+            continue;
+        }
+        let what = Mover::Element(id);
+        let span = world.span_of(what);
+        if let Some((into, of)) = world.depth_in_solids(what)
+            && into > crate::live::MOVE_TOLERANCE * span
+        {
+            let of = of.map_or("something".to_string(), |n| n.to_string());
+            let at_ = world.find(id).map_or([0.0; 3], |p| p.pos);
+            return Err(format!("{} (#{id}) is at {}, {} into {of}", world.element_name(id), at(at_, 1.7), length(into)));
+        }
+    }
+    Ok(())
+}
+
 /// Every law of the world graph, the first broken said.
 pub fn world_graph(world: &mut crate::live::World) -> Result<Verdict> {
     let verdict =
@@ -1627,43 +1674,13 @@ pub fn world_graph(world: &mut crate::live::World) -> Result<Verdict> {
             .and_then(|_| none_unsupported(world))
             .and_then(|_| cuts_are_derived(world))
             .and_then(|_| objects_clear(world))
+            .and_then(|_| bodies_clear(world))
             .and_then(|_| characters_within_caps(world))
-            .and_then(|_| seats_hold(world))
-            .and_then(|_| parts_valid(world))
-            .and_then(|_| vehicles_clear(world));
+            .and_then(|_| seats_hold(world));
     if verdict.is_err() {
         return Ok(verdict);
     }
     graph_round_trips(world)
-}
-
-/// Phase N law: every placed element's declared physical parts pass `parts::check_parts`.
-pub fn parts_valid(world: &crate::live::World) -> Verdict {
-    for id in world.runtime.part_bearers() {
-        if let Some(parts) = world.runtime.parts_of(id)
-            && let Err(e) = crate::parts::check_parts(parts)
-        {
-            return Err(format!("{} (#{id}) has invalid parts: {e}", world.element_name(id)));
-        }
-    }
-    Ok(())
-}
-
-/// Phase N law: no parts-bearing vehicle rests or moves inside a solid past `MOVE_TOLERANCE`.
-pub fn vehicles_clear(world: &mut crate::live::World) -> Verdict {
-    use crate::live::Mover;
-    for id in world.runtime.part_bearers() {
-        let what = Mover::Element(id);
-        let span = world.span_of(what);
-        if let Some((into, of)) = world.depth_in_solids(what)
-            && into > crate::live::MOVE_TOLERANCE * span
-        {
-            let of = of.map_or("something".to_string(), |n| n.to_string());
-            let pos = world.find(id).map_or([0.0; 3], |p| p.pos);
-            return Err(format!("{} (#{id}) at {} is {} into {of}", world.element_name(id), at(pos, 1.7), length(into)));
-        }
-    }
-    Ok(())
 }
 
 /// Phase M law, kept by every world: each `seated_in` is a seat its element offers (the element

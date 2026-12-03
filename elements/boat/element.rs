@@ -12,6 +12,11 @@
 //! or astern, `steer` turns it. Rowed, the oars sweep in their oarlocks and dip at each stroke.
 //! Rowed hard while turning hard, it rocks: whoever sits in the stern is jolted sideways (`jolt`),
 //! and holds on or is thrown out as their grip lets them.
+//!
+//! What it is made of (`parts`, WORLD_PLAN.md phase N): its hull, closed, which floats it, and the
+//! two blades of its oars, pushed through what they are in by whoever rows (as strong as they are).
+//! In water they push it on; on the lawn they push air, and it goes nowhere: it rows, and cannot
+//! drive. Steering, one oar pulls harder than the other.
 
 use plateau_sdk::*;
 
@@ -28,8 +33,12 @@ const ROWER_Z: f32 = -0.256;
 const THWART_TOP: f32 = 0.475;
 /// The oarlocks: either side of the rower, on the gunwale.
 const OARLOCK: (f32, f32) = (0.6, 0.62);
-/// Strokes a second when rowed hard.
+/// Strokes a second, rowed hard.
 const STROKES: f32 = 0.9;
+/// Each oar's blade (square metres), and where it dips (out from the oarlock, below the keel).
+const BLADE: f32 = 0.06;
+const BLADE_OUT: f32 = 1.45;
+const BLADE_Y: f32 = -0.02;
 /// How hard it rocks whoever sits in the stern, rowed hard while turning hard (metres a second).
 const ROCK: f32 = 1.8;
 
@@ -72,15 +81,15 @@ impl Element for WoodenBoat {
             let bw = max(half_beam(um) * 0.90, 0.09);
             let shade = (196.0 + s.next(-14.0, 14.0)) as u8;
             hull.tint(158, 130, 102);
-            hull.cuboid(point(0.0, 0.03, z), point(bw * 0.92, 0.03, dz), Material::Wood);
+            hull.cuboid(point(0.0, 0.015, z), point(bw * 0.92, 0.015, dz), Material::Wood);
             hull.tint(shade, (shade as f32 * 0.88) as u8, (shade as f32 * 0.74) as u8);
-            hull.cuboid(point(0.0, floor_h - 0.025, z), point(bw, 0.025, dz), Material::Wood);
+            hull.cuboid(point(0.0, floor_h - 0.012, z), point(bw, 0.012, dz), Material::Wood);
 
             // Side hull walls (port & starboard) spanning from outer keel (y=0) up to gunwale!
             let w0 = half_beam(u0) * 0.92;
             let w1 = half_beam(u1) * 0.92;
             let wall_x = max(0.5 * (w0 + w1), 0.09);
-            let wall_hx = max(0.055, abs(w1 - w0) * 0.58 + 0.035);
+            let wall_hx = max(0.03, abs(w1 - w0) * 0.58 + 0.018);
             let sheer = 0.05 * (1.0 - 4.0 * (um - 0.5) * (um - 0.5));
             let total_wh = floor_h + wall_h - sheer;
             for side in [-1.0f32, 1.0] {
@@ -101,7 +110,7 @@ impl Element for WoodenBoat {
             let z = mix(-len * 0.5, len * 0.5, u);
             let w = half_beam(u) * width_scale;
             hull.tint(218, 190, 154);
-            hull.cuboid(point(0.0, floor_h + 0.22, z), point(w, 0.035, 0.16), Material::Wood);
+            hull.cuboid(point(0.0, floor_h + 0.22, z), point(w, 0.025, 0.14), Material::Wood);
         }
 
         // Mesh 1: Curved gunwale trim rails + stowed wooden oars along the sides (non-solid visual detail).
@@ -147,6 +156,15 @@ impl Element for WoodenBoat {
         sc.build()
     }
 
+    fn parts(&self) -> Vec<Part> {
+        vec![
+            // 0, 1: the port and starboard oars' blades; 2: its hull.
+            Part::paddle(point(-BLADE_OUT, BLADE_Y, ROWER_Z), BLADE),
+            Part::paddle(point(BLADE_OUT, BLADE_Y, ROWER_Z), BLADE),
+            Part::hull(point(0.0, 0.31, 0.0), point(0.62, 0.31, 1.52)),
+        ]
+    }
+
     fn affordances(&self) -> Affordances {
         Affordances {
             seats: vec![
@@ -158,31 +176,17 @@ impl Element for WoodenBoat {
         }
     }
 
-    fn parts(&self) -> Vec<Part> {
-        vec![
-            // Part 0: Buoyant hollow hull cavity.
-            Part::hull(point(0.0, 0.25, 0.0), 1.65, 0.85),
-            // Part 1 & 2: Port and starboard oar blades dipping into water beside the rower.
-            // They push ONLY when submerged in water — on dry land the boat cannot drive!
-            Part::paddle(point(-1.05, 0.24, ROWER_Z), point(0.0, 0.0, -1.0), 0.20),
-            Part::paddle(point(1.05, 0.24, ROWER_Z), point(0.0, 0.0, -1.0), 0.20),
-        ]
-    }
-
     fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
         let (row, steer) = (inputs.axis(0), inputs.axis(1));
         let dt = clamp(player.time - self.worked, 0.0, 0.1);
         self.worked = player.time;
         let pull = max(abs(row), 0.5 * abs(steer));
         self.stroke += TAU * STROKES * pull * dt;
-        // Drive the port (1) and starboard (2) paddles: turning left (+steer) pulls starboard harder
-        // and port lighter (or reverses port), producing real hydrodynamic yaw torque in water.
-        let port = clamp(row - 0.85 * steer, -1.0, 1.0);
-        let stbd = clamp(row + 0.85 * steer, -1.0, 1.0);
-        let mut out = vec![
-            Command::Drive(PartInput::effort(1, port)),
-            Command::Drive(PartInput::effort(2, stbd)),
-        ];
+        // Each oar sweeps fore and aft about its oarlock and dips as it pulls; steering, one pulls
+        // harder than the other.
+        // Each oar's blade pulls as hard as it is rowed, one harder than the other to turn (left
+        // is positive: the starboard oar pulls harder).
+        let mut out = vec![drive(0, clamp(row - steer, -1.0, 1.0), 0.0, 0.0), drive(1, clamp(row + steer, -1.0, 1.0), 0.0, 0.0)];
         if abs(row) > 0.9 && abs(steer) > 0.9 {
             // It heels over, and the one in the stern is thrown towards the outside of the turn.
             out.push(Command::Jolt((1, point(-ROCK * steer, 0.35 * ROCK, 0.0))));

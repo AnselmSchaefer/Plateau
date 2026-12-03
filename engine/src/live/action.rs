@@ -121,14 +121,14 @@ pub enum Action {
     },
     /// The player gets up from where they sit and stops working what they work (phase M).
     Leave,
+    /// Every body of parts awake stepped `ticks` ticks of the world's clock (phase N: `World::tick`
+    /// asks it for the ticks its clock ran), with what it was owed; what rides each goes with it.
+    Drive { ticks: u32 },
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
     /// redone with that action.
     Settle,
-    /// Advances all awake parts-bearing rigid bodies (coasting, gliding, falling, sailing in wind)
-    /// for `steps` fixed substeps (`VEHICLE_DT`), deterministically within `VEHICLE_BUDGET` (phase N).
-    StepBodies { steps: u32 },
 }
 
 impl Action {
@@ -152,10 +152,10 @@ impl Action {
             Action::Sit { .. } => "sit",
             Action::Work { .. } => "work",
             Action::Leave => "leave",
+            Action::Drive { .. } => "drive",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
-            Action::StepBodies { .. } => "step_bodies",
         }
     }
 }
@@ -187,6 +187,10 @@ pub struct Summary {
     /// carried, left, and pushed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<super::Moved>,
+    /// What each body of parts stepped gained and was given (phase N), for the law that nothing
+    /// moves itself (`laws::moved_by_parts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub driven: Vec<super::Driven>,
     /// What the player is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
@@ -200,6 +204,7 @@ enum Refused {
 }
 
 /// What came of an action.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Outcome {
     Done(Summary),
@@ -238,6 +243,7 @@ impl World {
         // (the window asks every frame; a replayed log asks here, where the body was).
         let _ = self.hold_to_caps(actor.id, actor.body);
         let before = self.composed().revision();
+        let (edits_before, water_before) = (self.edits.len(), self.water.revision());
         let feet = actor.body.feet;
         let size = actor.body.size;
         let yaw = actor.body.yaw;
@@ -267,13 +273,13 @@ impl World {
             Action::Sit { id, seat } => self.sit(&mut actor, *id, *seat),
             Action::Work { id, control, inputs, dt } => self.work(&mut actor, *id, *control, inputs, *dt),
             Action::Leave => self.leave(&mut actor),
+            Action::Drive { ticks } => self.drive(&mut actor, *ticks),
             Action::Undo => self.undo(actor.body),
             Action::Redo => self.redo(&mut actor),
             Action::Settle => match self.unsettled {
                 Some(_) => Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() }),
                 None => Outcome::Unchanged("nothing to settle".into()),
             },
-            Action::StepBodies { steps } => self.step_bodies(&mut actor, *steps),
         };
         // Undone or redone, what was left unsettled is left as it is (it went with what was undone,
         // or is settled as it was when redone).
@@ -298,7 +304,10 @@ impl World {
         }
         // What it shook settles: what came apart, and what fell (undone with it).
         // A move, paddle stroke, or character swap settles only what it left or dropped.
-        let moving = matches!(action, Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::StepBodies { .. });
+        let moving = matches!(
+            action,
+            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. }
+        );
         if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. }) && (!moving || self.pending.any()) {
             let settled = self.settle_support();
             if let Outcome::Done(summary) = &mut outcome
@@ -326,6 +335,10 @@ impl World {
             }
         }
         self.pending = Default::default();
+        // What changed about a body of parts wakes it (phase N).
+        if outcome.is_done() && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. }) {
+            self.wake_after(&action, &outcome, edits_before, water_before);
+        }
         // Whoever sits in something is where its seat now is (it may have moved, or be gone).
         self.follow_seat(&id, actor.body);
         let joined = (self.history.pushed - pushed) as usize;
@@ -352,7 +365,7 @@ impl World {
         }
         // A move that moved nothing changed nothing: a script asking its raft into the shelf it
         // rests against again and again is not logged each time.
-        let unlogged = matches!(action, Action::Move { .. }) && !outcome.is_done();
+        let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. }) && !outcome.is_done();
         if let Some(log) = &mut self.log
             && !unlogged
         {

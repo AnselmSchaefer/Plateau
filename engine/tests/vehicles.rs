@@ -1,0 +1,484 @@
+//! Phase N (`WORLD_PLAN.md`): physics from parts. No rule is written about cars, boats or planes:
+//! each is made of parts the engine knows, each pushing only in its medium. A car (four wheels, a
+//! motor) drives on the lawn, cannot climb the garden's wall, cannot fly, and sinks in the pond; a
+//! rowboat rows on the pond and goes nowhere on the lawn; a plane (wings, a propeller) takes off,
+//! flies through a cloud, and not through rock; an amphibious car (wheels, a hull, a propeller)
+//! drives across the lawn, swims across the pond and climbs out the far side; where the rule book
+//! gives no lift, the plane only rolls. Nothing gains energy its parts and its medium did not give
+//! it, nothing ends inside a solid, and a session replays bit for bit.
+
+use std::f32::consts::FRAC_PI_2;
+use std::path::PathBuf;
+
+use plateau_engine::body::Body;
+use plateau_engine::edit::{SavedTile, WorldSave};
+use plateau_engine::live::{Action, ActionLog, Actor, Driven, Moved, Outcome, World, replay};
+use plateau_engine::modules::ModuleCheck;
+use plateau_engine::rules::{LOCAL_PLAYER, Strengths};
+use plateau_engine::vehicle::Medium;
+use plateau_engine::{Inputs, Limits, PartKind, PartSpec, Parts, laws};
+
+const PERSON: f32 = 1.7;
+/// The garden's pond: its middle, and the water's level.
+const POND: [f32; 2] = [22.0, 36.0];
+const LEVEL: f32 = -0.3;
+/// The inner face of the garden's east wall.
+const EAST_WALL: f32 = 53.7;
+/// Where a plane takes off, along the lawn (z): its wing tips clear of the south wall and the pond.
+const RUNWAY: f32 = 46.0;
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn garden() -> WorldSave {
+    let mut save = WorldSave::new("The walled garden", 7, Vec::new());
+    save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
+    save
+}
+
+fn open(save: WorldSave) -> World {
+    World::open(save, None, &repo(), Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0
+}
+
+fn act(world: &mut World, who: &str, body: &mut Body, a: Action) -> Outcome {
+    world.apply_settled(Actor { id: who, body }, a)
+}
+
+fn place_with(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32, scale: f32, params: Vec<f32>) -> u32 {
+    let placed = act(world, LOCAL_PLAYER, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale, fitted: false, opening: None, seed: Some(5), params });
+    match placed {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("place {module}: {other:?}"),
+    }
+}
+
+fn place_scaled(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32, scale: f32) -> u32 {
+    place_with(world, body, module, pos, yaw, scale, Vec::new())
+}
+
+fn place(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32) -> u32 {
+    place_scaled(world, body, module, pos, yaw, 1.0)
+}
+
+/// Sits `body` in seat `seat` of `id`, from beside it.
+fn sit(world: &mut World, body: &mut Body, id: u32, seat: u32) {
+    let at = world.seat_place(id, seat).unwrap().at;
+    *body = Body::standing(&mut world.combined(), [at[0] as f64, at[1] as f64 + 1.0, at[2] as f64 + 0.6], PERSON).unwrap();
+    let o = act(world, LOCAL_PLAYER, body, Action::Sit { id, seat });
+    assert!(o.is_done(), "sit: {o:?}");
+}
+
+fn work(world: &mut World, body: &mut Body, id: u32, axes: &[f32]) -> Outcome {
+    work_holding(world, body, id, axes, 0)
+}
+
+fn work_holding(world: &mut World, body: &mut Body, id: u32, axes: &[f32], buttons: u32) -> Outcome {
+    world.apply(Actor { id: LOCAL_PLAYER, body }, Action::Work { id, control: 0, inputs: Inputs { control: 0, axes: axes.to_vec(), buttons }, dt: 1.0 / 60.0 })
+}
+
+fn speed(world: &World, id: u32) -> f32 {
+    world.vehicle(id).map_or(0.0, |v| (v.v[0] * v.v[0] + v.v[1] * v.v[1] + v.v[2] * v.v[2]).sqrt())
+}
+
+/// What a step of the world's clock did: what moved, and what each body gained and was given.
+#[derive(Default)]
+struct Steps {
+    moved: Vec<Moved>,
+    driven: Vec<Driven>,
+}
+
+/// Works `id` with `axes` and steps the world one tick, `n` times, keeping the laws of each step.
+fn drive_for(world: &mut World, body: &mut Body, id: u32, n: u32, mut axes: impl FnMut(&mut World, u32) -> Vec<f32>, mut each: impl FnMut(&mut World, u32)) -> Steps {
+    let mut steps = Steps::default();
+    for k in 0..n {
+        let a = axes(world, k);
+        let w = work(world, body, id, &a);
+        assert!(w.is_done(), "working it: {w:?}");
+        if let Outcome::Done(s) = world.apply(Actor { id: LOCAL_PLAYER, body }, Action::Drive { ticks: 1 }) {
+            if let Err(e) = laws::moved_by_parts(world, &s.driven) {
+                panic!("tick {k}: {e}");
+            }
+            if let Err(e) = laws::moves_keep_clear(world, &s.moved) {
+                panic!("tick {k}: {e}");
+            }
+            steps.moved.extend(s.moved);
+            steps.driven.extend(s.driven);
+        }
+        each(world, k);
+    }
+    steps
+}
+
+fn laws_hold(world: &mut World) {
+    if let Err(e) = laws::world_graph(world).unwrap() {
+        panic!("{e}");
+    }
+}
+
+fn pos(world: &World, id: u32) -> [f32; 3] {
+    world.find(id).unwrap().pos
+}
+
+/// How far the body `id`'s lowest part (its wheels' feet) is above the ground under it.
+fn above_ground(world: &mut World, id: u32) -> f32 {
+    let tf = world.find(id).unwrap().transform();
+    let parts = world.runtime.parts_of(id).unwrap().clone();
+    let mut least = f32::INFINITY;
+    for p in parts.parts.iter().filter(|p| p.kind == PartKind::Wheel) {
+        let hub = tf.local_to_world_point(p.at);
+        let ground = world.ground_height(hub[0], hub[2]).unwrap();
+        least = least.min(hub[1] - p.size[0] * tf.scale - ground);
+    }
+    least
+}
+
+/// Its pitch (nose up positive), radians.
+fn pitch(world: &World, id: u32) -> f32 {
+    world.find(id).unwrap().transform().local_to_world_dir([0.0, 0.0, -1.0])[1].asin()
+}
+
+#[test]
+fn a_car_drives_on_the_lawn_but_cannot_climb_the_wall_or_fly() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [42.0, 5.0, 46.0], PERSON).unwrap();
+    // Facing east, toward the wall, on the lawn.
+    let car = place(&mut world, &mut body, "elements/modules/car.wasm", [42.0, 0.5, 42.0], -FRAC_PI_2);
+    assert_eq!(world.footing(car), Some(plateau_engine::live::Footing::Body), "a body of parts");
+    assert!(world.vehicle(car).is_some_and(|v| !v.awake), "placed, it settles and sleeps");
+    assert!(above_ground(&mut world, car).abs() < 0.06, "on its wheels: {}", above_ground(&mut world, car));
+    laws_hold(&mut world);
+
+    // Not worked, it stays where it is: nothing moves itself.
+    let at = pos(&world, car);
+    for _ in 0..30 {
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 2 });
+    }
+    assert!((pos(&world, car)[0] - at[0]).abs() < 1e-3, "parked, it does not creep");
+
+    sit(&mut world, &mut body, car, 0);
+    let from = pos(&world, car);
+    let mut highest = 0.0f32;
+    let mut fastest = 0.0f32;
+    let steps = drive_for(&mut world, &mut body, car, 420, |_, _| vec![1.0, 0.0], |w, _| {
+        highest = highest.max(above_ground(w, car));
+        fastest = fastest.max(w.vehicle(car).map_or(0.0, |v| v.v[0]));
+    });
+    let to = pos(&world, car);
+    assert!(to[0] - from[0] > 8.0, "it drove east: {from:?} → {to:?}");
+    assert!(fastest > 4.0, "as fast as its wheels' grip and its motor let it: {fastest} m/s");
+    assert!(to[0] + 1.5 < EAST_WALL + 0.02, "the wall stopped it: its nose at {}", to[0] + 1.5);
+    assert!(highest < 0.12, "it never left the ground: {highest} m at most, and never climbed the wall");
+    assert!(steps.driven.iter().map(|d| d.parts).sum::<f32>() > 1000.0, "its wheels did the work");
+    // Seated, the driver went with it.
+    let seat = world.seat_place(car, 0).unwrap();
+    assert!((body.feet[0] as f32 - seat.at[0]).abs() < 1e-3);
+    laws_hold(&mut world);
+
+    // On open lawn, steered left, it turns left (north, from facing east).
+    let free = place(&mut world, &mut body, "elements/modules/car.wasm", [34.0, 0.5, 46.0], -FRAC_PI_2);
+    sit(&mut world, &mut body, free, 0);
+    let yaw0 = world.find(free).unwrap().transform().local_to_world_dir([0.0, 0.0, -1.0]);
+    drive_for(&mut world, &mut body, free, 150, |_, _| vec![1.0, 1.0], |_, _| {});
+    let yaw1 = world.find(free).unwrap().transform().local_to_world_dir([0.0, 0.0, -1.0]);
+    let turned = (yaw0[0] * yaw1[2] - yaw0[2] * yaw1[0]).asin();
+    assert!(turned < -0.5, "turned left (toward -z): {yaw0:?} → {yaw1:?}");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_car_sinks_in_the_pond_where_an_amphibious_car_floats() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 36.0], PERSON).unwrap();
+    let car = place(&mut world, &mut body, "elements/modules/car.wasm", [POND[0] - 2.0, 0.5, POND[1]], 0.0);
+    let amph = place(&mut world, &mut body, "elements/modules/amphibian.wasm", [POND[0] + 1.0, 0.5, POND[1]], 0.0);
+    // The car is heavier than what it displaces: down to the pond's bed, under water.
+    let bed = world.ground_height(POND[0] - 2.0, POND[1]).unwrap();
+    assert!(bed < LEVEL - 0.8, "the pond is deep there: its bed at {bed}");
+    let c = pos(&world, car);
+    assert!(above_ground(&mut world, car) < 0.08, "the car rests on the bed: {c:?}, {} above it", above_ground(&mut world, car));
+    assert_eq!(world.medium_at([c[0], c[1] + 0.5, c[2]], 1.7), Medium::Water, "under water");
+    // The amphibious car's hull floats it, its wheels off the bed.
+    let a = pos(&world, amph);
+    assert!(above_ground(&mut world, amph) > 0.15, "it floats: {a:?}, {} above the bed", above_ground(&mut world, amph));
+    let top = world.find(amph).unwrap().transform().local_to_world_point([0.0, 0.96, 0.0]);
+    assert!(top[1] > LEVEL + 0.15, "its tub rides above the water: {top:?}");
+    // Each comes to rest, and sleeps (the floating one once it has glided to a stop: a hull loses
+    // its way slowly, lengthwise).
+    for k in 0..120 {
+        if world.vehicle(car).is_some_and(|v| !v.awake) && world.vehicle(amph).is_some_and(|v| !v.awake) {
+            break;
+        }
+        assert!(k < 119, "still moving: {:?} {:?}", world.vehicle(car), world.vehicle(amph));
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 16 });
+    }
+    laws_hold(&mut world);
+}
+
+#[test]
+fn an_amphibious_car_drives_and_swims_with_no_rule_written_for_it() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [34.0, 5.0, 36.0], PERSON).unwrap();
+    // On the lawn east of the pond, facing west, into it.
+    let amph = place(&mut world, &mut body, "elements/modules/amphibian.wasm", [34.0, 0.5, POND[1]], FRAC_PI_2);
+    sit(&mut world, &mut body, amph, 0);
+    let mut floated = false;
+    let steps = drive_for(&mut world, &mut body, amph, 900, |_, _| vec![1.0, 0.0], |w, _| {
+        let p = pos(w, amph);
+        let deep = (p[0] - POND[0]).abs() < 2.5;
+        if deep && above_ground(w, amph) > 0.15 {
+            floated = true;
+        }
+    });
+    assert!(steps.driven.iter().any(|d| d.parts > 0.0), "its parts did the work");
+    let to = pos(&world, amph);
+    assert!(floated, "over the middle of the pond its wheels touched nothing: it floated");
+    assert!(to[0] < POND[0] - 7.0, "it crossed the pond and climbed out the far side: {to:?}");
+    assert!(above_ground(&mut world, amph) < 0.08, "on its wheels again: {to:?}");
+    assert!((to[2] - POND[1]).abs() < 2.0, "it kept its way across: {to:?}");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_rowboat_rows_on_the_pond_but_cannot_drive_on_the_lawn() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
+    let afloat = place(&mut world, &mut body, "elements/modules/boat.wasm", [POND[0], LEVEL, POND[1]], -FRAC_PI_2);
+    let ashore = place(&mut world, &mut body, "elements/modules/boat.wasm", [40.0, 0.5, 20.0], -FRAC_PI_2);
+    for (boat, label) in [(afloat, "on the pond"), (ashore, "on the lawn")] {
+        sit(&mut world, &mut body, boat, 0);
+        let from = pos(&world, boat);
+        let steps = drive_for(&mut world, &mut body, boat, 180, |_, _| vec![1.0, 0.0], |_, _| {});
+        let to = pos(&world, boat);
+        let went = ((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+        let given: f32 = steps.driven.iter().map(|d| d.parts).sum();
+        if boat == afloat {
+            assert!(to[0] - from[0] > 1.0, "{label}, its oars row it east: {from:?} → {to:?}");
+            assert!(given > 50.0, "{label}, the oars did the work: {given} J");
+        } else {
+            assert!(went < 0.02, "{label}, its oars push air: it went {went} m");
+            assert!(given.abs() < 5.0, "{label}, its oars gave it next to nothing: {given} J");
+        }
+        assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+    }
+    laws_hold(&mut world);
+}
+
+/// Flies the plane `id` east with `body` at its stick: full throttle; nose up to about 12° at take
+/// off, then held near level once `cruise` m above the ground (as a pilot would). What `each` sees.
+fn fly(world: &mut World, body: &mut Body, id: u32, ticks: u32, cruise: f32, mut each: impl FnMut(&mut World, u32)) -> Steps {
+    let mut last = 0.0f32;
+    drive_for(
+        world,
+        body,
+        id,
+        ticks,
+        |w, _| {
+            let speed = w.vehicle(id).map_or(0.0, |v| v.v[0]);
+            let up = above_ground(w, id);
+            let want = if speed < 9.0 { 0.0 } else if up < cruise { 0.24 } else { 0.03 };
+            let p = pitch(w, id);
+            let rate = p - last;
+            last = p;
+            vec![1.0, 0.0, ((want - p) * 4.0 - rate * 30.0).clamp(-1.0, 1.0)]
+        },
+        |w, k| each(w, k),
+    )
+}
+
+#[test]
+fn a_plane_flies_through_a_cloud_and_not_through_rock() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [12.0, 5.0, 46.0], PERSON).unwrap();
+    // The runway: the lawn north of the garden's south wall (its wings 12.8 m from tip to tip), west
+    // to east; a cloud over its far end, and a pillar of stone, three times the size of the one
+    // carried, in the way beyond it.
+    let plane = place(&mut world, &mut body, "elements/modules/plane.wasm", [15.0, 0.5, RUNWAY], -FRAC_PI_2);
+    let cloud = place(&mut world, &mut body, "elements/modules/cloud.wasm", [44.5, -1.1, RUNWAY], 0.0);
+    let rock = place_scaled(&mut world, &mut body, "elements/modules/pillar.wasm", [51.5, 0.0, RUNWAY], 0.0, 3.0);
+    assert_eq!(world.medium_at([44.5, 2.0, RUNWAY], 1.7), Medium::Cloud, "the cloud is cloud");
+    assert_eq!(world.footing(cloud), Some(plateau_engine::live::Footing::Ground));
+    let _ = rock;
+    sit(&mut world, &mut body, plane, 0);
+    let mut flew = 0.0f32;
+    let mut through_cloud: Option<f32> = None;
+    let mut after_cloud = 0.0f32;
+    let steps = fly(&mut world, &mut body, plane, 420, 2.5, |w, _| {
+        let p = pos(w, plane);
+        flew = flew.max(above_ground(w, plane));
+        let middle = w.find(plane).unwrap().transform().local_to_world_point([0.0, 1.0, -0.4]);
+        if w.medium_at(middle, 1.7) == Medium::Cloud {
+            through_cloud.get_or_insert(p[0]);
+        }
+        if let Some(x) = through_cloud {
+            after_cloud = after_cloud.max(p[0] - x);
+        }
+    });
+    let to = pos(&world, plane);
+    assert!(flew > 1.0, "it flew: its wheels {flew} m above the ground at most");
+    assert!(through_cloud.is_some(), "it flew into the cloud");
+    assert!(after_cloud > 3.0, "and on through it: {after_cloud} m on");
+    assert!(steps.driven.iter().any(|d| d.within == "cloud"), "in cloud, as the world says");
+    assert!(to[0] < 51.5, "the rock stopped it: {to:?}");
+    assert!(steps.moved.iter().any(|m| m.met.is_some()), "it met something");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn where_there_is_no_lift_a_plane_only_rolls() {
+    let mut save = garden();
+    save.rules.strengths = Strengths { lift: 0.0, ..Strengths::default() };
+    // The rule book's strengths are saved, and read back the same.
+    let text = save.to_text();
+    assert!(text.contains("strengths gravity 9.81 wind 0 0 0 grip 1 lift 0"), "{text}");
+    assert_eq!(WorldSave::from_text(&text).unwrap().rules.strengths, save.rules.strengths);
+    let mut world = open(save);
+    let mut body = Body::standing(&mut world.combined(), [12.0, 5.0, 46.0], PERSON).unwrap();
+    let plane = place(&mut world, &mut body, "elements/modules/plane.wasm", [15.0, 0.5, RUNWAY], -FRAC_PI_2);
+    sit(&mut world, &mut body, plane, 0);
+    let mut flew = 0.0f32;
+    fly(&mut world, &mut body, plane, 300, 2.5, |w, _| flew = flew.max(above_ground(w, plane)));
+    assert!(flew < 0.3, "no lift here: it rolled, {flew} m above the ground at most");
+    assert!(pos(&world, plane)[0] > 30.0, "its propeller still pushed it along");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn parts_are_checked_on_load() {
+    let wheel = PartSpec { kind: PartKind::Wheel, at: [0.0; 3], axis: [1.0, 0.0, 0.0], size: [0.3, 0.0, 0.0], mass: 10.0, power: 0.0, drives: 0, steers: 0.4, brakes: true };
+    let motor = PartSpec { kind: PartKind::Motor, power: 5000.0, drives: 1, axis: [0.0, 1.0, 0.0], size: [0.0; 3], ..wheel };
+    assert!(Parts { parts: vec![wheel, motor] }.check().is_ok());
+    let hull = PartSpec { kind: PartKind::Hull, size: [1.0, 0.3, 1.0], ..wheel };
+    let drives_hull = PartSpec { drives: 1, ..motor };
+    assert!(Parts { parts: vec![hull, drives_hull] }.check().unwrap_err().to_string().contains("nothing drives"));
+    assert!(Parts { parts: vec![wheel, PartSpec { drives: 1 << 5, ..motor }] }.check().is_err(), "a motor driving a part it has not");
+    assert!(Parts { parts: vec![PartSpec { power: 10.0, ..wheel }] }.check().is_err(), "only a motor has power");
+    assert!(Parts { parts: vec![PartSpec { at: [f32::NAN, 0.0, 0.0], ..wheel }] }.check().is_err());
+    assert!(Parts { parts: vec![PartSpec { axis: [0.0; 3], ..wheel }] }.check().is_err(), "no axis");
+    assert!(Parts { parts: vec![wheel; 33] }.check().is_err(), "too many");
+    assert!(Parts { parts: vec![PartSpec { power: 3e6, ..motor }, wheel] }.check().is_err(), "too strong");
+}
+
+#[test]
+fn driving_rowing_and_flying_replay_bit_for_bit() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vehicles-replay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("session.jsonl");
+    let _ = std::fs::remove_file(&log_path);
+    let mut world = open(garden());
+    let start = world.to_save();
+    world.set_log(Some(ActionLog::create(&log_path).unwrap()));
+    let mut body = Body::standing(&mut world.combined(), [34.0, 5.0, 36.0], PERSON).unwrap();
+    let amph = place(&mut world, &mut body, "elements/modules/amphibian.wasm", [34.0, 0.5, POND[1]], FRAC_PI_2);
+    sit(&mut world, &mut body, amph, 0);
+    drive_for(&mut world, &mut body, amph, 240, |_, k| vec![1.0, if k > 120 { 0.4 } else { 0.0 }], |_, _| {});
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+    // Let it come to rest, as the window's clock would.
+    for _ in 0..60 {
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 4 });
+    }
+    let mut expected = world.to_save();
+    expected.seal(&repo()).unwrap();
+    let at = world.find(amph).unwrap().transform();
+    world.set_log(None);
+
+    let mut replayed = open(start);
+    let lines = ActionLog::read(&log_path).unwrap();
+    assert!(lines.iter().any(|l| l.action.name() == "drive") && lines.iter().any(|l| l.action.name() == "work"));
+    replay(&mut replayed, &lines).expect("every logged outcome comes out the same");
+    let mut actual = replayed.to_save();
+    actual.seal(&repo()).unwrap();
+    assert_eq!(actual.to_text(), expected.to_text(), "the same world, bit for bit");
+    let again = replayed.find(amph).unwrap().transform();
+    assert_eq!(again.pos.map(f32::to_bits), at.pos.map(f32::to_bits));
+    assert_eq!(again.rot.map(f32::to_bits), at.rot.map(f32::to_bits));
+}
+
+
+
+#[test]
+fn brakes_slow_a_car_and_a_light_one_floats_but_cannot_swim() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [30.0, 5.0, 46.0], PERSON).unwrap();
+    let car = place(&mut world, &mut body, "elements/modules/car.wasm", [30.0, 0.5, 46.0], -FRAC_PI_2);
+    sit(&mut world, &mut body, car, 0);
+    drive_for(&mut world, &mut body, car, 120, |_, _| vec![1.0, 0.0], |_, _| {});
+    let before = speed(&world, car);
+    assert!(before > 2.5, "under way: {before} m/s");
+    // The brake held (its first button): its wheels slow it, as their grip lets them.
+    for _ in 0..40 {
+        assert!(work_holding(&mut world, &mut body, car, &[0.0, 0.0], 1).is_done());
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 1 });
+    }
+    let after = speed(&world, car);
+    assert!(after < 0.3 * before, "braked: {before} → {after} m/s");
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+
+    // With a light motor (its first param), it weighs less than its wooden body displaces.
+    let light = place_with(&mut world, &mut body, "elements/modules/car.wasm", [POND[0], 0.5, POND[1]], 0.0, 1.0, vec![1.0]);
+    assert!(above_ground(&mut world, light) > 0.05, "the light car floats, low, its wheels off the bed: {} above it", above_ground(&mut world, light));
+    sit(&mut world, &mut body, light, 0);
+    let from = pos(&world, light);
+    drive_for(&mut world, &mut body, light, 150, |_, _| vec![1.0, 0.0], |_, _| {});
+    let to = pos(&world, light);
+    let went = ((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+    assert!(went < 0.15, "its wheels touch nothing on the water: it went {went} m");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_sailboat_lies_still_in_calm_air_and_the_wind_fills_its_sail() {
+    let mut save = garden();
+    // Wind from the west on this tile alone, as the rule book may say for one tile.
+    save.rules.set_strengths([0, 0], Strengths { wind: [6.0, 0.0, 0.0], ..Strengths::default() });
+    let text = save.to_text();
+    assert!(text.contains("strengths 0 0 gravity 9.81 wind 6 0 0 grip 1 lift 1"), "{text}");
+    let again = WorldSave::from_text(&text).unwrap();
+    assert_eq!(again.rules.strengths_at([10.0, 0.0, 10.0]).wind, [6.0, 0.0, 0.0]);
+    assert_eq!(again.rules.strengths_at([70.0, 0.0, 10.0]).wind, [0.0; 3], "another tile keeps the world's");
+
+    for (label, save) in [("calm", garden()), ("windy", save)] {
+        let mut world = open(save);
+        let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
+        // Facing east, its sail square across it.
+        let boat = place(&mut world, &mut body, "elements/modules/sailboat.wasm", [POND[0] - 3.0, LEVEL, POND[1]], -FRAC_PI_2);
+        let from = pos(&world, boat);
+        for _ in 0..90 {
+            world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 2 });
+        }
+        let to = pos(&world, boat);
+        if label == "calm" {
+            assert!(!world.vehicles_awake(), "{label}: it sleeps");
+            assert!((to[0] - from[0]).abs() < 0.05, "{label}: it lies still: {from:?} → {to:?}");
+        } else {
+            assert!(world.vehicles_awake(), "{label}: the wind keeps it going");
+            assert!(to[0] - from[0] > 1.0, "{label}: the wind pushed it east: {from:?} → {to:?}");
+        }
+        laws_hold(&mut world);
+    }
+}
+
+#[test]
+fn a_body_saved_while_it_moves_goes_on_as_it_went() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [30.0, 5.0, 46.0], PERSON).unwrap();
+    let car = place(&mut world, &mut body, "elements/modules/car.wasm", [30.0, 0.5, 46.0], -FRAC_PI_2);
+    sit(&mut world, &mut body, car, 0);
+    drive_for(&mut world, &mut body, car, 90, |_, _| vec![1.0, 0.0], |_, _| {});
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+    // Let go, it rolls on; saved now, it is saved moving.
+    let text = world.to_save().to_text();
+    let line = text.lines().find(|l| l.starts_with("body ")).expect("a body record");
+    assert!(line.starts_with(&format!("body {car} vel ")), "{line}");
+    let mut again = open(WorldSave::from_text(&text).unwrap());
+    let (v, w) = (world.vehicle(car).unwrap().v, world.vehicle(car).unwrap().w);
+    assert_eq!(again.vehicle(car).map(|b| (b.v, b.w, b.awake)), Some((v, w, true)), "it goes on as it went");
+    // Both roll on alike, to rest.
+    let mut other = body.clone();
+    for _ in 0..60 {
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 4 });
+        again.apply(Actor { id: LOCAL_PLAYER, body: &mut other }, Action::Drive { ticks: 4 });
+    }
+    assert_eq!(pos(&world, car).map(f32::to_bits), pos(&again, car).map(f32::to_bits));
+    assert!(!world.to_save().to_text().contains("\nbody "), "at rest, it is not saved moving");
+}

@@ -252,7 +252,7 @@ impl<'a> Sight<'a> {
             chunk::sample(self.area, &points, self.size, &mut out)?;
             for (r, a) in refine.iter_mut().zip(&out) {
                 let mid = (r.1 + r.2) * 0.5;
-                if a.distance < 0.0 && (wet || a.material != Material::Water) {
+                if a.distance < 0.0 && (wet || a.material.is_solid()) {
                     r.2 = mid;
                 } else {
                     r.1 = mid;
@@ -1059,7 +1059,7 @@ fn cavity(sight: &mut Sight, probe: &SiteProbe) -> Result<Option<Cavity>> {
     let wall = answers
         .chunks(steps)
         .map(|beyond| {
-            let solid = beyond.iter().take_while(|a| a.distance < 0.0 && a.material != Material::Water).count();
+            let solid = beyond.iter().take_while(|a| a.distance < 0.0 && a.material.is_solid()).count();
             0.05 * mean * solid as f32
         })
         .collect();
@@ -1084,7 +1084,7 @@ fn inside(sight: &mut Sight, probe: &SiteProbe) -> Result<Option<([f32; 3], [f32
     let answers = sight.ask(&seeds)?.to_vec();
     let mut open: Vec<[f32; 3]> = Vec::new();
     for (&seed, a) in seeds.iter().zip(&answers) {
-        if a.distance >= 0.03 * h || a.material == Material::Water {
+        if a.distance >= 0.03 * h || !a.material.is_solid() {
             open.push(seed);
         }
     }

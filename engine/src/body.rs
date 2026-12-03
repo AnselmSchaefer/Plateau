@@ -508,9 +508,10 @@ impl Body {
         self.spheres_at(feet).into_iter().map(|m| (m, r)).collect()
     }
 
-    /// The distance to a solid an answer says, for this body: none for cloud/mist, or water it does not float on.
+    /// The distance to a solid an answer says, for this body: none for water it does not float on,
+    /// nor for cloud (phase N), which holds up no one.
     fn solid(&self, a: &Answer) -> Option<f32> {
-        (!a.material.is_vapor() && (a.material != Material::Water || self.floats())).then_some(a.distance)
+        (a.material.is_solid() || (a.material == Material::Water && self.floats())).then_some(a.distance)
     }
 
     /// For each of `middles`, how far the nearest surface within `reach` is and which way, if one

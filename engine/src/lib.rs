@@ -1,8 +1,9 @@
 //! Plateau's engine (POC_PLAN.md). An area as the engine sees it: a `Region`, answering what is
 //! where for a viewer of a size and what it is, from its module (`Wasm`, checked on load by
 //! `check`, run in wasmtime with the limits the engine keeps) or, in tests, from its source played
-//! natively. The interface is the WIT world `plateau:region@0.3.0` (`sdk/wit/region.wit`; modules
-//! of `0.2.0` load as they did, scattering nothing, and of `0.1.0`, given no params too); the
+//! natively. The interface is the WIT world `plateau:region@0.5.0` (`sdk/wit/region.wit`; modules
+//! of `0.4.0` load as they did, made of no parts; of `0.3.0`, offering nothing to sit in either; of
+//! `0.2.0`, scattering nothing; and of `0.1.0`, given no params too); the
 //! engine writes and reads its canonical ABI itself (`wasm`).
 //!
 //! What the engine makes of an area, without a window: the surface in chunks at the detail each
@@ -31,7 +32,6 @@ pub mod live;
 pub mod math;
 pub mod mesh_sdf;
 pub mod modules;
-pub mod parts;
 pub mod physics;
 pub mod picture;
 pub mod reach;
@@ -43,6 +43,7 @@ pub mod site;
 pub mod spent;
 pub mod sketch;
 pub mod support;
+pub mod vehicle;
 pub mod wasm;
 pub mod water;
 pub mod world;
@@ -54,19 +55,15 @@ pub use character::{
 };
 pub use compose::{CompiledElement, Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, SdfSource};
 pub use cut::{CarryDecision, ClipPlane, ObjectPhysics, check_carry, check_carry_with_load, check_carry_with_strength};
-pub use edit::{Edit, EditLog, Edited, Op, SavedCharacter, SavedTile, Shape, WorldSave};
+pub use edit::{Edit, EditLog, Edited, Op, SavedBody, SavedCharacter, SavedTile, Shape, WorldSave};
 pub use fit::{CavityFit, RimFit, SiteRegion, cavity_fit, fit_check, fit_transform, ground_fit};
 pub use mesh_sdf::MeshSdf;
 pub use modules::{ModuleCheck, ModuleRead, SavedModule};
-pub use parts::{
-    HullPart, JetPart, LegPart, MAX_ANG_SPEED, MAX_SPEED, MAX_VEHICLE_STEPS, MOST_PARTS, Medium, MotorPart, PaddlePart, Part, PartInput, PartProbe,
-    PropellerPart, RigidBody, RotorPart, SailPart, StepForces, VEHICLE_BUDGET, VEHICLE_DT, WheelPart, WingPart, check_parts, compute_part_forces,
-};
 pub use physics::{
-    AIR_DENSITY, BrushCheck, BuoyancyState, Inventory, MaterialProps, Tool, WATER_DENSITY, WorldMode, check_carve_brush, compute_buoyancy,
+    BrushCheck, BuoyancyState, Inventory, MaterialProps, Tool, WATER_DENSITY, WorldMode, check_carve_brush, compute_buoyancy,
     effective_displacement_m3, estimate_add_mass_kg, material_props, player_mass_kg, step_floating_move, verify_edit_tool,
 };
-pub use rules::{Action, AreaPolicy, CutCarryPolicy, Denial, LOCAL_PLAYER, PhysicsRules, Plot, Role, RolePolicy, RuleBook};
+pub use rules::{Action, AreaPolicy, CutCarryPolicy, Denial, LOCAL_PLAYER, Plot, Role, RolePolicy, RuleBook, Strengths};
 pub use site::{Cavity, SiteContext, SiteProbe};
 pub use wasm::{Compiled, Limits, Wasm};
 pub use water::{WaterBasin, WaterBody, WaterLog};
@@ -109,9 +106,9 @@ pub trait Region {
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Result<Vec<Command>> {
         Ok(Vec::new())
     }
-    /// Physical parts the element is made of (`plateau:region@0.5.0`, phase N): asked once.
-    fn parts(&mut self) -> Result<Vec<Part>> {
-        Ok(Vec::new())
+    /// What it is made of that moves it (`Parts`; `plateau:region@0.5.0`): asked once.
+    fn parts(&mut self) -> Result<Parts> {
+        Ok(Parts::default())
     }
 }
 
@@ -152,7 +149,7 @@ impl<R: Region + ?Sized> Region for &mut R {
         (**self).control(inputs, player)
     }
 
-    fn parts(&mut self) -> Result<Vec<Part>> {
+    fn parts(&mut self) -> Result<Parts> {
         (**self).parts()
     }
 }
@@ -194,7 +191,7 @@ impl<R: Region + ?Sized> Region for Box<R> {
         (**self).control(inputs, player)
     }
 
-    fn parts(&mut self) -> Result<Vec<Part>> {
+    fn parts(&mut self) -> Result<Parts> {
         (**self).parts()
     }
 }
@@ -227,7 +224,10 @@ pub enum Material {
     Leaf,
     Moss,
     Water,
+    /// Cloud (`plateau:region@0.5.0`, phase N): a volume that is not solid, as water is not; about
+    /// as light as air and slowing what moves through it more.
     Cloud,
+    /// Mist (`plateau:region@0.5.0`, phase N): as cloud, thinner: slowing what moves less.
     Mist,
 }
 
@@ -254,14 +254,9 @@ impl Material {
         ["soil", "grass", "sand", "mud", "stone", "wood", "leaf", "moss", "water", "cloud", "mist"][self as usize]
     }
 
-    /// Whether this material is a solid surface (false for fluid/gas media: water, cloud, mist).
-    pub const fn is_solid(self) -> bool {
+    /// Whether it is solid: everything but water, cloud and mist, which what moves passes through.
+    pub fn is_solid(self) -> bool {
         !matches!(self, Material::Water | Material::Cloud | Material::Mist)
-    }
-
-    /// Whether this material is a non-solid atmospheric volume (cloud or mist).
-    pub const fn is_vapor(self) -> bool {
-        matches!(self, Material::Cloud | Material::Mist)
     }
 }
 
@@ -464,9 +459,160 @@ pub enum Command {
     /// Whoever sits in seat `0` told what befalls them: an impulse (m/s, the element's frame),
     /// clamped to `MAX_IMPULSE`. Since 0.4.0.
     Jolt(u32, [f32; 3]),
-    /// Input to one declared physical part (`parts()`), clamped to `-1..1` (`brake` `0..1`).
-    /// Since 0.5.0.
+    /// One of the element's parts worked (`PartInput`, clamped). Since 0.5.0.
     Drive(PartInput),
+}
+
+/// What kind of part an element is made of (`plateau:region@0.5.0`, phase N): each pushes only in
+/// the medium it is in (`engine::vehicle`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum PartKind {
+    Wheel,
+    Hull,
+    Paddle,
+    Propeller,
+    Wing,
+    Rotor,
+    Sail,
+    Leg,
+    Jet,
+    Motor,
+}
+
+impl PartKind {
+    pub const ALL: [PartKind; 10] =
+        [PartKind::Wheel, PartKind::Hull, PartKind::Paddle, PartKind::Propeller, PartKind::Wing, PartKind::Rotor, PartKind::Sail, PartKind::Leg, PartKind::Jet, PartKind::Motor];
+
+    pub fn from_number(n: u8) -> Option<PartKind> {
+        PartKind::ALL.get(n as usize).copied()
+    }
+
+    pub fn name(self) -> &'static str {
+        ["wheel", "hull", "paddle", "propeller", "wing", "rotor", "sail", "leg", "jet", "motor"][self as usize]
+    }
+
+    /// Whether it is driven (by a motor, or by whoever works the element): a hull, a wing or a sail
+    /// is not, a motor drives.
+    pub fn is_driven(self) -> bool {
+        matches!(self, PartKind::Wheel | PartKind::Paddle | PartKind::Propeller | PartKind::Rotor | PartKind::Leg | PartKind::Jet)
+    }
+
+    /// Whether it stands on the ground: a wheel or a leg.
+    pub fn touches_ground(self) -> bool {
+        matches!(self, PartKind::Wheel | PartKind::Leg)
+    }
+}
+
+/// One part of an element (`plateau:region@0.5.0`, phase N), in its own frame and metres at scale 1:
+/// as `region.wit`'s `part` says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartSpec {
+    pub kind: PartKind,
+    pub at: [f32; 3],
+    pub axis: [f32; 3],
+    pub size: [f32; 3],
+    pub mass: f32,
+    pub power: f32,
+    pub drives: u32,
+    pub steers: f32,
+    pub brakes: bool,
+}
+
+/// What moves an element (`plateau:region@0.5.0`, phase N): its parts, checked on load.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parts {
+    pub parts: Vec<PartSpec>,
+}
+
+impl Parts {
+    /// The most parts an element may have.
+    pub const MOST: usize = 32;
+    /// The most a part may weigh (kg), a motor give (watts), a size be (metres, or square metres).
+    pub const HEAVIEST: f32 = 50_000.0;
+    pub const MOST_POWER: f32 = 2_000_000.0;
+    pub const LARGEST: f32 = 64.0;
+    pub const MOST_AREA: f32 = 400.0;
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// Checked on load, as every output of a module is: at most `MOST`, every number finite and in
+    /// range, every axis a direction, a motor's `drives` only parts it has (and none a motor), and
+    /// only a motor with power.
+    pub fn check(&self) -> Result<()> {
+        if self.parts.len() > Self::MOST {
+            wasmtime::bail!("an element has {} parts, at most {}", self.parts.len(), Self::MOST);
+        }
+        let within = |p: [f32; 3], most: f32| p.iter().all(|c| c.is_finite() && c.abs() <= most);
+        for (k, p) in self.parts.iter().enumerate() {
+            let what = format!("part {k} ({})", p.kind.name());
+            if !within(p.at, 64.0) || !within(p.axis, 64.0) || !within(p.size, Self::MOST_AREA) || p.size.iter().any(|&c| c < 0.0) {
+                wasmtime::bail!("{what} is out of range: at {:?}, axis {:?}, size {:?}", p.at, p.axis, p.size);
+            }
+            let len = (p.axis[0] * p.axis[0] + p.axis[1] * p.axis[1] + p.axis[2] * p.axis[2]).sqrt();
+            if len.is_nan() || len <= 1e-3 {
+                wasmtime::bail!("{what}'s axis {:?} is no direction", p.axis);
+            }
+            if !(p.mass.is_finite() && (0.0..=Self::HEAVIEST).contains(&p.mass)) || !(p.steers.is_finite() && (0.0..=1.6).contains(&p.steers)) {
+                wasmtime::bail!("{what} weighs {} kg (0 to {}) and steers {} rad (0 to 1.6)", p.mass, Self::HEAVIEST, p.steers);
+            }
+            let size_ok = match p.kind {
+                PartKind::Wheel | PartKind::Propeller | PartKind::Rotor | PartKind::Leg => p.size[0] > 1e-3 && p.size[0] <= Self::LARGEST,
+                PartKind::Paddle | PartKind::Sail => p.size[0] > 1e-6 && p.size[0] <= Self::MOST_AREA,
+                PartKind::Wing => p.size[0] > 1e-3 && p.size[2] > 1e-3 && p.size[0] <= Self::LARGEST && p.size[2] <= Self::LARGEST,
+                PartKind::Hull => p.size.iter().all(|&c| c > 1e-3 && c <= Self::LARGEST),
+                PartKind::Jet | PartKind::Motor => true,
+            };
+            if !size_ok {
+                wasmtime::bail!("{what} has size {:?}, out of range for a {}", p.size, p.kind.name());
+            }
+            match p.kind {
+                PartKind::Motor => {
+                    if !(p.power.is_finite() && p.power > 0.0 && p.power <= Self::MOST_POWER) {
+                        wasmtime::bail!("{what} gives {} W, more than 0 and at most {}", p.power, Self::MOST_POWER);
+                    }
+                    let mut bits = p.drives;
+                    while bits != 0 {
+                        let i = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        match self.parts.get(i) {
+                            Some(d) if d.kind.is_driven() => {}
+                            Some(d) => wasmtime::bail!("{what} drives part {i}, a {}, which nothing drives", d.kind.name()),
+                            None => wasmtime::bail!("{what} drives part {i}, which the element has not"),
+                        }
+                    }
+                }
+                _ if p.power != 0.0 || p.drives != 0 => wasmtime::bail!("{what} has power or drives parts: only a motor does"),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The motors that drive part `k`.
+    pub fn motors_of(&self, k: usize) -> impl Iterator<Item = &PartSpec> + '_ {
+        self.parts.iter().filter(move |m| m.kind == PartKind::Motor && k < 32 && m.drives >> k & 1 == 1)
+    }
+}
+
+/// How hard a part is worked (`plateau:region@0.5.0`'s `part-input`): `throttle` -1 to 1, `steer` -1
+/// to 1, `brake` 0 to 1, clamped where it is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PartInput {
+    pub part: u32,
+    pub throttle: f32,
+    pub steer: f32,
+    pub brake: f32,
+}
+
+impl PartInput {
+    /// Held to its ranges (what is not finite is nought).
+    pub fn clamped(self) -> PartInput {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        PartInput { part: self.part, throttle: f(self.throttle, -1.0, 1.0), steer: f(self.steer, -1.0, 1.0), brake: f(self.brake, 0.0, 1.0) }
+    }
 }
 
 /// A place a character may sit on an element (`plateau:region@0.4.0`, phase M), in its own frame.

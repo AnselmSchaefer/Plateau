@@ -71,8 +71,8 @@ pub(crate) fn cut_face_tint(mat: Material) -> [u8; 3] {
         Material::Sand => [240, 230, 205],
         Material::Grass | Material::Leaf | Material::Moss => [210, 232, 180],
         Material::Water => [220, 238, 248],
-        Material::Cloud => [240, 244, 248],
-        Material::Mist => [206, 218, 228],
+        Material::Cloud => [244, 246, 250],
+        Material::Mist => [232, 236, 240],
     }
 }
 

@@ -1573,52 +1573,98 @@ sinks or floats as its body would; a boat rows but cannot drive; a plane (wings,
 through a cloud and not through rock; an amphibious car made of wheels, a hull and a propeller does
 both with no rule written for it; every run replays bit for bit.
 
-*Done 2026-12-03:*
+*Done 2026-12-03 (headless tests; not yet played by hand). Two implementations were made and
+joined into this one (the judgements at the end of this list).*
 
-- **Interface & SDK** (`plateau:region@0.5.0`, `sdk/wit/region.wit`, `sdk/src/lib.rs`, `engine/src/check.rs`,
-  `engine/src/wasm.rs`, backward-compatible with `0.1.0..0.4.0`): added non-solid vapor materials
-  `Material::Cloud` and `Material::Mist`, `enum medium { air, water }`, all ten physical part
-  declarations (`wheel`, `hull`, `paddle`, `propeller`, `wing`, `rotor`, `sail`, `leg`, `jet`,
-  `motor`) via optional export `parts() -> list<part>`, and `Command::Drive(PartInput)` (part
-  index, effort, steer, brake) inside the existing 56-byte `Command` slot. Validated on load
-  (`parts::check_parts`: at most 32 parts, all numbers finite and bounded, motor `drives` bitmask
-  and references valid); `make/ELEMENT_GUIDE.md` updated.
-- **Media & material properties** (`engine/src/physics.rs`, `engine/src/lib.rs`, `engine/src/live/moves.rs`,
-  `engine/src/live/relations.rs`): `Material::is_solid()` / `Material::is_vapor()`, `AIR_DENSITY`,
-  per-material `MaterialProps { solid, grip, drag }` for all 11 materials, `compute_buoyancy_with_hull`
-  using declared `Hull` displacement volume, and vapor passability across `gives_way`,
-  `dry_terrain_distances`, `entry_distances`, and `terrain_distances` so placed `Material::Cloud`
-  and `Material::Mist` SDF volumes never block solids, falls, or contacts while still reporting
-  their material to `sample()` and aerodynamic/probe queries.
-- **Deterministic rigid-body & part physics** (`engine/src/parts.rs`, `engine/src/live/vehicles.rs`,
-  `engine/src/live/action.rs`, `engine/src/live/seats.rs`): pure software-math `compute_part_forces`
-  (zero platform libm calls, verified by `the_engine_does_its_own_transcendental_maths`) enforcing
-  each part's medium (wheels push/steer/brake only on solid ground scaled by `MaterialProps::grip`
-  and `RuleBook::physics.grip`; paddles/water propellers push only in water; air propellers, wings,
-  and rotors lift/thrust only in air/vapor and honor `allow_flight`; sails push from `wind`; legs
-  step on ground; jets thrust in any medium; motors divide power across driven parts currently in
-  their working medium). Fixed-rate `VEHICLE_DT = 1/60 s` sub-stepping budgeted per action
-  (`VEHICLE_BUDGET`), colliding exclusively through `World::move_solid` (with riders/sitters
-  carried along), `Footing::Dynamic`, `Action::StepBodies { steps }` for coasting/wind/airborne
-  bodies, and `RigidBody` persistence (`body` lines in `plateau-world 2`). Elements declaring
-  `parts()` are driven exclusively through `step_vehicle` (ignoring `Propel`).
-- **Rule book strengths** (`engine/src/rules.rs`, `engine/src/edit.rs`): `PhysicsRules { gravity,
-  wind, grip, allow_flight }` saved and round-tripped via `phys` records in `plateau-world 2`.
-- **Elements & viewer**: converted `elements/boat` (`Hull` + 2 `Paddle`s via `Command::Drive`, no
-  `Propel`), added `elements/car` (4 `Wheel`s + `Motor`, stone-heavy sinking or wood-light floating
-  by param), `elements/plane` (`Motor` + air `Propeller` + main/elevator/rudder `Wing`s + passive
-  landing `Wheel`s), `elements/amphibian` (4 `Wheel`s + `Hull` + water `Propeller` + 1 `Motor`
-  driving both with zero vehicle-specific code), `elements/cloud` (volumetric SDF `Material::Cloud`),
-  and `elements/sailboat` (`Hull` + `Sail` + rudder `Paddle`). Updated `play` (`play/src/surface.rs`,
-  `play/src/main.rs`) for `Cloud`/`Mist` rendering, 3-axis controls (`Q`/`E`, `Up`/`Down`), brake
-  (`Shift`), and `Action::StepBodies` stepping.
-- **Laws & tests** (`engine/src/laws.rs`, `engine/tests/parts.rs`): added `laws::parts_valid` and
-  `laws::vehicles_clear` into `laws::world_graph`. Six integration tests verify: car drives on lawn,
-  steers, brakes, stops at walls, cannot fly, and sinks/floats by body density; boat rows on water
-  and cannot drive on dry land; plane takes off, flies through a placed `Material::Cloud` volume,
-  and stops at `Material::Stone`; amphibious car drives on land and propels on water via one motor;
-  `PhysicsRules` enforces `allow_flight = false`, wind-driven sailing, grip, and save round-trips;
-  and a multi-vehicle session replays bit for bit.
+- **`plateau:region@0.5.0`** (`sdk/wit/region.wit`): an element may export `parts()`, at most 32,
+  each a `part-kind` (wheel, hull, paddle, propeller, wing, rotor, sail, leg, jet, motor) with where
+  it is, its axis, its size, what it weighs, a motor's power and the parts it drives, how far it
+  steers and whether it brakes; its `control` works them with `drive(part, throttle, steer,
+  brake)`, clamped, kept until asked again. Checked on load (`Parts::check`: only a motor has power,
+  and drives only what can be driven). A new material, `cloud`, not solid. Modules of `0.4.0` and
+  before keep loading (made of no parts). A second vapor, `mist` (thinner than cloud). The SDK's `Part::wheel`, `hull`, `paddle`, `propeller`,
+  `wing`, `rotor`, `sail`, `leg`, `jet`, `motor` and `drive`; `make/ELEMENT_GUIDE.md` tells Claude.
+- **A body for each such element** (`live::vehicles`, its arithmetic in `vehicle`): stepped by
+  `Action::Drive { ticks }` (asked by `World::tick` for the ticks its clock ran, logged; two steps a
+  tick, 120 Hz), within `DRIVE_BUDGET` points an action (the rest owed to the next), asleep once
+  nothing of it moved a few millimetres in a third of a second with nothing asked of its parts.
+  Placed or set down, it settles at once (`SETTLE_TICKS`). Its mass and centre come from its meshes
+  (each material's density; faces taken as their normals face, as the SDK's cuboids wind two of
+  theirs inward) and its parts. It meets the terrain and every element through `solid_distances`
+  (distances divided by how fast they grow, as an area's are allowed to be short: on raw ones, a car
+  floated 10 cm over the lawn), its wheels and legs by contacts of their own (in water, the bed
+  found straight below: water answers only how far its surface is). A step that would leave a point
+  deeper in a solid than 1.2 % of its size, and deeper than it was, is not taken and what drove it in
+  is taken away; a step is cut shorter where a point would cross more than its room. Its footing is
+  `Footing::Body`: support and falling, and the buoyancy of before, leave it to its own physics.
+  What rides it goes with it at the end of each drive (the one move's `carry_along`).
+- **Media**: air, water (the areas' and the world's), cloud (`Material::Cloud`: 1.3 kg/m³, eight
+  times air's drag) and mist (1.25 kg/m³, three times), each answered at the part's own point; every material gained a `grip` and a
+  `drag`. Bodies, moves, falls, contacts, meshing, tools and reach take cloud and mist as not solid
+  (`Material::is_solid`). A shell of planks displaces where its surface is (its floor floats low,
+  its sides above), a solid where it is.
+- **What each part does** (`vehicle`): a wheel is a spring under its hub with a friction circle (its
+  ground's grip × the rule book's), driven by its power over its speed, braked (or braking when
+  driven against the way it goes), rolling a little against itself, held against sliding sideways
+  and down a slope only as far as it bears the body's weight; a leg holds as it walks. A hull is
+  3 × 2 × 3 cells displacing water, slowed across far more than along. A paddle is pushed by a
+  hand's power (strong slowly, then as fast as it goes) no harder than its medium holds a blade:
+  in air, next to nothing. A propeller or rotor pushes `∛(2ρAP²)` standing and `P/v` moving (a small
+  water propeller barely pushes in air); a jet only where it breathes; a wing lifts as a thin wing to
+  a stall at about 15° (a lift of 1.4), then as a flat plate, with its drag and its flap; a sail is
+  pushed by the wind on its normal. A motor's power is shared among the parts it drives that are
+  asked to work; a part no motor drives is worked by whoever works the element (2 W a kg of them,
+  times their strength). With no one working it, nothing is driven and what brakes is braked.
+- **The rule book sets strengths, not laws** (`rules::Strengths`, saved as `strengths …` for the
+  world and `strengths <gx> <gz> …` for a tile of its own, `strengths_at`): gravity, the wind, grip
+  and lift. "No flying here" is `lift 0`: a wing lifts nothing, whatever it is on. A body with a
+  sail where the wind blows never sleeps.
+- **Saved moving**: a body awake when saved is saved with its velocity and spin (`body <id> vel …
+  spin …`), and goes on as it went when opened; one at rest is not recorded.
+- **Elements**: the car (four wheels, an 18 kW motor of 260 kg driving the rear two, front steering,
+  a brake button: it sinks; given a light motor by its first param, it floats low and its wheels
+  cannot move it on the water), the amphibian (the same with a closed hull and a propeller that turns
+  as it steers), the sailboat (a hull, a sail trimmed by its sheet, and a rudder that is a fin: a wing
+  in the water; no motor), the ultralight (two wings with ailerons, a tailplane, a fin, a propeller, three wheels, a
+  30 kW motor; its stick has a third axis, pitch), the low cloud (a landform of cloud), and the
+  rowboat made again of a hull and its oars' blades (its `propel` gone). A shove gives a body of
+  parts its push as velocity.
+- **Laws**: `moved_by_parts` (each drive, a body gains no more energy than its parts and its medium
+  gave it, but for its contacts' springs) and `bodies_clear` (kept by every world, `world_graph`).
+- **Play**: the clock drives; letting go of the keys works a control once more with nothing held
+  (the motor stops); the arrow keys are a third axis (the plane's pitch), Shift the first button (a
+  car's brake); the status line shows how fast one goes.
+- `engine/tests/vehicles.rs`: the car drives more than 8 m on the lawn and past 4 m/s, stops at the
+  east wall without climbing it (never 12 cm off the ground), turns left when steered left, and does
+  not creep parked; it sinks to the pond's bed where the amphibious car floats, and both come to rest
+  and sleep; the amphibious car drives across the lawn, floats across the pond on its propeller and
+  climbs out the far side; the rowboat rows more than a metre on the pond and nowhere on the lawn;
+  the plane takes off, flies into the cloud and through it, and a pillar of stone stops it; with no
+  lift it only rolls; brakes slow the car, and a light car floats but its wheels cannot move it on
+  the water; a sailboat lies still in calm air and its sail carries it in a tile's wind (saved and
+  read back); a body saved moving goes on as it went, bit for bit; malformed parts are refused; a
+  session replays bit for bit. Every step keeps `moved_by_parts` and `moves_keep_clear`. Phase M's
+  rowing tests drive the clock as the window does.
+- **Joined from two implementations** (2026-12-03). The other (`engine/src/parts.rs`, `StepBodies`)
+  moved its bodies through the one move's sweep, with fallbacks (stepped up, turned only, slid only),
+  and held them up by cancelling the force into the ground. Kept from it: `mist`, bodies saved moving,
+  strengths per tile, the sailboat and the wind keeping it awake, a car light enough to float, a
+  brake button, and its scenes as tests. Not kept, as rules written about kinds of things rather
+  than following from parts: a propeller declaring the medium it works in (here its push follows from
+  the medium's density); wheels that stop working past a fixed slope (here grip and the contact
+  decide, and a wall stops what its body meets); "no flying" switching propellers and jets off once
+  airborne (here it is a strength: lift); upright-holding torques, and a special case for anything with
+  wings. Nor its mass at the middle of its bounds (a plane sat on its tail), its body stepped twice a
+  frame while it was driven (by `Work` and by the clock), its steps counted from the frame's length
+  rather than the world's clock, or a hull as a volume without a shape (it could not right itself
+  without a torque written for it). Its interface took a record for each kind of part; this one
+  keeps one record read as its kind says, written through the SDK's builders (`Part::wheel(…)`),
+  which give an author the same typed shape.
+- Not done: legs, rotors and jets work in the engine (and its unit tests) but no element is made of
+  them yet; the handcart still `propel`s (its pusher's legs as its part would come next); a
+  carved (promoted) body of parts no longer moves (it is in the terrain's SDF); momentum is not saved
+  (a body saved is at rest); the strengths are the world's, not a tile's; a body of parts meets a
+  player in its way, it does not push them; who sits in it adds weight at its middle, not their seat.
 
 ### O. Relations players define (one week)
 

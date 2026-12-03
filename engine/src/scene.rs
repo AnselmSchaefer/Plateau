@@ -288,8 +288,8 @@ pub struct Applied {
     /// What it told whoever sits in its seats (`Command::Jolt`: the seat, an impulse in the world's
     /// frame): the world's to pass on (phase M).
     pub jolts: Vec<(u32, [f32; 3])>,
-    /// Inputs directed to declared physical parts (`Command::Drive`, phase N): the world's
-    /// rigid-body physics steps them.
+    /// How it asked its parts to be worked (`Command::Drive`, clamped): the world's to do (phase N).
+    /// An area's are never done.
     pub drives: Vec<crate::PartInput>,
 }
 
@@ -699,9 +699,9 @@ impl SceneWorld {
                     }
                 }
                 Command::Jolt(seat, dv) => applied.jolts.push((seat, dv)),
-                Command::Drive(inp) => {
+                Command::Drive(input) => {
                     if !is_area_owner(owner) {
-                        applied.drives.push(inp.clamped());
+                        applied.drives.push(input.clamped());
                     }
                 }
             }
@@ -924,7 +924,7 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
                 if let Some(hit) = self.world.distance_to_solids(p, ans.distance) {
                     *ans = hit;
                 }
-            } else if ans.material == Material::Water {
+            } else if !ans.material.is_solid() {
                 // Solid procedural geometry (boat hulls, floating logs, submerged piers, sunken
                 // stone) displaces liquid water so wading players stand cleanly on submerged decks.
                 let reach = (size * 0.08).max(0.03);

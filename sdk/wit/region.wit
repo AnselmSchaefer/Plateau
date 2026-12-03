@@ -12,8 +12,9 @@ interface types {
     record point { x: f32, y: f32, z: f32 }
 
     /// The engine's materials. Each has its physics at every size, owned by the engine: water holds
-    /// up the tiny, mud gives under heavier feet; cloud and mist are non-solid media with density
-    /// and drag (WORLD_PLAN.md, phase N). Since 0.5.0: `cloud` and `mist`.
+    /// up the tiny, mud gives under heavier feet. Water, cloud and mist are not solid: what moves
+    /// passes through them, slowed as their density and drag say (cloud and mist since 0.5.0: answer
+    /// them as water is answered, where nothing solid is).
     enum material { soil, grass, sand, mud, stone, wood, leaf, moss, water, cloud, mist }
 
     /// What is at a point: how far it is to the nearest surface (negative inside it), in metres, and
@@ -126,117 +127,11 @@ interface types {
         /// second, in the element's frame), clamped. They hold on, or are thrown out, as their
         /// character's grip lets them. Since 0.4.0.
         jolt(tuple<u32, point>),
-        /// Drive one physical part (`parts()`, index `part`) with bounded inputs (`effort`, `steer`,
-        /// `brake`): the engine works out what each part does in its medium (WORLD_PLAN.md, phase N).
-        /// Since 0.5.0.
+        /// Work one of its parts (`parts`, WORLD_PLAN.md phase N): how hard it is driven, steered
+        /// and braked, clamped. It stays so until asked again, or until no one works the element.
+        /// What the part then does is the engine's: a wheel pushes only where it touches solid
+        /// ground, as far as grip allows; a paddle or propeller only in what it is in. Since 0.5.0.
         drive(part-input),
-    }
-
-    /// Input to one declared physical part (`parts()`, WORLD_PLAN.md phase N), emitted by `control()`
-    /// and clamped by the engine: `effort` (-1..1), `steer` (-1..1), `brake` (0..1). Since 0.5.0.
-    record part-input {
-        part: u32,
-        effort: f32,
-        steer: f32,
-        brake: f32,
-    }
-
-    /// The fluid medium a propeller works in (WORLD_PLAN.md, phase N). Since 0.5.0.
-    enum medium { air, water }
-
-    /// A wheel: pushes only where its bottom touches solid ground, as far as material grip allows.
-    /// Driven wheels receive power from motors; steered wheels turn up to `max-steer` rad. Since 0.5.0.
-    record wheel-part {
-        at: point,
-        radius: f32,
-        driven: bool,
-        steered: bool,
-        braked: bool,
-        max-steer: f32,
-    }
-
-    /// A buoyant hull cavity: what it displaces in water floats the element. Since 0.5.0.
-    record hull-part {
-        at: point,
-        volume: f32,
-        drag: f32,
-    }
-
-    /// An oar or paddle blade: pushes along `dir` only when `at` is in water. Since 0.5.0.
-    record paddle-part {
-        at: point,
-        dir: point,
-        area: f32,
-    }
-
-    /// A propeller: pushes along `dir` only in its `medium` (`water` or `air`), powered by a motor.
-    /// Since 0.5.0.
-    record propeller-part {
-        at: point,
-        dir: point,
-        radius: f32,
-        medium: medium,
-    }
-
-    /// A wing or aerodynamic surface: lifts along `normal` only moving through air (or cloud/mist);
-    /// its `effort` deflects its control surface (elevator, aileron, rudder). Since 0.5.0.
-    record wing-part {
-        at: point,
-        normal: point,
-        area: f32,
-        lift: f32,
-    }
-
-    /// A lifting rotor: pushes along `dir` only in air (or cloud/mist), powered by a motor.
-    /// Since 0.5.0.
-    record rotor-part {
-        at: point,
-        dir: point,
-        radius: f32,
-    }
-
-    /// A wind sail: catches the world's wind in air; `effort` trims its angle. Since 0.5.0.
-    record sail-part {
-        at: point,
-        normal: point,
-        area: f32,
-    }
-
-    /// A mechanical leg: pushes along the ground only when touching solid ground, capped by grip.
-    /// Since 0.5.0.
-    record leg-part {
-        at: point,
-        length: f32,
-        force: f32,
-    }
-
-    /// A jet thruster: pushes along `dir` in air (not submerged in water). Since 0.5.0.
-    record jet-part {
-        at: point,
-        dir: point,
-        thrust: f32,
-    }
-
-    /// A motor: feeds mechanical power (watts at scale 1) to the parts in `drives` (bitmask of part
-    /// indices; 0 drives all driven wheels, propellers, and rotors). Since 0.5.0.
-    record motor-part {
-        power: f32,
-        drives: u32,
-    }
-
-    /// One physical part declared by an element (`parts()`, WORLD_PLAN.md phase N). The engine
-    /// computes all forces from these parts and the media they touch. Since 0.5.0.
-    variant part {
-        wheel(wheel-part),
-        hull(hull-part),
-        paddle(paddle-part),
-        propeller(propeller-part),
-        wing(wing-part),
-        rotor(rotor-part),
-        sail(sail-part),
-        leg(leg-part),
-        jet(jet-part),
-        motor(motor-part),
     }
 
     /// Something thin and repeated an area scatters over its surface instead of answering it in
@@ -312,6 +207,70 @@ interface types {
         buttons: u32,
     }
 
+    /// What kind of part an element is made of (WORLD_PLAN.md, phase N). No rule is written about
+    /// cars or boats: each part pushes only in the medium it is in, and what the element can and
+    /// cannot do follows. Since 0.5.0.
+    enum part-kind {
+        /// Rolls on solid ground and pushes along it, as far as the ground's grip allows. `size.x`
+        /// its radius; `axis` its axle.
+        wheel,
+        /// A closed volume that displaces what it is in: water floats it. `size` its half extents
+        /// along the element's own axes, about `at`.
+        hull,
+        /// A blade pushed through what it is in by whoever works the element, along `axis`:
+        /// `size.x` its area (m²). Much in water, next to nothing in air.
+        paddle,
+        /// Pushes along `axis` through what it is in, by its motor's power: `size.x` its radius.
+        propeller,
+        /// Lifts moving through what it is in: `axis` which way is up for it (its normal), its
+        /// chord along the element's forward; `size.x` its span, `size.z` its chord. Steered, it
+        /// turns its flap (an elevator, a rudder, ailerons).
+        wing,
+        /// Lifts along `axis` by its motor's power, as a propeller pushes: `size.x` its radius.
+        rotor,
+        /// Pushed by the wind: `axis` its normal, turned about the element's up when steered (its
+        /// trim); `size.x` its area.
+        sail,
+        /// Stands on solid ground and walks along it, as far as the ground's grip allows: `size.x`
+        /// its foot's reach (a wheel that does not roll).
+        leg,
+        /// Pushes along `axis` by its motor's power, only where it breathes air (air, cloud).
+        jet,
+        /// Gives its `power` (watts) to the parts it `drives`; weighs `mass`.
+        motor,
+    }
+
+    /// One part, in the element's own frame and metres, at its scale of 1. Since 0.5.0.
+    record part {
+        kind: part-kind,
+        /// Where it is: a wheel's hub, a hull's middle, a blade's, a wing's.
+        at: point,
+        /// Its axis, as its kind says (a wheel's axle, the way a propeller pushes, a wing's up).
+        axis: point,
+        /// Its size, as its kind says (a radius, an area, a hull's half extents).
+        size: point,
+        /// What it weighs beyond the element's meshes (kg): an engine block, a ballast keel.
+        mass: f32,
+        /// A motor's power (watts); nought for every other part.
+        power: f32,
+        /// A motor: the parts it drives, one bit each (bit `k` for the `k`th part). A part no motor
+        /// drives is driven by whoever works the element, as strong as they are.
+        drives: u32,
+        /// How far it turns when steered, in radians (a wheel, a rudder's flap, an outboard).
+        steers: f32,
+        /// Whether it can be braked (a wheel, a leg).
+        brakes: bool,
+    }
+
+    /// How hard a part is worked: `throttle` from -1 to 1 (backwards to forwards), `steer` from -1
+    /// to 1 (of its `steers`), `brake` from 0 to 1. Since 0.5.0.
+    record part-input {
+        part: u32,
+        throttle: f32,
+        steer: f32,
+        brake: f32,
+    }
+
     /// Local SDF bounding box and smooth blend width for a standalone composable element.
     /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
     record element-bounds {
@@ -367,10 +326,12 @@ world region {
     export affordances: func() -> affordances;
 
     /// One of its controls worked by a character, each step it is worked: what it does about it
-    /// (`drive` its parts, `propel` itself, move its parts, `jolt` whoever sits in it). Since 0.4.0.
+    /// (`drive` its parts, `propel` itself, move its meshes, `jolt` whoever sits in it). Since 0.4.0.
     export control: func(inputs: inputs, player: player-state) -> list<command>;
 
-    /// Physical parts the element is made of (WORLD_PLAN.md, phase N): wheels, hulls, paddles,
-    /// propellers, wings, rotors, sails, legs, jets, motors. Asked once per placement. Since 0.5.0.
+    /// What it is made of that moves it (WORLD_PLAN.md, phase N): at most 32 parts. An element with
+    /// parts is a body the engine steps, moved only by gravity, contact, what it is in, and what
+    /// its parts do there (its `propel` is then not heeded). Asked once, for each placement. Since
+    /// 0.5.0.
     export parts: func() -> list<part>;
 }

@@ -9,7 +9,7 @@ plan is `WORLD_PLAN.md`.
 
 | Crate | What it is | Knows of |
 |---|---|---|
-| `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), affordances & physical parts (`plateau:region@0.5.0`), `Character` (`plateau:character@0.2.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
+| `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), what it offers a character (`Seat`, `Control`), what it is made of (`Part`, `drive`), `Character` (`plateau:character@0.2.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
 | `engine/` (`plateau-engine`) | Everything a world is and does, without a window: modules checked and run in a sandbox, the SDF made into chunks, bodies, player-made characters (`character`), the laws, pictures, and the live world (`live::World`) | The SDK's interfaces (`sdk/wit/region.wit`, `sdk/wit-character/character.wit`), never Bevy |
 | `play/` (`plateau-play`) | The window (Bevy): input, aiming, ghosts, the surface drawn, what changed shown | The engine |
 | `make/` (`plateau-make`, the `plateau` command) | Claude makes areas, elements, and characters: writes the source, builds it with the SDK, judges it by the laws, pictures it, asks again | The engine (to judge and picture) |
@@ -103,19 +103,20 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   of a solid within its band about where it rests is only shown (`LiveInstance::shown`), beyond it
   it is an `Action::Move`, logged, so a ride replays without the script. A moved area object's place
   is saved (`object` records).
-- **Physics from parts** (`parts`, `live::vehicles`, phase N): no rule is written about cars,
-  boats, or planes. An element declares physical `parts()` (`wheel`, `hull`, `paddle`,
-  `propeller`, `wing`, `rotor`, `sail`, `leg`, `jet`, `motor`, `plateau:region@0.5.0`) and sets
-  inputs from `control()` via `Command::Drive`. Each part acts only in its medium — wheels on
-  solid ground scaled by per-material grip (`MaterialProps::grip`), paddles and water propellers in
-  water, wings/rotors/air propellers in air, sails from the rule book's `wind`, hulls displacing
-  water for buoyancy (`compute_buoyancy_with_hull`) — with motor power split across driven parts
-  currently in their working medium. Elements with parts get a deterministic fixed-rate rigid body
-  (`RigidBody`, `VEHICLE_DT = 1/60 s`, budgeted per action by `VEHICLE_BUDGET`, saved as `body`
-  records, stepped by `Action::Work` and `Action::StepBodies`) that moves exclusively through
-  `World::move_solid` and obeys `RuleBook::physics` (`gravity`, `wind`, `grip`, `allow_flight`).
-  Volumetric vapor media (`Material::Cloud`, `Material::Mist`) have density and drag without
-  blocking solids (`gives_way`, `Material::is_vapor`).
+- **Bodies of parts** (`live::vehicles`, with the arithmetic in `vehicle`; phase N): an element
+  that says what it is made of (`Region::parts`: wheels, hulls, paddles, propellers, wings, rotors,
+  sails, legs, jets, motors) is a rigid body the world steps at its clock (`Action::Drive { ticks }`,
+  asked by `World::tick`, logged), within `DRIVE_BUDGET` an action. No force but gravity, contact,
+  what it is in and what its parts make, each part only in its own medium: a wheel pushes where it
+  touches solid ground, as its grip allows; a hull floats it as it displaces; a propeller pushes as
+  the medium's density lets it; a wing lifts moving through air or cloud. Its points touch the
+  world through `solid_distances` (distances divided by how fast they grow, as an area's may be
+  short), a step that would leave a point deeper in a solid than `PEN_MOST` of its size is not
+  taken, and what rides it goes with it (`carry_along`). Its control works its parts
+  (`Command::Drive`); with no one at it, it is parked. Still, it sleeps. Its footing is `Body`: not
+  support's and falling's, nor the old buoyancy's. The rule book sets strengths (`Strengths`:
+  gravity, wind, grip, lift), never laws. Laws: `moved_by_parts` (it gains no energy its parts and
+  medium did not give it) and `bodies_clear` (kept by every world).
 - **A site's neighbourhood** (`World::neighbourhood`, `live::near`): what a measured site is in and
   who owns it, what that was cut from, carves and water there, what already fills it, and the
   elements near by, in words, saved in the `.site` file (`near` lines) and given to Claude in
@@ -162,11 +163,11 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 2`: mode, tiles, module hashes, rules (with capability `caps` and `phys` strengths), water, edits (with `tool`), elements, rigid bodies (`body`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`) | `edit::WorldSave`, `modules` |
+| World save | `plateau-world 2`: mode, tiles, module hashes, rules (with capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements, relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`) | `edit::WorldSave`, `modules` |
 | World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |
 | Neighbourhood | A site's surroundings in the world, in words, for Claude | `live::near`, `SiteContext::near` |
-| Footing | How an element is held up: ground (an SDF landform), rooted, afloat, carried, or loose (resting on something) | `live::relations::Footing` |
+| Footing | How an element is held up: ground (an SDF landform), rooted, afloat, carried, a body of parts (by its own physics), or loose (resting on something) | `live::relations::Footing` |
 | Contact | An element's solid touching something from above, within 5 % of the smaller one's size (a field only where the point, let down that far, is in it): what `rests_on` is made of. A carved element touches with its cells, not its meshes | `World::contacts_at` |
 | Uprooted | Rooted by its shape, but no cell of it touches the terrain any more (dug round, carved away): loose, and its pieces too | `graph::Kind::Uprooted` |
 | Grounded | Held up by what reaches the ground: ground, rooted, afloat, carried, or resting on or attached to the terrain or something grounded | `World::grounded` |
@@ -190,9 +191,12 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Rider | What goes with a mover: a body standing on it, and the elements resting on it alone (or on another rider) | `World::standing_on`, `riders_of` |
 | Band | How far a script may ask a solid from where it rests and be only shown (bobbing, rocking), not moved | `live::moves::within_band`, `LiveInstance::shown` |
 | World's clock | The fixed rate the world runs scripts at (`TICK_HZ`), at most `TICKS_PER_FRAME` a frame; their time is the world's | `World::tick`, `World::clock` |
-| Gives way | What a moving solid passes through rather than stops at: water, cloud, mist, leaves | `live::moves::gives_way` |
+| Gives way | What a moving solid passes through rather than stops at: water, leaves | `live::moves::gives_way` |
 | Ride | A rider carried by one mover over consecutive moves, told by the inspector as one history | `inspect::history::rides` |
 | Character | A player-made `.wasm` module (`plateau:character@0.2.0`) returning bounded body (a jointed mesh), capabilities, and abilities; adopted through `Action::Become` and left through `Action::Unbecome`, held to the `CapabilityCaps` of the tile its body stands in, saved with its SHA-256 hash | `engine::character`, `live::characters` |
 | Affordances, seat, control | What an element offers a character (`plateau:region@0.4.0`): seats it fits and controls it works (axes, buttons, from a seat or a handle); matched by `Sit`, `Work`, `Leave`, kept as `seated_in` / `works`; a worked element asks to be moved (`propel`) and jolts who sits in it (`jolt`) | `engine::live::seats`, `Affordances` |
 | Pose, sheet | How a figure holds itself from moment to moment (each joint's turn as it stands, walks, runs, jumps, sits), shared by `play` and the character sheet drawn on the CPU (`plateau look-character`) | `engine::pose`, `engine::gait`, `engine::look` |
-| Parts, medium, rigid body | Physical parts declared by an element (`parts()`, `plateau:region@0.5.0`: `wheel`, `hull`, `paddle`, `propeller`, `wing`, `rotor`, `sail`, `leg`, `jet`, `motor`), driven via `Command::Drive`, each working strictly in its medium (air, water, vapor, solid ground) on a deterministic `RigidBody` stepped through `move_solid` under `PhysicsRules` (`phys`, `body` records) | `engine::parts`, `engine::live::vehicles`, `rules::PhysicsRules` |
+| Part, medium | What an element is made of that moves it (`plateau:region@0.5.0`'s `part`: a wheel, hull, paddle, propeller, wing, rotor, sail, leg, jet, or a motor driving others), each pushing only in the medium it is in: air, water, cloud (a solid is no medium) | `vehicle`, `PartSpec`, `vehicle::Medium` |
+| Body of parts, drive | An element with parts, stepped by the world as a rigid body at its clock (`Action::Drive`), asleep when still; its control asks its parts (`Command::Drive`) | `live::vehicles`, `Vehicle` |
+| Cloud, mist | Materials that are not solid (`Material::Cloud`, `Material::Mist`, since `0.5.0`): what moves passes through them, slowed more than in air; nothing stands or rests on them | `Material::is_solid`, `elements/cloud` |
+| Strengths | The rule book's physics, the world's and a tile's own: gravity, wind, grip, lift ("no flying here" is lift at nought) | `rules::Strengths`, `RuleBook::strengths_at` |

@@ -588,7 +588,7 @@ fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], ori
     let below: Vec<[f32; 3]> = at.iter().zip(&mesh.normals).zip(&to_surface).map(|((p, n), t)| [0, 1, 2].map(|i| p[i] - n[i] * (t + depth))).collect();
     sample(area, &below, size, &mut out)?;
     for (m, a) in mesh.materials.iter_mut().zip(&out) {
-        if a.distance <= 0.0 && a.material != Material::Water {
+        if a.distance <= 0.0 && a.material.is_solid() {
             *m = a.material;
         }
     }
@@ -635,7 +635,7 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f
     // of a pond showed darker than the coarser ones beside them, in straight-edged patches (played
     // by hand, 2026-11-28).
     for (open, m) in mesh.open.iter_mut().zip(&mesh.materials) {
-        *open = if *m == Material::Water { 1.0 } else { open.clamp(0.15, 1.0) };
+        *open = if !m.is_solid() { 1.0 } else { open.clamp(0.15, 1.0) };
     }
     Ok(points.len())
 }

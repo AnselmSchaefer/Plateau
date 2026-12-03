@@ -1,20 +1,16 @@
 //! An area's module in wasmtime, with the limits the engine keeps (POC_PLAN.md, "Running areas"):
 //! fuel for each batch, a memory limit, no SIMD and no threads, NaNs left as the machine makes them
 //! (the law `laws::nans_unseen` stands in for making them one). The engine writes the points and
-//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.4.0`'s
-//! types (`0.3.0`'s are the same, without `affordances`, `control`, `propel` and `jolt`; `0.2.0`'s
-//! without `scatter` too; `0.1.0`'s without `params`), checking every pointer, length and number the
-//! area gives back.
+//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.5.0`'s
+//! types (`0.4.0`'s are the same, without `parts`, `drive` and `cloud`; `0.3.0`'s without
+//! `affordances`, `control`, `propel` and `jolt` too; `0.2.0`'s without `scatter`; `0.1.0`'s without
+//! `params`), checking every pointer, length and number the area gives back.
 
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
 use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, MOST_MEMORY};
-use crate::parts::{
-    HullPart, JetPart, LegPart, MOST_PARTS, Medium, MotorPart, PaddlePart, Part, PartInput, PropellerPart, RotorPart, SailPart, WheelPart, WingPart,
-    check_parts,
-};
-use crate::{Affordances, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
+use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -547,6 +543,48 @@ impl Region for Wasm {
         Ok(cmds)
     }
 
+    fn parts(&mut self) -> Result<Parts> {
+        let Some((call, post)) = self.parts.clone() else {
+            return Ok(Parts::default());
+        };
+        self.fuel(|_| FUEL_TO_DESCRIBE)?;
+        let ret = call.call(&mut self.store, ())?;
+        let d = Bytes(self.memory.data(&self.store));
+        let (p, n) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
+        if n > Parts::MOST {
+            return Err(format_err!("the element has {n} parts, at most {}", Parts::MOST));
+        }
+        d.slice(p, n, 60)?;
+        let mut out = Parts::default();
+        for k in 0..n as u32 {
+            // `part`: its kind (1 byte, then 3 of padding), where, its axis, its size (12 each),
+            // its mass, power, drives, steers (4 each), whether it brakes (1): 60 bytes.
+            let b = p + k * 60;
+            let kind = d.slice(b, 1, 1)?[0];
+            let kind = PartKind::from_number(kind).ok_or_else(|| format_err!("part {k} is of kind {kind}, which is not one of the engine's"))?;
+            let pt = |o: u32| -> Result<[f32; 3]> { Ok([d.f32(b + o)?, d.f32(b + o + 4)?, d.f32(b + o + 8)?]) };
+            let brakes = match d.slice(b + 56, 1, 1)?[0] {
+                0 => false,
+                1 => true,
+                v => return Err(format_err!("part {k}'s brakes was {v}")),
+            };
+            out.parts.push(PartSpec {
+                kind,
+                at: pt(4)?,
+                axis: pt(16)?,
+                size: pt(28)?,
+                mass: d.f32(b + 40)?,
+                power: d.f32(b + 44)?,
+                drives: d.u32(b + 48)?,
+                steers: d.f32(b + 52)?,
+                brakes,
+            });
+        }
+        out.check()?;
+        post.call(&mut self.store, ret)?;
+        Ok(out)
+    }
+
     fn scatter(&mut self) -> Result<Vec<Scatter>> {
         let Some((call, post)) = self.scatter.clone() else {
             return Ok(Vec::new());
@@ -569,63 +607,6 @@ impl Region for Wasm {
             s.check()?;
             out.push(s);
         }
-        post.call(&mut self.store, ret)?;
-        Ok(out)
-    }
-
-    fn parts(&mut self) -> Result<Vec<Part>> {
-        let Some((call, post)) = self.parts.clone() else {
-            return Ok(Vec::new());
-        };
-        self.fuel(|_| FUEL_TO_DESCRIBE)?;
-        let ret = call.call(&mut self.store, ())?;
-        let d = Bytes(self.memory.data(&self.store));
-        let (ptr, len) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
-        if len > MOST_PARTS {
-            return Err(format_err!("the element declares {len} parts, at most {MOST_PARTS}"));
-        }
-        let raw = d.slice(ptr, len, 36)?;
-        let mut out = Vec::with_capacity(len);
-        for b in raw.as_chunks::<36>().0 {
-            let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-            let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-            let flag = |o: usize| -> Result<bool> {
-                match b[o] {
-                    0 => Ok(false),
-                    1 => Ok(true),
-                    n => Err(format_err!("part bool was {n}")),
-                }
-            };
-            let part = match b[0] {
-                0 => Part::Wheel(WheelPart {
-                    at: [f(4), f(8), f(12)],
-                    radius: f(16),
-                    driven: flag(20)?,
-                    steered: flag(21)?,
-                    braked: flag(22)?,
-                    max_steer: f(24),
-                }),
-                1 => Part::Hull(HullPart { at: [f(4), f(8), f(12)], volume: f(16), drag: f(20) }),
-                2 => Part::Paddle(PaddlePart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], area: f(28) }),
-                3 => {
-                    let medium = match b[32] {
-                        0 => Medium::Air,
-                        1 => Medium::Water,
-                        n => return Err(format_err!("propeller medium tag was {n}")),
-                    };
-                    Part::Propeller(PropellerPart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], radius: f(28), medium })
-                }
-                4 => Part::Wing(WingPart { at: [f(4), f(8), f(12)], normal: [f(16), f(20), f(24)], area: f(28), lift: f(32) }),
-                5 => Part::Rotor(RotorPart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], radius: f(28) }),
-                6 => Part::Sail(SailPart { at: [f(4), f(8), f(12)], normal: [f(16), f(20), f(24)], area: f(28) }),
-                7 => Part::Leg(LegPart { at: [f(4), f(8), f(12)], length: f(16), force: f(20) }),
-                8 => Part::Jet(JetPart { at: [f(4), f(8), f(12)], dir: [f(16), f(20), f(24)], thrust: f(28) }),
-                9 => Part::Motor(MotorPart { power: f(4), drives: u(8) }),
-                tag => return Err(format_err!("unknown part tag {tag}")),
-            };
-            out.push(part);
-        }
-        check_parts(&out)?;
         post.call(&mut self.store, ret)?;
         Ok(out)
     }
@@ -809,11 +790,11 @@ fn read_commands(d: Bytes<'_>, ret: u32) -> Result<Vec<Command>> {
             8 => {
                 let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
                 let part = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-                let (effort, steer, brake) = (f(8), f(12), f(16));
-                if !effort.is_finite() || !steer.is_finite() || !brake.is_finite() {
+                let asked = PartInput { part, throttle: f(8), steer: f(12), brake: f(16) };
+                if !(asked.throttle.is_finite() && asked.steer.is_finite() && asked.brake.is_finite()) {
                     return Err(format_err!("drive had a non-finite value"));
                 }
-                Command::Drive(PartInput { part, effort, steer, brake }.clamped())
+                Command::Drive(asked.clamped())
             }
             tag => return Err(format_err!("unknown command tag {tag}")),
         };

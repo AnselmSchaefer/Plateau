@@ -658,7 +658,7 @@ fn floors(area: &mut dyn Region, h: f32, columns: &[([f32; 2], f32, f32)]) -> Re
         for (j, &k) in active.iter().enumerate() {
             let a = out[j];
             let m = &mut marches[k];
-            let solid = (!a.material.is_vapor() && (a.material != Material::Water || floats)).then_some(a.distance);
+            let solid = (a.material.is_solid() || (a.material == Material::Water && floats)).then_some(a.distance);
             let air_step = |d: Option<f32>| match d {
                 Some(d) => d.max(least),
                 None => a.distance.abs().clamp(least, h / 20.0),
@@ -770,7 +770,7 @@ fn clear(area: &mut dyn Region, size: f32, lines: &[([f32; 3], [f32; 3])], r: f3
         let mut still = Vec::new();
         for (j, &k) in active.iter().enumerate() {
             let a = answers[j];
-            // Water is no wall to anyone: the tiny walk on it, the others through it.
+            // Water is no wall to anyone: the tiny walk on it, the others through it; nor cloud.
             let d = if !a.material.is_solid() { a.distance.abs().max(r * 2.0) } else { a.distance };
             if d < r {
                 continue;

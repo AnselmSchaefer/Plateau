@@ -245,9 +245,9 @@ fn within_band(rest: &Instance, ask: &Instance, span: f32) -> bool {
     across <= BAND_ACROSS * span && d[1].abs() <= BAND_UP * span && turn <= BAND_TURN && ask.scale == rest.scale && ask.mesh == rest.mesh
 }
 
-/// What gives way to a solid moving through it, rather than stopping it: water, cloud, mist, and
+/// What gives way to a solid moving through it, rather than stopping it: water, cloud and mist, and
 /// leaves (a lily pad the raft glides over, a hedge's outer leaves), which bend aside. A body still
-/// stands on leaves and tiny on water; cloud and mist are passable air-like media (phase N).
+/// stands on leaves, as the tiny stands on a lily pad.
 pub fn gives_way(m: crate::Material) -> bool {
     matches!(m, crate::Material::Water | crate::Material::Leaf | crate::Material::Cloud | crate::Material::Mist)
 }
@@ -370,34 +370,83 @@ impl World {
     /// water), where what gives way to a mover (`gives_way`: an area's own water, leaves) is no
     /// solid: a point in it is clear by what its answer says, at most `wet` (an answer in water
     /// says how far its surface is, not the floor's).
-    fn dry_terrain_distances(&mut self, pts: &[[f32; 3]], size: f32, wet: f32) -> Option<Vec<f32>> {
+    fn dry_terrain_distances(&mut self, pts: &[[f32; 3]], size: f32, wet: f32) -> Option<(Vec<f32>, Vec<bool>)> {
         let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
         let mut out = Vec::new();
         crate::compose::Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
-        Some(
-            out.iter()
-                .map(|a| {
-                    if a.material.is_vapor() {
-                        wet
-                    } else if gives_way(a.material) {
-                        a.distance.abs().min(wet)
-                    } else {
-                        a.distance
-                    }
-                })
-                .collect(),
-        )
+        Some((out.iter().map(|a| if gives_way(a.material) { a.distance.abs().min(wet) } else { a.distance }).collect(), out.iter().map(|a| gives_way(a.material)).collect()))
+    }
+
+    /// The terrain's surface straight below each of `pts` (the areas and their sculpting, through
+    /// water and cloud, and leaves), within `down` metres: its height, if it is there.
+    pub(crate) fn ground_below(&mut self, pts: &[[f32; 3]], down: f32, size: f32) -> Vec<Option<f32>> {
+        const STEPS: usize = 8;
+        let mut probe = Vec::with_capacity(pts.len() * STEPS);
+        for p in pts {
+            for k in 0..STEPS {
+                probe.push([p[0], p[1] - down * k as f32 / (STEPS - 1) as f32, p[2]]);
+            }
+        }
+        let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
+        let mut out = Vec::new();
+        if crate::compose::Composed::new(&mut self.region.region, log).sample(&probe, size, &mut out).is_err() {
+            return vec![None; pts.len()];
+        }
+        let solid = |a: &crate::Answer| a.distance < 0.0 && !gives_way(a.material);
+        // Each column's last point clear and first in the ground, then halved between them: an area's
+        // distances may be shorter than the truth, so where it is is found, not read off them.
+        let mut brackets: Vec<Option<(f32, f32)>> = (0..pts.len())
+            .map(|i| {
+                let col = &out[i * STEPS..(i + 1) * STEPS];
+                let k = col.iter().position(solid)?;
+                if k == 0 {
+                    return Some((pts[i][1], pts[i][1]));
+                }
+                Some((probe[i * STEPS + k - 1][1], probe[i * STEPS + k][1]))
+            })
+            .collect();
+        let mut log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
+        for _ in 0..7 {
+            let asked: Vec<usize> = (0..pts.len()).filter(|&i| brackets[i].is_some_and(|(a, b)| a > b)).collect();
+            if asked.is_empty() {
+                break;
+            }
+            let mid: Vec<[f32; 3]> = asked.iter().map(|&i| {
+                let (a, b) = brackets[i].unwrap_or_default();
+                [pts[i][0], 0.5 * (a + b), pts[i][2]]
+            }).collect();
+            let mut ans = Vec::new();
+            if crate::compose::Composed::new(&mut self.region.region, log).sample(&mid, size, &mut ans).is_err() {
+                break;
+            }
+            for (j, &i) in asked.iter().enumerate() {
+                if let Some((a, b)) = brackets[i] {
+                    brackets[i] = Some(if solid(&ans[j]) { (a, mid[j][1]) } else { (mid[j][1], b) });
+                }
+            }
+            log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
+        }
+        brackets.iter().map(|b| b.map(|(a, b)| 0.5 * (a + b))).collect()
     }
 
     /// `solid_distances`, a point in an area's water clear by at most `wet`.
     #[allow(clippy::too_many_arguments)]
     fn solid_distances_wet(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (Vec<f32>, Vec<Node>) {
+        let (d, what, _) = self.solid_distances_marked(pts, size, far, wet, ex, body);
+        (d, what)
+    }
+
+    /// `solid_distances_wet`, and for each point whether what it is nearest is the terrain's water,
+    /// cloud or leaves (`gives_way`): its distance then only says how far that surface is, not how
+    /// far what is solid beyond it is.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solid_distances_marked(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (Vec<f32>, Vec<Node>, Vec<bool>) {
         let _span = tracing::info_span!("solid_distances").entered();
         let n = pts.len();
-        let mut best = self.dry_terrain_distances(pts, size, wet).unwrap_or_else(|| vec![far; n]);
+        let (mut best, mut gave) = self.dry_terrain_distances(pts, size, wet).unwrap_or_else(|| (vec![far; n], vec![false; n]));
         let mut what = vec![Node::Terrain; n];
         if n == 0 {
-            return (best, what);
+            return (best, what, gave);
         }
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for p in pts {
@@ -425,6 +474,7 @@ impl World {
                     if d[i] < best[i] {
                         best[i] = d[i];
                         what[i] = Node::Element(entry.placed.id);
+                        gave[i] = false;
                     }
                 }
             }
@@ -447,6 +497,7 @@ impl World {
                     if d < best[i] {
                         best[i] = d;
                         what[i] = Node::Element(other);
+                        gave[i] = false;
                     }
                 }
             }
@@ -460,6 +511,7 @@ impl World {
                 {
                     best[i] = d;
                     what[i] = node.clone();
+                    gave[i] = false;
                 }
             }
         }
@@ -471,11 +523,12 @@ impl World {
                     if d < best[i] {
                         best[i] = d;
                         what[i] = Node::Player(who.to_string());
+                        gave[i] = false;
                     }
                 }
             }
         }
-        (best, what)
+        (best, what, gave)
     }
 
     /// How far (0 to 1) the solid of points `local` (balls `radii`) goes from `from` toward `to`
@@ -541,7 +594,7 @@ impl World {
 
     /// The elements riding `on`: resting on it, or on what rides it, and on nothing else; nearest
     /// first.
-    fn riders_of(&self, on: Node) -> Vec<(u32, Node)> {
+    pub(super) fn riders_of(&self, on: Node) -> Vec<(u32, Node)> {
         let mut riding: Vec<(u32, Node)> = Vec::new();
         let mut moving: BTreeSet<Node> = BTreeSet::from([on]);
         loop {
@@ -565,7 +618,7 @@ impl World {
     }
 
     /// Puts `what` at `pose` (where it is: what collides and is saved), shown there.
-    fn set_pose(&mut self, what: Mover, pose: Pose) {
+    pub(super) fn set_pose(&mut self, what: Mover, pose: Pose) {
         match what {
             Mover::Element(id) => {
                 let tf = pose.transform();
@@ -645,6 +698,17 @@ impl World {
         }
         let reached = if t >= 1.0 { to } else { from.toward(to, t) };
         self.set_pose(what, reached);
+        let (carried, left) = self.carry_along(what, from, reached, &riders, rider, rides);
+        Ok(Moved { what: node, from: from.pos, to: reached.pos, met: if t < 1.0 { met } else { None }, carried, left, pushed })
+    }
+
+    /// What rides `what` goes with it from `from` to `reached` (where it now is): the elements
+    /// resting on it alone (`riders`, from `riders_of`), each as what it rests on went, each swept in
+    /// its turn, and `rider`'s body if it `rides` (stands on it, or is carried aboard), if it has room
+    /// there; what rested on it and on something else too is asked again. What it carried, and what
+    /// it left (stopped, to fall as anything does).
+    pub(crate) fn carry_along(&mut self, what: Mover, from: Pose, reached: Pose, riders: &[(u32, Node)], rider: Option<(&str, &mut Body)>, rides: bool) -> (Vec<Node>, Vec<Node>) {
+        let node = what.node();
         // What rested on it, and on something else too, is asked again where it now is.
         let dependents: Vec<u32> = self.graph.relations().filter(|r| r.to == node && crate::graph::Graph::rests_on_host(r.kind)).filter_map(|r| r.from.element()).collect();
         for d in dependents {
@@ -656,7 +720,7 @@ impl World {
         // What rides it goes with it, each as what it rests on went, each swept in its turn.
         let mut carries: BTreeMap<Node, Carry> = BTreeMap::from([(node.clone(), Carry { from, to: reached })]);
         let (mut carried, mut left) = (Vec::new(), Vec::new());
-        for (r, on) in &riders {
+        for (r, on) in riders {
             let Some(c) = carries.get(on).copied() else { continue };
             let Some(was) = self.pose_of(Mover::Element(*r)) else { continue };
             let goal = c.pose(was);
@@ -696,7 +760,7 @@ impl World {
                 left.push(Node::Player(who.to_string()));
             }
         }
-        Ok(Moved { what: node, from: from.pos, to: reached.pos, met: if t < 1.0 { met } else { None }, carried, left, pushed })
+        (carried, left)
     }
 
     /// Whether the element `id` would meet something going straight down to `y` (water lets
@@ -759,12 +823,14 @@ impl World {
         let mut asked: BTreeMap<(u32, u32), Instance> = BTreeMap::new();
         let mut solidify: BTreeSet<(u32, u32)> = BTreeSet::new();
         let mut ps = *ps;
+        let mut ran = 0u32;
         for _ in 0..TICKS_PER_FRAME {
             if self.clock_owed + 1e-6 < tick {
                 break;
             }
             self.clock_owed -= tick;
             self.clock += 1;
+            ran += 1;
             ps.time = self.clock as f32 / TICK_HZ;
             let mut ticked = self.region.region.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene);
             ticked.extend(self.runtime.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene));
@@ -784,6 +850,10 @@ impl World {
         // the player stood in its doorway is solid once they step out).
         solidify.extend(self.unsolid.keys().copied());
         self.solidify_asked(actor.body, solidify);
+        // The bodies of parts awake, stepped as far as the clock ran (phase N), logged.
+        if ran > 0 && self.vehicles_awake() {
+            self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Drive { ticks: ran });
+        }
         self.ask_moves(actor, asked);
         effects
     }
@@ -938,3 +1008,10 @@ impl World {
 /// A body in the way, passed by value through the sweep.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InTheWayRef(InTheWay);
+
+impl InTheWayRef {
+    /// A body `size` tall standing at `feet`, in the way.
+    pub(crate) fn of(feet: [f64; 3], size: f32) -> InTheWayRef {
+        InTheWayRef(InTheWay { feet, size })
+    }
+}

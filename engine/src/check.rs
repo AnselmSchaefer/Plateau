@@ -12,9 +12,10 @@ pub const MOST_PAGES: u64 = 1024;
 pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 
 /// Where an area's imports come from: the world's `host`, as the interface is now (0.5.0 added
-/// `parts`, `drive`, `cloud`, `mist`; 0.4.0 added `affordances`, `control`, `propel`, `jolt`).
+/// `parts`, an export, the `drive` command and the `cloud` material: its host is 0.2.0's).
 pub const HOST: &str = "plateau:region/host@0.5.0";
-/// The host of the interface that added `affordances` and `control`: modules built for it keep working.
+/// The host of the interface that added `affordances` and `control`: modules built for it keep
+/// working (they are made of no parts).
 pub const HOST_0_4: &str = "plateau:region/host@0.4.0";
 /// The host of the interface that added `scatter`: modules built for it keep working (they offer
 /// nothing to sit on or work).

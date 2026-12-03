@@ -123,7 +123,7 @@ When the site has no opening (a slope, clearing, cliff edge, or pond shore):
 
 ## Seats, controls, and what a character can work (optional)
 
-An element may say, as data, what it offers a character (`plateau:region@0.4.0`): seats to sit in
+An element may say, as data, what it offers a character (`plateau:region@0.4.0` on): seats to sit in
 and controls to work. The engine matches a character to them (its height and weight, its reach)
 and refuses with a reason (a tiny is told a person's bench is for 1 to 2.2 m). Nothing is called
 between modules: while a character works a control, the engine calls your `control` each step with
@@ -154,22 +154,56 @@ fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
 At most 8 seats and 8 controls; every number finite and in range; a control's seat one you offer.
 A piece cut from an element offers nothing (half a bench is no bench).
 
-## Physical parts (`parts()`, `plateau:region@0.5.0`)
+## What moves it: parts (optional; vehicles, boats, aircraft)
 
-Vehicles and contraptions that move themselves do so through declared **physical parts** (`fn parts(&self) -> Vec<Part>`), never by scripted `Propel`: each part works strictly in its medium and the engine computes all forces, torques, buoyancy, drag, and collisions deterministically. At most 32 parts per element:
+An element that moves under its own power says what it is made of (`plateau:region@0.5.0`,
+`fn parts`), and the engine makes it a body it steps: gravity, what it touches, what it is in
+(buoyancy, drag), and what each part does in its own medium. No rule is written about cars or
+boats; never fake motion with `SetTransform` of the whole thing. What each part does:
 
-- `Part::wheel(at, radius, driven, steered, braked, max_steer)`: pushes only where its bottom touches solid ground, capped by material grip (`Grass`, `Stone`, `Mud`, etc.); `driven` wheels draw power from a `Motor`.
-- `Part::hull(at, volume, drag)`: buoyant hull cavity; displaces water up to its volume (bounded by the element's box). Without a hull, solid volume alone floats or sinks the element by its material density.
-- `Part::paddle(at, dir, area)`: oar/paddle blade; pushes only when submerged/dipping in `Material::Water`.
-- `Part::propeller(at, dir, radius, Medium::Water | Medium::Air)`: pushes only in its declared medium, powered by a `Motor` (optional `steer` vectors thrust like an outboard).
-- `Part::wing(at, normal, area, lift)`: lifts along `normal` only moving through air (or `Material::Cloud` / `Material::Mist`); `effort` deflects its control surface (elevator/flap/rudder). Disabled if the area's rule book sets `allow_flight: false`.
-- `Part::rotor(at, dir, radius)`: lifting rotor in air, powered by a `Motor` (respects `allow_flight`).
-- `Part::sail(at, normal, area)`: catches the world's wind (`RuleBook::physics.wind`) in air; `effort` trims its angle.
-- `Part::leg(at, length, force)`: pushes only when touching solid ground, capped by grip.
-- `Part::jet(at, dir, thrust)`: pushes in air (not submerged; respects `allow_flight`).
-- `Part::motor(power_watts, drives_bitmask)`: feeds mechanical power to driven wheels, propellers, and rotors in `drives` (`0` = all driven parts currently in their working medium).
+- `Part::wheel(hub, radius)` (`.steers(radians)`, `.brakes()`): pushes only where it touches solid
+  ground, as far as that ground's grip allows (no wheel climbs a wall, none pushes on water).
+- `Part::hull(middle, half_extents)`: a closed volume; water floats it as much as it displaces.
+  Without a hull, only the solid of your meshes displaces (a wooden car with an iron motor sinks).
+- `Part::paddle(blade, area)`: pushed by whoever works the element, as strong as they are; much in
+  water, next to nothing in air. `Part::propeller(at, axis, radius)` and `Part::rotor(at, axis,
+  radius)` push as hard as the medium's density lets them (a small water propeller barely pushes
+  in air). `Part::jet(at, axis)`: only where it breathes (air, cloud).
+- `Part::wing(at, up, span, chord)` lifts only moving through air (or cloud; a hydrofoil in water);
+  `.steers` turns its flap (aileron, elevator, rudder: a fin's `up` is across). Tilt `up` back a
+  little for incidence (a rudder is a fin in the water: a wing whose `up` is across). `Part::sail(at,
+  area)` is pushed by the rule book's wind, along its normal (`.axis`), trimmed by `.steers`.
+- `Part::motor(at, watts, kg, &[parts it drives])`: its power is shared among the parts it drives
+  that are asked to work. `.mass(kg)` on any part adds weight where it is.
 
-In `control()`, emit `Command::Drive(PartInput::new(part_index, effort, steer, brake))` (or `PartInput::effort` / `PartInput::wheel`). See `elements/car/element.rs`, `elements/boat/element.rs`, `elements/plane/element.rs`, and `elements/amphibian/element.rs`.
+Your `control` works them with `drive(part, throttle, steer, brake)` (throttle -1 to 1, steer -1
+to 1 of its `steers`, brake 0 to 1); a part keeps what it was asked until asked again, and with no
+one working the element, nothing is driven and what brakes is braked. `Propel` is not heeded for an
+element with parts. The engine keeps it out of every solid. Keep wings thin and light (fabric is
+`Material::Leaf`), its mass where it truly is (the engine finds your meshes' centre of mass), and its
+wheels' hubs a radius above `y = 0`.
+
+```rust
+fn parts(&self) -> Vec<Part> {
+    vec![
+        Part::wheel(point(-0.8, 0.34, -1.05), 0.34).steers(0.5).brakes(),
+        Part::wheel(point(0.8, 0.34, -1.05), 0.34).steers(0.5).brakes(),
+        Part::wheel(point(-0.8, 0.34, 1.05), 0.34).brakes(),
+        Part::wheel(point(0.8, 0.34, 1.05), 0.34).brakes(),
+        Part::motor(point(0.0, 0.55, -1.05), 18_000.0, 260.0, &[2, 3]),
+    ]
+}
+
+fn control(&mut self, inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
+    let (go, steer) = (inputs.axis(0), inputs.axis(1));
+    vec![drive(2, go, 0.0, 0.0), drive(3, go, 0.0, 0.0), drive(0, 0.0, steer, 0.0), drive(1, 0.0, steer, 0.0)]
+}
+```
+
+At most 32 parts; every number finite and in range; only a motor has power, and drives only
+wheels, paddles, propellers, rotors, legs and jets. A cloud is a landform of `Material::Cloud`
+(`Material::Mist` for a thinner one): not solid, it slows what flies through it. A control's first
+button is held with Shift in the window: make it a brake.
 
 ## Skeleton
 

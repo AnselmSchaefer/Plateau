@@ -42,8 +42,8 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Affordances, Answer, Borders, Command, Control, Description, Edge, ElementBounds, HullPart, Inputs, Instance, JetPart, LegPart, Light, Material, Medium, MeshData,
-    MotorPart, PaddlePart, Part, PartInput, Place, PlayerState, Point, PropellerPart, RotorPart, SailPart, Scatter, Scene, Seat, Size, Vertex, WheelPart, WingPart,
+    Affordances, Answer, Borders, Command, Control, Description, Edge, ElementBounds, Inputs, Instance, Light, Material, MeshData, Part, PartInput, PartKind, Place,
+    PlayerState, Point, Scatter, Scene, Seat, Size, Vertex,
 };
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
@@ -92,13 +92,13 @@ pub trait Area: 'static {
         Affordances { seats: Vec::new(), controls: Vec::new() }
     }
     /// One of its controls worked by a character, each step (`plateau:region@0.4.0`): what it does
-    /// about it. `Command::Drive` drives its parts (0.5.0); `Command::Propel` moves the whole of it;
-    /// `Command::Jolt` tells who sits in a seat.
+    /// about it. `Command::Drive` works one of its parts, `Command::Propel` moves the whole of it
+    /// (an element without parts), `Command::Jolt` tells who sits in a seat.
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
         Vec::new()
     }
-    /// Physical parts the element is made of (`plateau:region@0.5.0`, WORLD_PLAN.md phase N):
-    /// wheels, hulls, paddles, propellers, wings, rotors, sails, legs, jets, motors. Asked once.
+    /// What it is made of that moves it (`Part`; `plateau:region@0.5.0`, WORLD_PLAN.md phase N).
+    /// Asked once. An area's are not used: an area does not move.
     fn parts(&self) -> Vec<Part> {
         Vec::new()
     }
@@ -181,76 +181,103 @@ pub trait Element: 'static {
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
         Vec::new()
     }
-    /// Physical parts the element is made of (`Area::parts`, WORLD_PLAN.md phase N). Asked once.
+    /// What it is made of that moves it (WORLD_PLAN.md, phase N): wheels, a hull, paddles,
+    /// propellers, wings, rotors, sails, legs, jets and the motors that drive them (`Part`). An
+    /// element with parts is a body the engine steps: gravity, what it touches and what it is in
+    /// move it, and its parts, each only in its own medium. Its `control` works them
+    /// (`Command::Drive`). Asked once for each placement, after `new`.
     fn parts(&self) -> Vec<Part> {
         Vec::new()
     }
 }
 
 impl Part {
-    /// A wheel at `at` of radius `radius`: driven by a motor, steered, braked, with `max_steer` rad.
-    pub fn wheel(at: Point, radius: f32, driven: bool, steered: bool, braked: bool, max_steer: f32) -> Part {
-        Part::Wheel(WheelPart { at, radius, driven, steered, braked, max_steer })
+    fn of(kind: PartKind, at: Point, axis: Point, size: Point) -> Part {
+        Part { kind, at, axis, size, mass: 0.0, power: 0.0, drives: 0, steers: 0.0, brakes: false }
     }
 
-    /// A buoyant hull cavity centered at `at`, displacing `volume` m³ with drag factor `drag`.
-    pub fn hull(at: Point, volume: f32, drag: f32) -> Part {
-        Part::Hull(HullPart { at, volume, drag })
+    /// A wheel of `radius` whose hub is at `at`, its axle across the element (x).
+    pub fn wheel(at: Point, radius: f32) -> Part {
+        Part::of(PartKind::Wheel, at, point(1.0, 0.0, 0.0), point(radius, 0.0, 0.0))
     }
 
-    /// An oar or paddle blade at `at`, pushing along `dir` when submerged in water, area `area` m².
-    pub fn paddle(at: Point, dir: Point, area: f32) -> Part {
-        Part::Paddle(PaddlePart { at, dir, area })
+    /// A closed hull about `at`, `half` its half extents along the element's axes.
+    pub fn hull(at: Point, half: Point) -> Part {
+        Part::of(PartKind::Hull, at, point(0.0, 1.0, 0.0), half)
     }
 
-    /// A propeller at `at`, pushing along `dir` in `medium` (Air or Water), radius `radius` m.
-    pub fn propeller(at: Point, dir: Point, radius: f32, medium: Medium) -> Part {
-        Part::Propeller(PropellerPart { at, dir, radius, medium })
+    /// A paddle's blade at `at` (where it is in the stroke), `area` square metres, pushing the
+    /// element forward (-z) when driven forward.
+    pub fn paddle(at: Point, area: f32) -> Part {
+        Part::of(PartKind::Paddle, at, point(0.0, 0.0, -1.0), point(area, 0.0, 0.0))
     }
 
-    /// A wing or aerodynamic surface at `at`, lifting along `normal` in air, area `area` m², lift efficiency `lift`.
-    pub fn wing(at: Point, normal: Point, area: f32, lift: f32) -> Part {
-        Part::Wing(WingPart { at, normal, area, lift })
+    /// A propeller of `radius` at `at`, pushing along `axis` when driven forward.
+    pub fn propeller(at: Point, axis: Point, radius: f32) -> Part {
+        Part::of(PartKind::Propeller, at, axis, point(radius, 0.0, 0.0))
     }
 
-    /// A lifting rotor at `at`, pushing along `dir` in air, radius `radius` m.
-    pub fn rotor(at: Point, dir: Point, radius: f32) -> Part {
-        Part::Rotor(RotorPart { at, dir, radius })
+    /// A wing at `at`, `span` wide and `chord` deep, its up `up` (its chord along the element's
+    /// forward): a fin's up is across the element (x).
+    pub fn wing(at: Point, up: Point, span: f32, chord: f32) -> Part {
+        Part::of(PartKind::Wing, at, up, point(span, 0.0, chord))
     }
 
-    /// A wind sail at `at`, neutral normal `normal`, area `area` m².
-    pub fn sail(at: Point, normal: Point, area: f32) -> Part {
-        Part::Sail(SailPart { at, normal, area })
+    /// A rotor of `radius` at `at`, lifting along `axis`.
+    pub fn rotor(at: Point, axis: Point, radius: f32) -> Part {
+        Part::of(PartKind::Rotor, at, axis, point(radius, 0.0, 0.0))
     }
 
-    /// A mechanical leg at `at`, reach `length` m, max ground force `force` N.
-    pub fn leg(at: Point, length: f32, force: f32) -> Part {
-        Part::Leg(LegPart { at, length, force })
+    /// A sail of `area` square metres at `at`, its normal across the element (x) until trimmed.
+    pub fn sail(at: Point, area: f32) -> Part {
+        Part::of(PartKind::Sail, at, point(1.0, 0.0, 0.0), point(area, 0.0, 0.0))
     }
 
-    /// A jet thruster at `at`, pushing along `dir` in air, max thrust `thrust` N.
-    pub fn jet(at: Point, dir: Point, thrust: f32) -> Part {
-        Part::Jet(JetPart { at, dir, thrust })
+    /// A leg whose foot is at `at`, `reach` its foot's reach.
+    pub fn leg(at: Point, reach: f32) -> Part {
+        Part::of(PartKind::Leg, at, point(1.0, 0.0, 0.0), point(reach, 0.0, 0.0))
     }
 
-    /// A motor supplying `power` W to parts in bitmask `drives` (`0` = all driven wheels, propellers, rotors).
-    pub fn motor(power: f32, drives: u32) -> Part {
-        Part::Motor(MotorPart { power, drives })
+    /// A jet at `at`, pushing along `axis`.
+    pub fn jet(at: Point, axis: Point) -> Part {
+        Part::of(PartKind::Jet, at, axis, point(0.0, 0.0, 0.0))
+    }
+
+    /// A motor of `power` watts weighing `mass` kg at `at`, driving the parts `drives` (their
+    /// places in the parts).
+    pub fn motor(at: Point, power: f32, mass: f32, drives: &[u32]) -> Part {
+        let drives = drives.iter().fold(0u32, |m, &k| m | 1u32.checked_shl(k).unwrap_or(0));
+        Part { power, mass, drives, ..Part::of(PartKind::Motor, at, point(0.0, 1.0, 0.0), point(0.0, 0.0, 0.0)) }
+    }
+
+    /// Its axis turned to `axis`.
+    pub fn axis(mut self, axis: Point) -> Part {
+        self.axis = axis;
+        self
+    }
+
+    /// It weighs `mass` kg beyond the meshes.
+    pub fn mass(mut self, mass: f32) -> Part {
+        self.mass = mass;
+        self
+    }
+
+    /// It turns up to `radians` when steered.
+    pub fn steers(mut self, radians: f32) -> Part {
+        self.steers = radians;
+        self
+    }
+
+    /// It can be braked.
+    pub fn brakes(mut self) -> Part {
+        self.brakes = true;
+        self
     }
 }
 
-impl PartInput {
-    pub fn new(part: u32, effort: f32, steer: f32, brake: f32) -> PartInput {
-        PartInput { part, effort, steer, brake }
-    }
-
-    pub fn effort(part: u32, effort: f32) -> PartInput {
-        PartInput { part, effort, steer: 0.0, brake: 0.0 }
-    }
-
-    pub fn wheel(part: u32, steer: f32, brake: f32) -> PartInput {
-        PartInput { part, effort: 0.0, steer, brake }
-    }
+/// Works part `part` (its place in `parts`): `throttle` -1 to 1, `steer` -1 to 1, `brake` 0 to 1.
+pub fn drive(part: u32, throttle: f32, steer: f32, brake: f32) -> Command {
+    Command::Drive(PartInput { part, throttle, steer, brake })
 }
 
 impl Seat {
@@ -317,7 +344,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.4.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.5.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {

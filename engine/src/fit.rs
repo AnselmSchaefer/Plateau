@@ -906,7 +906,7 @@ impl Region for SiteRegion {
     fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
         out.clear();
         let tf = self.site.frame;
-        let soil = self.site.materials.iter().map(|m| m.0).find(|&m| m != Material::Water).unwrap_or(Material::Soil);
+        let soil = self.site.materials.iter().map(|m| m.0).find(|&m| m.is_solid()).unwrap_or(Material::Soil);
         for &p in points {
             let [x, y, z] = tf.world_to_local_point(p);
             let mut d = (y - self.height(x, z)) * self.steep;

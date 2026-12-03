@@ -1,5 +1,5 @@
 //! Phase P (`WORLD_PLAN.md`): one way things move. The pond's raft, started by a script, is swept
-//! by the world and stopped at the rock's shelf, carrying the person aboard; a log on a paddled
+//! by the world and stopped at the rock's shelf, carrying the person aboard; a log on a rowed
 //! boat goes with it and is left at a stone too low to pass under; what falls meets the raft; a
 //! wall sculpted across the raft's way stops it; and a session riding the raft replays bit for bit.
 
@@ -143,14 +143,14 @@ fn laws_hold(world: &mut World) {
     }
 }
 
-/// A log laid across a boat on the garden's pond goes with the boat as it is paddled east, and is
+/// A log laid across a boat on the garden's pond goes with the boat as it is rowed east, and is
 /// left at a bar of stone the boat passes under and the log does not.
 #[test]
 fn a_log_on_a_paddled_boat_goes_with_it_and_is_left_at_a_low_stone() {
     let mut world = open(garden_save());
     let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
     let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, -0.3, 36.0], -std::f32::consts::FRAC_PI_2);
-    assert!(world.floating.contains_key(&boat), "the boat floats");
+    assert!(world.find(boat).unwrap().pos[1] < -0.3, "the boat floats");
     let at = world.find(boat).unwrap().pos;
     let (_, boat_top) = heights(&world, boat);
     // Across the boat, let down onto it from above.
@@ -166,21 +166,24 @@ fn a_log_on_a_paddled_boat_goes_with_it_and_is_left_at_a_low_stone() {
     done(act(&mut world, &mut body, Action::Sculpt { edit: bar, hit: bar.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }));
     assert!(world.graph.contains(&Relation::rests_on(log, Node::Element(boat))));
 
-    // Aboard, at the helm, paddled east.
-    body.feet = [at[0] as f64 - 0.6, at[1] as f64 + 0.3, at[2] as f64];
-    done(act(&mut world, &mut body, Action::Pilot { id: Some(boat) }));
-    let (log_from, boat_from) = (world.find(log).unwrap().pos, at);
+    // Aboard, on the rower's thwart, rowed east: its oars push, the world's clock moves it (phase N).
+    let thwart = world.seat_place(boat, 0).unwrap().at;
+    body.feet = [thwart[0] as f64, thwart[1] as f64 + 0.2, thwart[2] as f64 + 0.5];
+    done(act(&mut world, &mut body, Action::Sit { id: boat, seat: 0 }));
+    let (log_from, boat_from) = (world.find(log).unwrap().pos, world.find(boat).unwrap().pos);
     let mut left = false;
     let mut carried = false;
-    for _ in 0..120 {
-        let o = act(&mut world, &mut body, Action::Steer { forward: 1.0, turn: 0.0, dt: 1.0 / 30.0 });
+    for _ in 0..150 {
+        let inputs = plateau_engine::Inputs { control: 0, axes: vec![1.0, 0.0], buttons: 0 };
+        done(act(&mut world, &mut body, Action::Work { id: boat, control: 0, inputs, dt: 1.0 / 30.0 }));
+        let o = act(&mut world, &mut body, Action::Drive { ticks: 2 });
         if let Outcome::Done(s) = &o {
-            if let Err(e) = laws::moves_keep_clear(&mut world, &s.moved) {
-                panic!("a move left something in a solid: {e}");
-            }
             for m in &s.moved {
                 carried |= m.carried.contains(&Node::Element(log));
                 left |= m.left.contains(&Node::Element(log));
+            }
+            if let Err(e) = laws::moves_keep_clear(&mut world, &s.moved) {
+                panic!("a move left something in a solid: {e}");
             }
         }
     }
