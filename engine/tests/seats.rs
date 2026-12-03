@@ -86,7 +86,11 @@ fn a_bench_is_sat_on_and_a_tiny_is_told_why_it_cannot() {
     let mut tiny = Body::standing(&mut world.combined(), [seat.at[0] as f64 + 0.76, 5.0, seat.at[2] as f64 - 0.1], SIZES[0].1).unwrap();
     let taken = denied(act(&mut world, "tiny", &mut tiny, Action::Sit { id: bench, seat: 0 }));
     assert!(taken.contains("taken"), "{taken}");
-    // A tiny is told why the other end is not for them.
+    // A tiny under the bench finds it (the window looks a little way off, whatever the size), and is
+    // told why the other end is not for them, not that there is nothing to sit on.
+    let under = Body::standing(&mut world.combined(), [seat.at[0] as f64 + 0.6, 5.0, seat.at[2] as f64], SIZES[0].1).unwrap();
+    assert!(world.seats_near(under.feet, SIZES[0].1).is_empty(), "nothing within its own height");
+    assert!(world.seats_near(under.feet, 1.2).iter().any(|&(id, k, _)| (id, k) == (bench, 1)), "the bench a little way off");
     let why = denied(act(&mut world, "tiny", &mut tiny, Action::Sit { id: bench, seat: 1 }));
     assert!(why.contains("too small") && why.contains("1.00 m") && why.contains("1.7 cm"), "{why}");
 

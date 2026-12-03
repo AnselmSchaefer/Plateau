@@ -347,7 +347,9 @@ struct Player {
 
 impl Player {
     fn say(&mut self, what: impl Into<String>) {
-        self.said = Some((what.into(), Instant::now() + Duration::from_secs(3)));
+        // The HUD's font has no dash: what the engine says with one is shown with a hyphen.
+        let what = what.into().replace('—', "-");
+        self.said = Some((what, Instant::now() + Duration::from_secs(4)));
     }
 
     /// Draws the world about the eye again once the eye has gone `RECENTRE` renderer units from
@@ -1369,6 +1371,14 @@ fn look_and_ask(
                 ctx.place.aim = None;
             }
         } else {
+            // A handle a step or two off: say where it is, and still use what is in front.
+            if seated.is_none()
+                && let Some(&(id, control, d)) = ctx.world.0.controls_near(player.body.feet, 3.0 * player.body.size.max(0.6)).first()
+            {
+                let name = ctx.world.0.element_name(id);
+                let what = ctx.world.0.control_place(id, control).map_or_else(String::new, |c| c.offer.name);
+                player.say(format!("{name}'s {what} is {d:.1} m away: stand at it and press F to take hold"));
+            }
             let at = player.body.feet.map(|c| c as f32);
             if ctx.apply(&mut player, live::Action::Interact { at }).is_done() {
                 ctx.live.interact_pressed = true;
@@ -1434,7 +1444,10 @@ fn look_and_ask(
         } else {
             // The nearest seat an element offers that takes the player (phase M); else whatever is
             // at knee height (the ground, a rock, a ledge).
-            let near = ctx.world.0.seats_near(player.body.feet, player.body.size);
+            // Looked for a little way off whatever the player's size, so a tiny beside a bench is told
+            // it is too small for it (`Sit` says why before it asks for reach), not that there is
+            // nothing to sit on.
+            let near = ctx.world.0.seats_near(player.body.feet, player.body.size.max(1.2));
             let mut refused = None;
             let mut sat = false;
             for (id, seat, _) in near {
@@ -1754,10 +1767,22 @@ fn hud(
     let doing = if let Some((id, k)) = world.seat_of(&sculpt.player_id) {
         let seat = world.seat_place(id, k).map_or_else(String::new, |p| p.offer.name);
         let working = world.work_of(&sculpt.player_id).and_then(|(w, c)| world.control_place(w, c)).map_or_else(String::new, |c| format!(", working its {}", c.offer.name));
-        format!("sitting in {}'s {seat}{working}", world.element_name(id))
+        // The seat's own control (the rower's oars): how to work it, as long as one sits there.
+        let worked = world.runtime.affordances_of(id).and_then(|a| a.controls.iter().find(|c| c.seat == Some(k)).map(|c| c.axes.clone()));
+        let keys = match worked {
+            Some(axes) if !axes.is_empty() => format!(" (W/S {}{}, C or Space get up)", axes[0], axes.get(1).map_or_else(String::new, |a| format!(", A/D {a}"))),
+            _ => " (C or Space get up)".to_string(),
+        };
+        format!("sitting in {}'s {seat}{working}{keys}", world.element_name(id))
     } else if let Some((id, c)) = world.work_of(&sculpt.player_id) {
-        let control = world.control_place(id, c).map_or_else(String::new, |c| c.offer.name);
-        format!("holding {}'s {control}", world.element_name(id))
+        let place = world.control_place(id, c);
+        let control = place.as_ref().map_or_else(String::new, |c| c.offer.name.clone());
+        let axes = place.map(|c| c.offer.axes).unwrap_or_default();
+        let keys = match axes.first() {
+            Some(a) => format!(" (W/S {a}{}, F or Space let go)", axes.get(1).map_or_else(String::new, |b| format!(", A/D {b}"))),
+            None => " (F or Space let go)".to_string(),
+        };
+        format!("holding {}'s {control}{keys}", world.element_name(id))
     } else if b.seat.is_some() {
         "sitting".to_string()
     } else if let Some(c) = b.change {
