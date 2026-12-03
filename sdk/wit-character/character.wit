@@ -39,6 +39,9 @@ interface types {
         hip(u32),
         knee(u32),
         tail,
+        /// Where a foot turns below the knee of the same limb: the engine keeps the foot flat on
+        /// the ground while it is planted, landing on its heel and pushing off from its toes.
+        ankle(u32),
     }
 
     /// One part of the character's visual mesh, hanging from a joint. `pivot` is the joint's

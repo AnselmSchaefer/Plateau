@@ -106,7 +106,9 @@ fn parse_beside(repo: &Path, specs: &[String]) -> Result<Vec<Neighbor>, String> 
 }
 
 fn main() {
+    // The repository's own path, without `make/..` in it, so the paths it prints are plain.
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let repo = repo.canonicalize().unwrap_or(repo);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("make") => {
@@ -193,6 +195,10 @@ fn main() {
             let name = args.get(1).cloned().unwrap_or_else(|| usage());
             check_character(&repo, &name)
         }
+        Some("look-character") => {
+            let name = args.get(1).cloned().unwrap_or_else(|| usage());
+            look_character(&repo, &name, flag(&args, "--out"), flag(&args, "--cell").and_then(|c| c.parse().ok()).unwrap_or(220))
+        }
         Some("measure") => site_of(&repo, &args).and_then(|site| {
             let site = site.ok_or("measure needs a site: --site FILE.site, or --at X,Y,Z with --save and/or --area")?;
             println!("{}\n\n{}", site.context.summary(), site.context.describe_for_prompt());
@@ -240,6 +246,7 @@ fn usage() -> ! {
          plateau check-pair AREA_A SIDE AREA_B\n\
          plateau check-element NAME [SITE [--fit auto|cavity|ground|span|wall|none]]\n\
          plateau check-character NAME\n\
+         plateau look-character NAME|MODULE.wasm [--out SHEET.png] [--cell PIXELS]\n\
          plateau measure SITE [--out FILE.site]\n\
          plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
          SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|METRES]"
@@ -546,5 +553,25 @@ fn check_character(repo: &Path, name: &str) -> Result<(), String> {
     } else {
         println!("{name} keeps every character law ({:.2} s)", judged.seconds);
     }
+    Ok(())
+}
+
+/// Draws a character's sheet (`plateau look-character`): NAME as `check-character` finds it, or a
+/// `.wasm` path; into `--out FILE.png`, else `look.png` beside its source (or the module).
+fn look_character(repo: &Path, name: &str, out: Option<String>, cell: usize) -> Result<(), String> {
+    let direct = PathBuf::from(name);
+    let (module, beside) = if direct.extension().and_then(|e| e.to_str()) == Some("wasm") && direct.exists() {
+        (std::fs::read(&direct).map_err(|e| format!("{}: {e}", direct.display()))?, direct.with_extension("png"))
+    } else {
+        let made_dir = repo.join("made/characters").join(name);
+        let carried_dir = repo.join("characters").join(name);
+        let dir = if made_dir.join("character.rs").exists() { made_dir } else { carried_dir };
+        let source = std::fs::read_to_string(dir.join("character.rs")).map_err(|e| format!("{}: {e}", dir.join("character.rs").display()))?;
+        let work = repo.join("target/plateau-make/characters").join(name);
+        (Builder::new(repo, &work)?.build_character(&source, &work.join("look"))?, dir.join("look.png"))
+    };
+    let out = out.map_or(beside, PathBuf::from);
+    let caption = plateau_make::character_sheet(&module, &out, cell.clamp(64, 1024))?;
+    println!("{}\n{caption}", out.display());
     Ok(())
 }

@@ -273,6 +273,21 @@ pub struct Applied {
     /// Solid instances a script asked to move, and where (world space), when moves are the
     /// world's (`SceneWorld::defer_solid_moves`): solid where it is and asked to stay solid.
     pub asked: Vec<((u32, u32), Instance)>,
+    /// Instances a script asked to become collided with (made solid, or shown while solid), when
+    /// that is the world's to decide (`SceneWorld::defer_solid_moves`): until the world finds it
+    /// clear of everything solid and of the player (`World::solidify_asked`), it stays passable.
+    /// Without this, hiding or unsolidifying a solid, moving it, and making it solid again would put
+    /// it anywhere, through the one move (phase P).
+    pub solidify: Vec<(u32, u32)>,
+    /// Instances a script made passable (not solid, or hidden) since: no longer waiting to become
+    /// solid.
+    pub passable: Vec<(u32, u32)>,
+    /// What the element asked of itself (`Command::Propel`: forward and turning, its own frame), the
+    /// last asked: the world's to do (phase M). An area's is never done.
+    pub propel: Option<(f32, f32)>,
+    /// What it told whoever sits in its seats (`Command::Jolt`: the seat, an impulse in the world's
+    /// frame): the world's to pass on (phase M).
+    pub jolts: Vec<(u32, [f32; 3])>,
 }
 
 impl SceneWorld {
@@ -540,6 +555,17 @@ impl SceneWorld {
         }
     }
 
+    /// Makes the dynamic instance `key` solid (collided with), as the world allowed.
+    pub fn make_solid(&mut self, key: (u32, u32)) -> bool {
+        match self.dynamic.get_mut(&key) {
+            Some(live) => {
+                live.instance.solid = true;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Puts the dynamic instance `key` at `inst` (where it is: collided with), shown there.
     pub fn place_dynamic(&mut self, key: (u32, u32), inst: Instance) -> bool {
         let Some(b) = self.bounds.get(&key.0).and_then(|v| v.get(inst.mesh as usize)) else { return false };
@@ -591,29 +617,58 @@ impl SceneWorld {
                         applied.asked.push((key, Instance { mesh, ..inst }));
                         continue;
                     }
+                    let defer = self.defer_solid_moves;
                     if let Some(live) = self.dynamic.get_mut(&key) {
                         live.shown = None;
                         let owner_bounds = self.bounds.get(&owner);
                         let mesh_len = owner_bounds.map_or(0, Vec::len);
                         let mesh_idx = if (inst.mesh as usize) < mesh_len { inst.mesh } else { live.instance.mesh };
-                        live.instance = Instance { mesh: mesh_idx, ..inst };
+                        // Passable where it was, it is put where it is asked passable; solid there
+                        // only if the world finds room for it.
+                        let becomes_solid = defer && inst.solid && !(live.instance.solid && live.visible) && live.visible;
+                        live.instance = Instance { mesh: mesh_idx, solid: inst.solid && !becomes_solid, ..inst };
                         if let Some(b) = owner_bounds.and_then(|v| v.get(mesh_idx as usize)) {
                             live.recompute_aabb(b);
                         }
                         applied.dirty_instances.push(key);
+                        applied.solidify.retain(|k| *k != key);
+                        if becomes_solid {
+                            applied.solidify.push(key);
+                        } else if !inst.solid {
+                            applied.passable.push(key);
+                        }
                     }
                 }
                 Command::SetVisible(id, vis) => {
                     let key = (owner, id);
+                    let defer = self.defer_solid_moves;
                     if let Some(live) = self.dynamic.get_mut(&key) {
+                        // A hidden solid shown again is collided with again: the world's to allow.
+                        if defer && vis && !live.visible && live.instance.solid {
+                            live.instance.solid = false;
+                            applied.solidify.retain(|k| *k != key);
+                            applied.solidify.push(key);
+                        } else if !vis {
+                            applied.solidify.retain(|k| *k != key);
+                            applied.passable.push(key);
+                        }
                         live.visible = vis;
                         applied.dirty_instances.push(key);
                     }
                 }
                 Command::SetSolid(id, sol) => {
                     let key = (owner, id);
+                    let defer = self.defer_solid_moves;
                     if let Some(live) = self.dynamic.get_mut(&key) {
-                        live.instance.solid = sol;
+                        applied.solidify.retain(|k| *k != key);
+                        if defer && sol && !live.instance.solid && live.visible {
+                            applied.solidify.push(key);
+                        } else {
+                            live.instance.solid = sol;
+                            if !sol {
+                                applied.passable.push(key);
+                            }
+                        }
                     }
                 }
                 Command::ApplyImpulse(dv) => {
@@ -635,6 +690,12 @@ impl SceneWorld {
                 Command::Say(msg) => {
                     applied.said = Some(msg);
                 }
+                Command::Propel(forward, turn) => {
+                    if !is_area_owner(owner) {
+                        applied.propel = Some((forward, turn));
+                    }
+                }
+                Command::Jolt(seat, dv) => applied.jolts.push((seat, dv)),
             }
         }
         applied

@@ -101,6 +101,26 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u64>,
     },
+    /// The player is themself again, no character (phase L), as tall as before they became one.
+    Unbecome,
+    /// The loose element `id` shoved along `way` (across the ground) by a character with a shove
+    /// ability (phase L): slid as far as its weight against the shove lets it, through the one
+    /// move (phase P).
+    Shove { id: u32, way: [f32; 2] },
+    /// The player takes seat `seat` of the element `id`, if they fit it and reach it (phase M).
+    Sit { id: u32, seat: u32 },
+    /// The player works control `control` of the element `id` for `dt` seconds with `inputs`
+    /// (phase M): from its seat, or standing within its reach. The element answers; what it asks
+    /// of itself (`propel`) and of who sits in it (`jolt`) the world does.
+    Work {
+        id: u32,
+        control: u32,
+        #[serde(default)]
+        inputs: crate::Inputs,
+        dt: f32,
+    },
+    /// The player gets up from where they sit and stops working what they work (phase M).
+    Leave,
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -124,6 +144,11 @@ impl Action {
             Action::Move { .. } => "move",
             Action::SetMode { .. } => "set_mode",
             Action::Become { .. } => "become",
+            Action::Unbecome => "unbecome",
+            Action::Shove { .. } => "shove",
+            Action::Sit { .. } => "sit",
+            Action::Work { .. } => "work",
+            Action::Leave => "leave",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
@@ -205,6 +230,9 @@ impl World {
         // A topple under way has ended by the time anything else is done, seen or not: so a world
         // replayed without frames between its actions is the world that was played.
         self.finish_all_falls(None);
+        // A character is held to the caps where its body now stands, before it does anything there
+        // (the window asks every frame; a replayed log asks here, where the body was).
+        let _ = self.hold_to_caps(actor.id, actor.body);
         let before = self.composed().revision();
         let feet = actor.body.feet;
         let size = actor.body.size;
@@ -230,6 +258,11 @@ impl World {
             Action::Move { moves } => self.move_asked(&mut actor, moves),
             Action::SetMode { mode } => self.set_mode(&actor, *mode),
             Action::Become { module, params, seed } => self.become_character(&mut actor, module, params, *seed),
+            Action::Unbecome => self.unbecome(&mut actor),
+            Action::Shove { id, way } => self.shove(&mut actor, *id, *way),
+            Action::Sit { id, seat } => self.sit(&mut actor, *id, *seat),
+            Action::Work { id, control, inputs, dt } => self.work(&mut actor, *id, *control, inputs, *dt),
+            Action::Leave => self.leave(&mut actor),
             Action::Undo => self.undo(actor.body),
             Action::Redo => self.redo(&mut actor),
             Action::Settle => match self.unsettled {
@@ -260,7 +293,7 @@ impl World {
         }
         // What it shook settles: what came apart, and what fell (undone with it).
         // A move, paddle stroke, or character swap settles only what it left or dropped.
-        let moving = matches!(action, Action::Steer { .. } | Action::Move { .. } | Action::Become { .. });
+        let moving = matches!(action, Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave);
         if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. }) && (!moving || self.pending.any()) {
             let settled = self.settle_support();
             if let Outcome::Done(summary) = &mut outcome
@@ -288,6 +321,8 @@ impl World {
             }
         }
         self.pending = Default::default();
+        // Whoever sits in something is where its seat now is (it may have moved, or be gone).
+        self.follow_seat(&id, actor.body);
         let joined = (self.history.pushed - pushed) as usize;
         self.history.join_last(joined);
         // Settling further continues what was left: undone and redone with it.
@@ -868,32 +903,7 @@ impl World {
                 "undo refit".into()
             }
             WorldAction::Become { player, before, before_size, .. } => {
-                let (target_h, target_r) = match &before {
-                    Some(prev) => (prev.spec.body.height, prev.spec.body.shape.radius()),
-                    None => (before_size, crate::body::RADIUS * before_size),
-                };
-                if target_h > body.size + 1e-4 || target_r > body.radius() + 1e-4 {
-                    let check_feet = body.seat.map_or(body.feet, |s| s.stood);
-                    let mut combined = self.combined();
-                    let fits = match &before {
-                        Some(prev) => Body::fits_spec(&mut combined, check_feet, body.yaw, &prev.spec),
-                        None => Body::fits_dimensions(&mut combined, check_feet, target_h, target_r),
-                    };
-                    if matches!(fits, Ok(false)) {
-                        return Err(Refused::Denied("not enough room to undo character change here".into()));
-                    }
-                }
-                match before {
-                    Some(prev) => {
-                        body.apply_character(&prev.spec);
-                        self.characters.insert(player, prev);
-                    }
-                    None => {
-                        body.reset_to_size(before_size);
-                        self.characters.remove(&player);
-                    }
-                }
-                self.dirty = true;
+                self.switch_character(&player, body, before, before_size).map_err(|why| Refused::Unchanged(format!("cannot undo the change of character: {why}")))?;
                 "undo character".into()
             }
             WorldAction::Many(actions) => {
@@ -1009,19 +1019,9 @@ impl World {
                 self.restore_placed(after);
                 "redo refit".into()
             }
-            WorldAction::Become { player, after, .. } => {
-                let (target_h, target_r) = (after.spec.body.height, after.spec.body.shape.radius());
-                if target_h > body.size + 1e-4 || target_r > body.radius() + 1e-4 {
-                    let check_feet = body.seat.map_or(body.feet, |s| s.stood);
-                    let mut combined = self.combined();
-                    if matches!(Body::fits_spec(&mut combined, check_feet, body.yaw, &after.spec), Ok(false)) {
-                        return Err(Refused::Denied("not enough room to redo character change here".into()));
-                    }
-                }
-                body.apply_character(&after.spec);
-                let name = after.spec.body.name.clone();
-                self.characters.insert(player, after);
-                self.dirty = true;
+            WorldAction::Become { player, after, after_size, .. } => {
+                let name = after.as_ref().map_or_else(|| "yourself".to_string(), |a| a.spec.body.name.clone());
+                self.switch_character(&player, body, after, after_size).map_err(|why| Refused::Unchanged(format!("cannot redo the change of character: {why}")))?;
                 format!("redo character ({name})")
             }
             WorldAction::Many(actions) => {

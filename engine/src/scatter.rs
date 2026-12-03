@@ -257,6 +257,44 @@ pub fn kinds_for(scatters: &Scatters, key: Key, log: Option<&ComposedLog>) -> Ve
     kinds
 }
 
+/// One kind's placed things over a chunk at `origin`, `side` metres, `k` steps down its tree.
+#[allow(clippy::too_many_arguments)]
+fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: f32, s: &Scatter, ground: &Ground<'_>, bare: &dyn Fn([f32; 3]) -> bool) -> Vec<Placed> {
+    let mut out = Vec::new();
+    let coarse = fine * 2f32.powi(k as i32);
+    let first = [(origin[0] / coarse).floor() as i64, (origin[2] / coarse).floor() as i64];
+    let last = [((origin[0] + side) / coarse).floor() as i64, ((origin[2] + side) / coarse).floor() as i64];
+    for ci in first[0]..=last[0] {
+        for cj in first[1]..=last[1] {
+            let (i, j) = chosen(kind.seed, ci, cj, k);
+            let h = cell(kind.seed, i, j, 0);
+            let x = (i as f32 + 0.1 + 0.8 * unit(h, 0)) * fine;
+            let z = (j as f32 + 0.1 + 0.8 * unit(h, 1)) * fine;
+            if x < origin[0] || x >= origin[0] + side || z < origin[2] || z >= origin[2] + side {
+                continue;
+            }
+            if x < kind.lo[0] || x >= kind.hi[0] || z < kind.lo[1] || z >= kind.hi[1] {
+                continue;
+            }
+            let (lx, lz) = (x - origin[0], z - origin[2]);
+            for hit in ground.under(lx, lz) {
+                if hit.y < 0.0 || hit.y >= side || hit.up < s.upright || !s.grows_on(hit.material) || bare([x, origin[1] + hit.y, z]) {
+                    continue;
+                }
+                let yaw = unit(h, 2) * std::f32::consts::TAU;
+                let tip = unit(h, 3) * s.lean;
+                let way = unit(h, 4) * std::f32::consts::TAU;
+                let q_yaw = [0.0, math::sin(0.5 * yaw), 0.0, math::cos(0.5 * yaw)];
+                let (st, ct) = (math::sin(0.5 * tip), math::cos(0.5 * tip));
+                let q_tip = [math::cos(way) * st, 0.0, math::sin(way) * st, ct];
+                let scale = 1.0 + s.vary * (2.0 * unit(h, 5) - 1.0);
+                out.push(Placed { kind: n as u16, pos: [lx, hit.y, lz], rot: quat_mul(q_tip, q_yaw), scale, open: hit.open });
+            }
+        }
+    }
+    out
+}
+
 /// What `kinds` (`kinds_for`) place on the chunk `key`'s surface `mesh` (in the chunk's frame,
 /// before it is simplified or skirted), for the viewer whose finest level is `viewer`: nowhere the
 /// terrain was carved (`carves`, the world's edits: a dug pit's floor is bare earth, whatever its
@@ -286,44 +324,74 @@ pub fn place(kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]
         }
         let fine = 1.0 / s.density.sqrt();
         let mut k = thinned(key, viewer, kind.height);
-        let mut coarse = fine * 2f32.powi(k as i32);
-        while ((side / coarse).ceil() as usize + 1).pow(2) > MOST_CELLS {
+        while ((side / (fine * 2f32.powi(k as i32))).ceil() as usize + 1).pow(2) > MOST_CELLS {
             k += 1;
-            coarse *= 2.0;
         }
-        let first = [(origin[0] / coarse).floor() as i64, (origin[2] / coarse).floor() as i64];
-        let last = [((origin[0] + side) / coarse).floor() as i64, ((origin[2] + side) / coarse).floor() as i64];
-        for ci in first[0]..=last[0] {
-            for cj in first[1]..=last[1] {
-                let (i, j) = chosen(kind.seed, ci, cj, k);
-                let h = cell(kind.seed, i, j, 0);
-                let x = (i as f32 + 0.1 + 0.8 * unit(h, 0)) * fine;
-                let z = (j as f32 + 0.1 + 0.8 * unit(h, 1)) * fine;
-                if x < origin[0] || x >= origin[0] + side || z < origin[2] || z >= origin[2] + side {
-                    continue;
-                }
-                if x < kind.lo[0] || x >= kind.hi[0] || z < kind.lo[1] || z >= kind.hi[1] {
-                    continue;
-                }
-                let (lx, lz) = (x - origin[0], z - origin[2]);
-                for hit in ground.under(lx, lz) {
-                    if hit.y < 0.0 || hit.y >= side || hit.up < s.upright || !s.grows_on(hit.material) || bare([x, origin[1] + hit.y, z]) {
-                        continue;
-                    }
-                    let yaw = unit(h, 2) * std::f32::consts::TAU;
-                    let tip = unit(h, 3) * s.lean;
-                    let way = unit(h, 4) * std::f32::consts::TAU;
-                    let q_yaw = [0.0, math::sin(0.5 * yaw), 0.0, math::cos(0.5 * yaw)];
-                    let (st, ct) = (math::sin(0.5 * tip), math::cos(0.5 * tip));
-                    let q_tip = [math::cos(way) * st, 0.0, math::sin(way) * st, ct];
-                    let scale = 1.0 + s.vary * (2.0 * unit(h, 5) - 1.0);
-                    out.push(Placed { kind: n as u16, pos: [lx, hit.y, lz], rot: quat_mul(q_tip, q_yaw), scale, open: hit.open });
-                    if out.len() >= MOST_A_CHUNK {
-                        return out;
-                    }
-                }
+        // More than the chunk may hold: thinned a step further down the tree (fewer, evenly
+        // spread, each where it was), never cut off at one side of the chunk.
+        loop {
+            let placed = place_kind(kind, n, k, fine, origin, side, s, &ground, &bare);
+            if out.len() + placed.len() <= MOST_A_CHUNK || k >= 24 {
+                out.extend(placed.into_iter().take(MOST_A_CHUNK - out.len()));
+                break;
             }
+            k += 1;
+        }
+        if out.len() >= MOST_A_CHUNK {
+            return out;
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::Mesh;
+    use crate::{MeshData, Vertex};
+
+    /// A flat square of grass filling the chunk `key`, `y` up in its frame.
+    fn lawn(key: Key, y: f32) -> Mesh {
+        let s = key.side() as f32;
+        Mesh {
+            positions: vec![[0.0, y, 0.0], [s, y, 0.0], [s, y, s], [0.0, y, s]],
+            normals: vec![[0.0, 1.0, 0.0]; 4],
+            materials: vec![Material::Grass; 4],
+            open: vec![1.0; 4],
+            indices: vec![0, 2, 1, 0, 3, 2],
+        }
+    }
+
+    fn blade() -> Scatter {
+        let v = |x: f32, y: f32| Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], material: Material::Grass, tint: [90, 160, 70] };
+        Scatter {
+            mesh: MeshData { vertices: vec![v(-0.001, 0.0), v(0.001, 0.0), v(0.0, 0.01)], indices: vec![0, 1, 2] },
+            density: 40_000.0,
+            on: 1 << Material::Grass as u32,
+            upright: 0.5,
+            seen: [0.001, 10.0],
+            lean: 0.0,
+            vary: 0.0,
+            sway: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_chunk_over_its_most_is_thinned_evenly_not_cut_off_at_one_side() {
+        // The finest level's chunk, as dense as a kind may be: far more cells than a chunk holds.
+        let key = Key::new(-6, [0, 0, 0]);
+        let side = key.side() as f32;
+        let kinds = vec![Kind { scatter: Arc::new(blade()), lo: [-1e3; 2], hi: [1e3; 2], seed: 9, height: 0.01 }];
+        let mesh = lawn(key, 0.5 * side);
+        let placed = place(&kinds, key, key.level, &mesh, &[]);
+        assert!(!placed.is_empty() && placed.len() <= MOST_A_CHUNK, "{}", placed.len());
+        // Every quarter of the chunk has its share (a cut-off fills from one corner).
+        let mut quarters = [0usize; 4];
+        for p in &placed {
+            quarters[(p.pos[0] >= 0.5 * side) as usize + 2 * (p.pos[2] >= 0.5 * side) as usize] += 1;
+        }
+        let least = *quarters.iter().min().unwrap() as f32;
+        let most = *quarters.iter().max().unwrap() as f32;
+        assert!(least > 0.6 * most, "quarters {quarters:?}");
+    }
 }

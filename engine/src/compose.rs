@@ -165,6 +165,16 @@ impl PlacementTransform {
                 }
                 Command::ApplyImpulse(w)
             }
+            // A jolt is told in the world's frame, as large as the element is; a propel stays in the
+            // element's own frame (the world moves it as it is placed).
+            Command::Jolt(seat, dv) => {
+                let mut w = self.local_to_world_dir([dv[0] * self.scale, dv[1] * self.scale, dv[2] * self.scale]);
+                let mag = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+                if mag > MAX_IMPULSE {
+                    w = w.map(|v| v * MAX_IMPULSE / mag);
+                }
+                Command::Jolt(seat, w)
+            }
             other => other,
         }
     }
@@ -348,6 +358,8 @@ impl CompiledElement {
         let sdf_bounds = probe.element_bounds()?;
         let preview_scene = probe.scene()?;
         let scatter = Arc::new(probe.scatter()?);
+        // What it offers a character is checked now, not when first sat in (phase M).
+        probe.affordances()?;
         Ok(Arc::new(CompiledElement { module, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, bounds_by_params: Default::default() }))
     }
 
@@ -944,6 +956,9 @@ struct LiveElement {
     seen: Option<([f64; 3], f32)>,
     physics: ObjectPhysics,
     wasm: Wasm,
+    /// What it offers a character (`Region::affordances`, phase M), in its own frame: nothing once
+    /// it is cut apart (a piece of a bench is no bench).
+    affordances: crate::Affordances,
     held: bool,
     /// When true for a promoted element (viewer size > `scale * PROMOTED_SDF_MAX_SIZE_RATIO`),
     /// keeps its solid mesh collidable in `SceneWorld` as a macro-scale proxy (the coarse SDF
@@ -1205,6 +1220,26 @@ impl ElementRuntime {
         self.live.iter().find(|l| l.placed.id == id).map(|l| l.physics)
     }
 
+    /// What the element `id` offers a character (phase M), in its own frame.
+    pub fn affordances_of(&self, id: u32) -> Option<&crate::Affordances> {
+        self.live.iter().find(|l| l.placed.id == id && !l.held).map(|l| &l.affordances)
+    }
+
+    /// The placed elements that offer a character anything, by id.
+    pub fn offering(&self) -> Vec<u32> {
+        self.live.iter().filter(|l| !l.held && !l.affordances.is_empty()).map(|l| l.placed.id).collect()
+    }
+
+    /// The element `id`'s control worked with `inputs` by whoever `player` is (phase M): what it did,
+    /// its commands applied within its own layer (`propel` and `jolt` are the world's to do).
+    pub fn control(&mut self, id: u32, inputs: &crate::Inputs, player: &PlayerState, world: &mut SceneWorld) -> Result<Applied> {
+        let l = self.live.iter_mut().find(|l| l.placed.id == id && !l.held).ok_or_else(|| wasmtime::format_err!("element {id} is not here to work"))?;
+        let tf = l.placed.transform();
+        let local_ps = tf.world_to_local_player(player, id, id, 0);
+        let cmds = l.wasm.control(inputs, &local_ps)?;
+        Ok(world.apply_for(id, &cmds, Some(tf)))
+    }
+
     /// Returns the element-local (already clipped) `Scene` of a live placed element, useful for
     /// rendering in-hand carry previews and drop ghosts.
     pub fn local_scene_of(&self, id: u32) -> Option<&Scene> {
@@ -1246,6 +1281,7 @@ impl ElementRuntime {
         placed.validate()?;
         let mut wasm = compiled.compiled.instantiate_with(placed.seed, &placed.params)?;
         let raw_scene = wasm.scene()?;
+        let affordances = if placed.clips.is_empty() { wasm.affordances()? } else { crate::Affordances::default() };
         let clipped = clip_scene(&raw_scene, &placed.clips);
         let physics = ObjectPhysics::compute(&clipped, placed.scale);
         let local_scene = if placed.is_promoted() && !placed.local_edits.is_empty() {
@@ -1264,7 +1300,7 @@ impl ElementRuntime {
             None => self.live.iter().find(|l| l.placed.id == placed.id).map_or_else(|| local_scene.clone(), |l| l.drawn_scene.clone()),
         };
         let level = self.view.map_or(0, |(eye, size)| level_for(&placed, &physics, eye, size, None));
-        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, held: false, solid_proxy };
+        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, affordances, held: false, solid_proxy };
         Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile, self.view);
         let world_scene = transform_scene(&l.drawn_scene, tf);
         self.live.push(l);

@@ -198,6 +198,9 @@ struct Rig {
 impl Rig {
     fn new(world: &SceneWorld, element: &CompiledElement, seed: u64, params: &[f32], tf: PlacementTransform, size: f32) -> Result<Rig> {
         let mut rig = Rig { runtime: ElementRuntime::new(), world: world.clone(), time: 0.0, size };
+        // The rig's scene is its own, with no one in it: what the element's script makes solid is
+        // so at once, as it asks (in the world, the world decides: `SceneWorld::defer_solid_moves`).
+        rig.world.defer_solid_moves = false;
         let placed = PlacedElement {
             id: JUDGED,
             module: element.module.clone(),

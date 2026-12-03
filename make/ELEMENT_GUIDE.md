@@ -121,6 +121,39 @@ When the site has no opening (a slope, clearing, cliff edge, or pond shore):
   or ramps into the terrain in every dry quarter of your element's footprint so nothing floats or is
   buried. Over water (docks, piers, bridges), structures may extend out above the surface cleanly.
 
+## Seats, controls, and what a character can work (optional)
+
+An element may say, as data, what it offers a character (`plateau:region@0.4.0`): seats to sit in
+and controls to work. The engine matches a character to them (its height and weight, its reach)
+and refuses with a reason (a tiny is told a person's bench is for 1 to 2.2 m). Nothing is called
+between modules: while a character works a control, the engine calls your `control` each step with
+its inputs, and does what your commands ask, clamped.
+
+```rust
+fn affordances(&self) -> Affordances {
+    Affordances {
+        // name, the seat's top (element metres), which way the one sitting faces (radians about +y
+        // from -z), heights it fits (m), heaviest (kg).
+        seats: vec![Seat::new("rower's thwart", point(0.0, 0.47, -0.25), PI, 1.0, 2.4, 160.0)],
+        // Worked from seat 0 (or `Control::standing(name, at, reach, shortest, tallest, ..)` for a
+        // handle), with named axes (-1 to 1, at most 4) and buttons (at most 8).
+        controls: vec![Control::from_seat("oars", 0, point(0.0, 0.6, -0.25), 1.0, 2.4, &["row", "steer"], &[])],
+    }
+}
+
+fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+    // `Propel((forward, turn))` asks the engine to move the whole element in its own frame (metres
+    // a second along -z, radians a second): afloat as water lets it, over the ground as a shove;
+    // stopped at what it meets, carrying who sits in it or holds its handle. `Jolt((seat, impulse))`
+    // tells whoever sits in a seat what befalls them: they hold on or are thrown out as their grip
+    // lets them. Animate your own parts (oars, wheels) with `SetTransform` of dynamic instances.
+    vec![Command::Propel((2.8 * inputs.axis(0), 1.6 * inputs.axis(1)))]
+}
+```
+
+At most 8 seats and 8 controls; every number finite and in range; a control's seat one you offer.
+A piece cut from an element offers nothing (half a bench is no bench).
+
 ## Skeleton
 
 ```rust

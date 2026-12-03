@@ -134,24 +134,31 @@ fn a_rig_hangs_each_joint_from_the_nearest_one_the_character_has() {
     use plateau_engine::character::{Joint, Part};
     let parent = |spec: &CharacterSpec, j: Joint| spec.body.rig().iter().find(|r| r.joint == j).expect("in the rig").parent;
 
-    // None of the carried characters has a chest, so nothing may hang from one.
+    // Nothing turns about a joint its character does not have. The people have chests; the
+    // badger has none, so its head hangs from its body.
     for rel in [nimble_path(), strong_path(), BADGER] {
         let spec = carried(rel);
         for r in spec.body.rig() {
             let has = |j| spec.body.parts.iter().any(|p| p.joint == j);
             assert!(has(r.joint) && r.parent.is_none_or(has), "{rel}: {r:?} turns about a joint it does not have");
         }
-        assert_eq!(parent(&spec, Joint::Neck), None, "{rel}");
+        let chest = if rel == BADGER { None } else { Some(Joint::Chest) };
+        assert_eq!(parent(&spec, Joint::Neck), chest, "{rel}");
     }
 
     let mut spec = carried(strong_path());
     assert_eq!(parent(&spec, Joint::Elbow(0)), Some(Joint::Shoulder(0)));
     assert_eq!(parent(&spec, Joint::Knee(1)), Some(Joint::Hip(1)));
-    assert_eq!(parent(&spec, Joint::Shoulder(0)), None);
+    assert_eq!(parent(&spec, Joint::Ankle(1)), Some(Joint::Knee(1)));
+    assert_eq!(parent(&spec, Joint::Shoulder(0)), Some(Joint::Chest));
 
-    // With a chest, the neck and shoulders hang from it, and it comes before them.
-    let torso = spec.body.parts.iter().find(|p| p.joint == Joint::Root).unwrap().mesh.clone();
-    spec.body.parts.push(Part { joint: Joint::Chest, pivot: [0.0, 1.0, 0.0], mesh: torso });
+    // Without a chest, the neck and shoulders hang from the body; with one, from it, and it comes
+    // before them.
+    let chest = spec.body.parts.iter().position(|p| p.joint == Joint::Chest).unwrap();
+    let torso = spec.body.parts.remove(chest);
+    assert_eq!(parent(&spec, Joint::Shoulder(0)), None);
+    assert_eq!(parent(&spec, Joint::Neck), None);
+    spec.body.parts.push(Part { joint: Joint::Chest, pivot: torso.pivot, mesh: torso.mesh });
     assert_eq!(parent(&spec, Joint::Neck), Some(Joint::Chest));
     assert_eq!(parent(&spec, Joint::Shoulder(1)), Some(Joint::Chest));
     let rig = spec.body.rig();
@@ -171,13 +178,15 @@ fn legs_and_sitting_follow_the_rig() {
     let badger = carried(BADGER).body;
     let legs = badger.legs();
     assert_eq!(legs.len(), 4);
-    assert!(legs[0].tilt > 0.1 && legs[2].tilt < -0.1, "front legs lean forward, back legs back: {legs:?}");
-    // The belly's underside, 8 cm up on a 40 cm body.
-    assert!((badger.seat_drop() - 0.2).abs() < 0.01, "{}", badger.seat_drop());
+    // Its legs stand straight, each ending at its ankle (3.5 cm up), the hip 17 cm up.
+    assert!(legs.iter().all(|l| l.tilt.abs() < 1e-3 && (l.hip - 0.135 / 0.4).abs() < 1e-3), "{legs:?}");
+    // The belly's underside, about 7 cm up on a 40 cm body.
+    assert!((badger.seat_drop() - 0.18).abs() < 0.02, "{}", badger.seat_drop());
 
     let mut strong = carried(strong_path()).body;
     assert_eq!(strong.legs().len(), 2);
-    assert!((strong.seat_drop() - 0.53 / 1.85).abs() < 0.01, "{}", strong.seat_drop());
+    // The underside of its trousers, 0.81 m up: seated, that rests on the seat.
+    assert!((strong.seat_drop() - 0.81 / 1.85).abs() < 0.02, "{}", strong.seat_drop());
 
     // Without hips there are no legs to move, and nothing is lowered.
     strong.parts.retain(|p| p.joint == Joint::Root);
@@ -422,7 +431,9 @@ fn area_caps_clamp_character_and_save_reload_checks_sha256() {
     let loaded = WorldSave::load(&save_path).expect("parse save");
     let (reloaded, _) = World::open(loaded.clone(), None, &repo(), Limits::default(), ModuleCheck::Strict, SIZES[1].1).expect("reopen world");
     assert_eq!(reloaded.rules.capability_caps([0, 0]), caps);
-    assert_eq!(reloaded.active_character(LOCAL_PLAYER), world.active_character(LOCAL_PLAYER));
+    // The same character, held to the caps of tile [0, 0] until it is asked where the body is.
+    let (a, b) = (reloaded.active_character(LOCAL_PLAYER).unwrap(), world.active_character(LOCAL_PLAYER).unwrap());
+    assert_eq!((&a.module, &a.sha256, &a.spec, &a.raw, a.own), (&b.module, &b.sha256, &b.spec, &b.raw, b.own));
     assert_eq!(reloaded.graph.character_of(LOCAL_PLAYER), Some(strong_path()));
 
     // Tampering with the recorded character SHA-256 must fail under ModuleCheck::Strict.
@@ -553,4 +564,233 @@ fn quadruped_balls_character_fits_open_ground_and_refuses_tiny_cave() {
         !Body::fits_spec(&mut world.combined(), cave.at.map(|c| c as f64), 0.0, &badger).unwrap(),
         "40 cm badger must NOT fit inside the tiny cave"
     );
+}
+
+/// Undone where the old body has no room, a change of character is kept to undo once there is
+/// room, not lost (review of 2026-12-03).
+#[test]
+fn an_undo_without_room_is_kept_for_later() {
+    let mut world = open_garden();
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], SIZES[1].1).unwrap();
+    let open_ground = body.feet;
+    assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Become { module: nimble_path().into(), params: Vec::new(), seed: None }).is_done());
+    let desc = world.region.describe().unwrap();
+    let cave = desc.places.iter().find(|p| p.size == plateau_engine::Size::Tiny).expect("tiny cave place");
+    body.feet = cave.at.map(|c| c as f64);
+    let refused = world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Undo);
+    assert!(matches!(refused, Outcome::Unchanged(_)), "no room for a person in the cave: {refused:?}");
+    assert!((body.size - 0.017).abs() < 1e-4);
+    body.feet = open_ground;
+    let undone = world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Undo);
+    assert!(undone.is_done(), "out in the open the undo is still there: {undone:?}");
+    assert!((body.size - SIZES[1].1).abs() < 1e-4 && body.profile.is_none());
+    assert!(world.active_character(LOCAL_PLAYER).is_none());
+}
+
+/// `J` goes round yourself, each character, and yourself again: `Unbecome` makes the player the
+/// height they were before they became any (review of 2026-12-03: `J` never came back).
+#[test]
+fn unbecome_makes_the_player_themself_again() {
+    let mut world = open_garden();
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], SIZES[1].1).unwrap();
+    let act = |world: &mut World, body: &mut Body, a: Action| world.apply(Actor { id: LOCAL_PLAYER, body }, a);
+    assert!(matches!(act(&mut world, &mut body, Action::Unbecome), Outcome::Unchanged(_)), "already yourself");
+    assert!(act(&mut world, &mut body, Action::Become { module: strong_path().into(), params: Vec::new(), seed: None }).is_done());
+    assert!(act(&mut world, &mut body, Action::Become { module: nimble_path().into(), params: Vec::new(), seed: None }).is_done());
+    assert_eq!(world.active_character(LOCAL_PLAYER).unwrap().own, SIZES[1].1, "the height before any character is kept");
+    let back = act(&mut world, &mut body, Action::Unbecome);
+    assert!(back.is_done(), "{back:?}");
+    assert!(world.active_character(LOCAL_PLAYER).is_none());
+    assert!((body.size - SIZES[1].1).abs() < 1e-4 && body.profile.is_none());
+    assert_eq!(world.graph.character_of(LOCAL_PLAYER), None, "plays_as is gone");
+    assert!(laws::world_graph(&mut world).unwrap().is_ok());
+    assert!(act(&mut world, &mut body, Action::Undo).is_done());
+    assert_eq!(world.graph.character_of(LOCAL_PLAYER), Some(nimble_path()));
+    assert!((body.size - 0.017).abs() < 1e-4);
+    assert!(act(&mut world, &mut body, Action::Redo).is_done());
+    assert!(world.active_character(LOCAL_PLAYER).is_none() && (body.size - SIZES[1].1).abs() < 1e-4);
+}
+
+/// A made character is as tall as it is made: the size keys do not grow it past the world, its
+/// caps and its log (review of 2026-12-03).
+#[test]
+fn a_character_does_not_change_size_by_itself() {
+    let mut world = open_garden();
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], SIZES[1].1).unwrap();
+    assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Become { module: nimble_path().into(), params: Vec::new(), seed: None }).is_done());
+    let strength = body.strength_kg();
+    body.grow_to(SIZES[1].1);
+    assert!(body.change.is_none() && body.blocked, "growing is refused");
+    for _ in 0..60 {
+        body.step(&mut world.combined(), Intent::default(), 1.0 / 30.0).unwrap();
+    }
+    assert!((body.size - 0.017).abs() < 1e-4 && body.strength_kg() == strength);
+}
+
+/// A character is held to the caps of the tile it stands in, as it walks from one to another, and
+/// a load holds it where the body is (review of 2026-12-03: only where it became one, and a load
+/// always used tile [0, 0]).
+#[test]
+fn caps_hold_where_the_body_stands() {
+    let dir = tmp_dir("caps-per-tile");
+    let mut world = open_garden();
+    let caps = CapabilityCaps { max_strength: Some(100.0), deny_abilities: vec!["shove".into()], ..CapabilityCaps::default() };
+    world.rules.set_caps([1, 0], caps.clone());
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], SIZES[1].1).unwrap();
+    assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Become { module: strong_path().into(), params: Vec::new(), seed: None }).is_done());
+    let free = world.player_strength_kg(LOCAL_PLAYER, body.size);
+    assert!(free > 1000.0 && body.shove_impulse() > 0.0);
+    // Into the next tile east.
+    body.feet[0] += plateau_engine::WIDTH as f64;
+    let said = world.hold_to_caps(LOCAL_PLAYER, &mut body);
+    assert!(said.is_some_and(|s| s.contains("held")));
+    assert!(world.player_strength_kg(LOCAL_PLAYER, body.size) <= 100.0 && body.strength_kg() <= 100.0);
+    assert_eq!(body.shove_impulse(), 0.0, "shoving is denied here");
+    assert!(laws::character_within_caps(&world.active_character(LOCAL_PLAYER).unwrap().spec, &caps).is_ok());
+    assert!(laws::characters_within_caps(&world).is_ok());
+    // Saved there and opened again: held to where the body is once it is asked.
+    let path = dir.join("world.plateau");
+    world.save(&path).unwrap();
+    let (mut reloaded, _) = World::open(WorldSave::load(&path).unwrap(), None, &repo(), Limits::default(), ModuleCheck::Strict, SIZES[1].1).unwrap();
+    assert_eq!(reloaded.active_character(LOCAL_PLAYER).unwrap().own, SIZES[1].1, "the player's own height is saved");
+    let mut again = body.clone();
+    reloaded.sync_body_profile(LOCAL_PLAYER, &mut again);
+    let _ = reloaded.hold_to_caps(LOCAL_PLAYER, &mut again);
+    assert!(reloaded.player_strength_kg(LOCAL_PLAYER, again.size) <= 100.0);
+    // Back west, free again.
+    body.feet[0] -= plateau_engine::WIDTH as f64;
+    assert!(world.hold_to_caps(LOCAL_PLAYER, &mut body).is_some());
+    assert_eq!(world.player_strength_kg(LOCAL_PLAYER, body.size), free);
+}
+
+/// A height cap shrinks a character's look and rig with its body (review of 2026-12-03).
+#[test]
+fn a_height_cap_shrinks_the_mesh_and_rig_too() {
+    let bytes = std::fs::read(repo().join(strong_path())).unwrap();
+    let raw = CompiledCharacter::load("strong", &bytes, Limits::default()).unwrap().eval(SEED, &[]).unwrap();
+    let held = CapabilityCaps { max_height: Some(0.9), ..CapabilityCaps::default() }.clamp_spec(&raw);
+    let ratio = held.body.height / raw.body.height;
+    let top = |s: &CharacterSpec| s.body.parts.iter().flat_map(|p| p.mesh.vertices.iter().map(|v| v.pos[1])).fold(0.0f32, f32::max);
+    assert!((top(&held) - ratio * top(&raw)).abs() < 1e-4, "the mesh is as tall as the body");
+    let (a, b) = (raw.body.legs(), held.body.legs());
+    assert!((a[0].hip - b[0].hip).abs() < 1e-4, "the legs keep their proportions: {:?} {:?}", a[0], b[0]);
+    assert!(held.effective_shove() <= raw.effective_shove() * ratio + 1e-5);
+    assert!(held.validate().is_ok(), "{:?}", held.validate());
+}
+
+/// The strong person's shove (an ability, phase L) moves a loose log through the one move; a person
+/// without the ability cannot, and undo puts it back.
+#[test]
+fn a_strong_person_shoves_a_log_a_plain_one_cannot() {
+    let mut world = open_garden();
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], SIZES[1].1).unwrap();
+    let act = |world: &mut World, body: &mut Body, a: Action| world.apply_settled(Actor { id: LOCAL_PLAYER, body }, a);
+    let placed = act(
+        &mut world,
+        &mut body,
+        Action::Place { module: "elements/modules/log.wasm".into(), pos: [32.0, 0.0, 42.6], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(3), params: Vec::new() },
+    );
+    let log = match placed {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("place log failed: {other:?}"),
+    };
+    let was = world.find(log).unwrap().pos;
+    let plain = act(&mut world, &mut body, Action::Shove { id: log, way: [1.0, 0.0] });
+    assert!(matches!(plain, Outcome::Denied(ref why) if why.contains("cannot shove")), "{plain:?}");
+    assert!(act(&mut world, &mut body, Action::Become { module: strong_path().into(), params: Vec::new(), seed: None }).is_done());
+    let shoved = act(&mut world, &mut body, Action::Shove { id: log, way: [1.0, 0.0] });
+    assert!(shoved.is_done(), "{shoved:?}");
+    let now = world.find(log).unwrap().pos;
+    assert!(now[0] - was[0] > 0.2 && (now[2] - was[2]).abs() < 0.05, "shoved east: {was:?} -> {now:?}");
+    assert!(laws::world_graph(&mut world).unwrap().is_ok());
+    assert!(act(&mut world, &mut body, Action::Undo).is_done());
+    assert_eq!(world.find(log).unwrap().pos, was, "undo puts it back");
+}
+
+/// A character's sheet (`plateau_engine::look`) draws each carried character in every cell: the
+/// figure covers some of each, and the sky the rest.
+#[test]
+fn every_carried_character_is_drawn_on_its_sheet() {
+    for rel in [nimble_path(), strong_path(), "made/characters/badger/character.wasm"] {
+        let bytes = std::fs::read(repo().join(rel)).expect(rel);
+        let spec = CompiledCharacter::load(rel, &bytes, Limits::default()).unwrap().eval(SEED, &[]).unwrap();
+        let cell = 64;
+        let (pixels, w, h) = plateau_engine::look::sheet(&spec.body, cell);
+        assert_eq!((w, h), (cell * plateau_engine::look::frames().len(), cell * plateau_engine::look::VIEWS.len()));
+        for row in 0..plateau_engine::look::VIEWS.len() {
+            for col in 0..plateau_engine::look::frames().len() {
+                let sky = [186u8, 204, 222];
+                let ground = [128u8, 140, 112];
+                let figure = (1..cell)
+                    .flat_map(|y| (1..cell).map(move |x| (x, y)))
+                    .filter(|&(x, y)| {
+                        let p = pixels[(row * cell + y) * w + col * cell + x];
+                        p != sky && p != ground && p != [90, 96, 104]
+                    })
+                    .count();
+                assert!(figure > 20, "{rel}: cell ({row}, {col}) shows no figure ({figure} pixels)");
+            }
+        }
+    }
+}
+
+/// A made character in water goes at its own swimming pace (review of 2026-12-03: `swim` was read
+/// and capped but never used): the nimble tiny, held up on the garden's pond, swims slower than it
+/// walks.
+#[test]
+fn a_character_swims_at_its_swimming_pace() {
+    let mut world = open_garden();
+    let mut body = Body::standing(&mut world.combined(), [24.37, 5.0, 36.82], SIZES[0].1).unwrap();
+    assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Become { module: nimble_path().into(), params: Vec::new(), seed: None }).is_done());
+    for _ in 0..10 {
+        body.step(&mut world.combined(), Intent::default(), 1.0 / 60.0).unwrap();
+    }
+    assert_eq!(body.on, Some(plateau_engine::Material::Water), "the tiny is held up on the pond at {:?}", body.feet);
+    assert!(body.swimming(&mut world.combined()).unwrap());
+    for _ in 0..30 {
+        body.step(&mut world.combined(), Intent { forward: 1.0, run: true, ..Default::default() }, 1.0 / 60.0).unwrap();
+    }
+    let pace = body.velocity[0].hypot(body.velocity[2]);
+    assert!((pace - body.swim_speed()).abs() < 0.1 * body.swim_speed(), "swims at {pace}, its pace {}", body.swim_speed());
+    assert!(pace < body.walk_speed(), "slower than it walks");
+}
+
+/// A shoved log slides over the lawn as it is, bumps and all, whichever way it lies and is
+/// shoved: it rises over the ground as it goes and settles back onto it (from a session played by
+/// hand on 2026-12-03, where a log on the garden's lawn was often "stuck where it is", held by the
+/// few millimetres the lawn rose ahead of it).
+#[test]
+fn a_shoved_log_slides_over_the_bumps_of_the_lawn() {
+    let mut world = open_garden();
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], SIZES[1].1).unwrap();
+    let act = |world: &mut World, body: &mut Body, a: Action| world.apply_settled(Actor { id: LOCAL_PLAYER, body }, a);
+    assert!(act(&mut world, &mut body, Action::Become { module: strong_path().into(), params: Vec::new(), seed: None }).is_done());
+    let mut stuck = Vec::new();
+    for (k, &(x, z)) in [(32.0f32, 42.6f32), (36.0, 50.0), (30.0, 46.0)].iter().enumerate() {
+        for yaw in [0.0f32, 0.8, 1.57] {
+            let placed = act(
+                &mut world,
+                &mut body,
+                Action::Place { module: "elements/modules/log.wasm".into(), pos: [x, 0.0, z], yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(3 + k as u64), params: Vec::new() },
+            );
+            let Outcome::Done(s) = placed else { panic!("{placed:?}") };
+            let id = s.added[0];
+            for d in 0..8 {
+                let a = d as f32 * std::f32::consts::FRAC_PI_4;
+                let at = world.find(id).unwrap().pos;
+                body.feet = [at[0] as f64 - 1.2 * a.sin() as f64, at[1] as f64, at[2] as f64 - 1.2 * a.cos() as f64];
+                let out = act(&mut world, &mut body, Action::Shove { id, way: [a.sin(), a.cos()] });
+                match out {
+                    Outcome::Done(_) => {
+                        let (into, of) = world.depth_in_solids(plateau_engine::live::Mover::Element(id)).unwrap();
+                        assert!(into <= 0.02 * 2.0, "shoved {into} m into {of:?}");
+                    }
+                    other => stuck.push(format!("({x}, {z}) lying {yaw}, shoved {d}/8 round: {other:?}")),
+                }
+            }
+            assert!(laws::world_graph(&mut world).unwrap().is_ok());
+            act(&mut world, &mut body, Action::Remove { id });
+        }
+    }
+    assert!(stuck.is_empty(), "{} of 72 shoves stuck:\n{}", stuck.len(), stuck.join("\n"));
 }

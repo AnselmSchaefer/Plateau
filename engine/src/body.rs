@@ -86,10 +86,15 @@ pub struct Change {
 }
 
 /// Sitting: where (the seat's top), and where the body stood before, to stand up again.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Seat {
     pub at: [f64; 3],
     pub stood: [f64; 3],
+    /// An element's seat (its id, and which of its seats; phase M), whose sitter the world keeps
+    /// (`seated_in`): only `Leave` gets up from it. `None`: the ground, a rock, a ledge.
+    pub element: Option<(u32, u32)>,
+    /// Which way a seat makes the one in it face (a body's yaw), if it says.
+    pub facing: Option<f32>,
 }
 
 /// Physical profile supplied by an active player-made character (`WORLD_PLAN.md`, phase L).
@@ -152,27 +157,6 @@ impl BodyProfile {
             climb: spec.effective_climb(),
             shove: spec.effective_shove(),
         }
-    }
-
-    fn scale_by(&mut self, factor: f32) {
-        let f3 = factor * factor * factor;
-        match &mut self.shape {
-            BodyShape::Capsule(r) => *r *= factor,
-            BodyShape::Balls(balls) => {
-                for b in balls {
-                    b.center = b.center.map(|c| c * factor);
-                    b.radius *= factor;
-                }
-            }
-        }
-        self.radius *= factor;
-        self.mass_kg *= f3;
-        self.walk *= factor;
-        self.run *= factor;
-        self.swim *= factor;
-        self.jump *= factor;
-        self.strength_kg *= f3;
-        self.reach *= factor;
     }
 }
 
@@ -347,6 +331,20 @@ impl Body {
         }
     }
 
+    /// Whether it swims: held up on water, or with water above its middle.
+    pub fn swimming(&self, area: &mut dyn Region) -> Result<bool> {
+        if self.on == Some(Material::Water) {
+            return Ok(true);
+        }
+        if self.seat.is_some() {
+            return Ok(false);
+        }
+        let mut out = Vec::new();
+        let middle = [self.feet[0] as f32, self.feet[1] as f32 + 0.55 * self.size, self.feet[2] as f32];
+        chunk::sample(area, &[middle], self.size, &mut out)?;
+        Ok(out.first().is_some_and(|a| a.material == Material::Water && a.distance < 0.0))
+    }
+
     /// Whether water holds it up.
     pub fn floats(&self) -> bool {
         self.size < FLOATS_BELOW
@@ -369,8 +367,15 @@ impl Body {
         [-math::sin(self.yaw), -math::cos(self.yaw)]
     }
 
-    /// Starts growing or shrinking to `size`, over `CHANGE_SECONDS`.
+    /// Starts growing or shrinking to `size`, over `CHANGE_SECONDS`. A body that is a made
+    /// character (`profile`) keeps the character's height: it changes size by becoming another
+    /// (`World::apply`'s `Become`), which the world checks, caps and logs; it is `blocked` here.
     pub fn grow_to(&mut self, size: f32) {
+        if self.profile.is_some() {
+            self.change = None;
+            self.blocked = true;
+            return;
+        }
         let to = size.clamp(SMALLEST, LARGEST);
         self.blocked = false;
         self.change = (to != self.size).then_some(Change { from: self.size, to, done: 0.0 });
@@ -379,7 +384,8 @@ impl Body {
     /// The body moved on by `dt` seconds, as the player asks.
     pub fn step(&mut self, area: &mut dyn Region, intent: Intent, dt: f32) -> Result<()> {
         if let Some(seat) = self.seat {
-            if intent.forward == 0.0 && intent.right == 0.0 && !intent.jump {
+            // An element's seat is got up from by `Leave`, which the world keeps.
+            if seat.element.is_some() || (intent.forward == 0.0 && intent.right == 0.0 && !intent.jump) {
                 self.change = None;
                 return Ok(());
             }
@@ -394,7 +400,15 @@ impl Body {
         if len > 1.0 {
             wish = wish.map(|w| w / len);
         }
-        let pace = if intent.run { self.run_speed() } else { self.walk_speed() };
+        // A made character in water deep enough to swim (or held up on it) goes at its own swimming
+        // pace, walking or running alike. A body with no character goes as it always has.
+        let pace = if self.profile.is_some() && self.swimming(area)? {
+            self.swim_speed()
+        } else if intent.run {
+            self.run_speed()
+        } else {
+            self.walk_speed()
+        };
         let wish = wish.map(|w| w * pace);
         if self.on.is_some() {
             (self.velocity[0], self.velocity[2]) = (wish[0], wish[1]);
@@ -755,16 +769,9 @@ impl Body {
         let t = change.done * change.done * (3.0 - 2.0 * change.done);
         let before = self.size;
         let next = if change.done >= 1.0 { change.to } else { change.from * math::pow(change.to / change.from, t) };
-        let prev_profile = self.profile.clone();
         self.size = next;
-        if let Some(p) = &mut self.profile
-            && before > 0.0
-        {
-            p.scale_by(next / before);
-        }
         if self.size > before && !self.room(area)? {
             self.size = before;
-            self.profile = prev_profile;
             self.change = None;
             self.blocked = true;
             return Ok(());
@@ -802,7 +809,7 @@ impl Body {
         let far = |at: &[f64; 3]| (at[0] - x).powi(2) + (at[2] - z).powi(2);
         let best = seats.iter().zip(&clear).filter(|(_, c)| matches!(c, Hit::Miss)).map(|(s, _)| *s).min_by(|a, b| far(&a.0).total_cmp(&far(&b.0)));
         let Some((at, m)) = best else { return Ok(false) };
-        self.seat = Some(Seat { at, stood: self.feet });
+        self.seat = Some(Seat { at, stood: self.feet, ..Seat::default() });
         self.velocity = [0.0; 3];
         self.on = Some(m);
         self.change = None;

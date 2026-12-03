@@ -745,6 +745,7 @@ impl World {
         self.clock_owed = (self.clock_owed + dt.max(0.0)).min(TICKS_PER_FRAME as f32 * tick);
         let mut effects = Vec::new();
         let mut asked: BTreeMap<(u32, u32), Instance> = BTreeMap::new();
+        let mut solidify: BTreeSet<(u32, u32)> = BTreeSet::new();
         let mut ps = *ps;
         for _ in 0..TICKS_PER_FRAME {
             if self.clock_owed + 1e-6 < tick {
@@ -759,9 +760,18 @@ impl World {
                 for (k, inst) in a.asked.drain(..) {
                     asked.insert(k, inst);
                 }
+                for k in a.passable.drain(..) {
+                    solidify.remove(&k);
+                    self.unsolid.remove(&k);
+                }
+                solidify.extend(a.solidify.drain(..));
                 effects.push(a);
             }
         }
+        // What was refused becoming solid is asked again, as long as it waits (the door shut while
+        // the player stood in its doorway is solid once they step out).
+        solidify.extend(self.unsolid.keys().copied());
+        self.solidify_asked(actor.body, solidify);
         self.ask_moves(actor, asked);
         effects
     }
@@ -779,13 +789,57 @@ impl World {
         }
         effects.extend(self.runtime.interact(&ps, hit_owner, hit_id, &mut self.scene));
         let mut asked = BTreeMap::new();
+        let mut solidify = BTreeSet::new();
         for a in &mut effects {
             for (k, inst) in a.asked.drain(..) {
                 asked.insert(k, inst);
             }
+            for k in a.passable.drain(..) {
+                solidify.remove(&k);
+                self.unsolid.remove(&k);
+            }
+            solidify.extend(a.solidify.drain(..));
         }
+        self.solidify_asked(actor.body, solidify);
         self.ask_moves(actor, asked);
         effects
+    }
+
+    /// What scripts asked to become solid again (`Applied::solidify`): made so where it is clear of
+    /// everything solid (past `MOVE_TOLERANCE` of its size) and of the player's body; else it stays
+    /// passable and waits (`World::tick` asks again once it or the body moved), until it is made so
+    /// or the script makes it passable.
+    pub fn solidify_asked(&mut self, body: &Body, keys: BTreeSet<(u32, u32)>) {
+        for key in keys {
+            let Some(live) = self.scene.dynamic.get(&key) else {
+                self.unsolid.remove(&key);
+                continue;
+            };
+            let at = live.instance;
+            // Asked again only once it or the body moved.
+            if self.unsolid.get(&key) == Some(&(at, body.feet)) {
+                continue;
+            }
+            let what = Mover::Object { owner: key.0, id: key.1 };
+            // Its points as its mesh now is (it may be another mesh than when it was last solid).
+            if let Some(o) = self.objects.get_mut(&key) {
+                o.points = None;
+            }
+            let span = self.span_of(what);
+            let into = self.depth_in_solids(what).map_or(0.0, |(d, _)| d);
+            let (pts, _) = self.points_of(what).unwrap_or_default();
+            let pose = Pose::of_instance(&at);
+            let world: Vec<[f32; 3]> = pts.iter().map(|&p| pose.to_world(p)).collect();
+            let (balls, r) = InTheWay { feet: body.feet, size: body.size }.balls();
+            let on_body = world.iter().any(|p| balls.iter().any(|c| dist(*p, *c) < r));
+            if into <= MOVE_TOLERANCE * span && !on_body {
+                self.scene.make_solid(key);
+                self.unsolid.remove(&key);
+                self.dirty = true;
+            } else {
+                self.unsolid.insert(key, (at, body.feet));
+            }
+        }
     }
 
     /// What scripts asked of solids: shown where within their band, else asked of the world.

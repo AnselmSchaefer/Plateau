@@ -11,6 +11,11 @@ use crate::math;
 use crate::physics::{BuoyancyState, Tool, WorldMode, step_floating_move};
 use crate::rules::Action as Rule;
 
+/// How hard the ground holds back what is shoved across it (a sliding friction coefficient).
+pub const SHOVE_FRICTION: f32 = 0.6;
+/// The steepest slope (rise over run) what is shoved slides up, over bumps in the ground.
+pub const SHOVE_CLIMB: f32 = 0.3;
+
 /// Whether `rot` lies its element on its side (its own up within 60° of level).
 pub fn is_rot_horizontal(rot: [f32; 4]) -> bool {
     quat_rotate(rot, [0.0, 1.0, 0.0])[1].abs() < 0.5
@@ -212,6 +217,111 @@ impl World {
         self.dirty = true;
         let moved = self.move_solid(super::Mover::Element(id), super::Pose::of_transform(new_tf), Some((actor.id, &mut *body)), true);
         Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), moved: moved.into_iter().collect(), ..Summary::default() })
+    }
+
+    /// Shoves the loose element `id` along `way` (across the ground), as a character with a shove
+    /// ability does (phase L): it is given the ability's speed, less as it weighs more than the
+    /// character carries, and slides until friction stops it (`v² / 2μg`), through the one move
+    /// (phase P) so it stops at what it meets and carries what rests on it. Then it rests on what it
+    /// now touches, or falls if it was shoved off an edge.
+    pub(super) fn shove(&mut self, actor: &mut Actor<'_>, id: u32, way: [f32; 2]) -> Outcome {
+        let speed = actor.body.shove_impulse();
+        if speed <= 0.0 {
+            return Outcome::Denied("you cannot shove: a character with a shove ability can".into());
+        }
+        let Some(pl) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to shove (X)".into()) };
+        let name = self.element_name(id);
+        match self.footing(id) {
+            Some(super::relations::Footing::Loose) => {}
+            Some(super::relations::Footing::Rooted) => return Outcome::Denied(format!("{name} is rooted: it does not budge")),
+            Some(super::relations::Footing::Ground) => return Outcome::Denied(format!("{name} is ground: sculpt it with B")),
+            Some(super::relations::Footing::Floating) => return Outcome::Denied(format!("{name} is afloat: paddle it")),
+            Some(super::relations::Footing::Held) | None => return Outcome::Denied(format!("{name} cannot be shoved")),
+        }
+        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id) }) {
+            return Outcome::Denied(denial.reason);
+        }
+        let Some(phys) = self.physics_of(id) else { return Outcome::Denied(format!("{name} cannot be shoved")) };
+        let len = (way[0] * way[0] + way[1] * way[1]).sqrt();
+        if !way.iter().all(|c| c.is_finite()) || len <= 1e-6 {
+            return Outcome::Denied("shove which way?".into());
+        }
+        let dir = [way[0] / len, way[1] / len];
+        let feet = actor.body.feet.map(|c| c as f32);
+        let away = ((pl.pos[0] - feet[0]).powi(2) + (pl.pos[2] - feet[2]).powi(2)).sqrt() - 0.5 * phys.world_span;
+        if away > actor.body.reach_distance() {
+            return Outcome::Denied(format!("{name} is out of reach to shove"));
+        }
+        let strength = self.player_strength_kg(actor.id, actor.body.size).max(1e-6);
+        let mass = phys.world_mass_kg.max(1e-6);
+        if mass > 2.0 * strength {
+            return Outcome::Denied(format!("{name} ({}) is too heavy to shove", format_mass(mass)));
+        }
+        let v = speed * (strength / mass).min(1.0);
+        let far = v * v / (2.0 * SHOVE_FRICTION * crate::body::GRAVITY);
+        if far < 0.01 * phys.world_span {
+            return Outcome::Unchanged(format!("{name} barely moves"));
+        }
+        let before = pl.transform();
+        let (moved, blocked) = self.slide(id, dir, far, None);
+        if moved.is_empty() {
+            return Outcome::Denied(match blocked {
+                Some(n) => format!("{name} won't budge: it is up against {n}"),
+                None => format!("{name} is stuck where it is"),
+            });
+        }
+        let after = self.find(id).map_or(before, |p| p.transform());
+        self.settle_relations(id);
+        self.pending.mend.insert(id);
+        self.pending.unsteady.insert(id);
+        self.history.push(WorldAction::RelocateElement { id, before, after });
+        let went = ((after.pos[0] - before.pos[0]).powi(2) + (after.pos[2] - before.pos[2]).powi(2)).sqrt();
+        let mut summary = self.said(format!("shoved {name} {went:.2} m"));
+        summary.moved = moved;
+        Outcome::Done(summary)
+    }
+
+    /// Slides the element `id` `far` metres along `dir` (across the ground) over what is under it:
+    /// each short step forward rises as it goes (as far as a slope it can be pushed up,
+    /// `SHOVE_CLIMB`), then settles down onto what is under it, so the bumps of a lawn do not hold
+    /// it; what is steeper than that, or a wall, stops it. Through the one move, carrying `rider` if
+    /// it is aboard (a sitter, a worker at its handle). What moved, and what stopped it at once.
+    pub(super) fn slide(&mut self, id: u32, dir: [f32; 2], far: f32, mut rider: Option<(&str, &mut crate::body::Body)>) -> (Vec<super::Moved>, Option<crate::graph::Node>) {
+        let mut moved = Vec::new();
+        let mut blocked = None;
+        let mut left = far;
+        let span = self.physics_of(id).map_or(1.0, |p| p.world_span).max(1e-3);
+        // A move goes at most the solid's own size: the rest is asked again.
+        for _ in 0..48 {
+            let Some(at) = self.pose_of(super::Mover::Element(id)) else { break };
+            let step = left.min(0.2 * span);
+            let rise = SHOVE_CLIMB * step;
+            let to = super::Pose { pos: [at.pos[0] + dir[0] * step, at.pos[1] + rise, at.pos[2] + dir[1] * step], ..at };
+            let aboard = rider.is_some();
+            match self.move_solid(super::Mover::Element(id), to, rider.as_mut().map(|(w, b)| (*w, &mut **b)), aboard) {
+                Ok(m) => {
+                    let went = ((m.to[0] - m.from[0]).powi(2) + (m.to[2] - m.from[2]).powi(2)).sqrt();
+                    let stopped = m.met.is_some();
+                    moved.push(m);
+                    // Down onto what is under it now.
+                    if let Some(now) = self.pose_of(super::Mover::Element(id)) {
+                        let down = super::Pose { pos: [now.pos[0], now.pos[1] - 1.5 * rise - 0.01 * span, now.pos[2]], ..now };
+                        if let Ok(m) = self.move_solid(super::Mover::Element(id), down, rider.as_mut().map(|(w, b)| (*w, &mut **b)), aboard) {
+                            moved.push(m);
+                        }
+                    }
+                    left -= went;
+                    if stopped || went < 1e-6 || left <= 1e-6 {
+                        break;
+                    }
+                }
+                Err(met) => {
+                    blocked = met;
+                    break;
+                }
+            }
+        }
+        (moved, blocked)
     }
 
     /// Whether the player may use (`F`) what is at `at`.

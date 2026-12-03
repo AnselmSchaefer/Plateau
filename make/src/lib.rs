@@ -1086,7 +1086,7 @@ pub fn make_with_neighbors(
     let mut pictures_for: Option<PathBuf> = sketch_info.as_ref().map(|_| dir.to_path_buf());
     loop {
         say(&format!("round {}: asking Claude ({asked})", made.rounds.len() + 1));
-        let reply = match writer.write(&prompt, pictures_for.as_deref()) {
+        let reply = match writer.write(&prompt, pictures_for.take().as_deref()) {
             Ok(reply) => reply,
             Err(e) if made.kept.is_some() => {
                 // A version that kept every law is never lost (CONCEPT.md): keep it if a later
@@ -1415,9 +1415,10 @@ pub fn make_character(
          Answer with the whole of `character.rs` in one ```rust block."
     );
     let mut asked = "write";
+    let mut pictures_for: Option<PathBuf> = None;
     loop {
         say(&format!("round {}: asking Claude ({asked})", made.rounds.len() + 1));
-        let reply = match writer.write(&prompt, None) {
+        let reply = match writer.write(&prompt, pictures_for.as_deref()) {
             Ok(reply) => reply,
             Err(e) if made.kept.is_some() => {
                 say(&format!("round {}: stopped ({e}); keeping the last valid version", made.rounds.len() + 1));
@@ -1451,7 +1452,34 @@ pub fn make_character(
                             std::fs::write(dir.join("character.rs"), &source).map_err(|e| e.to_string())?;
                             std::fs::write(dir.join("character.wasm"), &module).map_err(|e| e.to_string())?;
                             made.kept = Some(source);
-                            ("keeps every character law".into(), None)
+                            let pics = dir.join("pictures");
+                            let sheet = character_sheet(&module, &pics.join("look.png"), 220);
+                            if sheet.is_ok() {
+                                std::fs::copy(pics.join("look.png"), dir.join("look.png")).ok();
+                            }
+                            match sheet {
+                                // Shown once, to make it better (as an area is shown its pictures).
+                                Ok(caption) if !made.looked => {
+                                    made.looked = true;
+                                    pictures_for = Some(pics.clone());
+                                    (
+                                        "keeps every character law".into(),
+                                        Some((
+                                            "look",
+                                            format!(
+                                                "It builds and keeps every law. This is its sheet, as the engine poses it and the game draws it: \
+                                                 `{}` (read it with your Read tool). {caption}\n\n\
+                                                 Look at it as a player would: are its proportions right, does it read as what was asked from \
+                                                 every side, has it a face (or the markings of its kind), do the joints overlap so no gap opens \
+                                                 as they turn, do its feet stand on the ground and stay flat while planted, does it sit well? \
+                                                 Make it better. Answer with the whole of `character.rs` again in one ```rust block.",
+                                                pics.join("look.png").display()
+                                            ),
+                                        )),
+                                    )
+                                }
+                                _ => ("keeps every character law".into(), None),
+                            }
                         } else {
                             let names: Vec<_> = judged.broken.iter().map(|b| b.0.clone()).collect();
                             let list: String = judged.broken.iter().map(|(law, why)| format!("- **{law}**: {why}\n")).collect();
@@ -1479,6 +1507,20 @@ pub fn make_character(
     }
     made.seconds = started.elapsed().as_secs_f64();
     Ok(made)
+}
+
+/// A character's sheet (`plateau_engine::look::sheet`): it standing, walking, running, jumping and
+/// sitting, from three sides, as `play` draws it, written to `out` as a PNG; what it shows, in words.
+pub fn character_sheet(module: &[u8], out: &Path, cell: usize) -> Result<String, String> {
+    let e = |e: plateau_engine::Error| format!("{e:#}");
+    let compiled = plateau_engine::character::CompiledCharacter::load("character", module, Limits::default()).map_err(e)?;
+    let spec = compiled.eval(SEED, &[]).map_err(e)?;
+    let (pixels, w, h) = plateau_engine::look::sheet(&spec.body, cell);
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    write_png(out, &pixels, w, h)?;
+    Ok(format!("{} ({:.2} m tall): {}", spec.body.name, spec.body.height, plateau_engine::look::sheet_caption()))
 }
 
 /// The making in words, for `dir/log.md`.

@@ -86,13 +86,15 @@ pub enum Joint {
     Hip(u32),
     Knee(u32),
     Tail,
+    /// Where a foot turns on its leg (below `Knee(i)`): kept flat on the ground while planted.
+    Ankle(u32),
 }
 
 impl Joint {
     /// The limb index of a `Shoulder`/`Elbow`/`Hip`/`Knee` joint, if it is one.
     pub fn limb_index(&self) -> Option<u32> {
         match self {
-            Joint::Shoulder(i) | Joint::Elbow(i) | Joint::Hip(i) | Joint::Knee(i) => Some(*i),
+            Joint::Shoulder(i) | Joint::Elbow(i) | Joint::Hip(i) | Joint::Knee(i) | Joint::Ankle(i) => Some(*i),
             _ => None,
         }
     }
@@ -105,6 +107,7 @@ impl Joint {
             Joint::Neck | Joint::Shoulder(_) => Some(Joint::Chest),
             Joint::Elbow(i) => Some(Joint::Shoulder(*i)),
             Joint::Knee(i) => Some(Joint::Hip(*i)),
+            Joint::Ankle(i) => Some(Joint::Knee(*i)),
         }
     }
 }
@@ -171,7 +174,7 @@ impl BodySpec {
         (0..(last + 1).max(2))
             .filter_map(|i| {
                 let j = if hips.contains(&i) { i } else { first };
-                Some(Leg::from_pivots(pivot(Joint::Hip(j))?, pivot(Joint::Knee(j)), self.height))
+                Some(Leg::from_pivots_with_ankle(pivot(Joint::Hip(j))?, pivot(Joint::Knee(j)), pivot(Joint::Ankle(j)), self.height))
             })
             .collect()
     }
@@ -472,6 +475,18 @@ impl CapabilityCaps {
             out.capabilities.jump *= ratio;
             out.capabilities.reach *= ratio;
             out.capabilities.strength *= ratio * ratio * ratio;
+            // Its look and rig shrink with it, so it is drawn and walks at the height it is held to.
+            for p in &mut out.body.parts {
+                p.pivot = p.pivot.map(|c| c * ratio);
+                for v in &mut p.mesh.vertices {
+                    v.pos = v.pos.map(|c| c * ratio);
+                }
+            }
+            for a in &mut out.abilities {
+                if let AbilityVerb::Shove(v) = &mut a.verb {
+                    *v *= ratio;
+                }
+            }
         }
         if let Some(ms) = self.max_speed {
             out.capabilities.walk = out.capabilities.walk.min(ms);
@@ -815,6 +830,7 @@ impl CompiledCharacter {
                     5 => Joint::Hip(d.u32(base + 4)?),
                     6 => Joint::Knee(d.u32(base + 4)?),
                     7 => Joint::Tail,
+                    8 => Joint::Ankle(d.u32(base + 4)?),
                     tag => bail!("unknown character mesh joint variant {tag}"),
                 };
                 let pivot = [d.f32(base + 8)?, d.f32(base + 12)?, d.f32(base + 16)?];

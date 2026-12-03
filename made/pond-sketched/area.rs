@@ -6,7 +6,6 @@
 //!   crack under a mossy arch leads into a grotto with a still pool.
 //! - **A person** follows the path to the beach, wades among the reeds, and shelters in the hollow
 //!   willow.
-//! - **A giant** wades the pond and steps up into the heron's nest.
 
 use plateau_sdk::*;
 
@@ -193,7 +192,6 @@ impl Area for Pond {
             name: "The heron's pond".into(),
             places: vec![
                 Place::new("the grotto in the mossy rock", Size::Tiny, ROOM),
-                Place::new("the heron's nest", Size::Giant, point(NEST.x, self.nest_ground + NEST_H, NEST.z)),
                 Place::new("the hollow willow", Size::Person, point(WILLOW.x, self.willow_ground, WILLOW.z)),
             ],
             borders: Borders::of_ground(|x, z| self.lie(x, z).height),

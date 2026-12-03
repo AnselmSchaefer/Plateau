@@ -1,0 +1,282 @@
+//! Phase M (`WORLD_PLAN.md`): seats, controls, and what a character can work. A bench is sat on; a
+//! rowboat with two seats is rowed by working its oars, carrying who sits in it, and rocks its
+//! passenger out when rowed hard while turning hard (a person is thrown, a strong grip holds); a
+//! handcart is pushed by its handle; a tiny is refused a person's seat and told why; a character
+//! made larger stands up; and all of it is logged and replays bit for bit.
+
+use std::path::PathBuf;
+
+use plateau_engine::body::Body;
+use plateau_engine::edit::{SavedTile, WorldSave};
+use plateau_engine::graph::{Kind, Node, Relation};
+use plateau_engine::live::{Action, ActionLog, Actor, Outcome, World, replay};
+use plateau_engine::modules::ModuleCheck;
+use plateau_engine::rules::LOCAL_PLAYER;
+use plateau_engine::{Inputs, Limits, SIZES, laws};
+
+const PERSON: f32 = 1.7;
+const STRONG: &str = "characters/modules/strong-person.wasm";
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn garden() -> WorldSave {
+    let mut save = WorldSave::new("The walled garden", 7, Vec::new());
+    save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
+    save
+}
+
+fn open(save: WorldSave) -> World {
+    World::open(save, None, &repo(), Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0
+}
+
+fn act(world: &mut World, who: &str, body: &mut Body, a: Action) -> Outcome {
+    world.apply_settled(Actor { id: who, body }, a)
+}
+
+fn place(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32) -> u32 {
+    let placed = act(world, LOCAL_PLAYER, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() });
+    match placed {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("place {module}: {other:?}"),
+    }
+}
+
+fn denied(o: Outcome) -> String {
+    match o {
+        Outcome::Denied(why) => why,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn laws_hold(world: &mut World) {
+    if let Err(e) = laws::world_graph(world).unwrap() {
+        panic!("{e}");
+    }
+}
+
+fn work(world: &mut World, who: &str, body: &mut Body, id: u32, axes: [f32; 2]) -> Outcome {
+    act(world, who, body, Action::Work { id, control: 0, inputs: Inputs { control: 0, axes: axes.to_vec(), buttons: 0 }, dt: 1.0 / 30.0 })
+}
+
+#[test]
+fn a_bench_is_sat_on_and_a_tiny_is_told_why_it_cannot() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], PERSON).unwrap();
+    let bench = place(&mut world, &mut body, "elements/modules/bench.wasm", [32.0, 0.0, 42.6], 0.0);
+    let offered = world.runtime.affordances_of(bench).unwrap();
+    assert_eq!(offered.seats.len(), 2, "{offered:?}");
+
+    // Out of reach first.
+    body.feet = [32.0, body.feet[1], 47.0];
+    assert!(denied(act(&mut world, LOCAL_PLAYER, &mut body, Action::Sit { id: bench, seat: 0 })).contains("out of reach"));
+    // Beside it, a person sits.
+    let seat = world.seat_place(bench, 0).unwrap();
+    body.feet = [seat.at[0] as f64, body.feet[1], seat.at[2] as f64 - 0.5];
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Sit { id: bench, seat: 0 }).is_done());
+    assert_eq!(world.seat_of(LOCAL_PLAYER), Some((bench, 0)));
+    assert!(body.seat.is_some_and(|s| s.element == Some((bench, 0))));
+    assert!((body.feet[1] as f32 - seat.at[1]).abs() < 1e-4, "on the seat's top");
+    assert!(world.graph.contains(&Relation::seated_in(LOCAL_PLAYER, bench, 0)));
+    laws_hold(&mut world);
+    assert!(laws::seated_fits(&world, LOCAL_PLAYER, &body).is_ok());
+
+    // Its other end is free; this one is taken.
+    let mut tiny = Body::standing(&mut world.combined(), [seat.at[0] as f64 + 0.76, 5.0, seat.at[2] as f64 - 0.1], SIZES[0].1).unwrap();
+    let taken = denied(act(&mut world, "tiny", &mut tiny, Action::Sit { id: bench, seat: 0 }));
+    assert!(taken.contains("taken"), "{taken}");
+    // A tiny is told why the other end is not for them.
+    let why = denied(act(&mut world, "tiny", &mut tiny, Action::Sit { id: bench, seat: 1 }));
+    assert!(why.contains("too small") && why.contains("1.00 m") && why.contains("1.7 cm"), "{why}");
+
+    // Up again: standing beside it, on the ground.
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+    assert!(body.seat.is_none() && world.seat_of(LOCAL_PLAYER).is_none());
+    assert!(laws::body_clear(&mut world.combined(), &body).unwrap().is_ok());
+    assert!(matches!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave), Outcome::Unchanged(_)));
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_rowboat_is_rowed_by_working_its_oars_carrying_who_sits_in_it() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, -0.3, 36.0], -std::f32::consts::FRAC_PI_2);
+    assert!(world.floating.contains_key(&boat), "the boat floats");
+    let offered = world.runtime.affordances_of(boat).unwrap().clone();
+    assert_eq!((offered.seats.len(), offered.controls.len()), (2, 1));
+    assert_eq!(offered.controls[0].axes, vec!["row".to_string(), "steer".to_string()]);
+
+    // Not from the bank: the oars are worked from the rower's thwart.
+    let rower = world.seat_place(boat, 0).unwrap();
+    body.feet = [rower.at[0] as f64, rower.at[1] as f64 + 0.2, rower.at[2] as f64 + 0.6];
+    let why = denied(work(&mut world, LOCAL_PLAYER, &mut body, boat, [1.0, 0.0]));
+    assert!(why.contains("sit in") && why.contains("rower's thwart"), "{why}");
+
+    // A passenger in the stern, the rower amidships.
+    let stern = world.seat_place(boat, 1).unwrap();
+    let mut guest = Body::standing(&mut world.combined(), [stern.at[0] as f64, stern.at[1] as f64 + 0.3, stern.at[2] as f64], PERSON).unwrap();
+    assert!(act(&mut world, "guest", &mut guest, Action::Sit { id: boat, seat: 1 }).is_done());
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Sit { id: boat, seat: 0 }).is_done());
+    assert_eq!(body.seat.and_then(|s| s.facing).map(|f| (f - rower.facing).abs() < 1e-5), Some(true), "faces the stern");
+    let from = world.find(boat).unwrap().pos;
+    let mut worked = false;
+    for _ in 0..60 {
+        let o = work(&mut world, LOCAL_PLAYER, &mut body, boat, [1.0, 0.0]);
+        if let Outcome::Done(s) = &o {
+            worked = true;
+            if let Err(e) = laws::moves_keep_clear(&mut world, &s.moved) {
+                panic!("{e}");
+            }
+        } else {
+            panic!("rowing: {o:?}");
+        }
+    }
+    assert!(worked);
+    let to = world.find(boat).unwrap().pos;
+    assert!(to[0] > from[0] + 1.0, "rowed east: {from:?} → {to:?}");
+    // The rower sits where the thwart now is; the passenger is still in the stern.
+    let now = world.seat_place(boat, 0).unwrap();
+    assert!((body.feet[0] as f32 - now.at[0]).abs() < 1e-3 && (body.feet[2] as f32 - now.at[2]).abs() < 1e-3, "{:?} vs {:?}", body.feet, now.at);
+    assert_eq!(world.seat_of("guest"), Some((boat, 1)));
+    assert_eq!(world.worker_of(boat).as_deref(), Some(LOCAL_PLAYER));
+    assert!(world.graph.contains(&Relation::works(LOCAL_PLAYER, boat, 0)));
+    // The guest cannot take the oars while the rower works them.
+    assert!(denied(work(&mut world, "guest", &mut guest, boat, [1.0, 0.0])).contains("sit in"));
+    laws_hold(&mut world);
+
+    // Rowed hard while turning hard, it rocks: a person in the stern is thrown out.
+    let o = work(&mut world, LOCAL_PLAYER, &mut body, boat, [1.0, 1.0]);
+    let said = match o {
+        Outcome::Done(s) => s.said.unwrap_or_default(),
+        other => panic!("{other:?}"),
+    };
+    assert!(said.contains("guest was thrown out"), "{said}");
+    assert_eq!(world.seat_of("guest"), None);
+    laws_hold(&mut world);
+
+    // A strong person, whose grip holds, is not.
+    assert!(act(&mut world, "guest", &mut guest, Action::Become { module: STRONG.into(), params: Vec::new(), seed: None }).is_done());
+    let stern = world.seat_place(boat, 1).unwrap();
+    guest.feet = [stern.at[0] as f64, stern.at[1] as f64 + 0.1, stern.at[2] as f64];
+    assert!(act(&mut world, "guest", &mut guest, Action::Sit { id: boat, seat: 1 }).is_done());
+    assert!(work(&mut world, LOCAL_PLAYER, &mut body, boat, [1.0, 1.0]).is_done());
+    assert_eq!(world.seat_of("guest"), Some((boat, 1)), "a strong grip holds on");
+
+    // Picked up (carried), no one sits in it.
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_handcart_is_pushed_by_its_handle() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 46.0], PERSON).unwrap();
+    // Facing north (its front at -z), on the lawn.
+    let cart = place(&mut world, &mut body, "elements/modules/cart.wasm", [32.0, 0.0, 42.0], 0.0);
+    let handle = world.control_place(cart, 0).unwrap();
+    assert!(handle.offer.seat.is_none());
+    // Too far: told to come closer.
+    let why = denied(work(&mut world, LOCAL_PLAYER, &mut body, cart, [1.0, 0.0]));
+    assert!(why.contains("out of reach"), "{why}");
+    // Behind its handle.
+    let behind = Body::standing(&mut world.combined(), [handle.at[0] as f64, 5.0, handle.at[2] as f64 + 0.35], PERSON).unwrap();
+    body.feet = behind.feet;
+    let from = world.find(cart).unwrap().pos;
+    let feet_from = body.feet;
+    for _ in 0..45 {
+        let o = work(&mut world, LOCAL_PLAYER, &mut body, cart, [1.0, 0.0]);
+        assert!(o.is_done(), "{o:?}");
+    }
+    let to = world.find(cart).unwrap().pos;
+    assert!(from[2] - to[2] > 0.8, "pushed north: {from:?} → {to:?}");
+    assert!(feet_from[2] - body.feet[2] > 0.8, "whoever pushes goes with it: {feet_from:?} → {:?}", body.feet);
+    let (into, of) = world.depth_in_solids(plateau_engine::live::Mover::Element(cart)).unwrap();
+    assert!(into < 0.05, "{into} into {of:?}");
+    assert!(laws::body_clear(&mut world.combined(), &body).unwrap().is_ok());
+    laws_hold(&mut world);
+    // A tiny cannot work a person's handle, and is told why.
+    let mut tiny = Body::standing(&mut world.combined(), [body.feet[0], 5.0, body.feet[2]], SIZES[0].1).unwrap();
+    let why = denied(work(&mut world, "tiny", &mut tiny, cart, [1.0, 0.0]));
+    assert!(why.contains("too small") && why.contains("1.20 m"), "{why}");
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+    assert_eq!(world.worker_of(cart), None);
+}
+
+#[test]
+fn a_character_made_larger_stands_up_and_a_carried_seat_is_left() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], PERSON).unwrap();
+    let bench = place(&mut world, &mut body, "elements/modules/bench.wasm", [32.0, 0.0, 42.6], 0.0);
+    let seat = world.seat_place(bench, 0).unwrap();
+    body.feet = [seat.at[0] as f64, body.feet[1], seat.at[2] as f64 - 0.5];
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Sit { id: bench, seat: 0 }).is_done());
+    // Becoming a strong person 2.3 m tall: too tall for the bench (up to 2.2 m), they stand up.
+    let became = act(&mut world, LOCAL_PLAYER, &mut body, Action::Become { module: STRONG.into(), params: vec![2.3], seed: None });
+    let said = match became {
+        Outcome::Done(s) => s.said.unwrap_or_default(),
+        other => panic!("{other:?}"),
+    };
+    assert!(said.contains("stood up") && said.contains("too tall"), "{said}");
+    assert!(world.seat_of(LOCAL_PLAYER).is_none() && body.seat.is_none());
+    laws_hold(&mut world);
+
+    // Sat in again as yourself, then the bench carried off by a strong one: no one sits in it.
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Unbecome).is_done());
+    body.feet = [seat.at[0] as f64, body.feet[1], seat.at[2] as f64 - 0.5];
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Sit { id: bench, seat: 1 }).is_done());
+    let mut porter = Body::standing(&mut world.combined(), [32.0, 5.0, 41.6], PERSON).unwrap();
+    assert!(act(&mut world, "porter", &mut porter, Action::Become { module: STRONG.into(), params: Vec::new(), seed: None }).is_done());
+    assert!(act(&mut world, "porter", &mut porter, Action::Grab { id: bench }).is_done());
+    assert!(world.seat_of(LOCAL_PLAYER).is_none(), "carried, no one sits in it");
+    assert!(denied(act(&mut world, LOCAL_PLAYER, &mut body, Action::Sit { id: bench, seat: 0 })).contains("carried"));
+    // The sitter's body stands where the seat was, once it acts.
+    world.follow_seat(LOCAL_PLAYER, &mut body);
+    assert!(body.seat.is_none());
+    laws_hold(&mut world);
+}
+
+#[test]
+fn sitting_rowing_and_pushing_replay_bit_for_bit() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("seats-replay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("session.jsonl");
+    let _ = std::fs::remove_file(&log_path);
+    let mut world = open(garden());
+    let start = world.to_save();
+    world.set_log(Some(ActionLog::create(&log_path).unwrap()));
+    let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, -0.3, 36.0], -std::f32::consts::FRAC_PI_2);
+    let rower = world.seat_place(boat, 0).unwrap();
+    body.feet = [rower.at[0] as f64, rower.at[1] as f64 + 0.2, rower.at[2] as f64 + 0.4];
+    assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Sit { id: boat, seat: 0 }).is_done());
+    for k in 0..40 {
+        let steer = if k > 25 { 0.5 } else { 0.0 };
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Work { id: boat, control: 0, inputs: Inputs { control: 0, axes: vec![1.0, steer], buttons: 0 }, dt: 1.0 / 30.0 });
+    }
+    assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Leave).is_done());
+    let cart = place(&mut world, &mut body, "elements/modules/cart.wasm", [32.0, 0.0, 42.0], 0.0);
+    let handle = world.control_place(cart, 0).unwrap();
+    body = Body::standing(&mut world.combined(), [handle.at[0] as f64, 5.0, handle.at[2] as f64 + 0.35], PERSON).unwrap();
+    for _ in 0..20 {
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Work { id: cart, control: 0, inputs: Inputs { control: 0, axes: vec![1.0, 0.3], buttons: 0 }, dt: 1.0 / 30.0 });
+    }
+    world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Leave);
+    let mut expected = world.to_save();
+    expected.seal(&repo()).unwrap();
+    world.set_log(None);
+
+    let mut replayed = open(start);
+    let lines = ActionLog::read(&log_path).unwrap();
+    assert!(lines.iter().any(|l| l.action.name() == "work") && lines.iter().any(|l| l.action.name() == "sit"));
+    replay(&mut replayed, &lines).expect("every logged outcome comes out the same");
+    let mut actual = replayed.to_save();
+    actual.seal(&repo()).unwrap();
+    assert_eq!(actual.to_text(), expected.to_text(), "the same world, bit for bit");
+    // Saved and read back, the graph keeps its seats and controls.
+    assert!(!replayed.graph.relations().any(|r| matches!(r.kind, Kind::SeatedIn | Kind::Works)), "all left");
+    let rec = Relation::seated_in(LOCAL_PLAYER, boat, 1).to_record();
+    assert_eq!(Relation::parse_record(&rec, 1).unwrap(), Relation::seated_in(LOCAL_PLAYER, boat, 1));
+    assert_eq!(Relation::parse_record(&Relation::works("a", cart, 0).to_record(), 1).unwrap().to, Node::Element(cart));
+}

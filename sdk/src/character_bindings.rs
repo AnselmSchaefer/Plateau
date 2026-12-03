@@ -108,6 +108,10 @@ pub unsafe fn _export_body_cabi<T_: Guest>() -> *mut u8 {
                     V8::Tail => {
                         *base.add(0).cast::<u8>() = (7i32) as u8;
                     }
+                    V8::Ankle(e) => {
+                        *base.add(0).cast::<u8>() = (8i32) as u8;
+                        *base.add(4).cast::<i32>() = _rt::as_i32(e);
+                    }
                 }
                 let plateau::character::types::Point { x: x9, y: y9, z: z9 } = pivot7;
                 *base.add(8).cast::<f32>() = _rt::as_f32(x9);
@@ -580,6 +584,9 @@ pub mod plateau {
                 Hip(u32),
                 Knee(u32),
                 Tail,
+                /// Where a foot turns below the knee of the same limb: the engine keeps the foot flat on
+                /// the ground while it is planted, landing on its heel and pushing off from its toes.
+                Ankle(u32),
             }
             impl ::core::fmt::Debug for Joint {
                 fn fmt(
@@ -599,6 +606,9 @@ pub mod plateau {
                         Joint::Hip(e) => f.debug_tuple("Joint::Hip").field(e).finish(),
                         Joint::Knee(e) => f.debug_tuple("Joint::Knee").field(e).finish(),
                         Joint::Tail => f.debug_tuple("Joint::Tail").finish(),
+                        Joint::Ankle(e) => {
+                            f.debug_tuple("Joint::Ankle").field(e).finish()
+                        }
                     }
                 }
             }
@@ -906,31 +916,31 @@ macro_rules! __export_character_impl {
         "wasm32")] #[unsafe (link_section =
         "component-type:wit-bindgen:0.63.0:plateau:character@0.2.0:character:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 989] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 998] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xdd\x06\x01A\x02\x01\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe6\x06\x01A\x02\x01\
 A\x11\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
 \x02\x03\0\x1cplateau:character/host@0.2.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
-\x04\x01q\x08\x04root\0\0\x05chest\0\0\x04neck\0\0\x08shoulder\x01y\0\x05elbow\x01\
-y\0\x03hip\x01y\0\x04knee\x01y\0\x04tail\0\0\x04\0\x05joint\x03\0\x06\x01p\x05\x01\
-py\x01r\x04\x05joint\x07\x05pivot\x01\x08vertices\x08\x07indices\x09\x04\0\x04pa\
-rt\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\x03\0\x0d\x01r\x02\
-\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0f\x01p\x10\x01q\x02\x07capsule\x01\
-v\0\x05balls\x01\x11\0\x04\0\x05shape\x03\0\x12\x01r\x06\x04names\x06heightv\x04\
-massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\x01r\x07\x04\
-walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\0\x0ccapabil\
-ities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01v\0\x04\0\x04\
-verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\x1a\x03\0\x1d\
-plateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
-pec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\0\x04\x02\x03\
-\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x01@\0\0\x03\x04\0\x04body\x01\x08\x01\
-@\0\0\x05\x04\0\x0ccapabilities\x01\x09\x01p\x07\x01@\0\0\x0a\x04\0\x09abilities\
-\x01\x0b\x04\0!plateau:character/character@0.2.0\x04\0\x0b\x0f\x01\0\x09characte\
-r\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10\
-wit-bindgen-rust\x060.63.0";
+\x04\x01q\x09\x04root\0\0\x05chest\0\0\x04neck\0\0\x08shoulder\x01y\0\x05elbow\x01\
+y\0\x03hip\x01y\0\x04knee\x01y\0\x04tail\0\0\x05ankle\x01y\0\x04\0\x05joint\x03\0\
+\x06\x01p\x05\x01py\x01r\x04\x05joint\x07\x05pivot\x01\x08vertices\x08\x07indice\
+s\x09\x04\0\x04part\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\x03\
+\0\x0d\x01r\x02\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0f\x01p\x10\x01q\x02\
+\x07capsule\x01v\0\x05balls\x01\x11\0\x04\0\x05shape\x03\0\x12\x01r\x06\x04names\
+\x06heightv\x04massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\
+\x01r\x07\x04walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\
+\0\x0ccapabilities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01\
+v\0\x04\0\x04verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\
+\x1a\x03\0\x1dplateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\
+\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\
+\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x01@\0\0\x03\x04\0\x04\
+body\x01\x08\x01@\0\0\x05\x04\0\x0ccapabilities\x01\x09\x01p\x07\x01@\0\0\x0a\x04\
+\0\x09abilities\x01\x0b\x04\0!plateau:character/character@0.2.0\x04\0\x0b\x0f\x01\
+\0\x09character\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\
+\x070.262.0\x10wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -943,29 +953,29 @@ pub use __export_character_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 995] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc3\x06\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1004] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xcc\x06\x01A\x02\x01\
 A\x0a\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
 \x02\x03\0\x1cplateau:character/host@0.2.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
-\x04\x01q\x08\x04root\0\0\x05chest\0\0\x04neck\0\0\x08shoulder\x01y\0\x05elbow\x01\
-y\0\x03hip\x01y\0\x04knee\x01y\0\x04tail\0\0\x04\0\x05joint\x03\0\x06\x01p\x05\x01\
-py\x01r\x04\x05joint\x07\x05pivot\x01\x08vertices\x08\x07indices\x09\x04\0\x04pa\
-rt\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\x03\0\x0d\x01r\x02\
-\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0f\x01p\x10\x01q\x02\x07capsule\x01\
-v\0\x05balls\x01\x11\0\x04\0\x05shape\x03\0\x12\x01r\x06\x04names\x06heightv\x04\
-massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\x01r\x07\x04\
-walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\0\x0ccapabil\
-ities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01v\0\x04\0\x04\
-verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\x1a\x03\0\x1d\
-plateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\0\x09body-s\
-pec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\0\x04\x02\x03\
-\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x04\0Aplateau:character/character-w\
-ith-all-of-its-exports-removed@0.2.0\x04\0\x0b/\x01\0)character-with-all-of-its-\
-exports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\
-\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+\x04\x01q\x09\x04root\0\0\x05chest\0\0\x04neck\0\0\x08shoulder\x01y\0\x05elbow\x01\
+y\0\x03hip\x01y\0\x04knee\x01y\0\x04tail\0\0\x05ankle\x01y\0\x04\0\x05joint\x03\0\
+\x06\x01p\x05\x01py\x01r\x04\x05joint\x07\x05pivot\x01\x08vertices\x08\x07indice\
+s\x09\x04\0\x04part\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\x03\
+\0\x0d\x01r\x02\x06center\x01\x06radiusv\x04\0\x04ball\x03\0\x0f\x01p\x10\x01q\x02\
+\x07capsule\x01v\0\x05balls\x01\x11\0\x04\0\x05shape\x03\0\x12\x01r\x06\x04names\
+\x06heightv\x04massv\x03eyev\x05shape\x13\x04mesh\x0e\x04\0\x09body-spec\x03\0\x14\
+\x01r\x07\x04walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\
+\0\x0ccapabilities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01\
+v\0\x04\0\x04verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\
+\x1a\x03\0\x1dplateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\
+\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\
+\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x04\0Aplateau:charact\
+er/character-with-all-of-its-exports-removed@0.2.0\x04\0\x0b/\x01\0)character-wi\
+th-all-of-its-exports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0d\
+wit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

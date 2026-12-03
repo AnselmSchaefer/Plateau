@@ -43,6 +43,9 @@ pub struct Stride {
     pub duty: f32,
     /// How far a stance foot sweeps from under the hip, forward or back (heights).
     pub reach: f32,
+    /// How much of it is running (0 walking to 1): a quadruped walks one foot after another and
+    /// trots in diagonal pairs (`limb_offset`).
+    pub running: f32,
 }
 
 /// A stride for a body whose legs are `leg` heights tall, `running` from 0 (walking) to 1 (running).
@@ -55,7 +58,7 @@ pub fn stride(leg: f32, running: f32) -> Stride {
     // The stance foot covers exactly what the body covers while it is on the ground, so it does
     // not slide: duty * cycle = 2 * reach.
     let reach = 0.5 * duty * cycle;
-    Stride { cycle, duty, reach }
+    Stride { cycle, duty, reach, running: r }
 }
 
 /// Heights the body travels while the stride turns once, at `moving` (0 standing, 1 at walking pace
@@ -65,16 +68,29 @@ pub fn travel(stride: Stride, moving: f32) -> f32 {
     stride.cycle * moving.clamp(SHORTEST_STEP, 1.0)
 }
 
-/// How far ahead of the phase limb `i` of a body with `legs` legs is: a biped alternates, a
-/// quadruped trots in diagonal pairs (0 with 3, 1 with 2).
-pub fn limb_offset(i: usize, legs: usize) -> f32 {
+/// How far ahead of the phase limb `i` of a body with `legs` legs is, `running` from 0 to 1: a
+/// biped alternates; a quadruped (0 front left, 1 front right, 2 back left, 3 back right) walks one
+/// foot at a time, each back foot followed by the front one on its side a quarter of a stride later
+/// (back left, front left, back right, front right), and trots in diagonal pairs (0 with 3, 1 with
+/// 2), turning from the one to the other as it speeds up.
+pub fn limb_offset(i: usize, legs: usize, running: f32) -> f32 {
     if legs == MOST_LEGS {
-        [0.0, PI, PI, 0.0][i % MOST_LEGS]
+        let r = running.clamp(0.0, 1.0);
+        let walk = [0.25, 0.75, 0.0, 0.5][i % MOST_LEGS];
+        let trot = [0.0, 0.5, 0.5, 0.0][i % MOST_LEGS];
+        2.0 * PI * (walk + (trot - walk) * r)
     } else if i.is_multiple_of(2) {
         0.0
     } else {
         PI
     }
+}
+
+/// Where a foot is in its stride at `phase`: on the ground and how far through its stance (0 as it
+/// lands to 1 as it leaves), or in the air and how far through its swing.
+pub fn stance(phase: f32, duty: f32) -> (bool, f32) {
+    let p = phase.rem_euclid(2.0 * PI) / (2.0 * PI);
+    if p < duty { (true, p / duty) } else { (false, (p - duty) / (1.0 - duty)) }
 }
 
 /// How far forward a leg is at `phase`, from 1 (as it lands, foremost) to -1 (as it leaves the
@@ -141,14 +157,22 @@ pub struct Leg {
 }
 
 impl Leg {
-    /// The built-in person's legs.
-    pub const PERSON: Leg = Leg { hip: 0.91 / 1.7, thigh: 0.43 / 1.7, shin: 0.48 / 1.7, tilt: 0.0, knee: true };
+    /// The built-in person's legs: hip, knee and ankle 0.91, 0.48 and 0.08 m up on a body 1.7 m
+    /// tall (the leg ends at the ankle, the foot kept flat below it).
+    pub const PERSON: Leg = Leg { hip: 0.83 / 1.7, thigh: 0.43 / 1.7, shin: 0.40 / 1.7, tilt: 0.0, knee: true };
 
     /// A rig's leg from its hip and knee pivots (metres, feet at y = 0, facing -z) on a body
     /// `height` metres tall. The knee says which way the straight leg leans and where it bends.
     pub fn from_pivots(hip: [f32; 3], knee: Option<[f32; 3]>, height: f32) -> Leg {
+        Leg::from_pivots_with_ankle(hip, knee, None, height)
+    }
+
+    /// The same, the leg ending at its `ankle` pivot (if it has one) rather than on the ground: a
+    /// foot below the ankle is kept flat (`pose`), so the leg reaches only to the ankle.
+    pub fn from_pivots_with_ankle(hip: [f32; 3], knee: Option<[f32; 3]>, ankle: Option<[f32; 3]>, height: f32) -> Leg {
         let h = height.max(1e-4);
-        let up = (hip[1] / h).max(SHORTEST_LEG);
+        let floor = ankle.map_or(0.0, |a| a[1].clamp(0.0, 0.5 * hip[1].max(0.0)));
+        let up = ((hip[1] - floor) / h).max(SHORTEST_LEG);
         // From the hip to the knee: down, and forward (the body faces -z).
         let (down, fwd) = knee.map_or((0.0, 0.0), |k| ((hip[1] - k[1]) / h, (hip[2] - k[2]) / h));
         let to_knee = (down * down + fwd * fwd).sqrt();
@@ -187,7 +211,9 @@ pub fn walk(legs: &[Leg], phase: f32, stride: Stride, moving: f32) -> Walk {
     let mut out = Walk::default();
     let mut feet = [(0.0_f32, 0.0_f32); MOST_LEGS];
     for (i, leg) in legs.iter().enumerate() {
-        let (stepped, lift) = foot(phase + limb_offset(i, legs.len()), stride.duty, stride.reach * m, CLEAR * leg.hip * m);
+        // A running foot is drawn up higher as it swings through.
+        let clear = CLEAR * (1.0 + 1.2 * stride.running) * leg.hip * m;
+        let (stepped, lift) = foot(phase + limb_offset(i, legs.len(), stride.running), stride.duty, stride.reach * m, clear);
         // From where the foot rests when standing to under the hip as it walks.
         let most = 0.95 * leg.length();
         let fwd = (leg.rest() * (1.0 - m) + stepped).clamp(-most, most);

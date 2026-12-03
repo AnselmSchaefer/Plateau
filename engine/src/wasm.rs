@@ -1,15 +1,16 @@
 //! An area's module in wasmtime, with the limits the engine keeps (POC_PLAN.md, "Running areas"):
 //! fuel for each batch, a memory limit, no SIMD and no threads, NaNs left as the machine makes them
 //! (the law `laws::nans_unseen` stands in for making them one). The engine writes the points and
-//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.3.0`'s
-//! types (`0.2.0`'s are the same, without `scatter`; `0.1.0`'s without `params` too), checking every
-//! pointer, length and number the area gives back.
+//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.4.0`'s
+//! types (`0.3.0`'s are the same, without `affordances`, `control`, `propel` and `jolt`; `0.2.0`'s
+//! without `scatter` too; `0.1.0`'s without `params`), checking every pointer, length and number the
+//! area gives back.
 
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, MOST_MEMORY};
-use crate::{Answer, Borders, Command, Description, Edge, ElementBounds, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, Size, Vertex};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, MOST_MEMORY};
+use crate::{Affordances, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +37,10 @@ pub const MOST_LIGHTS: usize = 64;
 pub const MOST_COMMANDS: usize = 256;
 /// Maximum clamped magnitude for an `ApplyImpulse` verb (m/s).
 pub const MAX_IMPULSE: f32 = 25.0;
+/// The fastest an element may ask to `propel` itself (metres a second at scale 1), and turn
+/// (radians a second): phase M.
+pub const MOST_PROPEL: f32 = 8.0;
+pub const MOST_TURN_RATE: f32 = 3.0;
 /// The most numbers a placement may be given (`host.params`, `plateau:region@0.2.0`).
 pub const MOST_PARAMS: usize = 64;
 /// The most points in a batch: what a chunk's corner asks at once is well within it.
@@ -97,10 +102,10 @@ impl Compiled {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        for host in [HOST_0_2, HOST] {
+        for host in [HOST_0_2, HOST_0_3, HOST] {
             linker.func_wrap(host, "params", give_params)?;
         }
         let instance = linker.instantiate(&mut store, &self.module)?;
@@ -122,6 +127,14 @@ impl Compiled {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
         };
+        let affordances = match (instance.get_typed_func(&mut store, "affordances"), instance.get_typed_func(&mut store, "cabi_post_affordances")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
+        let control = match (instance.get_typed_func(&mut store, "control"), instance.get_typed_func(&mut store, "cabi_post_control")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
         Ok(Wasm {
             realloc: instance.get_typed_func(&mut store, "cabi_realloc").context("the area's cabi_realloc")?,
             sample: instance.get_typed_func(&mut store, "sample").context("the area's sample")?,
@@ -133,6 +146,8 @@ impl Compiled {
             interact,
             element_bounds,
             scatter,
+            affordances,
+            control,
             store,
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
@@ -199,6 +214,8 @@ pub struct Wasm {
     interact: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     element_bounds: Option<TypedFunc<(), u32>>,
     scatter: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
+    affordances: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
+    control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     fuel_per_sample: Option<u64>,
 }
 
@@ -426,6 +443,100 @@ impl Region for Wasm {
         }
     }
 
+    fn affordances(&mut self) -> Result<Affordances> {
+        let Some((call, post)) = self.affordances.clone() else {
+            return Ok(Affordances::default());
+        };
+        self.fuel(|_| FUEL_TO_DESCRIBE)?;
+        let ret = call.call(&mut self.store, ())?;
+        let d = Bytes(self.memory.data(&self.store));
+        // `affordances`: its seats (8 bytes), then its controls (8).
+        let (sp, sn) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
+        let (cp, cn) = (d.u32(ret + 8)?, d.u32(ret + 12)? as usize);
+        if sn > Affordances::MOST_SEATS || cn > Affordances::MOST_CONTROLS {
+            return Err(format_err!("the element offers {sn} seats and {cn} controls, at most {} and {}", Affordances::MOST_SEATS, Affordances::MOST_CONTROLS));
+        }
+        d.slice(sp, sn, 36)?;
+        d.slice(cp, cn, 56)?;
+        let mut out = Affordances::default();
+        for k in 0..sn as u32 {
+            // `seat`: its name (8 bytes), where (12), facing, shortest, tallest, heaviest (4 each).
+            let b = sp + k * 36;
+            out.seats.push(SeatOffer {
+                name: d.name(b)?,
+                at: [d.f32(b + 8)?, d.f32(b + 12)?, d.f32(b + 16)?],
+                facing: d.f32(b + 20)?,
+                shortest: d.f32(b + 24)?,
+                tallest: d.f32(b + 28)?,
+                heaviest: d.f32(b + 32)?,
+            });
+        }
+        let names = |at: u32, most: usize| -> Result<Vec<String>> {
+            let (p, n) = (d.u32(at)?, d.u32(at + 4)? as usize);
+            if n > most {
+                return Err(format_err!("a control names {n} axes or buttons, at most {most}"));
+            }
+            d.slice(p, n, 8)?;
+            (0..n as u32).map(|i| d.name(p + i * 8)).collect()
+        };
+        for k in 0..cn as u32 {
+            // `control`: its name (8), its seat (an option of a u32: 8), where (12), reach, shortest,
+            // tallest (4 each), its axes' and buttons' names (8 each).
+            let b = cp + k * 56;
+            let seat = match d.slice(b + 8, 1, 1)?[0] {
+                0 => None,
+                1 => Some(d.u32(b + 12)?),
+                n => return Err(format_err!("a control's seat option tag was {n}")),
+            };
+            out.controls.push(ControlOffer {
+                name: d.name(b)?,
+                seat,
+                at: [d.f32(b + 16)?, d.f32(b + 20)?, d.f32(b + 24)?],
+                reach: d.f32(b + 28)?,
+                shortest: d.f32(b + 32)?,
+                tallest: d.f32(b + 36)?,
+                axes: names(b + 40, Affordances::MOST_AXES)?,
+                buttons: names(b + 48, Affordances::MOST_BUTTONS)?,
+            });
+        }
+        out.check()?;
+        post.call(&mut self.store, ret)?;
+        Ok(out)
+    }
+
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
+        let Some((call, post)) = self.control.clone() else {
+            return Ok(Vec::new());
+        };
+        if inputs.axes.len() > Affordances::MOST_AXES || !inputs.axes.iter().all(|a| a.is_finite() && a.abs() <= 1.0) {
+            return Err(format_err!("a control is worked with {} axes, at most {}, each -1 to 1", inputs.axes.len(), Affordances::MOST_AXES));
+        }
+        self.fuel(|_| FUEL_PER_TICK)?;
+        // `inputs` (its control, its axes as a list the element owns from the call on, its
+        // buttons: 16 bytes), then `player-state` (76): 92 bytes, aligned to 4.
+        let axes = if inputs.axes.is_empty() { 4 } else { self.realloc.call(&mut self.store, (0, 0, 4, (inputs.axes.len() * 4) as u32))? };
+        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 92))?;
+        {
+            let data = self.memory.data_mut(&mut self.store);
+            if !inputs.axes.is_empty() {
+                let room = data.get_mut(axes as usize..axes as usize + inputs.axes.len() * 4).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
+                for (a, b) in inputs.axes.iter().zip(room.as_chunks_mut::<4>().0) {
+                    *b = a.to_le_bytes();
+                }
+            }
+            let room = data.get_mut(arg as usize..arg as usize + 92).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
+            room[0..4].copy_from_slice(&inputs.control.to_le_bytes());
+            room[4..8].copy_from_slice(&axes.to_le_bytes());
+            room[8..12].copy_from_slice(&(inputs.axes.len() as u32).to_le_bytes());
+            room[12..16].copy_from_slice(&inputs.buttons.to_le_bytes());
+            write_player_state(&mut room[16..92], player);
+        }
+        let ret = call.call(&mut self.store, arg)?;
+        let cmds = read_commands(Bytes(self.memory.data(&self.store)), ret)?;
+        post.call(&mut self.store, ret)?;
+        Ok(cmds)
+    }
+
     fn scatter(&mut self) -> Result<Vec<Scatter>> {
         let Some((call, post)) = self.scatter.clone() else {
             return Ok(Vec::new());
@@ -607,6 +718,27 @@ fn read_commands(d: Bytes<'_>, ret: u32) -> Result<Vec<Command>> {
                 Command::SetLight(read_light(slice)?)
             }
             5 => Command::Say(d.name(base + 4)?),
+            6 => {
+                let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                let (forward, turn) = (f(4), f(8));
+                if !forward.is_finite() || !turn.is_finite() {
+                    return Err(format_err!("propel had a non-finite value"));
+                }
+                Command::Propel(forward.clamp(-MOST_PROPEL, MOST_PROPEL), turn.clamp(-MOST_TURN_RATE, MOST_TURN_RATE))
+            }
+            7 => {
+                let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                let seat = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                let mut dv = [f(8), f(12), f(16)];
+                if !dv.iter().all(|v| v.is_finite()) {
+                    return Err(format_err!("jolt had a non-finite value"));
+                }
+                let mag = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).sqrt();
+                if mag > MAX_IMPULSE {
+                    dv = dv.map(|v| v * MAX_IMPULSE / mag);
+                }
+                Command::Jolt(seat, dv)
+            }
             tag => return Err(format_err!("unknown command tag {tag}")),
         };
         out.push(cmd);

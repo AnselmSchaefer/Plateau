@@ -5,12 +5,35 @@
 //! two bench thwarts, and stowed oars. Because its solid `Material::Wood` shell encloses an open
 //! cockpit (`fill_ratio < 0.45`), Archimedes buoyancy floats it high on ponds & expanded channels
 //! and supports a person riding & paddling across water — with zero prefab tags!
+//!
+//! What it offers a character (`affordances`, WORLD_PLAN.md phase M): two seats on its thwarts, the
+//! rower's amidships facing the stern and a passenger's in the stern facing the bow, each for a
+//! person (1 to 2.4 m); and its oars, worked from the rower's seat: `row` (-1 to 1) drives it ahead
+//! or astern, `steer` turns it. Rowed, the oars sweep in their oarlocks and dip at each stroke.
+//! Rowed hard while turning hard, it rocks: whoever sits in the stern is jolted sideways (`jolt`),
+//! and holds on or is thrown out as their grip lets them.
 
 use plateau_sdk::*;
 
 struct WoodenBoat {
     seed: u64,
+    /// Through the stroke (radians): turned as it is rowed.
+    stroke: f32,
+    /// When it was last worked (the player's time), to turn the stroke by how long since.
+    worked: f32,
 }
+
+/// Where the rower sits (z of the middle thwart), and the top of the thwarts.
+const ROWER_Z: f32 = -0.256;
+const THWART_TOP: f32 = 0.475;
+/// The oarlocks: either side of the rower, on the gunwale.
+const OARLOCK: (f32, f32) = (0.6, 0.62);
+/// How fast it goes rowed hard (metres a second) and turns, and strokes a second.
+const PACE: f32 = 2.8;
+const TURN: f32 = 1.65;
+const STROKES: f32 = 0.9;
+/// How hard it rocks whoever sits in the stern, rowed hard while turning hard (metres a second).
+const ROCK: f32 = 1.8;
 
 fn half_beam(u: f32) -> f32 {
     // u in [0, 1] from bow (-Z) to stern (+Z): pointed bow, full midship, tapered stern transom.
@@ -21,7 +44,7 @@ fn half_beam(u: f32) -> f32 {
 
 impl Element for WoodenBoat {
     fn new(seed: u64) -> Self {
-        WoodenBoat { seed }
+        WoodenBoat { seed, stroke: 0.0, worked: 0.0 }
     }
 
     fn name(&self) -> &str {
@@ -98,31 +121,66 @@ impl Element for WoodenBoat {
             trim.tint(232, 206, 170);
             trim.sweep_tube(&gunwale, 6, true, Material::Wood);
 
-            // Stowed wooden oar resting along each inner gunwale.
-            let oar_x = side * 0.52;
-            let oar_y = floor_h + 0.34;
-            trim.tint(224, 198, 162);
-            trim.sweep_tube(
-                &[
-                    (point(oar_x * 0.85, oar_y, -0.75), 0.022),
-                    (point(oar_x, oar_y + 0.02, 0.15), 0.024),
-                    (point(oar_x * 0.92, oar_y - 0.01, 1.05), 0.020),
-                ],
-                6,
-                true,
-                Material::Wood,
-            );
-            // Oar blade near stern.
-            trim.tint(236, 212, 176);
-            trim.cuboid(point(oar_x * 0.90, oar_y - 0.02, 1.18), point(0.07, 0.015, 0.22), Material::Wood);
+            // The oarlock on the gunwale beside the rower.
+            trim.tint(90, 80, 70);
+            trim.capsule(point(side * OARLOCK.0, OARLOCK.1 - 0.03, ROWER_Z), point(side * OARLOCK.0, OARLOCK.1 + 0.05, ROWER_Z), 0.02, 6, Material::Stone);
         }
+
+        // Meshes 2 and 3: the oars, each about its oarlock (its loom inboard, its blade outboard
+        // and a little aft), turned as it is rowed (ids 1 and 2: shown only, never solid).
+        let oar = |side: f32| {
+            let mut m = MeshBuilder::new();
+            m.tint(224, 198, 162);
+            m.sweep_tube(&[(point(-side * 0.42, 0.10, 0.0), 0.022), (point(0.0, 0.0, 0.0), 0.026), (point(side * 1.25, -0.30, 0.0), 0.022)], 6, true, Material::Wood);
+            m.tint(236, 212, 176);
+            m.cuboid(point(side * 1.42, -0.36, 0.0), point(0.20, 0.012, 0.08), Material::Wood);
+            m.build()
+        };
 
         let mut sc = SceneBuilder::new();
         let m_hull = sc.add_mesh(hull.build());
         let m_trim = sc.add_mesh(trim.build());
+        let m_port = sc.add_mesh(oar(-1.0));
+        let m_starboard = sc.add_mesh(oar(1.0));
         sc.place(m_hull, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
         sc.place(m_trim, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
+        sc.spawn(1, m_port, point(-OARLOCK.0, OARLOCK.1, ROWER_Z), Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
+        sc.spawn(2, m_starboard, point(OARLOCK.0, OARLOCK.1, ROWER_Z), Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
         sc.build()
+    }
+
+    fn affordances(&self) -> Affordances {
+        Affordances {
+            seats: vec![
+                // The rower faces the stern; the passenger the bow.
+                Seat::new("rower's thwart", point(0.0, THWART_TOP, ROWER_Z), PI, 1.0, 2.4, 160.0),
+                Seat::new("stern thwart", point(0.0, THWART_TOP, 0.832), 0.0, 1.0, 2.4, 160.0),
+            ],
+            controls: vec![Control::from_seat("oars", 0, point(0.0, OARLOCK.1, ROWER_Z), 1.0, 2.4, &["row", "steer"], &[])],
+        }
+    }
+
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+        let (row, steer) = (inputs.axis(0), inputs.axis(1));
+        let dt = clamp(player.time - self.worked, 0.0, 0.1);
+        self.worked = player.time;
+        let pull = max(abs(row), 0.5 * abs(steer));
+        self.stroke += TAU * STROKES * pull * dt;
+        // Each oar sweeps fore and aft about its oarlock and dips as it pulls; steering, one pulls
+        // harder than the other.
+        let mut out = vec![Command::Propel((PACE * row, TURN * steer))];
+        if abs(row) > 0.9 && abs(steer) > 0.9 {
+            // It heels over, and the one in the stern is thrown towards the outside of the turn.
+            out.push(Command::Jolt((1, point(-ROCK * steer, 0.35 * ROCK, 0.0))));
+        }
+        for (id, side) in [(1u32, -1.0f32), (2, 1.0)] {
+            let harder = clamp(1.0 + side * steer * 0.6, 0.2, 1.6);
+            let sweep = 0.55 * sin(self.stroke) * min(1.0, pull * harder);
+            let dip = 0.12 * max(0.0, cos(self.stroke)) * pull;
+            let rot = Quat::from_y(-side * sweep).mul(Quat::from_axis_angle(point(0.0, 0.0, 1.0), side * dip));
+            out.push(Command::SetTransform(instance(id, id + 1, point(side * OARLOCK.0, OARLOCK.1, ROWER_Z), rot, point(1.0, 1.0, 1.0), false)));
+        }
+        out
     }
 }
 

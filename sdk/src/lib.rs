@@ -42,7 +42,8 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Answer, Borders, Command, Description, Edge, ElementBounds, Instance, Light, Material, MeshData, Place, PlayerState, Point, Scatter, Scene, Size, Vertex,
+    Affordances, Answer, Borders, Command, Control, Description, Edge, ElementBounds, Inputs, Instance, Light, Material, MeshData, Place, PlayerState, Point, Scatter,
+    Scene, Seat, Size, Vertex,
 };
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
@@ -83,6 +84,16 @@ pub trait Area: 'static {
     /// blades, tufts, flowers) belongs here, not in `sample`, which keeps what can be carved.
     /// Asked once.
     fn scatter(&self) -> Vec<Scatter> {
+        Vec::new()
+    }
+    /// What it offers a character (`Affordances`: seats and controls; `plateau:region@0.4.0`,
+    /// WORLD_PLAN.md phase M). Asked once. An area's are not yet used: only an element's.
+    fn affordances(&self) -> Affordances {
+        Affordances { seats: Vec::new(), controls: Vec::new() }
+    }
+    /// One of its controls worked by a character, each step (`plateau:region@0.4.0`): what it does
+    /// about it. `Command::Propel` moves the whole of it, `Command::Jolt` tells who sits in a seat.
+    fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
         Vec::new()
     }
 }
@@ -155,6 +166,58 @@ pub trait Element: 'static {
     fn scatter(&self) -> Vec<Scatter> {
         Vec::new()
     }
+    /// What it offers a character: seats it may sit in, controls it may work (`Area::affordances`,
+    /// WORLD_PLAN.md phase M). Asked once for each placement, after `new` (its `params` known).
+    fn affordances(&self) -> Affordances {
+        Affordances { seats: Vec::new(), controls: Vec::new() }
+    }
+    /// One of its controls worked, each step it is worked (`Area::control`).
+    fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
+        Vec::new()
+    }
+}
+
+impl Seat {
+    /// A seat named `name` whose top is at `at`, facing the element's forward (-z) turned `facing`
+    /// radians about +y, for characters `shortest` to `tallest` metres tall and at most `heaviest`
+    /// kg.
+    pub fn new(name: &str, at: Point, facing: f32, shortest: f32, tallest: f32, heaviest: f32) -> Seat {
+        Seat { name: name.into(), at, facing, shortest, tallest, heaviest }
+    }
+}
+
+impl Control {
+    /// A control named `name` worked from seat `seat` (its place in the seats), reached at `at`,
+    /// with these axes and buttons, by characters `shortest` to `tallest` metres tall.
+    pub fn from_seat(name: &str, seat: u32, at: Point, shortest: f32, tallest: f32, axes: &[&str], buttons: &[&str]) -> Control {
+        Control {
+            name: name.into(),
+            seat: Some(seat),
+            at,
+            reach: 1.0,
+            shortest,
+            tallest,
+            axes: axes.iter().map(|a| a.to_string()).collect(),
+            buttons: buttons.iter().map(|b| b.to_string()).collect(),
+        }
+    }
+
+    /// A control named `name` worked standing, within `reach` of `at` (a handle, a lever).
+    pub fn standing(name: &str, at: Point, reach: f32, shortest: f32, tallest: f32, axes: &[&str], buttons: &[&str]) -> Control {
+        Control { seat: None, reach, ..Control::from_seat(name, 0, at, shortest, tallest, axes, buttons) }
+    }
+}
+
+impl Inputs {
+    /// Axis `k` (-1 to 1), or nought if it has not that many.
+    pub fn axis(&self, k: usize) -> f32 {
+        self.axes.get(k).copied().unwrap_or(0.0)
+    }
+
+    /// Whether button `k` is held.
+    pub fn button(&self, k: u32) -> bool {
+        self.buttons >> k & 1 == 1
+    }
 }
 
 /// What this placement was given to fit (`plateau:region@0.2.0` on, WORLD_PLAN.md phase I): at most
@@ -178,7 +241,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.3.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.4.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {
@@ -214,6 +277,12 @@ macro_rules! element {
             }
             fn scatter(&self) -> ::std::vec::Vec<$crate::Scatter> {
                 <$ty as $crate::Element>::scatter(&self.0)
+            }
+            fn affordances(&self) -> $crate::Affordances {
+                <$ty as $crate::Element>::affordances(&self.0)
+            }
+            fn control(&mut self, inputs: &$crate::Inputs, player: &$crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
+                <$ty as $crate::Element>::control(&mut self.0, inputs, player)
             }
         }
 
@@ -290,6 +359,14 @@ macro_rules! area {
                 fn scatter() -> ::std::vec::Vec<$crate::Scatter> {
                     with(|a| $crate::Area::scatter(a))
                 }
+
+                fn affordances() -> $crate::Affordances {
+                    with(|a| $crate::Area::affordances(a))
+                }
+
+                fn control(inputs: $crate::Inputs, player: $crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
+                    with_mut(|a| $crate::Area::control(a, &inputs, &player))
+                }
             }
 
             $crate::__export_region_impl!(Exports with_types_in $crate::bindings);
@@ -342,6 +419,12 @@ pub mod native {
         fn scatter(&self) -> Vec<Scatter> {
             Vec::new()
         }
+        fn affordances(&self) -> crate::Affordances {
+            crate::Affordances { seats: Vec::new(), controls: Vec::new() }
+        }
+        fn control(&mut self, _inputs: &crate::Inputs, _player: &PlayerState) -> Vec<Command> {
+            Vec::new()
+        }
     }
 
     impl<T: Area> Played for T {
@@ -365,6 +448,12 @@ pub mod native {
         }
         fn scatter(&self) -> Vec<Scatter> {
             Area::scatter(self)
+        }
+        fn affordances(&self) -> crate::Affordances {
+            Area::affordances(self)
+        }
+        fn control(&mut self, inputs: &crate::Inputs, player: &PlayerState) -> Vec<Command> {
+            Area::control(self, inputs, player)
         }
     }
 }

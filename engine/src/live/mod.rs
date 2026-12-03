@@ -31,6 +31,7 @@ mod falls;
 pub mod history;
 pub mod log;
 pub mod moves;
+mod seats;
 mod near;
 mod objects;
 mod refit;
@@ -50,7 +51,7 @@ use crate::character::CharacterCatalog;
 use crate::compose;
 use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
 use crate::cut::{ObjectPhysics, check_carry_with_strength, world_edit_to_local};
-use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedCharacter, SavedTile, Shape, WorldSave};
+use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldSave};
 use crate::MeshSdf;
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
@@ -66,6 +67,7 @@ pub use history::{History, WorldAction};
 pub use log::{ActionLog, LOG_VERSION, Logged, replay, verify_save_edits};
 pub use falls::{FALL_LIMIT, MAX_ROUNDS, SETTLE_BUDGET};
 pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
+pub use seats::{ControlPlace, SeatPlace};
 
 /// A scene element as a brush meets it alone (`World::element_brush`): where it stands, its exact
 /// solid, the edits its save records on it, and all that carves it now.
@@ -272,6 +274,8 @@ pub struct World {
     clock_owed: f32,
     /// The areas' solid objects, by `(owner, id)`: where each was spawned, what was refused.
     objects: BTreeMap<(u32, u32), moves::ObjectState>,
+    /// Scripted instances refused becoming solid (`moves::solidify_asked`), and where they were.
+    unsolid: BTreeMap<(u32, u32), (crate::Instance, [f64; 3])>,
     /// Active player-made characters (`WORLD_PLAN.md`, phase L), keyed by player id.
     pub characters: BTreeMap<String, ActiveCharacter>,
     /// Compiled cache & hash checker for `plateau:character@0.2.0` `.wasm` modules.
@@ -316,19 +320,7 @@ impl World {
         char_catalog.expect_hashes(&save.modules, check);
         let mut characters = BTreeMap::new();
         for sc in &save.characters {
-            let compiled = char_catalog.get_or_load_expected(&sc.module, sc.sha256.as_deref())?;
-            let raw = compiled.eval(sc.seed, &sc.params)?;
-            let spec = save.rules.capability_caps([0, 0]).clamp_spec(&raw);
-            characters.insert(
-                sc.player.clone(),
-                ActiveCharacter {
-                    module: sc.module.clone(),
-                    sha256: compiled.sha256.clone(),
-                    seed: sc.seed,
-                    params: sc.params.clone(),
-                    spec,
-                },
-            );
+            characters.insert(sc.player.clone(), ActiveCharacter::load(&mut char_catalog, &save.rules, sc)?);
         }
         for name in &char_catalog.changed {
             if !changed_modules.contains(name) {
@@ -387,6 +379,7 @@ impl World {
             clock: 0,
             clock_owed: 0.0,
             objects: BTreeMap::new(),
+            unsolid: BTreeMap::new(),
             characters,
             char_catalog,
         };
@@ -420,17 +413,7 @@ impl World {
         save.relations = self.graph.relations().collect();
         save.inventories = self.inventories.iter().filter(|(_, inv)| !inv.is_empty()).map(|(k, v)| (k.clone(), *v)).collect();
         save.objects = self.moved_objects().into_iter().map(|(owner, id, p)| crate::edit::SavedObject { owner, id, pos: p.pos, rot: p.rot, scale: p.scale }).collect();
-        save.characters = self
-            .characters
-            .iter()
-            .map(|(player, c)| SavedCharacter {
-                player: player.clone(),
-                module: c.module.clone(),
-                sha256: Some(c.sha256.clone()),
-                seed: c.seed,
-                params: c.params.clone(),
-            })
-            .collect();
+        save.characters = self.characters.iter().map(|(player, c)| c.saved(player)).collect();
         save
     }
 
@@ -462,19 +445,8 @@ impl World {
         self.char_catalog.expect_hashes(&saved.modules, self.module_check);
         self.characters.clear();
         for sc in &saved.characters {
-            let compiled = self.char_catalog.get_or_load_expected(&sc.module, sc.sha256.as_deref())?;
-            let raw = compiled.eval(sc.seed, &sc.params)?;
-            let spec = saved.rules.capability_caps([0, 0]).clamp_spec(&raw);
-            self.characters.insert(
-                sc.player.clone(),
-                ActiveCharacter {
-                    module: sc.module.clone(),
-                    sha256: compiled.sha256.clone(),
-                    seed: sc.seed,
-                    params: sc.params.clone(),
-                    spec,
-                },
-            );
+            let c = ActiveCharacter::load(&mut self.char_catalog, &saved.rules, sc)?;
+            self.characters.insert(sc.player.clone(), c);
         }
         let next_rev = self.edits.revision() + 1;
         let region = &mut self.region.region;
@@ -486,6 +458,7 @@ impl World {
         self.inventories = saved.inventories;
         self.graph = Graph::from_relations(saved.relations.iter().cloned())?;
         // The areas' objects back where their scenes put them, then where the save says.
+        self.unsolid.clear();
         let spawned: Vec<((u32, u32), crate::Instance)> = self.objects.iter().map(|(k, o)| (*k, o.spawned)).collect();
         for (k, inst) in spawned {
             self.scene.place_dynamic(k, inst);
@@ -994,6 +967,8 @@ impl World {
         let _span = info_span!("remove_placed", id).entered();
         self.forget_motion(id);
         let idx = self.index_of(id)?;
+        // Gone, no one sits in it or works it (phase M).
+        self.unseat_from(id);
         let removed = self.placed.remove(idx);
         let sdf_bounds = self.sdf_bounds_of(&removed);
         self.runtime.remove(id, &mut self.scene);
@@ -1144,6 +1119,8 @@ impl World {
         self.runtime.set_held(id, true, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
         self.held = Some(Held { id, from: pl.transform() });
+        // Carried, no one sits in it or works it (phase M).
+        self.unseat_from(id);
         self.floating.remove(&id);
         self.shown.remove(&id);
         if self.piloting == Some(id) {

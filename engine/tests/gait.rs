@@ -130,7 +130,7 @@ fn planted_feet_stay_on_the_ground_and_no_foot_goes_below_it() {
                 for k in 0..200 {
                     let phase = TAU * k as f32 / 200.0;
                     for (i, &(_, height)) in feet(&legs, phase, running, moving).iter().enumerate() {
-                        let planted = (phase + limb_offset(i, legs.len())).rem_euclid(TAU) / TAU < st.duty;
+                        let planted = (phase + limb_offset(i, legs.len(), running)).rem_euclid(TAU) / TAU < st.duty;
                         assert!(height > -2e-3, "foot {i} below the ground at {phase}: {height}");
                         assert!(!planted || height < 2e-3, "planted foot {i} off the ground at {phase}: {height}");
                     }
@@ -148,7 +148,7 @@ fn a_planted_foot_keeps_pace_with_the_ground_at_every_speed() {
             for &moving in &[SHORTEST_STEP, 0.5, 1.0] {
                 for i in 0..legs.len() {
                     // Early in leg i's stance; the body then goes a little way on.
-                    let phase = 0.2 * st.duty * TAU - limb_offset(i, legs.len());
+                    let phase = 0.2 * st.duty * TAU - limb_offset(i, legs.len(), running);
                     let gone = 0.05 * travel(st, moving);
                     let turned = TAU * gone / travel(st, moving);
                     let before = feet(&legs, phase, running, moving)[i].0;
@@ -200,6 +200,67 @@ fn a_degenerate_rig_still_moves_with_finite_turns() {
                 let w = walk(&[leg; 2], TAU * k as f32 / 50.0, st, moving);
                 assert!(w.dip.is_finite() && w.dip <= 0.0);
                 assert!(w.hip.iter().chain(&w.knee).all(|a| a.is_finite()), "{leg:?} {w:?}");
+            }
+        }
+    }
+}
+
+/// The engine's pose (`plateau_engine::pose`): a planted foot lies flat on the ground in the middle
+/// of its stance (its ankle undoes the hip's and knee's turns), a quadruped walks one foot after
+/// another and trots in diagonal pairs, and every turn of every pose is finite.
+mod pose {
+    use plateau_engine::gait::{Leg, limb_offset, stance, stride};
+    use plateau_engine::pose::{Build, Motion, pose};
+    use std::f32::consts::{PI, TAU};
+
+    #[test]
+    fn a_planted_foot_lies_flat_in_the_middle_of_its_stance() {
+        let build = Build::person();
+        for &running in &[0.0f32, 1.0] {
+            let st = stride(Leg::PERSON.hip, running);
+            for k in 0..64 {
+                let phase = TAU * k as f32 / 64.0;
+                let p = pose(&build, &Motion::going(phase, running));
+                for i in 0..2 {
+                    let (planted, u) = stance(phase + limb_offset(i, 2, running), st.duty);
+                    if planted && (0.25..0.55).contains(&u) {
+                        let tilt = p.hip[i] + p.knee[i] + p.ankle[i];
+                        assert!(tilt.abs() < 1e-3, "foot {i} tilted {tilt} at {phase} (running {running})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_quadruped_walks_one_foot_at_a_time_and_trots_in_pairs() {
+        let walk: Vec<f32> = (0..4).map(|i| limb_offset(i, 4, 0.0) / TAU).collect();
+        let mut sorted = walk.clone();
+        sorted.sort_by(f32::total_cmp);
+        for w in sorted.windows(2) {
+            assert!((w[1] - w[0] - 0.25).abs() < 1e-5, "a walk is four beats: {walk:?}");
+        }
+        let trot: Vec<f32> = (0..4).map(|i| limb_offset(i, 4, 1.0)).collect();
+        assert!((trot[0] - trot[3]).abs() < 1e-5 && (trot[1] - trot[2]).abs() < 1e-5 && (trot[0] - trot[1]).abs() > PI - 1e-4, "{trot:?}");
+    }
+
+    #[test]
+    fn every_pose_is_finite() {
+        let quad = Build { legs: vec![Leg::from_pivots([0.07, 0.17, -0.11], Some([0.07, 0.095, -0.11]), 0.4); 4], arms: 0, seat_drop: 0.2 };
+        let legless = Build { legs: Vec::new(), arms: 2, seat_drop: 0.0 };
+        for build in [Build::person(), quad, legless] {
+            for k in 0..32 {
+                let phase = TAU * k as f32 / 32.0;
+                for m in [
+                    Motion::going(phase, 0.0),
+                    Motion::going(phase, 1.0),
+                    Motion { phase, air: 1.0, up: true, ..Motion::default() },
+                    Motion { phase, sitting: 1.0, ..Motion::default() },
+                ] {
+                    let p = pose(&build, &m);
+                    let all = [p.lift].into_iter().chain(p.body).chain(p.chest).chain(p.neck).chain(p.hip).chain(p.knee).chain(p.ankle).chain(p.elbow).chain(p.tail);
+                    assert!(all.into_iter().all(f32::is_finite));
+                }
             }
         }
     }

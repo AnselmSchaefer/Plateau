@@ -5,7 +5,7 @@
 //! `cylinder`, `cone`, `cuboid`) so an area can invent any plant, architecture, contraption, or
 //! tool from scratch, then instance it anywhere via `SceneBuilder`.
 
-use crate::{Instance, Light, Material, MeshData, PI, Point, Scene, TAU, Vertex, abs, cos, point, sin};
+use crate::{Instance, Light, Material, MeshData, PI, Point, Scene, TAU, Vertex, abs, cos, max, min, point, sin};
 
 /// A unit quaternion `(x, y, z, w)` for deterministic rotations in WASM.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +167,77 @@ impl MeshBuilder {
             let last = knots.len() - 1;
             let t1 = norm(knots[last].0 - knots[last - 1].0);
             let c1 = self.vertex(knots[last].0, t1, material);
+            for s in 0..sides {
+                let n = (s + 1) % sides;
+                self.tri(c0, rings[0][n], rings[0][s]);
+                self.tri(c1, rings[last][s], rings[last][n]);
+            }
+        }
+        self
+    }
+
+    /// Lofts a smooth tube through `(center, across, other)` knots: each ring an ellipse, `across`
+    /// its half-width level across the path (to the path's side) and `other` its half-height the
+    /// other way (up, for a path along the ground; front to back, for a path going up). The rings
+    /// may grow, shrink and move, so one call shapes a torso, a neck, a tapering limb, an animal's
+    /// body or a snout. With `cap_ends` each end is closed by a low dome. Great for bodies, heads,
+    /// limbs, bottles, boats' hulls and fish.
+    pub fn loft(&mut self, knots: &[(Point, f32, f32)], sides: usize, cap_ends: bool, material: Material) -> &mut Self {
+        if knots.len() < 2 || sides < 3 {
+            return self;
+        }
+        let up = point(0.0, 1.0, 0.0);
+        let mut rings: Vec<Vec<u32>> = Vec::with_capacity(knots.len());
+        let mut frames: Vec<(Point, Point)> = Vec::with_capacity(knots.len());
+        let mut ends = Vec::with_capacity(knots.len());
+        for (i, &(p, a, b)) in knots.iter().enumerate() {
+            let tangent = if i == 0 {
+                norm(knots[1].0 - p)
+            } else if i + 1 == knots.len() {
+                norm(p - knots[i - 1].0)
+            } else {
+                norm(knots[i + 1].0 - knots[i - 1].0)
+            };
+            // Across is level and to the side of the path; for a path going up (within 60° of
+            // straight up), x made square to it. Kept the same way round from ring to ring, so a
+            // path that leans one way and then the other never twists.
+            let side = up.cross(tangent);
+            let mut u = if side.length() > 0.5 {
+                norm(side)
+            } else {
+                let x = point(1.0, 0.0, 0.0);
+                norm(x - tangent * x.dot(tangent))
+            };
+            if let Some(&(_, prev)) = frames.last()
+                && u.dot(prev) < 0.0
+            {
+                u = -u;
+            }
+            let v = norm(tangent.cross(u));
+            let (a, b) = (max(a, 1e-6), max(b, 1e-6));
+            let mut ring = Vec::with_capacity(sides);
+            for s in 0..sides {
+                let th = s as f32 * TAU / sides as f32;
+                let (c, sn) = (cos(th), sin(th));
+                let n = norm(u * (c / a) + v * (sn / b));
+                ring.push(self.vertex(p + u * (a * c) + v * (b * sn), n, material));
+            }
+            rings.push(ring);
+            frames.push((tangent, u));
+            ends.push(min(a, b));
+        }
+        for i in 0..rings.len() - 1 {
+            for s in 0..sides {
+                let n = (s + 1) % sides;
+                self.quad(rings[i][s], rings[i][n], rings[i + 1][n], rings[i + 1][s]);
+            }
+        }
+        if cap_ends {
+            let last = knots.len() - 1;
+            let (t0, r0) = (frames[0].0, ends[0]);
+            let (t1, r1) = (frames[last].0, ends[last]);
+            let c0 = self.vertex(knots[0].0 - t0 * (0.5 * r0), -t0, material);
+            let c1 = self.vertex(knots[last].0 + t1 * (0.5 * r1), t1, material);
             for s in 0..sides {
                 let n = (s + 1) % sides;
                 self.tri(c0, rings[0][n], rings[0][s]);

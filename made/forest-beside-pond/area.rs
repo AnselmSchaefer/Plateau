@@ -6,7 +6,6 @@
 //! - **The tiny** find the doors by their lanterns and the dark stone set in moss about them.
 //! - **A person** walks the paths beneath the crowns, over the log across the pool, and into the
 //!   hollow of the grandmother tree.
-//! - **A giant** sees a meadow of cushioned stools.
 
 use plateau_sdk::*;
 
@@ -204,14 +203,12 @@ impl Area for Forest {
     }
 
     fn describe(&self) -> Description {
-        let great = &self.trees[GREAT];
         Description {
             name: "The forest of stools".into(),
             places: vec![
                 Place::new("the hearth behind the root door", Size::Tiny, self.trees[HEARTH].inside(point(0.06, 0.0, -0.03))),
                 Place::new("the loft in the bark", Size::Tiny, self.trees[LOFT].inside(point(-0.085, LOFT_TOP, -0.04))),
                 Place::new("the hollow of the grandmother tree", Size::Person, self.old + point(0.1, 0.0, 0.3)),
-                Place::new("the great stool", Size::Giant, great.at + point(0.0, great.top, 0.0)),
             ],
             borders: Borders::of_ground(|x, z| self.lay(x, z).h),
         }

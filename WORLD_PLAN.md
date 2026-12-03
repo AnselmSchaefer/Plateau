@@ -1228,7 +1228,17 @@ script asking a solid into a wall is stopped at the wall; the session played by 
 - Not done: a fall's step carries nothing (what rested on what falls falls after it, as before);
   bodies are not graph nodes, so a body's ride is in the `Moved`s, not a `rests_on`; an element's
   own scripted solid parts move through the move but are not saved; scale asked by a script is
-  shown, never made.
+  shown, never made. Falls (`live/falls`, against `obstacle_distances`) and set-downs
+  (`lifted_clear`) do not go through `move_solid`: they meet the same solids by their own paths, so
+  "every mover goes through it" holds for scripts, `Steer` and `Shove` only. Script-moved solids are
+  not in undo (an undo after a ride undoes what fell, not the ride).
+- *Review of 2026-12-03:* a script could still put a solid anywhere by making it passable (`SetSolid`
+  false, or hidden), moving it, and making it solid again. Becoming collided with is now the
+  world's to allow (`Applied::solidify`, `World::solidify_asked`): only where it is clear of every
+  solid (past `MOVE_TOLERANCE`) and of the player; else it stays passable and waits, asked again as
+  it or the player moves (a door shut on someone in its doorway is solid once they step out).
+  `moves.rs` `a_script_cannot_make_a_solid_inside_the_ground_by_unsolidifying_it_first`. The door
+  fitting rig, a scene of its own, does not defer.
 
 ### Q. Detail at the viewer's size (one to one and a half weeks; after P, before L)
 
@@ -1329,7 +1339,12 @@ on mains):*
   (A first version kept a quarter each ring and placed 33 000 about the tiny, 1.24 M triangles, 10 %
   slower: thinned to an eighth.)
 - Not done: sway drawn (a vertex shader); scatter on promoted (carved) scene elements; the tour's
-  frames compared automatically (the engine test does it for the placed blades).
+  frames compared automatically (the engine test does it for the placed blades). Scatter is merged
+  into each chunk's mesh, not drawn instanced as first planned, and the budget is per chunk
+  (`MOST_A_CHUNK`), not per viewer.
+- *Review of 2026-12-03:* a chunk over `MOST_A_CHUNK` was cut off where the count ran out (filled
+  from one corner); it is now thinned a step further down the tree until it fits, evenly
+  (`scatter::tests::a_chunk_over_its_most_is_thinned_evenly_not_cut_off_at_one_side`).
 
 ### L. Characters players make (two weeks; the giant dropped)
 
@@ -1403,6 +1418,49 @@ large for where it stands is refused; the session replays bit for bit.
   seat_drop}` say where parts hang and how a character stands and sits. The interface is
   `plateau:character@0.2.0`; a module made for `0.1.0` is refused with a note to build it again.
 
+*Review of 2026-12-03 (P, Q and L against this plan; the characters played by hand):*
+
+- **Back to yourself**: `J` went from the built-in figure to the made characters and never back.
+  `Action::Unbecome` makes the player themself again, as tall as before they became any character
+  (`ActiveCharacter::own`, saved as `character … own <metres>`); `J` goes round yourself, each
+  module, yourself again, and goes on past one refused for want of room. Undone and redone as
+  `Become` is (`WorldAction::Become { before, after: Option<…>, before_size, after_size }`).
+- **Undo kept**: undoing or redoing a change of character where the old body has no room was
+  `Denied`, which dropped it from history for good; it is `Unchanged` now, kept for when there is
+  room. A redo into a body of balls asks for room as becoming one does.
+- **Caps where the body stands**: a character was held to the caps of the tile where it became one,
+  and a load always used tile `[0, 0]`. `ActiveCharacter` keeps what its module asked (`raw`) and the
+  tile it is held to; `World::hold_to_caps` holds it again as it walks into another tile (asked by
+  `apply` before every action, so a replayed log meets the same caps, and by the window every
+  frame). A height cap shrinks its mesh, pivots and shove with it. Law `characters_within_caps`,
+  kept by every world (`world_graph`).
+- **A character is as tall as it is made**: the size keys grew a made character's profile (strength
+  by the cube) outside `World::apply`, its caps and its log; `Body::grow_to` now refuses a body with
+  a character, and the window says to press `J`.
+- **Every capability does something**: `reach` scales how far the window lets a character sculpt,
+  place, chop, grab and shove; `swim` is its pace in water deep enough to swim (or held up on it);
+  the `shove` ability is `Action::Shove { id, way }` (`X`): a loose element given the ability's speed,
+  less as it outweighs the character's strength, slides until friction stops it, through the one
+  move, and is undone as a relocation.
+- **Pose in the engine** (`engine/src/pose.rs`): `Motion` (eased from the body's motion) and
+  `pose(build, motion)` give every joint's turn; `play` draws the built-in figure and made
+  characters from it. Feet turn at a new `ankle(i)` joint (added to `0.2.0`; old modules never send
+  it) and stay flat while planted, landing on the heel and pushing off from the toes; the chest
+  turns against the hips, leans into a run and over the planted foot; the head stays level; arms
+  swing against the legs, bent more running; a quadruped walks one foot after another and trots in
+  pairs (`gait::limb_offset` with `Stride::running`), nods, swings its tail, and lies down on a seat.
+- **Looks**: a character's vertex is drawn its tint (it was the material's dark base colour times
+  the tint, and the ground's grain: skin was drawn as bark). `MeshBuilder::loft` (elliptical rings
+  along a path) shapes torsos, heads and animal bodies. The nimble tiny, the strong person and the
+  badger are sculpted again (jointed chest, faces, hands, boots or paws on ankles).
+  `plateau look-character NAME` draws a character's sheet with `plateau_engine::look` (on the CPU:
+  standing, walking, running, jumping, sitting; side, front, three-quarters), and `plateau
+  make-character` shows Claude its sheet once to make it better, as an area is shown its pictures.
+  `plateau-play --characters-tour FOLDER` photographs each character standing, walking and running.
+- **The giant's leftovers**: `made/pond-sketched` and `made/forest-beside-pond` still named
+  `Size::Giant`, so `plateau check` no longer built them; their giant places are gone and both keep
+  every law again. `make/GUIDE.md` no longer tells Claude of giants.
+
 ### M. Seats, controls, and what a character can work (one and a half weeks)
 
 An element says, as data, what it offers a character; the engine matches the two and carries what
@@ -1428,6 +1486,65 @@ each does to the other. Neither module calls the other.
 **Done when** a bench is sat on, a rowboat with two seats is rowed by working its oars (no `Pilot`
 left), and a cart is pushed by its handle; a tiny is refused a person's seat and told why; a
 character made larger stands up; all of it logged and replayed.
+
+*Done 2026-12-03 (headless tests and a tour in the real renderer; not yet played by hand):*
+
+- **`plateau:region@0.4.0`** (`sdk/wit/region.wit`): an element may export `affordances()` — seats
+  (`name`, the top `at`, which way the one sitting `facing`, the heights it fits `shortest` to
+  `tallest`, the `heaviest` it holds) and controls (`name`, worked from a `seat` or standing within
+  `reach` of `at`, for heights `shortest` to `tallest`, at most 4 named `axes` and 8 `buttons`) —
+  and `control(inputs, player)`, called each step a control is worked, returning commands. Two new
+  commands, clamped: `propel(forward, turn)` (the element asks to be moved in its own frame:
+  `MOST_PROPEL`, `MOST_TURN_RATE`) and `jolt(seat, impulse)` (told to whoever sits there,
+  `MAX_IMPULSE`). Modules built for `0.3.0`, `0.2.0` and `0.1.0` keep loading (they offer
+  nothing). Read and checked on load (`Affordances::check`: at most 8 seats and 8 controls, every
+  number finite and in range, a control's seat one it offers); the SDK's `Seat::new`,
+  `Control::from_seat`, `Control::standing`, `Inputs::axis`; `make/ELEMENT_GUIDE.md` tells Claude.
+  An area may export them too; only an element's are used yet. A piece cut from an element offers
+  nothing (half a bench is no bench).
+- **Matching** (`live/seats.rs`): `Sit { id, seat }` takes a seat if it is offered (not carried),
+  free, within about a body's height, and fits the character (its height, its weight at the
+  element's scale; what floats must still float with them aboard); `Work { id, control, inputs, dt }`
+  works a control if the character's height is within its range, from its seat (they must sit in
+  it) or standing within its reach, and no one else works it; `Leave` gets up (beside the seat, the
+  way it faces, if there is room, else on it) and lets go. Every refusal says why: "too small for
+  Garden Bench's left end: it fits 1.00 m to 2.20 m, and you are 1.7 cm"; "you are too small to work
+  Handcart's handle: it is for 1.20 m to 2.40 m". Logged and replayed (`Work` each step, as
+  `Steer` was); a body follows its seat after every action and every frame (`World::follow_seat`).
+- **What a worked element does**: `propel` moves the whole element through the one move (P),
+  carrying whoever sits in it or works it: afloat as the water lets it (the paddle stroke of
+  `step_floating_move`), on the ground slid over it as a shove is (`World::slide`, now shared with
+  `Shove`). `jolt`: the sitter holds on if `|impulse| <= (1.2 + 5 × grip) × √height` (their
+  character's grip or climb), else is thrown out with it — decided from the character's data, not
+  by calling its module (the plan's "the character's module says what it does about it" became its
+  declared grip; a character interface export can come with N).
+- **The boat** (`elements/boat`): two seats on its thwarts (the rower amidships facing the stern, a
+  passenger in the stern facing the bow), its oars worked from the rower's thwart (`row`, `steer`),
+  swept and dipped as they are rowed; rowed hard while turning hard it jolts its passenger. `play`
+  no longer pilots: `C` sits (in the nearest seat that takes the player, else on whatever is at
+  knee height), W/S A/D work the seat's control, `C`/`Space` get up. `Pilot` and `Steer` stay as
+  actions only so logs made before M replay. **The bench** (`elements/bench`): two seats, for 1 to
+  2.2 m. **The handcart** (`elements/cart`): its handle worked standing (`push`, `turn`); `F` takes
+  hold (stepping behind it), and the figure walks with it, both hands on the handle (`pose::Motion
+  ::holding`); its rims are solid and its spokes turn.
+- **In the graph**: `seated_in` and `works` (a player → the element, with `seat k` / `control k`),
+  ended by `Leave`, by the element removed, cut apart or picked up (`unseat_from` in
+  `remove_placed` and `take_held`), and by the character no longer fitting (`Become`'s refit: "stood
+  up (too tall for Garden Bench's left end …)").
+- **Laws**: `seats_hold` (kept by every world in `world_graph`: a seat sat in is offered, one sitter
+  to a seat and a seat to a sitter, none in what is carried; a control worked is offered, one worker
+  to an element, a seated control worked from its seat) and `seated_fits` (the sitter's body fits).
+- `engine/tests/seats.rs`: a bench is sat on and a tiny is told why it cannot (and that one end is
+  taken); the rowboat is rowed 1 m and more by its oars, the rower on the thwart wherever it goes,
+  the passenger aboard, a person in the stern thrown out by a hard turn and a strong person not;
+  the handcart pushed 0.8 m north by its handle with its pusher, a tiny refused the handle; a
+  character made 2.3 m tall stands up from the bench, and a bench picked up leaves no one in it; a
+  session of sitting, rowing and pushing replays bit for bit. `plateau-play --seats-tour FOLDER`
+  photographs sitting on the bench, rowing, and pushing the cart.
+- Not done: an area's own seats (the garden's great bench is sat on by its knee-height surface, as
+  before); a jolt for an element's sitter who is not the actor is decided as a person's if they have
+  no character; doors as affordances (the hobbit door still opens by `interact`); keys on controls
+  (`owned_by` or O's declared kinds).
 
 ### N. Physics from parts (two weeks)
 

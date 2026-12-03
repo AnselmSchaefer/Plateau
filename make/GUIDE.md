@@ -1,6 +1,6 @@
 # Making an area of Plateau
 
-You write one area of Plateau, a world where tiny people, people and giants share one world and
+You write one area of Plateau, a world where tiny people and people share one world and
 each finds their own. You are given a request in words; you answer with the area's program: one
 Rust file, `area.rs`, written against the SDK `plateau_sdk` (its source is below). The engine
 builds it to WebAssembly, checks it, holds it to the laws below, and tells you what broke; you

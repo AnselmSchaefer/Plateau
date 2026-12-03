@@ -1399,6 +1399,9 @@ pub struct SavedCharacter {
     pub sha256: Option<String>,
     pub seed: u64,
     pub params: Vec<f32>,
+    /// The player's own height before they first became a character (`own <metres>`): what they
+    /// are again when they stop being one.
+    pub own: Option<f32>,
 }
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
@@ -1554,6 +1557,9 @@ impl WorldSave {
                 for p in &c.params {
                     s.push_str(&format!(" {p}"));
                 }
+            }
+            if let Some(own) = c.own {
+                s.push_str(&format!(" own {own}"));
             }
             s.push('\n');
         }
@@ -1753,9 +1759,18 @@ fn parse_character_line(line: &str, line_no: usize) -> Result<SavedCharacter> {
     let mut sha256 = None;
     let mut seed = 0u64;
     let mut params = Vec::new();
+    let mut own = None;
     let mut i = 3;
     while i < tok.len() {
         match tok[i] {
+            "own" => {
+                let v: f32 = tok.get(i + 1).ok_or_else(|| wasmtime::format_err!("line {line_no}: missing value after `own`"))?.parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad own height: {e}"))?;
+                if !v.is_finite() || !(crate::SMALLEST..=crate::LARGEST).contains(&v) {
+                    bail!("line {line_no}: own height {v} out of range");
+                }
+                own = Some(v);
+                i += 2;
+            }
             "sha256" => {
                 if i + 1 >= tok.len() {
                     bail!("line {line_no}: missing hex after `sha256`");
@@ -1794,7 +1809,7 @@ fn parse_character_line(line: &str, line_no: usize) -> Result<SavedCharacter> {
             other => bail!("line {line_no}: unknown character field `{other}`"),
         }
     }
-    Ok(SavedCharacter { player, module, sha256, seed, params })
+    Ok(SavedCharacter { player, module, sha256, seed, params, own })
 }
 
 fn parse_object_line(line: &str, line_no: usize) -> Result<SavedObject> {

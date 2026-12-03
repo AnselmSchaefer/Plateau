@@ -640,7 +640,7 @@ impl RuleBook {
     }
 }
 
-fn tile_of_point(p: [f32; 3]) -> [i32; 2] {
+pub fn tile_of_point(p: [f32; 3]) -> [i32; 2] {
     [(p[0] / WIDTH).floor() as i32, (p[2] / WIDTH).floor() as i32]
 }
 

@@ -1622,11 +1622,86 @@ pub fn objects_clear(world: &mut crate::live::World) -> Verdict {
 /// Every law of the world graph, the first broken said.
 pub fn world_graph(world: &mut crate::live::World) -> Result<Verdict> {
     let verdict =
-        relations_are_whole(world).and_then(|_| rests_are_contacts(world)).and_then(|_| none_unsupported(world)).and_then(|_| cuts_are_derived(world)).and_then(|_| objects_clear(world));
+        relations_are_whole(world)
+            .and_then(|_| rests_are_contacts(world))
+            .and_then(|_| none_unsupported(world))
+            .and_then(|_| cuts_are_derived(world))
+            .and_then(|_| objects_clear(world))
+            .and_then(|_| characters_within_caps(world))
+            .and_then(|_| seats_hold(world));
     if verdict.is_err() {
         return Ok(verdict);
     }
     graph_round_trips(world)
+}
+
+/// Phase M law, kept by every world: each `seated_in` is a seat its element offers (the element
+/// here, not carried, not cut apart), one sitter to a seat and one seat to a sitter; each `works`
+/// is a control it offers, one worker to an element, and a control worked from a seat is worked by
+/// whoever sits in that seat. (That the sitter fits the seat is `seated_fits`: the world keeps no
+/// bodies.)
+pub fn seats_hold(world: &crate::live::World) -> Verdict {
+    use crate::graph::{Data, Kind, Node};
+    use std::collections::BTreeSet;
+    let (mut seats, mut sitters, mut worked) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for r in world.graph.relations() {
+        let (Node::Player(p), Node::Element(id)) = (&r.from, &r.to) else { continue };
+        match (r.kind, r.data) {
+            (Kind::SeatedIn, Data::Seat(k)) => {
+                if world.held.is_some_and(|h| h.id == *id) {
+                    return Err(format!("{p} sits in #{id}, which is being carried"));
+                }
+                if world.seat_place(*id, k).is_none() {
+                    return Err(format!("{p} sits in seat {k} of #{id}, which it does not offer (gone, carried, or cut apart)"));
+                }
+                if !seats.insert((*id, k)) {
+                    return Err(format!("two sit in seat {k} of #{id}"));
+                }
+                if !sitters.insert(p.clone()) {
+                    return Err(format!("{p} sits in two seats"));
+                }
+            }
+            (Kind::Works, Data::Control(k)) => {
+                let Some(c) = world.control_place(*id, k) else { return Err(format!("{p} works control {k} of #{id}, which it does not offer")) };
+                if !worked.insert(*id) {
+                    return Err(format!("#{id} is worked by two at once"));
+                }
+                if let Some(s) = c.offer.seat
+                    && world.seat_of(p) != Some((*id, s))
+                {
+                    return Err(format!("{p} works #{id}'s {} without sitting in its seat {s}", c.offer.name));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Phase M law: whoever `body` is sits only in a seat it fits (its height and weight within the
+/// seat's, at the element's size).
+pub fn seated_fits(world: &crate::live::World, player: &str, body: &crate::body::Body) -> Verdict {
+    let Some((id, k)) = world.seat_of(player) else { return Ok(()) };
+    let Some(p) = world.seat_place(id, k) else { return Err(format!("{player} sits in a seat that is gone")) };
+    let mass = world.player_mass_kg(player, body.size);
+    if body.size < p.offer.shortest - 1e-4 || body.size > p.offer.tallest + 1e-4 || mass > p.offer.heaviest + 1e-3 {
+        return Err(format!("{player} ({:.3} m, {mass:.1} kg) sits in #{id}'s {}, which fits {:.3} to {:.3} m and {:.1} kg", body.size, p.offer.name, p.offer.shortest, p.offer.tallest, p.offer.heaviest));
+    }
+    Ok(())
+}
+
+/// Phase L law, kept by every world: each player's character is what its module asked, held to the
+/// caps of the tile it was last held in, and within them.
+pub fn characters_within_caps(world: &crate::live::World) -> Verdict {
+    for (player, c) in &world.characters {
+        let Some(tile) = c.tile else { continue };
+        let caps = world.rules.capability_caps(tile);
+        caps.check_spec(&c.spec).map_err(|why| format!("@{player}'s character {}: {why}", c.spec.body.name))?;
+        if c.spec != caps.clamp_spec(&c.raw) {
+            return Err(format!("@{player}'s character {} is not its module's held to the caps of tile {tile:?}", c.spec.body.name));
+        }
+    }
+    Ok(())
 }
 
 /// Phase L law: a character's effective spec stays within the area's `CapabilityCaps`.

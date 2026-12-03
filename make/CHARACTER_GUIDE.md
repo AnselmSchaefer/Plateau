@@ -28,11 +28,21 @@ impl Character for MyCharacter {
         // Build the character in local metres: feet at y = 0, facing -z, +y up. Geometry added
         // goes into the current part; `part(joint, pivot)` closes it and starts a new one
         // hanging from `joint` at `pivot`, so the renderer can turn that part like a real limb.
-        pb.tint(190, 140, 100);
-        pb.capsule(point(0.0, 0.25, 0.0), point(0.0, h - 0.25, 0.0), 0.24, 12, Material::Wood);
-        pb.part(CharacterJoint::Neck, [0.0, h - 0.18, 0.0]);
-        pb.tint(220, 180, 150);
-        pb.ellipsoid(point(0.0, h - 0.08, 0.0), point(0.14, 0.15, 0.14), 10, 8, Material::Wood);
+        // The pelvis is the body (`root`); the chest turns above the waist.
+        pb.tint(70, 80, 110);
+        pb.loft(&[(point(0.0, 0.80, 0.0), 0.15, 0.10), (point(0.0, 0.98, 0.0), 0.16, 0.10)], 14, true, Material::Leaf);
+        pb.part(CharacterJoint::Chest, [0.0, 0.98, 0.0]);
+        pb.tint(170, 60, 50);
+        pb.loft(
+            &[(point(0.0, 0.96, 0.0), 0.15, 0.10), (point(0.0, 1.20, -0.01), 0.19, 0.12), (point(0.0, 1.38, 0.0), 0.20, 0.11), (point(0.0, 1.45, 0.0), 0.07, 0.06)],
+            16,
+            true,
+            Material::Leaf,
+        );
+        pb.part(CharacterJoint::Neck, [0.0, 1.44, 0.0]);
+        pb.tint(225, 180, 150);
+        pb.ellipsoid(point(0.0, 1.58, 0.0), point(0.10, 0.12, 0.11), 14, 10, Material::Wood);
+        // ... arms at `shoulder(i)` / `elbow(i)`, legs at `hip(i)` / `knee(i)` / `ankle(i)`.
         BodySpec {
             name: "Wanderer".into(),
             height: h,
@@ -86,29 +96,57 @@ Every field must be finite and within engine limits (an area's `RuleBook` may ca
 
 ## Articulated parts (limbs that really move)
 
-`mesh` is a list of parts, each hanging from a joint. The renderer turns every joint each frame
-from the body's motion alone — walking, running, airborne, seated — exactly as it does the
-built-in figure's joints:
+`mesh` is a list of parts, each hanging from a joint. The engine poses every joint each frame from
+the body's motion alone (`plateau_engine::pose`) — standing, walking, running, airborne, seated —
+exactly as it does the built-in figure's joints:
 
-- `root` — no joint; the part turns with the whole body only (a static character is one `root` part; `to_character_mesh(mb.build())` wraps a flat mesh this way).
-- `chest`, `neck` — torso lean and head nod. `neck` and the shoulders hang from `chest` if there is
-  a `chest` part, else from the body.
+- `root` — no joint; the part is the body itself (the pelvis of a biped, the trunk of a quadruped).
+  A static character is one `root` part (`to_character_mesh(mb.build())` wraps a flat mesh this way).
+- `chest` — the upper body above the waist: it leans into a run, turns against the hips and sways
+  over the planted foot. `neck` and the shoulders hang from `chest` if there is a `chest` part, else
+  from the body. Give a biped one: a torso in `root` alone cannot turn.
+- `neck` — the head: it stays level as the chest leans, and nods with a quadruped's steps.
 - `shoulder(i)` / `elbow(i)` — arms and hands: `i` = 0 left, 1 right. The elbow's part is the
-  forearm and hand, so a bent elbow visibly moves the hand.
-- `hip(i)` / `knee(i)` — legs: `i` = 0 left, 1 right for a biped; a quadruped uses 0..=3
-  (0 front-left, 1 front-right, 2 back-left, 3 back-right) and trots in diagonal pairs (0 with 3,
-  1 with 2). `knee(i)` hangs from `hip(i)`; the shin and foot (or paw and claws) ride the knee.
-  Build each leg straight at rest, with the hip pivot, the knee pivot and the foot on one line (it
-  may lean a little forward or back) and the sole at `y = 0`: the engine plants the feet from those
-  two pivots. A character with hips is moved by its legs alone; one without any hops and sways as a
-  whole.
-- `tail` — swishes while moving.
+  forearm and hand, so a bent elbow visibly moves the hand. Arms swing against the legs, bent more
+  running.
+- `hip(i)` / `knee(i)` / `ankle(i)` — legs: `i` = 0 left, 1 right for a biped; a quadruped uses
+  0..=3 (0 front-left, 1 front-right, 2 back-left, 3 back-right), walks one foot after another and
+  trots in diagonal pairs (0 with 3, 1 with 2). `knee(i)` hangs from `hip(i)`, `ankle(i)` from
+  `knee(i)`. Put the shin on the knee and the foot (or paw and claws) on the ankle: the engine
+  keeps a foot flat on the ground while it is planted, landing on its heel and pushing off from its
+  toes. Build each leg straight at rest, the hip, knee and ankle pivots on one line (it may lean a
+  little forward or back) and the sole at `y = 0`: the engine plants the feet from those pivots.
+  A character with hips is moved by its legs alone; one without any hops and sways as a whole.
+- `tail` — swings side to side as it goes, rises as it runs.
 
 Each part's `pivot` is the joint's position in character-local metres; its vertices stay in the
-same character-local coordinates as a flat mesh, and the renderer rotates them about the pivot.
-`part` closes the part being built; the tint stays as set. Sitting, a character is lowered until the
-underside of its `root` and `chest` parts rests on the seat.
+same character-local coordinates as a flat mesh, and the engine rotates them about the pivot.
+`part` closes the part being built; the tint stays as set. Seated, a biped is lowered until the
+underside of its `root` and `chest` parts rests on the seat, thighs along it and hands on its knees;
+a quadruped lies down on it, its front legs reaching forward and its back legs tucked under.
 Limb indices must be `< 8`, and each pivot's `y` must be within the character's height.
+
+## Sculpting it well
+
+- **The tint is the colour.** A character's vertex is drawn the colour of its tint (sRGB), lit by
+  the sun and the sky; its material says only what it is made of. Choose real colours: skin, cloth,
+  leather, fur.
+- **`loft` shapes bodies.** `pb.loft(&[(center, across, other), ...], sides, cap_ends, material)`
+  passes a smooth tube through rings whose half-width (`across`, level to the side of the path) and
+  half-height (`other`) change along it: a torso from the waist up (deep at the chest, narrow at the
+  neck, each ring a little forward or back), a tapering limb, an animal's long body or a wedge of a
+  head along `-z`. Use `ellipsoid` for heads, hands and joints, `capsule` and `sweep_tube` for thin
+  things (straps, braces, claws), `ribbon` for sheets (a cape, an ear, a leaf).
+- **Proportions.** Model in metres for one height and scale everything by `height / that`. A person
+  is about seven and a half heads tall: hips at 0.53 of the height, knees at 0.28, ankles at 0.05,
+  shoulders at 0.8; a little folk's head is larger. Overlap parts a little at the joints so no gap
+  opens as they turn.
+- **Faces read from a distance.** Eyes (a white and a dark bead), brows, a nose, ears, hair or a hat
+  over the crown and back of the head; on an animal its markings (a badger's stripes, a fox's
+  white chin).
+- **See it.** `plateau look-character NAME` draws its sheet (`look.png` beside `character.rs`): it
+  standing, walking, running, jumping and sitting, from its side, the front and three-quarters, as
+  the engine poses it and the game draws it. `plateau check-character NAME` checks the laws.
 
 ## Determinism & Sandbox
 

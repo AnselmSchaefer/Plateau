@@ -23,6 +23,8 @@ pub mod cut;
 pub mod edit;
 pub mod fit;
 pub mod gait;
+pub mod pose;
+pub mod look;
 pub mod graph;
 pub mod laws;
 pub mod live;
@@ -94,6 +96,14 @@ pub trait Region {
     fn scatter(&mut self) -> Result<Vec<Scatter>> {
         Ok(Vec::new())
     }
+    /// What it offers a character (`Affordances`; `plateau:region@0.4.0`): asked once.
+    fn affordances(&mut self) -> Result<Affordances> {
+        Ok(Affordances::default())
+    }
+    /// One of its controls worked (`plateau:region@0.4.0`): what it does about it.
+    fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Result<Vec<Command>> {
+        Ok(Vec::new())
+    }
 }
 
 impl<R: Region + ?Sized> Region for &mut R {
@@ -124,6 +134,14 @@ impl<R: Region + ?Sized> Region for &mut R {
     fn scatter(&mut self) -> Result<Vec<Scatter>> {
         (**self).scatter()
     }
+
+    fn affordances(&mut self) -> Result<Affordances> {
+        (**self).affordances()
+    }
+
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
+        (**self).control(inputs, player)
+    }
 }
 
 impl<R: Region + ?Sized> Region for Box<R> {
@@ -153,6 +171,14 @@ impl<R: Region + ?Sized> Region for Box<R> {
 
     fn scatter(&mut self) -> Result<Vec<Scatter>> {
         (**self).scatter()
+    }
+
+    fn affordances(&mut self) -> Result<Affordances> {
+        (**self).affordances()
+    }
+
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
+        (**self).control(inputs, player)
     }
 }
 
@@ -401,6 +427,113 @@ pub enum Command {
     ApplyImpulse([f32; 3]),
     SetLight(Light),
     Say(String),
+    /// The whole element asked to move in its own frame: forward (its -z, metres a second at scale
+    /// 1) and turning (radians a second), clamped (`MOST_PROPEL`, `MOST_TURN_RATE`). Since 0.4.0.
+    Propel(f32, f32),
+    /// Whoever sits in seat `0` told what befalls them: an impulse (m/s, the element's frame),
+    /// clamped to `MAX_IMPULSE`. Since 0.4.0.
+    Jolt(u32, [f32; 3]),
+}
+
+/// A place a character may sit on an element (`plateau:region@0.4.0`, phase M), in its own frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeatOffer {
+    pub name: String,
+    /// The seat's top.
+    pub at: [f32; 3],
+    /// Which way the one sitting faces: radians about +y from the element's forward (-z).
+    pub facing: f32,
+    /// The heights of the characters it fits (metres at scale 1), and the most one may weigh (kg).
+    pub shortest: f32,
+    pub tallest: f32,
+    pub heaviest: f32,
+}
+
+/// Something a character works on an element (`plateau:region@0.4.0`, phase M): from one of its
+/// seats, or standing within `reach` of `at`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlOffer {
+    pub name: String,
+    pub seat: Option<u32>,
+    pub at: [f32; 3],
+    pub reach: f32,
+    pub shortest: f32,
+    pub tallest: f32,
+    pub axes: Vec<String>,
+    pub buttons: Vec<String>,
+}
+
+/// What an element offers a character (`plateau:region@0.4.0`, phase M).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Affordances {
+    pub seats: Vec<SeatOffer>,
+    pub controls: Vec<ControlOffer>,
+}
+
+impl Affordances {
+    /// The most seats and controls an element may offer, and axes and buttons a control may have.
+    pub const MOST_SEATS: usize = 8;
+    pub const MOST_CONTROLS: usize = 8;
+    pub const MOST_AXES: usize = 4;
+    pub const MOST_BUTTONS: usize = 8;
+    /// The longest name a seat, control, axis or button may have (bytes).
+    pub const LONGEST: usize = 64;
+
+    pub fn is_empty(&self) -> bool {
+        self.seats.is_empty() && self.controls.is_empty()
+    }
+
+    /// Checked on load, as every output of a module is: within the caps, every number finite and in
+    /// range, every name given, every control's seat one it has.
+    pub fn check(&self) -> Result<()> {
+        let name = |what: &str, n: &str| -> Result<()> {
+            if n.is_empty() || n.len() > Self::LONGEST {
+                wasmtime::bail!("a {what}'s name must be 1 to {} bytes, not `{n}`", Self::LONGEST);
+            }
+            Ok(())
+        };
+        let within = |p: [f32; 3]| p.iter().all(|c| c.is_finite() && c.abs() <= 64.0);
+        let heights = |lo: f32, hi: f32| lo.is_finite() && hi.is_finite() && (SMALLEST..=LARGEST).contains(&lo) && (SMALLEST..=LARGEST).contains(&hi) && lo <= hi;
+        if self.seats.len() > Self::MOST_SEATS || self.controls.len() > Self::MOST_CONTROLS {
+            wasmtime::bail!("an element offers {} seats and {} controls, at most {} and {}", self.seats.len(), self.controls.len(), Self::MOST_SEATS, Self::MOST_CONTROLS);
+        }
+        for s in &self.seats {
+            name("seat", &s.name)?;
+            if !within(s.at) || !s.facing.is_finite() || !heights(s.shortest, s.tallest) || !(s.heaviest.is_finite() && s.heaviest > 0.0 && s.heaviest <= 100_000.0) {
+                wasmtime::bail!("seat `{}` is out of range: at {:?}, facing {}, fits {} to {} m and {} kg", s.name, s.at, s.facing, s.shortest, s.tallest, s.heaviest);
+            }
+        }
+        for c in &self.controls {
+            name("control", &c.name)?;
+            if c.seat.is_some_and(|k| k as usize >= self.seats.len()) {
+                wasmtime::bail!("control `{}` is worked from seat {:?}, which it does not offer", c.name, c.seat);
+            }
+            if !within(c.at) || !(c.reach.is_finite() && c.reach > 0.0 && c.reach <= 8.0) || !heights(c.shortest, c.tallest) {
+                wasmtime::bail!("control `{}` is out of range: at {:?}, reach {}, worked by {} to {} m", c.name, c.at, c.reach, c.shortest, c.tallest);
+            }
+            if c.axes.len() > Self::MOST_AXES || c.buttons.len() > Self::MOST_BUTTONS {
+                wasmtime::bail!("control `{}` has {} axes and {} buttons, at most {} and {}", c.name, c.axes.len(), c.buttons.len(), Self::MOST_AXES, Self::MOST_BUTTONS);
+            }
+            for n in c.axes.iter().chain(&c.buttons) {
+                name("control's axis or button", n)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a character working a control asks of it (`plateau:region@0.4.0`, phase M).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Inputs {
+    pub control: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axes: Vec<f32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub buttons: u32,
+}
+
+fn is_zero(b: &u32) -> bool {
+    *b == 0
 }
 
 /// FNV-1a over answers' bits: the same answers give the same hash on every machine.

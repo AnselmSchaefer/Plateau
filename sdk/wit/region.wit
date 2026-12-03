@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.3.0;
+package plateau:region@0.4.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -115,6 +115,16 @@ interface types {
         set-light(light),
         /// Show a short message on the player's HUD.
         say(string),
+        /// Ask to move the whole element, in its own frame: forward (along its -z, metres a second
+        /// of its own) and turning (radians a second, counter-clockwise from above). The engine
+        /// clamps it and moves it as the medium it is in allows (afloat as water lets it, on the
+        /// ground over it), stopped at what it meets and carrying what is aboard. An area's is
+        /// ignored: an area does not move. Since 0.4.0.
+        propel(tuple<f32, f32>),
+        /// Tell whoever sits in seat `seat` (`affordances`) what befalls them: an impulse (metres a
+        /// second, in the element's frame), clamped. They hold on, or are thrown out, as their
+        /// character's grip lets them. Since 0.4.0.
+        jolt(tuple<u32, point>),
     }
 
     /// Something thin and repeated an area scatters over its surface instead of answering it in
@@ -144,6 +154,52 @@ interface types {
         sway: f32,
     }
 
+    /// A place a character may sit, in the element's own metres (WORLD_PLAN.md, phase M). Since
+    /// 0.4.0.
+    record seat {
+        name: string,
+        /// The seat's top, where the one sitting rests.
+        at: point,
+        /// Which way the one sitting faces: radians about +y from the element's forward (-z).
+        facing: f32,
+        /// The heights of the characters it fits (metres, at the element's scale of 1), and the
+        /// most one sitting may weigh (kg).
+        shortest: f32,
+        tallest: f32,
+        heaviest: f32,
+    }
+
+    /// Something a character works: axes (each from -1 to 1) and buttons, worked from one of the
+    /// element's seats, or standing within `reach` of `at` (a handle). Since 0.4.0.
+    record control {
+        name: string,
+        /// The seat it is worked from (its place in `seats`), or none: standing.
+        seat: option<u32>,
+        /// Where it is reached, and how far from it a hand may be (metres, at scale 1).
+        at: point,
+        reach: f32,
+        /// The heights of the characters who can work it (metres, at scale 1).
+        shortest: f32,
+        tallest: f32,
+        /// Its axes' and buttons' names: at most 4 axes and 8 buttons.
+        axes: list<string>,
+        buttons: list<string>,
+    }
+
+    /// What an element offers a character: at most 8 seats and 8 controls. Since 0.4.0.
+    record affordances {
+        seats: list<seat>,
+        controls: list<control>,
+    }
+
+    /// What a character working a control asks of it: which control, each axis (-1 to 1, as many
+    /// as it has), and the buttons held (bit `k` for its `k`th). Since 0.4.0.
+    record inputs {
+        control: u32,
+        axes: list<f32>,
+        buttons: u32,
+    }
+
     /// Local SDF bounding box and smooth blend width for a standalone composable element.
     /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
     record element-bounds {
@@ -166,7 +222,7 @@ interface host {
 }
 
 world region {
-    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter};
+    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter, affordances, inputs};
 
     import host;
 
@@ -193,4 +249,12 @@ world region {
     /// What it scatters over its surface: at most 8 kinds, each a mesh of at most 2 048 vertices
     /// and 6 144 indices. Asked once. Since 0.3.0.
     export scatter: func() -> list<scatter>;
+
+    /// What it offers a character: seats and controls (WORLD_PLAN.md, phase M). Asked once, for
+    /// each placement (it may depend on its params). Since 0.4.0.
+    export affordances: func() -> affordances;
+
+    /// One of its controls worked by a character, each step it is worked: what it does about it
+    /// (`propel` itself, move its parts, `jolt` whoever sits in it). Since 0.4.0.
+    export control: func(inputs: inputs, player: player-state) -> list<command>;
 }

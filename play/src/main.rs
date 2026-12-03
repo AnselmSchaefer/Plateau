@@ -79,6 +79,8 @@ fn main() {
     let mut extra_characters: Vec<PathBuf> = Vec::new();
     let mut extra_tiles: Vec<([i32; 2], PathBuf)> = Vec::new();
     let mut module_given = false;
+    let mut characters_tour = false;
+    let mut seats_tour = false;
     let mut module_check = ModuleCheck::Strict;
     let mut mode_arg: Option<WorldMode> = None;
     let mut log_arg: Option<PathBuf> = None;
@@ -94,6 +96,16 @@ fn main() {
             }
             "--workshop" => mode_arg = Some(WorldMode::Workshop),
             "--tour" => tour = Some(PathBuf::from(args.next().expect("--tour takes a folder"))),
+            "--seats-tour" => {
+                tour = Some(PathBuf::from(args.next().expect("--seats-tour takes a folder")));
+                seats_tour = true;
+                behind = true;
+            }
+            "--characters-tour" => {
+                tour = Some(PathBuf::from(args.next().expect("--characters-tour takes a folder")));
+                characters_tour = true;
+                behind = true;
+            }
             "--behind" => behind = true,
             "--save" => save_arg = Some(PathBuf::from(args.next().expect("--save takes a file path"))),
             "--accept-changed-modules" => module_check = ModuleCheck::AcceptChanged,
@@ -189,6 +201,7 @@ fn main() {
     };
     let mut body = Body::standing(&mut world.combined(), [START[0], 40.0, START[1]], SIZES[1].1).expect("the area asked");
     let char_palette = CharacterPalette::discover(&here, &extra_characters);
+    let char_modules = char_palette.modules.clone();
     if let Some(first_char) = extra_characters.first() {
         let rel = modules::relative_to_root(&first_char.to_string_lossy(), &here);
         let outcome = world.apply(
@@ -228,7 +241,7 @@ fn main() {
         .insert_resource(place_mode)
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
-        .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, holding_use: false })
+        .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, holding_use: false, working: None })
         .insert_resource(Player {
             body,
             pitch: -0.15,
@@ -255,7 +268,14 @@ fn main() {
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
-        app.insert_resource(Tour::new(folder)).add_systems(Update, go_on_tour.before(step));
+        let t = if seats_tour {
+            Tour::seats(folder)
+        } else if characters_tour {
+            Tour::characters(folder, &char_modules)
+        } else {
+            Tour::new(folder)
+        };
+        app.insert_resource(t).add_systems(Update, go_on_tour.before(step));
     } else {
         app.add_systems(Update, (grab_the_mouse.after(look_and_ask), screenshot));
     }
@@ -296,6 +316,9 @@ struct LiveScene {
     elapsed: f32,
     interact_pressed: bool,
     holding_use: bool,
+    /// A control taken hold of standing (`F` at a handcart's handle; phase M): worked with W A S D
+    /// until let go (`F`, `Space`) or out of reach.
+    working: Option<(u32, u32)>,
 }
 
 /// The live world (`plateau_engine::live::World`): its areas, sculpting, elements and their
@@ -398,7 +421,7 @@ fn setup(
     let composed = world.composed();
     let surface_opaque = surface.opaque.clone();
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
-    figure::spawn(&mut commands, &mut meshes, &mut materials, surface_opaque.clone());
+    figure::spawn(&mut commands, &mut meshes, &mut materials);
     flags::spawn(&mut commands, &mut meshes, &mut materials, &area.flags);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
     place::spawn_ghost(&mut commands, &mut meshes, &mut materials);
@@ -434,7 +457,7 @@ fn setup(
     commands.spawn((
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site\n\
-             1 2 tiny, person  /  Q E shrink, grow  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  C sit  /  V view  /  M flags  /  F12 shot",
+             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot",
         ),
         text(14.0),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
@@ -463,11 +486,30 @@ fn sizes() -> [f32; 2] {
 
 /// Bundled resources for world editing (`B` sculpt, `P` place element, `K` chop, `G` carry) to keep
 /// Bevy's system parameter count compact.
-/// Available player-made character `.wasm` modules (`WORLD_PLAN.md`, phase L) cycled with `J`.
+/// Available player-made character `.wasm` modules (`WORLD_PLAN.md`, phase L) cycled with `J`:
+/// yourself, then each module in turn, then yourself again.
 #[derive(Resource, Default)]
 struct CharacterPalette {
     modules: Vec<String>,
-    selected: usize,
+    /// The place in the ring (0 yourself, `i + 1` the `i`th module) last refused, and what the
+    /// player was then: the next `J` goes on from it rather than asking it again.
+    refused: Option<(usize, Option<String>)>,
+}
+
+impl CharacterPalette {
+    /// The place in the ring after the player's, who is `current` (a module, or yourself).
+    fn next(&self, current: Option<&str>) -> usize {
+        let ring = self.modules.len() + 1;
+        let here = match current {
+            None => 0,
+            Some(m) => self.modules.iter().position(|x| x == m).map_or(ring - 1, |i| i + 1),
+        };
+        let from = match &self.refused {
+            Some((at, was)) if was.as_deref() == current => *at,
+            _ => here,
+        };
+        (from + 1) % ring
+    }
 }
 
 impl CharacterPalette {
@@ -498,7 +540,7 @@ impl CharacterPalette {
                 push_path(&p);
             }
         }
-        CharacterPalette { modules, selected: 0 }
+        CharacterPalette { modules, refused: None }
     }
 }
 
@@ -605,6 +647,9 @@ struct Asking<'a> {
     pivot: [f64; 3],
     dir: [f32; 3],
     psize: f32,
+    /// How far the player reaches, in the units a plain body's height is (`Body::reach_distance`
+    /// over three): a made character with a long reach sculpts, places, chops and grabs further.
+    reach: f32,
     /// Sculpting, placing or carrying.
     tool_active: bool,
 }
@@ -614,7 +659,7 @@ fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, ctrl, pivot, dir, psize, .. } = *a;
     if !ctrl && keys.just_pressed(KeyCode::KeyI) {
         ctx.world.0.finish_all_falls(None);
-        let reach = psize * 45.0;
+        let reach = a.reach * 45.0;
         let measured = {
             let mut combined = ctx.world.0.combined();
             match body::look(&mut combined, pivot, dir, psize, reach).ok().flatten() {
@@ -702,7 +747,7 @@ fn sculpt_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         } else if scroll.delta.y < 0.0 || keys.just_pressed(KeyCode::BracketLeft) {
             ctx.sculpt.adjust_radius(1.0 / 1.18);
         }
-        let reach = psize * 40.0;
+        let reach = a.reach * 40.0;
         let (hit, normal) = {
             let mut combined = ctx.world.0.combined();
             let hit = body::look(&mut combined, pivot, dir, psize, reach).ok().flatten();
@@ -804,7 +849,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         } else if scroll.delta.y < 0.0 || keys.just_pressed(KeyCode::BracketLeft) {
             ctx.place.adjust_scale(1.0 / 1.15);
         }
-        let reach = psize * 45.0;
+        let reach = a.reach * 45.0;
         let aim_hit = {
             let mut combined = ctx.world.0.combined();
             body::look(&mut combined, pivot, dir, psize, reach).ok().flatten().map(|h| {
@@ -961,7 +1006,7 @@ fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         ctx.place.active = false;
         ctx.place.aim = None;
         ctx.place.fitted = None;
-        let reach = psize * 10.0;
+        let reach = a.reach * 10.0;
         let piv32 = pivot.map(|c| c as f32);
         let scene_hit = ctx.world.0.scene.raycast_placed_surface_material(piv32, dir, reach);
         let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach).map(|(id, t)| {
@@ -989,11 +1034,41 @@ fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 
 }
 
+/// `X` (not carrying): a character with a shove ability shoves the loose object aimed at, the way
+/// it faces.
+fn shove_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    let Asking { keys, ctrl, pivot, dir, .. } = *a;
+    if ctrl || !keys.just_pressed(KeyCode::KeyX) || ctx.carry.is_carrying() {
+        return;
+    }
+    if player.body.shove_impulse() <= 0.0 {
+        player.say("you cannot shove: become a character with a shove ability (J)");
+        return;
+    }
+    let reach = a.reach * 10.0;
+    let piv32 = pivot.map(|c| c as f32);
+    let scene_hit = ctx.world.0.scene.raycast_placed_surface(piv32, dir, reach).map(|(o, t, _)| (o, t)).or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach));
+    let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach);
+    let target = match (scene_hit, sdf_hit) {
+        (Some((a, ta)), Some((b, tb))) => Some(if ta <= tb { a } else { b }),
+        (Some((a, _)), None) => Some(a),
+        (None, Some((b, _))) => Some(b),
+        (None, None) => None,
+    };
+    match target {
+        Some(id) => {
+            let way = [dir[0], dir[2]];
+            ctx.apply(player, live::Action::Shove { id, way });
+        }
+        None => player.say("aim at a loose object within reach to shove (X)"),
+    }
+}
+
 /// `G`: picks up what is aimed at; while carrying, turns, tilts, lays flat, sets down or puts back.
 fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, buttons, scroll, grabbed, ctrl, pivot, dir, psize, .. } = *a;
     if ctx.carry.is_carrying() {
-        let reach = (psize * 12.0).max(ctx.carry.held.as_ref().map_or(0.0, |h| h.physics.world_span * 2.5));
+        let reach = (a.reach * 12.0).max(ctx.carry.held.as_ref().map_or(0.0, |h| h.physics.world_span * 2.5));
         let aim = {
             let mut combined = ctx.world.0.combined();
             body::look(&mut combined, pivot, dir, psize, reach).ok().flatten()
@@ -1033,7 +1108,7 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         ctx.place.active = false;
         ctx.place.aim = None;
         ctx.place.fitted = None;
-        let reach = psize * 10.0;
+        let reach = a.reach * 10.0;
         let piv32 = pivot.map(|c| c as f32);
         let scene_hit = ctx.world.0.scene.raycast_placed_surface(piv32, dir, reach).map(|(o, t, _)| (o, t))
             .or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach));
@@ -1137,7 +1212,7 @@ fn look_and_ask(
     // window did before the engine (`plateau inspect trace`). Frames that only walk open none.
     let pressed: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
     let held_buttons: Vec<MouseButton> = buttons.get_pressed().copied().collect();
-    let steering = ctx.world.0.piloting.is_some() && keys.get_pressed().next().is_some();
+    let steering = (ctx.world.0.seat_of(&ctx.sculpt.player_id).is_some() || ctx.live.working.is_some()) && keys.get_pressed().next().is_some();
     let _input = (!pressed.is_empty() || !held_buttons.is_empty() || steering || ctx.world.0.unsettled())
         .then(|| bevy::log::info_span!("input", keys = ?pressed, buttons = ?held_buttons).entered());
     ctx.world.0.tick_falling(time.delta_secs().min(0.1), &mut player.body);
@@ -1164,14 +1239,29 @@ fn look_and_ask(
         }
     }
 
-    // Handle active boat/raft piloting & passive floating buoyancy.
-    let piloting = ctx.world.0.piloting.is_some();
-    let boat_fwd = if piloting && !ctrl { held(KeyCode::KeyW) - held(KeyCode::KeyS) } else { 0.0 };
-    let boat_turn = if piloting { held(KeyCode::KeyA) - held(KeyCode::KeyD) } else { 0.0 };
-    if piloting && keys.just_pressed(KeyCode::Space) {
-        ctx.apply(&mut player, live::Action::Pilot { id: None });
-    } else if piloting && (boat_fwd != 0.0 || boat_turn != 0.0) {
-        ctx.apply(&mut player, live::Action::Steer { forward: boat_fwd, turn: boat_turn, dt });
+    // Seats and controls (phase M): what the player sits in, and what they work: the control of the
+    // seat they sit in (a rowboat's oars), or a handle taken hold of standing (a handcart's).
+    let me = ctx.sculpt.player_id.clone();
+    let seated = ctx.world.0.seat_of(&me);
+    let from_seat = seated.and_then(|(id, s)| {
+        let offered = ctx.world.0.runtime.affordances_of(id)?;
+        offered.controls.iter().position(|c| c.seat == Some(s)).map(|c| (id, c as u32))
+    });
+    if seated.is_none() && ctx.world.0.work_of(&me).is_none() {
+        ctx.live.working = None;
+    }
+    let worked = from_seat.or(ctx.live.working);
+    let axes = [if ctrl { 0.0 } else { held(KeyCode::KeyW) - held(KeyCode::KeyS) }, held(KeyCode::KeyA) - held(KeyCode::KeyD)];
+    if (seated.is_some() || ctx.live.working.is_some()) && keys.just_pressed(KeyCode::Space) {
+        ctx.apply(&mut player, live::Action::Leave);
+        ctx.live.working = None;
+    } else if let Some((id, control)) = worked
+        && (axes[0] != 0.0 || axes[1] != 0.0)
+    {
+        let inputs = plateau_engine::Inputs { control, axes: axes.to_vec(), buttons: 0 };
+        if !ctx.apply(&mut player, live::Action::Work { id, control, inputs, dt: dt.max(1e-3) }).is_done() {
+            ctx.live.working = None;
+        }
     }
     ctx.world.0.animate(dt, &mut player.body);
 
@@ -1179,7 +1269,9 @@ fn look_and_ask(
     if let Some(item) = &mut ctx.carry.held {
         item.speed_factor = carry_speed;
     }
-    player.intent = if ctx.world.0.piloting.is_some() {
+    // Sitting in an element's seat, or holding a handle, W A S D work it, not the legs.
+    let held_fast = ctx.world.0.seat_of(&me).is_some() || ctx.live.working.is_some();
+    player.intent = if held_fast {
         Intent::default()
     } else {
         Intent {
@@ -1257,13 +1349,20 @@ fn look_and_ask(
     if ctx.world.0.unsettled() {
         ctx.apply(&mut player, live::Action::Settle);
     }
-        if keys.just_pressed(KeyCode::KeyF) || (!tool_active && buttons.just_pressed(MouseButton::Right)) {
-        if ctx.world.0.piloting.is_some() {
-            ctx.apply(&mut player, live::Action::Pilot { id: None });
-        } else if let Some(boat_id) = ctx.world.0.scene.standing_on_placed(player.body.feet, player.body.size)
-            && ctx.world.0.floating.contains_key(&boat_id)
-        {
-            if ctx.apply(&mut player, live::Action::Pilot { id: Some(boat_id) }).is_done() {
+    if keys.just_pressed(KeyCode::KeyF) || (!tool_active && buttons.just_pressed(MouseButton::Right)) {
+        let near = ctx.world.0.controls_near(player.body.feet, 0.9 * player.body.size);
+        if ctx.live.working.is_some() {
+            // Let go of the handle.
+            ctx.apply(&mut player, live::Action::Leave);
+            ctx.live.working = None;
+        } else if let (None, Some(&(id, control, _))) = (seated, near.first()) {
+            // Take hold of a handle within reach (nothing moves until it is pushed).
+            let inputs = plateau_engine::Inputs { control, axes: Vec::new(), buttons: 0 };
+            if ctx.apply(&mut player, live::Action::Work { id, control, inputs, dt: dt.max(1e-3) }).is_done() {
+                ctx.live.working = Some((id, control));
+                let name = ctx.world.0.element_name(id);
+                let what = ctx.world.0.control_place(id, control).map_or_else(String::new, |c| c.offer.name);
+                player.say(format!("holding {name}'s {what} — W/S push, A/D turn, F or Space let go"));
                 ctx.sculpt.active = false;
                 ctx.sculpt.aim = None;
                 ctx.place.active = false;
@@ -1282,12 +1381,14 @@ fn look_and_ask(
     let dir = player.looking().to_array();
     let psize = player.body.size;
     let pivot = player.pivot();
-    let asking = Asking { keys: &keys, buttons: &buttons, scroll: &scroll, time: &time, grabbed, ctrl, pivot, dir, psize, tool_active };
+    let reach = player.body.reach_distance() / 3.0;
+    let asking = Asking { keys: &keys, buttons: &buttons, scroll: &scroll, time: &time, grabbed, ctrl, pivot, dir, psize, reach, tool_active };
 
     measure_site(&mut ctx, &mut player, &asking);
     sculpt_input(&mut ctx, &mut player, &asking);
     place_input(&mut ctx, &mut player, &asking);
     chop_input(&mut ctx, &mut player, &asking);
+    shove_input(&mut ctx, &mut player, &asking);
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);
     let size = player.body.change.map_or(player.body.size, |c| c.to);
@@ -1304,24 +1405,17 @@ fn look_and_ask(
         None
     };
     if let Some(to) = to {
-        let mut combined = ctx.world.0.combined();
-        change_size(&mut player, &mut combined, to);
-    }
-    if !ctrl && keys.just_pressed(KeyCode::KeyJ) {
-        if ctx.characters.modules.is_empty() {
-            player.say("no character modules found — run ./characters/build.sh or plateau make-character");
-        } else {
-            let cur = ctx.world.0.active_character(&ctx.sculpt.player_id).map(|c| c.module.clone());
-            let idx = match cur.and_then(|m| ctx.characters.modules.iter().position(|x| x == &m)) {
-                Some(i) => (i + 1) % ctx.characters.modules.len(),
-                None => ctx.characters.selected % ctx.characters.modules.len(),
-            };
-            ctx.characters.selected = idx;
-            let module = ctx.characters.modules[idx].clone();
-            if ctx.apply(&mut player, live::Action::Become { module, params: Vec::new(), seed: None }).is_done() && ctx.world.0.held.is_none() {
-                ctx.carry.held = None;
+        // A made character is as tall as it is made: it changes by becoming another (J).
+        match ctx.world.0.active_character(&ctx.sculpt.player_id) {
+            Some(c) => player.say(format!("you are {} ({:.2} m): J changes character, back to yourself after the last", c.spec.body.name, c.spec.body.height)),
+            None => {
+                let mut combined = ctx.world.0.combined();
+                change_size(&mut player, &mut combined, to);
             }
         }
+    }
+    if !ctrl && keys.just_pressed(KeyCode::KeyJ) {
+        character_input(&mut ctx, &mut player);
     }
     if keys.just_pressed(KeyCode::KeyV) {
         player.third = !player.third;
@@ -1330,20 +1424,65 @@ fn look_and_ask(
         player.flags = !player.flags;
     }
     if keys.just_pressed(KeyCode::KeyC) {
-        if player.body.seat.is_some() {
+        if player.body.seat.is_some_and(|s| s.element.is_some()) {
+            ctx.apply(&mut player, live::Action::Leave);
+            ctx.live.working = None;
+        } else if player.body.seat.is_some() {
             let stood = player.body.seat.unwrap().stood;
             player.body.feet = stood;
             player.body.seat = None;
         } else {
-            let mut combined = ctx.world.0.combined();
-            if !player.body.sit(&mut combined).expect("the area asked") {
-                player.say("nothing to sit on here");
+            // The nearest seat an element offers that takes the player (phase M); else whatever is
+            // at knee height (the ground, a rock, a ledge).
+            let near = ctx.world.0.seats_near(player.body.feet, player.body.size);
+            let mut refused = None;
+            let mut sat = false;
+            for (id, seat, _) in near {
+                match ctx.world.0.apply(live::Actor { id: &ctx.sculpt.player_id, body: &mut player.body }, live::Action::Sit { id, seat }) {
+                    live::Outcome::Done(s) => {
+                        sat = true;
+                        if let Some(said) = s.said {
+                            let hint = ctx.world.0.runtime.affordances_of(id).is_some_and(|a| a.controls.iter().any(|c| c.seat == Some(seat)));
+                            player.say(if hint { format!("{said} — W/S A/D work it, C or Space get up") } else { format!("{said} — C or Space get up") });
+                        }
+                        break;
+                    }
+                    live::Outcome::Denied(why) => {
+                        refused.get_or_insert(why);
+                    }
+                    live::Outcome::Unchanged(_) => {}
+                }
+            }
+            if !sat {
+                let mut combined = ctx.world.0.combined();
+                if !player.body.sit(&mut combined).expect("the area asked") {
+                    player.say(refused.unwrap_or_else(|| "nothing to sit on here".into()));
+                }
             }
         }
     }
 }
 
 /// Starts growing or shrinking to `to`, keeping in view the point looked at.
+/// `J`: the next in the ring of characters (yourself, each module, yourself again).
+fn character_input(ctx: &mut EditCtx<'_>, player: &mut Player) {
+    if ctx.characters.modules.is_empty() {
+        player.say("no character modules found — run ./characters/build.sh or plateau make-character");
+        return;
+    }
+    let current = ctx.world.0.active_character(&ctx.sculpt.player_id).map(|c| c.module.clone());
+    let next = ctx.characters.next(current.as_deref());
+    let action = match next {
+        0 => live::Action::Unbecome,
+        i => live::Action::Become { module: ctx.characters.modules[i - 1].clone(), params: Vec::new(), seed: None },
+    };
+    let done = ctx.apply(player, action).is_done();
+    ctx.characters.refused = (!done).then_some((next, current));
+    if done && ctx.world.0.held.is_none() {
+        ctx.carry.held = None;
+    }
+}
+
 fn change_size(player: &mut Player, area: &mut dyn Region, to: f32) {
     if to == player.body.size {
         return;
@@ -1429,6 +1568,8 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
     // Carved elements are drawn finer near and coarser far, by how far they are in player heights.
     world.set_view(player.body.eye(), player.body.size);
 
+    // Sitting in an element, the body is where its seat now is (it may be rowed away).
+    world.follow_seat(&sculpt.player_id, &mut player.body);
     player.owed = (player.owed + time.delta_secs()).min(0.25);
     let intent = player.intent;
     while player.owed >= 1.0 / HZ {
@@ -1451,6 +1592,10 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
     if player.body.blocked {
         player.body.blocked = false;
         player.say("no room to grow here");
+    }
+    // A character walked into another area is held to that area's caps (`World::hold_to_caps`).
+    if let Some(said) = world.hold_to_caps(&sculpt.player_id, &mut player.body) {
+        player.say(said);
     }
     let target = player.body.eye();
     let k = 1.0 - (-25.0 * time.delta_secs() as f64).exp();
@@ -1606,7 +1751,14 @@ fn hud(
     let Ok(mut text) = text.single_mut() else { return };
     let b = &player.body;
     let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
-    let doing = if b.seat.is_some() {
+    let doing = if let Some((id, k)) = world.seat_of(&sculpt.player_id) {
+        let seat = world.seat_place(id, k).map_or_else(String::new, |p| p.offer.name);
+        let working = world.work_of(&sculpt.player_id).and_then(|(w, c)| world.control_place(w, c)).map_or_else(String::new, |c| format!(", working its {}", c.offer.name));
+        format!("sitting in {}'s {seat}{working}", world.element_name(id))
+    } else if let Some((id, c)) = world.work_of(&sculpt.player_id) {
+        let control = world.control_place(id, c).map_or_else(String::new, |c| c.offer.name);
+        format!("holding {}'s {control}", world.element_name(id))
+    } else if b.seat.is_some() {
         "sitting".to_string()
     } else if let Some(c) = b.change {
         format!("{} to {}", if c.to > c.from { "growing" } else { "shrinking" }, size_name(c.to))
@@ -1657,10 +1809,7 @@ fn hud(
         s += &format!("\nPACK: {} (pace {pace}%) — {}", format_mass(inv.total_mass_kg()), inv.summary());
     }
     let grabbed = cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None);
-    if let Some(boat_id) = world.piloting {
-        let name = world.element_name(boat_id);
-        s += &format!("\nSAIL: {name}  (W/S row, A/D steer, F or Space dismount)");
-    } else if let Some(item) = &carry.held {
+    if let Some(item) = &carry.held {
         let orient = if item.flat { "horizontal" } else { "upright" };
         let yaw_deg = item.yaw.to_degrees().rem_euclid(360.0).round() as i32;
         let tilt_deg = item.pitch.to_degrees().round() as i32;
@@ -1762,6 +1911,31 @@ struct Stop {
     sit: bool,
     then: Option<f32>,
     walk: Option<(f32, bool)>,
+    /// The character to be there (`Some("")`: yourself), and whether to walk sideways past the
+    /// camera, so the figure is seen from its side (the characters tour).
+    character: Option<String>,
+    sideways: bool,
+    /// An element placed for the stop, and what the player does with it (the seats tour).
+    seat: Option<SeatStop>,
+}
+
+/// What the seats tour does at a stop (phase M): sits on a bench, rows a boat (from its rower's
+/// thwart), or pushes a handcart by its handle; the module, where it is put and turned.
+#[derive(Clone, Copy)]
+enum SeatStop {
+    Bench,
+    Boat,
+    Cart,
+}
+
+impl SeatStop {
+    fn module(self) -> &'static str {
+        match self {
+            SeatStop::Bench => "elements/modules/bench.wasm",
+            SeatStop::Boat => "elements/modules/boat.wasm",
+            SeatStop::Cart => "elements/modules/cart.wasm",
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -1771,6 +1945,8 @@ struct Tour {
     next: usize,
     phase: Phase,
     written: String,
+    /// The element the seats tour's stop sat in or took hold of.
+    working: Option<u32>,
 }
 
 enum Phase {
@@ -1785,22 +1961,64 @@ impl Tour {
         use std::f32::consts::FRAC_PI_2;
         let [tiny, person] = sizes();
         let stops = vec![
-            Stop { name: "person-at-the-start", size: person, at: START, yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: None },
-            Stop { name: "person-at-the-crack", size: person, at: [52.4, 30.0], yaw: -FRAC_PI_2, pitch: -0.55, sit: false, then: None, walk: None },
-            Stop { name: "person-under-the-bench", size: person, at: [40.0, 21.5], yaw: 0.0, pitch: 0.55, sit: false, then: None, walk: None },
-            Stop { name: "person-shrunk-at-the-crack", size: person, at: [53.4, 30.0], yaw: -FRAC_PI_2, pitch: -1.38, sit: false, then: Some(tiny), walk: None },
-            Stop { name: "tiny-at-the-crack", size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, sit: false, then: None, walk: None },
-            Stop { name: "tiny-in-the-cave", size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, sit: false, then: None, walk: None },
-            Stop { name: "tiny-on-the-pond", size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, sit: false, then: None, walk: None },
+            Stop { name: "person-at-the-start", size: person, at: START, yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "person-at-the-crack", size: person, at: [52.4, 30.0], yaw: -FRAC_PI_2, pitch: -0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "person-under-the-bench", size: person, at: [40.0, 21.5], yaw: 0.0, pitch: 0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "person-shrunk-at-the-crack", size: person, at: [53.4, 30.0], yaw: -FRAC_PI_2, pitch: -1.38, sit: false, then: Some(tiny), walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "tiny-at-the-crack", size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "tiny-in-the-cave", size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "tiny-on-the-pond", size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
             // The meadow of `pond-sketched` (the lawn outside the garden's wall): the tiny among
             // the blades it scatters, standing and walking (`WORLD_PLAN.md`, phase Q).
-            Stop { name: "tiny-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, sit: false, then: None, walk: None },
-            Stop { name: "tiny-walking-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.57, pitch: -0.1, sit: false, then: None, walk: Some((4.0, false)) },
-            Stop { name: "person-in-the-meadow", size: person, at: [56.0, 56.0], yaw: 1.2, pitch: -0.2, sit: false, then: None, walk: None },
-            Stop { name: "person-running-in-at-the-gate", size: person, at: START, yaw: 0.0, pitch: -0.1, sit: false, then: None, walk: Some((4.0, true)) },
-            Stop { name: "tiny-running-along-the-wall", size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: Some((4.0, true)) },
+            Stop { name: "tiny-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "tiny-walking-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.57, pitch: -0.1, sit: false, then: None, walk: Some((4.0, false)), character: None, sideways: false, seat: None },
+            Stop { name: "person-in-the-meadow", size: person, at: [56.0, 56.0], yaw: 1.2, pitch: -0.2, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "person-running-in-at-the-gate", size: person, at: START, yaw: 0.0, pitch: -0.1, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None },
+            Stop { name: "tiny-running-along-the-wall", size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None },
         ];
-        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new() }
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+    }
+
+    /// The seats tour (`--seats-tour`, phase M): sitting on a bench, rowing the boat on the garden's
+    /// pond, pushing a handcart over the lawn, each seen from behind and to the side.
+    fn seats(folder: PathBuf) -> Tour {
+        let person = sizes()[1];
+        let stop = |name: &'static str, at: [f64; 2], yaw: f32, walk: Option<(f32, bool)>, seat: SeatStop| Stop {
+            name,
+            size: person,
+            at,
+            yaw,
+            pitch: -0.3,
+            sit: false,
+            then: None,
+            walk,
+            character: None,
+            sideways: false,
+            seat: Some(seat),
+        };
+        let stops = vec![
+            stop("sitting-on-the-bench", [32.0, 44.0], 2.4, None, SeatStop::Bench),
+            stop("rowing-the-boat", [22.0, 36.0], 0.6, Some((2.5, false)), SeatStop::Boat),
+            stop("pushing-the-cart", [36.0, 48.0], 0.5, Some((2.5, false)), SeatStop::Cart),
+        ];
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+    }
+
+    /// The characters tour (`--characters-tour`): yourself, then each character module, standing,
+    /// walking and running sideways past the camera on the garden's lawn, seen from behind.
+    fn characters(folder: PathBuf, modules: &[String]) -> Tour {
+        let mut stops = Vec::new();
+        let who = std::iter::once(("yourself".to_string(), String::new())).chain(
+            modules.iter().map(|m| (std::path::Path::new(m).with_extension("").iter().rev().find(|c| *c != "character").map_or(m.clone(), |c| c.to_string_lossy().into_owned()), m.clone())),
+        );
+        for (name, module) in who {
+            let name: &'static str = Box::leak(name.into_boxed_str());
+            for (what, walk) in [("standing", None), ("walking", Some((2.5, false))), ("running", Some((2.0, true)))] {
+                let label: &'static str = Box::leak(format!("{name}-{what}").into_boxed_str());
+                stops.push(Stop { name: label, size: sizes()[1], at: [30.0, 44.0], yaw: 0.0, pitch: -0.25, sit: false, then: None, walk, character: Some(module.clone()), sideways: true, seat: None });
+            }
+        }
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
     }
 }
 
@@ -1829,6 +2047,61 @@ fn go_on_tour(
             if stop.sit && !body.sit(&mut combined).expect("the area asked") {
                 tour.written += &format!("{}: found nothing to sit on\n", stop.name);
             }
+            drop(combined);
+            if let Some(module) = &stop.character {
+                let action = if module.is_empty() { live::Action::Unbecome } else { live::Action::Become { module: module.clone(), params: Vec::new(), seed: None } };
+                let outcome = world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut body }, action);
+                if let live::Outcome::Denied(why) = outcome {
+                    tour.written += &format!("{}: {why}\n", stop.name);
+                }
+                // Stood on the ground at its own height.
+                let mut combined = world.0.combined();
+                let size = body.size;
+                if let Ok(stood) = Body::standing(&mut combined, [stop.at[0], 0.1 + size as f64 * 0.5, stop.at[1]], size) {
+                    body.feet = stood.feet;
+                    body.on = stood.on;
+                }
+            }
+            if let Some(what) = stop.seat {
+                // The element put down by the stop, and the player at it: on its seat, or at its handle.
+                let (pos, yaw) = match what {
+                    SeatStop::Bench => ([stop.at[0] as f32, 0.0, stop.at[1] as f32 - 1.0], 0.0),
+                    SeatStop::Boat => ([stop.at[0] as f32, -0.3, stop.at[1] as f32], -std::f32::consts::FRAC_PI_2),
+                    SeatStop::Cart => ([stop.at[0] as f32, 0.0, stop.at[1] as f32 - 1.6], 0.0),
+                };
+                let place = live::Action::Place { module: what.module().into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() };
+                let id = match world.0.apply_settled(live::Actor { id: LOCAL_PLAYER, body: &mut body }, place) {
+                    live::Outcome::Done(s) => s.added.first().copied(),
+                    other => {
+                        tour.written += &format!("{}: {other:?}\n", stop.name);
+                        None
+                    }
+                };
+                if let Some(id) = id {
+                    let outcome = match what {
+                        SeatStop::Bench | SeatStop::Boat => {
+                            if let Some(p) = world.0.seat_place(id, 0) {
+                                body.feet = [p.at[0] as f64, p.at[1] as f64, p.at[2] as f64 + 0.3];
+                            }
+                            world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut body }, live::Action::Sit { id, seat: 0 })
+                        }
+                        SeatStop::Cart => {
+                            if let Some(c) = world.0.control_place(id, 0) {
+                                let mut combined = world.0.combined();
+                                if let Ok(b) = Body::standing(&mut combined, [c.at[0] as f64, c.at[1] as f64 + 1.0, c.at[2] as f64 + 0.35], body.size) {
+                                    body.feet = b.feet;
+                                }
+                            }
+                            world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut body }, live::Action::Work { id, control: 0, inputs: plateau_engine::Inputs::default(), dt: 1.0 / 60.0 })
+                        }
+                    };
+                    if !outcome.is_done() {
+                        tour.written += &format!("{}: {outcome:?}\n", stop.name);
+                    }
+                    tour.working = Some(id);
+                }
+            }
+            let mut combined = world.0.combined();
             (player.body, player.pitch, player.eye, player.focus, player.intent) = (body, stop.pitch, None, None, Intent::default());
             if let Some(to) = stop.then {
                 change_size(&mut player, &mut combined, to);
@@ -1851,8 +2124,12 @@ fn go_on_tour(
                 frames.push(time.delta_secs());
                 *holey += (chunks.counts.holes > 0) as usize;
                 *most = (*most).max(chunks.counts.holes);
-                if let Some((_, run)) = stop.walk {
-                    player.intent = Intent { forward: 1.0, run, ..Intent::default() };
+                if let (Some(id), Some(_)) = (tour.working, stop.walk) {
+                    // Rowing or pushing: the oars or the handle worked, as W does.
+                    let inputs = plateau_engine::Inputs { control: 0, axes: vec![1.0, 0.25], buttons: 0 };
+                    world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut player.body }, live::Action::Work { id, control: 0, inputs, dt: time.delta_secs().clamp(1e-3, 0.1) });
+                } else if let Some((_, run)) = stop.walk {
+                    player.intent = if stop.sideways { Intent { right: 1.0, run, ..Intent::default() } } else { Intent { forward: 1.0, run, ..Intent::default() } };
                 }
             }
             if settled.elapsed() <= Duration::from_secs(1) {
@@ -1903,6 +2180,9 @@ fn go_on_tour(
         }
         Phase::Shot(left) => {
             if *left == 0 {
+                if tour.working.take().is_some() {
+                    world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut player.body }, live::Action::Leave);
+                }
                 tour.next += 1;
                 tour.phase = Phase::Arrive;
             } else {

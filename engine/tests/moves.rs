@@ -282,3 +282,33 @@ fn a_ride_on_the_raft_replays_bit_for_bit() {
     assert!(rode.sum::<usize>() > 50, "the person rode the raft");
     let _ = Kind::RestsOn;
 }
+
+/// A script cannot put a solid where there is no room by making it passable, moving it, and making
+/// it solid again: the world makes it solid only where it is clear (phase P, review of 2026-12-03).
+#[test]
+fn a_script_cannot_make_a_solid_inside_the_ground_by_unsolidifying_it_first() {
+    use plateau_engine::Command;
+    let mut world = open(pond_save());
+    let body = Body::standing(&mut world.combined(), [20.0, 5.0, 20.0], PERSON).unwrap();
+    let key = (0, 100);
+    let at = world.scene.dynamic[&key].instance;
+    assert!(at.solid);
+    // Passable, a metre down into the beach, solid again: the scene asks the world.
+    let sunk = plateau_engine::Instance { pos: [at.pos[0], at.pos[1] - 1.0, at.pos[2]], ..at };
+    let applied = world.scene.apply_for(0, &[Command::SetSolid(100, false), Command::SetTransform(sunk), Command::SetSolid(100, true)], None);
+    assert_eq!(applied.solidify, vec![key], "becoming solid is asked of the world");
+    assert!(!world.scene.dynamic[&key].instance.solid, "and it stays passable meanwhile");
+    world.solidify_asked(&body, applied.solidify.iter().copied().collect());
+    assert!(!world.scene.dynamic[&key].instance.solid, "no room in the ground: still passable");
+    // Shown and moved as one command, solid, it is asked the same.
+    let applied = world.scene.apply_for(0, &[Command::SetTransform(plateau_engine::Instance { solid: true, ..sunk })], None);
+    assert_eq!(applied.solidify, vec![key]);
+    // Back where it was moored, it may be solid again.
+    let applied = world.scene.apply_for(0, &[Command::SetTransform(at)], None);
+    world.solidify_asked(&body, applied.solidify.iter().copied().collect());
+    assert!(world.scene.dynamic[&key].instance.solid, "clear where it was moored: solid again");
+    // Hidden, moved into the ground and shown again: passable until the world allows it.
+    let applied = world.scene.apply_for(0, &[Command::SetVisible(100, false), Command::SetTransform(sunk), Command::SetVisible(100, true)], None);
+    world.solidify_asked(&body, applied.solidify.iter().copied().collect());
+    assert!(!world.scene.dynamic[&key].instance.solid, "shown again inside the ground, it is not solid");
+}

@@ -15,6 +15,9 @@
 //! | `carved_into` | a terrain edit → what it carved (the terrain, elements it cut) | `Sculpt` (a carve) | — |
 //! | `flooded_by` | a water body → the carve that let it in | `Sculpt` (a carve that floods) | — |
 //! | `uprooted` | an element rooted by its shape → the terrain its roots no longer hold in | the support check, when nothing of its roots touches the terrain (dug round, or carved away) | — |
+//! | `plays_as` | a player → the character module they are | `Become` (phase L) | — |
+//! | `seated_in` | a player → the element they sit in | `Sit`; ended by `Leave`, by the element cut apart, carried or removed, or the character no longer fitting (phase M) | which of its seats |
+//! | `works` | a player → the element whose control they work | `Work`; ended as `seated_in` is, and by `Leave` (phase M) | which of its controls |
 //!
 //! The graph changes only by `World::apply`: each change is a `GraphDelta` (relations added and
 //! removed), reported in the action's `Summary` and kept with its undo, which reverts it. Saved as
@@ -123,10 +126,14 @@ pub enum Kind {
     FloodedBy,
     Uprooted,
     PlaysAs,
+    /// A player sits in one of an element's seats (phase M).
+    SeatedIn,
+    /// A player works one of an element's controls (phase M).
+    Works,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 11] = [
         Kind::DerivedFrom,
         Kind::RestsOn,
         Kind::OwnedBy,
@@ -136,6 +143,8 @@ impl Kind {
         Kind::FloodedBy,
         Kind::Uprooted,
         Kind::PlaysAs,
+        Kind::SeatedIn,
+        Kind::Works,
     ];
 
     pub fn name(self) -> &'static str {
@@ -149,6 +158,8 @@ impl Kind {
             Kind::FloodedBy => "flooded_by",
             Kind::Uprooted => "uprooted",
             Kind::PlaysAs => "plays_as",
+            Kind::SeatedIn => "seated_in",
+            Kind::Works => "works",
         }
     }
 
@@ -176,6 +187,7 @@ impl Kind {
             Kind::FloodedBy => matches!((from, to), (Node::Water(_), Node::Edit(_))),
             Kind::Uprooted => matches!((from, to), (Node::Element(_), Node::Terrain)),
             Kind::PlaysAs => matches!((from, to), (Node::Player(_), Node::Character(_))),
+            Kind::SeatedIn | Kind::Works => matches!((from, to), (Node::Player(_), Node::Element(_))),
         }
     }
 }
@@ -191,6 +203,10 @@ pub enum Data {
     Opening(Opening),
     /// Come apart without a single plane between the pieces (each keeps its own carve mask in `local_edits`).
     Split,
+    /// Which of an element's seats (`seated_in`, phase M).
+    Seat(u32),
+    /// Which of an element's controls (`works`, phase M).
+    Control(u32),
 }
 
 /// An opening as it was pointed at when an element was fitted to it: a point of its wall, the way
@@ -266,6 +282,14 @@ impl Relation {
         Relation::new(Kind::Uprooted, Node::Element(id), Node::Terrain)
     }
 
+    pub fn seated_in(player: &str, id: u32, seat: u32) -> Relation {
+        Relation { kind: Kind::SeatedIn, from: Node::Player(player.to_string()), to: Node::Element(id), data: Data::Seat(seat) }
+    }
+
+    pub fn works(player: &str, id: u32, control: u32) -> Relation {
+        Relation { kind: Kind::Works, from: Node::Player(player.to_string()), to: Node::Element(id), data: Data::Control(control) }
+    }
+
     pub fn plays_as(player: &str, module: &str) -> Relation {
         Relation::new(Kind::PlaysAs, Node::Player(player.to_string()), Node::Character(module.to_string()))
     }
@@ -284,6 +308,9 @@ impl Relation {
             (Kind::DerivedFrom, _) => bail!("a `derived_from` relation needs its cut or `split`"),
             (Kind::Fills, Data::Opening(o)) => o.validate(),
             (Kind::Fills, _) => bail!("a `fills` relation needs its opening"),
+            (Kind::SeatedIn, Data::Seat(_)) | (Kind::Works, Data::Control(_)) => Ok(()),
+            (Kind::SeatedIn, _) => bail!("a `seated_in` relation needs its seat"),
+            (Kind::Works, _) => bail!("a `works` relation needs its control"),
             (_, Data::None) => Ok(()),
             (k, _) => bail!("a `{}` relation carries no data", k.name()),
         }
@@ -300,6 +327,8 @@ impl Relation {
                 s.push_str(&format!(" opening {} {} {} normal {} {} {} size {}", t[0], t[1], t[2], n[0], n[1], n[2], o.size));
             }
             Data::Split => s.push_str(" split"),
+            Data::Seat(k) => s.push_str(&format!(" seat {k}")),
+            Data::Control(k) => s.push_str(&format!(" control {k}")),
         }
         s
     }
@@ -320,6 +349,8 @@ impl Relation {
                 Data::Opening(Opening { target: [f(tx)?, f(ty)?, f(tz)?], normal: [f(nx)?, f(ny)?, f(nz)?], size: f(size)? })
             }
             ["split"] => Data::Split,
+            ["seat", k] => Data::Seat(k.parse().map_err(|e| format_err!("line {line_no}: bad seat `{k}`: {e}"))?),
+            ["control", k] => Data::Control(k.parse().map_err(|e| format_err!("line {line_no}: bad control `{k}`: {e}"))?),
             rest => bail!("line {line_no}: unknown relation data `{}`", rest.join(" ")),
         };
         let rel = Relation { kind, from, to, data };
@@ -340,6 +371,8 @@ impl std::fmt::Display for Relation {
             Kind::FloodedBy => "came in through",
             Kind::Uprooted => "no longer has its roots in",
             Kind::PlaysAs => "plays as",
+            Kind::SeatedIn => "sits in",
+            Kind::Works => "works",
         };
         write!(f, "{} {verb} {}", self.from, self.to)
     }
