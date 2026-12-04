@@ -42,8 +42,8 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Affordances, Answer, Borders, Command, Control, Description, Edge, ElementBounds, Inputs, Instance, Light, Material, MeshData, Part, PartInput, PartKind, Place,
-    PlayerState, Point, Scatter, Scene, Seat, Size, Vertex,
+    Affordances, Answer, Borders, Cardinality, Command, Control, Description, Edge, ElementBounds, Inputs, Instance, Light, Material, MeshData, OnCut, Part, PartInput,
+    PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Vertex,
 };
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
@@ -100,6 +100,11 @@ pub trait Area: 'static {
     /// What it is made of that moves it (`Part`; `plateau:region@0.5.0`, WORLD_PLAN.md phase N).
     /// Asked once. An area's are not used: an area does not move.
     fn parts(&self) -> Vec<Part> {
+        Vec::new()
+    }
+    /// The kinds of relation it declares (`RelationKind`; `plateau:region@0.6.0`, WORLD_PLAN.md
+    /// phase O). Asked once. An area's are not used.
+    fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
     }
 }
@@ -188,6 +193,102 @@ pub trait Element: 'static {
     /// (`Command::Drive`). Asked once for each placement, after `new`.
     fn parts(&self) -> Vec<Part> {
         Vec::new()
+    }
+    /// The kinds of relation it declares (WORLD_PLAN.md, phase O): what it may be tied, fixed or
+    /// joined to, each by its bare name (`tether`; the engine names it `rope/tether`, after the
+    /// module), as properties the engine keeps (`RelationKind`). At most 8. Asked once, when the
+    /// module is loaded. What it is in now: `relations()`.
+    fn declares(&self) -> Vec<RelationKind> {
+        Vec::new()
+    }
+}
+
+/// The sorts of thing an end of a declared relation may be (`RelationKind::new`), one bit each.
+pub mod ends {
+    /// A placed element.
+    pub const ELEMENT: u8 = 1;
+    /// An area's own solid object (the pond's raft).
+    pub const OBJECT: u8 = 2;
+    /// A character: a player, as whatever they are.
+    pub const CHARACTER: u8 = 4;
+    pub const TERRAIN: u8 = 8;
+}
+
+impl RelationKind {
+    /// A kind named `name` (bare: the engine puts the module's name before it) relating `from`
+    /// to `to` (`ends`' bits): many of it, nothing held up, nothing moved with, ending when an end
+    /// is cut, taken away or moved, and carrying no numbers. Each property is changed by its method.
+    pub fn new(name: &str, from: u8, to: u8) -> RelationKind {
+        RelationKind {
+            name: name.to_string(),
+            from,
+            to,
+            cardinality: Cardinality::Many,
+            holds_up: false,
+            moves_with: false,
+            acyclic: false,
+            on_cut: OnCut::Ends,
+            stays_removed: false,
+            stays_moved: false,
+            values: 0,
+        }
+    }
+
+    pub fn cardinality(self, cardinality: Cardinality) -> RelationKind {
+        RelationKind { cardinality, ..self }
+    }
+
+    /// The `from` is held up by its `to`.
+    pub fn holds_up(self) -> RelationKind {
+        RelationKind { holds_up: true, ..self }
+    }
+
+    /// The `from` goes with its `to` wherever the world moves it.
+    pub fn moves_with(self) -> RelationKind {
+        RelationKind { moves_with: true, ..self }
+    }
+
+    pub fn acyclic(self) -> RelationKind {
+        RelationKind { acyclic: true, ..self }
+    }
+
+    pub fn on_cut(self, on_cut: OnCut) -> RelationKind {
+        RelationKind { on_cut, ..self }
+    }
+
+    /// It stays when an end is taken away, as history.
+    pub fn stays_removed(self) -> RelationKind {
+        RelationKind { stays_removed: true, ..self }
+    }
+
+    /// It stays when an end is carried or falls elsewhere.
+    pub fn stays_moved(self) -> RelationKind {
+        RelationKind { stays_moved: true, ..self }
+    }
+
+    /// Each relation of it carries `n` numbers (at most 4).
+    pub fn values(self, n: u32) -> RelationKind {
+        RelationKind { values: n, ..self }
+    }
+}
+
+impl Relation {
+    /// Whether it is of the kind named `kind` (its full name, `crank/powers`, or its bare name).
+    pub fn is(&self, kind: &str) -> bool {
+        self.kind == kind || self.kind.split_once('/').is_some_and(|(_, bare)| bare == kind)
+    }
+}
+
+/// The relations of declared kinds this element is an end of, as they are now
+/// (`plateau:region@0.6.0`, WORLD_PLAN.md phase O): ask in `tick`, `interact` or `control`.
+pub fn relations() -> Vec<Relation> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        bindings::plateau::region::host::relations()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        native::RELATIONS.with(|r| r.borrow().clone())
     }
 }
 
@@ -344,7 +445,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.5.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.6.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {
@@ -389,6 +490,9 @@ macro_rules! element {
             }
             fn parts(&self) -> ::std::vec::Vec<$crate::Part> {
                 <$ty as $crate::Element>::parts(&self.0)
+            }
+            fn declares(&self) -> ::std::vec::Vec<$crate::RelationKind> {
+                <$ty as $crate::Element>::declares(&self.0)
             }
         }
 
@@ -477,6 +581,10 @@ macro_rules! area {
                 fn parts() -> ::std::vec::Vec<$crate::Part> {
                     with(|a| $crate::Area::parts(a))
                 }
+
+                fn declares() -> ::std::vec::Vec<$crate::RelationKind> {
+                    with(|a| $crate::Area::declares(a))
+                }
             }
 
             $crate::__export_region_impl!(Exports with_types_in $crate::bindings);
@@ -500,6 +608,16 @@ pub mod native {
     use crate::{Answer, Area, Command, Description, ElementBounds, PlayerState, Point, Scatter, Scene};
 
     thread_local!(pub(crate) static PARAMS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) });
+    thread_local!(pub(crate) static RELATIONS: std::cell::RefCell<Vec<crate::Relation>> = const { std::cell::RefCell::new(Vec::new()) });
+
+    /// Runs `f` with `relations` as what `relations()` answers, as the engine gives an element
+    /// those it is in.
+    pub fn with_relations<R>(relations: &[crate::Relation], f: impl FnOnce() -> R) -> R {
+        let old = RELATIONS.with(|r| std::mem::replace(&mut *r.borrow_mut(), relations.to_vec()));
+        let out = f();
+        RELATIONS.with(|r| *r.borrow_mut() = old);
+        out
+    }
 
     /// Runs `f` (making an area or element natively, as `played`) with `params` as what `params()`
     /// answers, as the engine gives them to a placement.
@@ -538,6 +656,9 @@ pub mod native {
         fn parts(&self) -> Vec<crate::Part> {
             Vec::new()
         }
+        fn declares(&self) -> Vec<crate::RelationKind> {
+            Vec::new()
+        }
     }
 
     impl<T: Area> Played for T {
@@ -570,6 +691,9 @@ pub mod native {
         }
         fn parts(&self) -> Vec<crate::Part> {
             Area::parts(self)
+        }
+        fn declares(&self) -> Vec<crate::RelationKind> {
+            Area::declares(self)
         }
     }
 }

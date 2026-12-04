@@ -1,7 +1,7 @@
 //! Plateau's engine (POC_PLAN.md). An area as the engine sees it: a `Region`, answering what is
 //! where for a viewer of a size and what it is, from its module (`Wasm`, checked on load by
 //! `check`, run in wasmtime with the limits the engine keeps) or, in tests, from its source played
-//! natively. The interface is the WIT world `plateau:region@0.5.0` (`sdk/wit/region.wit`; modules
+//! natively. The interface is the WIT world `plateau:region@0.6.0` (`sdk/wit/region.wit`; modules
 //! of `0.4.0` load as they did, made of no parts; of `0.3.0`, offering nothing to sit in either; of
 //! `0.2.0`, scattering nothing; and of `0.1.0`, given no params too); the
 //! engine writes and reads its canonical ABI itself (`wasm`).
@@ -69,6 +69,17 @@ pub use wasm::{Compiled, Limits, Wasm};
 pub use water::{WaterBasin, WaterBody, WaterLog};
 pub use world::{OpenWorld, Solids};
 pub use wasmtime::{Error, Result};
+
+/// A relation of a declared kind as an element it joins sees it (`host.relations`,
+/// `plateau:region@0.6.0`, WORLD_PLAN.md phase O): its kind's full name, whether the element is its
+/// `from`, the other end as a save writes it (`terrain`, `7`, `@name`, `obj:0:100`), its numbers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Related {
+    pub kind: String,
+    pub outgoing: bool,
+    pub other: String,
+    pub values: Vec<f32>,
+}
 
 /// An area, to the engine: an answer for each point, at a size, what it says it is, any procedural
 /// meshes/instances/lights it emits, and optional sandboxed runtime behavior (`tick`, `interact`).

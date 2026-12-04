@@ -27,6 +27,7 @@
 
 pub mod action;
 pub mod characters;
+mod declared;
 mod falls;
 pub mod history;
 pub mod log;
@@ -285,6 +286,8 @@ pub struct World {
     /// Bodies made of parts the world steps (`vehicles`, phase N), by id: how each moves, what its
     /// parts were asked, whether it is awake. Not saved: a body saved is at rest.
     vehicles: BTreeMap<u32, vehicles::Vehicle>,
+    /// The graph's `declared_revision` the elements were last shown their relations at (phase O).
+    relations_shown: Option<u64>,
 }
 
 impl World {
@@ -336,7 +339,7 @@ impl World {
         let edits = Arc::new(EditLog::from_edits_baking(save.edits.clone(), 0, &mut |before, e| MaskField::bake(&mut Edited::new(&mut live, before), e))?);
         let water = Arc::new(WaterLog::from_bodies(save.water.clone())?);
         let next_id = save.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-        let graph = Graph::from_relations(save.relations.iter().cloned())?;
+        let graph = Graph::from_save(save.kinds.iter().copied(), save.relations.iter().cloned())?;
         let mut world = World {
             atlas,
             region: Composed::new(live, Arc::new(ComposedLog::empty())),
@@ -388,11 +391,14 @@ impl World {
             characters,
             char_catalog,
             vehicles: BTreeMap::new(),
+            relations_shown: None,
         };
         world.note_area_objects();
         world.restore_objects(&save.objects.iter().map(|o| (o.owner, o.id, moves::Pose { pos: o.pos, rot: o.rot, scale: o.scale })).collect::<Vec<_>>());
         // Pieces cut from elements no longer in the world keep their ids, so none is used again.
-        world.next_id = world.next_id.max(world.graph.relations().filter_map(|r| r.to.element()).max().map_or(0, |m| m + 1));
+        // Ids an element once had stay its own: an original a piece was cut from, the gone end of a
+        // declared relation kept as history.
+        world.next_id = world.next_id.max(world.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
         for pl in save.elements {
             world.spawn_layer_for(pl)?;
         }
@@ -417,6 +423,7 @@ impl World {
         save.rules = self.rules.clone();
         save.water = self.water.bodies().to_vec();
         save.edit_authors = self.edit_authors.clone();
+        save.kinds = self.graph.kinds().copied().collect();
         save.relations = self.graph.relations().collect();
         save.inventories = self.inventories.iter().filter(|(_, inv)| !inv.is_empty()).map(|(k, v)| (k.clone(), *v)).collect();
         save.objects = self.moved_objects().into_iter().map(|(owner, id, p)| crate::edit::SavedObject { owner, id, pos: p.pos, rot: p.rot, scale: p.scale }).collect();
@@ -465,7 +472,8 @@ impl World {
         self.rules = saved.rules;
         self.mode = saved.mode;
         self.inventories = saved.inventories;
-        self.graph = Graph::from_relations(saved.relations.iter().cloned())?;
+        self.graph = Graph::from_save(saved.kinds.iter().copied(), saved.relations.iter().cloned())?;
+        self.relations_shown = None;
         // The areas' objects back where their scenes put them, then where the save says.
         self.unsolid.clear();
         let spawned: Vec<((u32, u32), crate::Instance)> = self.objects.iter().map(|(k, o)| (*k, o.spawned)).collect();
@@ -487,7 +495,7 @@ impl World {
             self.spawn_layer_for(pl)?;
             self.next_id = self.next_id.max(id + 1);
         }
-        self.next_id = self.next_id.max(self.graph.relations().filter_map(|r| r.to.element()).max().map_or(0, |m| m + 1));
+        self.next_id = self.next_id.max(self.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
         self.commit(Invalidation::All);
         self.refresh_all_buoyancy();
         self.restore_bodies(&saved.bodies);
@@ -938,6 +946,8 @@ impl World {
     /// commit).
     fn spawn_layer_for(&mut self, pl: PlacedElement) -> Result<Arc<crate::compose::CompiledElement>> {
         let compiled = self.catalog.get_or_load(&pl.module)?;
+        // The kinds of relation it declares, declared (phase O): refused if declared otherwise.
+        self.declare_kinds(&compiled.kinds)?;
         if pl.is_promoted() {
             self.catalog.mesh_sdf_of(&pl)?;
         }
@@ -946,7 +956,10 @@ impl World {
         self.changes.layers.push(LayerChange::Spawn { owner: pl.id, scene });
         // In order of id, so a world undone to where it was saves as it did.
         let at = self.placed.partition_point(|e| e.id < pl.id);
+        let id = pl.id;
         self.placed.insert(at, pl);
+        // Made again, it is told the relations it is in.
+        self.show_relations_to(id);
         Ok(compiled)
     }
 

@@ -1,15 +1,17 @@
 //! An area's module in wasmtime, with the limits the engine keeps (POC_PLAN.md, "Running areas"):
 //! fuel for each batch, a memory limit, no SIMD and no threads, NaNs left as the machine makes them
 //! (the law `laws::nans_unseen` stands in for making them one). The engine writes the points and
-//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.5.0`'s
-//! types (`0.4.0`'s are the same, without `parts`, `drive` and `cloud`; `0.3.0`'s without
+//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.6.0`'s
+//! types (`0.5.0`'s are the same, without `declares` and `relations`; `0.4.0`'s without `parts`,
+//! `drive` and `cloud` too; `0.3.0`'s without
 //! `affordances`, `control`, `propel` and `jolt` too; `0.2.0`'s without `scatter`; `0.1.0`'s without
 //! `params`), checking every pointer, length and number the area gives back.
 
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, MOST_MEMORY};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, MOST_MEMORY};
+use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
 use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
@@ -95,19 +97,20 @@ impl Compiled {
     /// most `MOST_PARAMS`, each finite, or refused.
     pub fn instantiate_with(&self, seed: u64, params: &[f32]) -> Result<Wasm> {
         check_params(params)?;
-        let ctx = Ctx { seed, params: params.to_vec(), limits: StoreLimitsBuilder::new().memory_size(self.limits.memory).instances(1).build() };
+        let ctx = Ctx { seed, params: params.to_vec(), relations: Vec::new(), limits: StoreLimitsBuilder::new().memory_size(self.limits.memory).instances(1).build() };
         let mut store = Store::new(&self.engine, ctx);
         store.limiter(|ctx| &mut ctx.limits);
         if self.limits.fuel_per_sample.is_some() {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST] {
+        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST] {
             linker.func_wrap(host, "params", give_params)?;
         }
+        linker.func_wrap(HOST, "relations", give_relations)?;
         let instance = linker.instantiate(&mut store, &self.module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
@@ -139,6 +142,10 @@ impl Compiled {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
         };
+        let declares = match (instance.get_typed_func(&mut store, "declares"), instance.get_typed_func(&mut store, "cabi_post_declares")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
         Ok(Wasm {
             realloc: instance.get_typed_func(&mut store, "cabi_realloc").context("the area's cabi_realloc")?,
             sample: instance.get_typed_func(&mut store, "sample").context("the area's sample")?,
@@ -153,6 +160,7 @@ impl Compiled {
             affordances,
             control,
             parts,
+            declares,
             store,
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
@@ -163,6 +171,8 @@ impl Compiled {
 struct Ctx {
     seed: u64,
     params: Vec<f32>,
+    /// What `host.relations` answers: those of declared kinds it is an end of (`Wasm::see_relations`).
+    relations: Vec<crate::Related>,
     limits: StoreLimits,
 }
 
@@ -204,6 +214,55 @@ fn give_params(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
     Ok(())
 }
 
+/// `host.relations`: the relations it is an end of (`Ctx::relations`), each record (28 bytes: its
+/// kind, whether it is the `from`, the other end, its numbers) and each string and list in room the
+/// module gives (its `cabi_realloc`), the list's pointer and length at `ret`.
+fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
+    let relations = caller.data().relations.clone();
+    let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
+    let realloc = caller
+        .get_export("cabi_realloc")
+        .and_then(|e| e.into_func())
+        .ok_or_else(|| format_err!("the module has no cabi_realloc"))?
+        .typed::<(u32, u32, u32, u32), u32>(&caller)?;
+    let room = |caller: &mut Caller<'_, Ctx>, align: u32, len: usize| -> wasmtime::Result<u32> {
+        // An empty list owns nothing: any pointer aligned for it will do.
+        if len == 0 { Ok(align) } else { realloc.call(&mut *caller, (0, 0, align, len as u32)) }
+    };
+    let at = room(&mut caller, 4, relations.len() * 28)?;
+    let mut placed = Vec::with_capacity(relations.len());
+    for r in &relations {
+        let kind = room(&mut caller, 1, r.kind.len())?;
+        let other = room(&mut caller, 1, r.other.len())?;
+        let values = room(&mut caller, 4, r.values.len() * 4)?;
+        placed.push((kind, other, values));
+    }
+    let data = memory.data_mut(&mut caller);
+    let mut put = |at: u32, bytes: &[u8]| -> wasmtime::Result<()> {
+        data.get_mut(at as usize..at as usize + bytes.len()).ok_or_else(|| format_err!("the module gave room for relations outside its memory"))?.copy_from_slice(bytes);
+        Ok(())
+    };
+    for (k, (r, &(kind, other, values))) in relations.iter().zip(&placed).enumerate() {
+        let b = at + 28 * k as u32;
+        put(kind, r.kind.as_bytes())?;
+        put(other, r.other.as_bytes())?;
+        let nums: Vec<u8> = r.values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        put(values, &nums)?;
+        let mut rec = [0u8; 28];
+        let words = [(0, kind), (4, r.kind.len() as u32), (12, other), (16, r.other.len() as u32), (20, values), (24, r.values.len() as u32)];
+        for (o, w) in words {
+            rec[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        rec[8] = r.outgoing as u8;
+        put(b, &rec)?;
+    }
+    let mut out = [0u8; 8];
+    out[..4].copy_from_slice(&at.to_le_bytes());
+    out[4..].copy_from_slice(&(relations.len() as u32).to_le_bytes());
+    put(ret, &out)?;
+    Ok(())
+}
+
 /// An area's module, made and running. After an error (a trap, fuel run out, an answer the engine
 /// cannot read) it is not to be asked again: its memory may be anything.
 pub struct Wasm {
@@ -222,6 +281,7 @@ pub struct Wasm {
     affordances: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
+    declares: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     fuel_per_sample: Option<u64>,
 }
 
@@ -239,6 +299,72 @@ impl Wasm {
     /// The fuel left after the last call, if counted.
     pub fn fuel_left(&self) -> Option<u64> {
         self.fuel_per_sample.and_then(|_| self.store.get_fuel().ok())
+    }
+
+    /// What `host.relations` answers from now on: the relations of declared kinds it is an end of.
+    pub fn see_relations(&mut self, relations: Vec<crate::Related>) {
+        self.store.data_mut().relations = relations;
+    }
+
+    /// The kinds of relation it declares (`plateau:region@0.6.0`, WORLD_PLAN.md phase O), each
+    /// named `<namespace>/<its name>`: at most `MOST_KINDS_A_MODULE`, each checked, none of the
+    /// engine's own (`KindName::declared_by`), none twice.
+    pub fn declares(&mut self, namespace: &str) -> Result<Vec<Declaration>> {
+        let Some((call, post)) = self.declares.clone() else {
+            return Ok(Vec::new());
+        };
+        self.fuel(|_| FUEL_TO_DESCRIBE)?;
+        let ret = call.call(&mut self.store, ())?;
+        let d = Bytes(self.memory.data(&self.store));
+        let (p, n) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
+        if n > MOST_KINDS_A_MODULE {
+            return Err(format_err!("the module declares {n} kinds of relation, at most {MOST_KINDS_A_MODULE}"));
+        }
+        d.slice(p, n, 24)?;
+        let mut out: Vec<Declaration> = Vec::with_capacity(n);
+        for k in 0..n as u32 {
+            // `relation-kind`: its name (8 bytes), its ends (1 each), its cardinality, three
+            // flags, how it is cut, two more flags (1 each), then how many numbers (4, at 20).
+            let b = p + 24 * k;
+            let bare = d.name(b)?;
+            let raw = d.slice(b + 8, 1, 12)?;
+            let flag = |i: usize| match raw[i] {
+                0 => Ok(false),
+                1 => Ok(true),
+                x => Err(format_err!("`{bare}`: a flag was {x}")),
+            };
+            let cardinality = [Cardinality::Many, Cardinality::OnePerFrom, Cardinality::OnePerTo, Cardinality::OneToOne]
+                .get(raw[2] as usize)
+                .copied()
+                .ok_or_else(|| format_err!("`{bare}`: cardinality {} is none", raw[2]))?;
+            let on_cut = [OnCut::Ends, OnCut::Each, OnCut::Anchor].get(raw[6] as usize).copied().ok_or_else(|| format_err!("`{bare}`: on-cut {} is none", raw[6]))?;
+            let lasting = |stays: bool| if stays { Lasting::Stays } else { Lasting::Ends };
+            let values = d.u32(b + 20)?;
+            if values as usize > MOST_VALUES {
+                return Err(format_err!("`{bare}` carries {values} numbers, at most {MOST_VALUES}"));
+            }
+            let name = KindName::declared_by(namespace, &bare).map_err(|why| format_err!("the module may not declare `{bare}`: {why}"))?;
+            let decl = Declaration {
+                name,
+                from: raw[0],
+                to: raw[1],
+                cardinality,
+                holds_up: flag(3)?,
+                moves_with: flag(4)?,
+                acyclic: flag(5)?,
+                on_cut,
+                on_remove: lasting(flag(7)?),
+                on_move: lasting(flag(8)?),
+                values: values as u8,
+            };
+            decl.check()?;
+            if out.iter().any(|o| o.name == decl.name) {
+                return Err(format_err!("the module declares `{name}` twice"));
+            }
+            out.push(decl);
+        }
+        post.call(&mut self.store, ret)?;
+        Ok(out)
     }
 
     fn fuel(&mut self, fuel: impl FnOnce(u64) -> u64) -> Result<()> {

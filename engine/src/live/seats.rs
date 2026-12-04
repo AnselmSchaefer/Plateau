@@ -394,6 +394,7 @@ impl World {
         {
             ps.velocity = v.v;
         }
+        self.show_relations();
         let applied = match self.runtime.control(id, &held, &ps, &mut self.scene) {
             Ok(a) => a,
             Err(e) => return Outcome::Denied(format!("{what} failed: {e:#}")),

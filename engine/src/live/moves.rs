@@ -592,15 +592,27 @@ impl World {
         (t, None)
     }
 
-    /// The elements riding `on`: resting on it, or on what rides it, and on nothing else; nearest
-    /// first.
+    /// The elements riding `on`: resting on it, or on what rides it, and on nothing else, or tied to
+    /// either by a declared kind that `moves_with` (phase O: a rope tethering a raft, loose or
+    /// afloat); nearest first.
     pub(super) fn riders_of(&self, on: Node) -> Vec<(u32, Node)> {
         let mut riding: Vec<(u32, Node)> = Vec::new();
         let mut moving: BTreeSet<Node> = BTreeSet::from([on]);
+        let tethers: Vec<(u32, Node)> = self.graph.relations().filter(|r| self.graph.moves_with(r.kind)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
         loop {
             let before = riding.len();
             for pl in &self.placed {
-                if riding.iter().any(|(r, _)| *r == pl.id) || self.footing(pl.id) != Some(Footing::Loose) {
+                if riding.iter().any(|(r, _)| *r == pl.id) {
+                    continue;
+                }
+                let footing = self.footing(pl.id);
+                if matches!(footing, Some(Footing::Loose | Footing::Floating))
+                    && let Some((_, to)) = tethers.iter().find(|(f, to)| *f == pl.id && moving.contains(to))
+                {
+                    riding.push((pl.id, to.clone()));
+                    continue;
+                }
+                if footing != Some(Footing::Loose) {
                     continue;
                 }
                 let supports = self.graph.supports_of(pl.id);
@@ -738,6 +750,17 @@ impl World {
             if rt >= 1.0 {
                 carried.push(Node::Element(*r));
                 carries.insert(Node::Element(*r), Carry { from: was, to: now });
+                // Tied to what moved (phase O), not resting on it: what it rested on it rests on no
+                // longer, and it is asked again where it now is; afloat, it floats there.
+                let stale: Vec<Node> = self.graph.supports_of(*r).into_iter().filter(|s| !carries.contains_key(s)).collect();
+                for s in stale {
+                    self.unrelate(&Relation::rests_on(*r, s));
+                    self.pending.mend.insert(*r);
+                    self.pending.unsteady.insert(*r);
+                }
+                if self.floating.contains_key(r) {
+                    let _ = self.settle_buoyancy_for(*r, 0.0);
+                }
             } else {
                 // Stopped: left where it was stopped, to fall as anything does.
                 left.push(Node::Element(*r));
@@ -824,6 +847,8 @@ impl World {
         let mut solidify: BTreeSet<(u32, u32)> = BTreeSet::new();
         let mut ps = *ps;
         let mut ran = 0u32;
+        // The scripts see the relations they are in as they now are (phase O).
+        self.show_relations();
         for _ in 0..TICKS_PER_FRAME {
             if self.clock_owed + 1e-6 < tick {
                 break;
@@ -864,6 +889,7 @@ impl World {
         let mut ps = *ps;
         ps.time = self.clock as f32 / TICK_HZ;
         let mut effects = Vec::new();
+        self.show_relations();
         if crate::scene::is_area_owner(hit_owner)
             && let Some(eff) = self.region.region.interact_tile(&ps, hit_owner, hit_id, &mut self.scene)
         {

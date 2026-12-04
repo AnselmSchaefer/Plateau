@@ -113,9 +113,9 @@ fn valid_player(p: &str) -> bool {
     !p.is_empty() && !p.chars().any(char::is_whitespace)
 }
 
-/// What kind of relation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// What kind of relation: one the engine writes, or one declared by an element module or a world's
+/// rule book (`WORLD_PLAN.md`, phase O), named `module/name`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     DerivedFrom,
     RestsOn,
@@ -130,6 +130,21 @@ pub enum Kind {
     SeatedIn,
     /// A player works one of an element's controls (phase M).
     Works,
+    /// A kind declared by a module or a rule book (phase O): what it means is its `Declaration`.
+    Declared(KindName),
+}
+
+impl Serialize for Kind {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Kind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Kind, D::Error> {
+        let s = String::deserialize(d)?;
+        Kind::from_name(&s).ok_or_else(|| serde::de::Error::custom(format!("unknown relation `{s}`")))
+    }
 }
 
 impl Kind {
@@ -147,8 +162,9 @@ impl Kind {
         Kind::Works,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
+            Kind::Declared(n) => n.as_str(),
             Kind::DerivedFrom => "derived_from",
             Kind::RestsOn => "rests_on",
             Kind::OwnedBy => "owned_by",
@@ -163,13 +179,27 @@ impl Kind {
         }
     }
 
-    /// Whether an element is held up by being the `from` of this kind.
+    /// Whether an element is held up by being the `from` of this engine kind (a declared kind's
+    /// answer is its declaration's: `Graph::holds_up`).
     pub fn holds_up(self) -> bool {
         matches!(self, Kind::RestsOn | Kind::AttachedTo)
     }
 
+    /// The kind named `s`: one of the engine's, or a declared one (`module/name`).
     pub fn from_name(s: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|k| k.name() == s)
+        Kind::ALL.into_iter().find(|k| k.name() == s).or_else(|| KindName::new(s).map(Kind::Declared))
+    }
+
+    /// Whether `s` names one of the engine's kinds: no module or rule book may declare it.
+    pub fn is_engine_name(s: &str) -> bool {
+        Kind::ALL.iter().any(|k| k.name() == s)
+    }
+
+    pub fn declared(self) -> Option<KindName> {
+        match self {
+            Kind::Declared(n) => Some(n),
+            _ => None,
+        }
     }
 
     /// Whether `from → to` makes sense for this kind.
@@ -188,7 +218,356 @@ impl Kind {
             Kind::Uprooted => matches!((from, to), (Node::Element(_), Node::Terrain)),
             Kind::PlaysAs => matches!((from, to), (Node::Player(_), Node::Character(_))),
             Kind::SeatedIn | Kind::Works => matches!((from, to), (Node::Player(_), Node::Element(_))),
+            // Its declaration says (`Graph::check`); only its ends' sorts are asked here.
+            Kind::Declared(_) => Ends::of(from) != 0 && Ends::of(to) != 0 && from != to,
         }
+    }
+}
+
+/// The longest a declared kind's name may be (`module/name`), in bytes.
+pub const LONGEST_KIND: usize = 48;
+/// The most numbers a declared relation carries.
+pub const MOST_VALUES: usize = 4;
+/// The most kinds one module, or a world's rule book, may declare.
+pub const MOST_KINDS_A_MODULE: usize = 8;
+/// The most kinds a world may have declared.
+pub const MOST_KINDS: usize = 64;
+/// The most declared relations an element (or a player, or an area's object) may be an end of.
+pub const MOST_DECLARED_AN_END: usize = 16;
+/// The most declared relations a world may hold.
+pub const MOST_DECLARED: usize = 4096;
+/// The namespace of the kinds a world's rule book declares.
+pub const WORLD_NAMESPACE: &str = "world";
+
+/// A declared kind's name, `module/name`: lower-case letters, digits, `_` and `-` on each side of
+/// one `/`. Kept inline, so a `Kind` stays a plain value.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KindName {
+    len: u8,
+    bytes: [u8; LONGEST_KIND],
+}
+
+impl KindName {
+    /// `s` as a declared kind's name, if it is one.
+    pub fn new(s: &str) -> Option<KindName> {
+        let (ns, name) = s.split_once('/')?;
+        let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if s.len() > LONGEST_KIND || !part(ns) || !part(name) {
+            return None;
+        }
+        let mut bytes = [0u8; LONGEST_KIND];
+        bytes[..s.len()].copy_from_slice(s.as_bytes());
+        Some(KindName { len: s.len() as u8, bytes })
+    }
+
+    /// `name` declared by `namespace` (a module's name, or `world`): a bare name, not one of the
+    /// engine's, or refused, and why.
+    pub fn declared_by(namespace: &str, name: &str) -> std::result::Result<KindName, String> {
+        if Kind::is_engine_name(name) {
+            return Err(format!("`{name}` is a relation only the engine writes"));
+        }
+        if name.contains('/') {
+            return Err(format!("`{name}` names another's relation: a kind is declared by its bare name, `{namespace}/` put before it"));
+        }
+        KindName::new(&format!("{namespace}/{name}"))
+            .ok_or_else(|| format!("`{namespace}/{name}` is not a relation's name (lower-case letters, digits, `_` and `-`, at most {LONGEST_KIND} bytes)"))
+    }
+
+    pub fn as_str(&self) -> &str {
+        // Made only from a `&str` checked to be ASCII.
+        std::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("")
+    }
+
+    /// Who declared it: a module's name, or `world`.
+    pub fn namespace(&self) -> &str {
+        self.as_str().split_once('/').map_or("", |(ns, _)| ns)
+    }
+}
+
+impl std::fmt::Debug for KindName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.as_str())
+    }
+}
+
+impl std::fmt::Display for KindName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Which sorts of node a declared kind's end may be, one bit each.
+pub struct Ends;
+
+impl Ends {
+    pub const ELEMENT: u8 = 1;
+    /// An area's own solid object (the pond's raft).
+    pub const OBJECT: u8 = 2;
+    /// A player, as whatever character they are.
+    pub const CHARACTER: u8 = 4;
+    pub const TERRAIN: u8 = 8;
+    pub const ALL: u8 = 15;
+    const NAMES: [(u8, &'static str); 4] = [(Ends::ELEMENT, "element"), (Ends::OBJECT, "object"), (Ends::CHARACTER, "character"), (Ends::TERRAIN, "terrain")];
+
+    /// The sort of `node`, or 0 if no declared kind may join it.
+    pub fn of(node: &Node) -> u8 {
+        match node {
+            Node::Element(_) => Ends::ELEMENT,
+            Node::Object(..) => Ends::OBJECT,
+            Node::Player(_) => Ends::CHARACTER,
+            Node::Terrain => Ends::TERRAIN,
+            _ => 0,
+        }
+    }
+
+    pub fn to_token(bits: u8) -> String {
+        Ends::NAMES.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect::<Vec<_>>().join(",")
+    }
+
+    pub fn from_token(s: &str) -> Option<u8> {
+        let mut bits = 0;
+        for part in s.split(',') {
+            bits |= Ends::NAMES.iter().find(|(_, n)| *n == part)?.0;
+        }
+        Some(bits)
+    }
+
+    /// In words: "an element or an area's object".
+    pub fn words(bits: u8) -> String {
+        let w: Vec<&str> = [(Ends::ELEMENT, "an element"), (Ends::OBJECT, "an area's object"), (Ends::CHARACTER, "a character"), (Ends::TERRAIN, "the terrain")]
+            .iter()
+            .filter(|(b, _)| bits & b != 0)
+            .map(|(_, n)| *n)
+            .collect();
+        w.join(" or ")
+    }
+}
+
+/// How many of a declared kind an end may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cardinality {
+    Many,
+    /// Each `from` relates so to one `to` at most (a rope tied to one thing).
+    OnePerFrom,
+    /// Each `to` is related so by one `from` at most (a lantern powered by one crank).
+    OnePerTo,
+    /// Both.
+    OneToOne,
+}
+
+/// What becomes of a declared relation when one of its ends is cut apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnCut {
+    /// It ends (a rope cut through no longer tethers).
+    Ends,
+    /// Each piece keeps it (only for kinds of `many`).
+    Each,
+    /// The piece holding its anchor on that end keeps it (a crank's socket); with no anchor given
+    /// for that end, it ends.
+    Anchor,
+}
+
+/// Whether a declared relation lasts when one of its ends is taken away, or moved by an action (not
+/// carried along by it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lasting {
+    Ends,
+    /// It stays: on removal, as history (as `derived_from` does).
+    Stays,
+}
+
+/// A kind declared by a module or a rule book (`WORLD_PLAN.md`, phase O): properties, not code. The
+/// engine handles every declared kind by these answers alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Declaration {
+    pub name: KindName,
+    /// The sorts each end may be (`Ends`).
+    pub from: u8,
+    pub to: u8,
+    pub cardinality: Cardinality,
+    /// The `from` (an element) is held up by its `to`, as by `attached_to`.
+    pub holds_up: bool,
+    /// The `from` (an element) goes with its `to` when the one move moves it (phase P).
+    pub moves_with: bool,
+    /// No chain of it leads back where it began.
+    pub acyclic: bool,
+    pub on_cut: OnCut,
+    pub on_remove: Lasting,
+    pub on_move: Lasting,
+    /// How many numbers each relation of it carries (at most `MOST_VALUES`).
+    pub values: u8,
+}
+
+impl Serialize for KindName {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for KindName {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<KindName, D::Error> {
+        let s = String::deserialize(d)?;
+        KindName::new(&s).ok_or_else(|| serde::de::Error::custom(format!("`{s}` is not a declared relation's name")))
+    }
+}
+
+impl Declaration {
+    /// Whether its properties make sense together.
+    pub fn check(&self) -> Result<()> {
+        let n = self.name;
+        let bare = n.as_str().split_once('/').map_or("", |(_, b)| b);
+        if Kind::is_engine_name(bare) {
+            bail!("`{n}`: `{bare}` is a relation only the engine writes");
+        }
+        if self.from & !Ends::ALL != 0 || self.to & !Ends::ALL != 0 || self.from == 0 || self.to == 0 {
+            bail!("`{n}`: each end must be an element, an area's object, a character or the terrain");
+        }
+        if self.values as usize > MOST_VALUES {
+            bail!("`{n}` carries {} numbers, more than the {MOST_VALUES} a relation may", self.values);
+        }
+        if (self.holds_up || self.moves_with) && self.from != Ends::ELEMENT {
+            bail!("`{n}`: only an element is held up by, or moves with, what it relates to");
+        }
+        if self.holds_up && self.to & Ends::CHARACTER != 0 {
+            bail!("`{n}`: a character holds nothing up");
+        }
+        if self.moves_with && self.to & !(Ends::ELEMENT | Ends::OBJECT) != 0 {
+            bail!("`{n}`: what moves with something moves with an element or an area's object");
+        }
+        if self.on_cut == OnCut::Each && self.cardinality != Cardinality::Many {
+            bail!("`{n}`: only a kind of `many` may be kept by each piece of a cut");
+        }
+        Ok(())
+    }
+
+    /// The save's record: `relkind <name> from <ends> to <ends> <cardinality> [holds_up]
+    /// [moves_with] [acyclic] cut <ends|each|anchor> remove <ends|stays> move <ends|stays> values <n>`.
+    pub fn to_record(&self) -> String {
+        let mut s = format!("relkind {} from {} to {} {}", self.name, Ends::to_token(self.from), Ends::to_token(self.to), cardinality_name(self.cardinality));
+        for (on, word) in [(self.holds_up, "holds_up"), (self.moves_with, "moves_with"), (self.acyclic, "acyclic")] {
+            if on {
+                s.push(' ');
+                s.push_str(word);
+            }
+        }
+        let lasting = |l: Lasting| if l == Lasting::Ends { "ends" } else { "stays" };
+        let cut = match self.on_cut {
+            OnCut::Ends => "ends",
+            OnCut::Each => "each",
+            OnCut::Anchor => "anchor",
+        };
+        s.push_str(&format!(" cut {cut} remove {} move {} values {}", lasting(self.on_remove), lasting(self.on_move), self.values));
+        s
+    }
+
+    pub fn parse_record(line: &str, line_no: usize) -> Result<Declaration> {
+        let tok: Vec<&str> = line.split_whitespace().collect();
+        let bad = || format_err!("line {line_no}: expected `relkind <module/name> from <ends> to <ends> <cardinality> [holds_up] [moves_with] [acyclic] cut <how> remove <how> move <how> values <n>`, got `{line}`");
+        if tok.len() < 15 || tok[0] != "relkind" || tok[2] != "from" || tok[4] != "to" {
+            return Err(bad());
+        }
+        let name = match KindName::new(tok[1]) {
+            Some(n) if !Kind::is_engine_name(tok[1]) => n,
+            _ => bail!("line {line_no}: `{}` is not a declared relation's name", tok[1]),
+        };
+        let ends = |s: &str| Ends::from_token(s).ok_or_else(|| format_err!("line {line_no}: `{s}` is not a list of ends (element, object, character, terrain)"));
+        let (from, to) = (ends(tok[3])?, ends(tok[5])?);
+        let cardinality = cardinality_from(tok[6]).ok_or_else(|| format_err!("line {line_no}: `{}` is not a cardinality (many, one_per_from, one_per_to, one_to_one)", tok[6]))?;
+        let mut d = Declaration { name, from, to, cardinality, holds_up: false, moves_with: false, acyclic: false, on_cut: OnCut::Ends, on_remove: Lasting::Ends, on_move: Lasting::Ends, values: 0 };
+        let mut rest = &tok[7..];
+        while let [flag, more @ ..] = rest {
+            match *flag {
+                "holds_up" => d.holds_up = true,
+                "moves_with" => d.moves_with = true,
+                "acyclic" => d.acyclic = true,
+                _ => break,
+            }
+            rest = more;
+        }
+        let lasting = |s: &str| match s {
+            "ends" => Ok(Lasting::Ends),
+            "stays" => Ok(Lasting::Stays),
+            _ => Err(format_err!("line {line_no}: `{s}` is not `ends` or `stays`")),
+        };
+        match rest {
+            ["cut", cut, "remove", rm, "move", mv, "values", n] => {
+                d.on_cut = match *cut {
+                    "ends" => OnCut::Ends,
+                    "each" => OnCut::Each,
+                    "anchor" => OnCut::Anchor,
+                    s => bail!("line {line_no}: `{s}` is not `ends`, `each` or `anchor`"),
+                };
+                d.on_remove = lasting(rm)?;
+                d.on_move = lasting(mv)?;
+                d.values = n.parse().map_err(|e| format_err!("line {line_no}: bad count of values `{n}`: {e}"))?;
+            }
+            _ => return Err(bad()),
+        }
+        d.check().map_err(|e| format_err!("line {line_no}: {e}"))?;
+        Ok(d)
+    }
+}
+
+pub fn cardinality_name(c: Cardinality) -> &'static str {
+    match c {
+        Cardinality::Many => "many",
+        Cardinality::OnePerFrom => "one_per_from",
+        Cardinality::OnePerTo => "one_per_to",
+        Cardinality::OneToOne => "one_to_one",
+    }
+}
+
+pub fn cardinality_from(s: &str) -> Option<Cardinality> {
+    [Cardinality::Many, Cardinality::OnePerFrom, Cardinality::OnePerTo, Cardinality::OneToOne].into_iter().find(|c| cardinality_name(*c) == s)
+}
+
+/// What a declared relation carries: its numbers (as many as its kind declares), and where it is
+/// fixed on each end that is an element, in that element's own frame (its anchor: the piece of a
+/// cut holding it keeps the relation, if its kind says so).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Values {
+    pub n: u8,
+    pub v: [f32; MOST_VALUES],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_at: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_at: Option<[f32; 3]>,
+}
+
+impl Values {
+    /// `values` (at most `MOST_VALUES`, each finite) with the anchors given, or why not.
+    pub fn new(values: &[f32], from_at: Option<[f32; 3]>, to_at: Option<[f32; 3]>) -> std::result::Result<Values, String> {
+        if values.len() > MOST_VALUES {
+            return Err(format!("{} numbers given, more than the {MOST_VALUES} a relation carries", values.len()));
+        }
+        let mut v = [0.0; MOST_VALUES];
+        v[..values.len()].copy_from_slice(values);
+        let out = Values { n: values.len() as u8, v, from_at, to_at };
+        out.validate()?;
+        Ok(out)
+    }
+
+    pub fn values(&self) -> &[f32] {
+        &self.v[..(self.n as usize).min(MOST_VALUES)]
+    }
+
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.n as usize > MOST_VALUES || self.v[self.n as usize..].iter().any(|&x| x != 0.0) {
+            return Err(format!("a relation carries at most {MOST_VALUES} numbers"));
+        }
+        let anchors = self.from_at.iter().chain(&self.to_at).flatten();
+        if !self.values().iter().chain(anchors).all(|x| x.is_finite() && x.abs() <= 1e6) {
+            return Err("a relation's numbers and anchors must be finite".into());
+        }
+        Ok(())
+    }
+
+    /// The plain data of a relation carrying `self`: none if it carries nothing.
+    pub fn data(self) -> Data {
+        if self.n == 0 && self.from_at.is_none() && self.to_at.is_none() { Data::None } else { Data::Declared(self) }
     }
 }
 
@@ -207,6 +586,18 @@ pub enum Data {
     Seat(u32),
     /// Which of an element's controls (`works`, phase M).
     Control(u32),
+    /// A declared relation's numbers and anchors (phase O).
+    Declared(Values),
+}
+
+impl Data {
+    /// A declared relation's numbers and anchors (none for a relation carrying nothing).
+    pub fn declared(&self) -> Values {
+        match self {
+            Data::Declared(v) => *v,
+            _ => Values::default(),
+        }
+    }
 }
 
 /// An opening as it was pointed at when an element was fitted to it: a point of its wall, the way
@@ -311,6 +702,7 @@ impl Relation {
             (Kind::SeatedIn, Data::Seat(_)) | (Kind::Works, Data::Control(_)) => Ok(()),
             (Kind::SeatedIn, _) => bail!("a `seated_in` relation needs its seat"),
             (Kind::Works, _) => bail!("a `works` relation needs its control"),
+            (Kind::Declared(_), Data::Declared(v)) => v.validate().map_err(|e| format_err!("`{}`: {e}", self.kind.name())),
             (_, Data::None) => Ok(()),
             (k, _) => bail!("a `{}` relation carries no data", k.name()),
         }
@@ -329,6 +721,19 @@ impl Relation {
             Data::Split => s.push_str(" split"),
             Data::Seat(k) => s.push_str(&format!(" seat {k}")),
             Data::Control(k) => s.push_str(&format!(" control {k}")),
+            Data::Declared(v) => {
+                if v.n > 0 {
+                    s.push_str(" values");
+                    for x in v.values() {
+                        s.push_str(&format!(" {x}"));
+                    }
+                }
+                for (word, at) in [("from_at", v.from_at), ("to_at", v.to_at)] {
+                    if let Some(a) = at {
+                        s.push_str(&format!(" {word} {} {} {}", a[0], a[1], a[2]));
+                    }
+                }
+            }
         }
         s
     }
@@ -351,6 +756,26 @@ impl Relation {
             ["split"] => Data::Split,
             ["seat", k] => Data::Seat(k.parse().map_err(|e| format_err!("line {line_no}: bad seat `{k}`: {e}"))?),
             ["control", k] => Data::Control(k.parse().map_err(|e| format_err!("line {line_no}: bad control `{k}`: {e}"))?),
+            rest if matches!(kind, Kind::Declared(_)) => {
+                let (mut values, mut from_at, mut to_at) = (Vec::new(), None, None);
+                let mut rest = rest;
+                while let [word, more @ ..] = rest {
+                    match (*word, more) {
+                        ("values", more) => {
+                            let n = more.iter().take_while(|t| t.parse::<f32>().is_ok()).count();
+                            values = more[..n].iter().map(|t| f(t)).collect::<Result<_>>()?;
+                            rest = &more[n..];
+                        }
+                        ("from_at" | "to_at", [x, y, z, more @ ..]) => {
+                            let at = Some([f(x)?, f(y)?, f(z)?]);
+                            if *word == "from_at" { from_at = at } else { to_at = at }
+                            rest = more;
+                        }
+                        _ => bail!("line {line_no}: unknown relation data `{}`", rest.join(" ")),
+                    }
+                }
+                Values::new(&values, from_at, to_at).map_err(|e| format_err!("line {line_no}: {e}"))?.data()
+            }
             rest => bail!("line {line_no}: unknown relation data `{}`", rest.join(" ")),
         };
         let rel = Relation { kind, from, to, data };
@@ -362,6 +787,7 @@ impl Relation {
 impl std::fmt::Display for Relation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let verb = match self.kind {
+            Kind::Declared(n) => return write!(f, "{} {n} {}", self.from, self.to),
             Kind::DerivedFrom => "was cut from",
             Kind::RestsOn => "rests on",
             Kind::OwnedBy => "is owned by",
@@ -410,10 +836,24 @@ impl GraphDelta {
     }
 }
 
-/// The world graph: relations by `(kind, from, to)`.
+/// The world graph: relations by `(kind, from, to)`, and the kinds declared (phase O).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     relations: BTreeMap<(Kind, Node, Node), Data>,
+    kinds: BTreeMap<KindName, Declaration>,
+    /// Counts changes to declared relations, so elements are shown theirs again only after one.
+    declared_revision: Revision,
+}
+
+/// A count of changes, not part of what a graph is: two graphs alike are equal however they came
+/// to be.
+#[derive(Clone, Copy, Debug, Default)]
+struct Revision(u64);
+
+impl PartialEq for Revision {
+    fn eq(&self, _: &Revision) -> bool {
+        true
+    }
 }
 
 impl Graph {
@@ -433,6 +873,138 @@ impl Graph {
         Ok(g)
     }
 
+    /// The graph of the kinds declared `kinds` and `relations`, each checked (a declared relation
+    /// against its declaration, and the declaration's laws: `Graph::admits`).
+    pub fn from_save(kinds: impl IntoIterator<Item = Declaration>, relations: impl IntoIterator<Item = Relation>) -> Result<Graph> {
+        let mut g = Graph::new();
+        for d in kinds {
+            g.declare(d)?;
+        }
+        let relations: Vec<Relation> = relations.into_iter().collect();
+        for rel in &relations {
+            rel.validate()?;
+            g.check(rel)?;
+            if g.relations.insert(rel.key(), rel.data).is_some() {
+                bail!("relation `{}` given twice", rel.to_record());
+            }
+        }
+        for rel in relations.iter().filter(|r| matches!(r.kind, Kind::Declared(_))) {
+            g.relations.remove(&rel.key());
+            g.admits(rel)?;
+            g.relations.insert(rel.key(), rel.data);
+        }
+        Ok(g)
+    }
+
+    /// Declares `d`: a kind declared already must be declared the same.
+    pub fn declare(&mut self, d: Declaration) -> Result<()> {
+        d.check()?;
+        match self.kinds.get(&d.name) {
+            Some(had) if *had == d => Ok(()),
+            Some(had) => bail!("`{}` is declared already, otherwise: `{}`, not `{}`", d.name, had.to_record(), d.to_record()),
+            None if self.kinds.len() >= MOST_KINDS => bail!("a world may have {MOST_KINDS} kinds of relation declared, no more"),
+            None => {
+                self.kinds.insert(d.name, d);
+                Ok(())
+            }
+        }
+    }
+
+    /// The kinds declared, in order.
+    pub fn kinds(&self) -> impl Iterator<Item = &Declaration> {
+        self.kinds.values()
+    }
+
+    pub fn declaration(&self, kind: Kind) -> Option<&Declaration> {
+        kind.declared().and_then(|n| self.kinds.get(&n))
+    }
+
+    /// Whether `rel` keeps its kind's declaration: declared, its ends of the sorts it says, as many
+    /// numbers as it says. (Engine kinds: `Relation::validate`.)
+    pub fn check(&self, rel: &Relation) -> Result<()> {
+        let Kind::Declared(name) = rel.kind else { return Ok(()) };
+        let Some(d) = self.kinds.get(&name) else { bail!("`{name}` is not a declared kind of relation") };
+        for (end, may, which) in [(&rel.from, d.from, "from"), (&rel.to, d.to, "to")] {
+            if Ends::of(end) & may == 0 {
+                bail!("`{name}` relates {} to {}: its {which} cannot be {end}", Ends::words(d.from), Ends::words(d.to));
+            }
+        }
+        let v = rel.data.declared();
+        if !matches!(rel.data, Data::None | Data::Declared(_)) {
+            bail!("`{name}` carries numbers and anchors, no other data");
+        }
+        if v.n != d.values {
+            bail!("`{name}` carries {} numbers, not {}", d.values, v.n);
+        }
+        for (at, end) in [(v.from_at, &rel.from), (v.to_at, &rel.to)] {
+            if at.is_some() && !matches!(end, Node::Element(_)) {
+                bail!("`{name}`: only an element's end has an anchor");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `rel` (declared) may be added: kept by its declaration (`check`), its cardinality,
+    /// and, if acyclic, leading back to none of its ends; a relation of the same kind and ends is
+    /// not counted (it would be replaced).
+    pub fn admits(&self, rel: &Relation) -> Result<()> {
+        self.check(rel)?;
+        let Some(d) = self.declaration(rel.kind) else { return Ok(()) };
+        let same = |r: &Relation| r.kind == rel.kind && !(r.from == rel.from && r.to == rel.to);
+        let one_from = matches!(d.cardinality, Cardinality::OnePerFrom | Cardinality::OneToOne);
+        let one_to = matches!(d.cardinality, Cardinality::OnePerTo | Cardinality::OneToOne);
+        if one_from && let Some(r) = self.relations().find(|r| same(r) && r.from == rel.from) {
+            bail!("{} {} {} already, and only one", r.from, d.name, r.to);
+        }
+        if one_to && let Some(r) = self.relations().find(|r| same(r) && r.to == rel.to) {
+            bail!("{} {} {} already, and only one may", r.from, d.name, r.to);
+        }
+        if d.acyclic {
+            // Does a chain of it lead from `to` back to `from`?
+            let mut seen = std::collections::BTreeSet::from([rel.to.clone()]);
+            let mut next = vec![rel.to.clone()];
+            while let Some(n) = next.pop() {
+                if n == rel.from {
+                    bail!("`{}` may not lead back where it began: {} already leads to {} through it", d.name, rel.to, rel.from);
+                }
+                for r in self.relations().filter(|r| same(r) && r.from == n) {
+                    if seen.insert(r.to.clone()) {
+                        next.push(r.to);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the `from` of `kind` is held up by its `to`.
+    pub fn holds_up(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Declared(_) => self.declaration(kind).is_some_and(|d| d.holds_up),
+            k => k.holds_up(),
+        }
+    }
+
+    /// Whether the `from` of `kind` goes with its `to` when the one move moves it.
+    pub fn moves_with(&self, kind: Kind) -> bool {
+        self.declaration(kind).is_some_and(|d| d.moves_with)
+    }
+
+    /// The declared relations `node` is an end of, in order.
+    pub fn declared_of<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
+        self.relations().filter(move |r| matches!(r.kind, Kind::Declared(_)) && (r.from == *node || r.to == *node))
+    }
+
+    /// The declared relations moving `node` ends (its kind's `on_move`).
+    pub fn ended_by_moving(&self, node: &Node) -> Vec<Relation> {
+        self.declared_of(node).filter(|r| self.declaration(r.kind).is_some_and(|d| d.on_move == Lasting::Ends)).collect()
+    }
+
+    /// How many declared relations there are.
+    pub fn declared_len(&self) -> usize {
+        self.relations.keys().filter(|(k, _, _)| matches!(k, Kind::Declared(_))).count()
+    }
+
     pub fn len(&self) -> usize {
         self.relations.len()
     }
@@ -450,8 +1022,16 @@ impl Graph {
         self.relations.get(&rel.key()) == Some(&rel.data)
     }
 
+    /// How many times its declared relations changed (not saved, not compared).
+    pub fn declared_revision(&self) -> u64 {
+        self.declared_revision.0
+    }
+
     /// Adds `rel` (replacing one of the same kind and ends), noting what changed in `delta`.
     pub fn add(&mut self, rel: Relation, delta: &mut GraphDelta) {
+        if matches!(rel.kind, Kind::Declared(_)) {
+            self.declared_revision.0 += 1;
+        }
         match self.relations.insert(rel.key(), rel.data) {
             Some(old) if old == rel.data => return,
             Some(old) => delta.note_removed(Relation { data: old, ..rel.clone() }),
@@ -463,6 +1043,9 @@ impl Graph {
     /// Takes `rel` away (by kind and ends), noting it in `delta` if it was there.
     pub fn remove(&mut self, rel: &Relation, delta: &mut GraphDelta) {
         if let Some(data) = self.relations.remove(&rel.key()) {
+            if matches!(rel.kind, Kind::Declared(_)) {
+                self.declared_revision.0 += 1;
+            }
             delta.note_removed(Relation { data, ..rel.clone() });
         }
     }
@@ -554,9 +1137,16 @@ impl Graph {
     /// The relations an element leaving the world takes with it: all its own, and everything held up
     /// by it or filling it (`rests_on`, `attached_to`, `fills` onto it). What is history stays: pieces
     /// cut from it keep their `derived_from`, edits that carved it their `carved_into`.
+    /// A declared kind goes from either end as its `on_remove` says.
     pub fn leaving(&self, id: u32) -> Vec<Relation> {
         let node = Node::Element(id);
-        self.relations().filter(|r| r.from == node || (r.to == node && Graph::rests_on_host(r.kind))).collect()
+        self.relations()
+            .filter(|r| match self.declaration(r.kind) {
+                Some(d) => (r.from == node || r.to == node) && d.on_remove == Lasting::Ends,
+                None if matches!(r.kind, Kind::Declared(_)) => r.from == node || r.to == node,
+                None => r.from == node || (r.to == node && Graph::rests_on_host(r.kind)),
+            })
+            .collect()
     }
 
     /// Kinds that need their `to` where it is: they go when it moves or leaves.
@@ -598,8 +1188,12 @@ impl Graph {
         }).collect()
     }
 
-    /// The save's `rel` records, one a line.
+    /// The save's `relkind` records, then its `rel` records, one a line.
     pub fn write_records(&self, out: &mut String) {
+        for d in self.kinds() {
+            out.push_str(&d.to_record());
+            out.push('\n');
+        }
         for r in self.relations() {
             out.push_str(&r.to_record());
             out.push('\n');

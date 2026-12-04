@@ -1437,6 +1437,8 @@ pub struct WorldSave {
     /// Optional per-edit author list aligned with `edits` (`None` or shorter vector = unattributed).
     pub edit_authors: Vec<Option<String>>,
     pub elements: Vec<PlacedElement>,
+    /// The kinds of relation declared (`relkind` records, phase O), in order.
+    pub kinds: Vec<crate::graph::Declaration>,
     /// The world graph (`rel` records, `graph`), in its order; empty in saves made before it.
     pub relations: Vec<Relation>,
     /// Per-player carried materials (`inv <player> <mat> <kg>` records in `plateau-world 2`).
@@ -1463,6 +1465,7 @@ impl WorldSave {
             edits,
             edit_authors: Vec::new(),
             elements: Vec::new(),
+            kinds: Vec::new(),
             relations: Vec::new(),
             inventories: BTreeMap::new(),
             objects: Vec::new(),
@@ -1484,6 +1487,7 @@ impl WorldSave {
             edits,
             edit_authors: Vec::new(),
             elements,
+            kinds: Vec::new(),
             relations: Vec::new(),
             inventories: BTreeMap::new(),
             objects: Vec::new(),
@@ -1544,6 +1548,10 @@ impl WorldSave {
                 write_sdf_record(&mut s, &format!("el-sdf {}", el.id), le, None);
             }
         }
+        for d in &self.kinds {
+            s.push_str(&d.to_record());
+            s.push('\n');
+        }
         for r in &self.relations {
             s.push_str(&r.to_record());
             s.push('\n');
@@ -1597,6 +1605,7 @@ impl WorldSave {
         let mut edit_authors: Vec<Option<String>> = Vec::new();
         let mut any_edit_author = false;
         let mut elements: Vec<PlacedElement> = Vec::new();
+        let mut kinds: Vec<crate::graph::Declaration> = Vec::new();
         let mut relations: Vec<Relation> = Vec::new();
         let mut inventories: BTreeMap<String, Inventory> = BTreeMap::new();
         let mut objects: Vec<SavedObject> = Vec::new();
@@ -1693,17 +1702,29 @@ impl WorldSave {
                     .find(|e| e.id == id)
                     .ok_or_else(|| wasmtime::format_err!("line {}: el-sdf references unknown element {id}", line_no + 1))?;
                 target.local_edits.push(edit);
+            } else if line.starts_with("relkind ") {
+                if version == Some(1) {
+                    bail!("line {}: `relkind` records need `plateau-world 2`", line_no + 1);
+                }
+                let d = crate::graph::Declaration::parse_record(line, line_no + 1)?;
+                if kinds.iter().any(|k: &crate::graph::Declaration| k.name == d.name) {
+                    bail!("line {}: `{}` declared twice", line_no + 1, d.name);
+                }
+                kinds.push(d);
             } else if line.starts_with("rel ") {
                 if version == Some(1) {
                     bail!("line {}: `rel` records need `plateau-world 2`", line_no + 1);
                 }
                 let rel = Relation::parse_record(line, line_no + 1)?;
                 // Its ends are recorded already: elements (but for the original a piece was cut from,
-                // or an element an edit once carved, which may be gone), edits, water bodies.
-                let history = matches!(rel.kind, Kind::DerivedFrom | Kind::CarvedInto);
+                // or an element an edit once carved, which may be gone, or the end of a declared
+                // kind that stays as history), edits, water bodies.
+                let history = matches!(rel.kind, Kind::DerivedFrom | Kind::CarvedInto)
+                    || kinds.iter().any(|k| Some(k.name) == rel.kind.declared() && k.on_remove == crate::graph::Lasting::Stays);
+                let history_from = history && matches!(rel.kind, Kind::Declared(_));
                 for (end, is_to) in [(&rel.from, false), (&rel.to, true)] {
                     let there = match *end {
-                        GraphNode::Element(id) => (is_to && history) || elements.iter().any(|e| e.id == id),
+                        GraphNode::Element(id) => (is_to && history) || history_from || elements.iter().any(|e| e.id == id),
                         GraphNode::Edit(i) => (i as usize) < edits.len(),
                         GraphNode::Water(id) => water.iter().any(|b| b.id == id),
                         // An area's object or a character module is external to the save's element list.
@@ -1759,8 +1780,8 @@ impl WorldSave {
             edit_authors.clear();
         }
         modules.sort();
-        crate::graph::Graph::from_relations(relations.iter().cloned())?;
-        Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, relations, inventories, objects, characters, bodies })
+        crate::graph::Graph::from_save(kinds.iter().copied(), relations.iter().cloned())?;
+        Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

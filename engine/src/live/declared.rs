@@ -1,0 +1,264 @@
+//! Relations players define (`WORLD_PLAN.md`, phase O): kinds declared by element modules (and a
+//! world's rule book, `world/...`), written and ended by `Action::Relate` and `Action::Unrelate`,
+//! carried through cuts, ended by removals and moves, and held to as their declarations say. The
+//! engine handles every declared kind by its properties alone (`graph::Declaration`); none writes
+//! an engine kind.
+//!
+//! What follows from a declared kind's properties, and where:
+//!
+//! | Property | Where it is kept |
+//! |---|---|
+//! | endpoints, numbers, cardinality, acyclic | `Graph::admits`, asked by `relate_declared`, a save's reading, and the law `declared_relations_hold` |
+//! | `holds_up` | support (`falls`): the `from` is held up by its `to` |
+//! | `moves_with` | the one move (`moves::riders_of`): the `from` goes with its `to` |
+//! | `on_cut` | `carry_declared_through_cut`: each piece, the piece holding the anchor, or none |
+//! | `on_remove` | `Graph::leaving`: ends, or stays as history |
+//! | `on_move` | `unrelate_moved` (carried and set down, fallen): ends, or stays |
+
+use super::action::{Actor, Outcome};
+use super::{World, WorldAction};
+use crate::cut::ClipPlane;
+use crate::graph::{Kind, MOST_DECLARED, MOST_DECLARED_AN_END, Node, OnCut, Relation, Values};
+use crate::rules::Action as Rule;
+
+/// Whether `clips` (a piece's, in its element's own frame) keep the point `p`, and by how much (the
+/// least margin over its planes: below nought, outside).
+fn margin(clips: &[ClipPlane], p: [f32; 3]) -> f32 {
+    clips.iter().map(|c| c.normal[0] * p[0] + c.normal[1] * p[1] + c.normal[2] * p[2] - c.offset).fold(f32::INFINITY, f32::min)
+}
+
+impl World {
+    /// The kinds of relation `module` declares, declared in the world's graph: refused if one is
+    /// declared already otherwise (a module changed since the save was made), or there are too many.
+    pub(super) fn declare_kinds(&mut self, kinds: &[crate::graph::Declaration]) -> crate::Result<()> {
+        for d in kinds {
+            self.graph.declare(*d)?;
+        }
+        Ok(())
+    }
+
+    /// A kind the world's rule book declares (`world/<name>`), as an element module declares its
+    /// own. Not undone: a kind declared stays declared, and is saved.
+    pub fn declare_world_kind(&mut self, mut d: crate::graph::Declaration, name: &str) -> crate::Result<()> {
+        d.name = crate::graph::KindName::declared_by(crate::graph::WORLD_NAMESPACE, name).map_err(|e| wasmtime::format_err!("{e}"))?;
+        self.graph.declare(d)?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Whether `node` is in the world for a declared relation to join: an element placed (not
+    /// carried), an area's solid object, a player, the terrain.
+    fn end_here(&self, node: &Node) -> Result<(), String> {
+        match node {
+            Node::Element(id) if self.find(*id).is_none() => Err(format!("there is no element #{id}")),
+            Node::Element(id) if self.held.is_some_and(|h| h.id == *id) => Err(format!("{} is carried: set it down first", self.element_name(*id))),
+            Node::Object(o, i) if !self.scene.dynamic.contains_key(&(*o, *i)) => Err(format!("there is no {node}")),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `actor` may tie, fix or join the element `id` (as they may cut or carry it).
+    fn may_relate(&self, actor: &str, node: &Node) -> Result<(), String> {
+        let Node::Element(id) = node else { return Ok(()) };
+        let Some(pl) = self.find(*id) else { return Ok(()) };
+        self.rules.check(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id) }).map_err(|d| d.reason)
+    }
+
+    fn node_name(&self, node: &Node) -> String {
+        match node {
+            Node::Element(id) => format!("{} #{id}", self.element_name(*id)),
+            n => n.to_string(),
+        }
+    }
+
+    /// `Action::Relate`: `from` related to `to` by the declared kind `kind`, carrying `values` and
+    /// the anchors given, if its declaration, its laws, the caps and the rule book allow.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn relate_declared(&mut self, actor: &Actor<'_>, kind: &str, from: &Node, to: &Node, values: &[f32], from_at: Option<[f32; 3]>, to_at: Option<[f32; 3]>) -> Outcome {
+        let kind = match Kind::from_name(kind) {
+            Some(k @ Kind::Declared(_)) if self.graph.declaration(k).is_some() => k,
+            Some(Kind::Declared(_)) => return Outcome::Denied(format!("no module or rule book here declares `{kind}`")),
+            Some(_) => return Outcome::Denied(format!("`{kind}` is a relation only the engine writes")),
+            None => return Outcome::Denied(format!("`{kind}` is not a kind of relation")),
+        };
+        for end in [from, to] {
+            if let Err(why) = self.end_here(end).and_then(|_| self.may_relate(actor.id, end)) {
+                return Outcome::Denied(why);
+            }
+        }
+        let data = match Values::new(values, from_at, to_at) {
+            Ok(v) => v.data(),
+            Err(why) => return Outcome::Denied(why),
+        };
+        let rel = Relation { kind, from: from.clone(), to: to.clone(), data };
+        if self.graph.contains(&rel) {
+            return Outcome::Unchanged(format!("{} {kind} {} already", self.node_name(from), self.node_name(to), kind = kind.name()));
+        }
+        if let Err(why) = rel.validate().and_then(|_| self.graph.admits(&rel)) {
+            return Outcome::Denied(why.to_string());
+        }
+        // Caps: an end's, and the world's (a relation of the same kind and ends is replaced).
+        let replaced = self.graph.relations().any(|r| r.kind == rel.kind && r.from == rel.from && r.to == rel.to);
+        if !replaced {
+            if self.graph.declared_len() >= MOST_DECLARED {
+                return Outcome::Denied(format!("the world holds {MOST_DECLARED} declared relations, no more"));
+            }
+            for end in [from, to].into_iter().filter(|n| !matches!(n, Node::Terrain)) {
+                if self.graph.declared_of(end).count() >= MOST_DECLARED_AN_END {
+                    return Outcome::Denied(format!("{} is in {MOST_DECLARED_AN_END} declared relations, no more", self.node_name(end)));
+                }
+            }
+        }
+        let said = format!("{} {} {}", self.node_name(from), kind.name(), self.node_name(to));
+        self.relate(rel.clone());
+        // What it now holds up, or no longer does, is asked again.
+        self.shaken_by_declared(&rel);
+        self.history.push(WorldAction::Related);
+        Outcome::Done(self.summary(said))
+    }
+
+    /// `Action::Unrelate`: the declared relation `kind` from `from` to `to` ended, if the rule book
+    /// allows.
+    pub(super) fn unrelate_declared(&mut self, actor: &Actor<'_>, kind: &str, from: &Node, to: &Node) -> Outcome {
+        let Some(kind @ Kind::Declared(_)) = Kind::from_name(kind) else {
+            return Outcome::Denied(format!("`{kind}` is not a declared kind of relation: only the engine ends its own"));
+        };
+        let Some(rel) = self.graph.relations().find(|r| r.kind == kind && r.from == *from && r.to == *to) else {
+            return Outcome::Unchanged(format!("{} {} {} not", self.node_name(from), kind.name(), self.node_name(to)));
+        };
+        for end in [from, to] {
+            if let Err(why) = self.may_relate(actor.id, end) {
+                return Outcome::Denied(why);
+            }
+        }
+        let said = format!("{} no longer {} {}", self.node_name(from), kind.name(), self.node_name(to));
+        self.unrelate(&rel);
+        self.shaken_by_declared(&rel);
+        self.history.push(WorldAction::Related);
+        Outcome::Done(self.summary(said))
+    }
+
+    /// What tying `from` (aimed at where `from_hit` is) to `to` (at `to_hit`) would ask, as a window
+    /// asks it: the first kind declared by `from`'s module, then by `to`'s, then by the rule book,
+    /// that may join them as they are now; anchored on each end that is an element where it was
+    /// aimed at, in its own frame; its numbers nought. None if no declared kind may.
+    pub fn tie(&self, from: &Node, from_hit: [f32; 3], to: &Node, to_hit: [f32; 3]) -> Option<super::Action> {
+        let namespace = |n: &Node| n.clone().element().and_then(|id| self.find(id)).map(|pl| crate::compose::namespace_of(&pl.module));
+        let local = |n: &Node, hit: [f32; 3]| n.clone().element().and_then(|id| self.find(id)).map(|pl| pl.transform().world_to_local_point(hit));
+        let order: Vec<String> = [namespace(from), namespace(to), Some(crate::graph::WORLD_NAMESPACE.to_string())].into_iter().flatten().collect();
+        let (from_at, to_at) = (local(from, from_hit), local(to, to_hit));
+        for ns in order {
+            for d in self.graph.kinds().filter(|d| d.name.namespace() == ns) {
+                let values = vec![0.0; d.values as usize];
+                let data = Values::new(&values, from_at, to_at).ok()?.data();
+                let rel = Relation { kind: Kind::Declared(d.name), from: from.clone(), to: to.clone(), data };
+                if !self.graph.contains(&rel) && rel.validate().is_ok() && self.graph.admits(&rel).is_ok() {
+                    return Some(super::Action::Relate { kind: d.name.to_string(), from: from.clone(), to: to.clone(), values, from_at, to_at });
+                }
+            }
+        }
+        None
+    }
+
+    /// What a declared relation that holds up began or ended may have shaken: its `from`.
+    fn shaken_by_declared(&mut self, rel: &Relation) {
+        if self.graph.holds_up(rel.kind)
+            && let Node::Element(id) = rel.from
+        {
+            self.pending.mend.insert(id);
+            self.pending.unsteady.insert(id);
+        }
+    }
+
+    /// The declared relations `taken` (those the element `original` was an end of, before it was cut
+    /// apart) carried to its `pieces` (each with its clips, in the original's own frame), as each
+    /// kind's `on_cut` says: each piece keeps it, the piece holding its anchor on that end keeps it,
+    /// or it ends. One the cut would break a law of is not carried.
+    pub(super) fn carry_declared_through_cut(&mut self, original: u32, taken: &[Relation], pieces: &[(u32, Vec<ClipPlane>)]) {
+        let node = Node::Element(original);
+        for r in taken {
+            let Some(d) = self.graph.declaration(r.kind).copied() else { continue };
+            let is_from = r.from == node;
+            let swap = |piece: u32| -> Relation {
+                let mut n = r.clone();
+                if is_from {
+                    n.from = Node::Element(piece);
+                } else {
+                    n.to = Node::Element(piece);
+                }
+                n
+            };
+            let keepers: Vec<u32> = match d.on_cut {
+                OnCut::Ends => Vec::new(),
+                OnCut::Each => pieces.iter().map(|(p, _)| *p).collect(),
+                OnCut::Anchor => {
+                    let v = r.data.declared();
+                    let anchor = if is_from { v.from_at } else { v.to_at };
+                    match anchor {
+                        None => Vec::new(),
+                        // The piece whose clips keep it, by the most; ties to the first.
+                        Some(a) => pieces
+                            .iter()
+                            .map(|(p, clips)| (*p, margin(clips, a)))
+                            .fold(None, |best: Option<(u32, f32)>, (p, m)| match best {
+                                Some((_, bm)) if bm >= m => best,
+                                _ => Some((p, m)),
+                            })
+                            .map(|(p, _)| p)
+                            .into_iter()
+                            .collect(),
+                    }
+                }
+            };
+            for piece in keepers {
+                let n = swap(piece);
+                if self.graph.admits(&n).is_ok() {
+                    self.relate(n);
+                }
+            }
+        }
+    }
+
+    /// The declared relations the element `id` is an end of, before it is cut apart or split.
+    pub(super) fn declared_of_element(&self, id: u32) -> Vec<Relation> {
+        self.graph.declared_of(&Node::Element(id)).collect()
+    }
+
+    /// The declared relations moving the element `id` (carried and set down, fallen) ends.
+    pub(super) fn unrelate_moved_declared(&mut self, id: u32) {
+        for r in self.graph.ended_by_moving(&Node::Element(id)) {
+            self.unrelate(&r);
+        }
+    }
+
+    /// The relations of declared kinds each element is in, as `host.relations` answers it: given
+    /// to every live element again after the graph's declared relations changed (and to one just
+    /// spawned, `show_relations_to`).
+    pub(super) fn show_relations(&mut self) {
+        let rev = self.graph.declared_revision();
+        if self.relations_shown == Some(rev) {
+            return;
+        }
+        self.relations_shown = Some(rev);
+        let ids: Vec<u32> = self.placed.iter().map(|p| p.id).collect();
+        for id in ids {
+            self.show_relations_to(id);
+        }
+    }
+
+    /// The relations of declared kinds the element `id` is in, given to it.
+    pub(super) fn show_relations_to(&mut self, id: u32) {
+        let node = Node::Element(id);
+        let seen: Vec<crate::Related> = self
+            .graph
+            .declared_of(&node)
+            .map(|r| {
+                let outgoing = r.from == node;
+                let other = if outgoing { &r.to } else { &r.from };
+                crate::Related { kind: r.kind.name().to_string(), outgoing, other: other.to_token(), values: r.data.declared().values().to_vec() }
+            })
+            .collect();
+        self.runtime.see_relations(id, seen);
+    }
+}
+

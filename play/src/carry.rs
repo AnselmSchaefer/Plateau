@@ -65,6 +65,8 @@ impl CarriedItem {
 #[derive(Resource, Default)]
 pub struct CarryState {
     pub held: Option<CarriedItem>,
+    /// One end of a tie in hand (`3`, phase O): the element, and where on it it was taken.
+    pub tying: Option<(u32, [f32; 3])>,
 }
 
 impl CarryState {

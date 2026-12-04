@@ -67,6 +67,8 @@ impl World {
         }
         let owner = self.owner_of(id).map(str::to_string);
         let uprooted = self.graph.contains(&Relation::uprooted(id));
+        // Its declared relations, carried to its pieces as each kind says (phase O).
+        let declared = self.declared_of_element(id);
         self.shaken(id);
         self.unrelate_leaving(id);
         // While the pieces' carvings are made, each shows the original's cut as it lies.
@@ -90,6 +92,7 @@ impl World {
             self.pending.reshaped.insert(piece);
             self.pending.unsteady.insert(piece);
         }
+        self.carry_declared_through_cut(id, &declared, &[(lower_id, lower.clips.clone()), (upper_id, upper.clips.clone())]);
         if upright {
             let flen = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt();
             let (fx, fz) = if flen > 1e-3 { (dir[0] / flen, dir[2] / flen) } else { (-math::sin(actor.body.yaw), -math::cos(actor.body.yaw)) };

@@ -13,6 +13,7 @@ pub type Scatter = plateau::region::types::Scatter;
 pub type Affordances = plateau::region::types::Affordances;
 pub type Inputs = plateau::region::types::Inputs;
 pub type Part = plateau::region::types::Part;
+pub type RelationKind = plateau::region::types::RelationKind;
 #[doc(hidden)]
 #[allow(non_snake_case, unused_unsafe)]
 pub unsafe fn _export_sample_cabi<T_: Guest>(
@@ -1995,6 +1996,109 @@ pub unsafe fn __post_return_parts<T_: Guest>(arg0: *mut u8) {
         _rt::cabi_dealloc(base2, len2 * 60, 4);
     }
 }
+#[doc(hidden)]
+#[allow(non_snake_case, unused_unsafe)]
+pub unsafe fn _export_declares_cabi<T_: Guest>() -> *mut u8 {
+    unsafe {
+        #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+        let result0 = { T_::declares() };
+        let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+        let vec4 = result0;
+        let len4 = vec4.len();
+        let layout4 = _rt::alloc::Layout::from_size_align(
+                vec4.len() * (16 + 2 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            )
+            .unwrap();
+        let (result4, _cleanup4) = crate::rt::Cleanup::new(layout4);
+        if let Some(cleanup) = _cleanup4 {
+            cleanup.forget();
+        }
+        for (i, e) in vec4.into_iter().enumerate() {
+            let base = result4.add(i * (16 + 2 * ::core::mem::size_of::<*const u8>()));
+            {
+                let plateau::region::types::RelationKind {
+                    name: name2,
+                    from: from2,
+                    to: to2,
+                    cardinality: cardinality2,
+                    holds_up: holds_up2,
+                    moves_with: moves_with2,
+                    acyclic: acyclic2,
+                    on_cut: on_cut2,
+                    stays_removed: stays_removed2,
+                    stays_moved: stays_moved2,
+                    values: values2,
+                } = e;
+                let vec3 = (name2.into_bytes()).into_boxed_slice();
+                let ptr3 = vec3.as_ptr().cast::<u8>();
+                let len3 = vec3.len();
+                ::core::mem::forget(vec3);
+                *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+                *base.add(0).cast::<*mut u8>() = ptr3.cast_mut();
+                *base.add(2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (_rt::as_i32(
+                    from2,
+                )) as u8;
+                *base.add(1 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (_rt::as_i32(
+                    to2,
+                )) as u8;
+                *base.add(2 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (cardinality2
+                    .clone() as i32) as u8;
+                *base.add(3 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (match holds_up2 {
+                    true => 1,
+                    false => 0,
+                }) as u8;
+                *base.add(4 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (match moves_with2 {
+                    true => 1,
+                    false => 0,
+                }) as u8;
+                *base.add(5 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (match acyclic2 {
+                    true => 1,
+                    false => 0,
+                }) as u8;
+                *base.add(6 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (on_cut2
+                    .clone() as i32) as u8;
+                *base.add(7 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (match stays_removed2 {
+                    true => 1,
+                    false => 0,
+                }) as u8;
+                *base.add(8 + 2 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (match stays_moved2 {
+                    true => 1,
+                    false => 0,
+                }) as u8;
+                *base.add(12 + 2 * ::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                    values2,
+                );
+            }
+        }
+        *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
+        *ptr1.add(0).cast::<*mut u8>() = result4;
+        ptr1
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_declares<T_: Guest>(arg0: *mut u8) {
+    unsafe {
+        let l0 = *arg0.add(0).cast::<*mut u8>();
+        let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
+        let base4 = l0;
+        let len4 = l1;
+        for i in 0..len4 {
+            let base = base4.add(i * (16 + 2 * ::core::mem::size_of::<*const u8>()));
+            {
+                let l2 = *base.add(0).cast::<*mut u8>();
+                let l3 = *base.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
+                _rt::cabi_dealloc(l2, l3, 1);
+            }
+        }
+        _rt::cabi_dealloc(
+            base4,
+            len4 * (16 + 2 * ::core::mem::size_of::<*const u8>()),
+            ::core::mem::size_of::<*const u8>(),
+        );
+    }
+}
 pub trait Guest {
     /// What is at each point, in order, for a viewer `size` metres tall: one answer a point. The
     /// detail a viewer sees grows as they shrink; what a smaller viewer sees is the larger one's
@@ -2034,6 +2138,10 @@ pub trait Guest {
     /// 0.5.0.
     #[allow(async_fn_in_trait)]
     fn parts() -> _rt::Vec<Part>;
+    /// The kinds of relation it declares (WORLD_PLAN.md, phase O): at most 8. Asked once, when
+    /// the module is loaded. Since 0.6.0.
+    #[allow(async_fn_in_trait)]
+    fn declares() -> _rt::Vec<RelationKind>;
 }
 #[doc(hidden)]
 #[macro_export]
@@ -2082,7 +2190,11 @@ macro_rules! __export_world_region_cabi {
         extern "C" fn export_parts() -> * mut u8 { unsafe { $($path_to_types)*::
         _export_parts_cabi::<$ty > () } } #[unsafe (export_name = "cabi_post_parts")]
         unsafe extern "C" fn _post_return_parts(arg0 : * mut u8,) { unsafe {
-        $($path_to_types)*:: __post_return_parts::<$ty > (arg0) } } };
+        $($path_to_types)*:: __post_return_parts::<$ty > (arg0) } } #[unsafe (export_name
+        = "declares")] unsafe extern "C" fn export_declares() -> * mut u8 { unsafe {
+        $($path_to_types)*:: _export_declares_cabi::<$ty > () } } #[unsafe (export_name =
+        "cabi_post_declares")] unsafe extern "C" fn _post_return_declares(arg0 : * mut
+        u8,) { unsafe { $($path_to_types)*:: __post_return_declares::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -2099,75 +2211,6 @@ static mut _RET_AREA: _RetArea = _RetArea(
 #[allow(dead_code, clippy::all)]
 pub mod plateau {
     pub mod region {
-        /// What an area may ask of the engine. Each import is a capability given on purpose.
-        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
-        pub mod host {
-            #[used]
-            #[doc(hidden)]
-            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
-            use super::super::super::_rt;
-            #[allow(unused_unsafe, clippy::all)]
-            /// The area's seed: the same module with the same seed is the same world on every machine.
-            #[allow(async_fn_in_trait)]
-            pub fn seed() -> u64 {
-                unsafe {
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.5.0")]
-                    unsafe extern "C" {
-                        #[link_name = "seed"]
-                        fn wit_import0() -> i64;
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import0() -> i64 {
-                        unreachable!()
-                    }
-                    let ret = wit_import0();
-                    ret as u64
-                }
-            }
-            #[allow(unused_unsafe, clippy::all)]
-            /// What this placement of an element was given to fit (WORLD_PLAN.md, phase I): at most 64
-            /// numbers, each finite, the same for as long as the placement is. An area, or an element
-            /// placed with none, gets an empty list. For a site, the numbers are `SiteContext::params`
-            /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0.
-            #[allow(async_fn_in_trait)]
-            pub fn params() -> _rt::Vec<f32> {
-                unsafe {
-                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
-                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
-                    struct RetArea(
-                        [::core::mem::MaybeUninit<
-                            u8,
-                        >; 2 * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let mut ret_area = RetArea(
-                        [::core::mem::MaybeUninit::uninit(); 2
-                            * ::core::mem::size_of::<*const u8>()],
-                    );
-                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
-                    #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.5.0")]
-                    unsafe extern "C" {
-                        #[link_name = "params"]
-                        fn wit_import1(_: *mut u8);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    unsafe extern "C" fn wit_import1(_: *mut u8) {
-                        unreachable!()
-                    }
-                    wit_import1(ptr0);
-                    let l2 = *ptr0.add(0).cast::<*mut u8>();
-                    let l3 = *ptr0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let len4 = l3;
-                    let result5 = <_ as From<
-                        _rt::Vec<_>,
-                    >>::from(_rt::Vec::from_raw_parts(l2.cast(), len4, len4));
-                    result5
-                }
-            }
-        }
         #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
         pub mod types {
             #[used]
@@ -2896,6 +2939,163 @@ pub mod plateau {
                     }
                 }
             }
+            /// How many of a declared relation an end may have. Since 0.6.0.
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum Cardinality {
+                Many,
+                /// Each `from` relates so to one `to` at most (a rope tied to one thing).
+                OnePerFrom,
+                /// Each `to` is related so by one `from` at most (a lantern powered by one crank).
+                OnePerTo,
+                OneToOne,
+            }
+            impl ::core::fmt::Debug for Cardinality {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        Cardinality::Many => f.debug_tuple("Cardinality::Many").finish(),
+                        Cardinality::OnePerFrom => {
+                            f.debug_tuple("Cardinality::OnePerFrom").finish()
+                        }
+                        Cardinality::OnePerTo => {
+                            f.debug_tuple("Cardinality::OnePerTo").finish()
+                        }
+                        Cardinality::OneToOne => {
+                            f.debug_tuple("Cardinality::OneToOne").finish()
+                        }
+                    }
+                }
+            }
+            impl Cardinality {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> Cardinality {
+                    if !cfg!(debug_assertions) {
+                        return unsafe { ::core::mem::transmute(val) };
+                    }
+                    match val {
+                        0 => Cardinality::Many,
+                        1 => Cardinality::OnePerFrom,
+                        2 => Cardinality::OnePerTo,
+                        3 => Cardinality::OneToOne,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// What becomes of a declared relation when an end is cut apart. Since 0.6.0.
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum OnCut {
+                /// It ends (a rope cut through no longer tethers).
+                Ends,
+                /// Each piece keeps it (only for a kind of `many`).
+                Each,
+                /// The piece holding its anchor on that end keeps it (a crank's socket); with no anchor
+                /// given for that end, it ends.
+                Anchor,
+            }
+            impl ::core::fmt::Debug for OnCut {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        OnCut::Ends => f.debug_tuple("OnCut::Ends").finish(),
+                        OnCut::Each => f.debug_tuple("OnCut::Each").finish(),
+                        OnCut::Anchor => f.debug_tuple("OnCut::Anchor").finish(),
+                    }
+                }
+            }
+            impl OnCut {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> OnCut {
+                    if !cfg!(debug_assertions) {
+                        return unsafe { ::core::mem::transmute(val) };
+                    }
+                    match val {
+                        0 => OnCut::Ends,
+                        1 => OnCut::Each,
+                        2 => OnCut::Anchor,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// A kind of relation an element declares (WORLD_PLAN.md, phase O): properties, not code. The
+            /// engine keeps every relation of it to them, whatever relates what. Its name is bare
+            /// (`tether`); the engine puts the module's name before it (`rope/tether`). The engine's own
+            /// kinds (`rests_on`, `derived_from`, `owned_by`, ...) are the engine's to write: declaring one
+            /// is refused. Since 0.6.0.
+            #[derive(Clone)]
+            pub struct RelationKind {
+                pub name: _rt::String,
+                /// The sorts each end may be, one bit each: 1 a placed element, 2 an area's own solid object
+                /// (the pond's raft), 4 a character (a player, as whatever they are), 8 the terrain.
+                pub from: u8,
+                pub to: u8,
+                pub cardinality: Cardinality,
+                /// The `from` (an element) is held up by its `to`, as by being attached to it.
+                pub holds_up: bool,
+                /// The `from` (an element) goes with its `to` wherever it is moved (a raft rowed, a cart
+                /// pushed), swept as anything moved is.
+                pub moves_with: bool,
+                /// No chain of it leads back where it began.
+                pub acyclic: bool,
+                pub on_cut: OnCut,
+                /// Whether it stays when an end is taken away (as history), and when an end is carried or
+                /// falls elsewhere; else it ends.
+                pub stays_removed: bool,
+                pub stays_moved: bool,
+                /// How many numbers each relation of it carries (at most 4).
+                pub values: u32,
+            }
+            impl ::core::fmt::Debug for RelationKind {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("RelationKind")
+                        .field("name", &self.name)
+                        .field("from", &self.from)
+                        .field("to", &self.to)
+                        .field("cardinality", &self.cardinality)
+                        .field("holds-up", &self.holds_up)
+                        .field("moves-with", &self.moves_with)
+                        .field("acyclic", &self.acyclic)
+                        .field("on-cut", &self.on_cut)
+                        .field("stays-removed", &self.stays_removed)
+                        .field("stays-moved", &self.stays_moved)
+                        .field("values", &self.values)
+                        .finish()
+                }
+            }
+            /// One relation of a declared kind this element is an end of, as it is now. Since 0.6.0.
+            #[derive(Clone)]
+            pub struct Relation {
+                /// Its kind's full name (`crank/powers`).
+                pub kind: _rt::String,
+                /// Whether this element is its `from` (else its `to`).
+                pub outgoing: bool,
+                /// The other end: `terrain`, an element's id (`7`), a player (`@name`), an area's object
+                /// (`obj:0:100`).
+                pub other: _rt::String,
+                /// Its numbers.
+                pub values: _rt::Vec<f32>,
+            }
+            impl ::core::fmt::Debug for Relation {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Relation")
+                        .field("kind", &self.kind)
+                        .field("outgoing", &self.outgoing)
+                        .field("other", &self.other)
+                        .field("values", &self.values)
+                        .finish()
+                }
+            }
             /// Local SDF bounding box and smooth blend width for a standalone composable element.
             /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
             #[repr(C)]
@@ -2918,13 +3118,201 @@ pub mod plateau {
                 }
             }
         }
+        /// What an area may ask of the engine. Each import is a capability given on purpose.
+        #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+        pub mod host {
+            #[used]
+            #[doc(hidden)]
+            static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
+            use super::super::super::_rt;
+            pub type Relation = super::super::super::plateau::region::types::Relation;
+            #[allow(unused_unsafe, clippy::all)]
+            /// The area's seed: the same module with the same seed is the same world on every machine.
+            #[allow(async_fn_in_trait)]
+            pub fn seed() -> u64 {
+                unsafe {
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "plateau:region/host@0.6.0")]
+                    unsafe extern "C" {
+                        #[link_name = "seed"]
+                        fn wit_import0() -> i64;
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import0() -> i64 {
+                        unreachable!()
+                    }
+                    let ret = wit_import0();
+                    ret as u64
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// What this placement of an element was given to fit (WORLD_PLAN.md, phase I): at most 64
+            /// numbers, each finite, the same for as long as the placement is. An area, or an element
+            /// placed with none, gets an empty list. For a site, the numbers are `SiteContext::params`
+            /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0.
+            #[allow(async_fn_in_trait)]
+            pub fn params() -> _rt::Vec<f32> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 2
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "plateau:region/host@0.6.0")]
+                    unsafe extern "C" {
+                        #[link_name = "params"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    wit_import1(ptr0);
+                    let l2 = *ptr0.add(0).cast::<*mut u8>();
+                    let l3 = *ptr0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len4 = l3;
+                    let result5 = <_ as From<
+                        _rt::Vec<_>,
+                    >>::from(_rt::Vec::from_raw_parts(l2.cast(), len4, len4));
+                    result5
+                }
+            }
+            #[allow(unused_unsafe, clippy::all)]
+            /// The relations of declared kinds this element is an end of, as they are now (WORLD_PLAN.md,
+            /// phase O): a lantern lit while a crank powers it. Ask in `tick`, `interact` or `control`; an
+            /// area, or an element in none, gets an empty list. Since 0.6.0.
+            #[allow(async_fn_in_trait)]
+            pub fn relations() -> _rt::Vec<Relation> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 2 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 2
+                            * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "plateau:region/host@0.6.0")]
+                    unsafe extern "C" {
+                        #[link_name = "relations"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    wit_import1(ptr0);
+                    let l2 = *ptr0.add(0).cast::<*mut u8>();
+                    let l3 = *ptr0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base14 = l2;
+                    let len14 = l3;
+                    let mut result14 = _rt::Vec::with_capacity(len14);
+                    for i in 0..len14 {
+                        let base = base14
+                            .add(i * (7 * ::core::mem::size_of::<*const u8>()));
+                        let e14 = {
+                            let l4 = *base.add(0).cast::<*mut u8>();
+                            let l5 = *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len6 = l5;
+                            let bytes6 = _rt::Vec::from_raw_parts(l4.cast(), len6, len6);
+                            let l7 = i32::from(
+                                *base
+                                    .add(2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            let l8 = *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l9 = *base
+                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len10 = l9;
+                            let bytes10 = _rt::Vec::from_raw_parts(
+                                l8.cast(),
+                                len10,
+                                len10,
+                            );
+                            let l11 = *base
+                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l12 = *base
+                                .add(6 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let len13 = l12;
+                            super::super::super::plateau::region::types::Relation {
+                                kind: _rt::string_lift(bytes6),
+                                outgoing: _rt::bool_lift(l7 as u8),
+                                other: _rt::string_lift(bytes10),
+                                values: <_ as From<
+                                    _rt::Vec<_>,
+                                >>::from(_rt::Vec::from_raw_parts(l11.cast(), len13, len13)),
+                            }
+                        };
+                        result14.push(e14);
+                    }
+                    _rt::cabi_dealloc(
+                        base14,
+                        len14 * (7 * ::core::mem::size_of::<*const u8>()),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let result15 = result14;
+                    result15
+                }
+            }
+        }
     }
 }
 #[rustfmt::skip]
 mod _rt {
     #![allow(dead_code, unused_imports, clippy::all)]
-    pub use alloc_crate::vec::Vec;
     pub use alloc_crate::string::String;
+    pub use alloc_crate::vec::Vec;
+    pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
+        if cfg!(debug_assertions) {
+            String::from_utf8(bytes).unwrap()
+        } else {
+            unsafe { String::from_utf8_unchecked(bytes) }
+        }
+    }
+    pub unsafe fn bool_lift(val: u8) -> bool {
+        if cfg!(debug_assertions) {
+            match val {
+                0 => false,
+                1 => true,
+                _ => panic!("invalid bool discriminant"),
+            }
+        } else {
+            val != 0
+        }
+    }
+    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
+        if size == 0 {
+            return;
+        }
+        unsafe {
+            let layout = alloc::Layout::from_size_align_unchecked(size, align);
+            alloc::dealloc(ptr, layout);
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     pub fn run_ctors_once() {
         crate::rt::run_ctors_once();
@@ -2947,15 +3335,6 @@ mod _rt {
         }
     }
     pub use alloc_crate::alloc;
-    pub unsafe fn cabi_dealloc(ptr: *mut u8, size: usize, align: usize) {
-        if size == 0 {
-            return;
-        }
-        unsafe {
-            let layout = alloc::Layout::from_size_align_unchecked(size, align);
-            alloc::dealloc(ptr, layout);
-        }
-    }
     pub fn as_i32<T: AsI32>(t: T) -> i32 {
         t.as_i32()
     }
@@ -3015,17 +3394,6 @@ mod _rt {
             self as i32
         }
     }
-    pub unsafe fn bool_lift(val: u8) -> bool {
-        if cfg!(debug_assertions) {
-            match val {
-                0 => false,
-                1 => true,
-                _ => panic!("invalid bool discriminant"),
-            }
-        } else {
-            val != 0
-        }
-    }
     extern crate alloc as alloc_crate;
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
@@ -3055,60 +3423,67 @@ macro_rules! __export_region_impl {
         $($path_to_types_root)*:: __export_world_region_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:region@0.5.0:region:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:region@0.6.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2167] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2546] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfa\x0f\x01A\x02\x01\
-A4\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x19plateau:region/host@0.5.0\x05\0\x01B?\x01r\x03\x01xv\x01yv\x01zv\x04\
-\0\x05point\x03\0\0\x01m\x0b\x04soil\x05grass\x04sand\x03mud\x05stone\x04wood\x04\
-leaf\x04moss\x05water\x05cloud\x04mist\x04\0\x08material\x03\0\x02\x01r\x02\x08d\
-istancev\x08material\x03\x04\0\x06answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\
-\0\x04size\x03\0\x06\x01r\x03\x04names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\
-\x08\x01pv\x01kv\x01r\x02\x06ground\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01\
-r\x04\x05north\x0d\x04east\x0d\x05south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\
-\x01p\x09\x01r\x03\x04names\x06places\x10\x07borders\x0f\x04\0\x0bdescription\x03\
-\0\x11\x01r\x06\x03pos\x01\x06normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06\
-tint-b}\x04\0\x06vertex\x03\0\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07ind\
-ices\x16\x04\0\x09mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot\
--xv\x05rot-yv\x05rot-zv\x05rot-wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\
-\0\x19\x01r\x07\x02idy\x03pos\x01\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\
-\0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09insta\
-nces\x1e\x06lights\x1f\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04\
-look\x01\x08velocity\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03\
-aim\x01\x04timev\x04\0\x0cplayer-state\x03\0\"\x01r\x09\x04mesh\x18\x07densityv\x02\
-ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\x07sc\
-atter\x03\0$\x01r\x06\x04names\x02at\x01\x06facingv\x08shortestv\x07tallestv\x08\
-heaviestv\x04\0\x04seat\x03\0&\x01ky\x01ps\x01r\x08\x04names\x04seat(\x02at\x01\x05\
-reachv\x08shortestv\x07tallestv\x04axes)\x07buttons)\x04\0\x07control\x03\0*\x01\
-p'\x01p+\x01r\x02\x05seats,\x08controls-\x04\0\x0baffordances\x03\0.\x01r\x03\x07\
-controly\x04axes\x0a\x07buttonsy\x04\0\x06inputs\x03\00\x01m\x0a\x05wheel\x04hul\
-l\x06paddle\x09propeller\x04wing\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09\
-part-kind\x03\02\x01r\x09\x04kind3\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05\
-powerv\x06drivesy\x06steersv\x06brakes\x7f\x04\0\x04part\x03\04\x01r\x04\x04part\
-y\x08throttlev\x05steerv\x05brakev\x04\0\x0apart-input\x03\06\x01o\x02y\x7f\x01o\
-\x02vv\x01o\x02y\x01\x01q\x09\x0dset-transform\x01\x1a\0\x0bset-visible\x018\0\x09\
-set-solid\x018\0\x0dapply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\
-\x06propel\x019\0\x04jolt\x01:\0\x05drive\x017\0\x04\0\x07command\x03\0;\x01r\x03\
-\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0=\x03\0\x1aplateau:r\
-egion/types@0.5.0\x05\x01\x02\x03\0\x01\x05point\x03\0\x05point\x03\0\x02\x02\x03\
-\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\x03\0\x01\x0bdescription\x03\0\x0b\
-description\x03\0\x06\x02\x03\0\x01\x05scene\x03\0\x05scene\x03\0\x08\x02\x03\0\x01\
-\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\x02\x03\0\x01\x07command\x03\0\x07\
-command\x03\0\x0c\x02\x03\0\x01\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0e\
-\x02\x03\0\x01\x07scatter\x03\0\x07scatter\x03\0\x10\x02\x03\0\x01\x0baffordance\
-s\x03\0\x0baffordances\x03\0\x12\x02\x03\0\x01\x06inputs\x03\0\x06inputs\x03\0\x14\
-\x02\x03\0\x01\x04part\x03\0\x04part\x03\0\x16\x01p\x03\x01p\x05\x01@\x02\x06poi\
-nts\x18\x04sizev\0\x19\x04\0\x06sample\x01\x1a\x01@\0\0\x07\x04\0\x08describe\x01\
-\x1b\x01@\0\0\x09\x04\0\x05scene\x01\x1c\x01p\x0d\x01@\x02\x02dtv\x06player\x0b\0\
-\x1d\x04\0\x04tick\x01\x1e\x01@\x01\x06player\x0b\0\x1d\x04\0\x08interact\x01\x1f\
-\x01k\x0f\x01@\0\0\x20\x04\0\x0eelement-bounds\x01!\x01p\x11\x01@\0\0\"\x04\0\x07\
-scatter\x01#\x01@\0\0\x13\x04\0\x0baffordances\x01$\x01@\x02\x06inputs\x15\x06pl\
-ayer\x0b\0\x1d\x04\0\x07control\x01%\x01p\x17\x01@\0\0&\x04\0\x05parts\x01'\x04\0\
-\x1bplateau:region/region@0.5.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09prod\
-ucers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x06\
-0.63.0";
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf5\x12\x01A\x02\x01\
+A:\x01BG\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
+rass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
+\0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
+\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
+ize\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01kv\x01r\x02\x06ground\x0a\x05\
+water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\x04east\x0d\x05south\x0d\
+\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\x04names\x06places\x10\
+\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03pos\x01\x06normal\x01\
+\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\x13\x01p\
+\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09mesh-data\x03\0\x17\x01\
+r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05rot-zv\x05rot-wv\x05scal\
+e\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02idy\x03pos\x01\x01rv\x01\
+gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01\
+p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\x04\0\x05scene\x03\0\
+\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocity\x01\x04sizev\x08gro\
+unded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04timev\x04\0\x0cplayer-stat\
+e\x03\0\"\x01r\x09\x04mesh\x18\x07densityv\x02ony\x07uprightv\x09seen-fromv\x07s\
+een-tov\x04leanv\x04varyv\x04swayv\x04\0\x07scatter\x03\0$\x01r\x06\x04names\x02\
+at\x01\x06facingv\x08shortestv\x07tallestv\x08heaviestv\x04\0\x04seat\x03\0&\x01\
+ky\x01ps\x01r\x08\x04names\x04seat(\x02at\x01\x05reachv\x08shortestv\x07tallestv\
+\x04axes)\x07buttons)\x04\0\x07control\x03\0*\x01p'\x01p+\x01r\x02\x05seats,\x08\
+controls-\x04\0\x0baffordances\x03\0.\x01r\x03\x07controly\x04axes\x0a\x07button\
+sy\x04\0\x06inputs\x03\00\x01m\x0a\x05wheel\x04hull\x06paddle\x09propeller\x04wi\
+ng\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09part-kind\x03\02\x01r\x09\x04\
+kind3\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05powerv\x06drivesy\x06steersv\
+\x06brakes\x7f\x04\0\x04part\x03\04\x01r\x04\x04party\x08throttlev\x05steerv\x05\
+brakev\x04\0\x0apart-input\x03\06\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\x01q\x09\
+\x0dset-transform\x01\x1a\0\x0bset-visible\x018\0\x09set-solid\x018\0\x0dapply-i\
+mpulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x019\0\x04jolt\x01\
+:\0\x05drive\x017\0\x04\0\x07command\x03\0;\x01m\x04\x04many\x0cone-per-from\x0a\
+one-per-to\x0aone-to-one\x04\0\x0bcardinality\x03\0=\x01m\x03\x04ends\x04each\x06\
+anchor\x04\0\x06on-cut\x03\0?\x01r\x0b\x04names\x04from}\x02to}\x0bcardinality>\x08\
+holds-up\x7f\x0amoves-with\x7f\x07acyclic\x7f\x06on-cut\xc0\0\x0dstays-removed\x7f\
+\x0bstays-moved\x7f\x06valuesy\x04\0\x0drelation-kind\x03\0A\x01r\x04\x04kinds\x08\
+outgoing\x7f\x05others\x06values\x0a\x04\0\x08relation\x03\0C\x01r\x03\x02lo\x01\
+\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0E\x03\0\x1aplateau:region/type\
+s@0.6.0\x05\0\x02\x03\0\0\x08relation\x01B\x0a\x02\x03\x02\x01\x01\x04\0\x08rela\
+tion\x03\0\0\x01@\0\0w\x04\0\x04seed\x01\x02\x01pv\x01@\0\0\x03\x04\0\x06params\x01\
+\x04\x01p\x01\x01@\0\0\x05\x04\0\x09relations\x01\x06\x03\0\x19plateau:region/ho\
+st@0.6.0\x05\x02\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x03\x02\x03\0\0\x06an\
+swer\x03\0\x06answer\x03\0\x05\x02\x03\0\0\x0bdescription\x03\0\x0bdescription\x03\
+\0\x07\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x09\x02\x03\0\0\x0cplayer-state\
+\x03\0\x0cplayer-state\x03\0\x0b\x02\x03\0\0\x07command\x03\0\x07command\x03\0\x0d\
+\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0f\x02\x03\0\0\x07\
+scatter\x03\0\x07scatter\x03\0\x11\x02\x03\0\0\x0baffordances\x03\0\x0baffordanc\
+es\x03\0\x13\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x15\x02\x03\0\0\x04part\
+\x03\0\x04part\x03\0\x17\x02\x03\0\0\x0drelation-kind\x03\0\x0drelation-kind\x03\
+\0\x19\x01p\x04\x01p\x06\x01@\x02\x06points\x1b\x04sizev\0\x1c\x04\0\x06sample\x01\
+\x1d\x01@\0\0\x08\x04\0\x08describe\x01\x1e\x01@\0\0\x0a\x04\0\x05scene\x01\x1f\x01\
+p\x0e\x01@\x02\x02dtv\x06player\x0c\0\x20\x04\0\x04tick\x01!\x01@\x01\x06player\x0c\
+\0\x20\x04\0\x08interact\x01\"\x01k\x10\x01@\0\0#\x04\0\x0eelement-bounds\x01$\x01\
+p\x12\x01@\0\0%\x04\0\x07scatter\x01&\x01@\0\0\x14\x04\0\x0baffordances\x01'\x01\
+@\x02\x06inputs\x16\x06player\x0c\0\x20\x04\0\x07control\x01(\x01p\x18\x01@\0\0)\
+\x04\0\x05parts\x01*\x01p\x1a\x01@\0\0+\x04\0\x08declares\x01,\x04\0\x1bplateau:\
+region/region@0.6.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09producers\x01\x0c\
+processed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -3117,55 +3492,62 @@ pub use __export_region_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.5.0:region-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.6.0:region-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1988] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa7\x0e\x01A\x02\x01\
-A\x1a\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x19plateau:region/host@0.5.0\x05\0\x01B?\x01r\x03\x01xv\x01yv\x01zv\x04\
-\0\x05point\x03\0\0\x01m\x0b\x04soil\x05grass\x04sand\x03mud\x05stone\x04wood\x04\
-leaf\x04moss\x05water\x05cloud\x04mist\x04\0\x08material\x03\0\x02\x01r\x02\x08d\
-istancev\x08material\x03\x04\0\x06answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\
-\0\x04size\x03\0\x06\x01r\x03\x04names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\
-\x08\x01pv\x01kv\x01r\x02\x06ground\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01\
-r\x04\x05north\x0d\x04east\x0d\x05south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\
-\x01p\x09\x01r\x03\x04names\x06places\x10\x07borders\x0f\x04\0\x0bdescription\x03\
-\0\x11\x01r\x06\x03pos\x01\x06normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06\
-tint-b}\x04\0\x06vertex\x03\0\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07ind\
-ices\x16\x04\0\x09mesh-data\x03\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot\
--xv\x05rot-yv\x05rot-zv\x05rot-wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\
-\0\x19\x01r\x07\x02idy\x03pos\x01\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\
-\0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09insta\
-nces\x1e\x06lights\x1f\x04\0\x05scene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04\
-look\x01\x08velocity\x01\x04sizev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03\
-aim\x01\x04timev\x04\0\x0cplayer-state\x03\0\"\x01r\x09\x04mesh\x18\x07densityv\x02\
-ony\x07uprightv\x09seen-fromv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\x07sc\
-atter\x03\0$\x01r\x06\x04names\x02at\x01\x06facingv\x08shortestv\x07tallestv\x08\
-heaviestv\x04\0\x04seat\x03\0&\x01ky\x01ps\x01r\x08\x04names\x04seat(\x02at\x01\x05\
-reachv\x08shortestv\x07tallestv\x04axes)\x07buttons)\x04\0\x07control\x03\0*\x01\
-p'\x01p+\x01r\x02\x05seats,\x08controls-\x04\0\x0baffordances\x03\0.\x01r\x03\x07\
-controly\x04axes\x0a\x07buttonsy\x04\0\x06inputs\x03\00\x01m\x0a\x05wheel\x04hul\
-l\x06paddle\x09propeller\x04wing\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09\
-part-kind\x03\02\x01r\x09\x04kind3\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05\
-powerv\x06drivesy\x06steersv\x06brakes\x7f\x04\0\x04part\x03\04\x01r\x04\x04part\
-y\x08throttlev\x05steerv\x05brakev\x04\0\x0apart-input\x03\06\x01o\x02y\x7f\x01o\
-\x02vv\x01o\x02y\x01\x01q\x09\x0dset-transform\x01\x1a\0\x0bset-visible\x018\0\x09\
-set-solid\x018\0\x0dapply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\
-\x06propel\x019\0\x04jolt\x01:\0\x05drive\x017\0\x04\0\x07command\x03\0;\x01r\x03\
-\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0=\x03\0\x1aplateau:r\
-egion/types@0.5.0\x05\x01\x02\x03\0\x01\x05point\x03\0\x05point\x03\0\x02\x02\x03\
-\0\x01\x06answer\x03\0\x06answer\x03\0\x04\x02\x03\0\x01\x0bdescription\x03\0\x0b\
-description\x03\0\x06\x02\x03\0\x01\x05scene\x03\0\x05scene\x03\0\x08\x02\x03\0\x01\
-\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0a\x02\x03\0\x01\x07command\x03\0\x07\
-command\x03\0\x0c\x02\x03\0\x01\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0e\
-\x02\x03\0\x01\x07scatter\x03\0\x07scatter\x03\0\x10\x02\x03\0\x01\x0baffordance\
-s\x03\0\x0baffordances\x03\0\x12\x02\x03\0\x01\x06inputs\x03\0\x06inputs\x03\0\x14\
-\x02\x03\0\x01\x04part\x03\0\x04part\x03\0\x16\x04\0;plateau:region/region-with-\
-all-of-its-exports-removed@0.5.0\x04\0\x0b,\x01\0&region-with-all-of-its-exports\
--removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.2\
-62.0\x10wit-bindgen-rust\x060.63.0";
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2346] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x8d\x11\x01A\x02\x01\
+A\x1d\x01BG\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
+grass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
+\0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
+\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
+ize\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01kv\x01r\x02\x06ground\x0a\x05\
+water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\x04east\x0d\x05south\x0d\
+\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\x04names\x06places\x10\
+\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03pos\x01\x06normal\x01\
+\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\x13\x01p\
+\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09mesh-data\x03\0\x17\x01\
+r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05rot-zv\x05rot-wv\x05scal\
+e\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02idy\x03pos\x01\x01rv\x01\
+gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01\
+p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\x04\0\x05scene\x03\0\
+\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocity\x01\x04sizev\x08gro\
+unded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04timev\x04\0\x0cplayer-stat\
+e\x03\0\"\x01r\x09\x04mesh\x18\x07densityv\x02ony\x07uprightv\x09seen-fromv\x07s\
+een-tov\x04leanv\x04varyv\x04swayv\x04\0\x07scatter\x03\0$\x01r\x06\x04names\x02\
+at\x01\x06facingv\x08shortestv\x07tallestv\x08heaviestv\x04\0\x04seat\x03\0&\x01\
+ky\x01ps\x01r\x08\x04names\x04seat(\x02at\x01\x05reachv\x08shortestv\x07tallestv\
+\x04axes)\x07buttons)\x04\0\x07control\x03\0*\x01p'\x01p+\x01r\x02\x05seats,\x08\
+controls-\x04\0\x0baffordances\x03\0.\x01r\x03\x07controly\x04axes\x0a\x07button\
+sy\x04\0\x06inputs\x03\00\x01m\x0a\x05wheel\x04hull\x06paddle\x09propeller\x04wi\
+ng\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09part-kind\x03\02\x01r\x09\x04\
+kind3\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05powerv\x06drivesy\x06steersv\
+\x06brakes\x7f\x04\0\x04part\x03\04\x01r\x04\x04party\x08throttlev\x05steerv\x05\
+brakev\x04\0\x0apart-input\x03\06\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\x01q\x09\
+\x0dset-transform\x01\x1a\0\x0bset-visible\x018\0\x09set-solid\x018\0\x0dapply-i\
+mpulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x019\0\x04jolt\x01\
+:\0\x05drive\x017\0\x04\0\x07command\x03\0;\x01m\x04\x04many\x0cone-per-from\x0a\
+one-per-to\x0aone-to-one\x04\0\x0bcardinality\x03\0=\x01m\x03\x04ends\x04each\x06\
+anchor\x04\0\x06on-cut\x03\0?\x01r\x0b\x04names\x04from}\x02to}\x0bcardinality>\x08\
+holds-up\x7f\x0amoves-with\x7f\x07acyclic\x7f\x06on-cut\xc0\0\x0dstays-removed\x7f\
+\x0bstays-moved\x7f\x06valuesy\x04\0\x0drelation-kind\x03\0A\x01r\x04\x04kinds\x08\
+outgoing\x7f\x05others\x06values\x0a\x04\0\x08relation\x03\0C\x01r\x03\x02lo\x01\
+\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0E\x03\0\x1aplateau:region/type\
+s@0.6.0\x05\0\x02\x03\0\0\x08relation\x01B\x0a\x02\x03\x02\x01\x01\x04\0\x08rela\
+tion\x03\0\0\x01@\0\0w\x04\0\x04seed\x01\x02\x01pv\x01@\0\0\x03\x04\0\x06params\x01\
+\x04\x01p\x01\x01@\0\0\x05\x04\0\x09relations\x01\x06\x03\0\x19plateau:region/ho\
+st@0.6.0\x05\x02\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x03\x02\x03\0\0\x06an\
+swer\x03\0\x06answer\x03\0\x05\x02\x03\0\0\x0bdescription\x03\0\x0bdescription\x03\
+\0\x07\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x09\x02\x03\0\0\x0cplayer-state\
+\x03\0\x0cplayer-state\x03\0\x0b\x02\x03\0\0\x07command\x03\0\x07command\x03\0\x0d\
+\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x0f\x02\x03\0\0\x07\
+scatter\x03\0\x07scatter\x03\0\x11\x02\x03\0\0\x0baffordances\x03\0\x0baffordanc\
+es\x03\0\x13\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x15\x02\x03\0\0\x04part\
+\x03\0\x04part\x03\0\x17\x02\x03\0\0\x0drelation-kind\x03\0\x0drelation-kind\x03\
+\0\x19\x04\0;plateau:region/region-with-all-of-its-exports-removed@0.6.0\x04\0\x0b\
+,\x01\0&region-with-all-of-its-exports-removed\x03\0\0\0G\x09producers\x01\x0cpr\
+ocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

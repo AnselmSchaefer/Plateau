@@ -252,7 +252,7 @@ impl World {
                 None => {}
             }
         }
-        let holds: Vec<(u32, Node)> = self.graph.relations().filter(|r| r.kind.holds_up()).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
+        let holds: Vec<(u32, Node)> = self.graph.relations().filter(|r| self.graph.holds_up(r.kind)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
         loop {
             let before = grounded.len();
             for &id in &loose {
@@ -276,7 +276,7 @@ impl World {
     /// Notes that what rests on, hangs from, fills, or leans against the element `id` may have lost it.
     pub(super) fn shaken(&mut self, id: u32) {
         let node = Node::Element(id);
-        let deps: Vec<u32> = self.graph.relations().filter(|r| r.to == node && Graph::rests_on_host(r.kind)).filter_map(|r| r.from.element()).collect();
+        let deps: Vec<u32> = self.graph.relations().filter(|r| r.to == node && (Graph::rests_on_host(r.kind) || self.graph.holds_up(r.kind))).filter_map(|r| r.from.element()).collect();
         for d in deps {
             self.pending.mend.insert(d);
             self.pending.unsteady.insert(d);
@@ -836,6 +836,8 @@ impl World {
         let node = Node::Element(id);
         let hung: Vec<Relation> = self.graph.relations().filter(|r| r.from == node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect();
         let deps: Vec<Relation> = self.graph.relations().filter(|r| r.to == node && Graph::rests_on_host(r.kind)).collect();
+        // Its declared relations, carried to its pieces as each kind says (phase O).
+        let declared = self.declared_of_element(id);
         let rest_id = self.alloc_id();
         let part_id = self.alloc_id();
         rest.id = rest_id;
@@ -870,6 +872,7 @@ impl World {
         for r in hung {
             self.relate(Relation { from: Node::Element(rest_id), ..r });
         }
+        self.carry_declared_through_cut(id, &declared, &[(rest_id, rest.clips.clone()), (part_id, part.clips.clone())]);
         // A masked split keeps the parent's mesh bounds (so `phys.rooted` may still be true): check
         // right away whether each piece's own cells still touch terrain, so detached parts fall in
         // this round.

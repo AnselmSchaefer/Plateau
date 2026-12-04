@@ -1474,9 +1474,11 @@ pub fn relations_are_whole(world: &crate::live::World) -> Verdict {
     use crate::graph::{Kind, Node};
     for r in world.graph.relations() {
         let history = matches!(r.kind, Kind::DerivedFrom | Kind::CarvedInto);
+        // A declared kind that stays when an end is taken away keeps either end as history.
+        let kept = world.graph.declaration(r.kind).is_some_and(|d| d.on_remove == crate::graph::Lasting::Stays);
         for (end, is_to) in [(&r.from, false), (&r.to, true)] {
             let there = match *end {
-                Node::Element(id) => (is_to && history) || world.find(id).is_some(),
+                Node::Element(id) => (is_to && history) || kept || world.find(id).is_some(),
                 Node::Edit(i) => (i as usize) < world.edits.len(),
                 Node::Water(id) => world.water.bodies().iter().any(|b| b.id == id),
                 Node::Object(o, i) => world.scene.dynamic.contains_key(&(o, i)),
@@ -1569,7 +1571,7 @@ pub fn cuts_are_derived(world: &crate::live::World) -> Verdict {
 pub fn graph_round_trips(world: &crate::live::World) -> Result<Verdict> {
     let text = world.to_save().to_text();
     let again = crate::edit::WorldSave::from_text(&text)?;
-    let graph = crate::graph::Graph::from_relations(again.relations.iter().cloned())?;
+    let graph = crate::graph::Graph::from_save(again.kinds.iter().copied(), again.relations.iter().cloned())?;
     if graph != world.graph {
         return Ok(Err(format!("the save's graph has {} relations, the world's {}", graph.len(), world.graph.len())));
     }
@@ -1676,11 +1678,49 @@ pub fn world_graph(world: &mut crate::live::World) -> Result<Verdict> {
             .and_then(|_| objects_clear(world))
             .and_then(|_| bodies_clear(world))
             .and_then(|_| characters_within_caps(world))
-            .and_then(|_| seats_hold(world));
+            .and_then(|_| seats_hold(world))
+            .and_then(|_| declared_relations_hold(world));
     if verdict.is_err() {
         return Ok(verdict);
     }
     graph_round_trips(world)
+}
+
+/// Phase O law, kept by every world: every declared relation keeps its kind's declaration (its
+/// ends of the sorts it says, as many numbers as it says, its cardinality, no cycle if acyclic); no
+/// declared kind is one of the engine's; and the caps hold (per end, and for the world). Whoever
+/// wrote them, by whatever action.
+pub fn declared_relations_hold(world: &crate::live::World) -> Verdict {
+    use crate::graph::{Kind, MOST_DECLARED, MOST_DECLARED_AN_END, Node};
+    use std::collections::BTreeMap;
+    for d in world.graph.kinds() {
+        let bare = d.name.as_str().split_once('/').map_or("", |(_, b)| b);
+        if Kind::is_engine_name(d.name.as_str()) || Kind::is_engine_name(bare) {
+            return Err(format!("`{}` is declared, but is one of the engine's own kinds", d.name));
+        }
+        if let Err(e) = d.check() {
+            return Err(e.to_string());
+        }
+    }
+    let mut per_end: BTreeMap<Node, usize> = BTreeMap::new();
+    let mut count = 0;
+    for r in world.graph.relations().filter(|r| matches!(r.kind, Kind::Declared(_))) {
+        count += 1;
+        if let Err(e) = r.validate().and_then(|_| world.graph.admits(&r)) {
+            return Err(format!("`{}`: {e}", r.to_record()));
+        }
+        for end in [&r.from, &r.to].into_iter().filter(|n| !matches!(n, Node::Terrain)) {
+            let n = per_end.entry(end.clone()).or_default();
+            *n += 1;
+            if *n > MOST_DECLARED_AN_END {
+                return Err(format!("{end} is in more than {MOST_DECLARED_AN_END} declared relations"));
+            }
+        }
+    }
+    if count > MOST_DECLARED {
+        return Err(format!("the world holds {count} declared relations, more than {MOST_DECLARED}"));
+    }
+    Ok(())
 }
 
 /// Phase M law, kept by every world: each `seated_in` is a seat its element offers (the element

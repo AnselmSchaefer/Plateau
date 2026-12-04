@@ -2,6 +2,8 @@
 //!
 //! Pure procedural `Scene` + runtime `tick` / `interact` + dynamic `PointLight`:
 //! sways gently in the wind in element-local space and toggles its warm light on/off with `F`.
+//! Powered by something (a crank's `crank/powers`, `WORLD_PLAN.md` phase O: read from
+//! `relations()`), it burns brighter and whiter, steady, whether or not it was put out.
 
 use plateau_sdk::*;
 
@@ -11,6 +13,8 @@ struct PostLantern {
 }
 
 const PIVOT: Point = Point { x: 0.0, y: 2.02, z: 0.46 };
+/// How bright it burns powered.
+const POWERED: f32 = 160.0;
 
 impl Element for PostLantern {
     fn new(seed: u64) -> Self {
@@ -75,7 +79,9 @@ impl Element for PostLantern {
         let rot = Quat::from_euler(0.0, sway_x, sway_z);
         let bulb = PIVOT + rot.rotate(point(0.0, -0.27, 0.0));
         let mut cmds = vec![Command::SetTransform(instance(1, 1, PIVOT, rot, point(1.0, 1.0, 1.0), false))];
-        if self.lit {
+        if relations().iter().any(|r| r.is("powers") && !r.outgoing) {
+            cmds.push(Command::SetLight(light(1, bulb, [1.0, 0.94, 0.82], POWERED, 12.0)));
+        } else if self.lit {
             let flicker = 85.0 + 7.0 * sin(p.time * 9.3 + phase) + 4.0 * cos(p.time * 15.1);
             cmds.push(Command::SetLight(light(1, bulb, [1.0, 0.78, 0.42], flicker, 9.0)));
         }
