@@ -759,6 +759,7 @@ impl World {
             }
         }
         ids.sort_unstable();
+        self.poll_controls(actor);
         let mut spent = 0usize;
         let mut summary = self.summary("");
         summary.said = None;
@@ -778,6 +779,27 @@ impl World {
             return Outcome::Unchanged(String::new());
         }
         Outcome::Done(summary)
+    }
+
+    /// Works again the control of a body of parts the actor works, with what they last held at it
+    /// (played by hand, 2026-12-04: a quadcopter's controller ran only when a key changed, so it
+    /// could neither hold a hover nor stop a turn). Its drives are asked as `work` asks them; what
+    /// it says, and jolts, are `work`'s alone. Its element's state changes as its control runs, so
+    /// a log replays it: the inputs are the log's last `work` line's, the clock the log's.
+    fn poll_controls(&mut self, actor: &mut Actor<'_>) {
+        let Some((id, control)) = self.work_of(actor.id) else { return };
+        let Some(inputs) = self.held_inputs.get(actor.id).filter(|i| i.control == control).cloned() else { return };
+        if !self.is_vehicle(id) {
+            return;
+        }
+        let mut ps = self.player_state_of(actor.body);
+        if let Some(v) = self.vehicle(id) {
+            ps.velocity = v.v;
+        }
+        self.show_relations();
+        if let Ok(applied) = self.runtime.control(id, &inputs, &ps, &mut self.scene) {
+            self.ask_parts(id, &applied.drives);
+        }
     }
 
     /// Steps the body `id` up to `n` ticks (fewer if it falls asleep, or the budget is spent): the

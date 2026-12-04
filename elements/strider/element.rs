@@ -91,9 +91,16 @@ impl Element for Strider {
         // Its gait goes as far as it walks (its rider's velocity is its own, in its frame).
         self.gait += -player.velocity.z * dt / (0.5 * REACH);
         let mut out = Vec::new();
+        // Its right legs worked harder to turn left; walking flat out, its walk gives way to the turn
+        // rather than the turn to the walk (else W and A together barely turn it).
+        let (mut left, mut right) = (walk - TURN_SHARE * turn, walk + TURN_SHARE * turn);
+        let over = max(left.abs(), right.abs()) - 1.0;
+        if over > 0.0 {
+            let back = if walk < 0.0 { -over } else { over };
+            (left, right) = (clamp(left - back, -1.0, 1.0), clamp(right - back, -1.0, 1.0));
+        }
         for k in 0..4u32 {
-            let right = k % 2 == 1;
-            let go = clamp(walk + if right { TURN_SHARE * turn } else { -TURN_SHARE * turn }, -1.0, 1.0);
+            let go = if k % 2 == 1 { right } else { left };
             out.push(drive(k, go, 0.0, 0.0));
             // Diagonal pairs swing together.
             let phase = if k == 0 || k == 3 { 0.0 } else { PI };

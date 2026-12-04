@@ -1839,6 +1839,64 @@ hand).*
   masked split or for an element asking another module's kind (both refused or kept by code read,
   not by a scene).
 
+### Played: the vehicles tour (2026-12-04)
+
+`plateau-play --vehicles-tour <folder> --behind` (`play/src/drive_tour.rs`) puts each new thing on
+the garden's lawn and works it in the window's own frames and clock, as the keys would (the axes W/S,
+A/D and the arrows give; worked while held and once more as let go, as the window does), a screenshot
+and a line of `tour.txt` a leg: how far it went, how high, how far it leans and turned, the frame
+rate. Not played by a hand on the keys: driven as one would, and looked at.
+
+- **Found and mended**:
+  - *A control ran only when a key changed.* The window works a control while a key is held and
+    once as it is let go; between, a body of parts kept what its parts were last asked. A
+    controller in an element (the quadcopter's levelling) did not run between presses, and nothing
+    could hold a hover or stop a turn. Now, while someone works a body of parts, the world works its
+    control again with what they last held each time its clock steps it (`World::poll_controls`, in
+    `Action::Drive`; the inputs are `Work`'s, kept in `held_inputs`, so a log replays it). Bodies of
+    parts only (the rowboat, its oars paddles, is one); what only `propel`s is worked as before.
+  - *The quadcopter's stick*: `lift` was the throttle itself, so W climbed flat out (63 m in seven
+    seconds) and letting go dropped it; now W and S move a lever that stays where it is left. `turn`
+    worked its left and right rotors unevenly, which only rolls it, and its levelling took that back:
+    it did not turn at all; now each diagonal pair of rotors leans a little round its middle the
+    other way, and a turn works one pair harder. The up arrow pitched its nose up (the plane's
+    pushes it down); now as the plane. It levels on what it last saw when worked twice in a tick (the
+    second call has no time to tell a rate by). Its motor 90 kW (60 could not lift it with room left
+    to steer: `HEADROOM`).
+  - *The strider* barely turned with W and A held (its right legs were already flat out): now its
+    walk gives way to the turn (0.30 rad in 3 s at a walk, from 0.17).
+  - *The tour itself* set walking before the window's input did, which cleared it: the sled was never
+    led on the first run. Ordered after `look_and_ask`.
+  - *A rider shook in their seat* (seen by hand afterwards): the window showed a layer's moves
+    (`show_world_changes`) before the clock ran (`step`), so on every frame a tick ran, a body of
+    parts was drawn a tick behind its own blades and its rider, and with them the frame after; the
+    clock ticks 60 times a second and frames come at 140, so it went a tick, none, a tick, none,
+    none; and the eye, eased up as for a step, fell behind a climbing quadcopter and caught up by
+    jumps. Now the changes are shown after the clock ran; what the clock moved
+    (`LayerChange::Moved`'s `ticked`) is drawn between its last two ticks
+    (`World::tick_fraction`, `scene::Motion`), its parts, lights and rider with it, the rider's eye
+    not eased; a figure sat in something leans and turns with its seat (drawn upright, its legs
+    went through the quadcopter's floor as it pitched). Measured in the tour's frames: the rider 0.0
+    mm from its seat frame to frame in every seat, from tens of millimetres back and forth. The
+    quadcopter's pod ends short of the sitter's knees (its weight kept in the motor, balanced as
+    before). Only drawn: the world, its log and its replay are as they were.
+  - *A hard landing sinks in*: the quadcopter, let fall from 180 m, lands at 55 m/s and is 5.5 cm
+    into the lawn for a while before it rises out and stands (the law holds once it has). Not
+    mended; a contact that gives under a hard landing.
+- **Seen working**: the handcart pushed 3.4 m in 3 s at walking pace, turned left 1.3 rad, pulled
+  back; the sled's lead taken by `F`, led 5.2 m with its lead's length (1.6 m) between them, let go
+  and left; the strider walked 7.3 m in 4 s on its legs; the quadcopter lifted, climbed with its lever
+  left halfway, turned left 1.25 rad and, let go, coasted 0.84 rad more and stopped, flew forward on
+  the up arrow, and with its lever down fell from 55 m and stood on its skids; the jet kart pushed 4.6 m in 3 s by its jet,
+  steered left 1.4 rad, braked.
+- Not done: a body is told which way is up, not how fast it turns, so the quadcopter stops a turn by
+  turning back for a share of as long as it turned (`COUNTER`, a pilot's rule of thumb, 96 % of the
+  turn taken away; a gust's turn is not) — a body's own turning told to its control is for
+  `0.8.0`; with the lever left anywhere the quadcopter climbs or sinks, so a hover is found by
+  tapping W and S; nothing breaks or hurts on landing (the quadcopter fell 55 m onto the lawn at
+  some 30 m/s and stood on its skids, its rider in the seat); the strider stands leaning 0.2 rad with its rider in the saddle. (One run fell to 60 frames a
+  second for its second half; the last held 136–286 throughout.)
+
 ## Measures
 
 | Measure | Target |

@@ -216,6 +216,18 @@ its own `control` keeps it. Which way is up, in your own frame, is your rider's 
 quadcopter levels itself so, working the rotors on its low side harder). Make what it lands or
 stands on broad (a flat skid, not a thin rod).
 
+While someone works it, your `control` is called again with what they hold each time the world's
+clock steps it (keys held or not: a stick is held, not pressed), so a controller in it runs all the
+time; measure time by `player.time`, which may not have moved since the last call (then change
+nothing that counts time). Keys are -1, 0 or 1: give a vehicle that must hold a level (a rotor's
+lift) a lever that stays where it is left (W and S move it), not a throttle that drops when let go.
+A rotor's axis turns nothing about itself: to turn a body on rotors, lean each diagonal pair a
+little round its middle the other way (`Part::rotor(at, axis, radius)` with a tilted axis) and work
+one pair harder. You are told which way is up, not how fast you turn: a turn let go goes on unless
+your control turns it back (the quadcopter turns back for a share of as long as it was turned).
+Steer the way the window's keys mean: A is left (axis 1 above nought), the up arrow pushes a stick
+(axis 2 below nought: nose down).
+
 ## What it can be tied to: relations it declares (optional; ropes, wires, chains)
 
 An element may declare kinds of relation (`plateau:region@0.6.0` on, `fn declares`): what it can be

@@ -126,8 +126,11 @@ pub enum LayerChange {
     Despawn { owner: u32 },
     /// Every placed element's layer away (a reload).
     DespawnAllPlaced,
-    /// The layer of `owner`, made at `from`, now stands at `to` (its meshes unchanged).
-    Moved { owner: u32, from: PlacementTransform, to: PlacementTransform },
+    /// The layer of `owner`, made at `from`, now stands at `to` (its meshes unchanged); `ticked`
+    /// if the world's clock moved it (`World::tick`: a body of parts driven, what rides it, what a
+    /// script moved), which a window draws between the clock's last two ticks
+    /// (`World::tick_fraction`), else shown at once (a fall, bobbing, a move the player made).
+    Moved { owner: u32, from: PlacementTransform, to: PlacementTransform, ticked: bool },
 }
 
 /// What changed since the window last looked, in order.
@@ -241,6 +244,11 @@ pub struct World {
     /// Elements floating, by id (ordered, so every machine walks them alike).
     pub floating: BTreeMap<u32, CachedBuoyancy>,
     pub piloting: Option<u32>,
+    /// What each player last held the control they work at (`Action::Work`'s inputs, as clamped):
+    /// a body of parts' control is worked again with them each time the world's clock steps it
+    /// (`World::poll_controls`), as a stick is held, not pressed. Made again from the log's `work`
+    /// lines, never saved (a world opened has no one holding anything).
+    held_inputs: BTreeMap<String, crate::Inputs>,
     /// Time for bobbing (shown only).
     pub float_time: f32,
     /// Where floating elements are shown, bobbing about their rest (their height), by id.
@@ -368,6 +376,7 @@ impl World {
             falling: Vec::new(),
             floating: BTreeMap::new(),
             piloting: None,
+            held_inputs: BTreeMap::new(),
             float_time: 0.0,
             shown: BTreeMap::new(),
             changed_modules,
@@ -1046,7 +1055,7 @@ impl World {
         self.placed[pos].set_transform(tf);
         self.shown.remove(&id);
         if self.runtime.relocate_fast(id, tf, &mut self.scene) {
-            self.changes.layers.push(LayerChange::Moved { owner: id, from: old_tf, to: tf });
+            self.changes.layers.push(LayerChange::Moved { owner: id, from: old_tf, to: tf, ticked: false });
             true
         } else {
             self.relocate_placed(id, tf, None)
@@ -1236,7 +1245,7 @@ impl World {
                 let _ = body.surface_from_solid(&mut self.combined(), max_lift);
             } else if self.runtime.relocate_fast(id, tf, &mut self.scene) {
                 // Its layer was made where the fall began.
-                self.changes.layers.push(LayerChange::Moved { owner: id, from, to: tf });
+                self.changes.layers.push(LayerChange::Moved { owner: id, from, to: tf, ticked: false });
             }
         }
     }
@@ -1371,7 +1380,7 @@ impl World {
             let mut tf = rest;
             tf.pos[1] = next;
             if self.runtime.relocate_fast(id, tf, &mut self.scene) {
-                self.changes.layers.push(LayerChange::Moved { owner: id, from: rest, to: tf });
+                self.changes.layers.push(LayerChange::Moved { owner: id, from: rest, to: tf, ticked: false });
             }
             self.shown.insert(id, next);
             if standing == Some(id) {

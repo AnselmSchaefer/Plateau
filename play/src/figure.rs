@@ -238,8 +238,12 @@ pub fn animate(
     // it goes, facing the way that goes.
     let holding = world.0.seat_of(&sculpt.player_id).is_none().then(|| world.0.work_of(&sculpt.player_id)).flatten();
     let pushed = holding.and_then(|(id, _)| world.0.find(id)).map(|pl| pl.transform().local_to_world_dir([0.0, 0.0, -1.0]));
+    // Where its feet are drawn: going with what the world's clock moves, where that is drawn
+    // (`scene::Motion`); how fast a handle brings it along is how fast they are drawn going (its
+    // feet themselves go a tick at a time, and its gait went with them, a step and a stand).
+    let drawn = player.riding.map_or(b.feet, |s| s.point(b.feet));
     let carried = match (g.placed, pushed) {
-        (Some(p), Some(_)) if dt > 0.0 => ((b.feet[0] - p[0]).hypot(b.feet[2] - p[2]) / dt as f64) as f32,
+        (Some(p), Some(_)) if dt > 0.0 => ((drawn[0] - p[0]).hypot(drawn[2] - p[2]) / dt as f64) as f32,
         _ => 0.0,
     };
     let across = b.velocity[0].hypot(b.velocity[2]).max(carried);
@@ -251,16 +255,18 @@ pub fn animate(
     // way it faces); placed anew, the way the player looks.
     let ease = |rate: f32| 1.0 - (-rate * dt).exp();
     let speed = across / h;
-    let jumped = g.placed.is_none_or(|p| (0..3).map(|a| (p[a] - b.feet[a]).powi(2)).sum::<f64>().sqrt() > 0.5 * h as f64);
+    let jumped = g.placed.is_none_or(|p| (0..3).map(|a| (p[a] - drawn[a]).powi(2)).sum::<f64>().sqrt() > 0.5 * h as f64);
     if jumped && speed == 0.0 {
         g.facing = b.yaw;
     }
-    g.placed = Some(b.feet);
+    g.placed = Some(drawn);
     if sitting {
         // An element's seat says which way it faces (the rower faces the stern); else the way the
-        // player looks.
+        // player looks. Sitting down it turns to it; sat, it turns as its seat does (eased, it
+        // lagged a turning quadcopter's seat).
         let to = b.seat.and_then(|s| s.facing).unwrap_or(b.yaw);
-        g.facing += turn(g.facing, to) * ease(8.0);
+        let by = turn(g.facing, to);
+        g.facing += if b.seat.is_some_and(|s| s.element.is_some()) && by.abs() < 0.5 { by } else { by * ease(8.0) };
     } else if let Some(way) = pushed {
         g.facing += turn(g.facing, (-way[0]).atan2(-way[2])) * ease(10.0);
     } else if speed > 0.05 {
@@ -274,15 +280,26 @@ pub fn animate(
     let eye = player.origin;
     let scale = (DRAWN_AS / h) as f64;
     let feet = b.seat.map_or(b.feet, |s| s.at);
+    // Going with what the world's clock moves, drawn where it is drawn (`scene::Motion`).
+    let feet = player.riding.map_or(feet, |s| s.point(feet));
     let at = Vec3::new(((feet[0] - eye[0]) * scale) as f32, ((feet[1] - eye[1]) * scale) as f32, ((feet[2] - eye[2]) * scale) as f32);
-    let facing = Quat::from_rotation_y(g.facing);
+    // Sat in an element, it leans as its seat does, about its seat (drawn upright, its legs went
+    // through a quadcopter's floor as it pitched).
+    let leaning = b.seat.and_then(|s| s.element).and_then(|(id, _)| world.0.find(id)).map_or(Quat::IDENTITY, |pl| {
+        let q = Quat::from_array(pl.transform().rot).normalize();
+        let leaning = Quat::from_rotation_arc(Vec3::Y, (q * Vec3::Y).normalize());
+        let leaning = player.riding.map_or(leaning, |s| s.rotation(leaning));
+        if leaning.is_finite() { leaning } else { Quat::IDENTITY }
+    });
+    let facing = leaning * Quat::from_rotation_y(g.facing);
     let whole = quat(pose::turn(CharJoint::Root, &pose));
-    root.translation = at + Vec3::Y * pose.lift * DRAWN_AS;
+    let lift = leaning * (Vec3::Y * pose.lift * DRAWN_AS);
+    root.translation = at + lift;
     root.rotation = facing * whole;
 
     if let Some(active) = active_char {
         custom_vis.set_if_neq(if shown { Visibility::Visible } else { Visibility::Hidden });
-        custom_tf.translation = at + Vec3::Y * pose.lift * DRAWN_AS;
+        custom_tf.translation = at + lift;
         custom_tf.rotation = facing * whole;
         custom_tf.scale = Vec3::splat(DRAWN_AS / active.spec.body.height.max(1e-4));
     } else {

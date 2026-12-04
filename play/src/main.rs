@@ -3,13 +3,14 @@
 //! live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`),
 //! and physical chopping (`K`) & carrying (`G`).
 //!
-//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]]`;
+//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]]`;
 //! the walled garden (`areas/modules/garden.wasm`) unless another module is given, or the areas the
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
 
 mod carry;
 mod chunks;
+mod drive_tour;
 mod figure;
 mod flags;
 mod hang;
@@ -81,6 +82,7 @@ fn main() {
     let mut module_given = false;
     let mut characters_tour = false;
     let mut seats_tour = false;
+    let mut vehicles_tour = false;
     let mut module_check = ModuleCheck::Strict;
     let mut mode_arg: Option<WorldMode> = None;
     let mut log_arg: Option<PathBuf> = None;
@@ -96,6 +98,10 @@ fn main() {
             }
             "--workshop" => mode_arg = Some(WorldMode::Workshop),
             "--tour" => tour = Some(PathBuf::from(args.next().expect("--tour takes a folder"))),
+            "--vehicles-tour" => {
+                tour = Some(PathBuf::from(args.next().expect("--vehicles-tour takes a folder")));
+                vehicles_tour = true;
+            }
             "--seats-tour" => {
                 tour = Some(PathBuf::from(args.next().expect("--seats-tour takes a folder")));
                 seats_tour = true;
@@ -256,6 +262,7 @@ fn main() {
             flags: tour.is_none() || behind,
             origin: [0.0; 3],
             origin_scale: 0.0,
+            riding: None,
         })
         .insert_resource(figure::Gait::default())
         .insert_resource(figure::CustomCharacterMesh::default())
@@ -264,18 +271,22 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, show_world_changes, step, frame, draw, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, hud, after_hud).chain(),
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
-        let t = if seats_tour {
-            Tour::seats(folder)
-        } else if characters_tour {
-            Tour::characters(folder, &char_modules)
+        if vehicles_tour {
+            app.insert_resource(drive_tour::DriveTour::new(folder)).add_systems(Update, drive_tour::drive_tour.after(look_and_ask).before(step));
         } else {
-            Tour::new(folder)
-        };
-        app.insert_resource(t).add_systems(Update, go_on_tour.before(step));
+            let t = if seats_tour {
+                Tour::seats(folder)
+            } else if characters_tour {
+                Tour::characters(folder, &char_modules)
+            } else {
+                Tour::new(folder)
+            };
+            app.insert_resource(t).add_systems(Update, go_on_tour.before(step));
+        }
     } else {
         app.add_systems(Update, (grab_the_mouse.after(look_and_ask), screenshot));
     }
@@ -346,6 +357,9 @@ struct Player {
     origin: [f64; 3],
     /// The scale `origin` was set for.
     origin_scale: f64,
+    /// What the world's clock moves that the body goes with, as it is drawn moved (`riding`): the
+    /// body is drawn, and seen from, where that puts it.
+    riding: Option<scene::Shift>,
 }
 
 impl Player {
@@ -608,13 +622,14 @@ fn show_layers(commands: &mut Commands, meshes: &mut Assets<Mesh>, visuals: &mut
             LayerChange::Spawn { owner, scene } => scene::spawn_layer(commands, meshes, visuals, owner, &scene, world),
             LayerChange::Despawn { owner } => scene::despawn_layer(commands, visuals, owner),
             LayerChange::DespawnAllPlaced => scene::despawn_placed_layers(commands, visuals),
-            LayerChange::Moved { owner, from, to } => visuals.set_layer_reloc(owner, from, to),
+            LayerChange::Moved { owner, from, to, ticked } => visuals.set_layer_reloc(owner, from, to, ticked),
         }
     }
 }
 
-/// Shows what the world changed this frame: the new SDF to the chunks, the elements' layers, and
-/// what the player is told.
+/// Shows what the world changed this frame, after its clock ran (`step`): the new SDF to the
+/// chunks, the elements' layers, and what the player is told. What the clock moved is drawn between
+/// its last two ticks (`scene::Motion`), and so is who rides it, and the eye of who sits in it.
 fn show_world_changes(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -622,13 +637,11 @@ fn show_world_changes(
     mut chunks: ResMut<Chunks>,
     mut world: NonSendMut<Live>,
     mut player: ResMut<Player>,
+    sculpt: Res<Sculpt>,
 ) {
     hang::at("showing changes (show_world_changes)");
     let world = &mut world.0;
     let changes = world.take_changes();
-    if changes.is_empty() {
-        return;
-    }
     for (composed, inv) in changes.composed {
         chunks.set_composed(composed, &inv);
     }
@@ -636,6 +649,29 @@ fn show_world_changes(
     for said in changes.said {
         player.say(said);
     }
+    visuals.moves_shown(world.clock, world.tick_fraction());
+    // Riding what is drawn moving, the eye goes with it as it is drawn, not eased (an eye eased up a
+    // step at a time fell behind a climbing quadcopter and caught up by jumps).
+    player.riding = riding(world, &sculpt.player_id, &player.body, &visuals);
+    if let Some(shift) = player.riding {
+        player.eye = Some(shift.point(player.body.eye()));
+    }
+}
+
+/// What `body` goes with (sits in, works on foot, or stands on) where that is drawn elsewhere than
+/// the world has it (between the clock's ticks, falling, bobbing), and how it is drawn moved.
+fn riding(world: &World, player: &str, body: &Body, visuals: &SceneVisuals) -> Option<scene::Shift> {
+    let on = world.seat_of(player).map(|(id, _)| id).or_else(|| world.work_of(player).map(|(id, _)| id));
+    let on = on.or_else(|| {
+        if body.seat.is_some() || body.on.is_none() || !visuals.any_moved() {
+            return None;
+        }
+        match world.standing_on(body.feet, body.size) {
+            Some(live::Mover::Element(id)) => Some(id),
+            _ => None,
+        }
+    })?;
+    visuals.shown_from(on, world.find(on)?.transform())
 }
 
 /// What the player asks this frame, and from where they look: for the modes' handlers.

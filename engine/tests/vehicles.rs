@@ -604,25 +604,65 @@ fn a_quadcopter_rises_on_its_rotors_and_not_where_nothing_lifts() {
     assert_eq!(world.runtime.parts_of(copter).unwrap().parts.iter().filter(|p| p.kind == PartKind::Rotor).count(), 4);
     let ground = height_over_ground(&mut world, copter);
     sit(&mut world, &mut body, copter, 0);
-    // Full lift: up off the lawn, and level as it goes.
-    let mut tilt = 0.0f32;
-    drive_for(&mut world, &mut body, copter, 240, |_, _| vec![1.0, 0.0, 0.0], |w, _| {
+    let tilt_of = |w: &World| {
         let up = w.find(copter).unwrap().transform().local_to_world_dir([0.0, 1.0, 0.0]);
-        tilt = tilt.max(up[1].clamp(-1.0, 1.0).acos());
-    });
+        up[1].clamp(-1.0, 1.0).acos()
+    };
+    // Its lever pushed up (W) and held: up off the lawn, and level as it goes.
+    let mut tilt = 0.0f32;
+    fly_for(&mut world, &mut body, copter, 240, [1.0, 0.0, 0.0], |w| tilt = tilt.max(tilt_of(w)));
     let high = height_over_ground(&mut world, copter);
     assert!(high - ground > 3.0, "it rose on its rotors: {ground} → {high} m");
     assert!(tilt < 0.3, "level as it rose: tilted {tilt} rad at most");
-    // Let go, its rotors stop: it comes down, and rests on its skids.
-    drive_for(&mut world, &mut body, copter, 360, |_, _| vec![0.0, 0.0, 0.0], |_, _| {});
+    // Turned left (A), the pair of rotors leaning left worked harder: it turns left, still level.
+    let ahead = |w: &World| w.find(copter).unwrap().transform().local_to_world_dir([0.0, 0.0, -1.0]);
+    let (a0, mut tilt) = (ahead(&world), 0.0f32);
+    fly_for(&mut world, &mut body, copter, 120, [0.0, 1.0, 0.0], |w| tilt = tilt.max(tilt_of(w)));
+    let a1 = ahead(&world);
+    let turned = (a0[0] * a1[2] - a0[2] * a1[0]).asin();
+    assert!(turned < -0.3, "it turned left: {a0:?} → {a1:?} ({turned} rad)");
+    assert!(tilt < 0.3, "level as it turned: tilted {tilt} rad at most");
+    // Let go of the turn, it stops turning about where it was turned to.
+    fly_for(&mut world, &mut body, copter, 180, [0.0, 0.0, 0.0], |_| {});
+    let a2 = ahead(&world);
+    fly_for(&mut world, &mut body, copter, 60, [0.0, 0.0, 0.0], |_| {});
+    let a3 = ahead(&world);
+    let still = (a2[0] * a3[2] - a2[2] * a3[0]).asin().abs();
+    assert!(still < 0.1, "it stopped turning: {still} rad in a second");
+    // The up arrow (pitch below nought, a stick pushed): nose down, and it gathers way forward.
+    let along = |w: &World| {
+        let f = ahead(w);
+        let v = w.vehicle(copter).unwrap().v;
+        v[0] * f[0] + v[2] * f[2]
+    };
+    let before = along(&world);
+    fly_for(&mut world, &mut body, copter, 120, [0.0, 0.0, -1.0], |_| {});
+    let gained = along(&world) - before;
+    assert!(gained > 0.5, "the up arrow took it forward: {before} → {} m/s", along(&world));
+    // Its lever pulled down (S) and held: its rotors stop, it comes down and rests on its skids.
+    // It falls from high up and lands hard, and sinks a little into the lawn before it rises out
+    // and stands (a contact that gives under a hard landing): it is looked at once it has stood.
+    fly_for(&mut world, &mut body, copter, 900, [-1.0, 0.0, 0.0], |_| {});
     let down = height_over_ground(&mut world, copter);
     assert!((down - ground).abs() < 0.3, "back on the lawn: {down} m (it stood at {ground})");
     laws_hold(&mut world);
     // Where the rule book lets nothing lift, its rotors lift nothing.
     world.rules.strengths = Strengths { lift: 0.0, ..world.rules.strengths };
-    drive_for(&mut world, &mut body, copter, 120, |_, _| vec![1.0, 0.0, 0.0], |_, _| {});
+    fly_for(&mut world, &mut body, copter, 240, [1.0, 0.0, 0.0], |_| {});
     assert!((height_over_ground(&mut world, copter) - ground).abs() < 0.3, "no lift, no rising: {}", height_over_ground(&mut world, copter));
     laws_hold(&mut world);
+}
+
+/// Works `id`'s control with `axes` and runs the world's clock a sixtieth of a second, `n` times, as
+/// the window does: what it asks of its parts is asked on the world's clock (a lever moved for so
+/// long), and its body is driven by it.
+fn fly_for(world: &mut World, body: &mut Body, id: u32, n: u32, axes: [f32; 3], mut each: impl FnMut(&mut World)) {
+    for _ in 0..n {
+        let w = work(world, body, id, &axes);
+        assert!(w.is_done(), "working it: {w:?}");
+        world.tick(1.0 / 60.0, Actor { id: LOCAL_PLAYER, body: &mut *body }, &plateau_engine::PlayerState::default(), 0, 0);
+        each(world);
+    }
 }
 
 #[test]
