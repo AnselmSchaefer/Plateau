@@ -149,6 +149,22 @@ impl World {
         self.graph.owner_of(id)
     }
 
+    /// The relations of declared kinds joining the element `id` to a player, as the rule book asks
+    /// them (`rules::Given`: its kind, the player), whichever end each is.
+    pub fn given_of(&self, id: u32) -> Vec<crate::rules::Given> {
+        let node = Node::Element(id);
+        self.graph
+            .declared_of(&node)
+            .filter_map(|r| {
+                let other = if r.from == node { &r.to } else { &r.from };
+                match other {
+                    Node::Player(p) => Some((r.kind.name().to_string(), p.clone())),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// Adds `rel` to the graph, noted in this action's delta.
     pub fn relate(&mut self, rel: Relation) {
         self.graph.add(rel, &mut self.journal);

@@ -173,8 +173,14 @@ boats; never fake motion with `SetTransform` of the whole thing. What each part 
   `.steers` turns its flap (aileron, elevator, rudder: a fin's `up` is across). Tilt `up` back a
   little for incidence (a rudder is a fin in the water: a wing whose `up` is across). `Part::sail(at,
   area)` is pushed by the rule book's wind, along its normal (`.axis`), trimmed by `.steers`.
+- `Part::leg(hip, reach)`: a foot `reach` below its hip that pushes along the ground as it is
+  driven and holds where it is not (it does not roll); a motor's legs walk (the strider).
 - `Part::motor(at, watts, kg, &[parts it drives])`: its power is shared among the parts it drives
   that are asked to work. `.mass(kg)` on any part adds weight where it is.
+- A driven part no motor drives (a handcart's wheels, oars) is worked by whoever works the element,
+  with their own strength; worked at a handle on foot, it goes no faster than they walk, and they
+  walk with it. Who sits in it weighs where their seat is (a boat sits low by the stern with
+  someone in the stern thwart).
 
 Your `control` works them with `drive(part, throttle, steer, brake)` (throttle -1 to 1, steer -1
 to 1 of its `steers`, brake 0 to 1); a part keeps what it was asked until asked again, and with no
@@ -205,9 +211,14 @@ wheels, paddles, propellers, rotors, legs and jets. A cloud is a landform of `Ma
 (`Material::Mist` for a thinner one): not solid, it slows what flies through it. A control's first
 button is held with Shift in the window: make it a brake.
 
+Nothing holds it upright or level for you: a body on rotors, or on two wheels, keeps its balance as
+its own `control` keeps it. Which way is up, in your own frame, is your rider's `eye - feet` (the
+quadcopter levels itself so, working the rotors on its low side harder). Make what it lands or
+stands on broad (a flat skid, not a thin rod).
+
 ## What it can be tied to: relations it declares (optional; ropes, wires, chains)
 
-An element may declare kinds of relation (`plateau:region@0.6.0`, `fn declares`): what it can be
+An element may declare kinds of relation (`plateau:region@0.6.0` on, `fn declares`): what it can be
 tied, fixed or joined to, as properties the engine keeps, never code. Each is named bare
 (`tether`); the engine puts your module's name before it (`rope/tether`). The engine's own kinds
 (`rests_on`, `derived_from`, `owned_by`, `attached_to`, `fills`, `seated_in`, `works`, ...) are
@@ -235,6 +246,10 @@ fn declares(&self) -> Vec<RelationKind> {
 - `.stays_removed()`, `.stays_moved()`: when an end is taken away (kept as history) or carried off
   or falls; else it ends.
 - `.values(n)`: each relation of it carries `n` numbers (at most 4).
+- `.length()` (`0.7.0` on): its first number is the tie's length in metres: what `moves_with` goes
+  with its `to` only once farther from it than that, drawn back to it (a sled's lead, a towed
+  raft); without it, a tie is rigid. Only a kind of some length may move with a character (`to`
+  may be `ends::CHARACTER`): who holds it draws it after them, over the ground.
 
 Players tie (`3` in the window: aim at one, then at the other or the ground) and untie
 (`Shift+3`); the engine checks each against your declaration and caps (16 a thing, 4 096 a
@@ -243,6 +258,25 @@ world), logs it, undoes it, saves it. Read what you are in, as it is now, with `
 its `from` (`outgoing`), the `other` end (`terrain`, `7`, `@name`, `obj:0:100`) and its `values`.
 A lantern burns brighter while `relations().iter().any(|r| r.is("powers") && !r.outgoing)`.
 At most 8 kinds a module.
+
+An element may write its own relations (`0.7.0` on), of its own module's kinds only, itself one
+end: `relate("lead", "@", &[1.6])` from `tick` or `interact` (`@` is the player whose interact or
+tick it is; any other end as `relations()` names it), and `unrelate("lead", "@name")`. The engine
+checks it as that player's tie (whoever may carry it may tie it) and writes it as theirs, logged and
+undone; refused, the player is told why. In `control` it is not done. The sled takes its own lead:
+
+```rust
+fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    match relations().into_iter().find(|r| r.is("lead") && r.outgoing) {
+        Some(r) if r.other.starts_with('@') => vec![unrelate("lead", &r.other)],
+        Some(_) => Vec::new(),
+        None => vec![relate("lead", "@", &[1.6])],
+    }
+}
+```
+
+A world's rule book may let a declared kind joining an element to a character count as owning it
+(`grant world/lent_to`): who it is lent to may then cut, carry and tie it where only its owner may.
 
 ## Skeleton
 

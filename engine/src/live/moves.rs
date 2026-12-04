@@ -311,6 +311,20 @@ pub(crate) fn surface_points(tris: &[[[f32; 3]; 3]], n: usize) -> Vec<[f32; 3]> 
     out
 }
 
+/// Where something at `was`, tied at `from_at` (in its own frame; `None`, its middle) by a tie
+/// `len` long to the point `to`, is drawn to: moved straight toward it until the tie is no longer
+/// than its length, turned not at all. `None` while the tie is slack.
+fn drawn_to(was: Pose, from_at: Option<[f32; 3]>, to: [f32; 3], len: f32) -> Option<Pose> {
+    let a = from_at.map_or(was.pos, |p| was.to_world(p));
+    let d = [to[0] - a[0], to[1] - a[1], to[2] - a[2]];
+    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if dist <= len + 1e-4 {
+        return None;
+    }
+    let k = (dist - len) / dist;
+    Some(Pose { pos: [0, 1, 2].map(|i| was.pos[i] + d[i] * k), ..was })
+}
+
 impl World {
     /// Where `what` is, if it is in the world.
     pub fn pose_of(&self, what: Mover) -> Option<Pose> {
@@ -735,7 +749,14 @@ impl World {
         for (r, on) in riders {
             let Some(c) = carries.get(on).copied() else { continue };
             let Some(was) = self.pose_of(Mover::Element(*r)) else { continue };
-            let goal = c.pose(was);
+            let goal = match self.tie_of(*r, on) {
+                // Tied by a length (phase O): it goes only once farther than that, drawn back to it.
+                Some((len, from_at, to_at)) => match drawn_to(was, from_at, to_at.map_or(c.to.pos, |p| c.to.to_world(p)), len) {
+                    Some(g) => g,
+                    None => continue,
+                },
+                None => c.pose(was),
+            };
             let Some((rl, rr)) = self.points_of(Mover::Element(*r)) else { continue };
             let rspan = self.span_of(Mover::Element(*r));
             // Not asked of: itself, what it rides, and what rode before it (all moved alike).
@@ -796,6 +817,43 @@ impl World {
         self.sweep(&local, &radii, from, to, span, &Except::one(id), None).0 < 1.0
     }
 
+    /// A body (`body`) in the way of something that moved from `from` to `to` (phase N: a body of
+    /// parts rolling into a player), its points now at `points` (the world): pushed along as that
+    /// moved where it stands, and out of it, across the ground, if it has room there (clear of
+    /// everything but `ex`), as the one move pushes. `None` if it was not in the way; else whether
+    /// it was pushed (`false`: it had no room, and is in the way still).
+    pub(super) fn push_body_aside(&mut self, from: PlacementTransform, to: PlacementTransform, points: &[[f32; 3]], body: &mut Body, ex: &Except) -> Option<bool> {
+        let (balls, r) = InTheWay { feet: body.feet, size: body.size }.balls();
+        let deepest = points.iter().flat_map(|p| balls.iter().map(move |c| r - dist(*p, *c))).fold(f32::NEG_INFINITY, f32::max);
+        if deepest <= 0.0 {
+            return None;
+        }
+        let carry = Carry { from: Pose::of_transform(from), to: Pose::of_transform(to) };
+        let f = body.feet.map(|c| c as f32);
+        let moved = carry.point(f);
+        let mut way = [moved[0] - f[0], 0.0, moved[2] - f[2]];
+        if (way[0] * way[0] + way[2] * way[2]).sqrt() < 1e-6 {
+            // Turned into them, or pressed without moving: away from its middle.
+            way = [f[0] - to.pos[0], 0.0, f[2] - to.pos[2]];
+        }
+        let len = (way[0] * way[0] + way[2] * way[2]).sqrt();
+        if len < 1e-9 {
+            return Some(false);
+        }
+        let went = (moved[0] - f[0]).hypot(moved[2] - f[2]);
+        let far = went + deepest + (0.02 * body.size).max(1e-3);
+        let feet = [body.feet[0] + (way[0] / len * far) as f64, body.feet[1], body.feet[2] + (way[2] / len * far) as f64];
+        // Room there as the body itself collides (what pushed it, where it now is, among the rest).
+        let mut probe = body.clone();
+        probe.feet = feet;
+        if self.body_fits(feet, body.size, ex) && probe.is_clear(&mut self.combined()).unwrap_or(false) {
+            body.feet = feet;
+            Some(true)
+        } else {
+            Some(false)
+        }
+    }
+
     /// Whether a body `size` tall has room standing at `feet`: its balls above its step clear of
     /// everything but `ex`.
     fn body_fits(&mut self, feet: [f64; 3], size: f32, ex: &Except) -> bool {
@@ -803,6 +861,68 @@ impl World {
         let pts = balls[1..].to_vec();
         let (d, _) = self.solid_distances(&pts, size.clamp(SMALLEST, LARGEST), 2.0 * r, ex, None);
         d.iter().all(|&d| d >= 0.5 * r)
+    }
+
+    /// `Action::Draw`: what is tied to the actor by a length (`taut_toward`), drawn after them: slid
+    /// over the ground (`slide`) if it rests there, moved and floated again if afloat. What moved.
+    pub(super) fn draw(&mut self, actor: &mut Actor<'_>) -> Outcome {
+        let mut done = Vec::new();
+        for (id, way) in self.taut_toward(actor.id, actor.body) {
+            let far = (way[0] * way[0] + way[2] * way[2]).sqrt();
+            let dir = [way[0] / far, way[2] / far];
+            match self.footing(id) {
+                Some(Footing::Floating) => {
+                    let Some(at) = self.pose_of(Mover::Element(id)) else { continue };
+                    let to = Pose { pos: [at.pos[0] + way[0], at.pos[1], at.pos[2] + way[2]], ..at };
+                    if let Ok(m) = self.move_solid(Mover::Element(id), to, None, false) {
+                        done.push(m);
+                        let _ = self.settle_buoyancy_for(id, 0.0);
+                    }
+                }
+                _ => {
+                    let (moved, _) = self.slide(id, dir, far, None);
+                    if !moved.is_empty() {
+                        done.extend(moved);
+                        self.settle_relations(id);
+                        self.pending.mend.insert(id);
+                        self.pending.unsteady.insert(id);
+                    }
+                }
+            }
+        }
+        if done.is_empty() {
+            return Outcome::Unchanged(String::new());
+        }
+        Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), moved: done, ..Summary::default() })
+    }
+
+    /// The elements tied to the player `who` (standing as `body` does) by a kind of some length that
+    /// moves with (phase O), loose or afloat, farther from their hand than that length: each with
+    /// the way across the ground (y nought) it would be drawn to be no farther.
+    pub(super) fn taut_toward(&self, who: &str, body: &Body) -> Vec<(u32, [f32; 3])> {
+        let player = Node::Player(who.to_string());
+        let hand = [body.feet[0] as f32, body.feet[1] as f32 + 0.5 * body.size, body.feet[2] as f32];
+        let mut out = Vec::new();
+        for r in self.graph.relations().filter(|r| r.to == player) {
+            let Some(id) = r.from.element() else { continue };
+            let Some((len, from_at, _)) = self.tie_of(id, &player) else { continue };
+            if !matches!(self.footing(id), Some(Footing::Loose | Footing::Floating)) {
+                continue;
+            }
+            let Some(was) = self.pose_of(Mover::Element(id)) else { continue };
+            let Some(goal) = drawn_to(was, from_at, hand, len) else { continue };
+            // Across the ground: as far as it must go for its tie to be no longer than its length.
+            let a = from_at.map_or(was.pos, |p| was.to_world(p));
+            let dy = hand[1] - a[1];
+            let level = (len * len - dy * dy).max(0.0).sqrt();
+            let (dx, dz) = (hand[0] - a[0], hand[2] - a[2]);
+            let across = (dx * dx + dz * dz).sqrt();
+            let far = across - level;
+            if far > 1e-3 && across > 1e-6 && goal.finite() {
+                out.push((id, [dx / across * far, 0.0, dz / across * far]));
+            }
+        }
+        out
     }
 
     /// Moves what scripts asked (`Action::Move`), each in order: what each did.
@@ -847,6 +967,7 @@ impl World {
         let mut solidify: BTreeSet<(u32, u32)> = BTreeSet::new();
         let mut ps = *ps;
         let mut ran = 0u32;
+        let mut ties = Vec::new();
         // The scripts see the relations they are in as they now are (phase O).
         self.show_relations();
         for _ in 0..TICKS_PER_FRAME {
@@ -860,6 +981,7 @@ impl World {
             let mut ticked = self.region.region.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene);
             ticked.extend(self.runtime.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene));
             for mut a in ticked {
+                ties.append(&mut a.ties);
                 for (k, inst) in a.asked.drain(..) {
                     asked.insert(k, inst);
                 }
@@ -878,6 +1000,15 @@ impl World {
         // The bodies of parts awake, stepped as far as the clock ran (phase N), logged.
         if ran > 0 && self.vehicles_awake() {
             self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Drive { ticks: ran });
+        }
+        // What the scripts asked of their relations (phase O), as the actor's.
+        let refused = self.ask_ties(Actor { id: actor.id, body: &mut *actor.body }, ties);
+        if let Some(why) = refused.into_iter().next() {
+            effects.push(Applied { said: Some(why), ..Applied::default() });
+        }
+        // What is tied to the actor by a length is drawn after them (phase O).
+        if ran > 0 && !self.taut_toward(actor.id, actor.body).is_empty() {
+            self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Draw);
         }
         self.ask_moves(actor, asked);
         effects
@@ -898,7 +1029,9 @@ impl World {
         effects.extend(self.runtime.interact(&ps, hit_owner, hit_id, &mut self.scene));
         let mut asked = BTreeMap::new();
         let mut solidify = BTreeSet::new();
+        let mut ties = Vec::new();
         for a in &mut effects {
+            ties.append(&mut a.ties);
             for (k, inst) in a.asked.drain(..) {
                 asked.insert(k, inst);
             }
@@ -909,6 +1042,10 @@ impl World {
             solidify.extend(a.solidify.drain(..));
         }
         self.solidify_asked(actor.body, solidify);
+        let refused = self.ask_ties(Actor { id: actor.id, body: &mut *actor.body }, ties);
+        if let Some(why) = refused.into_iter().next() {
+            effects.push(Applied { said: Some(why), ..Applied::default() });
+        }
         self.ask_moves(actor, asked);
         effects
     }

@@ -1659,6 +1659,8 @@ impl WorldSave {
                     }
                     (None, s) => rules.strengths = s,
                 }
+            } else if line.starts_with("grant ") {
+                rules.grants.insert(RuleBook::parse_grant_line(line, line_no + 1)?);
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
             } else if line.starts_with("caps ") {
@@ -1781,6 +1783,7 @@ impl WorldSave {
         }
         modules.sort();
         crate::graph::Graph::from_save(kinds.iter().copied(), relations.iter().cloned())?;
+        rules.check_grants(&kinds)?;
         Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies })
     }
 

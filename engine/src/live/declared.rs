@@ -27,6 +27,19 @@ fn margin(clips: &[ClipPlane], p: [f32; 3]) -> f32 {
     clips.iter().map(|c| c.normal[0] * p[0] + c.normal[1] * p[1] + c.normal[2] * p[2] - c.offset).fold(f32::INFINITY, f32::min)
 }
 
+/// Which of the pieces (each its clips, in the original's own frame) keeps the point `p` by the
+/// most: its place among them; ties to the first.
+pub(super) fn by_clips(pieces: &[&[ClipPlane]], p: [f32; 3]) -> usize {
+    let mut best = (0, f32::NEG_INFINITY);
+    for (k, clips) in pieces.iter().enumerate() {
+        let m = margin(clips, p);
+        if m > best.1 {
+            best = (k, m);
+        }
+    }
+    best.0
+}
+
 impl World {
     /// The kinds of relation `module` declares, declared in the world's graph: refused if one is
     /// declared already otherwise (a module changed since the save was made), or there are too many.
@@ -46,6 +59,18 @@ impl World {
         Ok(())
     }
 
+    /// Lets the rule book count a declared kind joining an element to a player as owning it
+    /// (`RuleBook::grants`): who is so joined to an element may cut, carry, sculpt or take it away
+    /// where only its owner may. Not undone, as a rule book's change is not; saved.
+    pub fn grant(&mut self, kind: &str) -> crate::Result<()> {
+        let mut rules = self.rules.clone();
+        rules.grants.insert(kind.to_string());
+        rules.check_grants(&self.graph.kinds().copied().collect::<Vec<_>>())?;
+        self.rules = rules;
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Whether `node` is in the world for a declared relation to join: an element placed (not
     /// carried), an area's solid object, a player, the terrain.
     fn end_here(&self, node: &Node) -> Result<(), String> {
@@ -61,7 +86,7 @@ impl World {
     fn may_relate(&self, actor: &str, node: &Node) -> Result<(), String> {
         let Node::Element(id) = node else { return Ok(()) };
         let Some(pl) = self.find(*id) else { return Ok(()) };
-        self.rules.check(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id) }).map_err(|d| d.reason)
+        self.rules.check(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }).map_err(|d| d.reason)
     }
 
     fn node_name(&self, node: &Node) -> String {
@@ -160,6 +185,62 @@ impl World {
         None
     }
 
+    /// The tie of some length from the element `id` to `to` (a kind that moves with and has a
+    /// length, phase O): its length, and where it is tied on each end, in that end's own frame
+    /// (`None`: its middle). `None` if they are not so tied, or are tied rigidly as well.
+    pub(super) fn tie_of(&self, id: u32, to: &Node) -> Option<(f32, Option<[f32; 3]>, Option<[f32; 3]>)> {
+        let from = Node::Element(id);
+        let mut ties = self.graph.relations().filter(|r| r.from == from && r.to == *to && self.graph.moves_with(r.kind));
+        let mut found = None;
+        for r in ties.by_ref() {
+            if !self.graph.declaration(r.kind).is_some_and(|d| d.length) {
+                return None;
+            }
+            let v = r.data.declared();
+            let len = v.values().first().copied().unwrap_or(0.0);
+            if found.is_none_or(|(l, _, _)| len < l) {
+                found = Some((len, v.from_at, v.to_at));
+            }
+        }
+        found
+    }
+
+    /// What elements asked of their own relations (`Command::Relate`, `Command::Unrelate`; by the
+    /// element asking, whether to begin it, the tie): each of its own module's kinds only, it one
+    /// end, `@` the actor; written as the actor's (`Action::Relate`, `Action::Unrelate`: checked as
+    /// a player's tie is, logged, undone). Why each refused one was refused.
+    pub(super) fn ask_ties(&mut self, actor: Actor<'_>, ties: Vec<(u32, bool, crate::Tie)>) -> Vec<String> {
+        let mut refused = Vec::new();
+        for (id, begin, tie) in ties {
+            let Some(pl) = self.find(id) else { continue };
+            let own = crate::compose::namespace_of(&pl.module);
+            let kind = match tie.kind.split_once('/') {
+                Some((ns, _)) if ns == own => tie.kind.clone(),
+                Some(_) => {
+                    refused.push(format!("{} may write only its own kinds, not `{}`", self.element_name(id), tie.kind));
+                    continue;
+                }
+                None => format!("{own}/{}", tie.kind),
+            };
+            let other = if tie.other == "@" { Some(Node::Player(actor.id.to_string())) } else { Node::from_token(&tie.other) };
+            let Some(other) = other else {
+                refused.push(format!("{} named `{}`, which is no end", self.element_name(id), tie.other));
+                continue;
+            };
+            let me = Node::Element(id);
+            let (from, to) = if tie.outgoing { (me, other) } else { (other, me) };
+            let action = if begin {
+                super::Action::Relate { kind, from, to, values: tie.values, from_at: None, to_at: None }
+            } else {
+                super::Action::Unrelate { kind, from, to }
+            };
+            if let Outcome::Denied(why) = self.apply(Actor { id: actor.id, body: &mut *actor.body }, action) {
+                refused.push(why);
+            }
+        }
+        refused
+    }
+
     /// What a declared relation that holds up began or ended may have shaken: its `from`.
     fn shaken_by_declared(&mut self, rel: &Relation) {
         if self.graph.holds_up(rel.kind)
@@ -171,10 +252,11 @@ impl World {
     }
 
     /// The declared relations `taken` (those the element `original` was an end of, before it was cut
-    /// apart) carried to its `pieces` (each with its clips, in the original's own frame), as each
-    /// kind's `on_cut` says: each piece keeps it, the piece holding its anchor on that end keeps it,
-    /// or it ends. One the cut would break a law of is not carried.
-    pub(super) fn carry_declared_through_cut(&mut self, original: u32, taken: &[Relation], pieces: &[(u32, Vec<ClipPlane>)]) {
+    /// apart or split) carried to its `pieces`, as each kind's `on_cut` says: each piece keeps it,
+    /// the piece holding its anchor on that end keeps it (`holder`: the place among `pieces` of the
+    /// one holding a point of the original's own frame: by its clips for a cut, by its cells for a
+    /// masked split), or it ends. One the cut would break a law of is not carried.
+    pub(super) fn carry_declared_through_cut(&mut self, original: u32, taken: &[Relation], pieces: &[u32], holder: &dyn Fn([f32; 3]) -> usize) {
         let node = Node::Element(original);
         for r in taken {
             let Some(d) = self.graph.declaration(r.kind).copied() else { continue };
@@ -190,24 +272,11 @@ impl World {
             };
             let keepers: Vec<u32> = match d.on_cut {
                 OnCut::Ends => Vec::new(),
-                OnCut::Each => pieces.iter().map(|(p, _)| *p).collect(),
+                OnCut::Each => pieces.to_vec(),
                 OnCut::Anchor => {
                     let v = r.data.declared();
                     let anchor = if is_from { v.from_at } else { v.to_at };
-                    match anchor {
-                        None => Vec::new(),
-                        // The piece whose clips keep it, by the most; ties to the first.
-                        Some(a) => pieces
-                            .iter()
-                            .map(|(p, clips)| (*p, margin(clips, a)))
-                            .fold(None, |best: Option<(u32, f32)>, (p, m)| match best {
-                                Some((_, bm)) if bm >= m => best,
-                                _ => Some((p, m)),
-                            })
-                            .map(|(p, _)| p)
-                            .into_iter()
-                            .collect(),
-                    }
+                    anchor.and_then(|a| pieces.get(holder(a)).copied()).into_iter().collect()
                 }
             };
             for piece in keepers {

@@ -59,8 +59,9 @@ const MOST_NORMALS: usize = 32;
 /// How long a body placed or set down is let settle at once, in ticks (six seconds).
 pub const SETTLE_TICKS: u32 = 360;
 
-/// What a body's build was made for: its module, seed, params, scale and cuts.
-type BuildKey = (String, u64, Vec<u32>, u32, usize);
+/// What a body's build was made for: its module, seed, params, scale, cuts, and carving (when it
+/// was promoted, and its own edits).
+type BuildKey = (String, u64, Vec<u32>, u32, usize, Option<usize>, usize);
 
 /// A body of parts the world steps: how it moves, what its parts were last asked, and whether it is
 /// awake.
@@ -133,6 +134,9 @@ struct Ctx<'a> {
     strengths: Strengths,
     ex: Except,
     body: Option<(String, [f64; 3], f32)>,
+    /// How fast whoever works it by hand walks (m/s; unbounded if they do not walk with it): the
+    /// parts they work go no faster.
+    pace: f32,
 }
 
 /// The four corners of a tetrahedron about a point, for its distance and the way it falls off.
@@ -140,9 +144,10 @@ const TETRA: [[f32; 3]; 4] = [[0.57735, 0.57735, 0.57735], [0.57735, -0.57735, -
 
 impl World {
     /// Whether the element `id` is a body of parts the world steps: it has parts, is not carried,
-    /// and is not carved (a carved element is in the terrain's SDF, and falls as any does).
+    /// and is not a landform. Carved (promoted), it is one still: it takes its carves along as it
+    /// goes, and touches by what of it is left.
     pub fn is_vehicle(&self, id: u32) -> bool {
-        self.runtime.parts_of(id).is_some() && self.held.is_none_or(|h| h.id != id) && self.find(id).is_some_and(|pl| !pl.is_promoted() && !self.is_sdf_element(pl))
+        self.runtime.parts_of(id).is_some() && self.held.is_none_or(|h| h.id != id) && self.find(id).is_some_and(|pl| !self.is_sdf_element(pl))
     }
 
     /// The body `id` as the world steps it, if it is one.
@@ -282,7 +287,7 @@ impl World {
     /// for changed.
     fn build_of(&mut self, id: u32) -> Option<Arc<Build>> {
         let pl = self.find(id)?.clone();
-        let key: BuildKey = (pl.module.clone(), pl.seed, pl.params.iter().map(|p| p.to_bits()).collect(), pl.scale.to_bits(), pl.clips.len());
+        let key: BuildKey = (pl.module.clone(), pl.seed, pl.params.iter().map(|p| p.to_bits()).collect(), pl.scale.to_bits(), pl.clips.len(), pl.promoted, pl.local_edits.len());
         if let Some((k, b)) = self.vehicles.get(&id).and_then(|v| v.build.as_ref())
             && *k == key
         {
@@ -296,7 +301,15 @@ impl World {
         let inside = |p: [f32; 3]| sdf.as_ref().and_then(|m| m.sample(p, 0.5)).is_some_and(|a| a.distance < 0.0);
         let mid = [0, 1, 2].map(|a| 0.5 * (phys.local_lo[a] + phys.local_hi[a]));
         let centre = vehicle::mass_centre(&scene).filter(|c| (0..3).all(|a| c[a] >= phys.local_lo[a] - 1e-3 && c[a] <= phys.local_hi[a] + 1e-3)).unwrap_or(mid);
-        let b = Arc::new(vehicle::build(&parts, pl.scale, &solid, centre, phys.local_lo, phys.local_hi, phys.local_volume_m3, phys.world_mass_kg, &inside));
+        let mut b = vehicle::build(&parts, pl.scale, &solid, centre, phys.local_lo, phys.local_hi, phys.local_volume_m3, phys.world_mass_kg, &inside);
+        // Carved, it touches by what of its surface is left.
+        if let Some(keep) = self.carved_keeps(id, &b.points, 0.02) {
+            let kept: Vec<[f32; 3]> = b.points.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect();
+            if !kept.is_empty() {
+                b.points = kept;
+            }
+        }
+        let b = Arc::new(b);
         self.vehicles.entry(id).or_default().build = Some((key, b.clone()));
         Some(b)
     }
@@ -544,7 +557,12 @@ impl World {
             let v = state.velocity_at(c.point);
             let i = input(k);
             let along = dot(v, forward).abs().max(1.0);
-            let drive = if ctx.power[k] > 0.0 { i.throttle * ctx.power[k] / along } else { 0.0 };
+            let mut drive = if ctx.power[k] > 0.0 { i.throttle * ctx.power[k] / along } else { 0.0 };
+            // Worked by hand by one walking with it, no faster than they walk.
+            if drive != 0.0 && ctx.pace.is_finite() && ctx.parts.motors_of(k).next().is_none() {
+                let going = dot(v, forward) * i.throttle.signum();
+                drive *= (1.0 - going / ctx.pace.max(1e-3)).clamp(0.0, 1.0);
+            }
             let brake = if p.brakes { i.brake } else { 0.0 };
             let rolls = p.kind == PartKind::Wheel;
             let gravity = [0.0, -g, 0.0];
@@ -765,14 +783,30 @@ impl World {
     /// Steps the body `id` up to `n` ticks (fewer if it falls asleep, or the budget is spent): the
     /// ticks it did not step for want of budget. What it did goes into `summary`.
     fn step_vehicle(&mut self, id: u32, n: u32, mut actor: Option<&mut Actor<'_>>, spent: &mut usize, summary: &mut Summary) -> u32 {
-        let Some(b) = self.build_of(id) else { return 0 };
+        // Carved, it takes the terrain's carves into it along before it goes.
+        if self.find(id).is_some_and(|pl| pl.is_promoted()) {
+            self.take_carves(id);
+        }
+        let Some(empty) = self.build_of(id) else { return 0 };
         let Some(parts) = self.runtime.parts_of(id).cloned() else { return 0 };
-        let Some(mut state) = self.state_of(id, &b) else { return 0 };
         let Some(from) = self.find(id).map(|p| p.transform()) else { return 0 };
         let who = actor.as_ref().map(|a| (a.id.to_string(), a.body.feet, a.body.size));
         let rides_seat = who.as_ref().is_some_and(|(w, ..)| self.seat_of(w).is_some_and(|(e, _)| e == id));
         let stands = actor.as_ref().is_some_and(|a| a.body.seat.is_none() && self.standing_on(a.body.feet, a.body.size) == Some(Mover::Element(id)));
-        let aboard = self.aboard_kg(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s))) + if stands { who.as_ref().map_or(0.0, |(w, _, s)| self.player_mass_kg(w, *s)) } else { 0.0 };
+        // Working it at a handle on foot (a handcart pushed), they walk with it: its parts they work
+        // by hand go no faster than they walk.
+        let walks = !rides_seat
+            && !stands
+            && actor.as_ref().is_some_and(|a| a.body.seat.is_none() && self.work_of(a.id).is_some_and(|(e, c)| e == id && self.control_place(id, c).is_some_and(|p| p.offer.seat.is_none())));
+        let pace = if walks { actor.as_ref().map_or(f32::INFINITY, |a| a.body.walk_speed()) } else { f32::INFINITY };
+        // Who is aboard weighs where they are: in their seat, or standing on it (phase N).
+        let mut load = self.aboard_at(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s)));
+        if stands && let Some((w, feet, size)) = &who {
+            let middle = [feet[0] as f32, feet[1] as f32 + 0.55 * size, feet[2] as f32];
+            load.push((self.player_mass_kg(w, *size), from.world_to_local_point(middle)));
+        }
+        let b = Arc::new(empty.loaded(&load));
+        let Some(mut state) = self.state_of(id, &b) else { return 0 };
         // What it left behind is in its way while it still rests on it, and no longer its cargo.
         let still_on: Vec<u32> = self.vehicles.get(&id).map_or_else(Vec::new, |v| v.dropped.iter().copied().collect());
         let kept: std::collections::BTreeSet<u32> = still_on.into_iter().filter(|&r| self.graph.supports_of(r).contains(&Node::Element(id))).collect();
@@ -785,18 +819,22 @@ impl World {
         let inputs = self.inputs_of(id, &parts);
         let muscle = self.muscle_of(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s)));
         let power = vehicle::power_to(&parts, &inputs, muscle, b.scale);
-        let mass = b.mass + aboard;
-        let ctx = Ctx {
+        // A body in its way is pushed aside as it goes (`push_body_aside`), and is in its way only
+        // once it has no room to be pushed.
+        let in_way = who.is_some() && !rides_seat && !stands && !walks;
+        let mut ctx = Ctx {
             build: &b,
             parts: &parts,
             inputs: inputs.clone(),
             power,
-            mass,
-            inertia: b.inertia.map(|i| i * mass / b.mass.max(1e-6)),
+            mass: b.mass,
+            inertia: b.inertia,
             strengths: self.rules.strengths_at(state.com),
             ex,
-            body: who.clone().filter(|_| !rides_seat && !stands),
+            body: None,
+            pace,
         };
+        let mut pushed = Vec::new();
         let g = ctx.strengths.gravity;
         let e0 = vehicle::energy(&state, ctx.mass, ctx.inertia, g);
         let asks = inputs.iter().any(|i| i.throttle != 0.0) || self.in_the_wind(id);
@@ -808,13 +846,14 @@ impl World {
         // What rides it goes with it each tick (so what is stopped is left no further into it than a
         // tick's way); once something is left, the rest of its ticks wait for the next drive, which
         // meets what was left.
-        let carrying = !riders.is_empty() || stands;
+        let carrying = !riders.is_empty() || stands || walks;
         let mut tick_from = from;
         let (mut carried, mut left_behind) = (Vec::new(), Vec::new());
         while done < n {
             if *spent >= DRIVE_BUDGET {
                 break;
             }
+            let before = state;
             for _ in 0..vehicle::STEPS_PER_TICK {
                 let ((p, m), used) = self.advance(&ctx, &mut state, &mut q, h);
                 gave_parts += p;
@@ -822,14 +861,38 @@ impl World {
                 *spent += used;
             }
             done += 1;
+            // Who is in its way is pushed along, if they have room; if not, it did not go this tick,
+            // and they are in its way from now on, as anything solid is.
+            if in_way
+                && ctx.body.is_none()
+                && let Some(a) = actor.as_mut()
+            {
+                let (was, now) = (Self::transform_of(&b, &before), Self::transform_of(&b, &state));
+                let pts: Vec<[f32; 3]> = b.points.iter().map(|&p| now.local_to_world_point(p)).collect();
+                let ex = ctx.ex.clone();
+                match self.push_body_aside(was, now, &pts, a.body, &ex) {
+                    Some(true) => {
+                        let who = Node::Player(a.id.to_string());
+                        if !pushed.contains(&who) {
+                            pushed.push(who);
+                        }
+                    }
+                    Some(false) => {
+                        state = State { v: [0.0; 3], w: [0.0; 3], ..before };
+                        q = None;
+                        ctx.body = who.clone().map(|(w, _, s)| (w, a.body.feet, s));
+                    }
+                    None => {}
+                }
+            }
             if carrying {
                 let now = Self::transform_of(&b, &state);
                 if now.pos != tick_from.pos || now.rot != tick_from.rot {
                     let (pf, pt) = (Pose::of_transform(tick_from), Pose::of_transform(now));
                     self.set_pose(Mover::Element(id), pt);
                     let riding: Vec<(u32, Node)> = riders.iter().filter(|(r, _)| !left_behind.contains(&Node::Element(*r))).cloned().collect();
-                    let rider = if stands { actor.as_mut().map(|a| (a.id, &mut *a.body)) } else { None };
-                    let (c, l) = self.carry_along(Mover::Element(id), pf, pt, &riding, rider, stands);
+                    let rider = if stands || walks { actor.as_mut().map(|a| (a.id, &mut *a.body)) } else { None };
+                    let (c, l) = self.carry_along(Mover::Element(id), pf, pt, &riding, rider, stands || walks);
                     for node in c {
                         if !carried.contains(&node) {
                             carried.push(node);
@@ -894,7 +957,7 @@ impl World {
             }
             let left = left_behind;
             let met = q.as_ref().and_then(|q| (0..q.d.len()).filter(|&i| q.d[i] < 0.0).min_by(|&i, &j| q.d[i].total_cmp(&q.d[j])).map(|i| q.nodes[i].clone()));
-            summary.moved.push(super::Moved { what: Node::Element(id), from: from.pos, to: to.pos, met, carried, left, pushed: Vec::new() });
+            summary.moved.push(super::Moved { what: Node::Element(id), from: from.pos, to: to.pos, met, carried, left, pushed });
         }
         undone
     }

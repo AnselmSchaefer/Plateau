@@ -289,6 +289,28 @@ impl World {
             .sum()
     }
 
+    /// Who sits in `id`, each as heavy as `aboard_kg` says, at their seat (in its own frame,
+    /// unscaled; phase N: they weigh where they sit, not at its middle).
+    pub(super) fn aboard_at(&self, id: u32, actor: Option<(&str, f32)>) -> Vec<(f32, [f32; 3])> {
+        let seats = self.runtime.affordances_of(id).map(|a| a.seats.clone()).unwrap_or_default();
+        self.graph
+            .relations()
+            .filter(|r| r.kind == Kind::SeatedIn && r.to == Node::Element(id))
+            .filter_map(|r| match (r.from, r.data) {
+                (Node::Player(p), Data::Seat(k)) => {
+                    let kg = match actor {
+                        Some((a, size)) if a == p => self.player_mass_kg(&p, size) + self.carried_pack_kg(&p),
+                        _ => self.player_mass_kg(&p, crate::SIZES[1].1),
+                    };
+                    // A little above the seat's top: where a sitter's weight is.
+                    let at = seats.get(k as usize).map(|s| [s.at[0], s.at[1] + 0.15, s.at[2]])?;
+                    Some((kg, at))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// `Leave`: the actor gets up from their seat (and stops working what they work), standing
     /// beside it if there is room there, else on it.
     pub(super) fn leave(&mut self, actor: &mut Actor<'_>) -> Outcome {
@@ -388,8 +410,9 @@ impl World {
             buttons: inputs.buttons & ((1u32 << c.buttons.len()) - 1),
         };
         let mut ps = self.player_state_of(actor.body);
-        // Riding a body of parts, they move as it moves (and the element is told how fast it goes).
-        if self.seat_of(actor.id).is_some_and(|(e, _)| e == id)
+        // Riding a body of parts, or walking with it at its handle, they move as it moves (and the
+        // element is told how fast it goes).
+        if (self.seat_of(actor.id).is_some_and(|(e, _)| e == id) || c.seat.is_none())
             && let Some(v) = self.vehicle(id)
         {
             ps.velocity = v.v;

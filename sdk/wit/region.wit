@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.6.0;
+package plateau:region@0.7.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -132,6 +132,28 @@ interface types {
         /// What the part then does is the engine's: a wheel pushes only where it touches solid
         /// ground, as far as grip allows; a paddle or propeller only in what it is in. Since 0.5.0.
         drive(part-input),
+        /// Join this element to another end by a kind its own module declares (`declares`),
+        /// checked as a player's tie is (the kind's ends, numbers, cardinality; the rule book: the
+        /// player whose `interact` or `tick` this is must be one who may cut or carry it), and
+        /// written into the world's graph as theirs: a sled taking the hand of whoever pulls it.
+        /// Asked in `tick` or `interact`; in `control` it is not done. Since 0.7.0.
+        relate(tie),
+        /// End such a relation (its numbers are not asked). Since 0.7.0.
+        unrelate(tie),
+    }
+
+    /// A relation an element asks for or ends itself (`command::relate`): it is always one end.
+    /// Since 0.7.0.
+    record tie {
+        /// The kind's bare name (`lead`): one its own module declares.
+        kind: string,
+        /// Whether this element is its `from` (else its `to`).
+        outgoing: bool,
+        /// The other end, as `relation::other` names one (`terrain`, `7`, `@name`, `obj:0:100`),
+        /// or `@` alone: the player whose `interact` or `tick` this is.
+        other: string,
+        /// Its numbers, as many as its kind carries.
+        values: list<f32>,
     }
 
     /// Something thin and repeated an area scatters over its surface instead of answering it in
@@ -316,6 +338,11 @@ interface types {
         /// falls elsewhere; else it ends.
         stays-removed: bool,
         stays-moved: bool,
+        /// Its first number is the tie's length (metres, at least nought): what `moves-with` goes
+        /// with its `to` only once farther from it than that, drawn back to it along the tie,
+        /// and may then follow a character. Without it, a tie is rigid: what moves with keeps its
+        /// place to what it moves with. Since 0.7.0 (a `0.6.0` kind has none).
+        length: bool,
         /// How many numbers each relation of it carries (at most 4).
         values: u32,
     }

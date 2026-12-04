@@ -301,6 +301,10 @@ pub struct Applied {
     /// How it asked its parts to be worked (`Command::Drive`, clamped): the world's to do (phase N).
     /// An area's are never done.
     pub drives: Vec<crate::PartInput>,
+    /// The relations it asked to begin (`true`) or end (`Command::Relate`, `Command::Unrelate`),
+    /// by the element asking (its id): the world's to check and write (phase O). An area's are
+    /// never done.
+    pub ties: Vec<(u32, bool, crate::Tie)>,
 }
 
 impl SceneWorld {
@@ -762,6 +766,16 @@ impl SceneWorld {
                 Command::Drive(input) => {
                     if !is_area_owner(owner) {
                         applied.drives.push(input.clamped());
+                    }
+                }
+                Command::Relate(tie) => {
+                    if !is_area_owner(owner) {
+                        applied.ties.push((owner, true, tie));
+                    }
+                }
+                Command::Unrelate(tie) => {
+                    if !is_area_owner(owner) {
+                        applied.ties.push((owner, false, tie));
                     }
                 }
             }

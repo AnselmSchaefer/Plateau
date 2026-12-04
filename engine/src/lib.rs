@@ -1,8 +1,9 @@
 //! Plateau's engine (POC_PLAN.md). An area as the engine sees it: a `Region`, answering what is
 //! where for a viewer of a size and what it is, from its module (`Wasm`, checked on load by
 //! `check`, run in wasmtime with the limits the engine keeps) or, in tests, from its source played
-//! natively. The interface is the WIT world `plateau:region@0.6.0` (`sdk/wit/region.wit`; modules
-//! of `0.4.0` load as they did, made of no parts; of `0.3.0`, offering nothing to sit in either; of
+//! natively. The interface is the WIT world `plateau:region@0.7.0` (`sdk/wit/region.wit`; modules
+//! of `0.6.0` and `0.5.0` load as they did, declaring no lengths and writing no relations; of
+//! `0.4.0`, made of no parts too; of `0.3.0`, offering nothing to sit in either; of
 //! `0.2.0`, scattering nothing; and of `0.1.0`, given no params too); the
 //! engine writes and reads its canonical ABI itself (`wasm`).
 //!
@@ -472,6 +473,21 @@ pub enum Command {
     Jolt(u32, [f32; 3]),
     /// One of the element's parts worked (`PartInput`, clamped). Since 0.5.0.
     Drive(PartInput),
+    /// The element asks to be related by a kind its module declares (`Tie`). Since 0.7.0.
+    Relate(Tie),
+    /// The element asks such a relation ended. Since 0.7.0.
+    Unrelate(Tie),
+}
+
+/// A relation an element asks for or ends itself (`Command::Relate`, `plateau:region@0.7.0`): one
+/// of its own module's kinds, by its bare name; whether the element is its `from`; the other end,
+/// as `Related::other` names one, or `@` (the player whose interact or tick it is); its numbers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tie {
+    pub kind: String,
+    pub outgoing: bool,
+    pub other: String,
+    pub values: Vec<f32>,
 }
 
 /// What kind of part an element is made of (`plateau:region@0.5.0`, phase N): each pushes only in

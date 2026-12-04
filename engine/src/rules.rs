@@ -12,7 +12,7 @@
 //! - **Object ownership**: `CutCarryPolicy::{None, OwnOnly, Any}` so visitors can relocate or cut
 //!   their own placed objects without griefing others'.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wasmtime::bail;
 
@@ -304,14 +304,31 @@ pub enum Action<'a> {
     Interact { at: [f32; 3] },
     Sculpt { lo: [f32; 3], hi: [f32; 3], player_size: f32, is_water: bool },
     PlaceElement { at: [f32; 3], player_size: f32 },
-    /// `owner`: who owns the element (the world graph's `owned_by`).
-    RemoveElement { at: [f32; 3], owner: Option<&'a str> },
-    CutOrCarry { at: [f32; 3], owner: Option<&'a str> },
-    SculptElement { at: [f32; 3], player_size: f32, owner: Option<&'a str> },
+    /// `owner`: who owns the element (the world graph's `owned_by`); `given`: the relations of
+    /// declared kinds joining it to a player (`Given`), which the rule book's `grants` may count
+    /// as owning.
+    RemoveElement { at: [f32; 3], owner: Option<&'a str>, given: &'a [Given] },
+    CutOrCarry { at: [f32; 3], owner: Option<&'a str>, given: &'a [Given] },
+    SculptElement { at: [f32; 3], player_size: f32, owner: Option<&'a str>, given: &'a [Given] },
     ModifyWater { lo: [f32; 3], hi: [f32; 3], player_size: f32 },
 }
 
+/// A relation of a declared kind joining an element to a player, as the rule book asks it: the
+/// kind's name (`module/name`) and the player (`WORLD_PLAN.md`, phase O).
+pub type Given = (String, String);
+
 impl Action<'_> {
+    /// Whether `player` may do to the element what its owner may: they own it, or a kind the rule
+    /// book `grants` joins it to them.
+    fn as_owner(&self, player: &str, grants: &BTreeSet<String>) -> bool {
+        match *self {
+            Action::RemoveElement { owner, given, .. } | Action::CutOrCarry { owner, given, .. } | Action::SculptElement { owner, given, .. } => {
+                owner == Some(player) || given.iter().any(|(kind, who)| who == player && grants.contains(kind))
+            }
+            _ => false,
+        }
+    }
+
     fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         match *self {
             Action::Visit { at }
@@ -442,6 +459,11 @@ pub struct RuleBook {
     /// that have their own.
     pub strengths: Strengths,
     pub tile_strengths: BTreeMap<[i32; 2], Strengths>,
+    /// Declared kinds (`module/name`) whose relation joining an element to a player lets that
+    /// player do to it what its owner may (`WORLD_PLAN.md`, phase O: the rule book asks declared
+    /// relations as it asks `owned_by`). Saved as `grant <kind>`; each must be declared, with a
+    /// character at one end and an element at the other.
+    pub grants: BTreeSet<String>,
 }
 
 impl RuleBook {
@@ -450,7 +472,7 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty()
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty()
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -514,6 +536,7 @@ impl RuleBook {
     /// protecting claimed plots from outsiders.
     pub fn check(&self, player: &str, action: &Action<'_>) -> std::result::Result<(), Denial> {
         let (lo, hi) = action.bounds();
+        let own = action.as_owner(player, &self.grants);
 
         // 1. Check any overlapping plots first:
         //    - If the action lies entirely inside a plot where `player` is an owner/builder,
@@ -544,7 +567,7 @@ impl RuleBook {
                 let is_area_owner = self.area_policy(tile).is_some_and(|a| a.owners.iter().any(|o| o == player));
                 if !is_area_owner {
                     let pol = plot.visitor_policy.unwrap_or_else(RolePolicy::read_only);
-                    check_policy(tile, player, &pol, action, &format!("plot \"{}\"", plot.name))?;
+                    check_policy(tile, own, &pol, action, &format!("plot \"{}\"", plot.name))?;
                 }
             }
         }
@@ -554,7 +577,7 @@ impl RuleBook {
                 return Ok(());
             }
             let tile = tile_of_point(lo);
-            return check_policy(tile, player, &pol, action, "plot");
+            return check_policy(tile, own, &pol, action, "plot");
         }
 
         // 2. Check every tile overlapped by `lo..hi`.
@@ -577,7 +600,7 @@ impl RuleBook {
                     Role::Visitor => area.visitor_policy,
                 };
                 let label = format!("area ({}, {})", tile[0], tile[1]);
-                check_policy(tile, player, &pol, action, &label)?;
+                check_policy(tile, own, &pol, action, &label)?;
 
                 // Border & spawn guards protect shared seams and spawn points from non-owner terrain edits.
                 if matches!(action, Action::Sculpt { .. } | Action::ModifyWater { .. }) {
@@ -646,10 +669,36 @@ impl RuleBook {
         Ok(())
     }
 
+    /// Whether each of `grants` names a kind of `kinds` that may join a character and an element
+    /// (either way round).
+    pub fn check_grants<'d>(&self, kinds: impl IntoIterator<Item = &'d crate::graph::Declaration> + Clone) -> Result<()> {
+        use crate::graph::Ends;
+        for kind in &self.grants {
+            let Some(d) = kinds.clone().into_iter().find(|d| d.name.as_str() == kind) else { bail!("`grant {kind}`: no such kind is declared") };
+            let joins = |a: u8, b: u8| a & Ends::ELEMENT != 0 && b & Ends::CHARACTER != 0;
+            if !joins(d.from, d.to) && !joins(d.to, d.from) {
+                bail!("`grant {kind}`: it does not join an element to a character");
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses a `grant <kind>` record.
+    pub fn parse_grant_line(line: &str, line_no: usize) -> Result<String> {
+        let tok: Vec<&str> = line.split_whitespace().collect();
+        match tok.as_slice() {
+            ["grant", kind] if crate::graph::KindName::new(kind).is_some() => Ok(kind.to_string()),
+            _ => bail!("line {line_no}: expected `grant <module/name>`"),
+        }
+    }
+
     /// Serializes all `policy`, `plot`, and `caps` records for `WorldSave`.
     pub fn write_records(&self, out: &mut String) {
         if self.economy {
             out.push_str("economy on\n");
+        }
+        for kind in &self.grants {
+            out.push_str(&format!("grant {kind}\n"));
         }
         if let Some(line) = self.strengths.format_record(None) {
             out.push_str(&line);
@@ -771,7 +820,8 @@ fn size_allowed(max: Option<Size>, player_size: f32) -> bool {
     }
 }
 
-fn check_policy(tile: [i32; 2], player: &str, pol: &RolePolicy, action: &Action<'_>, scope: &str) -> std::result::Result<(), Denial> {
+/// `own`: whether the player may act on the element as its owner (`Action::as_owner`).
+fn check_policy(tile: [i32; 2], own: bool, pol: &RolePolicy, action: &Action<'_>, scope: &str) -> std::result::Result<(), Denial> {
     let deny = |reason: String| Err(Denial { tile, reason });
     match *action {
         Action::Visit { .. } => {
@@ -809,10 +859,10 @@ fn check_policy(tile: [i32; 2], player: &str, pol: &RolePolicy, action: &Action<
                 };
             }
         }
-        Action::RemoveElement { owner, .. } | Action::CutOrCarry { owner, .. } => match pol.cut_carry {
+        Action::RemoveElement { .. } | Action::CutOrCarry { .. } => match pol.cut_carry {
             CutCarryPolicy::Any => {}
             CutCarryPolicy::OwnOnly => {
-                if owner != Some(player) {
+                if !own {
                     return deny(format!("in {scope} you can only modify objects you own"));
                 }
             }
@@ -820,14 +870,14 @@ fn check_policy(tile: [i32; 2], player: &str, pol: &RolePolicy, action: &Action<
                 return deny(format!("chopping, carrying, or removing objects in {scope} is not allowed"));
             }
         },
-        Action::SculptElement { player_size, owner, .. } => {
+        Action::SculptElement { player_size, .. } => {
             if !size_allowed(pol.sculpt_max, player_size) {
                 return match pol.sculpt_max {
                     None => deny(format!("sculpting objects in {scope} is not allowed")),
                     Some(max) => deny(format!("sculpting objects in {scope} is limited to {} scale or smaller", max.name())),
                 };
             }
-            if pol.cut_carry == CutCarryPolicy::OwnOnly && owner != Some(player) {
+            if pol.cut_carry == CutCarryPolicy::OwnOnly && !own {
                 return deny(format!("in {scope} you can only sculpt objects you own"));
             }
             if pol.cut_carry == CutCarryPolicy::None {

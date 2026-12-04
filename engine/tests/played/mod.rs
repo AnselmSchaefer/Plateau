@@ -45,6 +45,10 @@ fn from_sdk_light(l: plateau_sdk::Light) -> Light {
     Light { id: l.id, pos: [l.pos.x, l.pos.y, l.pos.z], color: [l.r, l.g, l.b], intensity: l.intensity, radius: l.radius }
 }
 
+fn from_sdk_tie(t: plateau_sdk::Tie) -> plateau_engine::Tie {
+    plateau_engine::Tie { kind: t.kind, outgoing: t.outgoing, other: t.other, values: t.values }
+}
+
 fn from_sdk_cmds(cmds: Vec<plateau_sdk::Command>) -> Vec<Command> {
     cmds.into_iter()
         .map(|c| match c {
@@ -57,6 +61,8 @@ fn from_sdk_cmds(cmds: Vec<plateau_sdk::Command>) -> Vec<Command> {
             plateau_sdk::Command::Propel((f, t)) => Command::Propel(f, t),
             plateau_sdk::Command::Jolt((k, p)) => Command::Jolt(k, [p.x, p.y, p.z]),
             plateau_sdk::Command::Drive(i) => Command::Drive(plateau_engine::PartInput { part: i.part, throttle: i.throttle, steer: i.steer, brake: i.brake }.clamped()),
+            plateau_sdk::Command::Relate(t) => Command::Relate(from_sdk_tie(t)),
+            plateau_sdk::Command::Unrelate(t) => Command::Unrelate(from_sdk_tie(t)),
         })
         .collect()
 }

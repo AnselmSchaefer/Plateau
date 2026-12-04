@@ -140,6 +140,10 @@ pub enum Action {
     /// Every body of parts awake stepped `ticks` ticks of the world's clock (phase N: `World::tick`
     /// asks it for the ticks its clock ran), with what it was owed; what rides each goes with it.
     Drive { ticks: u32 },
+    /// What is tied to the actor by a kind of some length that moves with (phase O: a sled on a
+    /// lead), and is farther from their hand than its length, drawn back to it: slid over the
+    /// ground, or floated, as far as it is free to go. Asked by `World::tick` when there is any.
+    Draw,
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -171,6 +175,7 @@ impl Action {
             Action::Relate { .. } => "relate",
             Action::Unrelate { .. } => "unrelate",
             Action::Drive { .. } => "drive",
+            Action::Draw => "draw",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
@@ -294,6 +299,7 @@ impl World {
             Action::Relate { kind, from, to, values, from_at, to_at } => self.relate_declared(&actor, kind, from, to, values, *from_at, *to_at),
             Action::Unrelate { kind, from, to } => self.unrelate_declared(&actor, kind, from, to),
             Action::Drive { ticks } => self.drive(&mut actor, *ticks),
+            Action::Draw => self.draw(&mut actor),
             Action::Undo => self.undo(actor.body),
             Action::Redo => self.redo(&mut actor),
             Action::Settle => match self.unsettled {
@@ -326,7 +332,7 @@ impl World {
         // A move, paddle stroke, or character swap settles only what it left or dropped.
         let moving = matches!(
             action,
-            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. }
+            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw
         );
         if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. }) && (!moving || self.pending.any()) {
             let settled = self.settle_support();
@@ -385,7 +391,7 @@ impl World {
         }
         // A move that moved nothing changed nothing: a script asking its raft into the shelf it
         // rests against again and again is not logged each time.
-        let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. }) && !outcome.is_done();
+        let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. } | Action::Draw) && !outcome.is_done();
         if let Some(log) = &mut self.log
             && !unlogged
         {
@@ -627,7 +633,7 @@ impl World {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} to sculpt")) };
         {
             let _span = info_span!("rules").entered();
-            let check = Rule::SculptElement { at: edit.center, player_size: actor.body.size, owner: self.owner_of(id) };
+            let check = Rule::SculptElement { at: edit.center, player_size: actor.body.size, owner: self.owner_of(id), given: &self.given_of(id) };
             if let Err(denial) = self.rules.check(actor.id, &check) {
                 return Outcome::Denied(denial.reason);
             }
@@ -820,7 +826,7 @@ impl World {
 
     fn remove(&mut self, actor: &Actor<'_>, id: u32) -> Outcome {
         let Some(pl) = self.find(id) else { return Outcome::Denied(format!("no element #{id} to remove")) };
-        if let Err(denial) = self.rules.check(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id) }) {
+        if let Err(denial) = self.rules.check(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         self.shaken(id);

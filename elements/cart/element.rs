@@ -1,14 +1,19 @@
 //! A two-wheeled handcart (`elements/cart/element.rs`): a plank bed with low sides on an axle and
-//! two spoked wheels, a leg at its front to stand on, and two shafts reaching back to a handle bar.
+//! two spoked wheels, a little caster wheel at its front to stand on, and two shafts reaching back
+//! to a handle bar.
 //!
-//! Pure procedural `Scene` layer (`sdf_bounds() == None`, unrooted). Its bed, sides, leg, shafts
-//! and wheel rims are solid (it stands on its rims and its leg); the wheels' spokes and hubs are
-//! shown (ids 1 and 2) and turn as it goes. What it offers a
-//! character (`affordances`, WORLD_PLAN.md phase M): its handle, worked standing behind it by a
-//! person (1.2 to 2.4 m tall): `push` (-1 to 1) pushes it ahead or pulls it back, `turn` turns it.
-//! It asks the engine to move it (`propel`); the engine slides it over the ground, stops it at what
-//! it meets, and brings whoever pushes it along. (Its wheels are shown only: phase N makes wheels
-//! that push.)
+//! Pure procedural `Scene` layer (`sdf_bounds() == None`, unrooted). Its bed, sides, shafts, the
+//! caster's fork and the wheel rims are solid; the wheels' spokes and hubs are shown (ids 1 and 2)
+//! and turn as it goes. What it offers a character (`affordances`, WORLD_PLAN.md phase M): its
+//! handle, worked standing behind it by a person (1.2 to 2.4 m tall): `push` (-1 to 1) pushes it
+//! ahead or pulls it back, `turn` turns it.
+//!
+//! Made of parts (`parts`, phase N): its two wheels, which no motor drives, so whoever works the
+//! handle works them with their own strength (a person's sustained power, no faster than they
+//! walk), turned by working one harder than the other, and chocked when no one does (braked: left
+//! on a slope, it stays); and the caster, steered as it is turned. It
+//! asks nothing of the world but that (`drive`): the engine rolls it over the ground as its wheels'
+//! grip allows, stops it at what it meets, and brings whoever pushes it along.
 
 use plateau_sdk::*;
 
@@ -19,14 +24,18 @@ struct Cart {
     worked: f32,
 }
 
+/// The caster: its wheel's radius and where it is (z).
+const CASTER: f32 = 0.09;
+const CASTER_Z: f32 = -0.56;
+/// How much harder one wheel is worked than the other to turn it, and how far the caster steers.
+const TURN_SHARE: f32 = 0.6;
+const CASTER_STEERS: f32 = 0.6;
+
 /// The wheels' radius and where their axle is (z), the bed's height, the handle (z, y).
 const WHEEL: f32 = 0.3;
 const AXLE_Z: f32 = 0.05;
 const BED: f32 = 0.42;
 const HANDLE: (f32, f32) = (1.02, 0.88);
-/// How fast it goes pushed hard (metres a second), and turns.
-const PACE: f32 = 1.3;
-const TURN: f32 = 1.1;
 
 impl Element for Cart {
     fn new(seed: u64) -> Self {
@@ -54,9 +63,20 @@ impl Element for Cart {
         }
         body.cuboid(point(0.0, BED + 0.11, -0.62), point(0.34, 0.09, 0.018), Material::Wood);
         body.cuboid(point(0.0, BED + 0.11, 0.32), point(0.34, 0.09, 0.018), Material::Wood);
-        // The leg it stands on at its front, the axle under the bed.
-        body.tint(120, 90, 64);
-        body.cuboid(point(0.0, 0.5 * BED, -0.55), point(0.03, 0.5 * BED, 0.03), Material::Wood);
+        // The caster's fork at its front, down from the bed to the little wheel's axle, and its
+        // wheel (solid: the caster's rim is its rim).
+        body.tint(90, 84, 80);
+        for side in [-1.0f32, 1.0] {
+            body.capsule(point(side * 0.045, BED - 0.02, CASTER_Z), point(side * 0.045, CASTER, CASTER_Z), 0.012, 5, Material::Stone);
+        }
+        body.tint(70, 64, 60);
+        let mut tyre = Vec::new();
+        for k in 0..=16 {
+            let a = TAU * k as f32 / 16.0;
+            tyre.push((point(0.0, CASTER + (CASTER - 0.02) * sin(a), CASTER_Z + (CASTER - 0.02) * cos(a)), 0.02));
+        }
+        body.sweep_tube(&tyre, 6, false, Material::Wood);
+        // The axle under the bed.
         body.tint(90, 84, 80);
         body.capsule(point(-0.40, WHEEL, AXLE_Z), point(0.40, WHEEL, AXLE_Z), 0.025, 6, Material::Stone);
         // The rims: what it rolls on (round, so the same however far they have turned).
@@ -104,13 +124,27 @@ impl Element for Cart {
         Affordances { seats: Vec::new(), controls: vec![Control::standing("handle", point(0.0, HANDLE.1, HANDLE.0), 0.45, 1.2, 2.4, &["push", "turn"], &[])] }
     }
 
+    fn parts(&self) -> Vec<Part> {
+        vec![
+            Part::wheel(point(-0.44, WHEEL, AXLE_Z), WHEEL).brakes(),
+            Part::wheel(point(0.44, WHEEL, AXLE_Z), WHEEL).brakes(),
+            Part::wheel(point(0.0, CASTER, CASTER_Z), CASTER).steers(CASTER_STEERS),
+        ]
+    }
+
     fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
         let (push, turn) = (inputs.axis(0), inputs.axis(1));
         let dt = clamp(player.time - self.worked, 0.0, 0.1);
         self.worked = player.time;
-        // The wheels roll as far as it goes: forward (-z) turns them about -x.
-        self.roll += PACE * push * dt / WHEEL;
-        let mut out = vec![Command::Propel((PACE * push, TURN * turn))];
+        // Its wheels roll as far as it goes (its worker goes with it: their velocity is its own,
+        // in its frame): forward (-z) turns them about -x.
+        self.roll += -player.velocity.z * dt / WHEEL;
+        // Turned left (counter-clockwise from above), its right wheel is worked harder.
+        let mut out = vec![
+            drive(0, clamp(push - TURN_SHARE * turn, -1.0, 1.0), 0.0, 0.0),
+            drive(1, clamp(push + TURN_SHARE * turn, -1.0, 1.0), 0.0, 0.0),
+            drive(2, 0.0, turn, 0.0),
+        ];
         for (id, side) in [(1u32, -1.0f32), (2, 1.0)] {
             let rot = Quat::from_axis_angle(point(1.0, 0.0, 0.0), -self.roll);
             out.push(Command::SetTransform(instance(id, 1, point(side * 0.44, WHEEL, AXLE_Z), rot, point(1.0, 1.0, 1.0), false)));

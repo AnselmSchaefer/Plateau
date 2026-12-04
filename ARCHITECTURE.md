@@ -85,7 +85,12 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   `Graph::holds_up`, the one move's `riders_of` asks `Graph::moves_with`, cuts ask
   `carry_declared_through_cut`, removals `Graph::leaving`). Saved as `relkind` records before the
   `rel` records; each element is shown the relations it is in (`host.relations`). No declared kind
-  is an engine kind (`laws::declared_relations_hold`).
+  is an engine kind (`laws::declared_relations_hold`). An element writes relations of its own
+  module's kinds itself (`0.7.0`'s `relate` and `unrelate` commands, `@` for whoever asked), checked
+  as that player's actions (`DeclaredState::ask_ties`). A `moves_with` kind with a `length` is a
+  tether: slack, its `from` stays; taut, it is drawn after its `to` (`Action::Draw` when the `to` is
+  a character: a sled after whoever holds its lead). The rule book's `grant <kind>` lets whoever an
+  element is tied to by that kind act on it as its owner may (`rules::Given`).
 - **Support and falling** (`live::falls`, with the arithmetic in `support`): an action notes what
   it shook (carved, cut, moved or took away from under something), and `settle_support` runs after
   it, in rounds. Loose elements the world changed under rest on what they now touch. An element
