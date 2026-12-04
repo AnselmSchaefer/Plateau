@@ -397,6 +397,11 @@ pub struct Declaration {
     pub on_cut: OnCut,
     pub on_remove: Lasting,
     pub on_move: Lasting,
+    /// Its first number is the tie's length (metres, at least nought): what `moves_with` goes with
+    /// its `to` only once farther from it than that, drawn back to it along the tie
+    /// (`World::draw_tethers`); and it may then go with a character. Without it a tie is rigid.
+    #[serde(default)]
+    pub length: bool,
     /// How many numbers each relation of it carries (at most `MOST_VALUES`).
     pub values: u8,
 }
@@ -434,8 +439,14 @@ impl Declaration {
         if self.holds_up && self.to & Ends::CHARACTER != 0 {
             bail!("`{n}`: a character holds nothing up");
         }
-        if self.moves_with && self.to & !(Ends::ELEMENT | Ends::OBJECT) != 0 {
-            bail!("`{n}`: what moves with something moves with an element or an area's object");
+        if self.moves_with && self.to & !(Ends::ELEMENT | Ends::OBJECT | Ends::CHARACTER) != 0 {
+            bail!("`{n}`: what moves with something moves with an element, an area's object or a character");
+        }
+        if self.moves_with && self.to & Ends::CHARACTER != 0 && !self.length {
+            bail!("`{n}`: what moves with a character is drawn along by a tie of some length (`length`)");
+        }
+        if self.length && (!self.moves_with || self.values == 0) {
+            bail!("`{n}`: a length is a tie's: its kind moves with, and its first number is the length");
         }
         if self.on_cut == OnCut::Each && self.cardinality != Cardinality::Many {
             bail!("`{n}`: only a kind of `many` may be kept by each piece of a cut");
@@ -444,10 +455,10 @@ impl Declaration {
     }
 
     /// The save's record: `relkind <name> from <ends> to <ends> <cardinality> [holds_up]
-    /// [moves_with] [acyclic] cut <ends|each|anchor> remove <ends|stays> move <ends|stays> values <n>`.
+    /// [moves_with] [acyclic] [length] cut <ends|each|anchor> remove <ends|stays> move <ends|stays> values <n>`.
     pub fn to_record(&self) -> String {
         let mut s = format!("relkind {} from {} to {} {}", self.name, Ends::to_token(self.from), Ends::to_token(self.to), cardinality_name(self.cardinality));
-        for (on, word) in [(self.holds_up, "holds_up"), (self.moves_with, "moves_with"), (self.acyclic, "acyclic")] {
+        for (on, word) in [(self.holds_up, "holds_up"), (self.moves_with, "moves_with"), (self.acyclic, "acyclic"), (self.length, "length")] {
             if on {
                 s.push(' ');
                 s.push_str(word);
@@ -465,7 +476,7 @@ impl Declaration {
 
     pub fn parse_record(line: &str, line_no: usize) -> Result<Declaration> {
         let tok: Vec<&str> = line.split_whitespace().collect();
-        let bad = || format_err!("line {line_no}: expected `relkind <module/name> from <ends> to <ends> <cardinality> [holds_up] [moves_with] [acyclic] cut <how> remove <how> move <how> values <n>`, got `{line}`");
+        let bad = || format_err!("line {line_no}: expected `relkind <module/name> from <ends> to <ends> <cardinality> [holds_up] [moves_with] [acyclic] [length] cut <how> remove <how> move <how> values <n>`, got `{line}`");
         if tok.len() < 15 || tok[0] != "relkind" || tok[2] != "from" || tok[4] != "to" {
             return Err(bad());
         }
@@ -476,13 +487,14 @@ impl Declaration {
         let ends = |s: &str| Ends::from_token(s).ok_or_else(|| format_err!("line {line_no}: `{s}` is not a list of ends (element, object, character, terrain)"));
         let (from, to) = (ends(tok[3])?, ends(tok[5])?);
         let cardinality = cardinality_from(tok[6]).ok_or_else(|| format_err!("line {line_no}: `{}` is not a cardinality (many, one_per_from, one_per_to, one_to_one)", tok[6]))?;
-        let mut d = Declaration { name, from, to, cardinality, holds_up: false, moves_with: false, acyclic: false, on_cut: OnCut::Ends, on_remove: Lasting::Ends, on_move: Lasting::Ends, values: 0 };
+        let mut d = Declaration { name, from, to, cardinality, holds_up: false, moves_with: false, acyclic: false, on_cut: OnCut::Ends, on_remove: Lasting::Ends, on_move: Lasting::Ends, length: false, values: 0 };
         let mut rest = &tok[7..];
         while let [flag, more @ ..] = rest {
             match *flag {
                 "holds_up" => d.holds_up = true,
                 "moves_with" => d.moves_with = true,
                 "acyclic" => d.acyclic = true,
+                "length" => d.length = true,
                 _ => break,
             }
             rest = more;
@@ -935,6 +947,9 @@ impl Graph {
         }
         if v.n != d.values {
             bail!("`{name}` carries {} numbers, not {}", d.values, v.n);
+        }
+        if d.length && !(v.values()[0] >= 0.0) {
+            bail!("`{name}`: its length ({}) is less than nought", v.values()[0]);
         }
         for (at, end) in [(v.from_at, &rel.from), (v.to_at, &rel.to)] {
             if at.is_some() && !matches!(end, Node::Element(_)) {

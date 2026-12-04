@@ -147,6 +147,34 @@ pub struct Build {
     pub scale: f32,
 }
 
+impl Build {
+    /// It with `load` aboard (each kg at a point of its own frame, unscaled: who sits in a seat,
+    /// who stands on it): heavier, its middle moved toward them, turning as they weigh where they
+    /// are (each a point, about its axes through the new middle; parallel axes for the rest).
+    pub fn loaded(&self, load: &[(f32, [f32; 3])]) -> Build {
+        let load: Vec<(f32, [f32; 3])> = load.iter().copied().filter(|(m, p)| *m > 0.0 && m.is_finite() && p.iter().all(|c| c.is_finite())).collect();
+        if load.is_empty() {
+            return self.clone();
+        }
+        let total = self.mass + load.iter().map(|(m, _)| m).sum::<f32>();
+        let moment = load.iter().fold(self.com.map(|c| c * self.mass), |acc, (m, p)| [0, 1, 2].map(|a| acc[a] + p[a] * m));
+        let com = moment.map(|m| m / total);
+        let s = self.scale;
+        let about = |inertia: &mut [f32; 3], at: [f32; 3], m: f32| {
+            let r = [0, 1, 2].map(|a| (at[a] - com[a]) * s);
+            inertia[0] += m * (r[1] * r[1] + r[2] * r[2]);
+            inertia[1] += m * (r[0] * r[0] + r[2] * r[2]);
+            inertia[2] += m * (r[0] * r[0] + r[1] * r[1]);
+        };
+        let mut inertia = self.inertia;
+        about(&mut inertia, self.com, self.mass);
+        for (m, p) in &load {
+            about(&mut inertia, *p, *m);
+        }
+        Build { mass: total, com, inertia, ..self.clone() }
+    }
+}
+
 /// Where the mass of `scene`'s solid meshes (all of them, if none is solid) is, in its own frame:
 /// each closed mesh as the tetrahedra its triangles make with the origin, each face taken as its
 /// vertices' normals say it faces, each as heavy as its material. None if they enclose nothing.

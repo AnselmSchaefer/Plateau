@@ -112,7 +112,9 @@ pub(super) struct Settled {
 /// parts them, or else by complementary element-local carve masks (`support::mask_boxes`).
 enum Parting {
     Plane(ClipPlane),
-    Mask { for_rest: Vec<Edit>, for_part: Vec<Edit> },
+    /// What comes away is the cells of part `part` of `labels` (over `grid`): an anchor there goes
+    /// with it (phase O).
+    Mask { for_rest: Vec<Edit>, for_part: Vec<Edit>, grid: crate::support::Grid, labels: Vec<u32>, part: u32 },
 }
 
 /// A fall, as it is shown.
@@ -688,7 +690,7 @@ impl World {
         loose.into_iter().find_map(|l| {
             let for_rest = support::mask_boxes(&cells.grid, &labels, |x| x == l, stamp)?;
             let for_part = support::mask_boxes(&cells.grid, &labels, |x| x != l, stamp)?;
-            Some(Parting::Mask { for_rest, for_part })
+            Some(Parting::Mask { for_rest, for_part, grid: cells.grid.clone(), labels: labels.clone(), part: l })
         })
     }
 
@@ -801,6 +803,8 @@ impl World {
     fn split(&mut self, id: u32, parting: Parting, settled: &mut Settled) -> Option<(u32, u32)> {
         let _span = tracing::info_span!("split").entered();
         let original = self.find(id)?.clone();
+        // Which of the two pieces holds a point of the original (its frame): 0 the rest, 1 the part.
+        let holder: Box<dyn Fn([f32; 3]) -> usize>;
         let (rest_rel, part_rel, mut rest, mut part, masked) = match parting {
             Parting::Plane(plane) => {
                 if original.clips.len() >= MAX_CLIPS {
@@ -814,9 +818,10 @@ impl World {
                 rest.clips.push(plane.flipped());
                 let mut part = original.clone();
                 part.clips.push(plane);
+                holder = Box::new(move |a| usize::from(super::declared::by_clips(&[&[plane.flipped()], &[plane]], a) == 1));
                 (Data::Cut(plane.flipped()), Data::Cut(plane), rest, part, false)
             }
-            Parting::Mask { for_rest, for_part } => {
+            Parting::Mask { for_rest, for_part, grid, labels, part: comes_away } => {
                 if for_rest.is_empty() || for_part.is_empty() {
                     return None;
                 }
@@ -828,6 +833,7 @@ impl World {
                 let mut part = original.clone();
                 part.promoted = Some(promoted_at);
                 part.local_edits.extend(for_part);
+                holder = Box::new(move |a| usize::from(grid.part_at(&labels, a) == comes_away));
                 (Data::Split, Data::Split, rest, part, true)
             }
         };
@@ -872,7 +878,7 @@ impl World {
         for r in hung {
             self.relate(Relation { from: Node::Element(rest_id), ..r });
         }
-        self.carry_declared_through_cut(id, &declared, &[(rest_id, rest.clips.clone()), (part_id, part.clips.clone())]);
+        self.carry_declared_through_cut(id, &declared, &[rest_id, part_id], &*holder);
         // A masked split keeps the parent's mesh bounds (so `phys.rooted` may still be true): check
         // right away whether each piece's own cells still touch terrain, so detached parts fall in
         // this round.
@@ -908,6 +914,31 @@ impl World {
         settled.added.extend([rest_id, part_id]);
         settled.removed.push(id);
         Some((rest_id, part_id))
+    }
+
+    /// A promoted element about to move (a body of parts driven, phase N) takes the terrain's
+    /// carves into it along, as a fall does.
+    pub(super) fn take_carves(&mut self, id: u32) {
+        let Some(pl) = self.find(id).cloned() else { return };
+        let taken = self.with_carves_taken(&pl);
+        if taken != pl {
+            self.restore_placed(taken);
+        }
+    }
+
+    /// Which of `pts` (in the element `id`'s own frame, unscaled: its mesh's surface) its solid,
+    /// carved as it is, still has: those within `share` of its size of it. `None` if it is not one
+    /// that is carved (all are kept).
+    pub(super) fn carved_keeps(&mut self, id: u32, pts: &[[f32; 3]], share: f32) -> Option<Vec<bool>> {
+        let pl = self.find(id)?.clone();
+        if !pl.is_promoted() {
+            return None;
+        }
+        let (solid, at_home, _) = self.own_solid(&pl)?;
+        let tf = at_home.transform();
+        let span = self.physics_of(id).map_or(1.0, |p| p.world_span).max(1e-4);
+        let world: Vec<[f32; 3]> = pts.iter().map(|&p| tf.local_to_world_point(p)).collect();
+        Some(solid.distances(&world).into_iter().map(|d| d <= share * span).collect())
     }
 
     /// The element `pl` with the terrain's carves into it since it was promoted made its own (in its

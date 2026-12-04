@@ -36,7 +36,7 @@ impl World {
             return Outcome::Denied("Workshop tool (all) is only available in workshop mode — switch to Saw or Pickaxe".into());
         }
         let Some(original) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to chop (K)".into()) };
-        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id) }) {
+        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         let name = self.element_name(id);
@@ -92,7 +92,8 @@ impl World {
             self.pending.reshaped.insert(piece);
             self.pending.unsteady.insert(piece);
         }
-        self.carry_declared_through_cut(id, &declared, &[(lower_id, lower.clips.clone()), (upper_id, upper.clips.clone())]);
+        let clips = [lower.clips.clone(), upper.clips.clone()];
+        self.carry_declared_through_cut(id, &declared, &[lower_id, upper_id], &|a| super::declared::by_clips(&[&clips[0], &clips[1]], a));
         if upright {
             let flen = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt();
             let (fx, fz) = if flen > 1e-3 { (dir[0] / flen, dir[2] / flen) } else { (-math::sin(actor.body.yaw), -math::cos(actor.body.yaw)) };
@@ -112,7 +113,7 @@ impl World {
             return Outcome::Denied("already carrying something".into());
         }
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to grab (G)".into()) };
-        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id) }) {
+        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         let Some(phys) = self.carry_physics(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
@@ -241,7 +242,7 @@ impl World {
             Some(super::relations::Footing::Floating) => return Outcome::Denied(format!("{name} is afloat: paddle it")),
             Some(super::relations::Footing::Held) | None => return Outcome::Denied(format!("{name} cannot be shoved")),
         }
-        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id) }) {
+        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied(format!("{name} cannot be shoved")) };

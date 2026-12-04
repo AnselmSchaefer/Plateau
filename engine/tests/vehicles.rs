@@ -482,3 +482,172 @@ fn a_body_saved_while_it_moves_goes_on_as_it_went() {
     assert_eq!(pos(&world, car).map(f32::to_bits), pos(&again, car).map(f32::to_bits));
     assert!(!world.to_save().to_text().contains("\nbody "), "at rest, it is not saved moving");
 }
+
+/// Lets the body `id` settle where it is (no one working it), `n` drives of two ticks.
+fn settle_for(world: &mut World, body: &mut Body, id: u32, n: u32) {
+    world.wake(id);
+    for _ in 0..n {
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut *body }, Action::Drive { ticks: 2 });
+    }
+}
+
+#[test]
+fn who_sits_in_a_boat_weighs_where_they_sit() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
+    // Facing east: its bow east, its stern west.
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [POND[0], LEVEL, POND[1]], -FRAC_PI_2);
+    let empty = pitch(&world, boat);
+    // In the stern thwart, its stern goes down and its bow up.
+    sit(&mut world, &mut body, boat, 1);
+    settle_for(&mut world, &mut body, boat, 240);
+    let stern = pitch(&world, boat);
+    assert!(stern - empty > 0.02, "trimmed by the stern: its bow up {:.1}° (empty {:.1}°)", stern.to_degrees(), empty.to_degrees());
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
+    // At the oars, nearer its middle, it trims less.
+    sit(&mut world, &mut body, boat, 0);
+    settle_for(&mut world, &mut body, boat, 240);
+    let oars = pitch(&world, boat);
+    assert!((oars - empty).abs() < 0.5 * (stern - empty), "at its oars it lies nearer level: {:.1}° (in the stern {:.1}°)", oars.to_degrees(), stern.to_degrees());
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_carved_car_still_drives_taking_its_carving_along() {
+    use plateau_engine::edit::{Edit, Shape};
+    use plateau_engine::live::SculptTarget;
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [42.0, 5.0, 46.0], PERSON).unwrap();
+    // Facing east, on the lawn.
+    let car = place(&mut world, &mut body, "elements/modules/car.wasm", [36.0, 0.5, 42.0], -FRAC_PI_2);
+    let at = pos(&world, car);
+    // A ball carved into its north side, as one carves the terrain: it is promoted, carved.
+    let side = plateau_engine::body::look(&mut world.combined(), [at[0] as f64, at[1] as f64 + 0.6, at[2] as f64 - 3.0], [0.0, 0.0, 1.0], PERSON, 4.0).unwrap().unwrap()[2] as f32;
+    let edit = Edit::carve(Shape::Sphere { radius: 0.15 }, [at[0], at[1] + 0.6, side + 0.05], 0.02, None, PERSON);
+    let carved = world.apply_settled(
+        Actor { id: LOCAL_PLAYER, body: &mut body },
+        Action::Sculpt { edit, hit: [at[0], at[1] + 0.6, side], tool: plateau_engine::physics::Tool::Saw, target: SculptTarget::Terrain { aimed: Some(car) } },
+    );
+    assert!(carved.is_done(), "{carved:?}");
+    assert!(world.find(car).unwrap().is_promoted(), "carved, it is promoted");
+    assert!(world.is_vehicle(car), "and a body of parts still");
+    // Where the ball was carved, in the car's own frame.
+    let centre = [at[0], at[1] + 0.6, side + 0.05];
+    let local = world.find(car).unwrap().transform().world_to_local_point(centre);
+    let solid_at = |world: &mut World, p: [f32; 3]| {
+        let mut out = Vec::new();
+        plateau_engine::Region::sample(&mut world.combined(), &[p], PERSON, &mut out).unwrap();
+        out[0].distance
+    };
+    assert!(solid_at(&mut world, centre) > 0.0, "carved out of its side");
+    laws_hold(&mut world);
+
+    // Driven east, it goes, and its carving with it: a ball out of its side where it now is.
+    sit(&mut world, &mut body, car, 0);
+    let from = pos(&world, car);
+    drive_for(&mut world, &mut body, car, 240, |_, _| vec![1.0, 0.0], |_, _| {});
+    let to = pos(&world, car);
+    assert!(to[0] - from[0] > 4.0, "it drove east: {from:?} → {to:?}");
+    let pl = world.find(car).unwrap().clone();
+    assert!(!pl.local_edits.is_empty(), "the carve went with it, as its own");
+    let hole = pl.transform().local_to_world_point(local);
+    assert!(solid_at(&mut world, hole) > 0.0, "its side carved where it now is: {hole:?}");
+    // And none is left where it was: what the carve took out of it, it took along.
+    assert!(solid_at(&mut world, centre) > 0.0 && (hole[0] - centre[0]).abs() > 3.0);
+    assert!(above_ground(&mut world, car) < 0.12, "on its wheels: {}", above_ground(&mut world, car));
+    laws_hold(&mut world);
+}
+
+/// How far the body `id`'s lowest point of its solid is above the ground under its middle.
+fn height_over_ground(world: &mut World, id: u32) -> f32 {
+    let p = pos(world, id);
+    p[1] - world.ground_height(p[0], p[2]).unwrap()
+}
+
+#[test]
+fn a_strider_walks_on_its_legs() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+    // Facing east, on the lawn.
+    let strider = place(&mut world, &mut body, "elements/modules/strider.wasm", [36.0, 0.5, 42.0], -FRAC_PI_2);
+    assert_eq!(world.footing(strider), Some(plateau_engine::live::Footing::Body));
+    let parts = world.runtime.parts_of(strider).unwrap().clone();
+    assert_eq!(parts.parts.iter().filter(|p| p.kind == PartKind::Leg).count(), 4, "four legs");
+    // Not worked, it stands where it is.
+    let at = pos(&world, strider);
+    for _ in 0..30 {
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 2 });
+    }
+    assert!((pos(&world, strider)[0] - at[0]).abs() < 1e-3, "standing, it does not creep");
+    assert!(height_over_ground(&mut world, strider).abs() < 0.15, "on its feet: {}", height_over_ground(&mut world, strider));
+    sit(&mut world, &mut body, strider, 0);
+    let from = pos(&world, strider);
+    let steps = drive_for(&mut world, &mut body, strider, 300, |_, _| vec![1.0, 0.0], |_, _| {});
+    let to = pos(&world, strider);
+    assert!(to[0] - from[0] > 2.0, "it walked east: {from:?} → {to:?}");
+    assert!(steps.driven.iter().map(|d| d.parts).sum::<f32>() > 100.0, "its legs did the work");
+    assert!(height_over_ground(&mut world, strider).abs() < 0.2, "on its feet still: {}", height_over_ground(&mut world, strider));
+    // Turned left (its right legs driven harder), it turns left: north, from facing east.
+    let yaw0 = world.find(strider).unwrap().transform().local_to_world_dir([0.0, 0.0, -1.0]);
+    drive_for(&mut world, &mut body, strider, 320, |_, _| vec![0.3, 1.0], |_, _| {});
+    let yaw1 = world.find(strider).unwrap().transform().local_to_world_dir([0.0, 0.0, -1.0]);
+    let turned = (yaw0[0] * yaw1[2] - yaw0[2] * yaw1[0]).asin();
+    assert!(turned < -0.3, "turned left: {yaw0:?} → {yaw1:?}");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_quadcopter_rises_on_its_rotors_and_not_where_nothing_lifts() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+    let copter = place(&mut world, &mut body, "elements/modules/copter.wasm", [36.0, 0.5, 40.0], 0.0);
+    assert_eq!(world.runtime.parts_of(copter).unwrap().parts.iter().filter(|p| p.kind == PartKind::Rotor).count(), 4);
+    let ground = height_over_ground(&mut world, copter);
+    sit(&mut world, &mut body, copter, 0);
+    // Full lift: up off the lawn, and level as it goes.
+    let mut tilt = 0.0f32;
+    drive_for(&mut world, &mut body, copter, 240, |_, _| vec![1.0, 0.0, 0.0], |w, _| {
+        let up = w.find(copter).unwrap().transform().local_to_world_dir([0.0, 1.0, 0.0]);
+        tilt = tilt.max(up[1].clamp(-1.0, 1.0).acos());
+    });
+    let high = height_over_ground(&mut world, copter);
+    assert!(high - ground > 3.0, "it rose on its rotors: {ground} → {high} m");
+    assert!(tilt < 0.3, "level as it rose: tilted {tilt} rad at most");
+    // Let go, its rotors stop: it comes down, and rests on its skids.
+    drive_for(&mut world, &mut body, copter, 360, |_, _| vec![0.0, 0.0, 0.0], |_, _| {});
+    let down = height_over_ground(&mut world, copter);
+    assert!((down - ground).abs() < 0.3, "back on the lawn: {down} m (it stood at {ground})");
+    laws_hold(&mut world);
+    // Where the rule book lets nothing lift, its rotors lift nothing.
+    world.rules.strengths = Strengths { lift: 0.0, ..world.rules.strengths };
+    drive_for(&mut world, &mut body, copter, 120, |_, _| vec![1.0, 0.0, 0.0], |_, _| {});
+    assert!((height_over_ground(&mut world, copter) - ground).abs() < 0.3, "no lift, no rising: {}", height_over_ground(&mut world, copter));
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_jet_kart_is_pushed_by_its_jet_and_its_free_wheels_only_roll() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+    // Facing east, on the lawn.
+    let kart = place(&mut world, &mut body, "elements/modules/jetkart.wasm", [36.0, 0.5, 42.0], -FRAC_PI_2);
+    let parts = world.runtime.parts_of(kart).unwrap().clone();
+    assert!(parts.parts.iter().any(|p| p.kind == PartKind::Jet));
+    assert!(parts.parts.iter().filter(|p| p.kind == PartKind::Wheel).all(|p| p.power == 0.0), "its wheels are driven by nothing");
+    sit(&mut world, &mut body, kart, 0);
+    let from = pos(&world, kart);
+    let mut fastest = 0.0f32;
+    let steps = drive_for(&mut world, &mut body, kart, 240, |_, _| vec![1.0, 0.0], |w, _| fastest = fastest.max(speed(w, kart)));
+    let to = pos(&world, kart);
+    assert!(to[0] - from[0] > 4.0, "its jet pushed it east: {from:?} → {to:?}");
+    assert!(fastest > 1.5, "{fastest} m/s");
+    assert!(steps.driven.iter().map(|d| d.parts).sum::<f32>() > 200.0, "its jet did the work");
+    assert!(above_ground(&mut world, kart) < 0.1, "on its wheels: {}", above_ground(&mut world, kart));
+    // Braked, it stops.
+    for _ in 0..240 {
+        work_holding(&mut world, &mut body, kart, &[0.0, 0.0], 1);
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 1 });
+    }
+    assert!(speed(&world, kart) < 0.1, "braked to a stop: {} m/s", speed(&world, kart));
+    laws_hold(&mut world);
+}

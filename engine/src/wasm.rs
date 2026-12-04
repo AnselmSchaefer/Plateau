@@ -1,8 +1,9 @@
 //! An area's module in wasmtime, with the limits the engine keeps (POC_PLAN.md, "Running areas"):
 //! fuel for each batch, a memory limit, no SIMD and no threads, NaNs left as the machine makes them
 //! (the law `laws::nans_unseen` stands in for making them one). The engine writes the points and
-//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.6.0`'s
-//! types (`0.5.0`'s are the same, without `declares` and `relations`; `0.4.0`'s without `parts`,
+//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.7.0`'s
+//! types (`0.6.0`'s are the same, without a kind's `length` and the `relate` and `unrelate`
+//! commands; `0.5.0`'s without `declares` and `relations` too; `0.4.0`'s without `parts`,
 //! `drive` and `cloud` too; `0.3.0`'s without
 //! `affordances`, `control`, `propel` and `jolt` too; `0.2.0`'s without `scatter`; `0.1.0`'s without
 //! `params`), checking every pointer, length and number the area gives back.
@@ -10,7 +11,7 @@
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, MOST_MEMORY};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
 use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
@@ -104,13 +105,17 @@ impl Compiled {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST] {
+        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST] {
             linker.func_wrap(host, "params", give_params)?;
         }
-        linker.func_wrap(HOST, "relations", give_relations)?;
+        for host in [HOST_0_6, HOST] {
+            linker.func_wrap(host, "relations", give_relations)?;
+        }
+        // Built for an interface before 0.7.0 (it asks an older host): its kinds have no length.
+        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST);
         let instance = linker.instantiate(&mut store, &self.module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
@@ -161,6 +166,7 @@ impl Compiled {
             control,
             parts,
             declares,
+            before_0_7,
             store,
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
@@ -282,6 +288,8 @@ pub struct Wasm {
     control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     declares: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
+    /// Built for an interface before `0.7.0`: what its kinds' byte for `length` holds is padding.
+    before_0_7: bool,
     fuel_per_sample: Option<u64>,
 }
 
@@ -324,7 +332,8 @@ impl Wasm {
         let mut out: Vec<Declaration> = Vec::with_capacity(n);
         for k in 0..n as u32 {
             // `relation-kind`: its name (8 bytes), its ends (1 each), its cardinality, three
-            // flags, how it is cut, two more flags (1 each), then how many numbers (4, at 20).
+            // flags, how it is cut, three more flags (1 each; the last, `length`, since 0.7.0, in
+            // what was padding), then how many numbers (4, at 20).
             let b = p + 24 * k;
             let bare = d.name(b)?;
             let raw = d.slice(b + 8, 1, 12)?;
@@ -355,6 +364,7 @@ impl Wasm {
                 on_cut,
                 on_remove: lasting(flag(7)?),
                 on_move: lasting(flag(8)?),
+                length: if self.before_0_7 { false } else { flag(9)? },
                 values: values as u8,
             };
             decl.check()?;
@@ -921,6 +931,27 @@ fn read_commands(d: Bytes<'_>, ret: u32) -> Result<Vec<Command>> {
                     return Err(format_err!("drive had a non-finite value"));
                 }
                 Command::Drive(asked.clamped())
+            }
+            // `tie`: its kind's name (8 bytes), whether it goes out (1, at 8), the other end's name
+            // (8, at 12), its numbers (a list: 8, at 20); after the tag, at 4.
+            9 | 10 => {
+                let kind = d.name(base + 4)?;
+                let outgoing = match b[12] {
+                    0 => false,
+                    1 => true,
+                    n => return Err(format_err!("a tie's outgoing was {n}")),
+                };
+                let other = d.name(base + 16)?;
+                let (vp, vn) = (d.u32(base + 24)?, d.u32(base + 28)? as usize);
+                if kind.len() > crate::graph::LONGEST_KIND || other.len() > crate::graph::LONGEST_KIND || vn > crate::graph::MOST_VALUES {
+                    return Err(format_err!("a tie's kind, other end or numbers were too long"));
+                }
+                let values: Vec<f32> = d.slice(vp, vn, 4)?.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
+                if !values.iter().all(|v| v.is_finite()) {
+                    return Err(format_err!("a tie had a non-finite number"));
+                }
+                let tie = crate::Tie { kind, outgoing, other, values };
+                if b[0] == 9 { Command::Relate(tie) } else { Command::Unrelate(tie) }
             }
             tag => return Err(format_err!("unknown command tag {tag}")),
         };

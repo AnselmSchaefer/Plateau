@@ -111,6 +111,16 @@ impl Grid {
         [0, 1, 2].map(|a| self.lo[a] + (c[a] as f32 + 0.5) * self.cell)
     }
 
+    /// The part (`labels`, from `parts`) of the solid cell nearest `p` (in the element's frame): the
+    /// part a point on or in it belongs to. 0 if no cell is solid.
+    pub fn part_at(&self, labels: &[u32], p: [f32; 3]) -> u32 {
+        let d2 = |i: usize| {
+            let c = self.centre(i);
+            (0..3).map(|a| (c[a] - p[a]) * (c[a] - p[a])).sum::<f32>()
+        };
+        (0..labels.len().min(self.len())).filter(|&i| labels[i] != 0).min_by(|&a, &b| d2(a).total_cmp(&d2(b)).then(a.cmp(&b))).map_or(0, |i| labels[i])
+    }
+
     /// The solid cells joined face to face: each cell's part (0 for empty, else from 1), and how
     /// many parts. Parts are numbered in the order their first cell comes.
     pub fn parts(&self) -> (Vec<u32>, u32) {

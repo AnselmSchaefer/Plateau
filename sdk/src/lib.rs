@@ -43,7 +43,7 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
     Affordances, Answer, Borders, Cardinality, Command, Control, Description, Edge, ElementBounds, Inputs, Instance, Light, Material, MeshData, OnCut, Part, PartInput,
-    PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Vertex,
+    PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex,
 };
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
@@ -102,8 +102,8 @@ pub trait Area: 'static {
     fn parts(&self) -> Vec<Part> {
         Vec::new()
     }
-    /// The kinds of relation it declares (`RelationKind`; `plateau:region@0.6.0`, WORLD_PLAN.md
-    /// phase O). Asked once. An area's are not used.
+    /// The kinds of relation it declares (`RelationKind`; `plateau:region@0.6.0`, a `length` since
+    /// `0.7.0`; WORLD_PLAN.md phase O). Asked once. An area's are not used.
     fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
     }
@@ -230,6 +230,7 @@ impl RelationKind {
             on_cut: OnCut::Ends,
             stays_removed: false,
             stays_moved: false,
+            length: false,
             values: 0,
         }
     }
@@ -270,6 +271,24 @@ impl RelationKind {
     pub fn values(self, n: u32) -> RelationKind {
         RelationKind { values: n, ..self }
     }
+
+    /// Its first number is the tie's length (metres): what moves with its `to` goes only once
+    /// farther than that, drawn back to it, and may follow a character. Carries at least one number.
+    pub fn length(self) -> RelationKind {
+        RelationKind { length: true, values: self.values.max(1), ..self }
+    }
+}
+
+/// Asks the world to relate this element, as `from`, to `other` (as `Relation::other` names it,
+/// or `@`: the player whose `interact` or `tick` this is) by its own module's kind `kind` (bare),
+/// with `values` (`plateau:region@0.7.0`). Asked in `tick` or `interact`.
+pub fn relate(kind: &str, other: &str, values: &[f32]) -> Command {
+    Command::Relate(Tie { kind: kind.to_string(), outgoing: true, other: other.to_string(), values: values.to_vec() })
+}
+
+/// Asks the world to end the relation `kind` from this element to `other` (`relate`).
+pub fn unrelate(kind: &str, other: &str) -> Command {
+    Command::Unrelate(Tie { kind: kind.to_string(), outgoing: true, other: other.to_string(), values: Vec::new() })
 }
 
 impl Relation {
@@ -445,7 +464,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.6.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.7.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {

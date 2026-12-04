@@ -1660,11 +1660,10 @@ joined into this one (the judgements at the end of this list).*
   without a torque written for it). Its interface took a record for each kind of part; this one
   keeps one record read as its kind says, written through the SDK's builders (`Part::wheel(…)`),
   which give an author the same typed shape.
-- Not done: legs, rotors and jets work in the engine (and its unit tests) but no element is made of
-  them yet; the handcart still `propel`s (its pusher's legs as its part would come next); a
-  carved (promoted) body of parts no longer moves (it is in the terrain's SDF); momentum is not saved
-  (a body saved is at rest); the strengths are the world's, not a tile's; a body of parts meets a
-  player in its way, it does not push them; who sits in it adds weight at its middle, not their seat.
+- Not done at first (all finished 2026-12-04, below "N and O, finished"): legs, rotors and jets
+  made no element; the handcart `propel`led; a carved (promoted) body of parts no longer moved; a
+  body of parts met a player in its way and did not push them; who sat in it weighed at its middle,
+  not their seat. Momentum saved and strengths per tile came with the joining, above.
 
 ### O. Relations players define (one week)
 
@@ -1763,11 +1762,82 @@ by hand).*
   session with tying, rowing, powering, cutting and undoing replays bit for bit. Modules declaring
   `rests_on`, `owned_by`, another's kind, or a kind with no ends are refused; a save's rule book
   declaring `rests_on` is refused.
-- Not done: the rule book asking declared relations in its rules; an element writing relations
-  itself (it reads them; who ties what is the player's); a tie's length (a tether is rigid: what
-  moves with keeps its place to what it moves with); `moves_with` toward a character; anchors in
-  the falls' masked split (no plane: the pieces' clips cannot tell them apart, and the first keeps
+- Not done at first (all finished 2026-12-04, below): the rule book asking declared relations in
+  its rules; an element writing relations itself; a tie's length (a tether was rigid);
+  `moves_with` toward a character; anchors in the falls' masked split (the first piece kept them).
+
+### N and O, finished (2026-12-04)
+
+*Done 2026-12-04 (headless tests; the sled, strider, quadcopter and jet kart not yet played by
+hand).*
+
+- **`plateau:region@0.7.0`**: a `relation-kind` gains `length` (its first number is how long the
+  tie is; it fits the record's old padding, so the record stays 24 bytes), and two commands,
+  `relate(tie)` and `unrelate(tie)` (`tie`: a kind, whether the element is its `from`, the other end
+  as a save names it or `@` for whoever asked, numbers). Modules of `0.6.0` and `0.5.0` load as
+  they did (no lengths, no ties written). The SDK's `RelationKind::length()`, `relate(…)`,
+  `unrelate(…)`.
+- **An element writes relations itself** (`DeclaredState::ask_ties`): only of its own module's
+  kinds (a bare name is its own; another module's is refused), asked in `tick` or `interact`
+  (*judgement*: not in `control`, whose commands steer a body; a seat's control that ties would
+  come with a reason to), each made an `Action::Relate`/`Unrelate` of the player who asked (`@`
+  is them; in `tick`, the player whose step it is), so the rule book and the caps check it as theirs and it
+  is logged, undone and replayed with the rest. A refusal is said once.
+- **The rule book asks declared relations** (`rules::Given`, `RuleBook::grants`): `grant <kind>`
+  in a save's rule book lets whoever an element is tied to by that kind (element to character,
+  either way) remove, cut, carry, sculpt or tie it as its owner may (`world/lent_to`: a thing
+  lent).
+  The kind must be declared and join an element and a character, else the save is refused.
+  *Judgement*: a grant names a kind rather than a rule written about relations; the rule book
+  stays a list of who may do what, and what a relation means is still its properties.
+- **A tie's length** (`Declaration::length`; only with `moves_with`, at least one number; saved as
+  `length`; a negative length refused): slack, the `from` stays where it is; taut, it is drawn
+  after its `to` by as much as the tie is too long, over the ground (or along the water), through
+  the one move's slide and its laws. Of two ties to the same thing, a rigid one wins, then the
+  shortest.
+- **`moves_with` toward a character**: allowed for a lengthed kind only (a rigid tie to a
+  character would be carrying, which is the hand's). When a player moves (`tick` with them in
+  it), each tie to them that is taut becomes `Action::Draw` (*judgement*: an action rather than a
+  rider of the player's move, so the draw is checked, swept and logged as a move of the element
+  is, and a log line says it; logged only when it moved something).
+- **Anchors in a masked split** (`falls`, `Parting::Mask`): each piece's anchors are found by the
+  piece's label of the nearest solid cell (`support::Grid::part_at`), as a plane split finds them
+  by clips (`carry_declared_through_cut` takes a `holder`).
+- **Legs, rotors and jets made into elements**: the strider (four legs, a motor, saddle and reins),
+  the quadcopter (four rotors and a stick; *judgement*: its levelling is in its control, from the
+  rider's eye over their feet, as a pilot's hand is, not a torque the engine writes for anything
+  with rotors), the jet kart (a jet pushing three free, braked wheels; the front one steers).
+- **The handcart of parts**: two wheels worked by hand (`by_hand`, braked when parked, so it does
+  not roll away while settling) and a caster wheel that steers (*judgement*: a caster for its leg,
+  so it rolls on its three wheels rather than dragging). Whoever works it standing walks with it:
+  it is driven no faster than their walking pace (`Ctx::pace`: a part worked by hand pushes less as
+  the cart nears it), and they are carried along with it.
+- **A carved body of parts moves** (`step_vehicle` on a promoted element): its carving is taken
+  along (`falls::take_carves`), its touching points only where it is still solid
+  (`falls::carved_keeps`). Its mass is still its parts' (the volume carved away is not taken from
   it).
+- **It pushes a player in its way** (`push_body_aside`): a player its sweep meets is pushed aside
+  horizontally by as far as it went and how deep it met them, while they fit there and are clear;
+  where they cannot go, it stops and stays as it was (`moves_keep_clear` and `body_clear` hold).
+- **Who sits weighs at their seat** (`vehicle::Build::loaded`): each rider's and a standing
+  worker's mass is added where they are, moving the centre of mass and the inertia (parallel
+  axes), so a boat sat in at its stern sits lower there.
+- `engine/tests/relations.rs`: a sled's lead taken by `F` (the sled's own `relate`), slack it
+  stays, taut it is drawn after its holder (never much farther than its lead) resting on the lawn,
+  let go it stays; undone, held again; logged and replayed bit for bit. A visitor may not take the
+  lead of a sled that is not theirs; `grant world/lent_to` and the sled lent to them, they may (a
+  third player still may not); the grant round-trips in the save; grants of a kind no one declared,
+  or one joining no character, refused. A 3 m lead to a boat draws only once taut, a -1 length
+  refused. `engine/tests/seats.rs`: the handcart rolls its wheels about as far as it goes, no faster
+  than its pusher walks, and pulls back; it pushes a player in its way, never into anything, and
+  stops at them once a pillar leaves them no room. `engine/tests/vehicles.rs`: weight at the stern lowers the stern; a carved car
+  drives on with its carving; the strider walks and turns; the quadcopter rises on its rotors and
+  not where lift is nought; the jet kart is pushed by its jet and its wheels only roll.
+- Not done: a carved body's mass less what was carved; ties asked in `control`; a thin part's few
+  touching points can let it sink into the ground on a hard landing (the quadcopter's skids are
+  broad for that); the four new elements played by hand; no test of its own for anchors in a
+  masked split or for an element asking another module's kind (both refused or kept by code read,
+  not by a scene).
 
 ## Measures
 

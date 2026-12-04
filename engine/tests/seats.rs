@@ -199,21 +199,34 @@ fn a_handcart_is_pushed_by_its_handle() {
         plateau_engine::compose::quat_mul(plateau_engine::compose::quat_conj(r), w)
     };
     let apart = |a: [f32; 4], b: [f32; 4]| 2.0 * (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs().min(1.0).acos();
-    let mut turned = 0;
+    // Made of parts (phase N): two wheels its pusher works with their own strength, and a caster.
+    assert!(world.is_vehicle(cart), "a body of parts");
+    let mut rolled = 0.0f32;
+    let mut fastest = 0.0f32;
     for _ in 0..45 {
         let before = wheel(&world);
         // The world's clock runs on, as the window runs it each frame.
         world.tick(1.0 / 30.0, Actor { id: LOCAL_PLAYER, body: &mut body }, &plateau_engine::PlayerState::default(), 0, 0);
         let o = work(&mut world, LOCAL_PLAYER, &mut body, cart, [1.0, 0.0]);
         assert!(o.is_done(), "{o:?}");
-        if apart(before, wheel(&world)) > 0.1 {
-            turned += 1;
-        }
+        rolled += apart(before, wheel(&world));
+        fastest = fastest.max(world.vehicle(cart).map_or(0.0, |v| (v.v[0] * v.v[0] + v.v[2] * v.v[2]).sqrt()));
     }
-    assert!(turned >= 40, "its wheels turned in only {turned} of 45 steps pushed");
     let to = world.find(cart).unwrap().pos;
     assert!(from[2] - to[2] > 0.8, "pushed north: {from:?} → {to:?}");
     assert!(feet_from[2] - body.feet[2] > 0.8, "whoever pushes goes with it: {feet_from:?} → {:?}", body.feet);
+    // Its wheels roll as far as it goes; it goes no faster than its pusher walks.
+    let went = from[2] - to[2];
+    assert!((rolled * 0.3 - went).abs() < 0.25 * went, "its wheels rolled {:.2} m as it went {went:.2} m", rolled * 0.3);
+    assert!(fastest <= 1.05 * body.walk_speed(), "no faster than its pusher walks: {fastest} m/s");
+    // Pulled back, it slows, stops, and comes back.
+    let mut north = world.find(cart).unwrap().pos[2];
+    for _ in 0..75 {
+        world.tick(1.0 / 30.0, Actor { id: LOCAL_PLAYER, body: &mut body }, &plateau_engine::PlayerState::default(), 0, 0);
+        assert!(work(&mut world, LOCAL_PLAYER, &mut body, cart, [-1.0, 0.0]).is_done());
+        north = north.min(world.find(cart).unwrap().pos[2]);
+    }
+    assert!(world.find(cart).unwrap().pos[2] > north + 0.2, "pulled back south: from {north} to {:?}", world.find(cart).unwrap().pos);
     let (into, of) = world.depth_in_solids(plateau_engine::live::Mover::Element(cart)).unwrap();
     assert!(into < 0.05, "{into} into {of:?}");
     assert!(laws::body_clear(&mut world.combined(), &body).unwrap().is_ok());
@@ -302,4 +315,48 @@ fn sitting_rowing_and_pushing_replay_bit_for_bit() {
     let rec = Relation::seated_in(LOCAL_PLAYER, boat, 1).to_record();
     assert_eq!(Relation::parse_record(&rec, 1).unwrap(), Relation::seated_in(LOCAL_PLAYER, boat, 1));
     assert_eq!(Relation::parse_record(&Relation::works("a", cart, 0).to_record(), 1).unwrap().to, Node::Element(cart));
+}
+
+#[test]
+fn a_handcart_pushes_whoever_stands_in_its_way_while_they_have_room() {
+    let mut world = open(garden());
+    let mut bob = Body::standing(&mut world.combined(), [32.0, 5.0, 46.0], PERSON).unwrap();
+    // Facing north (its front at -z), on the lawn; bob at its handle.
+    let cart = place(&mut world, &mut bob, "elements/modules/cart.wasm", [32.0, 0.0, 42.0], 0.0);
+    let handle = world.control_place(cart, 0).unwrap();
+    bob.feet = Body::standing(&mut world.combined(), [handle.at[0] as f64, 5.0, handle.at[2] as f64 + 0.35], PERSON).unwrap().feet;
+    // Another in its way, a little ahead of its front; a stone pillar some way behind them.
+    let mut me = Body::standing(&mut world.combined(), [32.0, 5.0, 40.9], PERSON).unwrap();
+    let pillar = place(&mut world, &mut bob, "elements/modules/pillar.wasm", [32.0, 0.0, 38.6], 0.0);
+    let pillar_at = world.find(pillar).unwrap().pos;
+    let me_from = me.feet;
+    let mut pushed = false;
+    let mut blocked = 0;
+    for _ in 0..120 {
+        assert!(work(&mut world, "bob", &mut bob, cart, [1.0, 0.0]).is_done());
+        let before = world.find(cart).unwrap().pos;
+        if let Outcome::Done(s) = world.apply(Actor { id: LOCAL_PLAYER, body: &mut me }, Action::Drive { ticks: 2 }) {
+            pushed |= s.moved.iter().any(|m| m.pushed.contains(&Node::Player(LOCAL_PLAYER.into())));
+            if let Err(e) = laws::moves_keep_clear(&mut world, &s.moved) {
+                panic!("{e}");
+            }
+        }
+        let after = world.find(cart).unwrap().pos;
+        if (after[2] - before[2]).abs() < 1e-3 {
+            blocked += 1;
+        }
+        // Bob walks with it (his own window would move him: the world keeps the actor's body).
+        bob.feet[0] += (after[0] - before[0]) as f64;
+        bob.feet[2] += (after[2] - before[2]) as f64;
+        // Whoever is in its way is never in it.
+        assert!(laws::body_clear(&mut world.combined(), &me).unwrap().is_ok(), "pushed into something at {:?}", me.feet);
+    }
+    assert!(pushed, "the cart pushed them along");
+    assert!(me_from[2] - me.feet[2] > 0.5, "pushed north: {me_from:?} → {:?}", me.feet);
+    // Up against the pillar they have no room, and the cart stops at them.
+    assert!(blocked > 10, "stopped once they had no room: {blocked} drives without moving");
+    assert!(me.feet[2] as f32 > pillar_at[2], "they were not pushed through the pillar: {:?}", me.feet);
+    let (into, of) = world.depth_in_solids(plateau_engine::live::Mover::Element(cart)).unwrap();
+    assert!(into < 0.05, "{into} into {of:?}");
+    laws_hold(&mut world);
 }

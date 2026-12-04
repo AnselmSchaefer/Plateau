@@ -25,6 +25,7 @@ const ROPE: &str = "elements/modules/rope.wasm";
 const CRANK: &str = "elements/modules/crank.wasm";
 const LANTERN: &str = "elements/modules/lantern.wasm";
 const BOAT: &str = "elements/modules/boat.wasm";
+const SLED: &str = "elements/modules/sled.wasm";
 /// The crank's socket, in its own frame (`elements/crank/element.rs`), and where its wire is fixed
 /// low on the lantern's post.
 const SOCKET: [f32; 3] = [0.0, 0.3, 0.09];
@@ -304,6 +305,7 @@ fn a_module_declaring_an_engine_kind_is_refused() {
         on_cut: OnCut::Each,
         on_remove: Lasting::Stays,
         on_move: Lasting::Stays,
+        length: false,
         values: 2,
     };
     world.declare_world_kind(fence, "fenced_with").unwrap();
@@ -328,6 +330,7 @@ fn an_acyclic_kind_leads_nowhere_back_and_each_piece_of_a_cut_keeps_its_relation
         on_cut: OnCut::Each,
         on_remove: Lasting::Stays,
         on_move: Lasting::Stays,
+        length: false,
         values: 1,
     };
     world.declare_world_kind(fence, "guards").unwrap();
@@ -354,6 +357,207 @@ fn an_acyclic_kind_leads_nowhere_back_and_each_piece_of_a_cut_keeps_its_relation
     let c = place(&mut again, &mut body, CRANK, [30.0, 0.0, 42.0], 0.0);
     assert!(c > upper, "#{c}");
     assert!(Relation::parse_record(&format!("rel world/guards {a} {b} values 2.5"), 1).is_ok());
+}
+
+/// Where the element `id` is.
+fn pos(world: &World, id: u32) -> [f32; 3] {
+    world.find(id).unwrap().pos
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum::<f32>().sqrt()
+}
+
+/// The player as the scripts see them, standing as `body` does.
+fn standing(body: &Body) -> PlayerState {
+    let feet = body.feet.map(|c| c as f32);
+    PlayerState { feet, eye: [feet[0], feet[1] + 0.9 * PERSON, feet[2]], size: PERSON, grounded: true, ..PlayerState::default() }
+}
+
+/// `F` pressed on the element `id` by `who`: what it said.
+fn press(world: &mut World, who: &str, body: &mut Body, id: u32) -> Vec<String> {
+    let ps = standing(body);
+    world.interact(Actor { id: who, body }, &ps, id, 0).into_iter().filter_map(|a| a.said).collect()
+}
+
+/// `who` walks to `(x, z)` on the ground in steps of `step` metres, the world's clock ticking a
+/// thirtieth of a second a step: the farthest the element `id` was from their hand on the way.
+fn walk(world: &mut World, who: &str, body: &mut Body, to: [f32; 2], step: f32, id: u32) -> f32 {
+    let mut farthest = 0.0f32;
+    loop {
+        let (dx, dz) = (to[0] - body.feet[0] as f32, to[1] - body.feet[2] as f32);
+        let left = (dx * dx + dz * dz).sqrt();
+        let k = if left <= step { 1.0 } else { step / left };
+        let (x, z) = (body.feet[0] as f32 + dx * k, body.feet[2] as f32 + dz * k);
+        let y = world.ground_height(x, z).unwrap();
+        body.feet = [x as f64, y as f64, z as f64];
+        let ps = standing(body);
+        world.tick(1.0 / 30.0, Actor { id: who, body }, &ps, 0, 0);
+        let hand = [x, y + 0.5 * PERSON, z];
+        farthest = farthest.max(dist(hand, pos(world, id)));
+        if left <= step {
+            return farthest;
+        }
+    }
+}
+
+#[test]
+fn a_sled_takes_its_lead_itself_and_is_drawn_after_whoever_holds_it() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sled-replay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("session.jsonl");
+    let _ = std::fs::remove_file(&log_path);
+    let mut world = open(garden());
+    let start = world.to_save();
+    world.set_log(Some(ActionLog::create(&log_path).unwrap()));
+    let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+    let sled = place(&mut world, &mut body, SLED, [36.0, 0.5, 44.8], 0.0);
+    assert_eq!(world.footing(sled), Some(Footing::Loose), "it lies loose on the lawn");
+    let lead = *world.graph.declaration(Kind::from_name("sled/lead").unwrap()).expect("the sled declares sled/lead");
+    assert!(lead.moves_with && lead.length && lead.values == 1, "{lead:?}");
+
+    // `F` on it: the sled asks for its own lead to be taken by whoever pressed it, as theirs.
+    let said = press(&mut world, LOCAL_PLAYER, &mut body, sled);
+    assert!(said.iter().any(|s| s.contains("take its lead")), "{said:?}");
+    let me = Node::Player(LOCAL_PLAYER.into());
+    assert_eq!(of_kind(&world, "sled/lead"), vec![(Node::Element(sled), me.clone())]);
+    let rel = world.graph.relations().find(|r| r.kind.name() == "sled/lead").unwrap();
+    assert_eq!(rel.data.declared().values(), &[1.6], "its lead is 1.6 m long");
+    laws_hold(&mut world);
+
+    // Within its lead's length it stays where it is: slack.
+    let at = pos(&world, sled);
+    walk(&mut world, LOCAL_PLAYER, &mut body, [36.4, 46.0], 0.08, sled);
+    assert_eq!(pos(&world, sled), at, "slack, it is not drawn");
+
+    // Walked six metres east, it is drawn after them over the lawn, its lead never much longer
+    // than it is, and it rests on the ground where it is.
+    let farthest = walk(&mut world, LOCAL_PLAYER, &mut body, [42.4, 46.0], 0.08, sled);
+    let now = pos(&world, sled);
+    assert!(now[0] - at[0] > 4.5, "drawn east: {at:?} → {now:?}");
+    assert!(farthest < 1.6 + 0.15, "the lead held it within its length: {farthest} m at most");
+    assert_eq!(world.footing(sled), Some(Footing::Loose));
+    assert!(!world.graph.supports_of(sled).is_empty(), "it rests on the ground");
+    assert!((now[1] - world.ground_height(now[0], now[2]).unwrap()).abs() < 0.12, "on the lawn, not lifted: {now:?}");
+    laws_hold(&mut world);
+
+    // Pressed again, it lets go of its lead; walked on, it stays where it was left.
+    press(&mut world, LOCAL_PLAYER, &mut body, sled);
+    assert!(of_kind(&world, "sled/lead").is_empty());
+    let left = pos(&world, sled);
+    walk(&mut world, LOCAL_PLAYER, &mut body, [44.0, 44.0], 0.08, sled);
+    assert_eq!(pos(&world, sled), left, "let go, it is drawn no more");
+    // Undone, its lead is held again.
+    assert!(act(&mut world, &mut body, Action::Undo).is_done());
+    assert_eq!(of_kind(&world, "sled/lead"), vec![(Node::Element(sled), me)]);
+    laws_hold(&mut world);
+
+    // Replayed from where it began, the same world, bit for bit: what the sled asked and how it
+    // was drawn are in the log.
+    world.set_log(None);
+    let mut expected = world.to_save();
+    expected.seal(&repo()).unwrap();
+    let lines = ActionLog::read(&log_path).unwrap();
+    assert!(lines.iter().any(|l| l.action.name() == "draw") && lines.iter().any(|l| l.action.name() == "relate"));
+    let mut replayed = open(start);
+    replay(&mut replayed, &lines).expect("every logged outcome comes out the same");
+    let mut actual = replayed.to_save();
+    actual.seal(&repo()).unwrap();
+    assert_eq!(actual.to_text(), expected.to_text(), "the same world, bit for bit");
+}
+
+#[test]
+fn an_element_writes_only_its_own_kinds_and_as_the_rule_book_lets_whoever_asked() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+    let alice = "alice";
+    let sled = match world.apply_settled(Actor { id: alice, body: &mut body }, Action::Place { module: SLED.into(), pos: [36.0, 0.5, 44.8], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() }) {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("{other:?}"),
+    };
+    // The garden is alice's: a visitor may move only what they own.
+    let mut area = plateau_engine::AreaPolicy::owned([0, 0], alice);
+    area.visitor_policy = plateau_engine::RolePolicy { cut_carry: plateau_engine::CutCarryPolicy::OwnOnly, ..plateau_engine::RolePolicy::full() };
+    world.rules.set_area(area);
+    let said = press(&mut world, "bob", &mut body, sled);
+    assert!(said.iter().any(|s| s.contains("only modify objects you own")), "bob may not lead alice's sled: {said:?}");
+    assert!(of_kind(&world, "sled/lead").is_empty());
+
+    // The rule book asks a declared relation as it asks `owned_by`: lent to bob, he may.
+    let lent = Declaration {
+        name: KindName::new("world/x").unwrap(),
+        from: plateau_engine::graph::Ends::ELEMENT,
+        to: plateau_engine::graph::Ends::CHARACTER,
+        cardinality: Cardinality::Many,
+        holds_up: false,
+        moves_with: false,
+        acyclic: false,
+        on_cut: OnCut::Each,
+        on_remove: Lasting::Ends,
+        on_move: Lasting::Stays,
+        length: false,
+        values: 0,
+    };
+    world.declare_world_kind(lent, "lent_to").unwrap();
+    assert!(world.grant("world/nothing").is_err(), "a kind no one declared is granted nothing");
+    let rope = place(&mut world, &mut body, ROPE, [33.0, 0.5, 44.0], 0.0);
+    assert!(world.grant("rope/tether").is_err(), "a kind joining no character grants nothing: #{rope}");
+    world.grant("world/lent_to").unwrap();
+    let lend = Action::Relate { kind: "world/lent_to".into(), from: Node::Element(sled), to: Node::Player("bob".into()), values: Vec::new(), from_at: None, to_at: None };
+    assert!(world.apply_settled(Actor { id: alice, body: &mut body }, lend).is_done());
+    let said = press(&mut world, "bob", &mut body, sled);
+    assert!(said.iter().any(|s| s.contains("take its lead")), "{said:?}");
+    assert_eq!(of_kind(&world, "sled/lead"), vec![(Node::Element(sled), Node::Player("bob".into()))]);
+    // Not a kind the sled's module does not declare: a crank asking for the sled's lead would be
+    // refused (`ask_ties`), as would carol, to whom nothing is lent.
+    let lead = Action::Relate { kind: "sled/lead".into(), from: Node::Element(sled), to: Node::Player("carol".into()), values: vec![1.6], from_at: None, to_at: None };
+    assert!(denied(world.apply_settled(Actor { id: "carol", body: &mut body }, lead)).contains("own"));
+    laws_hold(&mut world);
+
+    // Saved with its grant, read back the same.
+    let text = world.to_save().to_text();
+    assert!(text.contains("grant world/lent_to\n"), "{text}");
+    let again = WorldSave::from_text(&text).unwrap();
+    assert!(again.rules.grants.contains("world/lent_to"));
+    assert_eq!(again.to_text(), text);
+    // A grant of a kind the save does not declare is refused.
+    assert!(WorldSave::from_text(&text.replace("grant world/lent_to", "grant world/borrowed")).is_err());
+}
+
+#[test]
+fn a_tie_of_some_length_draws_only_once_taut() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
+    let boat = place(&mut world, &mut body, BOAT, [22.0, -0.3, 36.0], -std::f32::consts::FRAC_PI_2);
+    let sled = place(&mut world, &mut body, SLED, [22.0, -0.3, 33.4], 0.0);
+    assert_eq!(world.footing(sled), Some(Footing::Floating), "the sled floats in the pond");
+    // Its lead tied to the boat, three metres long.
+    let tie = Action::Relate { kind: "sled/lead".into(), from: Node::Element(sled), to: Node::Element(boat), values: vec![3.0], from_at: None, to_at: None };
+    assert!(act(&mut world, &mut body, tie).is_done());
+    let short = Action::Relate { kind: "sled/lead".into(), from: Node::Element(sled), to: Node::Element(boat), values: vec![-1.0], from_at: None, to_at: None };
+    assert!(denied(act(&mut world, &mut body, short)).contains("less than nought"));
+    let rower = world.seat_place(boat, 0).unwrap();
+    body.feet = [rower.at[0] as f64, rower.at[1] as f64 + 0.2, rower.at[2] as f64 + 0.4];
+    assert!(act(&mut world, &mut body, Action::Sit { id: boat, seat: 0 }).is_done());
+    let (b0, s0) = (pos(&world, boat), pos(&world, sled));
+    // Rowed a little, the tie is slack: the sled stays.
+    let mut stroke = 0;
+    while dist(pos(&world, boat), pos(&world, sled)) < 2.9 && stroke < 200 {
+        row(&mut world, &mut body, boat, 1);
+        stroke += 1;
+        if dist(pos(&world, boat), pos(&world, sled)) < 2.9 {
+            assert_eq!(pos(&world, sled), s0, "slack, it stays: stroke {stroke}");
+        }
+    }
+    // Rowed on, it is towed, its tie no longer than three metres (and a little, a stroke's).
+    row(&mut world, &mut body, boat, 100);
+    let (b1, s1) = (pos(&world, boat), pos(&world, sled));
+    let boat_went = dist(b0, b1);
+    assert!(boat_went > 1.5, "the boat rowed: {b0:?} → {b1:?}");
+    assert!(dist(s0, s1) > 0.5 * (boat_went - 3.0), "the sled was towed: {s0:?} → {s1:?}");
+    assert!(dist(b1, s1) < 3.0 + 0.3, "within its length: {}", dist(b1, s1));
+    assert_eq!(world.footing(sled), Some(Footing::Floating), "and afloat");
+    laws_hold(&mut world);
 }
 
 /// A module that answers `declares` with one kind named `name`, from an element to `to` (bits).
