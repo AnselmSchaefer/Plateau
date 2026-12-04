@@ -101,8 +101,15 @@ impl World {
         let held: Vec<String> = self
             .graph
             .relations()
-            .filter(|r| r.from == Node::Element(id) && r.kind.holds_up())
-            .map(|r| format!("{} {}", if r.kind == Kind::RestsOn { "rests on" } else { "is attached to" }, self.node_words(&r.to)))
+            .filter(|r| r.from == Node::Element(id) && self.graph.holds_up(r.kind))
+            .map(|r| {
+                let verb = match r.kind {
+                    Kind::RestsOn => "rests on".to_string(),
+                    Kind::AttachedTo => "is attached to".to_string(),
+                    k => k.name().to_string(),
+                };
+                format!("{verb} {}", self.node_words(&r.to))
+            })
             .collect();
         match self.footing(id) {
             Some(super::Footing::Rooted) => s += "; rooted where it stands",
@@ -111,6 +118,17 @@ impl World {
         }
         if !held.is_empty() {
             s += &format!("; {}", held.join(", "));
+        }
+        // What else players defined it to be in (phase O).
+        let me = Node::Element(id);
+        let declared: Vec<String> = self
+            .graph
+            .declared_of(&me)
+            .filter(|r| !(r.from == me && self.graph.holds_up(r.kind)))
+            .map(|r| if r.from == me { format!("{} {}", r.kind.name(), self.node_words(&r.to)) } else { format!("{} by {}", r.kind.name(), self.node_words(&r.from)) })
+            .collect();
+        if !declared.is_empty() {
+            s += &format!("; {}", declared.join(", "));
         }
         s
     }

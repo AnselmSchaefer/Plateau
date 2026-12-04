@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.5.0;
+package plateau:region@0.6.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -271,6 +271,68 @@ interface types {
         brake: f32,
     }
 
+    /// How many of a declared relation an end may have. Since 0.6.0.
+    enum cardinality {
+        many,
+        /// Each `from` relates so to one `to` at most (a rope tied to one thing).
+        one-per-from,
+        /// Each `to` is related so by one `from` at most (a lantern powered by one crank).
+        one-per-to,
+        one-to-one,
+    }
+
+    /// What becomes of a declared relation when an end is cut apart. Since 0.6.0.
+    enum on-cut {
+        /// It ends (a rope cut through no longer tethers).
+        ends,
+        /// Each piece keeps it (only for a kind of `many`).
+        each,
+        /// The piece holding its anchor on that end keeps it (a crank's socket); with no anchor
+        /// given for that end, it ends.
+        anchor,
+    }
+
+    /// A kind of relation an element declares (WORLD_PLAN.md, phase O): properties, not code. The
+    /// engine keeps every relation of it to them, whatever relates what. Its name is bare
+    /// (`tether`); the engine puts the module's name before it (`rope/tether`). The engine's own
+    /// kinds (`rests_on`, `derived_from`, `owned_by`, ...) are the engine's to write: declaring one
+    /// is refused. Since 0.6.0.
+    record relation-kind {
+        name: string,
+        /// The sorts each end may be, one bit each: 1 a placed element, 2 an area's own solid object
+        /// (the pond's raft), 4 a character (a player, as whatever they are), 8 the terrain.
+        %from: u8,
+        to: u8,
+        cardinality: cardinality,
+        /// The `from` (an element) is held up by its `to`, as by being attached to it.
+        holds-up: bool,
+        /// The `from` (an element) goes with its `to` wherever it is moved (a raft rowed, a cart
+        /// pushed), swept as anything moved is.
+        moves-with: bool,
+        /// No chain of it leads back where it began.
+        acyclic: bool,
+        on-cut: on-cut,
+        /// Whether it stays when an end is taken away (as history), and when an end is carried or
+        /// falls elsewhere; else it ends.
+        stays-removed: bool,
+        stays-moved: bool,
+        /// How many numbers each relation of it carries (at most 4).
+        values: u32,
+    }
+
+    /// One relation of a declared kind this element is an end of, as it is now. Since 0.6.0.
+    record relation {
+        /// Its kind's full name (`crank/powers`).
+        kind: string,
+        /// Whether this element is its `from` (else its `to`).
+        outgoing: bool,
+        /// The other end: `terrain`, an element's id (`7`), a player (`@name`), an area's object
+        /// (`obj:0:100`).
+        other: string,
+        /// Its numbers.
+        values: list<f32>,
+    }
+
     /// Local SDF bounding box and smooth blend width for a standalone composable element.
     /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
     record element-bounds {
@@ -282,6 +344,8 @@ interface types {
 
 /// What an area may ask of the engine. Each import is a capability given on purpose.
 interface host {
+    use types.{relation};
+
     /// The area's seed: the same module with the same seed is the same world on every machine.
     seed: func() -> u64;
 
@@ -290,10 +354,15 @@ interface host {
     /// placed with none, gets an empty list. For a site, the numbers are `SiteContext::params`
     /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0.
     params: func() -> list<f32>;
+
+    /// The relations of declared kinds this element is an end of, as they are now (WORLD_PLAN.md,
+    /// phase O): a lantern lit while a crank powers it. Ask in `tick`, `interact` or `control`; an
+    /// area, or an element in none, gets an empty list. Since 0.6.0.
+    relations: func() -> list<relation>;
 }
 
 world region {
-    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter, affordances, inputs, part};
+    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter, affordances, inputs, part, relation-kind};
 
     import host;
 
@@ -334,4 +403,8 @@ world region {
     /// its parts do there (its `propel` is then not heeded). Asked once, for each placement. Since
     /// 0.5.0.
     export parts: func() -> list<part>;
+
+    /// The kinds of relation it declares (WORLD_PLAN.md, phase O): at most 8. Asked once, when
+    /// the module is loaded. Since 0.6.0.
+    export declares: func() -> list<relation-kind>;
 }

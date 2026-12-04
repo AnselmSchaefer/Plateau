@@ -121,6 +121,22 @@ pub enum Action {
     },
     /// The player gets up from where they sit and stops working what they work (phase M).
     Leave,
+    /// `from` related to `to` by the declared kind `kind` (`module/name`, phase O), carrying
+    /// `values` (as many as its kind declares) and, on an end that is an element, where it is fixed
+    /// in that element's own frame (its anchor: which piece of a cut keeps it).
+    Relate {
+        kind: String,
+        from: crate::graph::Node,
+        to: crate::graph::Node,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        values: Vec<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_at: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_at: Option<[f32; 3]>,
+    },
+    /// The declared relation `kind` from `from` to `to` ended (phase O).
+    Unrelate { kind: String, from: crate::graph::Node, to: crate::graph::Node },
     /// Every body of parts awake stepped `ticks` ticks of the world's clock (phase N: `World::tick`
     /// asks it for the ticks its clock ran), with what it was owed; what rides each goes with it.
     Drive { ticks: u32 },
@@ -152,6 +168,8 @@ impl Action {
             Action::Sit { .. } => "sit",
             Action::Work { .. } => "work",
             Action::Leave => "leave",
+            Action::Relate { .. } => "relate",
+            Action::Unrelate { .. } => "unrelate",
             Action::Drive { .. } => "drive",
             Action::Undo => "undo",
             Action::Redo => "redo",
@@ -273,6 +291,8 @@ impl World {
             Action::Sit { id, seat } => self.sit(&mut actor, *id, *seat),
             Action::Work { id, control, inputs, dt } => self.work(&mut actor, *id, *control, inputs, *dt),
             Action::Leave => self.leave(&mut actor),
+            Action::Relate { kind, from, to, values, from_at, to_at } => self.relate_declared(&actor, kind, from, to, values, *from_at, *to_at),
+            Action::Unrelate { kind, from, to } => self.unrelate_declared(&actor, kind, from, to),
             Action::Drive { ticks } => self.drive(&mut actor, *ticks),
             Action::Undo => self.undo(actor.body),
             Action::Redo => self.redo(&mut actor),
@@ -924,6 +944,7 @@ impl World {
                 self.switch_character(&player, body, before, before_size).map_err(|why| Refused::Unchanged(format!("cannot undo the change of character: {why}")))?;
                 "undo character".into()
             }
+            WorldAction::Related => "undo relation".into(),
             WorldAction::Many(actions) => {
                 let mut said = String::new();
                 for a in actions.into_iter().rev() {
@@ -1042,6 +1063,7 @@ impl World {
                 self.switch_character(&player, body, after, after_size).map_err(|why| Refused::Unchanged(format!("cannot redo the change of character: {why}")))?;
                 format!("redo character ({name})")
             }
+            WorldAction::Related => "redo relation".into(),
             WorldAction::Many(actions) => {
                 let mut said = String::new();
                 for (i, a) in actions.into_iter().enumerate() {

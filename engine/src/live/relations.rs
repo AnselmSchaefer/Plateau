@@ -355,6 +355,8 @@ impl World {
         for r in gone {
             self.unrelate(&r);
         }
+        // And its declared relations whose kinds end when it is moved (phase O).
+        self.unrelate_moved_declared(id);
     }
 
     /// The placed scene element (unpromoted or promoted, never an SDF landform or carried element)
@@ -472,7 +474,7 @@ impl World {
     /// Whether the element `id` is held up by the graph: it rests on, or is attached to, something.
     pub fn is_held_up(&self, id: u32) -> bool {
         let node = Node::Element(id);
-        self.graph.relations().any(|r| r.from == node && r.kind.holds_up())
+        self.graph.relations().any(|r| r.from == node && self.graph.holds_up(r.kind))
     }
 
     /// The graph of a save made before there was one: each element owned by whoever placed it,

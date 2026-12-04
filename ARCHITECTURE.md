@@ -53,7 +53,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
                             ├─ material economy (Inventory yield/consume)      ├─ LayerChange ─▶ scene meshes
                             ├─ what follows (promotion, water, buoyancy)       └─ words ─▶ HUD
                             ├─ support (live::falls): mended, come apart, fallen
-                            ├─ the graph (derived_from, rests_on, owned_by, attached_to, fills, carved_into, flooded_by, uprooted)
+                            ├─ the graph (derived_from, rests_on, owned_by, attached_to, fills, carved_into, flooded_by, uprooted, and kinds modules declare)
                             ├─ commit: a new ComposedLog snapshot
                             ├─ history (undo/redo, with graph & inventory deltas)
                             └─ action log line (--log) ─▶ Outcome
@@ -75,6 +75,17 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   `flooded_by` the carves it came in through. Each action's `GraphDelta` is in its `Summary` and
   kept with its undo. The rule book asks the graph who owns what. Its laws (`laws::world_graph`)
   are kept by every test world.
+- **Relations players define** (`live::declared`; phase O): beside the engine's kinds, a world
+  holds kinds declared by element modules (`plateau:region@0.6.0`'s `declares`, named
+  `module/name`: `rope/tether`, `crank/powers`) or its rule book (`world/name`), each a
+  `graph::Declaration` of properties, not code: its ends' sorts, its cardinality, whether it holds
+  up or moves with its `to`, whether acyclic, what a cut, a removal or a move does to it, how many
+  numbers it carries. `Action::Relate` and `Action::Unrelate` write and end them, checked by
+  `Graph::admits` and capped; the engine handles every kind by its properties alone (support asks
+  `Graph::holds_up`, the one move's `riders_of` asks `Graph::moves_with`, cuts ask
+  `carry_declared_through_cut`, removals `Graph::leaving`). Saved as `relkind` records before the
+  `rel` records; each element is shown the relations it is in (`host.relations`). No declared kind
+  is an engine kind (`laws::declared_relations_hold`).
 - **Support and falling** (`live::falls`, with the arithmetic in `support`): an action notes what
   it shook (carved, cut, moved or took away from under something), and `settle_support` runs after
   it, in rounds. Loose elements the world changed under rest on what they now touch. An element
@@ -163,7 +174,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 2`: mode, tiles, module hashes, rules (with capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements, relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`) | `edit::WorldSave`, `modules` |
+| World save | `plateau-world 2`: mode, tiles, module hashes, rules (with capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements, declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`) | `edit::WorldSave`, `modules` |
+| Declared kind | A kind of relation a module (`rope/tether`) or the rule book (`world/...`) declares: properties the engine keeps (ends, cardinality, holds up, moves with, acyclic, on cut, on removal, on move, numbers), never code | `graph::Declaration`, `live::declared` |
 | World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |
 | Neighbourhood | A site's surroundings in the world, in words, for Claude | `live::near`, `SiteContext::near` |

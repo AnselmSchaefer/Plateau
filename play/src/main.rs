@@ -462,7 +462,7 @@ fn setup(
     commands.spawn((
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site\n\
-             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot",
+             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot",
         ),
         text(14.0),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
@@ -1002,6 +1002,78 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 
 }
 
+/// The placed element aimed at within `reach`, and where on it.
+fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, [f32; 3])> {
+    let piv32 = a.pivot.map(|c| c as f32);
+    let scene_hit = ctx.world.0.scene.raycast_placed_surface(piv32, a.dir, reach).map(|(o, t, _)| (o, t)).or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, a.dir, reach));
+    let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, a.dir, reach);
+    let (id, t) = match (scene_hit, sdf_hit) {
+        (Some((x, tx)), Some((y, ty))) => if tx <= ty { (x, tx) } else { (y, ty) },
+        (Some(h), None) | (None, Some(h)) => h,
+        (None, None) => return None,
+    };
+    Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
+}
+
+/// `3`: ties what is aimed at to what is aimed at next (or to the ground), by a kind of relation
+/// their modules declare (phase O: a rope to a boat, a crank to a lantern), fixed where each was
+/// aimed at; aimed at nothing, lets go. `Shift+3`: unties the first declared relation of what is
+/// aimed at.
+fn tie_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    let keys = a.keys;
+    if a.ctrl || !keys.just_pressed(KeyCode::Digit3) || ctx.carry.is_carrying() {
+        return;
+    }
+    let reach = a.reach * 10.0;
+    let aimed = aimed_element(ctx, a, reach);
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    if shift {
+        ctx.carry.tying = None;
+        let Some((id, _)) = aimed else { return player.say("aim at what to untie (Shift+3)") };
+        let node = plateau_engine::graph::Node::Element(id);
+        let first = ctx.world.0.graph.declared_of(&node).next();
+        match first {
+            Some(r) => {
+                ctx.apply(player, live::Action::Unrelate { kind: r.kind.name().to_string(), from: r.from, to: r.to });
+            }
+            None => player.say("it is tied to nothing"),
+        }
+        return;
+    }
+    match (ctx.carry.tying, aimed) {
+        (None, Some((id, at))) => {
+            ctx.carry.tying = Some((id, at));
+            let name = ctx.world.0.element_name(id);
+            player.say(format!("tying {name} — aim at what to tie it to and press 3 (the ground ties it to the terrain)"));
+        }
+        (None, None) => player.say("aim at something to tie (3)"),
+        (Some((from, from_at)), aimed) => {
+            ctx.carry.tying = None;
+            let from_node = plateau_engine::graph::Node::Element(from);
+            let (to, to_at) = match aimed {
+                Some((id, at)) if id != from => (plateau_engine::graph::Node::Element(id), at),
+                Some(_) => return player.say("let go"),
+                None => {
+                    let hit = {
+                        let mut combined = ctx.world.0.combined();
+                        body::look(&mut combined, a.pivot, a.dir, a.psize, reach).ok().flatten()
+                    };
+                    match hit {
+                        Some(h) => (plateau_engine::graph::Node::Terrain, h.map(|c| c as f32)),
+                        None => return player.say("let go"),
+                    }
+                }
+            };
+            match ctx.world.0.tie(&from_node, from_at, &to, to_at) {
+                Some(action) => {
+                    ctx.apply(player, action);
+                }
+                None => player.say("nothing declared ties these together"),
+            }
+        }
+    }
+}
+
 /// `K`: chops the placed object aimed at.
 fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, pivot, dir, psize, .. } = *a;
@@ -1414,6 +1486,7 @@ fn look_and_ask(
     sculpt_input(&mut ctx, &mut player, &asking);
     place_input(&mut ctx, &mut player, &asking);
     chop_input(&mut ctx, &mut player, &asking);
+    tie_input(&mut ctx, &mut player, &asking);
     shove_input(&mut ctx, &mut player, &asking);
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);

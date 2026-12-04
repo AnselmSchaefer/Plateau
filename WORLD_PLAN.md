@@ -1692,6 +1692,83 @@ their own, each declaring its answers; the engine handles every kind by those an
 by the piece with its socket when cut), both declared by their modules; saves round-trip, logs
 replay, and an engine kind declared by a module is refused.
 
+*Done 2026-12-04 (headless tests; `3` to tie and `Shift+3` to untie in the window, not yet played
+by hand).*
+
+- **`plateau:region@0.6.0`** (`sdk/wit/region.wit`): an element may export `declares()`, at most 8
+  `relation-kind`s, each a bare name (the engine names it `<module>/<name>`, after the module's
+  file) and its properties: the sorts each end may be (bits: element, an area's object, a
+  character, the terrain), a cardinality (many, one per from, one per to, one to one), holds up,
+  moves with, acyclic, what a cut does (ends, each piece keeps it, the piece holding its anchor
+  keeps it), whether it stays when an end is taken away or moved, and how many numbers it carries
+  (at most 4). A new host import, `relations()`, answers the relations of declared kinds the
+  element is an end of, as they are now (its kind, whether it is the `from`, the other end as a
+  save names it, its numbers): asked in `tick`, `interact` or `control`, so their signatures stay
+  as they were (*judgement*: the plan said tick and interact are given them; an import asked when
+  wanted changes no export, and an element that asks nothing pays nothing). Modules of `0.5.0`
+  and before keep loading (they declare nothing). The SDK's `RelationKind::new(…)` and its
+  builders, `ends::…`, `relations()`, `Relation::is`; `make/ELEMENT_GUIDE.md` tells Claude.
+- **Two tiers** (`graph::Kind::Declared(KindName)`, `graph::Declaration`): the engine's kinds stay
+  closed and only the engine writes them; declared kinds are `module/name` (an inline name, so a
+  `Kind` stays a plain value), declared by a module when it is loaded (`CompiledElement::kinds`)
+  and into the world's graph when it is spawned, or by the rule book (`world/name`,
+  `World::declare_world_kind`). A name whose bare part is an engine kind's, or one naming another
+  module's, is refused; a kind declared again otherwise (a module changed) refuses the module; at
+  most 64 kinds a world.
+- **Written through `apply`**: `Action::Relate { kind, from, to, values, from_at, to_at }` and
+  `Action::Unrelate { kind, from, to }` (*judgement*: `from` is named, not the actor's target, so
+  a log line says all a change needs; the window resolves aiming), checked against the
+  declaration (`Graph::check`: ends, numbers, anchors only on an element's end) and its laws
+  (`Graph::admits`: cardinality, acyclic), each end there (an element placed and not carried, an
+  area's object), the rule book (who may cut or carry an element may tie it), and the caps (16
+  declared relations an end, 4 096 a world); journaled into the action's `GraphDelta`, so
+  reported, undone and redone (`WorldAction::Related`), logged and replayed.
+- **The engine handles every kind by its properties alone**: support asks `Graph::holds_up` (what
+  a declared kind holds up is held up, and is asked again when it begins or ends, or its `to`
+  moves); the one move's `riders_of` asks `Graph::moves_with` (a loose or floating element tied so
+  goes with what it is tied to, swept in its turn; tied, not resting, it no longer rests on what
+  it left, and floats where it is brought); a cut (`objects::cut`, and a part come away in
+  `falls`) carries each declared relation of the original to its pieces as `on_cut` says, the
+  anchor's piece found by the pieces' clips in the original's frame
+  (`carry_declared_through_cut`); a removal ends it or keeps it as history (`Graph::leaving`; ids
+  kept as history are given to nothing new); being carried and set down, or falling, ends it or
+  not (`on_move`, in `unrelate_moved`).
+- **Read by elements**: each live element is shown its relations again after the graph's declared
+  relations change (`Graph::declared_revision`, not saved or compared) and when it is spawned.
+  The rule book does not yet ask them (it may declare kinds, and asks `owned_by` as before).
+- **Saved**: `relkind <name> from <ends> to <ends> <cardinality> [holds_up] [moves_with]
+  [acyclic] cut <how> remove <how> move <how> values <n>` once, before the relations; then `rel
+  <name> <from> <to> [values …] [from_at x y z] [to_at x y z]`. Read back, each relation is
+  checked against its kind (`Graph::from_save`).
+- **Laws**: `declared_relations_hold` (every declared relation keeps its declaration, its
+  cardinality and acyclicity, and the caps; no declared kind is an engine kind), in
+  `world_graph`; `relations_are_whole` keeps an end gone as history where the kind says so.
+- **Elements**: the rope (`rope/tether`: element to element or an area's object, one per rope,
+  moves with, ends when cut, stays when carried; it floats), the hand crank (`crank/powers`:
+  element to element, one crank to a thing powered, kept by the piece holding its socket; its
+  handle turns while it powers anything); the post lantern burns brighter and steady while powered.
+- **Play**: `3` takes one end of a tie (the element aimed at, where), `3` again ties it to the
+  element aimed at, or the ground (`World::tie`: the first kind declared by the first's module,
+  then the second's, then the rule book's, that may join them; anchored where each was aimed);
+  `Shift+3` unties the first declared relation of what is aimed at.
+- `engine/tests/relations.rs`: a rope floating in the garden's pond, tied to the rowboat, is towed
+  as it is rowed (within a quarter of the boat's way) and stays afloat; cut through, the tether
+  ends and the boat rows on without its pieces. A crank powers a post lantern (its light 160 only
+  then; its handle turns); refused are a kind no one declared, an engine kind, an end the
+  declaration does not allow, numbers it does not carry, and a second crank for the same lantern;
+  the lantern sawn through, its foot (holding the socket) keeps the relation, then the crank sawn
+  through, its foot; undone and redone; untied and undone; taken away, the relation goes. A rule
+  book's acyclic kind of `each` refuses leading back, is kept by each piece of a cut with its
+  numbers, and by the original as history. Saves round-trip (`relkind`, `rel` with anchors) and a
+  session with tying, rowing, powering, cutting and undoing replays bit for bit. Modules declaring
+  `rests_on`, `owned_by`, another's kind, or a kind with no ends are refused; a save's rule book
+  declaring `rests_on` is refused.
+- Not done: the rule book asking declared relations in its rules; an element writing relations
+  itself (it reads them; who ties what is the player's); a tie's length (a tether is rigid: what
+  moves with keeps its place to what it moves with); `moves_with` toward a character; anchors in
+  the falls' masked split (no plane: the pieces' clips cannot tell them apart, and the first keeps
+  it).
+
 ## Measures
 
 | Measure | Target |

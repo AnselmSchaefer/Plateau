@@ -205,6 +205,45 @@ wheels, paddles, propellers, rotors, legs and jets. A cloud is a landform of `Ma
 (`Material::Mist` for a thinner one): not solid, it slows what flies through it. A control's first
 button is held with Shift in the window: make it a brake.
 
+## What it can be tied to: relations it declares (optional; ropes, wires, chains)
+
+An element may declare kinds of relation (`plateau:region@0.6.0`, `fn declares`): what it can be
+tied, fixed or joined to, as properties the engine keeps, never code. Each is named bare
+(`tether`); the engine puts your module's name before it (`rope/tether`). The engine's own kinds
+(`rests_on`, `derived_from`, `owned_by`, `attached_to`, `fills`, `seated_in`, `works`, ...) are
+the engine's alone: declaring one refuses your module.
+
+```rust
+fn declares(&self) -> Vec<RelationKind> {
+    vec![RelationKind::new("tether", ends::ELEMENT, ends::ELEMENT | ends::OBJECT)
+        .cardinality(Cardinality::OnePerFrom) // one thing to a rope
+        .moves_with()                          // it goes where what it is tied to is moved
+        .stays_moved()]                        // carried off or fallen, it stays tied
+}
+```
+
+- **Ends** (`ends::ELEMENT`, `OBJECT` (an area's own solid, the pond's raft), `CHARACTER`,
+  `TERRAIN`): what each end may be.
+- **Cardinality**: `Many`, `OnePerFrom`, `OnePerTo` (a lantern powered by one crank), `OneToOne`.
+- `.holds_up()`: the `from` (an element) is held up by its `to`, as if attached to it.
+- `.moves_with()`: the `from` (an element, loose or afloat) goes with its `to` wherever the world
+  moves it (rowed, pushed, driven), swept as anything moved is.
+- `.acyclic()`: no chain of it leads back where it began.
+- `.on_cut(OnCut::Ends | Each | Anchor)`: cut apart, an end's relation ends, each piece keeps it
+  (`Each`, only for `Many`), or the piece holding its anchor keeps it (`Anchor`: the player fixes
+  it where they aim, in each element's own frame; a crank's socket).
+- `.stays_removed()`, `.stays_moved()`: when an end is taken away (kept as history) or carried off
+  or falls; else it ends.
+- `.values(n)`: each relation of it carries `n` numbers (at most 4).
+
+Players tie (`3` in the window: aim at one, then at the other or the ground) and untie
+(`Shift+3`); the engine checks each against your declaration and caps (16 a thing, 4 096 a
+world), logs it, undoes it, saves it. Read what you are in, as it is now, with `relations()` in
+`tick`, `interact` or `control`: each `Relation` has its `kind` (`r.is("powers")`), whether you are
+its `from` (`outgoing`), the `other` end (`terrain`, `7`, `@name`, `obj:0:100`) and its `values`.
+A lantern burns brighter while `relations().iter().any(|r| r.is("powers") && !r.outgoing)`.
+At most 8 kinds a module.
+
 ## Skeleton
 
 ```rust

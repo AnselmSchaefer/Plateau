@@ -36,6 +36,9 @@ pub enum WorldAction {
     },
     /// Several changes one action made (a cut, then what came apart and fell), in order.
     Many(Vec<WorldAction>),
+    /// A declared relation begun or ended (phase O): only the graph changed (its delta, kept with
+    /// it, is undone and redone).
+    Related,
 }
 
 /// A change kept for undo: what it did to the world, to the graph, and to player inventories.

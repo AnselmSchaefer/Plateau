@@ -353,8 +353,16 @@ pub struct CompiledElement {
     pub preview_scene: Scene,
     /// What it scatters over its own surface, a landform's (`Region::scatter`; phase Q).
     pub scatter: Arc<Vec<crate::Scatter>>,
+    /// The kinds of relation it declares (phase O), named after it (`rope/tether`).
+    pub kinds: Vec<crate::graph::Declaration>,
     /// Its bounds for each set of params asked (by their bits).
     bounds_by_params: std::sync::Mutex<HashMap<Vec<u32>, Option<ElementBounds>>>,
+}
+
+/// The name a module's declared kinds of relation are put under: its file's name without `.wasm`
+/// (`elements/modules/rope.wasm` declares `rope/...`).
+pub fn namespace_of(module: &str) -> String {
+    std::path::Path::new(module).file_stem().map_or_else(|| module.to_string(), |s| s.to_string_lossy().into_owned())
 }
 
 fn param_bits(params: &[f32]) -> Vec<u32> {
@@ -375,7 +383,9 @@ impl CompiledElement {
         // made of that moves it (phase N).
         probe.affordances()?;
         probe.parts()?;
-        Ok(Arc::new(CompiledElement { module, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, bounds_by_params: Default::default() }))
+        // The kinds of relation it declares, named after it (phase O).
+        let kinds = probe.declares(&namespace_of(&module))?;
+        Ok(Arc::new(CompiledElement { module, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
     }
 
     /// Its bounds in the SDF layer for a placement given `params`: an element with params may grow
@@ -1236,6 +1246,13 @@ impl ElementRuntime {
     /// of a live placed element.
     pub fn physics_of(&self, id: u32) -> Option<ObjectPhysics> {
         self.live.iter().find(|l| l.placed.id == id).map(|l| l.physics)
+    }
+
+    /// What the element `id`'s module answers `host.relations` with from now on (phase O).
+    pub fn see_relations(&mut self, id: u32, relations: Vec<crate::Related>) {
+        if let Some(l) = self.live.iter_mut().find(|l| l.placed.id == id) {
+            l.wasm.see_relations(relations);
+        }
     }
 
     /// What the element `id` offers a character (phase M), in its own frame.
