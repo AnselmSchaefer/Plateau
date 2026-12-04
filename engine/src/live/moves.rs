@@ -968,6 +968,7 @@ impl World {
         let mut ps = *ps;
         let mut ran = 0u32;
         let mut ties = Vec::new();
+        let shown_before = self.changes.layers.len();
         // The scripts see the relations they are in as they now are (phase O).
         self.show_relations();
         for _ in 0..TICKS_PER_FRAME {
@@ -1011,7 +1012,22 @@ impl World {
             self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Draw);
         }
         self.ask_moves(actor, asked);
+        // What the clock moved is drawn between its last two ticks (`LayerChange::Moved`).
+        if ran > 0 {
+            for change in &mut self.changes.layers[shown_before..] {
+                if let super::LayerChange::Moved { ticked, .. } = change {
+                    *ticked = true;
+                }
+            }
+        }
         effects
+    }
+
+    /// How far the world's clock is from its last tick to its next, 0 to 1: where a window draws
+    /// what the clock moves (`LayerChange::Moved`'s `ticked`), between where its last two ticks
+    /// left it.
+    pub fn tick_fraction(&self) -> f32 {
+        (self.clock_owed * TICK_HZ).clamp(0.0, 1.0)
     }
 
     /// `F` pressed on `(hit_owner, hit_id)`: the scripts' own answer; what they ask of solids is

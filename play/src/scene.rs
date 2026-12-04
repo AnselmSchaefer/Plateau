@@ -53,13 +53,116 @@ pub struct SceneVisuals {
     layer_reloc: HashMap<u32, (PlacementTransform, PlacementTransform)>,
     light_entities: HashMap<(u32, u32), Entity>,
     pub triangles: usize,
+    /// What the world's clock moves, drawn between its last two ticks: the clock ticks 60 times a
+    /// second and the window draws more often, so a body of parts drawn where its last tick left it
+    /// went in jumps (a tick, none, a tick, none, none), and whatever was drawn from elsewhere (its
+    /// rider) jumped against it (played by hand, 2026-12-04: a quadcopter's rider shook in its seat
+    /// and sank through its floor going down).
+    pub motion: Motion,
+}
+
+/// Where each layer the clock moves was at its last tick but one (`from`), and how far the clock is
+/// toward its next tick (`fraction`): each is drawn `fraction` of the way from there to where its
+/// last tick left it.
+#[derive(Default)]
+pub struct Motion {
+    from: HashMap<u32, PlacementTransform>,
+    /// Where each layer moved this frame was when the frame began, and whether the clock moved it.
+    began: HashMap<u32, (PlacementTransform, bool)>,
+    clock: u64,
+    fraction: f32,
+}
+
+/// From where a layer is to where it is drawn: what is carried with it (its moving parts, its
+/// lights, who sits in it) is drawn moved alike.
+#[derive(Clone, Copy)]
+pub struct Shift {
+    at: PlacementTransform,
+    drawn: PlacementTransform,
+}
+
+impl Shift {
+    fn turn(&self) -> Quat {
+        let q = Quat::from_array(self.drawn.rot).normalize() * Quat::from_array(self.at.rot).normalize().inverse();
+        if q.is_finite() { q.normalize() } else { Quat::IDENTITY }
+    }
+
+    /// A point carried along: where it is drawn.
+    pub fn point(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = Vec3::new((p[0] - self.at.pos[0] as f64) as f32, (p[1] - self.at.pos[1] as f64) as f32, (p[2] - self.at.pos[2] as f64) as f32);
+        let r = self.turn() * d;
+        [self.drawn.pos[0] as f64 + r.x as f64, self.drawn.pos[1] as f64 + r.y as f64, self.drawn.pos[2] as f64 + r.z as f64]
+    }
+
+    pub fn rotation(&self, q: Quat) -> Quat {
+        self.turn() * q
+    }
+}
+
+/// `a` to `b`, `t` of the way.
+fn between(a: PlacementTransform, b: PlacementTransform, t: f32) -> PlacementTransform {
+    let qa = Quat::from_array(a.rot).normalize();
+    let qb = Quat::from_array(b.rot).normalize();
+    let rot = if qa.is_finite() && qb.is_finite() { qa.slerp(qb, t).to_array() } else { b.rot };
+    PlacementTransform { pos: [0, 1, 2].map(|k| a.pos[k] + (b.pos[k] - a.pos[k]) * t), rot, scale: a.scale + (b.scale - a.scale) * t }
 }
 
 impl SceneVisuals {
     /// Moves an already-spawned static layer from its baked `spawn_tf` to `cur_tf` on the GPU
-    /// without despawning entities or re-uploading vertex buffers.
-    pub fn set_layer_reloc(&mut self, owner: u32, spawn_tf: PlacementTransform, cur_tf: PlacementTransform) {
+    /// without despawning entities or re-uploading vertex buffers; `ticked` if the world's clock
+    /// moved it (drawn between its ticks, `Motion`).
+    pub fn set_layer_reloc(&mut self, owner: u32, spawn_tf: PlacementTransform, cur_tf: PlacementTransform, ticked: bool) {
+        let was = self.layer_reloc.get(&owner).map_or(spawn_tf, |e| e.1);
+        let began = self.motion.began.entry(owner).or_insert((was, ticked));
+        began.1 &= ticked;
         self.layer_reloc.entry(owner).and_modify(|e| e.1 = cur_tf).or_insert((spawn_tf, cur_tf));
+    }
+
+    /// The frame's moves all shown: the world's clock is at `clock` ticks and `fraction` toward its
+    /// next. What the clock moved this frame is drawn from where its last tick but one left it;
+    /// what else moved is drawn where it is; what the clock ran without moving has stopped.
+    pub fn moves_shown(&mut self, clock: u64, fraction: f32) {
+        let ran = clock.saturating_sub(self.motion.clock);
+        let began = std::mem::take(&mut self.motion.began);
+        for (&owner, &(_, at)) in &self.layer_reloc {
+            match began.get(&owner) {
+                Some(&(was, true)) if ran > 0 => {
+                    let from = between(was, at, (ran - 1) as f32 / ran as f32);
+                    self.motion.from.insert(owner, from);
+                }
+                Some(_) => {
+                    self.motion.from.remove(&owner);
+                }
+                None if ran > 0 => {
+                    self.motion.from.remove(&owner);
+                }
+                None => {}
+            }
+        }
+        self.motion.from.retain(|o, _| self.layer_reloc.contains_key(o));
+        self.motion.clock = clock;
+        self.motion.fraction = fraction;
+    }
+
+    /// From where the layer of `owner` is to where it is drawn, while the clock moves it.
+    pub fn shift(&self, owner: u32) -> Option<Shift> {
+        let from = *self.motion.from.get(&owner)?;
+        let at = self.layer_reloc.get(&owner)?.1;
+        Some(Shift { at, drawn: between(from, at, self.motion.fraction) })
+    }
+
+    /// Whether any layer is drawn elsewhere than it was made (moved, falling, bobbing).
+    pub fn any_moved(&self) -> bool {
+        !self.layer_reloc.is_empty()
+    }
+
+    /// From `at`, where the element `owner` is, to where its layer is drawn (between the clock's
+    /// ticks, falling, bobbing): what goes with the element as the world has it (who sits in it)
+    /// is drawn with its layer. `None` if it is drawn where it was made.
+    pub fn shown_from(&self, owner: u32, at: PlacementTransform) -> Option<Shift> {
+        let shown = self.layer_reloc.get(&owner)?.1;
+        let drawn = self.shift(owner).map_or(shown, |s| s.drawn);
+        (drawn != at).then_some(Shift { at, drawn })
     }
 }
 
@@ -187,6 +290,7 @@ pub fn spawn_areas(
         layer_reloc: HashMap::new(),
         light_entities: HashMap::new(),
         triangles: 0,
+        motion: Motion::default(),
     };
     for (owner, scene) in areas {
         spawn_layer(commands, meshes, &mut visuals, *owner, scene, world);
@@ -274,6 +378,8 @@ pub fn despawn_layer(commands: &mut Commands, visuals: &mut SceneVisuals, owner:
     }
     visuals.layer_meshes.remove(&owner);
     visuals.layer_reloc.remove(&owner);
+    visuals.motion.from.remove(&owner);
+    visuals.motion.began.remove(&owner);
     if let Some(tris) = visuals.layer_triangles.remove(&owner) {
         visuals.triangles = visuals.triangles.saturating_sub(tris);
     }
@@ -316,7 +422,8 @@ pub fn sync(
 ) {
     let s = scale as f32;
     for (sm, mut tf) in static_q.iter_mut() {
-        if let Some(&(baked, cur)) = visuals.layer_reloc.get(&sm.owner) {
+        if let Some(&(baked, at)) = visuals.layer_reloc.get(&sm.owner) {
+            let cur = visuals.shift(sm.owner).map_or(at, |s| s.drawn);
             let norm_q = |a: [f32; 4]| {
                 let q = Quat::from_array(a);
                 if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY }
@@ -350,14 +457,13 @@ pub fn sync(
         };
         // Drawn where it is shown (a solid bobbing within its band), else where it is.
         let drawn = live.drawn();
-        let p = drawn.pos;
-        tf.translation = Vec3::new(
-            ((p[0] as f64 - eye[0]) * scale) as f32,
-            ((p[1] as f64 - eye[1]) * scale) as f32,
-            ((p[2] as f64 - eye[2]) * scale) as f32,
-        );
+        let shift = visuals.shift(di.owner);
+        let p = drawn.pos.map(|c| c as f64);
+        let p = shift.map_or(p, |s| s.point(p));
+        tf.translation = Vec3::new(((p[0] - eye[0]) * scale) as f32, ((p[1] - eye[1]) * scale) as f32, ((p[2] - eye[2]) * scale) as f32);
         let q = Quat::from_array(drawn.rot);
-        tf.rotation = if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY };
+        let q = if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY };
+        tf.rotation = shift.map_or(q, |s| s.rotation(q));
         tf.scale = Vec3::from_array(drawn.scale) * s;
         vis.set_if_neq(if live.visible { Visibility::Visible } else { Visibility::Hidden });
         if let Some(Some(handle)) = visuals.layer_meshes.get(&di.owner).and_then(|v| v.get(drawn.mesh as usize))
@@ -378,7 +484,11 @@ pub fn sync(
     // Update existing lights.
     for (sl, mut tf, mut pl) in light_q.iter_mut() {
         if let Some(l) = world.lights.get(&(sl.owner, sl.id)) {
-            let (next_pl, next_tf) = light_components(l, eye, scale);
+            let mut l = *l;
+            if let Some(s) = visuals.shift(sl.owner) {
+                l.pos = s.point(l.pos.map(|c| c as f64)).map(|c| c as f32);
+            }
+            let (next_pl, next_tf) = light_components(&l, eye, scale);
             *pl = next_pl;
             *tf = next_tf;
         }

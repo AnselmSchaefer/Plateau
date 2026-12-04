@@ -409,6 +409,7 @@ impl World {
             axes: (0..c.axes.len()).map(|k| inputs.axes.get(k).copied().filter(|a| a.is_finite()).unwrap_or(0.0).clamp(-1.0, 1.0)).collect(),
             buttons: inputs.buttons & ((1u32 << c.buttons.len()) - 1),
         };
+        self.held_inputs.insert(actor.id.to_string(), held.clone());
         let mut ps = self.player_state_of(actor.body);
         // Riding a body of parts, or walking with it at its handle, they move as it moves (and the
         // element is told how fast it goes).
