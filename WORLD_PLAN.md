@@ -50,6 +50,10 @@ The end goal (after J), on one way things move:
 P one way things move ─► Q detail at the viewer's size ─► L characters players make (giant dropped) ─► M seats, controls, what a character works ─► N physics from parts
                                                                   ▲
                                    O relations players define (M's seats and controls are kinds of it)
+
+Shared worlds (after N and O):
+R1 many hands, one process ─► R2 contract 0.8.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
+                                                       R4 floats across machines ─┘
 ```
 
 D and E come first and block everything else. After E, H and J can run alongside F and G. K starts
@@ -1897,6 +1901,253 @@ rate. Not played by a hand on the keys: driven as one would, and looked at.
   some 30 m/s and stood on its skids, its rider in the seat); the strider stands leaning 0.2 rad with its rider in the saddle. (One run fell to 60 frames a
   second for its second half; the last held 136–286 throughout.)
 
+### R. Shared worlds: many players building side by side (planned 2026-12-04; about five to seven weeks)
+
+The goal: several players share one world and build, carve, carry and drive next to each other,
+each change seen by all. The PoC's core choices are what a shared world needs; what is missing is
+that the engine still assumes one player. So: first many players in one process, no network; then
+a server in front of the same `World::apply` that only puts actions in order; then the ordered log
+over a network.
+
+**What already fits**
+
+- **One door**: every change is `World::apply(Actor { id, body }, Action)`, checked by the rule
+  book, logged (`Logged`: seq, player, action, outcome, revisions), and a log replays bit for bit.
+  The same actions in the same order give the same world on every machine: a replicated state
+  machine.
+- **Only small things travel**: modules are deterministic WASM, named by hash; a world is a seed,
+  edits and placed elements (`WorldSave`). No meshes or terrain need to be sent.
+- **The rule book was made for several players**: owners, builders and visitors, plots, scale caps,
+  `CutCarryPolicy`, `owned_by` in the graph (`engine/src/rules.rs`: "enforced by the engine /
+  authoritative server"); edits record their tool so a server can check them.
+- **Conflicts already refused**: a seat taken, a control someone else works (`Denied`); the graph
+  has a node per player (`Node::Player`); inventories are per player.
+- **Headless**: `plateau-engine` does not depend on Bevy, so it can run as a server.
+- **Drawing between ticks** (the vehicles tour's rider fix, `scene::Motion`) is the interpolation
+  a network client needs.
+
+**Where it still assumes one player**
+
+| # | What | Where |
+|---|---|---|
+| 1 | One carried element for the whole world | `World::held: Option<Held>` (`engine/src/live/mod.rs`) |
+| 2 | Undo takes back the last change, whoever made it: one player's `Z` undoes another's bridge | `World::undo` (`engine/src/live/action.rs`), `History` |
+| 3 | Scripts see one player: every area and element is ticked with the one `PlayerState`; the contract's `tick` and `interact` take one `player-state` | `World::tick` (`live/moves.rs`), `sdk/wit/region.wit` |
+| 4 | A script's own state (a lantern swinging) is not logged, only the moves it asks for | `runtime.tick_all`, `ask_moves` |
+| 5 | Player bodies live in the window, not the world: others are not solid to vehicles, doors or seats | `Body::step` in `play/src/main.rs` (`step`) |
+| 6 | The clock runs on the local frame's time; the log keeps only `Drive { ticks }` | `World::tick(dt, …)` |
+| 7 | `LOCAL_PLAYER` (`"local"`) is assumed in places | `engine/src/rules.rs` and callers |
+
+**The shape: one server orders, every client replays**
+
+- **Server**: the engine, headless. It takes actions from clients, checks them with the rule book,
+  numbers them, applies them, and sends each `Logged` line to everyone. It owns the clock: it
+  issues `Drive { ticks }` and runs the scripts.
+- **Clients**: apply the same lines in the same order and so hold the same world; every so many
+  lines they compare a world hash with the server's, so a divergence shows at once. Joining is a
+  save and the log since it. Modules are fetched by hash, checked, and run in each client's own
+  sandbox.
+- **One's own actions at once**: a client applies its own sculpt or place before the server
+  answers; if the server put something before it, the client goes back to the last line it had
+  confirmed and replays (cheap: actions are small, and each costs only what it touches).
+- **Motion**: vehicles replicate from their logged inputs (`Work`; the control polled from
+  `held_inputs` each tick, phase N's leftovers); one's own walking is the client's, as in most
+  games, the server checking it could be (speed, solids) with the same `Body::step`; others are
+  drawn between their last two states, as bodies of parts are.
+- **Conflicts**: the server's order decides. The second grab of one log is refused; a carve and an
+  add at one spot happen in its order; plots keep builds apart; undo takes back only one's own
+  changes, and is refused when someone built on them (the support and relation graph tells).
+- *Not chosen*: pure lockstep (only inputs travel, every client simulates everything at the same
+  tick) stalls on the slowest player and makes each simulate the whole world; the server streaming
+  state throws away that only actions travel.
+
+**Steps** (each tested without a network first)
+
+- **R1. Many hands, one process** (one and a half weeks): a carried element per player
+  (`held: BTreeMap<player, Held>`); undo and redo per player (a change undone only by its author,
+  refused when another's change rests on it or relates to it); player bodies in the world
+  (`World::players`), solid to what moves and to each other; `World::tick` with every player.
+  *Done when* two scripted players build side by side (one carves a cave while the other places a
+  bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
+  only their own, their joint log replays bit for bit, and the laws hold throughout.
+- **R2. The contract, `0.8.0`** (half a week; with the angular velocity phase N left for it):
+  `tick` and `interact` are given the players near (at most 8, nearest first), `interact` also who
+  pressed; a module of `0.7.0` and before sees the nearest. *Done when* a door opens for whichever
+  of two players walks up, and old modules load and behave as before.
+- **R3. A sequencer, in one process** (one week): `Session::submit(player, action) -> seq`; two
+  `World`s fed the same lines stay hash-equal (a world hash every N lines); joining from a save and
+  a log's tail; a client's guessed action rolled back and replayed when the order differs. *Done
+  when* three simulated clients with random delays and conflicting actions (two grabs of one log,
+  carving where another builds) end hash-equal with the sequencer, and every refusal is the same
+  on every replica.
+- **R4. The engine's floats across machines** (half a week; before R5 is relied on): WASM is
+  bit-exact by design, but the engine's own physics is native Rust on x86, ARM and in the browser.
+  A CI job replays one recorded session on two architectures (and `-O`/`-O0`) and compares
+  hashes. If it fails and cannot be fixed (fused multiply-add, libm, ordering), fall back to the
+  server correcting clients with snapshots of what diverged.
+- **R5. Over a network** (one and a half weeks): a `plateau-server` binary; a transport
+  (WebSocket, later QUIC); modules fetched by hash; per player a limit on actions a second and on
+  module fuel a tick, so one player cannot make the world slow for the rest. *Done when* two
+  windows on two machines build in one world, drive past each other, and a third joins late and
+  sees the same.
+- **R6. Building side by side** (one week): claims while building (a plot held for a while); others'
+  tools, previews and carried things seen; `Say` heard by those near. *Done when* two players
+  each building a hut a few metres apart cannot spoil each other's without leave, and see each
+  other work.
+- **Later, at scale**: servers by 64 m tiles, each player sent only what is near them, and things
+  that cross tiles (a vehicle driven out) handed over.
+
+**Decide early**
+
+| Decision | Recommendation | Why |
+|---|---|---|
+| Who runs the scripts | Every client runs them (they are deterministic; R2 gives them every player); the server's hash catches divergence | Nothing per tick needs sending; a script's state stays local |
+| Undo in a shared world | Only one's own changes, refused when another's rests on or relates to them | Undoing what another built upon is griefing |
+| Who may load a new module into a shared world | Its owners, and only modules signed by the gallery | A module runs on every player's machine |
+| Who walks a body | The client, checked by the server | Walking must answer at once; checking is cheap |
+
+### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
+
+Seven questions, answered against the code as it is; each answer is a phase below (S to W). Where
+it says *today*, that is what the code does now.
+
+| Question | Today | Phase |
+|---|---|---|
+| What is a new 64 m area at first; are lakes and rivers in it or added later? | An area is code an agent writes (`area.rs`, `sample`): terrain, lake and walls in one module; no blank start | S |
+| Bigger, more detailed terrain than a tile; mountains, relief | Tiles on a grid, blended a few metres at their edges (`atlas.rs`), borders matched by asking the agent; the coarsest level half a metre, about 40 m of height | T |
+| The world's edge | Past the last tile the nearest tile is asked, and answers whatever its code gives outside 0 to 64 (the garden hides it behind walls) | T |
+| More real pictures; a hand that grabs | Surface nets coloured per vertex, procedural patterns (`surface.wesl`), FXAA, no textures; a figure of jointed primitives; `G` takes a whole element at a distance | U |
+| Who owns what, who may do what where | A rule book per tile (owners, builders, visitors; plots; size caps; cut and carry; border and spawn guards; character caps per tile); no way to make a tile, no limits | V |
+| Shrinking and growing; the tiny's world | A size change over a second (`CHANGE_SECONDS`), each level's chunks asked again and swapped in by a dithered fade, so whole worlds are seen rebuilt; grass flat ribbons nothing collides with (`scatter.rs`) | W |
+| The tiny and the person together; keeping the tiny's work safe | One player; nobody else's body is in the world; nothing shows a person where a tiny is | V (after R) |
+
+S and W give the most for what they cost; T is one piece of work for terrain and edge; V needs R's
+bodies in the world and its server.
+
+```
+S ground and features ─► T landscape and edge
+W changing size, the tiny's world        (alongside S)
+U how it looks; a hand that grabs        (alongside; the hand after L's characters)
+R1 many hands ─► V ownership, the tiny and the person together
+```
+
+### S. A new area: ground, features, edits (one and a half weeks)
+
+A new area is not a flat green plane, nor one module with everything in it, but three layers:
+
+- **Ground**: gently rolling by default (a few metres of relief from the world's seed), with a
+  proper surface (grass over soil over stone, as `strata` gives) and grass scattered on it.
+  Sculpted as now (the SDF edit log). Made by the engine from data, not by an agent each time.
+- **Features**, added when wanted and taken away again: a lake, a river, a hill, a cliff, a
+  ridge, each an element with parameters (phase I's `params()`): a lake is a basin carved into the
+  ground and water filled to a level; a river a path (up to 64 numbers) carving a channel, with
+  water along it; a hill an added SDF. Elements, so they go through `World::apply` (rules, undo,
+  the log, borders) and an agent can make new kinds on request.
+- **Edits**: the players' sculpting and placing, over both.
+- Hand-made areas (the garden) stay as they are, for places made with care.
+- Water flows nowhere today (it fills and spreads). A river is still water with a current: the
+  water says which way it goes and how fast, and what is in it is pushed (`vehicle::Medium` with a
+  velocity). Later.
+
+**Done when** a new area is made from nothing but a seed, a lake and a river are placed on it and
+taken away again, their borders with a neighbour match, and a log of it replays bit for bit.
+
+### T. The landscape, and the world's edge (two weeks)
+
+- **A landscape layer above the tiles**: relief at large scale (mountains, valleys, the courses
+  of rivers) as one function or height map across many tiles: made once from a seed (noise and
+  erosion, by a generator or an agent) or from real elevation data, saved as hashed data.
+- **Tiles add detail on it**: a host import (`landscape(x, z)`, pure data, like `params()`) gives
+  an area the landscape's height and slope where it is, so borders match because both are built
+  on the same landscape, not because the agent was asked to match them.
+- **Far off**: levels coarser than half a metre (2, 8, 32 m) and a cached height grid for the far
+  rings, so mountains are seen from kilometres away; the brick cache (J) bears the cost.
+- **The edge**: never a wall. About the made tiles lies **wilderness**: tiles made from the
+  landscape and the world's seed, open to walk in, built in only once claimed (V); beyond it, the
+  landscape drawn coarse under sky and fog. If the world must end, the landscape ends it as land
+  does (a sea, mountains).
+
+**Done when** a person walks from the garden into wilderness and sees a mountain range three
+kilometres off, two neighbouring tiles made by two agents meet without being told each other's
+borders, and nothing is asked of a tile outside 0 to 64.
+
+### U. How it looks; a hand that grabs (two weeks; the hand after L)
+
+All of the pictures are the window's (`play/`): the engine stays renderer-agnostic, and modules
+give material parameters and small procedural images (bounded, like meshes), never files.
+
+- **Materials**: a set for each `Material` (colour, normal and roughness maps), projected onto the
+  SDF meshes from three sides, finer detail faded in by the viewer's size (the tiny sees wood's
+  grain, as `view.sees` gives detail).
+- **Light**: temporal antialiasing for FXAA, ambient occlusion, sky and atmosphere, water drawn as
+  water (refraction, colour by depth, foam at the shore), later Bevy's global illumination.
+- **Growing things**: real tapered blades with thickness, wind, translucent leaves.
+- **Characters**: skinned meshes over a skeleton, posed by the pose system as now.
+- **A hand that grabs**:
+  - hands with fingers in the skeleton, and two-bone arm IK;
+  - **grips** offered by elements beside seats and controls (`Affordances`): where, along which
+    axis, how wide, whole hand or pinch;
+  - the engine closes each finger until it meets the element's own solid (the exact solids the
+    engine has of placed elements);
+  - what is held moves with the hand (a `moves_with` relation to the character, as N and O
+    finished), its weight in the arm's pose and the walker's pace (`carry_speed_factor`).
+
+**Done when** the garden seen at both sizes is compared before and after (wood, stone, grass,
+water), and a person picks up a lantern by its handle, the fingers about it, carries it and sets it
+down, replayed from its log.
+
+### V. Who owns what; the tiny and the person together (two weeks; after R1, the server part after R5)
+
+- **Making a tile**: whoever makes a new tile owns it; it must border tiles already made (the
+  world grows joined); a quota for each player, larger with play; a cost in world mode, if the
+  world's rule book says; a tile unused for long goes back to wilderness. The one who runs the
+  world sets these in its rule book; on a shared server, the server holds to them (R).
+- **Living where one does not own**: as builder or visitor, as the owner's policy says, or on a
+  leased plot (a tiny home in another's tree, as `RolePolicy::tiny_visitor` means). What a visitor
+  places is the visitor's, kept by the cut and carry rules; an owner takes it away only after
+  notice.
+- **Seeing each other**: a tiny is 1.7 cm; a person is shown a mark where one is, the same size on
+  the screen whatever the distance (as `flags.rs` draws flags). A tiny sees a person as a giant:
+  characters are drawn in more detail the smaller the viewer (skin, shoes, laces near to).
+- **Stepping on a tiny**: with bodies in the world (R1) a person's feet are solids that move, and
+  what is in a mover's way is pushed aside, as now; nothing is crushed (there is no harm, and none
+  is added). A person near tiny players is shown them and slowed.
+- **Keeping the tiny's work safe**:
+  - a **tiny reserve** (a plot or a tile's policy with person-sized sculpting and placing
+    refused), as the rule book can say already;
+  - a person's brush through a protected volume **carves about it** (the masked carve, H and J),
+    not refused whole;
+  - protected volumes **shown** to whoever holds a tool (a person cannot see the tiny's work);
+  - what others' things rest on is carried or cut only with their leave (the support graph knows
+    what rests on what);
+  - an owner may undo, within their own plot, what others did there (from the log).
+
+**Done when** two players, one tiny and one a person, share a tile: the person sees where the tiny
+is, walks into them and pushes them aside, cannot carve into the tiny's reserve (their brush carves
+about it), cannot carry the log the tiny's house rests on, and the tiny's owner undoes a stray edit
+in their plot.
+
+### W. Changing size, and the tiny's world (one and a half weeks)
+
+- **Made first, then shown**: when a size change is asked, every chunk of the size it goes to is
+  made before it begins (a short gathering is enough), and the two are faded once; today they are
+  swapped in level by level while it changes.
+- **Morphed, not swapped**: each vertex goes from where the coarser level has it to where the
+  finer has it, so the surface changes shape and does not jump.
+- **The camera bridges it**: a dolly zoom, and a depth of field that grows as one shrinks (shallow
+  focus reads as small), with fog between the two sets.
+- **Grass the tiny meets**: near a tiny, blades are drawn in 3D and bend from its body (in the
+  shader); the stems near it are solid to it (still placed by seed and place, so the same on every
+  machine); later the tiny climbs them.
+- **Small things in three dimensions**: thicker blades, translucent; pebbles and grains as stones
+  the tiny stands on and walks round.
+- **The tiny's physics**: air holds it back (a tiny falls gently); it climbs what is rough, as an
+  insect does.
+
+**Done when** shrinking and growing in the garden shows no chunk swapped while it changes (seen in
+the window's frames, as the vehicles tour measured), and a tiny walking on the lawn is held back by
+stems and bends the blades it passes.
+
 ## Measures
 
 | Measure | Target |
@@ -1911,6 +2162,9 @@ rate. Not played by a hand on the keys: driven as one would, and looked at.
 | The log | Every action logged; a log replays to its save bit for bit; tracing changes no hash |
 | Following a change | Any object's history and any action's path shown by the inspector, from made data only |
 | Things meeting things | Nothing moved ends inside a solid; what stands on a mover goes with it (laws, P) |
+| Shared worlds | Clients fed the same lines stay hash-equal with the server, across architectures; each player undoes only their own (R) |
+| A new area | Made from a seed; features placed and taken away; borders match without asking (S, T) |
+| Changing size | No chunk swapped while the size changes (W) |
 | Detail at the viewer's size | Nothing thin and repeated in `sample` (`rings_agree`); scattered things full height in every ring, at most `MOST_A_CHUNK` a chunk (Q) |
 
 ## Risks
@@ -1922,9 +2176,19 @@ rate. Not played by a hand on the keys: driven as one would, and looked at.
 - **"Materials go down"** may make carried areas fail and need re-authoring by Claude.
 - **`0.2.0`** is the first interface change since step 1; the browser host must follow it.
 - **Bricks** add memory per chunk; bound the cache and evict by distance.
+- **R4 may fail**: if the engine's native floats differ between machines, replicas diverge and the
+  server must send corrections; measure it before building on replicas.
+- **The landscape layer** (T) is a new contract input: areas made before it do not know it, and
+  meet the landscape only by blending.
+- **Textures and skinned characters** (U) make the window heavier; the frame rate is measured on
+  the GTX 1650 on mains, as before.
+- **Undo per player** (R1) touches every `WorldAction`'s undo: which later changes rest on an
+  earlier one must be known, not guessed.
 
 ## Open questions
 
 - Should promoted trees also tip when pushed by a giant, beyond falling when unsupported?
 - Does water drain when a dam below its level is removed (today water only expands)?
 - Do element parts (`part_of`) come from elements declaring them, or from connected components?
+- In a shared world, who owns a creature or vehicle that leaves the area it was made in?
+- Does a player's character (L) travel with them between worlds, and whose rule book caps it?
