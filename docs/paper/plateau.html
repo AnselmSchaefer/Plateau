@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plateau: Worlds as Sandboxed Programs</title>
+<style>
+:root {
+  --ink: #1d1d1f;
+  --muted: #5b5b60;
+  --rule: #c9c9ce;
+  --tint: #f3f3f5;
+  --accent: #2d5a8a;
+  --paper: #ffffff;
+  --code: #f6f6f8;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ink: #e8e8ea; --muted: #a3a3aa; --rule: #44444a; --tint: #24242a; --accent: #8fb6e0; --paper: #141417; --code: #1d1d22;
+  }
+}
+:root[data-theme="dark"] {
+  --ink: #e8e8ea; --muted: #a3a3aa; --rule: #44444a; --tint: #24242a; --accent: #8fb6e0; --paper: #141417; --code: #1d1d22;
+}
+@page { size: A4; margin: 22mm 21mm 22mm 21mm; @bottom-center { content: counter(page); font: 9pt Georgia, serif; color: #666; } }
+html { background: var(--paper); }
+body {
+  background: var(--paper); color: var(--ink);
+  font-family: "Charter", "Bitstream Charter", "Georgia", "Times New Roman", serif;
+  font-size: 10.6pt; line-height: 1.45; margin: 0 auto; max-width: 168mm; padding: 24px 16px 64px;
+  hyphens: auto; -webkit-hyphens: auto; text-align: justify;
+}
+@media print { body { max-width: none; padding: 0; } a { color: inherit; text-decoration: none; } pre { white-space: pre-wrap !important; overflow: visible !important; word-break: break-word; } }
+h1 { font-size: 19pt; line-height: 1.2; text-align: center; margin: 8mm 0 3mm; font-weight: 700; text-wrap: balance; }
+.subtitle { text-align: center; font-size: 12pt; color: var(--muted); margin: 0 0 5mm; font-style: italic; }
+.authors { text-align: center; font-size: 10.5pt; margin-bottom: 1mm; }
+.affil { text-align: center; font-size: 9pt; color: var(--muted); margin-bottom: 7mm; }
+h2 { font-size: 13pt; margin: 7mm 0 2.5mm; break-after: avoid; text-align: left; }
+h3 { font-size: 11pt; margin: 5mm 0 1.8mm; break-after: avoid; text-align: left; }
+h4 { font-size: 10.6pt; font-style: italic; font-weight: 600; margin: 3.5mm 0 1mm; break-after: avoid; }
+p { margin: 0 0 2.2mm; orphans: 3; widows: 3; }
+.abstract { margin: 0 8mm 6mm; font-size: 9.8pt; }
+.abstract h2 { text-align: center; font-size: 10.5pt; margin: 0 0 1.5mm; }
+.keywords { font-size: 9.3pt; margin: 2mm 8mm 6mm; color: var(--muted); }
+code, pre, .mono { font-family: "JetBrains Mono", "DejaVu Sans Mono", "Menlo", monospace; font-size: 8.6pt; }
+code { background: var(--code); padding: 0 2px; border-radius: 2px; hyphens: none; }
+pre { font-size: 7.7pt; background: var(--code); border: 1px solid var(--rule); border-radius: 3px; padding: 2.5mm 3mm; line-height: 1.32; overflow-x: auto; text-align: left; white-space: pre; break-inside: avoid; margin: 2mm 0 3mm; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; width: 100%; font-size: 8.9pt; line-height: 1.3; margin: 2mm 0 1.5mm; text-align: left; break-inside: avoid; }
+th, td { border-bottom: 1px solid var(--rule); padding: 1.2mm 1.6mm; vertical-align: top; }
+th { border-bottom: 1.5px solid var(--ink); font-weight: 600; }
+tr:last-child td { border-bottom: 1.5px solid var(--ink); }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+figure { margin: 3mm 0 4mm; break-inside: avoid; }
+figcaption, .caption { font-size: 9pt; color: var(--muted); margin-top: 1.5mm; text-align: left; }
+figcaption b, .caption b { color: var(--ink); }
+.tablewrap { break-inside: avoid; margin: 3mm 0 4mm; overflow-x: auto; }
+.tablewrap .caption { margin: 0 0 1mm; }
+figure img { width: 100%; display: block; border: 1px solid var(--rule); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5mm; }
+.grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 2mm; }
+.grid2 img, .grid3 img { border: 1px solid var(--rule); width: 100%; }
+.shot { aspect-ratio: 941 / 760; overflow: hidden; border: 1px solid var(--rule); }
+.shot img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 78%; border: 0; display: block; }
+.shot.tall { aspect-ratio: 922 / 640; }
+.shot.tall img { object-position: 50% 55%; }
+.sub { font-size: 8.3pt; color: var(--muted); margin-top: .6mm; text-align: center; }
+.box { border: 1px solid var(--rule); background: var(--tint); padding: 2.5mm 3.5mm; margin: 3mm 0; break-inside: avoid; font-size: 9.8pt; }
+.box p:last-child { margin-bottom: 0; }
+ol, ul { margin: 0 0 2.5mm; padding-left: 6mm; }
+li { margin-bottom: 1mm; }
+.refs { font-size: 9pt; text-align: left; }
+.refs li { margin-bottom: 1.3mm; }
+svg { width: 100%; height: auto; display: block; }
+svg text { font-family: "Charter", Georgia, serif; fill: var(--ink); }
+svg .mono { font-family: "DejaVu Sans Mono", monospace; }
+svg .box1 { fill: var(--tint); stroke: var(--ink); stroke-width: 1; }
+svg .box2 { fill: var(--paper); stroke: var(--accent); stroke-width: 1.2; }
+svg .box3 { fill: var(--paper); stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
+svg .line { stroke: var(--ink); stroke-width: 1.1; fill: none; }
+svg .accent { fill: var(--accent); }
+svg .muted { fill: var(--muted); }
+.pb { break-before: page; }
+.toc { font-size: 9.6pt; columns: 2; column-gap: 8mm; margin: 0 0 4mm; text-align: left; }
+.toc div { break-inside: avoid; }
+@media (max-width: 640px) {
+  body { font-size: 15px; text-align: left; }
+  .grid2, .grid3 { grid-template-columns: 1fr; }
+  .toc { columns: 1; }
+  .abstract, .keywords { margin-left: 0; margin-right: 0; }
+}
+</style>
+</head>
+<body>
+
+<h1>Plateau: Worlds as Sandboxed Programs</h1>
+<p class="subtitle">Building a modifiable, composable game world from WebAssembly modules written by coding agents, held to a fixed contract and checked by laws</p>
+<p class="authors">Anselm Benedikt Schaefer, with Claude (Anthropic)</p>
+<p class="affil">Technical report on the Plateau proof of concept and world phases D–Q · 4 December 2026</p>
+
+<div class="abstract">
+<h2>Abstract</h2>
+<p>We describe Plateau, a working proof of concept for a game in which every piece of the world that is not the engine itself is a program written by a large language model acting as a coding agent. Terrain areas, standalone placeable elements (trees, bridges, doors, ropes, carts, aircraft) and player characters are each a single Rust source file, compiled to a WebAssembly module and run inside Wasmtime with no host capability beyond a seed, a list of numbers it is placed with, and a read-only view of its own relations. The engine owns physics, collision, persistence, permissions, history and every limit; a module may only answer questions (“what is at this point, for a viewer this tall?”, “what are you made of?”, “what do you do when worked?”) and request a small set of clamped, orthogonal effects. The contract between them is a versioned WIT world, now <code>plateau:region@0.7.0</code>, whose canonical ABI the engine decodes by hand and checks on every load; seven versions of it load side by side. The specification that an agent’s output must meet is not a prompt but a set of <em>laws</em>, executable properties searched for counterexamples, whose failures are returned to the agent with the smallest input that breaks them. On this contract we built a world that players can change at every scale and that new agent-written modules can be composed onto without recompiling anything: sculpting and digging in a signed-distance-field layer, chopping, carrying and relocating scene objects, support and falling, rigid bodies whose behaviour follows only from the parts they declare (wheels, hulls, rotors, legs, jets), and relations whose semantics modules declare as properties rather than code. Every change passes through one function, is logged, can be undone, and replays bit for bit on any machine. We report the architecture, the contract and its evolution across seven versions, the laws, the authoring loop (nine of nine requested areas kept every law after zero to two repair rounds, 17–28 minutes each), performance on a laptop GPU, and a session of driving the newest agent-style vehicles in the real renderer, which exposed a flaw in the contract’s control model that tests had not.</p>
+</div>
+<p class="keywords"><b>Keywords:</b> procedural content generation; large language models; coding agents; WebAssembly; sandboxing; signed distance fields; determinism; property-based testing; user-generated content; game engines.</p>
+
+<div class="toc">
+<div>1 Introduction</div>
+<div>2 Background and related work</div>
+<div>3 Design principles</div>
+<div>4 Architecture</div>
+<div>5 The contract</div>
+<div>6 The sandbox</div>
+<div>7 Determinism</div>
+<div>8 Laws as the specification</div>
+<div>9 The authoring loop</div>
+<div>10 Composing onto existing worlds</div>
+<div>11 One door for change</div>
+<div>12 Consequences: support, motion, bodies of parts</div>
+<div>13 Semantics players define</div>
+<div>14 Characters</div>
+<div>15 Evaluation</div>
+<div>16 Played by hand: a case study</div>
+<div>17 Discussion and limitations</div>
+<div>18 Conclusion</div>
+<div>Appendices A–E</div>
+</div>
+
+<h2>1&nbsp;&nbsp;Introduction</h2>
+
+<p>Large language models now write working programs from short descriptions, and coding agents can iterate on those programs against compilers and tests without a human in the loop. Games are an obvious place to use this: a player who can say “a ruined castle whose walls are hills to the tiny” and walk into it twenty minutes later has a kind of creative reach no level editor offers. But the moment generated content is <em>code</em> rather than data, three problems appear at once. First, the code must be <strong>safe</strong> to run on a stranger’s machine: an agent may be wrong, and a prompt may be hostile. Second, the code must <strong>fit</strong>: it has to meet whatever its neighbours, its host world and the engine expect, or the world falls apart at the seams. Third, the code must <strong>keep fitting while players change the world</strong>: a generated hill that a player digs a tunnel into, a generated tree that is chopped down and carried away as a bridge, a generated cart that someone else’s generated rope is tied to. Most systems that use generative models for game content sidestep all three by generating assets (meshes, textures, levels as data) that a hand-written engine interprets. Plateau takes the harder route deliberately, because programs give what stored assets cannot: detail at every scale, behaviour, exact replay, and checkability.</p>
+
+<p>Plateau is a game in which tiny people (1.7&nbsp;cm tall) and people (1.7&nbsp;m) share one world. That two-orders-of-magnitude range is what makes programs necessary rather than merely convenient: a square metre a person crosses in a step holds a landscape for the tiny, and no one can store a world at both resolutions. A program can <em>describe</em> it instead, answering for whoever looks the detail their size sees. Every area of the world, every standalone element placed into it, and every character a player becomes is such a program, written by an agent (Claude) as one Rust file against a small SDK, compiled to WebAssembly, and run by the engine in a sandbox that grants it nothing but the right to answer.</p>
+
+<p>This report describes the proof of concept and the eleven phases of work that followed it (lettered A–Q), in which the world was made modifiable and composable: players sculpt and dig at any scale, chop and carry objects, ride and fly agent-written vehicles, and tie things together with relations that modules declare themselves. Throughout, one rule held: <em>the engine decides everything; a module only answers what is asked of it</em>. The claim of this report is that this rule, enforced by a versioned binary contract, a capability-free sandbox, bit-exact determinism, and executable laws, is a working solution to letting coding agents build a shared, changeable world. We do not claim the game is finished, or fun at scale, or networked; we claim the architecture holds, and we show where it bent.</p>
+
+<h3>1.1&nbsp;&nbsp;Contributions</h3>
+<ol>
+<li><strong>A contract for agent-written world content</strong> (§5): a WIT world, <code>plateau:region@0.7.0</code>, through which a single module may be an SDF landform, a procedural scene of meshes and instances, a scripted object, a vehicle made of physical parts, an offerer of seats and controls, and a declarer of new relation kinds, with three read-only host imports and no capabilities. Its seven versions all still load; none was ever edited after publication.</li>
+<li><strong>A sandbox and its limits</strong> (§6): load-time structural checks with <code>wasmparser</code>, Wasmtime fuel and memory caps, and caps on every output a module returns, with a hand-written canonical-ABI decoder that validates each pointer, length and float.</li>
+<li><strong>Determinism as a first-class property</strong> (§7): the same module and seed produce the same bits on every machine and optimisation level, verified by laws; NaN canonicalisation replaced by a law because it tripled sampling cost; every world change logged and replayable bit for bit.</li>
+<li><strong>Laws as the specification an agent writes to</strong> (§8–9): about thirty executable properties, from “sizes agree” and “no traps” to “moved by parts” and “declared relations hold”, searched for counterexamples and fed back to the agent; the authoring loop that results kept nine of nine requested areas lawful within two repair rounds.</li>
+<li><strong>Composition onto living worlds</strong> (§10–13): a hybrid of an SDF layer for everything carvable and a scene layer for everything thin, built or portable; one function through which every change passes; a world graph; support and falling; rigid bodies whose behaviour follows only from declared parts; and relation kinds whose meaning is declared as properties rather than code.</li>
+<li><strong>An honest evaluation</strong> (§15–16) including a session driving the newest vehicles in the real renderer, which found a flaw in the contract’s event-driven control model that 300 headless tests had not.</li>
+</ol>
+
+<h3>1.2&nbsp;&nbsp;Scope of the evidence</h3>
+<p>Everything reported here was built and measured on one laptop (Intel i7 Tiger Lake-H, 16&nbsp;GB, NVIDIA GTX&nbsp;1650, Linux/Wayland) by one developer working with Claude as both the content author and the engineering collaborator, over fourteen days (21 November to 4 December 2026, 72 commits). The codebase is about 53,000 lines of Rust outside tests (engine 36,500; SDK 7,100; renderer client 5,400; authoring tool 2,300; inspector 2,100) and 14,000 lines of tests (324 test functions). The world content comprises one hand-written area, twenty-three element modules, three character modules, and the agent-made areas, element and character described in §9. Numbers are reported as measured; where a claim was verified only headlessly rather than by playing, we say so.</p>
+
+<h2>2&nbsp;&nbsp;Background and related work</h2>
+
+<h3>2.1&nbsp;&nbsp;Procedural content and signed distance fields</h3>
+<p>Procedural generation of terrain and objects is as old as the demoscene and the roguelike; its modern core in rendering is the <em>signed distance field</em> (SDF): a function <i>f</i>(<i>p</i>) giving the distance from point <i>p</i> to the nearest surface, negative inside. SDFs compose by min/max (union, intersection, subtraction) and smooth variants, can be ray-marched directly, and can be meshed by isosurface extraction such as Marching Cubes&nbsp;[1], Surface Nets&nbsp;[2] or Dual Contouring&nbsp;[3]. Quílez’s catalogue of distance functions&nbsp;[4] made the technique a lingua franca; Media Molecule’s <i>Dreams</i>&nbsp;[5] showed that a whole game’s user-made content can live in SDF edits. Plateau uses SDFs for a different reason than rendering convenience: an SDF is a <em>question the engine can ask at any resolution</em>. The same function answers collision, meshing, reachability and pictures, and it can add detail as the viewer shrinks.</p>
+
+<h3>2.2&nbsp;&nbsp;User-generated content and sandboxed scripting</h3>
+<p>Platforms built on user-made content (Roblox’s Luau sandbox, Minecraft’s data packs and mods, Garry’s Mod’s Lua, Second Life’s LSL) all face the problem of running strangers’ logic. The common answers are an interpreted language with a curated API surface and resource limits, or trust (signed mods run with full privileges). WebAssembly&nbsp;[6] offers a third: a compiled, typed, memory-safe bytecode whose imports are exactly the capabilities the host chooses to grant, with engines such as Wasmtime&nbsp;[7] providing deterministic instruction metering (“fuel”) and memory limits. The WebAssembly Component Model and its interface language WIT&nbsp;[8] add typed, versioned interfaces with a canonical ABI. Plateau uses a core module with a WIT-described interface, but decodes the canonical ABI by hand (§5.3), so that the engine controls every byte it reads and so that a browser host could later use the same modules without a component runtime.</p>
+
+<h3>2.3&nbsp;&nbsp;Language models writing game content</h3>
+<p>Generative models have been used to produce levels as tile maps or text, quests, dialogue, textures and meshes, and increasingly whole small games as code. Coding agents (models that edit, compile, test and repair) change the economics: a model can be held to a specification that is executable, and can repair its own output from precise feedback. The gap Plateau addresses is between “an agent can write a game” and “many agents’ outputs can coexist in one world that players keep changing”, which is a systems problem of contracts, isolation, determinism and composition more than one of generation quality.</p>
+
+<h3>2.4&nbsp;&nbsp;Specifications as properties</h3>
+<p>Property-based testing (QuickCheck&nbsp;[9] and its descendants) checks that a program satisfies universally quantified properties by searching for counterexamples and shrinking them to minimal form. Plateau’s laws are properties of <em>worlds</em> (a module plus a seed plus a history of edits), searched over positions, sizes and rays, and their minimal counterexamples are written in words for the agent that made the module. The approach is inherited from Caprice, an earlier project of the first author in which language models write sandboxed visual “theme” programs held to laws rather than to prose instructions.</p>
+
+<h2>3&nbsp;&nbsp;Design principles</h2>
+
+<p>Six principles, fixed in the concept before any code and kept since, explain most later decisions.</p>
+
+<p><strong>P1. The engine decides everything; a module only answers.</strong> Physics, collision, players and their size, who may do what, persistence, history, limits, and everything that crosses a border between modules belong to the engine. A module answers questions in batches (“what is at these points, for a viewer this tall?”) and may request a small, closed set of effects, each clamped by the engine. Modules never talk to each other; everything between them goes through the engine.</p>
+
+<p><strong>P2. What players build is stored; what programs make is derived.</strong> A save holds module hashes, seeds, parameters, and the log of edits, placements, cuts, relations and moves. Geometry is never stored; it is asked for again. Consequently only modules, seeds and edits would ever travel between machines.</p>
+
+<p><strong>P3. Laws, not prose.</strong> What a module must satisfy is written as executable properties. Prose guides exist (§9) but are advisory; a module is accepted only if it keeps every law. Laws are searched, not sampled at fixed points, and failures carry the smallest counterexample found.</p>
+
+<p><strong>P4. Determinism everywhere it is stored.</strong> The same module and seed give the same world on every machine and at every optimisation level; the same save and log replay to the same bits. Modules use the SDK’s own maths, never a platform library; the engine uses its own <code>math</code> module wherever results are stored, enforced by a test.</p>
+
+<p><strong>P5. The interface is never edited once published.</strong> A change is a new version of the WIT package; every older version keeps loading, with defined behaviour for what it lacks (inherited from Caprice’s rule R36).</p>
+
+<p><strong>P6. An open workshop, not a closed prefab list.</strong> The engine offers raw building blocks (mesh builders, instancing, physical parts, relation properties) and small orthogonal verbs rather than enumerated prefab types. A car is not a kind of thing the engine knows; it is wheels, a motor and a body. A rope is not a kind of relation the engine knows; it is a declaration that one end moves with the other and ends when cut.</p>
+
+<div class="box"><p><b>A consequence worth stating early.</b> Because the engine knows nothing of what modules <em>are</em>, every behaviour must follow from what they <em>declare</em> plus engine-owned physics. When a declared behaviour turns out to be insufficient (the quadcopter of §16 could not stop a turn because it was not told how fast it turned), the fix is a new version of the contract that tells modules more, not a special case in the engine. This is slower than special-casing, and it is the point.</p></div>
+
+<h2>4&nbsp;&nbsp;Architecture</h2>
+
+<h3>4.1&nbsp;&nbsp;Crates</h3>
+<p>Plateau is a Rust workspace of five crates and three content trees (Table&nbsp;1). The dependency direction is strict: modules know only the SDK; the engine knows the SDK’s interfaces and never the renderer; the renderer knows the engine; the authoring tool uses the engine to judge and picture; the inspector links none of Plateau, reading only the files the others write.</p>
+
+<div class="tablewrap">
+<p class="caption"><b>Table 1.</b> Crates and what each knows of.</p>
+<table>
+<tr><th>Crate</th><th>What it is</th><th>Knows of</th><th class="num">Lines</th></tr>
+<tr><td><code>sdk/</code></td><td>What modules are written with: <code>sample</code> answers, shape sums, noise, <code>MeshBuilder</code>/<code>SceneBuilder</code>, scatter, seats and controls, parts, relation kinds, deterministic maths, the <code>area!</code>/<code>element!</code> macros, and pre-generated bindings. Compiled into every module</td><td>Nothing of the engine</td><td class="num">7,064</td></tr>
+<tr><td><code>engine/</code></td><td>Everything a world is and does, headless: load checks, the Wasmtime runtime, SDF composition and edits, chunk meshing and levels of detail, bodies, reach, laws, CPU pictures, the live world (<code>live::World</code>), saves and logs</td><td>The SDK’s WIT interfaces; never Bevy</td><td class="num">36,512</td></tr>
+<tr><td><code>play/</code></td><td>The window (Bevy 0.20): input, aiming, ghosts, drawing, the HUD, scripted tours</td><td>The engine</td><td class="num">5,388</td></tr>
+<tr><td><code>make/</code></td><td>The <code>plateau</code> command: asks Claude to write areas, elements and characters, builds, judges, pictures, asks again</td><td>The engine</td><td class="num">2,302</td></tr>
+<tr><td><code>inspect/</code></td><td>Reads saves, action logs, traces and a code map into SQLite; answers “why is this object as it is?”</td><td>Only files</td><td class="num">2,140</td></tr>
+</table>
+</div>
+
+<h3>4.2&nbsp;&nbsp;Two layers of geometry</h3>
+<p>The decisive architectural choice, made in step&nbsp;7 of the proof of concept after pure SDF rendering hit a sampling ceiling on thin detail, is a hybrid of two geometric representations with a strict ownership rule.</p>
+
+<p>The <strong>SDF layer</strong> owns everything carvable: terrain, hills, cliffs, caves, arches, water and multi-scale rock. An area answers <code>sample(points, size) → (distance, material)</code>; the engine lays over it, in the order they were made, the players’ edits (<code>edit::EditLog</code>), engine-owned water bodies, and placed SDF elements (<code>compose::Composed</code>). Chunk meshing, player bodies, reachability analysis, the laws and pictures all ask this one composed <code>Region</code>, so all of them see every change without being told.</p>
+
+<p>The <strong>scene layer</strong> owns what is thin, repeated, built or moved: grass blades, reeds, trees, bridges, boats, lanterns, carts, creatures. A module builds raw triangle meshes with <code>MeshBuilder</code> and places instances of them with <code>SceneBuilder</code>; solid instances collide through the engine’s <code>scene::Combined</code>. Thin repeated surface detail is <em>scattered</em>: a module declares as data what grows where (a mesh, a density, materials and slopes, the viewer sizes it is for), and the engine places it per chunk at the viewer’s own size, seen but never collided with or saved.</p>
+
+<p>The two layers meet at <strong>promotion</strong>: when a player carves into a scene element (a tiny digging a home into a tree trunk), the element’s solid meshes are turned into an exact SDF (<code>mesh_sdf::MeshSdf</code>) so that the carve cuts it like terrain, while it remains a discrete object that can still be chopped and carried. It is drawn from its own triangles, remade only about the carves. The rule that keeps this tractable is that <em>carvable landforms never become static meshes, and portable objects never become terrain</em>.</p>
+
+<figure>
+<svg viewBox="0 0 760 360" role="img" aria-label="Architecture: modules, contract, engine, clients">
+  <rect x="10" y="12" width="740" height="66" rx="6" class="box3"/>
+  <text x="22" y="30" font-size="12" font-weight="600">Modules (one .wasm each, written by an agent against the SDK)</text>
+  <rect x="22" y="38" width="160" height="32" rx="4" class="box1"/><text x="102" y="58" font-size="11" text-anchor="middle">Area (64 m tile)</text>
+  <rect x="194" y="38" width="200" height="32" rx="4" class="box1"/><text x="294" y="58" font-size="11" text-anchor="middle">Element (landform or scene)</text>
+  <rect x="406" y="38" width="150" height="32" rx="4" class="box1"/><text x="481" y="58" font-size="11" text-anchor="middle">Character</text>
+  <rect x="568" y="38" width="170" height="32" rx="4" class="box1"/><text x="653" y="58" font-size="11" text-anchor="middle">Agent-made, in made/</text>
+  <rect x="10" y="92" width="740" height="40" rx="6" class="box2"/>
+  <text x="380" y="110" font-size="12" text-anchor="middle" font-weight="600">Contract: plateau:region@0.7.0 · plateau:character@0.2.0</text>
+  <text x="380" y="125" font-size="10.5" text-anchor="middle" class="muted">imports: seed, params, relations (read-only) · exports: sample, describe, scene, tick, interact, scatter, affordances, control, parts, declares</text>
+  <rect x="10" y="146" width="740" height="150" rx="6" class="box1"/>
+  <text x="22" y="164" font-size="12" font-weight="600">Engine (renderer-agnostic, deterministic)</text>
+  <rect x="22" y="172" width="170" height="54" rx="4" class="box2"/><text x="107" y="192" font-size="10.5" text-anchor="middle">check + wasm</text><text x="107" y="207" font-size="9.5" text-anchor="middle" class="muted">load checks, fuel, caps,</text><text x="107" y="219" font-size="9.5" text-anchor="middle" class="muted">hand-decoded ABI</text>
+  <rect x="204" y="172" width="170" height="54" rx="4" class="box2"/><text x="289" y="192" font-size="10.5" text-anchor="middle">SDF layer</text><text x="289" y="207" font-size="9.5" text-anchor="middle" class="muted">areas + edits + water +</text><text x="289" y="219" font-size="9.5" text-anchor="middle" class="muted">SDF elements = Region</text>
+  <rect x="386" y="172" width="170" height="54" rx="4" class="box2"/><text x="471" y="192" font-size="10.5" text-anchor="middle">Scene layer</text><text x="471" y="207" font-size="9.5" text-anchor="middle" class="muted">meshes, instances, scatter,</text><text x="471" y="219" font-size="9.5" text-anchor="middle" class="muted">promotion to MeshSdf</text>
+  <rect x="568" y="172" width="170" height="54" rx="4" class="box2"/><text x="653" y="192" font-size="10.5" text-anchor="middle">Laws</text><text x="653" y="207" font-size="9.5" text-anchor="middle" class="muted">searched properties of</text><text x="653" y="219" font-size="9.5" text-anchor="middle" class="muted">modules and worlds</text>
+  <rect x="22" y="234" width="716" height="54" rx="4" class="box2"/>
+  <text x="380" y="252" font-size="10.5" text-anchor="middle">live::World — World::apply(actor, Action) → Outcome</text>
+  <text x="380" y="267" font-size="9.5" text-anchor="middle" class="muted">rule book · tools · edit · place · cut · carry · move · drive · relate · support &amp; falling · world graph · undo/redo · action log · trace spans</text>
+  <text x="380" y="280" font-size="9.5" text-anchor="middle" class="muted">bodies of parts · seats &amp; controls · characters · declared relation kinds · saves named by module hash</text>
+  <rect x="10" y="310" width="236" height="40" rx="6" class="box3"/><text x="128" y="334" font-size="11" text-anchor="middle">play (Bevy): input, drawing</text>
+  <rect x="262" y="310" width="236" height="40" rx="6" class="box3"/><text x="380" y="334" font-size="11" text-anchor="middle">make: agent loop, judge, pictures</text>
+  <rect x="514" y="310" width="236" height="40" rx="6" class="box3"/><text x="632" y="334" font-size="11" text-anchor="middle">inspect: logs, traces → SQLite</text>
+  <line x1="380" y1="78" x2="380" y2="92" class="line"/><line x1="380" y1="132" x2="380" y2="146" class="line"/>
+  <line x1="128" y1="296" x2="128" y2="310" class="line"/><line x1="380" y1="296" x2="380" y2="310" class="line"/><line x1="632" y1="296" x2="632" y2="310" class="line" stroke-dasharray="3 3"/>
+</svg>
+<figcaption><b>Figure 1.</b> Plateau’s layers. Agent-written modules reach the engine only through the versioned contract; every change to the world passes through <code>World::apply</code>; clients ask and show. The inspector (dashed) reads only files the others write.</figcaption>
+</figure>
+
+<h3>4.3&nbsp;&nbsp;Sizes, areas and the atlas</h3>
+<p>An area is a 64&nbsp;m square tile, <i>x</i> and <i>z</i> from 0 to 64, <i>y</i> up, the ground near <i>y</i>&nbsp;=&nbsp;0. Areas lie side by side in an atlas; a border is a contract fixed before a neighbour is made: 65 ground heights along each edge, a water level and a climate, which the law <code>borders_match</code> checks for continuity in value and slope. The engine works in 64-bit coordinates and hands each module 32-bit coordinates local to it, which keeps a range of a hundred in size (and a thousand when a giant still existed) precise. A player body is a capsule as tall as its size, a third as wide, stepping up a quarter of its height and jumping a third; the SDF is meshed into chunks of 32<sup>3</sup> cells whose voxel is about a twentieth of the viewer’s height near them, doubling in rings further off, so a tiny is shown 1&nbsp;mm detail at their feet while the far wall is meshed for a much larger viewer.</p>
+
+<figure>
+<div class="grid2">
+<div><div class="shot tall"><img src="figures/person-shrunk-at-the-crack.png" alt="The foot of a mossy garden wall seen by a tiny from 22 cm away: pebbles like boulders and a narrow cleft"></div><p class="sub">(a) a tiny 22 cm from the wall’s foot</p></div>
+<div><div class="shot tall"><img src="figures/tiny-at-the-crack.png" alt="The same crack seen by a tiny from its mouth: a tall dark passage between mossy stone blocks"></div><p class="sub">(b) at the crack’s mouth</p></div>
+</div>
+<figcaption><b>Figure 2.</b> The foot of the garden wall to a tiny, 1.7&nbsp;cm tall. To a person it is a wall standing in grass; asked for a viewer this small, the same area module adds moss on the stone, pebbles that are boulders, and a crack that is a passage into the cave behind it (one of the area’s places, which <code>gates_are_real</code> requires the tiny, and only the tiny, to reach). The law <code>sizes_agree</code> holds the person’s surface and the tiny’s to the same place. (From the window’s scripted tour of an earlier phase; heads-up text cropped.)</figcaption>
+</figure>
+
+<h3>4.4&nbsp;&nbsp;One door for change</h3>
+<p>Every change to the world, whether a sculpt stroke, a placement, a chop, a carry, a seat taken, a control worked, a vehicle stepped or a relation tied, is an <code>Action</code> passed to <code>World::apply(actor, action)</code>, which returns an <code>Outcome</code> (done with a summary, denied with a reason, or unchanged). The renderer asks and shows; it holds no rules. This was not the case after the proof of concept: a review found that every world change lived in the Bevy crate, with one input function of about 1,170 lines and the rule book called from eight scattered sites. Moving all of it behind <code>apply</code> (phase&nbsp;E) is what made the later phases (a world graph, support, physics, relations) possible, because each could be written once, in the engine, and tested headlessly. §11 describes the pipeline.</p>
+
+<h2>5&nbsp;&nbsp;The contract</h2>
+
+<p>The contract is the single most important artefact in Plateau, because it is the only thing an agent and the engine share. It is written in WIT as the package <code>plateau:region</code>; its comments are written for the agent as much as for a human, since the SDK’s documentation and the authoring guide quote them. Listing&nbsp;1 shows the world as it stands at version 0.7.0, with type definitions elided.</p>
+
+<figure>
+<pre><code>package plateau:region@0.7.0;
+
+interface host {
+    seed: func() -&gt; u64;                     // the same module and seed: the same world everywhere
+    params: func() -&gt; list&lt;f32&gt;;             // what this placement was given to fit (≤ 64 numbers)
+    relations: func() -&gt; list&lt;relation&gt;;     // declared relations it is an end of, as they are now
+}
+
+world region {
+    import host;
+    export sample: func(points: list&lt;point&gt;, size: f32) -&gt; list&lt;answer&gt;;  // distance + material
+    export describe: func() -&gt; description;                               // name, places, borders
+    export scene: func() -&gt; scene;                                          // meshes + instances + lights
+    export tick: func(dt: f32, player: player-state) -&gt; list&lt;command&gt;;
+    export interact: func(player: player-state) -&gt; list&lt;command&gt;;
+    export element-bounds: func() -&gt; option&lt;element-bounds&gt;;
+    export scatter: func() -&gt; list&lt;scatter&gt;;                                // thin repeated detail, as data
+    export affordances: func() -&gt; affordances;                              // seats and controls offered
+    export control: func(inputs: inputs, player: player-state) -&gt; list&lt;command&gt;;
+    export parts: func() -&gt; list&lt;part&gt;;                                     // what moves it
+    export declares: func() -&gt; list&lt;relation-kind&gt;;                         // relation kinds it defines
+}
+
+variant command {
+    set-transform(instance), set-visible(tuple&lt;u32, bool&gt;), set-solid(tuple&lt;u32, bool&gt;),
+    apply-impulse(point), set-light(light), say(string),
+    propel(tuple&lt;f32, f32&gt;), jolt(tuple&lt;u32, point&gt;), drive(part-input),
+    relate(tie), unrelate(tie),
+}</code></pre>
+<figcaption><b>Listing 1.</b> The <code>region</code> world at 0.7.0 (abridged). Only <code>sample</code> and <code>describe</code> are required; every other export is optional and its absence has defined meaning.</figcaption>
+</figure>
+
+<h3>5.1&nbsp;&nbsp;What the contract lets a module be</h3>
+<p>The same world serves very different modules, which is what lets an agent compose its answer from the parts it needs rather than pick a type:</p>
+<ul>
+<li>An <strong>area</strong> exports <code>sample</code> and <code>describe</code> (its name; places it means for one size, each a point the engine will hold it to; its borders), and usually <code>scatter</code> and <code>scene</code>.</li>
+<li>An <strong>SDF element</strong> (a hill, a rock arch) answers <code>sample</code> in its own frame and returns bounds from <code>element-bounds</code>; the engine composes it into the terrain where it is placed, where it can be carved like terrain.</li>
+<li>A <strong>scene element</strong> (a tree, a lantern, a door) returns <code>element-bounds</code> of none and builds a <code>scene</code>; <code>tick</code> runs it on the world’s clock and <code>interact</code> answers a player pressing F.</li>
+<li>A <strong>vehicle or contraption</strong> additionally says what it is made of (<code>parts</code>), what it offers (<code>affordances</code>: seats it fits and controls it can be worked by) and how its controls work its parts (<code>control</code>).</li>
+<li>A <strong>connector</strong> (a rope, a crank) additionally <code>declares</code> kinds of relation, reads its own relations through the host, and writes them with <code>relate</code>/<code>unrelate</code>.</li>
+</ul>
+
+<h3>5.2&nbsp;&nbsp;Questions, not callbacks</h3>
+<p>The contract is shaped so that almost everything a module does is <em>answer a question</em>: what is at these points, what are you made of, what do you offer, what kinds of relation do you define. Questions about structure (<code>describe</code>, <code>scene</code>, <code>parts</code>, <code>affordances</code>, <code>declares</code>, <code>scatter</code>) are asked once and cached; the engine never re-asks them during play. Only four exports are behavioural (<code>tick</code>, <code>interact</code>, <code>control</code>, and <code>sample</code> itself, which is pure), and they return <em>requests</em>, never effects. A <code>command</code> is a request the engine may clamp, refuse or translate: an impulse is capped at 25&nbsp;m/s; <code>propel</code> (an element asking to be moved) at 8&nbsp;m/s and 3&nbsp;rad/s and swept against every solid; <code>drive</code> sets how hard a declared part is worked, never a force; <code>relate</code> becomes an <code>Action::Relate</code> of the player who caused it, checked by the rule book exactly as if they had asked for it themselves. There is no command that writes to the world directly.</p>
+
+<p>Four pieces of information flow <em>into</em> a module during play, and each is chosen to be data the engine owns: the seed; the placement’s parameters (numbers measured from the site it was placed at, so that one door module fits every opening); the player state (feet, eye, look, velocity, size, a few flags and the world clock’s time, all transformed into the element’s own frame); and the declared relations it is an end of. There is no clock, no randomness beyond the seed, no file, no network, no knowledge of other modules.</p>
+
+<h3>5.3&nbsp;&nbsp;A canonical ABI decoded by hand</h3>
+<p>The SDK carries bindings generated ahead of time from the WIT file (and a test that regenerates and compares them), so modules are plain <code>wasm32-unknown-unknown</code> core modules compiled by the pinned <code>rustc</code> with no component tooling. On the engine side, <code>engine/src/wasm.rs</code> writes arguments and reads results as the component model’s canonical ABI lays them out, without a component runtime. Each list the module returns is a pointer and a length into its linear memory; each is checked against the memory’s size and against a cap before a byte is read; each float is checked finite where the engine will store it; each string length is capped; each enum discriminant is checked in range. As an example, the <code>tie</code> record added in 0.7.0 is 28 bytes (a string at 0, a flag at 8, a string at 12, a list of floats at 20) and sits at offset 4 inside the <code>command</code> variant; the engine reads it as such, refuses a kind name longer than 48 bytes or more than 4 numbers, and returns the module’s memory with <code>cabi_post_*</code>. Decoding by hand costs a few hundred lines per version, but it means a module can never hand the engine a structure the engine did not expect, and it keeps the engine portable to a browser host that has a core WebAssembly engine and nothing else.</p>
+
+<h3>5.4&nbsp;&nbsp;Versioning: seven versions, none edited</h3>
+<p>Every change to the interface has been a new package version; no published version has been edited. The load check (§6) recognises the host a module imports, and the decoder reads each record as that version laid it out, filling what an older version lacks with its defined meaning. Table&nbsp;2 lists the versions. The discipline has a cost: a field added to a record changes its layout, so the decoder must branch on version (for 0.7.0, the new <code>length</code> flag in <code>relation-kind</code> was placed in what had been padding, so the record stayed 24 bytes and the branch is a single flag read). It also has a benefit that showed itself repeatedly: modules written by agents days earlier, against interfaces since superseded, keep loading and keep their tests green, so the content corpus never has to be regenerated when the engine grows.</p>
+
+<div class="tablewrap">
+<p class="caption"><b>Table 2.</b> Versions of <code>plateau:region</code>. Each loads alongside all later ones; “as” gives the meaning of what an older module lacks.</p>
+<table>
+<tr><th>Version</th><th>Date</th><th>Added</th><th>Older modules load as</th></tr>
+<tr><td>0.1.0</td><td>21 Nov</td><td><code>seed</code>; <code>sample</code>, <code>describe</code>; optional <code>scene</code>, <code>tick</code>, <code>interact</code>, <code>element-bounds</code>; six commands</td><td>—</td></tr>
+<tr><td>0.2.0</td><td>28 Nov</td><td><code>params</code> import: numbers a placement is given to fit its site</td><td>given no params</td></tr>
+<tr><td>0.3.0</td><td>30 Nov</td><td><code>scatter</code>: thin repeated detail as data</td><td>scattering nothing</td></tr>
+<tr><td>0.4.0</td><td>3 Dec</td><td><code>affordances</code>, <code>control</code>; <code>propel</code>, <code>jolt</code> commands</td><td>offering nothing to sit on or work</td></tr>
+<tr><td>0.5.0</td><td>3 Dec</td><td><code>parts</code>; <code>drive</code> command; cloud and mist materials</td><td>made of no parts</td></tr>
+<tr><td>0.6.0</td><td>4 Dec</td><td><code>relations</code> import; <code>declares</code> export</td><td>declaring no relations</td></tr>
+<tr><td>0.7.0</td><td>4 Dec</td><td>a relation kind’s <code>length</code>; <code>relate</code>, <code>unrelate</code> commands</td><td>no lengths, writing no relations</td></tr>
+</table>
+</div>
+
+<p>Characters have their own world, <code>plateau:character@0.2.0</code> (a jointed body, capabilities and abilities, §14). Its 0.1.0 was refused rather than adapted when 0.2.0 changed the body’s meaning, with a message telling the agent to build it again: the one deliberate exception, taken while no 0.1.0 character existed outside tests.</p>
+
+<h2>6&nbsp;&nbsp;The sandbox</h2>
+
+<h3>6.1&nbsp;&nbsp;Checked on every load</h3>
+<p>A module is never trusted, including one the engine loaded yesterday. <code>check::check</code> runs on the bytes every time they are loaded and returns every reason in words, since its first reader is the agent that made the module:</p>
+<ul>
+<li>at most 4&nbsp;MiB; valid WebAssembly 2.0 <em>without</em> SIMD and without threads (<code>wasmparser</code> with <code>WASM2 − SIMD</code>), so that every result is the same on every machine and a browser can run it;</li>
+<li>imports only from one of the seven known hosts, only the functions that host gives, each with exactly the signature the canonical ABI flattens it to;</li>
+<li>exports <code>sample</code>, <code>describe</code>, <code>cabi_realloc</code> and their post-return functions with exact signatures; optional exports, if present, with exact signatures;</li>
+<li>one memory, not shared, not 64-bit, with a declared maximum of at most 1,024 pages (64&nbsp;MiB).</li>
+</ul>
+
+<h3>6.2&nbsp;&nbsp;Limits while running</h3>
+<p>Modules run in Wasmtime with fuel metering and a store limit on memory growth. Fuel is given per call: a <code>sample</code> batch receives 200,000 units per point plus 1,000,000 for the call (the hand-written garden takes about 10,000 per point for a tiny viewer, about 3,800 for a person); <code>describe</code> and <code>scene</code> 100,000,000; each <code>tick</code>, <code>interact</code> and <code>control</code> 2,000,000. A module that runs out is stopped and the action that asked it fails with that reason; it cannot stall the frame. The spike that opened the project measured fuel metering at about 5&nbsp;% of sampling time, cheap enough to keep always on. Every output is capped (Table&nbsp;3), and the engine’s own caps on what modules may ask of the world (relations per end, kinds per world, falls per action, drive work per action) bound the cost of even well-formed but adversarial content.</p>
+
+<div class="tablewrap">
+<p class="caption"><b>Table 3.</b> Caps on what a module may return or ask (selected).</p>
+<table>
+<tr><th>What</th><th class="num">Cap</th><th>What</th><th class="num">Cap</th></tr>
+<tr><td>Points in one <code>sample</code> batch</td><td class="num">65,536</td><td>Commands per call</td><td class="num">256</td></tr>
+<tr><td>Meshes in a scene</td><td class="num">256</td><td>Impulse asked</td><td class="num">25 m/s</td></tr>
+<tr><td>Vertices / indices in a scene</td><td class="num">200,000 / 600,000</td><td>Propel asked</td><td class="num">8 m/s, 3 rad/s</td></tr>
+<tr><td>Instances in a scene</td><td class="num">16,384</td><td>Lights in a scene</td><td class="num">64</td></tr>
+<tr><td>Params given a placement</td><td class="num">64</td><td>Places, name length</td><td class="num">64, 200 B</td></tr>
+<tr><td>Seats, controls per element</td><td class="num">8, 8</td><td>Parts per element</td><td class="num">32</td></tr>
+<tr><td>Relation kinds per module / world</td><td class="num">8 / 64</td><td>Declared relations per end / world</td><td class="num">16 / 4,096</td></tr>
+<tr><td>Numbers on a relation</td><td class="num">4</td><td>Scattered things per chunk</td><td class="num">4,096</td></tr>
+</table>
+</div>
+
+<h3>6.3&nbsp;&nbsp;What a hostile module can do</h3>
+<p>Within these limits, a module can make a world that is ugly, misleading or hard to traverse, and the laws (§8) catch the structural forms of that: traps a size cannot leave, places unreachable by the size they are for, surfaces with no inside, distances that overstate. It cannot read or write anything outside its own memory, learn anything about the machine, see other modules, persist state outside the world save, or exceed its time and memory. Words a module says are shown by the engine’s HUD, never drawn as geometry by the module, so a module cannot forge the game’s interface. The threat that remains, and that we do not address, is content that is offensive but lawful; the concept assigns that to human review of published areas.</p>
+
+<h2>7&nbsp;&nbsp;Determinism</h2>
+
+<p>Determinism is what turns a sandbox of untrusted programs into a world that can be saved, shared, undone and replayed. Plateau holds it at four levels.</p>
+
+<p><strong>Modules.</strong> The SDK provides its own deterministic maths (trigonometric, exponential and noise functions implemented in plain arithmetic), and the guide forbids <code>std</code> float functions. WebAssembly arithmetic is IEEE&nbsp;754 and deterministic except for the bit patterns of NaNs, which may differ by machine. Canonicalising NaNs in Wasmtime made sampling more than three times slower in the spike (a tiny’s sample from 504&nbsp;ns to 1,643&nbsp;ns), so instead the law <code>nans_unseen</code> runs a module both ways and requires the answers to be identical: a module whose results depend on a NaN’s bits fails the law and is never loaded in play.</p>
+
+<p><strong>Areas.</strong> The law <code>same_everywhere</code> compares hashes of a fixed set of chunks against hashes recorded in the repository; native builds, <code>-O</code> and <code>-O0</code> modules must all match bit for bit. The engine’s own arithmetic wherever a result is stored (physics, support, moves) uses an in-crate <code>math</code> module, and a test fails if a platform maths function appears outside the picture renderer.</p>
+
+<p><strong>Saves.</strong> A save (<code>plateau-world 2</code>) names every module by its SHA-256 hash, not by path, after the review found that a rebuilt module silently replayed old edits onto a different hill. A module whose bytes no longer match is refused unless the player explicitly accepts it. Saves round-trip bit for bit, which a law checks after every test action.</p>
+
+<p><strong>History.</strong> Every action applied is written as one JSON line of an action log, with its outcome; <code>live::replay</code> applies a log to the save it began from and must arrive at the identical save. What is only seen (a boat bobbing, a fall under way between frames) is shown between actions and changes nothing saved; what moves things (a vehicle stepped by the clock, a lead drawing a sled) is an action like any other, logged only when it changed something. Tests replay sessions that row, drive, fly, tie, cut, undo and redo and compare the results bit for bit. In §16 this property constrains a fix: when the engine began re-running a control each tick with the inputs last held, those inputs had to come from the logged <code>work</code> lines so that the polling itself replays.</p>
+
+<h2>8&nbsp;&nbsp;Laws as the specification</h2>
+
+<p>A law is an executable property that must hold for every input, searched for rather than assumed. Laws come in three families (Table&nbsp;4): <em>module laws</em> judge what an agent wrote before it is accepted; <em>composition laws</em> judge modules against neighbours, sketches and sites; <em>world laws</em> judge the live world after every action in every test. The first family is the agent’s specification; the third is the engine’s.</p>
+
+<div class="tablewrap">
+<p class="caption"><b>Table 4.</b> Plateau’s laws (abridged; <code>engine/src/laws.rs</code>).</p>
+<table>
+<tr><th>Law</th><th>Holds that</th></tr>
+<tr><td colspan="2"><i>Module laws: what an agent’s area or element must keep</i></td></tr>
+<tr><td><code>sizes_agree</code></td><td>Detail added for a smaller viewer never moves the surface a larger one sees beyond a tolerance: the crack a person sees is where the tiny find the cave</td></tr>
+<tr><td><code>never_too_long</code></td><td>A distance is never more than the true distance (rays marched by the answers never pass through a surface)</td></tr>
+<tr><td><code>surfaces_have_an_inside</code></td><td>Every surface bounds a solid; no zero-thickness lids or one-sided sheets</td></tr>
+<tr><td><code>materials_go_down</code></td><td>Surface coats (grass, moss, leaf) are skins; digging finds soil, then stone</td></tr>
+<tr><td><code>rings_agree</code></td><td>Nothing thin and repeated is answered by <code>sample</code> (it belongs in scatter), so distant rings do not flicker</td></tr>
+<tr><td><code>gates_are_real</code></td><td>Each place meant for one size is reachable from the start by that size and by no other (flood fill of where each body fits, with size changes)</td></tr>
+<tr><td><code>no_traps</code></td><td>From everywhere a size can reach, it can get back out</td></tr>
+<tr><td><code>same_everywhere</code>, <code>nans_unseen</code></td><td>Hashes match the record; NaN bits do not change answers</td></tr>
+<tr><td colspan="2"><i>Composition laws</i></td></tr>
+<tr><td><code>borders_match</code></td><td>Ground, water and climate continuous across a shared edge</td></tr>
+<tr><td><code>sketch_materials</code>, <code>sketch_places</code></td><td>Water where the sketch is blue, rock where grey; the orange places reachable only by the tiny</td></tr>
+<tr><td>fit laws</td><td>A frame meets an opening’s wall all round; a leaf keeps it shut until opened; whoever walked in still does</td></tr>
+<tr><td colspan="2"><i>World laws: kept after every action in every test world</i></td></tr>
+<tr><td><code>world_graph</code></td><td>Relations whole and round-tripping; rests are real contacts; nothing loose unsupported; every cut piece derived from its original</td></tr>
+<tr><td><code>moves_keep_clear</code>, <code>objects_clear</code></td><td>Nothing moved ends inside a solid (within 2 % of its span)</td></tr>
+<tr><td><code>moved_by_parts</code></td><td>A body of parts gains no energy its parts and medium did not give it</td></tr>
+<tr><td><code>bodies_clear</code>, <code>body_clear</code></td><td>No body of parts and no player body inside a solid</td></tr>
+<tr><td><code>declared_relations_hold</code></td><td>Every declared relation keeps its declaration’s ends, cardinality, acyclicity and caps; no declared kind is an engine kind</td></tr>
+<tr><td><code>seats_hold</code>, <code>characters_within_caps</code></td><td>Who sits fits the seat; every character within the capability caps of the tile it stands in</td></tr>
+</table>
+</div>
+
+<h3>8.1&nbsp;&nbsp;Searched, shrunk, said in words</h3>
+<p>Module laws are searched: <code>sizes_agree</code> casts seeded pairs of rays at each size and compares where they hit; <code>never_too_long</code> marches rays by the module’s own answers and checks no step crosses a surface; <code>gates_are_real</code> and <code>no_traps</code> compute, for each size, the set of cells a body of that size can stand in and move between, then check reachability. A failure is reported as the smallest case found, in words and coordinates the agent can act on, e.g. that a tiny at (52.4,&nbsp;0.01,&nbsp;30.0) can enter a hollow and not leave it, or that the surface at a point is 3&nbsp;cm further for a tiny than for a person. The laws are deterministic in their seeds, so the agent’s next round is judged by the same search.</p>
+
+<h3>8.2&nbsp;&nbsp;Why laws instead of prompts</h3>
+<p>The proof of concept tested both. The authoring guide warned in prose against flush-cut lids, traps and steep slopes; agents still made them. The laws caught every such defect with exact coordinates, and in every case the agent fixed it in one round. Two further reasons favour laws beyond reliability. They are <em>shared</em>: the same <code>no_traps</code> that judges an agent’s area judges a player’s edits, so the world’s invariants are one set. And they <em>scale with composition</em>: when elements began falling, moving and tying, new world laws (<code>moves_keep_clear</code>, <code>moved_by_parts</code>, <code>declared_relations_hold</code>) were added to the set every test world keeps, and modules written before them are held to them without change.</p>
+
+<h2>9&nbsp;&nbsp;The authoring loop</h2>
+
+<p>The <code>plateau</code> command (<code>make/</code>) turns a request into a module. It runs the agent through the Claude Code command line with the owner’s own login (never an API key), gives it a guide and the SDK source, and then:</p>
+<ol>
+<li>sends the request in words, optionally with a sketch (a top-down map in a fixed palette: brown ground, grey rock, blue water, black labelled things, red paths, orange places for the tiny) or a neighbour’s border to meet;</li>
+<li>receives one Rust file and builds it with the pinned <code>rustc</code> for <code>wasm32-unknown-unknown</code>; compiler errors go back to the agent, never to the player;</li>
+<li>checks the module (§6) and judges it by every applicable law; the first failure goes back with its counterexample;</li>
+<li>once every law holds, renders pictures on the CPU from the module’s own <code>sample</code> (no GPU needed, identical on any machine) at each size, with a reach map of where each size can go, and asks once for improvements (“the look”);</li>
+<li>keeps every version that worked; a later failure never loses an earlier success.</li>
+</ol>
+
+<p>Tests never call the agent: stand-in writers return canned files, and wherever a module’s source can be played natively (the SDK compiles for the host too) tests do so instead of running WebAssembly, which keeps the 324 tests fast and offline. A second writer backend (another vendor’s agent CLI) can be selected, which keeps the loop independent of one model.</p>
+
+<div class="tablewrap">
+<p class="caption"><b>Table 5.</b> Areas requested of the agent (Claude, effort medium) in the proof of concept. “Fixes” are rounds after a law failed; the look is one round of improvement from pictures. Cost is the subscription usage reckoned at API prices.</p>
+<table>
+<tr><th>Area</th><th>Mode</th><th class="num">Rounds</th><th class="num">Fixes</th><th class="num">Took</th><th class="num">Cost</th><th>Broke before fixed</th></tr>
+<tr><td>table</td><td>words</td><td class="num">2</td><td class="num">0</td><td class="num">18 min</td><td class="num">$2.42</td><td>nothing</td></tr>
+<tr><td>headland</td><td>words</td><td class="num">3</td><td class="num">1</td><td class="num">22 min</td><td class="num">$3.41</td><td>no traps</td></tr>
+<tr><td>pond</td><td>words</td><td class="num">4</td><td class="num">2</td><td class="num">18 min</td><td class="num">$3.22</td><td>build error; sizes agree</td></tr>
+<tr><td>forest</td><td>words</td><td class="num">2</td><td class="num">0</td><td class="num">19 min</td><td class="num">$2.31</td><td>nothing</td></tr>
+<tr><td>castle</td><td>words</td><td class="num">3</td><td class="num">1</td><td class="num">17 min</td><td class="num">$2.61</td><td>surfaces have an inside</td></tr>
+<tr><td>headland-sketched</td><td>words + sketch</td><td class="num">3</td><td class="num">2</td><td class="num">28 min</td><td class="num">$3.43</td><td>inside; no traps</td></tr>
+<tr><td>pond-sketched</td><td>words + sketch</td><td class="num">3</td><td class="num">1</td><td class="num">27 min</td><td class="num">$3.26</td><td>no traps</td></tr>
+<tr><td>windmill</td><td>words + scene/tick/interact</td><td class="num">3</td><td class="num">1</td><td class="num">19 min</td><td class="num">$3.80</td><td>surfaces have an inside</td></tr>
+<tr><td>forest-beside-pond</td><td>words + neighbour’s border</td><td class="num">4</td><td class="num">2</td><td class="num">26 min</td><td class="num">$5.96</td><td>never too long; inside</td></tr>
+</table>
+</div>
+
+<p>All nine kept every law, with a mean of one fix. The border-matched area passed <code>borders_match</code> on its first round when given its neighbour’s edge as a copyable table of 65 heights. Sketches changed spatial quality more than any wording: sketched areas placed landmarks where drawn and replaced geometric primitives with organic shorelines. Elements and characters are faster to make than areas: the site-fitted <code>oak-hollow-door</code> took 2 rounds with no fixes in 605&nbsp;s, and the character “a fast 40&nbsp;cm badger that digs and leaps” kept every character law in one round, in 48&nbsp;s.</p>
+
+<p>Making is <em>asynchronous</em>: at 17–28 minutes per area, an agent cannot make content while a player waits at a door. This shaped two later decisions. Elements take <strong>parameters</strong> (0.2.0): instead of baking a measured opening into the prompt and making a new door for every hole (605&nbsp;s each), a door module reads up to 64 numbers measured from its site and fits any opening of its kind, so fitting reruns in milliseconds when the opening changes. And a site’s <strong>neighbourhood</strong> (what it is in, who owns it, what was cut from what, what is near) is written in words for the agent, so that an element made for a place knows the place.</p>
+
+<h2>10&nbsp;&nbsp;Composing onto existing worlds</h2>
+
+<p>The core requirement that distinguishes Plateau from a generator of static levels is that players change existing worlds and compose new agent-made elements onto them, <em>without recompiling the base</em>. A world is therefore a base (area modules and seeds, never changed by play) plus an ordered history of overlays, each of which every consumer of geometry sees.</p>
+
+<h3>10.1&nbsp;&nbsp;Edits at every scale</h3>
+<p>A sculpt stroke is an <em>edit</em>: an SDF shape (sphere, box, capsule) added or carved, stamped with the size of the player who made it and the tool they held. The stamp size matters because a tiny’s 2&nbsp;cm cave and a person’s 2&nbsp;m tunnel must both be resolved by the chunks drawn for whoever later looks; edits are meshed for the viewer, not for their author. Edits are laid over the composed region in order (<code>Edited&lt;R&gt;</code> wrapping <code>Region::sample</code>), indexed by place so that a point asks only the edits that reach it, and, past a count, baked into bricks (small sampled grids) so that a long dig by a tiny does not slow every later sample. An edit records the tool that made it; tools are checked over the whole brush volume (5&nbsp;×&nbsp;5&nbsp;×&nbsp;5 samples) against the materials they can cut, so a shovel takes turf and soil and stops at stone, and a masked carve removes only the materials its tool may. Because areas must keep <code>materials_go_down</code>, what a dig exposes is what the area says lies beneath, not a repainted wall. A change invalidates exactly the chunks it touched.</p>
+
+<h3>10.2&nbsp;&nbsp;Elements placed onto areas</h3>
+<p>An element is placed by its module’s hash, a seed, a transform, a scale and its parameters, and remembers how many edits existed when it was placed: edits before it lie under it, edits after it cut it. An SDF element (a hill) joins the composed region and can be dug like terrain. A scene element joins the scene layer; its solid instances collide. When a carve first reaches a scene element, the element is <em>promoted</em>: its solid meshes are converted to an exact mesh SDF so the carve cuts it, the carve is kept in the element’s own frame as a local edit, and it is drawn from its own triangles with only the carved region re-meshed (dual-contoured, sharp-rimmed, tinted as fresh-cut wood or bark). A promoted element keeps its identity: it can be chopped, carried and set down elsewhere, and its tiny tunnel travels with it. For viewers far larger than a small promoted element (whose coarse SDF would skip it) a macro proxy mesh keeps it in collisions.</p>
+
+<h3>10.3&nbsp;&nbsp;Cut, carry, relocate</h3>
+<p>A chop is a cut along a plane through an element, producing two new pieces, each the original’s scene clipped by the plane and capped watertight (<code>cut::ClipPlane</code>), each <code>derived_from</code> the original along its side and <code>owned_by</code> the original’s owner rather than the cutter. A piece can be grabbed, turned, carried (its weight checked against the carrier’s size and strength) and set down, where it rests on what it touches. The proof of concept’s showcase, now an automated test, plants a tree, carves a tiny’s home into its trunk, chops it, carries the trunk with the home inside across the world, and lays it across a gap as a solid bridge one can walk over.</p>
+
+<h3>10.4&nbsp;&nbsp;Fitting a measured site</h3>
+<p>A player can measure a site at their own size (<code>I</code>): ground heights, materials, water and headroom about a point, and the opening aimed at as a cavity (its rim at 48 spokes, facing, depth, wall, floor, whether the measurer fits). The measurement is saved bit for bit, given to the agent (as numbers and as a neighbourhood in words) when it is asked to make an element for that place, and given to the element at runtime as its <code>params</code>. Fit laws judge the result in the world: a door’s frame meets the wall all round, its leaf keeps the opening shut until opened, whoever walked in still can. <code>fit_transform</code> turns and scales an element made for no place into an opening.</p>
+
+<h2>11&nbsp;&nbsp;One door for change</h2>
+
+<figure>
+<pre><code>play (input, aim)        engine: World::apply(actor, action)                   play (shown)
+key, ray, brush ──Action──▶ finish a fall under way
+                          ├─ mode and tool          ──▶ Denied / Shrunk     take_changes:
+                          ├─ rule book (who, where, what size)  ──▶ Denied   ├─ SDF snapshot + chunks stale
+                          ├─ the change: edit, place, cut, carry, move, drive, relate, …
+                          ├─ material economy (world mode: digging yields, building consumes)
+                          ├─ what follows: promotion, water flooding a carve, buoyancy
+                          ├─ support: mended, come apart, broken, fallen     ├─ layers ─▶ scene meshes
+                          ├─ the graph: GraphDelta journaled                 └─ words ─▶ HUD
+                          ├─ commit: a new ComposedLog snapshot
+                          ├─ history: undo/redo entry (with graph and inventory deltas)
+                          └─ action log line (+ trace spans) ──▶ Outcome</code></pre>
+<figcaption><b>Figure 3.</b> The path of every change. The window only asks and shows; nothing a save keeps changes elsewhere.</figcaption>
+</figure>
+
+<p>Figure&nbsp;3 shows the pipeline. An <code>Action</code> names everything the change needs (a log line says what happened without context), the actor is a player id and their body, and the outcome is done (with a summary of what was added, removed, moved, related and said), denied (with a reason in words), or unchanged. Each stage is a tracing span, and an action’s <code>apply</code> span names its log line, so a Perfetto trace and the action log read together.</p>
+
+<h3>11.1&nbsp;&nbsp;The rule book</h3>
+<p>Who may do what is the rule book’s: per-area policies for owners, builders and visitors, claimed plots, guards at borders and spawn points, caps by size on sculpting, placing and water, and whether a visitor may cut or carry nothing, their own, or anything. It also sets physical <em>strengths</em> per tile (gravity, wind, grip, lift: “no flying here” is lift at zero, not a rule about aircraft) and caps on characters’ capabilities. The rule book asks the world graph who owns what, and since phase&nbsp;O it can grant to a declared relation kind the rights of an owner (§13). A refusal names what would have been needed.</p>
+
+<h3>11.2&nbsp;&nbsp;The world graph</h3>
+<p>Elements, the terrain, area objects and players are nodes of a typed graph held in an ordered map (so every machine walks it alike) and saved with the world. Engine kinds record facts only the engine writes: <code>derived_from</code> (with the cut or split it came from), <code>rests_on</code> (from real contacts, the element’s solid touching something from above within 5&nbsp;% of the smaller one’s size), <code>owned_by</code>, <code>attached_to</code> and <code>fills</code> (a fitted door in its wall), <code>carved_into</code>, <code>flooded_by</code>, <code>uprooted</code>, <code>plays_as</code>, <code>seated_in</code>, <code>works</code>. Every action’s changes to the graph are journaled into its summary and its undo entry. Without the graph, nothing knew that a stump and a trunk had been one tree, or what rested on what; with it, support (§12) and the inspector both have something to stand on.</p>
+
+<h3>11.3&nbsp;&nbsp;History, logs and the inspector</h3>
+<p>Every action is undoable and redoable as a unit (a cut with everything that then came apart and fell is one entry). The action log and trace are read by the inspector (<code>inspect/</code>), which links nothing of Plateau: it loads saves, logs, traces and a code map generated from rustdoc into SQLite and answers questions an agent or developer asks of a world. <code>why 3</code> tells an object’s history from its original on (placed at log line 1; carved by a tiny with a saw and promoted at 3; a shovel refused at 5; cut into two at 6; carried at 7; laid down at 8; undone and redone), with every relation each line added or removed. <code>trace 3</code> shows the carve’s path through the engine stage by stage with timings and source lines, then the 39 chunks it made stale (sampling 122&nbsp;ms, meshing 13&nbsp;ms, shading 47&nbsp;ms). This matters for agents as much as for people: an agent debugging a world asks the inspector, not the renderer.</p>
+
+<h2>12&nbsp;&nbsp;Consequences: support, motion, bodies of parts</h2>
+
+<p>Composition is only half of a world that holds together; the other half is that changes have physical consequences that no module wrote. Three engine systems provide them. Each was first built as a separate showcase and later joined to the others, and each joining removed special cases.</p>
+
+<h3>12.1&nbsp;&nbsp;Support and falling</h3>
+<p>Terrain is rigid by decision (undercut cliffs do not collapse; cheap and predictable). Discrete objects are not. After any action that shook something (carved under it, cut it, moved or removed what it rested on), the support check runs in rounds. An element that was carved or cut is sampled into cells in its own frame (about 48 along its longest side) from the SDF the world has of it; cells joined face to face form parts; a part no longer joined to what holds the element up comes away, split along a plane between the parts or, where no single plane separates them (a ring cut round an island, an interlocking joint), by complementary box masks kept as each piece’s local edits. A cross-section a carve reached holds the mass above it only while that mass overhangs it by at most a quarter of its width, else it breaks there. Then everything loose that nothing reaching the ground holds up falls: straight down to the first thing beneath, then over the edge its centre of mass overhangs, turning until it meets something, against the terrain and every other element, then onto water. At most 24 falls are processed per action, the rest with the next, which bounds the cost of a chain reaction. The laws require that after every action nothing loose is unsupported and every rest is a real contact.</p>
+
+<h3>12.2&nbsp;&nbsp;One way things move</h3>
+<p>Before phase&nbsp;P, things moved in five ways (a script’s transform, a paddled boat, a carried object, a fall, a bobbing float), each checking solids and carrying riders its own way or not at all. Now every solid that moves goes through <code>World::move_solid</code>: it is swept from where it is toward where it is asked against everything solid (the terrain without water, SDF elements, placed elements’ exact solids, areas’ own solid objects, bodies in the way) and stops at first contact; what gives way (water, leaves) is no obstacle. What stands on it and what rests on it alone go with it, each swept in its turn; what is stopped is left and settles. Scripts run on the world’s fixed clock (60&nbsp;Hz). A script may move its own solid within a small band about where it rests (bobbing, rocking) and that is only shown; beyond the band, its request becomes a logged move. The law <code>moves_keep_clear</code> holds after every move.</p>
+
+<h3>12.3&nbsp;&nbsp;Physics from parts</h3>
+<p>The concept’s physics rules (“a car cannot fly or swim, a boat cannot drive, wheels must turn to move a car, a car cannot pass through rock but a plane passes through a cloud”) are implemented without a single rule about cars, boats or planes. An element that declares <code>parts</code> becomes a rigid body the world steps at its clock. A part is one of wheel, hull, paddle, propeller, wing, rotor, sail, leg, jet, or a motor that powers others; each has a position, an axis, a size, a mass, and optionally steering and brakes. The body’s mass, centre of mass and inertia come from its meshes’ volumes and its parts’ masses (and, since phase&nbsp;N’s completion, the riders at their seats). No force acts on it but gravity, contact, the medium it is in, and what its parts make, and each part pushes only in its own medium:</p>
+<ul>
+<li>a <strong>wheel</strong> or <strong>leg</strong> pushes where it touches solid ground, as its grip and the tile’s grip strength allow;</li>
+<li>a <strong>hull</strong> floats the body as much as it displaces, cell by cell, and drags as it moves through water;</li>
+<li>a <strong>propeller</strong> or <strong>rotor</strong> pushes along its axis as the momentum-theory relation <i>T</i>&nbsp;=&nbsp;∛(2ρ<i>AP</i>²) gives at rest, limited by <i>P</i>/<i>v</i> moving: hard in water, less in air, nothing in vacuum, and a rotor nothing where the rule book sets lift to zero;</li>
+<li>a <strong>wing</strong> lifts as it moves through air or cloud; a <strong>sail</strong> pushes as the wind meets it; a <strong>jet</strong> pushes where there is air to breathe.</li>
+</ul>
+<p>The consequences follow without being written: the amphibious car drives across the lawn, floats across the pond on its propeller and climbs out; the rowboat rows on the pond and goes nowhere on the lawn; the plane takes off, passes through a cloud (not solid, only slowing) and is stopped by a stone pillar; a car light enough floats, but its wheels cannot move it on water; with lift at zero, the plane only rolls. A body asleep when still costs nothing. The law <code>moved_by_parts</code> checks that a body never gains energy its parts and medium did not give it, and <code>bodies_clear</code> that it never ends in a solid; a step that would leave a point deeper than a small fraction of its size in something is not taken.</p>
+
+<p>This system was built twice, in parallel, and joined. The second implementation moved bodies through the one-move sweep with fallbacks and held them up by cancelling force into the ground; it also wrote rules about kinds of things (a propeller declaring which medium it works in; wheels that stopped working past a fixed slope; “no flying” switching off propellers once airborne; an upright-holding torque; a special case for anything with wings). The joined version kept its good parts (mist, bodies saved while moving, strengths per tile, sails and wind) and dropped every rule written about a kind, replacing each with a consequence of parts and media. That decision is P6 in practice, and it is why the quadcopter, jet kart and walking strider of phase&nbsp;N’s completion needed no engine change at all.</p>
+
+<h3>12.4&nbsp;&nbsp;Seats, controls and riders</h3>
+<p>An element offers <em>affordances</em>: seats (with the range of heights and the weight they fit) and controls (axes and buttons, worked from a seat or by a handle standing). The engine matches a character to them, refuses with a reason (“you are too small to work the handcart’s handle: it is for 0.45 to 1.2&nbsp;m, and you are 1.7&nbsp;cm”), and keeps who sits and who works as graph relations. While someone works a control, the engine calls the module’s <code>control</code> with the inputs and the player state in the element’s frame, and applies what it asks of its parts. A rider adds their mass at their seat; a body of parts that meets a player in its way pushes them aside while they have room and stops when they have none; a handcart worked by hand is driven no faster than its pusher walks; a body jolts its riders and may throw out one who cannot hold on.</p>
+
+<h2>13&nbsp;&nbsp;Semantics players define</h2>
+
+<p>The graph’s engine kinds are closed: each answers fixed questions in code (does it hold up, may it join these, does it go when its end moves). But players and agents need relations the engine’s authors did not foresee: a rope tethering a raft, a crank powering a lantern, a lead by which a sled is pulled, something lent to a friend. Phase&nbsp;O opened the graph to <em>declared</em> kinds, under one constraint: a declared kind is <strong>properties, not code</strong>.</p>
+
+<h3>13.1&nbsp;&nbsp;Declarations</h3>
+<p>A module declares up to eight kinds through <code>declares()</code>; the engine names each <code>module/name</code> after the module, so names cannot collide or impersonate (a module declaring <code>rests_on</code> or another module’s namespace is refused). A world’s rule book may declare <code>world/name</code> kinds. A declaration (<code>graph::Declaration</code>) consists of:</p>
+<ul>
+<li>the sorts each end may be (element, an area’s object, a character, the terrain), as bits;</li>
+<li>a cardinality (many, one per from, one per to, one to one); whether it is acyclic;</li>
+<li>whether it <em>holds up</em> its <code>from</code> (support asks), and whether its <code>from</code> <em>moves with</em> its <code>to</code> (the one move asks);</li>
+<li>what a cut does (it ends; each piece keeps it; the piece holding its anchor keeps it), and whether it stays as history when an end is removed or moved;</li>
+<li>how many numbers it carries (at most four), and since 0.7.0 whether the first is a <em>length</em>.</li>
+</ul>
+<p>The engine handles every declared kind by these properties alone. Support asks <code>Graph::holds_up</code>; the move’s rider search asks <code>Graph::moves_with</code>; cuts carry relations to pieces by <code>on_cut</code>, finding the anchor’s piece by the pieces’ clip planes or, for masked splits, by which piece’s cells hold the anchor; removals ask <code>Graph::leaving</code>. A kind with a length is a tether: slack, its <code>from</code> stays where it is; taut, it is drawn after its <code>to</code> by as much as the tie is too long, over the ground or along the water, through the one move and its laws. A <code>moves_with</code> tie toward a character must have a length (a rigid tie to a character would be carrying, which belongs to the hand), and when that character moves, each taut tie to them becomes an <code>Action::Draw</code>, swept, checked and logged like any move.</p>
+
+<figure>
+<pre><code>fn declares(&amp;self) -&gt; Vec&lt;RelationKind&gt; {
+    vec![RelationKind::new("lead", ends::ELEMENT, ends::CHARACTER | ends::ELEMENT)
+        .cardinality(Cardinality::OnePerFrom).moves_with().length().stays_moved()]
+}
+
+fn interact(&amp;mut self, p: &amp;PlayerState) -&gt; Vec&lt;Command&gt; {
+    match relations().into_iter().find(|r| r.is("lead") &amp;&amp; r.outgoing) {
+        Some(r) if r.other.starts_with('@') =&gt; vec![unrelate("lead", &amp;r.other)],     // let go
+        Some(r) =&gt; vec![Command::Say(format!("Sled: its lead is tied to {}.", r.other))],
+        None =&gt; vec![relate("lead", "@", &amp;[1.6]), Command::Say("Sled: you take its lead.".into())],
+    }
+}</code></pre>
+<figcaption><b>Listing 2.</b> The sled (<code>elements/sled/element.rs</code>) declares <code>sled/lead</code>, a 1.6&nbsp;m tether to whoever takes it, and writes and ends it itself. <code>@</code> names the player who pressed F; the engine turns each request into that player’s <code>Action::Relate</code>, checked by the rule book.</figcaption>
+</figure>
+
+<h3>13.2&nbsp;&nbsp;Who may write a relation</h3>
+<p>Relations are written by players (the <code>3</code> key ties what is aimed at to what is aimed at next, using the first declared kind that may join them) and, since 0.7.0, by modules themselves through <code>relate</code> and <code>unrelate</code>. A module may write only kinds of its own module; each request is applied as an action <em>of the player whose interaction or step caused it</em>, so the rule book, the declaration’s laws and the caps (16 declared relations per end, 4,096 per world) check it exactly as if that player had asked, and it is logged and undoable with the rest. A visitor who may not carry a sled cannot take its lead by asking the sled to give it to them.</p>
+
+<p>The rule book closes the loop by asking declared relations: a line <code>grant world/lent_to</code> in a world’s rules means that whoever an element is tied to by that kind may remove, cut, carry, sculpt or tie it as its owner may. A grant must name a declared kind joining an element and a character, or the save is refused. We considered letting the rule book contain rules written about relations and chose a grant instead: the rule book stays a list of who may do what, and what a relation means is still only its properties.</p>
+
+<h3>13.3&nbsp;&nbsp;What this demonstrates</h3>
+<p>The rope (<code>rope/tether</code>), crank (<code>crank/powers</code>), sled (<code>sled/lead</code>) and the rule book’s <code>world/lent_to</code> are four kinds of relation, each with different behaviour under cuts, moves and removals, none of which the engine has code for. A rope floating in the pond, tied to the rowboat, is towed as it is rowed; sawn through, the tether ends and the boat rows on. A crank powers a post lantern (which burns brighter while powered, reading its relations through the host); sawn through, the foot holding the socket keeps the relation. Saves round-trip declarations (<code>relkind</code> records before <code>rel</code> records) and replay bit for bit. This is the clearest instance in Plateau of open semantics under a closed engine: new meaning enters as data that the engine’s fixed machinery interprets.</p>
+
+<h2>14&nbsp;&nbsp;Characters</h2>
+
+<p>A player may become a character a module defines (<code>plateau:character@0.2.0</code>): a body (height, mass, a capsule or a few balls for collision, and a jointed mesh of at most 24 parts posed by a shared gait), capabilities (speed, climb, strength, jump) and abilities. The tiny and the person are themselves characters at the two ends of the range. Becoming one is an action (<code>Become</code>, <code>Unbecome</code>), saved with the module’s hash, and checked against the capability caps of the tile the body stands in, which the rule book sets: an area can say that nothing faster than a person runs here, or that no one climbs walls. The laws <code>characters_within_caps</code> and <code>body_clear</code> hold after every action. Seats and controls match characters by height, weight and reach, so a badger can sit in what fits a badger and nothing else. Because characters are modules like elements, the same authoring loop makes them; the badger of §9 kept every character law in its first round.</p>
+
+<h2>15&nbsp;&nbsp;Evaluation</h2>
+
+<p>We evaluate four claims: that the sandbox is cheap enough to run every piece of the world through it; that determinism holds; that agents can write to the contract reliably; and that the composed world holds together under play. All measurements are on the laptop of §1.2 on mains power (the GPU is capped at 20&nbsp;W on battery, which cut frame rates to about a third in one session; such runs are excluded or flagged).</p>
+
+<h3>15.1&nbsp;&nbsp;Cost of the sandbox</h3>
+<p>Table&nbsp;6 reproduces the opening spike’s measurement of one sample of the hand-written garden, natively and as a module. Run as a module with fuel counted, an area is slightly <em>faster</em> than the same Rust compiled natively for the host (the WebAssembly build avoids the host’s NaN handling paths), fuel costs about 5&nbsp;%, and NaN canonicalisation would have cost over three times. Compiling and instantiating a 23&nbsp;KB module took 25&nbsp;ms. A 32<sup>3</sup>-cell chunk at the tiny’s 0.85&nbsp;mm voxel samples in 17.8&nbsp;ms and meshes in 0.35&nbsp;ms; sampling, not meshing, is the cost, and it is the module’s to keep down and the fuel budget’s to bound. Production chunk building samples coarsely first and skips cells a distance proves empty or full, on as many threads as cores less two at lower priority; a person’s sculpt stroke re-makes its eight chunks in 5&nbsp;ms at worst, and two hundred placed SDF elements cost a sample what twenty do.</p>
+
+<div class="tablewrap">
+<p class="caption"><b>Table 6.</b> One sample of the garden area (ns, batches of 4,096), by viewer size. “Module” is as areas run in play: fuel counted, NaNs as the machine makes them.</p>
+<table>
+<tr><th>Viewer</th><th class="num">Native</th><th class="num">Module</th><th class="num">Module, no fuel</th><th class="num">Module, one NaN</th><th class="num">Module at -O0</th><th class="num">Fuel / sample</th></tr>
+<tr><td>Tiny (1.7 cm)</td><td class="num">619</td><td class="num">504</td><td class="num">478</td><td class="num">1,643</td><td class="num">2,896</td><td class="num">9,588</td></tr>
+<tr><td>Person (1.7 m)</td><td class="num">237</td><td class="num">203</td><td class="num">190</td><td class="num">631</td><td class="num">1,212</td><td class="num">3,834</td></tr>
+<tr><td>Giant (17 m)</td><td class="num">80</td><td class="num">71</td><td class="num">68</td><td class="num">226</td><td class="num">461</td><td class="num">1,372</td></tr>
+</table>
+</div>
+
+<p>Modules are small: the twenty-three element modules range from 35&nbsp;KB (a cloud) to 74&nbsp;KB (the site-fitting door), the garden area is 61&nbsp;KB, so a world of dozens of agent-written things is a few megabytes of code and a save of kilobytes. Frame rates in the Bevy client, unthrottled on mains, were 138–251 frames a second at every stop of the scripted tour (the tiny 172–181 at the crack, in the cave and on the pond; people 165–252), against a target of 90 for the tiny; on the vehicles tour of §16, 123–286 on the lawn and in the air, with up to 860 thousand triangles drawn.</p>
+
+<h3>15.2&nbsp;&nbsp;Determinism</h3>
+<p>Every check of determinism we have made has held: native, <code>-O</code> and <code>-O0</code> builds of areas give identical answers; chunk hashes recorded in the repository match on every test run; world saves round-trip bit for bit after every test action; and sessions that sculpt, place, chop, carry, row, drive, fly, tie, cut, undo and redo replay from their log to the identical save. One determinism bug was found and fixed by the review that started the world phases (platform <code>libm</code> calls where results were stored, in four places), and a test now forbids them. When the control-polling fix of §16 was added, the existing replay test for driving, rowing and flying passed unchanged, which is the property working as intended: the new behaviour is a function of logged inputs.</p>
+
+<h3>15.3&nbsp;&nbsp;Agents writing to the contract</h3>
+<p>Table&nbsp;5 gives the results for areas: nine requested, nine kept every law, mean one fix. Three observations generalise. First, <strong>the failures were all caught by laws and all fixed in one round each</strong>: no area needed a human to diagnose what was wrong. Second, <strong>the laws that fired most were the ones prose could not express precisely</strong>: <code>surfaces_have_an_inside</code> (four times), <code>no_traps</code> (three), <code>never_too_long</code> and <code>sizes_agree</code> (once each). Third, <strong>the agent’s weakest sense is space</strong>, as predicted: sketches helped more than any wording, and a border given as a table of numbers was met first time. For elements, the authoring loop is shorter (a door in 605&nbsp;s, a character in 48&nbsp;s), and most of the corpus of twenty-three elements was written by Claude in the course of engineering sessions rather than through the <code>make</code> loop; they are held to the same checks and laws on every load and in every test.</p>
+
+<h3>15.4&nbsp;&nbsp;The world holding together</h3>
+<p>The test suite (324 test functions, about 14,000 lines) is the main evidence, because every test world keeps every world law after every action: it is not only that each test’s assertions pass, but that in hundreds of scripted sessions no element was ever left unsupported, inside a solid, with a broken relation, or with energy it was not given. Representative end-to-end scenes, each a test: the showcase (plant, carve a tiny’s home, chop, carry the trunk with the home inside, lay it as a bridge, save, reload, same hashes); a tree uprooted by digging round it falls and its crown does not float; a ring cut round an island splits by masks; a raft towed by a rope that is then cut; a crank powering a lantern through cuts and undo; an amphibious car crossing lawn and pond; a plane through a cloud and stopped by a pillar; a handcart that pushes a player aside until a pillar leaves them no room; a sled drawn after whoever holds its lead; a quadcopter that rises, turns, stops turning, flies forward and lands. Each was written as a test before it was trusted, and several of them failed first in instructive ways (§16, and phase notes in <code>WORLD_PLAN.md</code>).</p>
+
+<h2>16&nbsp;&nbsp;Played by hand: a case study</h2>
+
+<p>Headless tests check what their author thought to check. Plateau’s practice has been to play each phase in the real window and to treat what is found there as part of the phase: two earlier sessions produced, among other fixes, the rule that cost must grow with what an action touches rather than with the world’s history. For the newest vehicles (a sled, a walking strider, a quadcopter and a jet kart, all written in the element contract with no engine change), we added a scripted tour to the client (<code>--vehicles-tour</code>) that places each vehicle on the garden’s lawn, takes it (sits in its seat, takes its handle, or presses F on it), and works it through legs of held inputs exactly as the window’s key handling produces them (W/S, A/D and the arrows as axes of −1, 0 or 1; worked while held and once more on release), recording a screenshot and measurements per leg. It is driven as a player would drive, not by a person’s hands, and we looked at every frame it saved.</p>
+
+<figure>
+<div class="grid3">
+<div><div class="shot"><img src="figures/handcart-pushed.png" alt="A person pushing a two-wheeled handcart across a lawn toward a wooden bench by a stone wall"></div><p class="sub">(a) handcart, pushed at walking pace</p></div>
+<div><div class="shot"><img src="figures/sled-led.png" alt="A person walking along a garden wall, a wooden sled following behind on its lead"></div><p class="sub">(b) sled, led 5.2 m on its 1.6 m lead</p></div>
+<div><div class="shot"><img src="figures/strider-walked.png" alt="A person riding a four-legged wooden strider across the lawn"></div><p class="sub">(c) strider, 7.3 m in 4 s on its legs</p></div>
+<div><div class="shot"><img src="figures/quadcopter-turned-left.png" alt="A person seated in a four-rotor quadcopter high above the walled garden"></div><p class="sub">(d) quadcopter, 26 m up, turning left</p></div>
+<div><div class="shot"><img src="figures/jet-kart-steered-left.png" alt="A person driving a three-wheeled jet kart, the handcart and strider behind"></div><p class="sub">(e) jet kart, steered left on its jet</p></div>
+<div><div class="shot"><img src="figures/quadcopter-landed.png" alt="The quadcopter standing on its skids on the lawn after landing"></div><p class="sub">(f) quadcopter, landed on its skids</p></div>
+</div>
+<figcaption><b>Figure 4.</b> The vehicles tour in the real renderer (Bevy, GTX 1650; heads-up text cropped). Every vehicle is an agent-style element module of 56–64&nbsp;KB moved only by the parts it declares.</figcaption>
+</figure>
+
+<h3>16.1&nbsp;&nbsp;What the tour found</h3>
+<p>The first run found five problems, of three different kinds.</p>
+<p><strong>A flaw in the contract’s control model.</strong> The window calls a vehicle’s <code>control</code> while a key is held and once when it is released; between calls, a body of parts keeps doing what its parts were last asked. That model came from rowing a boat, where it is right. It is wrong for anything that must regulate itself: the quadcopter’s levelling ran only while a key was down, so it could neither hold a hover nor stop a turn. The headless tests had not seen this because the test helper called <code>control</code> on every step, which is to say the tests encoded a different contract from the window. The fix is in the engine and is one function: while someone works a body of parts, each time the world’s clock steps it, the engine calls its control again with what that player last held (<code>World::poll_controls</code>). The held inputs are those of the last logged <code>work</code> action, so polling replays; the existing bit-for-bit replay test passed unchanged.</p>
+<p><strong>Elements written against the wrong mental model of the input.</strong> The quadcopter treated its lift axis as a throttle, so W climbed flat out (63&nbsp;m in seven seconds) and releasing it dropped the aircraft; a keyboard gives −1, 0 or 1, never “a little”. It implemented turning by working its left and right rotors unevenly, which rolls a quadcopter rather than yawing it, and its own levelling then cancelled the roll: “turn” did nothing. Its pitch was inverted relative to the plane’s convention. The strider turned by adding a differential to its legs’ drive that saturated when walking flat out. All of these are the kind of error an agent writing an element makes without the window to try it in, and all were fixed in the elements (a collective lever that stays where it is left; rotors canted in opposing diagonal pairs so a differential yaws; a pitch matching the plane; a strider whose walk yields to its turn) with guidance added to the element guide so the next agent does not repeat them.</p>
+<p><strong>A missing sense.</strong> Even polled, the quadcopter could not stop a turn, because the contract tells a control which way is up (the rider’s eye over their feet, in the element’s frame) but not how fast the body is turning, and in air little damps a yaw. The element now turns back for a share of as long as it turned (a pilot’s rule of thumb; 96&nbsp;% of the turn removed in headless tests, a coast of 0.84&nbsp;rad in the window at a different lever setting). The right fix is to tell a body’s control its own angular velocity, which is a change to the <code>player-state</code> record and therefore version 0.8.0; per P5 we recorded it rather than patching around the contract.</p>
+
+<div class="tablewrap">
+<p class="caption"><b>Table 7.</b> The vehicles tour after the fixes (selected legs; full log in <code>docs/paper/figures/vehicles-tour.txt</code>).</p>
+<table>
+<tr><th>Vehicle / leg</th><th>Keys</th><th class="num">Went</th><th class="num">Turned</th><th>Observed</th></tr>
+<tr><td>handcart / pushed</td><td>W 3 s</td><td class="num">3.4 m</td><td class="num">0.06 rad</td><td>1.1 m/s, its pusher 1.8 m behind</td></tr>
+<tr><td>handcart / turned left</td><td>W+A 2 s</td><td class="num">1.8 m</td><td class="num">1.31 rad</td><td>caster steering</td></tr>
+<tr><td>sled / led</td><td>walk 4 s</td><td class="num">5.2 m</td><td class="num">0.01 rad</td><td>held at its lead’s length (1.6 m)</td></tr>
+<tr><td>sled / let go</td><td>F, walk 2 s</td><td class="num">0.0 m</td><td class="num">0</td><td>left where it was</td></tr>
+<tr><td>strider / walked</td><td>W 4 s</td><td class="num">7.3 m</td><td class="num">0.08 rad</td><td>1.8 m/s on four legs, level</td></tr>
+<tr><td>strider / turned left</td><td>W+A 3 s</td><td class="num">5.2 m</td><td class="num">0.30 rad</td><td>was 0.17 before the fix</td></tr>
+<tr><td>quadcopter / lever up, eased, left</td><td>W 2 s, S 0.6 s, none 3 s</td><td class="num">0.1 m</td><td class="num">0</td><td>climbing 5.5 m/s with the lever left: hover found by tapping</td></tr>
+<tr><td>quadcopter / turned, let go</td><td>A 1.5 s, none 2 s</td><td class="num">0.1 m</td><td class="num">1.25 + 0.84 rad</td><td>stops turning (was: kept turning)</td></tr>
+<tr><td>quadcopter / lever down</td><td>S 3 s, none 4 s</td><td class="num">7 m</td><td class="num">—</td><td>fell 55 m, stood on its skids</td></tr>
+<tr><td>jet kart / thrust, steered, braked</td><td>W 3 s, W+A 2 s, Shift 2 s</td><td class="num">4.6, 6.3, 1.8 m</td><td class="num">0.96 rad</td><td>free wheels only roll; the jet pushes</td></tr>
+</table>
+</div>
+
+<p><strong>And one bug in the tour itself</strong>: it set the player’s walking intent before the window’s input handling ran, which cleared it, so on the first run the sled was never led. It is listed because the tour is part of the evidence and because the failure was only visible by looking at the frames.</p>
+
+<h3>16.2&nbsp;&nbsp;What it says about the architecture</h3>
+<p>Three points. First, the architecture located each problem cleanly: the polling flaw was in the engine’s half of the contract, the stick semantics in the elements, the missing sense in the contract itself, and each was fixed where it lived without touching the others. Second, the laws held throughout; nothing in the tour violated <code>moves_keep_clear</code> or <code>moved_by_parts</code>, which is why a quadcopter could fall 55&nbsp;m onto the lawn and stand on its skids. That is also a reminder of what the laws do not say: the engine has no notion of damage, and nothing breaks or hurts on landing. Third, testing an agent’s content requires the same interface the player uses; a test harness that calls the contract more generously than the client does will pass content the client breaks. We now drive the copter’s test with the world’s clock as the window does.</p>
+
+<h2>17&nbsp;&nbsp;Discussion and limitations</h2>
+
+<h3>17.1&nbsp;&nbsp;What made it work</h3>
+<p><strong>A narrow, asking contract.</strong> Because modules answer questions and request clamped effects, the engine can check, cache, cap and replay everything a module does, and a module’s power grows only when the contract grows. Each new kind of content (scatter, seats, parts, relations) arrived as a new version that asked a new question, never as a new capability.</p>
+<p><strong>Laws in place of instructions.</strong> Agents follow a counterexample better than a paragraph. The laws are also the engine’s own invariants, so the same definitions judge agent output, player edits and engine changes.</p>
+<p><strong>Behaviour from declarations.</strong> Physics from parts and relations as properties both replaced code paths that named kinds of thing with machinery that interprets declarations. In both cases, joining two implementations meant deleting special cases, and in both cases later content (a jet kart, a sled’s lead) needed no engine change.</p>
+<p><strong>One door, with history.</strong> Routing every change through <code>World::apply</code> made permissions, undo, logging, replay and the inspector uniform, and made headless testing of the whole game possible.</p>
+
+<h3>17.2&nbsp;&nbsp;Limitations</h3>
+<ul>
+<li><strong>One player, one machine.</strong> Networking, shared authority, conflict resolution and carry locks are designed for (deterministic modules, small saves, logged actions) but not built. Determinism makes lockstep or log-shipping plausible; it does not make them free.</li>
+<li><strong>No gallery.</strong> Reproducible builds, signing and human review of published modules are planned, not implemented. Lawful-but-offensive content is out of scope for the laws.</li>
+<li><strong>Authoring latency.</strong> 17–28 minutes per area is fine for asynchronous making and sharing and too slow for making in play. Parameters and site measurement move work from the agent to runtime where they can.</li>
+<li><strong>What modules are told.</strong> A body of parts is not told its own rate of turn (§16); characters and elements cannot perceive the world beyond the player state and their relations. Creatures, which need perception, are future work.</li>
+<li><strong>Physics simplifications.</strong> Terrain never collapses; there is no damage; a carved vehicle’s mass ignores what was carved away; thin parts touching the ground at few points can sink on a hard landing (the quadcopter has broad skids for that reason).</li>
+<li><strong>Played by script more than by hand.</strong> Most phases were verified headlessly and by scripted tours; few were played at length by people. The case study shows that this matters.</li>
+</ul>
+
+<h3>17.3&nbsp;&nbsp;Threats to validity</h3>
+<p>All measurements come from one machine and one developer. The agent-made areas are few (nine), requested by the same person, and judged by laws that the same team wrote; a law-abiding area is not thereby a good one, which the concept assigns to a second-model critic not yet built. Much of the element corpus was written by Claude during engineering sessions with the developer present, so it is evidence that the contract can be written to, not that unattended agents write it well. Frame rates depend on the compositor and power state; we report mains-power runs. The first author is also the designer of the system under evaluation.</p>
+
+<h3>17.4&nbsp;&nbsp;Future work</h3>
+<p>Version 0.8.0 of the contract, telling a body’s control its own motion; a gallery with reproducible builds, signatures and a critic; networking by shipping logs between deterministic replicas with a server as authority; creatures as modules that perceive through the engine and request clamped intents; a browser host running the same modules (they need no component runtime, only a core WebAssembly engine and the hand-written ABI); and, most of all, many more hours of people playing.</p>
+
+<h2>18&nbsp;&nbsp;Conclusion</h2>
+<p>Plateau demonstrates that a game world can be made almost entirely of programs written by a coding agent, run where they can do nothing but answer, and still be a world: one that players dig into at the scale of a 2&nbsp;cm cave and a 2&nbsp;m tunnel, cut and carry and rebuild, ride and fly and tie together, save and replay bit for bit, and extend with new agent-written things that were not imagined when the engine was written. The enabling pieces are unglamorous: a versioned contract that is never edited, a sandbox with no capabilities and hard caps, determinism enforced by laws, laws as the specification an agent writes to, and a single door through which every change passes. Where the system bent (an event-driven control model that could not fly a quadcopter), it bent in a place the architecture made easy to find and fix, and the fix that remains is the right kind: a new version of the contract that tells modules more, rather than an engine that knows more about what modules are.</p>
+
+<h2>References</h2>
+<ol class="refs">
+<li>W. E. Lorensen and H. E. Cline. Marching Cubes: a high resolution 3D surface construction algorithm. <i>SIGGRAPH</i>, 1987.</li>
+<li>S. F. F. Gibson. Constrained elastic surface nets: generating smooth surfaces from binary segmented data. <i>MICCAI</i>, 1998.</li>
+<li>T. Ju, F. Losasso, S. Schaefer and J. Warren. Dual contouring of Hermite data. <i>ACM Transactions on Graphics (SIGGRAPH)</i>, 2002.</li>
+<li>I. Quílez. Distance functions. iquilezles.org, articles on signed distance fields.</li>
+<li>Media Molecule. <i>Dreams</i>. Sony Interactive Entertainment, 2020.</li>
+<li>A. Haas, A. Rossberg, D. L. Schuff, B. L. Titzer, M. Holman, D. Gohman, L. Wagner, A. Zakai and J. F. Bastien. Bringing the web up to speed with WebAssembly. <i>PLDI</i>, 2017.</li>
+<li>Bytecode Alliance. Wasmtime: a fast and secure runtime for WebAssembly. wasmtime.dev.</li>
+<li>WebAssembly Community Group. The Component Model and the WIT interface definition language. github.com/WebAssembly/component-model.</li>
+<li>K. Claessen and J. Hughes. QuickCheck: a lightweight tool for random testing of Haskell programs. <i>ICFP</i>, 2000.</li>
+<li>Bevy Engine contributors. Bevy, a data-driven game engine built in Rust. bevyengine.org.</li>
+</ol>
+
+<h2 class="pb">Appendix A&nbsp;&nbsp;An element, whole</h2>
+<p>The sled, as an agent would write it against the SDK: one file, its scene built from raw meshes, one declared relation kind, and an <code>interact</code> that writes and ends the relation itself. It imports nothing but the SDK; compiled, it is a 56&nbsp;KB module that passes the load check and every law, and that the engine runs with 2,000,000 units of fuel per interaction.</p>
+<pre><code>use plateau_sdk::*;
+
+struct Sled { seed: u64 }
+const LEAD: f32 = 1.6;                  // how long its lead is (metres)
+const EYE: (f32, f32) = (0.2, -0.6);    // where its lead is tied (its front, -z)
+
+impl Element for Sled {
+    fn new(seed: u64) -&gt; Self { Sled { seed } }
+    fn name(&amp;self) -&gt; &amp;str { "Sled" }
+
+    fn scene(&amp;self) -&gt; Scene {
+        let mut s = Seeds::of(self.seed, 41);
+        let mut body = MeshBuilder::new();
+        body.tint(120, 86, 58);
+        for side in [-1.0f32, 1.0] {                       // two runners, curled up at the front
+            let x = side * 0.24;
+            body.sweep_tube(&amp;[(point(x, 0.03, 0.55), 0.03), (point(x, 0.03, -0.38), 0.03),
+                              (point(x, 0.08, -0.52), 0.03), (point(x, 0.17, -0.56), 0.03)],
+                            6, true, Material::Wood);
+            for z in [-0.3f32, 0.35] {
+                body.cuboid(point(x, 0.1, z), point(0.025, 0.05, 0.025), Material::Wood);
+            }
+        }
+        for k in 0..6 {                                    // slats, each a little different
+            let z = -0.38 + k as f32 * 0.16;
+            let c = (182.0 + s.next(-14.0, 14.0)) as u8;
+            body.tint(c, (c as f32 * 0.78) as u8, (c as f32 * 0.56) as u8);
+            body.cuboid(point(0.0, 0.17, z), point(0.28, 0.02, 0.065), Material::Wood);
+        }
+        // ... the eye its lead is tied to (a swept ring), omitted ...
+        let mut sc = SceneBuilder::new();
+        let m = sc.add_mesh(body.build());
+        sc.place(m, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
+        sc.build()
+    }
+
+    fn declares(&amp;self) -&gt; Vec&lt;RelationKind&gt; {
+        vec![RelationKind::new("lead", ends::ELEMENT, ends::CHARACTER | ends::ELEMENT)
+            .cardinality(Cardinality::OnePerFrom).moves_with().length().stays_moved()]
+    }
+
+    fn interact(&amp;mut self, p: &amp;PlayerState) -&gt; Vec&lt;Command&gt; {
+        if p.target != 0 { return Vec::new(); }
+        match relations().into_iter().find(|r| r.is("lead") &amp;&amp; r.outgoing) {
+            Some(r) if r.other.starts_with('@') =&gt; vec![unrelate("lead", &amp;r.other)],
+            Some(r) =&gt; vec![Command::Say(format!("Sled: its lead is tied to {}.", r.other))],
+            None =&gt; vec![relate("lead", "@", &amp;[LEAD]), Command::Say("Sled: you take its lead.".into())],
+        }
+    }
+}
+
+element!(Sled);</code></pre>
+
+<h2>Appendix B&nbsp;&nbsp;A body of parts and its controller</h2>
+<p>The quadcopter’s parts and the core of its control after the tour, abridged. Nothing in the engine knows it is an aircraft; it is four rotors, a motor and a frame, and it flies because rotors push along their axes in air.</p>
+<pre><code>fn parts(&amp;self) -&gt; Vec&lt;Part&gt; {
+    let mut parts: Vec&lt;Part&gt; = (0..4u32)
+        .map(|k| Part::rotor(Copter::rotor_at(k), Copter::rotor_axis(k), ROTOR).mass(8.0))  // canted
+        .collect();
+    parts.push(Part::motor(point(0.0, 0.5, 0.0), 90_000.0, 110.0, &amp;[0, 1, 2, 3]));
+    parts
+}
+
+fn control(&amp;mut self, inputs: &amp;Inputs, player: &amp;PlayerState) -&gt; Vec&lt;Command&gt; {
+    let (lift, asked, pitch) = (inputs.axis(0), inputs.axis(1), inputs.axis(2));
+    let dt = clamp(player.time - self.worked, 0.0, 0.1);     // called by keys and by the clock
+    self.worked = player.time;
+    let turn = /* asked, or turning back for a share of as long as it turned */;
+    self.collective = clamp(self.collective + LEVER * lift * dt, 0.0, 1.0);  // a lever, not a throttle
+    let up = player.eye - player.feet;                        // the world's up, in its own frame
+    // ... rates of lean kept across a second call in the same tick ...
+    for k in 0..4u32 {
+        let trim = TURN_TRIM * (if Copter::turns_left(k) { turn } else { -turn })   // diagonal pairs yaw
+                 + TRIM * (if k &lt; 2 { pitch } else { -pitch })                       // up arrow: nose down
+                 + /* levelling: low side harder, by lean and rate */;
+        out.push(drive(k, clamp(HEADROOM * self.collective + trim, 0.0, 1.0), 0.0, 0.0));
+    }
+    out
+}</code></pre>
+
+<h2>Appendix C&nbsp;&nbsp;Reproducing</h2>
+<pre><code>./areas/build.sh &amp;&amp; ./elements/build.sh            # build the carried areas and elements
+cargo test --release --workspace --exclude view-bevy --exclude view-wgpu --exclude plateau-play
+cargo run --release -p plateau-play                      # walk the garden (1/2 sizes, P place, B sculpt, K chop, …)
+cargo run --release -p plateau-play -- --vehicles-tour out --behind   # the tour of §16
+cargo run --release -p plateau-make --bin plateau -- make "&lt;words&gt;" [--sketch s.png]   # ask the agent
+cargo run --release -p plateau-make --bin plateau -- check &lt;name&gt;                    # judge by every law
+cargo run --release -p plateau-make --bin plateau -- inspect why 3                   # an object's history</code></pre>
+
+
+<h2>Appendix D&nbsp;&nbsp;How it was built</h2>
+<p>The proof of concept (steps 0–10) asked whether an agent can make an area that is good at every size and keeps the laws, and whether moving between sizes is worth it. The world phases (A–Q, lettered in the order they were planned, not built) joined what the proof of concept built as separate showcases into one model. Each phase ended with its tests, a section in the plan recording what was done, what was decided and why, and what was not done.</p>
+<div class="tablewrap">
+<table>
+<tr><th>When</th><th>Step or phase</th><th>What it added</th></tr>
+<tr><td>21 Nov</td><td>0–4</td><td>Spike (Bevy vs. wgpu, WASM sampling cost, NaN law); WIT 0.1.0 and SDK; walking at three sizes; the first laws and reach analysis; CPU pictures</td></tr>
+<tr><td>22 Nov</td><td>5</td><td>Claude makes the five-area test set through the authoring loop</td></tr>
+<tr><td>23–24 Nov</td><td>6–7</td><td>Sketch maps and sketch laws; smooth levels of detail; the scene layer (<code>MeshBuilder</code>, instancing) and runtime <code>tick</code>/<code>interact</code></td></tr>
+<tr><td>24 Nov</td><td>8a–8c</td><td>Sculpting at every scale with saves; composable element modules and promotion; cut, carry and relocate</td></tr>
+<tr><td>25 Nov</td><td>9–10, A–C</td><td>Two areas side by side with <code>borders_match</code>; findings. Rule book and water; tools by material and buoyancy; measured sites and fitted elements</td></tr>
+<tr><td>26 Nov</td><td>D, E, F</td><td>Saves name modules by hash; deterministic engine maths. Every change through <code>World::apply</code>, logged and traced. The world graph</td></tr>
+<tr><td>27 Nov</td><td>G, H</td><td>Support and falling, planar and masked splits, sections that break. Materials below the surface, whole-brush tool checks, a material economy</td></tr>
+<tr><td>28–29 Nov</td><td>I, J, K</td><td>Parametric elements (0.2.0) and general fit. Brick cache, baking, threads, levels of detail for carved elements; the frame-rate target held. The inspector</td></tr>
+<tr><td>30 Nov – 1 Dec</td><td>P, Q, L</td><td>One way things move. Scatter at the viewer’s size (0.3.0). Characters players make (the giant dropped)</td></tr>
+<tr><td>3 Dec</td><td>M, N</td><td>Seats and controls (0.4.0). Physics from parts (0.5.0), built twice and joined</td></tr>
+<tr><td>4 Dec</td><td>O, N/O completion</td><td>Relations players define (0.6.0). Element-written ties, tie lengths, grants, drawn leads (0.7.0); legs, rotors and jets made into elements; the vehicles tour and the control-polling fix</td></tr>
+</table>
+</div>
+
+<h2>Appendix E&nbsp;&nbsp;Glossary</h2>
+<div class="tablewrap">
+<table>
+<tr><th>Term</th><th>Meaning in Plateau</th></tr>
+<tr><td>Area</td><td>A 64 m square of world: one module answering <code>sample</code> and <code>describe</code></td></tr>
+<tr><td>Element</td><td>A standalone module placed onto any area: an SDF landform or a procedural scene</td></tr>
+<tr><td>Character</td><td>A module a player becomes (<code>plateau:character@0.2.0</code>): a body, capabilities, abilities</td></tr>
+<tr><td>Size</td><td>A viewer’s height: the tiny 1.7 cm, a person 1.7 m, characters between</td></tr>
+<tr><td>Sample</td><td>A module’s answer at a point for a viewer of a size: distance to the surface, and material</td></tr>
+<tr><td>Chunk, ring</td><td>A cube of surface meshed by surface nets for a viewer; the chunks of one level about them, each ring further off made for a viewer twice as tall</td></tr>
+<tr><td>Edit, stamp size</td><td>One brush stroke (add or carve a shape), made at its author’s size, recording its tool</td></tr>
+<tr><td>Scatter</td><td>Thin repeated detail a module declares as data; placed by the engine per chunk at the viewer’s size; seen only</td></tr>
+<tr><td>Promoted</td><td>A scene element turned into an exact SDF by the first carve into it, still a discrete object</td></tr>
+<tr><td>Clip, piece, original</td><td>A plane an element was cut along; the two elements a cut makes; the element they came from</td></tr>
+<tr><td>Action, outcome</td><td>A change asked of the world through <code>World::apply</code>; done, denied with a reason, or unchanged</td></tr>
+<tr><td>Rule book</td><td>Who may do what, where, up to which size; the world’s strengths; capability caps; grants</td></tr>
+<tr><td>World graph</td><td>Typed relations between elements, terrain, objects and players; engine kinds and declared kinds</td></tr>
+<tr><td>Declared kind</td><td>A relation kind a module (<code>rope/tether</code>) or rule book (<code>world/lent_to</code>) declares as properties, never code</td></tr>
+<tr><td>Tie, length</td><td>A declared relation an element asks for; a <code>moves_with</code> tie with a length is slack until taut</td></tr>
+<tr><td>Grant</td><td>A rule book line giving whoever is tied to an element by a kind the rights of its owner</td></tr>
+<tr><td>Support check</td><td>What runs after an action: rests mended, parts come apart, sections break, what is unheld falls</td></tr>
+<tr><td>Move, rider, band</td><td>A solid swept to where it is asked; what goes with it; how far a script may move a solid and only show it</td></tr>
+<tr><td>Body of parts</td><td>An element with parts, stepped by the world as a rigid body at its clock, moved only by its parts and media</td></tr>
+<tr><td>Part, medium</td><td>Wheel, hull, paddle, propeller, wing, rotor, sail, leg, jet, motor; air, water, cloud, mist</td></tr>
+<tr><td>Strengths</td><td>The rule book’s physics, per world and per tile: gravity, wind, grip, lift</td></tr>
+<tr><td>Affordances</td><td>Seats and controls an element offers a character, matched by height, weight and reach</td></tr>
+<tr><td>Held inputs, polling</td><td>What a player last held at a control; a body of parts’ control is worked again with them at each step of the clock</td></tr>
+<tr><td>Law</td><td>A property every module or world must keep, searched for, never assumed</td></tr>
+<tr><td>Action log, trace</td><td><code>plateau-log 1</code>, one JSON line an action; the engine’s spans, each action’s naming its log line</td></tr>
+<tr><td>Inspector</td><td>A separate program reading saves, logs, traces and the code map, answering why an object is as it is</td></tr>
+</table>
+</div>
+
+</body>
+</html>
