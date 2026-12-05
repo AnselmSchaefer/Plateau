@@ -1,12 +1,12 @@
 //! The landscape drawn far off (WORLD_PLAN.md, phase T): past what the rings of chunks draw (about
 //! 700 m about the viewer), the landscape's own heights (`plateau_engine::landscape`), as squares
-//! of a coarse mesh, coloured as tiles cover it, out to its edge; and the sea, a plane to the
-//! horizon. A square wholly within the rings' reach is hidden; one partly within it is drawn a
+//! of a coarse mesh, coloured as tiles cover it, out to its edge, its lakes flat at their levels;
+//! and the sea, a plane to the horizon. A square wholly within the rings' reach is hidden; one partly within it is drawn a
 //! little lower than the landscape (`DROP`), so the ground the chunks draw stands over it, and
 //! only past them is it seen.
 
 use bevy::prelude::*;
-use plateau_engine::landscape::Landscape;
+use plateau_engine::landscape::{LAKE_EDGE, Landscape};
 use plateau_engine::picture::colour;
 
 use crate::Player;
@@ -49,7 +49,15 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
                 for a in 0..across {
                     let (x, z) = (corner[0] + a as f32 * STEP, corner[1] + b as f32 * STEP);
                     let h = land.height(x, z);
-                    let (hx, hz) = (land.height(x + 2.0, z) - land.height(x - 2.0, z), land.height(x, z + 2.0) - land.height(x, z - 2.0));
+                    let (mut hx, mut hz) = (land.height(x + 2.0, z) - land.height(x - 2.0, z), land.height(x, z + 2.0) - land.height(x, z - 2.0));
+                    // A lake's water, flat at its level over its bed.
+                    let h = match land.lake_at(x, z) {
+                        Some((_, level, within)) if within > LAKE_EDGE && h < level => {
+                            (hx, hz) = (0.0, 0.0);
+                            level
+                        }
+                        _ => h,
+                    };
                     positions.push([a as f32 * STEP, h - DROP, b as f32 * STEP]);
                     normals.push(Vec3::new(-hx, 4.0, -hz).normalize().to_array());
                     let [r, g, b] = colour(land.cover(x, z));

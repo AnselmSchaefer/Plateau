@@ -52,7 +52,7 @@ P one way things move ─► Q detail at the viewer's size ─► L characters p
                                    O relations players define (M's seats and controls are kinds of it)
 
 Shared worlds (after N and O):
-R1 many hands, one process ─► R2 contract 0.10.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
+R1 many hands, one process ─► R2 contract 0.11.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
                                                        R4 floats across machines ─┘
 
 What was made, kept and used again (after I's parameters; the shared part after R5):
@@ -64,6 +64,8 @@ Y seeing far ─► S ground and features ─► T landscape, joins and edge
 
 Decided 2026-12-05: what Y left that only areas can mend (trunks thinner than a far voxel lost,
 far water drawn low) is mended with T's change to the contract, so areas are asked to change once.
+(Not kept: T's lakes took `0.10.0` without them, as rivers ran buried under hollows' rims; the
+mends wait for the next change, with R2's.)
 
 D and E come first and block everything else. After E, H and J can run alongside F and G. K starts
 once F's graph is saved; it is a separate project that only reads what the engine writes.
@@ -1979,9 +1981,9 @@ over a network.
   *Done when* two scripted players build side by side (one carves a cave while the other places a
   bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
   only their own, their joint log replays bit for bit, and the laws hold throughout.
-- **R2. The contract, `0.10.0`** (half a week; `0.8.0` was taken by S's `opens` and `0.9.0` by T's `landscape`; with the angular velocity phase N left for it):
+- **R2. The contract, `0.11.0`** (half a week; `0.8.0` was taken by S's `opens`, `0.9.0` by T's `landscape` and `0.10.0` by its lakes; with the angular velocity phase N left for it):
   `tick` and `interact` are given the players near (at most 8, nearest first), `interact` also who
-  pressed; a module of `0.9.0` and before sees the nearest. *Done when* a door opens for whichever
+  pressed; a module of `0.10.0` and before sees the nearest. *Done when* a door opens for whichever
   of two players walks up, and old modules load and behave as before.
 - **R3. A sequencer, in one process** (one week): `Session::submit(player, action) -> seq`; two
   `World`s fed the same lines stay hash-equal (a world hash every N lines); joining from a save and
@@ -2305,6 +2307,34 @@ of a tile outside 0 to 64.
   `sdk/src/land.rs` and `areas/ground`. It is judged and pictured as that tile, and
   `made/NAME/landscape.txt` keeps which, for `plateau check`. Tested with a stand-in (a brook off
   the edge sent back under the law, the ground kept), not yet with Claude.
+- **Lakes** (2026-12-05): the landscape's hollows held none (rivers were traced over them as
+  filled), and a river through a hollow kept the hollow floor's level downstream: on seed 1, one
+  spot of rivers in fourteen ran under the ground by more than its banks are cut, as far as 260 m
+  (a tunnel through the rim). Now every hollow of the smooth surface at least 1.5 m deep holds a
+  lake 0.7 m below where it spills (more than a tile's swell lifts its ground); its region is the
+  hollow and two control points about it, and where the region's edge is lower than a metre over
+  the lake (down the valley it spills into) the ground is raised into a dam, so the lake is held by
+  ground all round. A river in a lake runs at the lake's level, and on from it: 12 spots in 36 680
+  under the ground by more than their banks (the worst 30 m, one steep stretch). Seed 1: 265
+  lakes, the largest 0.9 km² in the mountains; made in 8 s (was 6). A landscape file is version 2
+  (its lakes); one made before is made again from its seed, its hash another.
+  - **The contract, `plateau:region@0.10.0`**: `land` has `lakes` (each a level and the window's
+    control points its region holds). A module of 0.9.0 is given the landscape without them
+    (`check::HOST_0_9`; `engine/tests/modules/ground-0.9.0.wasm`).
+  - **The SDK**: `Land::lake_at` (which lake and how much within, read across each cell from its
+    corners; water where over nine tenths: `LAKE_EDGE`), `lakes_at(p, ground)` (the water's
+    distance), `lake_calm` (none of a tile's own swell on a lake's bed and shore: the plain's lake
+    beds are nearly flat, and swell lifted half of them out of the water), sand on a lake's shore
+    to half a metre above it; a river's sand kept under a lake's water. The same arithmetic in the
+    engine (`landscape::lake_in_cell`, `Landscape::cover`).
+  - **The ground** fills them; **the law** holds a tile to them at its edges (water at the lake's
+    level within its region; dry ground only where the landscape is not half a metre under it);
+    **far off** they are drawn flat at their levels; **`plateau make`** tells the agent of the
+    lakes about its square, and the guide of `lakes_at` and `lake_calm`.
+  - The land tour stands on the shore of the lake nearest the garden (`person-on-a-lake-shore`),
+    looking across it. Tests: `a_hollow_holds_a_lake_held_by_ground_all_round_and_rivers_run_at_
+    its_level_not_under_its_rim`, `the_ground_fills_a_lake_to_its_level_and_tiles_meet_across_it`,
+    `a_tile_built_for_0_9_is_given_the_landscape_without_its_lakes`.
 - **Joins shown where they break** (2026-12-05): the law finds every place an edge breaks, not
   only the first (`laws::joins_broken`, each break with its places in the world;
   `meets_the_landscape` is its first). `World::open` keeps them for each tile
@@ -2333,9 +2363,14 @@ Left of T:
   made by Claude on a landscape.
 - **The contract's two mends from Y**: a far chunk asked as the viewer it is (the trunk Y lost),
   with the law that nothing a coarse ring draws floats; water told apart from the ground under it
-  inside. Not begun: they change what every area answers, so wait for the next contract change.
+  inside. Not begun: they change what every area answers, so wait for the next contract change
+  (`0.10.0` was taken by the lakes alone).
 - **Courses other than rivers**: roads, paths, ridges, walls, coasts as lines of the landscape;
-  lakes (the pits are all filled, so it has none); wetness in the cover.
+  wetness in the cover.
+- **Lakes, left**: a river may come into a lake a little below its level, from a shallow hollow
+  upstream that is no lake, and so leave it below its level too (a step of a few centimetres where
+  its water meets the lake's at the dam); the plain's lakes are wide and shallow, much of their
+  hollows a sand flat.
 
 ### U. How it looks; a hand that grabs (two weeks; the hand after L)
 

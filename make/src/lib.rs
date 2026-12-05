@@ -383,8 +383,10 @@ impl OnLand {
              - Carry the landscape's rivers where it puts them: `land.rivers_at(p)` gives what they open, their sand and their water \
              (cut the ground with `open`, then add the sand and the water, as `areas/ground` does). They cross your edges at its level.\n\
              - Where the landscape is under the sea (`land.sea`, y = {:.1} m), water at that level.\n\
-             - Water of your own (a brook, a pond) must end inside your square: none may reach an edge where the landscape has no river \
-             or sea. Places, gates and walls keep clear of rivers' banks.\n\n\
+             - Fill the landscape's lakes to their level: union `land.lakes_at(p, ground)` as water with your ground (after cutting \
+             its rivers), and keep none of your own swell on a lake's bed and shore (`land.lake_calm(x, z)`), as `areas/ground` does.\n\
+             - Water of your own (a brook, a pond) must end inside your square: none may reach an edge where the landscape has no river, \
+             lake or sea. Places, gates and walls keep clear of rivers' banks and lakes' shores.\n\n\
              The landscape's height every 8 m over your square (x across, z down, metres):\n\n```\n     ",
             self.at[0],
             self.at[1],
@@ -402,7 +404,7 @@ impl OnLand {
             }
             s += "\n";
         }
-        s += "```\n\nIts cover every 8 m (G grass, S sand, M moss, R stone, W the sea):\n\n```\n";
+        s += "```\n\nIts cover every 8 m (G grass, S sand, M moss, R stone, W the sea or a lake):\n\n```\n";
         for j in 0..=8 {
             for i in 0..=8 {
                 s.push(match l.cover(west + 8.0 * i as f32, north + 8.0 * j as f32) {
@@ -430,6 +432,27 @@ impl OnLand {
                     .map(|q| format!("({:.1}, {:.1}, {:.2})", q[0], q[1], q[2]))
                     .collect();
                 s += &format!("- a river {:.1} m wide and {:.1} m deep: {}\n", c.width, c.depth, pts.join(" → "));
+            }
+            s += "\n";
+        }
+        if self.window.lakes.is_empty() {
+            s += "No lake of the landscape reaches your square.\n\n";
+        } else {
+            s += "Its lakes about your square (`land.lakes_at` gives their water; each by its level and the part of your square its region covers):\n\n";
+            let (first, across) = (self.window.west, self.window.across as usize);
+            for lake in &self.window.lakes {
+                let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+                for &c in &lake.cells {
+                    let (x, z) = (first + (c as usize % across) as f32 * 8.0, self.window.north + (c as usize / across) as f32 * 8.0);
+                    lo = [lo[0].min(x), lo[1].min(z)];
+                    hi = [hi[0].max(x), hi[1].max(z)];
+                }
+                let (lo, hi) = ([lo[0].max(0.0), lo[1].max(0.0)], [hi[0].min(64.0), hi[1].min(64.0)]);
+                if lo[0] <= hi[0] && lo[1] <= hi[1] {
+                    s += &format!("- a lake at y = {:.2} m, its region over x = {:.0} to {:.0}, z = {:.0} to {:.0}\n", lake.level, lo[0], hi[0], lo[1], hi[1]);
+                } else {
+                    s += &format!("- a lake at y = {:.2} m, its region beside your square, not in it\n", lake.level);
+                }
             }
             s += "\n";
         }

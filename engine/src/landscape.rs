@@ -1,6 +1,15 @@
 //! The landscape (WORLD_PLAN.md, phase T): relief at large scale (a plain about the middle,
-//! mountains to the north, a coast to the south, valleys worn into them) and the courses of its
-//! rivers, made once for a whole world from a seed, saved as data and named by its hash.
+//! mountains to the north, a coast to the south, valleys worn into them), the courses of its
+//! rivers and its lakes, made once for a whole world from a seed, saved as data and named by its
+//! hash.
+//!
+//! **Lakes**: every hollow of its smooth surface at least `LAKE_DEPTH` deep holds a lake,
+//! `LAKE_FREEBOARD` below where it spills. Its region is the hollow and `LAKE_RING` control points
+//! about it; where the region's edge stands lower than the lake (down the valley it spills into),
+//! the ground there is raised into a low dam, so the lake is held by ground all round and a tile
+//! can bound its water by the region alone. A river through a lake runs at the lake's level, and on
+//! from it no lower than the ground lets it (without lakes, a river through a hollow kept the
+//! hollow's floor's level, and ran under the rim beyond it).
 //!
 //! Tiles add detail on it: each area in a world that has one is given its part of it
 //! (`Landscape::window`, the host's `landscape` import, `plateau:region@0.9.0`): the control
@@ -42,11 +51,27 @@ const LONGEST_STRETCH: f32 = 40.0;
 /// How high above the sea the shore is sand, how steep the ground is bare stone, and from how high
 /// it is moss, then stone (`plateau_sdk::land`'s, the same).
 const BEACH: f32 = 1.2;
+/// How high above a lake its shore is sand (`plateau_sdk::land`'s, the same).
+const LAKE_BEACH: f32 = 0.5;
 const ROCK_SLOPE: f32 = 0.9;
 const MOSS_ABOVE: f32 = 260.0;
 const STONE_ABOVE: f32 = 380.0;
+/// How deep a hollow of the smooth surface must be to hold a lake, in metres.
+const LAKE_DEPTH: f32 = 1.5;
+/// How far below where its hollow spills a lake stands: what a tile's swell may lift or lower its
+/// ground by (`areas/ground`: at most 0.575 m), and a little more, so its water never comes over
+/// the hollow's rim.
+const LAKE_FREEBOARD: f32 = 0.7;
+/// How many control points about its hollow a lake's region reaches.
+const LAKE_RING: usize = 2;
+/// How far above a lake its region's edge is raised where it is lower (a dam).
+const DAM_ABOVE: f32 = 1.0;
+/// How much of a lake's region a place must be in for its water to be there (`lake_at`'s
+/// `within`, read across each cell between its corners): the water ends between the region's
+/// outermost points and the dam on them (`plateau_sdk::land::LAKE_EDGE`, the same).
+pub const LAKE_EDGE: f32 = 0.9;
 /// What the file begins with.
-const MAGIC: &[u8] = b"plateau-landscape 1\n";
+const MAGIC: &[u8] = b"plateau-landscape 2\n";
 
 /// What a landscape is made from: a seed, and how many tiles it reaches from the middle tile's
 /// corner each way (`reach` 8 is a kilometre across; 64 is eight).
@@ -77,6 +102,14 @@ pub struct Course {
     pub points: Vec<[f32; 3]>,
 }
 
+/// A lake: its water's level, and the control points of its region (indices into the grid it is
+/// in, row by row: the landscape's, or a tile's window), in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lake {
+    pub level: f32,
+    pub cells: Vec<u32>,
+}
+
 /// What a tile is given of the landscape (the WIT's `land`), in its own metres.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -87,6 +120,9 @@ pub struct Window {
     pub heights: Vec<f32>,
     pub sea: f32,
     pub courses: Vec<Course>,
+    /// The lakes whose regions reach into the window, each with the window's points it holds
+    /// (`plateau:region@0.10.0`; a module of 0.9.0 is given none).
+    pub lakes: Vec<Lake>,
 }
 
 /// A landscape, made (`Landscape::make`) or read (`Landscape::decode`).
@@ -99,6 +135,9 @@ pub struct Landscape {
     first: f32,
     heights: Vec<f32>,
     pub courses: Vec<Course>,
+    pub lakes: Vec<Lake>,
+    /// Which lake's region each control point is in: its index and one, or nought.
+    lake_of: Vec<u32>,
 }
 
 impl Landscape {
@@ -163,17 +202,32 @@ impl Landscape {
         (gx * gx + gz * gz).sqrt()
     }
 
+    /// The lake whose region world `(x, z)` is most within, if any: its index, its level, and how
+    /// much within (`within`, from nought to one: its share of the corners of the cell about the
+    /// place, each weighed as near as it is). Its water is where `within` is over `LAKE_EDGE`.
+    pub fn lake_at(&self, x: f32, z: f32) -> Option<(usize, f32, f32)> {
+        lake_in_cell(x, z, self.first, self.first, SPACING, self.across, &|k| self.lake_of[k], &|l| self.lakes[l].level)
+    }
+
     /// What the ground is coated with at world `(x, z)`, as a tile covers it
-    /// (`plateau_sdk::Land::cover`): sand on the sea's shore, bare stone where steep, high up moss,
-    /// then stone; else grass. Under the sea, water.
+    /// (`plateau_sdk::Land::cover`): sand on the sea's shore and a lake's, bare stone where steep,
+    /// high up moss, then stone; else grass. Under the sea or a lake, water.
     pub fn cover(&self, x: f32, z: f32) -> crate::Material {
         use crate::Material;
-        let above = self.height(x, z) - self.sea;
+        let height = self.height(x, z);
+        let above = height - self.sea;
         if above < 0.0 {
             return Material::Water;
         }
+        let lake = self.lake_at(x, z).filter(|l| l.2 >= 0.5);
+        if let Some((_, level, within)) = lake
+            && height < level
+            && within > LAKE_EDGE
+        {
+            return Material::Water;
+        }
         let slope = self.slope(x, z);
-        if above < BEACH {
+        if above < BEACH || lake.is_some_and(|l| height < l.1 + LAKE_BEACH) {
             Material::Sand
         } else if slope > ROCK_SLOPE || above > STONE_ABOVE {
             Material::Stone
@@ -215,7 +269,28 @@ impl Landscape {
                 courses.push(Course { points, ..c.clone() });
             }
         }
-        Window { west, north, spacing: SPACING, across: WINDOW_ACROSS as u32, heights, sea: self.sea, courses }
+        // Each lake whose region reaches into the window, with the window's points it holds.
+        let mut lakes: Vec<(u32, Lake)> = Vec::new();
+        for b in 0..WINDOW_ACROSS as i64 {
+            for a in 0..WINDOW_ACROSS as i64 {
+                let (i, j) = (si + a, sj + b);
+                if i < 0 || j < 0 || i > last || j > last {
+                    continue;
+                }
+                let owner = self.lake_of[j as usize * self.across + i as usize];
+                if owner == 0 {
+                    continue;
+                }
+                let cell = (b * WINDOW_ACROSS as i64 + a) as u32;
+                match lakes.iter_mut().find(|(o, _)| *o == owner) {
+                    Some((_, l)) => l.cells.push(cell),
+                    None => lakes.push((owner, Lake { level: self.lakes[owner as usize - 1].level, cells: vec![cell] })),
+                }
+            }
+        }
+        lakes.sort_by_key(|(o, _)| *o);
+        let lakes = lakes.into_iter().map(|(_, l)| l).collect();
+        Window { west, north, spacing: SPACING, across: WINDOW_ACROSS as u32, heights, sea: self.sea, courses, lakes }
     }
 
     /// The landscape as bytes: what its file holds and its hash is of.
@@ -244,6 +319,14 @@ impl Landscape {
                 }
             }
         }
+        out.extend((self.lakes.len() as u32).to_le_bytes());
+        for l in &self.lakes {
+            out.extend(l.level.to_le_bytes());
+            out.extend((l.cells.len() as u32).to_le_bytes());
+            for c in &l.cells {
+                out.extend(c.to_le_bytes());
+            }
+        }
         out
     }
 
@@ -256,7 +339,7 @@ impl Landscape {
     pub fn decode(bytes: &[u8]) -> Result<Landscape> {
         let mut r = Reader { bytes, at: 0 };
         if r.take(MAGIC.len())? != MAGIC {
-            return Err(format_err!("not a landscape (it does not begin `plateau-landscape 1`)"));
+            return Err(format_err!("not a landscape of this engine (it does not begin `plateau-landscape 2`: one made before lakes is made again from its seed)"));
         }
         let seed = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
         let reach = r.u32()? as i32;
@@ -288,10 +371,29 @@ impl Landscape {
             }
             courses.push(Course { kind, width, depth, bank, level_slope, steepest, points });
         }
+        let n = r.u32()? as usize;
+        let mut lakes = Vec::with_capacity(n.min(1 << 16));
+        for _ in 0..n {
+            let level = r.finite()?;
+            let m = r.u32()? as usize;
+            if !(1..=across * across).contains(&m) {
+                return Err(format_err!("a lake of {m} points"));
+            }
+            let mut cells = Vec::with_capacity(m);
+            for _ in 0..m {
+                let c = r.u32()?;
+                if c as usize >= across * across || cells.last().is_some_and(|&p| p >= c) {
+                    return Err(format_err!("a lake's point {c}: outside the landscape, or out of order"));
+                }
+                cells.push(c);
+            }
+            lakes.push(Lake { level, cells });
+        }
         if r.at != bytes.len() {
             return Err(format_err!("{} bytes after the landscape", bytes.len() - r.at));
         }
-        Ok(Landscape { spec: Spec { seed, reach }, sea, across, first, heights, courses })
+        let lake_of = lake_owners(across, &lakes)?;
+        Ok(Landscape { spec: Spec { seed, reach }, sea, across, first, heights, courses, lakes, lake_of })
     }
 
     /// Read from `path`, refused unless its hash is `hash`.
@@ -321,9 +423,13 @@ impl Landscape {
                 let light = ((-n[0] - n[2] + n[1]) / (len * 3.0f32.sqrt())).clamp(0.0, 1.0);
                 let shade = 0.35 + 0.65 * light;
                 let slope = (hx * hx + hz * hz).sqrt();
+                let lake = self.lake_at(x, z).filter(|l| l.2 > LAKE_EDGE && h < l.1);
                 let base: [f32; 3] = if h < self.sea {
                     let deep = ((self.sea - h) / 40.0).clamp(0.0, 1.0);
                     [40.0 - 20.0 * deep, 100.0 - 40.0 * deep, 170.0 - 40.0 * deep]
+                } else if let Some((_, level, _)) = lake {
+                    let deep = ((level - h) / 20.0).clamp(0.0, 1.0);
+                    [50.0 - 20.0 * deep, 115.0 - 40.0 * deep, 180.0 - 40.0 * deep]
                 } else if h - self.sea < 1.2 {
                     [215.0, 200.0, 150.0]
                 } else if slope > 0.9 || h - self.sea > 380.0 {
@@ -333,7 +439,7 @@ impl Landscape {
                 } else {
                     [95.0, 150.0, 70.0]
                 };
-                let k = if h < self.sea { 1.0 } else { shade };
+                let k = if h < self.sea || lake.is_some() { 1.0 } else { shade };
                 out[py * pixels + px] = base.map(|c| (c * k).clamp(0.0, 255.0) as u8);
             }
         }
@@ -381,8 +487,10 @@ impl Landscape {
             grid.erode();
         }
         grid.no_inland_sea();
+        let lakes = grid.make_lakes();
+        let lake_of = lake_owners(across, &lakes).expect("the lakes made hold each point once");
         let flow = grid.flow();
-        let mut land = Landscape { spec, sea, across, first, heights: grid.heights.clone(), courses: Vec::new() };
+        let mut land = Landscape { spec, sea, across, first, heights: grid.heights.clone(), courses: Vec::new(), lakes, lake_of };
         land.courses = land.trace_rivers(&grid, &flow);
         land
     }
@@ -439,7 +547,11 @@ impl Landscape {
             for (i, &k) in path.iter().enumerate() {
                 let half = 0.5 * river_width(flow.area[k] * cell_area);
                 let (low, top) = self.ground_about(xz, i, half);
-                let l = (low - RIVER_FREEBOARD).max(self.sea - 0.5);
+                // In a lake's region, the lake's level: the river is in it, or through its dam.
+                let l = match self.lake_of[k] {
+                    0 => (low - RIVER_FREEBOARD).max(self.sea - 0.5),
+                    o => self.lakes[o as usize - 1].level,
+                };
                 let e = level.entry(k).or_insert(l);
                 *e = e.min(l);
                 let h = high.entry(k).or_insert(top);
@@ -789,6 +901,137 @@ impl Grid {
         }
     }
 
+    /// The smooth surface's height at the control point `k` (the B-spline there: a sixth, four
+    /// sixths and a sixth of the points either side, along each way; held to the grid at its edge).
+    fn smooth_at(&self, k: usize) -> f32 {
+        const W: [f32; 3] = [1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0];
+        let n = self.across as i64;
+        let (i, j) = ((k % self.across) as i64, (k / self.across) as i64);
+        let mut h = 0.0;
+        for (b, wb) in W.iter().enumerate() {
+            let row = (j + b as i64 - 1).clamp(0, n - 1) as usize;
+            let mut line = 0.0;
+            for (a, wa) in W.iter().enumerate() {
+                let col = (i + a as i64 - 1).clamp(0, n - 1) as usize;
+                line += wa * self.heights[row * self.across + col];
+            }
+            h += wb * line;
+        }
+        h
+    }
+
+    /// The lakes: each hollow of the smooth surface (at the control points) at least `LAKE_DEPTH`
+    /// deep, its region within `LAKE_RING` points of it clear of the sea, holds
+    /// one `LAKE_FREEBOARD` below where it spills. Each region is the hollow and the rings about it
+    /// (a point another lake's region holds already is left to it), and every point of its edge
+    /// lower than `DAM_ABOVE` over the lake raised to it: a dam where the hollow spills.
+    fn make_lakes(&mut self) -> Vec<Lake> {
+        let (n, total) = (self.across, self.across * self.across);
+        let smooth: Vec<f32> = (0..total).map(|k| self.smooth_at(k)).collect();
+        // Every hollow filled to where it spills, from the edge and the sea inward, lowest first.
+        let mut filled = smooth.clone();
+        let mut done = vec![false; total];
+        let mut heap = BinaryHeap::new();
+        for k in 0..total {
+            if self.is_edge(k) || smooth[k] < self.sea {
+                done[k] = true;
+                heap.push(Low(filled[k], k));
+            }
+        }
+        while let Some(Low(h, k)) = heap.pop() {
+            for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+                if !done[m] {
+                    done[m] = true;
+                    if filled[m] < h {
+                        filled[m] = h;
+                    }
+                    heap.push(Low(filled[m], m));
+                }
+            }
+        }
+        // Each hollow, in the order of its first point: deep enough, and room for its rings.
+        let within_ring = |k: usize, f: &mut dyn FnMut(usize)| {
+            let (i, j) = ((k % n) as i64, (k / n) as i64);
+            let r = LAKE_RING as i64;
+            for b in (j - r).max(0)..=(j + r).min(n as i64 - 1) {
+                for a in (i - r).max(0)..=(i + r).min(n as i64 - 1) {
+                    f(b as usize * n + a as usize);
+                }
+            }
+        };
+        let mut seen = vec![false; total];
+        let mut hollows: Vec<(f32, Vec<usize>)> = Vec::new();
+        for start in 0..total {
+            if seen[start] || filled[start] <= smooth[start] {
+                continue;
+            }
+            let (mut cells, mut stack) = (Vec::new(), vec![start]);
+            seen[start] = true;
+            while let Some(k) = stack.pop() {
+                cells.push(k);
+                for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+                    if !seen[m] && filled[m] > smooth[m] {
+                        seen[m] = true;
+                        stack.push(m);
+                    }
+                }
+            }
+            cells.sort_unstable();
+            let spill = cells.iter().map(|&k| filled[k]).fold(f32::MIN, f32::max);
+            let deepest = cells.iter().map(|&k| filled[k] - smooth[k]).fold(0.0, f32::max);
+            let level = spill - LAKE_FREEBOARD;
+            let mut clear = true;
+            for &k in &cells {
+                within_ring(k, &mut |m| clear &= smooth[m] >= self.sea);
+            }
+            if deepest >= LAKE_DEPTH && level > self.sea + 0.5 && clear {
+                hollows.push((level, cells));
+            }
+        }
+        // Their regions: each hollow, then ring by ring about them all, a point to the first lake
+        // that reaches it; never the grid's outermost points (the surface is held to the edge
+        // there): a region beside them has its edge, and its dam, one in.
+        let mut owner = vec![0u32; total];
+        let mut regions: Vec<Vec<usize>> = Vec::with_capacity(hollows.len());
+        for (l, (_, cells)) in hollows.iter().enumerate() {
+            for &k in cells {
+                owner[k] = l as u32 + 1;
+            }
+            regions.push(cells.clone());
+        }
+        for _ in 0..LAKE_RING {
+            for (l, region) in regions.iter_mut().enumerate() {
+                let mut grown = Vec::new();
+                for &k in region.iter() {
+                    for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+                        if owner[m] == 0 && !self.is_edge(m) {
+                            owner[m] = l as u32 + 1;
+                            grown.push(m);
+                        }
+                    }
+                }
+                region.extend(grown);
+            }
+        }
+        // Each region's edge (a point with a neighbour not of it) raised where it is lower than
+        // the dam over its lake: a few rounds, as raising a point raises its neighbours' surface.
+        for (l, region) in regions.iter_mut().enumerate() {
+            region.sort_unstable();
+            let target = hollows[l].0 + DAM_ABOVE;
+            let edge: Vec<usize> = region.iter().copied().filter(|&k| self.neighbours(k).any(|(m, _)| owner[m] != l as u32 + 1)).collect();
+            for _ in 0..6 {
+                for &k in &edge {
+                    let h = self.smooth_at(k);
+                    if h < target {
+                        // The surface at a point rises by four ninths of its own point's rise.
+                        self.heights[k] += (target - h) * 2.25;
+                    }
+                }
+            }
+        }
+        hollows.iter().zip(regions).map(|((level, _), region)| Lake { level: *level, cells: region.into_iter().map(|k| k as u32).collect() }).collect()
+    }
+
     /// Ground below the sea's level that no sea reaches (not joined to the edge through ground
     /// below it) raised just above it: the landscape's water is the sea and its rivers.
     fn no_inland_sea(&mut self) {
@@ -884,6 +1127,51 @@ fn stretches_near(course: &Course, lo: [f32; 2], hi: [f32; 2]) -> Option<std::op
     let start = first.saturating_sub(1);
     let end = (last + 3).min(course.points.len()).min(start + MOST_STRETCHES + 1);
     Some(start..end)
+}
+
+/// Which lake's region each of `across × across` control points is in (its index and one, or
+/// nought), from the lakes' points: refused if a point is held by two.
+fn lake_owners(across: usize, lakes: &[Lake]) -> Result<Vec<u32>> {
+    let mut owner = vec![0u32; across * across];
+    for (l, lake) in lakes.iter().enumerate() {
+        for &c in &lake.cells {
+            let o = owner.get_mut(c as usize).ok_or_else(|| format_err!("a lake's point {c} outside the landscape"))?;
+            if *o != 0 {
+                return Err(format_err!("the point {c} in two lakes"));
+            }
+            *o = l as u32 + 1;
+        }
+    }
+    Ok(owner)
+}
+
+/// The lake whose region `(x, z)` is most within, on a grid of control points `spacing` apart from
+/// `(west, north)`, `across` along each side, `owner` saying which lake's region each point is in
+/// (its index and one, or nought) and `level` each lake's level: its index, level, and how much
+/// within (the corners of the cell about it it holds, each weighed as near as it is; a cell no
+/// corner of which it holds is not within it). Outside the grid, none. As
+/// `plateau_sdk::Land::lake_at`, the same arithmetic.
+pub fn lake_in_cell(x: f32, z: f32, west: f32, north: f32, spacing: f32, across: usize, owner: &dyn Fn(usize) -> u32, level: &dyn Fn(usize) -> f32) -> Option<(usize, f32, f32)> {
+    let (u, v) = ((x - west) / spacing, (z - north) / spacing);
+    let (fi, fj) = (u.floor(), v.floor());
+    if fi < 0.0 || fj < 0.0 || fi >= (across - 1) as f32 || fj >= (across - 1) as f32 {
+        return None;
+    }
+    let (i, j) = (fi as usize, fj as usize);
+    let (tx, tz) = (u - fi, v - fj);
+    let corners = [(j * across + i, (1.0 - tx) * (1.0 - tz)), (j * across + i + 1, tx * (1.0 - tz)), ((j + 1) * across + i, (1.0 - tx) * tz), ((j + 1) * across + i + 1, tx * tz)];
+    let mut best: Option<(u32, f32)> = None;
+    for &(k, _) in &corners {
+        let o = owner(k);
+        if o == 0 || best.is_some_and(|b| b.0 == o) {
+            continue;
+        }
+        let within: f32 = corners.iter().filter(|c| owner(c.0) == o).map(|c| c.1).sum();
+        if best.is_none_or(|b| within > b.1 || (within == b.1 && o < b.0)) {
+            best = Some((o, within));
+        }
+    }
+    best.map(|(o, within)| (o as usize - 1, level(o as usize - 1), within))
 }
 
 /// How far a river's banks run out for each metre they rise (`plateau_sdk::land::BANK_SLOPE`).
