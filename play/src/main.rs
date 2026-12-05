@@ -14,6 +14,7 @@ mod drive_tour;
 mod far;
 mod figure;
 mod flags;
+mod joins;
 mod hang;
 mod place;
 mod replay;
@@ -262,6 +263,8 @@ fn main() {
 
     let present_mode = if tour.is_some() || std::env::var_os("PLATEAU_NO_VSYNC").is_some() { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
     let window = Window { title: format!("Plateau: {}", described.name), present_mode, resolution: (1600, 900).into(), ..default() };
+    // The first place a tile's join breaks, for the land tour to look at (phase T).
+    let first_break = world.broken_joins.first().and_then(|t| Some((t.at, *t.broken.first()?.places.first()?)));
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }).set(LogPlugin { custom_layer: trace::layer, ..default() }),
@@ -297,6 +300,7 @@ fn main() {
             back: 0.0,
             lift: PIVOT,
             flags: tour.is_none() || behind,
+            posts: true,
             origin: [0.0; 3],
             origin_scale: 0.0,
             riding: None,
@@ -308,7 +312,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
@@ -320,7 +324,7 @@ fn main() {
             } else if far_tour {
                 Tour::far(folder)
             } else if land_tour {
-                Tour::land(folder, toured_land.as_ref().expect("--land-tour needs --landscape"))
+                Tour::land(folder, toured_land.as_ref().expect("--land-tour needs --landscape"), first_break)
             } else if characters_tour {
                 Tour::characters(folder, &char_modules)
             } else {
@@ -393,6 +397,9 @@ struct Player {
     back: f32,
     lift: f32,
     flags: bool,
+    /// Whether the posts where joins break are shown (`joins.rs`): on, also on a tour; M hides
+    /// them with the flags.
+    posts: bool,
     /// Where the world is drawn about (`recentre`): everything is placed at `(p - origin) × scale`
     /// and the camera moves within it, so the world stands still under the sun's shadow maps.
     origin: [f64; 3],
@@ -486,6 +493,7 @@ fn setup(
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
     figure::spawn(&mut commands, &mut meshes, &mut materials);
     flags::spawn(&mut commands, &mut meshes, &mut materials, &area.flags);
+    joins::spawn(&mut commands, &mut meshes, &mut materials, &world.broken_joins);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
     place::spawn_ghost(&mut commands, &mut meshes, &mut materials);
     carry::spawn_visuals(&mut commands, &mut meshes, &mut materials, surface_opaque);
@@ -1606,6 +1614,7 @@ fn look_and_ask(
     }
     if keys.just_pressed(KeyCode::KeyM) {
         player.flags = !player.flags;
+        player.posts = player.flags;
     }
     if keys.just_pressed(KeyCode::KeyC) {
         if player.body.seat.is_some_and(|s| s.element.is_some()) {
@@ -2119,12 +2128,16 @@ fn hud(
             s += &format!("\nflag: {name}, for the {}: {far} {}", size.name(), flags::compass(feet, *at));
         }
     }
-    // A tile made on the landscape that does not meet it (workshop mode; world mode does not open
-    // it), when standing in it or next to it: where and why (phase T).
-    for (at, why) in &world.broken_joins {
+    // A tile that does not meet the landscape (made on it: workshop mode, world mode does not open
+    // it; made before it: blended, in either mode), when standing in it or next to it: how many
+    // places are posted (`joins.rs`) and the first's why (phase T).
+    for tile in &world.broken_joins {
+        let at = tile.at;
         let (dx, dz) = (b.feet[0] / WIDTH as f64 - at[0] as f64, b.feet[2] / WIDTH as f64 - at[1] as f64);
         if (-1.0..2.0).contains(&dx) && (-1.0..2.0).contains(&dz) {
-            s += &format!("\njoin: the tile at {}, {} does not meet the landscape: {why}", at[0], at[1]);
+            let places: usize = tile.broken.iter().map(|j| j.places.len()).sum();
+            let made = if tile.reads_landscape { "" } else { ", made before the landscape and blended," };
+            s += &format!("\njoin: the tile at {}, {}{made} does not meet the landscape at {places} places (posted): {}", at[0], at[1], tile.broken[0].why);
         }
     }
     if let Some((said, until)) = &player.said
@@ -2294,8 +2307,10 @@ impl Tour {
     /// wilderness to the mountains, out in the wilderness (a person and the tiny), beside the
     /// landscape's river nearest the garden (across it, and along it downstream over tiles), on the
     /// coast looking out to sea, and on the highest peak near the garden looking back south. Each
-    /// stop found from the landscape, so the tour holds for any seed.
-    fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape) -> Tour {
+    /// stop found from the landscape, so the tour holds for any seed. With `first_break` (a tile
+    /// and a place on its edge where its join breaks), first a stop outside that tile looking at
+    /// the place, where it is posted (`joins.rs`).
+    fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape, first_break: Option<([i32; 2], [f32; 3])>) -> Tour {
         let [tiny, person] = sizes();
         let stop = |name: &'static str, size: f32, at: [f32; 2], yaw: f32, pitch: f32| Stop {
             name,
@@ -2329,11 +2344,19 @@ impl Tour {
                 }
             }
         }
-        let mut stops = vec![
+        let mut stops = Vec::new();
+        if let Some((at, [x, _, z])) = first_break {
+            // Out from the edge it is on, eight metres, looking back at it.
+            let (lx, lz) = (x - WIDTH * at[0] as f32, z - WIDTH * at[1] as f32);
+            let out = [(lx, [-1.0, 0.0]), (WIDTH - lx, [1.0, 0.0]), (lz, [0.0, -1.0]), (WIDTH - lz, [0.0, 1.0])];
+            let [ox, oz] = out.iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+            stops.push(stop("person-outside-a-broken-join", person, [x + 8.0 * ox, z + 8.0 * oz], facing(-ox, -oz), -0.15));
+        }
+        stops.extend([
             stop("person-in-the-garden-looking-north", person, [sx, sz], 0.0, 0.06),
             stop("person-in-the-wilderness-looking-north", person, wild, 0.0, 0.04),
             stop("tiny-in-the-wilderness", tiny, wild, 0.5, 0.02),
-        ];
+        ]);
         if let Some((_, [x, z], [dx, dz], width)) = best {
             let l = dx.hypot(dz);
             let (ax, az) = (dx / l, dz / l);

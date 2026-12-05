@@ -2305,6 +2305,16 @@ of a tile outside 0 to 64.
   `sdk/src/land.rs` and `areas/ground`. It is judged and pictured as that tile, and
   `made/NAME/landscape.txt` keeps which, for `plateau check`. Tested with a stand-in (a brook off
   the edge sent back under the law, the ground kept), not yet with Claude.
+- **Joins shown where they break** (2026-12-05): the law finds every place an edge breaks, not
+  only the first (`laws::joins_broken`, each break with its places in the world;
+  `meets_the_landscape` is its first). `World::open` keeps them for each tile
+  (`World::broken_joins`), the garden's too: a tile made before the landscape is judged, and
+  blended as before, never refused. The window puts a post at each place (`play/src/joins.rs`):
+  red for a tile made on the landscape, amber for one made before it; shown on a tour too, hidden
+  with the flags (M); the HUD near the tile says how many and the first's why. The land tour
+  begins outside the first broken join (`person-outside-a-broken-join`): the garden's north edge,
+  79 places, the first its ground 1.04 m above the landscape's. Tests: the brook's posts
+  only on its east edge; the garden opened in world mode, posted on its edges.
 - **A river's shape** (mended 2026-12-05, seen across the river nearest the garden): a bar of
   sand stood across the water where one course ends and the next begins (the river widening) or
   a tributary flows in: each channel coated what it opened with sand, and the end of one lies in
@@ -2326,8 +2336,6 @@ Left of T:
   inside. Not begun: they change what every area answers, so wait for the next contract change.
 - **Courses other than rivers**: roads, paths, ridges, walls, coasts as lines of the landscape;
   lakes (the pits are all filled, so it has none); wetness in the cover.
-- **Joins of tiles made before the landscape** (the garden) are blended, not judged; and joins
-  are shown only in words, not marked where they break.
 
 ### U. How it looks; a hand that grabs (two weeks; the hand after L)
 
