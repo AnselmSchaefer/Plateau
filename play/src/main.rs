@@ -3,7 +3,7 @@
 //! live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`),
 //! and physical chopping (`K`) & carrying (`G`).
 //!
-//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]]`;
+//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]] [--far-tour folder]`;
 //! the walled garden (`areas/modules/garden.wasm`) unless another module is given, or the areas the
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
@@ -68,7 +68,11 @@ const AHEAD: f32 = 0.75;
 /// Seen from behind: camera pivot & arm length in person-scaled renderer units.
 const PIVOT: f32 = 0.35;
 const BEHIND: f32 = 3.4;
-const MARGIN: f32 = 0.25;
+/// How far the camera keeps from every surface, in person-scaled renderer units: the ball it is
+/// kept clear as (`body::clear_along`), wider than what its near plane cuts.
+const CLEAR: f32 = 0.2;
+/// How far a person sees (`seen_to`): until phase Y, 300 m of fog over 48 m of ground.
+const SEEN: f32 = 800.0;
 const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
 
 fn main() {
@@ -82,6 +86,7 @@ fn main() {
     let mut module_given = false;
     let mut characters_tour = false;
     let mut seats_tour = false;
+    let mut far_tour = false;
     let mut vehicles_tour = false;
     let mut module_check = ModuleCheck::Strict;
     let mut mode_arg: Option<WorldMode> = None;
@@ -105,6 +110,11 @@ fn main() {
             "--seats-tour" => {
                 tour = Some(PathBuf::from(args.next().expect("--seats-tour takes a folder")));
                 seats_tour = true;
+                behind = true;
+            }
+            "--far-tour" => {
+                tour = Some(PathBuf::from(args.next().expect("--far-tour takes a folder")));
+                far_tour = true;
                 behind = true;
             }
             "--characters-tour" => {
@@ -280,6 +290,8 @@ fn main() {
         } else {
             let t = if seats_tour {
                 Tour::seats(folder)
+            } else if far_tour {
+                Tour::far(folder)
             } else if characters_tour {
                 Tour::characters(folder, &char_modules)
             } else {
@@ -460,7 +472,9 @@ fn setup(
     ));
     commands.spawn((
         Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection { fov: 75f32.to_radians(), near: 0.02, ..default() }),
+        // Far enough for the coarsest ring at the tiny's scale (1.5 km drawn 100 times larger); the
+        // depth is reverse and infinite, so the far plane only culls.
+        Projection::Perspective(PerspectiveProjection { fov: 75f32.to_radians(), near: 0.02, far: 400_000.0, ..default() }),
         DistanceFog { color: SKY, falloff: FogFalloff::from_visibility(400.0), ..default() },
         bevy::light::ShadowFilteringMethod::Gaussian,
         // Contact shading, the same at every level of detail and, as the world is drawn at the
@@ -1010,7 +1024,10 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             };
             if let Some((at, yaw, rot, scale, opening, params)) = placement {
                 let was_fitted = opening.is_some();
-                let place = live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params };
+                // What opens the ground (a lake, a river: phase S) is laid with its water below the
+                // lowest the ground is about it, wherever it was aimed.
+                let laid = (!was_fitted && elem.compiled.opens()).then(|| ctx.world.0.lay_open(&elem.module, at[0], at[2], yaw, scale, params.clone())).flatten();
+                let place = laid.unwrap_or(live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params });
                 if ctx.apply(player, place).is_done() && was_fitted {
                     ctx.place.fitted = None;
                 }
@@ -1750,21 +1767,34 @@ fn frame(time: Res<Time>, mut player: ResMut<Player>, mut world: NonSendMut<Live
     let per = (size / DRAWN_AS) as f64;
     let eye = player.eye.unwrap_or(player.body.eye());
     let mut combined = world.0.combined();
-    let over = match body::look(&mut combined, eye, [0.0, 1.0, 0.0], size, (PIVOT + 0.1) * size / DRAWN_AS).expect("the area asked") {
-        Some(hit) => (((hit[1] - eye[1]) / per) as f32 - 0.1).clamp(0.0, PIVOT),
-        None => PIVOT,
+    let away = -player.looking();
+    // The camera is a ball (`CLEAR`), kept that far from every surface: a ray kept clear of what it
+    // meets only, and grazing a low arch's underside it placed the camera in the stone.
+    let clear = CLEAR * size / DRAWN_AS;
+    let metres = |drawn: f32| drawn * size / DRAWN_AS;
+    // The eye in stone (a rider's head through an arch too low for it): the camera backs out of it
+    // along the look at once (under the middle of the windmill's arch that is 5.7 m), and sees the
+    // stone from outside, not from within; else up out of it.
+    if body::inside_solid(&mut combined, eye, size).expect("the area asked") {
+        let back = body::way_out(&mut combined, eye, away.to_array(), size, metres(4.0 * BEHIND), clear).expect("the area asked");
+        let mut up = || body::way_out(&mut combined, eye, [0.0, 1.0, 0.0], size, metres(4.0 * BEHIND), clear).expect("the area asked");
+        let drawn = |t: f32| (t as f64 / per) as f32;
+        (player.back, player.lift) = match back {
+            Some(t) => (drawn(t), 0.0),
+            None => (0.0, up().map_or(0.0, drawn)),
+        };
+        player.recentre();
+        return;
+    }
+    let over = if want > 0.0 {
+        (body::clear_along(&mut combined, eye, [0.0, 1.0, 0.0], size, metres(PIVOT), clear).expect("the area asked") as f64 / per) as f32
+    } else {
+        0.0
     };
     player.lift = if over < player.lift { over } else { player.lift + (over - player.lift) * (1.0 - (-4.0 * time.delta_secs()).exp()) };
     let pivot = [eye[0], eye[1] + player.lift as f64 * per, eye[2]];
-    let away = -player.looking();
     let room = if want > 0.0 {
-        match body::look(&mut combined, pivot, away.to_array(), size, want * size / DRAWN_AS).expect("the area asked") {
-            Some(hit) => {
-                let far = ((hit[0] - pivot[0]).powi(2) + (hit[1] - pivot[1]).powi(2) + (hit[2] - pivot[2]).powi(2)).sqrt();
-                (far / per) as f32 - MARGIN
-            }
-            None => want,
-        }
+        (body::clear_along(&mut combined, pivot, away.to_array(), size, metres(want), clear).expect("the area asked") as f64 / per) as f32
     } else {
         0.0
     };
@@ -1851,9 +1881,17 @@ fn draw(
     chunks.counts.longest = chunks.counts.longest.max(started.elapsed());
     if let Ok((mut camera, mut fog)) = camera.single_mut() {
         camera.rotation = look(player.body.yaw, player.pitch);
-        camera.translation = player.eye_drawn() + if player.third { Vec3::Y * player.lift - player.looking() * player.back } else { Vec3::ZERO };
-        fog.falloff = FogFalloff::from_visibility((200.0 + 60.0 * size) * DRAWN_AS / size);
+        // Seen through the eyes both are nought, unless the eye is in stone (`frame`).
+        camera.translation = player.eye_drawn() + Vec3::Y * player.lift - player.looking() * player.back;
+        fog.falloff = FogFalloff::from_visibility(seen_to(size) * DRAWN_AS / size);
     }
+}
+
+/// How far a viewer `size` tall sees (metres; the fog's visibility, where 5% of what is there is
+/// still seen): `SEEN` for a person, less for the smaller (a tiny's world is large to them: 250 m),
+/// within what the coarsest ring draws (`rings::COARSEST`, about 700 m about the viewer).
+fn seen_to(size: f32) -> f32 {
+    SEEN * (size / DRAWN_AS).powf(0.25)
 }
 
 fn size_name(size: f32) -> String {
@@ -2160,6 +2198,43 @@ impl Tour {
             stop("sitting-on-the-bench", [32.0, 44.0], 2.4, None, SeatStop::Bench),
             stop("rowing-the-boat", [22.0, 36.0], 0.6, Some((2.5, false)), SeatStop::Boat),
             stop("pushing-the-cart", [36.0, 48.0], 0.5, Some((2.5, false)), SeatStop::Cart),
+        ];
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+    }
+
+    /// The far tour (`--far-tour`, phase Y), on the pond with the forest east of it and the
+    /// windmill north of it (as played 2026-12-05): from the forest looking back over the pond to
+    /// the windmill, from the pond's north edge at the windmill, the tiny on the pond's meadow
+    /// looking east at the forest, and from the windmill's lookout over the other two. What is seen far off, and what it costs.
+    fn far(folder: PathBuf) -> Tour {
+        let [tiny, person] = sizes();
+        let stop = |name: &'static str, size: f32, at: [f64; 2], yaw: f32, pitch: f32| Stop {
+            name,
+            size,
+            at,
+            yaw,
+            pitch,
+            sit: false,
+            then: None,
+            walk: None,
+            character: None,
+            sideways: false,
+            seat: None,
+        };
+        let stops = vec![
+            stop("person-in-the-forest-looking-north-west", person, [111.0, 61.0], 0.75, -0.08),
+            stop("person-at-the-pond-looking-north", person, [32.0, 8.0], 0.0, 0.0),
+            stop("tiny-in-the-meadow-looking-east", tiny, [56.0, 56.0], -1.4, 0.02),
+            // 15 m up, on the windmill's lookout stone: over the pond and the forest, as the
+            // quadcopter saw them.
+            stop("person-on-the-lookout-looking-south-east", person, [51.0, -50.5], -2.36, -0.2),
+            // And south over the pond (played 2026-12-05: its brook drawn empty, a trunk missing).
+            stop("person-on-the-lookout-looking-south", person, [51.0, -50.5], 2.91, -0.25),
+            // Rowing in the windmill's brook, looked down on (played 2026-12-05: 21 frames a
+            // second there), and sat under its arch, the rower's head in the stone and the camera
+            // backed out of it.
+            Stop { walk: Some((4.0, false)), seat: Some(SeatStop::Boat), ..stop("rowing-in-the-windmill-brook", person, [23.24, -18.26], 0.0, -0.6) },
+            Stop { seat: Some(SeatStop::Boat), ..stop("sitting-under-the-windmill-arch", person, [31.03, -20.42], 0.0, -0.1) },
         ];
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
     }

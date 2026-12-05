@@ -11,7 +11,7 @@
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, MOST_MEMORY};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
 use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
@@ -68,6 +68,8 @@ pub struct Compiled {
     engine: Engine,
     module: Module,
     limits: Limits,
+    /// Whether it opens what it is placed on (`opens`, phase S), once asked.
+    opens: std::sync::OnceLock<bool>,
 }
 
 impl Compiled {
@@ -86,7 +88,20 @@ impl Compiled {
         config.wasm_simd(false);
         let engine = Engine::new(&config)?;
         let module = Module::new(&engine, bytes)?;
-        Ok(Compiled { engine, module, limits })
+        Ok(Compiled { engine, module, limits, opens: std::sync::OnceLock::new() })
+    }
+
+    /// Whether an element of it takes away from what it is placed on (`plateau:region@0.8.0`'s
+    /// `opens`, WORLD_PLAN.md phase S), asked once at its middle (whatever its params: the
+    /// interface says it must not depend on them). A module that cannot be asked opens nothing.
+    pub fn opens(&self) -> bool {
+        *self.opens.get_or_init(|| {
+            if self.module.get_export("opens").is_none() {
+                return false;
+            }
+            let mut out = Vec::new();
+            self.instantiate(1).and_then(|mut w| w.opens(&[[0.0; 3]], 1.7, &mut out)).unwrap_or(false)
+        })
     }
 
     /// The area made, with its seed: `describe` and `sample` may be called from now.
@@ -105,17 +120,17 @@ impl Compiled {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST] {
+        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST] {
             linker.func_wrap(host, "params", give_params)?;
         }
-        for host in [HOST_0_6, HOST] {
+        for host in [HOST_0_6, HOST_0_7, HOST] {
             linker.func_wrap(host, "relations", give_relations)?;
         }
         // Built for an interface before 0.7.0 (it asks an older host): its kinds have no length.
-        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST);
+        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST && i.module() != HOST_0_7);
         let instance = linker.instantiate(&mut store, &self.module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
@@ -151,6 +166,10 @@ impl Compiled {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
         };
+        let opens = match (instance.get_typed_func(&mut store, "opens"), instance.get_typed_func(&mut store, "cabi_post_opens")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
         Ok(Wasm {
             realloc: instance.get_typed_func(&mut store, "cabi_realloc").context("the area's cabi_realloc")?,
             sample: instance.get_typed_func(&mut store, "sample").context("the area's sample")?,
@@ -166,6 +185,7 @@ impl Compiled {
             control,
             parts,
             declares,
+            opens,
             before_0_7,
             store,
             memory,
@@ -288,6 +308,8 @@ pub struct Wasm {
     control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     declares: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
+    /// What it opens (`plateau:region@0.8.0`): none for a module built before it.
+    opens: Option<(TypedFunc<(u32, u32, f32), u32>, TypedFunc<u32, ()>)>,
     /// Built for an interface before `0.7.0`: what its kinds' byte for `length` holds is padding.
     before_0_7: bool,
     fuel_per_sample: Option<u64>,
@@ -377,6 +399,21 @@ impl Wasm {
         Ok(out)
     }
 
+    /// `list<point>`: 12 bytes a point, aligned to 4, in room the area gives; the area owns it from
+    /// the call on. Where it was written.
+    fn write_points(&mut self, points: &[[f32; 3]]) -> Result<u32> {
+        let count = points.len();
+        let at = self.realloc.call(&mut self.store, (0, 0, 4, (count * 12) as u32))?;
+        let data = self.memory.data_mut(&mut self.store);
+        let room = data.get_mut(at as usize..at as usize + count * 12).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
+        for (p, bytes) in points.iter().zip(room.as_chunks_mut::<12>().0) {
+            for (c, b) in p.iter().zip(bytes.as_chunks_mut::<4>().0) {
+                *b = c.to_le_bytes();
+            }
+        }
+        Ok(at)
+    }
+
     fn fuel(&mut self, fuel: impl FnOnce(u64) -> u64) -> Result<()> {
         if let Some(per) = self.fuel_per_sample {
             self.store.set_fuel(fuel(per))?;
@@ -395,16 +432,7 @@ impl Region for Wasm {
             return Err(format_err!("an area is asked for viewers {SMALLEST} to {LARGEST} m tall, not {size}"));
         }
         self.fuel(|per| FUEL_PER_CALL + per * count as u64)?;
-        // `list<point>`: 12 bytes a point, aligned to 4, in room the area gives; the area owns it
-        // from the call on.
-        let at = self.realloc.call(&mut self.store, (0, 0, 4, (count * 12) as u32))?;
-        let data = self.memory.data_mut(&mut self.store);
-        let room = data.get_mut(at as usize..at as usize + count * 12).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
-        for (p, bytes) in points.iter().zip(room.as_chunks_mut::<12>().0) {
-            for (c, b) in p.iter().zip(bytes.as_chunks_mut::<4>().0) {
-                *b = c.to_le_bytes();
-            }
-        }
+        let at = self.write_points(points)?;
         let ret = self.sample.call(&mut self.store, (at, count as u32, size))?;
         // `list<answer>`: a pointer and a length at `ret`; 8 bytes an answer, its distance and its
         // material's number.
@@ -423,6 +451,39 @@ impl Region for Wasm {
         }
         self.post_sample.call(&mut self.store, ret)?;
         Ok(())
+    }
+
+    fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
+        let Some((call, post)) = self.opens.clone() else {
+            return Ok(false);
+        };
+        let count = points.len();
+        if count > MOST_POINTS {
+            return Err(format_err!("{count} points asked at once, more than the {MOST_POINTS} a batch may have"));
+        }
+        if !(SMALLEST..=LARGEST).contains(&size) {
+            return Err(format_err!("an element is asked for viewers {SMALLEST} to {LARGEST} m tall, not {size}"));
+        }
+        self.fuel(|per| FUEL_PER_CALL + per * count as u64)?;
+        let at = self.write_points(points)?;
+        let ret = call.call(&mut self.store, (at, count as u32, size))?;
+        // `option<list<f32>>`: its tag (1 byte, 3 unused), then a pointer and a length.
+        let data = Bytes(self.memory.data(&self.store));
+        let opened = match data.slice(ret, 1, 1)?[0] {
+            0 => false,
+            1 => {
+                let (list, len) = (data.u32(ret + 4)?, data.u32(ret + 8)? as usize);
+                if len != count {
+                    return Err(format_err!("the element opened {len} distances for {count} points"));
+                }
+                out.clear();
+                out.extend(data.slice(list, len, 4)?.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)));
+                true
+            }
+            n => return Err(format_err!("the element's opens said {n} for whether it opens")),
+        };
+        post.call(&mut self.store, ret)?;
+        Ok(opened)
     }
 
     fn describe(&mut self) -> Result<Description> {

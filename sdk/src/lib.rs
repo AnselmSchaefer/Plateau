@@ -107,6 +107,11 @@ pub trait Area: 'static {
     fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
     }
+    /// What it takes away from what it is placed on, an element's (`Element::opens`;
+    /// `plateau:region@0.8.0`, WORLD_PLAN.md phase S). An area's is not asked.
+    fn opens(&self, _at: Point, _view: &View) -> Option<f32> {
+        None
+    }
 }
 
 impl Scatter {
@@ -200,6 +205,16 @@ pub trait Element: 'static {
     /// module is loaded. What it is in now: `relations()`.
     fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
+    }
+    /// What it takes away from what it is placed on (`plateau:region@0.8.0`, WORLD_PLAN.md phase
+    /// S): how far `at` is from the space it opens, negative inside, as `sample` answers distances;
+    /// `None` if it opens nothing and only adds (every element but a lake's, a river's, a pit's).
+    /// What it opens is carved out of the ground and what was made before it, smoothly by its
+    /// blend, the walls left of what they were; then what `sample` answers is added, not blended:
+    /// the water in what it opened, a bed of sand. Answer `None` for every point or for none, and
+    /// whatever its params.
+    fn opens(&self, _at: Point, _view: &View) -> Option<f32> {
+        None
     }
 }
 
@@ -444,8 +459,8 @@ impl Inputs {
 }
 
 /// What this placement was given to fit (`plateau:region@0.2.0` on, WORLD_PLAN.md phase I): at most
-/// 64 finite numbers, the same for as long as the placement is, empty for an area or an element
-/// placed with none. Ask once, in `new`. For a site they are its measures, in the order
+/// 64 finite numbers, the same for as long as the placement is, empty for an element placed with
+/// none. An area in a world is given where its tile lies (`tile`). Ask once, in `new`. For a site they are its measures, in the order
 /// `make/ELEMENT_GUIDE.md` ("Params") gives; `param` reads one with a default.
 pub fn params() -> Vec<f32> {
     #[cfg(target_arch = "wasm32")]
@@ -458,13 +473,22 @@ pub fn params() -> Vec<f32> {
     }
 }
 
+/// Where this area's tile lies on the world's grid (`plateau:region@0.8.0`, WORLD_PLAN.md phase S):
+/// `[gx, gz]`, its corner at x = 64 gx, z = 64 gz of the world; `[0, 0]` for an area by itself.
+/// Ground made from where it is in the world (`x + 64 gx`, `z + 64 gz`) meets its neighbour's at
+/// every edge without either being told the other's. Ask once, in `new`.
+pub fn tile() -> [i32; 2] {
+    let p = params();
+    [param(&p, 0, 0.0) as i32, param(&p, 1, 0.0) as i32]
+}
+
 /// The `index`th of `params`, or `default` if there are not that many.
 pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
     params.get(index).copied().unwrap_or(default)
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.7.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.8.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {
@@ -512,6 +536,9 @@ macro_rules! element {
             }
             fn declares(&self) -> ::std::vec::Vec<$crate::RelationKind> {
                 <$ty as $crate::Element>::declares(&self.0)
+            }
+            fn opens(&self, at: $crate::Point, view: &$crate::View) -> ::core::option::Option<f32> {
+                <$ty as $crate::Element>::opens(&self.0, at, view)
             }
         }
 
@@ -604,6 +631,10 @@ macro_rules! area {
                 fn declares() -> ::std::vec::Vec<$crate::RelationKind> {
                     with(|a| $crate::Area::declares(a))
                 }
+
+                fn opens(points: ::std::vec::Vec<$crate::Point>, size: f32) -> ::core::option::Option<::std::vec::Vec<f32>> {
+                    with(|a| $crate::opens_all(a, &points, size))
+                }
             }
 
             $crate::__export_region_impl!(Exports with_types_in $crate::bindings);
@@ -616,6 +647,14 @@ macro_rules! area {
 pub fn sample_all<A: Area>(area: &A, points: &[Point], size: f32) -> Vec<Answer> {
     let view = View::new(size);
     points.iter().map(|&p| area.sample(p, &view)).collect()
+}
+
+/// What a batch opens, for a viewer `size` tall: a distance a point, or none if the first opens
+/// nothing (`Area::opens`). Used by `area!`.
+#[doc(hidden)]
+pub fn opens_all<A: Area>(area: &A, points: &[Point], size: f32) -> Option<Vec<f32>> {
+    let view = View::new(size);
+    points.iter().map(|&p| area.opens(p, &view)).collect()
 }
 
 /// An area played without WebAssembly, its source compiled for the machine it runs on: the
@@ -678,6 +717,9 @@ pub mod native {
         fn declares(&self) -> Vec<crate::RelationKind> {
             Vec::new()
         }
+        fn opens(&self, _points: &[Point], _size: f32) -> Option<Vec<f32>> {
+            None
+        }
     }
 
     impl<T: Area> Played for T {
@@ -713,6 +755,9 @@ pub mod native {
         }
         fn declares(&self) -> Vec<crate::RelationKind> {
             Area::declares(self)
+        }
+        fn opens(&self, points: &[Point], size: f32) -> Option<Vec<f32>> {
+            crate::opens_all(self, points, size)
         }
     }
 }

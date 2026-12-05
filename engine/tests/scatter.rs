@@ -88,6 +88,10 @@ fn scattered_over(world: &mut World, level: i32, at: [f32; 3], half: f32, viewer
     out
 }
 
+/// The coarsest ring whose middle lies within one 64 m tile from the meadow (half-metre voxels,
+/// the coarsest before phase Y): the rings past it are out over neighbouring tiles.
+const WITHIN_A_TILE: i32 = -1;
+
 /// Westward from the meadow's spot, `d` along (at most twenty metres), on the ground.
 fn out_west(world: &mut World, spot: [f32; 3], d: f32, size: f32) -> [f32; 3] {
     let x = spot[0] - d.min(20.0);
@@ -103,7 +107,8 @@ fn the_tiny_sees_blades_standing_to_where_the_chunks_end() {
     let viewer = rings::finest(TINY);
     let vary = world.scatters.kinds[BLADES as usize].scatter.vary;
     let mut per_m2 = Vec::new();
-    for level in viewer..=rings::COARSEST {
+    // The rings within the pond's one tile: the coarser ones (phase Y) lie past its edge.
+    for level in viewer..=WITHIN_A_TILE {
         // The middle of the ring of this level: between the finer level's block (three of this
         // level's chunks wide) and its own (six); at least twenty centimetres square of it.
         let d = (72.0 * 2f64.powi(level)) as f32;
@@ -193,7 +198,7 @@ fn a_person_sees_the_meadow_as_grass_not_stumps() {
     let spot = meadow(&mut world);
     let viewer = rings::finest(PERSON);
     let mut kinds: BTreeMap<u16, usize> = BTreeMap::new();
-    for level in viewer..=rings::COARSEST {
+    for level in viewer..=WITHIN_A_TILE {
         let d = (72.0 * 2f64.powi(level)) as f32;
         let at = out_west(&mut world, spot, d, PERSON);
         let half = ((16.0 * 2f64.powi(level)) as f32).clamp(1.0, 4.0);

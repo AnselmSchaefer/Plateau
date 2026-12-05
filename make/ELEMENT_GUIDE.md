@@ -31,6 +31,49 @@ A Plateau **element** is a single Rust file (`element.rs`) that compiles to a st
     -> Vec<Scatter>`, as an area does, `make/GUIDE.md`: moss sprigs on its mossy shoulders, ferns):
     placed by the engine within its bounds, at the viewer's own size, gone where it is dug.
 
+### Landforms that take away: lakes, rivers, pits (`fn opens`, `plateau:region@0.8.0` on)
+
+An SDF element adds to what it is placed on. One that should also **take away** (a lake's basin, a
+river's channel, a pit, a cutting through a hill) says what space it opens:
+
+```rust
+fn opens(&self, p: Point, _view: &View) -> Option<f32> {
+    Some(self.basin(p)) // how far `p` is from the space it opens, negative inside; never too long
+}
+```
+
+- The engine carves that space out of the ground and everything made before it, smoothly by the
+  element's `blend`, its walls left of what they were (soil, then stone, as the ground's strata
+  say); then adds what `sample` answers, **not** blended: the water in the space it opened, a
+  ring of sand at the water's edge. Answer the water as an area does (`Material::Water`, where it
+  is below its level and inside what you opened: `max(basin, p.y - level)`), and keep it within
+  what you open, so it never stands in the air or inside the ground.
+- Above its water, open the banks back at a slope (one in two: a cone,
+  `(outside_rim - 2.0 * p.y) / 5f32.sqrt()`), cut off a little below the water (half the depth:
+  the crease where it is cut then lies inside what it opens) and up to `bank` metres, so where the
+  ground stands higher than the water the bank is a slope, not a wall. Take `bank` from the params:
+  the engine measures how high the ground about it stands (`features::bank_to_ground`).
+- **Keep every distance exact or a true lower bound.** A loose bound (a scaled ellipsoid, an
+  approximated ellipse) breaks "surfaces have an inside" or "never too long"; a sharp edge or
+  crease reads short beside it; a shape open upwards (a channel's column) reads short in the air
+  above it unless something caps it there. Use an exact rim (a stadium: a segment's distance less a
+  radius), round joins with `smooth_union`, and give water a lid (below its level, near it).
+- **A level that changes along a course must be one continuous level**, not each stretch's own
+  (the water dips in a ring about each joint). `elements/river` takes the lowest of each stretch's
+  level raised by a slope for each metre it is farther than the nearest: continuous, and its
+  steepness known, so its distance can be divided by it.
+- Keep the sand at the water's edge **within 2 m across** of the water (`SAND_WIDE`): the engine
+  measures the ground that far out (`features::SHORE`), and sand reaching farther stands above
+  grass that dips there.
+- The engine places a lake with its origin at the water's surface, below the lowest the ground is
+  about its rim (`World::lake_at`, params `[rx, rz, depth, bank]`), and a river along a course
+  measured from the ground, each point no higher than the one before and flowing downhill
+  (`World::river_along`, params `[width, depth, bank, x, y, z, ...]`, up to 20 points within 63 m of
+  its origin). Any other element that opens is placed by `World::lay_open`, which finds its rim from
+  its own `opens`. See `elements/lake` and `elements/river`.
+- Answer `Some` at every point or `None` at every point, whatever the params.
+- What it opens must be within its bounds, as everything it answers is.
+
 ## Coordinate System & Multi-Scale Design
 
 - Author in **element-local metres** centered around `(0.0, 0.0, 0.0)` with the base resting at

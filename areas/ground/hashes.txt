@@ -1,0 +1,5 @@
+# The hashes of the answers of chunks of areas/modules/ground.wasm, seed 7: the law "the same everywhere"
+# (POC_PLAN.md, step 3). Each chunk's level, its place on the level's grid, its hash. Written by
+# `PLATEAU_KEEP=1 cargo test -p plateau-engine --test laws`, when the world is changed on purpose.
+-11 2048 104 3840 06230290a463aa3b
+-4 16 0 30 c6c2250ba6b9dbea

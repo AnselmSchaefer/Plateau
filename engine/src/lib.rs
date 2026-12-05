@@ -122,6 +122,12 @@ pub trait Region {
     fn parts(&mut self) -> Result<Parts> {
         Ok(Parts::default())
     }
+    /// What an element takes away from what it is placed on (`plateau:region@0.8.0`, WORLD_PLAN.md
+    /// phase S): fills `out` with how far each of `points` is from the space it opens (negative
+    /// inside) and says so, or says it opens nothing (`false`, `out` as it was).
+    fn opens(&mut self, _points: &[[f32; 3]], _size: f32, _out: &mut Vec<f32>) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 impl<R: Region + ?Sized> Region for &mut R {
@@ -164,6 +170,10 @@ impl<R: Region + ?Sized> Region for &mut R {
     fn parts(&mut self) -> Result<Parts> {
         (**self).parts()
     }
+
+    fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
+        (**self).opens(points, size, out)
+    }
 }
 
 impl<R: Region + ?Sized> Region for Box<R> {
@@ -205,6 +215,10 @@ impl<R: Region + ?Sized> Region for Box<R> {
 
     fn parts(&mut self) -> Result<Parts> {
         (**self).parts()
+    }
+
+    fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
+        (**self).opens(points, size, out)
     }
 }
 

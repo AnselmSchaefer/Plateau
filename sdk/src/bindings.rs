@@ -2530,6 +2530,64 @@ pub unsafe fn __post_return_declares<T_: Guest>(arg0: *mut u8) {
         );
     }
 }
+#[doc(hidden)]
+#[allow(non_snake_case, unused_unsafe)]
+pub unsafe fn _export_opens_cabi<T_: Guest>(
+    arg0: *mut u8,
+    arg1: usize,
+    arg2: f32,
+) -> *mut u8 {
+    unsafe {
+        #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+        let result1 = {
+            let len0 = arg1;
+            T_::opens(
+                <_ as From<
+                    _rt::Vec<_>,
+                >>::from(_rt::Vec::from_raw_parts(arg0.cast(), len0, len0)),
+                arg2,
+            )
+        };
+        let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+        match result1 {
+            Some(e) => {
+                *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                let vec3 = <_ as Into<_rt::Vec<_>>>::into(e).into_boxed_slice();
+                let ptr3 = vec3.as_ptr().cast::<u8>();
+                let len3 = vec3.len();
+                ::core::mem::forget(vec3);
+                *ptr2.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+                *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr3
+                    .cast_mut();
+            }
+            None => {
+                *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+            }
+        };
+        ptr2
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_opens<T_: Guest>(arg0: *mut u8) {
+    unsafe {
+        let l0 = i32::from(*arg0.add(0).cast::<u8>());
+        match l0 {
+            0 => {}
+            _ => {
+                let l1 = *arg0
+                    .add(::core::mem::size_of::<*const u8>())
+                    .cast::<*mut u8>();
+                let l2 = *arg0
+                    .add(2 * ::core::mem::size_of::<*const u8>())
+                    .cast::<usize>();
+                let base3 = l1;
+                let len3 = l2;
+                _rt::cabi_dealloc(base3, len3 * 4, 4);
+            }
+        }
+    }
+}
 pub trait Guest {
     /// What is at each point, in order, for a viewer `size` metres tall: one answer a point. The
     /// detail a viewer sees grows as they shrink; what a smaller viewer sees is the larger one's
@@ -2573,6 +2631,20 @@ pub trait Guest {
     /// the module is loaded. Since 0.6.0.
     #[allow(async_fn_in_trait)]
     fn declares() -> _rt::Vec<RelationKind>;
+    /// What it takes away from what it is placed on (WORLD_PLAN.md, phase S): at each point, in
+    /// order, how far it is to the space it opens (negative inside it), as `sample` answers
+    /// distances; or none, if it opens nothing and only adds, as every element before 0.8.0 does.
+    /// An element that opens is laid on what is there in two steps: the space it opens is carved
+    /// out of it, smoothly by its blend, the walls left of what they were (a lake's basin, a
+    /// river's channel, cut into the ground and the edits made before it); then what its `sample`
+    /// answers is added, not blended (the water in what it opened, a bed of sand). Asked only
+    /// within its bounds, at the same points and sizes as `sample`. Whether it opens anything must
+    /// not depend on its params. An area's is not asked. Since 0.8.0.
+    #[allow(async_fn_in_trait)]
+    fn opens(
+        points: _rt::Vec<Point>,
+        size: f32,
+    ) -> ::core::option::Option<_rt::Vec<f32>>;
 }
 #[doc(hidden)]
 #[macro_export]
@@ -2625,7 +2697,12 @@ macro_rules! __export_world_region_cabi {
         = "declares")] unsafe extern "C" fn export_declares() -> * mut u8 { unsafe {
         $($path_to_types)*:: _export_declares_cabi::<$ty > () } } #[unsafe (export_name =
         "cabi_post_declares")] unsafe extern "C" fn _post_return_declares(arg0 : * mut
-        u8,) { unsafe { $($path_to_types)*:: __post_return_declares::<$ty > (arg0) } } };
+        u8,) { unsafe { $($path_to_types)*:: __post_return_declares::<$ty > (arg0) } }
+        #[unsafe (export_name = "opens")] unsafe extern "C" fn export_opens(arg0 : * mut
+        u8, arg1 : usize, arg2 : f32,) -> * mut u8 { unsafe { $($path_to_types)*::
+        _export_opens_cabi::<$ty > (arg0, arg1, arg2) } } #[unsafe (export_name =
+        "cabi_post_opens")] unsafe extern "C" fn _post_return_opens(arg0 : * mut u8,) {
+        unsafe { $($path_to_types)*:: __post_return_opens::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -3610,7 +3687,7 @@ pub mod plateau {
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.7.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.8.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -3625,9 +3702,13 @@ pub mod plateau {
             }
             #[allow(unused_unsafe, clippy::all)]
             /// What this placement of an element was given to fit (WORLD_PLAN.md, phase I): at most 64
-            /// numbers, each finite, the same for as long as the placement is. An area, or an element
-            /// placed with none, gets an empty list. For a site, the numbers are `SiteContext::params`
-            /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0.
+            /// numbers, each finite, the same for as long as the placement is. An element placed with none
+            /// gets an empty list. For a site, the numbers are `SiteContext::params`
+            /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0. An area in a world is given where its
+            /// tile lies on the world's grid, two numbers `[gx, gz]`: its corner at x = 64 gx, z = 64 gz
+            /// of the world, so an area can make what crosses its edges from the world's place, as its
+            /// neighbour does (WORLD_PLAN.md, phase S); an area by itself gets an empty list, as at
+            /// `[0, 0]`. Since 0.8.0.
             #[allow(async_fn_in_trait)]
             pub fn params() -> _rt::Vec<f32> {
                 unsafe {
@@ -3644,7 +3725,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.7.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.8.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -3685,7 +3766,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.7.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.8.0")]
                     unsafe extern "C" {
                         #[link_name = "relations"]
                         fn wit_import1(_: *mut u8);
@@ -3901,12 +3982,12 @@ macro_rules! __export_region_impl {
         $($path_to_types_root)*:: __export_world_region_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:region@0.7.0:region:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:region@0.8.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2620] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2655] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xbf\x13\x01A\x02\x01\
-A:\x01BI\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe2\x13\x01A\x02\x01\
+A>\x01BI\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
 rass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
 \0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
 \0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
@@ -3943,10 +4024,10 @@ from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07acyclic\x
 \x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\x06values\
 y\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06v\
 alues\x0a\x04\0\x08relation\x03\0E\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0e\
-element-bounds\x03\0G\x03\0\x1aplateau:region/types@0.7.0\x05\0\x02\x03\0\0\x08r\
+element-bounds\x03\0G\x03\0\x1aplateau:region/types@0.8.0\x05\0\x02\x03\0\0\x08r\
 elation\x01B\x0a\x02\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x01@\0\0w\x04\0\x04\
 seed\x01\x02\x01pv\x01@\0\0\x03\x04\0\x06params\x01\x04\x01p\x01\x01@\0\0\x05\x04\
-\0\x09relations\x01\x06\x03\0\x19plateau:region/host@0.7.0\x05\x02\x02\x03\0\0\x05\
+\0\x09relations\x01\x06\x03\0\x19plateau:region/host@0.8.0\x05\x02\x02\x03\0\0\x05\
 point\x03\0\x05point\x03\0\x03\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x05\x02\
 \x03\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x07\x02\x03\0\0\x05scene\x03\0\
 \x05scene\x03\0\x09\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0b\x02\
@@ -3961,9 +4042,10 @@ points\x1b\x04sizev\0\x1c\x04\0\x06sample\x01\x1d\x01@\0\0\x08\x04\0\x08describe
 k\x10\x01@\0\0#\x04\0\x0eelement-bounds\x01$\x01p\x12\x01@\0\0%\x04\0\x07scatter\
 \x01&\x01@\0\0\x14\x04\0\x0baffordances\x01'\x01@\x02\x06inputs\x16\x06player\x0c\
 \0\x20\x04\0\x07control\x01(\x01p\x18\x01@\0\0)\x04\0\x05parts\x01*\x01p\x1a\x01\
-@\0\0+\x04\0\x08declares\x01,\x04\0\x1bplateau:region/region@0.7.0\x04\0\x0b\x0c\
-\x01\0\x06region\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-componen\
-t\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+@\0\0+\x04\0\x08declares\x01,\x01pv\x01k-\x01@\x02\x06points\x1b\x04sizev\0.\x04\
+\0\x05opens\x01/\x04\0\x1bplateau:region/region@0.8.0\x04\0\x0b\x0c\x01\0\x06reg\
+ion\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10\
+wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -3972,7 +4054,7 @@ pub use __export_region_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.7.0:region-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.8.0:region-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
@@ -4015,10 +4097,10 @@ from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07acyclic\x
 \x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\x06values\
 y\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06v\
 alues\x0a\x04\0\x08relation\x03\0E\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0e\
-element-bounds\x03\0G\x03\0\x1aplateau:region/types@0.7.0\x05\0\x02\x03\0\0\x08r\
+element-bounds\x03\0G\x03\0\x1aplateau:region/types@0.8.0\x05\0\x02\x03\0\0\x08r\
 elation\x01B\x0a\x02\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x01@\0\0w\x04\0\x04\
 seed\x01\x02\x01pv\x01@\0\0\x03\x04\0\x06params\x01\x04\x01p\x01\x01@\0\0\x05\x04\
-\0\x09relations\x01\x06\x03\0\x19plateau:region/host@0.7.0\x05\x02\x02\x03\0\0\x05\
+\0\x09relations\x01\x06\x03\0\x19plateau:region/host@0.8.0\x05\x02\x02\x03\0\0\x05\
 point\x03\0\x05point\x03\0\x03\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x05\x02\
 \x03\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x07\x02\x03\0\0\x05scene\x03\0\
 \x05scene\x03\0\x09\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0b\x02\
@@ -4027,7 +4109,7 @@ point\x03\0\x05point\x03\0\x03\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x05\x
 \x02\x03\0\0\x0baffordances\x03\0\x0baffordances\x03\0\x13\x02\x03\0\0\x06inputs\
 \x03\0\x06inputs\x03\0\x15\x02\x03\0\0\x04part\x03\0\x04part\x03\0\x17\x02\x03\0\
 \0\x0drelation-kind\x03\0\x0drelation-kind\x03\0\x19\x04\0;plateau:region/region\
--with-all-of-its-exports-removed@0.7.0\x04\0\x0b,\x01\0&region-with-all-of-its-e\
+-with-all-of-its-exports-removed@0.8.0\x04\0\x0b,\x01\0&region-with-all-of-its-e\
 xports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x07\
 0.262.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]

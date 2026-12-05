@@ -466,14 +466,22 @@ impl CompiledAtlas {
         self.tiles.iter().map(|t| t.at).collect()
     }
 
-    /// Instantiates every tile's Wasmtime module into an `Atlas<Wasm>`.
+    /// Instantiates every tile's Wasmtime module into an `Atlas<Wasm>`, each told where its tile
+    /// lies (`tile_params`).
     pub fn instantiate(&self) -> Result<Atlas<Wasm>> {
         let mut live = Vec::with_capacity(self.tiles.len());
         for t in &self.tiles {
-            live.push((t.at, t.compiled.instantiate(t.seed)?));
+            live.push((t.at, t.compiled.instantiate_with(t.seed, &tile_params(t.at))?));
         }
         Atlas::new(live)
     }
+}
+
+/// What an area is given as its `params` where its tile is at `at` on the grid
+/// (`plateau:region@0.8.0`, WORLD_PLAN.md phase S): `[gx, gz]`, so it can make its ground from where
+/// it lies in the world and meet its neighbours without being told theirs.
+pub fn tile_params(at: [i32; 2]) -> [f32; 2] {
+    [at[0] as f32, at[1] as f32]
 }
 
 /// One live area tile inside an `Atlas`.

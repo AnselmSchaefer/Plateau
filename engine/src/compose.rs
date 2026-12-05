@@ -795,12 +795,14 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         let mut local_pts: Vec<[f32; 3]> = Vec::new();
         let mut active_idx: Vec<usize> = Vec::new();
         let mut elem_out: Vec<Answer> = Vec::new();
-        // The farthest any point of the batch says the surface is, while nothing has changed since
-        // it was found: an element whose bounds are further than that from the batch's changes
-        // nothing in it. Found again only after the edits or an element have changed the answers,
-        // so an element far off costs a bounds test, not a pass over the batch: 200 elements about
-        // the area cost a batch what 20 did (`WORLD_PLAN.md`, phase J).
-        let mut farthest: Option<f32> = None;
+        let mut opened: Vec<f32> = Vec::new();
+        // The farthest any point of the batch says the surface is, outside it and either side of it,
+        // while nothing has changed since it was found: an element whose bounds are further than
+        // that from the batch's changes nothing in it (one that opens, nothing either side). Found
+        // again only after the edits or an element have changed the answers, so an element far off
+        // costs a bounds test, not a pass over the batch: 200 elements about the area cost a batch
+        // what 20 did (`WORLD_PLAN.md`, phase J).
+        let mut farthest: Option<(f32, f32)> = None;
         let mut work = 0u64;
 
         for entry in &log.sdf_elements {
@@ -814,13 +816,16 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
             }
 
             work += 1;
+            // What opens (a lake's basin: `Region::opens`, phase S) may change a point inside the
+            // ground as well as one outside it.
+            let opens = matches!(&entry.source, SdfSource::Wasm(c) if c.opens());
             let box_d = aabb_to_aabb_distance(blo, bhi, entry.world_lo, entry.world_hi);
             if box_d > 0.0 {
-                let batch_max_d = *farthest.get_or_insert_with(|| {
+                let (batch_max_d, batch_max_abs) = *farthest.get_or_insert_with(|| {
                     work += out.len() as u64;
-                    out.iter().fold(f32::NEG_INFINITY, |m, a| max_f32(m, a.distance))
+                    out.iter().fold((f32::NEG_INFINITY, 0.0), |(m, a), ans| (max_f32(m, ans.distance), max_f32(a, ans.distance.abs())))
                 });
-                if batch_max_d <= box_d - entry.world_blend {
+                if (if opens { batch_max_abs } else { batch_max_d }) <= box_d - entry.world_blend {
                     continue;
                 }
             }
@@ -883,7 +888,8 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                     active_idx.clear();
                     for (idx, (&p, ans)) in points.iter().zip(out.iter()).enumerate() {
                         let pd = point_to_aabb_distance(p, entry.world_lo, entry.world_hi);
-                        if pd > 0.0 && ans.distance <= pd - blend {
+                        let reach = if opens { ans.distance.abs() } else { ans.distance };
+                        if pd > 0.0 && reach <= pd - blend {
                             continue;
                         }
                         active_idx.push(idx);
@@ -904,13 +910,28 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                     let local_size = (size / scale).clamp(SMALLEST, LARGEST);
                     let res = {
                         let (_, _, wasm) = self.instances.get_mut(&id).unwrap();
-                        wasm.sample(&local_pts, local_size, &mut elem_out)
+                        wasm.sample(&local_pts, local_size, &mut elem_out).and_then(|()| if opens { wasm.opens(&local_pts, local_size, &mut opened) } else { Ok(false) })
                     };
-                    if let Err(e) = res {
-                        self.instances.remove(&id);
-                        return Err(e);
-                    }
+                    let did_open = match res {
+                        Ok(did) => did,
+                        Err(e) => {
+                            self.instances.remove(&id);
+                            return Err(e);
+                        }
+                    };
 
+                    if did_open {
+                        // What it opens carved out first, smoothly, its walls left of what they were;
+                        // then what it answers (the water in it, a bed) added, not blended.
+                        for ((&idx, &ans_e), &o) in active_idx.iter().zip(elem_out.iter()).zip(opened.iter()) {
+                            let cur = out[idx];
+                            let o_world = o * scale;
+                            let carved = if blend > 0.0 { -smooth_union(-cur.distance, o_world, blend) } else { max_f32(cur.distance, -o_world) };
+                            let d_world = ans_e.distance * scale;
+                            out[idx] = if d_world < carved { Answer { distance: d_world, material: ans_e.material } } else { Answer { distance: carved, material: cur.material } };
+                        }
+                        continue;
+                    }
                     for (&idx, &ans_e) in active_idx.iter().zip(elem_out.iter()) {
                         let d_world = ans_e.distance * scale;
                         let cur = out[idx];
