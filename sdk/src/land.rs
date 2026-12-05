@@ -197,17 +197,21 @@ impl Land {
     }
 
     /// The rivers at `p`: how far it is from the space their channels open (carve it out of the
-    /// ground), from their water, and from their sand, the nearest of each. Far from every river,
-    /// each is a distance no longer than the true one.
+    /// ground), from their water, and from their sand. Far from every river, each is a distance no
+    /// longer than the true one.
+    ///
+    /// Their sand is a coat on what they open together, not on what each opens: where a river
+    /// widens (one course ends and the next begins) or a tributary flows in, the end of one
+    /// channel lies in the water of the other, and a coat about each would stand across it.
     pub fn rivers_at(&self, p: Point) -> RiversAt {
-        let mut at = RiversAt { open: f32::MAX, water: f32::MAX, sand: f32::MAX };
+        let (mut open, mut water, mut top) = (f32::MAX, f32::MAX, f32::MAX);
         for r in &self.rivers {
-            let (open, water, sand) = r.at(p);
-            at.open = min(at.open, open);
-            at.water = min(at.water, water);
-            at.sand = min(at.sand, sand);
+            let (o, w, t) = r.parts(p);
+            open = min(open, o);
+            water = min(water, w);
+            top = min(top, t);
         }
-        at
+        RiversAt { open, water, sand: sand_about(open, top) }
     }
 }
 
@@ -317,23 +321,33 @@ impl Channel {
     /// sand. Outside its bounds, how far from them, for each: never longer than the true distances
     /// (and cheaper: a tile asks every river near it about every point).
     pub fn at(&self, p: Point) -> (f32, f32, f32) {
-        let outside = point(max(max(self.lo.x - p.x, p.x - self.hi.x), 0.0), max(max(self.lo.y - p.y, p.y - self.hi.y), 0.0), max(max(self.lo.z - p.z, p.z - self.hi.z), 0.0)).length();
-        // Nothing of it is within a metre of its bounds: half of that is added, so the bound never
-        // comes to nought where nothing is (a ray would stop there).
-        if outside > 0.0 {
-            let far = outside + 0.5;
-            return (far, far, far);
+        match self.outside(p) {
+            Some(far) => (far, far, far),
+            None => self.exact(p),
         }
-        self.exact(p)
     }
 
     /// As `at`, everywhere as near as it can be found, its bounds not taken as a shortcut.
     pub fn exact(&self, p: Point) -> (f32, f32, f32) {
         let (o, water, sand_top) = self.nearest(p);
-        // Its edges rounded: a sharp edge's distance, the larger of its faces', reads short beside
-        // it and stops rays where nothing is.
-        let sand = smooth_max(smooth_max(-(o + SAND_PROUD), o - SAND_DEEP, SAND_ROUND), sand_top, SAND_ROUND);
-        (o, water, sand)
+        (o, water, sand_about(o, sand_top))
+    }
+
+    /// As `nearest`, outside its bounds how far from them for each (as `at`): what it opens, its
+    /// water, and how far above where its sand may reach.
+    pub fn parts(&self, p: Point) -> (f32, f32, f32) {
+        match self.outside(p) {
+            Some(far) => (far, far, far),
+            None => self.nearest(p),
+        }
+    }
+
+    /// Outside its bounds, how far from anything of it at least. Nothing of it is within a metre
+    /// of its bounds: half of that is added, so the bound never comes to nought where nothing is
+    /// (a ray would stop there).
+    fn outside(&self, p: Point) -> Option<f32> {
+        let outside = point(max(max(self.lo.x - p.x, p.x - self.hi.x), 0.0), max(max(self.lo.y - p.y, p.y - self.hi.y), 0.0), max(max(self.lo.z - p.z, p.z - self.hi.z), 0.0)).length();
+        (outside > 0.0).then_some(outside + 0.5)
     }
 
     /// What it opens at `p`, its water there, and how far it is above where its sand may reach.
@@ -377,6 +391,13 @@ impl Channel {
         let sand_top = max((p.y - level - SAND_HIGH) / self.water_k, nearest_across - (self.half_width + SAND_WIDE));
         (open, max(max(channel, (p.y - level) / self.water_k), lid), sand_top)
     }
+}
+
+/// Sand coating what a channel opens (`open`), a little proud of it and deep into the ground, no
+/// higher than `top` lets it: its edges rounded (a sharp edge's distance, the larger of its
+/// faces', reads short beside it and stops rays where nothing is).
+fn sand_about(open: f32, top: f32) -> f32 {
+    smooth_max(smooth_max(-(open + SAND_PROUD), open - SAND_DEEP, SAND_ROUND), top, SAND_ROUND)
 }
 
 /// The steepest a course's stretch falls, a metre across the ground.

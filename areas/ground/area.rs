@@ -52,16 +52,18 @@ impl Area for Ground {
             let material = strata(depth, &[(Material::Grass, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]);
             return Answer::new((p.y - surface) * self.keep, material);
         };
+        // The landscape's rivers: their channels carved out of it, then their sand and water in
+        // them. Its strata are as deep as under the surface as carved, so a river's banks keep the
+        // coat the ground has about them: a bank is not cut bare.
+        let rivers = land.rivers_at(p);
+        let carved = smooth_cut((p.y - surface) * self.keep, rivers.open, land::CHANNEL_BLEND);
+        let depth = min(depth, -carved / self.keep);
         let material = match land.cover(p.x, p.z) {
             Material::Stone => Material::Stone,
             Material::Sand => strata(depth, &[(Material::Sand, 0.6), (Material::Soil, 0.7), (Material::Stone, 0.0)]),
             coat => strata(depth, &[(coat, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]),
         };
-        let mut ground = Answer::new((p.y - surface) * self.keep, material);
-        // The landscape's rivers: their channels carved out of it, the walls keeping its strata,
-        // then their sand and water in them.
-        let rivers = land.rivers_at(p);
-        ground = ground.smooth_cut(rivers.open, land::CHANNEL_BLEND);
+        let mut ground = Answer::new(carved, material);
         ground = ground.or(Answer::new(rivers.sand, Material::Sand)).or(Answer::new(rivers.water, Material::Water));
         // The sea, where the ground is lower than it.
         let sea = max(p.y - land.sea, -ground.distance);

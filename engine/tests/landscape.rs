@@ -276,6 +276,87 @@ fn a_river_of_the_landscape_crosses_tiles_without_a_step() {
 }
 
 #[test]
+fn where_a_river_widens_or_another_flows_in_its_water_is_open() {
+    let land = wide();
+    let ground = ground();
+    // Where a course ends in another's water (the river widening, or a tributary flowing in): the
+    // first surface across the end of its channel, and just past it, is water at the level there.
+    // A coat of sand about each channel by itself stood across the other's water (a spit).
+    let mut ends = 0;
+    for (i, c) in land.courses.iter().enumerate() {
+        let n = c.points.len();
+        let (end, before) = (c.points[n - 1], c.points[n - 2]);
+        if end[2] < land.sea + 0.6 {
+            continue;
+        }
+        let into = land.courses.iter().enumerate().any(|(j, o)| {
+            j != i && o.width >= c.width && o.points.windows(2).any(|w| distance_to(w[0], w[1], end) < 0.25 * o.width)
+        });
+        if !into {
+            continue;
+        }
+        let (dx, dz) = (end[0] - before[0], end[1] - before[1]);
+        let l = dx.hypot(dz);
+        let (ax, az) = (dx / l, dz / l);
+        let half = 0.5 * c.width;
+        for (along, across) in [(0.0, 0.0), (0.6, 0.0), (0.9, 0.0), (0.6, 0.5), (0.6, -0.5)] {
+            let p = [end[0] + (ax * along - az * across) * half, end[1] + (az * along + ax * across) * half];
+            let at = [(p[0] / 64.0).floor() as i32, (p[1] / 64.0).floor() as i32];
+            let mut region = tile(&ground, &land, at);
+            let (x, z) = (p[0] - at[0] as f32 * 64.0, p[1] - at[1] as f32 * 64.0);
+            let (y, m) = surface(&mut region, x, z, end[2] + 3.0, end[2] - 8.0);
+            assert_eq!(m, Material::Water, "the end of course {i} at {end:?}, {along} and {across} of its half width on: {m:?} at {y}");
+            assert!((y - end[2]).abs() < 0.3, "the water at the end of course {i} at {end:?} stands at {y}");
+        }
+        ends += 1;
+        if ends == 12 {
+            break;
+        }
+    }
+    assert!(ends >= 6, "{ends} courses ending in another's water");
+}
+
+#[test]
+fn a_river_of_the_landscape_keeps_the_grounds_coat_on_its_banks() {
+    let land = wide();
+    let ground = ground();
+    // Across the longest courses, at their middles, out over both banks: no soil laid bare.
+    let mut long: Vec<_> = land.courses.iter().filter(|c| c.points.len() >= 6).collect();
+    long.sort_by_key(|c| std::cmp::Reverse(c.points.len()));
+    let mut seen = 0;
+    for c in long.into_iter().take(4) {
+        let k = c.points.len() / 2;
+        let (a, b) = (c.points[k - 1], c.points[k]);
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dz);
+        let (nx, nz) = (-dz / l, dx / l);
+        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let reach = 0.5 * c.width + 2.0 * c.bank + 2.0;
+        let mut s = -reach;
+        while s <= reach {
+            let p = [mid[0] + nx * s, mid[1] + nz * s];
+            let at = [(p[0] / 64.0).floor() as i32, (p[1] / 64.0).floor() as i32];
+            let mut region = tile(&ground, &land, at);
+            let (x, z) = (p[0] - at[0] as f32 * 64.0, p[1] - at[1] as f32 * 64.0);
+            let h = land.height(p[0], p[1]);
+            let (y, m) = surface(&mut region, x, z, h + 20.0, h - 30.0);
+            assert_ne!(m, Material::Soil, "{s} m across the course at {mid:?}: the bank bare at {y}");
+            assert_ne!(m, Material::Stone, "{s} m across the course at {mid:?}: the bank bare at {y}");
+            seen += 1;
+            s += 0.5;
+        }
+    }
+    assert!(seen > 40, "{seen} points across");
+}
+
+/// How far `p` is from the stretch `a` to `b` across the ground (each `[x, z, ...]`).
+fn distance_to(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> f32 {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1e-6)).clamp(0.0, 1.0);
+    (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dz * t)
+}
+
+#[test]
 fn the_sea_lies_where_the_landscape_is_below_it() {
     let land = wide();
     let ground = ground();

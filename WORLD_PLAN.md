@@ -2305,6 +2305,15 @@ of a tile outside 0 to 64.
   `sdk/src/land.rs` and `areas/ground`. It is judged and pictured as that tile, and
   `made/NAME/landscape.txt` keeps which, for `plateau check`. Tested with a stand-in (a brook off
   the edge sent back under the law, the ground kept), not yet with Claude.
+- **A river's shape** (mended 2026-12-05, seen across the river nearest the garden): a bar of
+  sand stood across the water where one course ends and the next begins (the river widening) or
+  a tributary flows in: each channel coated what it opened with sand, and the end of one lies in
+  the other's water. Now `Land::rivers_at` coats what the rivers open together
+  (`Channel::parts`); an element's channel by itself is unchanged. And a bank cut into higher
+  ground showed soil: the ground's strata were counted down from the surface before it was cut;
+  now from the surface as carved, rounding and all, so the banks keep the ground's coat. Tests:
+  `where_a_river_widens_or_another_flows_in_its_water_is_open`,
+  `a_river_of_the_landscape_keeps_the_grounds_coat_on_its_banks` (both fail on the old ground).
 - **Measured** (the land tour, on mains): 113 frames a second in the garden looking north, 158 in
   the wilderness, 190 for the tiny there, 147 across a river, 180 on the coast, 194 on the peak;
   chunks 5 to 7 ms each (the area 4 to 6 of it), about a thousand made on arrival in 0.5 to 1 s.
@@ -2317,9 +2326,6 @@ Left of T:
   inside. Not begun: they change what every area answers, so wait for the next contract change.
 - **Courses other than rivers**: roads, paths, ridges, walls, coasts as lines of the landscape;
   lakes (the pits are all filled, so it has none); wetness in the cover.
-- **A river's shape**: a sand spit stands into the water where two stretches of a course meet at
-  a bend (seen across the river nearest the garden); its far bank is cut bare to the soil where
-  the ground stands high.
 - **Joins of tiles made before the landscape** (the garden) are blended, not judged; and joins
   are shown only in words, not marked where they break.
 
