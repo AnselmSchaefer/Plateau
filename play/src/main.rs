@@ -2306,8 +2306,9 @@ impl Tour {
     /// The land tour (`--land-tour`, phase T; with `--landscape`): from the garden north over the
     /// wilderness to the mountains, out in the wilderness (a person and the tiny), beside the
     /// landscape's river nearest the garden (across it, and along it downstream over tiles), on the
-    /// coast looking out to sea, and on the highest peak near the garden looking back south. Each
-    /// stop found from the landscape, so the tour holds for any seed. With `first_break` (a tile
+    /// shore of the lake nearest it, on the coast looking out to sea, and on the highest peak near
+    /// the garden looking back south. Each stop found from the landscape, so the tour holds for any
+    /// seed. With `first_break` (a tile
     /// and a place on its edge where its join breaks), first a stop outside that tile looking at
     /// the place, where it is posted (`joins.rs`).
     fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape, first_break: Option<([i32; 2], [f32; 3])>) -> Tour {
@@ -2365,6 +2366,32 @@ impl Tour {
             let (lx, lz) = (x + az * out, z - ax * out);
             stops.push(stop("person-across-a-river", person, [lx, lz], facing(-az, ax), -0.12));
             stops.push(stop("person-along-a-river-downstream", person, [lx - ax * 4.0, lz - az * 4.0], facing(ax * 0.9 - az * 0.3, az * 0.9 + ax * 0.3), -0.08));
+        }
+        // The lake nearest the garden at least 150 m off: on its shore nearest its deepest point,
+        // a little above its water, looking across to that point.
+        let (first, n) = (land.first(), land.across());
+        let at_point = |k: u32| (first + (k as usize % n) as f32 * 8.0, first + (k as usize / n) as f32 * 8.0);
+        let nearest_lake = land
+            .lakes
+            .iter()
+            .filter_map(|l| {
+                let (mx, mz) = l.cells.iter().map(|&k| at_point(k)).fold((0.0, 0.0), |(a, b), (x, z)| (a + x, b + z));
+                let mid = (mx / l.cells.len() as f32, mz / l.cells.len() as f32);
+                let far = (mid.0 - sx).hypot(mid.1 - sz);
+                (far > 150.0 && l.cells.len() >= 40).then_some((far, mid, l))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, _, lake)) = nearest_lake {
+            let deepest = lake.cells.iter().map(|&k| at_point(k)).min_by(|a, b| land.height(a.0, a.1).total_cmp(&land.height(b.0, b.1))).unwrap();
+            let shore = lake
+                .cells
+                .iter()
+                .map(|&k| at_point(k))
+                .filter(|&(x, z)| (lake.level + 0.4..lake.level + 2.5).contains(&land.height(x, z)))
+                .min_by(|a, b| (a.0 - deepest.0).hypot(a.1 - deepest.1).total_cmp(&(b.0 - deepest.0).hypot(b.1 - deepest.1)));
+            if let Some((x, z)) = shore {
+                stops.push(stop("person-on-a-lake-shore", person, [x, z], facing(deepest.0 - x, deepest.1 - z), -0.12));
+            }
         }
         // The coast: south from the garden to where the land goes under the sea, 40 m short of it.
         if let Some(k) = (1..2000).find(|&k| land.height(sx, sz + 8.0 * k as f32) < land.sea) {

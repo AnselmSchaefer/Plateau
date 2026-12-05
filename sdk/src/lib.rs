@@ -490,7 +490,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.9.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.10.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {

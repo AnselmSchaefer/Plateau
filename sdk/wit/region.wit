@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.9.0;
+package plateau:region@0.10.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -392,6 +392,20 @@ interface types {
         points: list<course-point>,
     }
 
+    /// A lake of the landscape (WORLD_PLAN.md, phase T): water standing at one level in a hollow of
+    /// its ground, held by ground all round its region (where the hollow spills, the landscape
+    /// raises a dam). Its water is where the ground is below its level and the place is within its
+    /// region: read across each cell of the land's control points from those of its corners the
+    /// region holds, each weighed as near as it is, more than nine tenths
+    /// (`plateau_sdk::Land::lake_at`). Since 0.10.0.
+    record lake {
+        /// Its water's level, in metres.
+        level: f32,
+        /// The control points of the land its region holds (each `row × across + column`), in
+        /// order.
+        cells: list<u32>,
+    }
+
     /// The landscape where the area lies (WORLD_PLAN.md, phase T): relief at large scale, made once
     /// for the whole world, so that tiles side by side meet because both are built on it. Since
     /// 0.9.0.
@@ -410,6 +424,9 @@ interface types {
         sea: f32,
         /// The courses that pass near the area's square.
         courses: list<course>,
+        /// The lakes whose regions reach into the land given, each with the points of it they
+        /// hold. Since 0.10.0.
+        lakes: list<lake>,
     }
 
     /// Local SDF bounding box and smooth blend width for a standalone composable element.

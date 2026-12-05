@@ -1,5 +1,6 @@
-//! The landscape an area lies in (`plateau:region@0.9.0`, WORLD_PLAN.md phase T): relief at large
-//! scale and the courses of rivers, made once for the whole world and given to each tile as data
+//! The landscape an area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0, WORLD_PLAN.md
+//! phase T): relief at large scale, the courses of rivers and its lakes, made once for the whole
+//! world and given to each tile as data
 //! (`land()`), so that tiles side by side meet because both are built on the same landscape, not
 //! because either was told the other's borders.
 //!
@@ -12,6 +13,9 @@
 //! - **Courses**: each river the landscape draws near the tile, as a `Channel`: carved into the
 //!   ground (`Channel::at`'s `open`), water standing in it at one level along its whole length, sand
 //!   at its edges. `Land::rivers_at` asks them all.
+//! - **Lakes**: each standing at one level in a hollow, held by ground all round its region:
+//!   `Land::lake_at` says which lake a place is in and how much, `Land::lakes_at` how far its water
+//!   is (water where the ground is below the level, in the region).
 //!
 //! The same arithmetic is the engine's (`plateau_engine::landscape`), so the engine draws the
 //! landscape far off as the tiles do near.
@@ -30,11 +34,21 @@ const SAND_HIGH: f32 = 0.12;
 const SAND_WIDE: f32 = 2.0;
 /// How round the joins of a channel, its banks and its stretches are.
 const JOIN_ROUND: f32 = 0.3;
+/// How far under a lake's water a river's sand stays, where it runs through the lake.
+const SAND_UNDER_LAKE: f32 = 0.05;
 /// How round the sand's edges are.
 const SAND_ROUND: f32 = 0.06;
 /// How far over a channel is carved smoothly into what it is cut from.
 pub const CHANNEL_BLEND: f32 = 0.6;
 
+/// How much of a lake's region a place must be in for its water to be there: it ends between the
+/// region's outermost points and the dam on them (`plateau_engine::landscape::LAKE_EDGE`).
+pub const LAKE_EDGE: f32 = 0.9;
+
+/// How far above a lake a tile's own relief comes back in full (`Land::lake_calm`).
+pub const LAKE_CALM: f32 = 2.0;
+/// How high above a lake its shore is sand.
+const LAKE_BEACH: f32 = 0.5;
 /// How high above the sea the shore is sand.
 const BEACH: f32 = 1.2;
 /// How steep (rise a metre across) the ground is bare stone, and from how high it is moss, then stone.
@@ -56,11 +70,15 @@ pub struct Land {
     pub sea: f32,
     /// The rivers near the area's square.
     pub rivers: Vec<Channel>,
+    /// The lakes whose regions reach into its grid: each one's level.
+    pub lakes: Vec<f32>,
+    /// Which lake's region each control point is in: its index and one, or nought.
+    lake_of: Vec<u32>,
     steepest: f32,
 }
 
-/// The landscape the area lies in (`plateau:region@0.9.0`), or `None` for an area by itself, or an
-/// element. Ask once, in `new`.
+/// The landscape the area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0), or `None` for an
+/// area by itself, or an element. Ask once, in `new`.
 pub fn land() -> Option<Land> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -94,7 +112,20 @@ impl Land {
                 Channel::with_slopes(c.width, c.depth, c.bank, points, c.level_slope, c.steepest)
             })
             .collect();
-        let mut land = Land { west: raw.west, north: raw.north, spacing, across, heights, sea: raw.sea, rivers, steepest: 0.0 };
+        // Each lake's points, those outside the grid, or a second lake's, left out.
+        let mut lake_of = vec![0u32; across * across];
+        let mut lakes = Vec::with_capacity(raw.lakes.len());
+        for l in &raw.lakes {
+            lakes.push(if l.level.is_finite() { l.level } else { f32::MIN });
+            for &c in &l.cells {
+                if let Some(o) = lake_of.get_mut(c as usize)
+                    && *o == 0
+                {
+                    *o = lakes.len() as u32;
+                }
+            }
+        }
+        let mut land = Land { west: raw.west, north: raw.north, spacing, across, heights, sea: raw.sea, rivers, lakes, lake_of, steepest: 0.0 };
         land.steepest = land.find_steepest();
         land
     }
@@ -181,11 +212,13 @@ impl Land {
     }
 
     /// What the ground is coated with at `(x, z)`, from the landscape alone: sand on the sea's
-    /// shore, bare stone where it is steep, and high up moss, then stone; else grass.
+    /// shore and a lake's, bare stone where it is steep, and high up moss, then stone; else grass.
     pub fn cover(&self, x: f32, z: f32) -> Material {
-        let above = self.height(x, z) - self.sea;
+        let height = self.height(x, z);
+        let above = height - self.sea;
         let slope = self.slope(x, z);
-        if above < BEACH {
+        let by_a_lake = self.lake_at(x, z).is_some_and(|(_, level, within)| within >= 0.5 && height < level + LAKE_BEACH);
+        if above < BEACH || by_a_lake {
             Material::Sand
         } else if slope > ROCK_SLOPE || above > STONE_ABOVE {
             Material::Stone
@@ -196,9 +229,67 @@ impl Land {
         }
     }
 
+    /// The lake whose region `(x, z)` is most within, if any: its index, its level, and how much
+    /// within (from nought to one: its share of the corners of the cell about the place, each
+    /// weighed as near as it is). Its water is where that is over `LAKE_EDGE`. The engine's
+    /// arithmetic (`plateau_engine::landscape::lake_in_cell`).
+    pub fn lake_at(&self, x: f32, z: f32) -> Option<(usize, f32, f32)> {
+        let across = self.across;
+        let (u, v) = ((x - self.west) / self.spacing, (z - self.north) / self.spacing);
+        let (fi, fj) = (u.floor(), v.floor());
+        if fi < 0.0 || fj < 0.0 || fi >= (across - 1) as f32 || fj >= (across - 1) as f32 {
+            return None;
+        }
+        let (i, j) = (fi as usize, fj as usize);
+        let (tx, tz) = (u - fi, v - fj);
+        let corners = [(j * across + i, (1.0 - tx) * (1.0 - tz)), (j * across + i + 1, tx * (1.0 - tz)), ((j + 1) * across + i, (1.0 - tx) * tz), ((j + 1) * across + i + 1, tx * tz)];
+        let mut best: Option<(u32, f32)> = None;
+        for &(k, _) in &corners {
+            let o = self.lake_of[k];
+            if o == 0 || best.is_some_and(|b| b.0 == o) {
+                continue;
+            }
+            let within: f32 = corners.iter().filter(|c| self.lake_of[c.0] == o).map(|c| c.1).sum();
+            if best.is_none_or(|b| within > b.1 || (within == b.1 && o < b.0)) {
+                best = Some((o, within));
+            }
+        }
+        best.map(|(o, within)| (o as usize - 1, self.lakes[o as usize - 1], within))
+    }
+
+    /// How much of a tile's own relief (its swell, added on the landscape's height) to keep at
+    /// `(x, z)`: none on a lake's bed and up to its water, all from `LAKE_CALM` metres above its
+    /// level and outside its region, read across between. A lake's bed is nearly flat, and swell
+    /// on it would lift half of it out of the water: a lake is calm ground, its shore where the
+    /// landscape's is. From the landscape alone, so two tiles agree on it.
+    pub fn lake_calm(&self, x: f32, z: f32) -> f32 {
+        match self.lake_at(x, z) {
+            Some((_, level, within)) => {
+                let above = clamp((self.height(x, z) - level) / LAKE_CALM, 0.0, 1.0);
+                let within = clamp(within, 0.0, 1.0);
+                1.0 - (1.0 - above) * within * within * (3.0 - 2.0 * within)
+            }
+            None => 1.0,
+        }
+    }
+
+    /// How far `p` is from the lakes' water, `ground` the distance to the ground there (as carved:
+    /// the water fills what is open below the level). Never longer than the true distance; where no
+    /// lake is near, how far it is at least.
+    pub fn lakes_at(&self, p: Point, ground: f32) -> f32 {
+        // How much within changes at most √2 a spacing a metre: so far from where it is `LAKE_EDGE`.
+        let edge = |within: f32| (LAKE_EDGE - within) * self.spacing * core::f32::consts::FRAC_1_SQRT_2;
+        match self.lake_at(p.x, p.z) {
+            Some((_, level, within)) => max(max(p.y - level, -ground), edge(within)),
+            None => edge(0.0),
+        }
+    }
+
     /// The rivers at `p`: how far it is from the space their channels open (carve it out of the
     /// ground), from their water, and from their sand. Far from every river, each is a distance no
     /// longer than the true one.
+    ///
+    /// In a lake's region their sand stays under the lake's water.
     ///
     /// Their sand is a coat on what they open together, not on what each opens: where a river
     /// widens (one course ends and the next begins) or a tributary flows in, the end of one
@@ -211,7 +302,13 @@ impl Land {
             water = min(water, w);
             top = min(top, t);
         }
-        RiversAt { open, water, sand: sand_about(open, top) }
+        let mut sand = sand_about(open, top);
+        // In a lake, its sand under the lake's water (a river's stands a little above its own).
+        if let Some((_, level, within)) = self.lake_at(p.x, p.z) {
+            let inside = (within - LAKE_EDGE) * self.spacing * core::f32::consts::FRAC_1_SQRT_2;
+            sand = max(sand, min(p.y - (level - SAND_UNDER_LAKE), inside));
+        }
+        RiversAt { open, water, sand }
     }
 }
 

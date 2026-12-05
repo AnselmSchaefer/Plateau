@@ -33,6 +33,7 @@ fn as_sdk(w: &Window) -> plateau_sdk::Land {
                 points: c.points.iter().map(|p| t::CoursePoint { x: p[0], z: p[1], level: p[2] }).collect(),
             })
             .collect(),
+        lakes: w.lakes.iter().map(|l| t::Lake { level: l.level, cells: l.cells.clone() }).collect(),
     })
 }
 
@@ -66,7 +67,9 @@ fn the_middle_is_a_plain_and_rivers_run_downhill_to_their_ends() {
             assert!(w[1][2] <= w[0][2], "a river rises along its course: {c:?}");
         }
         for p in &c.points {
-            assert!(p[2] <= land.height(p[0], p[1]), "a river's water above the ground under it at {p:?}");
+            // In a lake, under its water (at its level, or lower where it came in lower).
+            let in_lake = land.lake_at(p[0], p[1]).is_some_and(|l| l.2 > 0.5 && p[2] <= l.1);
+            assert!(in_lake || p[2] <= land.height(p[0], p[1]), "a river's water above the ground under it at {p:?}");
         }
     }
     let longest = land.courses.iter().map(|c| c.points.len()).max().unwrap();
@@ -377,6 +380,99 @@ fn the_sea_lies_where_the_landscape_is_below_it() {
     let (y, m) = surface(&mut region, x, z, land.sea + 5.0, land.sea - 60.0);
     assert_eq!(m, Material::Water, "the sea at {at:?} ({x}, {z})");
     assert!((y - land.sea).abs() < 0.05, "the sea's surface at {y}, its level {}", land.sea);
+}
+
+#[test]
+fn a_hollow_holds_a_lake_held_by_ground_all_round_and_rivers_run_at_its_level_not_under_its_rim() {
+    let land = wide();
+    assert!(land.lakes.len() >= 10, "{} lakes", land.lakes.len());
+    // Read back to the same lakes.
+    assert_eq!(Landscape::decode(&land.encode()).unwrap().lakes, land.lakes);
+    // Held all round: about each lake's region, where its water ends, the ground stands over it.
+    let (first, across) = (land.first(), land.across());
+    for (l, lake) in land.lakes.iter().enumerate() {
+        let inside = |k: u32| lake.cells.binary_search(&k).is_ok();
+        for &k in &lake.cells {
+            let (i, j) = (k as usize % across, k as usize / across);
+            let outer = [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)].iter().any(|&(di, dj)| !inside(((j as i64 + dj) * across as i64 + i as i64 + di) as u32));
+            if outer {
+                let (x, z) = (first + i as f32 * 8.0, first + j as f32 * 8.0);
+                assert!(land.height(x, z) > lake.level + 0.5, "lake {l}: its edge at ({x}, {z}) is {} m, its water {}", land.height(x, z), lake.level);
+            }
+        }
+    }
+    // Its middle is water: the deepest point of each of the first lakes.
+    for lake in land.lakes.iter().take(6) {
+        let deepest = lake.cells.iter().map(|&k| (first + (k as usize % across) as f32 * 8.0, first + (k as usize / across) as f32 * 8.0)).min_by(|a, b| land.height(a.0, a.1).total_cmp(&land.height(b.0, b.1))).unwrap();
+        assert_eq!(land.cover(deepest.0, deepest.1), Material::Water, "the deepest of a lake at {deepest:?}");
+    }
+    // A river leaving a hollow runs from its lake's level: nowhere is the ground over it by more
+    // than its banks are cut back (without lakes, at one spot in fourteen, and as far as 260 m).
+    let (mut spots, mut over) = (0, 0);
+    for c in &land.courses {
+        for w in c.points.windows(2) {
+            for t in 0..4 {
+                let t = t as f32 / 4.0;
+                let p = [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t, w[0][2] + (w[1][2] - w[0][2]) * t];
+                spots += 1;
+                if land.height(p[0], p[1]) - p[2] > c.bank {
+                    over += 1;
+                }
+            }
+        }
+    }
+    assert!((over as f32) < 0.005 * spots as f32, "{over} of {spots} spots of rivers under the ground by more than their banks");
+}
+
+#[test]
+fn the_ground_fills_a_lake_to_its_level_and_tiles_meet_across_it() {
+    let land = wide();
+    let ground = ground();
+    let (first, across) = (land.first(), land.across());
+    // A lake a tile's edge crosses, the landscape under its water there.
+    let mut found = None;
+    'look: for lake in &land.lakes {
+        for &k in &lake.cells {
+            let (x, z) = (first + (k as usize % across) as f32 * 8.0, first + (k as usize / across) as f32 * 8.0);
+            if x.rem_euclid(64.0) == 0.0 && land.lake_at(x, z).is_some_and(|l| l.2 > 0.99) && land.height(x, z) < lake.level - 0.8 {
+                found = Some((x, z, lake.level));
+                break 'look;
+            }
+        }
+    }
+    let (x, z, level) = found.expect("a lake across a tile's edge");
+    let east = [(x / 64.0) as i32, (z / 64.0).floor() as i32];
+    let west = [east[0] - 1, east[1]];
+    let mut seen = Vec::new();
+    for at in [west, east] {
+        let mut region = tile(&ground, &land, at);
+        let (lx, lz) = (x - at[0] as f32 * 64.0, z - at[1] as f32 * 64.0);
+        seen.push(surface(&mut region, lx, lz, level + 3.0, level - 20.0));
+        assert_eq!(laws::meets_the_landscape(&mut region, &land, at).unwrap(), Ok(()), "the tile {at:?} on the lake");
+    }
+    for (y, m) in &seen {
+        assert_eq!(*m, Material::Water, "the lake at ({x}, {z})");
+        assert!((y - level).abs() < 0.03, "the lake at ({x}, {z}) stands at {y}, its level {level}");
+    }
+}
+
+#[test]
+fn a_tile_built_for_0_9_is_given_the_landscape_without_its_lakes() {
+    let land = wide();
+    let old = Compiled::new(&std::fs::read(repo_root().join("engine/tests/modules/ground-0.9.0.wasm")).unwrap(), Limits::default()).unwrap();
+    let bytes = std::fs::read(repo_root().join("engine/tests/modules/ground-0.9.0.wasm")).unwrap();
+    assert!(plateau_engine::check::reads_landscape(&bytes), "a 0.9.0 module reads the landscape");
+    // On a lake's tile: it is made and answers, as before (no lake in it).
+    let lake = &land.lakes[0];
+    let k = lake.cells[lake.cells.len() / 2] as usize;
+    let (x, z) = (land.first() + (k % land.across()) as f32 * 8.0, land.first() + (k / land.across()) as f32 * 8.0);
+    let at = [(x / 64.0).floor() as i32, (z / 64.0).floor() as i32];
+    assert!(!land.window(at).lakes.is_empty());
+    let mut region = old.instantiate_in(SEED, &tile_params(at), Some(Arc::new(land.window(at)))).unwrap();
+    let (lx, lz) = (x - at[0] as f32 * 64.0, z - at[1] as f32 * 64.0);
+    let h = land.height(x, z);
+    let (_, m) = surface(&mut region, lx, lz, lake.level + 30.0, h - 30.0);
+    assert_ne!(m, Material::Water, "a 0.9.0 ground knows no lakes");
 }
 
 /// A stand-in tile that notes how far outside its square it is asked about.

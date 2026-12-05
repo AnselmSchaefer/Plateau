@@ -10,8 +10,9 @@
 //!
 //! In a world with a landscape (`land()`, WORLD_PLAN.md phase T) it is the landscape's ground: its
 //! large shape the landscape's, with the smaller swell and the roughness on it; its coat as the
-//! landscape covers it (sand by the sea, stone where steep or high, moss below that, grass); the
-//! landscape's rivers carved through it, water in them; the sea where it lies lower than the sea.
+//! landscape covers it (sand by the sea and its lakes, stone where steep or high, moss below that,
+//! grass); the landscape's rivers carved through it, water in them; the sea where it lies lower
+//! than the sea, and the landscape's lakes where it lies lower than them.
 //! Wilderness is made of it: every tile of a world no one has made.
 
 use plateau_sdk::*;
@@ -65,9 +66,11 @@ impl Area for Ground {
         };
         let mut ground = Answer::new(carved, material);
         ground = ground.or(Answer::new(rivers.sand, Material::Sand)).or(Answer::new(rivers.water, Material::Water));
-        // The sea, where the ground is lower than it.
+        // The sea, where the ground is lower than it; a lake of the landscape, where the ground is
+        // lower than it in its region.
         let sea = max(p.y - land.sea, -ground.distance);
-        ground.or(Answer::new(sea, Material::Water))
+        let lake = land.lakes_at(p, ground.distance);
+        ground.or(Answer::new(min(sea, lake), Material::Water))
     }
 
     /// To the tiny, tufts of blades a forest about them; to the tiny and a person, daisies.
@@ -84,11 +87,12 @@ area!(Ground);
 impl Ground {
     /// The ground's height at `(x, z)` of its own square, without its roughness: three sizes of
     /// swell, from about fifty metres across to six, a few metres from lowest to highest; on a
-    /// landscape, the landscape's height there and the two smaller sizes of swell, half as tall.
+    /// landscape, the landscape's height there and the two smaller sizes of swell, half as tall,
+    /// calmed on a lake's bed and shore (`Land::lake_calm`).
     fn height(&self, x: f32, z: f32) -> f32 {
         let w = point(x + self.west, 0.0, z + self.north);
         match &self.land {
-            Some(land) => land.height(x, z) + 0.45 * noise(w / 17.0, self.seed ^ 0x51) + 0.125 * noise(w / 6.0, self.seed ^ 0xa3),
+            Some(land) => land.height(x, z) + land.lake_calm(x, z) * (0.45 * noise(w / 17.0, self.seed ^ 0x51) + 0.125 * noise(w / 6.0, self.seed ^ 0xa3)),
             None => 2.4 * noise(w / 48.0, self.seed) + 0.9 * noise(w / 17.0, self.seed ^ 0x51) + 0.25 * noise(w / 6.0, self.seed ^ 0xa3),
         }
     }

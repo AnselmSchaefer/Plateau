@@ -1476,12 +1476,13 @@ pub const JOIN_WATER_TOL: f32 = 0.35;
 pub const JOIN_COVER_MISSES: f32 = 0.05;
 
 /// What the landscape puts at one point of an edge: its height, the course nearest (how far across
-/// from it, its half width, its level there, how far out its banks are cut), and whether the sea
-/// is over it.
+/// from it, its half width, its level there, how far out its banks are cut), whether the sea is
+/// over it, and the level of a lake whose region it is in.
 struct Landed {
     height: f32,
     course: Option<(f32, f32, f32, f32)>,
     sea: bool,
+    lake: Option<f32>,
 }
 
 fn landed(land: &crate::landscape::Landscape, x: f32, z: f32) -> Landed {
@@ -1503,7 +1504,10 @@ fn landed(land: &crate::landscape::Landscape, x: f32, z: f32) -> Landed {
             }
         }
     }
-    Landed { height, course, sea: height < land.sea }
+    // Within a lake's region, where its water may be: a tile's swell may dip under its level by
+    // the shore, as its neighbour's does there.
+    let lake = land.lake_at(x, z).filter(|&(_, _, within)| within > crate::landscape::LAKE_EDGE).map(|l| l.1);
+    Landed { height, course, sea: height < land.sea, lake }
 }
 
 /// **Meets the landscape** (WORLD_PLAN.md, phase T): every edge of the tile at `at`, made on
@@ -1511,8 +1515,9 @@ fn landed(land: &crate::landscape::Landscape, x: f32, z: f32) -> Landed {
 /// each edge, every half metre: the ground within `JOIN_HEIGHT_TOL` of the landscape's height (away
 /// from its rivers, which cut it); each river of the landscape that crosses the edge met by water
 /// across its middle, within `JOIN_WATER_TOL` of its level; the sea where the landscape is under
-/// it; no other water (a brook or pond must end inside the tile, or follow a course of the
-/// landscape); and the ground's coat the landscape's cover. The first of `joins_broken`.
+/// it; each of its lakes met by water at its level where the landscape is under it; no other water
+/// (a brook or pond must end inside the tile, or follow a course of the landscape); and the
+/// ground's coat the landscape's cover. The first of `joins_broken`.
 pub fn meets_the_landscape(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2]) -> Result<Verdict> {
     Ok(match joins_broken(area, land, at)?.into_iter().next() {
         Some(b) => Err(b.why),
@@ -1567,7 +1572,17 @@ pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, a
                     length((water - level).abs()),
                     length(JOIN_WATER_TOL)
                 )),
-                (Some(water), None) if !l.sea => Some(format!(
+                (Some(water), _) if in_course.is_none() && l.lake.is_some_and(|level| (water - level).abs() > JOIN_WATER_TOL) => Some(format!(
+                    "{place}: the landscape's lake is here with its water at y = {:.2} m, but this tile's water is at y = {water:.2} m. Fill each lake `land()` gives to its level (`Land::lakes_at`).",
+                    l.lake.unwrap_or(0.0)
+                )),
+                (None, _) if l.lake.is_some_and(|level| l.height < level - 0.5) => Some(format!(
+                    "{place}: the landscape's lake is here with its water at y = {:.2} m, but this tile has dry {} at y = {:.2} m. Fill each lake `land()` gives to its level (`Land::lakes_at`).",
+                    l.lake.unwrap_or(0.0),
+                    s.material.name(),
+                    s.surface_y
+                )),
+                (Some(water), None) if !l.sea && l.lake.is_none() => Some(format!(
                     "{place}: this tile has water at y = {water:.2} m at its edge, where the landscape has no river or sea: the tile beside it will not. End a brook or pond inside the tile, or carry it along a course of the landscape."
                 )),
                 (None, Some((across, hw, level, _))) if across < hw * 0.5 => Some(format!(
@@ -1585,7 +1600,7 @@ pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, a
                 broken.push(BrokenJoin { why, places: here });
                 continue;
             }
-            if s.water.is_some() || in_cut || l.height < land.sea + 1.0 {
+            if s.water.is_some() || in_cut || l.height < land.sea + 1.0 || l.lake.is_some_and(|level| l.height < level + 1.0) {
                 continue;
             }
             let off = (s.solid_y - l.height).abs();
