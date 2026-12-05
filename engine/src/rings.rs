@@ -5,8 +5,10 @@
 //! grid, so it is two of the next level's chunks a side and lies within the next level's block.
 //! Each level leaves out the part of its block the level below fills, so every point near the
 //! viewer is in exactly one chunk, and the levels nest without gaps. The finest level's voxel is
-//! the power of two at or below a twentieth of the viewer's height; the coarsest (`COARSEST`, half
-//! a metre) has a block that holds the whole area from anywhere in it.
+//! the power of two at or below a twentieth of the viewer's height; the coarsest (`COARSEST`, 8 m)
+//! has a block of about 1.5 km, so a viewer sees about 700 m of ground about them (phase Y; until
+//! then the coarsest was half a metre, a block of 96 m: the ground ended about 48 m off, and a
+//! forest further off was its crowns in the sky).
 //!
 //! **Blocks are about the middle of the body**, not the eye: a block's faces lie on the next
 //! level's grid, which has a face at every multiple of its width, at the ground's height (y = 0)
@@ -34,8 +36,11 @@ use std::collections::{HashMap, HashSet};
 use crate::chunk::{CELLS, Key, VOXELS_A_HEIGHT, level_size};
 use crate::{Region, Result, WIDTH};
 
-/// The coarsest level: voxels of half a metre, chunks of 16 m, a block of 96 m about the viewer.
-pub const COARSEST: i32 = -1;
+/// The coarsest level: voxels of 8 m, chunks of 256 m, a block of 1,536 m about the viewer. Each
+/// level coarser than half a metre adds at most 126 chunks (over three joined tiles, the four
+/// together 54; over a 7 × 7 world, about 300). An area is asked at most as `LARGEST` sees
+/// (`chunk::level_size`), so a coarse chunk samples what a large viewer sees, at its voxels.
+pub const COARSEST: i32 = 3;
 /// The finest: voxels of a quarter of a millimetre, for the smallest viewer.
 pub const FINEST: i32 = -12;
 /// How far past the middle between two places of a level's block the viewer goes before it

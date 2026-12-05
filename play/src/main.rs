@@ -3,7 +3,7 @@
 //! live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`),
 //! and physical chopping (`K`) & carrying (`G`).
 //!
-//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]]`;
+//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]] [--far-tour folder]`;
 //! the walled garden (`areas/modules/garden.wasm`) unless another module is given, or the areas the
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
@@ -71,6 +71,8 @@ const BEHIND: f32 = 3.4;
 /// How far the camera keeps from every surface, in person-scaled renderer units: the ball it is
 /// kept clear as (`body::clear_along`), wider than what its near plane cuts.
 const CLEAR: f32 = 0.2;
+/// How far a person sees (`seen_to`): until phase Y, 300 m of fog over 48 m of ground.
+const SEEN: f32 = 800.0;
 const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
 
 fn main() {
@@ -84,6 +86,7 @@ fn main() {
     let mut module_given = false;
     let mut characters_tour = false;
     let mut seats_tour = false;
+    let mut far_tour = false;
     let mut vehicles_tour = false;
     let mut module_check = ModuleCheck::Strict;
     let mut mode_arg: Option<WorldMode> = None;
@@ -107,6 +110,11 @@ fn main() {
             "--seats-tour" => {
                 tour = Some(PathBuf::from(args.next().expect("--seats-tour takes a folder")));
                 seats_tour = true;
+                behind = true;
+            }
+            "--far-tour" => {
+                tour = Some(PathBuf::from(args.next().expect("--far-tour takes a folder")));
+                far_tour = true;
                 behind = true;
             }
             "--characters-tour" => {
@@ -282,6 +290,8 @@ fn main() {
         } else {
             let t = if seats_tour {
                 Tour::seats(folder)
+            } else if far_tour {
+                Tour::far(folder)
             } else if characters_tour {
                 Tour::characters(folder, &char_modules)
             } else {
@@ -462,7 +472,9 @@ fn setup(
     ));
     commands.spawn((
         Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection { fov: 75f32.to_radians(), near: 0.02, ..default() }),
+        // Far enough for the coarsest ring at the tiny's scale (1.5 km drawn 100 times larger); the
+        // depth is reverse and infinite, so the far plane only culls.
+        Projection::Perspective(PerspectiveProjection { fov: 75f32.to_radians(), near: 0.02, far: 400_000.0, ..default() }),
         DistanceFog { color: SKY, falloff: FogFalloff::from_visibility(400.0), ..default() },
         bevy::light::ShadowFilteringMethod::Gaussian,
         // Contact shading, the same at every level of detail and, as the world is drawn at the
@@ -1868,8 +1880,15 @@ fn draw(
         camera.rotation = look(player.body.yaw, player.pitch);
         // Seen through the eyes both are nought, unless the eye is in stone (`frame`).
         camera.translation = player.eye_drawn() + Vec3::Y * player.lift - player.looking() * player.back;
-        fog.falloff = FogFalloff::from_visibility((200.0 + 60.0 * size) * DRAWN_AS / size);
+        fog.falloff = FogFalloff::from_visibility(seen_to(size) * DRAWN_AS / size);
     }
+}
+
+/// How far a viewer `size` tall sees (metres; the fog's visibility, where 5% of what is there is
+/// still seen): `SEEN` for a person, less for the smaller (a tiny's world is large to them: 250 m),
+/// within what the coarsest ring draws (`rings::COARSEST`, about 700 m about the viewer).
+fn seen_to(size: f32) -> f32 {
+    SEEN * (size / DRAWN_AS).powf(0.25)
 }
 
 fn size_name(size: f32) -> String {
@@ -2176,6 +2195,43 @@ impl Tour {
             stop("sitting-on-the-bench", [32.0, 44.0], 2.4, None, SeatStop::Bench),
             stop("rowing-the-boat", [22.0, 36.0], 0.6, Some((2.5, false)), SeatStop::Boat),
             stop("pushing-the-cart", [36.0, 48.0], 0.5, Some((2.5, false)), SeatStop::Cart),
+        ];
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+    }
+
+    /// The far tour (`--far-tour`, phase Y), on the pond with the forest east of it and the
+    /// windmill north of it (as played 2026-12-05): from the forest looking back over the pond to
+    /// the windmill, from the pond's north edge at the windmill, the tiny on the pond's meadow
+    /// looking east at the forest, and from the windmill's lookout over the other two. What is seen far off, and what it costs.
+    fn far(folder: PathBuf) -> Tour {
+        let [tiny, person] = sizes();
+        let stop = |name: &'static str, size: f32, at: [f64; 2], yaw: f32, pitch: f32| Stop {
+            name,
+            size,
+            at,
+            yaw,
+            pitch,
+            sit: false,
+            then: None,
+            walk: None,
+            character: None,
+            sideways: false,
+            seat: None,
+        };
+        let stops = vec![
+            stop("person-in-the-forest-looking-north-west", person, [111.0, 61.0], 0.75, -0.08),
+            stop("person-at-the-pond-looking-north", person, [32.0, 8.0], 0.0, 0.0),
+            stop("tiny-in-the-meadow-looking-east", tiny, [56.0, 56.0], -1.4, 0.02),
+            // 15 m up, on the windmill's lookout stone: over the pond and the forest, as the
+            // quadcopter saw them.
+            stop("person-on-the-lookout-looking-south-east", person, [51.0, -50.5], -2.36, -0.2),
+            // And south over the pond (played 2026-12-05: its brook drawn empty, a trunk missing).
+            stop("person-on-the-lookout-looking-south", person, [51.0, -50.5], 2.91, -0.25),
+            // Rowing in the windmill's brook, looked down on (played 2026-12-05: 21 frames a
+            // second there), and sat under its arch, the rower's head in the stone and the camera
+            // backed out of it.
+            Stop { walk: Some((4.0, false)), seat: Some(SeatStop::Boat), ..stop("rowing-in-the-windmill-brook", person, [23.24, -18.26], 0.0, -0.6) },
+            Stop { seat: Some(SeatStop::Boat), ..stop("sitting-under-the-windmill-arch", person, [31.03, -20.42], 0.0, -0.1) },
         ];
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
     }

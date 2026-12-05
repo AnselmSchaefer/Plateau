@@ -2075,6 +2075,60 @@ player should see as far as the land goes, not a blue wall about 50 m off.
 ground under them, nothing drawn floats, the frame rate on the GTX 1650 on mains stays at its
 target, and the chunks a frame makes do not grow by more than the new rings add.
 
+**Begun 2026-12-05.** The coarser rings: `rings::COARSEST` from half a metre to 8 m (four levels
+more, a block of 1.5 km); the camera's far plane past them (400 km drawn: reverse infinite depth,
+so it only culls); the fog by size (`seen_to`: 800 m for a person, 250 m for the tiny; was 300 m).
+A tour of it (`--far-tour <folder>`, on the pond, the forest east and the windmill north):
+
+| Stop | Chunks shown, before → after | Frames a second, before → after |
+|---|---|---|
+| Person in the forest, looking north-west | 112 → 128 | 51 → 49 |
+| Person at the pond's north edge, looking at the windmill | 203 → 215 | 50 → 51 |
+| Tiny in the meadow, looking east | 367 → 379 | 51 → 53 |
+| Person on the windmill's lookout, 15 m up | (new) 146 | 61 |
+
+The frame rates are the same within noise. From the pond the windmill was its sails over an empty hill and is now its tower, its
+hill and the terraced cliff behind it; from the lookout the forest's tile is seen whole. The scatter
+tests now ask only the rings within the pond's one tile (`WITHIN_A_TILE`): the new rings lie past
+it.
+
+Then played from the windmill's lookout, looking south over the pond: its brook drawn empty,
+and the trunk of the tree before the pond missing under its crown.
+- **Water drawn as its bed**: a vertex's material is that of the solid corner nearest it, unless
+  the area says otherwise just under the surface; water was never taken from there. A brook 30 cm
+  deep under voxels of a metre had no corner in its water and was drawn as mud in stripes, and the
+  pond's shallows as a ring of bed. Now a vertex is water where the area says water both at it and
+  just under it (a log in a pond stays wood). Seen too: the water's surface is drawn up to a
+  quarter of a metre low in coarse voxels, as inside a brook an area's distance is to the bed just
+  below, not to the water's top (`a.or(b)` is short inside); left.
+- **The trunk, left**: a trunk 0.76 m across fell between the corners of voxels of a metre (from
+  1 m up; its foot, branches and crown drawn), but only where it stands between them: the two
+  trees at half metres (34, 5.5) and (59.5, 31) lost theirs, those at whole metres have a corner
+  inside and kept theirs. Tried in the mesher and taken out again (`keep_thin`): corners near a
+  surface the grid does not see looked past it and were taken inside. Each version fixed one thing
+  and spoiled another: all four corners about a trunk taken drew it 1.3 m across, then only the
+  nearest one sized by its thickness drew it right (0.59 m for 0.6), but mounds smaller than a
+  voxel grew lumps, and two neighbouring chunks decided their shared corners differently (the law
+  that chunks meet without a seam broke). The mesher cannot tell a trunk from a lump without
+  guessing. Ways that do not guess:
+  - **ask a far chunk as the viewer it is**: today an area is asked at most as `LARGEST` (3.4 m)
+    sees (`chunk::level_size`), so it never learns it is drawn in voxels of 1 to 8 m; asked as
+    that viewer, an area draws its own thin things as it wishes for it (a trunk a voxel thick, as
+    `View::sees` already fades detail), and a law checks that nothing a coarse ring draws floats
+    where a fine one stands it on something;
+  - **trees as `Scene` things**, as the layer rule says of trees meant to be felled and carried:
+    meshes are drawn whole at every distance.
+
+Left of Y:
+- **The `Scene` layer by distance**: an area's static scene is one merged mesh a tile
+  (`scene::spawn_layer`), so small things cannot fade alone; to be split by size and place
+  (cells of 16 m, each with Bevy's `VisibilityRange`). Nothing is seen floating now that the
+  ground is drawn under it, so this is for the cost (triangles), measured once worlds are larger.
+- **Cached tiles past the rings**: not needed while every world is smaller than the rings'
+  1.5 km; with T's landscape.
+- **What is seen past the last tile**: the world ends in a cliff into the sky (seen from the
+  lookout, where no tile is made north-east). T's wilderness and the landscape drawn coarse.
+
 ### S. A new area: ground, features, edits (one and a half weeks)
 
 A new area is not a flat green plane, nor one module with everything in it, but three layers:
@@ -2128,6 +2182,12 @@ taken away again, their borders with a neighbour match, and a log of it replays 
     are blended as now; a join that breaks the law is shown where it is.
 - **Far off**: Y's coarser rings and cached tiles draw what is made; past them, the landscape is
   drawn from its own height map, kilometres out.
+- **With the landscape's change to the contract** (added 2026-12-05, from Y): two things the far
+  rings showed that only an area can mend, taken with it so areas are asked to change once:
+  a far chunk asked as the viewer it is (not at most `LARGEST`), so an area draws its own thin
+  things for it (Y's trunk), with a law that nothing a coarse ring draws floats; and water told
+  apart from the ground under it inside (an area's distance inside a brook is to its bed, so its
+  surface is drawn low in coarse voxels).
 - **The edge**: never a wall. About the made tiles lies **wilderness**: tiles made from the
   landscape and the world's seed, open to walk in, built in only once claimed (V); beyond it, the
   landscape drawn coarse under sky and fog. If the world must end, the landscape ends it as land
