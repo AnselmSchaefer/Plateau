@@ -574,7 +574,10 @@ const MATERIAL_DEPTH: f32 = 0.002;
 /// blotches of stone, changing as the view turned and other levels covered them (played by hand,
 /// 2026-11-28). Each vertex is moved along its normal by the distance asked there (no farther than
 /// a voxel) to the surface, and the material asked `MATERIAL_DEPTH` beneath it. Where that lands
-/// outside the solid or in water (a feature thinner than the step), the corner's material stays.
+/// outside the solid, the corner's material stays; where it lands in water, the vertex is water
+/// only if the area says water at the vertex too (a log in a pond, the step clamped short of its
+/// wood, stays wood). A brook 30 cm deep under voxels of a metre had no corner in its water, and
+/// was drawn as its muddy bed in stripes from the windmill's lookout (played by hand, 2026-12-05).
 /// With how many points it asked, how far each vertex is from the surface along its normal.
 fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], origin: [f64; 3], size: f32, voxel: f32) -> Result<(usize, Vec<f32>)> {
     if mesh.positions.is_empty() {
@@ -583,12 +586,13 @@ fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], ori
     let at: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32)).collect();
     let mut out = Vec::new();
     sample(area, &at, size, &mut out)?;
+    let watery: Vec<bool> = out.iter().map(|a| a.material == Material::Water).collect();
     let depth = MATERIAL_DEPTH.min(0.05 * voxel);
     let to_surface: Vec<f32> = out.iter().zip(slopes).map(|(a, slope)| (a.distance / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel)).collect();
     let below: Vec<[f32; 3]> = at.iter().zip(&mesh.normals).zip(&to_surface).map(|((p, n), t)| [0, 1, 2].map(|i| p[i] - n[i] * (t + depth))).collect();
     sample(area, &below, size, &mut out)?;
-    for (m, a) in mesh.materials.iter_mut().zip(&out) {
-        if a.distance <= 0.0 && a.material.is_solid() {
+    for ((m, a), water_here) in mesh.materials.iter_mut().zip(&out).zip(watery) {
+        if a.distance <= 0.0 && (a.material.is_solid() || a.material == Material::Water && water_here) {
             *m = a.material;
         }
     }
