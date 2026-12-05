@@ -68,7 +68,9 @@ const AHEAD: f32 = 0.75;
 /// Seen from behind: camera pivot & arm length in person-scaled renderer units.
 const PIVOT: f32 = 0.35;
 const BEHIND: f32 = 3.4;
-const MARGIN: f32 = 0.25;
+/// How far the camera keeps from every surface, in person-scaled renderer units: the ball it is
+/// kept clear as (`body::clear_along`), wider than what its near plane cuts.
+const CLEAR: f32 = 0.2;
 const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
 
 fn main() {
@@ -1750,21 +1752,34 @@ fn frame(time: Res<Time>, mut player: ResMut<Player>, mut world: NonSendMut<Live
     let per = (size / DRAWN_AS) as f64;
     let eye = player.eye.unwrap_or(player.body.eye());
     let mut combined = world.0.combined();
-    let over = match body::look(&mut combined, eye, [0.0, 1.0, 0.0], size, (PIVOT + 0.1) * size / DRAWN_AS).expect("the area asked") {
-        Some(hit) => (((hit[1] - eye[1]) / per) as f32 - 0.1).clamp(0.0, PIVOT),
-        None => PIVOT,
+    let away = -player.looking();
+    // The camera is a ball (`CLEAR`), kept that far from every surface: a ray kept clear of what it
+    // meets only, and grazing a low arch's underside it placed the camera in the stone.
+    let clear = CLEAR * size / DRAWN_AS;
+    let metres = |drawn: f32| drawn * size / DRAWN_AS;
+    // The eye in stone (a rider's head through an arch too low for it): the camera backs out of it
+    // along the look at once (under the middle of the windmill's arch that is 5.7 m), and sees the
+    // stone from outside, not from within; else up out of it.
+    if body::inside_solid(&mut combined, eye, size).expect("the area asked") {
+        let back = body::way_out(&mut combined, eye, away.to_array(), size, metres(4.0 * BEHIND), clear).expect("the area asked");
+        let mut up = || body::way_out(&mut combined, eye, [0.0, 1.0, 0.0], size, metres(4.0 * BEHIND), clear).expect("the area asked");
+        let drawn = |t: f32| (t as f64 / per) as f32;
+        (player.back, player.lift) = match back {
+            Some(t) => (drawn(t), 0.0),
+            None => (0.0, up().map_or(0.0, drawn)),
+        };
+        player.recentre();
+        return;
+    }
+    let over = if want > 0.0 {
+        (body::clear_along(&mut combined, eye, [0.0, 1.0, 0.0], size, metres(PIVOT), clear).expect("the area asked") as f64 / per) as f32
+    } else {
+        0.0
     };
     player.lift = if over < player.lift { over } else { player.lift + (over - player.lift) * (1.0 - (-4.0 * time.delta_secs()).exp()) };
     let pivot = [eye[0], eye[1] + player.lift as f64 * per, eye[2]];
-    let away = -player.looking();
     let room = if want > 0.0 {
-        match body::look(&mut combined, pivot, away.to_array(), size, want * size / DRAWN_AS).expect("the area asked") {
-            Some(hit) => {
-                let far = ((hit[0] - pivot[0]).powi(2) + (hit[1] - pivot[1]).powi(2) + (hit[2] - pivot[2]).powi(2)).sqrt();
-                (far / per) as f32 - MARGIN
-            }
-            None => want,
-        }
+        (body::clear_along(&mut combined, pivot, away.to_array(), size, metres(want), clear).expect("the area asked") as f64 / per) as f32
     } else {
         0.0
     };
@@ -1851,7 +1866,8 @@ fn draw(
     chunks.counts.longest = chunks.counts.longest.max(started.elapsed());
     if let Ok((mut camera, mut fog)) = camera.single_mut() {
         camera.rotation = look(player.body.yaw, player.pitch);
-        camera.translation = player.eye_drawn() + if player.third { Vec3::Y * player.lift - player.looking() * player.back } else { Vec3::ZERO };
+        // Seen through the eyes both are nought, unless the eye is in stone (`frame`).
+        camera.translation = player.eye_drawn() + Vec3::Y * player.lift - player.looking() * player.back;
         fog.falloff = FogFalloff::from_visibility((200.0 + 60.0 * size) * DRAWN_AS / size);
     }
 }

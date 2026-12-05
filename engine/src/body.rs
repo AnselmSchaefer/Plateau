@@ -837,3 +837,56 @@ pub fn look(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, far
     }
     Ok(None)
 }
+
+/// How far a ball `radius` metres across (its half-width) goes from `from` along `dir` (of length
+/// one), up to `far` metres, before it comes within `radius` of a surface as a viewer `size` tall
+/// sees it: nought if it starts that near one. Where a camera may stand and not cut into what it
+/// looks past: a ray (`look`) grazing a low arch's underside meets nothing, and the camera it
+/// placed showed the stone from inside.
+pub fn clear_along(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, far: f32, radius: f32) -> Result<f32> {
+    let mut t = 0.0f32;
+    let mut out = Vec::new();
+    for _ in 0..300 {
+        let p = [0, 1, 2].map(|a| (from[a] + (dir[a] * t) as f64) as f32);
+        chunk::sample(area, &[p], size, &mut out)?;
+        let gap = out[0].distance - radius;
+        if gap < 0.001 * size {
+            return Ok(t);
+        }
+        t += gap.max(0.0005 * size);
+        if t >= far {
+            return Ok(far);
+        }
+    }
+    Ok(t)
+}
+
+/// Whether `at` is inside something solid, as a viewer `size` tall sees it (water is not).
+pub fn inside_solid(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<bool> {
+    let mut out = Vec::new();
+    chunk::sample(area, &[at.map(|c| c as f32)], size, &mut out)?;
+    Ok(out[0].distance < 0.0 && out[0].material.is_solid())
+}
+
+/// How far from `from`, inside something, along `dir` (of length one), up to `far` metres, the
+/// first point is that lies `radius` clear of every surface, as a viewer `size` tall sees it; none
+/// within `far`. Where a camera goes whose eye is in stone (a rider's head through a low arch): back
+/// out of it, to see it from outside.
+pub fn way_out(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, far: f32, radius: f32) -> Result<Option<f32>> {
+    let mut t = 0.0f32;
+    let mut out = Vec::new();
+    for _ in 0..300 {
+        let p = [0, 1, 2].map(|a| (from[a] + (dir[a] * t) as f64) as f32);
+        chunk::sample(area, &[p], size, &mut out)?;
+        let d = out[0].distance;
+        if d >= radius {
+            return Ok(Some(t));
+        }
+        // A surface is at least |d| away: step to where it could first be `radius` clear.
+        t += (radius - d).max(0.002 * size);
+        if t > far {
+            break;
+        }
+    }
+    Ok(None)
+}
