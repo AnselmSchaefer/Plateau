@@ -484,6 +484,39 @@ fn a_tile_whose_brook_ends_at_its_edge_is_refused_in_world_mode() {
     assert!(refused.contains("[0, 0]") && refused.contains("does not meet the landscape"), "{refused}");
     // In workshop mode it opens, the broken join kept to be shown.
     let world = open(WorldMode::Workshop).expect("opened in workshop mode").0;
-    assert_eq!(world.broken_joins.iter().map(|(at, _)| *at).collect::<Vec<_>>(), vec![[0, 0]]);
+    assert_eq!(world.broken_joins.iter().map(|j| j.at).collect::<Vec<_>>(), vec![[0, 0]]);
+    // Posted where it breaks: on its east edge, where its brook runs off, and nowhere else.
+    let brook = &world.broken_joins[0];
+    assert!(brook.reads_landscape && brook.broken[0].why.contains("no river or sea"));
+    for p in brook.broken.iter().flat_map(|b| &b.places) {
+        assert!((p[0] - 64.0).abs() < 0.1 && (0.0..=64.0).contains(&p[2]), "posted at {p:?}");
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn a_tile_made_before_the_landscape_is_blended_and_where_its_joins_break_is_posted() {
+    use plateau_engine::edit::{SavedLandscape, SavedTile, WorldSave};
+    use plateau_engine::live::World;
+    use plateau_engine::modules::ModuleCheck;
+    use plateau_engine::WorldMode;
+    let land = small();
+    let path = std::env::temp_dir().join(format!("plateau-garden-{}.landscape", std::process::id()));
+    std::fs::write(&path, land.encode()).unwrap();
+    let mut save = WorldSave::new("The garden on a landscape", SEED, Vec::new());
+    save.tiles = vec![SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: SEED }];
+    save.landscape = Some(SavedLandscape { path: path.to_string_lossy().into_owned(), sha256: land.hash(), spec: land.spec, wild: "areas/modules/ground.wasm".into() });
+    save.mode = WorldMode::World;
+    // Opened in world mode: it is blended, not held to the landscape.
+    let world = World::open(save, None, &repo_root(), Limits::default(), ModuleCheck::Strict, PERSON).expect("opened").0;
+    // Its walls stand above the landscape's ground at its edges: posted there, on its edges.
+    let garden = world.broken_joins.iter().find(|j| j.at == [0, 0]).expect("the garden's joins judged");
+    assert!(!garden.reads_landscape);
+    let places: Vec<_> = garden.broken.iter().flat_map(|b| &b.places).collect();
+    assert!(!places.is_empty());
+    for p in places {
+        let on_edge = [p[0], 64.0 - p[0], p[2], 64.0 - p[2]].iter().any(|d| d.abs() < 0.1);
+        assert!(on_edge && (-0.1..=64.1).contains(&p[0]) && (-0.1..=64.1).contains(&p[2]), "posted at {p:?}");
+    }
     std::fs::remove_file(&path).ok();
 }

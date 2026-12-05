@@ -1512,10 +1512,30 @@ fn landed(land: &crate::landscape::Landscape, x: f32, z: f32) -> Landed {
 /// from its rivers, which cut it); each river of the landscape that crosses the edge met by water
 /// across its middle, within `JOIN_WATER_TOL` of its level; the sea where the landscape is under
 /// it; no other water (a brook or pond must end inside the tile, or follow a course of the
-/// landscape); and the ground's coat the landscape's cover.
+/// landscape); and the ground's coat the landscape's cover. The first of `joins_broken`.
 pub fn meets_the_landscape(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2]) -> Result<Verdict> {
+    Ok(match joins_broken(area, land, at)?.into_iter().next() {
+        Some(b) => Err(b.why),
+        None => Ok(()),
+    })
+}
+
+/// Where a tile's edge does not meet the landscape (`joins_broken`), and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrokenJoin {
+    pub why: String,
+    /// The places along the edge it breaks at, in the world's metres, each on the tile's surface
+    /// there: one, or for a cover not the landscape's, each spot of another cover.
+    pub places: Vec<[f32; 3]>,
+}
+
+/// Everywhere the tile at `at` does not meet `land` at its edges (`meets_the_landscape`'s law),
+/// edge by edge (north, east, south, west), each edge's spots in order along it and then its cover:
+/// none when it meets it.
+pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2]) -> Result<Vec<BrokenJoin>> {
     const STEPS: usize = 128;
     let (west, north) = (WIDTH * at[0] as f32, WIDTH * at[1] as f32);
+    let mut broken = Vec::new();
     for side in Side::ALL {
         let span = |p: [f32; 2]| {
             let h = land.height(p[0] + west, p[1] + north).max(land.sea);
@@ -1538,46 +1558,49 @@ pub fn meets_the_landscape(area: &mut dyn Region, land: &crate::landscape::Lands
         let (mut dry, mut misses) = (0usize, Vec::new());
         for (i, (s, (w, l))) in samples.iter().zip(&at_edge).enumerate() {
             let place = format!("at {axis} = {:.1} m of the {name} edge ({eq}; the world's ({:.1}, {:.1}))", s.s, w[0], w[1]);
+            let here = vec![[w[0], s.surface_y, w[1]]];
             let in_course = l.course.filter(|c| c.0 < c.1 + BORDER_EDGE_TOL);
             let in_cut = l.course.is_some_and(|c| c.0 < c.3);
-            match (s.water, in_course) {
-                (Some(water), Some((_, _, level, _))) if (water - level).abs() > JOIN_WATER_TOL => {
-                    return Ok(Err(format!(
-                        "{place}: the landscape's river crosses here with its water at y = {level:.2} m, but this tile's water is at y = {water:.2} m ({} off, at most {} allowed). Carry the course `land()` gives where it puts it, at its level (`Channel`).",
-                        length((water - level).abs()),
-                        length(JOIN_WATER_TOL)
-                    )));
-                }
-                (Some(water), None) if !l.sea => {
-                    return Ok(Err(format!(
-                        "{place}: this tile has water at y = {water:.2} m at its edge, where the landscape has no river or sea: the tile beside it will not. End a brook or pond inside the tile, or carry it along a course of the landscape."
-                    )));
-                }
-                (None, Some((across, hw, level, _))) if across < hw * 0.5 => {
-                    return Ok(Err(format!(
-                        "{place}: the landscape's river crosses here, {} wide with its water at y = {level:.2} m, but this tile has dry {} at y = {:.2} m. Carry each course `land()` gives where it puts it (`Channel`).",
-                        length(2.0 * hw),
-                        s.material.name(),
-                        s.surface_y
-                    )));
-                }
+            let why = match (s.water, in_course) {
+                (Some(water), Some((_, _, level, _))) if (water - level).abs() > JOIN_WATER_TOL => Some(format!(
+                    "{place}: the landscape's river crosses here with its water at y = {level:.2} m, but this tile's water is at y = {water:.2} m ({} off, at most {} allowed). Carry the course `land()` gives where it puts it, at its level (`Channel`).",
+                    length((water - level).abs()),
+                    length(JOIN_WATER_TOL)
+                )),
+                (Some(water), None) if !l.sea => Some(format!(
+                    "{place}: this tile has water at y = {water:.2} m at its edge, where the landscape has no river or sea: the tile beside it will not. End a brook or pond inside the tile, or carry it along a course of the landscape."
+                )),
+                (None, Some((across, hw, level, _))) if across < hw * 0.5 => Some(format!(
+                    "{place}: the landscape's river crosses here, {} wide with its water at y = {level:.2} m, but this tile has dry {} at y = {:.2} m. Carry each course `land()` gives where it puts it (`Channel`).",
+                    length(2.0 * hw),
+                    s.material.name(),
+                    s.surface_y
+                )),
                 (None, _) if l.sea && l.height < land.sea - 1.0 => {
-                    return Ok(Err(format!("{place}: the landscape is under the sea here (at y = {:.2} m), but this tile has dry {} at y = {:.2} m.", land.sea, s.material.name(), s.surface_y)));
+                    Some(format!("{place}: the landscape is under the sea here (at y = {:.2} m), but this tile has dry {} at y = {:.2} m.", land.sea, s.material.name(), s.surface_y))
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(why) = why {
+                broken.push(BrokenJoin { why, places: here });
+                continue;
             }
             if s.water.is_some() || in_cut || l.height < land.sea + 1.0 {
                 continue;
             }
             let off = (s.solid_y - l.height).abs();
             if off > JOIN_HEIGHT_TOL {
-                return Ok(Err(format!(
-                    "{place}: the landscape's ground is at y = {:.2} m, but this tile's is at y = {:.2} m ({} off, at most {} allowed). Stand the ground on `land().height` at every edge: add swell and roughness on it, small at the edges.",
-                    l.height,
-                    s.solid_y,
-                    length(off),
-                    length(JOIN_HEIGHT_TOL)
-                )));
+                broken.push(BrokenJoin {
+                    why: format!(
+                        "{place}: the landscape's ground is at y = {:.2} m, but this tile's is at y = {:.2} m ({} off, at most {} allowed). Stand the ground on `land().height` at every edge: add swell and roughness on it, small at the edges.",
+                        l.height,
+                        s.solid_y,
+                        length(off),
+                        length(JOIN_HEIGHT_TOL)
+                    ),
+                    places: here,
+                });
+                continue;
             }
             if near_any_water(i) {
                 continue;
@@ -1587,20 +1610,23 @@ pub fn meets_the_landscape(area: &mut dyn Region, land: &crate::landscape::Lands
             let r = (BORDER_EDGE_TOL / (WIDTH / STEPS as f32)).ceil() as usize;
             let covered = at_edge[i.saturating_sub(r)..(i + r + 1).min(at_edge.len())].iter().any(|(w, _)| land.cover(w[0], w[1]) == s.material);
             if !covered {
-                misses.push((s.s, cover, s.material));
+                misses.push((s.s, cover, s.material, here[0]));
             }
         }
         if misses.len() as f32 > JOIN_COVER_MISSES * dry as f32 + 2.0 {
-            let (at_s, want, got) = misses[misses.len() / 2];
-            return Ok(Err(format!(
-                "along the {name} edge ({eq}), {} of {dry} dry stations are not of the landscape's cover (at {axis} = {at_s:.1} m, the landscape covers it with {}, this tile with {}). Coat the ground as `land().cover` says.",
-                misses.len(),
-                want.name(),
-                got.name()
-            )));
+            let (at_s, want, got, _) = misses[misses.len() / 2];
+            broken.push(BrokenJoin {
+                why: format!(
+                    "along the {name} edge ({eq}), {} of {dry} dry stations are not of the landscape's cover (at {axis} = {at_s:.1} m, the landscape covers it with {}, this tile with {}). Coat the ground as `land().cover` says.",
+                    misses.len(),
+                    want.name(),
+                    got.name()
+                ),
+                places: misses.iter().map(|m| m.3).collect(),
+            });
         }
     }
-    Ok(Ok(()))
+    Ok(broken)
 }
 
 /// Every relation joins what is there: elements in the world (but the original a piece was cut from,

@@ -203,6 +203,16 @@ pub struct CachedBuoyancy {
     pub rider_kg: f32,
 }
 
+/// Where a tile does not meet the landscape (`World::broken_joins`).
+#[derive(Clone, Debug)]
+pub struct TileJoins {
+    pub at: [i32; 2],
+    /// Made on the landscape (it reads it), or before it, and blended.
+    pub reads_landscape: bool,
+    /// Each break, the first the law's verdict (`laws::meets_the_landscape`).
+    pub broken: Vec<crate::laws::BrokenJoin>,
+}
+
 /// The live world.
 pub struct World {
     /// The areas' modules, compiled: what chunk workers make their own instances of.
@@ -228,9 +238,11 @@ pub struct World {
     pub tiles: Vec<SavedTile>,
     /// The landscape it lies on, as its save names it (phase T).
     pub landscape: Option<crate::edit::SavedLandscape>,
-    /// The tiles made on the landscape that do not meet it (`laws::meets_the_landscape`), and why:
-    /// kept, and shown, in workshop mode; in world mode such a world is not opened.
-    pub broken_joins: Vec<([i32; 2], String)>,
+    /// The tiles that do not meet the landscape they lie on (`laws::joins_broken`), and where.
+    /// A tile made on it that breaks a join is kept, and shown, in workshop mode; in world mode such
+    /// a world is not opened. A tile made before the landscape (it does not read it, as the
+    /// garden) is blended with its neighbours, and where its joins break is shown in either mode.
+    pub broken_joins: Vec<TileJoins>,
     /// The loaded save's module hashes: kept for a module that cannot be read when saving again.
     pub modules: Vec<SavedModule>,
     /// The folder modules are named relative to (the repository).
@@ -333,9 +345,7 @@ impl World {
                 changed_modules.push(name);
             }
             let compiled = Arc::new(Compiled::new(&read.bytes, limits)?);
-            if crate::check::reads_landscape(&read.bytes) {
-                on_land.push((t.at, t.seed, compiled.clone()));
-            }
+            on_land.push((t.at, t.seed, compiled.clone(), crate::check::reads_landscape(&read.bytes)));
             specs.push(TileSpec { at: t.at, seed: t.seed, compiled });
         }
         for name in save.elements.iter().map(|e| e.module.clone()) {
@@ -345,18 +355,20 @@ impl World {
         }
         let atlas = Arc::new(land_of(&save, CompiledAtlas::new(specs)?, root, limits, check)?);
         // Each tile made on the landscape meets it at every edge (phase T): in world mode, or not
-        // opened; in workshop mode, opened and the broken joins kept to be shown.
+        // opened; in workshop mode, opened and the broken joins kept to be shown. A tile made
+        // before the landscape is judged too, and where it breaks shown, never refused.
         let mut broken_joins = Vec::new();
         if let Some(land) = atlas.land() {
-            for (at, seed, compiled) in on_land {
-                let mut area = compiled.instantiate_in(seed, &crate::atlas::tile_params(at), Some(Arc::new(land.landscape.window(at))))?;
-                if let Err(why) = crate::laws::meets_the_landscape(&mut area, &land.landscape, at)? {
-                    if save.mode == WorldMode::World {
-                        bail!("the tile at {at:?} does not meet the landscape: {why}");
-                    }
-                    tracing::warn!("the tile at {at:?} does not meet the landscape: {why}");
-                    broken_joins.push((at, why));
+            for (at, seed, compiled, reads_landscape) in on_land {
+                let window = reads_landscape.then(|| Arc::new(land.landscape.window(at)));
+                let mut area = compiled.instantiate_in(seed, &crate::atlas::tile_params(at), window)?;
+                let broken = crate::laws::joins_broken(&mut area, &land.landscape, at)?;
+                let Some(first) = broken.first() else { continue };
+                if reads_landscape && save.mode == WorldMode::World {
+                    bail!("the tile at {at:?} does not meet the landscape: {}", first.why);
                 }
+                tracing::warn!("the tile at {at:?} does not meet the landscape ({} breaks): {}", broken.len(), first.why);
+                broken_joins.push(TileJoins { at, reads_landscape, broken });
             }
         }
         let mut live = atlas.instantiate()?;
