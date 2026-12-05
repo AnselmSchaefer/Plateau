@@ -226,6 +226,11 @@ pub struct World {
     /// What each element was cut from, rests on, and is owned by.
     pub graph: Graph,
     pub tiles: Vec<SavedTile>,
+    /// The landscape it lies on, as its save names it (phase T).
+    pub landscape: Option<crate::edit::SavedLandscape>,
+    /// The tiles made on the landscape that do not meet it (`laws::meets_the_landscape`), and why:
+    /// kept, and shown, in workshop mode; in world mode such a world is not opened.
+    pub broken_joins: Vec<([i32; 2], String)>,
     /// The loaded save's module hashes: kept for a module that cannot be read when saving again.
     pub modules: Vec<SavedModule>,
     /// The folder modules are named relative to (the repository).
@@ -299,6 +304,14 @@ pub struct World {
     relations_shown: Option<u64>,
 }
 
+/// `atlas` on the landscape `save` lies on, if it lies on one (phase T): the landscape read and
+/// checked against its hash, its wilderness's module against the hash the save recorded.
+pub fn land_of(save: &WorldSave, atlas: CompiledAtlas, root: &Path, limits: Limits, check: ModuleCheck) -> Result<CompiledAtlas> {
+    let (Some(l), Some(landscape)) = (&save.landscape, save.read_landscape(root)?) else { return Ok(atlas) };
+    let wild = save.read_module(&relative_to_root(&l.wild, root), root, check)?;
+    Ok(atlas.with_land(crate::atlas::LandSpec { landscape: Arc::new(landscape), wild: Arc::new(Compiled::new(&wild.bytes, limits)?), seed: save.seed }))
+}
+
 impl World {
     /// Opens `save` (or a bare area) at `root`, for a viewer `viewer_size` tall: its tiles compiled
     /// from the modules it names, every module checked against the hashes it recorded (`check`), its
@@ -311,6 +324,7 @@ impl World {
             bail!("the save does not say which module its area is: name it");
         }
         let mut specs = Vec::with_capacity(tiles.len());
+        let mut on_land = Vec::new();
         let mut changed_modules = Vec::new();
         for t in &tiles {
             let name = relative_to_root(&t.module, root);
@@ -318,19 +332,44 @@ impl World {
             if read.changed {
                 changed_modules.push(name);
             }
-            specs.push(TileSpec { at: t.at, seed: t.seed, compiled: Arc::new(Compiled::new(&read.bytes, limits)?) });
+            let compiled = Arc::new(Compiled::new(&read.bytes, limits)?);
+            if crate::check::reads_landscape(&read.bytes) {
+                on_land.push((t.at, t.seed, compiled.clone()));
+            }
+            specs.push(TileSpec { at: t.at, seed: t.seed, compiled });
         }
         for name in save.elements.iter().map(|e| e.module.clone()) {
             if save.read_module(&name, root, check)?.changed && !changed_modules.contains(&name) {
                 changed_modules.push(name);
             }
         }
-        let atlas = Arc::new(CompiledAtlas::new(specs)?);
+        let atlas = Arc::new(land_of(&save, CompiledAtlas::new(specs)?, root, limits, check)?);
+        // Each tile made on the landscape meets it at every edge (phase T): in world mode, or not
+        // opened; in workshop mode, opened and the broken joins kept to be shown.
+        let mut broken_joins = Vec::new();
+        if let Some(land) = atlas.land() {
+            for (at, seed, compiled) in on_land {
+                let mut area = compiled.instantiate_in(seed, &crate::atlas::tile_params(at), Some(Arc::new(land.landscape.window(at))))?;
+                if let Err(why) = crate::laws::meets_the_landscape(&mut area, &land.landscape, at)? {
+                    if save.mode == WorldMode::World {
+                        bail!("the tile at {at:?} does not meet the landscape: {why}");
+                    }
+                    tracing::warn!("the tile at {at:?} does not meet the landscape: {why}");
+                    broken_joins.push((at, why));
+                }
+            }
+        }
         let mut live = atlas.instantiate()?;
         let mut scene = SceneWorld::default();
         scene.defer_solid_moves = true;
         let area_scenes = live.load_scenes_into(&mut scene)?;
-        let scatters = Arc::new(crate::scatter::Scatters::of_tiles(live.tile_scatters()?, save.seed));
+        let mut scatters = crate::scatter::Scatters::of_tiles(live.tile_scatters()?, save.seed);
+        if let Some(land) = atlas.land() {
+            let (lo, hi) = land.landscape.extent();
+            let wild = crate::Region::scatter(&mut land.wild.instantiate_in(land.seed, &crate::atlas::tile_params([0, 0]), Some(Arc::new(land.landscape.window([0, 0]))))?)?;
+            scatters = scatters.with_wild(wild, &atlas.tile_coords(), [lo, lo], [hi, hi], save.seed);
+        }
+        let scatters = Arc::new(scatters);
         let mut catalog = ElementCatalog::new(root, limits);
         catalog.expect_hashes(&save.modules, check);
         let mut char_catalog = CharacterCatalog::new(root.to_path_buf(), limits);
@@ -364,6 +403,8 @@ impl World {
             inventories: save.inventories.clone(),
             graph,
             tiles,
+            landscape: save.landscape.clone(),
+            broken_joins,
             modules: save.modules.clone(),
             root: root.to_path_buf(),
             module_check: check,
@@ -429,6 +470,7 @@ impl World {
         let mut save = WorldSave::with_elements(self.area_name.clone(), self.seed, self.edits.edits().to_vec(), self.placed.clone());
         save.mode = self.mode;
         save.tiles = self.tiles.clone();
+        save.landscape = self.landscape.clone();
         save.modules = self.modules.clone();
         save.rules = self.rules.clone();
         save.water = self.water.bodies().to_vec();

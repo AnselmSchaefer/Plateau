@@ -123,6 +123,7 @@ impl WorldSave {
             .map(|t| t.module.clone())
             .chain(self.elements.iter().map(|e| e.module.clone()))
             .chain(self.characters.iter().map(|c| c.module.clone()))
+            .chain(self.landscape.iter().map(|l| l.wild.clone()))
             .collect();
         names.sort();
         names.dedup();
@@ -149,6 +150,10 @@ impl WorldSave {
         }
         for c in &mut self.characters {
             c.module = relative_to_root(&c.module, root);
+        }
+        if let Some(l) = &mut self.landscape {
+            l.path = relative_to_root(&l.path, root);
+            l.wild = relative_to_root(&l.wild, root);
         }
         for r in &mut self.relations {
             if let crate::graph::Node::Character(m) = &mut r.to {
@@ -186,6 +191,27 @@ impl WorldSave {
     pub fn save_sealed(&mut self, path: &Path, root: &Path) -> Result<()> {
         self.seal(root)?;
         self.save(path)
+    }
+
+    /// The landscape the save lies on (phase T), read as it names it (or under `root`) and refused
+    /// unless its bytes are those it recorded. If its file is not there, it is made again from its
+    /// seed and reach, refused unless it comes out the same, and written where it was named.
+    pub fn read_landscape(&self, root: &Path) -> Result<Option<crate::landscape::Landscape>> {
+        let Some(l) = &self.landscape else { return Ok(None) };
+        if let Ok(path) = locate(&l.path, root) {
+            return crate::landscape::Landscape::read(&path, &l.sha256).map(Some);
+        }
+        let made = crate::landscape::Landscape::make(l.spec);
+        let found = made.hash();
+        if found != l.sha256 {
+            bail!("the landscape {} is not there, and made again from seed {} reach {} it is not the same (its hash is {found}, not {})", l.path, l.spec.seed, l.spec.reach, l.sha256);
+        }
+        let path = if Path::new(&l.path).is_absolute() { std::path::PathBuf::from(&l.path) } else { root.join(&l.path) };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
+        std::fs::write(&path, made.encode()).ok();
+        Ok(Some(made))
     }
 
     /// Reads `module` as the save names it (as named, or under `root`), and checks its bytes against

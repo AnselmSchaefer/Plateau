@@ -35,6 +35,7 @@ pub mod character;
 #[allow(clippy::all, dead_code, unused_imports, unused_unsafe)]
 #[rustfmt::skip]
 pub mod character_bindings;
+pub mod land;
 pub mod mesh;
 #[doc(hidden)]
 pub mod rt;
@@ -42,9 +43,10 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Affordances, Answer, Borders, Cardinality, Command, Control, Description, Edge, ElementBounds, Inputs, Instance, Light, Material, MeshData, OnCut, Part, PartInput,
-    PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex,
+    Affordances, Answer, Borders, Cardinality, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Inputs, Instance, Light, Material,
+    MeshData, OnCut, Part, PartInput, PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex,
 };
+pub use land::{Channel, Land, RiversAt, land};
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
 /// How wide an area is, along x and along z, in metres.
@@ -473,7 +475,7 @@ pub fn params() -> Vec<f32> {
     }
 }
 
-/// Where this area's tile lies on the world's grid (`plateau:region@0.8.0`, WORLD_PLAN.md phase S):
+/// Where this area's tile lies on the world's grid (`plateau:region@0.8.0` on, WORLD_PLAN.md phase S):
 /// `[gx, gz]`, its corner at x = 64 gx, z = 64 gz of the world; `[0, 0]` for an area by itself.
 /// Ground made from where it is in the world (`x + 64 gx`, `z + 64 gz`) meets its neighbour's at
 /// every edge without either being told the other's. Ask once, in `new`.
@@ -488,7 +490,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.8.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.9.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {
@@ -667,6 +669,16 @@ pub mod native {
 
     thread_local!(pub(crate) static PARAMS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) });
     thread_local!(pub(crate) static RELATIONS: std::cell::RefCell<Vec<crate::Relation>> = const { std::cell::RefCell::new(Vec::new()) });
+    thread_local!(pub(crate) static LAND: std::cell::RefCell<Option<crate::bindings::plateau::region::types::Land>> = const { std::cell::RefCell::new(None) });
+
+    /// Runs `f` (making an area natively, as `played`) with `land` as what `land()` answers, as the
+    /// engine gives an area in a landscape its part of it.
+    pub fn with_land<R>(land: Option<crate::bindings::plateau::region::types::Land>, f: impl FnOnce() -> R) -> R {
+        let old = LAND.with(|l| std::mem::replace(&mut *l.borrow_mut(), land));
+        let out = f();
+        LAND.with(|l| *l.borrow_mut() = old);
+        out
+    }
 
     /// Runs `f` with `relations` as what `relations()` answers, as the engine gives an element
     /// those it is in.

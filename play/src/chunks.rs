@@ -105,6 +105,15 @@ pub struct Chunks {
     frame: u64,
     pub materials: Materials,
     pub counts: Counts,
+    /// Whether the world lies on a landscape, drawn far off past the chunks (`far`).
+    pub far: bool,
+}
+
+impl Chunks {
+    /// The space the chunks last wanted fill (`rings::Rings::reach`).
+    pub fn reach(&self) -> Option<([f64; 3], [f64; 3])> {
+        self.rings.reach()
+    }
 }
 
 impl Chunks {
@@ -119,7 +128,15 @@ impl Chunks {
             let (queue, tell, atlas, scatters) = (queue.clone(), tell.clone(), atlas.clone(), scatters.clone());
             std::thread::Builder::new().name(format!("chunks {k}")).spawn(move || work(&queue, &tell, &atlas, &scatters)).expect("a thread to make chunks");
         }
-        let tiles = atlas.tile_coords();
+        // On a landscape every tile of it is drawn: those made, and the wilderness (phase T).
+        let far = atlas.land().is_some();
+        let mut tiles = atlas.tile_coords();
+        if let Some(land) = atlas.land() {
+            let r = land.landscape.spec.reach;
+            tiles.extend((-r..r).flat_map(|gz| (-r..r).map(move |gx| [gx, gz])));
+        }
+        tiles.sort();
+        tiles.dedup();
         Chunks {
             queue,
             done: Mutex::new(done),
@@ -138,6 +155,7 @@ impl Chunks {
             frame: 0,
             materials,
             counts: Counts::default(),
+            far,
         }
     }
 

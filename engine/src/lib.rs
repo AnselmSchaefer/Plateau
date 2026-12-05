@@ -28,6 +28,7 @@ pub mod gait;
 pub mod pose;
 pub mod look;
 pub mod graph;
+pub mod landscape;
 pub mod laws;
 pub mod live;
 pub mod math;

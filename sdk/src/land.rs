@@ -1,0 +1,430 @@
+//! The landscape an area lies in (`plateau:region@0.9.0`, WORLD_PLAN.md phase T): relief at large
+//! scale and the courses of rivers, made once for the whole world and given to each tile as data
+//! (`land()`), so that tiles side by side meet because both are built on the same landscape, not
+//! because either was told the other's borders.
+//!
+//! - **Heights**: `Land::height` reads a smooth surface (a uniform cubic B-spline) through the
+//!   control points the tile is given; its tile adds detail on it. `Land::steepest` bounds how
+//!   steep it is anywhere, so a distance made from it can be kept never too long.
+//! - **Cover**: `Land::cover` is the ground's coat from the landscape alone (sand by the sea, stone
+//!   where it is steep or high, moss below that, grass), so both sides of an edge are of the same
+//!   stuff.
+//! - **Courses**: each river the landscape draws near the tile, as a `Channel`: carved into the
+//!   ground (`Channel::at`'s `open`), water standing in it at one level along its whole length, sand
+//!   at its edges. `Land::rivers_at` asks them all.
+//!
+//! The same arithmetic is the engine's (`plateau_engine::landscape`), so the engine draws the
+//! landscape far off as the tiles do near.
+
+use crate::{Material, Point, abs, clamp, max, min, mix, point, smooth_union};
+
+/// How far a river's banks run out for each metre they rise.
+pub const BANK_SLOPE: f32 = 2.0;
+/// The sand at a river's edge: how far it stands proud of the carved bank, how deep it goes into
+/// the ground (deep enough that its far side never comes near a surface, where its edge with its
+/// top would be sharp), and how high above the water it reaches.
+const SAND_PROUD: f32 = 0.03;
+const SAND_DEEP: f32 = 1.5;
+const SAND_HIGH: f32 = 0.12;
+/// How far out from its water's edge a river's sand may reach, across.
+const SAND_WIDE: f32 = 2.0;
+/// How round the joins of a channel, its banks and its stretches are.
+const JOIN_ROUND: f32 = 0.3;
+/// How round the sand's edges are.
+const SAND_ROUND: f32 = 0.06;
+/// How far over a channel is carved smoothly into what it is cut from.
+pub const CHANNEL_BLEND: f32 = 0.6;
+
+/// How high above the sea the shore is sand.
+const BEACH: f32 = 1.2;
+/// How steep (rise a metre across) the ground is bare stone, and from how high it is moss, then stone.
+const ROCK_SLOPE: f32 = 0.9;
+const MOSS_ABOVE: f32 = 260.0;
+const STONE_ABOVE: f32 = 380.0;
+
+/// The landscape where an area lies, read from what the engine gives it.
+#[derive(Clone, Debug)]
+pub struct Land {
+    /// Where its first control point is, in the area's metres, and how far apart they are.
+    pub west: f32,
+    pub north: f32,
+    pub spacing: f32,
+    /// How many control points along each side.
+    pub across: usize,
+    heights: Vec<f32>,
+    /// The sea's level.
+    pub sea: f32,
+    /// The rivers near the area's square.
+    pub rivers: Vec<Channel>,
+    steepest: f32,
+}
+
+/// The landscape the area lies in (`plateau:region@0.9.0`), or `None` for an area by itself, or an
+/// element. Ask once, in `new`.
+pub fn land() -> Option<Land> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::bindings::plateau::region::host::landscape().map(Land::from_raw)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::native::LAND.with(|l| l.borrow().clone()).map(Land::from_raw)
+    }
+}
+
+impl Land {
+    /// Read from what the engine gave: a grid too small, or heights too few, is taken as flat at
+    /// nought.
+    pub fn from_raw(raw: crate::bindings::plateau::region::types::Land) -> Land {
+        let across = (raw.across as usize).max(4);
+        let mut heights = raw.heights;
+        heights.resize(across * across, 0.0);
+        for h in heights.iter_mut() {
+            if !h.is_finite() {
+                *h = 0.0;
+            }
+        }
+        let spacing = if raw.spacing.is_finite() && raw.spacing > 0.01 { raw.spacing } else { 8.0 };
+        let rivers = raw
+            .courses
+            .iter()
+            .filter(|c| c.kind == crate::CourseKind::River && c.points.len() >= 2)
+            .map(|c| {
+                let points = c.points.iter().map(|q| point(q.x, q.level, q.z)).collect();
+                Channel::with_slopes(c.width, c.depth, c.bank, points, c.level_slope, c.steepest)
+            })
+            .collect();
+        let mut land = Land { west: raw.west, north: raw.north, spacing, across, heights, sea: raw.sea, rivers, steepest: 0.0 };
+        land.steepest = land.find_steepest();
+        land
+    }
+
+    fn at(&self, i: usize, j: usize) -> f32 {
+        self.heights[j * self.across + i]
+    }
+
+    /// The cell `(x, z)` is in and how far across it, each held to where the grid reaches.
+    fn cell(&self, x: f32, z: f32) -> (usize, f32, usize, f32) {
+        let last = self.across - 3;
+        let along = |v: f32, first: f32| -> (usize, f32) {
+            let u = (v - first) / self.spacing;
+            let f = u.floor();
+            if f < 1.0 {
+                (1, 0.0)
+            } else if f > last as f32 - 1.0 {
+                (last, if f > last as f32 { 1.0 } else { u - f })
+            } else {
+                (f as usize, u - f)
+            }
+        };
+        let (i, tx) = along(x, self.west);
+        let (j, tz) = along(z, self.north);
+        (i, tx, j, tz)
+    }
+
+    /// The ground's large shape at `(x, z)` of the area: its height, from the smooth surface the
+    /// control points make (the same in every tile, and in the engine).
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let (i, tx, j, tz) = self.cell(x, z);
+        let wx = spline_weights(tx);
+        let wz = spline_weights(tz);
+        let mut h = 0.0;
+        for (b, &w) in wz.iter().enumerate() {
+            let row = j + b - 1;
+            let line = wx[0] * self.at(i - 1, row) + wx[1] * self.at(i, row) + wx[2] * self.at(i + 1, row) + wx[3] * self.at(i + 2, row);
+            h += w * line;
+        }
+        h
+    }
+
+    /// How the ground's large shape rises at `(x, z)`: along x, along z (metres a metre).
+    pub fn gradient(&self, x: f32, z: f32) -> (f32, f32) {
+        let (i, tx, j, tz) = self.cell(x, z);
+        let (wx, dx) = (spline_weights(tx), spline_slopes(tx));
+        let (wz, dz) = (spline_weights(tz), spline_slopes(tz));
+        let (mut gx, mut gz) = (0.0, 0.0);
+        for b in 0..4 {
+            let row = j + b - 1;
+            let c = [self.at(i - 1, row), self.at(i, row), self.at(i + 1, row), self.at(i + 2, row)];
+            gx += wz[b] * (dx[0] * c[0] + dx[1] * c[1] + dx[2] * c[2] + dx[3] * c[3]);
+            gz += dz[b] * (wx[0] * c[0] + wx[1] * c[1] + wx[2] * c[2] + wx[3] * c[3]);
+        }
+        (gx / self.spacing, gz / self.spacing)
+    }
+
+    /// How steep the ground's large shape is at `(x, z)`: its rise a metre, the steepest way.
+    pub fn slope(&self, x: f32, z: f32) -> f32 {
+        let (gx, gz) = self.gradient(x, z);
+        (gx * gx + gz * gz).sqrt()
+    }
+
+    /// The steepest it is anywhere it reaches: a distance `(y - height) / sqrt(1 + steepest²)` is
+    /// never too long. (A B-spline's slope is a blend of its control points' differences.)
+    pub fn steepest(&self) -> f32 {
+        self.steepest
+    }
+
+    fn find_steepest(&self) -> f32 {
+        let (mut sx, mut sz): (f32, f32) = (0.0, 0.0);
+        for j in 0..self.across {
+            for i in 0..self.across {
+                if i + 1 < self.across {
+                    sx = max(sx, abs(self.at(i + 1, j) - self.at(i, j)));
+                }
+                if j + 1 < self.across {
+                    sz = max(sz, abs(self.at(i, j + 1) - self.at(i, j)));
+                }
+            }
+        }
+        let (sx, sz) = (sx / self.spacing, sz / self.spacing);
+        (sx * sx + sz * sz).sqrt()
+    }
+
+    /// What the ground is coated with at `(x, z)`, from the landscape alone: sand on the sea's
+    /// shore, bare stone where it is steep, and high up moss, then stone; else grass.
+    pub fn cover(&self, x: f32, z: f32) -> Material {
+        let above = self.height(x, z) - self.sea;
+        let slope = self.slope(x, z);
+        if above < BEACH {
+            Material::Sand
+        } else if slope > ROCK_SLOPE || above > STONE_ABOVE {
+            Material::Stone
+        } else if above > MOSS_ABOVE {
+            Material::Moss
+        } else {
+            Material::Grass
+        }
+    }
+
+    /// The rivers at `p`: how far it is from the space their channels open (carve it out of the
+    /// ground), from their water, and from their sand, the nearest of each. Far from every river,
+    /// each is a distance no longer than the true one.
+    pub fn rivers_at(&self, p: Point) -> RiversAt {
+        let mut at = RiversAt { open: f32::MAX, water: f32::MAX, sand: f32::MAX };
+        for r in &self.rivers {
+            let (open, water, sand) = r.at(p);
+            at.open = min(at.open, open);
+            at.water = min(at.water, water);
+            at.sand = min(at.sand, sand);
+        }
+        at
+    }
+}
+
+/// What the rivers are at a point (`Land::rivers_at`).
+#[derive(Clone, Copy, Debug)]
+pub struct RiversAt {
+    /// How far from the space their channels open (negative inside): cut it from the ground.
+    pub open: f32,
+    /// How far from their water, and from their sand.
+    pub water: f32,
+    pub sand: f32,
+}
+
+/// The cubic B-spline's weights for the four control points about a place `t` of the way across
+/// its cell (they sum to one, each at least nought).
+pub fn spline_weights(t: f32) -> [f32; 4] {
+    let s = 1.0 - t;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [s * s * s / 6.0, (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0, (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0, t3 / 6.0]
+}
+
+/// How fast each weight changes as `t` does.
+pub fn spline_slopes(t: f32) -> [f32; 4] {
+    let s = 1.0 - t;
+    let t2 = t * t;
+    [-0.5 * s * s, 1.5 * t2 - 2.0 * t, -1.5 * t2 + t + 0.5, 0.5 * t2]
+}
+
+/// A channel carved along a course, water in it at one level along its whole length, sand at its
+/// edges: a river, the landscape's (`Land::rivers`) or an element's (`elements/river`). Its points
+/// are in order downstream, each at the water's surface there (`y`), no higher than the one before.
+///
+/// The water's level is each stretch's, raised by `level_slope` for each metre it is farther than
+/// the nearest stretch, the lowest of them: continuous along the course (each stretch's own level
+/// held beyond its end would dip the water in a ring about each joint), and no steeper than
+/// `water_k` allows. Its banks are cut back at one in `BANK_SLOPE` up to `bank` above the water.
+#[derive(Clone, Debug)]
+pub struct Channel {
+    pub half_width: f32,
+    pub depth: f32,
+    pub bank: f32,
+    pub course: Vec<Point>,
+    /// What each kind of distance is divided by to stay never too long where the level falls along
+    /// the course (its steepest stretch's fall a metre: the bowl by one and it, the banks and the
+    /// level as their gradients grow).
+    bowl_k: f32,
+    cone_k: f32,
+    level_k: f32,
+    level_slope: f32,
+    water_k: f32,
+    /// Where anything of it is (its banks at their highest, its sand at its deepest), and outside
+    /// it how far away it is at least.
+    lo: Point,
+    hi: Point,
+}
+
+impl Channel {
+    /// A channel `width` wide and `depth` deep along `course`, its banks cut back up to `bank`, its
+    /// level's slope found from its own points: how steeply it falls between any two of them
+    /// across the ground.
+    pub fn along(width: f32, depth: f32, bank: f32, course: Vec<Point>) -> Channel {
+        let steepest = steepest_stretch(&course);
+        let level_slope = level_slope(&course, steepest);
+        Channel::with_slopes(width, depth, bank, course, level_slope, steepest)
+    }
+
+    /// As `along`, its `level_slope` and `steepest` given: those of the whole course, when it is
+    /// given only the stretches near (`Land::rivers`), so every tile it crosses has one level.
+    pub fn with_slopes(width: f32, depth: f32, bank: f32, course: Vec<Point>, level_slope: f32, steepest: f32) -> Channel {
+        let half_width = clamp(width, 0.3, 64.0) * 0.5;
+        let depth = clamp(depth, 0.15, 8.0);
+        let bank = clamp(bank, 1.0, 24.0);
+        let steep = clamp(steepest, 0.0, 4.0);
+        let level_slope = clamp(level_slope, 0.0, 16.0);
+        let k = BANK_SLOPE;
+        let out = half_width + BANK_SLOPE * bank + SAND_WIDE + 1.0;
+        let (mut lo, mut hi) = (course[0], course[0]);
+        for &c in &course {
+            lo = lo.min(c);
+            hi = hi.max(c);
+        }
+        Channel {
+            half_width,
+            depth,
+            bank,
+            bowl_k: 1.0 + steep,
+            cone_k: ((1.0 + k * steep) * (1.0 + k * steep) + k * k).sqrt(),
+            level_k: (1.0 + steep * steep).sqrt(),
+            water_k: {
+                let g = steep + 2.0 * level_slope;
+                (1.0 + g * g).sqrt()
+            },
+            level_slope,
+            lo: point(lo.x - out, lo.y - depth - SAND_DEEP - 1.0, lo.z - out),
+            hi: point(hi.x + out, hi.y + bank + 1.0, hi.z + out),
+            course,
+        }
+    }
+
+    /// The box everything of it is within.
+    pub fn bounds(&self) -> (Point, Point) {
+        (self.lo, self.hi)
+    }
+
+    /// At `p`: how far from the space it opens (negative inside), from its water, and from its
+    /// sand. Outside its bounds, how far from them, for each: never longer than the true distances
+    /// (and cheaper: a tile asks every river near it about every point).
+    pub fn at(&self, p: Point) -> (f32, f32, f32) {
+        let outside = point(max(max(self.lo.x - p.x, p.x - self.hi.x), 0.0), max(max(self.lo.y - p.y, p.y - self.hi.y), 0.0), max(max(self.lo.z - p.z, p.z - self.hi.z), 0.0)).length();
+        // Nothing of it is within a metre of its bounds: half of that is added, so the bound never
+        // comes to nought where nothing is (a ray would stop there).
+        if outside > 0.0 {
+            let far = outside + 0.5;
+            return (far, far, far);
+        }
+        self.exact(p)
+    }
+
+    /// As `at`, everywhere as near as it can be found, its bounds not taken as a shortcut.
+    pub fn exact(&self, p: Point) -> (f32, f32, f32) {
+        let (o, water, sand_top) = self.nearest(p);
+        // Its edges rounded: a sharp edge's distance, the larger of its faces', reads short beside
+        // it and stops rays where nothing is.
+        let sand = smooth_max(smooth_max(-(o + SAND_PROUD), o - SAND_DEEP, SAND_ROUND), sand_top, SAND_ROUND);
+        (o, water, sand)
+    }
+
+    /// What it opens at `p`, its water there, and how far it is above where its sand may reach.
+    pub fn nearest(&self, p: Point) -> (f32, f32, f32) {
+        let (mut open, mut channel, mut lid) = (f32::MAX, f32::MAX, f32::MAX);
+        let mut nearest_across = f32::MAX;
+        let mut level = f32::MAX;
+        // Each stretch's distance across from `p` and its level there, for the water's level.
+        let mut near: [(f32, f32); 64] = [(0.0, 0.0); 64];
+        let stretches = (self.course.len() - 1).min(64);
+        for (i, w) in self.course.windows(2).take(stretches).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            let ab = point(b.x - a.x, 0.0, b.z - a.z);
+            let ap = point(p.x - a.x, 0.0, p.z - a.z);
+            let len2 = ab.dot(ab);
+            let t = if len2 > 1e-8 { clamp(ap.dot(ab) / len2, 0.0, 1.0) } else { 0.0 };
+            let across = (ap - ab * t).flat_length();
+            let l = mix(a.y, b.y, t);
+            let up = p.y - l;
+            near[i] = (across, l);
+            nearest_across = min(nearest_across, across);
+            let bowl = rounded_trough(across - self.half_width, up, self.depth, 0.8 * min(self.depth, self.half_width)) / self.bowl_k;
+            let cone = (across - self.half_width - BANK_SLOPE * up) / self.cone_k;
+            // Cut off halfway down the channel, not at the water: the crease where it is cut is then
+            // deep inside what it opens, where no surface is to stop rays short.
+            let above = max(max(cone, -(up + 0.5 * self.depth) / self.level_k), (up - (self.bank - CHANNEL_BLEND)) / self.level_k);
+            // Joined rounded, the channel to its banks and each stretch to the next: a sharp crease
+            // reads short beside it, as a sharp edge does.
+            open = smooth_union(open, smooth_union(bowl, above, JOIN_ROUND), JOIN_ROUND);
+            channel = smooth_union(channel, bowl, JOIN_ROUND);
+            // Below the level of some stretch it is beside: how far the water is in the air over it
+            // (the channel is open upwards; without it, above the river read short, and rays crept
+            // over it).
+            lid = min(lid, max(up / self.level_k, across - (self.half_width + 1.0)));
+        }
+        for &(across, l) in &near[..stretches] {
+            level = min(level, l + self.level_slope * (across - nearest_across));
+        }
+        // Sand up to a little above the water, near it: its top falls with the water's level, so
+        // without a step where stretches meet.
+        let sand_top = max((p.y - level - SAND_HIGH) / self.water_k, nearest_across - (self.half_width + SAND_WIDE));
+        (open, max(max(channel, (p.y - level) / self.water_k), lid), sand_top)
+    }
+}
+
+/// The steepest a course's stretch falls, a metre across the ground.
+pub fn steepest_stretch(course: &[Point]) -> f32 {
+    let mut steep: f32 = 0.0;
+    for w in course.windows(2) {
+        let run = (w[1] - w[0]).flat_length();
+        if run > 1e-4 {
+            steep = max(steep, (w[0].y - w[1].y) / run);
+        }
+    }
+    steep
+}
+
+/// How much higher a channel's water is taken from a stretch for each metre it is farther than the
+/// nearest: one and a half times how steeply the course falls between any two of its points across
+/// the ground (four to a stretch), and at least three times its steepest stretch.
+pub fn level_slope(course: &[Point], steepest: f32) -> f32 {
+    let mut along = Vec::with_capacity(course.len() * 4);
+    for w in course.windows(2) {
+        for k in 0..4 {
+            let t = k as f32 / 4.0;
+            along.push(w[0] + (w[1] - w[0]) * t);
+        }
+    }
+    along.push(course[course.len() - 1]);
+    let mut fall = 2.0 * steepest;
+    for (i, a) in along.iter().enumerate() {
+        for b in &along[i + 1..] {
+            let run = (*b - *a).flat_length();
+            if run > 0.25 {
+                fall = max(fall, abs(a.y - b.y) / run);
+            }
+        }
+    }
+    1.5 * fall
+}
+
+/// How far a point is from what lies within a channel's banks and above its bed `depth` below the
+/// water, its bed's edges rounded by `round`: `out` how far the point is outside the banks, across,
+/// `up` how far above the water. Exact where `out` is.
+fn rounded_trough(out: f32, up: f32, depth: f32, round: f32) -> f32 {
+    let a = out + round;
+    let b = -up - depth + round;
+    point(max(a, 0.0), max(b, 0.0), 0.0).length() + min(max(a, b), 0.0) - round
+}
+
+/// The larger of two distances, their meeting rounded within `k`: never too long where they are not.
+pub fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    -smooth_union(-a, -b, k)
+}

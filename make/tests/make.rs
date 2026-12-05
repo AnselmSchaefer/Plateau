@@ -13,7 +13,7 @@ use plateau_engine::site::{SiteContext, SiteProbe};
 use plateau_engine::{Material, SIZES, body};
 use plateau_make::{
     Builder, FitLaw, Made, Neighbor, Reply, SEED, Settings, Site, Writer, character_guide, element_guide_at, judge_character, judge_element,
-    judge_element_at, load_neighbors, make, make_character, make_element, make_element_at, make_with_neighbors, source_of,
+    judge_element_at, load_land, load_neighbors, make, make_character, make_element, make_element_at, make_on, make_with_neighbors, source_of, OnLand,
 };
 
 /// The area, with a stone block holding a room for the tiny behind a slot `SLOT` metres half-wide
@@ -415,6 +415,32 @@ fn with_a_neighbour_claude_gets_its_border_and_is_held_to_borders_match() {
     let reloaded = load_neighbors(&dir).unwrap();
     assert_eq!(reloaded.len(), 1);
     assert_eq!(reloaded[0].side, Side::West);
+}
+
+#[test]
+fn an_area_made_as_a_tile_of_a_landscape_is_told_it_and_held_to_meet_it() {
+    use plateau_engine::landscape::{Landscape, Spec};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = root.join("target/plateau-make-tests/on-land");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = root.join("target/plateau-make-tests/small.landscape");
+    std::fs::write(&path, Landscape::make(Spec { seed: 7, reach: 16 }).encode()).unwrap();
+    let on = OnLand::load(&path, [0, 0]).unwrap();
+    // Round 1: a brook that runs off the tile's east edge, where the landscape has no river. Round
+    // 2: the landscape's own ground, which meets it.
+    let answer = |area: &str| format!("Here it is.\n\n```rust\n{}```\n", std::fs::read_to_string(root.join("areas").join(area).join("area.rs")).unwrap());
+    let mut writer = StandIn { answers: vec![answer("brook-off-the-edge"), answer("ground"), answer("ground")].into(), asked: Vec::new() };
+    let made = make_on(&mut writer, builder(), "open ground", None, &[], Some(&on), &dir, QUICK, &mut |_| {}).unwrap();
+    let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
+    assert_eq!(came, [("write", "breaks: meets the landscape"), ("laws", "keeps every law"), ("look", "keeps every law")]);
+    // Told where it lies and what it must keep, with the landscape over its square.
+    let first = &writer.asked[0].0;
+    assert!(first.contains("the tile at (0, 0) of a landscape") && first.contains("land.rivers_at") && first.contains("x=64"), "{first}");
+    // Sent back with where its brook leaves the tile.
+    assert!(writer.asked[1].0.contains("**meets the landscape**") && writer.asked[1].0.contains("no river or sea"), "{}", writer.asked[1].0);
+    // And `plateau check` judges it as the same tile.
+    assert_eq!(load_land(&dir).unwrap().map(|l| l.at), Some([0, 0]));
 }
 
 #[test]

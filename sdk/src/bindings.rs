@@ -3651,6 +3651,130 @@ pub mod plateau {
                         .finish()
                 }
             }
+            /// What kind of line a course across the landscape is. Since 0.9.0.
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum CourseKind {
+                /// Water in a channel: carved into the ground, water standing in it at its level, sand at
+                /// its edges.
+                River,
+            }
+            impl ::core::fmt::Debug for CourseKind {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        CourseKind::River => f.debug_tuple("CourseKind::River").finish(),
+                    }
+                }
+            }
+            impl CourseKind {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> CourseKind {
+                    if !cfg!(debug_assertions) {
+                        return unsafe { ::core::mem::transmute(val) };
+                    }
+                    match val {
+                        0 => CourseKind::River,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// One point of a course, in the area's metres: where it runs, and the level of its water
+            /// there (a river's surface). Since 0.9.0.
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct CoursePoint {
+                pub x: f32,
+                pub z: f32,
+                pub level: f32,
+            }
+            impl ::core::fmt::Debug for CoursePoint {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("CoursePoint")
+                        .field("x", &self.x)
+                        .field("z", &self.z)
+                        .field("level", &self.level)
+                        .finish()
+                }
+            }
+            /// A line the landscape draws across many tiles (WORLD_PLAN.md, phase T): a river. A tile is
+            /// given the stretches of it near its square, and must carry it where the landscape puts it, at
+            /// its width, depth and level, so the tile beside it meets it without a step. Since 0.9.0.
+            #[derive(Clone)]
+            pub struct Course {
+                pub kind: CourseKind,
+                /// How wide its water is, how deep below its level its bed lies, and how high above its
+                /// level its banks are cut back (at one in two) to meet the ground about it, in metres.
+                pub width: f32,
+                pub depth: f32,
+                pub bank: f32,
+                /// How much higher its water is taken from a stretch for each metre it is farther than the
+                /// nearest stretch (one level along the whole course, the same in every tile it crosses),
+                /// and the steepest a stretch of it falls, a metre along: both the whole course's, not of
+                /// the stretches given.
+                pub level_slope: f32,
+                pub steepest: f32,
+                /// Its points, in order downstream, each no higher than the one before: the stretches near
+                /// the area's square, and one more past each end.
+                pub points: _rt::Vec<CoursePoint>,
+            }
+            impl ::core::fmt::Debug for Course {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Course")
+                        .field("kind", &self.kind)
+                        .field("width", &self.width)
+                        .field("depth", &self.depth)
+                        .field("bank", &self.bank)
+                        .field("level-slope", &self.level_slope)
+                        .field("steepest", &self.steepest)
+                        .field("points", &self.points)
+                        .finish()
+                }
+            }
+            /// The landscape where the area lies (WORLD_PLAN.md, phase T): relief at large scale, made once
+            /// for the whole world, so that tiles side by side meet because both are built on it. Since
+            /// 0.9.0.
+            #[derive(Clone)]
+            pub struct Land {
+                /// The heights the ground's large shape is made of: control points of a smooth surface (a
+                /// cubic B-spline; `plateau_sdk::Land::height` reads it), `across` by `across` of them,
+                /// `spacing` metres apart, the first at `(west, north)` in the area's metres, row by row
+                /// from north to south, each from west to east. They reach past the area's square on every
+                /// side, so it can be read a little beyond it.
+                pub west: f32,
+                pub north: f32,
+                pub spacing: f32,
+                pub across: u32,
+                pub heights: _rt::Vec<f32>,
+                /// The sea's level: below it, where the ground is lower, is sea.
+                pub sea: f32,
+                /// The courses that pass near the area's square.
+                pub courses: _rt::Vec<Course>,
+            }
+            impl ::core::fmt::Debug for Land {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Land")
+                        .field("west", &self.west)
+                        .field("north", &self.north)
+                        .field("spacing", &self.spacing)
+                        .field("across", &self.across)
+                        .field("heights", &self.heights)
+                        .field("sea", &self.sea)
+                        .field("courses", &self.courses)
+                        .finish()
+                }
+            }
             /// Local SDF bounding box and smooth blend width for a standalone composable element.
             /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
             #[repr(C)]
@@ -3681,13 +3805,14 @@ pub mod plateau {
             static __FORCE_SECTION_REF: fn() = super::super::super::__link_custom_section_describing_imports;
             use super::super::super::_rt;
             pub type Relation = super::super::super::plateau::region::types::Relation;
+            pub type Land = super::super::super::plateau::region::types::Land;
             #[allow(unused_unsafe, clippy::all)]
             /// The area's seed: the same module with the same seed is the same world on every machine.
             #[allow(async_fn_in_trait)]
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.8.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.9.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -3725,7 +3850,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.8.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.9.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -3766,7 +3891,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.8.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.9.0")]
                     unsafe extern "C" {
                         #[link_name = "relations"]
                         fn wit_import1(_: *mut u8);
@@ -3837,6 +3962,127 @@ pub mod plateau {
                     result15
                 }
             }
+            #[allow(unused_unsafe, clippy::all)]
+            /// The landscape where the area lies, if it lies in one (WORLD_PLAN.md, phase T): pure data,
+            /// the same for as long as the area is loaded. An element, or an area by itself, gets none.
+            /// Ask once, in `new`. Since 0.9.0.
+            #[allow(async_fn_in_trait)]
+            pub fn landscape() -> ::core::option::Option<Land> {
+                unsafe {
+                    #[cfg_attr(target_pointer_width = "64", repr(align(8)))]
+                    #[cfg_attr(target_pointer_width = "32", repr(align(4)))]
+                    struct RetArea(
+                        [::core::mem::MaybeUninit<
+                            u8,
+                        >; 16 + 6 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let mut ret_area = RetArea(
+                        [::core::mem::MaybeUninit::uninit(); 16
+                            + 6 * ::core::mem::size_of::<*const u8>()],
+                    );
+                    let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
+                    #[cfg(target_arch = "wasm32")]
+                    #[link(wasm_import_module = "plateau:region/host@0.9.0")]
+                    unsafe extern "C" {
+                        #[link_name = "landscape"]
+                        fn wit_import1(_: *mut u8);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    unsafe extern "C" fn wit_import1(_: *mut u8) {
+                        unreachable!()
+                    }
+                    wit_import1(ptr0);
+                    let l2 = i32::from(*ptr0.add(0).cast::<u8>());
+                    let result23 = match l2 {
+                        0 => None,
+                        1 => {
+                            let e = {
+                                let l3 = *ptr0
+                                    .add(::core::mem::size_of::<*const u8>())
+                                    .cast::<f32>();
+                                let l4 = *ptr0
+                                    .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<f32>();
+                                let l5 = *ptr0
+                                    .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<f32>();
+                                let l6 = *ptr0
+                                    .add(12 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<i32>();
+                                let l7 = *ptr0
+                                    .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l8 = *ptr0
+                                    .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let len9 = l8;
+                                let l10 = *ptr0
+                                    .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<f32>();
+                                let l11 = *ptr0
+                                    .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l12 = *ptr0
+                                    .add(16 + 5 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let base22 = l11;
+                                let len22 = l12;
+                                let mut result22 = _rt::Vec::with_capacity(len22);
+                                for i in 0..len22 {
+                                    let base = base22
+                                        .add(i * (24 + 2 * ::core::mem::size_of::<*const u8>()));
+                                    let e22 = {
+                                        let l13 = i32::from(*base.add(0).cast::<u8>());
+                                        let l14 = *base.add(4).cast::<f32>();
+                                        let l15 = *base.add(8).cast::<f32>();
+                                        let l16 = *base.add(12).cast::<f32>();
+                                        let l17 = *base.add(16).cast::<f32>();
+                                        let l18 = *base.add(20).cast::<f32>();
+                                        let l19 = *base.add(24).cast::<*mut u8>();
+                                        let l20 = *base
+                                            .add(24 + 1 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len21 = l20;
+                                        super::super::super::plateau::region::types::Course {
+                                            kind: super::super::super::plateau::region::types::CourseKind::_lift(
+                                                l13 as u8,
+                                            ),
+                                            width: l14,
+                                            depth: l15,
+                                            bank: l16,
+                                            level_slope: l17,
+                                            steepest: l18,
+                                            points: <_ as From<
+                                                _rt::Vec<_>,
+                                            >>::from(_rt::Vec::from_raw_parts(l19.cast(), len21, len21)),
+                                        }
+                                    };
+                                    result22.push(e22);
+                                }
+                                _rt::cabi_dealloc(
+                                    base22,
+                                    len22 * (24 + 2 * ::core::mem::size_of::<*const u8>()),
+                                    ::core::mem::size_of::<*const u8>(),
+                                );
+                                super::super::super::plateau::region::types::Land {
+                                    west: l3,
+                                    north: l4,
+                                    spacing: l5,
+                                    across: l6 as u32,
+                                    heights: <_ as From<
+                                        _rt::Vec<_>,
+                                    >>::from(_rt::Vec::from_raw_parts(l7.cast(), len9, len9)),
+                                    sea: l10,
+                                    courses: result22,
+                                }
+                            };
+                            Some(e)
+                        }
+                        _ => _rt::invalid_enum_discriminant(),
+                    };
+                    result23
+                }
+            }
         }
     }
 }
@@ -3870,6 +4116,13 @@ mod _rt {
         unsafe {
             let layout = alloc::Layout::from_size_align_unchecked(size, align);
             alloc::dealloc(ptr, layout);
+        }
+    }
+    pub unsafe fn invalid_enum_discriminant<T>() -> T {
+        if cfg!(debug_assertions) {
+            panic!("invalid enum discriminant")
+        } else {
+            unsafe { core::hint::unreachable_unchecked() }
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -3982,12 +4235,12 @@ macro_rules! __export_region_impl {
         $($path_to_types_root)*:: __export_world_region_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:region@0.8.0:region:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:region@0.9.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2655] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2910] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe2\x13\x01A\x02\x01\
-A>\x01BI\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe1\x15\x01A\x02\x01\
+A?\x01BS\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
 rass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
 \0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
 \0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
@@ -4023,29 +4276,35 @@ m\x04\x04many\x0cone-per-from\x0aone-per-to\x0aone-to-one\x04\0\x0bcardinality\x
 from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07acyclic\x7f\
 \x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\x06values\
 y\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06v\
-alues\x0a\x04\0\x08relation\x03\0E\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0e\
-element-bounds\x03\0G\x03\0\x1aplateau:region/types@0.8.0\x05\0\x02\x03\0\0\x08r\
-elation\x01B\x0a\x02\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x01@\0\0w\x04\0\x04\
-seed\x01\x02\x01pv\x01@\0\0\x03\x04\0\x06params\x01\x04\x01p\x01\x01@\0\0\x05\x04\
-\0\x09relations\x01\x06\x03\0\x19plateau:region/host@0.8.0\x05\x02\x02\x03\0\0\x05\
-point\x03\0\x05point\x03\0\x03\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x05\x02\
-\x03\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x07\x02\x03\0\0\x05scene\x03\0\
-\x05scene\x03\0\x09\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0b\x02\
-\x03\0\0\x07command\x03\0\x07command\x03\0\x0d\x02\x03\0\0\x0eelement-bounds\x03\
-\0\x0eelement-bounds\x03\0\x0f\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x11\
-\x02\x03\0\0\x0baffordances\x03\0\x0baffordances\x03\0\x13\x02\x03\0\0\x06inputs\
-\x03\0\x06inputs\x03\0\x15\x02\x03\0\0\x04part\x03\0\x04part\x03\0\x17\x02\x03\0\
-\0\x0drelation-kind\x03\0\x0drelation-kind\x03\0\x19\x01p\x04\x01p\x06\x01@\x02\x06\
-points\x1b\x04sizev\0\x1c\x04\0\x06sample\x01\x1d\x01@\0\0\x08\x04\0\x08describe\
-\x01\x1e\x01@\0\0\x0a\x04\0\x05scene\x01\x1f\x01p\x0e\x01@\x02\x02dtv\x06player\x0c\
-\0\x20\x04\0\x04tick\x01!\x01@\x01\x06player\x0c\0\x20\x04\0\x08interact\x01\"\x01\
-k\x10\x01@\0\0#\x04\0\x0eelement-bounds\x01$\x01p\x12\x01@\0\0%\x04\0\x07scatter\
-\x01&\x01@\0\0\x14\x04\0\x0baffordances\x01'\x01@\x02\x06inputs\x16\x06player\x0c\
-\0\x20\x04\0\x07control\x01(\x01p\x18\x01@\0\0)\x04\0\x05parts\x01*\x01p\x1a\x01\
-@\0\0+\x04\0\x08declares\x01,\x01pv\x01k-\x01@\x02\x06points\x1b\x04sizev\0.\x04\
-\0\x05opens\x01/\x04\0\x1bplateau:region/region@0.8.0\x04\0\x0b\x0c\x01\0\x06reg\
-ion\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10\
-wit-bindgen-rust\x060.63.0";
+alues\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-kind\x03\0G\
+\x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\x01r\x07\
+\x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepestv\x06poin\
+ts\xcb\0\x04\0\x06course\x03\0L\x01p\xcd\0\x01r\x07\x04westv\x05northv\x07spacin\
+gv\x06acrossy\x07heights\x0a\x03seav\x07courses\xce\0\x04\0\x04land\x03\0O\x01r\x03\
+\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0Q\x03\0\x1aplateau:r\
+egion/types@0.9.0\x05\0\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\
+\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\
+\0\x02\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\
+\x01p\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09\
+landscape\x01\x0a\x03\0\x19plateau:region/host@0.9.0\x05\x03\x02\x03\0\0\x05poin\
+t\x03\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\
+\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05\
+scene\x03\0\x0a\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\
+\0\0\x07command\x03\0\x07command\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0e\
+element-bounds\x03\0\x10\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\
+\0\0\x0baffordances\x03\0\x0baffordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06\
+inputs\x03\0\x16\x02\x03\0\0\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drela\
+tion-kind\x03\0\x0drelation-kind\x03\0\x1a\x01p\x05\x01p\x07\x01@\x02\x06points\x1c\
+\x04sizev\0\x1d\x04\0\x06sample\x01\x1e\x01@\0\0\x09\x04\0\x08describe\x01\x1f\x01\
+@\0\0\x0b\x04\0\x05scene\x01\x20\x01p\x0f\x01@\x02\x02dtv\x06player\x0d\0!\x04\0\
+\x04tick\x01\"\x01@\x01\x06player\x0d\0!\x04\0\x08interact\x01#\x01k\x11\x01@\0\0\
+$\x04\0\x0eelement-bounds\x01%\x01p\x13\x01@\0\0&\x04\0\x07scatter\x01'\x01@\0\0\
+\x15\x04\0\x0baffordances\x01(\x01@\x02\x06inputs\x17\x06player\x0d\0!\x04\0\x07\
+control\x01)\x01p\x19\x01@\0\0*\x04\0\x05parts\x01+\x01p\x1b\x01@\0\0,\x04\0\x08\
+declares\x01-\x01pv\x01k.\x01@\x02\x06points\x1c\x04sizev\0/\x04\0\x05opens\x010\
+\x04\0\x1bplateau:region/region@0.9.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09\
+producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rus\
+t\x060.63.0";
         };
     };
 }
@@ -4054,13 +4313,13 @@ pub use __export_region_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.8.0:region-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.9.0:region-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2420] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd7\x11\x01A\x02\x01\
-A\x1d\x01BI\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2675] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd6\x13\x01A\x02\x01\
+A\x1e\x01BS\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
 grass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
 \0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
 \0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
@@ -4096,22 +4355,28 @@ m\x04\x04many\x0cone-per-from\x0aone-per-to\x0aone-to-one\x04\0\x0bcardinality\x
 from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07acyclic\x7f\
 \x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\x06values\
 y\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06v\
-alues\x0a\x04\0\x08relation\x03\0E\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0e\
-element-bounds\x03\0G\x03\0\x1aplateau:region/types@0.8.0\x05\0\x02\x03\0\0\x08r\
-elation\x01B\x0a\x02\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x01@\0\0w\x04\0\x04\
-seed\x01\x02\x01pv\x01@\0\0\x03\x04\0\x06params\x01\x04\x01p\x01\x01@\0\0\x05\x04\
-\0\x09relations\x01\x06\x03\0\x19plateau:region/host@0.8.0\x05\x02\x02\x03\0\0\x05\
-point\x03\0\x05point\x03\0\x03\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x05\x02\
-\x03\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x07\x02\x03\0\0\x05scene\x03\0\
-\x05scene\x03\0\x09\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0b\x02\
-\x03\0\0\x07command\x03\0\x07command\x03\0\x0d\x02\x03\0\0\x0eelement-bounds\x03\
-\0\x0eelement-bounds\x03\0\x0f\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x11\
-\x02\x03\0\0\x0baffordances\x03\0\x0baffordances\x03\0\x13\x02\x03\0\0\x06inputs\
-\x03\0\x06inputs\x03\0\x15\x02\x03\0\0\x04part\x03\0\x04part\x03\0\x17\x02\x03\0\
-\0\x0drelation-kind\x03\0\x0drelation-kind\x03\0\x19\x04\0;plateau:region/region\
--with-all-of-its-exports-removed@0.8.0\x04\0\x0b,\x01\0&region-with-all-of-its-e\
-xports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x07\
-0.262.0\x10wit-bindgen-rust\x060.63.0";
+alues\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-kind\x03\0G\
+\x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\x01r\x07\
+\x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepestv\x06poin\
+ts\xcb\0\x04\0\x06course\x03\0L\x01p\xcd\0\x01r\x07\x04westv\x05northv\x07spacin\
+gv\x06acrossy\x07heights\x0a\x03seav\x07courses\xce\0\x04\0\x04land\x03\0O\x01r\x03\
+\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0Q\x03\0\x1aplateau:r\
+egion/types@0.9.0\x05\0\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\
+\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\
+\0\x02\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\
+\x01p\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09\
+landscape\x01\x0a\x03\0\x19plateau:region/host@0.9.0\x05\x03\x02\x03\0\0\x05poin\
+t\x03\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\
+\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05\
+scene\x03\0\x0a\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\
+\0\0\x07command\x03\0\x07command\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0e\
+element-bounds\x03\0\x10\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\
+\0\0\x0baffordances\x03\0\x0baffordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06\
+inputs\x03\0\x16\x02\x03\0\0\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drela\
+tion-kind\x03\0\x0drelation-kind\x03\0\x1a\x04\0;plateau:region/region-with-all-\
+of-its-exports-removed@0.9.0\x04\0\x0b,\x01\0&region-with-all-of-its-exports-rem\
+oved\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\
+\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

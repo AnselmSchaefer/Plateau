@@ -21,7 +21,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
-use plateau_engine::atlas::{BorderProfile, CompiledAtlas, Side, TileSpec};
+use plateau_engine::atlas::{BorderProfile, CompiledAtlas, Side, TileSpec, tile_params};
+use plateau_engine::landscape::Landscape;
 use plateau_engine::compose::CompiledElement;
 use plateau_engine::fit::{SiteRegion, cavity_fit, ground_fit, span_fit, staged, style_fit, wall_fit};
 use plateau_engine::picture::{Camera, Plan, map, picture, plan, plans, seam_camera, seam_plan, tint, views};
@@ -76,12 +77,16 @@ pub fn guide(repo: &Path) -> Result<String, String> {
     let read = |p: &str| std::fs::read_to_string(repo.join(p)).map_err(|e| format!("{p}: {e}"));
     Ok(format!(
         "{}\n\n# The SDK: `sdk/src/lib.rs`\n\n```rust\n{}```\n\n# The procedural mesh & scene workshop: `sdk/src/mesh.rs`\n\n```rust\n{}```\n\n# The world's interface: `sdk/wit/region.wit`\n\n```wit\n{}```\n\n\
-         # The walled garden: `areas/garden/area.rs`\n\n```rust\n{}```\n",
+         # The walled garden: `areas/garden/area.rs`\n\n```rust\n{}```\n\n\
+         # The landscape a tile may lie on: `sdk/src/land.rs`\n\n```rust\n{}```\n\n\
+         # Open ground, on a landscape or not: `areas/ground/area.rs`\n\n```rust\n{}```\n",
         read("make/GUIDE.md")?,
         read("sdk/src/lib.rs")?,
         read("sdk/src/mesh.rs")?,
         read("sdk/wit/region.wit")?,
-        read("areas/garden/area.rs")?
+        read("areas/garden/area.rs")?,
+        read("sdk/src/land.rs")?,
+        read("areas/ground/area.rs")?
     ))
 }
 
@@ -335,6 +340,126 @@ pub fn load_neighbors(dir: &Path) -> Result<Vec<Neighbor>, String> {
     Ok(out)
 }
 
+/// The tile of a landscape an area is made as (WORLD_PLAN.md, phase T): it is given the
+/// landscape about its square (`land()`), judged and pictured as that tile, and held to
+/// `laws::meets_the_landscape`, so it meets its neighbours, made or not, without being told them.
+#[derive(Clone)]
+pub struct OnLand {
+    pub path: PathBuf,
+    pub landscape: Arc<Landscape>,
+    pub at: [i32; 2],
+    pub window: Arc<plateau_engine::landscape::Window>,
+}
+
+impl OnLand {
+    /// The tile at `at` of the landscape in the file at `path` (`plateau landscape`).
+    pub fn load(path: &Path, at: [i32; 2]) -> Result<OnLand, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e} (plateau landscape makes one)", path.display()))?;
+        let landscape = Landscape::decode(&bytes).map_err(|e| format!("{}: {e:#}", path.display()))?;
+        if !landscape.holds_tile(at) {
+            return Err(format!("the landscape {} does not reach the tile {at:?}", path.display()));
+        }
+        let window = Arc::new(landscape.window(at));
+        Ok(OnLand { path: path.to_path_buf(), landscape: Arc::new(landscape), at, window })
+    }
+
+    /// The area made as this tile.
+    pub fn instantiate(&self, compiled: &Compiled) -> plateau_engine::Result<Wasm> {
+        compiled.instantiate_in(SEED, &tile_params(self.at), Some(self.window.clone()))
+    }
+
+    /// What the agent is told of its square: where it lies, what it must keep at its edges, and
+    /// the landscape over it (heights, cover, rivers), in the area's own metres.
+    pub fn describe_for_prompt(&self) -> String {
+        let l = &self.landscape;
+        let (west, north) = (64.0 * self.at[0] as f32, 64.0 * self.at[1] as f32);
+        let mut s = format!(
+            "This area is the tile at ({}, {}) of a landscape: its corner is at x = {west}, z = {north} of the world, and `land()` gives \
+             you the landscape about its square, in your own metres (`plateau_sdk::Land`). Its edges are the landscape's: tiles on one \
+             landscape meet because each is built on it, not because they are told each other's borders. The law `meets the \
+             landscape` holds you to it, every half metre of every edge:\n\n\
+             - Stand the ground on `land.height(x, z)`: swell and roughness of your own on it, but within {} of it at your edges.\n\
+             - Coat it as `land.cover(x, z)` says at your edges (sand, grass, moss or stone); inside, as you like.\n\
+             - Carry the landscape's rivers where it puts them: `land.rivers_at(p)` gives what they open, their sand and their water \
+             (cut the ground with `open`, then add the sand and the water, as `areas/ground` does). They cross your edges at its level.\n\
+             - Where the landscape is under the sea (`land.sea`, y = {:.1} m), water at that level.\n\
+             - Water of your own (a brook, a pond) must end inside your square: none may reach an edge where the landscape has no river \
+             or sea. Places, gates and walls keep clear of rivers' banks.\n\n\
+             The landscape's height every 8 m over your square (x across, z down, metres):\n\n```\n     ",
+            self.at[0],
+            self.at[1],
+            laws::length(laws::JOIN_HEIGHT_TOL),
+            l.sea
+        );
+        for i in 0..=8 {
+            s += &format!("{:>7}", format!("x={}", i * 8));
+        }
+        s += "\n";
+        for j in 0..=8 {
+            s += &format!("z={:<3}", j * 8);
+            for i in 0..=8 {
+                s += &format!("{:>7.1}", l.height(west + 8.0 * i as f32, north + 8.0 * j as f32));
+            }
+            s += "\n";
+        }
+        s += "```\n\nIts cover every 8 m (G grass, S sand, M moss, R stone, W the sea):\n\n```\n";
+        for j in 0..=8 {
+            for i in 0..=8 {
+                s.push(match l.cover(west + 8.0 * i as f32, north + 8.0 * j as f32) {
+                    plateau_engine::Material::Grass => 'G',
+                    plateau_engine::Material::Sand => 'S',
+                    plateau_engine::Material::Moss => 'M',
+                    plateau_engine::Material::Water => 'W',
+                    _ => 'R',
+                });
+                s.push(' ');
+            }
+            s += "\n";
+        }
+        s += "```\n\n";
+        let near: Vec<_> = self.window.courses.iter().filter(|c| c.points.iter().any(|q| (-8.0..=72.0).contains(&q[0]) && (-8.0..=72.0).contains(&q[1]))).collect();
+        if near.is_empty() {
+            s += "No river of the landscape crosses your square.\n\n";
+        } else {
+            s += "Its rivers through your square (`land.rivers_at` carves them; each point is x, z, and the water's level there):\n\n";
+            for c in near {
+                let pts: Vec<String> = c
+                    .points
+                    .iter()
+                    .filter(|q| (-16.0..=80.0).contains(&q[0]) && (-16.0..=80.0).contains(&q[1]))
+                    .map(|q| format!("({:.1}, {:.1}, {:.2})", q[0], q[1], q[2]))
+                    .collect();
+                s += &format!("- a river {:.1} m wide and {:.1} m deep: {}\n", c.width, c.depth, pts.join(" → "));
+            }
+            s += "\n";
+        }
+        s
+    }
+}
+
+/// Saves the tile an area is made as to `dir/landscape.txt`, so `plateau check` judges it as that tile.
+pub fn save_land(dir: &Path, land: Option<&OnLand>) -> Result<(), String> {
+    let Some(l) = land else { return Ok(()) };
+    let text = format!("# The landscape this area is a tile of (tile path)\n{},{} {}\n", l.at[0], l.at[1], l.path.display());
+    std::fs::write(dir.join("landscape.txt"), text).map_err(|e| format!("landscape.txt: {e}"))
+}
+
+/// The tile an area was made as, from `dir/landscape.txt`, if it was made on a landscape.
+pub fn load_land(dir: &Path) -> Result<Option<OnLand>, String> {
+    let file = dir.join("landscape.txt");
+    let Ok(text) = std::fs::read_to_string(&file) else { return Ok(None) };
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).ok_or_else(|| format!("{}: empty", file.display()))?;
+    let (at, path) = line.split_once(char::is_whitespace).ok_or_else(|| format!("{}: `GX,GZ PATH`", file.display()))?;
+    OnLand::load(Path::new(path.trim()), parse_tile(at)?).map(Some)
+}
+
+/// A tile's place, `GX,GZ`.
+pub fn parse_tile(s: &str) -> Result<[i32; 2], String> {
+    let (x, z) = s.split_once(',').ok_or_else(|| format!("`{s}`: a tile is GX,GZ"))?;
+    let n = |v: &str| v.trim().parse::<i32>().map_err(|e| format!("`{s}`: {e}"));
+    Ok([n(x)?, n(z)?])
+}
+
 /// The module checked (`check::check`), made with `SEED`, and held to the laws: sizes agree,
 /// distances never too long, surfaces have an inside, gates are real, no traps, NaNs unseen, and
 /// (when `sketch` is given) the sketch's two laws (`sketch_materials`, `sketch_places`). ("The
@@ -348,13 +473,30 @@ pub fn judge(module: &[u8], sketch: Option<&Sketch>, settings: Settings) -> Judg
 /// Same as [`judge`], additionally holding the area to `laws::borders_match` against every
 /// neighbouring area in `neighbors`.
 pub fn judge_with_neighbors(module: &[u8], sketch: Option<&Sketch>, neighbors: &[Neighbor], settings: Settings) -> Judged {
+    judge_on(module, sketch, neighbors, None, settings)
+}
+
+/// Same as [`judge_with_neighbors`], the area made as the tile `land` of a landscape (if given)
+/// and held to `laws::meets_the_landscape` as well.
+pub fn judge_on(module: &[u8], sketch: Option<&Sketch>, neighbors: &[Neighbor], land: Option<&OnLand>, settings: Settings) -> Judged {
     let started = Instant::now();
     let mut judged = Judged::default();
     if let Err(why) = check::check(module) {
         judged.broken.push(("the engine's check".into(), why.join("; ")));
         return judged;
     }
-    let mut area = match Wasm::new(module, SEED, Limits::default()).and_then(|mut w| w.describe().map(|d| (w, d))) {
+    let compiled = match Compiled::new(module, Limits::default()) {
+        Ok(c) => c,
+        Err(e) => {
+            judged.broken.push(("the engine's check".into(), format!("{e:#}")));
+            return judged;
+        }
+    };
+    let fresh = || match land {
+        Some(l) => l.instantiate(&compiled),
+        None => compiled.instantiate(SEED),
+    };
+    let mut area = match fresh().and_then(|mut w| w.describe().map(|d| (w, d))) {
         Ok((area, d)) => {
             judged.description = Some(d);
             area
@@ -371,7 +513,6 @@ pub fn judge_with_neighbors(module: &[u8], sketch: Option<&Sketch>, neighbors: &
         Err(e) => broken.push((law.into(), format!("asking the area for this law failed: {e:#}"))),
     };
     // Each law asks a module that has not failed before (a failed one is not to be asked again).
-    let fresh = || Wasm::new(module, SEED, Limits::default());
     macro_rules! with {
         ($law:expr, $f:expr) => {
             match fresh() {
@@ -396,6 +537,9 @@ pub fn judge_with_neighbors(module: &[u8], sketch: Option<&Sketch>, neighbors: &
             }
             Err(e) => judged.broken.push(("borders match".into(), format!("loading neighbour {}: {e:#}", n.path.display()))),
         }
+    }
+    if let Some(l) = land {
+        with!("meets the landscape", |a: &mut Wasm| laws::meets_the_landscape(a, &l.landscape, l.at));
     }
     let mut world = World::new(&mut area, &d.places);
     match world.reach(&Size::ALL) {
@@ -823,10 +967,18 @@ fn write_png(path: &Path, pixels: &[[u8; 3]], width: usize, height: usize) -> Re
 /// The area's pictures and reach maps, written into `into` as PNGs: each its file name and what it
 /// shows, in words for Claude.
 pub fn pictures(module: &[u8], into: &Path, settings: Settings) -> Result<Vec<(String, String)>, String> {
+    pictures_on(module, None, into, settings)
+}
+
+/// Same as [`pictures`], the area made as the tile `land` of a landscape, if given.
+pub fn pictures_on(module: &[u8], land: Option<&OnLand>, into: &Path, settings: Settings) -> Result<Vec<(String, String)>, String> {
     let e = |e: plateau_engine::Error| format!("{e:#}");
     std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
     let compiled = Compiled::new(module, Limits::default()).map_err(e)?;
-    let make = || compiled.instantiate(SEED);
+    let make = || match land {
+        Some(l) => l.instantiate(&compiled),
+        None => compiled.instantiate(SEED),
+    };
     let mut area = make().map_err(e)?;
     let d = area.describe().map_err(e)?;
     let write = |name: &str, pixels: &[[u8; 3]], width: usize, height: usize| -> Result<String, String> {
@@ -1011,8 +1163,11 @@ fn look_said(dir: &Path, shown: &[(String, String)], has_sketch: bool, has_neigh
 }
 
 /// The first prompt, with optional sketch map and/or neighbouring area borders.
-fn first_prompt(words: &str, sketch: Option<(&Path, &Sketch)>, neighbors: &[Neighbor]) -> String {
+fn first_prompt(words: &str, sketch: Option<(&Path, &Sketch)>, neighbors: &[Neighbor], land: Option<&OnLand>) -> String {
     let mut prompt = format!("Make this area: {words}\n\n");
+    if let Some(l) = land {
+        prompt.push_str(&l.describe_for_prompt());
+    }
     if let Some((path, s)) = sketch {
         prompt.push_str(&format!(
             "A sketch map from above is at `{}` — read it with your Read tool before writing. North is at the top (z = 0), south at \
@@ -1066,10 +1221,29 @@ pub fn make_with_neighbors(
     settings: Settings,
     say: &mut dyn FnMut(&str),
 ) -> Result<Made, String> {
+    make_on(writer, builder, words, sketch_path, neighbors, None, dir, settings, say)
+}
+
+/// Same as [`make_with_neighbors`], the area made as the tile `land` of a landscape, if given:
+/// briefed with the landscape over its square, judged and pictured as that tile, and held to
+/// `laws::meets_the_landscape` (WORLD_PLAN.md, phase T).
+#[allow(clippy::too_many_arguments)]
+pub fn make_on(
+    writer: &mut dyn Writer,
+    builder: &Builder,
+    words: &str,
+    sketch_path: Option<&Path>,
+    neighbors: &[Neighbor],
+    land: Option<&OnLand>,
+    dir: &Path,
+    settings: Settings,
+    say: &mut dyn FnMut(&str),
+) -> Result<Made, String> {
     let started = Instant::now();
     let rounds_dir = dir.join("rounds");
     std::fs::create_dir_all(&rounds_dir).map_err(|e| e.to_string())?;
     save_neighbors(dir, neighbors)?;
+    save_land(dir, land)?;
     let sketch_info: Option<(PathBuf, Sketch)> = match sketch_path {
         Some(path) => {
             let parsed = Sketch::open(path)?;
@@ -1081,7 +1255,7 @@ pub fn make_with_neighbors(
     };
     let sketch = sketch_info.as_ref().map(|(_, s)| s);
     let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0 };
-    let mut prompt = first_prompt(words, sketch_info.as_ref().map(|(p, s)| (p.as_path(), s)), neighbors);
+    let mut prompt = first_prompt(words, sketch_info.as_ref().map(|(p, s)| (p.as_path(), s)), neighbors, land);
     let mut asked = "write";
     let mut pictures_for: Option<PathBuf> = sketch_info.as_ref().map(|_| dir.to_path_buf());
     loop {
@@ -1115,7 +1289,7 @@ pub fn make_with_neighbors(
                 match builder.build(&source, &dir.join("build")) {
                     Err(words) => ("does not build".into(), Some(("compile", compiler_said(&words)))),
                     Ok(module) => {
-                        let judged = judge_with_neighbors(&module, sketch, neighbors, settings);
+                        let judged = judge_on(&module, sketch, neighbors, land, settings);
                         if judged.kept() {
                             std::fs::write(dir.join("area.rs"), &source).map_err(|e| e.to_string())?;
                             std::fs::write(dir.join("area.wasm"), &module).map_err(|e| e.to_string())?;
@@ -1124,7 +1298,7 @@ pub fn make_with_neighbors(
                                 ("keeps every law".into(), None)
                             } else {
                                 let pics = dir.join("pictures");
-                                let mut shown = pictures(&module, &pics, settings)?;
+                                let mut shown = pictures_on(&module, land, &pics, settings)?;
                                 shown.extend(seam_pictures(&module, neighbors, &pics, settings)?);
                                 if let Some((copied, _)) = &sketch_info {
                                     std::fs::copy(copied, pics.join("sketch.png")).ok();
@@ -1155,7 +1329,7 @@ pub fn make_with_neighbors(
     // The pictures of what is kept, whether or not it was looked at since.
     if let Some(source) = &made.kept {
         let module = builder.build(source, &dir.join("build"))?;
-        pictures(&module, &dir.join("pictures"), settings)?;
+        pictures_on(&module, land, &dir.join("pictures"), settings)?;
         seam_pictures(&module, neighbors, &dir.join("pictures"), settings)?;
     }
     made.seconds = started.elapsed().as_secs_f64();

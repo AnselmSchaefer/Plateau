@@ -3,7 +3,7 @@
 //! live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`),
 //! and physical chopping (`K`) & carrying (`G`).
 //!
-//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]] [--far-tour folder]`;
+//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--landscape file.landscape [--wild area.wasm]] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]] [--far-tour folder] [--land-tour folder]`;
 //! the walled garden (`areas/modules/garden.wasm`) unless another module is given, or the areas the
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
@@ -11,6 +11,7 @@
 mod carry;
 mod chunks;
 mod drive_tour;
+mod far;
 mod figure;
 mod flags;
 mod hang;
@@ -73,6 +74,9 @@ const BEHIND: f32 = 3.4;
 const CLEAR: f32 = 0.2;
 /// How far a person sees (`seen_to`): until phase Y, 300 m of fog over 48 m of ground.
 const SEEN: f32 = 800.0;
+/// How far a person sees on a landscape, past the rings (`far`): mountains three kilometres off
+/// stand clear, the landscape's edge (four kilometres from its middle) fades.
+const SEEN_FAR: f32 = 9000.0;
 const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
 
 fn main() {
@@ -87,12 +91,15 @@ fn main() {
     let mut characters_tour = false;
     let mut seats_tour = false;
     let mut far_tour = false;
+    let mut land_tour = false;
     let mut vehicles_tour = false;
     let mut module_check = ModuleCheck::Strict;
     let mut mode_arg: Option<WorldMode> = None;
     let mut log_arg: Option<PathBuf> = None;
     let mut replay_arg: Option<PathBuf> = None;
     let mut replay_until: Option<u64> = None;
+    let mut landscape_arg: Option<PathBuf> = None;
+    let mut wild_arg: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--seed" => seed = args.next().and_then(|s| s.parse().ok()).expect("--seed takes a number"),
@@ -111,6 +118,10 @@ fn main() {
                 tour = Some(PathBuf::from(args.next().expect("--seats-tour takes a folder")));
                 seats_tour = true;
                 behind = true;
+            }
+            "--land-tour" => {
+                tour = Some(PathBuf::from(args.next().expect("--land-tour takes a folder")));
+                land_tour = true;
             }
             "--far-tour" => {
                 tour = Some(PathBuf::from(args.next().expect("--far-tour takes a folder")));
@@ -131,6 +142,8 @@ fn main() {
             "--trace" => {
                 let _ = trace::TRACE_TO.set(PathBuf::from(args.next().expect("--trace takes a file path")));
             }
+            "--landscape" => landscape_arg = Some(PathBuf::from(args.next().expect("--landscape takes a .landscape file (plateau landscape)"))),
+            "--wild" => wild_arg = Some(PathBuf::from(args.next().expect("--wild takes the .wasm the wilderness is made of"))),
             "--element" => extra_elements.push(PathBuf::from(args.next().expect("--element takes a .wasm path"))),
             "--character" => extra_characters.push(PathBuf::from(args.next().expect("--character takes a .wasm path"))),
             "--north" => extra_tiles.push((Side::North.step(), PathBuf::from(args.next().expect("--north takes a .wasm path")))),
@@ -172,6 +185,20 @@ fn main() {
     );
     if let Some(m) = mode_arg {
         save.mode = m;
+    }
+    // On a landscape (phase T): every tile no one made is wilderness, made of the ground.
+    let mut toured_land = None;
+    if let Some(path) = &landscape_arg {
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e} (plateau landscape makes one)", path.display()));
+        let made = plateau_engine::landscape::Landscape::decode(&bytes).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        let wild = wild_arg.clone().unwrap_or_else(|| here.join("areas/modules/ground.wasm"));
+        save.landscape = Some(plateau_engine::edit::SavedLandscape {
+            path: path.to_string_lossy().into_owned(),
+            sha256: modules::sha256_hex(&bytes),
+            spec: made.spec,
+            wild: wild.to_string_lossy().into_owned(),
+        });
+        toured_land = Some(made);
     }
     // The areas the save was played on, unless others are named.
     let save_tiles = !module_given && extra_tiles.is_empty() && save.tiles.iter().any(|t| t.at == [0, 0]);
@@ -281,7 +308,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, hud, after_hud).chain(),
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
@@ -292,6 +319,8 @@ fn main() {
                 Tour::seats(folder)
             } else if far_tour {
                 Tour::far(folder)
+            } else if land_tour {
+                Tour::land(folder, toured_land.as_ref().expect("--land-tour needs --landscape"))
             } else if characters_tour {
                 Tour::characters(folder, &char_modules)
             } else {
@@ -451,6 +480,9 @@ fn setup(
     commands.insert_resource(visuals);
     let composed = world.composed();
     let surface_opaque = surface.opaque.clone();
+    if let Some(land) = area.atlas.land() {
+        far::spawn(&mut commands, &mut meshes, &mut materials, &land.landscape);
+    }
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
     figure::spawn(&mut commands, &mut meshes, &mut materials);
     flags::spawn(&mut commands, &mut meshes, &mut materials, &area.flags);
@@ -1883,7 +1915,7 @@ fn draw(
         camera.rotation = look(player.body.yaw, player.pitch);
         // Seen through the eyes both are nought, unless the eye is in stone (`frame`).
         camera.translation = player.eye_drawn() + Vec3::Y * player.lift - player.looking() * player.back;
-        fog.falloff = FogFalloff::from_visibility(seen_to(size) * DRAWN_AS / size);
+        fog.falloff = FogFalloff::from_visibility(if chunks.far { seen_far(size) } else { seen_to(size) } * DRAWN_AS / size);
     }
 }
 
@@ -1892,6 +1924,12 @@ fn draw(
 /// within what the coarsest ring draws (`rings::COARSEST`, about 700 m about the viewer).
 fn seen_to(size: f32) -> f32 {
     SEEN * (size / DRAWN_AS).powf(0.25)
+}
+
+/// How far a viewer sees on a landscape (phase T), drawn past the rings to its edge (`far`): a
+/// person to the mountains (`SEEN_FAR`), the tiny still about 250 m.
+fn seen_far(size: f32) -> f32 {
+    SEEN_FAR * (size / DRAWN_AS).powf(0.77)
 }
 
 fn size_name(size: f32) -> String {
@@ -2081,6 +2119,14 @@ fn hud(
             s += &format!("\nflag: {name}, for the {}: {far} {}", size.name(), flags::compass(feet, *at));
         }
     }
+    // A tile made on the landscape that does not meet it (workshop mode; world mode does not open
+    // it), when standing in it or next to it: where and why (phase T).
+    for (at, why) in &world.broken_joins {
+        let (dx, dz) = (b.feet[0] / WIDTH as f64 - at[0] as f64, b.feet[2] / WIDTH as f64 - at[1] as f64);
+        if (-1.0..2.0).contains(&dx) && (-1.0..2.0).contains(&dz) {
+            s += &format!("\njoin: the tile at {}, {} does not meet the landscape: {why}", at[0], at[1]);
+        }
+    }
     if let Some((said, until)) = &player.said
         && Instant::now() < *until
     {
@@ -2115,6 +2161,9 @@ struct Stop {
     sideways: bool,
     /// An element placed for the stop, and what the player does with it (the seats tour).
     seat: Option<SeatStop>,
+    /// How high to stand the player from, looking down for the ground (the land tour: a peak is
+    /// hundreds of metres up); otherwise just above nought.
+    from: Option<f64>,
 }
 
 /// What the seats tour does at a stop (phase M): sits on a bench, rows a boat (from its rower's
@@ -2159,20 +2208,20 @@ impl Tour {
         use std::f32::consts::FRAC_PI_2;
         let [tiny, person] = sizes();
         let stops = vec![
-            Stop { name: "person-at-the-start", size: person, at: START, yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "person-at-the-crack", size: person, at: [52.4, 30.0], yaw: -FRAC_PI_2, pitch: -0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "person-under-the-bench", size: person, at: [40.0, 21.5], yaw: 0.0, pitch: 0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "person-shrunk-at-the-crack", size: person, at: [53.4, 30.0], yaw: -FRAC_PI_2, pitch: -1.38, sit: false, then: Some(tiny), walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "tiny-at-the-crack", size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "tiny-in-the-cave", size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "tiny-on-the-pond", size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
+            Stop { name: "person-at-the-start", size: person, at: START, yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-at-the-crack", size: person, at: [52.4, 30.0], yaw: -FRAC_PI_2, pitch: -0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-under-the-bench", size: person, at: [40.0, 21.5], yaw: 0.0, pitch: 0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-shrunk-at-the-crack", size: person, at: [53.4, 30.0], yaw: -FRAC_PI_2, pitch: -1.38, sit: false, then: Some(tiny), walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-at-the-crack", size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-in-the-cave", size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-on-the-pond", size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
             // The meadow of `pond-sketched` (the lawn outside the garden's wall): the tiny among
             // the blades it scatters, standing and walking (`WORLD_PLAN.md`, phase Q).
-            Stop { name: "tiny-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "tiny-walking-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.57, pitch: -0.1, sit: false, then: None, walk: Some((4.0, false)), character: None, sideways: false, seat: None },
-            Stop { name: "person-in-the-meadow", size: person, at: [56.0, 56.0], yaw: 1.2, pitch: -0.2, sit: false, then: None, walk: None, character: None, sideways: false, seat: None },
-            Stop { name: "person-running-in-at-the-gate", size: person, at: START, yaw: 0.0, pitch: -0.1, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None },
-            Stop { name: "tiny-running-along-the-wall", size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None },
+            Stop { name: "tiny-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-walking-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.57, pitch: -0.1, sit: false, then: None, walk: Some((4.0, false)), character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-in-the-meadow", size: person, at: [56.0, 56.0], yaw: 1.2, pitch: -0.2, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-running-in-at-the-gate", size: person, at: START, yaw: 0.0, pitch: -0.1, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-running-along-the-wall", size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
         ];
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
     }
@@ -2193,6 +2242,7 @@ impl Tour {
             character: None,
             sideways: false,
             seat: Some(seat),
+            from: None,
         };
         let stops = vec![
             stop("sitting-on-the-bench", [32.0, 44.0], 2.4, None, SeatStop::Bench),
@@ -2220,6 +2270,7 @@ impl Tour {
             character: None,
             sideways: false,
             seat: None,
+            from: None,
         };
         let stops = vec![
             stop("person-in-the-forest-looking-north-west", person, [111.0, 61.0], 0.75, -0.08),
@@ -2239,6 +2290,78 @@ impl Tour {
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
     }
 
+    /// The land tour (`--land-tour`, phase T; with `--landscape`): from the garden north over the
+    /// wilderness to the mountains, out in the wilderness (a person and the tiny), beside the
+    /// landscape's river nearest the garden (across it, and along it downstream over tiles), on the
+    /// coast looking out to sea, and on the highest peak near the garden looking back south. Each
+    /// stop found from the landscape, so the tour holds for any seed.
+    fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape) -> Tour {
+        let [tiny, person] = sizes();
+        let stop = |name: &'static str, size: f32, at: [f32; 2], yaw: f32, pitch: f32| Stop {
+            name,
+            size,
+            at: [at[0] as f64, at[1] as f64],
+            yaw,
+            pitch,
+            sit: false,
+            then: None,
+            walk: None,
+            character: None,
+            sideways: false,
+            seat: None,
+            from: Some(land.height(at[0], at[1]).max(land.sea) as f64 + 4.0),
+        };
+        // Facing along `(dx, dz)` (a body's forward is `(-sin yaw, -cos yaw)`).
+        let facing = |dx: f32, dz: f32| (-dx).atan2(-dz);
+        let near_river = |x: f32, z: f32, by: f32| land.courses.iter().any(|c| c.points.iter().any(|q| (q[0] - x).hypot(q[1] - z) < by + c.width));
+        let [sx, sz] = [START[0] as f32, START[1] as f32];
+        // Out in the wilderness: north of the garden, above the sea and clear of rivers.
+        let wild = (0..40).map(|k| [sx + 40.0 * (k % 5) as f32, sz - 500.0 - 60.0 * (k / 5) as f32]).find(|&[x, z]| land.height(x, z) > land.sea + 2.0 && !near_river(x, z, 60.0)).unwrap_or([sx, sz - 500.0]);
+        // The river nearest the garden, at least 200 m out: across it, and along it downstream.
+        let mut best: Option<(f32, [f32; 2], [f32; 2], f32)> = None;
+        for c in &land.courses {
+            for w in c.points.windows(2) {
+                let (x, z) = ((w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0);
+                let far = (x - sx).hypot(z - sz);
+                let along = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                if far > 200.0 && best.is_none_or(|b| far < b.0) && along[0].hypot(along[1]) > 1.0 {
+                    best = Some((far, [x, z], along, c.width));
+                }
+            }
+        }
+        let mut stops = vec![
+            stop("person-in-the-garden-looking-north", person, [sx, sz], 0.0, 0.06),
+            stop("person-in-the-wilderness-looking-north", person, wild, 0.0, 0.04),
+            stop("tiny-in-the-wilderness", tiny, wild, 0.5, 0.02),
+        ];
+        if let Some((_, [x, z], [dx, dz], width)) = best {
+            let l = dx.hypot(dz);
+            let (ax, az) = (dx / l, dz / l);
+            // Its left bank, by its width and a little more.
+            let out = width / 2.0 + 10.0;
+            let (lx, lz) = (x + az * out, z - ax * out);
+            stops.push(stop("person-across-a-river", person, [lx, lz], facing(-az, ax), -0.12));
+            stops.push(stop("person-along-a-river-downstream", person, [lx - ax * 4.0, lz - az * 4.0], facing(ax * 0.9 - az * 0.3, az * 0.9 + ax * 0.3), -0.08));
+        }
+        // The coast: south from the garden to where the land goes under the sea, 40 m short of it.
+        if let Some(k) = (1..2000).find(|&k| land.height(sx, sz + 8.0 * k as f32) < land.sea) {
+            stops.push(stop("person-on-the-coast-looking-south", person, [sx, sz + 8.0 * k as f32 - 40.0], std::f32::consts::PI, -0.06));
+        }
+        // The highest peak within 3.5 km, looking back south over the land.
+        let mut peak = ([sx, sz], f32::MIN);
+        for i in -110..=110 {
+            for j in -110..=110 {
+                let (x, z) = (sx + 32.0 * i as f32, sz + 32.0 * j as f32);
+                let h = land.height(x, z);
+                if (x - sx).hypot(z - sz) < 3500.0 && h > peak.1 {
+                    peak = ([x, z], h);
+                }
+            }
+        }
+        stops.push(stop("person-on-the-peak-looking-south", person, peak.0, std::f32::consts::PI, -0.2));
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+    }
+
     /// The characters tour (`--characters-tour`): yourself, then each character module, standing,
     /// walking and running sideways past the camera on the garden's lawn, seen from behind.
     fn characters(folder: PathBuf, modules: &[String]) -> Tour {
@@ -2250,7 +2373,7 @@ impl Tour {
             let name: &'static str = Box::leak(name.into_boxed_str());
             for (what, walk) in [("standing", None), ("walking", Some((2.5, false))), ("running", Some((2.0, true)))] {
                 let label: &'static str = Box::leak(format!("{name}-{what}").into_boxed_str());
-                stops.push(Stop { name: label, size: sizes()[1], at: [30.0, 44.0], yaw: 0.0, pitch: -0.25, sit: false, then: None, walk, character: Some(module.clone()), sideways: true, seat: None });
+                stops.push(Stop { name: label, size: sizes()[1], at: [30.0, 44.0], yaw: 0.0, pitch: -0.25, sit: false, then: None, walk, character: Some(module.clone()), sideways: true, seat: None, from: None });
             }
         }
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
@@ -2277,7 +2400,8 @@ fn go_on_tour(
                 return;
             };
             let mut combined = world.0.combined();
-            let mut body = Body::standing(&mut combined, [stop.at[0], 0.1 + stop.size as f64 * 0.5, stop.at[1]], stop.size).expect("the area asked");
+            let from = stop.from.unwrap_or(0.1) + stop.size as f64 * 0.5;
+            let mut body = Body::standing(&mut combined, [stop.at[0], from, stop.at[1]], stop.size).expect("the area asked");
             body.yaw = stop.yaw;
             if stop.sit && !body.sit(&mut combined).expect("the area asked") {
                 tour.written += &format!("{}: found nothing to sit on\n", stop.name);

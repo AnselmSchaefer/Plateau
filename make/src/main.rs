@@ -6,9 +6,16 @@
 //!   `cargo run --release -p plateau-play -- made/NAME/area.wasm`.
 //! - `plateau test-set [NAME ...]`: the five requests of the test set (or those named), one after
 //!   another, each into `made/NAME/`, and what came of each into `made/results.md`.
+//!   With `--landscape FILE --at GX,GZ` (WORLD_PLAN.md, phase T), it is made as that tile of the
+//!   landscape: told the landscape over its square, judged and pictured as that tile, and held to
+//!   meet the landscape at every edge (`laws::meets_the_landscape`), so it meets its neighbours
+//!   without being told their borders.
 //! - `plateau check NAME [--sketch MAP.png]`: `made/NAME/area.rs`, changed by hand, built, checked
-//!   and held to the laws (including `made/NAME/sketch.png` or `--sketch` if present); if it keeps
-//!   every law, its module and pictures are made again.
+//!   and held to the laws (including `made/NAME/sketch.png` or `--sketch` if present, and the
+//!   landscape it was made on, or one given); if it keeps every law, its module and pictures are
+//!   made again.
+//! - `plateau landscape [--seed N] [--reach TILES]`: a landscape made from its seed, written with
+//!   its picture under `landscapes/`, its hash printed.
 //! - `plateau make-element "<words>" [--name NAME]`: Claude makes a standalone element of the words,
 //!   into `made/elements/NAME/`. With a site (below), it is made for that site: told its measures,
 //!   shown it, and held to fit it.
@@ -40,8 +47,8 @@ use plateau_engine::{Limits, OpenWorld, SiteContext, SiteProbe, Size, Wasm, laws
 use plateau_make::claude::{Agy, Claude};
 use plateau_make::{
     Builder, FitLaw, Made, Neighbor, SEED, Settings, Site, Writer, character_guide, element_guide, element_guide_at, guide, judge_character,
-    judge_element, judge_element_at, judge_with_neighbors, load_neighbors, log, make_character, make_element, make_element_at, make_with_neighbors,
-    pictures, save_neighbors, seam_pictures, site_pictures,
+    judge_element, judge_element_at, judge_on, load_land, load_neighbors, log, make_character, make_element, make_element_at, make_on, OnLand, parse_tile,
+    pictures_on, save_land, save_neighbors, seam_pictures, site_pictures,
 };
 
 /// The test set (POC_PLAN.md, step 5): five requests, kept, made again whenever the guide or the
@@ -118,13 +125,17 @@ fn main() {
             });
             let sketch = flag(&args, "--sketch").map(PathBuf::from);
             let beside = flags(&args, "--beside");
-            parse_beside(&repo, &beside).and_then(|neighbors| one(&repo, &name, &words, sketch.as_deref(), &neighbors, &args).map(|made| println!("{}", log(&words, &made))))
+            parse_beside(&repo, &beside).and_then(|neighbors| {
+                let land = on_land(&args)?;
+                one(&repo, &name, &words, sketch.as_deref(), &neighbors, land.as_ref(), &args).map(|made| println!("{}", log(&words, &made)))
+            })
         }
+        Some("landscape") => landscape(&repo, &args),
         Some("test-set") => {
             let named: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             let mut failed = None;
             for (name, words) in TEST_SET.iter().filter(|(n, _)| named.is_empty() || named.contains(n)) {
-                match one(&repo, name, words, None, &[], &args) {
+                match one(&repo, name, words, None, &[], None, &args) {
                     Ok(made) => {
                         let row = format!(
                             "| {name} | {words} | {} | {} | {} | {} | {:.0} min | ${:.2} |\n",
@@ -158,7 +169,7 @@ fn main() {
             let name = args.get(1).cloned().unwrap_or_else(|| usage());
             let sketch = flag(&args, "--sketch").map(PathBuf::from);
             let beside = flags(&args, "--beside");
-            parse_beside(&repo, &beside).and_then(|neighbors| check(&repo, &name, sketch.as_deref(), &neighbors))
+            parse_beside(&repo, &beside).and_then(|neighbors| check(&repo, &name, sketch.as_deref(), &neighbors, on_land(&args)?))
         }
         Some("check-pair") => {
             let a = args.get(1).cloned().unwrap_or_else(|| usage());
@@ -236,18 +247,53 @@ fn inspect(repo: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// `plateau landscape`: a landscape made from its seed (WORLD_PLAN.md, phase T), written where
+/// `--out` says (by default `landscapes/seed-N-reach-R.landscape`), its hash printed (what a save
+/// names it by), and a map of it beside it (`.png`).
+fn landscape(repo: &Path, args: &[String]) -> Result<(), String> {
+    use plateau_engine::landscape::{Landscape, Spec};
+    let seed: u64 = flag(args, "--seed").map(|s| s.parse().map_err(|e| format!("--seed: {e}"))).transpose()?.unwrap_or(1);
+    let reach: i32 = flag(args, "--reach").map(|s| s.parse().map_err(|e| format!("--reach: {e}"))).transpose()?.unwrap_or(64);
+    let pixels: usize = flag(args, "--picture").map(|s| s.parse().map_err(|e| format!("--picture: {e}"))).transpose()?.unwrap_or(1024);
+    let out = flag(args, "--out").map(PathBuf::from).unwrap_or_else(|| repo.join(format!("landscapes/seed-{seed}-reach-{reach}.landscape")));
+    let started = std::time::Instant::now();
+    let land = Landscape::make(Spec { seed, reach });
+    let made = started.elapsed().as_secs_f32();
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&out, land.encode()).map_err(|e| format!("{}: {e}", out.display()))?;
+    let picture = out.with_extension("png");
+    let w = std::io::BufWriter::new(std::fs::File::create(&picture).map_err(|e| format!("{}: {e}", picture.display()))?);
+    let mut encoder = png::Encoder::new(w, pixels as u32, pixels as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header().and_then(|mut h| h.write_image_data(land.picture(pixels).as_flattened())).map_err(|e| e.to_string())?;
+    let (lo, hi) = land.heights().iter().fold((f32::MAX, f32::MIN), |(a, b), &h| (a.min(h), b.max(h)));
+    println!(
+        "{}: sha256 {} ({made:.1} s; {} m across, heights {lo:.0} to {hi:.0} m, the sea at {} m, {} rivers)\n{}",
+        out.display(),
+        land.hash(),
+        2 * reach * 64,
+        land.sea,
+        land.courses.len(),
+        picture.display()
+    );
+    Ok(())
+}
+
 fn usage() -> ! {
     eprintln!(
-        "plateau make \"<words>\" [--sketch MAP.png] [--name NAME] [--beside SIDE:AREA ...]\n\
+        "plateau make \"<words>\" [--sketch MAP.png] [--name NAME] [--beside SIDE:AREA ...] [--landscape FILE --at GX,GZ]\n\
          plateau make-element \"<words>\" [--name NAME] [SITE [--fit auto|cavity|ground|span|wall|none] [--place [--accept-changed-modules]]]\n\
          plateau make-character \"<words>\" [--name NAME]\n\
          plateau test-set [NAME ...]\n\
-         plateau check NAME [--sketch MAP.png] [--beside SIDE:AREA ...]\n\
+         plateau check NAME [--sketch MAP.png] [--beside SIDE:AREA ...] [--landscape FILE --at GX,GZ]\n\
          plateau check-pair AREA_A SIDE AREA_B\n\
          plateau check-element NAME [SITE [--fit auto|cavity|ground|span|wall|none]]\n\
          plateau check-character NAME\n\
          plateau look-character NAME|MODULE.wasm [--out SHEET.png] [--cell PIXELS]\n\
          plateau measure SITE [--out FILE.site]\n\
+         plateau landscape [--seed N] [--reach TILES] [--out FILE.landscape] [--picture PIXELS]\n\
          plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
          SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|METRES]"
     );
@@ -267,7 +313,17 @@ fn make_writer(guide_file: &Path, dir: &Path, args: &[String]) -> Result<Box<dyn
 }
 
 /// One area made, into `made/NAME/`, the folder emptied first.
-fn one(repo: &Path, name: &str, words: &str, sketch: Option<&Path>, neighbors: &[Neighbor], args: &[String]) -> Result<Made, String> {
+/// The tile of a landscape the arguments name (`--landscape FILE --at GX,GZ`), if they name one.
+fn on_land(args: &[String]) -> Result<Option<OnLand>, String> {
+    match (flag(args, "--landscape"), flag(args, "--at")) {
+        (Some(path), Some(at)) => OnLand::load(Path::new(&path), parse_tile(&at)?).map(Some),
+        (Some(_), None) => Err("--landscape needs --at GX,GZ: which tile of it the area is".into()),
+        (None, Some(_)) => Err("--at GX,GZ needs --landscape FILE".into()),
+        (None, None) => Ok(None),
+    }
+}
+
+fn one(repo: &Path, name: &str, words: &str, sketch: Option<&Path>, neighbors: &[Neighbor], land: Option<&OnLand>, args: &[String]) -> Result<Made, String> {
     let dir = repo.join("made").join(name);
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -279,7 +335,7 @@ fn one(repo: &Path, name: &str, words: &str, sketch: Option<&Path>, neighbors: &
     let guide_file = work.join("guide.md");
     std::fs::write(&guide_file, guide(repo)?).map_err(|e| e.to_string())?;
     let mut writer = make_writer(&guide_file, &dir, args)?;
-    let made = make_with_neighbors(&mut *writer, &builder, words, sketch, neighbors, &dir, Settings::default(), &mut |line| eprintln!("{name}: {line}"))?;
+    let made = make_on(&mut *writer, &builder, words, sketch, neighbors, land, &dir, Settings::default(), &mut |line| eprintln!("{name}: {line}"))?;
     std::fs::write(dir.join("log.md"), log(words, &made)).map_err(|e| e.to_string())?;
     // The build's own copies are not kept; the rounds and the kept version are.
     std::fs::remove_dir_all(dir.join("build")).ok();
@@ -288,7 +344,7 @@ fn one(repo: &Path, name: &str, words: &str, sketch: Option<&Path>, neighbors: &
 
 /// `made/NAME/area.rs` built and judged; kept (its module and pictures made again) if it keeps
 /// every law (including any saved or explicit neighbour border constraints).
-fn check(repo: &Path, name: &str, sketch_path: Option<&Path>, explicit_neighbors: &[Neighbor]) -> Result<(), String> {
+fn check(repo: &Path, name: &str, sketch_path: Option<&Path>, explicit_neighbors: &[Neighbor], explicit_land: Option<OnLand>) -> Result<(), String> {
     let dir = repo.join("made").join(name);
     let source = std::fs::read_to_string(dir.join("area.rs")).map_err(|e| format!("{}: {e}", dir.join("area.rs").display()))?;
     let work = repo.join("target/plateau-make").join(name);
@@ -300,7 +356,12 @@ fn check(repo: &Path, name: &str, sketch_path: Option<&Path>, explicit_neighbors
         None => None,
     };
     let neighbors = if explicit_neighbors.is_empty() { load_neighbors(&dir)? } else { explicit_neighbors.to_vec() };
-    let judged = judge_with_neighbors(&module, sketch.as_ref(), &neighbors, Settings::default());
+    // The tile of a landscape it is, as named now or as it was made.
+    let land = match explicit_land {
+        Some(l) => Some(l),
+        None => load_land(&dir)?,
+    };
+    let judged = judge_on(&module, sketch.as_ref(), &neighbors, land.as_ref(), Settings::default());
     if !judged.kept() {
         let broken: String = judged.broken.iter().map(|(law, why)| format!("\n- {law}: {why}")).collect();
         return Err(format!("{name} breaks:{broken}"));
@@ -308,8 +369,9 @@ fn check(repo: &Path, name: &str, sketch_path: Option<&Path>, explicit_neighbors
     if !explicit_neighbors.is_empty() {
         save_neighbors(&dir, explicit_neighbors)?;
     }
+    save_land(&dir, land.as_ref())?;
     std::fs::write(dir.join("area.wasm"), &module).map_err(|e| e.to_string())?;
-    pictures(&module, &dir.join("pictures"), Settings::default())?;
+    pictures_on(&module, land.as_ref(), &dir.join("pictures"), Settings::default())?;
     seam_pictures(&module, &neighbors, &dir.join("pictures"), Settings::default())?;
     println!("{name} keeps every law ({:.0} s); area.wasm and pictures made again", judged.seconds);
     Ok(())

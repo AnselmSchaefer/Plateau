@@ -25,6 +25,7 @@ use wasmtime::bail;
 use crate::compose::PlacementTransform;
 use crate::reach::{HIGHEST, LOWEST};
 use crate::scene::{Applied, SceneWorld, tile_owner};
+use crate::landscape::Landscape;
 use crate::{Answer, Borders, Compiled, Description, Edge, ElementBounds, Material, Place, PlayerState, Region, Result, SIZES, Scene, WIDTH, Wasm, chunk};
 
 /// Half-width in metres of the smooth C¹ SDF blend band on each side of a shared tile border.
@@ -272,6 +273,12 @@ impl BorderProfile {
 /// (inset `0.05 m` into the area along `inward_normal`) at `Size::Person` (`1.7 m`), finding both
 /// top surface and underwater solid ground height + materials.
 pub fn sample_edge(area: &mut dyn Region, side: Side, steps: usize) -> Result<Vec<BorderSample>> {
+    sample_edge_within(area, side, steps, &|_| (HIGHEST, LOWEST))
+}
+
+/// As `sample_edge`, each column looked down from and to the heights `span` gives at its local
+/// `(x, z)` (on a landscape, a tile's ground is hundreds of metres up or below nought).
+pub fn sample_edge_within(area: &mut dyn Region, side: Side, steps: usize, span: &dyn Fn([f32; 2]) -> (f32, f32)) -> Result<Vec<BorderSample>> {
     let n = steps + 1;
     let size = SIZES[1].1;
     let close = 0.015f32;
@@ -287,9 +294,10 @@ pub fn sample_edge(area: &mut dyn Region, side: Side, steps: usize) -> Result<Ve
         })
         .collect();
 
-    // Pass 1: march straight down from HIGHEST to find the first surface (solid or water).
-    let mut y = vec![HIGHEST; n];
-    let mut prev_y = vec![HIGHEST; n];
+    let spans: Vec<(f32, f32)> = coords.iter().map(|c| span(c.1)).collect();
+    // Pass 1: march straight down from the top of its span to find the first surface (solid or water).
+    let mut y: Vec<f32> = spans.iter().map(|s| s.0).collect();
+    let mut prev_y = y.clone();
     let mut hit: Vec<Option<(f32, Material)>> = vec![None; n];
     let mut active: Vec<usize> = (0..n).collect();
     let mut out = Vec::new();
@@ -307,7 +315,7 @@ pub fn sample_edge(area: &mut dyn Region, side: Side, steps: usize) -> Result<Ve
             } else {
                 prev_y[k] = y[k];
                 y[k] -= a.distance.max(least);
-                if y[k] >= LOWEST {
+                if y[k] >= spans[k].1 {
                     still.push(k);
                 }
             }
@@ -366,7 +374,7 @@ pub fn sample_edge(area: &mut dyn Region, side: Side, steps: usize) -> Result<Ve
                 solid_mat[k] = a.material;
             } else {
                 let next_y = cy - 0.05;
-                if next_y >= LOWEST {
+                if next_y >= spans[k].1 {
                     still.push((k, next_y));
                 }
             }
@@ -428,12 +436,22 @@ pub struct TileSpec {
 #[derive(Clone)]
 pub struct CompiledAtlas {
     tiles: Vec<TileSpec>,
+    land: Option<LandSpec>,
+}
+
+/// The landscape a world lies on (WORLD_PLAN.md, phase T), and the module its wilderness is made
+/// of: every tile no one made, on the landscape, with the world's seed.
+#[derive(Clone)]
+pub struct LandSpec {
+    pub landscape: Arc<Landscape>,
+    pub wild: Arc<Compiled>,
+    pub seed: u64,
 }
 
 impl CompiledAtlas {
     /// A single area at grid tile `(0, 0)`.
     pub fn single(compiled: Arc<Compiled>, seed: u64) -> CompiledAtlas {
-        CompiledAtlas { tiles: vec![TileSpec { at: [0, 0], seed, compiled }] }
+        CompiledAtlas { tiles: vec![TileSpec { at: [0, 0], seed, compiled }], land: None }
     }
 
     /// A grid of compiled areas; rejects empty lists or duplicate grid coordinates.
@@ -447,7 +465,18 @@ impl CompiledAtlas {
                 bail!("duplicate area tile at grid coordinate ({}, {})", t.at[0], t.at[1]);
             }
         }
-        Ok(CompiledAtlas { tiles })
+        Ok(CompiledAtlas { tiles, land: None })
+    }
+
+    /// On a landscape: each tile given its part of it, and every tile no one made made of `wild`.
+    pub fn with_land(mut self, land: LandSpec) -> CompiledAtlas {
+        self.land = Some(land);
+        self
+    }
+
+    /// The landscape it lies on, if any.
+    pub fn land(&self) -> Option<&LandSpec> {
+        self.land.as_ref()
     }
 
     pub fn len(&self) -> usize {
@@ -467,13 +496,22 @@ impl CompiledAtlas {
     }
 
     /// Instantiates every tile's Wasmtime module into an `Atlas<Wasm>`, each told where its tile
-    /// lies (`tile_params`).
+    /// lies (`tile_params`) and, on a landscape, given its part of it; its wilderness made when
+    /// first asked about.
     pub fn instantiate(&self) -> Result<Atlas<Wasm>> {
         let mut live = Vec::with_capacity(self.tiles.len());
         for t in &self.tiles {
-            live.push((t.at, t.compiled.instantiate_with(t.seed, &tile_params(t.at))?));
+            let window = self.land.as_ref().map(|l| Arc::new(l.landscape.window(t.at)));
+            live.push((t.at, t.compiled.instantiate_in(t.seed, &tile_params(t.at), window)?));
         }
-        Atlas::new(live)
+        let atlas = Atlas::new(live)?;
+        Ok(match &self.land {
+            Some(l) => {
+                let l = l.clone();
+                atlas.with_wild(Box::new(move |at| l.wild.instantiate_in(l.seed, &tile_params(at), Some(Arc::new(l.landscape.window(at))))))
+            }
+            None => atlas,
+        })
     }
 }
 
@@ -514,6 +552,48 @@ pub struct Atlas<R> {
     tiles: Vec<AtlasTile<R>>,
     grid: HashMap<[i32; 2], usize>,
     seam_half: f32,
+    /// The tiles no one made, on a landscape (phase T): made when first asked about.
+    wild: Option<Wild<R>>,
+}
+
+/// How many wilderness tiles an atlas keeps made at once: those not asked about longest are let go
+/// (and made again if asked again; a tile's answers depend on nothing but where it is).
+pub const WILD_KEPT: usize = 96;
+
+/// The wilderness: tiles no one made, each made of one module on the landscape when first asked
+/// about (`make`), at most `WILD_KEPT` kept.
+pub struct Wild<R> {
+    make: Box<dyn FnMut([i32; 2]) -> Result<R> + Send>,
+    /// Each kept: where it is, it, and the batch it was last asked in.
+    slots: Vec<([i32; 2], R, u64)>,
+    at: HashMap<[i32; 2], usize>,
+    batch: u64,
+}
+
+impl<R> Wild<R> {
+    /// The slot of the wilderness tile at `at`, made if it is not kept: in place of the one not
+    /// asked about longest, if as many are kept as may be and it was not asked in this batch.
+    fn slot(&mut self, at: [i32; 2]) -> Result<usize> {
+        if let Some(&k) = self.at.get(&at) {
+            self.slots[k].2 = self.batch;
+            return Ok(k);
+        }
+        let region = (self.make)(at)?;
+        let oldest = (self.slots.len() >= WILD_KEPT).then(|| (0..self.slots.len()).min_by_key(|&k| (self.slots[k].2, k))).flatten().filter(|&k| self.slots[k].2 < self.batch);
+        let k = match oldest {
+            Some(k) => {
+                self.at.remove(&self.slots[k].0);
+                self.slots[k] = (at, region, self.batch);
+                k
+            }
+            None => {
+                self.slots.push((at, region, self.batch));
+                self.slots.len() - 1
+            }
+        };
+        self.at.insert(at, k);
+        Ok(k)
+    }
 }
 
 impl<R> Atlas<R> {
@@ -521,7 +601,7 @@ impl<R> Atlas<R> {
     pub fn single(region: R) -> Atlas<R> {
         let mut grid = HashMap::new();
         grid.insert([0, 0], 0);
-        Atlas { tiles: vec![AtlasTile { at: [0, 0], owner: tile_owner(0), region }], grid, seam_half: SEAM_HALF }
+        Atlas { tiles: vec![AtlasTile { at: [0, 0], owner: tile_owner(0), region }], grid, seam_half: SEAM_HALF, wild: None }
     }
 
     /// Creates an atlas from `(grid_coord, region)` pairs.
@@ -537,7 +617,19 @@ impl<R> Atlas<R> {
             }
             built.push(AtlasTile { at, owner: tile_owner(idx), region });
         }
-        Ok(Atlas { tiles: built, grid, seam_half: SEAM_HALF })
+        Ok(Atlas { tiles: built, grid, seam_half: SEAM_HALF, wild: None })
+    }
+
+    /// With wilderness about its tiles: every tile no one made made by `make` when first asked
+    /// about (phase T), so nothing is asked of a tile outside its square but within its seam.
+    pub fn with_wild(mut self, make: Box<dyn FnMut([i32; 2]) -> Result<R> + Send>) -> Self {
+        self.wild = Some(Wild { make, slots: Vec::new(), at: HashMap::new(), batch: 0 });
+        self
+    }
+
+    /// How many wilderness tiles are made and kept now.
+    pub fn wild_kept(&self) -> usize {
+        self.wild.as_ref().map_or(0, |w| w.slots.len())
     }
 
     /// Overrides the border seam half-width (in metres); `0.0` disables blending.
@@ -571,9 +663,20 @@ impl<R> Atlas<R> {
 
     /// Index of the tile nearest to `(x, z)` in world space.
     fn nearest_tile(&self, x: f32, z: f32) -> usize {
+        nearest_tile(&self.tiles, x, z)
+    }
+
+    fn is_single_origin(&self) -> bool {
+        self.tiles.len() == 1 && self.tiles[0].at == [0, 0] && self.wild.is_none()
+    }
+}
+
+/// Index of the tile of `tiles` nearest to `(x, z)` in world space.
+fn nearest_tile<R>(tiles: &[AtlasTile<R>], x: f32, z: f32) -> usize {
+    {
         let mut best_idx = 0;
         let mut best_d2 = f32::INFINITY;
-        for (idx, tile) in self.tiles.iter().enumerate() {
+        for (idx, tile) in tiles.iter().enumerate() {
             let ox = tile.at[0] as f32 * WIDTH;
             let oz = tile.at[1] as f32 * WIDTH;
             let dx = if x < ox {
@@ -597,10 +700,6 @@ impl<R> Atlas<R> {
             }
         }
         best_idx
-    }
-
-    fn is_single_origin(&self) -> bool {
-        self.tiles.len() == 1 && self.tiles[0].at == [0, 0]
     }
 }
 
@@ -735,18 +834,38 @@ impl<R: Region> Region for Atlas<R> {
         if self.is_single_origin() {
             return self.tiles[0].region.sample(points, size, out);
         }
-        let n_tiles = self.tiles.len();
-        let mut tile_pts: Vec<Vec<[f32; 3]>> = (0..n_tiles).map(|_| Vec::new()).collect();
+        let n_made = self.tiles.len();
+        if let Some(w) = &mut self.wild {
+            w.batch += 1;
+        }
+        // Each point's tiles: a made one's index, or a wilderness slot's after them.
+        let mut tile_pts: Vec<Vec<[f32; 3]>> = (0..n_made).map(|_| Vec::new()).collect();
         let mut plans: Vec<BlendPlan> = Vec::with_capacity(points.len());
         let w = self.seam_half;
         let inv_2w = if w > 0.0 { 1.0 / (2.0 * w) } else { 0.0 };
+        let grid = &self.grid;
+        let made = &self.tiles;
+        let wild = &mut self.wild;
+        // Which tile is at `at`: one made, else the wilderness's (made now if need be), else none.
+        let mut tile_at = |at: [i32; 2]| -> Result<Option<usize>> {
+            if let Some(&k) = grid.get(&at) {
+                return Ok(Some(k));
+            }
+            match wild {
+                Some(wild) => Ok(Some(n_made + wild.slot(at)?)),
+                None => Ok(None),
+            }
+        };
 
         for &[px, py, pz] in points {
             let gx = (px / WIDTH).floor() as i32;
             let gz = (pz / WIDTH).floor() as i32;
             let mut plan = BlendPlan { len: 0, entries: [(0, 0, 0.0); 4] };
 
-            let push_contrib = |plan: &mut BlendPlan, tile_pts: &mut [Vec<[f32; 3]>], tile_idx: usize, tile_at: [i32; 2], weight: f32| {
+            let push_contrib = |plan: &mut BlendPlan, tile_pts: &mut Vec<Vec<[f32; 3]>>, tile_idx: usize, tile_at: [i32; 2], weight: f32| {
+                if tile_pts.len() <= tile_idx {
+                    tile_pts.resize_with(tile_idx + 1, Vec::new);
+                }
                 let sample_idx = tile_pts[tile_idx].len() as u32;
                 tile_pts[tile_idx].push([px - tile_at[0] as f32 * WIDTH, py, pz - tile_at[1] as f32 * WIDTH]);
                 let k = plan.len as usize;
@@ -754,24 +873,28 @@ impl<R: Region> Region for Atlas<R> {
                 plan.len += 1;
             };
 
-            if let Some(&primary) = self.grid.get(&[gx, gz]) {
+            if let Some(primary) = tile_at([gx, gz])? {
                 let lx = px - gx as f32 * WIDTH;
                 let lz = pz - gz as f32 * WIDTH;
-
-                let (dx, wx_nb) = if w > 0.0 && lx < w && self.grid.contains_key(&[gx - 1, gz]) {
-                    (-1, 1.0 - ease_f32((lx + w) * inv_2w))
-                } else if w > 0.0 && lx > WIDTH - w && self.grid.contains_key(&[gx + 1, gz]) {
-                    (1, ease_f32((lx - (WIDTH - w)) * inv_2w))
-                } else {
-                    (0, 0.0)
+                // A neighbour across a seam, blended with: two wilderness tiles are one ground and
+                // meet without it.
+                let mut across = |at: [i32; 2]| -> Result<Option<usize>> {
+                    let k = tile_at(at)?;
+                    Ok(k.filter(|&k| k < n_made || primary < n_made))
                 };
-
-                let (dz, wz_nb) = if w > 0.0 && lz < w && self.grid.contains_key(&[gx, gz - 1]) {
-                    (-1, 1.0 - ease_f32((lz + w) * inv_2w))
-                } else if w > 0.0 && lz > WIDTH - w && self.grid.contains_key(&[gx, gz + 1]) {
-                    (1, ease_f32((lz - (WIDTH - w)) * inv_2w))
-                } else {
-                    (0, 0.0)
+                let west = if w > 0.0 && lx < w { across([gx - 1, gz])? } else { None };
+                let east = if w > 0.0 && lx > WIDTH - w { across([gx + 1, gz])? } else { None };
+                let (dx, nx, wx_nb) = match (west, east) {
+                    (Some(k), _) => (-1, Some(k), 1.0 - ease_f32((lx + w) * inv_2w)),
+                    (None, Some(k)) => (1, Some(k), ease_f32((lx - (WIDTH - w)) * inv_2w)),
+                    _ => (0, None, 0.0),
+                };
+                let north = if w > 0.0 && lz < w { across([gx, gz - 1])? } else { None };
+                let south = if w > 0.0 && lz > WIDTH - w { across([gx, gz + 1])? } else { None };
+                let (dz, nz, wz_nb) = match (north, south) {
+                    (Some(k), _) => (-1, Some(k), 1.0 - ease_f32((lz + w) * inv_2w)),
+                    (None, Some(k)) => (1, Some(k), ease_f32((lz - (WIDTH - w)) * inv_2w)),
+                    _ => (0, None, 0.0),
                 };
 
                 let w00 = (1.0 - wx_nb) * (1.0 - wz_nb);
@@ -779,35 +902,35 @@ impl<R: Region> Region for Atlas<R> {
                 let w01 = (1.0 - wx_nb) * wz_nb;
                 let w11 = wx_nb * wz_nb;
 
-                let diag = if dx != 0 && dz != 0 { self.grid.get(&[gx + dx, gz + dz]).copied() } else { None };
+                let diag = if dx != 0 && dz != 0 { across([gx + dx, gz + dz])? } else { None };
                 let norm = if dx != 0 && dz != 0 && diag.is_none() { 1.0 / (w00 + w10 + w01) } else { 1.0 };
 
                 push_contrib(&mut plan, &mut tile_pts, primary, [gx, gz], w00 * norm);
-                if dx != 0 {
-                    let nb = self.grid[&[gx + dx, gz]];
+                if let Some(nb) = nx {
                     push_contrib(&mut plan, &mut tile_pts, nb, [gx + dx, gz], w10 * norm);
                 }
-                if dz != 0 {
-                    let nb = self.grid[&[gx, gz + dz]];
+                if let Some(nb) = nz {
                     push_contrib(&mut plan, &mut tile_pts, nb, [gx, gz + dz], w01 * norm);
                 }
                 if let Some(d_idx) = diag {
                     push_contrib(&mut plan, &mut tile_pts, d_idx, [gx + dx, gz + dz], w11);
                 }
             } else {
-                let nearest = self.nearest_tile(px, pz);
-                let at = self.tiles[nearest].at;
+                let nearest = nearest_tile(made, px, pz);
+                let at = made[nearest].at;
                 push_contrib(&mut plan, &mut tile_pts, nearest, at, 1.0);
             }
             plans.push(plan);
         }
 
         // Dispatch one batch per tile that received points.
-        let mut tile_answers: Vec<Vec<Answer>> = (0..n_tiles).map(|_| Vec::new()).collect();
+        let mut tile_answers: Vec<Vec<Answer>> = (0..tile_pts.len()).map(|_| Vec::new()).collect();
         for (idx, pts) in tile_pts.iter().enumerate() {
-            if !pts.is_empty() {
-                chunk::sample(&mut self.tiles[idx].region, pts, size, &mut tile_answers[idx])?;
+            if pts.is_empty() {
+                continue;
             }
+            let region = if idx < n_made { &mut self.tiles[idx].region } else { &mut self.wild.as_mut().expect("a wilderness slot").slots[idx - n_made].1 };
+            chunk::sample(region, pts, size, &mut tile_answers[idx])?;
         }
 
         // Reconstruct combined answers deterministically.

@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.8.0;
+package plateau:region@0.9.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -360,6 +360,58 @@ interface types {
         values: list<f32>,
     }
 
+    /// What kind of line a course across the landscape is. Since 0.9.0.
+    enum course-kind {
+        /// Water in a channel: carved into the ground, water standing in it at its level, sand at
+        /// its edges.
+        river,
+    }
+
+    /// One point of a course, in the area's metres: where it runs, and the level of its water
+    /// there (a river's surface). Since 0.9.0.
+    record course-point { x: f32, z: f32, level: f32 }
+
+    /// A line the landscape draws across many tiles (WORLD_PLAN.md, phase T): a river. A tile is
+    /// given the stretches of it near its square, and must carry it where the landscape puts it, at
+    /// its width, depth and level, so the tile beside it meets it without a step. Since 0.9.0.
+    record course {
+        kind: course-kind,
+        /// How wide its water is, how deep below its level its bed lies, and how high above its
+        /// level its banks are cut back (at one in two) to meet the ground about it, in metres.
+        width: f32,
+        depth: f32,
+        bank: f32,
+        /// How much higher its water is taken from a stretch for each metre it is farther than the
+        /// nearest stretch (one level along the whole course, the same in every tile it crosses),
+        /// and the steepest a stretch of it falls, a metre along: both the whole course's, not of
+        /// the stretches given.
+        level-slope: f32,
+        steepest: f32,
+        /// Its points, in order downstream, each no higher than the one before: the stretches near
+        /// the area's square, and one more past each end.
+        points: list<course-point>,
+    }
+
+    /// The landscape where the area lies (WORLD_PLAN.md, phase T): relief at large scale, made once
+    /// for the whole world, so that tiles side by side meet because both are built on it. Since
+    /// 0.9.0.
+    record land {
+        /// The heights the ground's large shape is made of: control points of a smooth surface (a
+        /// cubic B-spline; `plateau_sdk::Land::height` reads it), `across` by `across` of them,
+        /// `spacing` metres apart, the first at `(west, north)` in the area's metres, row by row
+        /// from north to south, each from west to east. They reach past the area's square on every
+        /// side, so it can be read a little beyond it.
+        west: f32,
+        north: f32,
+        spacing: f32,
+        across: u32,
+        heights: list<f32>,
+        /// The sea's level: below it, where the ground is lower, is sea.
+        sea: f32,
+        /// The courses that pass near the area's square.
+        courses: list<course>,
+    }
+
     /// Local SDF bounding box and smooth blend width for a standalone composable element.
     /// `None` means the element is purely procedural `Scene` geometry (zero SDF sampling cost).
     record element-bounds {
@@ -371,7 +423,7 @@ interface types {
 
 /// What an area may ask of the engine. Each import is a capability given on purpose.
 interface host {
-    use types.{relation};
+    use types.{relation, land};
 
     /// The area's seed: the same module with the same seed is the same world on every machine.
     seed: func() -> u64;
@@ -390,6 +442,11 @@ interface host {
     /// phase O): a lantern lit while a crank powers it. Ask in `tick`, `interact` or `control`; an
     /// area, or an element in none, gets an empty list. Since 0.6.0.
     relations: func() -> list<relation>;
+
+    /// The landscape where the area lies, if it lies in one (WORLD_PLAN.md, phase T): pure data,
+    /// the same for as long as the area is loaded. An element, or an area by itself, gets none.
+    /// Ask once, in `new`. Since 0.9.0.
+    landscape: func() -> option<land>;
 }
 
 world region {

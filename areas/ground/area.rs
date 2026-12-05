@@ -7,6 +7,12 @@
 //! The ground is made from where it lies in the world (`tile()`: its corner at x = 64 gx,
 //! z = 64 gz) and the world's seed, not from where it lies in its own square: two tiles of it side
 //! by side with one seed are one ground, and meet at every edge without being told each other's.
+//!
+//! In a world with a landscape (`land()`, WORLD_PLAN.md phase T) it is the landscape's ground: its
+//! large shape the landscape's, with the smaller swell and the roughness on it; its coat as the
+//! landscape covers it (sand by the sea, stone where steep or high, moss below that, grass); the
+//! landscape's rivers carved through it, water in them; the sea where it lies lower than the sea.
+//! Wilderness is made of it: every tile of a world no one has made.
 
 use plateau_sdk::*;
 
@@ -15,12 +21,23 @@ struct Ground {
     /// Where its corner is in the world.
     west: f32,
     north: f32,
+    /// The landscape it lies in, if any, and what a distance from its height is multiplied by to
+    /// stay never too long (its steepest, and the swell's and roughness's on it).
+    land: Option<Land>,
+    keep: f32,
 }
 
 impl Area for Ground {
     fn new(seed: u64) -> Ground {
         let [gx, gz] = tile();
-        Ground { seed: (seed ^ (seed >> 32)) as u32, west: WIDTH * gx as f32, north: WIDTH * gz as f32 }
+        let land = land();
+        // The swell's and roughness's slopes add up to about one where they line up, as the
+        // garden's lawn's do: the distance made shorter to stay never too long.
+        let keep = match &land {
+            Some(l) => 1.0 / (1.0 + (l.steepest() + 1.0) * (l.steepest() + 1.0)).sqrt(),
+            None => 0.7,
+        };
+        Ground { seed: (seed ^ (seed >> 32)) as u32, west: WIDTH * gx as f32, north: WIDTH * gz as f32, land, keep }
     }
 
     fn describe(&self) -> Description {
@@ -31,10 +48,24 @@ impl Area for Ground {
         let (x, z) = (p.x + self.west, p.z + self.north);
         let surface = self.height(p.x, p.z) + detail(point(x, 0.0, z), view, 1.5, 0.04, self.seed ^ 0x9e37);
         let depth = surface - p.y;
-        let material = strata(depth, &[(Material::Grass, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]);
-        // The relief's slopes and the lumps' add up where they line up: the distance made shorter
-        // to stay never too long, as the garden's lawn is.
-        Answer::new((p.y - surface) * 0.7, material)
+        let Some(land) = &self.land else {
+            let material = strata(depth, &[(Material::Grass, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]);
+            return Answer::new((p.y - surface) * self.keep, material);
+        };
+        let material = match land.cover(p.x, p.z) {
+            Material::Stone => Material::Stone,
+            Material::Sand => strata(depth, &[(Material::Sand, 0.6), (Material::Soil, 0.7), (Material::Stone, 0.0)]),
+            coat => strata(depth, &[(coat, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]),
+        };
+        let mut ground = Answer::new((p.y - surface) * self.keep, material);
+        // The landscape's rivers: their channels carved out of it, the walls keeping its strata,
+        // then their sand and water in them.
+        let rivers = land.rivers_at(p);
+        ground = ground.smooth_cut(rivers.open, land::CHANNEL_BLEND);
+        ground = ground.or(Answer::new(rivers.sand, Material::Sand)).or(Answer::new(rivers.water, Material::Water));
+        // The sea, where the ground is lower than it.
+        let sea = max(p.y - land.sea, -ground.distance);
+        ground.or(Answer::new(sea, Material::Water))
     }
 
     /// To the tiny, tufts of blades a forest about them; to the tiny and a person, daisies.
@@ -50,10 +81,14 @@ area!(Ground);
 
 impl Ground {
     /// The ground's height at `(x, z)` of its own square, without its roughness: three sizes of
-    /// swell, from about fifty metres across to six, a few metres from lowest to highest.
+    /// swell, from about fifty metres across to six, a few metres from lowest to highest; on a
+    /// landscape, the landscape's height there and the two smaller sizes of swell, half as tall.
     fn height(&self, x: f32, z: f32) -> f32 {
         let w = point(x + self.west, 0.0, z + self.north);
-        2.4 * noise(w / 48.0, self.seed) + 0.9 * noise(w / 17.0, self.seed ^ 0x51) + 0.25 * noise(w / 6.0, self.seed ^ 0xa3)
+        match &self.land {
+            Some(land) => land.height(x, z) + 0.45 * noise(w / 17.0, self.seed ^ 0x51) + 0.125 * noise(w / 6.0, self.seed ^ 0xa3),
+            None => 2.4 * noise(w / 48.0, self.seed) + 0.9 * noise(w / 17.0, self.seed ^ 0x51) + 0.25 * noise(w / 6.0, self.seed ^ 0xa3),
+        }
     }
 }
 
