@@ -52,7 +52,7 @@ P one way things move ─► Q detail at the viewer's size ─► L characters p
                                    O relations players define (M's seats and controls are kinds of it)
 
 Shared worlds (after N and O):
-R1 many hands, one process ─► R2 contract 0.9.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
+R1 many hands, one process ─► R2 contract 0.10.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
                                                        R4 floats across machines ─┘
 
 What was made, kept and used again (after I's parameters; the shared part after R5):
@@ -1979,9 +1979,9 @@ over a network.
   *Done when* two scripted players build side by side (one carves a cave while the other places a
   bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
   only their own, their joint log replays bit for bit, and the laws hold throughout.
-- **R2. The contract, `0.9.0`** (half a week; `0.8.0` was taken by S's `opens`; with the angular velocity phase N left for it):
+- **R2. The contract, `0.10.0`** (half a week; `0.8.0` was taken by S's `opens` and `0.9.0` by T's `landscape`; with the angular velocity phase N left for it):
   `tick` and `interact` are given the players near (at most 8, nearest first), `interact` also who
-  pressed; a module of `0.8.0` and before sees the nearest. *Done when* a door opens for whichever
+  pressed; a module of `0.9.0` and before sees the nearest. *Done when* a door opens for whichever
   of two players walks up, and old modules load and behave as before.
 - **R3. A sequencer, in one process** (one week): `Session::submit(player, action) -> seq`; two
   `World`s fed the same lines stay hash-equal (a world hash every N lines); joining from a save and
@@ -2128,9 +2128,9 @@ Left of Y:
   (cells of 16 m, each with Bevy's `VisibilityRange`). Nothing is seen floating now that the
   ground is drawn under it, so this is for the cost (triangles), measured once worlds are larger.
 - **Cached tiles past the rings**: not needed while every world is smaller than the rings'
-  1.5 km; with T's landscape.
-- **What is seen past the last tile**: the world ends in a cliff into the sky (seen from the
-  lookout, where no tile is made north-east). T's wilderness and the landscape drawn coarse.
+  1.5 km. On a landscape (T), past the rings the landscape is drawn from its own heights instead.
+- *What is seen past the last tile*: done with T (2026-12-05): wilderness about the made tiles,
+  and the landscape drawn kilometres out, with the sea.
 
 ### S. A new area: ground, features, edits (one and a half weeks)
 
@@ -2257,6 +2257,71 @@ kilometres off, two neighbouring tiles made by two agents meet without being tol
 borders, a river from the landscape runs through three tiles made by three agents without a step
 at either edge, a tile whose brook ends at an edge is refused in world mode, and nothing is asked
 of a tile outside 0 to 64.
+
+*Begun 2026-12-05 (played only by the land tour, `--land-tour`):*
+
+- **The landscape** (`engine/src/landscape.rs`, `plateau landscape [--seed N] [--reach TILES]`):
+  control points every 8 m (`SPACING`) over `2 × reach` tiles, read as a uniform cubic B-spline,
+  the same arithmetic in the engine (`Landscape::height`) and the SDK (`Land::height`). Made from
+  gradient noise (a rise held near nought at the middle, a southward tilt, hills, ridged
+  mountains 1.7 to 2.9 km north, a coast 1.9 to 3.3 km south), worn by 24 rounds of implicit
+  stream-power erosion and slumping, its pits filled (priority flood) so every drop reaches the
+  sea; rivers traced where the area drained passes 0.15 km², thinned to courses (points, width
+  from the area drained, a level per point carried downstream through the network so a course and
+  its tributary meet at one level). Seed 1, reach 64: 8 km across, −124 to 777 m, 171 rivers,
+  made in 6.2 s, 4.3 MB (`landscapes/` is not kept: a save names its seed, reach and hash, and it
+  is made again when missing and checked against the hash).
+- **The contract, `plateau:region@0.9.0`**: `landscape() -> option<land>`, the tile's window (17
+  × 17 control points reaching 32 m past its square, and the stretches of the courses near it, in
+  its own metres); pure data, like `params`. `plateau_sdk::Land`: `height`, `gradient`, `slope`,
+  `steepest`, `cover` (sand on the shore, stone where steep or above 380 m, moss above 260 m,
+  grass), `rivers_at`; `Channel`, the river element's channel taken into the SDK and carved the
+  same in both (an element's answers unchanged to the bit: `exact`, while the ground's
+  `rivers_at` uses `at`, bounded outside each channel's box).
+- **Ground on the landscape** (`areas/ground`): the landscape's height with the smaller swell
+  and roughness on it, coated as it covers it, its rivers carved with water in them, the sea
+  where it is lower; without a landscape, as it was, to the bit.
+- **Wilderness** (`atlas::Wild`): every tile of the landscape no one made is the ground made on
+  it, when asked and let go (at most `WILD_KEPT`, 96); two wild tiles are not blended (they are
+  one ground); nothing is asked of a tile more than `SEAM_HALF` outside its square (the test
+  counts). The made tiles keep their own scatter; the wilderness scatters the ground's.
+- **Far off** (`play/src/far.rs`): past the rings, the landscape drawn from its own heights in
+  squares of 256 m (16 m a step, coloured by its cover), each hidden while wholly inside the
+  rings, and the sea a plane to 60 km; fog drawn back to 9 km for a person (about 250 m for the
+  tiny). From the garden the mountains stand 2 to 3 km north over the wilderness; from the peak
+  (730 m) the land to the coast and the sea.
+- **Joins: `laws::meets_the_landscape`**: every half metre of every edge of a tile that reads the
+  landscape (`check::reads_landscape`): ground within 1 m of the landscape's, each river crossing
+  met by water within 35 cm of its level, the sea where the landscape is under it, no other water,
+  the landscape's cover (5 % of spots excepted). Run by `plateau make`/`check` on a landscape and
+  by `World::open`: in world mode a world with a tile that breaks it is not opened; in workshop
+  mode it opens and the join is shown in the HUD near the tile (`World::broken_joins`). The
+  garden, which does not read the landscape, is blended as before. `areas/brook-off-the-edge`, a
+  tile made wrong on purpose, is refused; the ground passes on plain, river, coast and mountain
+  tiles and on every tile a long river crosses.
+- **Making against it**: `plateau make "<words>" --landscape FILE --at GX,GZ` tells the agent
+  where the tile lies, what it must keep at its edges, and the landscape over its square
+  (heights and cover every 8 m, its rivers' points and levels); the guide now carries
+  `sdk/src/land.rs` and `areas/ground`. It is judged and pictured as that tile, and
+  `made/NAME/landscape.txt` keeps which, for `plateau check`. Tested with a stand-in (a brook off
+  the edge sent back under the law, the ground kept), not yet with Claude.
+- **Measured** (the land tour, on mains): 113 frames a second in the garden looking north, 158 in
+  the wilderness, 190 for the tiny there, 147 across a river, 180 on the coast, 194 on the peak;
+  chunks 5 to 7 ms each (the area 4 to 6 of it), about a thousand made on arrival in 0.5 to 1 s.
+
+Left of T:
+- **Two agents, two tiles, one river through three**: done with stand-ins and the ground; not yet
+  made by Claude on a landscape.
+- **The contract's two mends from Y**: a far chunk asked as the viewer it is (the trunk Y lost),
+  with the law that nothing a coarse ring draws floats; water told apart from the ground under it
+  inside. Not begun: they change what every area answers, so wait for the next contract change.
+- **Courses other than rivers**: roads, paths, ridges, walls, coasts as lines of the landscape;
+  lakes (the pits are all filled, so it has none); wetness in the cover.
+- **A river's shape**: a sand spit stands into the water where two stretches of a course meet at
+  a bend (seen across the river nearest the garden); its far bank is cut bare to the soil where
+  the ground stands high.
+- **Joins of tiles made before the landscape** (the garden) are blended, not judged; and joins
+  are shown only in words, not marked where they break.
 
 ### U. How it looks; a hand that grabs (two weeks; the hand after L)
 

@@ -50,6 +50,9 @@ pub struct Kind {
     pub seed: u64,
     /// How tall one is at most, varied.
     pub height: f32,
+    /// The tiles within its square it does not grow in: the wilderness's kinds grow everywhere
+    /// but the tiles someone made (phase T).
+    pub not_in: Option<Arc<std::collections::BTreeSet<[i32; 2]>>>,
 }
 
 /// Every kind a world scatters.
@@ -68,10 +71,23 @@ impl Scatters {
             for (k, scatter) in list.into_iter().enumerate() {
                 let height = scatter.height() * (1.0 + scatter.vary);
                 let seed = mix(seed ^ mix(at[0] as u64 ^ (at[1] as u64) << 32) ^ mix(k as u64 + 0x5ca7));
-                kinds.push(Kind { scatter: Arc::new(scatter), lo, hi: [lo[0] + WIDTH, lo[1] + WIDTH], seed, height });
+                kinds.push(Kind { scatter: Arc::new(scatter), lo, hi: [lo[0] + WIDTH, lo[1] + WIDTH], seed, height, not_in: None });
             }
         }
         Scatters { kinds }
+    }
+
+    /// With what the wilderness scatters (its module's `scatter`, phase T) over the square `lo` to
+    /// `hi` of the world, but in the tiles someone made (`made`): one kind each, seeded by `seed`
+    /// alone, so it runs on unbroken from one wilderness tile to the next.
+    pub fn with_wild(mut self, scatters: Vec<Scatter>, made: &[[i32; 2]], lo: [f32; 2], hi: [f32; 2], seed: u64) -> Scatters {
+        let made = Arc::new(made.iter().copied().collect::<std::collections::BTreeSet<_>>());
+        for (k, scatter) in scatters.into_iter().enumerate() {
+            let height = scatter.height() * (1.0 + scatter.vary);
+            let seed = mix(seed ^ mix(0x3117_d000 + k as u64));
+            self.kinds.push(Kind { scatter: Arc::new(scatter), lo, hi, seed, height, not_in: Some(made.clone()) });
+        }
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -251,7 +267,7 @@ pub fn kinds_for(scatters: &Scatters, key: Key, log: Option<&ComposedLog>) -> Ve
             let height = scatter.height() * (1.0 + scatter.vary);
             let seed = mix(e.placed.seed ^ mix(e.placed.id as u64) ^ mix(k as u64 + 0xe1e));
             let (lo, hi) = ([e.world_lo[0] - reach, e.world_lo[2] - reach], [e.world_hi[0] + reach, e.world_hi[2] + reach]);
-            kinds.push(Kind { scatter: Arc::new(scatter.clone()), lo, hi, seed, height });
+            kinds.push(Kind { scatter: Arc::new(scatter.clone()), lo, hi, seed, height, not_in: None });
         }
     }
     kinds
@@ -274,6 +290,11 @@ fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: 
                 continue;
             }
             if x < kind.lo[0] || x >= kind.hi[0] || z < kind.lo[1] || z >= kind.hi[1] {
+                continue;
+            }
+            if let Some(made) = &kind.not_in
+                && made.contains(&[(x / WIDTH).floor() as i32, (z / WIDTH).floor() as i32])
+            {
                 continue;
             }
             let (lx, lz) = (x - origin[0], z - origin[2]);
@@ -381,7 +402,7 @@ mod tests {
         // The finest level's chunk, as dense as a kind may be: far more cells than a chunk holds.
         let key = Key::new(-6, [0, 0, 0]);
         let side = key.side() as f32;
-        let kinds = vec![Kind { scatter: Arc::new(blade()), lo: [-1e3; 2], hi: [1e3; 2], seed: 9, height: 0.01 }];
+        let kinds = vec![Kind { scatter: Arc::new(blade()), lo: [-1e3; 2], hi: [1e3; 2], seed: 9, height: 0.01, not_in: None }];
         let mesh = lawn(key, 0.5 * side);
         let placed = place(&kinds, key, key.level, &mesh, &[]);
         assert!(!placed.is_empty() && placed.len() <= MOST_A_CHUNK, "{}", placed.len());

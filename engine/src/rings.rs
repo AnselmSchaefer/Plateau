@@ -96,7 +96,8 @@ const SINGLE_TILE: [[i32; 2]; 1] = [[0, 0]];
 
 impl Rings {
     /// Rings covering a multi-area atlas grid of 64 m tiles `(gx, gz)`.
-    pub fn with_tiles(tiles: Vec<[i32; 2]>) -> Rings {
+    pub fn with_tiles(mut tiles: Vec<[i32; 2]>) -> Rings {
+        tiles.sort();
         Rings { middles: HashMap::new(), tiles }
     }
 
@@ -205,13 +206,20 @@ pub fn over(key: Key) -> bool {
     over_tiles(key, &SINGLE_TILE)
 }
 
-/// Whether a chunk overlaps at least one 64 m tile in `tiles` across the ground.
+/// Whether a chunk overlaps at least one 64 m tile in `tiles` across the ground. A long list (a
+/// world on a landscape, every tile of it, phase T) must be sorted: the tiles under the chunk are
+/// looked for in it.
 pub fn over_tiles(key: Key, tiles: &[[i32; 2]]) -> bool {
     let side = key.side();
     let x0 = key.at[0] as f64 * side;
     let x1 = x0 + side;
     let z0 = key.at[2] as f64 * side;
     let z1 = z0 + side;
+    let w = WIDTH as f64;
+    let (gx0, gx1, gz0, gz1) = ((x0 / w).floor() as i64, (x1 / w).ceil() as i64, (z0 / w).floor() as i64, (z1 / w).ceil() as i64);
+    if tiles.len() > 64 && ((gx1 - gx0) * (gz1 - gz0)) < tiles.len() as i64 {
+        return (gx0..gx1).any(|gx| (gz0..gz1).any(|gz| tiles.binary_search(&[gx as i32, gz as i32]).is_ok()));
+    }
     tiles.iter().any(|&[gx, gz]| {
         let tx0 = gx as f64 * WIDTH as f64;
         let tz0 = gz as f64 * WIDTH as f64;

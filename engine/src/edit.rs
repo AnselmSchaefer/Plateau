@@ -1399,6 +1399,18 @@ pub struct SavedTile {
     pub seed: u64,
 }
 
+/// The landscape a world lies on (`WORLD_PLAN.md`, phase T): `landscape <path> sha256 <hex> seed
+/// <n> reach <tiles> wild <module>`: the file it was made into (`plateau landscape`), checked
+/// against its hash when the world is opened (and made again from its seed and reach if it is not
+/// there), and the module every tile no one has made is (wilderness, `areas/ground`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedLandscape {
+    pub path: String,
+    pub sha256: String,
+    pub spec: crate::landscape::Spec,
+    pub wild: String,
+}
+
 /// A player's active character module (`WORLD_PLAN.md`, phase L):
 /// `character @<player> <module> [sha256 <hex>] [seed <u64>] [params <k> <v>...]`
 #[derive(Clone, Debug, PartialEq)]
@@ -1426,6 +1438,8 @@ pub struct WorldSave {
     pub mode: WorldMode,
     /// Optional explicit multi-area tile manifest (`tile` records). Empty for legacy single-area saves.
     pub tiles: Vec<SavedTile>,
+    /// The landscape it lies on, and what its wilderness is made of (`landscape` record, phase T).
+    pub landscape: Option<SavedLandscape>,
     /// The modules its tiles and elements were made of, with their bytes' hashes (`module`
     /// records, sorted by path; filled by `seal`, empty in version 1 saves).
     pub modules: Vec<SavedModule>,
@@ -1459,6 +1473,7 @@ impl WorldSave {
             seed,
             mode: WorldMode::Workshop,
             tiles: Vec::new(),
+            landscape: None,
             modules: Vec::new(),
             rules: RuleBook::new(),
             water: Vec::new(),
@@ -1481,6 +1496,7 @@ impl WorldSave {
             seed,
             mode: WorldMode::Workshop,
             tiles: Vec::new(),
+            landscape: None,
             modules: Vec::new(),
             rules: RuleBook::new(),
             water: Vec::new(),
@@ -1507,6 +1523,9 @@ impl WorldSave {
         }
         for t in &self.tiles {
             s.push_str(&format!("tile {} {} {} seed {}\n", t.at[0], t.at[1], t.module, t.seed));
+        }
+        if let Some(l) = &self.landscape {
+            s.push_str(&format!("landscape {} sha256 {} seed {} reach {} wild {}\n", l.path, l.sha256, l.spec.seed, l.spec.reach, l.wild));
         }
         write_module_records(&self.modules, &mut s);
         self.rules.write_records(&mut s);
@@ -1598,6 +1617,7 @@ impl WorldSave {
         let mut seed = None;
         let mut mode = WorldMode::Workshop;
         let mut tiles = Vec::new();
+        let mut landscape = None;
         let mut modules: Vec<SavedModule> = Vec::new();
         let mut rules = RuleBook::new();
         let mut water: Vec<WaterBody> = Vec::new();
@@ -1634,6 +1654,16 @@ impl WorldSave {
                     .ok_or_else(|| wasmtime::format_err!("line {}: unknown mode `{}`", line_no + 1, rest.trim()))?;
             } else if line.starts_with("tile ") {
                 tiles.push(parse_tile_line(line, line_no + 1)?);
+            } else if line.starts_with("landscape ") {
+                let tok: Vec<&str> = line.split_whitespace().collect();
+                let spec = (tok.len() == 10).then(|| Some(crate::landscape::Spec { seed: tok[5].parse().ok()?, reach: tok[7].parse().ok()? })).flatten();
+                let Some(spec) = spec.filter(|_| tok[2] == "sha256" && tok[4] == "seed" && tok[6] == "reach" && tok[8] == "wild" && tok[3].len() == 64 && tok[3].bytes().all(|b| b.is_ascii_hexdigit())) else {
+                    bail!("line {}: expected `landscape <path> sha256 <hex> seed <n> reach <tiles> wild <module>`, got `{line}`", line_no + 1);
+                };
+                if landscape.is_some() {
+                    bail!("line {}: a second landscape", line_no + 1);
+                }
+                landscape = Some(SavedLandscape { path: tok[1].to_string(), sha256: tok[3].to_string(), spec, wild: tok[9].to_string() });
             } else if line.starts_with("module ") {
                 if version == Some(1) {
                     bail!("line {}: `module` records need `plateau-world 2`", line_no + 1);
@@ -1784,7 +1814,7 @@ impl WorldSave {
         modules.sort();
         crate::graph::Graph::from_save(kinds.iter().copied(), relations.iter().cloned())?;
         rules.check_grants(&kinds)?;
-        Ok(WorldSave { version, area, seed, mode, tiles, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies })
+        Ok(WorldSave { version, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

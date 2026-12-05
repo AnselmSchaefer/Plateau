@@ -1,0 +1,408 @@
+//! Phase T (`WORLD_PLAN.md`): the landscape, made once from a seed, read back from its bytes to the
+//! same hash, and given to tiles as their part of it: what a tile reads of it (`plateau_sdk::Land`)
+//! is what the engine reads (`Landscape::height`), and two tiles side by side read the same along
+//! their shared edge.
+
+use plateau_engine::landscape::{Landscape, Spec, Window};
+
+/// A small landscape: two kilometres across, made quickly in a test.
+fn small() -> Landscape {
+    Landscape::make(Spec { seed: 7, reach: 16 })
+}
+
+/// What the SDK makes of a window, as an area is given it.
+fn as_sdk(w: &Window) -> plateau_sdk::Land {
+    use plateau_sdk::bindings::plateau::region::types as t;
+    plateau_sdk::Land::from_raw(t::Land {
+        west: w.west,
+        north: w.north,
+        spacing: w.spacing,
+        across: w.across,
+        heights: w.heights.clone(),
+        sea: w.sea,
+        courses: w
+            .courses
+            .iter()
+            .map(|c| t::Course {
+                kind: t::CourseKind::River,
+                width: c.width,
+                depth: c.depth,
+                bank: c.bank,
+                level_slope: c.level_slope,
+                steepest: c.steepest,
+                points: c.points.iter().map(|p| t::CoursePoint { x: p[0], z: p[1], level: p[2] }).collect(),
+            })
+            .collect(),
+    })
+}
+
+#[test]
+fn a_landscape_is_made_the_same_and_read_back_to_its_hash() {
+    let a = small();
+    let b = small();
+    assert_eq!(a.hash(), b.hash(), "made twice from one seed, the same");
+    let read = Landscape::decode(&a.encode()).unwrap();
+    assert_eq!(read, a);
+    assert_eq!(read.hash(), a.hash());
+    let other = Landscape::make(Spec { seed: 8, reach: 16 });
+    assert_ne!(other.hash(), a.hash(), "another seed, another landscape");
+    let mut bytes = a.encode();
+    bytes.truncate(bytes.len() - 3);
+    assert!(Landscape::decode(&bytes).is_err(), "cut short, refused");
+}
+
+#[test]
+fn the_middle_is_a_plain_and_rivers_run_downhill_to_their_ends() {
+    let land = small();
+    // About the middle, where the first tiles are made, the ground is near nought and gentle.
+    for &(x, z) in &[(0.0, 0.0), (32.0, 32.0), (-60.0, 90.0), (100.0, -40.0)] {
+        let h = land.height(x, z);
+        assert!(h.abs() < 3.0, "the plain at ({x}, {z}) is {h} m high");
+        assert!(land.slope(x, z) < 0.15, "the plain at ({x}, {z}) is {} steep", land.slope(x, z));
+    }
+    assert!(!land.courses.is_empty(), "rivers are drawn");
+    for c in &land.courses {
+        for w in c.points.windows(2) {
+            assert!(w[1][2] <= w[0][2], "a river rises along its course: {c:?}");
+        }
+        for p in &c.points {
+            assert!(p[2] <= land.height(p[0], p[1]), "a river's water above the ground under it at {p:?}");
+        }
+    }
+    let longest = land.courses.iter().map(|c| c.points.len()).max().unwrap();
+    println!("{} courses, the longest {longest} points; heights {:.1} to {:.1}", land.courses.len(), land.heights().iter().cloned().fold(f32::MAX, f32::min), land.heights().iter().cloned().fold(f32::MIN, f32::max));
+}
+
+#[test]
+fn a_tile_reads_the_landscape_as_the_engine_does_and_its_neighbour_meets_it() {
+    let land = small();
+    for at in [[0, 0], [-3, 2], [5, -7], [-16, -16], [15, 15]] {
+        let w = land.window(at);
+        let sdk = as_sdk(&w);
+        let (ox, oz) = (at[0] as f32 * 64.0, at[1] as f32 * 64.0);
+        for k in 0..400 {
+            let (x, z) = (-20.0 + (k % 20) as f32 * 5.3, -20.0 + (k / 20) as f32 * 5.3);
+            let (mine, engine) = (sdk.height(x, z), land.height(x + ox, z + oz));
+            assert!((mine - engine).abs() < 1e-3 * (1.0 + engine.abs()), "tile {at:?} at ({x}, {z}) reads {mine}, the engine {engine}");
+        }
+        // Along its east edge, as its neighbour reads its west one.
+        let east = as_sdk(&land.window([at[0] + 1, at[1]]));
+        for s in 0..=64 {
+            let z = s as f32;
+            let (a, b) = (sdk.height(64.0, z), east.height(0.0, z));
+            assert!((a - b).abs() < 1e-3 * (1.0 + a.abs()), "tile {at:?}'s east edge at z = {z}: {a} against {b}");
+        }
+    }
+}
+
+// The ground (`areas/ground`) on a landscape, as its module.
+
+use std::sync::{Arc, Mutex};
+
+use plateau_engine::atlas::{Atlas, SEAM_HALF, WILD_KEPT, tile_params};
+use plateau_engine::{Answer, Compiled, Description, Limits, Material, Region, Result, laws};
+
+const SEED: u64 = 7;
+const PERSON: f32 = 1.7;
+
+fn repo_root() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+fn ground() -> Compiled {
+    Compiled::new(&std::fs::read(repo_root().join("areas/modules/ground.wasm")).expect("run areas/build.sh"), Limits::default()).unwrap()
+}
+
+/// A landscape reaching its mountains and its coast: five kilometres across.
+fn wide() -> Landscape {
+    Landscape::make(Spec { seed: 7, reach: 40 })
+}
+
+/// The ground's tile at `at` on `land`.
+fn tile(ground: &Compiled, land: &Landscape, at: [i32; 2]) -> plateau_engine::Wasm {
+    ground.instantiate_in(SEED, &tile_params(at), Some(Arc::new(land.window(at)))).unwrap()
+}
+
+fn answer(region: &mut dyn Region, p: [f32; 3], size: f32) -> Answer {
+    let mut out = Vec::new();
+    region.sample(&[p], size, &mut out).unwrap();
+    out[0]
+}
+
+/// Where the first surface is going down from `top` at `(x, z)` of the tile, and what it is.
+fn surface(region: &mut dyn Region, x: f32, z: f32, top: f32, bottom: f32) -> (f32, Material) {
+    let mut y = top;
+    assert!(answer(region, [x, y, z], PERSON).distance > 0.0, "({x}, {top}, {z}) is inside something");
+    while y > bottom {
+        let a = answer(region, [x, y - 0.01, z], PERSON);
+        if a.distance <= 0.0 {
+            return (y, a.material);
+        }
+        y -= 0.01;
+    }
+    panic!("no surface at ({x}, {z}) from {top} to {bottom}");
+}
+
+/// The tiles of each sort: on the plain at the middle, by a river, on the coast, in the mountains.
+fn sorts(land: &Landscape) -> Vec<(&'static str, [i32; 2])> {
+    let tile_of = |x: f32, z: f32| [(x / 64.0).floor() as i32, (z / 64.0).floor() as i32];
+    let river = land.courses.iter().max_by_key(|c| c.points.len()).unwrap();
+    let mid = river.points[river.points.len() / 2];
+    let mut coast = [0, 0];
+    for k in 0..60 {
+        let z = k as f32 * 64.0 + 32.0;
+        if land.height(32.0, z) < land.sea + 3.0 {
+            coast = tile_of(32.0, z);
+            break;
+        }
+    }
+    let (lo, hi) = land.extent();
+    let (mut peak, mut best) = ([0, 0], f32::MIN);
+    for gz in (lo / 64.0) as i32..(hi / 64.0) as i32 {
+        for gx in (lo / 64.0) as i32..(hi / 64.0) as i32 {
+            let h = land.height(gx as f32 * 64.0 + 32.0, gz as f32 * 64.0 + 32.0);
+            if h > best {
+                (peak, best) = ([gx, gz], h);
+            }
+        }
+    }
+    assert_ne!(coast, [0, 0], "a coast to the south");
+    vec![("plain", [0, 0]), ("river", tile_of(mid[0], mid[1])), ("coast", coast), ("mountain", peak)]
+}
+
+#[test]
+fn the_ground_on_a_landscape_keeps_the_laws_in_every_sort_of_tile() {
+    let land = wide();
+    let ground = ground();
+    for (sort, at) in sorts(&land) {
+        let mut area = tile(&ground, &land, at);
+        let d: Description = area.describe().unwrap();
+        for (law, verdict) in [
+            ("sizes agree", laws::sizes_agree(&mut area, &d, 1, 300).unwrap()),
+            ("never too long", laws::never_too_long(&mut area, &d, 1, 300).unwrap()),
+            ("surfaces have an inside", laws::surfaces_have_an_inside(&mut area, &d, 1, 300).unwrap()),
+            ("materials go down", laws::materials_go_down(&mut area, &d, 1, 300).unwrap()),
+        ] {
+            assert_eq!(verdict, Ok(()), "the {sort} tile {at:?}: {law}");
+        }
+    }
+}
+
+#[test]
+fn the_ground_follows_the_landscape_and_its_tiles_meet() {
+    let land = wide();
+    let ground = ground();
+    for (sort, at) in sorts(&land) {
+        let mut here = tile(&ground, &land, at);
+        let (ox, oz) = (at[0] as f32 * 64.0, at[1] as f32 * 64.0);
+        // Within the swell's half metre and the roughness of the landscape, where no river's banks
+        // are cut.
+        let by_a_river = |x: f32, z: f32| {
+            land.courses.iter().any(|c| {
+                let reach = c.width * 0.5 + 2.0 * c.bank + 3.0;
+                c.points.windows(2).any(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                    let t = (((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz).max(1e-6)).clamp(0.0, 1.0);
+                    let (ex, ez) = (x - a[0] - dx * t, z - a[1] - dz * t);
+                    (ex * ex + ez * ez).sqrt() < reach
+                })
+            })
+        };
+        for k in 0..16 {
+            let (x, z) = (4.0 + (k % 4) as f32 * 18.0, 4.0 + (k / 4) as f32 * 18.0);
+            if by_a_river(x + ox, z + oz) {
+                continue;
+            }
+            let h = land.height(x + ox, z + oz);
+            let (y, m) = surface(&mut here, x, z, h + 30.0, h - 30.0);
+            if m != Material::Water && m != Material::Sand {
+                assert!((y - h).abs() < 0.9, "the {sort} tile {at:?} at ({x}, {z}): the ground at {y}, the landscape at {h}");
+            }
+        }
+        // Its east and south edges, as the tiles beyond them have theirs.
+        let east: fn(f32) -> ([f32; 2], [f32; 2]) = |s| ([64.0, s], [0.0, s]);
+        let south: fn(f32) -> ([f32; 2], [f32; 2]) = |s| ([s, 64.0], [s, 0.0]);
+        for (step, edge) in [([1, 0], east), ([0, 1], south)] {
+            let mut there = tile(&ground, &land, [at[0] + step[0], at[1] + step[1]]);
+            for s in 0..=16 {
+                let (a, b) = edge(s as f32 * 4.0);
+                let h = land.height(a[0] + ox, a[1] + oz);
+                let (ya, ma) = surface(&mut here, a[0], a[1], h + 30.0, h - 30.0);
+                let (yb, mb) = surface(&mut there, b[0], b[1], h + 30.0, h - 30.0);
+                assert!((ya - yb).abs() < 0.03 && ma == mb, "the {sort} tile {at:?} meets the one {step:?} of it at {a:?}: {ya} {ma:?} against {yb} {mb:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_river_of_the_landscape_crosses_tiles_without_a_step() {
+    let land = wide();
+    let ground = ground();
+    // Where each course crosses a tile's edge: the water there from either side, the same.
+    let mut crossings = 0;
+    let mut tiles = std::collections::BTreeSet::new();
+    for c in land.courses.iter().filter(|c| c.points.len() >= 8).take(6) {
+        for w in c.points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            for axis in 0..2 {
+                let (lo, hi) = (a[axis].min(b[axis]), a[axis].max(b[axis]));
+                let line = (lo / 64.0).ceil() * 64.0;
+                if line > hi || hi - lo < 1e-3 {
+                    continue;
+                }
+                let t = (line - a[axis]) / (b[axis] - a[axis]);
+                let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                let level = a[2] + (b[2] - a[2]) * t;
+                let g = [(p[0] / 64.0).floor() as i32, (p[1] / 64.0).floor() as i32];
+                let (before, after) = if axis == 0 { ([g[0] - 1, g[1]], g) } else { ([g[0], g[1] - 1], g) };
+                let mut seen = Vec::new();
+                for at in [before, after] {
+                    let mut region = tile(&ground, &land, at);
+                    let (x, z) = (p[0] - at[0] as f32 * 64.0, p[1] - at[1] as f32 * 64.0);
+                    seen.push(surface(&mut region, x, z, level + 3.0, level - 8.0));
+                    tiles.insert(at);
+                }
+                assert_eq!(seen[0].1, Material::Water, "the river at {p:?} (level {level}), seen from {before:?}");
+                assert_eq!(seen[1].1, Material::Water, "the river at {p:?} (level {level}), seen from {after:?}");
+                assert!((seen[0].0 - seen[1].0).abs() < 0.02, "the river steps at {p:?}: {} against {}", seen[0].0, seen[1].0);
+                assert!((seen[0].0 - level).abs() < 0.3, "the river at {p:?} stands at {}, its course says {level}", seen[0].0);
+                crossings += 1;
+            }
+        }
+    }
+    assert!(crossings >= 6 && tiles.len() >= 6, "{crossings} crossings over {} tiles", tiles.len());
+}
+
+#[test]
+fn the_sea_lies_where_the_landscape_is_below_it() {
+    let land = wide();
+    let ground = ground();
+    let (_, coast) = sorts(&land).into_iter().find(|(s, _)| *s == "coast").unwrap();
+    let mut sea = None;
+    'look: for gz in coast[1]..coast[1] + 20 {
+        for k in 0..64 {
+            let (x, z) = (k as f32, 32.0);
+            let at = [coast[0], gz];
+            if land.height(x + at[0] as f32 * 64.0, z + gz as f32 * 64.0) < land.sea - 2.0 {
+                sea = Some((at, x, z));
+                break 'look;
+            }
+        }
+    }
+    let (at, x, z) = sea.expect("the sea somewhere south of the coast");
+    let mut region = tile(&ground, &land, at);
+    let (y, m) = surface(&mut region, x, z, land.sea + 5.0, land.sea - 60.0);
+    assert_eq!(m, Material::Water, "the sea at {at:?} ({x}, {z})");
+    assert!((y - land.sea).abs() < 0.05, "the sea's surface at {y}, its level {}", land.sea);
+}
+
+/// A stand-in tile that notes how far outside its square it is asked about.
+struct Probe {
+    worst: Arc<Mutex<f32>>,
+}
+
+impl Region for Probe {
+    fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
+        let mut worst = self.worst.lock().unwrap();
+        out.clear();
+        for p in points {
+            let outside = (-p[0]).max(p[0] - 64.0).max(-p[2]).max(p[2] - 64.0);
+            *worst = worst.max(outside);
+            out.push(Answer { distance: p[1], material: Material::Grass });
+        }
+        Ok(())
+    }
+
+    fn describe(&mut self) -> Result<Description> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn wilderness_is_made_about_the_made_tiles_and_no_tile_is_asked_outside_its_square() {
+    let worst = Arc::new(Mutex::new(f32::MIN));
+    let made = vec![([0, 0], Probe { worst: worst.clone() }), ([1, 0], Probe { worst: worst.clone() })];
+    let wild_worst = worst.clone();
+    let made_count = Arc::new(Mutex::new(0));
+    let counted = made_count.clone();
+    let mut atlas = Atlas::new(made).unwrap().with_wild(Box::new(move |_| {
+        *counted.lock().unwrap() += 1;
+        Ok(Probe { worst: wild_worst.clone() })
+    }));
+    let mut out = Vec::new();
+    // Batches as chunks ask them: each a few tiles, all about two kilometres.
+    for b in 0..400 {
+        let (cx, cz) = (((b * 7919) % 2000) as f32 - 1000.0, ((b * 104_729) % 2000) as f32 - 1000.0);
+        let points: Vec<[f32; 3]> = (0..256).map(|k| [cx + (k % 16) as f32 * 9.7, 0.5, cz + (k / 16) as f32 * 9.7]).collect();
+        atlas.sample(&points, PERSON, &mut out).unwrap();
+        assert!(out.iter().all(|a| (a.distance - 0.5).abs() < 1e-5), "the wilderness answers as its tiles do");
+    }
+    let worst = *worst.lock().unwrap();
+    assert!(worst <= SEAM_HALF + 1e-3, "a tile was asked {worst} m outside its square");
+    assert!(atlas.wild_kept() <= WILD_KEPT, "{} wilderness tiles kept", atlas.wild_kept());
+    assert!(*made_count.lock().unwrap() > WILD_KEPT, "wilderness let go and made again");
+}
+
+#[test]
+fn the_ground_meets_the_landscape_at_every_edge_of_every_sort_of_tile() {
+    let land = wide();
+    let ground = ground();
+    for (sort, at) in sorts(&land) {
+        let mut area = tile(&ground, &land, at);
+        assert_eq!(laws::meets_the_landscape(&mut area, &land, at).unwrap(), Ok(()), "the {sort} tile {at:?}");
+    }
+    // And where a river crosses a tile's edge: the river's tile and the tiles its course enters.
+    let river = land.courses.iter().max_by_key(|c| c.points.len()).unwrap();
+    let mut crossed = std::collections::BTreeSet::new();
+    for q in &river.points {
+        crossed.insert([(q[0] / 64.0).floor() as i32, (q[1] / 64.0).floor() as i32]);
+    }
+    for at in crossed.into_iter().take(8) {
+        let mut area = tile(&ground, &land, at);
+        assert_eq!(laws::meets_the_landscape(&mut area, &land, at).unwrap(), Ok(()), "the river's tile {at:?}");
+    }
+}
+
+/// A world on `land` of the brook made wrong on purpose and the ground beside it, east.
+fn brook_world(land: &Landscape, path: &std::path::Path, mode: plateau_engine::WorldMode) -> plateau_engine::edit::WorldSave {
+    use plateau_engine::edit::{SavedLandscape, SavedTile, WorldSave};
+    let mut save = WorldSave::new("A brook off the edge", SEED, Vec::new());
+    save.tiles = vec![
+        SavedTile { at: [0, 0], module: "areas/modules/brook-off-the-edge.wasm".into(), seed: SEED },
+        SavedTile { at: [1, 0], module: "areas/modules/ground.wasm".into(), seed: SEED },
+    ];
+    save.landscape = Some(SavedLandscape { path: path.to_string_lossy().into_owned(), sha256: land.hash(), spec: land.spec, wild: "areas/modules/ground.wasm".into() });
+    save.mode = mode;
+    save
+}
+
+#[test]
+fn a_tile_whose_brook_ends_at_its_edge_is_refused_in_world_mode() {
+    use plateau_engine::live::World;
+    use plateau_engine::modules::ModuleCheck;
+    use plateau_engine::WorldMode;
+    let land = small();
+    let brook = Compiled::new(&std::fs::read(repo_root().join("areas/modules/brook-off-the-edge.wasm")).expect("run areas/build.sh"), Limits::default()).unwrap();
+    let mut area = brook.instantiate_in(SEED, &tile_params([0, 0]), Some(Arc::new(land.window([0, 0])))).unwrap();
+    // It reads the landscape, so is held to it; the garden, made before the landscape, does not.
+    let read = |name: &str| std::fs::read(repo_root().join("areas/modules").join(name)).unwrap();
+    assert!(plateau_engine::check::reads_landscape(&read("brook-off-the-edge.wasm")) && plateau_engine::check::reads_landscape(&read("ground.wasm")));
+    assert!(!plateau_engine::check::reads_landscape(&read("garden.wasm")));
+    let why = laws::meets_the_landscape(&mut area, &land, [0, 0]).unwrap().expect_err("its brook runs off its east edge");
+    assert!(why.contains("east edge") && why.contains("no river or sea"), "{why}");
+    // The ground beside it meets the landscape: only the brook's tile is the matter.
+    let mut beside = tile(&ground(), &land, [1, 0]);
+    assert_eq!(laws::meets_the_landscape(&mut beside, &land, [1, 0]).unwrap(), Ok(()));
+
+    let path = std::env::temp_dir().join(format!("plateau-brook-{}.landscape", std::process::id()));
+    std::fs::write(&path, land.encode()).unwrap();
+    let open = |mode| World::open(brook_world(&land, &path, mode), None, &repo_root(), Limits::default(), ModuleCheck::Strict, PERSON);
+    let refused = format!("{:#}", open(WorldMode::World).err().expect("not opened in world mode"));
+    assert!(refused.contains("[0, 0]") && refused.contains("does not meet the landscape"), "{refused}");
+    // In workshop mode it opens, the broken join kept to be shown.
+    let world = open(WorldMode::Workshop).expect("opened in workshop mode").0;
+    assert_eq!(world.broken_joins.iter().map(|(at, _)| *at).collect::<Vec<_>>(), vec![[0, 0]]);
+    std::fs::remove_file(&path).ok();
+}

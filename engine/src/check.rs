@@ -11,9 +11,12 @@ pub const MOST_BYTES: usize = 4 << 20;
 pub const MOST_PAGES: u64 = 1024;
 pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 
-/// Where an area's imports come from: the world's `host`, as the interface is now (0.8.0 added
-/// `opens`, an export, and an area's tile in its `params`: WORLD_PLAN.md, phase S).
-pub const HOST: &str = "plateau:region/host@0.8.0";
+/// Where an area's imports come from: the world's `host`, as the interface is now (0.9.0 added
+/// `landscape`, an import: WORLD_PLAN.md, phase T).
+pub const HOST: &str = "plateau:region/host@0.9.0";
+/// The host of the interface that added `opens`, an export, and an area's tile in its `params`
+/// (WORLD_PLAN.md, phase S): modules built for it keep working (they are given no landscape).
+pub const HOST_0_8: &str = "plateau:region/host@0.8.0";
 /// The host of the interface that added the `relate` and `unrelate` commands and a tie's `length`
 /// (WORLD_PLAN.md, phase O's leftovers): modules built for it keep working (they open nothing).
 pub const HOST_0_7: &str = "plateau:region/host@0.7.0";
@@ -40,7 +43,7 @@ type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 /// What an area may import, from each version of the host, and must export, as the canonical ABI
 /// flattens the world's functions: their parameters and results. `params` returns a list, so it
 /// is given where to write it (a pointer and a length) and returns nothing.
-const IMPORTS: [(&str, &[Signature]); 8] = [
+const IMPORTS: [(&str, &[Signature]); 9] = [
     (HOST_0_1, &[("seed", &[], &[I64])]),
     (HOST_0_2, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST_0_3, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
@@ -48,7 +51,8 @@ const IMPORTS: [(&str, &[Signature]); 8] = [
     (HOST_0_5, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST_0_6, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
     (HOST_0_7, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
-    (HOST, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
+    (HOST_0_8, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
+    (HOST, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[]), ("landscape", &[I32], &[])]),
 ];
 const EXPORTS: [Signature; 5] = [
     ("sample", &[I32, I32, F32], &[I32]),
@@ -187,9 +191,19 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
 
 /// Whether `module` asks the engine for its params (`host.params`, `plateau:region@0.2.0` on): whether
 /// it can make itself for any site like the one it was made for, or only that one.
+/// Whether `module` reads the landscape it lies on (`landscape`, phase T). A tile that does is
+/// made on it and held to `laws::meets_the_landscape`; one that does not (the garden, made before
+/// the landscape) is blended at its edges as before.
+pub fn reads_landscape(module: &[u8]) -> bool {
+    Parser::new(0).parse_all(module).flatten().any(|payload| match payload {
+        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| i.module == HOST && i.name == "landscape"),
+        _ => false,
+    })
+}
+
 pub fn reads_params(module: &[u8]) -> bool {
     Parser::new(0).parse_all(module).flatten().any(|payload| match payload {
-        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_7 || i.module == HOST_0_6 || i.module == HOST_0_5 || i.module == HOST_0_4 || i.module == HOST_0_3 || i.module == HOST_0_2) && i.name == "params"),
+        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_8 || i.module == HOST_0_7 || i.module == HOST_0_6 || i.module == HOST_0_5 || i.module == HOST_0_4 || i.module == HOST_0_3 || i.module == HOST_0_2) && i.name == "params"),
         _ => false,
     })
 }

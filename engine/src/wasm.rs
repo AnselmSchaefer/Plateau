@@ -11,7 +11,7 @@
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, MOST_MEMORY};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
 use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
@@ -112,25 +112,32 @@ impl Compiled {
     /// The element made, with its seed and the params its placement gives it (`host.params`): at
     /// most `MOST_PARAMS`, each finite, or refused.
     pub fn instantiate_with(&self, seed: u64, params: &[f32]) -> Result<Wasm> {
+        self.instantiate_in(seed, params, None)
+    }
+
+    /// The area made, with its seed, its params, and the part of the landscape it lies in (the
+    /// host's `landscape`, `plateau:region@0.9.0`, WORLD_PLAN.md phase T), if it lies in one.
+    pub fn instantiate_in(&self, seed: u64, params: &[f32], land: Option<std::sync::Arc<crate::landscape::Window>>) -> Result<Wasm> {
         check_params(params)?;
-        let ctx = Ctx { seed, params: params.to_vec(), relations: Vec::new(), limits: StoreLimitsBuilder::new().memory_size(self.limits.memory).instances(1).build() };
+        let ctx = Ctx { seed, params: params.to_vec(), relations: Vec::new(), land, limits: StoreLimitsBuilder::new().memory_size(self.limits.memory).instances(1).build() };
         let mut store = Store::new(&self.engine, ctx);
         store.limiter(|ctx| &mut ctx.limits);
         if self.limits.fuel_per_sample.is_some() {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST] {
+        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST] {
             linker.func_wrap(host, "params", give_params)?;
         }
-        for host in [HOST_0_6, HOST_0_7, HOST] {
+        for host in [HOST_0_6, HOST_0_7, HOST_0_8, HOST] {
             linker.func_wrap(host, "relations", give_relations)?;
         }
+        linker.func_wrap(HOST, "landscape", give_landscape)?;
         // Built for an interface before 0.7.0 (it asks an older host): its kinds have no length.
-        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST && i.module() != HOST_0_7);
+        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST && i.module() != HOST_0_8 && i.module() != HOST_0_7);
         let instance = linker.instantiate(&mut store, &self.module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
@@ -199,6 +206,8 @@ struct Ctx {
     params: Vec<f32>,
     /// What `host.relations` answers: those of declared kinds it is an end of (`Wasm::see_relations`).
     relations: Vec<crate::Related>,
+    /// What `host.landscape` answers: the part of the landscape the area lies in, if any.
+    land: Option<std::sync::Arc<crate::landscape::Window>>,
     limits: StoreLimits,
 }
 
@@ -285,6 +294,64 @@ fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()>
     let mut out = [0u8; 8];
     out[..4].copy_from_slice(&at.to_le_bytes());
     out[4..].copy_from_slice(&(relations.len() as u32).to_le_bytes());
+    put(ret, &out)?;
+    Ok(())
+}
+
+/// `host.landscape`: `option<land>` written at `ret` (its tag, then the record from 4 on: three
+/// numbers, `across`, the heights' list, the sea, the courses' list), each list in room the
+/// module gives, as the canonical ABI lays them out for a 32-bit module.
+fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
+    let land = caller.data().land.clone();
+    let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
+    let Some(land) = land else {
+        let data = memory.data_mut(&mut caller);
+        *data.get_mut(ret as usize).ok_or_else(|| format_err!("the module asked for the landscape to be written outside its memory"))? = 0;
+        return Ok(());
+    };
+    let realloc = caller
+        .get_export("cabi_realloc")
+        .and_then(|e| e.into_func())
+        .ok_or_else(|| format_err!("the module has no cabi_realloc"))?
+        .typed::<(u32, u32, u32, u32), u32>(&caller)?;
+    let room = |caller: &mut Caller<'_, Ctx>, align: u32, len: usize| -> wasmtime::Result<u32> {
+        if len == 0 { Ok(align) } else { realloc.call(&mut *caller, (0, 0, align, len as u32)) }
+    };
+    let heights = room(&mut caller, 4, land.heights.len() * 4)?;
+    let courses = room(&mut caller, 4, land.courses.len() * 32)?;
+    let mut points = Vec::with_capacity(land.courses.len());
+    for c in &land.courses {
+        points.push(room(&mut caller, 4, c.points.len() * 12)?);
+    }
+    let data = memory.data_mut(&mut caller);
+    let mut put = |at: u32, bytes: &[u8]| -> wasmtime::Result<()> {
+        data.get_mut(at as usize..at as usize + bytes.len()).ok_or_else(|| format_err!("the module gave room for the landscape outside its memory"))?.copy_from_slice(bytes);
+        Ok(())
+    };
+    let floats = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|f| f.to_le_bytes()).collect() };
+    put(heights, &floats(&land.heights))?;
+    for (k, (c, &at)) in land.courses.iter().zip(&points).enumerate() {
+        put(at, &floats(&c.points.iter().flatten().copied().collect::<Vec<f32>>()))?;
+        let mut rec = [0u8; 32];
+        rec[0] = match c.kind {
+            crate::landscape::CourseKind::River => 0,
+        };
+        for (o, v) in [(4, c.width), (8, c.depth), (12, c.bank), (16, c.level_slope), (20, c.steepest)] {
+            rec[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        rec[24..28].copy_from_slice(&at.to_le_bytes());
+        rec[28..32].copy_from_slice(&(c.points.len() as u32).to_le_bytes());
+        put(courses + 32 * k as u32, &rec)?;
+    }
+    let mut out = [0u8; 40];
+    out[0] = 1;
+    for (o, v) in [(4, land.west.to_le_bytes()), (8, land.north.to_le_bytes()), (12, land.spacing.to_le_bytes()), (16, land.across.to_le_bytes())] {
+        out[o..o + 4].copy_from_slice(&v);
+    }
+    for (o, v) in [(20, heights), (24, land.heights.len() as u32), (32, courses), (36, land.courses.len() as u32)] {
+        out[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out[28..32].copy_from_slice(&land.sea.to_le_bytes());
     put(ret, &out)?;
     Ok(())
 }

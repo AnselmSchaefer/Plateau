@@ -55,7 +55,7 @@ impl OpenWorld {
             }
             specs.push(TileSpec { at: t.at, seed: t.seed, compiled: Arc::new(Compiled::new(&read.bytes, limits)?) });
         }
-        let atlas = CompiledAtlas::new(specs)?;
+        let atlas = crate::live::land_of(&save, CompiledAtlas::new(specs)?, root, limits, check)?;
         let mut scene = SceneWorld::default();
         atlas.instantiate()?.load_scenes_into(&mut scene)?;
         let mut catalog = ElementCatalog::new(root, limits);

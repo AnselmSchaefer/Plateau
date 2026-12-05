@@ -31,6 +31,18 @@ plan is `WORLD_PLAN.md`.
   is under it, smoothly by its blend, the walls left of what they were; then what it answers added,
   not blended (its water, a sand shore). Where the water stands is measured from the ground when
   it is placed (`World::lay_open`, `World::river_along`); after that it is an ordinary `Place`.
+- **The landscape** (phase T) is the world's large shape above its tiles: plains, hills and
+  mountains worn by erosion, rivers down to a sea, made once from a seed
+  (`landscape::Landscape::make`, `plateau landscape`) and saved as hashed data beside the save
+  (`landscape <path> sha256 <hex> seed <n> reach <r> wild <module>`, made again from its seed if
+  the file is missing). A tile is given its part of it, the control points about its square and
+  the courses near it, as pure data (`plateau:region@0.9.0`'s `landscape`, `plateau_sdk::Land`):
+  the same spline is read in the SDK and the engine, so two tiles meet without being told each
+  other's borders. Every tile no one made is **wilderness**: `areas/ground` made on the landscape
+  (`atlas::Wild`, at most `WILD_KEPT` kept), not blended with wilderness beside it; past the chunks,
+  `play/far.rs` draws the landscape's own heights kilometres out, and the sea. A tile that reads
+  the landscape is held to it at every edge (`laws::meets_the_landscape`): ground, rivers, sea,
+  cover, no other water; in world mode a world with one that does not is not opened.
 - **The scene layer** owns what is thin, repeated, built, or moved: grass, reeds, trees, bridges,
   boats, lanterns. Meshes from `MeshBuilder`, instanced; solid ones collide through
   `scene::Combined`. A scene element carved into is **promoted**: its solid meshes become an exact
@@ -176,6 +188,10 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | World mode, inventory | `WorldMode::World` (tools gated, no wall repainting on carves, carving yields volume × density kg into per-player `Inventory`, adding consumes it, carrying weight counts it) vs `WorldMode::Workshop` (free sandbox) | `physics::WorldMode`, `physics::Inventory` |
 | Element | A standalone `.wasm` placed onto any area: an SDF landform or a procedural scene | `engine::compose` |
 | Ground | The area a new world is made of: rolling ground from the seed and the tile's place, grass over soil over stone | `areas/ground` |
+| Landscape, window | The world's large shape over many tiles, made from a seed and saved as hashed data; a tile's window is the part about its square it is given (`land()`) | `engine::landscape`, `plateau_sdk::Land` |
+| Course, channel | A line of the landscape (a river: points, width, depth, bank, a falling level) carried across tiles; carved by `plateau_sdk::Channel`, as `elements/river` is | `landscape::Course`, `plateau_sdk::Channel` |
+| Wilderness | Every tile of a world on a landscape that no one made: the ground made on the landscape, made when asked and let go | `atlas::Wild`, `areas/ground` |
+| Join, meets the landscape | What crosses from a tile to the next is the landscape's: the law every tile that reads it keeps at every edge (ground, rivers, sea, cover, no other water); refused in world mode | `laws::meets_the_landscape`, `World::broken_joins` |
 | Feature, opens | An element laid on the ground and taken away again (a lake, a river, a hill); one that opens carves the space it opens before adding what it answers | `Region::opens`, `live::features` |
 | Placed element | An element in a world: module, seed, transform, scale, cut planes, its own edits | `compose::PlacedElement` |
 | After-edits | How many edits existed when an element was placed: edits before it are under it, after it cut it | `PlacedElement::after_edits` |

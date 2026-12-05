@@ -123,6 +123,34 @@ When a neighbour border is given, the law **Borders match** holds along that sha
   with no step or seam.
 - **Report real heights**: return your actual ground height from `describe().borders`.
 
+## On a landscape (when given)
+
+Sometimes the area is **a tile of a landscape** (`plateau make --landscape FILE --at GX,GZ`): the
+world's large shape (plains, hills, mountains, rivers to a sea) made once from a seed, with every
+tile no one has made open ground on it (wilderness). You are told where the tile lies, the
+landscape's heights every 8 m over your square, its cover and its rivers. `land()` gives your area
+the same, in its own metres (`plateau_sdk::Land`, in `sdk/src/land.rs` below): `height(x, z)`,
+`gradient`, `slope`, `cover(x, z)`, `rivers_at(p)` (what the landscape's rivers open, their sand
+and their water there), `sea`, and `steepest()` (the most it rises a metre: divide a distance from
+its height by `sqrt(1 + steepest²)` and more for your own swell, to stay never too long).
+
+Your edges are the landscape's: tiles on one landscape meet because each is built on it, not
+because they are told each other's borders. The law **Meets the landscape** holds every half metre
+of every edge:
+
+- **Ground on the landscape (within 1 m)**: stand it on `land.height(x, z)`, your own swell and
+  roughness on it small at the edges.
+- **Cover**: at the edges, coat the ground as `land.cover(x, z)` says (sand, grass, moss, stone).
+- **Rivers where the landscape puts them**: cut the ground with `rivers_at(p).open`, then add its
+  sand and water (`areas/ground` below does all of this); they cross your edges at their level
+  (within 35 cm).
+- **The sea** where the landscape is under it, at `land.sea`.
+- **No other water at an edge**: a brook or pond of your own must end inside the square.
+
+Inside, the tile is yours: carve, build and place as you like, keeping places, gates and walls
+clear of the rivers' banks. Without a landscape `land()` is `None`: keep an answer for that too
+(as `areas/ground` does).
+
 ## What each size sees
 
 A viewer `view.size` tall sees detail down to `view.finest`, a tenth of their height.
@@ -279,6 +307,7 @@ the place and size where it broke and what to do.
 | Surfaces have an inside | Wherever the distance comes to nought, something is solid right by it |
 | Materials go down | Below every solid surface, thin coats (grass, moss, leaf) give way to subsoil or core material (soil, mud, sand, stone, wood) |
 | Borders match (when beside a neighbour) | Ground height (within 15 cm), water level (within 5 cm), and surface material are continuous along the shared edge |
+| Meets the landscape (when a tile of one) | Along every edge: the ground within 1 m of the landscape's, its rivers carried at their level (within 35 cm), the sea where it is under it, no other water, and the landscape's cover |
 
 ## How finished
 
