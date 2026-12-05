@@ -2189,7 +2189,12 @@ long), the crease where the banks were cut off at the water (cut at half the dep
 the sand's top where stretches met, a sharp sand lip. The pictures found two more: the river's
 water read 0.5 m away 10 m above it (its channel is open upwards; shadows crept over it and drew a
 dark band beside it; given a lid), and sand standing above grass that dipped past where the ground
-was measured (sand held to 2 m across, the ground measured across all of it).
+was measured (sand held to 2 m across, the ground measured across all of it). And a ring in the river's
+water about each joint: each stretch held the water below its own level carried on past its end,
+within 3 m of it, so the water dipped inside a circle there and stepped up at its edge (the sand's
+top likewise). Now one level along the course: each stretch's, raised for each metre it is
+farther than the nearest by at least as steeply as the course falls between any two of its points,
+the lowest of them; continuous, and no steeper than a known bound.
 
 Left of S:
 - **Water flows nowhere**: a river stands, sloping, as laid. A current (the water says which way
@@ -2200,7 +2205,7 @@ Left of S:
   the catalog's params), so a lake gets its default bank of 4 m and a river its default bend; no
   way yet to draw a course. `lay_open` does not measure a bank.
 - **Cut banks are bare**: where a bank cuts deep into rising ground it shows stone (the lake's
-  high side), no grass grows back; and the river's water shows faint creases where stretches meet.
+  high side), no grass grows back.
 - **Hills, cliffs, ridges as features**: the hill is an element already (it adds); the others
   wait for T's courses (a ridge is a course).
 

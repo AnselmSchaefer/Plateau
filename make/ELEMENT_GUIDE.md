@@ -58,6 +58,10 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
   crease reads short beside it; a shape open upwards (a channel's column) reads short in the air
   above it unless something caps it there. Use an exact rim (a stadium: a segment's distance less a
   radius), round joins with `smooth_union`, and give water a lid (below its level, near it).
+- **A level that changes along a course must be one continuous level**, not each stretch's own
+  (the water dips in a ring about each joint). `elements/river` takes the lowest of each stretch's
+  level raised by a slope for each metre it is farther than the nearest: continuous, and its
+  steepness known, so its distance can be divided by it.
 - Keep the sand at the water's edge **within 2 m across** of the water (`SAND_WIDE`): the engine
   measures the ground that far out (`features::SHORE`), and sand reaching farther stands above
   grass that dips there.

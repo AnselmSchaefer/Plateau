@@ -52,6 +52,12 @@ struct River {
     bowl_k: f32,
     cone_k: f32,
     level_k: f32,
+    /// How much higher the water's level is taken from a stretch for each metre it is farther than
+    /// the nearest: at least how steeply the course falls between any two of its points across
+    /// the ground, so where stretches are near each other the lower never pulls the water down.
+    level_slope: f32,
+    /// And the water's: its level changes as fast as a stretch falls, and twice `level_slope`.
+    water_k: f32,
 }
 
 impl Element for River {
@@ -81,16 +87,42 @@ impl Element for River {
                 steep = max(steep, (w[0].y - w[1].y) / run);
             }
         }
+        // How steeply the course falls between any two of its points across the ground, four to a
+        // stretch.
+        let mut along = Vec::with_capacity(course.len() * 4);
+        for w in course.windows(2) {
+            for k in 0..4 {
+                let t = k as f32 / 4.0;
+                along.push(w[0] + (w[1] - w[0]) * t);
+            }
+        }
+        along.push(course[course.len() - 1]);
+        let mut fall = 2.0 * steep;
+        for (i, a) in along.iter().enumerate() {
+            for b in &along[i + 1..] {
+                let run = (*b - *a).flat_length();
+                if run > 0.25 {
+                    fall = max(fall, (a.y - b.y).abs() / run);
+                }
+            }
+        }
+        let level_slope = 1.5 * fall;
         let k = BANK_SLOPE;
+        let half_width = clamp(param(&p, 0, 4.0), 0.3, 16.0) * 0.5;
         River {
             seed: (seed ^ (seed >> 32)) as u32,
-            half_width: clamp(param(&p, 0, 4.0), 0.3, 16.0) * 0.5,
             depth: clamp(param(&p, 1, 1.0), 0.15, 6.0),
             bank: clamp(param(&p, 2, BANK), 1.0, 12.0),
             course,
             bowl_k: 1.0 + steep,
             cone_k: ((1.0 + k * steep) * (1.0 + k * steep) + k * k).sqrt(),
             level_k: (1.0 + steep * steep).sqrt(),
+            water_k: {
+                let g = steep + 2.0 * level_slope;
+                (1.0 + g * g).sqrt()
+            },
+            level_slope,
+            half_width,
         }
     }
 
@@ -131,19 +163,21 @@ impl Element for River {
 impl River {
     /// What it opens at `p`, its water there, and how far it is above where its sand may reach.
     fn nearest(&self, p: Point) -> (f32, f32, f32) {
-        let (mut open, mut channel, mut below_all, mut lid, mut sand_top) = (f32::MAX, f32::MAX, f32::MIN, f32::MAX, f32::MAX);
-        for w in self.course.windows(2) {
+        let (mut open, mut channel, mut lid) = (f32::MAX, f32::MAX, f32::MAX);
+        // Each stretch's distance across from `p` and its level there, for the water's level.
+        let mut near = [(0.0f32, 0.0f32); MOST_POINTS];
+        let mut nearest_across = f32::MAX;
+        for (i, w) in self.course.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             let ab = point(b.x - a.x, 0.0, b.z - a.z);
             let ap = point(p.x - a.x, 0.0, p.z - a.z);
             let len2 = ab.dot(ab);
-            let along = if len2 > 1e-8 { ap.dot(ab) / len2 } else { 0.0 };
-            let t = clamp(along, 0.0, 1.0);
+            let t = if len2 > 1e-8 { clamp(ap.dot(ab) / len2, 0.0, 1.0) } else { 0.0 };
             let across = (ap - ab * t).flat_length();
             let l = mix(a.y, b.y, t);
             let up = p.y - l;
-            // Its level carried on along its own slope past its ends.
-            let up_on = p.y - (a.y + (b.y - a.y) * along);
+            near[i] = (across, l);
+            nearest_across = min(nearest_across, across);
             let bowl = rounded_trough(across - self.half_width, up, self.depth, 0.8 * min(self.depth, self.half_width)) / self.bowl_k;
             let cone = (across - self.half_width - BANK_SLOPE * up) / self.cone_k;
             // Cut off halfway down the channel, not at the water: the crease where it is cut is then
@@ -153,19 +187,23 @@ impl River {
             // reads short beside it, as a sharp edge does.
             open = smooth_union(open, smooth_union(bowl, above, JOIN_ROUND), JOIN_ROUND);
             channel = smooth_union(channel, bowl, JOIN_ROUND);
-            // The water lies below the level of every stretch near it, each carried on along its
-            // slope: where two meet it dips a little, never stands higher over the lower.
-            below_all = max(below_all, min(up_on / self.level_k, self.half_width + 1.0 - across));
-            // And below the level of some stretch it is beside: the bound above that says how far
-            // the water is in the air over it (the channel is open upwards, and the bound below
-            // every stretch near it is only how far it is from leaving them; above the river it
-            // read short, and rays crept over it).
+            // Below the level of some stretch it is beside: how far the water is in the air over it
+            // (the channel is open upwards; without it, above the river read short, and rays crept
+            // over it).
             lid = min(lid, max(up / self.level_k, across - (self.half_width + 1.0)));
-            // Sand up to a little above this stretch's water, near it: each stretch's bound is its
-            // own, so the sand's top falls with the water without a step where stretches meet.
-            sand_top = min(sand_top, max((up - SAND_HIGH) / self.level_k, across - (self.half_width + SAND_WIDE)));
         }
-        (open, max(max(channel, below_all), lid), sand_top)
+        // The water's level: each stretch's, raised by `level_slope` for each metre it is farther
+        // than the nearest, the lowest of them. One level along the course without a step where
+        // stretches meet (each stretch's own level held to beyond its end dipped the water in a
+        // ring about each joint), and no steeper than `water_k` allows.
+        let mut level = f32::MAX;
+        for &(across, l) in &near[..self.course.len() - 1] {
+            level = min(level, l + self.level_slope * (across - nearest_across));
+        }
+        // Sand up to a little above the water, near it: its top falls with the water's level, so
+        // without a step where stretches meet.
+        let sand_top = max((p.y - level - SAND_HIGH) / self.water_k, nearest_across - (self.half_width + SAND_WIDE));
+        (open, max(max(channel, (p.y - level) / self.water_k), lid), sand_top)
     }
 }
 
