@@ -23,6 +23,14 @@ plan is `WORLD_PLAN.md`.
   (`water::WaterLog`) and placed SDF elements over it (`compose::Composed`), in the order they were
   made. Chunks (`chunk`), bodies (`body`), reach (`reach`), the laws and pictures all ask the same
   `Region`, so they all see every change.
+- **Ground and features** (phase S): a new area is `areas/ground`, rolling ground made from the
+  world's seed and where its tile lies (an area in a world is given `[gx, gz]` as its `params`,
+  `atlas::tile_params`), so tiles of it meet at every edge without being told each other's. Lakes,
+  rivers and hills are placed on it as elements. An element that **opens** (`Region::opens`,
+  `plateau:region@0.8.0`) is laid in two steps in `Composed`: the space it opens carved out of what
+  is under it, smoothly by its blend, the walls left of what they were; then what it answers added,
+  not blended (its water, a sand shore). Where the water stands is measured from the ground when
+  it is placed (`World::lay_open`, `World::river_along`); after that it is an ordinary `Place`.
 - **The scene layer** owns what is thin, repeated, built, or moved: grass, reeds, trees, bridges,
   boats, lanterns. Meshes from `MeshBuilder`, instanced; solid ones collide through
   `scene::Combined`. A scene element carved into is **promoted**: its solid meshes become an exact
@@ -167,6 +175,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Strata | Layering materials by depth below the local surface (`strata(depth, &[(Material, thickness)])`) so surface coats (`Grass`, `Moss`, `Leaf`) give way to subsoil and core material (`laws::materials_go_down`) | `plateau_sdk::strata`, `laws::materials_go_down` |
 | World mode, inventory | `WorldMode::World` (tools gated, no wall repainting on carves, carving yields volume × density kg into per-player `Inventory`, adding consumes it, carrying weight counts it) vs `WorldMode::Workshop` (free sandbox) | `physics::WorldMode`, `physics::Inventory` |
 | Element | A standalone `.wasm` placed onto any area: an SDF landform or a procedural scene | `engine::compose` |
+| Ground | The area a new world is made of: rolling ground from the seed and the tile's place, grass over soil over stone | `areas/ground` |
+| Feature, opens | An element laid on the ground and taken away again (a lake, a river, a hill); one that opens carves the space it opens before adding what it answers | `Region::opens`, `live::features` |
 | Placed element | An element in a world: module, seed, transform, scale, cut planes, its own edits | `compose::PlacedElement` |
 | After-edits | How many edits existed when an element was placed: edits before it are under it, after it cut it | `PlacedElement::after_edits` |
 | Promoted | A scene element turned to an exact SDF by the first carve into it | `mesh_sdf`, `PlacedElement::promoted` |

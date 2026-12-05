@@ -11,9 +11,12 @@ pub const MOST_BYTES: usize = 4 << 20;
 pub const MOST_PAGES: u64 = 1024;
 pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 
-/// Where an area's imports come from: the world's `host`, as the interface is now (0.7.0 added
-/// the `relate` and `unrelate` commands and a tie's `length`: WORLD_PLAN.md, phase O's leftovers).
-pub const HOST: &str = "plateau:region/host@0.7.0";
+/// Where an area's imports come from: the world's `host`, as the interface is now (0.8.0 added
+/// `opens`, an export, and an area's tile in its `params`: WORLD_PLAN.md, phase S).
+pub const HOST: &str = "plateau:region/host@0.8.0";
+/// The host of the interface that added the `relate` and `unrelate` commands and a tie's `length`
+/// (WORLD_PLAN.md, phase O's leftovers): modules built for it keep working (they open nothing).
+pub const HOST_0_7: &str = "plateau:region/host@0.7.0";
 /// The host of the interface that added `relations`, an import, and `declares`, an export
 /// (WORLD_PLAN.md phase O): modules built for it keep working (their ties have no length).
 pub const HOST_0_6: &str = "plateau:region/host@0.6.0";
@@ -37,13 +40,14 @@ type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 /// What an area may import, from each version of the host, and must export, as the canonical ABI
 /// flattens the world's functions: their parameters and results. `params` returns a list, so it
 /// is given where to write it (a pointer and a length) and returns nothing.
-const IMPORTS: [(&str, &[Signature]); 7] = [
+const IMPORTS: [(&str, &[Signature]); 8] = [
     (HOST_0_1, &[("seed", &[], &[I64])]),
     (HOST_0_2, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST_0_3, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST_0_4, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST_0_5, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
     (HOST_0_6, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
+    (HOST_0_7, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
     (HOST, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
 ];
 const EXPORTS: [Signature; 5] = [
@@ -54,7 +58,9 @@ const EXPORTS: [Signature; 5] = [
     ("cabi_realloc", &[I32, I32, I32, I32], &[I32]),
 ];
 /// Optional exports accepted when present (for backward compatibility with earlier modules).
-const OPTIONAL_EXPORTS: [Signature; 17] = [
+const OPTIONAL_EXPORTS: [Signature; 19] = [
+    ("opens", &[I32, I32, F32], &[I32]),
+    ("cabi_post_opens", &[I32], &[]),
     ("declares", &[], &[I32]),
     ("cabi_post_declares", &[I32], &[]),
     ("parts", &[], &[I32]),
@@ -183,7 +189,7 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
 /// it can make itself for any site like the one it was made for, or only that one.
 pub fn reads_params(module: &[u8]) -> bool {
     Parser::new(0).parse_all(module).flatten().any(|payload| match payload {
-        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_6 || i.module == HOST_0_5 || i.module == HOST_0_4 || i.module == HOST_0_3 || i.module == HOST_0_2) && i.name == "params"),
+        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_7 || i.module == HOST_0_6 || i.module == HOST_0_5 || i.module == HOST_0_4 || i.module == HOST_0_3 || i.module == HOST_0_2) && i.name == "params"),
         _ => false,
     })
 }

@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.7.0;
+package plateau:region@0.8.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -377,9 +377,13 @@ interface host {
     seed: func() -> u64;
 
     /// What this placement of an element was given to fit (WORLD_PLAN.md, phase I): at most 64
-    /// numbers, each finite, the same for as long as the placement is. An area, or an element
-    /// placed with none, gets an empty list. For a site, the numbers are `SiteContext::params`
-    /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0.
+    /// numbers, each finite, the same for as long as the placement is. An element placed with none
+    /// gets an empty list. For a site, the numbers are `SiteContext::params`
+    /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0. An area in a world is given where its
+    /// tile lies on the world's grid, two numbers `[gx, gz]`: its corner at x = 64 gx, z = 64 gz
+    /// of the world, so an area can make what crosses its edges from the world's place, as its
+    /// neighbour does (WORLD_PLAN.md, phase S); an area by itself gets an empty list, as at
+    /// `[0, 0]`. Since 0.8.0.
     params: func() -> list<f32>;
 
     /// The relations of declared kinds this element is an end of, as they are now (WORLD_PLAN.md,
@@ -434,4 +438,15 @@ world region {
     /// The kinds of relation it declares (WORLD_PLAN.md, phase O): at most 8. Asked once, when
     /// the module is loaded. Since 0.6.0.
     export declares: func() -> list<relation-kind>;
+
+    /// What it takes away from what it is placed on (WORLD_PLAN.md, phase S): at each point, in
+    /// order, how far it is to the space it opens (negative inside it), as `sample` answers
+    /// distances; or none, if it opens nothing and only adds, as every element before 0.8.0 does.
+    /// An element that opens is laid on what is there in two steps: the space it opens is carved
+    /// out of it, smoothly by its blend, the walls left of what they were (a lake's basin, a
+    /// river's channel, cut into the ground and the edits made before it); then what its `sample`
+    /// answers is added, not blended (the water in what it opened, a bed of sand). Asked only
+    /// within its bounds, at the same points and sizes as `sample`. Whether it opens anything must
+    /// not depend on its params. An area's is not asked. Since 0.8.0.
+    export opens: func(points: list<point>, size: f32) -> option<list<f32>>;
 }

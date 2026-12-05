@@ -29,6 +29,7 @@ pub mod action;
 pub mod characters;
 mod declared;
 mod falls;
+pub mod features;
 pub mod history;
 pub mod log;
 pub mod moves;

@@ -52,7 +52,7 @@ P one way things move ─► Q detail at the viewer's size ─► L characters p
                                    O relations players define (M's seats and controls are kinds of it)
 
 Shared worlds (after N and O):
-R1 many hands, one process ─► R2 contract 0.8.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
+R1 many hands, one process ─► R2 contract 0.9.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
                                                        R4 floats across machines ─┘
 
 What was made, kept and used again (after I's parameters; the shared part after R5):
@@ -61,6 +61,9 @@ X catalog: objects, base characters, tools, surface materials ─► the gallery
 Reviewed 2026-12-04 and 2026-12-05 (see there):
 Y seeing far ─► S ground and features ─► T landscape, joins and edge
 ```
+
+Decided 2026-12-05: what Y left that only areas can mend (trunks thinner than a far voxel lost,
+far water drawn low) is mended with T's change to the contract, so areas are asked to change once.
 
 D and E come first and block everything else. After E, H and J can run alongside F and G. K starts
 once F's graph is saved; it is a separate project that only reads what the engine writes.
@@ -1976,9 +1979,9 @@ over a network.
   *Done when* two scripted players build side by side (one carves a cave while the other places a
   bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
   only their own, their joint log replays bit for bit, and the laws hold throughout.
-- **R2. The contract, `0.8.0`** (half a week; with the angular velocity phase N left for it):
+- **R2. The contract, `0.9.0`** (half a week; `0.8.0` was taken by S's `opens`; with the angular velocity phase N left for it):
   `tick` and `interact` are given the players near (at most 8, nearest first), `interact` also who
-  pressed; a module of `0.7.0` and before sees the nearest. *Done when* a door opens for whichever
+  pressed; a module of `0.8.0` and before sees the nearest. *Done when* a door opens for whichever
   of two players walks up, and old modules load and behave as before.
 - **R3. A sequencer, in one process** (one week): `Session::submit(player, action) -> seq`; two
   `World`s fed the same lines stay hash-equal (a world hash every N lines); joining from a save and
@@ -2149,6 +2152,57 @@ A new area is not a flat green plane, nor one module with everything in it, but 
 
 **Done when** a new area is made from nothing but a seed, a lake and a river are placed on it and
 taken away again, their borders with a neighbour match, and a log of it replays bit for bit.
+
+**Done 2026-12-05** (`engine/tests/features.rs`):
+
+- **An element that takes away** (contract `plateau:region@0.8.0`; `0.7.0` modules still load):
+  a new export `opens(points, size)`: how far each point is from the space the element opens,
+  `None` if it opens nothing. The engine (`Composed`) carves that space out of what is there,
+  smoothly by its blend, its walls keeping the ground's strata (soil, then stone), then adds what
+  it answers, not blended (water, sand). An element that opens is asked about points inside the
+  ground as well as outside (its skip test is by the answer's size, not its sign).
+- **The ground** (`areas/ground`): gently rolling, a few metres of relief, made from where it lies
+  in the world (an area in a world is now given its tile, `params = [gx, gz]`, `sdk::tile()`), so
+  two tiles meet to the bit without being told each other's borders; grass over soil over stone,
+  blades and daisies scattered. Keeps all the area laws.
+- **A lake** (`elements/lake`, params `[rx, rz, depth, bank]`): a basin with a rounded bed under
+  an exact rim (a stadium), its banks cut back at one in two up to `bank` above the water, water to
+  its rim, a ring of sand at the water's edge with reeds on it. `World::lake_at` sets its water
+  15 cm below the lowest the ground is about its rim (out to 2 m across) and its bank as high as
+  the ground about it needs.
+- **A river** (`elements/river`, params `[width, depth, bank, x, y, z, ...]`, up to 20 points):
+  a channel along a course, each point's water no higher than the one before and no stretch
+  steeper than one in four; banks, water and sand as the lake's. `World::river_along` lays a
+  course drawn on the ground: downhill whichever way it was drawn; its levels the lowest the
+  ground is along it and across its shore and past its ends, smoothed toward an even fall; its
+  bank measured both sides. One element across a tile's edge, so both sides are the same river.
+- **Any other element that opens** is placed by `World::lay_open`, which finds its rim from its own
+  `opens` (play places one so, with its catalog's params).
+- **The test**: two tiles of ground meet at every edge; a lake and a river (across x = 64) laid on
+  them, their water below their rims and spilling nowhere, the laws kept about them (and, searched
+  harder, `--ignored`, ten looks of 4000 rays); taken away again, the ground the same to the bit;
+  undone and redone; the session's log replayed onto where it began, the same to the bit.
+
+What the laws found, each a shape kept short of exact (now in `make/ELEMENT_GUIDE.md`): a scaled
+ellipsoid's bound (an inside missing at the shore), an approximated ellipse (up to seven times too
+long), the crease where the banks were cut off at the water (cut at half the depth now), a step in
+the sand's top where stretches met, a sharp sand lip. The pictures found two more: the river's
+water read 0.5 m away 10 m above it (its channel is open upwards; shadows crept over it and drew a
+dark band beside it; given a lid), and sand standing above grass that dipped past where the ground
+was measured (sand held to 2 m across, the ground measured across all of it).
+
+Left of S:
+- **Water flows nowhere**: a river stands, sloping, as laid. A current (the water says which way
+  and how fast, `vehicle::Medium` with a velocity) later.
+- **What stood on the ground**: placing or removing an element that opens does not shake what is
+  supported there (an element on a lake's site does not fall in).
+- **Laying a river in play**: play lays any element that opens with `lay_open` (its rim's level,
+  the catalog's params), so a lake gets its default bank of 4 m and a river its default bend; no
+  way yet to draw a course. `lay_open` does not measure a bank.
+- **Cut banks are bare**: where a bank cuts deep into rising ground it shows stone (the lake's
+  high side), no grass grows back; and the river's water shows faint creases where stretches meet.
+- **Hills, cliffs, ridges as features**: the hill is an element already (it adds); the others
+  wait for T's courses (a ridge is a course).
 
 ### T. The landscape, its joins, and the world's edge (two and a half weeks)
 

@@ -1024,7 +1024,10 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             };
             if let Some((at, yaw, rot, scale, opening, params)) = placement {
                 let was_fitted = opening.is_some();
-                let place = live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params };
+                // What opens the ground (a lake, a river: phase S) is laid with its water below the
+                // lowest the ground is about it, wherever it was aimed.
+                let laid = (!was_fitted && elem.compiled.opens()).then(|| ctx.world.0.lay_open(&elem.module, at[0], at[2], yaw, scale, params.clone())).flatten();
+                let place = laid.unwrap_or(live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params });
                 if ctx.apply(player, place).is_done() && was_fitted {
                     ctx.place.fitted = None;
                 }
