@@ -616,12 +616,11 @@ fn save_and_action_log_replay_check_every_edits_tool_and_round_trip_deterministi
 }
 
 #[test]
-fn legacy_saves_without_tool_mode_or_inv_still_load_cleanly() {
-    let legacy_v1 = "plateau-world 1\narea The walled garden\nseed 7\n\
-                     sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
-                     sdf carve sphere 32 0.2 48 0.4 blend 0.1 mat none size 1.7 author local\n";
-    let save = WorldSave::from_text(legacy_v1).unwrap();
-    assert_eq!(save.version, 1);
+fn saves_without_tool_mode_or_inv_load_with_their_defaults() {
+    let bare = "plateau-world 2\narea The walled garden\nseed 7\n\
+                sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
+                sdf carve sphere 32 0.2 48 0.4 blend 0.1 mat none size 1.7 author local\n";
+    let save = WorldSave::from_text(bare).unwrap();
     assert_eq!(save.mode, WorldMode::Workshop);
     assert!(save.inventories.is_empty());
     assert_eq!(save.edits.len(), 2);
@@ -629,12 +628,12 @@ fn legacy_saves_without_tool_mode_or_inv_still_load_cleanly() {
     assert_eq!(save.edits[1].tool, Tool::All);
     assert_eq!(save.edit_authors, vec![None, Some("local".into())]);
 
-    // Written back as v2 with explicit `tool all`, which round-trips cleanly.
-    let v2_text = save.to_text();
-    assert!(v2_text.starts_with("plateau-world 2\n"));
-    assert!(v2_text.contains("tool all"));
-    let again = WorldSave::from_text(&v2_text).unwrap();
-    assert_eq!(again.to_text(), v2_text);
+    // Written back with an explicit `tool all`, which round-trips cleanly.
+    let text = save.to_text();
+    assert!(text.starts_with("plateau-world 2\n"));
+    assert!(text.contains("tool all"));
+    let again = WorldSave::from_text(&text).unwrap();
+    assert_eq!(again.to_text(), text);
 }
 
 fn place_tree(world: &mut World, body: &mut Body, at: [f32; 3], seed: u64) -> u32 {

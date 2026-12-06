@@ -162,8 +162,7 @@ impl RolePolicy {
             match parts[i] {
                 "none" => Ok(None),
                 "tiny" => Ok(Some(Size::Tiny)),
-                // Older saves may record "giant" as the top cap; map it to person.
-                "person" | "giant" => Ok(Some(Size::Person)),
+                "person" => Ok(Some(Size::Person)),
                 other => bail!("invalid size `{other}` in RolePolicy"),
             }
         };

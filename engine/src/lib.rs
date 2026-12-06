@@ -1,11 +1,9 @@
 //! Plateau's engine (POC_PLAN.md). An area as the engine sees it: a `Region`, answering what is
 //! where for a viewer of a size and what it is, from its module (`Wasm`, checked on load by
 //! `check`, run in wasmtime with the limits the engine keeps) or, in tests, from its source played
-//! natively. The interface is the WIT world `plateau:region@0.7.0` (`sdk/wit/region.wit`; modules
-//! of `0.6.0` and `0.5.0` load as they did, declaring no lengths and writing no relations; of
-//! `0.4.0`, made of no parts too; of `0.3.0`, offering nothing to sit in either; of
-//! `0.2.0`, scattering nothing; and of `0.1.0`, given no params too); the
-//! engine writes and reads its canonical ABI itself (`wasm`).
+//! natively. The interface is the WIT world `plateau:region` (`sdk/wit/region.wit`), one version
+//! of it (`check::HOST`; a module built for another is refused and built again from its source);
+//! the engine writes and reads its canonical ABI itself (`wasm`).
 //!
 //! What the engine makes of an area, without a window: the surface in chunks at the detail each
 //! size needs (`chunk`, `rings`), a player's body walking it at their size (`body`), where each
@@ -73,7 +71,7 @@ pub use world::{OpenWorld, Solids};
 pub use wasmtime::{Error, Result};
 
 /// A relation of a declared kind as an element it joins sees it (`host.relations`,
-/// `plateau:region@0.6.0`, WORLD_PLAN.md phase O): its kind's full name, whether the element is its
+/// WORLD_PLAN.md phase O): its kind's full name, whether the element is its
 /// `from`, the other end as a save writes it (`terrain`, `7`, `@name`, `obj:0:100`), its numbers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Related {
@@ -107,23 +105,23 @@ pub trait Region {
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         Ok(None)
     }
-    /// What it scatters over its surface (`Scatter`; `plateau:region@0.3.0`): asked once.
+    /// What it scatters over its surface (`Scatter`): asked once.
     fn scatter(&mut self) -> Result<Vec<Scatter>> {
         Ok(Vec::new())
     }
-    /// What it offers a character (`Affordances`; `plateau:region@0.4.0`): asked once.
+    /// What it offers a character (`Affordances`): asked once.
     fn affordances(&mut self) -> Result<Affordances> {
         Ok(Affordances::default())
     }
-    /// One of its controls worked (`plateau:region@0.4.0`): what it does about it.
+    /// One of its controls worked: what it does about it.
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Result<Vec<Command>> {
         Ok(Vec::new())
     }
-    /// What it is made of that moves it (`Parts`; `plateau:region@0.5.0`): asked once.
+    /// What it is made of that moves it (`Parts`): asked once.
     fn parts(&mut self) -> Result<Parts> {
         Ok(Parts::default())
     }
-    /// What an element takes away from what it is placed on (`plateau:region@0.8.0`, WORLD_PLAN.md
+    /// What an element takes away from what it is placed on (WORLD_PLAN.md
     /// phase S): fills `out` with how far each of `points` is from the space it opens (negative
     /// inside) and says so, or says it opens nothing (`false`, `out` as it was).
     fn opens(&mut self, _points: &[[f32; 3]], _size: f32, _out: &mut Vec<f32>) -> Result<bool> {
@@ -251,10 +249,10 @@ pub enum Material {
     Leaf,
     Moss,
     Water,
-    /// Cloud (`plateau:region@0.5.0`, phase N): a volume that is not solid, as water is not; about
+    /// Cloud (phase N): a volume that is not solid, as water is not; about
     /// as light as air and slowing what moves through it more.
     Cloud,
-    /// Mist (`plateau:region@0.5.0`, phase N): as cloud, thinner: slowing what moves less.
+    /// Mist (phase N): as cloud, thinner: slowing what moves less.
     Mist,
 }
 
@@ -481,20 +479,20 @@ pub enum Command {
     SetLight(Light),
     Say(String),
     /// The whole element asked to move in its own frame: forward (its -z, metres a second at scale
-    /// 1) and turning (radians a second), clamped (`MOST_PROPEL`, `MOST_TURN_RATE`). Since 0.4.0.
+    /// 1) and turning (radians a second), clamped (`MOST_PROPEL`, `MOST_TURN_RATE`).
     Propel(f32, f32),
     /// Whoever sits in seat `0` told what befalls them: an impulse (m/s, the element's frame),
-    /// clamped to `MAX_IMPULSE`. Since 0.4.0.
+    /// clamped to `MAX_IMPULSE`.
     Jolt(u32, [f32; 3]),
-    /// One of the element's parts worked (`PartInput`, clamped). Since 0.5.0.
+    /// One of the element's parts worked (`PartInput`, clamped).
     Drive(PartInput),
-    /// The element asks to be related by a kind its module declares (`Tie`). Since 0.7.0.
+    /// The element asks to be related by a kind its module declares (`Tie`).
     Relate(Tie),
-    /// The element asks such a relation ended. Since 0.7.0.
+    /// The element asks such a relation ended.
     Unrelate(Tie),
 }
 
-/// A relation an element asks for or ends itself (`Command::Relate`, `plateau:region@0.7.0`): one
+/// A relation an element asks for or ends itself (`Command::Relate`): one
 /// of its own module's kinds, by its bare name; whether the element is its `from`; the other end,
 /// as `Related::other` names one, or `@` (the player whose interact or tick it is); its numbers.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -505,7 +503,7 @@ pub struct Tie {
     pub values: Vec<f32>,
 }
 
-/// What kind of part an element is made of (`plateau:region@0.5.0`, phase N): each pushes only in
+/// What kind of part an element is made of (phase N): each pushes only in
 /// the medium it is in (`engine::vehicle`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
@@ -546,7 +544,7 @@ impl PartKind {
     }
 }
 
-/// One part of an element (`plateau:region@0.5.0`, phase N), in its own frame and metres at scale 1:
+/// One part of an element (phase N), in its own frame and metres at scale 1:
 /// as `region.wit`'s `part` says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PartSpec {
@@ -561,7 +559,7 @@ pub struct PartSpec {
     pub brakes: bool,
 }
 
-/// What moves an element (`plateau:region@0.5.0`, phase N): its parts, checked on load.
+/// What moves an element (phase N): its parts, checked on load.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parts {
     pub parts: Vec<PartSpec>,
@@ -639,7 +637,7 @@ impl Parts {
     }
 }
 
-/// How hard a part is worked (`plateau:region@0.5.0`'s `part-input`): `throttle` -1 to 1, `steer` -1
+/// How hard a part is worked (`part-input`): `throttle` -1 to 1, `steer` -1
 /// to 1, `brake` 0 to 1, clamped where it is read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PartInput {
@@ -657,7 +655,7 @@ impl PartInput {
     }
 }
 
-/// A place a character may sit on an element (`plateau:region@0.4.0`, phase M), in its own frame.
+/// A place a character may sit on an element (phase M), in its own frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeatOffer {
     pub name: String,
@@ -671,7 +669,7 @@ pub struct SeatOffer {
     pub heaviest: f32,
 }
 
-/// Something a character works on an element (`plateau:region@0.4.0`, phase M): from one of its
+/// Something a character works on an element (phase M): from one of its
 /// seats, or standing within `reach` of `at`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ControlOffer {
@@ -685,7 +683,7 @@ pub struct ControlOffer {
     pub buttons: Vec<String>,
 }
 
-/// What an element offers a character (`plateau:region@0.4.0`, phase M).
+/// What an element offers a character (phase M).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Affordances {
     pub seats: Vec<SeatOffer>,
@@ -744,7 +742,7 @@ impl Affordances {
     }
 }
 
-/// What a character working a control asks of it (`plateau:region@0.4.0`, phase M).
+/// What a character working a control asks of it (phase M).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Inputs {
     pub control: u32,

@@ -11,8 +11,9 @@ physical objects across scales, and walk seamlessly from one area to the next.
 - `POC_FINDINGS.md`: Step 10 summary — answers to the two PoC questions, full numbers, and next-stage architecture.
 - `AGENTS.md`: core architectural invariants (Hybrid Layer Ownership, strict WASM sandboxing, bit-exact determinism).
 - `docs/architecture.html` / `docs/architecture.png`: system architecture overview.
-- `sdk/`: what areas and elements are written against — WIT world `plateau:region@0.2.0`
-  (`sdk/wit/region.wit`; `0.1.0` modules still load), pre-generated bindings, `params()` (what a
+- `sdk/`: what areas and elements are written against — WIT world `plateau:region`
+  (`sdk/wit/region.wit`, one version: a module built for another is refused and built again from
+  its source), pre-generated bindings, `params()` (what a
   placement is given to fit its site), deterministic SDF math/noise, `MeshBuilder` /
   `SceneBuilder`, `Area` / `Element` traits, and `area!` / `element!` macros.
 - `engine/`: renderer-agnostic engine — Wasmtime loader & validator (`check`, `wasm`), multi-area

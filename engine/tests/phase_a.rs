@@ -330,19 +330,19 @@ fn pond_expansion_fills_carved_channel_supports_tiny_and_person_physics_and_resp
 }
 
 #[test]
-fn world_save_phase_a_manifest_round_trips_bit_exactly_and_preserves_legacy_saves() {
-    // 1. Legacy Step 8a/8b/8c save still parses cleanly with default empty tiles/rules/water.
-    let legacy = "plateau-world 1\narea The walled garden\nseed 7\n\
+fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
+    // 1. A save of only edits and elements parses cleanly with default empty tiles/rules/water.
+    let bare = "plateau-world 2\narea The walled garden\nseed 7\n\
                   sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
                   element 1 elements/modules/tree.wasm seed 7 pos 32 0 48 yaw 0.5 scale 1 size 1.7 after 1\n";
-    let parsed_legacy = WorldSave::from_text(legacy).unwrap();
-    assert_eq!(parsed_legacy.edits.len(), 1);
-    assert_eq!(parsed_legacy.elements.len(), 1);
-    assert!(parsed_legacy.tiles.is_empty());
-    assert!(parsed_legacy.rules.is_empty());
-    assert!(parsed_legacy.water.is_empty());
-    assert!(parsed_legacy.edit_authors.is_empty());
-    assert_eq!(parsed_legacy.elements[0].author, None);
+    let parsed_bare = WorldSave::from_text(bare).unwrap();
+    assert_eq!(parsed_bare.edits.len(), 1);
+    assert_eq!(parsed_bare.elements.len(), 1);
+    assert!(parsed_bare.tiles.is_empty());
+    assert!(parsed_bare.rules.is_empty());
+    assert!(parsed_bare.water.is_empty());
+    assert!(parsed_bare.edit_authors.is_empty());
+    assert_eq!(parsed_bare.elements[0].author, None);
 
     // 2. Full Phase A manifest: multi-tile atlas + rules (AreaPolicy + Plot) + WaterBody +
     //    authored edits + authored elements!
@@ -446,8 +446,7 @@ fn role_policy_encode_decode_round_trips() {
         cut_carry: CutCarryPolicy::OwnOnly,
     };
     assert_eq!(RolePolicy::decode(&custom.encode()).unwrap(), custom);
-    // Older saves naming "giant" as a cap decode cleanly as Person.
-    assert_eq!(RolePolicy::decode("1,1,giant,giant,giant,any").unwrap(), RolePolicy::full());
+    assert!(RolePolicy::decode("1,1,giant,giant,giant,any").is_err(), "there is no giant");
 }
 
 #[test]

@@ -612,7 +612,7 @@ pub fn judge_on(module: &[u8], sketch: Option<&Sketch>, neighbors: &[Neighbor], 
         }
     }
     if let Some(l) = land {
-        with!("meets the landscape", |a: &mut Wasm| laws::meets_the_landscape(a, &l.landscape, l.at, true));
+        with!("meets the landscape", |a: &mut Wasm| laws::meets_the_landscape(a, &l.landscape, l.at));
     }
     let mut world = World::new(&mut area, &d.places);
     match world.reach(&Size::ALL) {

@@ -41,8 +41,7 @@ pub const GRID: usize = 7;
 /// Current site file format version.
 pub const SITE_VERSION: u32 = 1;
 
-/// What a site gives an element placed for it (`SiteContext::params`, `host.params` of
-/// `plateau:region@0.2.0`): this many numbers, each at its index below, lengths in the frame's
+/// What a site gives an element placed for it (`SiteContext::params`, `host.params`): this many numbers, each at its index below, lengths in the frame's
 /// local metres (`ELEMENT_GUIDE.md`, "Params"). Without an opening, all but `P_OPENING` are 0.
 pub const PARAMS: usize = P_RADII + SPOKES;
 /// 1 if there is an opening, else 0.

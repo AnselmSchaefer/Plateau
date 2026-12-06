@@ -203,10 +203,10 @@ pub struct Edit {
     pub material: Option<Material>,
     /// Player height in metres when this edit was stamped.
     pub stamp_size: f32,
-    /// Tool used to make this edit (`Tool::All` for legacy saves/logs that omit it; `WORLD_PLAN.md`, phase H).
+    /// Tool used to make this edit (`Tool::All` when a save or log omits it; `WORLD_PLAN.md`, phase H).
     #[serde(default)]
     pub tool: Tool,
-    /// The mode the world was in when this edit was made (`Workshop` for legacy saves and engine-made
+    /// The mode the world was in when this edit was made (`Workshop` when a save omits it, and for engine-made
     /// edits), so a save that changed mode is verified edit by edit under the rules then in force.
     #[serde(default, skip_serializing_if = "WorldMode::is_workshop")]
     pub mode: WorldMode,
@@ -1366,10 +1366,10 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
     if len > 1e-12 { Ok([g[0] / len, g[1] / len, g[2] / len]) } else { Ok([0.0, 1.0, 0.0]) }
 }
 
-/// Current save file format version: 2 names each module with its bytes' hash (`modules`).
+/// The save file format's version: 2 names each module with its bytes' hash (`modules`). It is
+/// the only one read: a save of another version is refused (no players yet, so none is kept
+/// working by a shim: AGENTS.md, "One contract").
 pub const SAVE_VERSION: u32 = 2;
-/// Save versions still read: 1 (Steps 8a–9, phases A–C) has no `module` records.
-pub const READ_VERSIONS: [u32; 2] = [1, 2];
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1427,21 +1427,19 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads `plateau-world 1` files (Steps 8a–9, phases A–C) and writes `plateau-world 2`.
+/// Reads and writes `plateau-world 2`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
-    /// The version the save was read as (written saves are always `SAVE_VERSION`).
-    pub version: u32,
     pub area: String,
     pub seed: u64,
-    /// Play vs workshop mode (`mode world` in `plateau-world 2`; defaults to `Workshop` when omitted).
+    /// Play vs workshop mode (`mode world`; `Workshop` when omitted).
     pub mode: WorldMode,
-    /// Optional explicit multi-area tile manifest (`tile` records). Empty for legacy single-area saves.
+    /// Optional explicit multi-area tile manifest (`tile` records). Empty for a single-area save.
     pub tiles: Vec<SavedTile>,
     /// The landscape it lies on, and what its wilderness is made of (`landscape` record, phase T).
     pub landscape: Option<SavedLandscape>,
     /// The modules its tiles and elements were made of, with their bytes' hashes (`module`
-    /// records, sorted by path; filled by `seal`, empty in version 1 saves).
+    /// records, sorted by path; filled by `seal`).
     pub modules: Vec<SavedModule>,
     /// Multi-scale ownership & permission rule book (`policy` and `plot` records).
     pub rules: RuleBook,
@@ -1453,13 +1451,14 @@ pub struct WorldSave {
     pub elements: Vec<PlacedElement>,
     /// The kinds of relation declared (`relkind` records, phase O), in order.
     pub kinds: Vec<crate::graph::Declaration>,
-    /// The world graph (`rel` records, `graph`), in its order; empty in saves made before it.
+    /// The world graph (`rel` records, `graph`), in its order; empty in a save written without
+    /// one (it is then derived on opening).
     pub relations: Vec<Relation>,
-    /// Per-player carried materials (`inv <player> <mat> <kg>` records in `plateau-world 2`).
+    /// Per-player carried materials (`inv <player> <mat> <kg>` records).
     pub inventories: BTreeMap<String, Inventory>,
     /// Areas' objects moved from where their scenes put them (`object` records).
     pub objects: Vec<SavedObject>,
-    /// Active player-made characters (`character` records in `plateau-world 2`).
+    /// Active player-made characters (`character` records).
     pub characters: Vec<SavedCharacter>,
     /// Bodies of parts that were moving when saved (`body` records, phase N).
     pub bodies: Vec<SavedBody>,
@@ -1468,7 +1467,6 @@ pub struct WorldSave {
 impl WorldSave {
     pub fn new(area: impl Into<String>, seed: u64, edits: Vec<Edit>) -> WorldSave {
         WorldSave {
-            version: SAVE_VERSION,
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1491,7 +1489,6 @@ impl WorldSave {
 
     pub fn with_elements(area: impl Into<String>, seed: u64, edits: Vec<Edit>, elements: Vec<PlacedElement>) -> WorldSave {
         WorldSave {
-            version: SAVE_VERSION,
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1638,8 +1635,8 @@ impl WorldSave {
             }
             if let Some(rest) = line.strip_prefix("plateau-world ") {
                 let v: u32 = rest.trim().parse().map_err(|e| wasmtime::format_err!("line {}: invalid version: {e}", line_no + 1))?;
-                if !READ_VERSIONS.contains(&v) {
-                    bail!("line {}: unsupported save version {v} (this build reads {READ_VERSIONS:?})", line_no + 1);
+                if v != SAVE_VERSION {
+                    bail!("line {}: save version {v}, and this build reads only `plateau-world {SAVE_VERSION}`", line_no + 1);
                 }
                 version = Some(v);
             } else if let Some(rest) = line.strip_prefix("area ") {
@@ -1647,9 +1644,6 @@ impl WorldSave {
             } else if let Some(rest) = line.strip_prefix("seed ") {
                 seed = Some(rest.trim().parse::<u64>().map_err(|e| wasmtime::format_err!("line {}: invalid seed: {e}", line_no + 1))?);
             } else if let Some(rest) = line.strip_prefix("mode ") {
-                if version == Some(1) {
-                    bail!("line {}: `mode` records need `plateau-world 2`", line_no + 1);
-                }
                 mode = WorldMode::from_name(rest.trim())
                     .ok_or_else(|| wasmtime::format_err!("line {}: unknown mode `{}`", line_no + 1, rest.trim()))?;
             } else if line.starts_with("tile ") {
@@ -1665,9 +1659,6 @@ impl WorldSave {
                 }
                 landscape = Some(SavedLandscape { path: tok[1].to_string(), sha256: tok[3].to_string(), spec, wild: tok[9].to_string() });
             } else if line.starts_with("module ") {
-                if version == Some(1) {
-                    bail!("line {}: `module` records need `plateau-world 2`", line_no + 1);
-                }
                 let m = parse_module_line(line, line_no + 1)?;
                 if modules.iter().any(|o| o.path == m.path) {
                     bail!("line {}: module {} recorded twice", line_no + 1, m.path);
@@ -1680,9 +1671,6 @@ impl WorldSave {
                     other => bail!("line {}: `economy {other}`: on or off", line_no + 1),
                 };
             } else if line.starts_with("strengths ") {
-                if version == Some(1) {
-                    bail!("line {}: `strengths` records need `plateau-world 2`", line_no + 1);
-                }
                 match crate::rules::Strengths::parse_record(line, line_no + 1)? {
                     (Some(tile), s) => {
                         rules.tile_strengths.insert(tile, s);
@@ -1694,9 +1682,6 @@ impl WorldSave {
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
             } else if line.starts_with("caps ") {
-                if version == Some(1) {
-                    bail!("line {}: `caps` records need `plateau-world 2`", line_no + 1);
-                }
                 let (tile, caps) = crate::character::CapabilityCaps::parse_record(line, line_no + 1)?;
                 rules.set_caps(tile, caps);
             } else if line.starts_with("plot ") {
@@ -1735,18 +1720,12 @@ impl WorldSave {
                     .ok_or_else(|| wasmtime::format_err!("line {}: el-sdf references unknown element {id}", line_no + 1))?;
                 target.local_edits.push(edit);
             } else if line.starts_with("relkind ") {
-                if version == Some(1) {
-                    bail!("line {}: `relkind` records need `plateau-world 2`", line_no + 1);
-                }
                 let d = crate::graph::Declaration::parse_record(line, line_no + 1)?;
                 if kinds.iter().any(|k: &crate::graph::Declaration| k.name == d.name) {
                     bail!("line {}: `{}` declared twice", line_no + 1, d.name);
                 }
                 kinds.push(d);
             } else if line.starts_with("rel ") {
-                if version == Some(1) {
-                    bail!("line {}: `rel` records need `plateau-world 2`", line_no + 1);
-                }
                 let rel = Relation::parse_record(line, line_no + 1)?;
                 // Its ends are recorded already: elements (but for the original a piece was cut from,
                 // or an element an edit once carved, which may be gone, or the end of a declared
@@ -1768,35 +1747,23 @@ impl WorldSave {
                 }
                 relations.push(rel);
             } else if line.starts_with("inv ") {
-                if version == Some(1) {
-                    bail!("line {}: `inv` records need `plateau-world 2`", line_no + 1);
-                }
                 let (player, mat, kg) = parse_inv_line(line, line_no + 1)?;
                 if kg > 0.0 {
                     inventories.entry(player).or_default().add(mat, kg);
                 }
             } else if line.starts_with("object ") {
-                if version == Some(1) {
-                    bail!("line {}: `object` records need `plateau-world 2`", line_no + 1);
-                }
                 let o = parse_object_line(line, line_no + 1)?;
                 if objects.iter().any(|x| (x.owner, x.id) == (o.owner, o.id)) {
                     bail!("line {}: object {} {} recorded twice", line_no + 1, o.owner, o.id);
                 }
                 objects.push(o);
             } else if line.starts_with("body ") {
-                if version == Some(1) {
-                    bail!("line {}: `body` records need `plateau-world 2`", line_no + 1);
-                }
                 let b = parse_body_line(line, line_no + 1)?;
                 if bodies.iter().any(|x: &SavedBody| x.id == b.id) {
                     bail!("line {}: body {} recorded twice", line_no + 1, b.id);
                 }
                 bodies.push(b);
             } else if line.starts_with("character ") {
-                if version == Some(1) {
-                    bail!("line {}: `character` records need `plateau-world 2`", line_no + 1);
-                }
                 let c = parse_character_line(line, line_no + 1)?;
                 if characters.iter().any(|x| x.player == c.player) {
                     bail!("line {}: character for @{} recorded twice", line_no + 1, c.player);
@@ -1806,7 +1773,7 @@ impl WorldSave {
                 bail!("line {}: unknown record `{line}`", line_no + 1);
             }
         }
-        let version = version.ok_or_else(|| wasmtime::format_err!("missing `plateau-world` header"))?;
+        version.ok_or_else(|| wasmtime::format_err!("missing `plateau-world` header"))?;
         let seed = seed.ok_or_else(|| wasmtime::format_err!("missing `seed` field"))?;
         if !any_edit_author {
             edit_authors.clear();
@@ -1814,7 +1781,7 @@ impl WorldSave {
         modules.sort();
         crate::graph::Graph::from_save(kinds.iter().copied(), relations.iter().cloned())?;
         rules.check_grants(&kinds)?;
-        Ok(WorldSave { version, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies })
+        Ok(WorldSave { area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

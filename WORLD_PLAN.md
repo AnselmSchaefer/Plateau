@@ -51,7 +51,7 @@ P one way things move ─► Q detail at the viewer's size ─► L characters p
                                                                   ▲
                                    O relations players define (M's seats and controls are kinds of it)
 
-Shared worlds (after N and O):
+Shared worlds (after N and O, and the cleanup before R: one contract, one save format):
 R1 many hands, one process ─► R2 contract 0.12.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
                                                        R4 floats across machines ─┘
 
@@ -1913,6 +1913,47 @@ rate. Not played by a hand on the keys: driven as one would, and looked at.
   some 30 m/s and stood on its skids, its rider in the seat); the strider stands leaning 0.2 rad with its rider in the saddle. (One run fell to 60 frames a
   second for its second half; the last held 136–286 throughout.)
 
+### Cleanup before R: one contract, one save format (2026-12-06)
+
+Decided 2026-12-06: there are no players yet, so nothing made needs to keep loading as it was
+built. Eleven versions of `plateau:region` were linked side by side (`HOST_0_1` to `HOST_0_10` and
+`HOST`), the laws judged a tile by the version it was built for, saves of version 1 were still
+read, and places and caps meant for the giant were skipped or mapped. R puts the same log on many
+machines; every old path would have been one more to keep bit for bit. Now (`AGENTS.md`, "One
+contract"):
+
+- **One interface**: the engine gives `plateau:region@0.11.0` alone (`check::HOST`, one list of
+  imports). A module built for another is refused, saying which version it was built for and to
+  build it again from its source. Gone: the per-version linking in `wasm.rs`, what each gave of
+  the landscape (`Given`), relation kinds without `length` (`before_0_7`), `check::reads_ways`
+  and the `ways` flag of `laws::meets_the_landscape` / `joins_broken` (every tile is judged with
+  the paths, roads and bridges; the garden too, which is posted, never refused).
+- **One save format**: `plateau-world 2` alone; any other version is refused with what is read.
+  `WorldSave::version` is gone. The oak door's site world, the last save of version 1, rewritten
+  (its garden named relative to the root, not by an absolute path) and sealed with its modules'
+  hashes.
+- **Rebuilt from source**: every module in `made/` that was built for an older interface (the oak
+  door on `0.1.0`; the badger, `pond-sketched` and `forest-beside-pond` on `0.3.0`; the three brook
+  tiles on `0.10.0`) compiled against today's SDK unchanged, and keeps every law under
+  `plateau check` / `check-element` / `check-character`; the brook tiles are now held to the
+  paths and roads too, and meet them (none crosses them). Every picture made again, and the
+  badger's sheet, came out the same to the byte. The carried elements and characters were built
+  again too (they were a step behind the SDK since the bridges).
+- **The giant's last traces**: a module's place for a giant is refused (the interface has no such
+  size), a rule book's `giant` cap is refused, and the giant's pictures left in `made/` deleted.
+- **Tests**: those that asked that old modules and saves still load are replaced by ones that ask
+  that they are refused (`params.rs`, `phase_d.rs`); the 0.9.0 and 0.10.0 ground modules deleted;
+  "a tile built for 0.10 is judged without its ways" replaced by a tile told of no ways being
+  refused for the road it does not carry. `ground-before-bridges.wasm` (was
+  `ground-0.11.0-fords.wasm`) is kept: it is refused at the next interface change, and its part
+  of the bridges test is then to be made another way.
+- **Notes stripped**: the "Since 0.x.0" notes in `region.wit` and the version tags in the SDK's
+  and engine's comments (the bindings made again from the WIT).
+
+Not changed: the paper (`docs/paper/`), a record of the contract as it was (`0.7.0`); a sketch's
+retired purple pen is still ignored (`pond-sketched`'s sketch has it); a save without a graph
+still has one derived on opening (tests and hand-made saves write none).
+
 ### R. Shared worlds: many players building side by side (planned 2026-12-04; about five to seven weeks)
 
 The goal: several players share one world and build, carve, carry and drive next to each other,
@@ -1982,10 +2023,13 @@ over a network.
   *Done when* two scripted players build side by side (one carves a cave while the other places a
   bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
   only their own, their joint log replays bit for bit, and the laws hold throughout.
-- **R2. The contract, `0.12.0`** (half a week; `0.8.0` was taken by S's `opens`, `0.9.0` by T's `landscape`, `0.10.0` by its lakes and `0.11.0` by its paths and roads; with the angular velocity phase N left for it):
-  `tick` and `interact` are given the players near (at most 8, nearest first), `interact` also who
-  pressed; a module of `0.11.0` and before sees the nearest. *Done when* a door opens for whichever
-  of two players walks up, and old modules load and behave as before.
+- **R2. The contract, `0.12.0`** (half a week; `0.8.0` was taken by S's `opens`, `0.9.0` by T's
+  `landscape`, `0.10.0` by its lakes and `0.11.0` by its paths and roads; with the angular velocity
+  phase N left for it, and Y's two mends): `tick` and `interact` are given the players near (at
+  most 8, nearest first), `interact` also who pressed. It replaces `0.11.0` (one contract, see
+  "Cleanup before R"): every module is built again on it, none kept on the old. *Done when* a door
+  opens for whichever of two players walks up, and every carried and made module is rebuilt on
+  `0.12.0` and keeps its laws.
 - **R3. A sequencer, in one process** (one week): `Session::submit(player, action) -> seq`; two
   `World`s fed the same lines stay hash-equal (a world hash every N lines); joining from a save and
   a log's tail; a client's guessed action rolled back and replayed when the order differs. *Done
@@ -2442,8 +2486,9 @@ of a tile outside 0 to 64.
 Left of T:
 - **The contract's two mends from Y**: a far chunk asked as the viewer it is (the trunk Y lost),
   with the law that nothing a coarse ring draws floats; water told apart from the ground under it
-  inside. Not begun: they change what every area answers, so wait for the next contract change
-  (`0.10.0` was taken by the lakes alone, `0.11.0` by the paths and roads; R2's is `0.12.0`).
+  inside. Not begun: they change what every area answers, so the made tiles are to be edited, not
+  only rebuilt; taken with R2's `0.12.0` so they are edited once (no shim is needed either way
+  since the cleanup before R: one contract).
 - **Lines other than rivers, paths and roads**: ridges, walls, coasts as lines of the landscape;
   wetness in the cover; ways between tiles made by players, not only from the garden.
 - **Bridges, left**: paths still ford (on the ground at the river, its channel cut through them):

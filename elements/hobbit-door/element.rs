@@ -1,6 +1,6 @@
 //! Standalone door in a frame (`elements/hobbit-door/element.rs`), round unless made for an opening.
 //!
-//! **Given a site's params** (`plateau:region@0.2.0`, `make/ELEMENT_GUIDE.md` "Params"), it makes
+//! **Given a site's params** (`make/ELEMENT_GUIDE.md`, "Params"), it makes
 //! itself for that opening, whatever its shape: its frame follows the outline the params give, a
 //! little into the wall all round, and its leaf fills it. Placed where the site is
 //! (`plateau_engine::fit::fit_to_site`), it fits as it is, and fits again when the opening changes

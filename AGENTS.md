@@ -28,6 +28,7 @@ Keep a clean split between the two geometric representations so carving and port
 - **Bit-Exact Determinism**: areas use only `plateau_sdk` math/noise (`nans_unseen` and chunk-hash laws must hold across machines and builds).
 - **Renderer-Agnostic Engine**: `plateau-engine` must never depend on Bevy; Bevy lives strictly in `play/`.
 - **Open Workshop, No Closed Prefab Ceiling**: prefer raw procedural geometry builders (`MeshBuilder`) + instancing + orthogonal physical verbs over fixed prefab enums.
+- **One contract**: there are no players yet, so nothing made is kept working by a compatibility shim. The engine gives one version of `plateau:region` (`check::HOST`) and reads one save format (`plateau-world 2`); a module built for another version is refused with a message to build it again. A change to the contract or the save format replaces the old one in the same change: bump the version, rebuild every carried module (`areas/build.sh`, `elements/build.sh`, `characters/build.sh`), run `plateau check` / `check-element` / `check-character` on everything in `made/`, rewrite kept saves, and re-pin any hash a test keeps only after replaying it. Compatibility comes back with the catalog (WORLD_PLAN.md, phase X), whose entries are fixed by hash and must stay loadable.
 
 ## 4. Reference & Useful Commands
 

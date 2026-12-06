@@ -91,8 +91,8 @@ as data, named by its hash, and made again from its seed when missing.
 **A tile is given its part of it as pure data.** The host's `landscape` import
 (`plateau:region@0.11.0`) gives the tile its *window*: 17 × 17 control points reaching 32 m past
 its square, the stretches of rivers near it, the lakes that reach into it, and the paths and roads
-that pass near (a tile built for 0.9.0 is given no lakes or ways, one for 0.10.0 no ways, and each
-is judged without what it was not given). The SDK reads the
+that pass near (a tile built for any other version of the interface is refused, and built again
+from its source). The SDK reads the
 window (`plateau_sdk::Land`) with the same arithmetic as the engine:
 
 | `Land::` | Gives |
@@ -184,7 +184,8 @@ prompts below are only what changes from area to area.
 
 Made by `make_on`, with the landscape part from `OnLand::describe_for_prompt`. Sent to
 `brook-mill` (`made/brook-mill/rounds/1-write-asked.md`), word for word. (The brook was made on
-0.10.0. Since 0.11.0 the list of rules has one more, before the one on water of its own:
+0.10.0, and rebuilt on 0.11.0 unchanged, as it has no path or road crossing it. Since 0.11.0 the
+list of rules has one more, before the one on water of its own:
 
 > - Carry the landscape's paths and roads where it puts them: bring your ground to them with
 >   `land.ways_at(x, z, ground).height` (your ground's height there in, theirs out: flat across

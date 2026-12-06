@@ -11,8 +11,8 @@
 //! ```
 //!
 //! On loading, a module whose bytes no longer match is refused, naming it, unless the player asks
-//! to go on anyway (`ModuleCheck::AcceptChanged`), in which case it is reported as changed. Saves of
-//! version 1 carry no `module` records: their modules are taken as they are.
+//! to go on anyway (`ModuleCheck::AcceptChanged`), in which case it is reported as changed. A module a
+//! save has no `module` record of (a save not yet sealed, as tests write them) is taken as it is.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};

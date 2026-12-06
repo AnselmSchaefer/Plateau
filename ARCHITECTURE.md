@@ -40,8 +40,7 @@ plan is `WORLD_PLAN.md`.
   (`landscape::Landscape::make`, `plateau landscape`) and saved as hashed data beside the save
   (`landscape <path> sha256 <hex> seed <n> reach <r> wild <module>`, made again from its seed if
   the file is missing). A tile is given its part of it, the control points about its square and
-  the courses, lakes and ways near it, as pure data (`plateau:region@0.9.0`'s `landscape`, its
-  lakes from 0.10.0, its paths and roads from 0.11.0; `plateau_sdk::Land`):
+  the courses, lakes and ways near it, as pure data (the host's `landscape`; `plateau_sdk::Land`):
   the same spline is read in the SDK and the engine, so two tiles meet without being told each
   other's borders. Every tile no one made is **wilderness**: `areas/ground` made on the landscape
   (`atlas::Wild`, at most `WILD_KEPT` kept), not blended with wilderness beside it; past the chunks,

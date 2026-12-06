@@ -1,5 +1,5 @@
 //! A low cloud (`elements/cloud/element.rs`), WORLD_PLAN.md phase N: a volume that is not solid. Its
-//! material is `cloud` (`plateau:region@0.5.0`): what moves passes through it, slowed as cloud
+//! material is `cloud`: what moves passes through it, slowed as cloud
 //! slows (about as dense as air, some eight times the drag), as through water; nothing stands on it
 //! or rests on it. A plane flies through it, and not through the rock beside it.
 //!

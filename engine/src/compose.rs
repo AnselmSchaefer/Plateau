@@ -4,7 +4,7 @@
 //! lanterns, carvable hills/arches, contraptions) onto any existing area at any scale
 //! (`tiny` to `person`) without recompiling the base area:
 //!
-//! - **Same strict Wasmtime sandbox**: every element uses `plateau:region@0.2.0` or `0.1.0`
+//! - **Same strict Wasmtime sandbox**: every element uses the one `plateau:region` interface
 //!   (`check::check`, fuel & memory caps, zero host capabilities beyond `seed()` and the pure data
 //!   of its placement's `params()`).
 //! - **Hybrid Layer Ownership**:
@@ -258,10 +258,10 @@ pub struct PlacedElement {
     /// Optional element-local SDF edits (tunnels, notches, additions) sculpted directly onto this
     /// promoted `Scene` element so they travel and rotate with the object when chopped or carried!
     pub local_edits: Vec<Edit>,
-    /// Optional creator/owner player identifier (`None` for legacy saves / unclaimed elements).
+    /// Optional creator/owner player identifier (`None` for an unclaimed element).
     pub author: Option<String>,
-    /// What the element was given to fit, as `host.params` gives them (`plateau:region@0.2.0`;
-    /// empty for none, and for every `0.1.0` module). For a site, `SiteContext::params`.
+    /// What the element was given to fit, as `host.params` gives them (empty
+    /// for none). For a site, `SiteContext::params`.
     pub params: Vec<f32>,
 }
 

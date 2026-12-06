@@ -1,8 +1,6 @@
-//! The landscape an area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0, its ways from
-//! 0.11.0, WORLD_PLAN.md phase T): relief at large scale, the courses of rivers, its lakes, and
-//! its paths and roads, made once for the whole
-//! world and given to each tile as data
-//! (`land()`), so that tiles side by side meet because both are built on the same landscape, not
+//! The landscape an area lies in (WORLD_PLAN.md phase T): relief at large scale, the courses of
+//! rivers, its lakes, and its paths and roads, made once for the whole world and given to each
+//! tile as data (`land()`), so that tiles side by side meet because both are built on the same landscape, not
 //! because either was told the other's borders.
 //!
 //! - **Heights**: `Land::height` reads a smooth surface (a uniform cubic B-spline) through the
@@ -313,9 +311,8 @@ pub struct Land {
     ways_steep: f32,
 }
 
-/// The landscape the area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0, its ways from
-/// 0.11.0), or `None` for an
-/// area by itself, or an element. Ask once, in `new`.
+/// The landscape the area lies in, or `None` for an area by itself, or an element. Ask once, in
+/// `new`.
 pub fn land() -> Option<Land> {
     #[cfg(target_arch = "wasm32")]
     {

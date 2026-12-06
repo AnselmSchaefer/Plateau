@@ -13,7 +13,7 @@ interface types {
 
     /// The engine's materials. Each has its physics at every size, owned by the engine: water holds
     /// up the tiny, mud gives under heavier feet. Water, cloud and mist are not solid: what moves
-    /// passes through them, slowed as their density and drag say (cloud and mist since 0.5.0: answer
+    /// passes through them, slowed as their density and drag say (cloud and mist: answer
     /// them as water is answered, where nothing solid is).
     enum material { soil, grass, sand, mud, stone, wood, leaf, moss, water, cloud, mist }
 
@@ -121,29 +121,29 @@ interface types {
         /// of its own) and turning (radians a second, counter-clockwise from above). The engine
         /// clamps it and moves it as the medium it is in allows (afloat as water lets it, on the
         /// ground over it), stopped at what it meets and carrying what is aboard. An area's is
-        /// ignored: an area does not move. Since 0.4.0.
+        /// ignored: an area does not move.
         propel(tuple<f32, f32>),
         /// Tell whoever sits in seat `seat` (`affordances`) what befalls them: an impulse (metres a
         /// second, in the element's frame), clamped. They hold on, or are thrown out, as their
-        /// character's grip lets them. Since 0.4.0.
+        /// character's grip lets them.
         jolt(tuple<u32, point>),
         /// Work one of its parts (`parts`, WORLD_PLAN.md phase N): how hard it is driven, steered
         /// and braked, clamped. It stays so until asked again, or until no one works the element.
         /// What the part then does is the engine's: a wheel pushes only where it touches solid
-        /// ground, as far as grip allows; a paddle or propeller only in what it is in. Since 0.5.0.
+        /// ground, as far as grip allows; a paddle or propeller only in what it is in.
         drive(part-input),
         /// Join this element to another end by a kind its own module declares (`declares`),
         /// checked as a player's tie is (the kind's ends, numbers, cardinality; the rule book: the
         /// player whose `interact` or `tick` this is must be one who may cut or carry it), and
         /// written into the world's graph as theirs: a sled taking the hand of whoever pulls it.
-        /// Asked in `tick` or `interact`; in `control` it is not done. Since 0.7.0.
+        /// Asked in `tick` or `interact`; in `control` it is not done.
         relate(tie),
-        /// End such a relation (its numbers are not asked). Since 0.7.0.
+        /// End such a relation (its numbers are not asked).
         unrelate(tie),
     }
 
     /// A relation an element asks for or ends itself (`command::relate`): it is always one end.
-    /// Since 0.7.0.
+    ///
     record tie {
         /// The kind's bare name (`lead`): one its own module declares.
         kind: string,
@@ -161,7 +161,7 @@ interface types {
     /// by chunk about the viewer, at the viewer's own size whatever the distance, on the surface it
     /// found there, each where its place's seed says, so the same on every machine; fewer further
     /// off, never shorter. They are seen (and may sway), never collided with, carved or saved:
-    /// carving the ground takes them with it. Since 0.3.0.
+    /// carving the ground takes them with it.
     record scatter {
         /// One of them, in its own frame: its foot at the origin, up along +y, in metres.
         mesh: mesh-data,
@@ -183,8 +183,7 @@ interface types {
         sway: f32,
     }
 
-    /// A place a character may sit, in the element's own metres (WORLD_PLAN.md, phase M). Since
-    /// 0.4.0.
+    /// A place a character may sit, in the element's own metres (WORLD_PLAN.md, phase M).
     record seat {
         name: string,
         /// The seat's top, where the one sitting rests.
@@ -199,7 +198,7 @@ interface types {
     }
 
     /// Something a character works: axes (each from -1 to 1) and buttons, worked from one of the
-    /// element's seats, or standing within `reach` of `at` (a handle). Since 0.4.0.
+    /// element's seats, or standing within `reach` of `at` (a handle).
     record control {
         name: string,
         /// The seat it is worked from (its place in `seats`), or none: standing.
@@ -215,14 +214,14 @@ interface types {
         buttons: list<string>,
     }
 
-    /// What an element offers a character: at most 8 seats and 8 controls. Since 0.4.0.
+    /// What an element offers a character: at most 8 seats and 8 controls.
     record affordances {
         seats: list<seat>,
         controls: list<control>,
     }
 
     /// What a character working a control asks of it: which control, each axis (-1 to 1, as many
-    /// as it has), and the buttons held (bit `k` for its `k`th). Since 0.4.0.
+    /// as it has), and the buttons held (bit `k` for its `k`th).
     record inputs {
         control: u32,
         axes: list<f32>,
@@ -231,7 +230,7 @@ interface types {
 
     /// What kind of part an element is made of (WORLD_PLAN.md, phase N). No rule is written about
     /// cars or boats: each part pushes only in the medium it is in, and what the element can and
-    /// cannot do follows. Since 0.5.0.
+    /// cannot do follows.
     enum part-kind {
         /// Rolls on solid ground and pushes along it, as far as the ground's grip allows. `size.x`
         /// its radius; `axis` its axle.
@@ -262,7 +261,7 @@ interface types {
         motor,
     }
 
-    /// One part, in the element's own frame and metres, at its scale of 1. Since 0.5.0.
+    /// One part, in the element's own frame and metres, at its scale of 1.
     record part {
         kind: part-kind,
         /// Where it is: a wheel's hub, a hull's middle, a blade's, a wing's.
@@ -285,7 +284,7 @@ interface types {
     }
 
     /// How hard a part is worked: `throttle` from -1 to 1 (backwards to forwards), `steer` from -1
-    /// to 1 (of its `steers`), `brake` from 0 to 1. Since 0.5.0.
+    /// to 1 (of its `steers`), `brake` from 0 to 1.
     record part-input {
         part: u32,
         throttle: f32,
@@ -293,7 +292,7 @@ interface types {
         brake: f32,
     }
 
-    /// How many of a declared relation an end may have. Since 0.6.0.
+    /// How many of a declared relation an end may have.
     enum cardinality {
         many,
         /// Each `from` relates so to one `to` at most (a rope tied to one thing).
@@ -303,7 +302,7 @@ interface types {
         one-to-one,
     }
 
-    /// What becomes of a declared relation when an end is cut apart. Since 0.6.0.
+    /// What becomes of a declared relation when an end is cut apart.
     enum on-cut {
         /// It ends (a rope cut through no longer tethers).
         ends,
@@ -318,7 +317,7 @@ interface types {
     /// engine keeps every relation of it to them, whatever relates what. Its name is bare
     /// (`tether`); the engine puts the module's name before it (`rope/tether`). The engine's own
     /// kinds (`rests_on`, `derived_from`, `owned_by`, ...) are the engine's to write: declaring one
-    /// is refused. Since 0.6.0.
+    /// is refused.
     record relation-kind {
         name: string,
         /// The sorts each end may be, one bit each: 1 a placed element, 2 an area's own solid object
@@ -341,13 +340,13 @@ interface types {
         /// Its first number is the tie's length (metres, at least nought): what `moves-with` goes
         /// with its `to` only once farther from it than that, drawn back to it along the tie,
         /// and may then follow a character. Without it, a tie is rigid: what moves with keeps its
-        /// place to what it moves with. Since 0.7.0 (a `0.6.0` kind has none).
+        /// place to what it moves with.
         length: bool,
         /// How many numbers each relation of it carries (at most 4).
         values: u32,
     }
 
-    /// One relation of a declared kind this element is an end of, as it is now. Since 0.6.0.
+    /// One relation of a declared kind this element is an end of, as it is now.
     record relation {
         /// Its kind's full name (`crank/powers`).
         kind: string,
@@ -360,7 +359,7 @@ interface types {
         values: list<f32>,
     }
 
-    /// What kind of line a course across the landscape is. Since 0.9.0.
+    /// What kind of line a course across the landscape is.
     enum course-kind {
         /// Water in a channel: carved into the ground, water standing in it at its level, sand at
         /// its edges.
@@ -368,12 +367,12 @@ interface types {
     }
 
     /// One point of a course, in the area's metres: where it runs, and the level of its water
-    /// there (a river's surface). Since 0.9.0.
+    /// there (a river's surface).
     record course-point { x: f32, z: f32, level: f32 }
 
     /// A line the landscape draws across many tiles (WORLD_PLAN.md, phase T): a river. A tile is
     /// given the stretches of it near its square, and must carry it where the landscape puts it, at
-    /// its width, depth and level, so the tile beside it meets it without a step. Since 0.9.0.
+    /// its width, depth and level, so the tile beside it meets it without a step.
     record course {
         kind: course-kind,
         /// How wide its water is, how deep below its level its bed lies, and how high above its
@@ -397,7 +396,7 @@ interface types {
     /// raises a dam). Its water is where the ground is below its level and the place is within its
     /// region: read across each cell of the land's control points from those of its corners the
     /// region holds, each weighed as near as it is, more than nine tenths
-    /// (`plateau_sdk::Land::lake_at`). Since 0.10.0.
+    /// (`plateau_sdk::Land::lake_at`).
     record lake {
         /// Its water's level, in metres.
         level: f32,
@@ -406,7 +405,7 @@ interface types {
         cells: list<u32>,
     }
 
-    /// What kind of way a way of the landscape is. Since 0.11.0.
+    /// What kind of way a way of the landscape is.
     enum way-kind {
         /// Worn earth (soil), a person's width and a little more, following the ground.
         path,
@@ -415,14 +414,14 @@ interface types {
     }
 
     /// One point of a way, in the area's metres: where its middle runs, and the height of its
-    /// surface there. Since 0.11.0.
+    /// surface there.
     record way-point { x: f32, z: f32, y: f32 }
 
     /// A way the landscape draws across many tiles (WORLD_PLAN.md, phase T): a path or a road. A
     /// tile is given the stretches of it near its square and must carry it where the landscape
     /// puts it: its surface flat across its width at its height (read along each stretch), of its
     /// material, and the ground about it brought back to the tile's own over its shoulder
-    /// (`plateau_sdk::Land::ways_at`), so the tile beside it meets it. Since 0.11.0.
+    /// (`plateau_sdk::Land::ways_at`), so the tile beside it meets it.
     record way {
         kind: way-kind,
         /// How wide its surface is, in metres.
@@ -432,8 +431,7 @@ interface types {
     }
 
     /// The landscape where the area lies (WORLD_PLAN.md, phase T): relief at large scale, made once
-    /// for the whole world, so that tiles side by side meet because both are built on it. Since
-    /// 0.9.0.
+    /// for the whole world, so that tiles side by side meet because both are built on it.
     record land {
         /// The heights the ground's large shape is made of: control points of a smooth surface (a
         /// cubic B-spline; `plateau_sdk::Land::height` reads it), `across` by `across` of them,
@@ -450,9 +448,9 @@ interface types {
         /// The courses that pass near the area's square.
         courses: list<course>,
         /// The lakes whose regions reach into the land given, each with the points of it they
-        /// hold. Since 0.10.0.
+        /// hold.
         lakes: list<lake>,
-        /// The ways (paths and roads) that pass near the area's square. Since 0.11.0.
+        /// The ways (paths and roads) that pass near the area's square.
         ways: list<way>,
     }
 
@@ -475,21 +473,21 @@ interface host {
     /// What this placement of an element was given to fit (WORLD_PLAN.md, phase I): at most 64
     /// numbers, each finite, the same for as long as the placement is. An element placed with none
     /// gets an empty list. For a site, the numbers are `SiteContext::params`
-    /// (`make/ELEMENT_GUIDE.md`, "Params"). Since 0.2.0. An area in a world is given where its
+    /// (`make/ELEMENT_GUIDE.md`, "Params"). An area in a world is given where its
     /// tile lies on the world's grid, two numbers `[gx, gz]`: its corner at x = 64 gx, z = 64 gz
     /// of the world, so an area can make what crosses its edges from the world's place, as its
     /// neighbour does (WORLD_PLAN.md, phase S); an area by itself gets an empty list, as at
-    /// `[0, 0]`. Since 0.8.0.
+    /// `[0, 0]`.
     params: func() -> list<f32>;
 
     /// The relations of declared kinds this element is an end of, as they are now (WORLD_PLAN.md,
     /// phase O): a lantern lit while a crank powers it. Ask in `tick`, `interact` or `control`; an
-    /// area, or an element in none, gets an empty list. Since 0.6.0.
+    /// area, or an element in none, gets an empty list.
     relations: func() -> list<relation>;
 
     /// The landscape where the area lies, if it lies in one (WORLD_PLAN.md, phase T): pure data,
     /// the same for as long as the area is loaded. An element, or an area by itself, gets none.
-    /// Ask once, in `new`. Since 0.9.0.
+    /// Ask once, in `new`.
     landscape: func() -> option<land>;
 }
 
@@ -519,35 +517,34 @@ world region {
     export element-bounds: func() -> option<element-bounds>;
 
     /// What it scatters over its surface: at most 8 kinds, each a mesh of at most 2 048 vertices
-    /// and 6 144 indices. Asked once. Since 0.3.0.
+    /// and 6 144 indices. Asked once.
     export scatter: func() -> list<scatter>;
 
     /// What it offers a character: seats and controls (WORLD_PLAN.md, phase M). Asked once, for
-    /// each placement (it may depend on its params). Since 0.4.0.
+    /// each placement (it may depend on its params).
     export affordances: func() -> affordances;
 
     /// One of its controls worked by a character, each step it is worked: what it does about it
-    /// (`drive` its parts, `propel` itself, move its meshes, `jolt` whoever sits in it). Since 0.4.0.
+    /// (`drive` its parts, `propel` itself, move its meshes, `jolt` whoever sits in it).
     export control: func(inputs: inputs, player: player-state) -> list<command>;
 
     /// What it is made of that moves it (WORLD_PLAN.md, phase N): at most 32 parts. An element with
     /// parts is a body the engine steps, moved only by gravity, contact, what it is in, and what
-    /// its parts do there (its `propel` is then not heeded). Asked once, for each placement. Since
-    /// 0.5.0.
+    /// its parts do there (its `propel` is then not heeded). Asked once, for each placement.
     export parts: func() -> list<part>;
 
     /// The kinds of relation it declares (WORLD_PLAN.md, phase O): at most 8. Asked once, when
-    /// the module is loaded. Since 0.6.0.
+    /// the module is loaded.
     export declares: func() -> list<relation-kind>;
 
     /// What it takes away from what it is placed on (WORLD_PLAN.md, phase S): at each point, in
     /// order, how far it is to the space it opens (negative inside it), as `sample` answers
-    /// distances; or none, if it opens nothing and only adds, as every element before 0.8.0 does.
+    /// distances; or none, if it opens nothing and only adds, as most elements do.
     /// An element that opens is laid on what is there in two steps: the space it opens is carved
     /// out of it, smoothly by its blend, the walls left of what they were (a lake's basin, a
     /// river's channel, cut into the ground and the edits made before it); then what its `sample`
     /// answers is added, not blended (the water in what it opened, a bed of sand). Asked only
     /// within its bounds, at the same points and sizes as `sample`. Whether it opens anything must
-    /// not depend on its params. An area's is not asked. Since 0.8.0.
+    /// not depend on its params. An area's is not asked.
     export opens: func(points: list<point>, size: f32) -> option<list<f32>>;
 }
