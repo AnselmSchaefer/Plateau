@@ -2406,6 +2406,35 @@ of a tile outside 0 to 64.
     to_lakes_and_both_keep_off_the_water`, `a_way_crosses_tiles_at_its_height_and_of_its_stuff_
     and_the_tiles_meet_it`, `a_tile_built_for_0_10_is_given_the_landscape_without_its_ways_and_
     judged_without_them`.
+- **Bridges** (2026-12-06): a road crossed a river by fording it, the river's channel cut through
+  its embankment, a gap in the road. Now where a road crosses a river it is raised to 2.4 m over
+  the water (`DECK_RISE`), ramped up at its climb, and stands on a stone deck 0.6 m thick with a
+  low wall (0.6 m) along each side; under it the road's ground is not built up (it is cut down to
+  it, as anywhere), so the river's banks run under the deck, and it is brought back to the road
+  over 3 m at each end (`ABUTMENT`). Every road crossing at least 1.2 m over the water is a bridge
+  (`landscape::bridges`; the SDK's `Land::bridges` finds the same from a tile's window), so the
+  contract is unchanged: no field says where one is. How far the deck reaches is found each way
+  along the road from the crossing, up to 30 m: past the last place the river's channel, as wide
+  as it opens at the road's height there, comes within half the road's width and 0.5 m of it, and
+  1 m more (`deck_reach`); first made symmetric from the crossing's angle, it fell short where a
+  road turns to run beside the river just after crossing it. Where a path meets a road, the road's
+  surface is kept (the paths are laid on the ground before the roads; a path ending on a road's
+  ramp pulled it 12 cm down).
+  - **The SDK**: `Land::bridges`, `Land::bridges_at(p)` (the stone, to add after cutting the
+    rivers), `ways_at` not building up under a span; `ways_steep` counts each bridge's abutments.
+    **The ground** lays them; **the law** holds a deck at an edge to the road's height, of stone,
+    and across the river's middle the river's water under it with open air between;
+    **`plateau make`** tells the agent of the bridges about its square, the guide of `bridges_at`.
+    The landscape's file is at version 4 (its roads' levels changed).
+  - Seed 1, reach 64: 3 bridges, no road fords. The land tour stands on the deck of the one
+    nearest the garden (`person-on-a-bridge`, 1 km west) and on its river's bank 16 m downstream
+    looking back up at it (`person-below-a-bridge`). The three brook tiles (`0.10.0`) still open in
+    world mode. Test: `a_road_crosses_a_river_on_a_bridge_the_river_running_under_it_and_the_tiles_
+    meet_it` (seed 7 reach 40, and seed 24 reach 16, whose bridge lies on a tile's edge, its deck
+    and the water under it on the edge; the ground as it was before, kept as
+    `engine/tests/modules/ground-0.11.0-fords.wasm`, is refused there from both sides).
+  - Seen: the walls' tops are lumpy, with a speck or two where the mesh misses them (a distance
+    kept short by 0.8 along a bending road); a deck is one flat slab, no arch or piers.
 - **Measured** (the land tour, on mains): 113 frames a second in the garden looking north, 158 in
   the wilderness, 190 for the tiny there, 147 across a river, 180 on the coast, 194 on the peak;
   chunks 5 to 7 ms each (the area 4 to 6 of it), about a thousand made on arrival in 0.5 to 1 s.
@@ -2416,8 +2445,10 @@ Left of T:
   inside. Not begun: they change what every area answers, so wait for the next contract change
   (`0.10.0` was taken by the lakes alone, `0.11.0` by the paths and roads; R2's is `0.12.0`).
 - **Lines other than rivers, paths and roads**: ridges, walls, coasts as lines of the landscape;
-  wetness in the cover; bridges where a road crosses a river (it fords now: on the ground at
-  the river, its channel cut through it); ways between tiles made by players, not only from the garden.
+  wetness in the cover; ways between tiles made by players, not only from the garden.
+- **Bridges, left**: paths still ford (on the ground at the river, its channel cut through them):
+  a footbridge of wood where one crosses a wide river; a deck's walls smoothed and an arch or
+  piers under a long one.
 - **Lakes, left**: the plain's lakes are wide and shallow, much of their hollows a sand flat.
 
 ### U. How it looks; a hand that grabs (two weeks; the hand after L)

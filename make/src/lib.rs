@@ -390,6 +390,9 @@ impl OnLand {
              cut the rivers), and coat it as `land.cover(x, z)` says (soil on a path, stone on a road), as `areas/ground` does. Where \
              one crosses your edge, its surface is at its height across its middle (within {}). Divide your ground's distance by \
              `sqrt(1 + (land.steepest() + 1 + land.ways_steep())²)` so it stays never too long. Paths of your own may join them.\n\
+             - Where a road crosses a river it does so on a bridge (`land.bridges`): `land.ways_at` leaves your ground its own under \
+             its span, and you add its deck and low walls, stone, after cutting the rivers: \
+             `.or(Answer::new(land.bridges_at(p), Material::Stone))`, as `areas/ground` does. The river runs under it at its level.\n\
              - Water of your own (a brook, a pond) must end inside your square: none may reach an edge where the landscape has no river, \
              lake or sea. Places, gates and walls keep clear of rivers' banks and lakes' shores.\n\n\
              The landscape's height every 8 m over your square (x across, z down, metres):\n\n```\n     ",
@@ -414,7 +417,7 @@ impl OnLand {
         for j in 0..=8 {
             for i in 0..=8 {
                 let (x, z) = (west + 8.0 * i as f32, north + 8.0 * j as f32);
-                let on = plateau_engine::landscape::ways_surface(&l.ways, x, z, 0.0).1;
+                let on = plateau_engine::landscape::ways_surface(&l.ways, &l.bridges, x, z, 0.0).1;
                 s.push(match (on, l.ground_cover(x, z)) {
                     (Some(plateau_engine::landscape::WayKind::Road), _) => '=',
                     (Some(plateau_engine::landscape::WayKind::Path), _) => '-',
@@ -483,6 +486,23 @@ impl OnLand {
                     plateau_engine::landscape::WayKind::Road => "a road of stone",
                 };
                 s += &format!("- {what}, {:.1} m wide: {}\n", w.width, pts.join(" → "));
+            }
+            s += "\n";
+        }
+        let bridges = plateau_engine::landscape::bridges(&self.window.ways, &self.window.courses);
+        let bridges: Vec<_> = bridges.iter().filter(|b| [b.centre[0], b.centre[1]].iter().all(|v| (-b.span() - 8.0..=64.0 + b.span() + 8.0).contains(v))).collect();
+        if !bridges.is_empty() {
+            s += "Its bridges (`land.bridges_at` is their stone; each where the road's middle crosses the river, x, z):\n\n";
+            for b in bridges {
+                s += &format!(
+                    "- at ({:.1}, {:.1}): the road's surface at y = {:.2} m, the river's water at {:.2} m under it, its deck reaching {:.1} m back along the road and {:.1} m on\n",
+                    b.centre[0],
+                    b.centre[1],
+                    b.level,
+                    b.water,
+                    b.reach[0],
+                    b.reach[1]
+                );
             }
             s += "\n";
         }

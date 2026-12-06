@@ -2313,7 +2313,7 @@ impl Tour {
     /// the place, where it is posted (`joins.rs`). With tiles made on the landscape (`made`, those
     /// given beside the garden), at each join of two of them a river crosses, a stop on its bank
     /// looking downstream across the join. On the road from the garden, and on a path near its
-    /// lake.
+    /// lake. On the bridge nearest the garden, and below it on its river's bank.
     fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape, first_break: Option<([i32; 2], [f32; 3])>, made: &[[i32; 2]]) -> Tour {
         let [tiny, person] = sizes();
         let stop = |name: &'static str, size: f32, at: [f32; 2], yaw: f32, pitch: f32| Stop {
@@ -2390,6 +2390,27 @@ impl Tour {
                     break;
                 }
                 gone += len;
+            }
+        }
+        // The bridge nearest the garden: on its deck looking along the road, and on the river's
+        // bank sixteen metres downstream of it, looking back up at it.
+        if let Some(b) = land.bridges.iter().min_by(|a, b| (a.centre[0] - sx).hypot(a.centre[1] - sz).total_cmp(&(b.centre[0] - sx).hypot(b.centre[1] - sz))) {
+            stops.push(stop("person-on-a-bridge", person, b.centre, facing(b.ahead[0], b.ahead[1]), -0.08));
+            let mut river: Option<(f32, [f32; 2], f32)> = None;
+            for c in &land.courses {
+                for w in c.points.windows(2) {
+                    let (across, _) = plateau_engine::landscape::way_nearest(w, b.centre[0], b.centre[1]);
+                    let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                    let l = dx.hypot(dz);
+                    if l > 0.1 && river.is_none_or(|r| across < r.0) {
+                        river = Some((across, [dx / l, dz / l], c.width));
+                    }
+                }
+            }
+            if let Some((_, [ax, az], width)) = river {
+                let out = width / 2.0 + 4.0;
+                let at = [b.centre[0] + ax * 16.0 + az * out, b.centre[1] + az * 16.0 - ax * out];
+                stops.push(stop("person-below-a-bridge", person, at, facing(b.centre[0] - at[0], b.centre[1] - at[1]), 0.02));
             }
         }
         // Where a river crosses the join of two made tiles: twelve metres upstream, on its left

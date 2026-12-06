@@ -21,6 +21,13 @@
 //! brought to a way flat across its width and back to its own over its shoulder (`ways_surface`,
 //! as the SDK's `Land::ways_at`), soil on a path, stone on a road.
 //!
+//! **Bridges**: where a road crosses a river it is raised to `DECK_RISE` over the water (ramped up
+//! at its climb) and stands on a stone deck across the river's channel (`Bridge`, `bridges`): every
+//! road's crossing at least `DECK_LEAST` over the water is one, found from the road's and the
+//! river's lines alone, so the SDK (`Land::bridges`) finds the same ones from what a tile is
+//! given. Under it the ground is left its own (the river's banks, not the road's embankment), and
+//! brought back to the road over `ABUTMENT` at each end.
+//!
 //! Tiles add detail on it: each area in a world that has one is given its part of it
 //! (`Landscape::window`, the host's `landscape` import, `plateau:region@0.9.0`): the control
 //! points of a smooth surface about its square and the rivers that pass near (its lakes from
@@ -82,7 +89,7 @@ const DAM_ABOVE: f32 = 1.0;
 /// outermost points and the dam on them (`plateau_sdk::land::LAKE_EDGE`, the same).
 pub const LAKE_EDGE: f32 = 0.9;
 /// What the file begins with (version 3: its ways).
-const MAGIC: &[u8] = b"plateau-landscape 3\n";
+const MAGIC: &[u8] = b"plateau-landscape 4\n";
 /// How wide a path and a road are, and how far out from their edges the ground about them is
 /// brought back to its own (`plateau_sdk::land`'s, the same).
 pub const PATH_WIDTH: f32 = 1.6;
@@ -128,6 +135,26 @@ const WAY_LEVEL_TOLERANCE: f32 = 0.1;
 const WAY_LONGEST: f32 = 16.0;
 /// How far up or down the ground a point of a way may be moved as it is smoothed.
 const WAY_SMOOTH_RISE: f32 = 0.3;
+
+/// How high a road's surface is raised over a river's water where it crosses it (its deck's top).
+const DECK_RISE: f32 = 2.4;
+/// How thick a bridge's deck is, and how high over the water a road must stand where it crosses a
+/// river to cross it on one (else it fords: lower, its deck would stand in the water).
+pub const DECK_DEPTH: f32 = 0.6;
+pub const DECK_LEAST: f32 = 1.2;
+/// How far along a road, each way from where it crosses a river, its deck may reach; how far apart
+/// it is looked along for where the river's channel comes near it; how near is near (past the
+/// channel as wide as it opens at the road's height, and the road's half width); and how much
+/// farther than the last place near the deck reaches.
+pub const DECK_SEARCH: f32 = 30.0;
+pub const DECK_STEP: f32 = 1.0;
+pub const DECK_CLEAR: f32 = 0.5;
+pub const DECK_PAST: f32 = 1.0;
+/// Over how far, at each end of a bridge, the ground is brought back from its own to the road's.
+pub const ABUTMENT: f32 = 3.0;
+/// The low walls along a bridge's sides: how thick, and how high over its deck.
+pub const PARAPET_THICK: f32 = 0.3;
+pub const PARAPET_HIGH: f32 = 0.6;
 
 /// What a landscape is made from: a seed, and how many tiles it reaches from the middle tile's
 /// corner each way (`reach` 8 is a kilometre across; 64 is eight).
@@ -202,6 +229,161 @@ pub struct Way {
     pub points: Vec<[f32; 3]>,
 }
 
+/// A bridge: where a road (`way`, its index) crosses a river at least `DECK_LEAST` over its water.
+/// Its deck lies under the road wherever the nearest place of the road's middle is within `reach`
+/// of `centre` (world `[x, z]`): `reach[0]` behind it (against `ahead`, the road's direction where
+/// it crosses), `reach[1]` ahead. Its top is the road's surface; `level` is the road's surface where
+/// it crosses, `water` the river's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bridge {
+    pub way: usize,
+    pub centre: [f32; 2],
+    pub ahead: [f32; 2],
+    pub reach: [f32; 2],
+    pub level: f32,
+    pub water: f32,
+}
+
+impl Bridge {
+    /// How far its deck reaches at the most, either way.
+    pub fn span(&self) -> f32 {
+        self.reach[0].max(self.reach[1])
+    }
+
+    /// How far it reaches on the side of `at` (world `[x, z]`, the road's middle there), and how far
+    /// `at` is from where it crosses.
+    pub fn reach_at(&self, at: [f32; 2]) -> (f32, f32) {
+        let (dx, dz) = (at[0] - self.centre[0], at[1] - self.centre[1]);
+        let side = if dx * self.ahead[0] + dz * self.ahead[1] >= 0.0 { 1 } else { 0 };
+        (self.reach[side], flat_dist(at, self.centre))
+    }
+}
+
+/// The places along the line `points` (`[x, z, y]`) every `DECK_STEP` from `t` of its stretch `k`,
+/// ahead (or behind), as far as `DECK_SEARCH` along it or its end: each `[x, z, y]`. The SDK's
+/// `land::walk`, the same arithmetic.
+pub fn walk(points: &[[f32; 3]], k: usize, t: f32, ahead: bool) -> Vec<[f32; 3]> {
+    let lerp = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    let mut out = vec![lerp(points[k], points[k + 1], t)];
+    let mut at = out[0];
+    // The next point it walks to, and how far is left to walk before the next place.
+    let mut next = if ahead { k + 1 } else { k };
+    let mut left = DECK_STEP;
+    let mut walked = 0.0;
+    while walked < DECK_SEARCH {
+        let to = points[next];
+        let d = flat_dist([at[0], at[1]], [to[0], to[1]]);
+        if d >= left {
+            at = lerp(at, to, left / d);
+            walked += DECK_STEP;
+            out.push(at);
+            left = DECK_STEP;
+        } else {
+            left -= d;
+            at = to;
+            if ahead {
+                if next + 1 >= points.len() {
+                    break;
+                }
+                next += 1;
+            } else {
+                if next == 0 {
+                    break;
+                }
+                next -= 1;
+            }
+        }
+    }
+    out
+}
+
+/// How far from where a road crosses a river (`places`, the road walked one way from there,
+/// `walk`) its deck must reach: past the last place within `DECK_CLEAR` and the road's `half` width
+/// of the river's channel (`course`, as wide as it opens at the road's height there, its banks cut
+/// back at `BANK_SLOPE` no higher than its bank), and `DECK_PAST` more; at each place the road's
+/// height `level`, if given (the deck's, while the road is laid), else its own. The SDK's
+/// arithmetic.
+pub fn deck_reach(places: &[[f32; 3]], course: &[[f32; 3]], width: f32, bank: f32, half: f32, level: Option<f32>) -> f32 {
+    let c = [places[0][0], places[0][1]];
+    let (hw, bank) = (width.clamp(0.3, 64.0) * 0.5, bank.clamp(1.0, 24.0));
+    let mut reach: f32 = 0.0;
+    for p in places {
+        let (d, at) = way_nearest(course, p[0], p[1]);
+        let rise = (level.unwrap_or(p[2]) - at[2]).clamp(0.0, bank);
+        if d < hw + BANK_SLOPE * rise + half + DECK_CLEAR {
+            reach = reach.max(flat_dist([p[0], p[1]], c));
+        }
+    }
+    reach + DECK_PAST
+}
+/// Where the stretch `a`..`b` crosses the stretch `p`..`q` (both `[x, z, _]`, across the ground):
+/// how far along each (`t` of the first, a half-open stretch; `u` of the second, closed), and the
+/// sine of the angle between them. The SDK's `land::meet`, the same arithmetic.
+pub fn meet(a: [f32; 3], b: [f32; 3], p: [f32; 3], q: [f32; 3]) -> Option<(f32, f32, f32)> {
+    let (rx, rz) = (b[0] - a[0], b[1] - a[1]);
+    let (sx, sz) = (q[0] - p[0], q[1] - p[1]);
+    let (rl, sl) = ((rx * rx + rz * rz).sqrt(), (sx * sx + sz * sz).sqrt());
+    let denom = rx * sz - rz * sx;
+    if rl < 1e-4 || sl < 1e-4 || denom.abs() < 1e-6 * rl * sl {
+        return None;
+    }
+    let (px, pz) = (p[0] - a[0], p[1] - a[1]);
+    let t = (px * sz - pz * sx) / denom;
+    let u = (px * rz - pz * rx) / denom;
+    ((0.0..1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some((t, u, denom.abs() / (rl * sl)))
+}
+
+/// The bridges of `ways` over `courses`: every crossing of a road's stretch and a river's that
+/// stands at least `DECK_LEAST` over its water, in order of the roads, their stretches, the
+/// courses and theirs. The SDK's `Land::bridges` finds the same from a tile's window.
+pub fn bridges(ways: &[Way], courses: &[Course]) -> Vec<Bridge> {
+    let mut out = Vec::new();
+    for (wi, w) in ways.iter().enumerate() {
+        if w.kind != WayKind::Road {
+            continue;
+        }
+        for (k, s) in w.points.windows(2).enumerate() {
+            for c in courses {
+                for r in c.points.windows(2) {
+                    let Some((t, u, _)) = meet(s[0], s[1], r[0], r[1]) else { continue };
+                    let level = s[0][2] + (s[1][2] - s[0][2]) * t;
+                    let water = r[0][2] + (r[1][2] - r[0][2]) * u;
+                    if level - water < DECK_LEAST {
+                        continue;
+                    }
+                    let centre = [s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t];
+                    let len = flat_dist([s[0][0], s[0][1]], [s[1][0], s[1][1]]);
+                    let ahead = [(s[1][0] - s[0][0]) / len, (s[1][1] - s[0][1]) / len];
+                    let reach = [false, true].map(|a| deck_reach(&walk(&w.points, k, t, a), &c.points, c.width, c.bank, w.width * 0.5, None));
+                    out.push(Bridge { way: wi, centre, ahead, reach, level, water });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How much of a way's pull on the ground is left at its middle's nearest place `at`, for the
+/// bridges of way `way`: none within a bridge's span short of its last `ABUTMENT`, all past it
+/// (a smoothstep between). The SDK's arithmetic.
+pub fn under_bridges(bridges: &[Bridge], way: usize, at: [f32; 2]) -> f32 {
+    let mut g: f32 = 1.0;
+    for b in bridges {
+        if b.way != way {
+            continue;
+        }
+        let (reach, d) = b.reach_at(at);
+        let t = ((d - (reach - ABUTMENT)) / ABUTMENT).clamp(0.0, 1.0);
+        g = g.min(t * t * (3.0 - 2.0 * t));
+    }
+    g
+}
+
+/// How far apart two places are across the ground (`[x, z]`).
+pub fn flat_dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+    ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt()
+}
+
 /// A lake: its water's level, and the control points of its region (indices into the grid it is
 /// in, row by row: the landscape's, or a tile's window), in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -242,6 +424,9 @@ pub struct Landscape {
     /// Which lake's region each control point is in: its index and one, or nought.
     lake_of: Vec<u32>,
     pub ways: Vec<Way>,
+    /// Where its roads cross its rivers on bridges (`bridges`): found from the ways and courses,
+    /// not kept in its file.
+    pub bridges: Vec<Bridge>,
 }
 
 impl Landscape {
@@ -345,8 +530,30 @@ impl Landscape {
     /// The ground's height at world `(x, z)` with its ways: the landscape's height, brought to each
     /// way's level across it and over its shoulder (`ways_surface`). What a tile's ground is held
     /// to at its edges.
+    /// On a bridge's deck, its top: the road's surface.
     pub fn ground(&self, x: f32, z: f32) -> f32 {
-        ways_surface(&self.ways, x, z, self.height(x, z)).0
+        match self.deck(x, z) {
+            Some(top) => top,
+            None => ways_surface(&self.ways, &self.bridges, x, z, self.height(x, z)).0,
+        }
+    }
+
+    /// The top of the bridge's deck world `(x, z)` is on, between its parapets: the road's surface
+    /// there. (The SDK's `Land::bridges_at` is the deck and its parapets as a solid.)
+    pub fn deck(&self, x: f32, z: f32) -> Option<f32> {
+        for b in &self.bridges {
+            let w = &self.ways[b.way];
+            let half = w.width * 0.5;
+            if flat_dist([x, z], b.centre) > b.span() + half {
+                continue;
+            }
+            let (across, at) = way_nearest(&w.points, x, z);
+            let (reach, d) = b.reach_at([at[0], at[1]]);
+            if across <= half - PARAPET_THICK && d <= reach {
+                return Some(at[2]);
+            }
+        }
+        None
     }
 
     /// What the ground is coated with at world `(x, z)` with its ways (`plateau_sdk::Land::cover`):
@@ -356,7 +563,7 @@ impl Landscape {
         if bare == crate::Material::Water {
             return bare;
         }
-        match ways_surface(&self.ways, x, z, 0.0).1 {
+        match ways_surface(&self.ways, &self.bridges, x, z, 0.0).1 {
             Some(kind) => kind.material(),
             None => bare,
         }
@@ -497,7 +704,7 @@ impl Landscape {
     pub fn decode(bytes: &[u8]) -> Result<Landscape> {
         let mut r = Reader { bytes, at: 0 };
         if r.take(MAGIC.len())? != MAGIC {
-            return Err(format_err!("not a landscape of this engine (it does not begin `plateau-landscape 3`: one made before its ways is made again from its seed)"));
+            return Err(format_err!("not a landscape of this engine (it does not begin `plateau-landscape 4`: one made before its bridges is made again from its seed)"));
         }
         let seed = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
         let reach = r.u32()? as i32;
@@ -570,7 +777,8 @@ impl Landscape {
             return Err(format_err!("{} bytes after the landscape", bytes.len() - r.at));
         }
         let lake_of = lake_owners(across, &lakes)?;
-        Ok(Landscape { spec: Spec { seed, reach }, sea, across, first, heights, courses, lakes, lake_of, ways })
+        let bridges = bridges(&ways, &courses);
+        Ok(Landscape { spec: Spec { seed, reach }, sea, across, first, heights, courses, lakes, lake_of, ways, bridges })
     }
 
     /// Read from `path`, refused unless its hash is `hash`.
@@ -681,9 +889,10 @@ impl Landscape {
         let lakes = grid.make_lakes();
         let lake_of = lake_owners(across, &lakes).expect("the lakes made hold each point once");
         let flow = grid.flow();
-        let mut land = Landscape { spec, sea, across, first, heights: grid.heights.clone(), courses: Vec::new(), lakes, lake_of, ways: Vec::new() };
+        let mut land = Landscape { spec, sea, across, first, heights: grid.heights.clone(), courses: Vec::new(), lakes, lake_of, ways: Vec::new(), bridges: Vec::new() };
         land.courses = land.trace_rivers(&grid, &flow);
         land.ways = land.make_ways(&grid, &flow);
+        land.bridges = bridges(&land.ways, &land.courses);
         land
     }
 
@@ -1066,6 +1275,55 @@ impl Landscape {
             for i in (1..level.len()).rev() {
                 let r = run(i);
                 level[i - 1] = level[i - 1].clamp(level[i] - r, level[i] + r);
+            }
+        }
+        // Over a river a road stands on a bridge: raised to `DECK_RISE` over its water across the
+        // span its deck will have (and a little more, so it is flat where the deck is found), and
+        // ramped up to it from either side at its climb (each level raised to within `ROAD_CLIMB`
+        // of the one before it, forward and back: none is lowered).
+        if kind == WayKind::Road && dense.len() >= 2 {
+            let (lo, hi) = dense.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+            let mut decks: Vec<([f32; 2], [f32; 2], [f32; 2], f32)> = Vec::new();
+            let laid: Vec<[f32; 3]> = dense.iter().zip(&level).map(|(p, &l)| [p[0], p[1], l]).collect();
+            for c in &self.courses {
+                let pad = c.width * 0.5;
+                let near = c.points.iter().any(|q| q[0] >= lo[0] - pad && q[0] <= hi[0] + pad && q[1] >= lo[1] - pad && q[1] <= hi[1] + pad)
+                    || c.points.windows(2).any(|r| r[0][0].min(r[1][0]) <= hi[0] && r[0][0].max(r[1][0]) >= lo[0] && r[0][1].min(r[1][1]) <= hi[1] && r[0][1].max(r[1][1]) >= lo[1]);
+                if !near {
+                    continue;
+                }
+                for k in 0..laid.len() - 1 {
+                    let (a, b) = (laid[k], laid[k + 1]);
+                    for r in c.points.windows(2) {
+                        let Some((t, u, _)) = meet(a, b, r[0], r[1]) else { continue };
+                        let water = r[0][2] + (r[1][2] - r[0][2]) * u;
+                        let deck = (a[2] + (b[2] - a[2]) * t).max(water + DECK_RISE);
+                        let centre = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                        let len = flat_dist([a[0], a[1]], [b[0], b[1]]);
+                        let ahead = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+                        // As far as its deck will reach with the road at the deck's height (no lower
+                        // than it will be: the channel no narrower), and a step more.
+                        let reach = [false, true].map(|f| deck_reach(&walk(&laid, k, t, f), &c.points, c.width, c.bank, ROAD_WIDTH * 0.5, Some(deck)) + WAY_STEP);
+                        decks.push((centre, ahead, reach, deck));
+                    }
+                }
+            }
+            if !decks.is_empty() {
+                for (i, p) in dense.iter().enumerate() {
+                    for &(c, ahead, reach, deck) in &decks {
+                        let side = if (p[0] - c[0]) * ahead[0] + (p[1] - c[1]) * ahead[1] >= 0.0 { 1 } else { 0 };
+                        if flat_dist(*p, c) <= reach[side] {
+                            level[i] = level[i].max(deck);
+                        }
+                    }
+                }
+                let run = |i: usize| flat_dist(dense[i], dense[i - 1]) * ROAD_CLIMB;
+                for i in 1..level.len() {
+                    level[i] = level[i].max(level[i - 1] - run(i));
+                }
+                for i in (1..level.len()).rev() {
+                    level[i - 1] = level[i - 1].max(level[i] - run(i));
+                }
             }
         }
         let kept = thin_level(&dense, &level, WAY_TOLERANCE, WAY_LEVEL_TOLERANCE, WAY_LONGEST);
@@ -1670,12 +1928,15 @@ pub fn way_nearest(points: &[[f32; 3]], x: f32, z: f32) -> (f32, [f32; 3]) {
 
 /// The ground at world `(x, z)` with the ways on it, `ground` its height without them: brought to
 /// each way's level in turn, wholly across its width and less and less over its shoulder (a
-/// smoothstep), and which way's surface it is on there (a road's over a path's). The same
-/// arithmetic as `plateau_sdk::Land::ways_at`.
-pub fn ways_surface(ways: &[Way], x: f32, z: f32, ground: f32) -> (f32, Option<WayKind>) {
+/// smoothstep), the paths before the roads (where they meet, the road's surface is kept), but not
+/// built up under a bridge's span (`under_bridges`; cut down to it there, as anywhere), and which
+/// way's surface it is on there (a road's over a path's). The same arithmetic as `plateau_sdk::Land::ways_at`.
+pub fn ways_surface(ways: &[Way], bridges: &[Bridge], x: f32, z: f32, ground: f32) -> (f32, Option<WayKind>) {
     let mut h = ground;
     let mut on: Option<WayKind> = None;
-    for w in ways {
+    // Paths first, then roads: where a path meets a road, the road's surface is kept.
+    let order = ways.iter().enumerate().filter(|(_, w)| w.kind == WayKind::Path).chain(ways.iter().enumerate().filter(|(_, w)| w.kind != WayKind::Path));
+    for (i, w) in order {
         let half = w.width * 0.5;
         let reach = half + w.kind.shoulder();
         let (across, at) = way_nearest(&w.points, x, z);
@@ -1684,6 +1945,8 @@ pub fn ways_surface(ways: &[Way], x: f32, z: f32, ground: f32) -> (f32, Option<W
         }
         let t = ((across - half) / (reach - half)).clamp(0.0, 1.0);
         let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+        // Under a bridge the road cuts the ground down to it, but does not build it up.
+        let weight = if at[2] < h { weight } else { weight * under_bridges(bridges, i, [at[0], at[1]]) };
         h += (at[2] - h) * weight;
         if across <= half && on.is_none_or(|o| w.kind > o) {
             on = Some(w.kind);

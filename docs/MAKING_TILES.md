@@ -83,7 +83,9 @@ Several tiles can be made at once: each has its own work folder (`target/plateau
 across). It has noise worn by erosion, its pits filled, lakes in its hollows, rivers traced
 to the sea, each a line of points with a width, a depth and a water level falling downstream, and
 paths and roads routed from the garden by least cost (roads to the coast, the mountains and the
-edges; paths to the lakes nearest), each a line of points with a width and a level. It is saved
+edges; paths to the lakes nearest), each a line of points with a width and a level. Where a road
+crosses a river it is raised over the water onto a bridge, found again by the SDK from the road's
+and the river's lines (`Land::bridges`). It is saved
 as data, named by its hash, and made again from its seed when missing.
 
 **A tile is given its part of it as pure data.** The host's `landscape` import
@@ -99,7 +101,8 @@ window (`plateau_sdk::Land`) with the same arithmetic as the engine:
 | `cover(x, z)` | Its material: sand on shores, stone where steep or high, moss, grass |
 | `rivers_at(p)` | What its rivers open, their sand and their water |
 | `lakes_at(p, ground)`, `lake_calm(x, z)` | Its lakes' water, and how much of the tile's own swell to keep on their beds and shores |
-| `ways_at(x, z, ground)`, `ways_steep()` | Its paths and roads: the ground brought to each (flat across it, back to the tile's own over its shoulder), and how much steeper that makes the ground |
+| `ways_at(x, z, ground)`, `ways_steep()` | Its paths and roads: the ground brought to each (flat across it, back to the tile's own over its shoulder; not built up under a bridge), and how much steeper that makes the ground |
+| `bridges`, `bridges_at(p)` | Where its roads cross its rivers, and the stone of each bridge: a deck under the road and a low wall along each side, added after the rivers are cut |
 | `sea` | The sea's level |
 
 **Neighbours meet because both are built on it**, not because either is told the other's
