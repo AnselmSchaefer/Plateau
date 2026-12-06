@@ -324,7 +324,7 @@ fn main() {
             } else if far_tour {
                 Tour::far(folder)
             } else if land_tour {
-                Tour::land(folder, toured_land.as_ref().expect("--land-tour needs --landscape"), first_break)
+                Tour::land(folder, toured_land.as_ref().expect("--land-tour needs --landscape"), first_break, &extra_tiles.iter().map(|t| t.0).collect::<Vec<_>>())
             } else if characters_tour {
                 Tour::characters(folder, &char_modules)
             } else {
@@ -2310,8 +2310,10 @@ impl Tour {
     /// the garden looking back south. Each stop found from the landscape, so the tour holds for any
     /// seed. With `first_break` (a tile
     /// and a place on its edge where its join breaks), first a stop outside that tile looking at
-    /// the place, where it is posted (`joins.rs`).
-    fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape, first_break: Option<([i32; 2], [f32; 3])>) -> Tour {
+    /// the place, where it is posted (`joins.rs`). With tiles made on the landscape (`made`, those
+    /// given beside the garden), at each join of two of them a river crosses, a stop on its bank
+    /// looking downstream across the join.
+    fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape, first_break: Option<([i32; 2], [f32; 3])>, made: &[[i32; 2]]) -> Tour {
         let [tiny, person] = sizes();
         let stop = |name: &'static str, size: f32, at: [f32; 2], yaw: f32, pitch: f32| Stop {
             name,
@@ -2366,6 +2368,27 @@ impl Tour {
             let (lx, lz) = (x + az * out, z - ax * out);
             stops.push(stop("person-across-a-river", person, [lx, lz], facing(-az, ax), -0.12));
             stops.push(stop("person-along-a-river-downstream", person, [lx - ax * 4.0, lz - az * 4.0], facing(ax * 0.9 - az * 0.3, az * 0.9 + ax * 0.3), -0.08));
+        }
+        // Where a river crosses the join of two made tiles: twelve metres upstream, on its left
+        // bank, looking down it across the join.
+        for c in &land.courses {
+            for w in c.points.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                let (ta, tb) = ([(a[0] / WIDTH).floor() as i32, (a[1] / WIDTH).floor() as i32], [(b[0] / WIDTH).floor() as i32, (b[1] / WIDTH).floor() as i32]);
+                if ta == tb || !made.contains(&ta) || !made.contains(&tb) || (ta[0] - tb[0]).abs() + (ta[1] - tb[1]).abs() != 1 {
+                    continue;
+                }
+                let axis = if ta[0] != tb[0] { 0 } else { 1 };
+                let line = ta[axis].max(tb[axis]) as f32 * WIDTH;
+                let t = (line - a[axis]) / (b[axis] - a[axis]);
+                let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+                let (ax, az) = ((b[0] - a[0]) / l, (b[1] - a[1]) / l);
+                let out = c.width / 2.0 + 3.0;
+                let at = [p[0] - ax * 12.0 + az * out, p[1] - az * 12.0 - ax * out];
+                let name: &'static str = Box::leak(format!("person-where-a-river-crosses-from-{},{}-to-{},{}", ta[0], ta[1], tb[0], tb[1]).into_boxed_str());
+                stops.push(stop(name, person, at, facing(ax - az * 0.25, az + ax * 0.25), -0.18));
+            }
         }
         // The lake nearest the garden at least 150 m off: on its shore nearest its deepest point,
         // a little above its water, looking across to that point.

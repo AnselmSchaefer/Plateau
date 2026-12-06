@@ -425,6 +425,31 @@ fn a_hollow_holds_a_lake_held_by_ground_all_round_and_rivers_run_at_its_level_no
 }
 
 #[test]
+fn a_river_in_a_lake_is_at_its_level_and_comes_into_it_from_no_lower() {
+    // A river from a shallow hollow upstream (no lake) came into a lake below its level and ran
+    // through it and out over its dam so: a step of water where it came in and where it left
+    // (on seed 1, in five lakes, as much as 29 cm). Now the lake is lowered to the river's level.
+    let land = Landscape::make(Spec { seed: 1, reach: 24 });
+    let (mut in_lakes, mut into) = (0, 0);
+    for c in &land.courses {
+        let inside: Vec<Option<f32>> = c.points.iter().map(|p| land.lake_at(p[0], p[1]).filter(|l| l.2 > 0.9).map(|l| l.1)).collect();
+        for (p, lake) in c.points.iter().zip(&inside) {
+            if let Some(level) = lake {
+                in_lakes += 1;
+                assert!((p[2] - level).abs() < 0.005, "a river in a lake at ({}, {}): its water at {}, the lake's {level}", p[0], p[1], p[2]);
+            }
+        }
+        for (w, l) in c.points.windows(2).zip(inside.windows(2)) {
+            if let [None, Some(level)] = l {
+                into += 1;
+                assert!(w[0][2] >= level - 0.005, "a river comes into a lake at ({}, {}) at {}, below its level {level}", w[1][0], w[1][1], w[0][2]);
+            }
+        }
+    }
+    assert!(in_lakes >= 20 && into >= 3, "{in_lakes} points of rivers in lakes, {into} coming into one");
+}
+
+#[test]
 fn the_ground_fills_a_lake_to_its_level_and_tiles_meet_across_it() {
     let land = wide();
     let ground = ground();
