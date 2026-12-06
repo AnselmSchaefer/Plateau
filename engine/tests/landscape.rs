@@ -3,7 +3,7 @@
 //! is what the engine reads (`Landscape::height`), and two tiles side by side read the same along
 //! their shared edge.
 
-use plateau_engine::landscape::{Landscape, Spec, Window};
+use plateau_engine::landscape::{Landscape, Spec, WayKind, Window};
 
 /// A small landscape: two kilometres across, made quickly in a test.
 fn small() -> Landscape {
@@ -34,6 +34,18 @@ fn as_sdk(w: &Window) -> plateau_sdk::Land {
             })
             .collect(),
         lakes: w.lakes.iter().map(|l| t::Lake { level: l.level, cells: l.cells.clone() }).collect(),
+        ways: w
+            .ways
+            .iter()
+            .map(|w| t::Way {
+                kind: match w.kind {
+                    plateau_engine::landscape::WayKind::Path => t::WayKind::Path,
+                    plateau_engine::landscape::WayKind::Road => t::WayKind::Road,
+                },
+                width: w.width,
+                points: w.points.iter().map(|p| t::WayPoint { x: p[0], z: p[1], y: p[2] }).collect(),
+            })
+            .collect(),
     })
 }
 
@@ -146,7 +158,8 @@ fn surface(region: &mut dyn Region, x: f32, z: f32, top: f32, bottom: f32) -> (f
     panic!("no surface at ({x}, {z}) from {top} to {bottom}");
 }
 
-/// The tiles of each sort: on the plain at the middle, by a river, on the coast, in the mountains.
+/// The tiles of each sort: on the plain at the middle, by a river, on the coast, in the mountains,
+/// and where a road and a path cross a tile's edge.
 fn sorts(land: &Landscape) -> Vec<(&'static str, [i32; 2])> {
     let tile_of = |x: f32, z: f32| [(x / 64.0).floor() as i32, (z / 64.0).floor() as i32];
     let river = land.courses.iter().max_by_key(|c| c.points.len()).unwrap();
@@ -170,7 +183,39 @@ fn sorts(land: &Landscape) -> Vec<(&'static str, [i32; 2])> {
         }
     }
     assert_ne!(coast, [0, 0], "a coast to the south");
-    vec![("plain", [0, 0]), ("river", tile_of(mid[0], mid[1])), ("coast", coast), ("mountain", peak)]
+    let mut out = vec![("plain", [0, 0]), ("river", tile_of(mid[0], mid[1])), ("coast", coast), ("mountain", peak)];
+    for (sort, kind) in [("road", WayKind::Road), ("path", WayKind::Path)] {
+        let (at, _, _) = way_crossings(land, kind).into_iter().nth(2).unwrap_or_else(|| panic!("a {sort} across tiles"));
+        out.push((sort, at));
+    }
+    out
+}
+
+/// Where each way of `kind` crosses a tile's edge, away from the garden's tile and from rivers: the
+/// tile it enters, the place (world x, z), and its surface's height there.
+fn way_crossings(land: &Landscape, kind: WayKind) -> Vec<([i32; 2], [f32; 2], f32)> {
+    let mut out = Vec::new();
+    for w in land.ways.iter().filter(|w| w.kind == kind) {
+        for s in w.points.windows(2) {
+            let (a, b) = (s[0], s[1]);
+            for axis in 0..2 {
+                let (lo, hi) = (a[axis].min(b[axis]), a[axis].max(b[axis]));
+                let line = (lo / 64.0).ceil() * 64.0;
+                if line > hi || hi - lo < 1e-3 {
+                    continue;
+                }
+                let t = (line - a[axis]) / (b[axis] - a[axis]);
+                let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                let near_river = land.courses.iter().any(|c| c.points.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < c.width + 2.0 * c.bank + 24.0));
+                let at = [(p[0] / 64.0).floor() as i32, (p[1] / 64.0).floor() as i32];
+                let along = (b[1 - axis] - a[1 - axis]).abs() / (b[axis] - a[axis]).abs().max(1e-3);
+                if !near_river && at != [0, 0] && at != [0, -1] && at != [-1, 0] && along < 1.0 {
+                    out.push((at, p, a[2] + (b[2] - a[2]) * t));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[test]
@@ -473,7 +518,7 @@ fn the_ground_fills_a_lake_to_its_level_and_tiles_meet_across_it() {
         let mut region = tile(&ground, &land, at);
         let (lx, lz) = (x - at[0] as f32 * 64.0, z - at[1] as f32 * 64.0);
         seen.push(surface(&mut region, lx, lz, level + 3.0, level - 20.0));
-        assert_eq!(laws::meets_the_landscape(&mut region, &land, at).unwrap(), Ok(()), "the tile {at:?} on the lake");
+        assert_eq!(laws::meets_the_landscape(&mut region, &land, at, true).unwrap(), Ok(()), "the tile {at:?} on the lake");
     }
     for (y, m) in &seen {
         assert_eq!(*m, Material::Water, "the lake at ({x}, {z})");
@@ -498,6 +543,104 @@ fn a_tile_built_for_0_9_is_given_the_landscape_without_its_lakes() {
     let h = land.height(x, z);
     let (_, m) = surface(&mut region, lx, lz, lake.level + 30.0, h - 30.0);
     assert_ne!(m, Material::Water, "a 0.9.0 ground knows no lakes");
+}
+
+#[test]
+fn roads_run_from_the_garden_to_the_coast_and_paths_to_lakes_and_both_keep_off_the_water() {
+    let land = wide();
+    let roads: Vec<_> = land.ways.iter().filter(|w| w.kind == WayKind::Road).collect();
+    let paths: Vec<_> = land.ways.iter().filter(|w| w.kind == WayKind::Path).collect();
+    assert!(roads.len() >= 2 && !paths.is_empty(), "{} roads, {} paths", roads.len(), paths.len());
+    // The first road begins at the garden and ends on the coast.
+    let (start, end) = (roads[0].points[0], roads[0].points[roads[0].points.len() - 1]);
+    assert!((start[0] - 32.0).hypot(start[1] - 60.0) < 12.0, "the first road begins at the garden, not at {start:?}");
+    assert!(land.height(end[0], end[1]) < land.sea + 4.0, "the first road ends on the coast, not at {end:?} ({} m)", land.height(end[0], end[1]));
+    for w in &land.ways {
+        for s in w.points.windows(2) {
+            for k in 0..=4 {
+                let t = k as f32 / 4.0;
+                let (x, z, y) = (s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t, s[0][2] + (s[1][2] - s[0][2]) * t);
+                let h = land.height(x, z);
+                assert!(h > land.sea, "a {:?} under the sea at ({x}, {z})", w.kind);
+                let in_lake = land.lake_at(x, z).is_some_and(|l| l.2 > 0.9 && h < l.1 - 0.3);
+                assert!(!in_lake, "a {:?} in a lake at ({x}, {z})", w.kind);
+                // Its surface on the ground: a road cut and built up within a metre or so (a
+                // little more where it is held to its steepest), a path on it.
+                let most = if w.kind == WayKind::Road { 1.5 } else { 0.6 };
+                assert!((y - h).abs() < most, "a {:?} at ({x}, {z}) stands {} m off the ground", w.kind, y - h);
+            }
+        }
+        // Its climb over every 20 m along it: a road gentle (held to 0.25), a path no steeper than a
+        // person walks.
+        let along: Vec<f32> = std::iter::once(0.0).chain(w.points.windows(2).scan(0.0, |d, s| {
+            *d += (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]);
+            Some(*d)
+        })).collect();
+        let steepest = if w.kind == WayKind::Road { 0.26 } else { 0.6 };
+        for i in 0..w.points.len() {
+            if let Some(j) = (i + 1..w.points.len()).find(|&j| along[j] - along[i] >= 20.0) {
+                let (run, rise) = (along[j] - along[i], (w.points[j][2] - w.points[i][2]).abs());
+                assert!(rise <= steepest * run, "a {:?} climbs {rise} m in {run} m from {:?}", w.kind, w.points[i]);
+            }
+        }
+    }
+    // Each path ends at a lake's water.
+    for p in &paths {
+        let e = p.points[p.points.len() - 1];
+        let near = (0..16).any(|k| {
+            let a = k as f32 * std::f32::consts::TAU / 16.0;
+            let (x, z) = (e[0] + 12.0 * a.cos(), e[1] + 12.0 * a.sin());
+            land.lake_at(x, z).is_some_and(|l| l.2 > 0.9 && land.height(x, z) < l.1)
+        });
+        assert!(near, "a path ends at {e:?}, no lake's water within 12 m");
+    }
+}
+
+#[test]
+fn a_way_crosses_tiles_at_its_height_and_of_its_stuff_and_the_tiles_meet_it() {
+    let land = wide();
+    let ground = ground();
+    for kind in [WayKind::Road, WayKind::Path] {
+        let crossings = way_crossings(&land, kind);
+        assert!(crossings.len() >= 4, "{} crossings of {kind:?}s", crossings.len());
+        for (at, p, y) in crossings.into_iter().take(6) {
+            // The tile it enters and the one it leaves (beside it across the edge it crosses).
+            let (lx, lz) = (p[0] - at[0] as f32 * 64.0, p[1] - at[1] as f32 * 64.0);
+            let other = if lx < 0.01 { [at[0] - 1, at[1]] } else { [at[0], at[1] - 1] };
+            let mut seen = Vec::new();
+            for t in [at, other] {
+                let mut region = tile(&ground, &land, t);
+                let (x, z) = (p[0] - t[0] as f32 * 64.0, p[1] - t[1] as f32 * 64.0);
+                seen.push(surface(&mut region, x, z, y + 3.0, y - 3.0));
+                assert_eq!(laws::meets_the_landscape(&mut region, &land, t, true).unwrap(), Ok(()), "the {kind:?}'s tile {t:?}");
+            }
+            for (sy, m) in &seen {
+                assert_eq!(*m, kind.material(), "the {kind:?} at {p:?}");
+                assert!((sy - y).abs() < 0.05, "the {kind:?} at {p:?} stands at {sy}, its height {y}");
+            }
+            assert!((seen[0].0 - seen[1].0).abs() < 0.02, "the {kind:?} steps at {p:?}: {} against {}", seen[0].0, seen[1].0);
+        }
+    }
+}
+
+#[test]
+fn a_tile_built_for_0_10_is_given_the_landscape_without_its_ways_and_judged_without_them() {
+    let land = wide();
+    let bytes = std::fs::read(repo_root().join("engine/tests/modules/ground-0.10.0.wasm")).unwrap();
+    assert!(plateau_engine::check::reads_landscape(&bytes) && !plateau_engine::check::reads_ways(&bytes), "a 0.10.0 module reads the landscape, not its ways");
+    let now = std::fs::read(repo_root().join("areas/modules/ground.wasm")).unwrap();
+    assert!(plateau_engine::check::reads_ways(&now), "the ground as built now is given the ways");
+    let old = Compiled::new(&bytes, Limits::default()).unwrap();
+    let (at, p, y) = way_crossings(&land, WayKind::Road)[2];
+    assert!(!land.window(at).ways.is_empty());
+    let mut region = old.instantiate_in(SEED, &tile_params(at), Some(Arc::new(land.window(at)))).unwrap();
+    let (lx, lz) = (p[0] - at[0] as f32 * 64.0, p[1] - at[1] as f32 * 64.0);
+    let (_, m) = surface(&mut region, lx, lz, y + 3.0, y - 3.0);
+    assert_ne!(m, Material::Stone, "a 0.10.0 ground knows no roads");
+    // Judged as it was told: it meets the landscape without its ways, not with them.
+    assert_eq!(laws::meets_the_landscape(&mut region, &land, at, false).unwrap(), Ok(()));
+    let why = laws::meets_the_landscape(&mut region, &land, at, true).unwrap().expect_err("it does not carry the road");
+    assert!(why.contains("road"), "{why}");
 }
 
 /// A stand-in tile that notes how far outside its square it is asked about.
@@ -553,7 +696,7 @@ fn the_ground_meets_the_landscape_at_every_edge_of_every_sort_of_tile() {
     let ground = ground();
     for (sort, at) in sorts(&land) {
         let mut area = tile(&ground, &land, at);
-        assert_eq!(laws::meets_the_landscape(&mut area, &land, at).unwrap(), Ok(()), "the {sort} tile {at:?}");
+        assert_eq!(laws::meets_the_landscape(&mut area, &land, at, true).unwrap(), Ok(()), "the {sort} tile {at:?}");
     }
     // And where a river crosses a tile's edge: the river's tile and the tiles its course enters.
     let river = land.courses.iter().max_by_key(|c| c.points.len()).unwrap();
@@ -563,7 +706,7 @@ fn the_ground_meets_the_landscape_at_every_edge_of_every_sort_of_tile() {
     }
     for at in crossed.into_iter().take(8) {
         let mut area = tile(&ground, &land, at);
-        assert_eq!(laws::meets_the_landscape(&mut area, &land, at).unwrap(), Ok(()), "the river's tile {at:?}");
+        assert_eq!(laws::meets_the_landscape(&mut area, &land, at, true).unwrap(), Ok(()), "the river's tile {at:?}");
     }
 }
 
@@ -592,11 +735,11 @@ fn a_tile_whose_brook_ends_at_its_edge_is_refused_in_world_mode() {
     let read = |name: &str| std::fs::read(repo_root().join("areas/modules").join(name)).unwrap();
     assert!(plateau_engine::check::reads_landscape(&read("brook-off-the-edge.wasm")) && plateau_engine::check::reads_landscape(&read("ground.wasm")));
     assert!(!plateau_engine::check::reads_landscape(&read("garden.wasm")));
-    let why = laws::meets_the_landscape(&mut area, &land, [0, 0]).unwrap().expect_err("its brook runs off its east edge");
+    let why = laws::meets_the_landscape(&mut area, &land, [0, 0], true).unwrap().expect_err("its brook runs off its east edge");
     assert!(why.contains("east edge") && why.contains("no river or sea"), "{why}");
     // The ground beside it meets the landscape: only the brook's tile is the matter.
     let mut beside = tile(&ground(), &land, [1, 0]);
-    assert_eq!(laws::meets_the_landscape(&mut beside, &land, [1, 0]).unwrap(), Ok(()));
+    assert_eq!(laws::meets_the_landscape(&mut beside, &land, [1, 0], true).unwrap(), Ok(()));
 
     let path = std::env::temp_dir().join(format!("plateau-brook-{}.landscape", std::process::id()));
     std::fs::write(&path, land.encode()).unwrap();
@@ -641,3 +784,4 @@ fn a_tile_made_before_the_landscape_is_blended_and_where_its_joins_break_is_post
     }
     std::fs::remove_file(&path).ok();
 }
+

@@ -33,18 +33,19 @@ plan is `WORLD_PLAN.md`.
   it is placed (`World::lay_open`, `World::river_along`); after that it is an ordinary `Place`.
 - **The landscape** (phase T) is the world's large shape above its tiles: plains, hills and
   mountains worn by erosion, rivers down to a sea, lakes in its hollows (each at one level, held
-  by ground all round its region, a dam raised where it spills), made once from a seed
+  by ground all round its region, a dam raised where it spills), paths and roads from the garden
+  (routed by least cost, the ground brought to them), made once from a seed
   (`landscape::Landscape::make`, `plateau landscape`) and saved as hashed data beside the save
   (`landscape <path> sha256 <hex> seed <n> reach <r> wild <module>`, made again from its seed if
   the file is missing). A tile is given its part of it, the control points about its square and
-  the courses and lakes near it, as pure data (`plateau:region@0.9.0`'s `landscape`, its lakes
-  from 0.10.0; `plateau_sdk::Land`):
+  the courses, lakes and ways near it, as pure data (`plateau:region@0.9.0`'s `landscape`, its
+  lakes from 0.10.0, its paths and roads from 0.11.0; `plateau_sdk::Land`):
   the same spline is read in the SDK and the engine, so two tiles meet without being told each
   other's borders. Every tile no one made is **wilderness**: `areas/ground` made on the landscape
   (`atlas::Wild`, at most `WILD_KEPT` kept), not blended with wilderness beside it; past the chunks,
   `play/far.rs` draws the landscape's own heights kilometres out, and the sea. A tile that reads
   the landscape is held to it at every edge (`laws::meets_the_landscape`): ground, rivers, sea,
-  lakes, cover, no other water; in world mode a world with one that does not is not opened.
+  lakes, paths and roads, cover, no other water; in world mode a world with one that does not is not opened.
 - **The scene layer** owns what is thin, repeated, built, or moved: grass, reeds, trees, bridges,
   boats, lanterns. Meshes from `MeshBuilder`, instanced; solid ones collide through
   `scene::Combined`. A scene element carved into is **promoted**: its solid meshes become an exact

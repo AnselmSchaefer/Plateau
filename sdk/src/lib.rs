@@ -44,9 +44,9 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
     Affordances, Answer, Borders, Cardinality, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Inputs, Instance, Light, Material,
-    MeshData, OnCut, Part, PartInput, PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex,
+    MeshData, OnCut, Part, PartInput, PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex, WayKind,
 };
-pub use land::{Channel, Land, RiversAt, land};
+pub use land::{Channel, Land, RiversAt, Way, WaysAt, land};
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
 /// How wide an area is, along x and along z, in metres.
@@ -490,7 +490,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.10.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.11.0` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {

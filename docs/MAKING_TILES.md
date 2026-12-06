@@ -80,13 +80,17 @@ Several tiles can be made at once: each has its own work folder (`target/plateau
 
 **The landscape** (`engine/src/landscape.rs`) is made once from a seed:
 `plateau landscape --seed 1 --reach 64` writes `landscapes/seed-1-reach-64.landscape` (8 km
-across). It has noise worn by erosion, its pits filled, lakes in its hollows, and rivers traced
-to the sea, each a line of points with a width, a depth and a water level falling downstream. It
-is saved as data, named by its hash, and made again from its seed when missing.
+across). It has noise worn by erosion, its pits filled, lakes in its hollows, rivers traced
+to the sea, each a line of points with a width, a depth and a water level falling downstream, and
+paths and roads routed from the garden by least cost (roads to the coast, the mountains and the
+edges; paths to the lakes nearest), each a line of points with a width and a level. It is saved
+as data, named by its hash, and made again from its seed when missing.
 
 **A tile is given its part of it as pure data.** The host's `landscape` import
-(`plateau:region@0.10.0`) gives the tile its *window*: 17 × 17 control points reaching 32 m past
-its square, the stretches of rivers near it, and the lakes that reach into it. The SDK reads the
+(`plateau:region@0.11.0`) gives the tile its *window*: 17 × 17 control points reaching 32 m past
+its square, the stretches of rivers near it, the lakes that reach into it, and the paths and roads
+that pass near (a tile built for 0.9.0 is given no lakes or ways, one for 0.10.0 no ways, and each
+is judged without what it was not given). The SDK reads the
 window (`plateau_sdk::Land`) with the same arithmetic as the engine:
 
 | `Land::` | Gives |
@@ -95,6 +99,7 @@ window (`plateau_sdk::Land`) with the same arithmetic as the engine:
 | `cover(x, z)` | Its material: sand on shores, stone where steep or high, moss, grass |
 | `rivers_at(p)` | What its rivers open, their sand and their water |
 | `lakes_at(p, ground)`, `lake_calm(x, z)` | Its lakes' water, and how much of the tile's own swell to keep on their beds and shores |
+| `ways_at(x, z, ground)`, `ways_steep()` | Its paths and roads: the ground brought to each (flat across it, back to the tile's own over its shoulder), and how much steeper that makes the ground |
 | `sea` | The sea's level |
 
 **Neighbours meet because both are built on it**, not because either is told the other's
@@ -102,9 +107,11 @@ borders. A tile is free inside its square; at its edges the law **meets the land
 (`laws::meets_the_landscape`) holds it, every half metre of every edge:
 
 - ground within 1 m of the landscape's height;
-- the landscape's cover (5 % of spots excepted);
+- the landscape's cover (5 % of spots excepted), soil on a path and stone on a road;
 - every river crossing an edge met by water within 35 cm of its level;
 - the sea where the landscape is under it, its lakes at their level;
+- every path and road crossing an edge met by its surface within 15 cm of its level across its
+  middle, of its material;
 - no other water: a brook or pond of the tile's own ends inside the square.
 
 The law is run three times:
@@ -173,7 +180,19 @@ prompts below are only what changes from area to area.
 ### Round 1: write
 
 Made by `make_on`, with the landscape part from `OnLand::describe_for_prompt`. Sent to
-`brook-mill` (`made/brook-mill/rounds/1-write-asked.md`), word for word:
+`brook-mill` (`made/brook-mill/rounds/1-write-asked.md`), word for word. (The brook was made on
+0.10.0. Since 0.11.0 the list of rules has one more, before the one on water of its own:
+
+> - Carry the landscape's paths and roads where it puts them: bring your ground to them with
+>   `land.ways_at(x, z, ground).height` (your ground's height there in, theirs out: flat across
+>   each at its height, back to yours over its shoulder; before you cut the rivers), and coat it
+>   as `land.cover(x, z)` says (soil on a path, stone on a road), as `areas/ground` does. Where one
+>   crosses your edge, its surface is at its height across its middle (within 0.15 m). Divide your
+>   ground's distance by `sqrt(1 + (land.steepest() + 1 + land.ways_steep())²)` so it stays never
+>   too long. Paths of your own may join them.
+
+the heights are the ground with its ways, the cover map marks a road `=` and a path `-`, and a
+list follows it of the paths and roads through the square.)
 
 ````text
 Make this area: A meadow where the brook turns a small wooden waterwheel beside a miller's hut, and stepping stones the tiny can cross.

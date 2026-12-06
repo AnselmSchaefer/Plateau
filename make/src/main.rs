@@ -270,12 +270,16 @@ fn landscape(repo: &Path, args: &[String]) -> Result<(), String> {
     encoder.write_header().and_then(|mut h| h.write_image_data(land.picture(pixels).as_flattened())).map_err(|e| e.to_string())?;
     let (lo, hi) = land.heights().iter().fold((f32::MAX, f32::MIN), |(a, b), &h| (a.min(h), b.max(h)));
     println!(
-        "{}: sha256 {} ({made:.1} s; {} m across, heights {lo:.0} to {hi:.0} m, the sea at {} m, {} rivers)\n{}",
+        "{}: sha256 {} ({made:.1} s; {} m across, heights {lo:.0} to {hi:.0} m, the sea at {} m, {} rivers, {} lakes, {} roads and {} paths, {:.1} km of ways)\n{}",
         out.display(),
         land.hash(),
         2 * reach * 64,
         land.sea,
         land.courses.len(),
+        land.lakes.len(),
+        land.ways.iter().filter(|w| w.kind == plateau_engine::landscape::WayKind::Road).count(),
+        land.ways.iter().filter(|w| w.kind == plateau_engine::landscape::WayKind::Path).count(),
+        land.ways.iter().flat_map(|w| w.points.windows(2)).map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1])).sum::<f32>() / 1000.0,
         picture.display()
     );
     Ok(())

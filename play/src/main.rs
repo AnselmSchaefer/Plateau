@@ -2312,7 +2312,8 @@ impl Tour {
     /// and a place on its edge where its join breaks), first a stop outside that tile looking at
     /// the place, where it is posted (`joins.rs`). With tiles made on the landscape (`made`, those
     /// given beside the garden), at each join of two of them a river crosses, a stop on its bank
-    /// looking downstream across the join.
+    /// looking downstream across the join. On the road from the garden, and on a path near its
+    /// lake.
     fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape, first_break: Option<([i32; 2], [f32; 3])>, made: &[[i32; 2]]) -> Tour {
         let [tiny, person] = sizes();
         let stop = |name: &'static str, size: f32, at: [f32; 2], yaw: f32, pitch: f32| Stop {
@@ -2368,6 +2369,28 @@ impl Tour {
             let (lx, lz) = (x + az * out, z - ax * out);
             stops.push(stop("person-across-a-river", person, [lx, lz], facing(-az, ax), -0.12));
             stops.push(stop("person-along-a-river-downstream", person, [lx - ax * 4.0, lz - az * 4.0], facing(ax * 0.9 - az * 0.3, az * 0.9 + ax * 0.3), -0.08));
+        }
+        // On the road from the garden, 250 m out, looking along it; and on a path, 20 m before its
+        // lake, looking on to it.
+        for (kind, from_end, name) in [(plateau_engine::landscape::WayKind::Road, false, "person-on-the-road-from-the-garden"), (plateau_engine::landscape::WayKind::Path, true, "person-on-a-path-to-a-lake")] {
+            let Some(w) = land.ways.iter().find(|w| w.kind == kind) else { continue };
+            let mut pts: Vec<[f32; 3]> = w.points.clone();
+            if from_end {
+                pts.reverse();
+            }
+            let (mut gone, want) = (0.0, if from_end { 20.0 } else { 250.0 });
+            for s in pts.windows(2) {
+                let len = (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]);
+                if gone + len >= want && len > 0.1 {
+                    let t = (want - gone) / len;
+                    let at = [s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t];
+                    let (dx, dz) = (s[1][0] - s[0][0], s[1][1] - s[0][1]);
+                    let (dx, dz) = if from_end { (-dx, -dz) } else { (dx, dz) };
+                    stops.push(stop(name, person, at, facing(dx, dz), -0.1));
+                    break;
+                }
+                gone += len;
+            }
         }
         // Where a river crosses the join of two made tiles: twelve metres upstream, on its left
         // bank, looking down it across the join.

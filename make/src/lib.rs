@@ -385,13 +385,19 @@ impl OnLand {
              - Where the landscape is under the sea (`land.sea`, y = {:.1} m), water at that level.\n\
              - Fill the landscape's lakes to their level: union `land.lakes_at(p, ground)` as water with your ground (after cutting \
              its rivers), and keep none of your own swell on a lake's bed and shore (`land.lake_calm(x, z)`), as `areas/ground` does.\n\
+             - Carry the landscape's paths and roads where it puts them: bring your ground to them with `land.ways_at(x, z, ground).height` \
+             (your ground's height there in, theirs out: flat across each at its height, back to yours over its shoulder; before you \
+             cut the rivers), and coat it as `land.cover(x, z)` says (soil on a path, stone on a road), as `areas/ground` does. Where \
+             one crosses your edge, its surface is at its height across its middle (within {}). Divide your ground's distance by \
+             `sqrt(1 + (land.steepest() + 1 + land.ways_steep())²)` so it stays never too long. Paths of your own may join them.\n\
              - Water of your own (a brook, a pond) must end inside your square: none may reach an edge where the landscape has no river, \
              lake or sea. Places, gates and walls keep clear of rivers' banks and lakes' shores.\n\n\
              The landscape's height every 8 m over your square (x across, z down, metres):\n\n```\n     ",
             self.at[0],
             self.at[1],
             laws::length(laws::JOIN_HEIGHT_TOL),
-            l.sea
+            l.sea,
+            laws::length(laws::JOIN_WAY_TOL)
         );
         for i in 0..=8 {
             s += &format!("{:>7}", format!("x={}", i * 8));
@@ -400,18 +406,22 @@ impl OnLand {
         for j in 0..=8 {
             s += &format!("z={:<3}", j * 8);
             for i in 0..=8 {
-                s += &format!("{:>7.1}", l.height(west + 8.0 * i as f32, north + 8.0 * j as f32));
+                s += &format!("{:>7.1}", l.ground(west + 8.0 * i as f32, north + 8.0 * j as f32));
             }
             s += "\n";
         }
-        s += "```\n\nIts cover every 8 m (G grass, S sand, M moss, R stone, W the sea or a lake):\n\n```\n";
+        s += "```\n\nIts cover every 8 m (G grass, S sand, M moss, R stone, W the sea or a lake, = a road, - a path):\n\n```\n";
         for j in 0..=8 {
             for i in 0..=8 {
-                s.push(match l.cover(west + 8.0 * i as f32, north + 8.0 * j as f32) {
-                    plateau_engine::Material::Grass => 'G',
-                    plateau_engine::Material::Sand => 'S',
-                    plateau_engine::Material::Moss => 'M',
-                    plateau_engine::Material::Water => 'W',
+                let (x, z) = (west + 8.0 * i as f32, north + 8.0 * j as f32);
+                let on = plateau_engine::landscape::ways_surface(&l.ways, x, z, 0.0).1;
+                s.push(match (on, l.ground_cover(x, z)) {
+                    (Some(plateau_engine::landscape::WayKind::Road), _) => '=',
+                    (Some(plateau_engine::landscape::WayKind::Path), _) => '-',
+                    (None, plateau_engine::Material::Grass) => 'G',
+                    (None, plateau_engine::Material::Sand) => 'S',
+                    (None, plateau_engine::Material::Moss) => 'M',
+                    (None, plateau_engine::Material::Water) => 'W',
                     _ => 'R',
                 });
                 s.push(' ');
@@ -453,6 +463,26 @@ impl OnLand {
                 } else {
                     s += &format!("- a lake at y = {:.2} m, its region beside your square, not in it\n", lake.level);
                 }
+            }
+            s += "\n";
+        }
+        let ways: Vec<_> = self.window.ways.iter().filter(|w| w.points.iter().any(|q| (-8.0..=72.0).contains(&q[0]) && (-8.0..=72.0).contains(&q[1]))).collect();
+        if ways.is_empty() {
+            s += "No path or road of the landscape crosses your square.\n\n";
+        } else {
+            s += "Its paths and roads through your square (`land.ways_at` lays them; each point is x, z, and its surface's height there):\n\n";
+            for w in ways {
+                let pts: Vec<String> = w
+                    .points
+                    .iter()
+                    .filter(|q| (-16.0..=80.0).contains(&q[0]) && (-16.0..=80.0).contains(&q[1]))
+                    .map(|q| format!("({:.1}, {:.1}, {:.2})", q[0], q[1], q[2]))
+                    .collect();
+                let what = match w.kind {
+                    plateau_engine::landscape::WayKind::Path => "a path of worn earth",
+                    plateau_engine::landscape::WayKind::Road => "a road of stone",
+                };
+                s += &format!("- {what}, {:.1} m wide: {}\n", w.width, pts.join(" → "));
             }
             s += "\n";
         }
@@ -562,7 +592,7 @@ pub fn judge_on(module: &[u8], sketch: Option<&Sketch>, neighbors: &[Neighbor], 
         }
     }
     if let Some(l) = land {
-        with!("meets the landscape", |a: &mut Wasm| laws::meets_the_landscape(a, &l.landscape, l.at));
+        with!("meets the landscape", |a: &mut Wasm| laws::meets_the_landscape(a, &l.landscape, l.at, true));
     }
     let mut world = World::new(&mut area, &d.places);
     match world.reach(&Size::ALL) {

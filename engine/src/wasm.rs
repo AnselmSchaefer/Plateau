@@ -11,7 +11,7 @@
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, MOST_MEMORY};
+use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
 use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
@@ -116,7 +116,8 @@ impl Compiled {
     }
 
     /// The area made, with its seed, its params, and the part of the landscape it lies in (the
-    /// host's `landscape`, `plateau:region@0.9.0`, its lakes from 0.10.0, WORLD_PLAN.md phase T),
+    /// host's `landscape`, `plateau:region@0.9.0`, its lakes from 0.10.0, its ways from 0.11.0,
+    /// WORLD_PLAN.md phase T),
     /// if it lies in one.
     pub fn instantiate_in(&self, seed: u64, params: &[f32], land: Option<std::sync::Arc<crate::landscape::Window>>) -> Result<Wasm> {
         check_params(params)?;
@@ -127,19 +128,20 @@ impl Compiled {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST] {
+        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, HOST] {
             linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
         }
-        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST] {
+        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, HOST] {
             linker.func_wrap(host, "params", give_params)?;
         }
-        for host in [HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST] {
+        for host in [HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, HOST] {
             linker.func_wrap(host, "relations", give_relations)?;
         }
-        linker.func_wrap(HOST, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, true))?;
-        linker.func_wrap(HOST_0_9, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, false))?;
+        linker.func_wrap(HOST, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, Given::Ways))?;
+        linker.func_wrap(HOST_0_10, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, Given::Lakes))?;
+        linker.func_wrap(HOST_0_9, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, Given::Courses))?;
         // Built for an interface before 0.7.0 (it asks an older host): its kinds have no length.
-        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST && i.module() != HOST_0_9 && i.module() != HOST_0_8 && i.module() != HOST_0_7);
+        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST && i.module() != HOST_0_10 && i.module() != HOST_0_9 && i.module() != HOST_0_8 && i.module() != HOST_0_7);
         let instance = linker.instantiate(&mut store, &self.module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
@@ -300,11 +302,21 @@ fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()>
     Ok(())
 }
 
+/// How much of the landscape a module's interface has room for: its courses (`plateau:region@0.9.0`),
+/// its lakes too (0.10.0), its ways too (0.11.0).
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Given {
+    Courses,
+    Lakes,
+    Ways,
+}
+
 /// `host.landscape`: `option<land>` written at `ret` (its tag, then the record from 4 on: three
-/// numbers, `across`, the heights' list, the sea, the courses' list, and with `lakes`
-/// (`plateau:region@0.10.0`) the lakes' list), each list in room the module gives, as the
-/// canonical ABI lays them out for a 32-bit module.
-fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, lakes: bool) -> wasmtime::Result<()> {
+/// numbers, `across`, the heights' list, the sea, the courses' list, and as `given` the lakes'
+/// list (`plateau:region@0.10.0`) and the ways' (0.11.0)), each list in room the module gives, as
+/// the canonical ABI lays them out for a 32-bit module.
+fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, given_up_to: Given) -> wasmtime::Result<()> {
+    let lakes = given_up_to >= Given::Lakes;
     let land = caller.data().land.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let Some(land) = land else {
@@ -331,6 +343,12 @@ fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, lakes: bool) -> wasmtim
     let mut cells = Vec::with_capacity(given.len());
     for l in given {
         cells.push(room(&mut caller, 4, l.cells.len() * 4)?);
+    }
+    let ways: &[crate::landscape::Way] = if given_up_to >= Given::Ways { &land.ways } else { &[] };
+    let way_list = room(&mut caller, 4, ways.len() * 16)?;
+    let mut way_points = Vec::with_capacity(ways.len());
+    for w in ways {
+        way_points.push(room(&mut caller, 4, w.points.len() * 12)?);
     }
     let data = memory.data_mut(&mut caller);
     let mut put = |at: u32, bytes: &[u8]| -> wasmtime::Result<()> {
@@ -360,7 +378,19 @@ fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, lakes: bool) -> wasmtim
         rec[8..12].copy_from_slice(&(l.cells.len() as u32).to_le_bytes());
         put(lake_list + 12 * k as u32, &rec)?;
     }
-    let mut out = [0u8; 48];
+    for (k, (w, &at)) in ways.iter().zip(&way_points).enumerate() {
+        put(at, &floats(&w.points.iter().flatten().copied().collect::<Vec<f32>>()))?;
+        let mut rec = [0u8; 16];
+        rec[0] = match w.kind {
+            crate::landscape::WayKind::Path => 0,
+            crate::landscape::WayKind::Road => 1,
+        };
+        rec[4..8].copy_from_slice(&w.width.to_le_bytes());
+        rec[8..12].copy_from_slice(&at.to_le_bytes());
+        rec[12..16].copy_from_slice(&(w.points.len() as u32).to_le_bytes());
+        put(way_list + 16 * k as u32, &rec)?;
+    }
+    let mut out = [0u8; 56];
     out[0] = 1;
     for (o, v) in [(4, land.west.to_le_bytes()), (8, land.north.to_le_bytes()), (12, land.spacing.to_le_bytes()), (16, land.across.to_le_bytes())] {
         out[o..o + 4].copy_from_slice(&v);
@@ -369,13 +399,16 @@ fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, lakes: bool) -> wasmtim
         out[o..o + 4].copy_from_slice(&v.to_le_bytes());
     }
     out[28..32].copy_from_slice(&land.sea.to_le_bytes());
-    if lakes {
-        out[40..44].copy_from_slice(&lake_list.to_le_bytes());
-        out[44..48].copy_from_slice(&(given.len() as u32).to_le_bytes());
-        put(ret, &out)?;
-    } else {
-        put(ret, &out[..40])?;
-    }
+    out[40..44].copy_from_slice(&lake_list.to_le_bytes());
+    out[44..48].copy_from_slice(&(given.len() as u32).to_le_bytes());
+    out[48..52].copy_from_slice(&way_list.to_le_bytes());
+    out[52..56].copy_from_slice(&(ways.len() as u32).to_le_bytes());
+    let len = match given_up_to {
+        Given::Courses => 40,
+        Given::Lakes => 48,
+        Given::Ways => 56,
+    };
+    put(ret, &out[..len])?;
     Ok(())
 }
 

@@ -3764,6 +3764,85 @@ pub mod plateau {
                         .finish()
                 }
             }
+            /// What kind of way a way of the landscape is. Since 0.11.0.
+            #[repr(u8)]
+            #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+            pub enum WayKind {
+                /// Worn earth (soil), a person's width and a little more, following the ground.
+                Path,
+                /// Stone, a cart's width, smoothed along its length: cut into rises, built up over dips.
+                Road,
+            }
+            impl ::core::fmt::Debug for WayKind {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    match self {
+                        WayKind::Path => f.debug_tuple("WayKind::Path").finish(),
+                        WayKind::Road => f.debug_tuple("WayKind::Road").finish(),
+                    }
+                }
+            }
+            impl WayKind {
+                #[doc(hidden)]
+                pub unsafe fn _lift(val: u8) -> WayKind {
+                    if !cfg!(debug_assertions) {
+                        return unsafe { ::core::mem::transmute(val) };
+                    }
+                    match val {
+                        0 => WayKind::Path,
+                        1 => WayKind::Road,
+                        _ => panic!("invalid enum discriminant"),
+                    }
+                }
+            }
+            /// One point of a way, in the area's metres: where its middle runs, and the height of its
+            /// surface there. Since 0.11.0.
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct WayPoint {
+                pub x: f32,
+                pub z: f32,
+                pub y: f32,
+            }
+            impl ::core::fmt::Debug for WayPoint {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("WayPoint")
+                        .field("x", &self.x)
+                        .field("z", &self.z)
+                        .field("y", &self.y)
+                        .finish()
+                }
+            }
+            /// A way the landscape draws across many tiles (WORLD_PLAN.md, phase T): a path or a road. A
+            /// tile is given the stretches of it near its square and must carry it where the landscape
+            /// puts it: its surface flat across its width at its height (read along each stretch), of its
+            /// material, and the ground about it brought back to the tile's own over its shoulder
+            /// (`plateau_sdk::Land::ways_at`), so the tile beside it meets it. Since 0.11.0.
+            #[derive(Clone)]
+            pub struct Way {
+                pub kind: WayKind,
+                /// How wide its surface is, in metres.
+                pub width: f32,
+                /// Its points, the stretches near the area's square and one more past each end.
+                pub points: _rt::Vec<WayPoint>,
+            }
+            impl ::core::fmt::Debug for Way {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Way")
+                        .field("kind", &self.kind)
+                        .field("width", &self.width)
+                        .field("points", &self.points)
+                        .finish()
+                }
+            }
             /// The landscape where the area lies (WORLD_PLAN.md, phase T): relief at large scale, made once
             /// for the whole world, so that tiles side by side meet because both are built on it. Since
             /// 0.9.0.
@@ -3786,6 +3865,8 @@ pub mod plateau {
                 /// The lakes whose regions reach into the land given, each with the points of it they
                 /// hold. Since 0.10.0.
                 pub lakes: _rt::Vec<Lake>,
+                /// The ways (paths and roads) that pass near the area's square. Since 0.11.0.
+                pub ways: _rt::Vec<Way>,
             }
             impl ::core::fmt::Debug for Land {
                 fn fmt(
@@ -3801,6 +3882,7 @@ pub mod plateau {
                         .field("sea", &self.sea)
                         .field("courses", &self.courses)
                         .field("lakes", &self.lakes)
+                        .field("ways", &self.ways)
                         .finish()
                 }
             }
@@ -3841,7 +3923,7 @@ pub mod plateau {
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.10.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -3879,7 +3961,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.10.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -3920,7 +4002,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.10.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
                     unsafe extern "C" {
                         #[link_name = "relations"]
                         fn wit_import1(_: *mut u8);
@@ -4003,15 +4085,15 @@ pub mod plateau {
                     struct RetArea(
                         [::core::mem::MaybeUninit<
                             u8,
-                        >; 16 + 8 * ::core::mem::size_of::<*const u8>()],
+                        >; 16 + 10 * ::core::mem::size_of::<*const u8>()],
                     );
                     let mut ret_area = RetArea(
                         [::core::mem::MaybeUninit::uninit(); 16
-                            + 8 * ::core::mem::size_of::<*const u8>()],
+                            + 10 * ::core::mem::size_of::<*const u8>()],
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.10.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
                     unsafe extern "C" {
                         #[link_name = "landscape"]
                         fn wit_import1(_: *mut u8);
@@ -4022,7 +4104,7 @@ pub mod plateau {
                     }
                     wit_import1(ptr0);
                     let l2 = i32::from(*ptr0.add(0).cast::<u8>());
-                    let result30 = match l2 {
+                    let result38 = match l2 {
                         0 => None,
                         1 => {
                             let e = {
@@ -4128,6 +4210,43 @@ pub mod plateau {
                                     len29 * (3 * ::core::mem::size_of::<*const u8>()),
                                     ::core::mem::size_of::<*const u8>(),
                                 );
+                                let l30 = *ptr0
+                                    .add(16 + 8 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<*mut u8>();
+                                let l31 = *ptr0
+                                    .add(16 + 9 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<usize>();
+                                let base37 = l30;
+                                let len37 = l31;
+                                let mut result37 = _rt::Vec::with_capacity(len37);
+                                for i in 0..len37 {
+                                    let base = base37
+                                        .add(i * (8 + 2 * ::core::mem::size_of::<*const u8>()));
+                                    let e37 = {
+                                        let l32 = i32::from(*base.add(0).cast::<u8>());
+                                        let l33 = *base.add(4).cast::<f32>();
+                                        let l34 = *base.add(8).cast::<*mut u8>();
+                                        let l35 = *base
+                                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<usize>();
+                                        let len36 = l35;
+                                        super::super::super::plateau::region::types::Way {
+                                            kind: super::super::super::plateau::region::types::WayKind::_lift(
+                                                l32 as u8,
+                                            ),
+                                            width: l33,
+                                            points: <_ as From<
+                                                _rt::Vec<_>,
+                                            >>::from(_rt::Vec::from_raw_parts(l34.cast(), len36, len36)),
+                                        }
+                                    };
+                                    result37.push(e37);
+                                }
+                                _rt::cabi_dealloc(
+                                    base37,
+                                    len37 * (8 + 2 * ::core::mem::size_of::<*const u8>()),
+                                    ::core::mem::size_of::<*const u8>(),
+                                );
                                 super::super::super::plateau::region::types::Land {
                                     west: l3,
                                     north: l4,
@@ -4139,13 +4258,14 @@ pub mod plateau {
                                     sea: l10,
                                     courses: result22,
                                     lakes: result29,
+                                    ways: result37,
                                 }
                             };
                             Some(e)
                         }
                         _ => _rt::invalid_enum_discriminant(),
                     };
-                    result30
+                    result38
                 }
             }
         }
@@ -4300,12 +4420,12 @@ macro_rules! __export_region_impl {
         $($path_to_types_root)*:: __export_world_region_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:region@0.10.0:region:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:region@0.11.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 2952] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 3056] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x8b\x16\x01A\x02\x01\
-A?\x01BV\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf3\x16\x01A\x02\x01\
+A?\x01B^\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
 rass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
 \0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
 \0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
@@ -4345,32 +4465,34 @@ alues\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-kind\x03\0G
 \x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\x01r\x07\
 \x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepestv\x06poin\
 ts\xcb\0\x04\0\x06course\x03\0L\x01r\x02\x05levelv\x05cells\x16\x04\0\x04lake\x03\
-\0N\x01p\xcd\0\x01p\xcf\0\x01r\x08\x04westv\x05northv\x07spacingv\x06acrossy\x07\
-heights\x0a\x03seav\x07courses\xd0\0\x05lakes\xd1\0\x04\0\x04land\x03\0R\x01r\x03\
-\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0T\x03\0\x1bplateau:r\
-egion/types@0.10.0\x05\0\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\
-\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\
-\0\x02\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\
-\x01p\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09\
-landscape\x01\x0a\x03\0\x1aplateau:region/host@0.10.0\x05\x03\x02\x03\0\0\x05poi\
-nt\x03\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\
-\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05\
-scene\x03\0\x0a\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\
-\0\0\x07command\x03\0\x07command\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0e\
-element-bounds\x03\0\x10\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\
-\0\0\x0baffordances\x03\0\x0baffordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06\
-inputs\x03\0\x16\x02\x03\0\0\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drela\
-tion-kind\x03\0\x0drelation-kind\x03\0\x1a\x01p\x05\x01p\x07\x01@\x02\x06points\x1c\
-\x04sizev\0\x1d\x04\0\x06sample\x01\x1e\x01@\0\0\x09\x04\0\x08describe\x01\x1f\x01\
-@\0\0\x0b\x04\0\x05scene\x01\x20\x01p\x0f\x01@\x02\x02dtv\x06player\x0d\0!\x04\0\
-\x04tick\x01\"\x01@\x01\x06player\x0d\0!\x04\0\x08interact\x01#\x01k\x11\x01@\0\0\
-$\x04\0\x0eelement-bounds\x01%\x01p\x13\x01@\0\0&\x04\0\x07scatter\x01'\x01@\0\0\
-\x15\x04\0\x0baffordances\x01(\x01@\x02\x06inputs\x17\x06player\x0d\0!\x04\0\x07\
-control\x01)\x01p\x19\x01@\0\0*\x04\0\x05parts\x01+\x01p\x1b\x01@\0\0,\x04\0\x08\
-declares\x01-\x01pv\x01k.\x01@\x02\x06points\x1c\x04sizev\0/\x04\0\x05opens\x010\
-\x04\0\x1cplateau:region/region@0.10.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09\
-producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rus\
-t\x060.63.0";
+\0N\x01m\x02\x04path\x04road\x04\0\x08way-kind\x03\0P\x01r\x03\x01xv\x01zv\x01yv\
+\x04\0\x09way-point\x03\0R\x01p\xd3\0\x01r\x03\x04kind\xd1\0\x05widthv\x06points\
+\xd4\0\x04\0\x03way\x03\0U\x01p\xcd\0\x01p\xcf\0\x01p\xd6\0\x01r\x09\x04westv\x05\
+northv\x07spacingv\x06acrossy\x07heights\x0a\x03seav\x07courses\xd7\0\x05lakes\xd8\
+\0\x04ways\xd9\0\x04\0\x04land\x03\0Z\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\
+\0\x0eelement-bounds\x03\0\\\x03\0\x1bplateau:region/types@0.11.0\x05\0\x02\x03\0\
+\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08relatio\
+n\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04seed\x01\
+\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\0\x09r\
+elations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1aplate\
+au:region/host@0.11.0\x05\x03\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\x02\x03\
+\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\x0bdes\
+cription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x0a\x02\x03\0\0\x0c\
+player-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07com\
+mand\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x10\x02\
+\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\0\0\x0baffordances\x03\0\x0b\
+affordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x16\x02\x03\0\0\
+\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drelation-kind\x03\0\x0drelation-\
+kind\x03\0\x1a\x01p\x05\x01p\x07\x01@\x02\x06points\x1c\x04sizev\0\x1d\x04\0\x06\
+sample\x01\x1e\x01@\0\0\x09\x04\0\x08describe\x01\x1f\x01@\0\0\x0b\x04\0\x05scen\
+e\x01\x20\x01p\x0f\x01@\x02\x02dtv\x06player\x0d\0!\x04\0\x04tick\x01\"\x01@\x01\
+\x06player\x0d\0!\x04\0\x08interact\x01#\x01k\x11\x01@\0\0$\x04\0\x0eelement-bou\
+nds\x01%\x01p\x13\x01@\0\0&\x04\0\x07scatter\x01'\x01@\0\0\x15\x04\0\x0baffordan\
+ces\x01(\x01@\x02\x06inputs\x17\x06player\x0d\0!\x04\0\x07control\x01)\x01p\x19\x01\
+@\0\0*\x04\0\x05parts\x01+\x01p\x1b\x01@\0\0,\x04\0\x08declares\x01-\x01pv\x01k.\
+\x01@\x02\x06points\x1c\x04sizev\0/\x04\0\x05opens\x010\x04\0\x1cplateau:region/\
+region@0.11.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09producers\x01\x0cproce\
+ssed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -4379,13 +4501,13 @@ pub use __export_region_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.10.0:region-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.11.0:region-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2717] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x80\x14\x01A\x02\x01\
-A\x1e\x01BV\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2821] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe8\x14\x01A\x02\x01\
+A\x1e\x01B^\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
 grass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
 \0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
 \0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
@@ -4425,25 +4547,28 @@ alues\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-kind\x03\0G
 \x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\x01r\x07\
 \x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepestv\x06poin\
 ts\xcb\0\x04\0\x06course\x03\0L\x01r\x02\x05levelv\x05cells\x16\x04\0\x04lake\x03\
-\0N\x01p\xcd\0\x01p\xcf\0\x01r\x08\x04westv\x05northv\x07spacingv\x06acrossy\x07\
-heights\x0a\x03seav\x07courses\xd0\0\x05lakes\xd1\0\x04\0\x04land\x03\0R\x01r\x03\
-\x02lo\x01\x02hi\x01\x05blendv\x04\0\x0eelement-bounds\x03\0T\x03\0\x1bplateau:r\
-egion/types@0.10.0\x05\0\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\
-\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\
-\0\x02\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\
-\x01p\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09\
-landscape\x01\x0a\x03\0\x1aplateau:region/host@0.10.0\x05\x03\x02\x03\0\0\x05poi\
-nt\x03\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\
-\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05\
-scene\x03\0\x0a\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\
-\0\0\x07command\x03\0\x07command\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0e\
-element-bounds\x03\0\x10\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\
-\0\0\x0baffordances\x03\0\x0baffordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06\
-inputs\x03\0\x16\x02\x03\0\0\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drela\
-tion-kind\x03\0\x0drelation-kind\x03\0\x1a\x04\0<plateau:region/region-with-all-\
-of-its-exports-removed@0.10.0\x04\0\x0b,\x01\0&region-with-all-of-its-exports-re\
-moved\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.\
-0\x10wit-bindgen-rust\x060.63.0";
+\0N\x01m\x02\x04path\x04road\x04\0\x08way-kind\x03\0P\x01r\x03\x01xv\x01zv\x01yv\
+\x04\0\x09way-point\x03\0R\x01p\xd3\0\x01r\x03\x04kind\xd1\0\x05widthv\x06points\
+\xd4\0\x04\0\x03way\x03\0U\x01p\xcd\0\x01p\xcf\0\x01p\xd6\0\x01r\x09\x04westv\x05\
+northv\x07spacingv\x06acrossy\x07heights\x0a\x03seav\x07courses\xd7\0\x05lakes\xd8\
+\0\x04ways\xd9\0\x04\0\x04land\x03\0Z\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\
+\0\x0eelement-bounds\x03\0\\\x03\0\x1bplateau:region/types@0.11.0\x05\0\x02\x03\0\
+\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08relatio\
+n\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04seed\x01\
+\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\0\x09r\
+elations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1aplate\
+au:region/host@0.11.0\x05\x03\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\x02\x03\
+\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\x0bdes\
+cription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x0a\x02\x03\0\0\x0c\
+player-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07com\
+mand\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x10\x02\
+\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\0\0\x0baffordances\x03\0\x0b\
+affordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x16\x02\x03\0\0\
+\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drelation-kind\x03\0\x0drelation-\
+kind\x03\0\x1a\x04\0<plateau:region/region-with-all-of-its-exports-removed@0.11.\
+0\x04\0\x0b,\x01\0&region-with-all-of-its-exports-removed\x03\0\0\0G\x09producer\
+s\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.6\
+3.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
