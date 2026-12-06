@@ -2027,6 +2027,12 @@ over a network.
   rights. Places keep routes passable (V, "The wilderness"). A world played alone is its
   player's: they own every tile no one claimed, so playing alone loses nothing. `LOCAL_PLAYER`
   (`"local"`) stops being assumed (table above, row 7).
+  **A player who leaves** (decided 2026-12-06): what they carry is put down where they are and
+  falls as anything falls (G); nothing is sent anywhere. A vehicle they drive stops where it is.
+  What is left stays its owner's, locked or not as it was (V, "Locks").
+  **No pushing** (decided 2026-12-06): a player is pushed by nothing, not by another player,
+  nor by what anyone drives or moves; a mover that meets a player stops at them (N's
+  `push_body_aside` goes, for the push by leave V names later). A world played alone too.
   *Done when* two scripted players build side by side (one carves a cave while the other places a
   bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
   only their own, their joint log replays bit for bit, and the laws hold throughout; and in the
@@ -2063,14 +2069,14 @@ over a network.
 - **Later, at scale**: servers by 64 m tiles, each player sent only what is near them, and things
   that cross tiles (a vehicle driven out) handed over.
 
-**Decide early**
+**Decided early** (2026-12-06; each was the recommendation, agreed)
 
-| Decision | Recommendation | Why |
+| Decision | Decided | Why |
 |---|---|---|
-| Who runs the scripts | Every client runs them (they are deterministic; R2 gives them every player); the server's hash catches divergence | Nothing per tick needs sending; a script's state stays local |
-| Undo in a shared world | Only one's own changes, refused when another's rests on or relates to them | Undoing what another built upon is griefing |
-| Who may load a new module into a shared world | Its owners, and only modules signed by the gallery | A module runs on every player's machine |
-| Who walks a body | The client, checked by the server | Walking must answer at once; checking is cheap |
+| Who runs the scripts | Decided 2026-12-06: every client runs them (they are deterministic; R2 gives them every player); the server's hash catches divergence | Nothing per tick needs sending; a script's state stays local |
+| Undo in a shared world | Decided 2026-12-06: only one's own changes, refused when another's rests on or relates to them | Undoing what another built upon is griefing |
+| Who may load a new module into a shared world | Decided 2026-12-06: anyone, where they may place, if it is in the gallery: it entered after the checks (`plateau check` on the server) and the game admin's approval (X). A module not in the gallery only by a tile's owner, on their own tile | A module runs on every player's machine; most things players use should come from the gallery, and an owner still tries what they just made |
+| Who walks a body | Decided 2026-12-06: the client, checked by the server | Walking must answer at once; checking is cheap |
 
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
 
@@ -2555,11 +2561,24 @@ down, replayed from its log.
     "builder" (A + B), and names roles of their own.
   - **The world caps every tile**: no tile grants more than the world's rule book allows (sizes,
     water, characters).
+  - **Mode per tile** (decided 2026-12-06): `WorldMode` moves from the world to the tile. A shared
+    world is in `world` mode everywhere, the wilderness too; a tile's owner may set their own tile
+    to `workshop` for themselves and the roles they name (free building there touches nothing
+    outside it). Setting it is C.
+  - **Placing costs no material** (decided 2026-12-06), in either mode: the quota limits it in
+    the wilderness, the tile's rules elsewhere.
   - **Plots the same way**: a `Plot` (a volume claimed inside a tile) has its own owners and
     roles; a tile's owner leases one (a tiny home in another's tree, as
     `RolePolicy::tiny_visitor` means), and the plot's owner rules it as above.
   - What a visitor places is the visitor's, kept by the cut and carry rules; an owner takes it
     away only after notice.
+- **Locks** (decided 2026-12-06): a thing's owner may lock it, and then no one else moves,
+  carries or cuts it, on any tile; unlocked, others may move it as the tile's cut and carry rule
+  says (in the wilderness: carry and put down, never cut or keep). A lock is the thing's, saved
+  with it, and stays when its owner leaves. Two things stand above it: a tile's owner still takes
+  away others' things on their tile after notice (C), and anything in a course's clear volume,
+  locked or not, may be moved by anyone to the nearest place outside it, so a lock never blocks a
+  route. Locked things count against their owner's quota as any other.
 - **The wilderness: add, never take away** (decided 2026-12-06). Where two strangers may meet,
   nothing one does can spoil what another made:
   - **Placing only** (a tree, a bench, a bridge): no sculpting, no water changed, no cutting or
@@ -2624,8 +2643,12 @@ down, replayed from its log.
   the screen whatever the distance (as `flags.rs` draws flags). A tiny sees a person as a giant:
   characters are drawn in more detail the smaller the viewer (skin, shoes, laces near to).
 - **Stepping on a tiny**: with bodies in the world (R1) a person's feet are solids that move, and
-  what is in a mover's way is pushed aside, as now; nothing is crushed (there is no harm, and none
-  is added). A person near tiny players is shown them and slowed.
+  they stop at a tiny as at anyone (no pushing, R1); nothing is crushed (there is no harm, and
+  none is added). A person near tiny players is shown them and slowed, so a tiny underfoot is
+  seen before it stops them.
+- **Later: pushing by leave** (decided 2026-12-06; after V): players may come to push and be
+  pushed, and so meet each other directly, but only with the pushed one's leave (a relation they
+  grant, O, and may take back), never by default.
 - **Keeping the tiny's work safe**:
   - a **tiny reserve** (a plot or a tile's policy with person-sized sculpting and placing
     refused), as the rule book can say already;
@@ -2637,7 +2660,7 @@ down, replayed from its log.
   - an owner may undo, within their own plot, what others did there (from the log).
 
 **Done when** two players, one tiny and one a person, share a tile: the person sees where the tiny
-is, walks into them and pushes them aside, cannot carve into the tiny's reserve (their brush carves
+is, walks into them and is stopped, cannot carve into the tiny's reserve (their brush carves
 about it), cannot carry the log the tiny's house rests on, and the tiny's owner undoes a stray edit
 in their plot.
 
@@ -2733,9 +2756,12 @@ oak door took 605 s.
   their `log.md` as the manifest's start.
 - **Shared** (after R5): the server keeps a catalog; a world's save pulls what it lacks by hash and
   checks the hash, and every entry runs in the same sandbox, so sharing needs no trust beyond it.
-  This is the gallery R names: who may load a new module into a shared world is its owners, and
-  only entries the gallery has checked (`plateau check` on the server). A world's rule book may
-  name which entries, kinds or tags are allowed in it.
+  This is the gallery R names (decided 2026-12-06): an entry enters it after the checks
+  (`plateau check` / `check-element` / `check-character` on the server) and then the game
+  admin's approval (the admin approves only what passed the checks, and also takes an entry
+  down: Risks); once in, anyone may place it wherever they may place, the wilderness too. A
+  module not in the gallery is loaded only by a tile's owner, on their own tile (to try what
+  they just made). A world's rule book may name which entries, kinds or tags are allowed in it.
 
 **Done when** the carried elements, the oak door and the badger are in the catalog with manifests
 and pictures; a save loads after its folders are renamed; the palette finds the lantern by "light";
