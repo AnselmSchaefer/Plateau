@@ -224,7 +224,7 @@ impl World {
     pub(super) fn sit(&mut self, actor: &mut Actor<'_>, id: u32, seat: u32) -> Outcome {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} to sit in")) };
         let name = self.element_name(id);
-        if self.held.is_some_and(|h| h.id == id) {
+        if self.is_held(id) {
             return Outcome::Denied(format!("{name} is being carried: no one sits in it"));
         }
         let Some(place) = self.seat_place(id, seat) else { return Outcome::Denied(format!("{name} has no seat there")) };

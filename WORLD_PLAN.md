@@ -2078,6 +2078,91 @@ over a network.
 | Who may load a new module into a shared world | Decided 2026-12-06: anyone, where they may place, if it is in the gallery: it entered after the checks (`plateau check` on the server) and the game admin's approval (X). A module not in the gallery only by a tile's owner, on their own tile | A module runs on every player's machine; most things players use should come from the gallery, and an owner still tries what they just made |
 | Who walks a body | Decided 2026-12-06: the client, checked by the server | Walking must answer at once; checking is cheap |
 
+### R1, done: many hands, one process (2026-12-06)
+
+The engine no longer assumes one player (rows 1, 2, 5 and 7 of the table above; row 6 in part).
+Tested by `engine/tests/shared.rs`.
+
+- **Players in the world** (`live::shared`): a player is in the world from their first action
+  (`Action::Join` does nothing else) until `Action::Depart`. Their body is kept in
+  `World::players`. What the world does to a body between that player's actions (carried by what
+  they stand on, moved with their seat) is marked and handed back with `World::take_moved`, which
+  the window asks each frame. A world is *played alone* while at most one player is in it.
+- **Solid to each other, pushed by nothing**: a player walks in `World::walking`, which reads
+  every other body as solid. Every mover (`move_solid`, `step_vehicle`) is stopped by every body
+  except those it carries, so the handcart now stops at whoever stands in its way
+  (`seats.rs`, rewritten). N's `push_body_aside` and the push branch of `move_solid` are gone.
+  Players standing on a mover go with it, and a seated player follows their seat. A `Drive`
+  works every player's control with what they hold at it and their own body.
+  `World::tick` draws every player's taut ties.
+- **One carried element each**: `World::held` and `World::piloting` are keyed by player
+  (`held_by`, `is_held`, `held_ids`). A grab is refused while one is already carrying something,
+  and refused for what someone else carries.
+- **Undo and redo per player** (`live::history`, `World::undo` / `redo`):
+  - Each `Done` keeps its `author`. Undo takes back the player's own last change (with what
+    settled after it), wherever it falls among others' changes. Each player has their own redo
+    stack.
+  - A terrain stroke taken out of the middle of the edit log (`EditLog::remove`) shifts every
+    later edit index down by one. Every place that names an edit index is renumbered:
+    `after_edits`, `promoted`, kept actions, graph `Node::Edit`, `edit_authors`. Redone, the
+    stroke goes to the end of the log.
+  - An undo is refused while:
+    - another player carries one of its elements;
+    - a relation other than `owned_by` joins another player to one of them;
+    - another player made a later change whose reach (`Reach`: its elements, its boxes) meets it.
+  - A new change drops what it meets from the other players' redo stacks.
+- **The wilderness tier**: land no one claimed is wilderness while two or more play. It uses
+  `RolePolicy::wilderness()` (`RuleBook::check_in(.., shared)`, `World::in_wilderness`):
+  - Allowed: going and working anywhere, placing elements up to person size within `WILD_QUOTA`
+    (32 a player there), and cutting and carrying one's own.
+  - Refused: sculpting, water changes, placing landforms, and cutting, carrying or removing what
+    is not one's own (a wild element, no one's, included).
+  - Places and put-downs keep routes passable (`World::blocks_route`). A solid of the element
+    may not enter a river's channel (its water's width, from its bed to `ROWER_HEADROOM`, 1.2 m,
+    over its water) or a path's or road's width up to `HEAD_HEIGHT` (2 m) over it.
+  - The world's mode switches only when no wilderness is shared.
+  - Played alone, every unclaimed tile is the player's, as before.
+- **A player who departs** (`Action::Depart`):
+  - What they carry is put down at their feet and falls.
+  - They get up from their seat. A vehicle no one works is parked: a quadcopter's rotors stop and
+    it comes down where it was left.
+  - What they own stays theirs.
+- **`LOCAL_PLAYER` gone** from the engine. `play` and `make` keep their own `"local"` as the
+  default `--player`.
+- **The clock is logged** (`plateau-log 2`): a quadcopter's controller is told the time by the
+  world's clock, which only `World::tick` moved, so a flight did not replay. Each line now keeps
+  `clock`, and `replay` sets it.
+  - The kept logs (`engine/tests/corpus/`, `inspect/showcase/`) were rewritten with `"clock":0`,
+    which is how they replayed before.
+  - The fall suite's log hash was re-pinned after replaying its log (its save, SDF and chunk
+    hashes are unchanged).
+  - `replay` keeps a body per player.
+- **Done when, as tested** (`shared.rs`):
+  - In the garden (ann's, bea building), ann carves a cave in two strokes. Bea places a bridge
+    beside it and carves a pit of her own.
+  - Ann carries a log while bea flies the quadcopter up over her.
+  - Ann's undo takes her second stroke out from among bea's changes, and her redo puts it last.
+    Bea undoes her copter, her pit (now among ann's) and her bridge, and redoes the bridge.
+  - Bea hangs a lantern in ann's cave, so ann's undo is refused until bea takes hers back.
+  - Their joint log replays bit for bit, and the laws hold throughout.
+  - On a landscape's ground beside a river, ann and bea walk, then each places a sapling and
+    picks their own up again; bea flies and ann drives.
+  - Refused there: bea grabbing, cutting or removing ann's sapling; ann cutting the wild tree;
+    a carve; a water add; a tree in the river's channel.
+  - Bea departs from the hovering copter, which comes down where she left it. Ann departs with
+    her sapling in her arms, and it is put down where she stood.
+  - A third test: a player walking into another stops at them, and the other is not moved.
+
+Not done, and where it goes:
+
+- Falls are not yet stopped by players' bodies (a log dropped onto someone passes through them).
+  This needs the same bodies in `solid_distances` for falls; for V, with stepping on a tiny.
+- Lakes and piers are not yet asked by `blocks_route`. That is V's.
+- Scripts still see one `PlayerState` (row 3: R2), and a script's own state is still not logged
+  (row 4).
+- The reach of a change is conservative (boxes), so an undo near another's later change may be
+  refused where nothing of theirs rests on it.
+
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
 
 Seven questions, answered against the code as it is; each answer is a phase below (S to W). Where

@@ -76,7 +76,7 @@ impl World {
     fn end_here(&self, node: &Node) -> Result<(), String> {
         match node {
             Node::Element(id) if self.find(*id).is_none() => Err(format!("there is no element #{id}")),
-            Node::Element(id) if self.held.is_some_and(|h| h.id == *id) => Err(format!("{} is carried: set it down first", self.element_name(*id))),
+            Node::Element(id) if self.is_held(*id) => Err(format!("{} is carried: set it down first", self.element_name(*id))),
             Node::Object(o, i) if !self.scene.dynamic.contains_key(&(*o, *i)) => Err(format!("there is no {node}")),
             _ => Ok(()),
         }
@@ -86,7 +86,7 @@ impl World {
     fn may_relate(&self, actor: &str, node: &Node) -> Result<(), String> {
         let Node::Element(id) = node else { return Ok(()) };
         let Some(pl) = self.find(*id) else { return Ok(()) };
-        self.rules.check(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }).map_err(|d| d.reason)
+        self.check_rule(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }).map_err(|d| d.reason)
     }
 
     fn node_name(&self, node: &Node) -> String {

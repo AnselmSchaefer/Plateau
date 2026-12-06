@@ -166,7 +166,7 @@ fn a_log_replayed_onto_the_save_it_began_from_gives_the_same_world() {
     assert_eq!(log.len(), 8);
     assert_eq!(log[0].action.name(), "place");
     let text = std::fs::read_to_string(&log_path).unwrap();
-    assert!(text.starts_with("{\"log\":\"plateau-log 1\"}\n"), "{text}");
+    assert!(text.starts_with("{\"log\":\"plateau-log 2\"}\n"), "{text}");
 
     let mut replayed = open(start);
     replay(&mut replayed, &log).unwrap();
@@ -242,15 +242,15 @@ fn a_chopped_trunk_is_carried_and_laid_as_a_bridge_and_the_session_replays() {
     // Picked up (the fall ends first), carried, and laid flat across the lawn to the west.
     assert!(act(&mut world, &mut body, Action::Grab { id: trunk }).is_done(), "a person carries the trunk");
     assert!(world.falling.is_empty());
-    assert_eq!(world.held.map(|h| h.id), Some(trunk));
-    let picked_from = world.held.unwrap().from;
+    assert_eq!(world.held_by("local").map(|h| h.id), Some(trunk));
+    let picked_from = world.held_by("local").unwrap().from;
     let phys = world.physics_of(trunk).unwrap();
     let rot = euler_quat(0.0, std::f32::consts::FRAC_PI_2, 0.0);
     let lawn_y = Body::standing(&mut world.combined(), [LAWN[0] as f64 - 8.0, 40.0, LAWN[2] as f64 - 4.0], PERSON).unwrap().feet[1];
     let aim = [LAWN[0] - 8.0, lawn_y as f32, LAWN[2] - 4.0];
     let at = placement_pos_for_aim(&phys, aim, rot, 1.0);
     assert!(act(&mut world, &mut body, Action::Drop { pos: at, rot }).is_done());
-    assert!(world.held.is_none());
+    assert!(world.held.is_empty());
     // Its tipping is shown as it happens; seen to its end, it is where it lies.
     world.finish_all_falls(None);
     let laid = world.find(trunk).unwrap().transform();

@@ -194,7 +194,7 @@ impl World {
     /// How the element `id` is held up, if it is in the world.
     pub fn footing(&self, id: u32) -> Option<Footing> {
         let pl = self.find(id)?;
-        if self.held.is_some_and(|h| h.id == id) {
+        if self.is_held(id) {
             return Some(Footing::Held);
         }
         if self.is_sdf_element(pl) {
@@ -284,9 +284,9 @@ impl World {
         // or promoted) by their own field.
         let reach = (CONTACT_TOLERANCE * span).max(1e-4).max(tol);
         let (qlo, qhi) = ([lo[0] - reach, lo[1] - reach, lo[2] - reach], [hi[0] + reach, hi[1] + reach, hi[2] + reach]);
-        let carried = self.held.map(|h| h.id);
+        let carried = self.held_ids();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
-            if other == id || Some(other) == carried {
+            if other == id || carried.contains(&other) {
                 continue;
             }
             let other_span = self.physics_of(other).map_or(span, |p| p.world_span);
@@ -312,7 +312,7 @@ impl World {
             note(node, on_field(less(d), low, tol), &mut touched);
         }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
-            if Some(entry.placed.id) == carried {
+            if carried.contains(&entry.placed.id) {
                 continue;
             }
             let ext = (0..3).map(|a| entry.world_hi[a] - entry.world_lo[a]).fold(0.0f32, f32::max);
@@ -383,7 +383,7 @@ impl World {
         let tol = (0.05 * size).max(2e-3);
         let lo = [p[0] - tol, p[1] - tol, p[2] - tol];
         let hi = [p[0] + tol, p[1] + tol, p[2] + tol];
-        let held = self.held.map(|h| h.id);
+        let held = self.held_ids();
         let mut best: Option<(f32, u32)> = None;
         let mut consider = |d: f32, id: u32| {
             if d <= tol && best.is_none_or(|(bd, bi)| d < bd || (d == bd && id < bi)) {
@@ -391,7 +391,7 @@ impl World {
             }
         };
         for id in self.scene.solid_placed_overlapping(lo, hi) {
-            if Some(id) == held || self.find(id).is_none_or(|pl| self.is_sdf_element(pl)) {
+            if held.contains(&id) || self.find(id).is_none_or(|pl| self.is_sdf_element(pl)) {
                 continue;
             }
             if let Some(d) = self.scene.distance_to_solids_of(id, p, tol) {
@@ -399,7 +399,7 @@ impl World {
             }
         }
         let sample_size = size.clamp(SMALLEST, LARGEST);
-        for entry in self.sdf_entries_near(lo, hi, held) {
+        for entry in self.sdf_entries_near(lo, hi, None).into_iter().filter(|e| !held.contains(&e.placed.id)) {
             if !entry.placed.is_promoted() || self.is_sdf_element(&entry.placed) {
                 continue;
             }

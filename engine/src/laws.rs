@@ -1756,14 +1756,14 @@ pub fn relations_are_whole(world: &crate::live::World) -> Verdict {
 pub fn rests_are_contacts(world: &mut crate::live::World) -> Verdict {
     use crate::graph::Kind;
     world.finish_all_falls(None);
-    let held = world.held.map(|h| h.id);
+    let held = world.held_ids();
     let rests: Vec<_> = world.graph.relations().filter(|r| r.kind == Kind::RestsOn).collect();
     for r in rests {
         let Some(a) = r.from.clone().element() else { return Err(format!("`{}`: only elements rest on things", r.to_record())) };
         if world.find(a).is_none() {
             return Err(format!("`{}`: element #{a} is not in the world", r.to_record()));
         }
-        if held == Some(a) || held == r.to.clone().element() {
+        if held.contains(&a) || r.to.clone().element().is_some_and(|t| held.contains(&t)) {
             continue;
         }
         let tf = world.find(a).unwrap().transform();
@@ -1991,7 +1991,7 @@ pub fn seats_hold(world: &crate::live::World) -> Verdict {
         let (Node::Player(p), Node::Element(id)) = (&r.from, &r.to) else { continue };
         match (r.kind, r.data) {
             (Kind::SeatedIn, Data::Seat(k)) => {
-                if world.held.is_some_and(|h| h.id == *id) {
+                if world.is_held(*id) {
                     return Err(format!("{p} sits in #{id}, which is being carried"));
                 }
                 if world.seat_place(*id, k).is_none() {

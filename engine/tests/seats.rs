@@ -1,7 +1,7 @@
 //! Phase M (`WORLD_PLAN.md`): seats, controls, and what a character can work. A bench is sat on; a
 //! rowboat with two seats is rowed by working its oars, carrying who sits in it, and rocks its
 //! passenger out when rowed hard while turning hard (a person is thrown, a strong grip holds); a
-//! handcart is pushed by its handle; a tiny is refused a person's seat and told why; a character
+//! handcart is pushed by its handle and stops at whoever stands in its way; a tiny is refused a person's seat and told why; a character
 //! made larger stands up; and all of it is logged and replays bit for bit.
 
 use std::path::PathBuf;
@@ -11,8 +11,11 @@ use plateau_engine::edit::{SavedTile, WorldSave};
 use plateau_engine::graph::{Kind, Node, Relation};
 use plateau_engine::live::{Action, ActionLog, Actor, Outcome, World, replay};
 use plateau_engine::modules::ModuleCheck;
-use plateau_engine::rules::LOCAL_PLAYER;
+use plateau_engine::rules::AreaPolicy;
 use plateau_engine::{Inputs, Limits, SIZES, laws};
+
+/// The one player of a world played alone.
+const LOCAL_PLAYER: &str = "local";
 
 const PERSON: f32 = 1.7;
 const STRONG: &str = "characters/modules/strong-person.wasm";
@@ -242,6 +245,11 @@ fn a_handcart_is_pushed_by_its_handle() {
 #[test]
 fn a_character_made_larger_stands_up_and_a_carried_seat_is_left() {
     let mut world = open(garden());
+    // The garden is theirs, and the porter builds in it: so the porter may carry their bench (in
+    // the wilderness, only one's own).
+    let mut rights = AreaPolicy::owned([0, 0], LOCAL_PLAYER);
+    rights.builders = vec!["porter".into()];
+    world.rules.set_area(rights);
     let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], PERSON).unwrap();
     let bench = place(&mut world, &mut body, "elements/modules/bench.wasm", [32.0, 0.0, 42.6], 0.0);
     let seat = world.seat_place(bench, 0).unwrap();
@@ -318,44 +326,42 @@ fn sitting_rowing_and_pushing_replay_bit_for_bit() {
 }
 
 #[test]
-fn a_handcart_pushes_whoever_stands_in_its_way_while_they_have_room() {
+fn a_handcart_stops_at_whoever_stands_in_its_way() {
     let mut world = open(garden());
     let mut bob = Body::standing(&mut world.combined(), [32.0, 5.0, 46.0], PERSON).unwrap();
     // Facing north (its front at -z), on the lawn; bob at its handle.
     let cart = place(&mut world, &mut bob, "elements/modules/cart.wasm", [32.0, 0.0, 42.0], 0.0);
     let handle = world.control_place(cart, 0).unwrap();
     bob.feet = Body::standing(&mut world.combined(), [handle.at[0] as f64, 5.0, handle.at[2] as f64 + 0.35], PERSON).unwrap().feet;
-    // Another in its way, a little ahead of its front; a stone pillar some way behind them.
-    let mut me = Body::standing(&mut world.combined(), [32.0, 5.0, 40.9], PERSON).unwrap();
-    let pillar = place(&mut world, &mut bob, "elements/modules/pillar.wasm", [32.0, 0.0, 38.6], 0.0);
-    let pillar_at = world.find(pillar).unwrap().pos;
+    // Another in its way, a little ahead of its front.
+    let mut me = Body::standing(&mut world.combined(), [32.0, 5.0, 40.6], PERSON).unwrap();
     let me_from = me.feet;
-    let mut pushed = false;
-    let mut blocked = 0;
-    for _ in 0..120 {
+    let from = world.find(cart).unwrap().pos;
+    let mut met = from;
+    for k in 0..90 {
         assert!(work(&mut world, "bob", &mut bob, cart, [1.0, 0.0]).is_done());
         let before = world.find(cart).unwrap().pos;
         if let Outcome::Done(s) = world.apply(Actor { id: LOCAL_PLAYER, body: &mut me }, Action::Drive { ticks: 2 }) {
-            pushed |= s.moved.iter().any(|m| m.pushed.contains(&Node::Player(LOCAL_PLAYER.into())));
+            assert!(s.moved.iter().all(|m| m.pushed.is_empty()), "no one is pushed (R1)");
             if let Err(e) = laws::moves_keep_clear(&mut world, &s.moved) {
                 panic!("{e}");
             }
         }
         let after = world.find(cart).unwrap().pos;
-        if (after[2] - before[2]).abs() < 1e-3 {
-            blocked += 1;
+        if k == 30 {
+            met = after;
         }
         // Bob walks with it (his own window would move him: the world keeps the actor's body).
         bob.feet[0] += (after[0] - before[0]) as f64;
         bob.feet[2] += (after[2] - before[2]) as f64;
-        // Whoever is in its way is never in it.
-        assert!(laws::body_clear(&mut world.combined(), &me).unwrap().is_ok(), "pushed into something at {:?}", me.feet);
+        assert!(laws::body_clear(&mut world.combined(), &me).unwrap().is_ok(), "the cart came into them at {:?}", me.feet);
     }
-    assert!(pushed, "the cart pushed them along");
-    assert!(me_from[2] - me.feet[2] > 0.5, "pushed north: {me_from:?} → {:?}", me.feet);
-    // Up against the pillar they have no room, and the cart stops at them.
-    assert!(blocked > 10, "stopped once they had no room: {blocked} drives without moving");
-    assert!(me.feet[2] as f32 > pillar_at[2], "they were not pushed through the pillar: {:?}", me.feet);
+    // It went until it met them, and stopped there; they stood where they stood.
+    let to = world.find(cart).unwrap().pos;
+    assert!(from[2] - to[2] > 0.05, "it went some way first: {from:?} → {to:?}");
+    // Pushed on against them, it only edges along their round side.
+    assert!(met[2] - to[2] < 0.15, "stopped at them: {met:?} → {to:?}");
+    assert_eq!([me.feet[0], me.feet[2]], [me_from[0], me_from[2]], "a player is pushed by nothing");
     let (into, of) = world.depth_in_solids(plateau_engine::live::Mover::Element(cart)).unwrap();
     assert!(into < 0.05, "{into} into {of:?}");
     laws_hold(&mut world);

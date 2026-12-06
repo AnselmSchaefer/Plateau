@@ -80,7 +80,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
                             ├─ support (live::falls): mended, come apart, fallen
                             ├─ the graph (derived_from, rests_on, owned_by, attached_to, fills, carved_into, flooded_by, uprooted, and kinds modules declare)
                             ├─ commit: a new ComposedLog snapshot
-                            ├─ history (undo/redo, with graph & inventory deltas)
+                            ├─ history (undo/redo per player, with graph & inventory deltas)
                             └─ action log line (--log) ─▶ Outcome
 ```
 
@@ -158,6 +158,24 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   support's and falling's, nor the old buoyancy's. The rule book sets strengths (`Strengths`:
   gravity, wind, grip, lift), never laws. Laws: `moved_by_parts` (it gains no energy its parts and
   medium did not give it) and `bodies_clear` (kept by every world).
+- **Many players in one world** (`live::shared`; R1): every action names its player
+  (`Actor { id, body }`), and a player is in the world from their first action (`Action::Join`)
+  until `Action::Depart`. Their body is kept in `World::players`. Bodies are solid to each other
+  (`World::walking`) and to everything that moves: a mover that meets a player stops at them, and
+  nothing pushes a player. What the world does to a body (carried by what it stands on, moved
+  with a seat) is handed back with `World::take_moved`. Each player carries at most one element
+  (`World::held`, by player) and works their own controls; a `Drive` works every player's.
+  Undo and redo are per player: each change keeps its `author`, and a player's undo takes back
+  their own last change, wherever it falls among others'. A terrain stroke taken out of the
+  middle renumbers every edit index named after it. An undo is refused while another player
+  carries one of its elements, is related to it, or made a later change whose reach (its
+  elements, its boxes) meets it. A world played alone (at most one player in it) is its player's.
+  Shared, land no one claimed is the **wilderness tier**: `RolePolicy::wilderness()` allows
+  going, working, placing within `WILD_QUOTA`, and cutting or carrying one's own. It allows no
+  sculpting, no water change, no landform placed, and nothing placed in a route's clear volume:
+  a river's channel up to `ROWER_HEADROOM` over its water, or a path or road up to
+  `HEAD_HEIGHT` over it (`World::blocks_route`). A player who departs has what they carry put
+  down where they stand, where it falls; what they own stays theirs.
 - **A site's neighbourhood** (`World::neighbourhood`, `live::near`): what a measured site is in and
   who owns it, what that was cut from, carves and water there, what already fills it, and the
   elements near by, in words, saved in the `.site` file (`near` lines) and given to Claude in
@@ -227,13 +245,16 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Fall limit | The most falls one action sets off; the rest fall with the next | `World::fall_limit` |
 | Piece, original | The two elements a cut makes, and the element they were cut from (gone, its id kept) | `live::objects`, `graph` |
 | Action, outcome | A change asked of the live world, and what came of it | `live::action` |
-| Action log | `plateau-log 1`: one JSON line an action | `live::log` |
+| Action log | `plateau-log 2`: one JSON line an action | `live::log` |
 | Trace, span | The engine's spans, as Chrome trace events: an action's `apply` (naming its log line, `seq`), the stages inside it, and the chunks made after it | `live::action`, `chunk` |
 | Inspector, code map | What reads the code map, logs, traces and saves and says why the world is as it is; the code map made from the code by `inspect/gen.sh` | `inspect` |
 | Changes | What the window must show after actions: SDF snapshots, layers, words | `live::Changes` |
 | Scatter, kind | A thin repeated thing an area or landform scatters over its surface (a mesh, a density, the materials and slopes it grows on, the viewers it is for); placed by the engine per chunk at the viewer's own size, seen only | `scatter`, `Scatter`, `Region::scatter` |
 | Thinned | How much fewer of a kind a ring of chunks holds than all: none out to `FULL_HEIGHTS` of the viewer (or the thing), then about an eighth each time the ring's distance doubles | `scatter::thinned` |
 | Ring | The chunks of one level about a viewer: a block six chunks wide, less the finer level's block within it; each ring further off is made for a viewer twice as tall | `rings` |
+| Player, body in the world | Who acts (`Actor::id`) and their body as the world keeps it (`World::players`): solid to others and to what moves, pushed by nothing; joined by acting, left with `Action::Depart` | `live::shared` |
+| Wilderness tier, route | Land no one claimed in a world several play in: go, work, place within `WILD_QUOTA`, take up one's own; no sculpting, no water, nothing placed in a route's clear volume (a river's channel, a path's or road's width) | `rules::RolePolicy::wilderness`, `World::in_wilderness`, `World::blocks_route` |
+| Author, reach | Who made a change (only they undo it), and what it touched (its elements and boxes); an undo is refused while another's later change meets its reach | `live::history::Done`, `live::Reach` |
 | Move, mover | A solid swept from where it is toward where it is asked, stopped at first contact (`World::move_solid`); a placed element, or a scene's solid object | `live::moves`, `live::Mover` |
 | Area object | A dynamic solid instance of an area's own scene (the pond's raft): a node of the graph (`obj:0:100`), moved only by the world, saved where it rests | `graph::Node::Object`, `live::moves` |
 | Rider | What goes with a mover: a body standing on it, and the elements resting on it alone (or on another rider) | `World::standing_on`, `riders_of` |
