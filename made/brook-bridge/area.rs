@@ -152,14 +152,12 @@ impl Area for Brook {
         solid = solid.or(self.bridge(p, view));
         solid = solid.or(self.boulders(p, view));
         solid = self.cave(solid, p, view);
-        let water = Answer::new(rwater, Material::Water).cut(solid.distance);
-        let mut out = solid.or(water);
-        if let Some(l) = &self.land {
-            let sea = max(p.y - l.sea, -solid.distance);
-            let lake = l.lakes_at(p, solid.distance);
-            out = out.or(Answer::new(min(sea, lake), Material::Water));
-        }
-        out
+        // The river's water, the sea's and a lake's, the ground cut out of it.
+        let water = match &self.land {
+            Some(l) => min(rwater, min(p.y - l.sea, l.lakes_at(p))),
+            None => rwater,
+        };
+        solid.with_water(water)
     }
 
     fn scatter(&self) -> Vec<Scatter> {
@@ -193,13 +191,13 @@ impl Area for Brook {
         s.build()
     }
 
-    fn tick(&mut self, _dt: f32, player: &PlayerState) -> Vec<Command> {
-        let t = player.time;
+    fn tick(&mut self, _dt: f32, now: &Now) -> Vec<Command> {
+        let t = now.time;
         let bob = 0.012 * sin(t * 2.1) + 0.006 * sin(t * 5.3 + 1.0);
         vec![Command::SetTransform(instance(1, 5, self.bob_at + point(0.0, bob, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), false))]
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, player: &PlayerState, _now: &Now) -> Vec<Command> {
         let f = player.feet;
         if (f - point(SEAT.x, f.y, SEAT.z)).flat_length() < 2.5 {
             vec![Command::Say("The float dips. Something silver turns in the shade of the arch.".into())]

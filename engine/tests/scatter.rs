@@ -279,7 +279,7 @@ impl Region for BladesInSample {
                 let up = (p[1] - 0.04 * seen).max(0.0);
                 d = d.min((across.max(0.0).powi(2) + up * up).sqrt().max(across) * 0.5);
             }
-            out.push(plateau_engine::Answer { distance: d, material: Material::Grass });
+            out.push(plateau_engine::Answer::new(d, Material::Grass));
         }
         Ok(())
     }

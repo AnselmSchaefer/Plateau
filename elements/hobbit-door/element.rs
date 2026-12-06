@@ -289,7 +289,7 @@ impl Element for HobbitDoor {
         sc.build()
     }
 
-    fn tick(&mut self, dt: f32, _p: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, dt: f32, _now: &Now) -> Vec<Command> {
         if !self.moving {
             return Vec::new();
         }
@@ -299,14 +299,19 @@ impl Element for HobbitDoor {
         self.leaf()
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, now: &Now) -> Vec<Command> {
         let aimed = p.target == 1 || p.target == 2;
         let near = p.feet.length() < 5.0 * self.opening.scale();
         if !aimed && !near {
             return Vec::new();
         }
-        if self.open && abs(p.feet.z) < THICK + 0.16 * p.size && abs(p.feet.x) < -self.hinge.x {
+        // Not shut on anyone standing in it: whoever pressed, or another near.
+        let in_doorway = |q: &PlayerState| abs(q.feet.z) < THICK + 0.16 * q.size && abs(q.feet.x) < -self.hinge.x;
+        if self.open && in_doorway(p) {
             return vec![Command::Say("You are standing in the doorway.".into())];
+        }
+        if self.open && now.players.iter().any(in_doorway) {
+            return vec![Command::Say("Someone is standing in the doorway.".into())];
         }
         self.open = !self.open;
         if self.open && self.done <= 0.0 {

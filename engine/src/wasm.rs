@@ -10,7 +10,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimit
 
 use crate::check::{self, HOST, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
-use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
+use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -380,6 +380,9 @@ fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()>
     Ok(())
 }
 
+/// `tick(dt, time, players)`, flat: the players a list given as its pointer and length.
+type Tick = TypedFunc<(f32, f32, u32, u32), u32>;
+
 /// An area's module, made and running. After an error (a trap, fuel run out, an answer the engine
 /// cannot read) it is not to be asked again: its memory may be anything.
 pub struct Wasm {
@@ -391,7 +394,7 @@ pub struct Wasm {
     describe: TypedFunc<(), u32>,
     post_describe: TypedFunc<u32, ()>,
     scene: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
-    tick: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
+    tick: Option<(Tick, TypedFunc<u32, ()>)>,
     interact: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     element_bounds: Option<TypedFunc<(), u32>>,
     scatter: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
@@ -502,6 +505,25 @@ impl Wasm {
         Ok(at)
     }
 
+    /// `players` (at most `MOST_NEAR`) written in room the module gives: where, and how many. The
+    /// module owns the list from the call on (its bindings free it); none is given no room.
+    fn write_players(&mut self, players: &[PlayerState]) -> Result<(u32, u32)> {
+        if players.len() > crate::MOST_NEAR {
+            return Err(format_err!("{} players told of at once, more than the {}", players.len(), crate::MOST_NEAR));
+        }
+        if players.is_empty() {
+            return Ok((4, 0));
+        }
+        let bytes = players.len() * PLAYER_BYTES;
+        let at = self.realloc.call(&mut self.store, (0, 0, 4, bytes as u32))?;
+        let data = self.memory.data_mut(&mut self.store);
+        let room = data.get_mut(at as usize..at as usize + bytes).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
+        for (p, b) in players.iter().zip(room.as_chunks_mut::<PLAYER_BYTES>().0) {
+            write_player_state(b, p);
+        }
+        Ok((at, players.len() as u32))
+    }
+
     fn fuel(&mut self, fuel: impl FnOnce(u64) -> u64) -> Result<()> {
         if let Some(per) = self.fuel_per_sample {
             self.store.set_fuel(fuel(per))?;
@@ -516,26 +538,27 @@ impl Region for Wasm {
         if count > MOST_POINTS {
             return Err(format_err!("{count} points asked at once, more than the {MOST_POINTS} a batch may have"));
         }
-        if !(SMALLEST..=LARGEST).contains(&size) {
-            return Err(format_err!("an area is asked for viewers {SMALLEST} to {LARGEST} m tall, not {size}"));
+        if !(SMALLEST..=FARTHEST).contains(&size) {
+            return Err(format_err!("an area is asked for viewers {SMALLEST} to {FARTHEST} m tall, not {size}"));
         }
         self.fuel(|per| FUEL_PER_CALL + per * count as u64)?;
         let at = self.write_points(points)?;
         let ret = self.sample.call(&mut self.store, (at, count as u32, size))?;
-        // `list<answer>`: a pointer and a length at `ret`; 8 bytes an answer, its distance and its
-        // material's number.
+        // `list<answer>`: a pointer and a length at `ret`; 12 bytes an answer, its distance, its
+        // material's number (and three bytes of padding), and its water.
         let data = Bytes(self.memory.data(&self.store));
         let (list, len) = (data.u32(ret)?, data.u32(ret + 4)? as usize);
         if len != count {
             return Err(format_err!("the area gave {len} answers for {count} points"));
         }
-        let answers = data.slice(list, len, 8)?;
+        let answers = data.slice(list, len, 12)?;
         out.clear();
         out.reserve(len);
-        for b in answers.as_chunks::<8>().0 {
+        for b in answers.as_chunks::<12>().0 {
             let distance = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             let material = Material::from_number(b[4]).ok_or_else(|| format_err!("the area answered material {}, which is not one of the engine's", b[4]))?;
-            out.push(Answer { distance, material });
+            let water = f32::from_le_bytes([b[8], b[9], b[10], b[11]]);
+            out.push(Answer { distance, material, water });
         }
         self.post_sample.call(&mut self.store, ret)?;
         Ok(())
@@ -549,8 +572,8 @@ impl Region for Wasm {
         if count > MOST_POINTS {
             return Err(format_err!("{count} points asked at once, more than the {MOST_POINTS} a batch may have"));
         }
-        if !(SMALLEST..=LARGEST).contains(&size) {
-            return Err(format_err!("an element is asked for viewers {SMALLEST} to {LARGEST} m tall, not {size}"));
+        if !(SMALLEST..=FARTHEST).contains(&size) {
+            return Err(format_err!("an element is asked for viewers {SMALLEST} to {FARTHEST} m tall, not {size}"));
         }
         self.fuel(|per| FUEL_PER_CALL + per * count as u64)?;
         let at = self.write_points(points)?;
@@ -669,34 +692,36 @@ impl Region for Wasm {
         Ok(Scene { meshes, instances, lights })
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Result<Vec<Command>> {
+    fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
         let Some((call_tick, post_tick)) = self.tick.clone() else {
             return Ok(Vec::new());
         };
         self.fuel(|_| FUEL_PER_TICK)?;
-        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 80))?;
-        {
-            let data = self.memory.data_mut(&mut self.store);
-            let room = data.get_mut(arg as usize..arg as usize + 80).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
-            room[0..4].copy_from_slice(&dt.to_le_bytes());
-            write_player_state(&mut room[4..80], player);
-        }
-        let ret = call_tick.call(&mut self.store, arg)?;
+        // `dt`, `time`, then `list<player-state>`: a pointer and a length, the list the area owns
+        // from the call on.
+        let (list, len) = self.write_players(players)?;
+        let ret = call_tick.call(&mut self.store, (dt, time, list, len))?;
         let cmds = read_commands(Bytes(self.memory.data(&self.store)), ret)?;
         post_tick.call(&mut self.store, ret)?;
         Ok(cmds)
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Result<Vec<Command>> {
+    fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<Command>> {
         let Some((call_interact, post_interact)) = self.interact.clone() else {
             return Ok(Vec::new());
         };
         self.fuel(|_| FUEL_PER_TICK)?;
-        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 76))?;
+        // `time` (4), `who` (`PLAYER_BYTES`), the list of players (a pointer and a length): 96
+        // bytes, aligned to 4.
+        let (list, len) = self.write_players(players)?;
+        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 96))?;
         {
             let data = self.memory.data_mut(&mut self.store);
-            let room = data.get_mut(arg as usize..arg as usize + 76).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
-            write_player_state(room, player);
+            let room = data.get_mut(arg as usize..arg as usize + 96).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
+            room[0..4].copy_from_slice(&time.to_le_bytes());
+            write_player_state(&mut room[4..4 + PLAYER_BYTES], who);
+            room[88..92].copy_from_slice(&list.to_le_bytes());
+            room[92..96].copy_from_slice(&len.to_le_bytes());
         }
         let ret = call_interact.call(&mut self.store, arg)?;
         let cmds = read_commands(Bytes(self.memory.data(&self.store)), ret)?;
@@ -792,7 +817,7 @@ impl Region for Wasm {
         Ok(out)
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
+    fn control(&mut self, inputs: &Inputs, time: f32, worker: &PlayerState) -> Result<Vec<Command>> {
         let Some((call, post)) = self.control.clone() else {
             return Ok(Vec::new());
         };
@@ -801,9 +826,10 @@ impl Region for Wasm {
         }
         self.fuel(|_| FUEL_PER_TICK)?;
         // `inputs` (its control, its axes as a list the element owns from the call on, its
-        // buttons: 16 bytes), then `player-state` (76): 92 bytes, aligned to 4.
+        // buttons: 16 bytes), `time` (4), then `player-state` (`PLAYER_BYTES`): 104 bytes,
+        // aligned to 4.
         let axes = if inputs.axes.is_empty() { 4 } else { self.realloc.call(&mut self.store, (0, 0, 4, (inputs.axes.len() * 4) as u32))? };
-        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 92))?;
+        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 104))?;
         {
             let data = self.memory.data_mut(&mut self.store);
             if !inputs.axes.is_empty() {
@@ -812,12 +838,13 @@ impl Region for Wasm {
                     *b = a.to_le_bytes();
                 }
             }
-            let room = data.get_mut(arg as usize..arg as usize + 92).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
+            let room = data.get_mut(arg as usize..arg as usize + 104).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
             room[0..4].copy_from_slice(&inputs.control.to_le_bytes());
             room[4..8].copy_from_slice(&axes.to_le_bytes());
             room[8..12].copy_from_slice(&(inputs.axes.len() as u32).to_le_bytes());
             room[12..16].copy_from_slice(&inputs.buttons.to_le_bytes());
-            write_player_state(&mut room[16..92], player);
+            room[16..20].copy_from_slice(&time.to_le_bytes());
+            write_player_state(&mut room[20..20 + PLAYER_BYTES], worker);
         }
         let ret = call.call(&mut self.store, arg)?;
         let cmds = read_commands(Bytes(self.memory.data(&self.store)), ret)?;
@@ -972,30 +999,23 @@ fn read_light(b: &[u8; 36]) -> Result<Light> {
     Ok(Light { id, pos, color, intensity, radius })
 }
 
+/// How many bytes a `player-state` is, as the canonical ABI lays it out.
+const PLAYER_BYTES: usize = 84;
+
 fn write_player_state(buf: &mut [u8], p: &PlayerState) {
     let put_f = |buf: &mut [u8], o: usize, v: f32| buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
-    put_f(buf, 0, p.feet[0]);
-    put_f(buf, 4, p.feet[1]);
-    put_f(buf, 8, p.feet[2]);
-    put_f(buf, 12, p.eye[0]);
-    put_f(buf, 16, p.eye[1]);
-    put_f(buf, 20, p.eye[2]);
-    put_f(buf, 24, p.look[0]);
-    put_f(buf, 28, p.look[1]);
-    put_f(buf, 32, p.look[2]);
-    put_f(buf, 36, p.velocity[0]);
-    put_f(buf, 40, p.velocity[1]);
-    put_f(buf, 44, p.velocity[2]);
+    for (k, v) in [p.feet, p.eye, p.look, p.velocity].iter().flatten().enumerate() {
+        put_f(buf, 4 * k, *v);
+    }
     put_f(buf, 48, p.size);
     buf[52] = p.grounded as u8;
     buf[53] = p.holding_use as u8;
     buf[54] = 0;
     buf[55] = 0;
     buf[56..60].copy_from_slice(&p.target.to_le_bytes());
-    put_f(buf, 60, p.aim[0]);
-    put_f(buf, 64, p.aim[1]);
-    put_f(buf, 68, p.aim[2]);
-    put_f(buf, 72, p.time);
+    for (k, v) in [p.aim, p.spin].iter().flatten().enumerate() {
+        put_f(buf, 60 + 4 * k, *v);
+    }
 }
 
 fn read_commands(d: Bytes<'_>, ret: u32) -> Result<Vec<Command>> {

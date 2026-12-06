@@ -294,6 +294,8 @@ impl WaterLog {
                     continue;
                 }
                 let d_body = body.distance(p);
+                // Its own shape, as an area's water is told apart (`Answer::water`).
+                cur.water = min_f32(cur.water, d_body);
                 if cur.material == Material::Water {
                     if d_body < cur.distance {
                         cur.distance = d_body;
@@ -303,7 +305,7 @@ impl WaterLog {
                     // fills carved air cavities below `level` right up to the solid wall.
                     let d_water = max_f32(d_body, -cur.distance);
                     if d_water < cur.distance {
-                        *cur = Answer { distance: d_water, material: Material::Water };
+                        *cur = Answer { distance: d_water, material: Material::Water, water: cur.water };
                     }
                 }
             }

@@ -46,7 +46,7 @@ pub(super) struct Nothing;
 impl Region for Nothing {
     fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
         out.clear();
-        out.resize(points.len(), Answer { distance: 1e9, material: crate::Material::Stone });
+        out.resize(points.len(), Answer::new(1e9, crate::Material::Stone));
         Ok(())
     }
 

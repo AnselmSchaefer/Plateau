@@ -280,9 +280,9 @@ fn undo_and_validation() {
     assert_eq!(hash(&orig), hash(&after_undo));
 
     // Also verify `Answer` unchanged when log is empty.
-    let mut single = vec![Answer { distance: 1.25, material: Material::Grass }];
+    let mut single = vec![Answer::new(1.25, Material::Grass)];
     EditLog::new().apply_batch(&[[0.0, 0.0, 0.0]], &mut single);
-    assert_eq!(single[0], Answer { distance: 1.25, material: Material::Grass });
+    assert_eq!(single[0], Answer::new(1.25, Material::Grass));
 }
 
 /// Raising a hill directly intersecting the player lifts them cleanly onto the new hill instead
@@ -360,7 +360,7 @@ fn edits_asked_by_place_answer_as_every_edit_in_order_does() {
         }
         for (batch, near) in [(1usize, 0.5f32), (20, 2.0), (700, 6.0), (5000, 30.0)] {
             let pts: Vec<[f32; 3]> = (0..batch).map(|_| [30.0 + (next() - 0.5) * 2.0 * near, (next() - 0.5) * 2.0 * near, 40.0 + (next() - 0.5) * 2.0 * near]).collect();
-            let given: Vec<Answer> = pts.iter().map(|p| Answer { distance: p[1] + 0.3 * (p[0] * 0.7).sin(), material: Material::Grass }).collect();
+            let given: Vec<Answer> = pts.iter().map(|p| Answer::new(p[1] + 0.3 * (p[0] * 0.7).sin(), Material::Grass)).collect();
             let (a, b) = ((next() * n as f32) as usize, n + 1 - (next() * n as f32 * 0.5) as usize);
             for (from, to) in [(0, n), (a.min(n), b.min(n).max(a.min(n)))] {
                 let mut want = given.clone();

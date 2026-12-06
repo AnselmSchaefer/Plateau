@@ -226,14 +226,13 @@ impl Rig {
         let eye = add(feet, [0.0, EYE * self.size, 0.0]);
         let look = unit(sub(at, eye)).unwrap_or([0.0, 0.0, -1.0]);
         let (owner, target) = self.world.raycast_dynamic_owned(eye, look, 12.0 * self.size).map_or((0, 0), |(o, id, _)| (o, id));
-        let mut player =
-            PlayerState { feet, eye, look, velocity: [0.0; 3], size: self.size, grounded: true, holding_use: false, target, aim: at, time: self.time };
-        self.runtime.interact(&player, owner, target, &mut self.world);
+        let player = PlayerState { feet, eye, look, velocity: [0.0; 3], size: self.size, grounded: true, holding_use: false, target, aim: at, spin: [0.0; 3] };
+        let players = [crate::Seen { state: player, hit: (owner, target) }];
+        self.runtime.interact(self.time, &players, 0, &mut self.world);
         let dt = 1.0 / 30.0;
         for _ in 0..(OPENS_WITHIN / dt) as usize {
             self.time += dt;
-            player.time = self.time;
-            self.runtime.tick_all(dt, &player, owner, target, &mut self.world);
+            self.runtime.tick_all(dt, self.time, &players, &mut self.world);
         }
     }
 
@@ -921,7 +920,7 @@ impl Region for SiteRegion {
                     (d, material) = (wall, c.material);
                 }
             }
-            out.push(Answer { distance: d * tf.scale, material });
+            out.push(Answer::new(d * tf.scale, material));
         }
         Ok(())
     }

@@ -2158,10 +2158,61 @@ Not done, and where it goes:
 - Falls are not yet stopped by players' bodies (a log dropped onto someone passes through them).
   This needs the same bodies in `solid_distances` for falls; for V, with stepping on a tiny.
 - Lakes and piers are not yet asked by `blocks_route`. That is V's.
-- Scripts still see one `PlayerState` (row 3: R2), and a script's own state is still not logged
-  (row 4).
+- Scripts still see one `PlayerState` (row 3: done in R2, below), and a script's own state is
+  still not logged (row 4).
 - The reach of a change is conservative (boxes), so an undo near another's later change may be
   refused where nothing of theirs rests on it.
+
+### R2, done: the contract, `0.12.0` (2026-12-06)
+
+`plateau:region@0.12.0` replaces `0.11.0` (one contract): every carried module was built again on
+it (`areas/build.sh`, `elements/build.sh`, `characters/build.sh`), every made one checked again
+(the five areas keep every law, the new one too; `badger` and `oak-hollow-door` theirs, the door's
+save resealed on the rebuilt garden and tree). Tested by `engine/tests/shared.rs` (the door) and
+`engine/tests/far.rs` (the mends).
+
+- **Scripts see every player near** (row 3): `tick(dt, time, players)` and `interact(time, who,
+  players)`; `time` left `player-state` and is its own argument (`control(inputs, time, worker)`
+  too). `players` are the players near, at most 8 (`MOST_NEAR`), nearest first (stable, by squared
+  distance: from the element's middle for an element, from the tile's middle across the ground for
+  a tile; `nearest`), each in the script's own frame (an element's: its metres, turned). In the
+  SDK, `Now { time, players }` with `nearest()` and `within(at, reach)`; `Area::tick(dt, &Now)`,
+  `Area::interact(&who, &Now)`, the same for elements. The hobbit door and the oak hollow's door
+  will not shut on anyone standing in them ("Someone is standing in the doorway"), the forest's
+  doors open for any tiny near. *Done when* held: `a_door_opens_for_whichever_of_two_players_walks_up`.
+- **The angular velocity N left for it**: `player-state.spin`, how fast what a control works turns
+  (radians a second about its own axes; nought on foot). The quadcopter stops a turn let go of by
+  working against `spin.y` (`HOLD`), and levels itself by how fast the world's up leans in its
+  frame (`up × spin`), not by guessing (its `yawed`/`COUNTER` and finite differences are gone);
+  its tests hold as they were.
+- **Y's mend: a far chunk asked as the viewer it is**: `chunk::level_size` is no longer held to
+  `LARGEST`, but to `FARTHEST` (160 m, twenty of the coarsest ring's voxels of 8 m); an area or
+  element is asked from 0.0085 to 160 m (`wasm.rs`). In the SDK, `View::voxel()` and
+  `View::drawn_at_least(r)` (three quarters of a voxel, so a corner of every layer falls inside).
+  The law **nothing floats far off** (`laws::nothing_floats_far`, in `plateau check`): at voxels of
+  1 to 8 m over the whole tile, what is drawn (solid or water) is joined corner to corner as the mesh
+  joins it, and every piece reaches the bottom or the tile's edge, unless it floats as a ring of
+  25 cm sees it too (`stands_finer`: the pond's heron, on legs of the `Scene` layer). It found Y's
+  trunk (and 18 more pieces) in the pond, a tree in the forest and the garden's tall bench; mended
+  in the areas: the pond's trees and heron's nest thickened far off (their bounds grown as much),
+  the forest's trunks, the bench a block in voxels of 2 m and more. The rings of 0.125 to 0.5 m are
+  now asked as 2.5, 5 and 10 m see (were 2.5, 3.4, 3.4): `rings_agree` holds on every area as it is.
+- **Y's mend: water told apart from the ground under it**: `answer` gained `water`, how far the
+  water's own shape is (below its level, within its reach, on into the ground under it and a voxel
+  or more into its banks; 10⁹, `DRY`, where none is). `distance` is what things meet, as before;
+  the engine draws the nearer of the two (`Answer::drawn`: the mesher's corners, its coarse pass,
+  materials, shading, skirts), so a brook's top is drawn at its level however coarse the voxels
+  (it was up to a quarter of a metre low). In the SDK, `Answer::with_water(w)` adds water last, the
+  solid cut out of it; `or`, `cut`, `within` carry `water` (what is cut out is open, not drawn
+  full). `Land::lakes_at(p)` and a river's water (`Channel::nearest`) are their own shapes now,
+  a river's reaching a metre into its banks and down into its bed as far as its sand. The engine
+  carries it through edits (a carve opens it), its water bodies, elements (scaled; what one opens
+  cut out of the water about it), baked bricks and the atlas's blend at a join (a dry tile counted
+  as what it draws). Every area adds its water last.
+- **Found, left**: an edit or element *added* in water is still the water's where the water's
+  distance is the longer (a small stone placed in a brook reads as water inside); it was so before
+  (the water's distance was then cut short by the bed), and is for the `Combined` rule of what is
+  solid before what is not, with its laws.
 
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
 
@@ -2252,7 +2303,7 @@ and the trunk of the tree before the pond missing under its crown.
   just under it (a log in a pond stays wood). Seen too: the water's surface is drawn up to a
   quarter of a metre low in coarse voxels, as inside a brook an area's distance is to the bed just
   below, not to the water's top (`a.or(b)` is short inside); left.
-- **The trunk, left**: a trunk 0.76 m across fell between the corners of voxels of a metre (from
+- **The trunk, left** (mended in R2, 2026-12-06: the first of the ways below, with its law): a trunk 0.76 m across fell between the corners of voxels of a metre (from
   1 m up; its foot, branches and crown drawn), but only where it stands between them: the two
   trees at half metres (34, 5.5) and (59.5, 31) lost theirs, those at whole metres have a corner
   inside and kept theirs. Tried in the mesher and taken out again (`keep_thin`): corners near a
@@ -2585,7 +2636,7 @@ of a tile outside 0 to 64.
   chunks 5 to 7 ms each (the area 4 to 6 of it), about a thousand made on arrival in 0.5 to 1 s.
 
 Left of T:
-- **The contract's two mends from Y**: a far chunk asked as the viewer it is (the trunk Y lost),
+- **The contract's two mends from Y** (done in R2, 2026-12-06): a far chunk asked as the viewer it is (the trunk Y lost),
   with the law that nothing a coarse ring draws floats; water told apart from the ground under it
   inside. Not begun: they change what every area answers, so the made tiles are to be edited, not
   only rebuilt; taken with R2's `0.12.0` so they are edited once (no shim is needed either way

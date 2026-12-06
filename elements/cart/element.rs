@@ -132,10 +132,10 @@ impl Element for Cart {
         ]
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<Command> {
         let (push, turn) = (inputs.axis(0), inputs.axis(1));
-        let dt = clamp(player.time - self.worked, 0.0, 0.1);
-        self.worked = player.time;
+        let dt = clamp(time - self.worked, 0.0, 0.1);
+        self.worked = time;
         // Its wheels roll as far as it goes (its worker goes with it: their velocity is its own,
         // in its frame): forward (-z) turns them about -x.
         self.roll += -player.velocity.z * dt / WHEEL;

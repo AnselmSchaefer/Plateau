@@ -178,14 +178,12 @@ impl Area for Mill {
         let solid = self.cave(solid, p, view);
         let stones = self.stones(p, view);
         let solid = solid.or(stones);
-        let water = Answer::new(water, Material::Water).cut(stones.distance);
-        let mut out = solid.or(Answer::new(sand, Material::Sand)).or(water);
-        if let Some(l) = &self.land {
-            let sea = max(p.y - l.sea, -out.distance);
-            let lake = l.lakes_at(p, out.distance);
-            out = out.or(Answer::new(min(sea, lake), Material::Water));
-        }
-        out
+        // The river's water, the sea's and a lake's, the ground cut out of it.
+        let water = match &self.land {
+            Some(l) => min(water, min(p.y - l.sea, l.lakes_at(p))),
+            None => water,
+        };
+        solid.or(Answer::new(sand, Material::Sand)).with_water(water)
     }
 
     fn scene(&self) -> Scene {
@@ -209,14 +207,14 @@ impl Area for Mill {
         s.build()
     }
 
-    fn tick(&mut self, _dt: f32, player: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, _dt: f32, now: &Now) -> Vec<Command> {
         // The current pushes the paddles westward at the bottom: the wheel turns clockwise seen
         // from the south.
-        let rot = Quat::from_axis_angle(point(0.0, 0.0, 1.0), -0.5 * player.time);
+        let rot = Quat::from_axis_angle(point(0.0, 0.0, 1.0), -0.5 * now.time);
         vec![Command::SetTransform(instance(1, 0, point(WHEEL.x, self.hub, WHEEL.z), rot, point(1.0, 1.0, 1.0), false))]
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, player: &PlayerState, _now: &Now) -> Vec<Command> {
         let foot = self.lamp_foot();
         let at = foot + point(0.45, 1.82, 0.0);
         if (player.feet - foot).flat_length() < 4.0 {

@@ -89,7 +89,8 @@ fn an_answer_the_engine_cannot_read_is_an_error_not_a_world() {
 fn an_area_is_asked_only_for_the_sizes_there_are() {
     let mut wasm = Wasm::new(&module(GROUND), 7, Limits::default()).unwrap();
     let mut out = Vec::new();
-    for size in [0.0, -1.0, 100.0, f32::NAN] {
+    // A player is 0.0085 to 3.4 m tall; far off, the engine asks up to 160 m (`FARTHEST`).
+    for size in [0.0, -1.0, 200.0, f32::NAN] {
         assert!(wasm.sample(&[[0.0; 3]], size, &mut out).is_err(), "{size}");
     }
 }
@@ -129,8 +130,8 @@ fn scene_tick_interact_and_solid_collision_work_and_are_capped() {
     // Old modules without `scene`/`tick`/`interact` still load cleanly and return empty defaults.
     let mut old = Wasm::new(&module(GROUND), 7, Limits::default()).unwrap();
     assert_eq!(old.scene().unwrap(), Scene::default());
-    assert_eq!(old.tick(0.016, &PlayerState::default()).unwrap(), Vec::new());
-    assert_eq!(old.interact(&PlayerState::default()).unwrap(), Vec::new());
+    assert_eq!(old.tick(0.016, 0.0, &[]).unwrap(), Vec::new());
+    assert_eq!(old.interact(0.0, &PlayerState::default(), &[]).unwrap(), Vec::new());
 
     // Build a real WASM module from Rust using plateau_sdk's MeshBuilder, SceneBuilder, tick & interact!
     let src = r#"
@@ -153,11 +154,11 @@ fn scene_tick_interact_and_solid_collision_work_and_are_capped() {
                 sc.light(1, point(32.0, 3.0, 32.0), [1.0, 0.8, 0.5], 50.0, 8.0);
                 sc.build()
             }
-            fn tick(&mut self, dt: f32, p: &PlayerState) -> Vec<Command> {
-                let lift = 2.0 + sin(p.time + dt) * 0.5;
+            fn tick(&mut self, dt: f32, now: &Now) -> Vec<Command> {
+                let lift = 2.0 + sin(now.time + dt) * 0.5;
                 vec![Command::SetTransform(instance(1, 0, point(32.0, lift, 32.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true))]
             }
-            fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+            fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
                 self.lit = !self.lit;
                 let intensity = if self.lit { 200.0 } else { 0.0 };
                 vec![
@@ -202,18 +203,18 @@ fn scene_tick_interact_and_solid_collision_work_and_are_capped() {
     assert_eq!(aim_hit.map(|(id, _)| id), Some(1));
 
     // Tick moves the deck; interact toggles the light, clamps impulse to MAX_IMPULSE, and says "lamp on".
-    let ps = PlayerState { eye: [32.0, 3.5, 32.0], time: 1.0, ..PlayerState::default() };
-    let tcmds = wasm.tick(0.016, &ps).unwrap();
+    let ps = PlayerState { eye: [32.0, 3.5, 32.0], ..PlayerState::default() };
+    let tcmds = wasm.tick(0.016, 1.0, &[ps]).unwrap();
     assert!(matches!(tcmds.as_slice(), [Command::SetTransform(inst)] if inst.id == 1 && inst.pos[1] > 2.2));
     world.apply(&tcmds);
-    let icmds = wasm.interact(&ps).unwrap();
+    let icmds = wasm.interact(1.0, &ps, &[ps]).unwrap();
     assert_eq!(icmds.len(), 3);
     let applied = world.apply(&icmds);
     assert!((applied.impulse[1] - plateau_engine::wasm::MAX_IMPULSE).abs() < 1e-4, "impulse was not clamped: {:?}", applied.impulse);
     assert_eq!(applied.said.as_deref(), Some("lamp on"));
     assert_eq!(world.lights.get(&(0, 1)).map(|l| l.intensity), Some(200.0));
     // Interact again turns the light off (mutable WASM state persisted!).
-    let icmds2 = wasm.interact(&ps).unwrap();
+    let icmds2 = wasm.interact(1.0, &ps, &[ps]).unwrap();
     let applied2 = world.apply(&icmds2);
     assert_eq!(applied2.said.as_deref(), Some("lamp off"));
     assert!(!world.lights.contains_key(&(0, 1)));

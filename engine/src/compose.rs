@@ -145,9 +145,9 @@ impl PlacementTransform {
         }
     }
 
-    /// Transforms a world `PlayerState` into this element's local coordinate space, scoping
-    /// `target` so the element only sees hits on its own instances.
-    pub fn world_to_local_player(self, p: &PlayerState, owner: u32, hit_owner: u32, hit_id: u32) -> PlayerState {
+    /// Transforms a world `PlayerState` into this element's local coordinate space, with
+    /// `target` what of its own instances they aim at (0 for none).
+    pub fn world_to_local_player(self, p: &PlayerState, target: u32) -> PlayerState {
         let inv = 1.0 / self.scale;
         let vel = self.world_to_local_dir(p.velocity);
         PlayerState {
@@ -158,9 +158,9 @@ impl PlacementTransform {
             size: (p.size * inv).clamp(SMALLEST, LARGEST),
             grounded: p.grounded,
             holding_use: p.holding_use,
-            target: if hit_owner == owner { hit_id } else { 0 },
+            target,
             aim: self.world_to_local_point(p.aim),
-            time: p.time,
+            spin: self.world_to_local_dir(p.spin),
         }
     }
 
@@ -866,7 +866,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                         let max_local = if pd > 0.0 && !has_local_add { cur.distance * inv_scale } else { f32::INFINITY };
                         let ans_local = match mesh_sdf.sample(local_p, max_local) {
                             Some(a) => a,
-                            None if has_local_add => Answer { distance: 1e4, material: cur.material },
+                            None if has_local_add => Answer::new(1e4, cur.material),
                             None => continue,
                         };
                         active_idx.push(idx);
@@ -879,7 +879,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                     for (&idx, ans_local) in active_idx.iter().zip(elem_out.iter()) {
                         let d_world = ans_local.distance * scale;
                         if d_world < out[idx].distance {
-                            out[idx] = Answer { distance: d_world, material: ans_local.material };
+                            out[idx] = Answer { distance: d_world, material: ans_local.material, ..out[idx] };
                         }
                     }
                 }
@@ -907,7 +907,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                         let inst = compiled.instantiate_with(seed, &entry.placed.params)?;
                         self.instances.insert(id, (seed, bits, inst));
                     }
-                    let local_size = (size / scale).clamp(SMALLEST, LARGEST);
+                    let local_size = (size / scale).clamp(SMALLEST, crate::FARTHEST);
                     let res = {
                         let (_, _, wasm) = self.instances.get_mut(&id).unwrap();
                         wasm.sample(&local_pts, local_size, &mut elem_out).and_then(|()| if opens { wasm.opens(&local_pts, local_size, &mut opened) } else { Ok(false) })
@@ -928,7 +928,10 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                             let o_world = o * scale;
                             let carved = if blend > 0.0 { -smooth_union(-cur.distance, o_world, blend) } else { max_f32(cur.distance, -o_world) };
                             let d_world = ans_e.distance * scale;
-                            out[idx] = if d_world < carved { Answer { distance: d_world, material: ans_e.material } } else { Answer { distance: carved, material: cur.material } };
+                            // Its water too: what it opens is cut out of the water about it, then its
+                            // own added.
+                            let water = min_f32(max_f32(cur.water, -o_world), water_of(ans_e, scale));
+                            out[idx] = if d_world < carved { Answer { distance: d_world, material: ans_e.material, water } } else { Answer { distance: carved, material: cur.material, water } };
                         }
                         continue;
                     }
@@ -937,7 +940,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                         let cur = out[idx];
                         let mat = if d_world < cur.distance { ans_e.material } else { cur.material };
                         let dist = if blend > 0.0 { smooth_union(cur.distance, d_world, blend) } else { min_f32(cur.distance, d_world) };
-                        out[idx] = Answer { distance: dist, material: mat };
+                        out[idx] = Answer { distance: dist, material: mat, water: min_f32(cur.water, water_of(ans_e, scale)) };
                     }
                 }
             }
@@ -964,12 +967,12 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         self.region.scene()
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Result<Vec<Command>> {
-        self.region.tick(dt, player)
+    fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
+        self.region.tick(dt, time, players)
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Result<Vec<Command>> {
-        self.region.interact(player)
+    fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<Command>> {
+        self.region.interact(time, who, players)
     }
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
@@ -1299,13 +1302,14 @@ impl ElementRuntime {
         self.live.iter().filter(|l| !l.held && !l.affordances.is_empty()).map(|l| l.placed.id).collect()
     }
 
-    /// The element `id`'s control worked with `inputs` by whoever `player` is (phase M): what it did,
-    /// its commands applied within its own layer (`propel` and `jolt` are the world's to do).
-    pub fn control(&mut self, id: u32, inputs: &crate::Inputs, player: &PlayerState, world: &mut SceneWorld) -> Result<Applied> {
+    /// The element `id`'s control worked with `inputs` by `worker` (phase M; their velocity and
+    /// spin its own) at the world's `time`: what it did, its commands applied within its own layer
+    /// (`propel` and `jolt` are the world's to do).
+    pub fn control(&mut self, id: u32, inputs: &crate::Inputs, time: f32, worker: &PlayerState, world: &mut SceneWorld) -> Result<Applied> {
         let l = self.live.iter_mut().find(|l| l.placed.id == id && !l.held).ok_or_else(|| wasmtime::format_err!("element {id} is not here to work"))?;
         let tf = l.placed.transform();
-        let local_ps = tf.world_to_local_player(player, id, id, 0);
-        let cmds = l.wasm.control(inputs, &local_ps)?;
+        let local_ps = tf.world_to_local_player(worker, 0);
+        let cmds = l.wasm.control(inputs, time, &local_ps)?;
         Ok(world.apply_for(id, &cmds, Some(tf)))
     }
 
@@ -1517,17 +1521,18 @@ impl ElementRuntime {
         }
     }
 
-    /// Runs `tick` on every placed element in its own local coordinate frame, applying transformed
-    /// commands strictly within each element's own `SceneWorld` layer.
-    pub fn tick_all(&mut self, dt: f32, player: &PlayerState, hit_owner: u32, hit_id: u32, world: &mut SceneWorld) -> Vec<Applied> {
+    /// Runs `tick` on every placed element in its own local coordinate frame, told of the players
+    /// nearest it, applying transformed commands strictly within each element's own `SceneWorld`
+    /// layer.
+    pub fn tick_all(&mut self, dt: f32, time: f32, players: &[crate::Seen], world: &mut SceneWorld) -> Vec<Applied> {
         let mut results = Vec::new();
         for l in &mut self.live {
             if l.held {
                 continue;
             }
             let tf = l.placed.transform();
-            let local_ps = tf.world_to_local_player(player, l.placed.id, hit_owner, hit_id);
-            match l.wasm.tick(dt, &local_ps) {
+            let near = crate::nearest(players, l.placed.pos, false, l.placed.id, |p, target| tf.world_to_local_player(p, target));
+            match l.wasm.tick(dt, time, &near) {
                 Ok(cmds) if !cmds.is_empty() => {
                     results.push(world.apply_for(l.placed.id, &cmds, Some(tf)));
                 }
@@ -1538,26 +1543,36 @@ impl ElementRuntime {
         results
     }
 
-    /// Routes a player interaction (`F` / right-click):
-    /// - If the crosshair targets a placed element (`hit_owner > 0`), calls `interact` on that element.
+    /// Routes `who`'s interaction (one of `players`; `F` / right-click):
+    /// - If their crosshair targets a placed element, calls `interact` on that element.
     /// - If it targets none, or the one it targets does nothing with it (a door fitted in an oak:
     ///   the crosshair on the oak's bark beside it), calls `interact` on placed elements within
-    ///   reasonable proximity of the player, in order.
-    pub fn interact(&mut self, player: &PlayerState, hit_owner: u32, hit_id: u32, world: &mut SceneWorld) -> Vec<Applied> {
+    ///   reasonable proximity of them, in order.
+    pub fn interact(&mut self, time: f32, players: &[crate::Seen], who: usize, world: &mut SceneWorld) -> Vec<Applied> {
         let mut results = Vec::new();
-        if hit_owner != 0
-            && let Some(l) = self.live.iter_mut().find(|l| l.placed.id == hit_owner && !l.held)
-        {
+        let Some(seen) = players.get(who).copied() else { return results };
+        let (player, hit_owner) = (seen.state, seen.hit.0);
+        let mut ask = |l: &mut LiveElement, results: &mut Vec<Applied>| {
             let tf = l.placed.transform();
-            let local_ps = tf.world_to_local_player(player, l.placed.id, hit_owner, hit_id);
-            match l.wasm.interact(&local_ps) {
+            let near = crate::nearest(players, l.placed.pos, false, l.placed.id, |p, target| tf.world_to_local_player(p, target));
+            let me = tf.world_to_local_player(&player, seen.target_in(l.placed.id));
+            match l.wasm.interact(time, &me, &near) {
                 Ok(cmds) if !cmds.is_empty() => {
                     results.push(world.apply_for(l.placed.id, &cmds, Some(tf)));
-                    return results;
+                    true
                 }
-                Ok(_) => {}
-                Err(e) => eprintln!("element {} ({}) interact error: {e}", l.placed.id, l.placed.module),
+                Ok(_) => false,
+                Err(e) => {
+                    eprintln!("element {} ({}) interact error: {e}", l.placed.id, l.placed.module);
+                    false
+                }
             }
+        };
+        if hit_owner != 0
+            && let Some(l) = self.live.iter_mut().find(|l| l.placed.id == hit_owner && !l.held)
+            && ask(l, &mut results)
+        {
+            return results;
         }
         for l in &mut self.live {
             if l.held || l.placed.id == hit_owner {
@@ -1568,15 +1583,7 @@ impl ElementRuntime {
             if d2 > reach * reach {
                 continue;
             }
-            let tf = l.placed.transform();
-            let local_ps = tf.world_to_local_player(player, l.placed.id, hit_owner, hit_id);
-            match l.wasm.interact(&local_ps) {
-                Ok(cmds) if !cmds.is_empty() => {
-                    results.push(world.apply_for(l.placed.id, &cmds, Some(tf)));
-                }
-                Ok(_) => {}
-                Err(e) => eprintln!("element {} ({}) interact error: {e}", l.placed.id, l.placed.module),
-            }
+            ask(l, &mut results);
         }
         results
     }
@@ -1648,6 +1655,11 @@ pub fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
         v[1] + qw * ty + (qz * tx - qx * tz),
         v[2] + qw * tz + (qx * ty - qy * tx),
     ]
+}
+
+/// An element's water in the world's metres: none near stays none.
+fn water_of(a: Answer, scale: f32) -> f32 {
+    if a.water < 0.5 * crate::DRY { a.water * scale } else { crate::DRY }
 }
 
 #[inline]

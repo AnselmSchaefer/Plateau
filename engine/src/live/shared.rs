@@ -370,7 +370,7 @@ impl<R: crate::Region> crate::Region for AmongBodies<R> {
                 for c in balls {
                     let d = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt() - r;
                     if d < ans.distance {
-                        *ans = crate::Answer { distance: d, material: crate::Material::Wood };
+                        *ans = crate::Answer { distance: d, material: crate::Material::Wood, ..*ans };
                     }
                 }
             }

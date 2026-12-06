@@ -72,23 +72,23 @@ impl Element for PostLantern {
         sc.build()
     }
 
-    fn tick(&mut self, _dt: f32, p: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, _dt: f32, now: &Now) -> Vec<Command> {
         let phase = (self.seed % 89) as f32 * 0.17;
-        let sway_z = 0.09 * sin(p.time * 1.7 + phase);
-        let sway_x = 0.05 * cos(p.time * 1.2 + phase * 1.3);
+        let sway_z = 0.09 * sin(now.time * 1.7 + phase);
+        let sway_x = 0.05 * cos(now.time * 1.2 + phase * 1.3);
         let rot = Quat::from_euler(0.0, sway_x, sway_z);
         let bulb = PIVOT + rot.rotate(point(0.0, -0.27, 0.0));
         let mut cmds = vec![Command::SetTransform(instance(1, 1, PIVOT, rot, point(1.0, 1.0, 1.0), false))];
         if relations().iter().any(|r| r.is("powers") && !r.outgoing) {
             cmds.push(Command::SetLight(light(1, bulb, [1.0, 0.94, 0.82], POWERED, 12.0)));
         } else if self.lit {
-            let flicker = 85.0 + 7.0 * sin(p.time * 9.3 + phase) + 4.0 * cos(p.time * 15.1);
+            let flicker = 85.0 + 7.0 * sin(now.time * 9.3 + phase) + 4.0 * cos(now.time * 15.1);
             cmds.push(Command::SetLight(light(1, bulb, [1.0, 0.78, 0.42], flicker, 9.0)));
         }
         cmds
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
         let near = (p.feet - point(0.0, 0.0, 0.0)).length() < 4.0;
         if p.target == 1 || near {
             self.lit = !self.lit;

@@ -92,12 +92,13 @@ pub trait Region {
     fn scene(&mut self) -> Result<Scene> {
         Ok(Scene::default())
     }
-    /// Sandboxed runtime update called each frame/step, returning clamped commands.
-    fn tick(&mut self, _dt: f32, _player: &PlayerState) -> Result<Vec<Command>> {
+    /// Its scripts run for `dt` on the world's clock (`time`, seconds), told of the `players`
+    /// nearest it, nearest first (at most `MOST_NEAR`), in its own frame: clamped commands.
+    fn tick(&mut self, _dt: f32, _time: f32, _players: &[PlayerState]) -> Result<Vec<Command>> {
         Ok(Vec::new())
     }
-    /// Sandboxed runtime interaction called when the player presses interact (`F` / right-click).
-    fn interact(&mut self, _player: &PlayerState) -> Result<Vec<Command>> {
+    /// `who` used it (`F` / right-click), `players` as `tick` is told them.
+    fn interact(&mut self, _time: f32, _who: &PlayerState, _players: &[PlayerState]) -> Result<Vec<Command>> {
         Ok(Vec::new())
     }
     /// Local SDF bounding box & smooth blend width when this module is a standalone carvable
@@ -113,8 +114,9 @@ pub trait Region {
     fn affordances(&mut self) -> Result<Affordances> {
         Ok(Affordances::default())
     }
-    /// One of its controls worked: what it does about it.
-    fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Result<Vec<Command>> {
+    /// One of its controls worked by `worker` (their `velocity` and `spin` what it does) at the
+    /// world's `time`: what it does about it.
+    fn control(&mut self, _inputs: &Inputs, _time: f32, _worker: &PlayerState) -> Result<Vec<Command>> {
         Ok(Vec::new())
     }
     /// What it is made of that moves it (`Parts`): asked once.
@@ -142,12 +144,12 @@ impl<R: Region + ?Sized> Region for &mut R {
         (**self).scene()
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Result<Vec<Command>> {
-        (**self).tick(dt, player)
+    fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
+        (**self).tick(dt, time, players)
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Result<Vec<Command>> {
-        (**self).interact(player)
+    fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<Command>> {
+        (**self).interact(time, who, players)
     }
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
@@ -162,8 +164,8 @@ impl<R: Region + ?Sized> Region for &mut R {
         (**self).affordances()
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
-        (**self).control(inputs, player)
+    fn control(&mut self, inputs: &Inputs, time: f32, worker: &PlayerState) -> Result<Vec<Command>> {
+        (**self).control(inputs, time, worker)
     }
 
     fn parts(&mut self) -> Result<Parts> {
@@ -188,12 +190,12 @@ impl<R: Region + ?Sized> Region for Box<R> {
         (**self).scene()
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Result<Vec<Command>> {
-        (**self).tick(dt, player)
+    fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
+        (**self).tick(dt, time, players)
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Result<Vec<Command>> {
-        (**self).interact(player)
+    fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<Command>> {
+        (**self).interact(time, who, players)
     }
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
@@ -208,8 +210,8 @@ impl<R: Region + ?Sized> Region for Box<R> {
         (**self).affordances()
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Result<Vec<Command>> {
-        (**self).control(inputs, player)
+    fn control(&mut self, inputs: &Inputs, time: f32, worker: &PlayerState) -> Result<Vec<Command>> {
+        (**self).control(inputs, time, worker)
     }
 
     fn parts(&mut self) -> Result<Parts> {
@@ -235,6 +237,9 @@ pub const START: [f64; 2] = [32.0, 60.0];
 /// the tiny's height halved, a person's doubled.
 pub const SMALLEST: f32 = 0.0085;
 pub const LARGEST: f32 = 3.4;
+/// The largest viewer an area is asked for (`0.12.0`): not a player but the coarsest ring of
+/// chunks far off, twenty of its voxels of 8 m tall (`chunk::level_size(rings::COARSEST)`).
+pub const FARTHEST: f32 = 160.0;
 
 /// The engine's materials, in the world's order: a material's number is its place here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -285,11 +290,30 @@ impl Material {
     }
 }
 
-/// What is at a point: how far to the nearest surface (negative inside) and its material.
+/// What is at a point: how far to the nearest surface (negative inside) and its material, and how
+/// far the water's own shape is (`0.12.0`): inside a brook, or in its bed, how far its top is.
+/// `distance` is what things meet; what is drawn is the nearer of the two (`drawn`), so a brook's
+/// top is drawn at its level however coarse the voxels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Answer {
     pub distance: f32,
     pub material: Material,
+    pub water: f32,
+}
+
+/// How far water is where none is near (`Answer::water`), as `plateau_sdk::DRY`.
+pub const DRY: f32 = 1.0e9;
+
+impl Answer {
+    /// What is at a point, with no water near.
+    pub const fn new(distance: f32, material: Material) -> Answer {
+        Answer { distance, material, water: DRY }
+    }
+
+    /// How far the surface drawn is: the nearer of what is met and the water's top.
+    pub fn drawn(&self) -> f32 {
+        if self.water < self.distance { self.water } else { self.distance }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -446,7 +470,9 @@ impl Scatter {
     }
 }
 
-/// What the runtime WASM plugin senses about the player on each tick or interaction.
+/// What a script senses of one player (`plateau:region`'s `player-state`): where they stand and
+/// look, how they move; to a control, how what they work moves and turns (`spin`, radians a second
+/// about its own axes).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayerState {
     pub feet: [f32; 3],
@@ -458,7 +484,38 @@ pub struct PlayerState {
     pub holding_use: bool,
     pub target: u32,
     pub aim: [f32; 3],
-    pub time: f32,
+    pub spin: [f32; 3],
+}
+
+/// The most players a script is told of (`Region::tick`): those nearest it.
+pub const MOST_NEAR: usize = 8;
+
+/// A player as the world tells its scripts of them (R2): their state in the world's frame, and
+/// what they aim at (`(owner, id)` of an instance; `(0, 0)` for nothing).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub state: PlayerState,
+    pub hit: (u32, u32),
+}
+
+impl Seen {
+    /// The instance of `owner`'s they aim at, as `owner`'s script is told (`target`), or 0.
+    pub fn target_in(&self, owner: u32) -> u32 {
+        if self.hit.0 == owner { self.hit.1 } else { 0 }
+    }
+}
+
+/// The players nearest `at`, nearest first, at most `MOST_NEAR` (across the ground only if
+/// `flat`: a tile is near whoever is over it), each made the script's own by `local` (given what
+/// they aim at of `owner`'s). Those as near keep the order they are given in.
+pub fn nearest(players: &[Seen], at: [f32; 3], flat: bool, owner: u32, local: impl Fn(&PlayerState, u32) -> PlayerState) -> Vec<PlayerState> {
+    let far = |p: &Seen| {
+        let d = [p.state.feet[0] - at[0], if flat { 0.0 } else { p.state.feet[1] - at[1] }, p.state.feet[2] - at[2]];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+    };
+    let mut order: Vec<usize> = (0..players.len()).collect();
+    order.sort_by(|&a, &b| far(&players[a]).total_cmp(&far(&players[b])));
+    order.into_iter().take(MOST_NEAR).map(|k| local(&players[k].state, players[k].target_in(owner))).collect()
 }
 
 /// Local SDF bounding box and optional smooth blend width for a standalone composable element.

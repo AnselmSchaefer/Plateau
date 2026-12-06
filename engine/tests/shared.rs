@@ -410,3 +410,56 @@ fn in_the_wilderness_each_may_go_and_place_but_change_no_land_and_nothing_of_ano
     laws_hold(&mut world);
     std::fs::remove_file(&wild.path).ok();
 }
+
+/// What `body`'s window tells the scripts of its player: where they stand, facing as they face.
+fn seen(body: &Body) -> plateau_engine::PlayerState {
+    let feet = body.feet.map(|c| c as f32);
+    let [fx, fz] = body.forward();
+    plateau_engine::PlayerState { feet, eye: body.eye().map(|c| c as f32), look: [fx, 0.0, fz], size: body.size, grounded: true, aim: feet, ..Default::default() }
+}
+
+/// `who` presses `F` where they stand, aiming at nothing; the world's clock then runs a second (the
+/// door swings). What was said.
+fn press(world: &mut World, who: &str, body: &mut Body) -> String {
+    let ps = seen(body);
+    let said: Vec<String> = world.interact(Actor { id: who, body: &mut *body }, &ps, 0, 0).into_iter().filter_map(|a| a.said).collect();
+    for _ in 0..60 {
+        world.tick(1.0 / 60.0, Actor { id: who, body: &mut *body }, &ps, 0, 0);
+    }
+    said.join(" ")
+}
+
+/// R2 (`plateau:region@0.12.0`): a script is told of every player near it, and of who pressed.
+#[test]
+fn a_door_opens_for_whichever_of_two_players_walks_up() {
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 53.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 53.0], PERSON).unwrap();
+    done(&mut world, ANN, &mut ann, Action::Join);
+    done(&mut world, BEA, &mut bea, Action::Join);
+    // A round door standing on the lawn, its outside to the south.
+    let door = placed(&mut world, ANN, &mut ann, "elements/modules/hobbit-door.wasm", [38.0, 0.0, 50.0], 0.0);
+    assert!(world.find(door).is_some());
+    let at = |world: &mut World, x: f64, z: f64| Body::standing(&mut world.combined(), [x, 1.0, z], PERSON).unwrap();
+
+    // Bea walks up and opens it.
+    bea = at(&mut world, 38.0, 51.4);
+    done(&mut world, BEA, &mut bea, Action::Join);
+    let said = press(&mut world, BEA, &mut bea);
+    assert!(said.contains("swings open"), "{said}");
+    // She stands in the doorway: ann, come up behind her, may not shut it on her.
+    bea = at(&mut world, 38.0, 50.0);
+    done(&mut world, BEA, &mut bea, Action::Join);
+    ann = at(&mut world, 38.4, 51.6);
+    done(&mut world, ANN, &mut ann, Action::Join);
+    let said = press(&mut world, ANN, &mut ann);
+    assert!(said.contains("Someone is standing in the doorway"), "{said}");
+    // She goes through; ann shuts it, and opens it again.
+    bea = at(&mut world, 38.0, 48.4);
+    done(&mut world, BEA, &mut bea, Action::Join);
+    let said = press(&mut world, ANN, &mut ann);
+    assert!(said.contains("swings shut"), "{said}");
+    let said = press(&mut world, ANN, &mut ann);
+    assert!(said.contains("swings open"), "{said}");
+    laws_hold(&mut world);
+}

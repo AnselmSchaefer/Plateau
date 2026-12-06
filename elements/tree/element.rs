@@ -96,12 +96,12 @@ impl Element for OakTree {
         sc.build()
     }
 
-    fn tick(&mut self, dt: f32, p: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, dt: f32, now: &Now) -> Vec<Command> {
         let phase = (self.seed % 97) as f32 * 0.13;
-        let wind = 0.014 * sin(p.time * 1.1 + phase);
+        let wind = 0.014 * sin(now.time * 1.1 + phase);
         let kick = if self.rustle > 0.001 {
             self.rustle = max(self.rustle - dt * 1.4, 0.0);
-            self.rustle * 0.09 * sin(p.time * 14.0)
+            self.rustle * 0.09 * sin(now.time * 14.0)
         } else {
             0.0
         };
@@ -109,7 +109,7 @@ impl Element for OakTree {
         vec![Command::SetTransform(instance(2, 1, point(0.0, 0.0, 0.0), rot, point(1.0, 1.0, 1.0), false))]
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
         if p.target == 1 || p.target == 2 {
             self.rustle = 1.0;
             return vec![Command::Say("The oak leaves rustle overhead.".into())];

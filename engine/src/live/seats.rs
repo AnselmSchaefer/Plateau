@@ -215,8 +215,22 @@ impl World {
             holding_use: false,
             target: 0,
             aim: feet,
-            time: self.clock as f32 / super::TICK_HZ,
+            spin: [0.0; 3],
         }
+    }
+
+    /// Every player as the scripts are told of them (R2): `actor` first, as `ps` (their window's)
+    /// says, aiming at `hit`; then the others in the world, as their bodies stand, aiming at
+    /// nothing.
+    pub(super) fn seen(&self, actor: &str, ps: &PlayerState, hit: (u32, u32)) -> Vec<crate::Seen> {
+        let mut out = vec![crate::Seen { state: *ps, hit }];
+        out.extend(self.players.iter().filter(|(p, _)| p.as_str() != actor).map(|(_, b)| crate::Seen { state: self.player_state_of(b), hit: (0, 0) }));
+        out
+    }
+
+    /// The world's clock, in seconds, as a script is told it.
+    pub(super) fn time(&self) -> f32 {
+        self.clock as f32 / super::TICK_HZ
     }
 
     /// `Sit { id, seat }`: the actor takes seat `seat` of `id`, if they fit it, reach it, it is free,
@@ -412,14 +426,15 @@ impl World {
         self.held_inputs.insert(actor.id.to_string(), held.clone());
         let mut ps = self.player_state_of(actor.body);
         // Riding a body of parts, or walking with it at its handle, they move as it moves (and the
-        // element is told how fast it goes).
+        // element is told how fast it goes and turns).
         if (self.seat_of(actor.id).is_some_and(|(e, _)| e == id) || c.seat.is_none())
             && let Some(v) = self.vehicle(id)
         {
             ps.velocity = v.v;
+            ps.spin = v.w;
         }
         self.show_relations();
-        let applied = match self.runtime.control(id, &held, &ps, &mut self.scene) {
+        let applied = match self.runtime.control(id, &held, self.time(), &ps, &mut self.scene) {
             Ok(a) => a,
             Err(e) => return Outcome::Denied(format!("{what} failed: {e:#}")),
         };

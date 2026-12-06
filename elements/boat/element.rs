@@ -176,10 +176,10 @@ impl Element for WoodenBoat {
         }
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<Command> {
         let (row, steer) = (inputs.axis(0), inputs.axis(1));
-        let dt = clamp(player.time - self.worked, 0.0, 0.1);
-        self.worked = player.time;
+        let dt = clamp(time - self.worked, 0.0, 0.1);
+        self.worked = time;
         let pull = max(abs(row), 0.5 * abs(steer));
         self.stroke += TAU * STROKES * pull * dt;
         // Each oar sweeps fore and aft about its oarlock and dips as it pulls; steering, one pulls

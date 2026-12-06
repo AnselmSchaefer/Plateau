@@ -46,7 +46,7 @@ impl Area for Brook {
         let coat = self.land.as_ref().map_or(Material::Grass, |l| l.cover(p.x, p.z));
         let ground = Answer::new((p.y - surface) * self.keep, strata(surface - p.y, &[(coat, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]));
         let (open, water, sand) = self.channel.at(p);
-        ground.smooth_cut(open, land::CHANNEL_BLEND).or(Answer::new(sand, Material::Sand)).or(Answer::new(water, Material::Water))
+        ground.smooth_cut(open, land::CHANNEL_BLEND).or(Answer::new(sand, Material::Sand)).with_water(water)
     }
 }
 

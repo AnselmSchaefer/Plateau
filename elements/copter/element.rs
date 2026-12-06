@@ -12,8 +12,10 @@
 //! than the other turns it, as a real one's counter-turning rotors do; the pairs being diagonal, it
 //! neither rolls nor pitches for it. It keeps itself level as a flight controller does, and nothing
 //! in the engine does it for it: which way is up it reads from its rider (their eye over their feet,
-//! in its own frame), and it works the rotors on the low side harder, as far as it tilts and as
-//! fast. Its rotor blades are shown (ids 1 to 4), spun as they are worked.
+//! in its own frame), how fast it turns from what it is told of itself (`spin`, `0.12.0`), and it
+//! works the rotors on the low side harder, as far as it tilts and as fast; let go of the turn, it
+//! works the other pair against how fast it still turns, and stops. Its rotor blades are shown (ids
+//! 1 to 4), spun as they are worked.
 //!
 //! Played by hand (the vehicles tour, 2026-12-04): `lift` had been the throttle itself, so W climbed
 //! flat out and letting go dropped it; `turn` worked its left and right rotors unevenly, which only
@@ -27,15 +29,8 @@ struct Copter {
     seed: u64,
     spin: f32,
     worked: f32,
-    /// How it leaned when last worked (the world's up across and along it), to tell how fast.
-    leaned: (f32, f32),
     /// Where its collective lever is (0 to 1): how hard its rotors are all worked.
     collective: f32,
-    /// How long it has been turned (seconds, left above nought) and not yet stopped turning.
-    yawed: f32,
-    /// How fast it was leaning when last told (across and along a second): worked twice in one
-    /// tick of the world's clock (by a key and by the clock), the second time has no time to tell.
-    rate: (f32, f32),
 }
 
 /// Where its rotors are (across and along from its middle, and up), and how wide.
@@ -51,9 +46,8 @@ const LEVER: f32 = 0.5;
 /// How much of its rotors' power its lever works at the top: the rest is kept to steer and level
 /// it, so a turn or a lean is as strong with the lever up as down.
 const HEADROOM: f32 = 0.8;
-/// For how much of as long as it was turned it turns back, let go of the turn.
-const COUNTER: f32 = 0.55;
-const COUNTER_LOW: f32 = 0.35;
+/// How hard it works against its own turn, let go of the turn: for each radian a second.
+const HOLD: f32 = 1.5;
 /// How hard it levels itself: for how far it leans, and how fast.
 const LEVEL: f32 = 2.5;
 const LEVEL_RATE: f32 = 0.6;
@@ -90,7 +84,7 @@ impl Copter {
 
 impl Element for Copter {
     fn new(seed: u64) -> Self {
-        Copter { seed, spin: 0.0, worked: 0.0, leaned: (0.0, 0.0), collective: 0.0, yawed: 0.0, rate: (0.0, 0.0) }
+        Copter { seed, spin: 0.0, worked: 0.0, collective: 0.0 }
     }
 
     fn name(&self) -> &str {
@@ -149,28 +143,14 @@ impl Element for Copter {
         }
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<Command> {
         let (lift, asked, pitch) = (inputs.axis(0), inputs.axis(1), inputs.axis(2));
-        let dt = clamp(player.time - self.worked, 0.0, 0.1);
-        self.worked = player.time;
-        // It cannot feel itself turn (it is told which way is up, not how fast it turns), and in air
-        // little stops a turn but its leaning rotors meeting the air as they go round: let go of
-        // the turn, it turns the other way for a share of as long as it was turned (`COUNTER`, as a
-        // pilot learns it), so it stops about where it was turned to.
-        let turn = if asked != 0.0 {
-            // The harder its rotors work, the more their leaning meets the air as it turns, and
-            // the less it takes to stop it.
-            self.yawed += (COUNTER + COUNTER_LOW * (1.0 - self.collective)) * asked * dt;
-            asked
-        } else if self.collective > 0.0 && abs(self.yawed) > 1e-4 {
-            let back = if self.yawed > 0.0 { -1.0 } else { 1.0 };
-            let step = min(abs(self.yawed), dt);
-            self.yawed -= -back * step;
-            if step < dt { back * step / dt.max(1e-6) } else { back }
-        } else {
-            self.yawed = 0.0;
-            0.0
-        };
+        let dt = clamp(time - self.worked, 0.0, 0.1);
+        self.worked = time;
+        // In air little stops a turn but its leaning rotors meeting the air as they go round: let go
+        // of the turn, it works against how fast it still turns (about its own up, left above
+        // nought), and stops about where it was turned to.
+        let turn = if asked != 0.0 { asked } else if self.collective > 0.0 { clamp(-HOLD * player.spin.y, -1.0, 1.0) } else { 0.0 };
         self.collective = clamp(self.collective + LEVER * lift * dt, 0.0, 1.0);
         self.spin += 40.0 * self.collective * dt;
         // Which way is up, in its own frame: its rider's eye over their feet. Leaning nose down,
@@ -178,11 +158,9 @@ impl Element for Copter {
         let up = player.eye - player.feet;
         let n = (up.x * up.x + up.y * up.y + up.z * up.z).sqrt().max(1e-6);
         let (across, along) = (up.x / n, up.z / n);
-        if dt > 0.0 {
-            self.rate = ((across - self.leaned.0) / dt, (along - self.leaned.1) / dt);
-            self.leaned = (across, along);
-        }
-        let (rate_across, rate_along) = self.rate;
+        // How fast the world's up leans in its frame, as it turns (`up × spin`).
+        let w = player.spin;
+        let (rate_across, rate_along) = ((up.y * w.z - up.z * w.y) / n, (up.x * w.y - up.y * w.x) / n);
         // Its low side's rotors worked harder: its front ones when nose down, its right ones when
         // right side down.
         let front_more = LEVEL * along + LEVEL_RATE * rate_along;

@@ -943,8 +943,9 @@ impl World {
     }
 
     /// The areas' and elements' scripts run for `dt` on the world's clock (`TICK_HZ`, at most
-    /// `TICKS_PER_FRAME`), with `ps` as the player stands (its time the world's); what they ask
-    /// of solids is shown or moved (`Action::Move`, as `actor`). What else they did, for the window.
+    /// `TICKS_PER_FRAME`), told of every player near them (R2): the actor as `ps` (their window's)
+    /// says, aiming at `(hit_owner, hit_id)`, the others as their bodies stand; what they ask of
+    /// solids is shown or moved (`Action::Move`, as `actor`). What else they did, for the window.
     pub fn tick(&mut self, dt: f32, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
         let _span = tracing::info_span!("tick").entered();
         // The actor, if in the world (joined by an action, which the log keeps), with what it did to
@@ -957,7 +958,7 @@ impl World {
         let mut effects = Vec::new();
         let mut asked: BTreeMap<(u32, u32), Instance> = BTreeMap::new();
         let mut solidify: BTreeSet<(u32, u32)> = BTreeSet::new();
-        let mut ps = *ps;
+        let players = self.seen(actor.id, ps, (hit_owner, hit_id));
         let mut ran = 0u32;
         let mut ties = Vec::new();
         let shown_before = self.changes.layers.len();
@@ -970,9 +971,9 @@ impl World {
             self.clock_owed -= tick;
             self.clock += 1;
             ran += 1;
-            ps.time = self.clock as f32 / TICK_HZ;
-            let mut ticked = self.region.region.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene);
-            ticked.extend(self.runtime.tick_all(tick, &ps, hit_owner, hit_id, &mut self.scene));
+            let time = self.clock as f32 / TICK_HZ;
+            let mut ticked = self.region.region.tick_all(tick, time, &players, &mut self.scene);
+            ticked.extend(self.runtime.tick_all(tick, time, &players, &mut self.scene));
             for mut a in ticked {
                 ties.append(&mut a.ties);
                 for (k, inst) in a.asked.drain(..) {
@@ -1035,16 +1036,17 @@ impl World {
     /// `F` pressed on `(hit_owner, hit_id)`: the scripts' own answer; what they ask of solids is
     /// shown or moved, as `tick`'s is.
     pub fn interact(&mut self, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
-        let mut ps = *ps;
-        ps.time = self.clock as f32 / TICK_HZ;
+        let time = self.clock as f32 / TICK_HZ;
+        // Every player near is told of, the one who pressed first (R2).
+        let players = self.seen(actor.id, ps, (hit_owner, hit_id));
         let mut effects = Vec::new();
         self.show_relations();
         if crate::scene::is_area_owner(hit_owner)
-            && let Some(eff) = self.region.region.interact_tile(&ps, hit_owner, hit_id, &mut self.scene)
+            && let Some(eff) = self.region.region.interact_tile(time, &players, 0, &mut self.scene)
         {
             effects.push(eff);
         }
-        effects.extend(self.runtime.interact(&ps, hit_owner, hit_id, &mut self.scene));
+        effects.extend(self.runtime.interact(time, &players, 0, &mut self.scene));
         let mut asked = BTreeMap::new();
         let mut solidify = BTreeSet::new();
         let mut ties = Vec::new();

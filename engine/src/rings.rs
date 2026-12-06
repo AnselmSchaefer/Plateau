@@ -38,8 +38,8 @@ use crate::{Region, Result, WIDTH};
 
 /// The coarsest level: voxels of 8 m, chunks of 256 m, a block of 1,536 m about the viewer. Each
 /// level coarser than half a metre adds at most 126 chunks (over three joined tiles, the four
-/// together 54; over a 7 × 7 world, about 300). An area is asked at most as `LARGEST` sees
-/// (`chunk::level_size`), so a coarse chunk samples what a large viewer sees, at its voxels.
+/// together 54; over a 7 × 7 world, about 300). An area is asked as the viewer each level is for
+/// (`chunk::level_size`, up to `FARTHEST`), so it draws its thin things a voxel thick for it.
 pub const COARSEST: i32 = 3;
 /// The finest: voxels of a quarter of a millimetre, for the smallest viewer.
 pub const FINEST: i32 = -12;

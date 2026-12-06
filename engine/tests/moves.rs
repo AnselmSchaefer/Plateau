@@ -54,15 +54,15 @@ fn done(o: Outcome) -> plateau_engine::live::Summary {
     }
 }
 
-fn player(body: &Body, target: u32, time: f32) -> PlayerState {
+fn player(body: &Body, target: u32) -> PlayerState {
     let feet = body.feet.map(|c| c as f32);
     let eye = body.eye().map(|c| c as f32);
-    PlayerState { feet, eye, look: [0.0, -0.3, -1.0], velocity: body.velocity, size: body.size, grounded: body.on.is_some(), holding_use: false, target, aim: feet, time }
+    PlayerState { feet, eye, look: [0.0, -0.3, -1.0], velocity: body.velocity, size: body.size, grounded: body.on.is_some(), holding_use: false, target, aim: feet, spin: [0.0; 3] }
 }
 
 /// A frame as the window runs it: the scripts on the world's clock, then the body stepped.
 fn frame(world: &mut World, body: &mut Body) {
-    let ps = player(body, 0, 0.0);
+    let ps = player(body, 0);
     world.tick(1.0 / HZ, Actor { id: "local", body: &mut *body }, &ps, 0, 0);
     body.step(&mut world.combined(), Intent::default(), 1.0 / HZ).unwrap();
 }
@@ -89,7 +89,7 @@ fn aboard(world: &mut World) -> Body {
 /// `F` on the raft.
 fn push_off(world: &mut World, body: &mut Body) {
     assert!(act(world, body, Action::Interact { at: body.feet.map(|c| c as f32) }).is_done());
-    let ps = player(body, 100, 0.0);
+    let ps = player(body, 100);
     let said: Vec<String> = world.interact(Actor { id: "local", body: &mut *body }, &ps, 0, 100).into_iter().filter_map(|a| a.said).collect();
     assert!(said.iter().any(|s| s.contains("raft")), "the raft was pushed off: {said:?}");
 }

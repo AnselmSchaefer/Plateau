@@ -81,7 +81,7 @@ impl Element for River {
 
     fn sample(&self, p: Point, _view: &View) -> Answer {
         let (_, water, sand) = self.channel.exact(p);
-        Answer::new(water, Material::Water).or(Answer::new(sand, Material::Sand))
+        Answer::new(sand, Material::Sand).with_water(water)
     }
 
     fn scatter(&self) -> Vec<Scatter> {

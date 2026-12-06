@@ -356,12 +356,12 @@ fn a_tiny_is_kept_out_by_the_shut_door_opens_it_walks_in_and_shuts_it_behind() {
     let mut press = |b: &Body, look: [f32; 3], runtime: &mut ElementRuntime, world: &mut SceneWorld| -> Option<String> {
         let eye = b.eye().map(|c| c as f32);
         let (owner, id) = world.raycast_dynamic_owned(eye, look, TINY * 12.0).map_or((0, 0), |(o, id, _)| (o, id));
-        let mut ps = PlayerState { feet: b.feet.map(|c| c as f32), eye, look, size: TINY, grounded: true, target: id, aim: cavity.center, time, ..PlayerState::default() };
-        let said = runtime.interact(&ps, owner, id, world).into_iter().find_map(|a| a.said);
+        let ps = PlayerState { feet: b.feet.map(|c| c as f32), eye, look, size: TINY, grounded: true, target: id, aim: cavity.center, ..PlayerState::default() };
+        let players = [plateau_engine::Seen { state: ps, hit: (owner, id) }];
+        let said = runtime.interact(time, &players, 0, world).into_iter().find_map(|a| a.said);
         for _ in 0..60 {
             time += 1.0 / 30.0;
-            ps.time = time;
-            runtime.tick_all(1.0 / 30.0, &ps, owner, id, world);
+            runtime.tick_all(1.0 / 30.0, time, &players, world);
         }
         said
     };

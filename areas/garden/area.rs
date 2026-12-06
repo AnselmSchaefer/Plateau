@@ -58,8 +58,7 @@ impl Area for Garden {
     fn sample(&self, p: Point, view: &View) -> Answer {
         let solid = self.ground(p, view).or(self.wall(p, view));
         let solid = self.cave(solid, p, view);
-        let water = Answer::new(self.water(p), Material::Water).cut(solid.distance);
-        solid.or(self.bench(p, view)).or(water).or(self.pads(p, view))
+        solid.or(self.bench(p, view)).or(self.pads(p, view)).with_water(self.water(p))
     }
 
     /// What the lawn scatters (WORLD_PLAN.md, phase Q): to the tiny, tufts of blades a forest about
@@ -272,6 +271,13 @@ impl Garden {
         let bound = cuboid(q - point(0.0, 4.0, -0.4), point(6.2, 4.4, 2.6));
         if bound > 0.5 {
             return Answer::new(bound, Material::Wood);
+        }
+        // Far off, in voxels of 2 m and more, its legs and seat would fall between the corners and
+        // what was left float: a block as it is seen from there, its seat and its back.
+        if view.voxel() >= 2.0 {
+            let seat = cuboid(q - point(0.0, 0.5 * (SEAT - 0.4), -0.1), point(5.4, 0.5 * (SEAT + 0.4), 1.9));
+            let back = cuboid(q - point(0.0, 3.8, -1.6), point(5.6, 4.2, 0.4));
+            return Answer::new(union(seat, back), Material::Wood);
         }
         // Four planks along x, 4 cm apart, 90 cm thick: sturdy even at coarse distance levels.
         // The gaps between them, and their rounded edges, are detail: closed for whoever is too

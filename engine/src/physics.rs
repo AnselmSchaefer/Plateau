@@ -422,7 +422,7 @@ impl BrushTarget<'_> {
             BrushTarget::Element { sdf, edits, .. } => {
                 out.clear();
                 for &p in pts {
-                    let mut ans = sdf.sample(p, f32::INFINITY).unwrap_or(Answer { distance: 1e4, material: Material::Stone });
+                    let mut ans = sdf.sample(p, f32::INFINITY).unwrap_or(Answer::new(1e4, Material::Stone));
                     for e in edits.iter() {
                         ans = e.apply(p, ans);
                     }
@@ -469,7 +469,7 @@ fn sample_with_unpromoted(p: [f32; 3], mut sdf: Answer, near: &[NearSolid]) -> A
         if let Some(ans) = n.answer(p) {
             let d = ans.distance;
             if d < sdf.distance || (!sdf.material.is_solid() && d <= 0.0) {
-                sdf = Answer { distance: d, material: ans.material };
+                sdf = Answer { distance: d, material: ans.material, ..sdf };
             }
         }
     }

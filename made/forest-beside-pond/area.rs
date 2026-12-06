@@ -127,7 +127,9 @@ impl Tree {
     /// The trunk, roots and limbs, without bark.
     fn wood(&self, l: Point, view: &View) -> f32 {
         let u = clamp((l.y - (self.top - 2.5)) / 1.4, 0.0, 1.0);
-        let rr = self.face(l.y) + 0.3 * u * u;
+        // Far off, as thick as a voxel, so it is drawn and its crown stands on it (no wider than
+        // its crown).
+        let rr = min(view.drawn_at_least(self.face(l.y) + 0.3 * u * u), max(self.crown - 0.5, self.r));
         let (lo, hi) = (-0.7, self.top - 1.0);
         let col = max(l.flat_length() - rr, abs(l.y - (lo + hi) * 0.5) - (hi - lo) * 0.5) * 0.95;
         let seen = view.sees(0.4);
@@ -221,27 +223,25 @@ impl Area for Forest {
         }
         solid = deepen(solid.or(self.rocks(p, view)).or(self.shrubs(p, view)).or(self.log(p, view)));
         let water = max(p.y - LEVEL, point(p.x - POOL.x, 0.0, p.z - POOL.z).flat_length() - POOL_REACH);
-        let water = Answer::new(water, Material::Water).cut(solid.distance);
-        solid.or(water)
+        solid.with_water(water)
     }
 
     fn scene(&self) -> Scene {
         self.build_scene()
     }
 
-    fn tick(&mut self, _dt: f32, player: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, _dt: f32, now: &Now) -> Vec<Command> {
         let mut out = Vec::new();
         for k in 0..FLIES {
-            let at = self.fly(k, player.time);
-            let glow = 0.5 + 0.5 * sin(player.time * 1.7 + k as f32 * 2.1);
+            let at = self.fly(k, now.time);
+            let glow = 0.5 + 0.5 * sin(now.time * 1.7 + k as f32 * 2.1);
             out.push(Command::SetTransform(instance(1 + k, FLY_MESH, at, Quat::IDENTITY, point(1.0, 1.0, 1.0), false)));
             out.push(Command::SetLight(light(1200 + k, at, [0.8, 1.0, 0.35], 15.0 + 90.0 * glow, 3.0)));
         }
-        // The doors open for the tiny, and for nobody else.
+        // The doors open for the tiny, and for nobody else: for any tiny at one.
         for i in 0..self.trees.len() {
             let t = &self.trees[i];
-            let d = (player.feet - t.world(point(0.0, 0.0, t.face(0.0)))).length();
-            let want = player.size < 0.1 && d < 0.3;
+            let want = now.players.iter().any(|p| p.size < 0.1 && (p.feet - t.world(point(0.0, 0.0, t.face(0.0)))).length() < 0.3);
             if want != self.open[i] {
                 self.open[i] = want;
                 out.push(Command::SetTransform(self.door(i, want)));
@@ -250,7 +250,7 @@ impl Area for Forest {
         out
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, player: &PlayerState, _now: &Now) -> Vec<Command> {
         let mut best = 1000.0;
         let mut which = 0;
         for i in 0..self.trees.len() {
@@ -1219,5 +1219,5 @@ fn deepen(a: Answer) -> Answer {
         Material::Leaf => strata(depth, &[(Material::Leaf, 0.08), (Material::Wood, 0.0)]),
         m => m,
     };
-    Answer::new(a.distance, material)
+    Answer { material, ..a }
 }

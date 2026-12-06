@@ -71,13 +71,15 @@ impl Element for Lake {
     }
 
     fn sample(&self, p: Point, _view: &View) -> Answer {
-        let water = Answer::new(max(self.basin(p), p.y), Material::Water);
         let o = self.opened(p);
         // Its edges rounded: a sharp edge's distance, the larger of its faces', reads short beside
         // it and stops rays where nothing is.
         let top = max(p.y - SAND_HIGH, self.outside_rim(p) - SAND_WIDE);
         let sand = smooth_max(smooth_max(-(o + SAND_PROUD), o - SAND_DEEP, SAND_ROUND), top, SAND_ROUND);
-        water.or(Answer::new(sand, Material::Sand))
+        // Its water as its own shape (`Answer::with_water`): below its level within its rim, and on
+        // down into its bed as far as its sand goes (what is under that is the ground's).
+        let water = max(max(self.outside_rim(p), p.y), o - SAND_DEEP);
+        Answer::new(sand, Material::Sand).with_water(water)
     }
 
     fn scatter(&self) -> Vec<Scatter> {

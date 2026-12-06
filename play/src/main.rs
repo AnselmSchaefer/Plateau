@@ -1748,7 +1748,7 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
         holding_use: live.holding_use,
         target: hit_id,
         aim,
-        time: live.elapsed,
+        spin: [0.0; 3],
     };
 
     // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the

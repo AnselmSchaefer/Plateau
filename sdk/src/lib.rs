@@ -56,6 +56,31 @@ pub const WIDTH: f32 = 64.0;
 pub const TINY: f32 = 0.017;
 pub const PERSON: f32 = 1.7;
 
+/// What a script is told each time it runs (WORLD_PLAN.md, R2): the world's clock, and the players
+/// nearest what it runs for, nearest first, at most `MOST_NEAR`, in its own frame (none when no
+/// one is in the world).
+#[derive(Clone, Debug, Default)]
+pub struct Now {
+    /// Seconds since the world began.
+    pub time: f32,
+    pub players: Vec<PlayerState>,
+}
+
+/// The most players a script is told of: those nearest it.
+pub const MOST_NEAR: usize = 8;
+
+impl Now {
+    /// The player nearest it, if anyone is in the world.
+    pub fn nearest(&self) -> Option<&PlayerState> {
+        self.players.first()
+    }
+
+    /// The players whose feet are within `reach` metres of `at`, nearest it first.
+    pub fn within(&self, at: Point, reach: f32) -> impl Iterator<Item = &PlayerState> {
+        self.players.iter().filter(move |p| (p.feet - at).length() <= reach)
+    }
+}
+
 /// An area: made once when it is loaded, with its seed, then asked what is where, what procedural
 /// meshes/instances it builds (`scene`), and how it behaves at runtime (`tick`, `interact`).
 pub trait Area: 'static {
@@ -69,12 +94,13 @@ pub trait Area: 'static {
     fn scene(&self) -> Scene {
         Scene { meshes: Vec::new(), instances: Vec::new(), lights: Vec::new() }
     }
-    /// Sandboxed runtime update called each frame/step (optional animations, contraptions, physics).
-    fn tick(&mut self, _dt: f32, _player: &PlayerState) -> Vec<Command> {
+    /// Run on the world's clock, `dt` seconds a step (optional animations, contraptions,
+    /// physics): `now` is the clock and the players nearest the area.
+    fn tick(&mut self, _dt: f32, _now: &Now) -> Vec<Command> {
         Vec::new()
     }
-    /// Sandboxed runtime interaction called when the player uses/interacts (`F` / right-click).
-    fn interact(&mut self, _player: &PlayerState) -> Vec<Command> {
+    /// `who` used it (`F` / right-click); `now` as `tick` has it, `who` among its players.
+    fn interact(&mut self, _who: &PlayerState, _now: &Now) -> Vec<Command> {
         Vec::new()
     }
     /// Local SDF bounding box & blend width when this module is a standalone carvable landform
@@ -95,7 +121,7 @@ pub trait Area: 'static {
     }
     /// One of its controls worked by a character, each step: what it does about it. `Command::Drive` works one of its parts, `Command::Propel` moves the whole of it
     /// (an element without parts), `Command::Jolt` tells who sits in a seat.
-    fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, _inputs: &Inputs, _worker: &PlayerState, _time: f32) -> Vec<Command> {
         Vec::new()
     }
     /// What it is made of that moves it (`Part`; WORLD_PLAN.md phase N).
@@ -172,10 +198,13 @@ pub trait Element: 'static {
     fn scene(&self) -> Scene {
         Scene { meshes: Vec::new(), instances: Vec::new(), lights: Vec::new() }
     }
-    fn tick(&mut self, _dt: f32, _player: &PlayerState) -> Vec<Command> {
+    /// Run on the world's clock (`Area::tick`): `now` the clock and the players nearest it, in its
+    /// own frame.
+    fn tick(&mut self, _dt: f32, _now: &Now) -> Vec<Command> {
         Vec::new()
     }
-    fn interact(&mut self, _player: &PlayerState) -> Vec<Command> {
+    /// `who` used it (`Area::interact`).
+    fn interact(&mut self, _who: &PlayerState, _now: &Now) -> Vec<Command> {
         Vec::new()
     }
     /// What it scatters over its own surface, a landform's (`Area::scatter`): asked once.
@@ -187,8 +216,9 @@ pub trait Element: 'static {
     fn affordances(&self) -> Affordances {
         Affordances { seats: Vec::new(), controls: Vec::new() }
     }
-    /// One of its controls worked, each step it is worked (`Area::control`).
-    fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
+    /// One of its controls worked, each step it is worked (`Area::control`): by `worker`, whose
+    /// `velocity` and `spin` are its own, at the world's `time`.
+    fn control(&mut self, _inputs: &Inputs, _worker: &PlayerState, _time: f32) -> Vec<Command> {
         Vec::new()
     }
     /// What it is made of that moves it (WORLD_PLAN.md, phase N): wheels, a hull, paddles,
@@ -512,11 +542,11 @@ macro_rules! element {
             fn scene(&self) -> $crate::Scene {
                 <$ty as $crate::Element>::scene(&self.0)
             }
-            fn tick(&mut self, dt: f32, player: &$crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
-                <$ty as $crate::Element>::tick(&mut self.0, dt, player)
+            fn tick(&mut self, dt: f32, now: &$crate::Now) -> ::std::vec::Vec<$crate::Command> {
+                <$ty as $crate::Element>::tick(&mut self.0, dt, now)
             }
-            fn interact(&mut self, player: &$crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
-                <$ty as $crate::Element>::interact(&mut self.0, player)
+            fn interact(&mut self, who: &$crate::PlayerState, now: &$crate::Now) -> ::std::vec::Vec<$crate::Command> {
+                <$ty as $crate::Element>::interact(&mut self.0, who, now)
             }
             fn element_bounds(&self) -> ::core::option::Option<$crate::ElementBounds> {
                 <$ty as $crate::Element>::sdf_bounds(&self.0)
@@ -527,8 +557,8 @@ macro_rules! element {
             fn affordances(&self) -> $crate::Affordances {
                 <$ty as $crate::Element>::affordances(&self.0)
             }
-            fn control(&mut self, inputs: &$crate::Inputs, player: &$crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
-                <$ty as $crate::Element>::control(&mut self.0, inputs, player)
+            fn control(&mut self, inputs: &$crate::Inputs, worker: &$crate::PlayerState, time: f32) -> ::std::vec::Vec<$crate::Command> {
+                <$ty as $crate::Element>::control(&mut self.0, inputs, worker, time)
             }
             fn parts(&self) -> ::std::vec::Vec<$crate::Part> {
                 <$ty as $crate::Element>::parts(&self.0)
@@ -599,12 +629,12 @@ macro_rules! area {
                     with(|a| $crate::Area::scene(a))
                 }
 
-                fn tick(dt: f32, player: $crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
-                    with_mut(|a| $crate::Area::tick(a, dt, &player))
+                fn tick(dt: f32, time: f32, players: ::std::vec::Vec<$crate::PlayerState>) -> ::std::vec::Vec<$crate::Command> {
+                    with_mut(|a| $crate::Area::tick(a, dt, &$crate::Now { time, players }))
                 }
 
-                fn interact(player: $crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
-                    with_mut(|a| $crate::Area::interact(a, &player))
+                fn interact(time: f32, who: $crate::PlayerState, players: ::std::vec::Vec<$crate::PlayerState>) -> ::std::vec::Vec<$crate::Command> {
+                    with_mut(|a| $crate::Area::interact(a, &who, &$crate::Now { time, players }))
                 }
 
                 fn element_bounds() -> ::core::option::Option<$crate::ElementBounds> {
@@ -619,8 +649,8 @@ macro_rules! area {
                     with(|a| $crate::Area::affordances(a))
                 }
 
-                fn control(inputs: $crate::Inputs, player: $crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
-                    with_mut(|a| $crate::Area::control(a, &inputs, &player))
+                fn control(inputs: $crate::Inputs, time: f32, worker: $crate::PlayerState) -> ::std::vec::Vec<$crate::Command> {
+                    with_mut(|a| $crate::Area::control(a, &inputs, &worker, time))
                 }
 
                 fn parts() -> ::std::vec::Vec<$crate::Part> {
@@ -662,7 +692,7 @@ pub fn opens_all<A: Area>(area: &A, points: &[Point], size: f32) -> Option<Vec<f
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod native {
-    use crate::{Answer, Area, Command, Description, ElementBounds, PlayerState, Point, Scatter, Scene};
+    use crate::{Answer, Area, Command, Description, ElementBounds, Now, PlayerState, Point, Scatter, Scene};
 
     thread_local!(pub(crate) static PARAMS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) });
     thread_local!(pub(crate) static RELATIONS: std::cell::RefCell<Vec<crate::Relation>> = const { std::cell::RefCell::new(Vec::new()) });
@@ -702,10 +732,10 @@ pub mod native {
         fn scene(&self) -> Scene {
             Scene { meshes: Vec::new(), instances: Vec::new(), lights: Vec::new() }
         }
-        fn tick(&mut self, _dt: f32, _player: &PlayerState) -> Vec<Command> {
+        fn tick(&mut self, _dt: f32, _now: &Now) -> Vec<Command> {
             Vec::new()
         }
-        fn interact(&mut self, _player: &PlayerState) -> Vec<Command> {
+        fn interact(&mut self, _who: &PlayerState, _now: &Now) -> Vec<Command> {
             Vec::new()
         }
         fn element_bounds(&self) -> Option<ElementBounds> {
@@ -717,7 +747,7 @@ pub mod native {
         fn affordances(&self) -> crate::Affordances {
             crate::Affordances { seats: Vec::new(), controls: Vec::new() }
         }
-        fn control(&mut self, _inputs: &crate::Inputs, _player: &PlayerState) -> Vec<Command> {
+        fn control(&mut self, _inputs: &crate::Inputs, _worker: &PlayerState, _time: f32) -> Vec<Command> {
             Vec::new()
         }
         fn parts(&self) -> Vec<crate::Part> {
@@ -741,11 +771,11 @@ pub mod native {
         fn scene(&self) -> Scene {
             Area::scene(self)
         }
-        fn tick(&mut self, dt: f32, player: &PlayerState) -> Vec<Command> {
-            Area::tick(self, dt, player)
+        fn tick(&mut self, dt: f32, now: &Now) -> Vec<Command> {
+            Area::tick(self, dt, now)
         }
-        fn interact(&mut self, player: &PlayerState) -> Vec<Command> {
-            Area::interact(self, player)
+        fn interact(&mut self, who: &PlayerState, now: &Now) -> Vec<Command> {
+            Area::interact(self, who, now)
         }
         fn element_bounds(&self) -> Option<ElementBounds> {
             Area::element_bounds(self)
@@ -756,8 +786,8 @@ pub mod native {
         fn affordances(&self) -> crate::Affordances {
             Area::affordances(self)
         }
-        fn control(&mut self, inputs: &crate::Inputs, player: &PlayerState) -> Vec<Command> {
-            Area::control(self, inputs, player)
+        fn control(&mut self, inputs: &crate::Inputs, worker: &PlayerState, time: f32) -> Vec<Command> {
+            Area::control(self, inputs, worker, time)
         }
         fn parts(&self) -> Vec<crate::Part> {
             Area::parts(self)
@@ -791,6 +821,22 @@ impl View {
     /// viewer shrinks.
     pub fn sees(&self, width: f32) -> f32 {
         clamp(width / self.finest - 1.0, 0.0, 1.0)
+    }
+
+    /// How far apart the corners are that the engine draws this viewer's world through: a
+    /// twentieth of them. Far off it asks as the viewer its coarse voxels are for (up to 160 m
+    /// tall, voxels of 8 m, `0.12.0`).
+    pub fn voxel(&self) -> f32 {
+        self.size / 20.0
+    }
+
+    /// A radius `r`, or more, so what is that thick is drawn for this viewer: never thinner than
+    /// three quarters of a voxel, so a corner of every layer of voxels falls inside it, wherever it
+    /// stands. A trunk far off is drawn a voxel thick, not lost between the corners and its crown
+    /// drawn floating (the law `nothing floats far off`). Near (a person's voxels are 8.5 cm) it
+    /// changes nothing thicker than 6 cm.
+    pub fn drawn_at_least(&self, r: f32) -> f32 {
+        max(r, 0.75 * self.voxel())
     }
 }
 
@@ -1046,40 +1092,60 @@ pub fn shell(d: f32, thickness: f32) -> f32 {
 // Answers summed: as the distances, each keeping the material of the surface that is nearest.
 
 impl Answer {
+    /// What is at a point, with no water near (`water` a long way off).
     pub fn new(distance: f32, material: Material) -> Answer {
-        Answer { distance, material }
+        Answer { distance, material, water: DRY }
     }
 
     /// Both: the nearer surface's material.
     pub fn or(self, o: Answer) -> Answer {
-        if o.distance < self.distance { o } else { self }
+        let water = min(self.water, o.water);
+        let a = if o.distance < self.distance { o } else { self };
+        Answer { water, ..a }
     }
 
     /// Both, blended where they meet over about `k` metres: the nearer surface's material.
     pub fn smooth_or(self, o: Answer, k: f32) -> Answer {
         let material = if o.distance < self.distance { o.material } else { self.material };
-        Answer::new(smooth_union(self.distance, o.distance, k), material)
+        Answer { distance: smooth_union(self.distance, o.distance, k), material, water: min(self.water, o.water) }
     }
 
-    /// With a shape `d` cut out of it: what is left keeps its own material, inside the cut too.
+    /// With water standing in it and over it (`0.12.0`): `water` the water's own shape, as if nothing
+    /// were cut out of it (below its level, within its reach, on into the ground under it and about
+    /// it: its reach a voxel or more past its shore).
+    /// Where this is, it stays (the water is cut out of it); where it is not, the water is. Inside,
+    /// what is met is told apart from what is drawn: `distance` is to the bed under the water,
+    /// `water` to its top, so a brook's top is drawn at its level in voxels coarser than it is deep.
+    /// Add water last, after every solid it stands about (a bank, a stone, a pier, a lily pad),
+    /// or a solid added after it is cut out of the water only where it is nearer than the water's
+    /// own top.
+    pub fn with_water(self, water: f32) -> Answer {
+        self.or(Answer { distance: cut(water, self.distance), material: Material::Water, water })
+    }
+
+    /// With a shape `d` cut out of it: what is left keeps its own material, inside the cut too. Its
+    /// water is cut too: what is cut out is open, not drawn full.
     pub fn cut(self, d: f32) -> Answer {
-        Answer::new(cut(self.distance, d), self.material)
+        Answer { distance: cut(self.distance, d), material: self.material, water: cut(self.water, d) }
     }
 
     pub fn smooth_cut(self, d: f32, k: f32) -> Answer {
-        Answer::new(smooth_cut(self.distance, d, k), self.material)
+        Answer { distance: smooth_cut(self.distance, d, k), material: self.material, water: smooth_cut(self.water, d, k) }
     }
 
     /// Only where `d` is too.
     pub fn within(self, d: f32) -> Answer {
-        Answer::new(intersect(self.distance, d), self.material)
+        Answer { distance: intersect(self.distance, d), material: self.material, water: intersect(self.water, d) }
     }
 
     /// Grown by `r`, or worn away by a negative `r`: rough stone is a cuboid grown by its detail.
     pub fn grown(self, r: f32) -> Answer {
-        Answer::new(self.distance - r, self.material)
+        Answer { distance: self.distance - r, ..self }
     }
 }
+
+/// How far water is where none is near (`Answer::water`): a long way.
+pub const DRY: f32 = 1.0e9;
 
 /// Chooses a material by `depth` (metres inside the local surface; `<= 0.0` on or outside it)
 /// through ordered `(material, thickness)` layers from outside in (`WORLD_PLAN.md`, phase H).

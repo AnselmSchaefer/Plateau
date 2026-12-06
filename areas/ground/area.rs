@@ -77,13 +77,11 @@ impl Area for Ground {
             coat => strata(depth, &[(coat, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]),
         };
         let mut ground = Answer::new(carved, material);
-        ground = ground.or(Answer::new(rivers.sand, Material::Sand)).or(Answer::new(rivers.water, Material::Water));
-        // The sea, where the ground is lower than it; a lake of the landscape, where the ground is
-        // lower than it in its region.
-        let sea = max(p.y - land.sea, -ground.distance);
-        let lake = land.lakes_at(p, ground.distance);
         // Where a road crosses a river: its bridge, over the water.
-        ground.or(Answer::new(min(sea, lake), Material::Water)).or(Answer::new(land.bridges_at(p), Material::Stone))
+        ground = ground.or(Answer::new(rivers.sand, Material::Sand)).or(Answer::new(land.bridges_at(p), Material::Stone));
+        // The rivers' water; the sea, where the ground is lower than it; a lake of the landscape,
+        // where the ground is lower than it in its region: added last, the ground cut out of it.
+        ground.with_water(min(rivers.water, min(p.y - land.sea, land.lakes_at(p))))
     }
 
     /// To the tiny, tufts of blades a forest about them; to the tiny and a person, daisies.

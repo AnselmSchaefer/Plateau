@@ -1,8 +1,16 @@
 //! Phase Y (`WORLD_PLAN.md`), seeing far: what the coarse rings draw. Played by hand 2026-12-05 from
-//! the windmill's lookout: a brook 30 cm deep was drawn as its muddy bed.
+//! the windmill's lookout: a brook 30 cm deep was drawn as its muddy bed, its top low, and a trunk
+//! was lost between the corners of voxels of a metre; R2 (`0.12.0`) mended both.
+
+use std::path::PathBuf;
 
 use plateau_engine::chunk::{self, Key, Making};
-use plateau_engine::{Answer, Borders, Description, Edge, Material, Region, Result};
+use plateau_engine::wasm::{Limits, Wasm};
+use plateau_engine::{Answer, Borders, Description, Edge, Material, Region, Result, laws};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
 
 /// Flat ground 4.3 m up, a post 0.6 m across standing on it at (10.5, 10.5), 7 m tall, and a
 /// channel along x, 1.2 m wide and 0.28 m deep about z = 20.8 (its bed off every level's grid),
@@ -17,13 +25,16 @@ impl Region for PostAndBrook {
             let ground = (p[1] - 4.3).max(-channel);
             let water = (p[1] - 4.3).max(channel);
             let post = ((p[0] - 10.5).hypot(p[2] - 10.5) - 0.3).max((p[1] - 7.8).abs() - 3.5);
-            let mut a = Answer { distance: ground, material: Material::Mud };
+            let mut a = Answer::new(ground, Material::Mud);
             if water < a.distance {
-                a = Answer { distance: water, material: Material::Water };
+                a = Answer::new(water, Material::Water);
             }
             if post < a.distance {
-                a = Answer { distance: post, material: Material::Wood };
+                a = Answer::new(post, Material::Wood);
             }
+            // The water told apart (`0.12.0`): its own shape, below its level, a metre into its
+            // banks and on down through its bed.
+            a.water = (p[1] - 4.3).max((p[2] - 20.8).abs() - 1.6);
             out.push(a);
         }
         Ok(())
@@ -47,7 +58,11 @@ fn mesh(level: i32, at: [f32; 3]) -> Vec<([f32; 3], Material)> {
         .iter()
         .zip(&m.materials)
         .map(|(p, m)| ([0, 1, 2].map(|a| (o[a] + p[a] as f64) as f32), *m))
-        .filter(|(p, _)| [0, 2].iter().all(|&a| p[a] - (o[a] as f32) > 0.6 && (o[a] as f32) + side - p[a] > 0.6))
+        .filter(|(p, _)| {
+            // Clear of the last cell's skirt by more than a voxel.
+            let clear = 0.6f32.max(1.5 * 2f32.powi(level));
+            [0, 2].iter().all(|&a| p[a] - (o[a] as f32) > clear && (o[a] as f32) + side - p[a] > clear)
+        })
         .collect()
 }
 
@@ -62,5 +77,65 @@ fn a_shallow_brook_is_drawn_as_water_in_a_far_ring() {
         assert!(!over.is_empty(), "level {level}: the brook's surface is drawn");
         let water = over.iter().filter(|m| **m == Material::Water).count();
         assert_eq!(water, over.len(), "level {level}: the brook's surface is water, not its bed: {over:?}");
+    }
+}
+
+/// R2's mend (`0.12.0`): the water told apart from the bed under it, its top is drawn at its level
+/// however coarse the voxels (it was up to a quarter of a metre low).
+#[test]
+fn a_shallow_brook_is_drawn_at_its_level_in_a_far_ring() {
+    for level in [-1, 0, 1] {
+        let m = mesh(level, [10.0, 4.3, 20.8]);
+        let over: Vec<f32> = m.iter().filter(|(p, _)| (p[2] - 20.8).abs() < 0.3 && p[1] > 3.5 && p[1] < 5.0).map(|(p, _)| p[1]).collect();
+        assert!(!over.is_empty(), "level {level}: the brook's surface is drawn");
+        for y in over {
+            assert!((y - 4.3).abs() < 0.03, "level {level}: the brook's top drawn at {y}, not its level 4.3");
+        }
+    }
+}
+
+/// Flat ground at nought, a trunk 0.6 m across at (30.5, 30.5) up to 6 m, and a crown of 2 m about
+/// 7 m up: as thick as a voxel far off when `thick` (`View::drawn_at_least`), or not.
+struct Crowned {
+    thick: bool,
+}
+
+impl Region for Crowned {
+    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+        out.clear();
+        let r = if self.thick { 0.3f32.max(0.75 * size / 20.0) } else { 0.3 };
+        for p in points {
+            let trunk = ((p[0] - 30.5).hypot(p[2] - 30.5) - r).max((p[1] - 3.0).abs() - 3.5);
+            let crown = (((p[0] - 30.5).powi(2) + (p[1] - 7.0).powi(2) + (p[2] - 30.5).powi(2)).sqrt()) - 2.0;
+            let ground = p[1];
+            out.push(Answer::new(ground.min(trunk).min(crown), if ground < trunk.min(crown) { Material::Soil } else { Material::Wood }));
+        }
+        Ok(())
+    }
+
+    fn describe(&mut self) -> Result<Description> {
+        let edge = Edge { ground: vec![0.0; 65], water: None };
+        Ok(Description { name: "a tree".into(), places: Vec::new(), borders: Borders { north: edge.clone(), east: edge.clone(), south: edge.clone(), west: edge } })
+    }
+}
+
+/// The law (R2, from Y's trunk): a crown on a trunk thinner than a far voxel is drawn floating;
+/// the trunk drawn a voxel thick for a far viewer holds it up.
+#[test]
+fn a_crown_on_a_thin_trunk_floats_far_off() {
+    let d = Crowned { thick: false }.describe().unwrap();
+    let verdict = laws::nothing_floats_far(&mut Crowned { thick: false }, &d).unwrap();
+    let why = verdict.expect_err("a trunk lost between far corners leaves its crown floating");
+    assert!(why.contains("floating"), "{why}");
+    assert_eq!(laws::nothing_floats_far(&mut Crowned { thick: true }, &d).unwrap(), Ok(()));
+}
+
+/// The kept areas keep it: the pond's trees and its heron's nest, the forest's trees, the garden.
+#[test]
+fn nothing_floats_far_off_in_the_kept_areas() {
+    for path in ["made/pond-sketched/area.wasm", "made/forest-beside-pond/area.wasm", "areas/modules/garden.wasm", "areas/modules/brook-off-the-edge.wasm"] {
+        let mut area = Wasm::new(&std::fs::read(repo_root().join(path)).unwrap(), 7, Limits::default()).unwrap();
+        let d = area.describe().unwrap();
+        assert_eq!(laws::nothing_floats_far(&mut area, &d).unwrap(), Ok(()), "{path}");
     }
 }

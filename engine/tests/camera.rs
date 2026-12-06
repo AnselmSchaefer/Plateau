@@ -13,7 +13,7 @@ impl Region for UnderADeck {
         for p in points {
             let ground = p[1];
             let deck = (p[0].abs() - 2.0).max((p[1] - 1.2).abs() - 0.2);
-            out.push(Answer { distance: ground.min(deck), material: Material::Stone });
+            out.push(Answer::new(ground.min(deck), Material::Stone));
         }
         Ok(())
     }

@@ -708,15 +708,12 @@ fn a_road_crosses_a_river_on_a_bridge_the_river_running_under_it_and_the_tiles_m
         }
     }
     assert!(at_edge > 0, "no bridge reaches a tile's edge");
-    // The ground as it was before bridges (the river cut through the road where it forded) is
-    // refused where the bridge lies on the edge, from either side. Kept as a module, built before
-    // bridges on this interface: when the interface changes it is refused, and this part of the
-    // test is to be made again another way (AGENTS.md, "One contract").
+    // A ground that fords where the bridge is (the river cut through the road, as the ground was
+    // before bridges) is refused where the bridge lies on the edge, from either side.
     let land = bridged();
     let b = land.bridges.iter().find(|b| (b.centre[1] - 128.0).abs() < 1.0).expect("seed 24's bridge on z = 128");
-    let fords = Compiled::new(&std::fs::read(repo_root().join("engine/tests/modules/ground-before-bridges.wasm")).unwrap(), Limits::default()).unwrap();
     for t in [tile_of(b.centre[0], 127.0), tile_of(b.centre[0], 129.0)] {
-        let mut region = tile(&fords, &land, t);
+        let mut region = Fords { inner: tile(&ground, &land, t), bridge: b.clone(), half: 0.5 * land.ways[b.way].width + 1.0, origin: [t[0] as f32 * 64.0, t[1] as f32 * 64.0] };
         let broken = laws::joins_broken(&mut region, &land, t).unwrap();
         assert!(broken.iter().any(|j| j.why.contains("on a bridge")), "the ground before bridges at {t:?}: {:?}", broken.first().map(|j| &j.why));
     }
@@ -738,6 +735,40 @@ fn a_tile_that_does_not_carry_a_road_across_its_edge_is_refused() {
     assert!(why.contains("road"), "{why}");
 }
 
+/// A tile that fords where a bridge carries the road over the river, as the ground did before
+/// bridges: what its ground answers, with the deck taken away down to the river's water.
+struct Fords<R> {
+    inner: R,
+    bridge: plateau_engine::landscape::Bridge,
+    /// How far either side of the road's middle the ford is cut.
+    half: f32,
+    /// The tile's corner in the world.
+    origin: [f32; 2],
+}
+
+impl<R: Region> Region for Fords<R> {
+    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+        self.inner.sample(points, size, out)?;
+        let b = &self.bridge;
+        for (p, a) in points.iter().zip(out.iter_mut()) {
+            let (dx, dz) = (p[0] + self.origin[0] - b.centre[0], p[2] + self.origin[1] - b.centre[1]);
+            let along = dx * b.ahead[0] + dz * b.ahead[1];
+            let across = (dz * b.ahead[0] - dx * b.ahead[1]).abs();
+            // Over the water, within the deck's reach: open, as far as the water or the cut's side
+            // (never further than what is there).
+            let room = (p[1] - b.water).min(self.half - across).min(along + b.reach[0]).min(b.reach[1] - along);
+            if room > 0.0 {
+                *a = Answer::new(room, Material::Grass);
+            }
+        }
+        Ok(())
+    }
+
+    fn describe(&mut self) -> Result<Description> {
+        self.inner.describe()
+    }
+}
+
 /// A stand-in tile that notes how far outside its square it is asked about.
 struct Probe {
     worst: Arc<Mutex<f32>>,
@@ -750,7 +781,7 @@ impl Region for Probe {
         for p in points {
             let outside = (-p[0]).max(p[0] - 64.0).max(-p[2]).max(p[2] - 64.0);
             *worst = worst.max(outside);
-            out.push(Answer { distance: p[1], material: Material::Grass });
+            out.push(Answer::new(p[1], Material::Grass));
         }
         Ok(())
     }

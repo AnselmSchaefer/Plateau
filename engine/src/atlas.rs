@@ -26,7 +26,7 @@ use crate::compose::PlacementTransform;
 use crate::reach::{HIGHEST, LOWEST};
 use crate::scene::{Applied, SceneWorld, tile_owner};
 use crate::landscape::Landscape;
-use crate::{Answer, Borders, Compiled, Description, Edge, ElementBounds, Material, Place, PlayerState, Region, Result, SIZES, Scene, WIDTH, Wasm, chunk};
+use crate::{Answer, Borders, Compiled, Description, Edge, ElementBounds, Material, Place, PlayerState, Region, Result, SIZES, Scene, Seen, WIDTH, Wasm, chunk, nearest};
 
 /// Half-width in metres of the smooth C¹ SDF blend band on each side of a shared tile border.
 /// At 1.5 m (3.0 m total band), the maximum blend slope contribution for a 0.15 m border tolerance
@@ -539,6 +539,12 @@ impl<R> AtlasTile<R> {
     pub fn origin(&self) -> [f32; 2] {
         [self.at[0] as f32 * WIDTH, self.at[1] as f32 * WIDTH]
     }
+
+    /// Its middle, at ground level, in the world: who is nearest it is nearest this.
+    pub fn middle(&self) -> [f32; 3] {
+        let [x, z] = self.origin();
+        [x + 0.5 * WIDTH, 0.0, z + 0.5 * WIDTH]
+    }
 }
 
 /// World-space `PlacementTransform` of grid tile `[gx, gz]`.
@@ -751,14 +757,15 @@ impl<R: Region> Atlas<R> {
         Ok(out)
     }
 
-    /// Ticks every area tile's sandboxed `tick()` hook with `PlayerState` shifted into each tile's
-    /// local `[0, 64]` coordinates, applying returned commands to `world` under each tile's owner.
-    pub fn tick_all(&mut self, dt: f32, world_ps: &PlayerState, hit_owner: u32, hit_id: u32, world: &mut SceneWorld) -> Vec<Applied> {
+    /// Runs every area tile's scripts for `dt` (`Region::tick`), each told of the players nearest
+    /// it in its own `[0, 64]` coordinates, applying what they ask to `world` under each tile's
+    /// owner.
+    pub fn tick_all(&mut self, dt: f32, time: f32, players: &[Seen], world: &mut SceneWorld) -> Vec<Applied> {
         let mut effects = Vec::new();
         for tile in &mut self.tiles {
             let tf = tile.transform();
-            let local_ps = to_tile_player_state(world_ps, tile.at, if hit_owner == tile.owner { hit_id } else { 0 });
-            match tile.region.tick(dt, &local_ps) {
+            let near = nearest(players, tile.middle(), true, tile.owner, |p, target| to_tile_player_state(p, tile.at, target));
+            match tile.region.tick(dt, time, &near) {
                 Ok(cmds) if !cmds.is_empty() => {
                     effects.push(world.apply_for(tile.owner, &cmds, Some(tf)));
                 }
@@ -769,19 +776,24 @@ impl<R: Region> Atlas<R> {
         effects
     }
 
-    /// Invokes `interact()` on the area tile targeted by `hit_owner` (or the tile the player is
-    /// currently standing in when `hit_id == 0`), applying commands under that tile's owner.
-    pub fn interact_tile(&mut self, world_ps: &PlayerState, hit_owner: u32, hit_id: u32, world: &mut SceneWorld) -> Option<Applied> {
+    /// `who` (one of `players`) used an area tile (`Region::interact`): the one whose instance
+    /// they aim at, or the one they stand in if they aim at none, applying what it asks under that
+    /// tile's owner.
+    pub fn interact_tile(&mut self, time: f32, players: &[Seen], who: usize, world: &mut SceneWorld) -> Option<Applied> {
+        let seen = players.get(who)?;
+        let (hit_owner, hit_id) = seen.hit;
+        let feet = seen.state.feet;
         let idx = if hit_id > 0 {
             self.tiles.iter().position(|t| t.owner == hit_owner)?
         } else {
-            self.tile_index_at(world_ps.feet[0] as f64, world_ps.feet[2] as f64)
-                .unwrap_or_else(|| self.nearest_tile(world_ps.feet[0], world_ps.feet[2]))
+            self.tile_index_at(feet[0] as f64, feet[2] as f64).unwrap_or_else(|| self.nearest_tile(feet[0], feet[2]))
         };
         let tile = &mut self.tiles[idx];
         let tf = tile.transform();
-        let local_ps = to_tile_player_state(world_ps, tile.at, if hit_owner == tile.owner { hit_id } else { 0 });
-        match tile.region.interact(&local_ps) {
+        let local = |p: &PlayerState, target| to_tile_player_state(p, tile.at, target);
+        let near = nearest(players, tile.middle(), true, tile.owner, local);
+        let me = local(&seen.state, seen.target_in(tile.owner));
+        match tile.region.interact(time, &me, &near) {
             Ok(cmds) if !cmds.is_empty() => Some(world.apply_for(tile.owner, &cmds, Some(tf))),
             Ok(_) => None,
             Err(e) => {
@@ -805,7 +817,7 @@ fn to_tile_player_state(ps: &PlayerState, at: [i32; 2], target: u32) -> PlayerSt
         holding_use: ps.holding_use,
         target,
         aim: [ps.aim[0] - ox, ps.aim[1], ps.aim[2] - oz],
-        time: ps.time,
+        spin: ps.spin,
     }
 }
 
@@ -949,17 +961,21 @@ impl<R: Region> Region for Atlas<R> {
             };
             let mut best_solid_w = -1.0f32;
             let mut solid_mat = primary_ans.material;
+            // The water's shape blended too, a tile with none near taken as what it draws (its
+            // distance), so a brook across the join is drawn whole and a dry tile stays dry.
+            let mut water = 0.0f32;
             for k in 0..plan.len as usize {
                 let (ti, si, weight) = plan.entries[k];
                 let ans = tile_answers[ti as usize][si as usize];
                 dist += weight * ans.distance;
+                water += weight * if ans.water < 0.5 * crate::DRY { ans.water } else { ans.distance };
                 if ans.distance < 0.0 && weight > best_solid_w {
                     best_solid_w = weight;
                     solid_mat = ans.material;
                 }
             }
             let material = if dist < 0.0 && best_solid_w >= 0.0 { solid_mat } else { primary_ans.material };
-            out.push(Answer { distance: dist, material });
+            out.push(Answer { distance: dist, material, water });
         }
         Ok(())
     }
@@ -995,16 +1011,16 @@ impl<R: Region> Region for Atlas<R> {
         Ok(Scene::default())
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Result<Vec<crate::Command>> {
+    fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<crate::Command>> {
         if self.is_single_origin() {
-            return self.tiles[0].region.tick(dt, player);
+            return self.tiles[0].region.tick(dt, time, players);
         }
         Ok(Vec::new())
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Result<Vec<crate::Command>> {
+    fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<crate::Command>> {
         if self.is_single_origin() {
-            return self.tiles[0].region.interact(player);
+            return self.tiles[0].region.interact(time, who, players);
         }
         Ok(Vec::new())
     }

@@ -204,8 +204,7 @@ impl Area for Pond {
         let solid = self.hollow(solid, p, view);
         let solid = solid.or(self.nest(p, view)).or(self.willow(p, view)).or(self.trees(p, view)).or(self.log(p, view));
         let solid = deepen(solid.or(self.bushes(p, view, &lie)).or(self.heron(p, view)));
-        let water = Answer::new(max(p.y - LEVEL, lie.raw - 3.0), Material::Water).cut(solid.distance);
-        solid.or(water).or(self.lilies(p, view, lie.raw))
+        solid.or(self.lilies(p, view, lie.raw)).with_water(max(p.y - LEVEL, lie.raw - 3.0))
     }
 
     fn scene(&self) -> Scene {
@@ -284,9 +283,9 @@ impl Area for Pond {
         ]
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, dt: f32, now: &Now) -> Vec<Command> {
         let mut cmds = Vec::with_capacity(32);
-        let t = player.time;
+        let t = now.time;
 
         // 1. Gentle breeze swaying all 24 shoreline reed clumps.
         for (i, &(pos, yaw, variant)) in self.clump_spots.iter().enumerate() {
@@ -354,7 +353,7 @@ impl Area for Pond {
         cmds
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, player: &PlayerState, _now: &Now) -> Vec<Command> {
         let mut cmds = Vec::new();
         let reach = max(player.size * 3.0, 0.4);
 
@@ -1176,30 +1175,33 @@ impl Pond {
         if room < 0.02 {
             // (Stalagmites, stalactites, columns, and mushrooms are emitted as crisp GPU props!)
             let pool = max(above + 0.002, from_pool - 0.135);
-            inner = inner.or(Answer::new(pool, Material::Water).cut(inner.distance));
+            inner = inner.with_water(pool);
         }
-        Answer::new(mix(out.distance, inner.distance, seen), inner.material)
+        Answer { distance: mix(out.distance, inner.distance, seen), material: inner.material, water: inner.water }
     }
 
     /// The heron's nest: a great bowl of sticks in the crook of a dead snag.
     fn nest(&self, p: Point, view: &View) -> Answer {
         let q = p - point(NEST.x, self.nest_ground, NEST.z);
-        let bound = cuboid(q - point(0.0, 3.2, 0.0), point(4.6, 4.6, 4.6));
+        // Far off, its snag and limbs as thick as a voxel, so they are drawn and what they hold up
+        // stands on them; its bounds as much larger.
+        let thick = |r: f32| min(view.drawn_at_least(r), 1.6);
+        let bound = cuboid(q - point(0.0, 3.2, 0.0), point(4.6, 4.6, 4.6)) - (thick(0.24) - 0.24);
         if bound > 3.0 {
             return Answer::new(bound, Material::Wood);
         }
-        let mut wood = capsule(q, point(0.0, -1.0, 0.0), point(0.0, 2.5, 0.0), 0.9);
+        let mut wood = capsule(q, point(0.0, -1.0, 0.0), point(0.0, 2.5, 0.0), thick(0.9));
         for &(c, s) in self.spokes.iter() {
-            let root = capsule(q, point(c * 0.5, 0.45, s * 0.5), point(c * 2.2, -0.4, s * 2.2), 0.3);
-            let limb = capsule(q, point(-c * 0.3, 1.9, -s * 0.3), point(-c * 2.6, 3.4, -s * 2.6), 0.34);
+            let root = capsule(q, point(c * 0.5, 0.45, s * 0.5), point(c * 2.2, -0.4, s * 2.2), thick(0.3));
+            let limb = capsule(q, point(-c * 0.3, 1.9, -s * 0.3), point(-c * 2.6, 3.4, -s * 2.6), thick(0.34));
             wood = smooth_union(smooth_union(wood, root, 0.35), limb, 0.35);
         }
         // Two of its limbs go on up beside the nest, broken off.
         let (c, s) = self.spokes[2];
-        wood = smooth_union(wood, capsule(q, point(-c * 2.4, 3.2, -s * 2.4), point(-c * 4.0, 6.9, -s * 4.0), 0.34), 0.3);
-        wood = smooth_union(wood, capsule(q, point(-c * 3.5, 5.7, -s * 3.5), point(-c * 4.0 + s * 1.0, 6.4, -s * 4.0 - c * 1.0), 0.24), 0.2);
+        wood = smooth_union(wood, capsule(q, point(-c * 2.4, 3.2, -s * 2.4), point(-c * 4.0, 6.9, -s * 4.0), thick(0.34)), 0.3);
+        wood = smooth_union(wood, capsule(q, point(-c * 3.5, 5.7, -s * 3.5), point(-c * 4.0 + s * 1.0, 6.4, -s * 4.0 - c * 1.0), thick(0.24)), 0.2);
         let (c, s) = self.spokes[3];
-        wood = smooth_union(wood, capsule(q, point(-c * 2.4, 3.2, -s * 2.4), point(-c * 4.0, 5.4, -s * 4.0), 0.32), 0.3);
+        wood = smooth_union(wood, capsule(q, point(-c * 2.4, 3.2, -s * 2.4), point(-c * 4.0, 5.4, -s * 4.0), thick(0.32)), 0.3);
         let wood = if wood > 0.5 {
             wood - 0.12
         } else {
@@ -1337,7 +1339,10 @@ impl Pond {
                 continue;
             }
             let (c, s) = (cos(a), sin(a));
-            let mut wood = capsule(q, point(0.0, -1.0, 0.0), point(0.1 * c, 6.0, 0.1 * s), 0.38);
+            // Far off, its trunk as thick as a voxel, so it is drawn and its crown stands on it
+            // (no thicker than its bounds allow).
+            let trunk = min(view.drawn_at_least(0.38 * k), 3.0 * k) / k;
+            let mut wood = capsule(q, point(0.0, -1.0, 0.0), point(0.1 * c, 6.0, 0.1 * s), trunk);
             wood = smooth_union(wood, sphere(q - point(0.0, -0.2, 0.0), 0.75), 0.6);
             wood = smooth_union(wood, capsule(q, point(0.0, 3.2, 0.0), point(1.5 * c, 5.4, 1.5 * s), 0.22), 0.3);
             wood = smooth_union(wood, capsule(q, point(0.0, 3.7, 0.0), point(-1.4 * s, 5.6, 1.4 * c), 0.2), 0.3);
@@ -1422,5 +1427,5 @@ fn deepen(a: Answer) -> Answer {
         Material::Leaf => strata(depth, &[(Material::Leaf, 0.08), (Material::Wood, 0.0)]),
         m => m,
     };
-    Answer::new(a.distance, material)
+    Answer { material, ..a }
 }

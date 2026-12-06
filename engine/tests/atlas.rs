@@ -141,11 +141,11 @@ impl Area for TileArea {
         sb.build()
     }
 
-    fn interact(&mut self, _player: &plateau_sdk::PlayerState) -> Vec<Command> {
+    fn interact(&mut self, _who: &plateau_sdk::PlayerState, _now: &plateau_sdk::Now) -> Vec<Command> {
         vec![Command::Say(format!("hello from {}", self.name))]
     }
 
-    fn tick(&mut self, _dt: f32, _player: &plateau_sdk::PlayerState) -> Vec<Command> {
+    fn tick(&mut self, _dt: f32, _now: &plateau_sdk::Now) -> Vec<Command> {
         let y = self.ground_height(16.0, 16.0);
         vec![Command::SetTransform(instance(1, 0, point(16.5, y, 16.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true))]
     }
@@ -330,10 +330,11 @@ fn multi_area_scene_world_isolation_and_cross_border_sculpting() {
 
     // Ticking & interacting with tile (1, 0) translates coordinates cleanly and emits its own message.
     let ps = PlayerState { feet: [80.0, 1.0, 16.0], eye: [80.0, 2.5, 16.0], size: 1.7, ..PlayerState::default() };
-    let effects = atlas.tick_all(0.016, &ps, tile_owner(1), 1, &mut sw);
+    let players = [plateau_engine::Seen { state: ps, hit: (tile_owner(1), 1) }];
+    let effects = atlas.tick_all(0.016, 0.0, &players, &mut sw);
     assert_eq!(effects.len(), 2);
     assert!((sw.dynamic[&(tile_owner(1), 1)].instance.pos[0] - 80.5).abs() < 1e-4);
-    let said = atlas.interact_tile(&ps, tile_owner(1), 1, &mut sw).and_then(|a| a.said);
+    let said = atlas.interact_tile(0.0, &players, 0, &mut sw).and_then(|a| a.said);
     assert_eq!(said.as_deref(), Some("hello from East Meadow"));
 
     // Sculpting a cave right on the x = 64 border works through `Composed<Atlas<_>, _>`.
