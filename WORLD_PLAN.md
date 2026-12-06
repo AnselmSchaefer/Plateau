@@ -2020,9 +2020,19 @@ over a network.
   (`held: BTreeMap<player, Held>`); undo and redo per player (a change undone only by its author,
   refused when another's change rests on it or relates to it); player bodies in the world
   (`World::players`), solid to what moves and to each other; `World::tick` with every player.
+  **The wilderness tier** (decided 2026-12-06; the rest of who may do what is V's): a tile no one
+  owns gives every player A (walk, fly, swim, drive and ride; work doors, seats and controls;
+  pick up and put down one's own things) and placing, within a quota; no sculpting, no water
+  changed, no cutting or removing what is not one's own; no longer `AreaPolicy::open`'s full
+  rights. Places keep routes passable (V, "The wilderness"). A world played alone is its
+  player's: they own every tile no one claimed, so playing alone loses nothing. `LOCAL_PLAYER`
+  (`"local"`) stops being assumed (table above, row 7).
   *Done when* two scripted players build side by side (one carves a cave while the other places a
   bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
-  only their own, their joint log replays bit for bit, and the laws hold throughout.
+  only their own, their joint log replays bit for bit, and the laws hold throughout; and in the
+  wilderness both walk, fly and drive, each places a tree and picks their own up again, and a
+  carve, a water change, a cut of a wild tree or of the other's tree, and a tree placed in a
+  river's boat channel are refused.
 - **R2. The contract, `0.12.0`** (half a week; `0.8.0` was taken by S's `opens`, `0.9.0` by T's
   `landscape`, `0.10.0` by its lakes and `0.11.0` by its paths and roads; with the angular velocity
   phase N left for it, and Y's two mends): `tick` and `interact` are given the players near (at
@@ -2527,10 +2537,89 @@ down, replayed from its log.
   world grows joined); a quota for each player, larger with play; a cost in world mode, if the
   world's rule book says; a tile unused for long goes back to wilderness. The one who runs the
   world sets these in its rule book; on a shared server, the server holds to them (R).
-- **Living where one does not own**: as builder or visitor, as the owner's policy says, or on a
-  leased plot (a tiny home in another's tree, as `RolePolicy::tiny_visitor` means). What a visitor
-  places is the visitor's, kept by the cut and carry rules; an owner takes it away only after
-  notice.
+- **Who may do what, in three tiers** (decided 2026-12-06). Each tier is a `RolePolicy`
+  (visit, interact, the largest size that may sculpt, place and change water, cut and carry):
+  - **A, the floor, everywhere** (from R1): walk, fly, swim, drive and ride; work doors, seats and
+    controls; pick up and put down one's own things. Nothing that changes the land. No tile gives
+    less: an owner cannot wall a tile off (`visit: false` goes for tiles); one who wants privacy
+    closes a house with doors, not the land. The wilderness gives A and placing (below).
+  - **B, building**: place elements; sculpt and change water up to a size; cut and carry others'
+    things as the tile's cut and carry rule says; grow trees. A **public** tile gives everyone
+    A + B (a preset of `visitor_policy`).
+  - **C, the owner's alone, never granted**: change the tile's rule book or its module; sculpt
+    within the border guard (where joins are judged); undo others' edits on the tile (from the
+    log); take away others' things, only after notice. Co-owning is a second owner, not a grant.
+  - **What others get, D, the owner says**: `visitor_policy` for everyone (always A at least),
+    and **named roles** for chosen players: `roles: name → (policy, members)` replaces the one
+    `builders` list and `builder_policy`, so an owner gives some players "friend" (D) and others
+    "builder" (A + B), and names roles of their own.
+  - **The world caps every tile**: no tile grants more than the world's rule book allows (sizes,
+    water, characters).
+  - **Plots the same way**: a `Plot` (a volume claimed inside a tile) has its own owners and
+    roles; a tile's owner leases one (a tiny home in another's tree, as
+    `RolePolicy::tiny_visitor` means), and the plot's owner rules it as above.
+  - What a visitor places is the visitor's, kept by the cut and carry rules; an owner takes it
+    away only after notice.
+- **The wilderness: add, never take away** (decided 2026-12-06). Where two strangers may meet,
+  nothing one does can spoil what another made:
+  - **Placing only** (a tree, a bench, a bridge): no sculpting, no water changed, no cutting or
+    removing anything but one's own (the wild trees made from the seed stay). A placed element is
+    saved with the world (`WorldSave::elements`), not with the tile under it, so the wilderness
+    keeps it though its tiles are made again from the seed; nothing new is saved.
+  - **A quota per player** in the wilderness (elements or volume), and person-sized at most, so
+    no one fills it with what no one else may take away. The server's order decides two places
+    at one spot; the second is refused (it overlaps).
+  - **Routes kept passable**: each course has a volume that must stay clear (a river its boat
+    channel, from its bed to the water and a seated rower's headroom above; a road or path its
+    width to head height). A place is refused only where a solid of it enters that volume: a bridge
+    whose deck spans above the channel and whose ends rest on the banks passes, piers too if a
+    boat's width stays open; a tree in the river or a wall across the road does not. The ends rest
+    on the banks as they are (no sculpting): a ramp comes with the element.
+  - **A crossing is the world's once placed**: a placed thing whose solids span a course is
+    common; its placer cannot take it back (others rely on it, as R1's undo is refused when
+    another's change rests on it). It counts against the placer's quota, so a river is not
+    littered with bridges.
+  - **When land is claimed**: others' things on it stay theirs; the new owner may send them back
+    to their placers' inventories after notice (never destroyed); where claiming makes a new tile
+    and the ground changes under them, what is left unsupported goes back to its placer.
+  - **Courses stay passable on claimed land too** (they are the landscape's and run on to the
+    next tile; a right of way, as on real rivers): A lets everyone row, swim, walk or drive along
+    them on every tile. The tile's module is held to it by the laws already (a tile carries each
+    course it is given, under its bridges too: `laws.rs`, `Channel`); in play, every action is,
+    on any tile and by its owner too: a place, a sculpt that adds ground, or a water change that
+    puts a solid or dry ground into a course's clear volume is refused. An owner builds beside,
+    over (with the headroom) and along a course, reshapes its banks, may replace a common
+    crossing with their own, and never leaves the course blocked. **No private waters**
+    (decided 2026-12-06): a pond, lake or brook that starts and ends inside one tile is as open
+    to boats and swimmers as a river that runs on.
+  - **Wanted for it**: a bridge whose span is a parameter (I); today's `elements/bridge` spans a
+    fixed 4.8 m, too short for most rivers.
+  - **Not now**: a crossing a player made becoming a path in the landscape (the world shows a way
+    to it) changes the landscape after tiles were built on it.
+- **Canals and wider rivers** (decided 2026-12-06):
+  - **Now, on one's own tile, by digging**: an owner sculpts and changes water there, and a carve
+    joined to water already fills to its level (`fills`, a `WaterBody`). A channel dug off the
+    river, or its banks cut back, fill. The river may be branched or widened, never blocked (its
+    clear volume, above); it cannot be drained (water flows nowhere yet, it stands at a level). A
+    canal stops at the tile's border unless the neighbour digs on.
+  - **Later, after V: across the wilderness, as a course added to the landscape**. Sculpting
+    there would break "add, never take away", so a canal is not dug but laid: a world action
+    gives its line, width and depth and where it joins water. The engine checks that it joins
+    water and stands at that water's level where it joins; that the ground stays above that level
+    all along (else it spills; locks and embankments later); that it crosses none of others'
+    things; and where it crosses a road or path it is bridged, as T bridges roads over rivers.
+    Wild tiles are made again from the landscape, so they take it at once (the cached ones along
+    it made again); a claimed tile was built and judged on the landscape as it was, so the canal
+    stops at its border unless its owner agrees, and the tile is then judged again. Once laid, a
+    canal is common and stays, as a crossing does. Widening a river is the same: its width
+    changed at some of its points.
+  - **Who may lay one**: anyone, within a length quota per player, with the leave of the owner
+    of every claimed tile it touches; the world's rule book may narrow it (to its owner alone).
+  - **What it costs**: the courses added kept in the save (a new save format, under "One
+    contract" a bump and nothing kept), and the wild tiles along a canal made again.
+- **Still open** (decide in V, before R5 lets strangers meet): whether placed trees grow; and
+  whether claiming a tile is making it, or raw wilderness can be claimed as it is and changed
+  later.
 - **Seeing each other**: a tiny is 1.7 cm; a person is shown a mark where one is, the same size on
   the screen whatever the distance (as `flags.rs` draws flags). A tiny sees a person as a giant:
   characters are drawn in more detail the smaller the viewer (skin, shoes, laces near to).
