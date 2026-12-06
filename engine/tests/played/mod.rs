@@ -26,8 +26,12 @@ fn to_sdk_ps(p: &PlayerState) -> plateau_sdk::PlayerState {
         holding_use: p.holding_use,
         target: p.target,
         aim: pt(p.aim),
-        time: p.time,
+        spin: pt(p.spin),
     }
+}
+
+fn now(time: f32, players: &[PlayerState]) -> plateau_sdk::Now {
+    plateau_sdk::Now { time, players: players.iter().map(to_sdk_ps).collect() }
 }
 
 fn from_sdk_inst(i: plateau_sdk::Instance) -> Instance {
@@ -73,7 +77,7 @@ impl Region for Native {
         let mut answers = Vec::new();
         self.0.sample(&points, size, &mut answers);
         out.clear();
-        out.extend(answers.iter().map(|a| Answer { distance: a.distance, material: Material::from_number(a.material as u8).unwrap() }));
+        out.extend(answers.iter().map(|a| Answer { distance: a.distance, material: Material::from_number(a.material as u8).unwrap(), water: a.water }));
         Ok(())
     }
 
@@ -117,12 +121,12 @@ impl Region for Native {
         })
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Result<Vec<Command>> {
-        Ok(from_sdk_cmds(self.0.tick(dt, &to_sdk_ps(player))))
+    fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
+        Ok(from_sdk_cmds(self.0.tick(dt, &now(time, players))))
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Result<Vec<Command>> {
-        Ok(from_sdk_cmds(self.0.interact(&to_sdk_ps(player))))
+    fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<Command>> {
+        Ok(from_sdk_cmds(self.0.interact(&to_sdk_ps(who), &now(time, players))))
     }
 
     fn scatter(&mut self) -> Result<Vec<plateau_engine::Scatter>> {

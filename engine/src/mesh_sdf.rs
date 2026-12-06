@@ -119,7 +119,7 @@ impl ComponentSdf {
         let (best_d, best_mat) = self.closest_triangle(p, search_limit)?;
         let inside = if root_d == 0.0 { self.is_inside(p) } else { false };
         let distance = if inside { -max_f32(best_d, 1e-5) } else { best_d };
-        Some(Answer { distance, material: best_mat })
+        Some(Answer::new(distance, best_mat))
     }
 
     fn closest_triangle(&self, p: [f32; 3], max_dist: f32) -> Option<(f32, Material)> {

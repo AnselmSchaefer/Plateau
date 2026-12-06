@@ -160,10 +160,8 @@ impl Area for Brook {
         a = self.holt(a, p, view);
         a = a.or(self.stones(p, view, path_d));
         if let (Some(land), Some(r)) = (&self.land, rivers) {
-            a = a.or(Answer::new(r.sand, Material::Sand)).or(Answer::new(r.water, Material::Water));
-            let sea = max(p.y - land.sea, -a.distance);
-            let lake = land.lakes_at(p, a.distance);
-            a = a.or(Answer::new(min(sea, lake), Material::Water));
+            // The river's water, the sea's and a lake's, the ground cut out of it.
+            a = a.or(Answer::new(r.sand, Material::Sand)).with_water(min(r.water, min(p.y - land.sea, land.lakes_at(p))));
         }
         a
     }
@@ -186,11 +184,11 @@ impl Area for Brook {
         s.build()
     }
 
-    fn tick(&mut self, _dt: f32, player: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, _dt: f32, now: &Now) -> Vec<Command> {
         if self.swim.len() < 2 {
             return Vec::new();
         }
-        let t = player.time;
+        let t = now.time;
         let n = (self.swim.len() - 1) as f32;
         let u = 0.5 - 0.5 * cos(t * PI / 100.0);
         let back = sin(t * PI / 100.0) < 0.0;
@@ -207,7 +205,7 @@ impl Area for Brook {
         vec![Command::SetTransform(instance(1, OTTER_MESH, point(pos.x, pos.y + bob - dive, pos.z), rot, point(1.0, 1.0, 1.0), false))]
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, player: &PlayerState, _now: &Now) -> Vec<Command> {
         let f = player.feet;
         let to_holt = point(f.x - MOUTH.x, 0.0, f.z - MOUTH.z).flat_length();
         let tiny = player.size < 0.1;

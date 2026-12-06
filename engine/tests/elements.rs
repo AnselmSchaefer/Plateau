@@ -25,7 +25,7 @@ use plateau_engine::compose::{
 use plateau_engine::cut::{ClipPlane, ObjectPhysics, check_carry, check_cut, choose_cut_plane, clip_scene, toppled_transform, world_edit_to_local};
 use plateau_engine::edit::{Edit, EditLog, Shape, WorldSave};
 use plateau_engine::scene::{Combined, SceneWorld};
-use plateau_engine::{Limits, Material, PlayerState, Region, SIZES, Wasm, chunk, hash, laws};
+use plateau_engine::{Limits, Material, PlayerState, Region, SIZES, Seen, Wasm, chunk, hash, laws};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
@@ -239,13 +239,13 @@ fn multiple_lantern_placements_isolate_state_transforms_and_scale_lights() {
     assert!((l2.pos[0] - 40.46).abs() < 0.03 && (l2.pos[2] - 40.0).abs() < 0.03, "rotated lantern light pos: {:?}", l2.pos);
 
     // Ticking updates both lanterns independently in world space.
-    let ps = PlayerState { time: 0.8, size: 1.7, ..PlayerState::default() };
-    let ticked = runtime.tick_all(0.016, &ps, 0, 0, &mut world);
+    let ps = PlayerState { size: 1.7, ..PlayerState::default() };
+    let ticked = runtime.tick_all(0.016, 0.8, &[Seen { state: ps, hit: (0, 0) }], &mut world);
     assert_eq!(ticked.len(), 2);
 
     // Interacting specifically with lantern #2 turns OFF #2 while leaving #1 ON!
     let ps_interact = PlayerState { feet: [40.0, 0.0, 41.0], eye: [40.0, 1.5, 41.0], size: 1.7, ..PlayerState::default() };
-    let effects = runtime.interact(&ps_interact, 2, 1, &mut world);
+    let effects = runtime.interact(0.8, &[Seen { state: ps_interact, hit: (2, 1) }], 0, &mut world);
     assert_eq!(effects.len(), 1);
     assert_eq!(effects[0].said.as_deref(), Some("Lantern extinguished."));
     assert!(world.lights.contains_key(&(1, 1)), "lantern #1 must remain lit");
@@ -288,12 +288,12 @@ fn f_on_an_element_that_does_nothing_asks_what_is_near() {
     let ps = PlayerState { feet: [40.5, 0.0, 41.0], eye: [40.5, 1.5, 41.0], size: 1.7, ..PlayerState::default() };
 
     // The crosshair on the bridge (which has nothing to do on `F`): the lantern beside is asked.
-    let effects = runtime.interact(&ps, 1, 1, &mut world);
+    let effects = runtime.interact(0.0, &[Seen { state: ps, hit: (1, 1) }], 0, &mut world);
     assert_eq!(effects.iter().filter_map(|e| e.said.as_deref()).collect::<Vec<_>>(), vec!["Lantern extinguished."]);
     assert!(!world.lights.contains_key(&(2, 1)));
 
     // The crosshair on the lantern: it alone is asked.
-    let effects = runtime.interact(&ps, 2, 1, &mut world);
+    let effects = runtime.interact(0.0, &[Seen { state: ps, hit: (2, 1) }], 0, &mut world);
     assert_eq!(effects.len(), 1);
     assert!(world.lights.contains_key(&(2, 1)), "lit again");
 }
@@ -406,7 +406,7 @@ fn sdf_hill_keeps_distance_laws_and_nans_unseen_when_composed() {
 fn invalid_element_bounds_are_rejected_by_sandbox() {
     // A valid WASM module whose `element-bounds` returns inverted bounds (lo >= hi) must be rejected.
     let wat = r#"(module
-      (import "plateau:region/host@0.11.0" "seed" (func $seed (result i64)))
+      (import "plateau:region/host@0.12.0" "seed" (func $seed (result i64)))
       (memory (export "memory") 2 2)
       (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024))
       (func (export "sample") (param i32 i32 f32) (result i32) (i32.const 0))
@@ -468,7 +468,7 @@ fn lazy_scene_to_sdf_promotion_carves_tiny_home_inside_oak_tree_while_keeping_ca
     // Solid trunk moved out of SceneWorld into SDF, while swaying canopy stays crisp in SceneWorld!
     assert!(!world.dynamic.contains_key(&(1, 1)), "promoted trunk must leave SceneWorld to avoid double render/collision");
     assert!(world.dynamic.contains_key(&(1, 2)), "non-solid canopy must stay in SceneWorld");
-    let tick_res = runtime.tick_all(0.016, &PlayerState { time: 1.0, size: 1.7, ..PlayerState::default() }, 0, 0, &mut world);
+    let tick_res = runtime.tick_all(0.016, 1.0, &[Seen { state: PlayerState { size: 1.7, ..PlayerState::default() }, hit: (0, 0) }], &mut world);
     assert_eq!(tick_res.len(), 1, "canopy should still sway on tick after trunk promotion");
 
     // Before carving, trunk core at (32, 0.5, 48) is solid Wood in the promoted SDF.

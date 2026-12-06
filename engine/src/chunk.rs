@@ -22,7 +22,7 @@
 //!   chunk is never asked.
 
 use crate::spent::Spent;
-use crate::{LARGEST, Material, Region, Result, SMALLEST};
+use crate::{FARTHEST, Material, Region, Result, SMALLEST};
 
 /// Cells along each side of a chunk.
 pub const CELLS: usize = 32;
@@ -105,9 +105,11 @@ impl Key {
 }
 
 /// The viewer the chunks of `level` are asked for: twenty of its voxels tall, within the sizes an
-/// area is asked at.
+/// area is asked at (`0.12.0`: up to `FARTHEST`, as the viewer it is, so an area draws its thin
+/// things a voxel thick for it; it was at most `LARGEST`, and a trunk fell between the corners of
+/// voxels of a metre).
 pub fn level_size(level: i32) -> f32 {
-    (2f32.powi(level) * VOXELS_A_HEIGHT).clamp(SMALLEST, LARGEST)
+    (2f32.powi(level) * VOXELS_A_HEIGHT).clamp(SMALLEST, FARTHEST)
 }
 
 /// A chunk's surface: positions relative to its origin, normals pointing out of the solid, each
@@ -220,7 +222,8 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
             samples += middles.len();
             let mut finer = Vec::new();
             for (k, &(lo, hi)) in blocks.iter().enumerate() {
-                let d = out[k].distance;
+                // What is drawn (`Answer::drawn`): the water's top, where it is over the bed.
+                let d = out[k].drawn();
                 let half = [0, 1, 2].map(|a| (hi[a] - 1 - lo[a]) as f64 * 0.5);
                 let reach = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt() * voxel;
                 // Proved all one side, and a little beyond (a cell's diagonal is enough for distances
@@ -270,7 +273,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     sample(area, &points, size, &mut out)?;
     samples += points.len();
     for (k, &i) in ask.iter().enumerate() {
-        distance[index(i)] = out[k].distance;
+        distance[index(i)] = out[k].drawn();
         material[index(i)] = out[k].material;
     }
     drop(sampling);
@@ -588,11 +591,11 @@ fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], ori
     sample(area, &at, size, &mut out)?;
     let watery: Vec<bool> = out.iter().map(|a| a.material == Material::Water).collect();
     let depth = MATERIAL_DEPTH.min(0.05 * voxel);
-    let to_surface: Vec<f32> = out.iter().zip(slopes).map(|(a, slope)| (a.distance / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel)).collect();
+    let to_surface: Vec<f32> = out.iter().zip(slopes).map(|(a, slope)| (a.drawn() / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel)).collect();
     let below: Vec<[f32; 3]> = at.iter().zip(&mesh.normals).zip(&to_surface).map(|((p, n), t)| [0, 1, 2].map(|i| p[i] - n[i] * (t + depth))).collect();
     sample(area, &below, size, &mut out)?;
     for ((m, a), water_here) in mesh.materials.iter_mut().zip(&out).zip(watery) {
-        if a.distance <= 0.0 && (a.material.is_solid() || a.material == Material::Water && water_here) {
+        if a.drawn() <= 0.0 && (a.material.is_solid() || a.material == Material::Water && water_here) {
             *m = a.material;
         }
     }
@@ -632,7 +635,7 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f
     sample(area, &points, size, &mut out)?;
     for ((open, a), slope) in mesh.open.iter_mut().zip(&out).zip(slopes) {
         let alone = reach * slope.clamp(0.3, 1.0);
-        *open -= SHADE_WEIGHT * (alone - a.distance).max(0.0) / alone;
+        *open -= SHADE_WEIGHT * (alone - a.drawn()).max(0.0) / alone;
     }
     // Water is open to the sky, flat and glossy: what is near it (a bank, a lily pad, or where an
     // area's distance only bounds where pads could be) does not darken it. Shaded, the finer chunks
@@ -692,7 +695,7 @@ fn skirt(area: &mut dyn Region, mesh: &mut Mesh, depth: f32, origin: [f64; 3], s
     for (e, &v) in ends.iter().enumerate() {
         let (mut best, mut lowest) = (0.0, f32::INFINITY);
         for k in 1..=SKIRT_STEPS {
-            let d = out[e * SKIRT_STEPS + k - 1].distance;
+            let d = out[e * SKIRT_STEPS + k - 1].drawn();
             if d >= 0.0 {
                 break;
             }

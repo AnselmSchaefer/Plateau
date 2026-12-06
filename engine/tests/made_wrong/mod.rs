@@ -2,10 +2,11 @@
 //! answer for each point that the test writes, to be made wrong on purpose.
 
 /// How the modules here ask for their seed: from the one interface the engine gives.
-pub const SEED_IMPORT: &str = r#"(import "plateau:region/host@0.11.0" "seed" (func $seed (result i64)))"#;
+pub const SEED_IMPORT: &str = r#"(import "plateau:region/host@0.12.0" "seed" (func $seed (result i64)))"#;
 
 /// A module that keeps the world as the canonical ABI lays it out: it answers each point with what
-/// `answer` writes (WebAssembly that has `$p`, the point's address, and `$at`, the answer's), and
+/// `answer` writes (WebAssembly that has `$p`, the point's address, and `$at`, the answer's: its
+/// distance at 0, its material at 4, its water at 8, no water near unless `answer` says), and
 /// describes itself as "x", with no places and level edges.
 pub fn area(answer: &str) -> String {
     let le = |v: u32| v.to_le_bytes().iter().map(|b| format!("\\{b:02x}")).collect::<String>();
@@ -25,12 +26,13 @@ pub fn area(answer: &str) -> String {
     (local.get $p))
   (func (export "sample") (param $points i32) (param $count i32) (param $size f32) (result i32)
     (local $i i32) (local $p i32) (local $at i32) (local $answers i32)
-    (local.set $answers (call $alloc (i32.const 0) (i32.const 0) (i32.const 4) (i32.mul (local.get $count) (i32.const 8))))
+    (local.set $answers (call $alloc (i32.const 0) (i32.const 0) (i32.const 4) (i32.mul (local.get $count) (i32.const 12))))
     (block $done
       (loop $each
         (br_if $done (i32.ge_u (local.get $i) (local.get $count)))
         (local.set $p (i32.add (local.get $points) (i32.mul (local.get $i) (i32.const 12))))
-        (local.set $at (i32.add (local.get $answers) (i32.mul (local.get $i) (i32.const 8))))
+        (local.set $at (i32.add (local.get $answers) (i32.mul (local.get $i) (i32.const 12))))
+        (f32.store offset=8 (local.get $at) (f32.const 1e9))
         {answer}
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $each)))

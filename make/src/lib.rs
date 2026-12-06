@@ -381,10 +381,12 @@ impl OnLand {
              - Stand the ground on `land.height(x, z)`: swell and roughness of your own on it, but within {} of it at your edges.\n\
              - Coat it as `land.cover(x, z)` says at your edges (sand, grass, moss or stone); inside, as you like.\n\
              - Carry the landscape's rivers where it puts them: `land.rivers_at(p)` gives what they open, their sand and their water \
-             (cut the ground with `open`, then add the sand and the water, as `areas/ground` does). They cross your edges at its level.\n\
+             (cut the ground with `open`, add the sand, and the water last with `Answer::with_water`, as `areas/ground` does). They \
+             cross your edges at its level.\n\
              - Where the landscape is under the sea (`land.sea`, y = {:.1} m), water at that level.\n\
-             - Fill the landscape's lakes to their level: union `land.lakes_at(p, ground)` as water with your ground (after cutting \
-             its rivers), and keep none of your own swell on a lake's bed and shore (`land.lake_calm(x, z)`), as `areas/ground` does.\n\
+             - Fill the landscape's lakes to their level: `land.lakes_at(p)` is their water's own shape; add it with the rivers' and \
+             the sea's, last, after every solid (`solid.with_water(min(rivers.water, min(p.y - land.sea, land.lakes_at(p))))`), and \
+             keep none of your own swell on a lake's bed and shore (`land.lake_calm(x, z)`), as `areas/ground` does.\n\
              - Carry the landscape's paths and roads where it puts them: bring your ground to them with `land.ways_at(x, z, ground).height` \
              (your ground's height there in, theirs out: flat across each at its height, back to yours over its shoulder; before you \
              cut the rivers), and coat it as `land.cover(x, z)` says (soil on a path, stone on a road), as `areas/ground` does. Where \
@@ -596,6 +598,7 @@ pub fn judge_on(module: &[u8], sketch: Option<&Sketch>, neighbors: &[Neighbor], 
     }
     with!("sizes agree", |a: &mut Wasm| laws::sizes_agree(a, &d, 1, settings.rays));
     with!("rings agree", |a: &mut Wasm| laws::rings_agree(a, &d, 1, settings.rays));
+    with!("nothing floats far off", |a: &mut Wasm| laws::nothing_floats_far(a, &d));
     with!("distances never too long", |a: &mut Wasm| laws::never_too_long(a, &d, 1, settings.rays));
     with!("surfaces have an inside", |a: &mut Wasm| laws::surfaces_have_an_inside(a, &d, 1, settings.rays));
     with!("materials go down", |a: &mut Wasm| laws::materials_go_down(a, &d, 1, settings.rays));
@@ -683,12 +686,12 @@ pub fn judge_element(module: &[u8], _settings: Settings) -> Judged {
         holding_use: false,
         target: scene.instances.iter().find(|i| i.id > 0).map_or(0, |i| i.id),
         aim: [0.0, 1.0, 0.0],
-        time: 1.0,
+        spin: [0.0; 3],
     };
-    if let Err(e) = elem.tick(0.016, &ps) {
+    if let Err(e) = elem.tick(0.016, 1.0, &[ps]) {
         judged.broken.push(("runtime tick".into(), format!("{e:#}")));
     }
-    if let Err(e) = elem.interact(&ps) {
+    if let Err(e) = elem.interact(1.0, &ps, &[ps]) {
         judged.broken.push(("runtime interact".into(), format!("{e:#}")));
     }
 

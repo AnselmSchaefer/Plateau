@@ -686,14 +686,15 @@ impl Land {
         }
     }
 
-    /// How far `p` is from the lakes' water, `ground` the distance to the ground there (as carved:
-    /// the water fills what is open below the level). Never longer than the true distance; where no
+    /// How far `p` is from the lakes' water, as its own shape: below their level within their
+    /// regions, on down through the ground (`Answer::with_water` cuts the ground out of it, so the
+    /// water fills what is open below the level). Never longer than the true distance; where no
     /// lake is near, how far it is at least.
-    pub fn lakes_at(&self, p: Point, ground: f32) -> f32 {
+    pub fn lakes_at(&self, p: Point) -> f32 {
         // How much within changes at most √2 a spacing a metre: so far from where it is `LAKE_EDGE`.
         let edge = |within: f32| (LAKE_EDGE - within) * self.spacing * core::f32::consts::FRAC_1_SQRT_2;
         match self.lake_at(p.x, p.z) {
-            Some((_, level, within)) => max(max(p.y - level, -ground), edge(within)),
+            Some((_, level, within)) => max(p.y - level, edge(within)),
             None => edge(0.0),
         }
     }
@@ -730,7 +731,9 @@ impl Land {
 pub struct RiversAt {
     /// How far from the space their channels open (negative inside): cut it from the ground.
     pub open: f32,
-    /// How far from their water, and from their sand.
+    /// How far from their water, as its own shape (`Answer::with_water`): below its level, a metre
+    /// into its banks and on down into its bed as far as their sand goes; and how far from their
+    /// sand.
     pub water: f32,
     pub sand: f32,
 }
@@ -862,7 +865,7 @@ impl Channel {
 
     /// What it opens at `p`, its water there, and how far it is above where its sand may reach.
     pub fn nearest(&self, p: Point) -> (f32, f32, f32) {
-        let (mut open, mut channel, mut lid) = (f32::MAX, f32::MAX, f32::MAX);
+        let (mut open, mut lid) = (f32::MAX, f32::MAX);
         let mut nearest_across = f32::MAX;
         let mut level = f32::MAX;
         // Each stretch's distance across from `p` and its level there, for the water's level.
@@ -887,7 +890,6 @@ impl Channel {
             // Joined rounded, the channel to its banks and each stretch to the next: a sharp crease
             // reads short beside it, as a sharp edge does.
             open = smooth_union(open, smooth_union(bowl, above, JOIN_ROUND), JOIN_ROUND);
-            channel = smooth_union(channel, bowl, JOIN_ROUND);
             // Below the level of some stretch it is beside: how far the water is in the air over it
             // (the channel is open upwards; without it, above the river read short, and rays crept
             // over it).
@@ -899,7 +901,13 @@ impl Channel {
         // Sand up to a little above the water, near it: its top falls with the water's level, so
         // without a step where stretches meet.
         let sand_top = max((p.y - level - SAND_HIGH) / self.water_k, nearest_across - (self.half_width + SAND_WIDE));
-        (open, max(max(channel, (p.y - level) / self.water_k), lid), sand_top)
+        // Its water as its own shape (`Answer::with_water`): below its level, a metre into its banks
+        // past its edge (`lid`), and on down into its bed as far as its sand goes (no farther: what
+        // is under the sand is the ground's, and an element's answers are added to it, not cut by
+        // it). Into its banks and bed, so a voxel's corner there finds how far the water's top is,
+        // not the bank's face beside it.
+        let water = max(max((p.y - level) / self.water_k, lid), open - SAND_DEEP);
+        (open, water, sand_top)
     }
 }
 

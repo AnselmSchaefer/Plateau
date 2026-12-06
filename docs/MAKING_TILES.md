@@ -18,8 +18,8 @@ both, split by the two layers of `ARCHITECTURE.md`.
 | `fn sample(p, view) -> Answer` | **The SDF layer.** The distance from a point to the nearest surface and that surface's material. The engine makes the ground's mesh, its physics and `reach` from these answers alone, so it can be dug and carved at any size. Ground, banks, rivers, rocks, caves. | The meadow on the landscape's height, the brook cut into it with sand and water, the hut's stone footing, the boulders, a dry-stone wall, six domed stepping stones, the crack into the mouse's larder |
 | `fn scene() -> Scene` | **The procedural scene layer.** Triangle meshes built with `MeshBuilder` (`sweep_tube`, `lathe`, `extrude`, `cuboid`, raw `vertex`/`tri`…), placed or spawned as instances (`solid: true` to walk on), and lights. | The waterwheel (spawned with id 1, so it can turn), the miller's hut, the shaft, five willows, a lantern and two lights |
 | `fn scatter() -> Vec<Scatter>` | Thin, repeated things scattered on materials: grass blades, flowers, reeds. | Blades, daisies and buttercups on grass, reeds on sand, sprigs on moss |
-| `fn tick(dt, player)` | **Logic every step** (60 a second), answered with engine-checked `Command`s. | `SetTransform` of the wheel, turning it with the world's clock |
-| `fn interact(player)` | **Logic when the player presses F** (or right-clicks). | Near the lantern: `SetLight` on or off and a `Say`. Near the wheel or on the knoll: a `Say` |
+| `fn tick(dt, now)` | **Logic every step** (60 a second), answered with engine-checked `Command`s; `now.time` the world's time, `now.players` the players near (at most 8, nearest first). | `SetTransform` of the wheel, turning it with the world's clock |
+| `fn interact(who, now)` | **Logic when a player presses F** (or right-clicks): `who` pressed, `now.players` are near. | Near the lantern: `SetLight` on or off and a `Say`. Near the wheel or on the knoll: a `Say` |
 | `fn describe()` | Its name, its **places** (what each size comes to find), its borders. | "The mill meadow"; a place for the tiny, *the mouse's larder under the mill* |
 | `fn new(seed)` | Reads `tile()` and `land()` (the landscape about its square) and precomputes. | Reads the landscape, places the stones across the brook's flow |
 
@@ -89,7 +89,7 @@ and the river's lines (`Land::bridges`). It is saved
 as data, named by its hash, and made again from its seed when missing.
 
 **A tile is given its part of it as pure data.** The host's `landscape` import
-(`plateau:region@0.11.0`) gives the tile its *window*: 17 × 17 control points reaching 32 m past
+(`plateau:region@0.12.0`) gives the tile its *window*: 17 × 17 control points reaching 32 m past
 its square, the stretches of rivers near it, the lakes that reach into it, and the paths and roads
 that pass near (a tile built for any other version of the interface is refused, and built again
 from its source). The SDK reads the
@@ -100,7 +100,7 @@ window (`plateau_sdk::Land`) with the same arithmetic as the engine:
 | `height(x, z)`, `gradient`, `slope`, `steepest()` | The landscape's ground |
 | `cover(x, z)` | Its material: sand on shores, stone where steep or high, moss, grass |
 | `rivers_at(p)` | What its rivers open, their sand and their water |
-| `lakes_at(p, ground)`, `lake_calm(x, z)` | Its lakes' water, and how much of the tile's own swell to keep on their beds and shores |
+| `lakes_at(p)`, `lake_calm(x, z)` | Its lakes' water as its own shape (add it last, `with_water`), and how much of the tile's own swell to keep on their beds and shores |
 | `ways_at(x, z, ground)`, `ways_steep()` | Its paths and roads: the ground brought to each (flat across it, back to the tile's own over its shoulder; not built up under a bridge), and how much steeper that makes the ground |
 | `bridges`, `bridges_at(p)` | Where its roads cross its rivers, and the stone of each bridge: a deck under the road and a low wall along each side, added after the rivers are cut |
 | `sea` | The sea's level |
@@ -207,7 +207,7 @@ This area is the tile at (-4, -5) of a landscape: its corner is at x = -256, z =
 - Coat it as `land.cover(x, z)` says at your edges (sand, grass, moss or stone); inside, as you like.
 - Carry the landscape's rivers where it puts them: `land.rivers_at(p)` gives what they open, their sand and their water (cut the ground with `open`, then add the sand and the water, as `areas/ground` does). They cross your edges at its level.
 - Where the landscape is under the sea (`land.sea`, y = -24.0 m), water at that level.
-- Fill the landscape's lakes to their level: union `land.lakes_at(p, ground)` as water with your ground (after cutting its rivers), and keep none of your own swell on a lake's bed and shore (`land.lake_calm(x, z)`), as `areas/ground` does.
+- Fill the landscape's lakes to their level: `land.lakes_at(p)` is their water's own shape; add it with the rivers' and the sea's, last, after every solid (`solid.with_water(min(rivers.water, min(p.y - land.sea, land.lakes_at(p))))`), and keep none of your own swell on a lake's bed and shore (`land.lake_calm(x, z)`), as `areas/ground` does.
 - Water of your own (a brook, a pond) must end inside your square: none may reach an edge where the landscape has no river, lake or sea. Places, gates and walls keep clear of rivers' banks and lakes' shores.
 
 The landscape's height every 8 m over your square (x across, z down, metres):
@@ -330,12 +330,12 @@ impl Area for Mill {
     }
 
     // The logic.
-    fn tick(&mut self, _dt: f32, player: &PlayerState) -> Vec<Command> {
-        let rot = Quat::from_axis_angle(point(0.0, 0.0, 1.0), -0.5 * player.time);
+    fn tick(&mut self, _dt: f32, now: &Now) -> Vec<Command> {
+        let rot = Quat::from_axis_angle(point(0.0, 0.0, 1.0), -0.5 * now.time);
         vec![Command::SetTransform(instance(1, 0, point(WHEEL.x, self.hub, WHEEL.z), rot, point(1.0, 1.0, 1.0), false))]
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, player: &PlayerState, _now: &Now) -> Vec<Command> {
         /* by the lantern: SetLight on or off, and Say; by the wheel or on the knoll: Say */
     }
 

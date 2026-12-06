@@ -504,7 +504,7 @@ impl World {
         mp.push(state.com);
         let mut out = Vec::new();
         if crate::Region::sample(&mut self.region, &mp, size, &mut out).is_err() || out.len() != mp.len() {
-            out = vec![Answer { distance: 1.0, material: Material::Soil }; mp.len()];
+            out = vec![Answer::new(1.0, Material::Soil); mp.len()];
         }
         spent += mp.len();
         let nc = b.cells.len();
@@ -817,9 +817,10 @@ impl World {
         let mut ps = self.player_state_of(actor.body);
         if let Some(v) = self.vehicle(id) {
             ps.velocity = v.v;
+            ps.spin = v.w;
         }
         self.show_relations();
-        if let Ok(applied) = self.runtime.control(id, &inputs, &ps, &mut self.scene) {
+        if let Ok(applied) = self.runtime.control(id, &inputs, self.time(), &ps, &mut self.scene) {
             self.ask_parts(id, &applied.drives);
         }
     }
@@ -975,7 +976,7 @@ impl World {
         // Asleep, it is owed nothing.
         let undone = if asleep { 0 } else { n - done };
         if done > 0 {
-            let within = Medium::of(q.as_ref().map_or(Answer { distance: 1.0, material: Material::Soil }, |q| q.middle)).name().to_string();
+            let within = Medium::of(q.as_ref().map_or(Answer::new(1.0, Material::Soil), |q| q.middle)).name().to_string();
             summary.driven.push(Driven { id, ticks: done, gained: e1 - e0, parts: gave_parts, medium: gave_medium, mass: ctx.mass, within });
         }
         if to.pos != from.pos || to.rot != from.rot {

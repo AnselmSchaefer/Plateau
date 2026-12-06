@@ -12,8 +12,8 @@ use plateau_engine::{Limits, Region, Wasm};
 /// hundred times how many there are, in stone: what it was given, read back through `sample`.
 fn echo() -> Vec<u8> {
     let wat = r#"(module
-  (import "plateau:region/host@0.11.0" "seed" (func $seed (result i64)))
-  (import "plateau:region/host@0.11.0" "params" (func $params (param i32)))
+  (import "plateau:region/host@0.12.0" "seed" (func $seed (result i64)))
+  (import "plateau:region/host@0.12.0" "params" (func $params (param i32)))
   (memory (export "memory") 2 2)
   (global $next (mut i32) (i32.const 8192))
   (func $alloc (export "cabi_realloc") (param i32 i32 i32) (param $n i32) (result i32) (local $p i32)
@@ -33,12 +33,13 @@ fn echo() -> Vec<u8> {
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $each)))
     (local.set $i (i32.const 0))
-    (local.set $answers (call $alloc (i32.const 0) (i32.const 0) (i32.const 4) (i32.mul (local.get $count) (i32.const 8))))
+    (local.set $answers (call $alloc (i32.const 0) (i32.const 0) (i32.const 4) (i32.mul (local.get $count) (i32.const 12))))
     (block $done
       (loop $each
         (br_if $done (i32.ge_u (local.get $i) (local.get $count)))
-        (local.set $at (i32.add (local.get $answers) (i32.mul (local.get $i) (i32.const 8))))
+        (local.set $at (i32.add (local.get $answers) (i32.mul (local.get $i) (i32.const 12))))
         (f32.store (local.get $at) (local.get $sum))
+        (f32.store offset=8 (local.get $at) (f32.const 1e9))
         (i32.store8 offset=4 (local.get $at) (i32.const 4))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $each)))

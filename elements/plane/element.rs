@@ -131,10 +131,10 @@ impl Element for Plane {
         }
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<Command> {
         let (throttle, turn, pitch) = (clamp(inputs.axis(0), 0.0, 1.0), inputs.axis(1), inputs.axis(2));
-        let dt = clamp(player.time - self.worked, 0.0, 0.1);
-        self.worked = player.time;
+        let dt = clamp(time - self.worked, 0.0, 0.1);
+        self.worked = time;
         self.spin += 60.0 * throttle * dt;
         // Turning left, the right wing lifts more (left aileron up), the rudder swings the nose left,
         // the nose wheel steers left. Nose up, the elevator lifts the tail less.

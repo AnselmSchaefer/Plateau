@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.11.0;
+package plateau:region@0.12.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -19,7 +19,16 @@ interface types {
 
     /// What is at a point: how far it is to the nearest surface (negative inside it), in metres, and
     /// that surface's material. The distance may be less than the true one, never more.
-    record answer { distance: f32, material: material }
+    ///
+    /// Water is told apart from the ground under it (`0.12.0`): `water` is how far the water's own
+    /// shape is, as if nothing were cut out of it (below its level, within its reach, on into the
+    /// ground under it and about it, a voxel or more), so inside a brook, or in its bed or banks
+    /// below its level, it is how far its top is. `distance`
+    /// is what things meet (in water, how far its top or its bed is, the nearer; in the bed, how
+    /// far the bed's face is); the engine draws the nearer of the two, so a brook's top is drawn
+    /// at its level however coarse the voxels. Where no water is near, a long way (`Answer::new`
+    /// gives 10⁹); never shorter than the true way to water.
+    record answer { distance: f32, material: material, water: f32 }
 
     /// The two sizes: tiny about 1.7 cm tall, a person 1.7 m.
     enum size { tiny, person }
@@ -86,11 +95,13 @@ interface types {
         lights: list<light>,
     }
 
-    /// What the runtime plugin senses about the player on each tick or interaction.
+    /// What a script senses of one player (WORLD_PLAN.md, R2): where they stand and look, how
+    /// they move, in the area's (or the element's own) metres.
     record player-state {
         feet: point,
         eye: point,
         look: point,
+        /// How fast they move (metres a second); to a control, how fast what they work moves.
         velocity: point,
         size: f32,
         grounded: bool,
@@ -99,8 +110,9 @@ interface types {
         target: u32,
         /// Where the player's look ray aims, in area metres.
         aim: point,
-        /// Seconds elapsed since the area loaded.
-        time: f32,
+        /// How fast what they work turns (radians a second about each axis, in its own frame:
+        /// `y` its turn left); nought on foot. A control can feel itself turn.
+        spin: point,
     }
 
     /// Orthogonal physical & world verbs a WASM plugin may request (validated & clamped by engine).
@@ -498,7 +510,10 @@ world region {
 
     /// What is at each point, in order, for a viewer `size` metres tall: one answer a point. The
     /// detail a viewer sees grows as they shrink; what a smaller viewer sees is the larger one's
-    /// world with more in it.
+    /// world with more in it. A player is 0.0085 to 3.4 m tall; far off, the engine draws the land
+    /// in coarser voxels and asks as the viewer those are for (twenty voxels tall, up to 160 m,
+    /// `0.12.0`): draw what is thin for them as thick as one of their voxels (a twentieth of
+    /// `size`), or it falls between their corners and what it holds up floats.
     export sample: func(points: list<point>, size: f32) -> list<answer>;
 
     /// What the area is: its name, its places, its borders. Asked once.
@@ -507,11 +522,14 @@ world region {
     /// Raw procedural meshes, their static/dynamic instances, and initial lights. Asked once.
     export scene: func() -> scene;
 
-    /// Sandboxed runtime update called each frame/step (optional behavior, animations, physics).
-    export tick: func(dt: f32, player: player-state) -> list<command>;
+    /// Its scripts run on the world's clock, `dt` seconds a step: `time` is the clock (seconds
+    /// since the world began), `players` the players nearest it, nearest first, at most 8 (none
+    /// when no one is in the world). Optional behaviour, animations, contraptions.
+    export tick: func(dt: f32, time: f32, players: list<player-state>) -> list<command>;
 
-    /// Sandboxed runtime interaction called when the player uses/interacts (`F` / right-click).
-    export interact: func(player: player-state) -> list<command>;
+    /// A player used it (`F` / right-click): `who`, and the players nearest it as `tick` gives them
+    /// (`who` among them).
+    export interact: func(time: f32, who: player-state, players: list<player-state>) -> list<command>;
 
     /// Local SDF bounds if this module is a standalone carvable landform element, or none.
     export element-bounds: func() -> option<element-bounds>;
@@ -526,7 +544,9 @@ world region {
 
     /// One of its controls worked by a character, each step it is worked: what it does about it
     /// (`drive` its parts, `propel` itself, move its meshes, `jolt` whoever sits in it).
-    export control: func(inputs: inputs, player: player-state) -> list<command>;
+    /// `time` is the world's clock; `worker` who works it, their `velocity` and `spin` what it
+    /// does.
+    export control: func(inputs: inputs, time: f32, worker: player-state) -> list<command>;
 
     /// What it is made of that moves it (WORLD_PLAN.md, phase N): at most 32 parts. An element with
     /// parts is a body the engine steps, moved only by gravity, contact, what it is in, and what

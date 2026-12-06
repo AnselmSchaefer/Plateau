@@ -60,7 +60,7 @@ impl Element for Rope {
         vec![RelationKind::new("tether", ends::ELEMENT, ends::ELEMENT | ends::OBJECT).cardinality(Cardinality::OnePerFrom).moves_with().stays_moved()]
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
         if p.target != 0 {
             return Vec::new();
         }

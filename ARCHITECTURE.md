@@ -19,10 +19,15 @@ plan is `WORLD_PLAN.md`.
 ## Two layers of geometry
 
 - **The SDF layer** owns what can be carved: terrain, hills, caves, water, rock. An area answers
-  `sample(points, size) -> (distance, material)`; the engine lays edits (`edit::EditLog`), water
-  (`water::WaterLog`) and placed SDF elements over it (`compose::Composed`), in the order they were
-  made. Chunks (`chunk`), bodies (`body`), reach (`reach`), the laws and pictures all ask the same
-  `Region`, so they all see every change.
+  `sample(points, size) -> (distance, material, water)`; the engine lays edits (`edit::EditLog`),
+  water (`water::WaterLog`) and placed SDF elements over it (`compose::Composed`), in the order
+  they were made. Chunks (`chunk`), bodies (`body`), reach (`reach`), the laws and pictures all ask
+  the same `Region`, so they all see every change. `distance` is what things meet; `water` is how
+  far the water's own shape is, told apart from the bed under it (`0.12.0`), and chunks draw the
+  nearer of the two (`Answer::drawn`), so water's top is drawn at its level in coarse voxels. Far
+  off, a chunk is asked as the viewer it is for (`chunk::level_size`, up to `FARTHEST`, 160 m), and
+  an area draws what holds something up at least a voxel thick (`View::drawn_at_least`; the law
+  `nothing_floats_far`).
 - **Ground and features** (phase S): a new area is `areas/ground`, rolling ground made from the
   world's seed and where its tile lies (an area in a world is given `[gx, gz]` as its `params`,
   `atlas::tile_params`), so tiles of it meet at every edge without being told each other's. Lakes,
@@ -170,6 +175,9 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   middle renumbers every edit index named after it. An undo is refused while another player
   carries one of its elements, is related to it, or made a later change whose reach (its
   elements, its boxes) meets it. A world played alone (at most one player in it) is its player's.
+  Scripts see every player near (`0.12.0`, R2): `tick` and `interact` are given at most
+  `MOST_NEAR` players, nearest first, in the script's own frame (`nearest`, `Seen`), `interact`
+  also who pressed; a control is told how fast what it works turns (`PlayerState::spin`).
   Shared, land no one claimed is the **wilderness tier**: `RolePolicy::wilderness()` allows
   going, working, placing within `WILD_QUOTA`, and cutting or carrying one's own. It allows no
   sculpting, no water change, no landform placed, and nothing placed in a route's clear volume:
@@ -204,7 +212,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Area | A 64 m square of world: one `.wasm` module answering `sample` and `describe` | `sdk`, `engine::wasm` |
 | Atlas | Areas side by side, their borders matched | `engine::atlas` |
 | Size | The player's height: tiny 1.7 cm, person 1.7 m, or between | `engine::SIZES` |
-| Sample | An area's answer at a point for a viewer of a size: distance to the surface and material | `Region::sample` |
+| Sample | An area's answer at a point for a viewer of a size: distance to the surface, material, and how far the water's own shape is | `Region::sample`, `Answer` |
+| Drawn | What a chunk draws at a corner: the nearer of what is met and the water's top (`0.12.0`) | `Answer::drawn` |
 | Chunk | A cube of surface made by surface nets, at a level of detail for the viewer | `engine::chunk`, `rings` |
 | Edit, stamp | One brush stroke: add or carve a shape, made at the player's size (`stamp_size`), recording the `tool` that made it | `engine::edit` |
 | Strata | Layering materials by depth below the local surface (`strata(depth, &[(Material, thickness)])`) so surface coats (`Grass`, `Moss`, `Leaf`) give way to subsoil and core material (`laws::materials_go_down`) | `plateau_sdk::strata`, `laws::materials_go_down` |

@@ -59,7 +59,7 @@ impl Element for Crank {
         vec![RelationKind::new("powers", ends::ELEMENT, ends::ELEMENT).cardinality(Cardinality::OnePerTo).on_cut(OnCut::Anchor)]
     }
 
-    fn tick(&mut self, dt: f32, _p: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, dt: f32, _now: &Now) -> Vec<Command> {
         // Powering something, it turns of itself.
         if !relations().iter().any(|r| r.is("powers") && r.outgoing) {
             return Vec::new();
@@ -68,7 +68,7 @@ impl Element for Crank {
         vec![Command::SetTransform(instance(1, 1, DRUM, Quat::from_axis_angle(point(1.0, 0.0, 0.0), self.turn), point(1.0, 1.0, 1.0), false))]
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
         if p.target != 1 && p.target != 0 {
             return Vec::new();
         }

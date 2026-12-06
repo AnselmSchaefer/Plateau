@@ -856,7 +856,7 @@ impl Element for OakHollowDoor {
         sc.build()
     }
 
-    fn tick(&mut self, dt: f32, p: &PlayerState) -> Vec<Command> {
+    fn tick(&mut self, dt: f32, now: &Now) -> Vec<Command> {
         let dt = clamp(dt, 0.0, 0.25);
         let mut cmds = Vec::new();
 
@@ -871,7 +871,7 @@ impl Element for OakHollowDoor {
             self.draft = max(self.draft - dt * 0.45, 0.0);
         }
 
-        let lrot = self.lantern_rot(p.time);
+        let lrot = self.lantern_rot(now.time);
         cmds.push(Command::SetTransform(instance(
             ID_LANTERN,
             MESH_LANTERN,
@@ -881,18 +881,18 @@ impl Element for OakHollowDoor {
             true,
         )));
         if self.lit {
-            cmds.push(self.lantern_light(p.time, lrot));
+            cmds.push(self.lantern_light(now.time, lrot));
         }
 
         cmds
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, now: &Now) -> Vec<Command> {
         if p.target == ID_LANTERN {
             self.lit = !self.lit;
-            let lrot = self.lantern_rot(p.time);
+            let lrot = self.lantern_rot(now.time);
             return vec![
-                self.lantern_light(p.time, lrot),
+                self.lantern_light(now.time, lrot),
                 Command::Say(if self.lit { "The inner lantern glows warmly.".into() } else { "The inner lantern dims.".into() }),
             ];
         }
@@ -903,8 +903,12 @@ impl Element for OakHollowDoor {
             return Vec::new();
         }
 
-        if self.open && abs(p.feet.z) < LEAF_HALF_Z + 0.16 * p.size && abs(p.feet.x) < 1.12 {
+        let in_doorway = |q: &PlayerState| abs(q.feet.z) < LEAF_HALF_Z + 0.16 * q.size && abs(q.feet.x) < 1.12;
+        if self.open && in_doorway(p) {
             return vec![Command::Say("Step clear of the doorway to shut the oak door.".into())];
+        }
+        if self.open && now.players.iter().any(in_doorway) {
+            return vec![Command::Say("Someone stands in the doorway: the oak door stays open.".into())];
         }
 
         self.open = !self.open;

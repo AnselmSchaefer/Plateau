@@ -35,20 +35,22 @@ pub unsafe fn _export_sample_cabi<T_: Guest>(
         let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
         let vec4 = result1;
         let len4 = vec4.len();
-        let layout4 = _rt::alloc::Layout::from_size_align(vec4.len() * 8, 4).unwrap();
+        let layout4 = _rt::alloc::Layout::from_size_align(vec4.len() * 12, 4).unwrap();
         let (result4, _cleanup4) = crate::rt::Cleanup::new(layout4);
         if let Some(cleanup) = _cleanup4 {
             cleanup.forget();
         }
         for (i, e) in vec4.into_iter().enumerate() {
-            let base = result4.add(i * 8);
+            let base = result4.add(i * 12);
             {
                 let plateau::region::types::Answer {
                     distance: distance3,
                     material: material3,
+                    water: water3,
                 } = e;
                 *base.add(0).cast::<f32>() = _rt::as_f32(distance3);
                 *base.add(4).cast::<u8>() = (material3.clone() as i32) as u8;
+                *base.add(8).cast::<f32>() = _rt::as_f32(water3);
             }
         }
         *ptr2.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len4;
@@ -64,7 +66,7 @@ pub unsafe fn __post_return_sample<T_: Guest>(arg0: *mut u8) {
         let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
         let base2 = l0;
         let len2 = l1;
-        _rt::cabi_dealloc(base2, len2 * 8, 4);
+        _rt::cabi_dealloc(base2, len2 * 12, 4);
     }
 }
 #[doc(hidden)]
@@ -450,381 +452,398 @@ pub unsafe fn __post_return_scene<T_: Guest>(arg0: *mut u8) {
 }
 #[doc(hidden)]
 #[allow(non_snake_case, unused_unsafe)]
-pub unsafe fn _export_tick_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
+pub unsafe fn _export_tick_cabi<T_: Guest>(
+    arg0: f32,
+    arg1: f32,
+    arg2: *mut u8,
+    arg3: usize,
+) -> *mut u8 {
     unsafe {
         #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-        let result21 = {
-            let l0 = *arg0.add(0).cast::<f32>();
-            let l1 = *arg0.add(4).cast::<f32>();
-            let l2 = *arg0.add(8).cast::<f32>();
-            let l3 = *arg0.add(12).cast::<f32>();
-            let l4 = *arg0.add(16).cast::<f32>();
-            let l5 = *arg0.add(20).cast::<f32>();
-            let l6 = *arg0.add(24).cast::<f32>();
-            let l7 = *arg0.add(28).cast::<f32>();
-            let l8 = *arg0.add(32).cast::<f32>();
-            let l9 = *arg0.add(36).cast::<f32>();
-            let l10 = *arg0.add(40).cast::<f32>();
-            let l11 = *arg0.add(44).cast::<f32>();
-            let l12 = *arg0.add(48).cast::<f32>();
-            let l13 = *arg0.add(52).cast::<f32>();
-            let l14 = i32::from(*arg0.add(56).cast::<u8>());
-            let l15 = i32::from(*arg0.add(57).cast::<u8>());
-            let l16 = *arg0.add(60).cast::<i32>();
-            let l17 = *arg0.add(64).cast::<f32>();
-            let l18 = *arg0.add(68).cast::<f32>();
-            let l19 = *arg0.add(72).cast::<f32>();
-            let l20 = *arg0.add(76).cast::<f32>();
-            T_::tick(
-                l0,
-                plateau::region::types::PlayerState {
-                    feet: plateau::region::types::Point {
-                        x: l1,
-                        y: l2,
-                        z: l3,
-                    },
-                    eye: plateau::region::types::Point {
-                        x: l4,
-                        y: l5,
-                        z: l6,
-                    },
-                    look: plateau::region::types::Point {
-                        x: l7,
-                        y: l8,
-                        z: l9,
-                    },
-                    velocity: plateau::region::types::Point {
-                        x: l10,
-                        y: l11,
-                        z: l12,
-                    },
-                    size: l13,
-                    grounded: _rt::bool_lift(l14 as u8),
-                    holding_use: _rt::bool_lift(l15 as u8),
-                    target: l16 as u32,
-                    aim: plateau::region::types::Point {
-                        x: l17,
-                        y: l18,
-                        z: l19,
-                    },
-                    time: l20,
-                },
-            )
+        let result23 = {
+            let base22 = arg2;
+            let len22 = arg3;
+            let mut result22 = _rt::Vec::with_capacity(len22);
+            for i in 0..len22 {
+                let base = base22.add(i * 84);
+                let e22 = {
+                    let l0 = *base.add(0).cast::<f32>();
+                    let l1 = *base.add(4).cast::<f32>();
+                    let l2 = *base.add(8).cast::<f32>();
+                    let l3 = *base.add(12).cast::<f32>();
+                    let l4 = *base.add(16).cast::<f32>();
+                    let l5 = *base.add(20).cast::<f32>();
+                    let l6 = *base.add(24).cast::<f32>();
+                    let l7 = *base.add(28).cast::<f32>();
+                    let l8 = *base.add(32).cast::<f32>();
+                    let l9 = *base.add(36).cast::<f32>();
+                    let l10 = *base.add(40).cast::<f32>();
+                    let l11 = *base.add(44).cast::<f32>();
+                    let l12 = *base.add(48).cast::<f32>();
+                    let l13 = i32::from(*base.add(52).cast::<u8>());
+                    let l14 = i32::from(*base.add(53).cast::<u8>());
+                    let l15 = *base.add(56).cast::<i32>();
+                    let l16 = *base.add(60).cast::<f32>();
+                    let l17 = *base.add(64).cast::<f32>();
+                    let l18 = *base.add(68).cast::<f32>();
+                    let l19 = *base.add(72).cast::<f32>();
+                    let l20 = *base.add(76).cast::<f32>();
+                    let l21 = *base.add(80).cast::<f32>();
+                    plateau::region::types::PlayerState {
+                        feet: plateau::region::types::Point {
+                            x: l0,
+                            y: l1,
+                            z: l2,
+                        },
+                        eye: plateau::region::types::Point {
+                            x: l3,
+                            y: l4,
+                            z: l5,
+                        },
+                        look: plateau::region::types::Point {
+                            x: l6,
+                            y: l7,
+                            z: l8,
+                        },
+                        velocity: plateau::region::types::Point {
+                            x: l9,
+                            y: l10,
+                            z: l11,
+                        },
+                        size: l12,
+                        grounded: _rt::bool_lift(l13 as u8),
+                        holding_use: _rt::bool_lift(l14 as u8),
+                        target: l15 as u32,
+                        aim: plateau::region::types::Point {
+                            x: l16,
+                            y: l17,
+                            z: l18,
+                        },
+                        spin: plateau::region::types::Point {
+                            x: l19,
+                            y: l20,
+                            z: l21,
+                        },
+                    }
+                };
+                result22.push(e22);
+            }
+            _rt::cabi_dealloc(base22, len22 * 84, 4);
+            T_::tick(arg0, arg1, result22)
         };
-        _rt::cabi_dealloc(arg0, 80, 4);
-        let ptr22 = (&raw mut _RET_AREA.0).cast::<u8>();
-        let vec45 = result21;
-        let len45 = vec45.len();
-        let layout45 = _rt::alloc::Layout::from_size_align(
-                vec45.len() * (48 + 2 * ::core::mem::size_of::<*const u8>()),
+        let ptr24 = (&raw mut _RET_AREA.0).cast::<u8>();
+        let vec47 = result23;
+        let len47 = vec47.len();
+        let layout47 = _rt::alloc::Layout::from_size_align(
+                vec47.len() * (48 + 2 * ::core::mem::size_of::<*const u8>()),
                 ::core::mem::size_of::<*const u8>(),
             )
             .unwrap();
-        let (result45, _cleanup45) = crate::rt::Cleanup::new(layout45);
-        if let Some(cleanup) = _cleanup45 {
+        let (result47, _cleanup47) = crate::rt::Cleanup::new(layout47);
+        if let Some(cleanup) = _cleanup47 {
             cleanup.forget();
         }
-        for (i, e) in vec45.into_iter().enumerate() {
-            let base = result45.add(i * (48 + 2 * ::core::mem::size_of::<*const u8>()));
+        for (i, e) in vec47.into_iter().enumerate() {
+            let base = result47.add(i * (48 + 2 * ::core::mem::size_of::<*const u8>()));
             {
-                use plateau::region::types::Command as V44;
+                use plateau::region::types::Command as V46;
                 match e {
-                    V44::SetTransform(e) => {
+                    V46::SetTransform(e) => {
                         *base.add(0).cast::<u8>() = (0i32) as u8;
                         let plateau::region::types::Instance {
-                            id: id23,
-                            mesh: mesh23,
-                            pos: pos23,
-                            rot_x: rot_x23,
-                            rot_y: rot_y23,
-                            rot_z: rot_z23,
-                            rot_w: rot_w23,
-                            scale: scale23,
-                            solid: solid23,
+                            id: id25,
+                            mesh: mesh25,
+                            pos: pos25,
+                            rot_x: rot_x25,
+                            rot_y: rot_y25,
+                            rot_z: rot_z25,
+                            rot_w: rot_w25,
+                            scale: scale25,
+                            solid: solid25,
                         } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            id23,
+                            id25,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<i32>() = _rt::as_i32(mesh23);
-                        let plateau::region::types::Point { x: x24, y: y24, z: z24 } = pos23;
+                            .cast::<i32>() = _rt::as_i32(mesh25);
+                        let plateau::region::types::Point { x: x26, y: y26, z: z26 } = pos25;
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x24);
+                            .cast::<f32>() = _rt::as_f32(x26);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y24);
+                            .cast::<f32>() = _rt::as_f32(y26);
                         *base
                             .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z24);
+                            .cast::<f32>() = _rt::as_f32(z26);
                         *base
                             .add(20 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_x23);
+                            .cast::<f32>() = _rt::as_f32(rot_x25);
                         *base
                             .add(24 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_y23);
+                            .cast::<f32>() = _rt::as_f32(rot_y25);
                         *base
                             .add(28 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_z23);
+                            .cast::<f32>() = _rt::as_f32(rot_z25);
                         *base
                             .add(32 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_w23);
-                        let plateau::region::types::Point { x: x25, y: y25, z: z25 } = scale23;
+                            .cast::<f32>() = _rt::as_f32(rot_w25);
+                        let plateau::region::types::Point { x: x27, y: y27, z: z27 } = scale25;
                         *base
                             .add(36 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x25);
+                            .cast::<f32>() = _rt::as_f32(x27);
                         *base
                             .add(40 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y25);
+                            .cast::<f32>() = _rt::as_f32(y27);
                         *base
                             .add(44 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z25);
+                            .cast::<f32>() = _rt::as_f32(z27);
                         *base
                             .add(48 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match solid23 {
+                            .cast::<u8>() = (match solid25 {
                             true => 1,
                             false => 0,
                         }) as u8;
                     }
-                    V44::SetVisible(e) => {
+                    V46::SetVisible(e) => {
                         *base.add(0).cast::<u8>() = (1i32) as u8;
-                        let (t26_0, t26_1) = e;
+                        let (t28_0, t28_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t26_0,
+                            t28_0,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match t26_1 {
+                            .cast::<u8>() = (match t28_1 {
                             true => 1,
                             false => 0,
                         }) as u8;
                     }
-                    V44::SetSolid(e) => {
+                    V46::SetSolid(e) => {
                         *base.add(0).cast::<u8>() = (2i32) as u8;
-                        let (t27_0, t27_1) = e;
+                        let (t29_0, t29_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t27_0,
+                            t29_0,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match t27_1 {
+                            .cast::<u8>() = (match t29_1 {
                             true => 1,
                             false => 0,
                         }) as u8;
                     }
-                    V44::ApplyImpulse(e) => {
+                    V46::ApplyImpulse(e) => {
                         *base.add(0).cast::<u8>() = (3i32) as u8;
-                        let plateau::region::types::Point { x: x28, y: y28, z: z28 } = e;
+                        let plateau::region::types::Point { x: x30, y: y30, z: z30 } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
-                            x28,
+                            x30,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y28);
-                        *base
-                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z28);
-                    }
-                    V44::SetLight(e) => {
-                        *base.add(0).cast::<u8>() = (4i32) as u8;
-                        let plateau::region::types::Light {
-                            id: id29,
-                            pos: pos29,
-                            r: r29,
-                            g: g29,
-                            b: b29,
-                            intensity: intensity29,
-                            radius: radius29,
-                        } = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            id29,
-                        );
-                        let plateau::region::types::Point { x: x30, y: y30, z: z30 } = pos29;
-                        *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x30);
-                        *base
-                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
                             .cast::<f32>() = _rt::as_f32(y30);
                         *base
-                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
+                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
                             .cast::<f32>() = _rt::as_f32(z30);
+                    }
+                    V46::SetLight(e) => {
+                        *base.add(0).cast::<u8>() = (4i32) as u8;
+                        let plateau::region::types::Light {
+                            id: id31,
+                            pos: pos31,
+                            r: r31,
+                            g: g31,
+                            b: b31,
+                            intensity: intensity31,
+                            radius: radius31,
+                        } = e;
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                            id31,
+                        );
+                        let plateau::region::types::Point { x: x32, y: y32, z: z32 } = pos31;
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(x32);
+                        *base
+                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(y32);
+                        *base
+                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(z32);
                         *base
                             .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(r29);
+                            .cast::<f32>() = _rt::as_f32(r31);
                         *base
                             .add(20 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(g29);
+                            .cast::<f32>() = _rt::as_f32(g31);
                         *base
                             .add(24 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(b29);
+                            .cast::<f32>() = _rt::as_f32(b31);
                         *base
                             .add(28 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(intensity29);
+                            .cast::<f32>() = _rt::as_f32(intensity31);
                         *base
                             .add(32 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(radius29);
+                            .cast::<f32>() = _rt::as_f32(radius31);
                     }
-                    V44::Say(e) => {
+                    V46::Say(e) => {
                         *base.add(0).cast::<u8>() = (5i32) as u8;
-                        let vec31 = (e.into_bytes()).into_boxed_slice();
-                        let ptr31 = vec31.as_ptr().cast::<u8>();
-                        let len31 = vec31.len();
-                        ::core::mem::forget(vec31);
+                        let vec33 = (e.into_bytes()).into_boxed_slice();
+                        let ptr33 = vec33.as_ptr().cast::<u8>();
+                        let len33 = vec33.len();
+                        ::core::mem::forget(vec33);
                         *base
                             .add(2 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len31;
+                            .cast::<usize>() = len33;
                         *base
                             .add(::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr31.cast_mut();
+                            .cast::<*mut u8>() = ptr33.cast_mut();
                     }
-                    V44::Propel(e) => {
+                    V46::Propel(e) => {
                         *base.add(0).cast::<u8>() = (6i32) as u8;
-                        let (t32_0, t32_1) = e;
+                        let (t34_0, t34_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
-                            t32_0,
+                            t34_0,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(t32_1);
+                            .cast::<f32>() = _rt::as_f32(t34_1);
                     }
-                    V44::Jolt(e) => {
+                    V46::Jolt(e) => {
                         *base.add(0).cast::<u8>() = (7i32) as u8;
-                        let (t33_0, t33_1) = e;
+                        let (t35_0, t35_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t33_0,
+                            t35_0,
                         );
-                        let plateau::region::types::Point { x: x34, y: y34, z: z34 } = t33_1;
+                        let plateau::region::types::Point { x: x36, y: y36, z: z36 } = t35_1;
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x34);
+                            .cast::<f32>() = _rt::as_f32(x36);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y34);
+                            .cast::<f32>() = _rt::as_f32(y36);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z34);
+                            .cast::<f32>() = _rt::as_f32(z36);
                     }
-                    V44::Drive(e) => {
+                    V46::Drive(e) => {
                         *base.add(0).cast::<u8>() = (8i32) as u8;
                         let plateau::region::types::PartInput {
-                            part: part35,
-                            throttle: throttle35,
-                            steer: steer35,
-                            brake: brake35,
+                            part: part37,
+                            throttle: throttle37,
+                            steer: steer37,
+                            brake: brake37,
                         } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            part35,
+                            part37,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(throttle35);
+                            .cast::<f32>() = _rt::as_f32(throttle37);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(steer35);
+                            .cast::<f32>() = _rt::as_f32(steer37);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(brake35);
+                            .cast::<f32>() = _rt::as_f32(brake37);
                     }
-                    V44::Relate(e) => {
+                    V46::Relate(e) => {
                         *base.add(0).cast::<u8>() = (9i32) as u8;
                         let plateau::region::types::Tie {
-                            kind: kind36,
-                            outgoing: outgoing36,
-                            other: other36,
-                            values: values36,
+                            kind: kind38,
+                            outgoing: outgoing38,
+                            other: other38,
+                            values: values38,
                         } = e;
-                        let vec37 = (kind36.into_bytes()).into_boxed_slice();
-                        let ptr37 = vec37.as_ptr().cast::<u8>();
-                        let len37 = vec37.len();
-                        ::core::mem::forget(vec37);
-                        *base
-                            .add(2 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len37;
-                        *base
-                            .add(::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr37.cast_mut();
-                        *base
-                            .add(3 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match outgoing36 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                        let vec38 = (other36.into_bytes()).into_boxed_slice();
-                        let ptr38 = vec38.as_ptr().cast::<u8>();
-                        let len38 = vec38.len();
-                        ::core::mem::forget(vec38);
-                        *base
-                            .add(5 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len38;
-                        *base
-                            .add(4 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr38.cast_mut();
-                        let vec39 = <_ as Into<_rt::Vec<_>>>::into(values36)
-                            .into_boxed_slice();
+                        let vec39 = (kind38.into_bytes()).into_boxed_slice();
                         let ptr39 = vec39.as_ptr().cast::<u8>();
                         let len39 = vec39.len();
                         ::core::mem::forget(vec39);
                         *base
-                            .add(7 * ::core::mem::size_of::<*const u8>())
+                            .add(2 * ::core::mem::size_of::<*const u8>())
                             .cast::<usize>() = len39;
                         *base
-                            .add(6 * ::core::mem::size_of::<*const u8>())
+                            .add(::core::mem::size_of::<*const u8>())
                             .cast::<*mut u8>() = ptr39.cast_mut();
-                    }
-                    V44::Unrelate(e) => {
-                        *base.add(0).cast::<u8>() = (10i32) as u8;
-                        let plateau::region::types::Tie {
-                            kind: kind40,
-                            outgoing: outgoing40,
-                            other: other40,
-                            values: values40,
-                        } = e;
-                        let vec41 = (kind40.into_bytes()).into_boxed_slice();
+                        *base
+                            .add(3 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>() = (match outgoing38 {
+                            true => 1,
+                            false => 0,
+                        }) as u8;
+                        let vec40 = (other38.into_bytes()).into_boxed_slice();
+                        let ptr40 = vec40.as_ptr().cast::<u8>();
+                        let len40 = vec40.len();
+                        ::core::mem::forget(vec40);
+                        *base
+                            .add(5 * ::core::mem::size_of::<*const u8>())
+                            .cast::<usize>() = len40;
+                        *base
+                            .add(4 * ::core::mem::size_of::<*const u8>())
+                            .cast::<*mut u8>() = ptr40.cast_mut();
+                        let vec41 = <_ as Into<_rt::Vec<_>>>::into(values38)
+                            .into_boxed_slice();
                         let ptr41 = vec41.as_ptr().cast::<u8>();
                         let len41 = vec41.len();
                         ::core::mem::forget(vec41);
                         *base
-                            .add(2 * ::core::mem::size_of::<*const u8>())
+                            .add(7 * ::core::mem::size_of::<*const u8>())
                             .cast::<usize>() = len41;
                         *base
-                            .add(::core::mem::size_of::<*const u8>())
+                            .add(6 * ::core::mem::size_of::<*const u8>())
                             .cast::<*mut u8>() = ptr41.cast_mut();
-                        *base
-                            .add(3 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match outgoing40 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                        let vec42 = (other40.into_bytes()).into_boxed_slice();
-                        let ptr42 = vec42.as_ptr().cast::<u8>();
-                        let len42 = vec42.len();
-                        ::core::mem::forget(vec42);
-                        *base
-                            .add(5 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len42;
-                        *base
-                            .add(4 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr42.cast_mut();
-                        let vec43 = <_ as Into<_rt::Vec<_>>>::into(values40)
-                            .into_boxed_slice();
+                    }
+                    V46::Unrelate(e) => {
+                        *base.add(0).cast::<u8>() = (10i32) as u8;
+                        let plateau::region::types::Tie {
+                            kind: kind42,
+                            outgoing: outgoing42,
+                            other: other42,
+                            values: values42,
+                        } = e;
+                        let vec43 = (kind42.into_bytes()).into_boxed_slice();
                         let ptr43 = vec43.as_ptr().cast::<u8>();
                         let len43 = vec43.len();
                         ::core::mem::forget(vec43);
                         *base
-                            .add(7 * ::core::mem::size_of::<*const u8>())
+                            .add(2 * ::core::mem::size_of::<*const u8>())
                             .cast::<usize>() = len43;
                         *base
-                            .add(6 * ::core::mem::size_of::<*const u8>())
+                            .add(::core::mem::size_of::<*const u8>())
                             .cast::<*mut u8>() = ptr43.cast_mut();
+                        *base
+                            .add(3 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>() = (match outgoing42 {
+                            true => 1,
+                            false => 0,
+                        }) as u8;
+                        let vec44 = (other42.into_bytes()).into_boxed_slice();
+                        let ptr44 = vec44.as_ptr().cast::<u8>();
+                        let len44 = vec44.len();
+                        ::core::mem::forget(vec44);
+                        *base
+                            .add(5 * ::core::mem::size_of::<*const u8>())
+                            .cast::<usize>() = len44;
+                        *base
+                            .add(4 * ::core::mem::size_of::<*const u8>())
+                            .cast::<*mut u8>() = ptr44.cast_mut();
+                        let vec45 = <_ as Into<_rt::Vec<_>>>::into(values42)
+                            .into_boxed_slice();
+                        let ptr45 = vec45.as_ptr().cast::<u8>();
+                        let len45 = vec45.len();
+                        ::core::mem::forget(vec45);
+                        *base
+                            .add(7 * ::core::mem::size_of::<*const u8>())
+                            .cast::<usize>() = len45;
+                        *base
+                            .add(6 * ::core::mem::size_of::<*const u8>())
+                            .cast::<*mut u8>() = ptr45.cast_mut();
                     }
                 }
             }
         }
-        *ptr22.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len45;
-        *ptr22.add(0).cast::<*mut u8>() = result45;
-        ptr22
+        *ptr24.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len47;
+        *ptr24.add(0).cast::<*mut u8>() = result47;
+        ptr24
     }
 }
 #[doc(hidden)]
@@ -922,7 +941,7 @@ pub unsafe fn __post_return_tick<T_: Guest>(arg0: *mut u8) {
 pub unsafe fn _export_interact_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
     unsafe {
         #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-        let result20 = {
+        let result48 = {
             let l0 = *arg0.add(0).cast::<f32>();
             let l1 = *arg0.add(4).cast::<f32>();
             let l2 = *arg0.add(8).cast::<f32>();
@@ -936,360 +955,447 @@ pub unsafe fn _export_interact_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
             let l10 = *arg0.add(40).cast::<f32>();
             let l11 = *arg0.add(44).cast::<f32>();
             let l12 = *arg0.add(48).cast::<f32>();
-            let l13 = i32::from(*arg0.add(52).cast::<u8>());
-            let l14 = i32::from(*arg0.add(53).cast::<u8>());
-            let l15 = *arg0.add(56).cast::<i32>();
-            let l16 = *arg0.add(60).cast::<f32>();
+            let l13 = *arg0.add(52).cast::<f32>();
+            let l14 = i32::from(*arg0.add(56).cast::<u8>());
+            let l15 = i32::from(*arg0.add(57).cast::<u8>());
+            let l16 = *arg0.add(60).cast::<i32>();
             let l17 = *arg0.add(64).cast::<f32>();
             let l18 = *arg0.add(68).cast::<f32>();
             let l19 = *arg0.add(72).cast::<f32>();
-            T_::interact(plateau::region::types::PlayerState {
-                feet: plateau::region::types::Point {
-                    x: l0,
-                    y: l1,
-                    z: l2,
+            let l20 = *arg0.add(76).cast::<f32>();
+            let l21 = *arg0.add(80).cast::<f32>();
+            let l22 = *arg0.add(84).cast::<f32>();
+            let l23 = *arg0.add(88).cast::<*mut u8>();
+            let l24 = *arg0
+                .add(88 + 1 * ::core::mem::size_of::<*const u8>())
+                .cast::<usize>();
+            let base47 = l23;
+            let len47 = l24;
+            let mut result47 = _rt::Vec::with_capacity(len47);
+            for i in 0..len47 {
+                let base = base47.add(i * 84);
+                let e47 = {
+                    let l25 = *base.add(0).cast::<f32>();
+                    let l26 = *base.add(4).cast::<f32>();
+                    let l27 = *base.add(8).cast::<f32>();
+                    let l28 = *base.add(12).cast::<f32>();
+                    let l29 = *base.add(16).cast::<f32>();
+                    let l30 = *base.add(20).cast::<f32>();
+                    let l31 = *base.add(24).cast::<f32>();
+                    let l32 = *base.add(28).cast::<f32>();
+                    let l33 = *base.add(32).cast::<f32>();
+                    let l34 = *base.add(36).cast::<f32>();
+                    let l35 = *base.add(40).cast::<f32>();
+                    let l36 = *base.add(44).cast::<f32>();
+                    let l37 = *base.add(48).cast::<f32>();
+                    let l38 = i32::from(*base.add(52).cast::<u8>());
+                    let l39 = i32::from(*base.add(53).cast::<u8>());
+                    let l40 = *base.add(56).cast::<i32>();
+                    let l41 = *base.add(60).cast::<f32>();
+                    let l42 = *base.add(64).cast::<f32>();
+                    let l43 = *base.add(68).cast::<f32>();
+                    let l44 = *base.add(72).cast::<f32>();
+                    let l45 = *base.add(76).cast::<f32>();
+                    let l46 = *base.add(80).cast::<f32>();
+                    plateau::region::types::PlayerState {
+                        feet: plateau::region::types::Point {
+                            x: l25,
+                            y: l26,
+                            z: l27,
+                        },
+                        eye: plateau::region::types::Point {
+                            x: l28,
+                            y: l29,
+                            z: l30,
+                        },
+                        look: plateau::region::types::Point {
+                            x: l31,
+                            y: l32,
+                            z: l33,
+                        },
+                        velocity: plateau::region::types::Point {
+                            x: l34,
+                            y: l35,
+                            z: l36,
+                        },
+                        size: l37,
+                        grounded: _rt::bool_lift(l38 as u8),
+                        holding_use: _rt::bool_lift(l39 as u8),
+                        target: l40 as u32,
+                        aim: plateau::region::types::Point {
+                            x: l41,
+                            y: l42,
+                            z: l43,
+                        },
+                        spin: plateau::region::types::Point {
+                            x: l44,
+                            y: l45,
+                            z: l46,
+                        },
+                    }
+                };
+                result47.push(e47);
+            }
+            _rt::cabi_dealloc(base47, len47 * 84, 4);
+            T_::interact(
+                l0,
+                plateau::region::types::PlayerState {
+                    feet: plateau::region::types::Point {
+                        x: l1,
+                        y: l2,
+                        z: l3,
+                    },
+                    eye: plateau::region::types::Point {
+                        x: l4,
+                        y: l5,
+                        z: l6,
+                    },
+                    look: plateau::region::types::Point {
+                        x: l7,
+                        y: l8,
+                        z: l9,
+                    },
+                    velocity: plateau::region::types::Point {
+                        x: l10,
+                        y: l11,
+                        z: l12,
+                    },
+                    size: l13,
+                    grounded: _rt::bool_lift(l14 as u8),
+                    holding_use: _rt::bool_lift(l15 as u8),
+                    target: l16 as u32,
+                    aim: plateau::region::types::Point {
+                        x: l17,
+                        y: l18,
+                        z: l19,
+                    },
+                    spin: plateau::region::types::Point {
+                        x: l20,
+                        y: l21,
+                        z: l22,
+                    },
                 },
-                eye: plateau::region::types::Point {
-                    x: l3,
-                    y: l4,
-                    z: l5,
-                },
-                look: plateau::region::types::Point {
-                    x: l6,
-                    y: l7,
-                    z: l8,
-                },
-                velocity: plateau::region::types::Point {
-                    x: l9,
-                    y: l10,
-                    z: l11,
-                },
-                size: l12,
-                grounded: _rt::bool_lift(l13 as u8),
-                holding_use: _rt::bool_lift(l14 as u8),
-                target: l15 as u32,
-                aim: plateau::region::types::Point {
-                    x: l16,
-                    y: l17,
-                    z: l18,
-                },
-                time: l19,
-            })
+                result47,
+            )
         };
-        _rt::cabi_dealloc(arg0, 76, 4);
-        let ptr21 = (&raw mut _RET_AREA.0).cast::<u8>();
-        let vec44 = result20;
-        let len44 = vec44.len();
-        let layout44 = _rt::alloc::Layout::from_size_align(
-                vec44.len() * (48 + 2 * ::core::mem::size_of::<*const u8>()),
+        _rt::cabi_dealloc(
+            arg0,
+            88 + 2 * ::core::mem::size_of::<*const u8>(),
+            ::core::mem::size_of::<*const u8>(),
+        );
+        let ptr49 = (&raw mut _RET_AREA.0).cast::<u8>();
+        let vec72 = result48;
+        let len72 = vec72.len();
+        let layout72 = _rt::alloc::Layout::from_size_align(
+                vec72.len() * (48 + 2 * ::core::mem::size_of::<*const u8>()),
                 ::core::mem::size_of::<*const u8>(),
             )
             .unwrap();
-        let (result44, _cleanup44) = crate::rt::Cleanup::new(layout44);
-        if let Some(cleanup) = _cleanup44 {
+        let (result72, _cleanup72) = crate::rt::Cleanup::new(layout72);
+        if let Some(cleanup) = _cleanup72 {
             cleanup.forget();
         }
-        for (i, e) in vec44.into_iter().enumerate() {
-            let base = result44.add(i * (48 + 2 * ::core::mem::size_of::<*const u8>()));
+        for (i, e) in vec72.into_iter().enumerate() {
+            let base = result72.add(i * (48 + 2 * ::core::mem::size_of::<*const u8>()));
             {
-                use plateau::region::types::Command as V43;
+                use plateau::region::types::Command as V71;
                 match e {
-                    V43::SetTransform(e) => {
+                    V71::SetTransform(e) => {
                         *base.add(0).cast::<u8>() = (0i32) as u8;
                         let plateau::region::types::Instance {
-                            id: id22,
-                            mesh: mesh22,
-                            pos: pos22,
-                            rot_x: rot_x22,
-                            rot_y: rot_y22,
-                            rot_z: rot_z22,
-                            rot_w: rot_w22,
-                            scale: scale22,
-                            solid: solid22,
+                            id: id50,
+                            mesh: mesh50,
+                            pos: pos50,
+                            rot_x: rot_x50,
+                            rot_y: rot_y50,
+                            rot_z: rot_z50,
+                            rot_w: rot_w50,
+                            scale: scale50,
+                            solid: solid50,
                         } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            id22,
+                            id50,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<i32>() = _rt::as_i32(mesh22);
-                        let plateau::region::types::Point { x: x23, y: y23, z: z23 } = pos22;
+                            .cast::<i32>() = _rt::as_i32(mesh50);
+                        let plateau::region::types::Point { x: x51, y: y51, z: z51 } = pos50;
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x23);
+                            .cast::<f32>() = _rt::as_f32(x51);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y23);
+                            .cast::<f32>() = _rt::as_f32(y51);
                         *base
                             .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z23);
+                            .cast::<f32>() = _rt::as_f32(z51);
                         *base
                             .add(20 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_x22);
+                            .cast::<f32>() = _rt::as_f32(rot_x50);
                         *base
                             .add(24 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_y22);
+                            .cast::<f32>() = _rt::as_f32(rot_y50);
                         *base
                             .add(28 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_z22);
+                            .cast::<f32>() = _rt::as_f32(rot_z50);
                         *base
                             .add(32 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_w22);
-                        let plateau::region::types::Point { x: x24, y: y24, z: z24 } = scale22;
+                            .cast::<f32>() = _rt::as_f32(rot_w50);
+                        let plateau::region::types::Point { x: x52, y: y52, z: z52 } = scale50;
                         *base
                             .add(36 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x24);
+                            .cast::<f32>() = _rt::as_f32(x52);
                         *base
                             .add(40 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y24);
+                            .cast::<f32>() = _rt::as_f32(y52);
                         *base
                             .add(44 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z24);
+                            .cast::<f32>() = _rt::as_f32(z52);
                         *base
                             .add(48 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match solid22 {
+                            .cast::<u8>() = (match solid50 {
                             true => 1,
                             false => 0,
                         }) as u8;
                     }
-                    V43::SetVisible(e) => {
+                    V71::SetVisible(e) => {
                         *base.add(0).cast::<u8>() = (1i32) as u8;
-                        let (t25_0, t25_1) = e;
+                        let (t53_0, t53_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t25_0,
+                            t53_0,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match t25_1 {
+                            .cast::<u8>() = (match t53_1 {
                             true => 1,
                             false => 0,
                         }) as u8;
                     }
-                    V43::SetSolid(e) => {
+                    V71::SetSolid(e) => {
                         *base.add(0).cast::<u8>() = (2i32) as u8;
-                        let (t26_0, t26_1) = e;
+                        let (t54_0, t54_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t26_0,
+                            t54_0,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match t26_1 {
+                            .cast::<u8>() = (match t54_1 {
                             true => 1,
                             false => 0,
                         }) as u8;
                     }
-                    V43::ApplyImpulse(e) => {
+                    V71::ApplyImpulse(e) => {
                         *base.add(0).cast::<u8>() = (3i32) as u8;
-                        let plateau::region::types::Point { x: x27, y: y27, z: z27 } = e;
+                        let plateau::region::types::Point { x: x55, y: y55, z: z55 } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
-                            x27,
+                            x55,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y27);
+                            .cast::<f32>() = _rt::as_f32(y55);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z27);
+                            .cast::<f32>() = _rt::as_f32(z55);
                     }
-                    V43::SetLight(e) => {
+                    V71::SetLight(e) => {
                         *base.add(0).cast::<u8>() = (4i32) as u8;
                         let plateau::region::types::Light {
-                            id: id28,
-                            pos: pos28,
-                            r: r28,
-                            g: g28,
-                            b: b28,
-                            intensity: intensity28,
-                            radius: radius28,
+                            id: id56,
+                            pos: pos56,
+                            r: r56,
+                            g: g56,
+                            b: b56,
+                            intensity: intensity56,
+                            radius: radius56,
                         } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            id28,
+                            id56,
                         );
-                        let plateau::region::types::Point { x: x29, y: y29, z: z29 } = pos28;
+                        let plateau::region::types::Point { x: x57, y: y57, z: z57 } = pos56;
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x29);
+                            .cast::<f32>() = _rt::as_f32(x57);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y29);
+                            .cast::<f32>() = _rt::as_f32(y57);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z29);
+                            .cast::<f32>() = _rt::as_f32(z57);
                         *base
                             .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(r28);
+                            .cast::<f32>() = _rt::as_f32(r56);
                         *base
                             .add(20 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(g28);
+                            .cast::<f32>() = _rt::as_f32(g56);
                         *base
                             .add(24 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(b28);
+                            .cast::<f32>() = _rt::as_f32(b56);
                         *base
                             .add(28 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(intensity28);
+                            .cast::<f32>() = _rt::as_f32(intensity56);
                         *base
                             .add(32 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(radius28);
+                            .cast::<f32>() = _rt::as_f32(radius56);
                     }
-                    V43::Say(e) => {
+                    V71::Say(e) => {
                         *base.add(0).cast::<u8>() = (5i32) as u8;
-                        let vec30 = (e.into_bytes()).into_boxed_slice();
-                        let ptr30 = vec30.as_ptr().cast::<u8>();
-                        let len30 = vec30.len();
-                        ::core::mem::forget(vec30);
+                        let vec58 = (e.into_bytes()).into_boxed_slice();
+                        let ptr58 = vec58.as_ptr().cast::<u8>();
+                        let len58 = vec58.len();
+                        ::core::mem::forget(vec58);
                         *base
                             .add(2 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len30;
+                            .cast::<usize>() = len58;
                         *base
                             .add(::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr30.cast_mut();
+                            .cast::<*mut u8>() = ptr58.cast_mut();
                     }
-                    V43::Propel(e) => {
+                    V71::Propel(e) => {
                         *base.add(0).cast::<u8>() = (6i32) as u8;
-                        let (t31_0, t31_1) = e;
+                        let (t59_0, t59_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
-                            t31_0,
+                            t59_0,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(t31_1);
+                            .cast::<f32>() = _rt::as_f32(t59_1);
                     }
-                    V43::Jolt(e) => {
+                    V71::Jolt(e) => {
                         *base.add(0).cast::<u8>() = (7i32) as u8;
-                        let (t32_0, t32_1) = e;
+                        let (t60_0, t60_1) = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t32_0,
+                            t60_0,
                         );
-                        let plateau::region::types::Point { x: x33, y: y33, z: z33 } = t32_1;
+                        let plateau::region::types::Point { x: x61, y: y61, z: z61 } = t60_1;
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x33);
+                            .cast::<f32>() = _rt::as_f32(x61);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y33);
+                            .cast::<f32>() = _rt::as_f32(y61);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z33);
+                            .cast::<f32>() = _rt::as_f32(z61);
                     }
-                    V43::Drive(e) => {
+                    V71::Drive(e) => {
                         *base.add(0).cast::<u8>() = (8i32) as u8;
                         let plateau::region::types::PartInput {
-                            part: part34,
-                            throttle: throttle34,
-                            steer: steer34,
-                            brake: brake34,
+                            part: part62,
+                            throttle: throttle62,
+                            steer: steer62,
+                            brake: brake62,
                         } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            part34,
+                            part62,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(throttle34);
+                            .cast::<f32>() = _rt::as_f32(throttle62);
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(steer34);
+                            .cast::<f32>() = _rt::as_f32(steer62);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(brake34);
+                            .cast::<f32>() = _rt::as_f32(brake62);
                     }
-                    V43::Relate(e) => {
+                    V71::Relate(e) => {
                         *base.add(0).cast::<u8>() = (9i32) as u8;
                         let plateau::region::types::Tie {
-                            kind: kind35,
-                            outgoing: outgoing35,
-                            other: other35,
-                            values: values35,
+                            kind: kind63,
+                            outgoing: outgoing63,
+                            other: other63,
+                            values: values63,
                         } = e;
-                        let vec36 = (kind35.into_bytes()).into_boxed_slice();
-                        let ptr36 = vec36.as_ptr().cast::<u8>();
-                        let len36 = vec36.len();
-                        ::core::mem::forget(vec36);
+                        let vec64 = (kind63.into_bytes()).into_boxed_slice();
+                        let ptr64 = vec64.as_ptr().cast::<u8>();
+                        let len64 = vec64.len();
+                        ::core::mem::forget(vec64);
                         *base
                             .add(2 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len36;
+                            .cast::<usize>() = len64;
                         *base
                             .add(::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr36.cast_mut();
+                            .cast::<*mut u8>() = ptr64.cast_mut();
                         *base
                             .add(3 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match outgoing35 {
+                            .cast::<u8>() = (match outgoing63 {
                             true => 1,
                             false => 0,
                         }) as u8;
-                        let vec37 = (other35.into_bytes()).into_boxed_slice();
-                        let ptr37 = vec37.as_ptr().cast::<u8>();
-                        let len37 = vec37.len();
-                        ::core::mem::forget(vec37);
+                        let vec65 = (other63.into_bytes()).into_boxed_slice();
+                        let ptr65 = vec65.as_ptr().cast::<u8>();
+                        let len65 = vec65.len();
+                        ::core::mem::forget(vec65);
                         *base
                             .add(5 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len37;
+                            .cast::<usize>() = len65;
                         *base
                             .add(4 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr37.cast_mut();
-                        let vec38 = <_ as Into<_rt::Vec<_>>>::into(values35)
+                            .cast::<*mut u8>() = ptr65.cast_mut();
+                        let vec66 = <_ as Into<_rt::Vec<_>>>::into(values63)
                             .into_boxed_slice();
-                        let ptr38 = vec38.as_ptr().cast::<u8>();
-                        let len38 = vec38.len();
-                        ::core::mem::forget(vec38);
+                        let ptr66 = vec66.as_ptr().cast::<u8>();
+                        let len66 = vec66.len();
+                        ::core::mem::forget(vec66);
                         *base
                             .add(7 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len38;
+                            .cast::<usize>() = len66;
                         *base
                             .add(6 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr38.cast_mut();
+                            .cast::<*mut u8>() = ptr66.cast_mut();
                     }
-                    V43::Unrelate(e) => {
+                    V71::Unrelate(e) => {
                         *base.add(0).cast::<u8>() = (10i32) as u8;
                         let plateau::region::types::Tie {
-                            kind: kind39,
-                            outgoing: outgoing39,
-                            other: other39,
-                            values: values39,
+                            kind: kind67,
+                            outgoing: outgoing67,
+                            other: other67,
+                            values: values67,
                         } = e;
-                        let vec40 = (kind39.into_bytes()).into_boxed_slice();
-                        let ptr40 = vec40.as_ptr().cast::<u8>();
-                        let len40 = vec40.len();
-                        ::core::mem::forget(vec40);
+                        let vec68 = (kind67.into_bytes()).into_boxed_slice();
+                        let ptr68 = vec68.as_ptr().cast::<u8>();
+                        let len68 = vec68.len();
+                        ::core::mem::forget(vec68);
                         *base
                             .add(2 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len40;
+                            .cast::<usize>() = len68;
                         *base
                             .add(::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr40.cast_mut();
+                            .cast::<*mut u8>() = ptr68.cast_mut();
                         *base
                             .add(3 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match outgoing39 {
+                            .cast::<u8>() = (match outgoing67 {
                             true => 1,
                             false => 0,
                         }) as u8;
-                        let vec41 = (other39.into_bytes()).into_boxed_slice();
-                        let ptr41 = vec41.as_ptr().cast::<u8>();
-                        let len41 = vec41.len();
-                        ::core::mem::forget(vec41);
+                        let vec69 = (other67.into_bytes()).into_boxed_slice();
+                        let ptr69 = vec69.as_ptr().cast::<u8>();
+                        let len69 = vec69.len();
+                        ::core::mem::forget(vec69);
                         *base
                             .add(5 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len41;
+                            .cast::<usize>() = len69;
                         *base
                             .add(4 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr41.cast_mut();
-                        let vec42 = <_ as Into<_rt::Vec<_>>>::into(values39)
+                            .cast::<*mut u8>() = ptr69.cast_mut();
+                        let vec70 = <_ as Into<_rt::Vec<_>>>::into(values67)
                             .into_boxed_slice();
-                        let ptr42 = vec42.as_ptr().cast::<u8>();
-                        let len42 = vec42.len();
-                        ::core::mem::forget(vec42);
+                        let ptr70 = vec70.as_ptr().cast::<u8>();
+                        let len70 = vec70.len();
+                        ::core::mem::forget(vec70);
                         *base
                             .add(7 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len42;
+                            .cast::<usize>() = len70;
                         *base
                             .add(6 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr42.cast_mut();
+                            .cast::<*mut u8>() = ptr70.cast_mut();
                     }
                 }
             }
         }
-        *ptr21.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len44;
-        *ptr21.add(0).cast::<*mut u8>() = result44;
-        ptr21
+        *ptr49.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len72;
+        *ptr49.add(0).cast::<*mut u8>() = result72;
+        ptr49
     }
 }
 #[doc(hidden)]
@@ -1839,7 +1945,7 @@ pub unsafe fn __post_return_affordances<T_: Guest>(arg0: *mut u8) {
 pub unsafe fn _export_control_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
     unsafe {
         #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-        let result25 = {
+        let result28 = {
             let l0 = *arg0.add(0).cast::<i32>();
             let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>();
             let l2 = *arg0.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>();
@@ -1882,18 +1988,18 @@ pub unsafe fn _export_control_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
             let l17 = *arg0
                 .add(48 + 4 * ::core::mem::size_of::<*const u8>())
                 .cast::<f32>();
-            let l18 = i32::from(
-                *arg0.add(52 + 4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
-            );
+            let l18 = *arg0
+                .add(52 + 4 * ::core::mem::size_of::<*const u8>())
+                .cast::<f32>();
             let l19 = i32::from(
-                *arg0.add(53 + 4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                *arg0.add(56 + 4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
             );
-            let l20 = *arg0
-                .add(56 + 4 * ::core::mem::size_of::<*const u8>())
-                .cast::<i32>();
+            let l20 = i32::from(
+                *arg0.add(57 + 4 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+            );
             let l21 = *arg0
                 .add(60 + 4 * ::core::mem::size_of::<*const u8>())
-                .cast::<f32>();
+                .cast::<i32>();
             let l22 = *arg0
                 .add(64 + 4 * ::core::mem::size_of::<*const u8>())
                 .cast::<f32>();
@@ -1903,6 +2009,15 @@ pub unsafe fn _export_control_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
             let l24 = *arg0
                 .add(72 + 4 * ::core::mem::size_of::<*const u8>())
                 .cast::<f32>();
+            let l25 = *arg0
+                .add(76 + 4 * ::core::mem::size_of::<*const u8>())
+                .cast::<f32>();
+            let l26 = *arg0
+                .add(80 + 4 * ::core::mem::size_of::<*const u8>())
+                .cast::<f32>();
+            let l27 = *arg0
+                .add(84 + 4 * ::core::mem::size_of::<*const u8>())
+                .cast::<f32>();
             T_::control(
                 plateau::region::types::Inputs {
                     control: l0 as u32,
@@ -1911,358 +2026,363 @@ pub unsafe fn _export_control_cabi<T_: Guest>(arg0: *mut u8) -> *mut u8 {
                     >>::from(_rt::Vec::from_raw_parts(l1.cast(), len3, len3)),
                     buttons: l4 as u32,
                 },
+                l5,
                 plateau::region::types::PlayerState {
                     feet: plateau::region::types::Point {
-                        x: l5,
-                        y: l6,
-                        z: l7,
+                        x: l6,
+                        y: l7,
+                        z: l8,
                     },
                     eye: plateau::region::types::Point {
-                        x: l8,
-                        y: l9,
-                        z: l10,
+                        x: l9,
+                        y: l10,
+                        z: l11,
                     },
                     look: plateau::region::types::Point {
-                        x: l11,
-                        y: l12,
-                        z: l13,
+                        x: l12,
+                        y: l13,
+                        z: l14,
                     },
                     velocity: plateau::region::types::Point {
-                        x: l14,
-                        y: l15,
-                        z: l16,
+                        x: l15,
+                        y: l16,
+                        z: l17,
                     },
-                    size: l17,
-                    grounded: _rt::bool_lift(l18 as u8),
-                    holding_use: _rt::bool_lift(l19 as u8),
-                    target: l20 as u32,
+                    size: l18,
+                    grounded: _rt::bool_lift(l19 as u8),
+                    holding_use: _rt::bool_lift(l20 as u8),
+                    target: l21 as u32,
                     aim: plateau::region::types::Point {
-                        x: l21,
-                        y: l22,
-                        z: l23,
+                        x: l22,
+                        y: l23,
+                        z: l24,
                     },
-                    time: l24,
+                    spin: plateau::region::types::Point {
+                        x: l25,
+                        y: l26,
+                        z: l27,
+                    },
                 },
             )
         };
         _rt::cabi_dealloc(
             arg0,
-            72 + 5 * ::core::mem::size_of::<*const u8>(),
+            88 + 4 * ::core::mem::size_of::<*const u8>(),
             ::core::mem::size_of::<*const u8>(),
         );
-        let ptr26 = (&raw mut _RET_AREA.0).cast::<u8>();
-        let vec49 = result25;
-        let len49 = vec49.len();
-        let layout49 = _rt::alloc::Layout::from_size_align(
-                vec49.len() * (48 + 2 * ::core::mem::size_of::<*const u8>()),
+        let ptr29 = (&raw mut _RET_AREA.0).cast::<u8>();
+        let vec52 = result28;
+        let len52 = vec52.len();
+        let layout52 = _rt::alloc::Layout::from_size_align(
+                vec52.len() * (48 + 2 * ::core::mem::size_of::<*const u8>()),
                 ::core::mem::size_of::<*const u8>(),
             )
             .unwrap();
-        let (result49, _cleanup49) = crate::rt::Cleanup::new(layout49);
-        if let Some(cleanup) = _cleanup49 {
+        let (result52, _cleanup52) = crate::rt::Cleanup::new(layout52);
+        if let Some(cleanup) = _cleanup52 {
             cleanup.forget();
         }
-        for (i, e) in vec49.into_iter().enumerate() {
-            let base = result49.add(i * (48 + 2 * ::core::mem::size_of::<*const u8>()));
+        for (i, e) in vec52.into_iter().enumerate() {
+            let base = result52.add(i * (48 + 2 * ::core::mem::size_of::<*const u8>()));
             {
-                use plateau::region::types::Command as V48;
+                use plateau::region::types::Command as V51;
                 match e {
-                    V48::SetTransform(e) => {
+                    V51::SetTransform(e) => {
                         *base.add(0).cast::<u8>() = (0i32) as u8;
                         let plateau::region::types::Instance {
-                            id: id27,
-                            mesh: mesh27,
-                            pos: pos27,
-                            rot_x: rot_x27,
-                            rot_y: rot_y27,
-                            rot_z: rot_z27,
-                            rot_w: rot_w27,
-                            scale: scale27,
-                            solid: solid27,
+                            id: id30,
+                            mesh: mesh30,
+                            pos: pos30,
+                            rot_x: rot_x30,
+                            rot_y: rot_y30,
+                            rot_z: rot_z30,
+                            rot_w: rot_w30,
+                            scale: scale30,
+                            solid: solid30,
                         } = e;
                         *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            id27,
+                            id30,
                         );
                         *base
                             .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<i32>() = _rt::as_i32(mesh27);
-                        let plateau::region::types::Point { x: x28, y: y28, z: z28 } = pos27;
+                            .cast::<i32>() = _rt::as_i32(mesh30);
+                        let plateau::region::types::Point { x: x31, y: y31, z: z31 } = pos30;
                         *base
                             .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x28);
+                            .cast::<f32>() = _rt::as_f32(x31);
                         *base
                             .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y28);
+                            .cast::<f32>() = _rt::as_f32(y31);
                         *base
                             .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z28);
+                            .cast::<f32>() = _rt::as_f32(z31);
                         *base
                             .add(20 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_x27);
+                            .cast::<f32>() = _rt::as_f32(rot_x30);
                         *base
                             .add(24 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_y27);
+                            .cast::<f32>() = _rt::as_f32(rot_y30);
                         *base
                             .add(28 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_z27);
+                            .cast::<f32>() = _rt::as_f32(rot_z30);
                         *base
                             .add(32 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(rot_w27);
-                        let plateau::region::types::Point { x: x29, y: y29, z: z29 } = scale27;
+                            .cast::<f32>() = _rt::as_f32(rot_w30);
+                        let plateau::region::types::Point { x: x32, y: y32, z: z32 } = scale30;
                         *base
                             .add(36 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x29);
+                            .cast::<f32>() = _rt::as_f32(x32);
                         *base
                             .add(40 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y29);
-                        *base
-                            .add(44 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z29);
-                        *base
-                            .add(48 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match solid27 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                    }
-                    V48::SetVisible(e) => {
-                        *base.add(0).cast::<u8>() = (1i32) as u8;
-                        let (t30_0, t30_1) = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t30_0,
-                        );
-                        *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match t30_1 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                    }
-                    V48::SetSolid(e) => {
-                        *base.add(0).cast::<u8>() = (2i32) as u8;
-                        let (t31_0, t31_1) = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t31_0,
-                        );
-                        *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match t31_1 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                    }
-                    V48::ApplyImpulse(e) => {
-                        *base.add(0).cast::<u8>() = (3i32) as u8;
-                        let plateau::region::types::Point { x: x32, y: y32, z: z32 } = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
-                            x32,
-                        );
-                        *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
                             .cast::<f32>() = _rt::as_f32(y32);
                         *base
-                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                            .add(44 + 1 * ::core::mem::size_of::<*const u8>())
                             .cast::<f32>() = _rt::as_f32(z32);
-                    }
-                    V48::SetLight(e) => {
-                        *base.add(0).cast::<u8>() = (4i32) as u8;
-                        let plateau::region::types::Light {
-                            id: id33,
-                            pos: pos33,
-                            r: r33,
-                            g: g33,
-                            b: b33,
-                            intensity: intensity33,
-                            radius: radius33,
-                        } = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            id33,
-                        );
-                        let plateau::region::types::Point { x: x34, y: y34, z: z34 } = pos33;
                         *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x34);
-                        *base
-                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y34);
-                        *base
-                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z34);
-                        *base
-                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(r33);
-                        *base
-                            .add(20 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(g33);
-                        *base
-                            .add(24 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(b33);
-                        *base
-                            .add(28 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(intensity33);
-                        *base
-                            .add(32 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(radius33);
-                    }
-                    V48::Say(e) => {
-                        *base.add(0).cast::<u8>() = (5i32) as u8;
-                        let vec35 = (e.into_bytes()).into_boxed_slice();
-                        let ptr35 = vec35.as_ptr().cast::<u8>();
-                        let len35 = vec35.len();
-                        ::core::mem::forget(vec35);
-                        *base
-                            .add(2 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len35;
-                        *base
-                            .add(::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr35.cast_mut();
-                    }
-                    V48::Propel(e) => {
-                        *base.add(0).cast::<u8>() = (6i32) as u8;
-                        let (t36_0, t36_1) = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
-                            t36_0,
-                        );
-                        *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(t36_1);
-                    }
-                    V48::Jolt(e) => {
-                        *base.add(0).cast::<u8>() = (7i32) as u8;
-                        let (t37_0, t37_1) = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            t37_0,
-                        );
-                        let plateau::region::types::Point { x: x38, y: y38, z: z38 } = t37_1;
-                        *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(x38);
-                        *base
-                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(y38);
-                        *base
-                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(z38);
-                    }
-                    V48::Drive(e) => {
-                        *base.add(0).cast::<u8>() = (8i32) as u8;
-                        let plateau::region::types::PartInput {
-                            part: part39,
-                            throttle: throttle39,
-                            steer: steer39,
-                            brake: brake39,
-                        } = e;
-                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
-                            part39,
-                        );
-                        *base
-                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(throttle39);
-                        *base
-                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(steer39);
-                        *base
-                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
-                            .cast::<f32>() = _rt::as_f32(brake39);
-                    }
-                    V48::Relate(e) => {
-                        *base.add(0).cast::<u8>() = (9i32) as u8;
-                        let plateau::region::types::Tie {
-                            kind: kind40,
-                            outgoing: outgoing40,
-                            other: other40,
-                            values: values40,
-                        } = e;
-                        let vec41 = (kind40.into_bytes()).into_boxed_slice();
-                        let ptr41 = vec41.as_ptr().cast::<u8>();
-                        let len41 = vec41.len();
-                        ::core::mem::forget(vec41);
-                        *base
-                            .add(2 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len41;
-                        *base
-                            .add(::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr41.cast_mut();
-                        *base
-                            .add(3 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match outgoing40 {
+                            .add(48 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>() = (match solid30 {
                             true => 1,
                             false => 0,
                         }) as u8;
-                        let vec42 = (other40.into_bytes()).into_boxed_slice();
-                        let ptr42 = vec42.as_ptr().cast::<u8>();
-                        let len42 = vec42.len();
-                        ::core::mem::forget(vec42);
-                        *base
-                            .add(5 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len42;
-                        *base
-                            .add(4 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr42.cast_mut();
-                        let vec43 = <_ as Into<_rt::Vec<_>>>::into(values40)
-                            .into_boxed_slice();
-                        let ptr43 = vec43.as_ptr().cast::<u8>();
-                        let len43 = vec43.len();
-                        ::core::mem::forget(vec43);
-                        *base
-                            .add(7 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len43;
-                        *base
-                            .add(6 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr43.cast_mut();
                     }
-                    V48::Unrelate(e) => {
-                        *base.add(0).cast::<u8>() = (10i32) as u8;
-                        let plateau::region::types::Tie {
-                            kind: kind44,
-                            outgoing: outgoing44,
-                            other: other44,
-                            values: values44,
+                    V51::SetVisible(e) => {
+                        *base.add(0).cast::<u8>() = (1i32) as u8;
+                        let (t33_0, t33_1) = e;
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                            t33_0,
+                        );
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>() = (match t33_1 {
+                            true => 1,
+                            false => 0,
+                        }) as u8;
+                    }
+                    V51::SetSolid(e) => {
+                        *base.add(0).cast::<u8>() = (2i32) as u8;
+                        let (t34_0, t34_1) = e;
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                            t34_0,
+                        );
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>() = (match t34_1 {
+                            true => 1,
+                            false => 0,
+                        }) as u8;
+                    }
+                    V51::ApplyImpulse(e) => {
+                        *base.add(0).cast::<u8>() = (3i32) as u8;
+                        let plateau::region::types::Point { x: x35, y: y35, z: z35 } = e;
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                            x35,
+                        );
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(y35);
+                        *base
+                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(z35);
+                    }
+                    V51::SetLight(e) => {
+                        *base.add(0).cast::<u8>() = (4i32) as u8;
+                        let plateau::region::types::Light {
+                            id: id36,
+                            pos: pos36,
+                            r: r36,
+                            g: g36,
+                            b: b36,
+                            intensity: intensity36,
+                            radius: radius36,
                         } = e;
-                        let vec45 = (kind44.into_bytes()).into_boxed_slice();
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                            id36,
+                        );
+                        let plateau::region::types::Point { x: x37, y: y37, z: z37 } = pos36;
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(x37);
+                        *base
+                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(y37);
+                        *base
+                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(z37);
+                        *base
+                            .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(r36);
+                        *base
+                            .add(20 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(g36);
+                        *base
+                            .add(24 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(b36);
+                        *base
+                            .add(28 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(intensity36);
+                        *base
+                            .add(32 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(radius36);
+                    }
+                    V51::Say(e) => {
+                        *base.add(0).cast::<u8>() = (5i32) as u8;
+                        let vec38 = (e.into_bytes()).into_boxed_slice();
+                        let ptr38 = vec38.as_ptr().cast::<u8>();
+                        let len38 = vec38.len();
+                        ::core::mem::forget(vec38);
+                        *base
+                            .add(2 * ::core::mem::size_of::<*const u8>())
+                            .cast::<usize>() = len38;
+                        *base
+                            .add(::core::mem::size_of::<*const u8>())
+                            .cast::<*mut u8>() = ptr38.cast_mut();
+                    }
+                    V51::Propel(e) => {
+                        *base.add(0).cast::<u8>() = (6i32) as u8;
+                        let (t39_0, t39_1) = e;
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                            t39_0,
+                        );
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(t39_1);
+                    }
+                    V51::Jolt(e) => {
+                        *base.add(0).cast::<u8>() = (7i32) as u8;
+                        let (t40_0, t40_1) = e;
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                            t40_0,
+                        );
+                        let plateau::region::types::Point { x: x41, y: y41, z: z41 } = t40_1;
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(x41);
+                        *base
+                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(y41);
+                        *base
+                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(z41);
+                    }
+                    V51::Drive(e) => {
+                        *base.add(0).cast::<u8>() = (8i32) as u8;
+                        let plateau::region::types::PartInput {
+                            part: part42,
+                            throttle: throttle42,
+                            steer: steer42,
+                            brake: brake42,
+                        } = e;
+                        *base.add(::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                            part42,
+                        );
+                        *base
+                            .add(4 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(throttle42);
+                        *base
+                            .add(8 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(steer42);
+                        *base
+                            .add(12 + 1 * ::core::mem::size_of::<*const u8>())
+                            .cast::<f32>() = _rt::as_f32(brake42);
+                    }
+                    V51::Relate(e) => {
+                        *base.add(0).cast::<u8>() = (9i32) as u8;
+                        let plateau::region::types::Tie {
+                            kind: kind43,
+                            outgoing: outgoing43,
+                            other: other43,
+                            values: values43,
+                        } = e;
+                        let vec44 = (kind43.into_bytes()).into_boxed_slice();
+                        let ptr44 = vec44.as_ptr().cast::<u8>();
+                        let len44 = vec44.len();
+                        ::core::mem::forget(vec44);
+                        *base
+                            .add(2 * ::core::mem::size_of::<*const u8>())
+                            .cast::<usize>() = len44;
+                        *base
+                            .add(::core::mem::size_of::<*const u8>())
+                            .cast::<*mut u8>() = ptr44.cast_mut();
+                        *base
+                            .add(3 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>() = (match outgoing43 {
+                            true => 1,
+                            false => 0,
+                        }) as u8;
+                        let vec45 = (other43.into_bytes()).into_boxed_slice();
                         let ptr45 = vec45.as_ptr().cast::<u8>();
                         let len45 = vec45.len();
                         ::core::mem::forget(vec45);
                         *base
-                            .add(2 * ::core::mem::size_of::<*const u8>())
+                            .add(5 * ::core::mem::size_of::<*const u8>())
                             .cast::<usize>() = len45;
                         *base
-                            .add(::core::mem::size_of::<*const u8>())
+                            .add(4 * ::core::mem::size_of::<*const u8>())
                             .cast::<*mut u8>() = ptr45.cast_mut();
-                        *base
-                            .add(3 * ::core::mem::size_of::<*const u8>())
-                            .cast::<u8>() = (match outgoing44 {
-                            true => 1,
-                            false => 0,
-                        }) as u8;
-                        let vec46 = (other44.into_bytes()).into_boxed_slice();
+                        let vec46 = <_ as Into<_rt::Vec<_>>>::into(values43)
+                            .into_boxed_slice();
                         let ptr46 = vec46.as_ptr().cast::<u8>();
                         let len46 = vec46.len();
                         ::core::mem::forget(vec46);
                         *base
-                            .add(5 * ::core::mem::size_of::<*const u8>())
+                            .add(7 * ::core::mem::size_of::<*const u8>())
                             .cast::<usize>() = len46;
                         *base
-                            .add(4 * ::core::mem::size_of::<*const u8>())
+                            .add(6 * ::core::mem::size_of::<*const u8>())
                             .cast::<*mut u8>() = ptr46.cast_mut();
-                        let vec47 = <_ as Into<_rt::Vec<_>>>::into(values44)
+                    }
+                    V51::Unrelate(e) => {
+                        *base.add(0).cast::<u8>() = (10i32) as u8;
+                        let plateau::region::types::Tie {
+                            kind: kind47,
+                            outgoing: outgoing47,
+                            other: other47,
+                            values: values47,
+                        } = e;
+                        let vec48 = (kind47.into_bytes()).into_boxed_slice();
+                        let ptr48 = vec48.as_ptr().cast::<u8>();
+                        let len48 = vec48.len();
+                        ::core::mem::forget(vec48);
+                        *base
+                            .add(2 * ::core::mem::size_of::<*const u8>())
+                            .cast::<usize>() = len48;
+                        *base
+                            .add(::core::mem::size_of::<*const u8>())
+                            .cast::<*mut u8>() = ptr48.cast_mut();
+                        *base
+                            .add(3 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>() = (match outgoing47 {
+                            true => 1,
+                            false => 0,
+                        }) as u8;
+                        let vec49 = (other47.into_bytes()).into_boxed_slice();
+                        let ptr49 = vec49.as_ptr().cast::<u8>();
+                        let len49 = vec49.len();
+                        ::core::mem::forget(vec49);
+                        *base
+                            .add(5 * ::core::mem::size_of::<*const u8>())
+                            .cast::<usize>() = len49;
+                        *base
+                            .add(4 * ::core::mem::size_of::<*const u8>())
+                            .cast::<*mut u8>() = ptr49.cast_mut();
+                        let vec50 = <_ as Into<_rt::Vec<_>>>::into(values47)
                             .into_boxed_slice();
-                        let ptr47 = vec47.as_ptr().cast::<u8>();
-                        let len47 = vec47.len();
-                        ::core::mem::forget(vec47);
+                        let ptr50 = vec50.as_ptr().cast::<u8>();
+                        let len50 = vec50.len();
+                        ::core::mem::forget(vec50);
                         *base
                             .add(7 * ::core::mem::size_of::<*const u8>())
-                            .cast::<usize>() = len47;
+                            .cast::<usize>() = len50;
                         *base
                             .add(6 * ::core::mem::size_of::<*const u8>())
-                            .cast::<*mut u8>() = ptr47.cast_mut();
+                            .cast::<*mut u8>() = ptr50.cast_mut();
                     }
                 }
             }
         }
-        *ptr26.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len49;
-        *ptr26.add(0).cast::<*mut u8>() = result49;
-        ptr26
+        *ptr29.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len52;
+        *ptr29.add(0).cast::<*mut u8>() = result52;
+        ptr29
     }
 }
 #[doc(hidden)]
@@ -2591,7 +2711,10 @@ pub unsafe fn __post_return_opens<T_: Guest>(arg0: *mut u8) {
 pub trait Guest {
     /// What is at each point, in order, for a viewer `size` metres tall: one answer a point. The
     /// detail a viewer sees grows as they shrink; what a smaller viewer sees is the larger one's
-    /// world with more in it.
+    /// world with more in it. A player is 0.0085 to 3.4 m tall; far off, the engine draws the land
+    /// in coarser voxels and asks as the viewer those are for (twenty voxels tall, up to 160 m,
+    /// `0.12.0`): draw what is thin for them as thick as one of their voxels (a twentieth of
+    /// `size`), or it falls between their corners and what it holds up floats.
     #[allow(async_fn_in_trait)]
     fn sample(points: _rt::Vec<Point>, size: f32) -> _rt::Vec<Answer>;
     /// What the area is: its name, its places, its borders. Asked once.
@@ -2600,12 +2723,19 @@ pub trait Guest {
     /// Raw procedural meshes, their static/dynamic instances, and initial lights. Asked once.
     #[allow(async_fn_in_trait)]
     fn scene() -> Scene;
-    /// Sandboxed runtime update called each frame/step (optional behavior, animations, physics).
+    /// Its scripts run on the world's clock, `dt` seconds a step: `time` is the clock (seconds
+    /// since the world began), `players` the players nearest it, nearest first, at most 8 (none
+    /// when no one is in the world). Optional behaviour, animations, contraptions.
     #[allow(async_fn_in_trait)]
-    fn tick(dt: f32, player: PlayerState) -> _rt::Vec<Command>;
-    /// Sandboxed runtime interaction called when the player uses/interacts (`F` / right-click).
+    fn tick(dt: f32, time: f32, players: _rt::Vec<PlayerState>) -> _rt::Vec<Command>;
+    /// A player used it (`F` / right-click): `who`, and the players nearest it as `tick` gives them
+    /// (`who` among them).
     #[allow(async_fn_in_trait)]
-    fn interact(player: PlayerState) -> _rt::Vec<Command>;
+    fn interact(
+        time: f32,
+        who: PlayerState,
+        players: _rt::Vec<PlayerState>,
+    ) -> _rt::Vec<Command>;
     /// Local SDF bounds if this module is a standalone carvable landform element, or none.
     #[allow(async_fn_in_trait)]
     fn element_bounds() -> ::core::option::Option<ElementBounds>;
@@ -2619,8 +2749,10 @@ pub trait Guest {
     fn affordances() -> Affordances;
     /// One of its controls worked by a character, each step it is worked: what it does about it
     /// (`drive` its parts, `propel` itself, move its meshes, `jolt` whoever sits in it).
+    /// `time` is the world's clock; `worker` who works it, their `velocity` and `spin` what it
+    /// does.
     #[allow(async_fn_in_trait)]
-    fn control(inputs: Inputs, player: PlayerState) -> _rt::Vec<Command>;
+    fn control(inputs: Inputs, time: f32, worker: PlayerState) -> _rt::Vec<Command>;
     /// What it is made of that moves it (WORLD_PLAN.md, phase N): at most 32 parts. An element with
     /// parts is a body the engine steps, moved only by gravity, contact, what it is in, and what
     /// its parts do there (its `propel` is then not heeded). Asked once, for each placement.
@@ -2663,25 +2795,26 @@ macro_rules! __export_world_region_cabi {
         _export_scene_cabi::<$ty > () } } #[unsafe (export_name = "cabi_post_scene")]
         unsafe extern "C" fn _post_return_scene(arg0 : * mut u8,) { unsafe {
         $($path_to_types)*:: __post_return_scene::<$ty > (arg0) } } #[unsafe (export_name
-        = "tick")] unsafe extern "C" fn export_tick(arg0 : * mut u8,) -> * mut u8 {
-        unsafe { $($path_to_types)*:: _export_tick_cabi::<$ty > (arg0) } } #[unsafe
-        (export_name = "cabi_post_tick")] unsafe extern "C" fn _post_return_tick(arg0 : *
-        mut u8,) { unsafe { $($path_to_types)*:: __post_return_tick::<$ty > (arg0) } }
-        #[unsafe (export_name = "interact")] unsafe extern "C" fn export_interact(arg0 :
-        * mut u8,) -> * mut u8 { unsafe { $($path_to_types)*::
-        _export_interact_cabi::<$ty > (arg0) } } #[unsafe (export_name =
-        "cabi_post_interact")] unsafe extern "C" fn _post_return_interact(arg0 : * mut
-        u8,) { unsafe { $($path_to_types)*:: __post_return_interact::<$ty > (arg0) } }
-        #[unsafe (export_name = "element-bounds")] unsafe extern "C" fn
-        export_element_bounds() -> * mut u8 { unsafe { $($path_to_types)*::
-        _export_element_bounds_cabi::<$ty > () } } #[unsafe (export_name = "scatter")]
-        unsafe extern "C" fn export_scatter() -> * mut u8 { unsafe { $($path_to_types)*::
-        _export_scatter_cabi::<$ty > () } } #[unsafe (export_name = "cabi_post_scatter")]
-        unsafe extern "C" fn _post_return_scatter(arg0 : * mut u8,) { unsafe {
-        $($path_to_types)*:: __post_return_scatter::<$ty > (arg0) } } #[unsafe
-        (export_name = "affordances")] unsafe extern "C" fn export_affordances() -> * mut
-        u8 { unsafe { $($path_to_types)*:: _export_affordances_cabi::<$ty > () } }
-        #[unsafe (export_name = "cabi_post_affordances")] unsafe extern "C" fn
+        = "tick")] unsafe extern "C" fn export_tick(arg0 : f32, arg1 : f32, arg2 : * mut
+        u8, arg3 : usize,) -> * mut u8 { unsafe { $($path_to_types)*::
+        _export_tick_cabi::<$ty > (arg0, arg1, arg2, arg3) } } #[unsafe (export_name =
+        "cabi_post_tick")] unsafe extern "C" fn _post_return_tick(arg0 : * mut u8,) {
+        unsafe { $($path_to_types)*:: __post_return_tick::<$ty > (arg0) } } #[unsafe
+        (export_name = "interact")] unsafe extern "C" fn export_interact(arg0 : * mut
+        u8,) -> * mut u8 { unsafe { $($path_to_types)*:: _export_interact_cabi::<$ty >
+        (arg0) } } #[unsafe (export_name = "cabi_post_interact")] unsafe extern "C" fn
+        _post_return_interact(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_interact::<$ty > (arg0) } } #[unsafe (export_name =
+        "element-bounds")] unsafe extern "C" fn export_element_bounds() -> * mut u8 {
+        unsafe { $($path_to_types)*:: _export_element_bounds_cabi::<$ty > () } } #[unsafe
+        (export_name = "scatter")] unsafe extern "C" fn export_scatter() -> * mut u8 {
+        unsafe { $($path_to_types)*:: _export_scatter_cabi::<$ty > () } } #[unsafe
+        (export_name = "cabi_post_scatter")] unsafe extern "C" fn
+        _post_return_scatter(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
+        __post_return_scatter::<$ty > (arg0) } } #[unsafe (export_name = "affordances")]
+        unsafe extern "C" fn export_affordances() -> * mut u8 { unsafe {
+        $($path_to_types)*:: _export_affordances_cabi::<$ty > () } } #[unsafe
+        (export_name = "cabi_post_affordances")] unsafe extern "C" fn
         _post_return_affordances(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
         __post_return_affordances::<$ty > (arg0) } } #[unsafe (export_name = "control")]
         unsafe extern "C" fn export_control(arg0 : * mut u8,) -> * mut u8 { unsafe {
@@ -2807,11 +2940,21 @@ pub mod plateau {
             }
             /// What is at a point: how far it is to the nearest surface (negative inside it), in metres, and
             /// that surface's material. The distance may be less than the true one, never more.
+            ///
+            /// Water is told apart from the ground under it (`0.12.0`): `water` is how far the water's own
+            /// shape is, as if nothing were cut out of it (below its level, within its reach, on into the
+            /// ground under it and about it, a voxel or more), so inside a brook, or in its bed or banks
+            /// below its level, it is how far its top is. `distance`
+            /// is what things meet (in water, how far its top or its bed is, the nearer; in the bed, how
+            /// far the bed's face is); the engine draws the nearer of the two, so a brook's top is drawn
+            /// at its level however coarse the voxels. Where no water is near, a long way (`Answer::new`
+            /// gives 10⁹); never shorter than the true way to water.
             #[repr(C)]
             #[derive(Clone, Copy)]
             pub struct Answer {
                 pub distance: f32,
                 pub material: Material,
+                pub water: f32,
             }
             impl ::core::fmt::Debug for Answer {
                 fn fmt(
@@ -2821,6 +2964,7 @@ pub mod plateau {
                     f.debug_struct("Answer")
                         .field("distance", &self.distance)
                         .field("material", &self.material)
+                        .field("water", &self.water)
                         .finish()
                 }
             }
@@ -3056,13 +3200,15 @@ pub mod plateau {
                         .finish()
                 }
             }
-            /// What the runtime plugin senses about the player on each tick or interaction.
+            /// What a script senses of one player (WORLD_PLAN.md, R2): where they stand and look, how
+            /// they move, in the area's (or the element's own) metres.
             #[repr(C)]
             #[derive(Clone, Copy)]
             pub struct PlayerState {
                 pub feet: Point,
                 pub eye: Point,
                 pub look: Point,
+                /// How fast they move (metres a second); to a control, how fast what they work moves.
                 pub velocity: Point,
                 pub size: f32,
                 pub grounded: bool,
@@ -3071,8 +3217,9 @@ pub mod plateau {
                 pub target: u32,
                 /// Where the player's look ray aims, in area metres.
                 pub aim: Point,
-                /// Seconds elapsed since the area loaded.
-                pub time: f32,
+                /// How fast what they work turns (radians a second about each axis, in its own frame:
+                /// `y` its turn left); nought on foot. A control can feel itself turn.
+                pub spin: Point,
             }
             impl ::core::fmt::Debug for PlayerState {
                 fn fmt(
@@ -3089,7 +3236,7 @@ pub mod plateau {
                         .field("holding-use", &self.holding_use)
                         .field("target", &self.target)
                         .field("aim", &self.aim)
-                        .field("time", &self.time)
+                        .field("spin", &self.spin)
                         .finish()
                 }
             }
@@ -3919,7 +4066,7 @@ pub mod plateau {
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.12.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -3957,7 +4104,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.12.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -3998,7 +4145,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.12.0")]
                     unsafe extern "C" {
                         #[link_name = "relations"]
                         fn wit_import1(_: *mut u8);
@@ -4089,7 +4236,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.11.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.12.0")]
                     unsafe extern "C" {
                         #[link_name = "landscape"]
                         fn wit_import1(_: *mut u8);
@@ -4416,79 +4563,80 @@ macro_rules! __export_region_impl {
         $($path_to_types_root)*:: __export_world_region_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:region@0.11.0:region:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:region@0.12.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 3056] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 3091] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf3\x16\x01A\x02\x01\
-A?\x01B^\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x96\x17\x01A\x02\x01\
+A@\x01B^\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05g\
 rass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
-\0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
-\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
-ize\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01kv\x01r\x02\x06ground\x0a\x05\
-water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\x04east\x0d\x05south\x0d\
-\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\x04names\x06places\x10\
-\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03pos\x01\x06normal\x01\
-\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\x13\x01p\
-\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09mesh-data\x03\0\x17\x01\
-r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05rot-zv\x05rot-wv\x05scal\
-e\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02idy\x03pos\x01\x01rv\x01\
-gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01\
-p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\x04\0\x05scene\x03\0\
-\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocity\x01\x04sizev\x08gro\
-unded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04timev\x04\0\x0cplayer-stat\
-e\x03\0\"\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06values\x0a\x04\0\x03tie\
-\x03\0$\x01r\x09\x04mesh\x18\x07densityv\x02ony\x07uprightv\x09seen-fromv\x07see\
-n-tov\x04leanv\x04varyv\x04swayv\x04\0\x07scatter\x03\0&\x01r\x06\x04names\x02at\
-\x01\x06facingv\x08shortestv\x07tallestv\x08heaviestv\x04\0\x04seat\x03\0(\x01ky\
-\x01ps\x01r\x08\x04names\x04seat*\x02at\x01\x05reachv\x08shortestv\x07tallestv\x04\
-axes+\x07buttons+\x04\0\x07control\x03\0,\x01p)\x01p-\x01r\x02\x05seats.\x08cont\
-rols/\x04\0\x0baffordances\x03\00\x01r\x03\x07controly\x04axes\x0a\x07buttonsy\x04\
-\0\x06inputs\x03\02\x01m\x0a\x05wheel\x04hull\x06paddle\x09propeller\x04wing\x05\
-rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09part-kind\x03\04\x01r\x09\x04kind5\
-\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05powerv\x06drivesy\x06steersv\x06b\
-rakes\x7f\x04\0\x04part\x03\06\x01r\x04\x04party\x08throttlev\x05steerv\x05brake\
-v\x04\0\x0apart-input\x03\08\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\x01q\x0b\x0d\
-set-transform\x01\x1a\0\x0bset-visible\x01:\0\x09set-solid\x01:\0\x0dapply-impul\
-se\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x01;\0\x04jolt\x01<\0\
-\x05drive\x019\0\x06relate\x01%\0\x08unrelate\x01%\0\x04\0\x07command\x03\0=\x01\
-m\x04\x04many\x0cone-per-from\x0aone-per-to\x0aone-to-one\x04\0\x0bcardinality\x03\
-\0?\x01m\x03\x04ends\x04each\x06anchor\x04\0\x06on-cut\x03\0A\x01r\x0c\x04names\x04\
-from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07acyclic\x7f\
-\x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\x06values\
-y\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06v\
-alues\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-kind\x03\0G\
-\x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\x01r\x07\
-\x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepestv\x06poin\
-ts\xcb\0\x04\0\x06course\x03\0L\x01r\x02\x05levelv\x05cells\x16\x04\0\x04lake\x03\
-\0N\x01m\x02\x04path\x04road\x04\0\x08way-kind\x03\0P\x01r\x03\x01xv\x01zv\x01yv\
-\x04\0\x09way-point\x03\0R\x01p\xd3\0\x01r\x03\x04kind\xd1\0\x05widthv\x06points\
-\xd4\0\x04\0\x03way\x03\0U\x01p\xcd\0\x01p\xcf\0\x01p\xd6\0\x01r\x09\x04westv\x05\
-northv\x07spacingv\x06acrossy\x07heights\x0a\x03seav\x07courses\xd7\0\x05lakes\xd8\
-\0\x04ways\xd9\0\x04\0\x04land\x03\0Z\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\
-\0\x0eelement-bounds\x03\0\\\x03\0\x1bplateau:region/types@0.11.0\x05\0\x02\x03\0\
-\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08relatio\
-n\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04seed\x01\
-\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\0\x09r\
-elations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1aplate\
-au:region/host@0.11.0\x05\x03\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\x02\x03\
-\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\x0bdes\
-cription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x0a\x02\x03\0\0\x0c\
-player-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07com\
-mand\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x10\x02\
-\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\0\0\x0baffordances\x03\0\x0b\
-affordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x16\x02\x03\0\0\
-\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drelation-kind\x03\0\x0drelation-\
-kind\x03\0\x1a\x01p\x05\x01p\x07\x01@\x02\x06points\x1c\x04sizev\0\x1d\x04\0\x06\
-sample\x01\x1e\x01@\0\0\x09\x04\0\x08describe\x01\x1f\x01@\0\0\x0b\x04\0\x05scen\
-e\x01\x20\x01p\x0f\x01@\x02\x02dtv\x06player\x0d\0!\x04\0\x04tick\x01\"\x01@\x01\
-\x06player\x0d\0!\x04\0\x08interact\x01#\x01k\x11\x01@\0\0$\x04\0\x0eelement-bou\
-nds\x01%\x01p\x13\x01@\0\0&\x04\0\x07scatter\x01'\x01@\0\0\x15\x04\0\x0baffordan\
-ces\x01(\x01@\x02\x06inputs\x17\x06player\x0d\0!\x04\0\x07control\x01)\x01p\x19\x01\
-@\0\0*\x04\0\x05parts\x01+\x01p\x1b\x01@\0\0,\x04\0\x08declares\x01-\x01pv\x01k.\
-\x01@\x02\x06points\x1c\x04sizev\0/\x04\0\x05opens\x010\x04\0\x1cplateau:region/\
-region@0.11.0\x04\0\x0b\x0c\x01\0\x06region\x03\0\0\0G\x09producers\x01\x0cproce\
-ssed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+\0\x08material\x03\0\x02\x01r\x03\x08distancev\x08material\x03\x05waterv\x04\0\x06\
+answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04\
+names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01kv\x01r\x02\x06gro\
+und\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\x04east\x0d\x05\
+south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\x04names\x06p\
+laces\x10\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03pos\x01\x06n\
+ormal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
+\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09mesh-data\x03\
+\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05rot-zv\x05rot-\
+wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02idy\x03pos\x01\
+\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\x01p\x18\x01\
+p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\x04\0\x05sc\
+ene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocity\x01\x04siz\
+ev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04spin\x01\x04\0\x0c\
+player-state\x03\0\"\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06values\x0a\x04\
+\0\x03tie\x03\0$\x01r\x09\x04mesh\x18\x07densityv\x02ony\x07uprightv\x09seen-fro\
+mv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\x07scatter\x03\0&\x01r\x06\x04na\
+mes\x02at\x01\x06facingv\x08shortestv\x07tallestv\x08heaviestv\x04\0\x04seat\x03\
+\0(\x01ky\x01ps\x01r\x08\x04names\x04seat*\x02at\x01\x05reachv\x08shortestv\x07t\
+allestv\x04axes+\x07buttons+\x04\0\x07control\x03\0,\x01p)\x01p-\x01r\x02\x05sea\
+ts.\x08controls/\x04\0\x0baffordances\x03\00\x01r\x03\x07controly\x04axes\x0a\x07\
+buttonsy\x04\0\x06inputs\x03\02\x01m\x0a\x05wheel\x04hull\x06paddle\x09propeller\
+\x04wing\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09part-kind\x03\04\x01r\x09\
+\x04kind5\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05powerv\x06drivesy\x06ste\
+ersv\x06brakes\x7f\x04\0\x04part\x03\06\x01r\x04\x04party\x08throttlev\x05steerv\
+\x05brakev\x04\0\x0apart-input\x03\08\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\x01\
+q\x0b\x0dset-transform\x01\x1a\0\x0bset-visible\x01:\0\x09set-solid\x01:\0\x0dap\
+ply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x01;\0\x04j\
+olt\x01<\0\x05drive\x019\0\x06relate\x01%\0\x08unrelate\x01%\0\x04\0\x07command\x03\
+\0=\x01m\x04\x04many\x0cone-per-from\x0aone-per-to\x0aone-to-one\x04\0\x0bcardin\
+ality\x03\0?\x01m\x03\x04ends\x04each\x06anchor\x04\0\x06on-cut\x03\0A\x01r\x0c\x04\
+names\x04from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07\
+acyclic\x7f\x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\
+\x06valuesy\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05o\
+thers\x06values\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-k\
+ind\x03\0G\x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\
+\x01r\x07\x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepest\
+v\x06points\xcb\0\x04\0\x06course\x03\0L\x01r\x02\x05levelv\x05cells\x16\x04\0\x04\
+lake\x03\0N\x01m\x02\x04path\x04road\x04\0\x08way-kind\x03\0P\x01r\x03\x01xv\x01\
+zv\x01yv\x04\0\x09way-point\x03\0R\x01p\xd3\0\x01r\x03\x04kind\xd1\0\x05widthv\x06\
+points\xd4\0\x04\0\x03way\x03\0U\x01p\xcd\0\x01p\xcf\0\x01p\xd6\0\x01r\x09\x04we\
+stv\x05northv\x07spacingv\x06acrossy\x07heights\x0a\x03seav\x07courses\xd7\0\x05\
+lakes\xd8\0\x04ways\xd9\0\x04\0\x04land\x03\0Z\x01r\x03\x02lo\x01\x02hi\x01\x05b\
+lendv\x04\0\x0eelement-bounds\x03\0\\\x03\0\x1bplateau:region/types@0.12.0\x05\0\
+\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08\
+relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04\
+seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\
+\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1a\
+plateau:region/host@0.12.0\x05\x03\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\
+\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\
+\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x0a\x02\x03\0\
+\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07\
+command\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x10\
+\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\0\0\x0baffordances\x03\
+\0\x0baffordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x16\x02\x03\
+\0\0\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drelation-kind\x03\0\x0drelat\
+ion-kind\x03\0\x1a\x01p\x05\x01p\x07\x01@\x02\x06points\x1c\x04sizev\0\x1d\x04\0\
+\x06sample\x01\x1e\x01@\0\0\x09\x04\0\x08describe\x01\x1f\x01@\0\0\x0b\x04\0\x05\
+scene\x01\x20\x01p\x0d\x01p\x0f\x01@\x03\x02dtv\x04timev\x07players!\0\"\x04\0\x04\
+tick\x01#\x01@\x03\x04timev\x03who\x0d\x07players!\0\"\x04\0\x08interact\x01$\x01\
+k\x11\x01@\0\0%\x04\0\x0eelement-bounds\x01&\x01p\x13\x01@\0\0'\x04\0\x07scatter\
+\x01(\x01@\0\0\x15\x04\0\x0baffordances\x01)\x01@\x03\x06inputs\x17\x04timev\x06\
+worker\x0d\0\"\x04\0\x07control\x01*\x01p\x19\x01@\0\0+\x04\0\x05parts\x01,\x01p\
+\x1b\x01@\0\0-\x04\0\x08declares\x01.\x01pv\x01k/\x01@\x02\x06points\x1c\x04size\
+v\00\x04\0\x05opens\x011\x04\0\x1cplateau:region/region@0.12.0\x04\0\x0b\x0c\x01\
+\0\x06region\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x07\
+0.262.0\x10wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -4497,74 +4645,74 @@ pub use __export_region_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.11.0:region-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.12.0:region-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2821] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe8\x14\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2828] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xef\x14\x01A\x02\x01\
 A\x1e\x01B^\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
 grass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
-\0\x08material\x03\0\x02\x01r\x02\x08distancev\x08material\x03\x04\0\x06answer\x03\
-\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04names\x04s\
-ize\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01kv\x01r\x02\x06ground\x0a\x05\
-water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\x04east\x0d\x05south\x0d\
-\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\x04names\x06places\x10\
-\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03pos\x01\x06normal\x01\
-\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\x13\x01p\
-\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09mesh-data\x03\0\x17\x01\
-r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05rot-zv\x05rot-wv\x05scal\
-e\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02idy\x03pos\x01\x01rv\x01\
-gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\x01p\x18\x01p\x1a\x01\
-p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\x04\0\x05scene\x03\0\
-\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocity\x01\x04sizev\x08gro\
-unded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04timev\x04\0\x0cplayer-stat\
-e\x03\0\"\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06values\x0a\x04\0\x03tie\
-\x03\0$\x01r\x09\x04mesh\x18\x07densityv\x02ony\x07uprightv\x09seen-fromv\x07see\
-n-tov\x04leanv\x04varyv\x04swayv\x04\0\x07scatter\x03\0&\x01r\x06\x04names\x02at\
-\x01\x06facingv\x08shortestv\x07tallestv\x08heaviestv\x04\0\x04seat\x03\0(\x01ky\
-\x01ps\x01r\x08\x04names\x04seat*\x02at\x01\x05reachv\x08shortestv\x07tallestv\x04\
-axes+\x07buttons+\x04\0\x07control\x03\0,\x01p)\x01p-\x01r\x02\x05seats.\x08cont\
-rols/\x04\0\x0baffordances\x03\00\x01r\x03\x07controly\x04axes\x0a\x07buttonsy\x04\
-\0\x06inputs\x03\02\x01m\x0a\x05wheel\x04hull\x06paddle\x09propeller\x04wing\x05\
-rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09part-kind\x03\04\x01r\x09\x04kind5\
-\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05powerv\x06drivesy\x06steersv\x06b\
-rakes\x7f\x04\0\x04part\x03\06\x01r\x04\x04party\x08throttlev\x05steerv\x05brake\
-v\x04\0\x0apart-input\x03\08\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\x01q\x0b\x0d\
-set-transform\x01\x1a\0\x0bset-visible\x01:\0\x09set-solid\x01:\0\x0dapply-impul\
-se\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x01;\0\x04jolt\x01<\0\
-\x05drive\x019\0\x06relate\x01%\0\x08unrelate\x01%\0\x04\0\x07command\x03\0=\x01\
-m\x04\x04many\x0cone-per-from\x0aone-per-to\x0aone-to-one\x04\0\x0bcardinality\x03\
-\0?\x01m\x03\x04ends\x04each\x06anchor\x04\0\x06on-cut\x03\0A\x01r\x0c\x04names\x04\
-from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07acyclic\x7f\
-\x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\x06values\
-y\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06v\
-alues\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-kind\x03\0G\
-\x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\x01r\x07\
-\x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepestv\x06poin\
-ts\xcb\0\x04\0\x06course\x03\0L\x01r\x02\x05levelv\x05cells\x16\x04\0\x04lake\x03\
-\0N\x01m\x02\x04path\x04road\x04\0\x08way-kind\x03\0P\x01r\x03\x01xv\x01zv\x01yv\
-\x04\0\x09way-point\x03\0R\x01p\xd3\0\x01r\x03\x04kind\xd1\0\x05widthv\x06points\
-\xd4\0\x04\0\x03way\x03\0U\x01p\xcd\0\x01p\xcf\0\x01p\xd6\0\x01r\x09\x04westv\x05\
-northv\x07spacingv\x06acrossy\x07heights\x0a\x03seav\x07courses\xd7\0\x05lakes\xd8\
-\0\x04ways\xd9\0\x04\0\x04land\x03\0Z\x01r\x03\x02lo\x01\x02hi\x01\x05blendv\x04\
-\0\x0eelement-bounds\x03\0\\\x03\0\x1bplateau:region/types@0.11.0\x05\0\x02\x03\0\
-\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08relatio\
-n\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04seed\x01\
-\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\0\x09r\
-elations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1aplate\
-au:region/host@0.11.0\x05\x03\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\x02\x03\
-\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\x0bdes\
-cription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x0a\x02\x03\0\0\x0c\
-player-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07com\
-mand\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x10\x02\
-\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\0\0\x0baffordances\x03\0\x0b\
-affordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x16\x02\x03\0\0\
-\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drelation-kind\x03\0\x0drelation-\
-kind\x03\0\x1a\x04\0<plateau:region/region-with-all-of-its-exports-removed@0.11.\
-0\x04\0\x0b,\x01\0&region-with-all-of-its-exports-removed\x03\0\0\0G\x09producer\
-s\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.6\
-3.0";
+\0\x08material\x03\0\x02\x01r\x03\x08distancev\x08material\x03\x05waterv\x04\0\x06\
+answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04\
+names\x04size\x07\x02at\x01\x04\0\x05place\x03\0\x08\x01pv\x01kv\x01r\x02\x06gro\
+und\x0a\x05water\x0b\x04\0\x04edge\x03\0\x0c\x01r\x04\x05north\x0d\x04east\x0d\x05\
+south\x0d\x04west\x0d\x04\0\x07borders\x03\0\x0e\x01p\x09\x01r\x03\x04names\x06p\
+laces\x10\x07borders\x0f\x04\0\x0bdescription\x03\0\x11\x01r\x06\x03pos\x01\x06n\
+ormal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
+\x13\x01p\x14\x01py\x01r\x02\x08vertices\x15\x07indices\x16\x04\0\x09mesh-data\x03\
+\0\x17\x01r\x09\x02idy\x04meshy\x03pos\x01\x05rot-xv\x05rot-yv\x05rot-zv\x05rot-\
+wv\x05scale\x01\x05solid\x7f\x04\0\x08instance\x03\0\x19\x01r\x07\x02idy\x03pos\x01\
+\x01rv\x01gv\x01bv\x09intensityv\x06radiusv\x04\0\x05light\x03\0\x1b\x01p\x18\x01\
+p\x1a\x01p\x1c\x01r\x03\x06meshes\x1d\x09instances\x1e\x06lights\x1f\x04\0\x05sc\
+ene\x03\0\x20\x01r\x0a\x04feet\x01\x03eye\x01\x04look\x01\x08velocity\x01\x04siz\
+ev\x08grounded\x7f\x0bholding-use\x7f\x06targety\x03aim\x01\x04spin\x01\x04\0\x0c\
+player-state\x03\0\"\x01r\x04\x04kinds\x08outgoing\x7f\x05others\x06values\x0a\x04\
+\0\x03tie\x03\0$\x01r\x09\x04mesh\x18\x07densityv\x02ony\x07uprightv\x09seen-fro\
+mv\x07seen-tov\x04leanv\x04varyv\x04swayv\x04\0\x07scatter\x03\0&\x01r\x06\x04na\
+mes\x02at\x01\x06facingv\x08shortestv\x07tallestv\x08heaviestv\x04\0\x04seat\x03\
+\0(\x01ky\x01ps\x01r\x08\x04names\x04seat*\x02at\x01\x05reachv\x08shortestv\x07t\
+allestv\x04axes+\x07buttons+\x04\0\x07control\x03\0,\x01p)\x01p-\x01r\x02\x05sea\
+ts.\x08controls/\x04\0\x0baffordances\x03\00\x01r\x03\x07controly\x04axes\x0a\x07\
+buttonsy\x04\0\x06inputs\x03\02\x01m\x0a\x05wheel\x04hull\x06paddle\x09propeller\
+\x04wing\x05rotor\x04sail\x03leg\x03jet\x05motor\x04\0\x09part-kind\x03\04\x01r\x09\
+\x04kind5\x02at\x01\x04axis\x01\x04size\x01\x04massv\x05powerv\x06drivesy\x06ste\
+ersv\x06brakes\x7f\x04\0\x04part\x03\06\x01r\x04\x04party\x08throttlev\x05steerv\
+\x05brakev\x04\0\x0apart-input\x03\08\x01o\x02y\x7f\x01o\x02vv\x01o\x02y\x01\x01\
+q\x0b\x0dset-transform\x01\x1a\0\x0bset-visible\x01:\0\x09set-solid\x01:\0\x0dap\
+ply-impulse\x01\x01\0\x09set-light\x01\x1c\0\x03say\x01s\0\x06propel\x01;\0\x04j\
+olt\x01<\0\x05drive\x019\0\x06relate\x01%\0\x08unrelate\x01%\0\x04\0\x07command\x03\
+\0=\x01m\x04\x04many\x0cone-per-from\x0aone-per-to\x0aone-to-one\x04\0\x0bcardin\
+ality\x03\0?\x01m\x03\x04ends\x04each\x06anchor\x04\0\x06on-cut\x03\0A\x01r\x0c\x04\
+names\x04from}\x02to}\x0bcardinality\xc0\0\x08holds-up\x7f\x0amoves-with\x7f\x07\
+acyclic\x7f\x06on-cut\xc2\0\x0dstays-removed\x7f\x0bstays-moved\x7f\x06length\x7f\
+\x06valuesy\x04\0\x0drelation-kind\x03\0C\x01r\x04\x04kinds\x08outgoing\x7f\x05o\
+thers\x06values\x0a\x04\0\x08relation\x03\0E\x01m\x01\x05river\x04\0\x0bcourse-k\
+ind\x03\0G\x01r\x03\x01xv\x01zv\x05levelv\x04\0\x0ccourse-point\x03\0I\x01p\xca\0\
+\x01r\x07\x04kind\xc8\0\x05widthv\x05depthv\x04bankv\x0blevel-slopev\x08steepest\
+v\x06points\xcb\0\x04\0\x06course\x03\0L\x01r\x02\x05levelv\x05cells\x16\x04\0\x04\
+lake\x03\0N\x01m\x02\x04path\x04road\x04\0\x08way-kind\x03\0P\x01r\x03\x01xv\x01\
+zv\x01yv\x04\0\x09way-point\x03\0R\x01p\xd3\0\x01r\x03\x04kind\xd1\0\x05widthv\x06\
+points\xd4\0\x04\0\x03way\x03\0U\x01p\xcd\0\x01p\xcf\0\x01p\xd6\0\x01r\x09\x04we\
+stv\x05northv\x07spacingv\x06acrossy\x07heights\x0a\x03seav\x07courses\xd7\0\x05\
+lakes\xd8\0\x04ways\xd9\0\x04\0\x04land\x03\0Z\x01r\x03\x02lo\x01\x02hi\x01\x05b\
+lendv\x04\0\x0eelement-bounds\x03\0\\\x03\0\x1bplateau:region/types@0.12.0\x05\0\
+\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08\
+relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04\
+seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\
+\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1a\
+plateau:region/host@0.12.0\x05\x03\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\
+\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\
+\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05scene\x03\0\x0a\x02\x03\0\
+\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07\
+command\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x10\
+\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\0\0\x0baffordances\x03\
+\0\x0baffordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06inputs\x03\0\x16\x02\x03\
+\0\0\x04part\x03\0\x04part\x03\0\x18\x02\x03\0\0\x0drelation-kind\x03\0\x0drelat\
+ion-kind\x03\0\x1a\x04\0<plateau:region/region-with-all-of-its-exports-removed@0\
+.12.0\x04\0\x0b,\x01\0&region-with-all-of-its-exports-removed\x03\0\0\0G\x09prod\
+ucers\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x06\
+0.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

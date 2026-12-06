@@ -201,7 +201,7 @@ fn heading_and_lean(world: &World, id: u32) -> Option<([f32; 3], f32)> {
     Some((ahead, (up[1] / n).clamp(-1.0, 1.0).acos()))
 }
 
-fn the_player_state(player: &Player, time: f32) -> PlayerState {
+fn the_player_state(player: &Player) -> PlayerState {
     let b = &player.body;
     let feet = b.feet.map(|c| c as f32);
     PlayerState {
@@ -214,7 +214,7 @@ fn the_player_state(player: &Player, time: f32) -> PlayerState {
         holding_use: false,
         target: 0,
         aim: feet,
-        time,
+        spin: [0.0; 3],
     }
 }
 
@@ -225,7 +225,6 @@ pub(super) fn drive_tour(
     mut player: ResMut<Player>,
     mut world: NonSendMut<Live>,
     mut chunks: ResMut<Chunks>,
-    live: Res<LiveScene>,
     sculpt: Res<Sculpt>,
     time: Res<Time>,
     mut exit: MessageWriter<AppExit>,
@@ -368,7 +367,7 @@ pub(super) fn drive_tour(
             if chunks.counts.waiting == 0 && arrived.elapsed() > Duration::from_millis(1500)
                 || arrived.elapsed() > Duration::from_secs(60)
             {
-                tour.phase = begin_leg(tour, &mut world, &mut player, &live, me);
+                tour.phase = begin_leg(tour, &mut world, &mut player, me);
             }
         }
         Phase::Go {
@@ -472,7 +471,7 @@ pub(super) fn drive_tour(
             }
             tour.leg += 1;
             if tour.leg < tour.rides[tour.ride].legs.len() {
-                tour.phase = begin_leg(tour, &mut world, &mut player, &live, me);
+                tour.phase = begin_leg(tour, &mut world, &mut player, me);
                 return;
             }
             if tour.rides[tour.ride].how != How::Lead {
@@ -494,7 +493,6 @@ fn begin_leg(
     tour: &mut DriveTour,
     world: &mut Live,
     player: &mut Player,
-    live: &LiveScene,
     me: &str,
 ) -> Phase {
     let ride = &tour.rides[tour.ride];
@@ -502,7 +500,7 @@ fn begin_leg(
     let id = tour.id.expect("a ride has its thing");
     player.said = None;
     if leg.press {
-        let ps = the_player_state(player, live.elapsed);
+        let ps = the_player_state(player);
         for a in world.0.interact(
             live::Actor {
                 id: me,

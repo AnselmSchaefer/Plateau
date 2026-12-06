@@ -8,6 +8,7 @@
 //! |---|---|
 //! | `sizes_agree` | What a smaller viewer sees is the larger's world with more in it: seen from the larger's air, the two find the same surfaces within the larger's detail |
 //! | `rings_agree` | What a viewer sees about itself, the next rings of chunks it sees show too, within their voxels: nothing thin and repeated is answered in `sample` that stands only about the viewer |
+//! | `nothing_floats_far` | What the coarse rings far off draw (voxels of 1 to 8 m, the area asked as the viewer each is for) stands on the ground: nothing is drawn floating where its trunk fell between their corners |
 //! | `gates_are_real` | Each place the area describes is reached by the size it names, and by nobody who is never that size |
 //! | `no_traps` | From everywhere a body reaches, it can get back to the start, at some size |
 //! | `same_everywhere` | The answers of a fixed set of chunks hash as they are kept in the repo |
@@ -325,6 +326,188 @@ pub fn rings_agree(area: &mut dyn Region, description: &Description, seed: u32, 
              what can be carved."
         )),
     })
+}
+
+/// The levels `nothing_floats_far` asks: the rings Y added far off, voxels of 1 to 8 m.
+pub const FAR_LEVELS: std::ops::RangeInclusive<i32> = 0..=rings::COARSEST;
+
+/// **Nothing floats far off** (`WORLD_PLAN.md`, R2, from Y): what the coarse rings draw stands on
+/// something. Each ring far off is drawn in voxels of 1 to 8 m, the area asked as the viewer that
+/// ring is for (`chunk::level_size`); a trunk thinner than a voxel falls between its corners, and
+/// the crown it holds up is drawn floating in the sky. For each of those levels, the area's corners
+/// are asked over the whole tile, as the engine asks them, from below its lowest ground to well
+/// above its highest; what is drawn there (`Answer::drawn`: solid or water, not cloud or mist) is
+/// joined corner to corner as the mesh joins it (across faces, edges and corners of a cell), and
+/// every piece must reach the bottom of what was asked, or the tile's edge (a neighbour may hold
+/// it up). On failure, says the largest piece that floats, where, and in which ring.
+pub fn nothing_floats_far(area: &mut dyn Region, description: &Description) -> Result<Verdict> {
+    let _ = description;
+    // From below the lowest ground found to well above the highest: a person's look down from
+    // high over the tile, at the finest of these levels.
+    let spots = ground_spots(area, 16, chunk::level_size(*FAR_LEVELS.start()))?;
+    let (low, high) = spots.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), s| (l.min(s[1]), h.max(s[1])));
+    let (low, high) = if spots.is_empty() { (-16.0, 16.0) } else { (low, high) };
+    let mut worst: Option<(usize, String)> = None;
+    let mut floating = 0usize;
+    // Where the others are, the largest first: so a maker finds every one at once.
+    let mut others: Vec<(usize, [f32; 3], f32)> = Vec::new();
+    for level in FAR_LEVELS {
+        let voxel = 2f32.powi(level);
+        let size = chunk::level_size(level);
+        let across = (WIDTH / voxel) as usize + 1;
+        let y0 = ((low / voxel).floor() - 3.0) * voxel;
+        let up = (((high + 40.0 - y0) / voxel).ceil() as usize).max(4);
+        let index = |x: usize, y: usize, z: usize| (x * up + y) * across + z;
+        let mut points = Vec::with_capacity(across * across * up);
+        for x in 0..across {
+            for y in 0..up {
+                for z in 0..across {
+                    points.push([x as f32 * voxel, y0 + y as f32 * voxel, z as f32 * voxel]);
+                }
+            }
+        }
+        let mut drawn = Vec::with_capacity(points.len());
+        for batch in points.chunks(crate::wasm::MOST_POINTS) {
+            drawn.extend(answers(area, batch, size)?.into_iter().map(|a| a.drawn() < 0.0 && !matches!(a.material, Material::Cloud | Material::Mist)));
+        }
+        // Each piece found from its first corner, its corners joined as the mesh joins them.
+        let mut seen = vec![false; drawn.len()];
+        for x0 in 0..across {
+            for y0i in 0..up {
+                for z0 in 0..across {
+                    let start = index(x0, y0i, z0);
+                    if !drawn[start] || seen[start] {
+                        continue;
+                    }
+                    seen[start] = true;
+                    let mut stack = vec![(x0, y0i, z0)];
+                    let (mut count, mut held, mut lowest) = (0usize, false, (x0, y0i, z0));
+                    let (mut lo, mut hi) = ([x0, y0i, z0], [x0, y0i, z0]);
+                    while let Some((x, y, z)) = stack.pop() {
+                        count += 1;
+                        lo = [lo[0].min(x), lo[1].min(y), lo[2].min(z)];
+                        hi = [hi[0].max(x), hi[1].max(y), hi[2].max(z)];
+                        held |= y == 0 || x == 0 || z == 0 || x + 1 == across || z + 1 == across;
+                        if y < lowest.1 {
+                            lowest = (x, y, z);
+                        }
+                        for dx in -1i32..=1 {
+                            for dy in -1i32..=1 {
+                                for dz in -1i32..=1 {
+                                    let (nx, ny, nz) = (x as i32 + dx, y as i32 + dy, z as i32 + dz);
+                                    if nx < 0 || ny < 0 || nz < 0 || nx as usize >= across || ny as usize >= up || nz as usize >= across {
+                                        continue;
+                                    }
+                                    let k = index(nx as usize, ny as usize, nz as usize);
+                                    if drawn[k] && !seen[k] {
+                                        seen[k] = true;
+                                        stack.push((nx as usize, ny as usize, nz as usize));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if held {
+                        continue;
+                    }
+                    // What floats as finer rings see it too (stood on what `sample` does not
+                    // answer: a heron on legs of the `Scene` layer) is not this law's.
+                    let corner = |i: [usize; 3]| [i[0] as f32 * voxel, y0 + i[1] as f32 * voxel, i[2] as f32 * voxel];
+                    let (plo, phi) = (corner(lo), corner(hi));
+                    if !stands_finer(area, [plo[0] - voxel, y0, plo[2] - voxel], [phi[0] + voxel, phi[1] + voxel, phi[2] + voxel], (plo, phi))? {
+                        continue;
+                    }
+                    floating += 1;
+                    let p = [lowest.0 as f32 * voxel, y0 + lowest.1 as f32 * voxel, lowest.2 as f32 * voxel];
+                    others.push((count, p, voxel));
+                    if worst.as_ref().is_none_or(|(w, _)| count > *w) {
+                        worst = Some((
+                            count,
+                            format!(
+                                "the ring drawn in voxels of {} (the area asked as {} sees) draws {count} of its corners floating, the lowest at {}, joined to nothing below",
+                                length(voxel),
+                                length(size),
+                                at(p, size)
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    others.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let more: Vec<String> = others.iter().skip(1).take(6).map(|(n, p, v)| format!("{n} at {} in voxels of {}", at(*p, 20.0 * v), length(*v))).collect();
+    let more = if more.is_empty() { String::new() } else { format!("; the next: {}", more.join(", ")) };
+    Ok(match worst {
+        None => Ok(()),
+        Some((_, why)) => Err(format!(
+            "something far off floats: {why} ({floating} such pieces in all{more}). Far off, the engine draws the land in voxels of 1 to 8 m \
+             and asks the area as the viewer those are for (twenty voxels tall); what is thinner than a voxel (a trunk, a post, a \
+             stem) falls between their corners, and what it holds up is drawn in the sky. Draw it at least as thick as the viewer's \
+             voxel (`View::drawn_at_least`), and keep what it holds up no wider than the viewer sees it."
+        )),
+    })
+}
+
+/// The level `nothing_floats_far` asks whether what floats far off stands when seen nearer:
+/// voxels of a quarter of a metre (a ring a person sees about 50 m off).
+const FINER_LEVEL: i32 = -2;
+
+/// Whether what a coarse ring drew floating in `piece` (its lowest and highest corners) stands on
+/// something as the ring of `FINER_LEVEL` sees it, within the box `lo` to `hi`: whether what that
+/// ring draws within the piece reaches the box's bottom or its sides (what reaches past the box
+/// is taken to stand).
+fn stands_finer(area: &mut dyn Region, lo: [f32; 3], hi: [f32; 3], piece: ([f32; 3], [f32; 3])) -> Result<bool> {
+    let voxel = 2f32.powi(FINER_LEVEL);
+    let size = chunk::level_size(FINER_LEVEL);
+    let n = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / voxel).ceil() as usize + 1);
+    let index = |i: [usize; 3]| (i[0] * n[1] + i[1]) * n[2] + i[2];
+    let at = |i: [usize; 3]| [0, 1, 2].map(|a| lo[a] + i[a] as f32 * voxel);
+    let mut points = Vec::with_capacity(n[0] * n[1] * n[2]);
+    for x in 0..n[0] {
+        for y in 0..n[1] {
+            for z in 0..n[2] {
+                points.push(at([x, y, z]));
+            }
+        }
+    }
+    let mut drawn = Vec::with_capacity(points.len());
+    for batch in points.chunks(crate::wasm::MOST_POINTS) {
+        drawn.extend(answers(area, batch, size)?.into_iter().map(|a| a.drawn() < 0.0 && !matches!(a.material, Material::Cloud | Material::Mist)));
+    }
+    // From every corner drawn within the piece.
+    let (plo, phi) = piece;
+    let mut seen = vec![false; drawn.len()];
+    let mut stack = Vec::new();
+    for x in 0..n[0] {
+        for y in 0..n[1] {
+            for z in 0..n[2] {
+                let p = at([x, y, z]);
+                if (0..3).all(|a| p[a] >= plo[a] && p[a] <= phi[a]) && drawn[index([x, y, z])] {
+                    seen[index([x, y, z])] = true;
+                    stack.push([x, y, z]);
+                }
+            }
+        }
+    }
+    while let Some(i) = stack.pop() {
+        if i[1] == 0 || i[0] == 0 || i[2] == 0 || i[0] + 1 == n[0] || i[1] + 1 == n[1] || i[2] + 1 == n[2] {
+            return Ok(true);
+        }
+        for dx in 0..3 {
+            for dy in 0..3 {
+                for dz in 0..3 {
+                    let j = [i[0] + dx - 1, i[1] + dy - 1, i[2] + dz - 1];
+                    let k = index(j);
+                    if drawn[k] && !seen[k] {
+                        seen[k] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A size in words, with an article: `a tiny (1.7 cm)`.
@@ -920,7 +1103,7 @@ pub fn nans_unseen(module: &[u8], seed: u64, points: &[[f32; 3]]) -> Result<Verd
 
 /// The same answer, bit for bit.
 pub fn same(a: Answer, b: Answer) -> bool {
-    a.distance.to_bits() == b.distance.to_bits() && a.material == b.material
+    a.distance.to_bits() == b.distance.to_bits() && a.material == b.material && a.water.to_bits() == b.water.to_bits()
 }
 
 /// How far in metres a feature or place in an area may lie from where the sketch drew it.

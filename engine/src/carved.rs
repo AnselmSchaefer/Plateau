@@ -402,7 +402,7 @@ impl Field<'_> {
     }
 
     fn answer(&self, p: [f32; 3]) -> Answer {
-        let a = self.sdf.sample(p, f32::INFINITY).unwrap_or(Answer { distance: 1e4, material: Material::Wood });
+        let a = self.sdf.sample(p, f32::INFINITY).unwrap_or(Answer::new(1e4, Material::Wood));
         self.apply(p, a)
     }
 
@@ -415,7 +415,7 @@ impl Field<'_> {
     fn bounded(&self, p: [f32; 3], limit: f32) -> (f32, bool) {
         match self.sdf.sample(p, limit) {
             Some(a) => (self.apply(p, a).distance, true),
-            None => (self.apply(p, Answer { distance: limit, material: Material::Wood }).distance, false),
+            None => (self.apply(p, Answer::new(limit, Material::Wood)).distance, false),
         }
     }
 

@@ -87,10 +87,10 @@ impl Element for JetKart {
         }
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<Command> {
         let (thrust, steer) = (clamp(inputs.axis(0), 0.0, 1.0), inputs.axis(1));
-        let dt = clamp(player.time - self.worked, 0.0, 0.1);
-        self.worked = player.time;
+        let dt = clamp(time - self.worked, 0.0, 0.1);
+        self.worked = time;
         self.roll += -player.velocity.z * dt / WHEEL;
         let brake = if inputs.button(0) { 1.0 } else { 0.0 };
         let mut out = vec![drive(3, thrust, 0.0, 0.0), drive(0, 0.0, steer, brake), drive(1, 0.0, 0.0, brake), drive(2, 0.0, 0.0, brake)];

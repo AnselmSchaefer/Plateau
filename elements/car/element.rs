@@ -146,10 +146,10 @@ impl Element for Car {
         }
     }
 
-    fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<Command> {
         let (go, steer) = (inputs.axis(0), inputs.axis(1));
-        let dt = clamp(player.time - self.worked, 0.0, 0.1);
-        self.worked = player.time;
+        let dt = clamp(time - self.worked, 0.0, 0.1);
+        self.worked = time;
         // The player rides it: how fast they go is how fast it goes (its own frame, forward is -z).
         self.roll += -player.velocity.z * dt / WHEEL;
         self.steer = steer * STEERS;

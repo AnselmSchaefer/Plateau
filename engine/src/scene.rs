@@ -808,7 +808,7 @@ impl SceneWorld {
                 let d_world = d_local * live.min_scale;
                 if d_world < d_best {
                     d_best = d_world;
-                    hit = Some(Answer { distance: d_world, material: mat });
+                    hit = Some(Answer::new(d_world, mat));
                 }
             }
         }

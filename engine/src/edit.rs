@@ -293,7 +293,7 @@ impl Edit {
             Op::Add => {
                 let mat = if d < cur.distance { self.material.unwrap_or(cur.material) } else { cur.material };
                 let dist = if self.blend > 0.0 { smooth_union(cur.distance, d, self.blend) } else { min_f32(cur.distance, d) };
-                Answer { distance: dist, material: mat }
+                Answer { distance: dist, material: mat, water: cur.water }
             }
             Op::Carve => {
                 let mat = match self.material {
@@ -301,7 +301,8 @@ impl Edit {
                     _ => cur.material,
                 };
                 let dist = if self.blend > 0.0 { smooth_cut(cur.distance, d, self.blend) } else { max_f32(cur.distance, -d) };
-                Answer { distance: dist, material: mat }
+                // What is carved is open, not drawn full of the water about it.
+                Answer { distance: dist, material: mat, water: max_f32(cur.water, -d) }
             }
         }
     }
@@ -317,7 +318,7 @@ impl Edit {
     pub fn apply_masked(&self, p: [f32; 3], cur: Answer, field: &MaskField) -> Answer {
         let taken = max_f32(self.distance(p), field.sample(p));
         let dist = if self.blend > 0.0 { smooth_cut(cur.distance, taken, self.blend) } else { max_f32(cur.distance, -taken) };
-        Answer { distance: dist, material: cur.material }
+        Answer { distance: dist, material: cur.material, water: max_f32(cur.water, -taken) }
     }
 }
 
@@ -650,7 +651,10 @@ impl BakeBrick {
         }
         let near = Self::index([0, 1, 2].map(|k| (u[k] + 0.5).floor() as usize).map(|v| v.min(BAKE_CELLS)));
         let changed = self.made[near].to_bits() != self.base[near].to_bits();
-        Answer { distance: a.distance + change, material: if changed { self.materials[near] } else { a.material } }
+        let distance = a.distance + change;
+        // Where they carved, what they opened is not drawn full of the water about it.
+        let water = if change > 0.0 { max_f32(a.water, distance) } else { a.water };
+        Answer { distance, material: if changed { self.materials[near] } else { a.material }, water }
     }
 }
 
@@ -1206,7 +1210,7 @@ impl EditLog {
         for grid in levels.values_mut() {
             for brick in grid.values_mut() {
                 let pts = BakeBrick::points(brick.origin, brick.cell);
-                let mut ans: Vec<Answer> = brick.made.iter().zip(&brick.materials).map(|(&d, &m)| Answer { distance: d, material: m }).collect();
+                let mut ans: Vec<Answer> = brick.made.iter().zip(&brick.materials).map(|(&d, &m)| Answer::new(d, m)).collect();
                 self.apply_batch_range(from, target, &pts, &mut ans);
                 if ans.iter().zip(&brick.made).any(|(a, &m)| a.distance.to_bits() != m.to_bits()) || ans.iter().zip(&brick.materials).any(|(a, &m)| a.material != m) {
                     *brick = Arc::new(BakeBrick {
@@ -1355,12 +1359,12 @@ impl<R: Region, E: Borrow<EditLog>> Region for Edited<R, E> {
         self.region.scene()
     }
 
-    fn tick(&mut self, dt: f32, player: &PlayerState) -> Result<Vec<Command>> {
-        self.region.tick(dt, player)
+    fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
+        self.region.tick(dt, time, players)
     }
 
-    fn interact(&mut self, player: &PlayerState) -> Result<Vec<Command>> {
-        self.region.interact(player)
+    fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<Command>> {
+        self.region.interact(time, who, players)
     }
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {

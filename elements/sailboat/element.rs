@@ -81,7 +81,7 @@ impl Element for Sailboat {
         }
     }
 
-    fn control(&mut self, inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
+    fn control(&mut self, inputs: &Inputs, _worker: &PlayerState, _time: f32) -> Vec<Command> {
         let (trim, tiller) = (inputs.axis(0), inputs.axis(1));
         vec![
             drive(1, 0.0, trim, 0.0),

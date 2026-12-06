@@ -139,8 +139,8 @@ across each at its height, back to yours over its shoulder; and which it is on),
 `bridges_at(p)` (the stone of the bridges where its roads cross its rivers: their decks and low
 walls),
 `rivers_at(p)` (what the landscape's rivers
-open, their sand and their water there), `lakes_at(p, ground)` (how far its lakes' water is, given
-your ground's distance there), `lake_calm(x, z)` (how much of your own swell to keep: none on a
+open, their sand and their water there), `lakes_at(p)` (how far its lakes' water is, as its own
+shape: add it with `with_water`), `lake_calm(x, z)` (how much of your own swell to keep: none on a
 lake's bed and shore), `sea`, and `steepest()` (the most it rises a metre: divide a distance from
 its height by `sqrt(1 + steepest²)` and more for your own swell, to stay never too long).
 
@@ -152,11 +152,12 @@ of every edge:
   roughness on it small at the edges.
 - **Cover**: at the edges, coat the ground as `land.cover(x, z)` says (sand, grass, moss, stone).
 - **Rivers where the landscape puts them**: cut the ground with `rivers_at(p).open`, then add its
-  sand and water (`areas/ground` below does all of this); they cross your edges at their level
-  (within 35 cm).
+  sand, and its water last (`with_water`; `areas/ground` below does all of this); they cross your
+  edges at their level (within 35 cm).
 - **The sea** where the landscape is under it, at `land.sea`.
-- **Lakes** where the landscape puts them, at their level: union `lakes_at(p, ground)` as water
-  with your ground (after its rivers are cut), and calm your swell on them (`lake_calm`).
+- **Lakes** where the landscape puts them, at their level: add `lakes_at(p)` as water with the
+  rivers' and the sea's, last (`solid.with_water(min(rivers.water, min(p.y - land.sea,
+  land.lakes_at(p))))`), and calm your swell on them (`lake_calm`).
 - **Paths and roads** where the landscape puts them: bring your ground to them with
   `ways_at(x, z, ground).height` before cutting the rivers, coat them as `cover` says; where one
   crosses an edge, its surface at its height across its middle (within 15 cm). Paths of your own
@@ -188,6 +189,15 @@ Anything a size should see and stand on must be **at least a tenth of that size'
 (a person's plank 17 cm or more), or it breaks up when drawn. Pieces that are one thing must
 **overlap**, not just touch: two planks that only touch have a surface inside the seat where the
 distance is nought.
+
+**Far off, the area is asked as the viewer its coarse voxels are for** (`0.12.0`): the land a few
+hundred metres away is drawn in voxels of 1 to 8 m, and `view.size` is then 20 to 160 m. What is
+thinner than a voxel (`view.voxel()`) falls between its corners, and whatever it holds up is drawn
+floating in the sky. **Draw what holds something up at least `view.drawn_at_least(r)` thick** (a
+trunk, a snag, a leg: three quarters of a voxel; near, it changes nothing thicker than 6 cm), and
+grow its bounds by as much; where a whole thing is thinner than a voxel (a bench's seat and legs in
+voxels of 2 m), give that viewer a block as it is seen from there. The law "nothing floats far off"
+holds you to it. `made/pond-sketched` does it for its trees and its heron's nest.
 
 ## What is thin and repeated is scattered (`scatter()`)
 
@@ -252,10 +262,13 @@ tool from scratch:
 ### 2. Sandboxed runtime behaviour (`tick` and `interact`)
 
 Because `Area` holds mutable state inside the sandbox, you can bring the area to life by
-implementing `fn tick(&mut self, dt: f32, player: &PlayerState) -> Vec<Command>` and
-`fn interact(&mut self, player: &PlayerState) -> Vec<Command>` (triggered when the player presses
-`F` or right-click). Both run under strict per-step fuel limits and return orthogonal,
-engine-validated `Command` verbs:
+implementing `fn tick(&mut self, dt: f32, now: &Now) -> Vec<Command>` and
+`fn interact(&mut self, who: &PlayerState, now: &Now) -> Vec<Command>` (triggered when a player
+presses `F` or right-click; `who` is the one who pressed). `now.time` is the world's time, and
+`now.players` the players near (at most 8, `MOST_NEAR`, nearest first; `now.nearest()`,
+`now.within(at, reach)`): many may play in one world (`0.12.0`), so a door that will not shut on
+whoever stands in it looks at all of them, not only at who pressed. Both run under strict per-step
+fuel limits and return orthogonal, engine-validated `Command` verbs:
 
 - `Command::SetTransform(instance(id, mesh, pos, rot, scale, solid))` — sway foliage, fly creatures, move platforms/rafts, open doors, swap meshes
 - `Command::SetVisible(id, visible)` / `Command::SetSolid(id, solid)` — hide/reveal or toggle collision
@@ -264,7 +277,7 @@ engine-validated `Command` verbs:
 - `Command::Say(text)` — brief poetic feedback shown on the player's HUD
 
 **A solid that moves is the engine's to move** (`WORLD_PLAN.md`, phase P). `tick` runs on the
-world's clock (60 a second, `player.time` the world's time), not the window's. A `SetTransform` of
+world's clock (60 a second, `now.time` the world's time), not the window's. A `SetTransform` of
 an instance that is solid and stays solid (`solid: true` both before and after) is a request: the
 engine sweeps it from where it is toward where you ask and stops it where it first meets something
 (the terrain, a rock, a placed element, a wall a player built); whoever stands on it and whatever
@@ -287,6 +300,13 @@ The engine steps along a ray as far as the distance says, without looking. So:
   multiply it by 0.7 (or less, for steep ground). The same for anything placed by its height above
   sloping ground (pebbles on it), and for roughness added with `detail` or `noise`: their slopes add
   up. Scaling a distance never moves its surface; when in doubt, scale down.
+- **Water last, told apart from the ground under it** (`0.12.0`): add it with
+  `solid.with_water(w)`, `w` the water's own shape as if nothing were cut out of it (below its
+  level, within its reach, on into the ground under it and a voxel or more into its banks:
+  `max(p.y - LEVEL, from_middle - REACH)`), after every solid it stands about (banks, stones, piers,
+  lily pads). Inside, what things meet is the bed, and what is drawn the water's top, so a brook is
+  drawn at its level far off; cut by hand (`Answer::new(w, Water).cut(solid.distance)`), its top
+  was drawn up to a quarter of a metre low.
 - **Bounds.** To skip work far from a thing, answer the distance to a box about it, but only where
   that is well away from the thing (`if bound > 0.5 { return bound }`), never right up to it.
 - **Cut out a little beyond what you cut.** A pit cut down from exactly the ground's surface, or a
@@ -320,6 +340,7 @@ the place and size where it broke and what to do.
 |---|---|
 | Sizes agree | Seen from the larger's open air, a smaller viewer finds the same surfaces as a larger one, within a tenth of the larger's height |
 | Rings agree | What each size sees about itself, the next rings of chunks it sees (made for viewers two, four and eight times its size) show too, within two of their voxels, looked at from just above the ground all over the area: nothing thin and repeated left in `sample` |
+| Nothing floats far off | What the rings far off draw (voxels of 1 to 8 m, the area asked as the 20 to 160 m viewer each is for) stands on the ground or the tile's edge: nothing drawn floating that a nearer ring (voxels of 25 cm) stands on something |
 | Gates are real | Each place is reached by its size, and by nobody who is never that size |
 | No traps | From everywhere a body can get to, it can get back to the start, at some size |
 | NaNs unseen | The same answers whatever the machine's NaNs |

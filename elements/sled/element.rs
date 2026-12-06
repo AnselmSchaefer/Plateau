@@ -78,7 +78,7 @@ impl Element for Sled {
         vec![RelationKind::new("lead", ends::ELEMENT, ends::CHARACTER | ends::ELEMENT).cardinality(Cardinality::OnePerFrom).moves_with().length().stays_moved()]
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
         if p.target != 0 {
             return Vec::new();
         }

@@ -45,9 +45,11 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
 - The engine carves that space out of the ground and everything made before it, smoothly by the
   element's `blend`, its walls left of what they were (soil, then stone, as the ground's strata
   say); then adds what `sample` answers, **not** blended: the water in the space it opened, a
-  ring of sand at the water's edge. Answer the water as an area does (`Material::Water`, where it
-  is below its level and inside what you opened: `max(basin, p.y - level)`), and keep it within
-  what you open, so it never stands in the air or inside the ground.
+  ring of sand at the water's edge. Answer the water as an area does, last, its own shape told
+  apart from the sand under it (`Answer::new(sand, Material::Sand).with_water(water)`, `0.12.0`):
+  below its level, within your rim, and down into what your sand coats, no farther
+  (`max(max(outside_rim, p.y - level), opened - SAND_DEEP)`), so it never stands in the air or
+  inside the ground under your sand.
 - Above its water, open the banks back at a slope (one in two: a cone,
   `(outside_rim - 2.0 * p.y) / 5f32.sqrt()`), cut off a little below the water (half the depth:
   the crease where it is cut then lies inside what it opens) and up to `bank` metres, so where the
@@ -187,7 +189,7 @@ fn affordances(&self) -> Affordances {
     }
 }
 
-fn control(&mut self, inputs: &Inputs, player: &PlayerState) -> Vec<Command> {
+fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<Command> {
     // `Propel((forward, turn))` asks the engine to move the whole element in its own frame (metres
     // a second along -z, radians a second): afloat as water lets it, over the ground as a shove;
     // stopped at what it meets, carrying who sits in it or holds its handle. `Jolt((seat, impulse))`
@@ -246,7 +248,7 @@ fn parts(&self) -> Vec<Part> {
     ]
 }
 
-fn control(&mut self, inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
+fn control(&mut self, inputs: &Inputs, _player: &PlayerState, _time: f32) -> Vec<Command> {
     let (go, steer) = (inputs.axis(0), inputs.axis(1));
     vec![drive(2, go, 0.0, 0.0), drive(3, go, 0.0, 0.0), drive(0, 0.0, steer, 0.0), drive(1, 0.0, steer, 0.0)]
 }
@@ -258,14 +260,16 @@ wheels, paddles, propellers, rotors, legs and jets. A cloud is a landform of `Ma
 button is held with Shift in the window: make it a brake.
 
 Nothing holds it upright or level for you: a body on rotors, or on two wheels, keeps its balance as
-its own `control` keeps it. Which way is up, in your own frame, is your rider's `eye - feet` (the
-quadcopter levels itself so, working the rotors on its low side harder). Make what it lands or
+its own `control` keeps it. Which way is up, in your own frame, is your rider's `eye - feet`, and how fast it turns is
+`worker.spin` (radians a second about each of your own axes, `y` a turn left, `0.12.0`): the
+quadcopter levels itself by both, working the rotors on its low side harder, and stops a turn let
+go of by working against `spin.y`. Make what it lands or
 stands on broad (a flat skid, not a thin rod).
 
 While someone works it, your `control` is called again with what they hold each time the world's
 clock steps it (keys held or not: a stick is held, not pressed), so a controller in it runs all the
-time; measure time by `player.time`, which may not have moved since the last call (then change
-nothing that counts time). Keys are -1, 0 or 1: give a vehicle that must hold a level (a rotor's
+time; measure time by the `time` it is given (`control(inputs, worker, time)`), which may not have
+moved since the last call (then change nothing that counts time). Keys are -1, 0 or 1: give a vehicle that must hold a level (a rotor's
 lift) a lever that stays where it is left (W and S move it), not a throttle that drops when let go.
 A rotor's axis turns nothing about itself: to turn a body on rotors, lean each diagonal pair a
 little round its middle the other way (`Part::rotor(at, axis, radius)` with a tilted axis) and work
@@ -324,7 +328,7 @@ checks it as that player's tie (whoever may carry it may tie it) and writes it a
 undone; refused, the player is told why. In `control` it is not done. The sled takes its own lead:
 
 ```rust
-fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
     match relations().into_iter().find(|r| r.is("lead") && r.outgoing) {
         Some(r) if r.other.starts_with('@') => vec![unrelate("lead", &r.other)],
         Some(_) => Vec::new(),
@@ -364,7 +368,7 @@ impl Element for MyElement {
         sc.build()
     }
 
-    fn interact(&mut self, p: &PlayerState) -> Vec<Command> {
+    fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
         if p.target == 1 {
             self.active = !self.active;
             return vec![Command::Say("Activated!".into())];
