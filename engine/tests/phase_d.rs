@@ -1,7 +1,7 @@
 //! Phase D (`WORLD_PLAN.md`): saves that mean the same thing everywhere. A save names each module it
 //! was made of relative to the world's root and by its bytes' hash; a module rebuilt differently
-//! is refused by name (or let through and reported); a save carried elsewhere still opens; saves of
-//! version 1 still load and are written back as version 2.
+//! is refused by name (or let through and reported); a save carried elsewhere still opens; only saves
+//! of version 2 load.
 
 use std::path::{Path, PathBuf};
 
@@ -151,11 +151,15 @@ fn a_save_carried_elsewhere_still_opens() {
 }
 
 #[test]
-fn version_one_saves_still_load_and_are_written_as_version_two() {
-    let v1 = "plateau-world 1\narea The walled garden\nseed 7\ntile 0 0 areas/modules/garden.wasm seed 7\n\
-              sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n";
-    let save = WorldSave::from_text(v1).unwrap();
-    assert_eq!(save.version, 1);
+fn only_version_two_saves_load_and_an_unsealed_one_is_sealed_when_written() {
+    let v2 = "plateau-world 2
+area The walled garden
+seed 7
+tile 0 0 areas/modules/garden.wasm seed 7
+\
+              sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7
+";
+    let save = WorldSave::from_text(v2).unwrap();
     assert!(save.modules.is_empty(), "nothing recorded: taken as it is");
     let open = OpenWorld::open(save.clone(), &repo_root(), None, PERSON, Limits::default()).unwrap();
     assert!(open.changed_modules.is_empty());
@@ -163,17 +167,24 @@ fn version_one_saves_still_load_and_are_written_as_version_two() {
     let mut again = save;
     again.seal(&repo_root()).unwrap();
     let text = again.to_text();
-    assert!(text.starts_with("plateau-world 2\n"));
+    assert!(text.starts_with("plateau-world 2
+"));
     assert!(text.contains(&format!("module {GARDEN} sha256 ")));
 
-    // Hashes belong to version 2, written well.
+    // Hashes written well.
     let hash = "0".repeat(64);
-    assert!(WorldSave::from_text(&format!("{v1}module {GARDEN} sha256 {hash}\n")).is_err());
-    let v2 = v1.replace("plateau-world 1", "plateau-world 2");
-    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 {hash}\n")).is_ok());
-    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 XYZ\n")).is_err());
-    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 {hash}\nmodule {GARDEN} sha256 {hash}\n")).is_err());
-    assert!(WorldSave::from_text("plateau-world 3\nseed 7\n").is_err());
+    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 {hash}
+")).is_ok());
+    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 XYZ
+")).is_err());
+    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 {hash}
+module {GARDEN} sha256 {hash}
+")).is_err());
+    // Any other version is refused, saying which it reads.
+    for v in [1, 3] {
+        let e = WorldSave::from_text(&v2.replace("plateau-world 2", &format!("plateau-world {v}"))).err().expect("another version");
+        assert!(format!("{e:#}").contains("reads only `plateau-world 2`"), "{e:#}");
+    }
 }
 
 #[test]

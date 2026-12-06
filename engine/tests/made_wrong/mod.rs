@@ -1,6 +1,9 @@
 //! Areas written by hand in WebAssembly's text, for the tests: the world's functions, with an
 //! answer for each point that the test writes, to be made wrong on purpose.
 
+/// How the modules here ask for their seed: from the one interface the engine gives.
+pub const SEED_IMPORT: &str = r#"(import "plateau:region/host@0.11.0" "seed" (func $seed (result i64)))"#;
+
 /// A module that keeps the world as the canonical ABI lays it out: it answers each point with what
 /// `answer` writes (WebAssembly that has `$p`, the point's address, and `$at`, the answer's), and
 /// describes itself as "x", with no places and level edges.
@@ -11,7 +14,7 @@ pub fn area(answer: &str) -> String {
     let description = format!("{}{}{}{}{}", le(2048), le(1), le(0), le(0), edge.repeat(4));
     format!(
         r#"(module
-  (import "plateau:region/host@0.1.0" "seed" (func $seed (result i64)))
+  {SEED_IMPORT}
   (memory (export "memory") 2 2)
   (global $next (mut i32) (i32.const 8192))
   (data (i32.const 1024) "{description}")
@@ -45,6 +48,7 @@ pub fn area(answer: &str) -> String {
 pub const GROUND: &str = "(f32.store (local.get $at) (f32.load offset=4 (local.get $p))) (i32.store8 offset=4 (local.get $at) (i32.const 4))";
 
 /// The module of `area(answer)`.
+#[allow(dead_code)] // not every test that has these modules builds one whole
 pub fn module(answer: &str) -> Vec<u8> {
     wat::parse_str(area(answer)).unwrap()
 }

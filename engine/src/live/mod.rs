@@ -345,7 +345,7 @@ impl World {
                 changed_modules.push(name);
             }
             let compiled = Arc::new(Compiled::new(&read.bytes, limits)?);
-            on_land.push((t.at, t.seed, compiled.clone(), crate::check::reads_landscape(&read.bytes), crate::check::reads_ways(&read.bytes)));
+            on_land.push((t.at, t.seed, compiled.clone(), crate::check::reads_landscape(&read.bytes)));
             specs.push(TileSpec { at: t.at, seed: t.seed, compiled });
         }
         for name in save.elements.iter().map(|e| e.module.clone()) {
@@ -359,10 +359,10 @@ impl World {
         // before the landscape is judged too, and where it breaks shown, never refused.
         let mut broken_joins = Vec::new();
         if let Some(land) = atlas.land() {
-            for (at, seed, compiled, reads_landscape, reads_ways) in on_land {
+            for (at, seed, compiled, reads_landscape) in on_land {
                 let window = reads_landscape.then(|| Arc::new(land.landscape.window(at)));
                 let mut area = compiled.instantiate_in(seed, &crate::atlas::tile_params(at), window)?;
-                let broken = crate::laws::joins_broken(&mut area, &land.landscape, at, reads_ways)?;
+                let broken = crate::laws::joins_broken(&mut area, &land.landscape, at)?;
                 let Some(first) = broken.first() else { continue };
                 if reads_landscape && save.mode == WorldMode::World {
                     bail!("the tile at {at:?} does not meet the landscape: {}", first.why);

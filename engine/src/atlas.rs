@@ -516,7 +516,7 @@ impl CompiledAtlas {
 }
 
 /// What an area is given as its `params` where its tile is at `at` on the grid
-/// (`plateau:region@0.8.0`, WORLD_PLAN.md phase S): `[gx, gz]`, so it can make its ground from where
+/// (WORLD_PLAN.md phase S): `[gx, gz]`, so it can make its ground from where
 /// it lies in the world and meet its neighbours without being told theirs.
 pub fn tile_params(at: [i32; 2]) -> [f32; 2] {
     [at[0] as f32, at[1] as f32]

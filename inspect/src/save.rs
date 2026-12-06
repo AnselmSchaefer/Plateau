@@ -1,4 +1,4 @@
-//! A world save (`plateau-world 1` or `2`) as the inspector reads it: its area, the elements in it,
+//! A world save (`plateau-world 2`) as the inspector reads it: its area, the elements in it,
 //! its edits counted, and the relations of its graph. Read from the text alone, as the engine
 //! writes it (`edit::WorldSave::to_text`), so nothing of the engine is linked.
 

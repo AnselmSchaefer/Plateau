@@ -1,5 +1,5 @@
-//! Phase I (WORLD_PLAN.md): `plateau:region@0.2.0` gives each placement its params (`host.params`),
-//! checked and saved with it; `0.1.0` modules keep working, given none.
+//! Phase I (WORLD_PLAN.md): the host gives each placement its params (`host.params`), checked and
+//! saved with it. A module built for another version of the interface is refused.
 
 mod made_wrong;
 
@@ -8,12 +8,12 @@ use plateau_engine::compose::PlacedElement;
 use plateau_engine::edit::WorldSave;
 use plateau_engine::{Limits, Region, Wasm};
 
-/// A module of `plateau:region@0.2.0` that answers every point with the sum of its params plus a
+/// A module that answers every point with the sum of its params plus a
 /// hundred times how many there are, in stone: what it was given, read back through `sample`.
 fn echo() -> Vec<u8> {
     let wat = r#"(module
-  (import "plateau:region/host@0.2.0" "seed" (func $seed (result i64)))
-  (import "plateau:region/host@0.2.0" "params" (func $params (param i32)))
+  (import "plateau:region/host@0.11.0" "seed" (func $seed (result i64)))
+  (import "plateau:region/host@0.11.0" "params" (func $params (param i32)))
   (memory (export "memory") 2 2)
   (global $next (mut i32) (i32.const 8192))
   (func $alloc (export "cabi_realloc") (param i32 i32 i32) (param $n i32) (result i32) (local $p i32)
@@ -82,37 +82,24 @@ fn params_beyond_the_limits_are_refused() {
 }
 
 #[test]
-fn a_module_of_the_first_interface_still_loads_and_may_not_ask_for_params() {
-    // `made_wrong::area` imports `seed` from `host@0.1.0`, as every module made before 0.2.0 does.
-    let old = made_wrong::module(made_wrong::GROUND);
-    assert_eq!(check::check(&old), Ok(()));
-    let mut w = Wasm::with_params(&old, 7, &[4.0], Limits::default()).unwrap();
-    let mut out = Vec::new();
-    w.sample(&[[1.0, 2.0, 3.0]], 1.7, &mut out).unwrap();
-    assert_eq!(out[0].distance, 2.0);
+fn a_module_built_for_another_interface_is_refused_and_told_to_be_built_again() {
+    let now = made_wrong::module(made_wrong::GROUND);
+    assert_eq!(check::check(&now), Ok(()));
 
-    let asks_old_for_params = made_wrong::area(made_wrong::GROUND).replace(
-        r#"(import "plateau:region/host@0.1.0" "seed" (func $seed (result i64)))"#,
-        r#"(import "plateau:region/host@0.1.0" "seed" (func $seed (result i64)))
-  (import "plateau:region/host@0.1.0" "params" (func $params (param i32)))"#,
-    );
-    let why = check::check(&wat::parse_str(asks_old_for_params).unwrap()).unwrap_err();
-    assert!(why.iter().any(|w| w.contains("params of plateau:region/host@0.1.0")), "{why:?}");
+    let old = made_wrong::area(made_wrong::GROUND).replace(made_wrong::SEED_IMPORT, r#"(import "plateau:region/host@0.1.0" "seed" (func $seed (result i64)))"#);
+    let why = check::check(&wat::parse_str(&old).unwrap()).unwrap_err();
+    assert!(why.iter().any(|w| w.contains("built for plateau:region/host@0.1.0") && w.contains("build it again")), "{why:?}");
+    assert!(Wasm::new(&wat::parse_str(&old).unwrap(), 7, Limits::default()).is_err());
 
-    let asks_both = made_wrong::area(made_wrong::GROUND).replace(
-        r#"(import "plateau:region/host@0.1.0" "seed" (func $seed (result i64)))"#,
-        r#"(import "plateau:region/host@0.1.0" "seed" (func $seed (result i64)))
-  (import "plateau:region/host@0.2.0" "params" (func $params (param i32)))"#,
-    );
-    let why = check::check(&wat::parse_str(asks_both).unwrap()).unwrap_err();
-    assert!(why.iter().any(|w| w.contains("two versions")), "{why:?}");
-
-    let params_other_way = made_wrong::area(made_wrong::GROUND).replace(
-        r#"(import "plateau:region/host@0.1.0" "seed" (func $seed (result i64)))"#,
-        r#"(import "plateau:region/host@0.2.0" "params" (func $params (result f32)))"#,
-    );
+    let params_other_way = made_wrong::area(made_wrong::GROUND)
+        .replace(made_wrong::SEED_IMPORT, &format!(r#"(import "{}" "params" (func $params (result f32)))"#, check::HOST));
     let why = check::check(&wat::parse_str(params_other_way).unwrap()).unwrap_err();
     assert!(why.iter().any(|w| w.contains("params in another way")), "{why:?}");
+
+    let unknown = made_wrong::area(made_wrong::GROUND)
+        .replace(made_wrong::SEED_IMPORT, &format!(r#"(import "{}" "clock" (func $clock (result i64)))"#, check::HOST));
+    let why = check::check(&wat::parse_str(unknown).unwrap()).unwrap_err();
+    assert!(why.iter().any(|w| w.contains("clock of plateau:region/host") && w.contains("does not give")), "{why:?}");
 }
 
 fn door(params: Vec<f32>) -> PlacedElement {

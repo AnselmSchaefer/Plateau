@@ -493,8 +493,8 @@ impl World {
         self.graph.relations().any(|r| r.from == node && self.graph.holds_up(r.kind))
     }
 
-    /// The graph of a save made before there was one: each element owned by whoever placed it,
-    /// and every loose one resting on what it touches.
+    /// The graph of a save written without one (by hand, or by a test): each element owned by
+    /// whoever placed it, and every loose one resting on what it touches.
     pub(super) fn derive_graph(&mut self) {
         let ids: Vec<(u32, Option<String>)> = self.placed.iter().map(|pl| (pl.id, pl.author.clone())).collect();
         for (id, author) in ids {

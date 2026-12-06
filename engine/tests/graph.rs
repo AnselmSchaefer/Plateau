@@ -343,8 +343,6 @@ fn a_save_naming_what_is_not_there_is_refused() {
     assert!(format!("{e:#}").contains("#4"), "{e:#}");
     let twice = "plateau-world 2\nseed 1\nelement 1 m seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @a\nrel owned_by 1 @a\n";
     assert!(WorldSave::from_text(twice).is_err());
-    let old = "plateau-world 1\nseed 1\nrel owned_by 1 @a\n";
-    assert!(WorldSave::from_text(old).is_err(), "a version 1 save has no graph");
 }
 
 // ---- Slice 2: what fills, is attached to, carved into, and flooded what; a site's neighbourhood ----

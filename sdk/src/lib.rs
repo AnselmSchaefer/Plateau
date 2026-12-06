@@ -88,29 +88,27 @@ pub trait Area: 'static {
     fn scatter(&self) -> Vec<Scatter> {
         Vec::new()
     }
-    /// What it offers a character (`Affordances`: seats and controls; `plateau:region@0.4.0`,
-    /// WORLD_PLAN.md phase M). Asked once. An area's are not yet used: only an element's.
+    /// What it offers a character (`Affordances`: seats and controls; WORLD_PLAN.md
+    /// phase M). Asked once. An area's are not yet used: only an element's.
     fn affordances(&self) -> Affordances {
         Affordances { seats: Vec::new(), controls: Vec::new() }
     }
-    /// One of its controls worked by a character, each step (`plateau:region@0.4.0`): what it does
-    /// about it. `Command::Drive` works one of its parts, `Command::Propel` moves the whole of it
+    /// One of its controls worked by a character, each step: what it does about it. `Command::Drive` works one of its parts, `Command::Propel` moves the whole of it
     /// (an element without parts), `Command::Jolt` tells who sits in a seat.
     fn control(&mut self, _inputs: &Inputs, _player: &PlayerState) -> Vec<Command> {
         Vec::new()
     }
-    /// What it is made of that moves it (`Part`; `plateau:region@0.5.0`, WORLD_PLAN.md phase N).
+    /// What it is made of that moves it (`Part`; WORLD_PLAN.md phase N).
     /// Asked once. An area's are not used: an area does not move.
     fn parts(&self) -> Vec<Part> {
         Vec::new()
     }
-    /// The kinds of relation it declares (`RelationKind`; `plateau:region@0.6.0`, a `length` since
-    /// `0.7.0`; WORLD_PLAN.md phase O). Asked once. An area's are not used.
+    /// The kinds of relation it declares (`RelationKind`; WORLD_PLAN.md phase O). Asked once. An area's are not used.
     fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
     }
     /// What it takes away from what it is placed on, an element's (`Element::opens`;
-    /// `plateau:region@0.8.0`, WORLD_PLAN.md phase S). An area's is not asked.
+    /// WORLD_PLAN.md phase S). An area's is not asked.
     fn opens(&self, _at: Point, _view: &View) -> Option<f32> {
         None
     }
@@ -208,8 +206,7 @@ pub trait Element: 'static {
     fn declares(&self) -> Vec<RelationKind> {
         Vec::new()
     }
-    /// What it takes away from what it is placed on (`plateau:region@0.8.0`, WORLD_PLAN.md phase
-    /// S): how far `at` is from the space it opens, negative inside, as `sample` answers distances;
+    /// What it takes away from what it is placed on (WORLD_PLAN.md phase S): how far `at` is from the space it opens, negative inside, as `sample` answers distances;
     /// `None` if it opens nothing and only adds (every element but a lake's, a river's, a pit's).
     /// What it opens is carved out of the ground and what was made before it, smoothly by its
     /// blend, the walls left of what they were; then what `sample` answers is added, not blended:
@@ -298,7 +295,7 @@ impl RelationKind {
 
 /// Asks the world to relate this element, as `from`, to `other` (as `Relation::other` names it,
 /// or `@`: the player whose `interact` or `tick` this is) by its own module's kind `kind` (bare),
-/// with `values` (`plateau:region@0.7.0`). Asked in `tick` or `interact`.
+/// with `values`. Asked in `tick` or `interact`.
 pub fn relate(kind: &str, other: &str, values: &[f32]) -> Command {
     Command::Relate(Tie { kind: kind.to_string(), outgoing: true, other: other.to_string(), values: values.to_vec() })
 }
@@ -316,7 +313,7 @@ impl Relation {
 }
 
 /// The relations of declared kinds this element is an end of, as they are now
-/// (`plateau:region@0.6.0`, WORLD_PLAN.md phase O): ask in `tick`, `interact` or `control`.
+/// (WORLD_PLAN.md phase O): ask in `tick`, `interact` or `control`.
 pub fn relations() -> Vec<Relation> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -460,7 +457,7 @@ impl Inputs {
     }
 }
 
-/// What this placement was given to fit (`plateau:region@0.2.0` on, WORLD_PLAN.md phase I): at most
+/// What this placement was given to fit (WORLD_PLAN.md phase I): at most
 /// 64 finite numbers, the same for as long as the placement is, empty for an element placed with
 /// none. An area in a world is given where its tile lies (`tile`). Ask once, in `new`. For a site they are its measures, in the order
 /// `make/ELEMENT_GUIDE.md` ("Params") gives; `param` reads one with a default.
@@ -475,7 +472,7 @@ pub fn params() -> Vec<f32> {
     }
 }
 
-/// Where this area's tile lies on the world's grid (`plateau:region@0.8.0` on, WORLD_PLAN.md phase S):
+/// Where this area's tile lies on the world's grid (WORLD_PLAN.md phase S):
 /// `[gx, gz]`, its corner at x = 64 gx, z = 64 gz of the world; `[0, 0]` for an area by itself.
 /// Ground made from where it is in the world (`x + 64 gx`, `z + 64 gz`) meets its neighbour's at
 /// every edge without either being told the other's. Ask once, in `new`.
@@ -490,7 +487,7 @@ pub fn param(params: &[f32], index: usize, default: f32) -> f32 {
 }
 
 /// Exports a type implementing `Element` as a standalone composable Plateau `.wasm` module
-/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region@0.11.0` contract as
+/// (`element!(OakTree);`). Uses the exact same sandboxed `plateau:region` contract as
 /// `area!`, plus `element-bounds` metadata and native `played(seed)` for tests.
 #[macro_export]
 macro_rules! element {

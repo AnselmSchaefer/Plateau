@@ -11,57 +11,17 @@ pub const MOST_BYTES: usize = 4 << 20;
 pub const MOST_PAGES: u64 = 1024;
 pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 
-/// Where an area's imports come from: the world's `host`, as the interface is now (0.11.0 added
-/// the landscape's ways to what `landscape` gives: WORLD_PLAN.md, phase T).
+/// Where an area's imports come from: the world's `host`, as the interface is now. There is one
+/// interface: a module built for any other is refused, and is built again from its source (no
+/// players yet, so nothing made is kept working by a shim: AGENTS.md, "One contract").
 pub const HOST: &str = "plateau:region/host@0.11.0";
-/// The host of the interface that added the landscape's lakes (WORLD_PLAN.md, phase T): modules
-/// built for it keep working (they are given the landscape without its ways).
-pub const HOST_0_10: &str = "plateau:region/host@0.10.0";
-/// The host of the interface that added `landscape`, an import (WORLD_PLAN.md, phase T): modules
-/// built for it keep working (they are given the landscape without its lakes).
-pub const HOST_0_9: &str = "plateau:region/host@0.9.0";
-/// The host of the interface that added `opens`, an export, and an area's tile in its `params`
-/// (WORLD_PLAN.md, phase S): modules built for it keep working (they are given no landscape).
-pub const HOST_0_8: &str = "plateau:region/host@0.8.0";
-/// The host of the interface that added the `relate` and `unrelate` commands and a tie's `length`
-/// (WORLD_PLAN.md, phase O's leftovers): modules built for it keep working (they open nothing).
-pub const HOST_0_7: &str = "plateau:region/host@0.7.0";
-/// The host of the interface that added `relations`, an import, and `declares`, an export
-/// (WORLD_PLAN.md phase O): modules built for it keep working (their ties have no length).
-pub const HOST_0_6: &str = "plateau:region/host@0.6.0";
-/// The host of the interface that added `parts`, the `drive` command and the `cloud` material:
-/// modules built for it keep working (they declare no relations).
-pub const HOST_0_5: &str = "plateau:region/host@0.5.0";
-/// The host of the interface that added `affordances` and `control`: modules built for it keep
-/// working (they are made of no parts).
-pub const HOST_0_4: &str = "plateau:region/host@0.4.0";
-/// The host of the interface that added `scatter`: modules built for it keep working (they offer
-/// nothing to sit on or work).
-pub const HOST_0_3: &str = "plateau:region/host@0.3.0";
-/// The host of the interface that added `params`: modules built for it keep working (they scatter
-/// nothing).
-pub const HOST_0_2: &str = "plateau:region/host@0.2.0";
-/// The host of the first interface: modules built for it keep working (they are given no params).
-pub const HOST_0_1: &str = "plateau:region/host@0.1.0";
 
 type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 
-/// What an area may import, from each version of the host, and must export, as the canonical ABI
-/// flattens the world's functions: their parameters and results. `params` returns a list, so it
-/// is given where to write it (a pointer and a length) and returns nothing.
-const IMPORTS: [(&str, &[Signature]); 11] = [
-    (HOST_0_1, &[("seed", &[], &[I64])]),
-    (HOST_0_2, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
-    (HOST_0_3, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
-    (HOST_0_4, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
-    (HOST_0_5, &[("seed", &[], &[I64]), ("params", &[I32], &[])]),
-    (HOST_0_6, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
-    (HOST_0_7, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
-    (HOST_0_8, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[])]),
-    (HOST_0_9, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[]), ("landscape", &[I32], &[])]),
-    (HOST_0_10, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[]), ("landscape", &[I32], &[])]),
-    (HOST, &[("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[]), ("landscape", &[I32], &[])]),
-];
+/// What an area may import from the host, and must export, as the canonical ABI flattens the
+/// world's functions: their parameters and results. `params` returns a list, so it is given where
+/// to write it (a pointer and a length) and returns nothing.
+const IMPORTS: [Signature; 4] = [("seed", &[], &[I64]), ("params", &[I32], &[]), ("relations", &[I32], &[]), ("landscape", &[I32], &[])];
 const EXPORTS: [Signature; 5] = [
     ("sample", &[I32, I32, F32], &[I32]),
     ("cabi_post_sample", &[I32], &[]),
@@ -69,7 +29,8 @@ const EXPORTS: [Signature; 5] = [
     ("cabi_post_describe", &[I32], &[]),
     ("cabi_realloc", &[I32, I32, I32, I32], &[I32]),
 ];
-/// Optional exports accepted when present (for backward compatibility with earlier modules).
+/// Exports an area or element may leave out: the engine asks only what is there (an area made by
+/// the SDK gives them all; one written by hand, in the tests, may give only what it must).
 const OPTIONAL_EXPORTS: [Signature; 19] = [
     ("opens", &[I32, I32, F32], &[I32]),
     ("cabi_post_opens", &[I32], &[]),
@@ -111,7 +72,7 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
     let mut why = Vec::new();
     // Each function's type, imported ones first.
     let (mut types, mut funcs, mut exported, mut memories) = (Vec::new(), Vec::new(), Vec::new(), 0);
-    let mut hosts: Vec<&str> = Vec::new();
+    let mut older: Vec<String> = Vec::new();
     let signature = |types: &Vec<Option<(Vec<ValType>, Vec<ValType>)>>, t: u32| types.get(t as usize).cloned().flatten();
     for payload in Parser::new(0).parse_all(module) {
         let Ok(payload) = payload else { return Err(vec!["it could not be read".into()]) };
@@ -128,13 +89,16 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
             }
             Payload::ImportSection(r) => {
                 for import in r.into_imports().flatten() {
-                    let host = IMPORTS.iter().find(|(h, _)| *h == import.module);
-                    if let Some(&(h, _)) = host
-                        && !hosts.contains(&h)
-                    {
-                        hosts.push(h);
+                    if import.module != HOST && import.module.starts_with("plateau:region/host@") {
+                        if !older.iter().any(|o| o == import.module) {
+                            older.push(import.module.to_string());
+                        }
+                        if let TypeRef::Func(t) = import.ty {
+                            funcs.push(t);
+                        }
+                        continue;
                     }
-                    let wanted = host.and_then(|(_, fs)| fs.iter().find(|i| i.0 == import.name));
+                    let wanted = (import.module == HOST).then(|| IMPORTS.iter().find(|i| i.0 == import.name)).flatten();
                     match (import.ty, wanted) {
                         (TypeRef::Func(t), Some((name, params, results))) => {
                             if signature(&types, t) != Some((params.to_vec(), results.to_vec())) {
@@ -183,8 +147,8 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
             _ => {}
         }
     }
-    if hosts.len() > 1 {
-        why.push(format!("it asks two versions of the engine at once ({})", hosts.join(" and ")));
+    for o in older {
+        why.push(format!("it was built for {o}, not the engine's {HOST}: build it again from its source with the SDK as it is now"));
     }
     if memories != 1 {
         why.push("it does not have one memory of its own".into());
@@ -197,31 +161,23 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
     if why.is_empty() { Ok(()) } else { Err(why) }
 }
 
-/// Whether `module` reads the landscape it lies on (`landscape`, phase T; 0.9.0 on). A tile that
-/// does is made on it and held to `laws::meets_the_landscape`; one that does not (the garden,
-/// made before the landscape) is blended at its edges as before.
+/// Whether `module` reads the landscape it lies on (`landscape`, phase T). A tile that does is made
+/// on it and held to `laws::meets_the_landscape`; one that does not (the garden, made before the
+/// landscape) is blended at its edges as before.
 pub fn reads_landscape(module: &[u8]) -> bool {
-    Parser::new(0).parse_all(module).flatten().any(|payload| match payload {
-        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_10 || i.module == HOST_0_9) && i.name == "landscape"),
-        _ => false,
-    })
+    imports(module, "landscape")
 }
 
-/// Whether `module` is given the landscape's ways (`landscape` from `plateau:region@0.11.0` on): a
-/// tile that is, is held to carry them at its edges (`laws::joins_broken`); one built before,
-/// which was not told of them, is judged without them.
-pub fn reads_ways(module: &[u8]) -> bool {
-    Parser::new(0).parse_all(module).flatten().any(|payload| match payload {
-        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| i.module == HOST && i.name == "landscape"),
-        _ => false,
-    })
-}
-
-/// Whether `module` asks the engine for its params (`host.params`, `plateau:region@0.2.0` on): whether
-/// it can make itself for any site like the one it was made for, or only that one.
+/// Whether `module` asks the engine for its params (`host.params`): whether it can make itself for
+/// any site like the one it was made for, or only that one.
 pub fn reads_params(module: &[u8]) -> bool {
+    imports(module, "params")
+}
+
+/// Whether `module` imports `name` from the host.
+fn imports(module: &[u8], name: &str) -> bool {
     Parser::new(0).parse_all(module).flatten().any(|payload| match payload {
-        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| (i.module == HOST || i.module == HOST_0_10 || i.module == HOST_0_9 || i.module == HOST_0_8 || i.module == HOST_0_7 || i.module == HOST_0_6 || i.module == HOST_0_5 || i.module == HOST_0_4 || i.module == HOST_0_3 || i.module == HOST_0_2) && i.name == "params"),
+        Payload::ImportSection(r) => r.into_imports().flatten().any(|i| i.module == HOST && i.name == name),
         _ => false,
     })
 }

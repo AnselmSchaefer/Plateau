@@ -29,9 +29,8 @@
 //! brought back to the road over `ABUTMENT` at each end.
 //!
 //! Tiles add detail on it: each area in a world that has one is given its part of it
-//! (`Landscape::window`, the host's `landscape` import, `plateau:region@0.9.0`): the control
-//! points of a smooth surface about its square and the rivers that pass near (its lakes from
-//! 0.10.0, its ways from 0.11.0). Two tiles side by
+//! (`Landscape::window`, the host's `landscape` import): the control points of a smooth
+//! surface about its square, the rivers that pass near, its lakes and its ways. Two tiles side by
 //! side meet because both are built on the same landscape, not because either was told the other's
 //! borders. Far off, past what tiles are drawn for, the engine draws the landscape itself
 //! (`Landscape::height`), with the same arithmetic as the SDK's `Land::height`.
@@ -402,11 +401,9 @@ pub struct Window {
     pub heights: Vec<f32>,
     pub sea: f32,
     pub courses: Vec<Course>,
-    /// The lakes whose regions reach into the window, each with the window's points it holds
-    /// (`plateau:region@0.10.0`; a module of 0.9.0 is given none).
+    /// The lakes whose regions reach into the window, each with the window's points it holds.
     pub lakes: Vec<Lake>,
-    /// The stretches of the ways near the window's square (`plateau:region@0.11.0`; a module of
-    /// 0.10.0 and before is given none).
+    /// The stretches of the ways near the window's square.
     pub ways: Vec<Way>,
 }
 

@@ -1492,11 +1492,11 @@ struct Landed {
     deck: Option<f32>,
 }
 
-fn landed(land: &crate::landscape::Landscape, x: f32, z: f32, ways: bool) -> Landed {
+fn landed(land: &crate::landscape::Landscape, x: f32, z: f32) -> Landed {
     let bare = land.height(x, z);
-    let height = if ways { land.ground(x, z) } else { bare };
-    let way = if ways { land.way_middle(x, z) } else { None };
-    let deck = if ways { land.deck(x, z) } else { None };
+    let height = land.ground(x, z);
+    let way = land.way_middle(x, z);
+    let deck = land.deck(x, z);
     let mut course: Option<(f32, f32, f32, f32)> = None;
     for c in &land.courses {
         for w in c.points.windows(2) {
@@ -1527,13 +1527,13 @@ fn landed(land: &crate::landscape::Landscape, x: f32, z: f32, ways: bool) -> Lan
 /// across its middle, within `JOIN_WATER_TOL` of its level; the sea where the landscape is under
 /// it; each of its lakes met by water at its level where the landscape is under it; no other water
 /// (a brook or pond must end inside the tile, or follow a course of the landscape); and the
-/// ground's coat the landscape's cover. With `ways` (a tile told of them, `plateau:region@0.11.0`
-/// on), the ground the landscape's with its paths and roads, and across the middle of each that
-/// crosses the edge, the way's surface at its height (`JOIN_WAY_TOL`) and of its material; on a
-/// bridge's deck, the deck at the road's height, of stone, and across the river's middle its water
-/// under it with open air between. The first of `joins_broken`.
-pub fn meets_the_landscape(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2], ways: bool) -> Result<Verdict> {
-    Ok(match joins_broken(area, land, at, ways)?.into_iter().next() {
+/// ground's coat the landscape's cover. The ground is the landscape's with its paths and roads:
+/// across the middle of each that crosses the edge, the way's surface at its height
+/// (`JOIN_WAY_TOL`) and of its material; on a bridge's deck, the deck at the road's height, of
+/// stone, and across the river's middle its water under it with open air between. The first of
+/// `joins_broken`.
+pub fn meets_the_landscape(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2]) -> Result<Verdict> {
+    Ok(match joins_broken(area, land, at)?.into_iter().next() {
         Some(b) => Err(b.why),
         None => Ok(()),
     })
@@ -1551,15 +1551,15 @@ pub struct BrokenJoin {
 /// Everywhere the tile at `at` does not meet `land` at its edges (`meets_the_landscape`'s law),
 /// edge by edge (north, east, south, west), each edge's spots in order along it and then its cover:
 /// none when it meets it.
-pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2], ways: bool) -> Result<Vec<BrokenJoin>> {
-    let cover = |x: f32, z: f32| if ways { land.ground_cover(x, z) } else { land.cover(x, z) };
+pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2]) -> Result<Vec<BrokenJoin>> {
+    let cover = |x: f32, z: f32| land.ground_cover(x, z);
     const STEPS: usize = 128;
     let (west, north) = (WIDTH * at[0] as f32, WIDTH * at[1] as f32);
     let mut broken = Vec::new();
     for side in Side::ALL {
         let span = |p: [f32; 2]| {
             let (x, z) = (p[0] + west, p[1] + north);
-            let h = if ways { land.ground(x, z) } else { land.height(x, z) }.max(land.sea);
+            let h = land.ground(x, z).max(land.sea);
             (h + 40.0, h - 60.0)
         };
         let samples = sample_edge_within(area, side, STEPS, &span)?;
@@ -1568,7 +1568,7 @@ pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, a
             .map(|s| {
                 let p = side.edge_point(s.s);
                 let w = [p[0] + west, p[1] + north];
-                (w, landed(land, w[0], w[1], ways))
+                (w, landed(land, w[0], w[1]))
             })
             .collect();
         let (axis, eq, name) = (side.along_axis(), side.equation(), side.name());

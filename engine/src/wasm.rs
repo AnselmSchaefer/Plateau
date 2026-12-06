@@ -1,17 +1,14 @@
 //! An area's module in wasmtime, with the limits the engine keeps (POC_PLAN.md, "Running areas"):
 //! fuel for each batch, a memory limit, no SIMD and no threads, NaNs left as the machine makes them
 //! (the law `laws::nans_unseen` stands in for making them one). The engine writes the points and
-//! reads the answers and the description as the canonical ABI lays out `plateau:region@0.7.0`'s
-//! types (`0.6.0`'s are the same, without a kind's `length` and the `relate` and `unrelate`
-//! commands; `0.5.0`'s without `declares` and `relations` too; `0.4.0`'s without `parts`,
-//! `drive` and `cloud` too; `0.3.0`'s without
-//! `affordances`, `control`, `propel` and `jolt` too; `0.2.0`'s without `scatter`; `0.1.0`'s without
-//! `params`), checking every pointer, length and number the area gives back.
+//! reads the answers and the description as the canonical ABI lays out the types of
+//! `plateau:region` (`sdk/wit/region.wit`, the one version the engine gives: `check::HOST`),
+//! checking every pointer, length and number the area gives back.
 
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
-use crate::check::{self, HOST, HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, MOST_MEMORY};
+use crate::check::{self, HOST, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
 use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, LARGEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
@@ -44,7 +41,7 @@ pub const MAX_IMPULSE: f32 = 25.0;
 /// (radians a second): phase M.
 pub const MOST_PROPEL: f32 = 8.0;
 pub const MOST_TURN_RATE: f32 = 3.0;
-/// The most numbers a placement may be given (`host.params`, `plateau:region@0.2.0`).
+/// The most numbers a placement may be given (`host.params`).
 pub const MOST_PARAMS: usize = 64;
 /// The most points in a batch: what a chunk's corner asks at once is well within it.
 pub const MOST_POINTS: usize = 1 << 16;
@@ -91,8 +88,7 @@ impl Compiled {
         Ok(Compiled { engine, module, limits, opens: std::sync::OnceLock::new() })
     }
 
-    /// Whether an element of it takes away from what it is placed on (`plateau:region@0.8.0`'s
-    /// `opens`, WORLD_PLAN.md phase S), asked once at its middle (whatever its params: the
+    /// Whether an element of it takes away from what it is placed on (its `opens`, WORLD_PLAN.md phase S), asked once at its middle (whatever its params: the
     /// interface says it must not depend on them). A module that cannot be asked opens nothing.
     pub fn opens(&self) -> bool {
         *self.opens.get_or_init(|| {
@@ -116,9 +112,7 @@ impl Compiled {
     }
 
     /// The area made, with its seed, its params, and the part of the landscape it lies in (the
-    /// host's `landscape`, `plateau:region@0.9.0`, its lakes from 0.10.0, its ways from 0.11.0,
-    /// WORLD_PLAN.md phase T),
-    /// if it lies in one.
+    /// host's `landscape`, WORLD_PLAN.md phase T), if it lies in one.
     pub fn instantiate_in(&self, seed: u64, params: &[f32], land: Option<std::sync::Arc<crate::landscape::Window>>) -> Result<Wasm> {
         check_params(params)?;
         let ctx = Ctx { seed, params: params.to_vec(), relations: Vec::new(), land, limits: StoreLimitsBuilder::new().memory_size(self.limits.memory).instances(1).build() };
@@ -128,20 +122,10 @@ impl Compiled {
             store.set_fuel(FUEL_PER_CALL)?;
         }
         let mut linker = Linker::new(&self.engine);
-        for host in [HOST_0_1, HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, HOST] {
-            linker.func_wrap(host, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
-        }
-        for host in [HOST_0_2, HOST_0_3, HOST_0_4, HOST_0_5, HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, HOST] {
-            linker.func_wrap(host, "params", give_params)?;
-        }
-        for host in [HOST_0_6, HOST_0_7, HOST_0_8, HOST_0_9, HOST_0_10, HOST] {
-            linker.func_wrap(host, "relations", give_relations)?;
-        }
-        linker.func_wrap(HOST, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, Given::Ways))?;
-        linker.func_wrap(HOST_0_10, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, Given::Lakes))?;
-        linker.func_wrap(HOST_0_9, "landscape", |caller: Caller<'_, Ctx>, ret: u32| give_landscape(caller, ret, Given::Courses))?;
-        // Built for an interface before 0.7.0 (it asks an older host): its kinds have no length.
-        let before_0_7 = self.module.imports().any(|i| i.module().starts_with("plateau:region/host@") && i.module() != HOST && i.module() != HOST_0_10 && i.module() != HOST_0_9 && i.module() != HOST_0_8 && i.module() != HOST_0_7);
+        linker.func_wrap(HOST, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
+        linker.func_wrap(HOST, "params", give_params)?;
+        linker.func_wrap(HOST, "relations", give_relations)?;
+        linker.func_wrap(HOST, "landscape", give_landscape)?;
         let instance = linker.instantiate(&mut store, &self.module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
@@ -197,7 +181,6 @@ impl Compiled {
             parts,
             declares,
             opens,
-            before_0_7,
             store,
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
@@ -302,21 +285,11 @@ fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()>
     Ok(())
 }
 
-/// How much of the landscape a module's interface has room for: its courses (`plateau:region@0.9.0`),
-/// its lakes too (0.10.0), its ways too (0.11.0).
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Given {
-    Courses,
-    Lakes,
-    Ways,
-}
-
 /// `host.landscape`: `option<land>` written at `ret` (its tag, then the record from 4 on: three
-/// numbers, `across`, the heights' list, the sea, the courses' list, and as `given` the lakes'
-/// list (`plateau:region@0.10.0`) and the ways' (0.11.0)), each list in room the module gives, as
+/// numbers, `across`, the heights' list, the sea, the courses' list, the lakes' list and the
+/// ways'), each list in room the module gives, as
 /// the canonical ABI lays them out for a 32-bit module.
-fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, given_up_to: Given) -> wasmtime::Result<()> {
-    let lakes = given_up_to >= Given::Lakes;
+fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
     let land = caller.data().land.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let Some(land) = land else {
@@ -338,13 +311,13 @@ fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, given_up_to: Given) -> 
     for c in &land.courses {
         points.push(room(&mut caller, 4, c.points.len() * 12)?);
     }
-    let given: &[crate::landscape::Lake] = if lakes { &land.lakes } else { &[] };
-    let lake_list = room(&mut caller, 4, given.len() * 12)?;
-    let mut cells = Vec::with_capacity(given.len());
-    for l in given {
+    let lakes: &[crate::landscape::Lake] = &land.lakes;
+    let lake_list = room(&mut caller, 4, lakes.len() * 12)?;
+    let mut cells = Vec::with_capacity(lakes.len());
+    for l in lakes {
         cells.push(room(&mut caller, 4, l.cells.len() * 4)?);
     }
-    let ways: &[crate::landscape::Way] = if given_up_to >= Given::Ways { &land.ways } else { &[] };
+    let ways: &[crate::landscape::Way] = &land.ways;
     let way_list = room(&mut caller, 4, ways.len() * 16)?;
     let mut way_points = Vec::with_capacity(ways.len());
     for w in ways {
@@ -370,7 +343,7 @@ fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, given_up_to: Given) -> 
         rec[28..32].copy_from_slice(&(c.points.len() as u32).to_le_bytes());
         put(courses + 32 * k as u32, &rec)?;
     }
-    for (k, (l, &at)) in given.iter().zip(&cells).enumerate() {
+    for (k, (l, &at)) in lakes.iter().zip(&cells).enumerate() {
         put(at, &l.cells.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>())?;
         let mut rec = [0u8; 12];
         rec[0..4].copy_from_slice(&l.level.to_le_bytes());
@@ -400,15 +373,10 @@ fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32, given_up_to: Given) -> 
     }
     out[28..32].copy_from_slice(&land.sea.to_le_bytes());
     out[40..44].copy_from_slice(&lake_list.to_le_bytes());
-    out[44..48].copy_from_slice(&(given.len() as u32).to_le_bytes());
+    out[44..48].copy_from_slice(&(lakes.len() as u32).to_le_bytes());
     out[48..52].copy_from_slice(&way_list.to_le_bytes());
     out[52..56].copy_from_slice(&(ways.len() as u32).to_le_bytes());
-    let len = match given_up_to {
-        Given::Courses => 40,
-        Given::Lakes => 48,
-        Given::Ways => 56,
-    };
-    put(ret, &out[..len])?;
+    put(ret, &out)?;
     Ok(())
 }
 
@@ -431,10 +399,8 @@ pub struct Wasm {
     control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     declares: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
-    /// What it opens (`plateau:region@0.8.0`): none for a module built before it.
+    /// What it opens (`opens`): none for a module that does not give it.
     opens: Option<(TypedFunc<(u32, u32, f32), u32>, TypedFunc<u32, ()>)>,
-    /// Built for an interface before `0.7.0`: what its kinds' byte for `length` holds is padding.
-    before_0_7: bool,
     fuel_per_sample: Option<u64>,
 }
 
@@ -459,7 +425,7 @@ impl Wasm {
         self.store.data_mut().relations = relations;
     }
 
-    /// The kinds of relation it declares (`plateau:region@0.6.0`, WORLD_PLAN.md phase O), each
+    /// The kinds of relation it declares (WORLD_PLAN.md phase O), each
     /// named `<namespace>/<its name>`: at most `MOST_KINDS_A_MODULE`, each checked, none of the
     /// engine's own (`KindName::declared_by`), none twice.
     pub fn declares(&mut self, namespace: &str) -> Result<Vec<Declaration>> {
@@ -477,8 +443,7 @@ impl Wasm {
         let mut out: Vec<Declaration> = Vec::with_capacity(n);
         for k in 0..n as u32 {
             // `relation-kind`: its name (8 bytes), its ends (1 each), its cardinality, three
-            // flags, how it is cut, three more flags (1 each; the last, `length`, since 0.7.0, in
-            // what was padding), then how many numbers (4, at 20).
+            // flags, how it is cut, three more flags (1 each; the last, `length`), then how many numbers (4, at 20).
             let b = p + 24 * k;
             let bare = d.name(b)?;
             let raw = d.slice(b + 8, 1, 12)?;
@@ -509,7 +474,7 @@ impl Wasm {
                 on_cut,
                 on_remove: lasting(flag(7)?),
                 on_move: lasting(flag(8)?),
-                length: if self.before_0_7 { false } else { flag(9)? },
+                length: flag(9)?,
                 values: values as u8,
             };
             decl.check()?;
@@ -627,9 +592,6 @@ impl Region for Wasm {
             let size = match places[k as usize * 24 + 8] {
                 0 => Size::Tiny,
                 1 => Size::Person,
-                // Areas made before the giant was dropped (WORLD_PLAN.md, phase L) keep working:
-                // places meant for a giant are simply skipped.
-                2 => continue,
                 n => return Err(format_err!("the area's place is for size {n}, which is not one of the engine's")),
             };
             read.push(Place { name: d.name(at)?, size, at: [d.f32(at + 12)?, d.f32(at + 16)?, d.f32(at + 20)?] });
