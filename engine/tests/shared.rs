@@ -1,0 +1,412 @@
+//! R1 (`WORLD_PLAN.md`): many hands, one process. Two scripted players build side by side in one
+//! world: one carves a cave while the other places a bridge beside it; one carries a log while the
+//! other flies the quadcopter over it. Each undoes only their own, wherever it is among the other's
+//! changes, and is refused an undo another's change rests on; their joint log replays bit for bit,
+//! and the laws hold throughout. In the wilderness (a landscape's land no one claimed), both walk,
+//! fly and drive, each places a tree and picks their own up again; a carve, a water change, a cut
+//! of a wild tree or of the other's, and a tree placed in a river's boat channel are refused.
+
+use std::path::PathBuf;
+
+use plateau_engine::body::{Body, Intent};
+use plateau_engine::compose::euler_quat;
+use plateau_engine::cut::placement_pos_for_aim;
+use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
+use plateau_engine::live::{Action, ActionLog, Actor, Outcome, SculptTarget, World, replay};
+use plateau_engine::modules::ModuleCheck;
+use plateau_engine::physics::{Tool, WorldMode};
+use plateau_engine::rules::AreaPolicy;
+use plateau_engine::{Inputs, Limits, laws};
+
+const PERSON: f32 = 1.7;
+const ANN: &str = "ann";
+const BEA: &str = "bea";
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn open(save: WorldSave) -> World {
+    World::open(save, None, &repo(), Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0
+}
+
+fn act(world: &mut World, who: &str, body: &mut Body, a: Action) -> Outcome {
+    world.apply_settled(Actor { id: who, body }, a)
+}
+
+fn done(world: &mut World, who: &str, body: &mut Body, a: Action) -> plateau_engine::live::Summary {
+    let what = format!("{who}: {}", a.name());
+    match act(world, who, body, a) {
+        Outcome::Done(s) => s,
+        other => panic!("{what}: {other:?}"),
+    }
+}
+
+fn denied(o: Outcome) -> String {
+    match o {
+        Outcome::Denied(why) => why,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn place(world: &mut World, who: &str, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32) -> Outcome {
+    place_scaled(world, who, body, module, pos, yaw, 1.0)
+}
+
+fn place_scaled(world: &mut World, who: &str, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32, scale: f32) -> Outcome {
+    act(world, who, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale, fitted: false, opening: None, seed: Some(5), params: Vec::new() })
+}
+
+fn placed(world: &mut World, who: &str, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32) -> u32 {
+    match place(world, who, body, module, pos, yaw) {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("{who} placing {module}: {other:?}"),
+    }
+}
+
+fn carve(world: &mut World, who: &str, body: &mut Body, at: [f32; 3], radius: f32) -> Outcome {
+    let edit = Edit::carve(Shape::Sphere { radius }, at, 0.1, None, PERSON);
+    act(world, who, body, Action::Sculpt { edit, hit: at, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } })
+}
+
+/// Sets down what `who` carries on the ground at `(x, z)`.
+fn put_down(world: &mut World, who: &str, body: &mut Body, x: f32, z: f32) -> Outcome {
+    let id = world.held_by(who).expect("carrying").id;
+    let phys = world.physics_of(id).unwrap();
+    let rot = euler_quat(0.0, 0.0, 0.0);
+    let y = Body::standing(&mut world.combined(), [x as f64, 40.0, z as f64], PERSON).unwrap().feet[1] as f32;
+    let at = placement_pos_for_aim(&phys, [x, y, z], rot, 1.0);
+    act(world, who, body, Action::Drop { pos: at, rot })
+}
+
+/// Works the copter `who` sits in with `axes` and runs the world's clock a sixtieth of a second,
+/// `n` times, as `who`'s window does (its controller is told the time by the clock).
+fn fly(world: &mut World, who: &str, body: &mut Body, copter: u32, n: u32, axes: [f32; 3]) {
+    for _ in 0..n {
+        let w = world.apply(Actor { id: who, body }, Action::Work { id: copter, control: 0, inputs: Inputs { control: 0, axes: axes.to_vec(), buttons: 0 }, dt: 1.0 / 60.0 });
+        assert!(w.is_done(), "{who} working the copter: {w:?}");
+        world.tick(1.0 / 60.0, Actor { id: who, body: &mut *body }, &plateau_engine::PlayerState::default(), 0, 0);
+    }
+}
+
+fn laws_hold(world: &mut World) {
+    if let Err(e) = laws::world_graph(world).unwrap() {
+        panic!("{e}");
+    }
+}
+
+fn centres(world: &World) -> Vec<[f32; 3]> {
+    world.edits.edits().iter().map(|e| e.center).collect()
+}
+
+/// The walled garden, ann's, bea building in it: a claimed tile, so not wilderness.
+fn garden() -> WorldSave {
+    let mut save = WorldSave::new("The walled garden", 7, Vec::new());
+    save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
+    save.mode = WorldMode::Workshop;
+    let mut rights = AreaPolicy::owned([0, 0], ANN);
+    rights.builders = vec![BEA.into()];
+    save.rules.set_area(rights);
+    save
+}
+
+#[test]
+fn two_players_build_side_by_side_and_each_undoes_only_their_own() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shared-replay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("session.jsonl");
+    let _ = std::fs::remove_file(&log_path);
+    let start = garden();
+    let mut world = open(start.clone());
+    world.set_log(Some(ActionLog::create(&log_path).unwrap()));
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+
+    // Ann carves a cave into the lawn, in two strokes; bea places a bridge beside it, and carves a
+    // pit of her own away from both.
+    let (a1, a2, b1) = ([38.0, 0.0, 44.0], [38.8, -0.2, 44.0], [28.0, 0.0, 48.0]);
+    assert!(carve(&mut world, ANN, &mut ann, a1, 0.7).is_done());
+    assert!(carve(&mut world, ANN, &mut ann, a2, 0.7).is_done());
+    let bridge = placed(&mut world, BEA, &mut bea, "elements/modules/bridge.wasm", [46.0, 0.0, 44.0], 0.0);
+    assert!(carve(&mut world, BEA, &mut bea, b1, 0.6).is_done());
+    laws_hold(&mut world);
+
+    // Ann carries a log while bea flies the quadcopter up over her.
+    let log = placed(&mut world, ANN, &mut ann, "elements/modules/log.wasm", [36.0, 0.0, 50.0], 0.0);
+    done(&mut world, ANN, &mut ann, Action::Grab { id: log });
+    assert_eq!(world.held_by(ANN).map(|h| h.id), Some(log));
+    assert!(denied(act(&mut world, BEA, &mut bea, Action::Grab { id: log })).contains("carried"), "one carrier at a time");
+    let copter = placed(&mut world, BEA, &mut bea, "elements/modules/copter.wasm", [40.0, 0.5, 52.0], 0.0);
+    let seat = world.seat_place(copter, 0).unwrap().at;
+    bea = Body::standing(&mut world.combined(), [seat[0] as f64, seat[1] as f64 + 1.0, seat[2] as f64 + 0.6], PERSON).unwrap();
+    done(&mut world, BEA, &mut bea, Action::Sit { id: copter, seat: 0 });
+    let ground = world.find(copter).unwrap().pos[1];
+    fly(&mut world, BEA, &mut bea, copter, 240, [1.0, 0.0, 0.0]);
+    let high = world.find(copter).unwrap().pos[1];
+    assert!(high - ground > 3.0, "the copter rose over her: {ground} → {high}");
+    assert!(high > ann.feet[1] as f32 + 3.0, "above ann and her log");
+    // Bea's seat moved with the copter, kept in the world for her.
+    assert!((world.body_of(BEA).unwrap().feet[1] as f32) > ground + 2.0);
+    assert!(put_down(&mut world, ANN, &mut ann, 34.0, 52.0).is_done());
+    assert!(world.held.is_empty());
+    fly(&mut world, BEA, &mut bea, copter, 900, [-1.0, 0.0, 0.0]);
+    done(&mut world, BEA, &mut bea, Action::Leave);
+    laws_hold(&mut world);
+
+    // Ann undoes her own: putting the log down, placing it, then her second stroke, which is now
+    // among bea's changes (her bridge and pit came after). Bea's stay.
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert!(world.find(log).is_none(), "her log is taken back");
+    assert_eq!(centres(&world), vec![a1, a2, b1]);
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert_eq!(centres(&world), vec![a1, b1], "her stroke taken out from among bea's");
+    assert!(world.find(bridge).is_some() && world.find(copter).is_some(), "bea's things stay");
+    laws_hold(&mut world);
+    // Redone, it is the last stroke made.
+    done(&mut world, ANN, &mut ann, Action::Redo);
+    assert_eq!(centres(&world), vec![a1, b1, a2]);
+    laws_hold(&mut world);
+
+    // Bea undoes her own: the copter, her pit (now among ann's), the bridge; and redoes the bridge.
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    assert!(world.find(copter).is_none());
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    assert_eq!(centres(&world), vec![a1, a2]);
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    assert!(world.find(bridge).is_none());
+    done(&mut world, BEA, &mut bea, Action::Redo);
+    assert!(world.find(bridge).is_some());
+    laws_hold(&mut world);
+
+    // Bea hangs a lantern in ann's cave: ann's stroke now holds what bea placed, and is not ann's to undo
+    // until bea takes hers back.
+    let lantern = placed(&mut world, BEA, &mut bea, "elements/modules/lantern.wasm", [38.4, -0.3, 44.0], 0.0);
+    let why = denied(act(&mut world, ANN, &mut ann, Action::Undo));
+    assert!(why.contains(BEA) && why.contains("refused"), "{why}");
+    assert_eq!(centres(&world), vec![a1, a2]);
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    assert!(world.find(lantern).is_none());
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert_eq!(centres(&world), vec![a1]);
+    // Each has their own to redo.
+    assert!(world.history.can_redo(ANN) && world.history.can_redo(BEA));
+    laws_hold(&mut world);
+
+    let mut expected = world.to_save();
+    expected.seal(&repo()).unwrap();
+    world.set_log(None);
+    let mut replayed = open(start);
+    let lines = ActionLog::read(&log_path).unwrap();
+    assert!(lines.iter().any(|l| l.player.id == ANN) && lines.iter().any(|l| l.player.id == BEA));
+    replay(&mut replayed, &lines).expect("every logged outcome comes out the same");
+    let mut actual = replayed.to_save();
+    actual.seal(&repo()).unwrap();
+    assert_eq!(actual.to_text(), expected.to_text(), "their joint log replays bit for bit");
+    laws_hold(&mut replayed);
+}
+
+/// A player walks `n` steps of a sixtieth of a second, the other players solid to them.
+fn walk(world: &mut World, who: &str, body: &mut Body, forward: f32, n: u32) {
+    for _ in 0..n {
+        body.step(&mut world.walking(who), Intent { forward, right: 0.0, run: false, jump: false }, 1.0 / 60.0).unwrap();
+    }
+}
+
+#[test]
+fn players_are_solid_to_each_other_and_pushed_by_nothing() {
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    // Bea stands a step north of ann, ann facing her (north is -z, yaw nought).
+    let mut bea = Body::standing(&mut world.combined(), [38.0, 40.0, 48.6], PERSON).unwrap();
+    done(&mut world, BEA, &mut bea, Action::Join);
+    done(&mut world, ANN, &mut ann, Action::Join);
+    let before = ann.feet;
+    walk(&mut world, ANN, &mut ann, 1.0, 120);
+    assert!(ann.feet[2] < before[2] - 0.05, "ann walked: {before:?} → {:?}", ann.feet);
+    let between = ((ann.feet[0] - bea.feet[0]).powi(2) + (ann.feet[2] - bea.feet[2]).powi(2)).sqrt();
+    assert!(between > 0.3, "ann stopped at bea, {between} m from her");
+    assert_eq!(world.body_of(BEA).unwrap().feet, bea.feet, "bea was not pushed");
+}
+
+/// A landscape with a river, and one tile of plain ground on it that the river runs through: no one
+/// claimed it, so once two play there it is wilderness. Where the river runs through it (a point
+/// of its course, with its width), where two may stand dry, well away from it and from any way, and
+/// a wild tree, no one's, standing on it already.
+struct Wild {
+    save: WorldSave,
+    river: [f32; 3],
+    dry: [f32; 3],
+    path: PathBuf,
+}
+
+fn wilderness() -> Wild {
+    use plateau_engine::compose::PlacedElement;
+    use plateau_engine::edit::SavedLandscape;
+    use plateau_engine::landscape::{Landscape, Spec, way_nearest};
+    let land = Landscape::make(Spec { seed: 7, reach: 16 });
+    let inside = |x: f32, z: f32, margin: f32| (margin..64.0 - margin).contains(&x.rem_euclid(64.0)) && (margin..64.0 - margin).contains(&z.rem_euclid(64.0));
+    let tile_of = |x: f32, z: f32| [(x / 64.0).floor() as i32, (z / 64.0).floor() as i32];
+    let river = land
+        .courses
+        .iter()
+        .filter(|c| c.width > 3.0)
+        .flat_map(|c| c.points.iter().copied())
+        .find(|p| inside(p[0], p[1], 20.0) && land.holds_tile(tile_of(p[0], p[1])))
+        .expect("a river through the middle of a tile");
+    let tile = tile_of(river[0], river[1]);
+    let clear = |x: f32, z: f32| {
+        land.courses.iter().all(|c| way_nearest(&c.points, x, z).0 > 0.5 * c.width + 12.0)
+            && land.ways.iter().all(|w| way_nearest(&w.points, x, z).0 > 0.5 * w.width + 8.0)
+            && land.height(x, z) > land.sea + 1.0
+            && land.slope(x, z) < 0.15
+    };
+    let dry = (0..30 * 30)
+        .map(|k| [tile[0] as f32 * 64.0 + 10.0 + 1.5 * (k % 30) as f32, tile[1] as f32 * 64.0 + 10.0 + 1.5 * (k / 30) as f32])
+        .find(|&[x, z]| (0..9).all(|n| clear(x + 4.0 * (n % 3) as f32 - 4.0, z + 4.0 * (n / 3) as f32 - 4.0)))
+        .expect("dry, flat ground in the river's tile");
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shared-wild.landscape");
+    std::fs::write(&path, land.encode()).unwrap();
+    let wild_tree = PlacedElement {
+        id: 1,
+        module: TREE.into(),
+        seed: 3,
+        pos: [dry[0] + 6.0, land.height(dry[0] + 6.0, dry[1] + 6.0), dry[1] + 6.0],
+        yaw: 0.0,
+        rot: None,
+        scale: 1.0,
+        stamp_size: PERSON,
+        after_edits: 0,
+        promoted: None,
+        clips: Vec::new(),
+        local_edits: Vec::new(),
+        author: None,
+        params: Vec::new(),
+    };
+    let mut save = WorldSave::with_elements("Wild ground by a river", 7, Vec::new(), vec![wild_tree]);
+    save.tiles = vec![SavedTile { at: tile, module: "areas/modules/ground.wasm".into(), seed: 7 }];
+    save.landscape = Some(SavedLandscape { path: path.to_string_lossy().into_owned(), sha256: land.hash(), spec: land.spec, wild: "areas/modules/ground.wasm".into() });
+    Wild { save, river, dry: [dry[0], land.height(dry[0], dry[1]), dry[1]], path }
+}
+
+const TREE: &str = "elements/modules/tree.wasm";
+/// A tree this young (its scale) a person pulls up by its roots.
+const SAPLING: f32 = 0.3;
+
+#[test]
+fn in_the_wilderness_each_may_go_and_place_but_change_no_land_and_nothing_of_another() {
+    let wild = wilderness();
+    let mut world = open(wild.save.clone());
+    let [x, y, z] = wild.dry;
+    let stand = |world: &mut World, dx: f32, dz: f32| Body::standing(&mut world.combined(), [(x + dx) as f64, y as f64 + 20.0, (z + dz) as f64], PERSON).unwrap();
+    let mut ann = stand(&mut world, 0.0, 0.0);
+    let mut bea = stand(&mut world, 3.0, 0.0);
+    // Alone, the land is ann's; once bea is there too, it is no one's.
+    assert!(!world.in_wilderness(wild.dry));
+    done(&mut world, ANN, &mut ann, Action::Join);
+    done(&mut world, BEA, &mut bea, Action::Join);
+    assert!(world.in_wilderness(wild.dry));
+
+    // Both walk.
+    for (who, body) in [(ANN, &mut ann), (BEA, &mut bea)] {
+        let from = body.feet;
+        walk(&mut world, who, body, 1.0, 60);
+        assert!((body.feet[2] - from[2]).abs() > 0.3, "{who} walked: {from:?} → {:?}", body.feet);
+        done(&mut world, who, body, Action::Join);
+    }
+
+    // Each places a tree, young enough to pull up.
+    let ground = |world: &mut World, dx: f32, dz: f32| [x + dx, stand(world, dx, dz).feet[1] as f32, z + dz];
+    let sapling = |world: &mut World, who: &str, body: &mut Body, at: [f32; 3]| match place_scaled(world, who, body, TREE, at, 0.0, SAPLING) {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("{who} placing a tree: {other:?}"),
+    };
+    let at = ground(&mut world, -4.0, 4.0);
+    let anns = sapling(&mut world, ANN, &mut ann, at);
+    let at = ground(&mut world, 4.0, 4.0);
+    let beas = sapling(&mut world, BEA, &mut bea, at);
+    assert_eq!((world.owner_of(anns), world.owner_of(beas)), (Some(ANN), Some(BEA)));
+    laws_hold(&mut world);
+
+    // Nothing of another's: bea neither carries, cuts nor takes away ann's tree; no one the wild one.
+    assert!(denied(act(&mut world, BEA, &mut bea, Action::Grab { id: anns })).contains("own"));
+    let cut = |id: u32, world: &World| {
+        let p = world.find(id).unwrap().pos;
+        Action::Cut { id, hit: [p[0], p[1] + 0.3, p[2]], dir: [1.0, 0.0, 0.0], tool: Tool::All, material: None }
+    };
+    let a = cut(anns, &world);
+    assert!(denied(act(&mut world, BEA, &mut bea, a)).contains("own"));
+    assert!(denied(act(&mut world, BEA, &mut bea, Action::Remove { id: anns })).contains("own"));
+    let a = cut(1, &world);
+    assert!(denied(act(&mut world, ANN, &mut ann, a)).contains("own"), "the wild tree is no one's to cut");
+    // No land changed: no carve, no water.
+    let here = ground(&mut world, 0.0, 6.0);
+    assert!(denied(carve(&mut world, ANN, &mut ann, here, 0.5)).contains("wilderness"));
+    let pool = Edit::add(Shape::Sphere { radius: 0.5 }, here, 0.1, plateau_engine::Material::Water, PERSON);
+    assert!(denied(act(&mut world, BEA, &mut bea, Action::Sculpt { edit: pool, hit: here, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } })).contains("wilderness"));
+    // Routes kept passable: no tree in the river's boat channel.
+    let [rx, rz, level] = wild.river;
+    let why = denied(place(&mut world, ANN, &mut ann, TREE, [rx, level - 0.3, rz], 0.0));
+    assert!(why.contains("river's channel"), "{why}");
+    assert_eq!(world.edits.len(), 0);
+
+    // Each picks their own up again, and sets it down elsewhere.
+    for (who, body, id, dx) in [(ANN, &mut ann, anns, -6.0), (BEA, &mut bea, beas, 6.0)] {
+        done(&mut world, who, body, Action::Grab { id });
+        assert_eq!(world.held_by(who).map(|h| h.id), Some(id));
+        assert!(put_down(&mut world, who, body, x + dx, z - 4.0).is_done(), "{who} sets their tree down");
+    }
+    laws_hold(&mut world);
+
+    // Bea flies; ann drives.
+    let at = ground(&mut world, 3.0, -8.0);
+    let copter = placed(&mut world, BEA, &mut bea, "elements/modules/copter.wasm", [at[0], at[1] + 0.5, at[2]], 0.0);
+    let seat = world.seat_place(copter, 0).unwrap().at;
+    bea = Body::standing(&mut world.combined(), [seat[0] as f64, seat[1] as f64 + 1.0, seat[2] as f64 + 0.6], PERSON).unwrap();
+    done(&mut world, BEA, &mut bea, Action::Sit { id: copter, seat: 0 });
+    let low = world.find(copter).unwrap().pos[1];
+    fly(&mut world, BEA, &mut bea, copter, 240, [1.0, 0.0, 0.0]);
+    assert!(world.find(copter).unwrap().pos[1] - low > 3.0, "bea flew up");
+    let at = ground(&mut world, -3.0, -8.0);
+    let car = placed(&mut world, ANN, &mut ann, "elements/modules/car.wasm", [at[0], at[1] + 0.5, at[2]], 0.0);
+    let seat = world.seat_place(car, 0).unwrap().at;
+    ann = Body::standing(&mut world.combined(), [seat[0] as f64, seat[1] as f64 + 1.0, seat[2] as f64 + 0.6], PERSON).unwrap();
+    done(&mut world, ANN, &mut ann, Action::Sit { id: car, seat: 0 });
+    let from = world.find(car).unwrap().pos;
+    for _ in 0..120 {
+        let w = world.apply(Actor { id: ANN, body: &mut ann }, Action::Work { id: car, control: 0, inputs: Inputs { control: 0, axes: vec![1.0, 0.0], buttons: 0 }, dt: 1.0 / 60.0 });
+        assert!(w.is_done(), "{w:?}");
+        world.apply(Actor { id: ANN, body: &mut ann }, Action::Drive { ticks: 1 });
+    }
+    let to = world.find(car).unwrap().pos;
+    assert!(((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt() > 1.0, "ann drove: {from:?} → {to:?}");
+    laws_hold(&mut world);
+
+    // Ann gets out and takes up her tree again; bea flies on, then leaves from her seat, and ann
+    // with her tree in her arms: they get up, what ann carried is put down where she stood, and
+    // all they leave stays theirs.
+    done(&mut world, ANN, &mut ann, Action::Leave);
+    done(&mut world, ANN, &mut ann, Action::Grab { id: anns });
+    fly(&mut world, BEA, &mut bea, copter, 30, [0.0, 0.0, 0.0]);
+    let left_at = world.find(copter).unwrap().pos;
+    done(&mut world, BEA, &mut bea, Action::Depart);
+    assert!(world.body_of(BEA).is_none() && world.seat_of(BEA).is_none());
+    assert!(!world.in_wilderness(wild.dry), "played alone, the land is ann's again");
+    // No one works it: its rotors stop, and it comes down where she left it.
+    for _ in 0..150 {
+        world.apply(Actor { id: ANN, body: &mut ann }, Action::Drive { ticks: 4 });
+    }
+    let down = world.find(copter).unwrap().pos;
+    let ground_there = Body::standing(&mut world.combined(), [down[0] as f64, down[1] as f64 + 0.3, down[2] as f64], PERSON).unwrap().feet[1] as f32;
+    assert!(down[1] < left_at[1] - 2.0 && down[1] - ground_there < 1.0, "came down: {left_at:?} → {down:?}, the ground at {ground_there}");
+    assert!(((down[0] - left_at[0]).powi(2) + (down[2] - left_at[2]).powi(2)).sqrt() < 3.0, "where she left it: {left_at:?} → {down:?}");
+    let feet = world.body_of(ANN).unwrap().feet;
+    done(&mut world, ANN, &mut ann, Action::Depart);
+    assert!(world.held.is_empty() && world.players.is_empty());
+    world.finish_all_falls(None);
+    let left = world.find(anns).unwrap().pos;
+    assert!(((left[0] as f64 - feet[0]).powi(2) + (left[2] as f64 - feet[2]).powi(2)).sqrt() < 2.0, "put down where she stood: {left:?}, she at {feet:?}");
+    assert_eq!((world.owner_of(anns), world.owner_of(copter), world.owner_of(car)), (Some(ANN), Some(BEA), Some(ANN)));
+    laws_hold(&mut world);
+    std::fs::remove_file(&wild.path).ok();
+}

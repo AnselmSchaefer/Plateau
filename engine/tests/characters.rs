@@ -10,8 +10,10 @@ use plateau_engine::edit::{SavedTile, WorldSave};
 use plateau_engine::graph::{Kind, Node};
 use plateau_engine::live::{Action, ActionLog, Actor, Outcome, World, replay};
 use plateau_engine::modules::ModuleCheck;
-use plateau_engine::rules::LOCAL_PLAYER;
 use plateau_engine::{Limits, Region, SIZES, laws};
+
+/// The one player of a world played alone.
+const LOCAL_PLAYER: &str = "local";
 
 const SEED: u64 = 7;
 
@@ -353,7 +355,7 @@ fn mid_session_swap_drops_heavy_held_refuses_tight_growth_and_undoes_cleanly() {
         other => panic!("place bridge failed: {other:?}"),
     };
     assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Grab { id: bridge_id }).is_done());
-    assert!(world.held.is_some());
+    assert!(world.held_by(LOCAL_PLAYER).is_some());
 
     // Swap mid-session to nimble-tiny: cannot hold the bridge, so it is dropped cleanly onto the ground!
     let swap = world.apply(
@@ -361,7 +363,7 @@ fn mid_session_swap_drops_heavy_held_refuses_tight_growth_and_undoes_cleanly() {
         Action::Become { module: nimble_path().into(), params: Vec::new(), seed: None },
     );
     assert!(swap.is_done(), "swap to nimble-tiny failed: {swap:?}");
-    assert!(world.held.is_none(), "heavy held bridge must be dropped on swap to nimble-tiny");
+    assert!(world.held_by(LOCAL_PLAYER).is_none(), "heavy held bridge must be dropped on swap to nimble-tiny");
     assert_eq!(world.graph.character_of(LOCAL_PLAYER), Some(nimble_path()));
     assert_eq!(world.graph.owner_of(bridge_id), Some(LOCAL_PLAYER), "ownership stays with player across swaps");
     assert!(laws::body_clear(&mut world.combined(), &body).unwrap().is_ok());

@@ -40,7 +40,6 @@ use plateau_engine::body::Body;
 use plateau_engine::graph::Opening;
 use plateau_engine::live::{Action, Actor, Outcome, World};
 use plateau_engine::modules::ModuleCheck;
-use plateau_engine::rules::LOCAL_PLAYER;
 use plateau_engine::edit::{WorldSave, surface_normal};
 use plateau_engine::sketch::Sketch;
 use plateau_engine::{Limits, OpenWorld, SiteContext, SiteProbe, Size, Wasm, laws};
@@ -50,6 +49,9 @@ use plateau_make::{
     judge_element, judge_element_at, judge_on, load_land, load_neighbors, log, make_character, make_element, make_element_at, make_on, OnLand, parse_tile,
     pictures_on, save_land, save_neighbors, seam_pictures, site_pictures,
 };
+
+/// Who plays in this window, unless told otherwise (`--player`).
+const LOCAL_PLAYER: &str = "local";
 
 /// The test set (POC_PLAN.md, step 5): five requests, kept, made again whenever the guide or the
 /// SDK changes.

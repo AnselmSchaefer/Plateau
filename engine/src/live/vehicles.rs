@@ -27,7 +27,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::action::{Actor, Outcome, Summary};
-use super::moves::{Except, InTheWayRef, Mover, Pose};
+use super::moves::{Except, Mover, Pose};
 use super::{TICK_HZ, World};
 use crate::compose::{PlacementTransform, quat_conj, quat_rotate};
 use crate::graph::Node;
@@ -133,7 +133,8 @@ struct Ctx<'a> {
     inertia: [f32; 3],
     strengths: Strengths,
     ex: Except,
-    body: Option<(String, [f64; 3], f32)>,
+    /// Players' bodies in its way (R1): every one but who rides it.
+    bodies: Vec<super::moves::InBody>,
     /// How fast whoever works it by hand walks (m/s; unbounded if they do not walk with it): the
     /// parts they work go no faster.
     pace: f32,
@@ -147,7 +148,7 @@ impl World {
     /// and is not a landform. Carved (promoted), it is one still: it takes its carves along as it
     /// goes, and touches by what of it is left.
     pub fn is_vehicle(&self, id: u32) -> bool {
-        self.runtime.parts_of(id).is_some() && self.held.is_none_or(|h| h.id != id) && self.find(id).is_some_and(|pl| !self.is_sdf_element(pl))
+        self.runtime.parts_of(id).is_some() && !self.is_held(id) && self.find(id).is_some_and(|pl| !self.is_sdf_element(pl))
     }
 
     /// The body `id` as the world steps it, if it is one.
@@ -401,8 +402,7 @@ impl World {
         }
         let speed = len(state.v) + len(state.w) * b.span;
         let far = b.span.max(4.0 * speed * h);
-        let body = ctx.body.as_ref().map(|(who, feet, s)| (who.as_str(), InTheWayRef::of(*feet, *s)));
-        let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, &ctx.ex, body);
+        let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, &ctx.ex, &ctx.bodies);
         let mut spent = pts.len();
         // Which way the surface faces where a point is in it, or touching it: the deepest first. A
         // point in water (or cloud) touches nothing there: its answer is how far the water's surface
@@ -422,8 +422,7 @@ impl World {
                     gp.push(q);
                 }
             }
-            let body = ctx.body.as_ref().map(|(who, feet, s)| (who.as_str(), InTheWayRef::of(*feet, *s)));
-            let (gd, _) = self.solid_distances(&gp, size, far, &ctx.ex, body);
+            let (gd, _) = self.solid_distances(&gp, size, far, &ctx.ex, &ctx.bodies);
             spent += gp.len();
             for (j, &i) in touching.iter().enumerate() {
                 let g = [0, 1, 2].map(|a| (gd[3 * j + a] - d[i]) / hg);
@@ -759,7 +758,14 @@ impl World {
             }
         }
         ids.sort_unstable();
+        // Every player's control worked again with what they hold at it (R1): the actor's, then
+        // the others', in order.
         self.poll_controls(actor);
+        let others: Vec<String> = self.held_inputs.keys().filter(|p| *p != actor.id && self.players.contains_key(*p)).cloned().collect();
+        for p in others {
+            let Some(mut body) = self.players.get(&p).cloned() else { continue };
+            self.poll_controls(&mut Actor { id: &p, body: &mut body });
+        }
         let mut spent = 0usize;
         let mut summary = self.summary("");
         summary.said = None;
@@ -770,7 +776,23 @@ impl World {
             }
             let owed = self.vehicles.get(&id).map_or(0, |v| v.owed);
             let n = (ticks + owed).min(MOST_DRIVE_TICKS * 2);
-            let left = if spent >= DRIVE_BUDGET { n } else { self.step_vehicle(id, n, Some(actor), &mut spent, &mut summary) };
+            // Stepped with whoever works it (R1): their seat, their muscle, their walk; the actor's
+            // if no one else does.
+            let worker = self.worker_of(id).filter(|p| p != actor.id && self.players.contains_key(p));
+            let left = if spent >= DRIVE_BUDGET {
+                n
+            } else if let Some(p) = worker {
+                let mut body = self.players.get(&p).cloned().expect("a player in the world");
+                let was = body.feet;
+                let left = self.step_vehicle(id, n, Some(&mut Actor { id: &p, body: &mut body }), &mut spent, &mut summary);
+                if body.feet != was {
+                    self.moved_bodies.insert(p.clone());
+                }
+                self.players.insert(p, body);
+                left
+            } else {
+                self.step_vehicle(id, n, Some(actor), &mut spent, &mut summary)
+            };
             if let Some(v) = self.vehicles.get_mut(&id) {
                 v.owed = left.min(MOST_DRIVE_TICKS);
             }
@@ -841,10 +863,21 @@ impl World {
         let inputs = self.inputs_of(id, &parts);
         let muscle = self.muscle_of(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s)));
         let power = vehicle::power_to(&parts, &inputs, muscle, b.scale);
-        // A body in its way is pushed aside as it goes (`push_body_aside`), and is in its way only
-        // once it has no room to be pushed.
-        let in_way = who.is_some() && !rides_seat && !stands && !walks;
-        let mut ctx = Ctx {
+        // Every player's body is in its way as anything solid is (R1: a body is pushed by nothing),
+        // but for who rides it: seated in it, standing on it, or walking with it at its handle.
+        let bodies = if who.is_some() {
+            let mut aboard = self.others_aboard(Mover::Element(id), who.as_ref().map(|(w, ..)| w.as_str()));
+            if rides_seat || stands || walks {
+                aboard.extend(who.as_ref().map(|(w, ..)| w.clone()));
+            }
+            if let Some(a) = actor.as_ref() {
+                self.players.insert(a.id.to_string(), a.body.clone());
+            }
+            self.others_in_way(&aboard.iter().map(String::as_str).collect::<Vec<_>>())
+        } else {
+            Vec::new()
+        };
+        let ctx = Ctx {
             build: &b,
             parts: &parts,
             inputs: inputs.clone(),
@@ -853,10 +886,10 @@ impl World {
             inertia: b.inertia,
             strengths: self.rules.strengths_at(state.com),
             ex,
-            body: None,
+            bodies,
             pace,
         };
-        let mut pushed = Vec::new();
+        let pushed = Vec::new();
         let g = ctx.strengths.gravity;
         let e0 = vehicle::energy(&state, ctx.mass, ctx.inertia, g);
         let asks = inputs.iter().any(|i| i.throttle != 0.0) || self.in_the_wind(id);
@@ -875,7 +908,6 @@ impl World {
             if *spent >= DRIVE_BUDGET {
                 break;
             }
-            let before = state;
             for _ in 0..vehicle::STEPS_PER_TICK {
                 let ((p, m), used) = self.advance(&ctx, &mut state, &mut q, h);
                 gave_parts += p;
@@ -883,30 +915,6 @@ impl World {
                 *spent += used;
             }
             done += 1;
-            // Who is in its way is pushed along, if they have room; if not, it did not go this tick,
-            // and they are in its way from now on, as anything solid is.
-            if in_way
-                && ctx.body.is_none()
-                && let Some(a) = actor.as_mut()
-            {
-                let (was, now) = (Self::transform_of(&b, &before), Self::transform_of(&b, &state));
-                let pts: Vec<[f32; 3]> = b.points.iter().map(|&p| now.local_to_world_point(p)).collect();
-                let ex = ctx.ex.clone();
-                match self.push_body_aside(was, now, &pts, a.body, &ex) {
-                    Some(true) => {
-                        let who = Node::Player(a.id.to_string());
-                        if !pushed.contains(&who) {
-                            pushed.push(who);
-                        }
-                    }
-                    Some(false) => {
-                        state = State { v: [0.0; 3], w: [0.0; 3], ..before };
-                        q = None;
-                        ctx.body = who.clone().map(|(w, _, s)| (w, a.body.feet, s));
-                    }
-                    None => {}
-                }
-            }
             if carrying {
                 let now = Self::transform_of(&b, &state);
                 if now.pos != tick_from.pos || now.rot != tick_from.rot {

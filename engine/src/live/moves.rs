@@ -194,15 +194,6 @@ impl Except {
             Mover::Object { owner, id } => Except { elements: Vec::new(), objects: vec![(owner, id)] },
         }
     }
-
-    fn with(&self, m: Mover) -> Except {
-        let mut e = self.clone();
-        match m {
-            Mover::Element(id) => e.elements.push(id),
-            Mover::Object { owner, id } => e.objects.push((owner, id)),
-        }
-        e
-    }
 }
 
 /// A body in a move's way: where it stands and how tall it is.
@@ -369,15 +360,15 @@ impl World {
         if let Some((owner, id)) = self.scene.standing_on_area_object(feet, size) {
             return Some(Mover::Object { owner, id });
         }
-        self.scene.standing_on_placed(feet, size).filter(|id| self.held.is_none_or(|h| h.id != *id)).map(Mover::Element)
+        self.scene.standing_on_placed(feet, size).filter(|id| !self.is_held(*id)).map(Mover::Element)
     }
 
     /// Signed distances from `pts` to everything solid but what `ex` names, at most `far`, as the
     /// world now is: the terrain without water, every SDF element, every placed scene element's
     /// exact solid, every solid of an area's scene, and `body` if it is in the way; with what each
     /// point is nearest (`Node::Player` for the body).
-    pub(crate) fn solid_distances(&mut self, pts: &[[f32; 3]], size: f32, far: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (Vec<f32>, Vec<Node>) {
-        self.solid_distances_wet(pts, size, far, far, ex, body)
+    pub(crate) fn solid_distances(&mut self, pts: &[[f32; 3]], size: f32, far: f32, ex: &Except, bodies: &[InBody]) -> (Vec<f32>, Vec<Node>) {
+        self.solid_distances_wet(pts, size, far, far, ex, bodies)
     }
 
     /// Distances from `pts` to the terrain (the areas and their sculpting, without the world's
@@ -445,8 +436,8 @@ impl World {
 
     /// `solid_distances`, a point in an area's water clear by at most `wet`.
     #[allow(clippy::too_many_arguments)]
-    fn solid_distances_wet(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (Vec<f32>, Vec<Node>) {
-        let (d, what, _) = self.solid_distances_marked(pts, size, far, wet, ex, body);
+    fn solid_distances_wet(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, bodies: &[InBody]) -> (Vec<f32>, Vec<Node>) {
+        let (d, what, _) = self.solid_distances_marked(pts, size, far, wet, ex, bodies);
         (d, what)
     }
 
@@ -454,7 +445,7 @@ impl World {
     /// cloud or leaves (`gives_way`): its distance then only says how far that surface is, not how
     /// far what is solid beyond it is.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn solid_distances_marked(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (Vec<f32>, Vec<Node>, Vec<bool>) {
+    pub(crate) fn solid_distances_marked(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, bodies: &[InBody]) -> (Vec<f32>, Vec<Node>, Vec<bool>) {
         let _span = tracing::info_span!("solid_distances").entered();
         let n = pts.len();
         let (mut best, mut gave) = self.dry_terrain_distances(pts, size, wet).unwrap_or_else(|| (vec![far; n], vec![false; n]));
@@ -470,8 +461,8 @@ impl World {
             }
         }
         let (qlo, qhi) = (lo.map(|v| v - far), hi.map(|v| v + far));
-        let carried = self.held.map(|h| h.id);
-        let skip = |id: u32| ex.elements.contains(&id) || Some(id) == carried;
+        let carried = self.held_ids();
+        let skip = |id: u32| ex.elements.contains(&id) || carried.contains(&id);
         for entry in self.sdf_entries_near(qlo, qhi, None) {
             if skip(entry.placed.id) {
                 continue;
@@ -529,14 +520,14 @@ impl World {
                 }
             }
         }
-        if let Some((who, b)) = body {
+        for (who, b) in bodies {
             let (balls, r) = b.0.balls();
             for i in 0..n {
                 for c in &balls {
                     let d = dist(pts[i], *c) - r;
                     if d < best[i] {
                         best[i] = d;
-                        what[i] = Node::Player(who.to_string());
+                        what[i] = Node::Player(who.clone());
                         gave[i] = false;
                     }
                 }
@@ -549,7 +540,7 @@ impl World {
     /// before a point of it would go into something but `ex` (and `body`, if in the way): and what
     /// it met, if it was stopped.
     #[allow(clippy::too_many_arguments)]
-    fn sweep(&mut self, local: &[[f32; 3]], radii: &[f32], from: Pose, to: Pose, span: f32, ex: &Except, body: Option<(&str, InTheWayRef)>) -> (f32, Option<Node>) {
+    fn sweep(&mut self, local: &[[f32; 3]], radii: &[f32], from: Pose, to: Pose, span: f32, ex: &Except, bodies: &[InBody]) -> (f32, Option<Node>) {
         let _span = tracing::info_span!("sweep").entered();
         if local.is_empty() {
             return (1.0, None);
@@ -571,14 +562,14 @@ impl World {
                 return (1.0, None);
             }
             let far = most + 4.0 * stop;
-            let (d, what) = self.solid_distances_wet(&cur, size, far, 2.0 * stop, ex, body);
+            let (d, what) = self.solid_distances_wet(&cur, size, far, 2.0 * stop, ex, bodies);
             let clear: Vec<f32> = d.iter().zip(radii).map(|(d, r)| d - r).collect();
             let began = began.get_or_insert_with(|| clear.iter().map(|&c| c.min(-0.25 * stop)).collect());
             // Of the points within a stop of something, those that would go further into it.
             let near: Vec<usize> = (0..cur.len()).filter(|&i| clear[i] <= stop && disp[i] > 1e-7).collect();
             if !near.is_empty() {
                 let ahead: Vec<[f32; 3]> = near.iter().map(|&i| [0, 1, 2].map(|a| cur[i][a] + (end[i][a] - cur[i][a]) / disp[i] * stop)).collect();
-                let (da, _) = self.solid_distances_wet(&ahead, size, 4.0 * stop, 2.0 * stop, ex, body);
+                let (da, _) = self.solid_distances_wet(&ahead, size, 4.0 * stop, 2.0 * stop, ex, bodies);
                 let mut met: Option<(f32, usize)> = None;
                 for (k, &i) in near.iter().enumerate() {
                     let c = da[k] - radii[i];
@@ -668,7 +659,7 @@ impl World {
     /// Moves `what` toward `to`, swept and stopped at first contact, carrying what rides it (and
     /// `rider`'s body if it stands on it, or always if `aboard`): what it did, or, if it did not
     /// move at all, what stopped it (`None` if nothing did: it was already there, or is not).
-    pub(crate) fn move_solid(&mut self, what: Mover, to: Pose, mut rider: Option<(&str, &mut Body)>, aboard: bool) -> Result<Moved, Option<Node>> {
+    pub(crate) fn move_solid(&mut self, what: Mover, to: Pose, rider: Option<(&str, &mut Body)>, aboard: bool) -> Result<Moved, Option<Node>> {
         let _span = tracing::info_span!("move", what = ?what).entered();
         let from = self.pose_of(what).ok_or(None)?;
         if !to.finite() {
@@ -696,35 +687,30 @@ impl World {
         let rides = rider.as_ref().is_some_and(|(_, b)| aboard || self.standing_on(b.feet, b.size) == Some(what));
         let mut ex = Except::of(what);
         ex.elements.extend(riders.iter().map(|(r, _)| *r));
-        let in_way = match &rider {
-            Some((who, b)) if !rides => Some((*who, InTheWayRef(InTheWay { feet: b.feet, size: b.size }))),
-            _ => None,
-        };
-        let (mut t, mut met) = self.sweep(&local, &radii, from, to, span, &ex, in_way);
-        let mut pushed = Vec::new();
-        // A body in the way is pushed along, if it has room, and the move goes on.
-        if let (Some(Node::Player(who)), Some((_, body))) = (met.clone(), rider.as_mut()) {
-            let reached = from.toward(to, t);
-            let carry = Carry { from: reached, to };
-            let f = body.feet.map(|c| c as f32);
-            let moved = carry.point(f);
-            let push = [moved[0] - f[0], 0.0, moved[2] - f[2]];
-            let len = (push[0] * push[0] + push[2] * push[2]).sqrt();
-            let margin = (0.05 * body.size).max(1e-3);
-            let to_feet = [0, 1, 2].map(|a| body.feet[a] + (push[a] + if len > 1e-9 { push[a] / len * margin } else { 0.0 }) as f64);
-            if len > 1e-9 && self.body_fits(to_feet, body.size, &ex.with(what)) {
-                body.feet = to_feet;
-                pushed.push(Node::Player(who));
-                let (t2, met2) = self.sweep(&local, &radii, from, to, span, &ex, None);
-                (t, met) = (t2, met2);
-            }
+        // Every player's body is in its way (R1), but for those who ride it: the rider, if they
+        // stand on it (or are carried aboard), and every other player standing on it or seated in
+        // it. A body is pushed by nothing: what meets one stops at it.
+        let me = rider.as_ref().map(|(who, _)| who.to_string());
+        let others_aboard = self.others_aboard(what, me.as_deref());
+        let mut except: Vec<&str> = others_aboard.iter().map(String::as_str).collect();
+        except.extend(me.as_deref());
+        let mut in_way = self.others_in_way(&except);
+        if let Some((who, b)) = &rider
+            && !rides
+        {
+            in_way.push((who.to_string(), InTheWayRef(InTheWay { feet: b.feet, size: b.size })));
         }
+        let (t, met) = self.sweep(&local, &radii, from, to, span, &ex, &in_way);
+        let pushed = Vec::new();
         if t <= 1e-6 {
             return Err(met);
         }
         let reached = if t >= 1.0 { to } else { from.toward(to, t) };
         self.set_pose(what, reached);
-        let (carried, left) = self.carry_along(what, from, reached, &riders, rider, rides);
+        let (mut carried, mut left) = self.carry_along(what, from, reached, &riders, rider, rides);
+        let (c, l) = self.carry_others(&others_aboard, from, reached);
+        carried.extend(c);
+        left.extend(l);
         Ok(Moved { what: node, from: from.pos, to: reached.pos, met: if t < 1.0 { met } else { None }, carried, left, pushed })
     }
 
@@ -763,7 +749,7 @@ impl World {
             let mut rex = Except::of(what);
             rex.elements.push(*r);
             rex.elements.extend(carries.keys().filter_map(|n| n.clone().element()));
-            let (rt, _) = self.sweep(&rl, &rr, was, goal, rspan, &rex, None);
+            let (rt, _) = self.sweep(&rl, &rr, was, goal, rspan, &rex, &[]);
             let now = if rt >= 1.0 { goal } else { was.toward(goal, rt) };
             if rt > 1e-6 {
                 self.set_pose(Mover::Element(*r), now);
@@ -796,7 +782,7 @@ impl World {
             let f = body.feet.map(|v| v as f32);
             let p = c.point(f);
             let feet = [0, 1, 2].map(|a| body.feet[a] + (p[a] - f[a]) as f64);
-            if self.body_fits(feet, body.size, &Except::default()) {
+            if self.body_fits(feet, body.size, &Except::default(), who) {
                 body.feet = feet;
                 body.yaw += c.yaw();
                 carried.push(Node::Player(who.to_string()));
@@ -814,52 +800,53 @@ impl World {
         let Some((local, radii)) = self.points_of(Mover::Element(id)) else { return false };
         let to = Pose { pos: [from.pos[0], y, from.pos[2]], ..from };
         let span = self.span_of(Mover::Element(id));
-        self.sweep(&local, &radii, from, to, span, &Except::one(id), None).0 < 1.0
+        self.sweep(&local, &radii, from, to, span, &Except::one(id), &[]).0 < 1.0
     }
 
-    /// A body (`body`) in the way of something that moved from `from` to `to` (phase N: a body of
-    /// parts rolling into a player), its points now at `points` (the world): pushed along as that
-    /// moved where it stands, and out of it, across the ground, if it has room there (clear of
-    /// everything but `ex`), as the one move pushes. `None` if it was not in the way; else whether
-    /// it was pushed (`false`: it had no room, and is in the way still).
-    pub(super) fn push_body_aside(&mut self, from: PlacementTransform, to: PlacementTransform, points: &[[f32; 3]], body: &mut Body, ex: &Except) -> Option<bool> {
-        let (balls, r) = InTheWay { feet: body.feet, size: body.size }.balls();
-        let deepest = points.iter().flat_map(|p| balls.iter().map(move |c| r - dist(*p, *c))).fold(f32::NEG_INFINITY, f32::max);
-        if deepest <= 0.0 {
-            return None;
+    /// The players but `me` who ride `what`: standing on it, or seated in it.
+    pub(super) fn others_aboard(&self, what: Mover, me: Option<&str>) -> Vec<String> {
+        self.players
+            .iter()
+            .filter(|(p, _)| Some(p.as_str()) != me)
+            .filter(|(p, b)| self.standing_on(b.feet, b.size) == Some(what) || matches!(what, Mover::Element(id) if self.seat_of(p).is_some_and(|(e, _)| e == id)))
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
+    /// The players `others` who ride what moved from `from` to `reached`, those standing on it
+    /// moved as it moved, if they have room there (those seated follow their seats once the action
+    /// is done): whom it carried, and whom it left.
+    pub(super) fn carry_others(&mut self, others: &[String], from: Pose, reached: Pose) -> (Vec<Node>, Vec<Node>) {
+        let (mut carried, mut left) = (Vec::new(), Vec::new());
+        let c = Carry { from, to: reached };
+        for p in others {
+            let Some(mut body) = self.players.get(p).cloned() else { continue };
+            if self.seat_of(p).is_some() {
+                continue;
+            }
+            let f = body.feet.map(|v| v as f32);
+            let at = c.point(f);
+            let feet = [0, 1, 2].map(|a| body.feet[a] + (at[a] - f[a]) as f64);
+            if self.body_fits(feet, body.size, &Except::default(), p) {
+                body.feet = feet;
+                body.yaw += c.yaw();
+                self.players.insert(p.clone(), body);
+                self.moved_bodies.insert(p.clone());
+                carried.push(Node::Player(p.clone()));
+            } else {
+                left.push(Node::Player(p.clone()));
+            }
         }
-        let carry = Carry { from: Pose::of_transform(from), to: Pose::of_transform(to) };
-        let f = body.feet.map(|c| c as f32);
-        let moved = carry.point(f);
-        let mut way = [moved[0] - f[0], 0.0, moved[2] - f[2]];
-        if (way[0] * way[0] + way[2] * way[2]).sqrt() < 1e-6 {
-            // Turned into them, or pressed without moving: away from its middle.
-            way = [f[0] - to.pos[0], 0.0, f[2] - to.pos[2]];
-        }
-        let len = (way[0] * way[0] + way[2] * way[2]).sqrt();
-        if len < 1e-9 {
-            return Some(false);
-        }
-        let went = (moved[0] - f[0]).hypot(moved[2] - f[2]);
-        let far = went + deepest + (0.02 * body.size).max(1e-3);
-        let feet = [body.feet[0] + (way[0] / len * far) as f64, body.feet[1], body.feet[2] + (way[2] / len * far) as f64];
-        // Room there as the body itself collides (what pushed it, where it now is, among the rest).
-        let mut probe = body.clone();
-        probe.feet = feet;
-        if self.body_fits(feet, body.size, ex) && probe.is_clear(&mut self.combined()).unwrap_or(false) {
-            body.feet = feet;
-            Some(true)
-        } else {
-            Some(false)
-        }
+        (carried, left)
     }
 
     /// Whether a body `size` tall has room standing at `feet`: its balls above its step clear of
     /// everything but `ex`.
-    fn body_fits(&mut self, feet: [f64; 3], size: f32, ex: &Except) -> bool {
+    fn body_fits(&mut self, feet: [f64; 3], size: f32, ex: &Except, who: &str) -> bool {
         let (balls, r) = InTheWay { feet, size }.balls();
         let pts = balls[1..].to_vec();
-        let (d, _) = self.solid_distances(&pts, size.clamp(SMALLEST, LARGEST), 2.0 * r, ex, None);
+        let others = self.others_in_way(&[who]);
+        let (d, _) = self.solid_distances(&pts, size.clamp(SMALLEST, LARGEST), 2.0 * r, ex, &others);
         d.iter().all(|&d| d >= 0.5 * r)
     }
 
@@ -960,6 +947,11 @@ impl World {
     /// of solids is shown or moved (`Action::Move`, as `actor`). What else they did, for the window.
     pub fn tick(&mut self, dt: f32, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
         let _span = tracing::info_span!("tick").entered();
+        // The actor, if in the world (joined by an action, which the log keeps), with what it did to
+        // their body since (R1).
+        if self.players.contains_key(actor.id) {
+            self.bring_in(actor.id, actor.body);
+        }
         let tick = 1.0 / TICK_HZ;
         self.clock_owed = (self.clock_owed + dt.max(0.0)).min(TICKS_PER_FRAME as f32 * tick);
         let mut effects = Vec::new();
@@ -1007,9 +999,19 @@ impl World {
         if let Some(why) = refused.into_iter().next() {
             effects.push(Applied { said: Some(why), ..Applied::default() });
         }
-        // What is tied to the actor by a length is drawn after them (phase O).
+        // What is tied to a player by a length is drawn after them (phase O): the actor's, and
+        // every other player's (R1).
         if ran > 0 && !self.taut_toward(actor.id, actor.body).is_empty() {
             self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Draw);
+        }
+        if ran > 0 {
+            let others: Vec<String> = self.players.keys().filter(|p| *p != actor.id).cloned().collect();
+            for p in others {
+                let Some(mut body) = self.players.get(&p).cloned() else { continue };
+                if !self.taut_toward(&p, &body).is_empty() {
+                    self.apply(Actor { id: &p, body: &mut body }, super::Action::Draw);
+                }
+            }
         }
         self.ask_moves(actor, asked);
         // What the clock moved is drawn between its last two ticks (`LayerChange::Moved`).
@@ -1091,8 +1093,11 @@ impl World {
             let (pts, _) = self.points_of(what).unwrap_or_default();
             let pose = Pose::of_instance(&at);
             let world: Vec<[f32; 3]> = pts.iter().map(|&p| pose.to_world(p)).collect();
-            let (balls, r) = InTheWay { feet: body.feet, size: body.size }.balls();
-            let on_body = world.iter().any(|p| balls.iter().any(|c| dist(*p, *c) < r));
+            // Not on anyone: the body asked about, nor any player in the world (R1).
+            let on_body = std::iter::once((body.feet, body.size)).chain(self.players.values().map(|b| (b.feet, b.size))).any(|(feet, size)| {
+                let (balls, r) = InTheWay { feet, size }.balls();
+                world.iter().any(|p| balls.iter().any(|c| dist(*p, *c) < r))
+            });
             if into <= MOVE_TOLERANCE * span && !on_body {
                 self.scene.make_solid(key);
                 self.unsolid.remove(&key);
@@ -1172,7 +1177,7 @@ impl World {
         if let Mover::Element(id) = what {
             ex.elements.push(id);
         }
-        let (d, who) = self.solid_distances(&pts, span.clamp(SMALLEST, LARGEST), span, &ex, None);
+        let (d, who) = self.solid_distances(&pts, span.clamp(SMALLEST, LARGEST), span, &ex, &[]);
         let mut worst = (0.0f32, None);
         for i in 0..pts.len() {
             let into = radii[i] - d[i];
@@ -1188,9 +1193,17 @@ impl World {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InTheWayRef(InTheWay);
 
+/// A player's body in the way of what moves: who, and where it stands (R1: every player's).
+pub(crate) type InBody = (String, InTheWayRef);
+
 impl InTheWayRef {
     /// A body `size` tall standing at `feet`, in the way.
     pub(crate) fn of(feet: [f64; 3], size: f32) -> InTheWayRef {
         InTheWayRef(InTheWay { feet, size })
+    }
+
+    /// The body as balls up its axis: the middles and how wide.
+    pub(crate) fn balls(&self) -> ([[f32; 3]; 5], f32) {
+        self.0.balls()
     }
 }

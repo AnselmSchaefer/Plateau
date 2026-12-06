@@ -9,6 +9,7 @@
 
 use super::*;
 
+
 /// How the player takes the thing: by a standing control, from its first seat, or by pressing `F`
 /// on it (its own `interact`) and walking.
 #[derive(Clone, Copy, PartialEq)]
@@ -225,10 +226,12 @@ pub(super) fn drive_tour(
     mut world: NonSendMut<Live>,
     mut chunks: ResMut<Chunks>,
     live: Res<LiveScene>,
+    sculpt: Res<Sculpt>,
     time: Res<Time>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let tour = &mut *tour;
+    let me = sculpt.player_id.as_str();
     match &mut tour.phase {
         Phase::Arrive => {
             let Some(ride) = tour.rides.get(tour.ride) else {
@@ -262,7 +265,7 @@ pub(super) fn drive_tour(
             };
             let id = match world.0.apply_settled(
                 live::Actor {
-                    id: LOCAL_PLAYER,
+                    id: me,
                     body: &mut body,
                 },
                 place,
@@ -291,7 +294,7 @@ pub(super) fn drive_tour(
                     }
                     Some(world.0.apply(
                         live::Actor {
-                            id: LOCAL_PLAYER,
+                            id: me,
                             body: &mut body,
                         },
                         live::Action::Sit { id, seat: 0 },
@@ -310,7 +313,7 @@ pub(super) fn drive_tour(
                     }
                     Some(world.0.apply(
                         live::Actor {
-                            id: LOCAL_PLAYER,
+                            id: me,
                             body: &mut body,
                         },
                         live::Action::Work {
@@ -365,7 +368,7 @@ pub(super) fn drive_tour(
             if chunks.counts.waiting == 0 && arrived.elapsed() > Duration::from_millis(1500)
                 || arrived.elapsed() > Duration::from_secs(60)
             {
-                tour.phase = begin_leg(tour, &mut world, &mut player, &live);
+                tour.phase = begin_leg(tour, &mut world, &mut player, &live, me);
             }
         }
         Phase::Go {
@@ -395,7 +398,7 @@ pub(super) fn drive_tour(
                 };
                 let o = world.0.apply(
                     live::Actor {
-                        id: LOCAL_PLAYER,
+                        id: me,
                         body: &mut player.body,
                     },
                     live::Action::Work {
@@ -469,13 +472,13 @@ pub(super) fn drive_tour(
             }
             tour.leg += 1;
             if tour.leg < tour.rides[tour.ride].legs.len() {
-                tour.phase = begin_leg(tour, &mut world, &mut player, &live);
+                tour.phase = begin_leg(tour, &mut world, &mut player, &live, me);
                 return;
             }
             if tour.rides[tour.ride].how != How::Lead {
                 world.0.apply(
                     live::Actor {
-                        id: LOCAL_PLAYER,
+                        id: me,
                         body: &mut player.body,
                     },
                     live::Action::Leave,
@@ -492,6 +495,7 @@ fn begin_leg(
     world: &mut Live,
     player: &mut Player,
     live: &LiveScene,
+    me: &str,
 ) -> Phase {
     let ride = &tour.rides[tour.ride];
     let leg = &ride.legs[tour.leg];
@@ -501,7 +505,7 @@ fn begin_leg(
         let ps = the_player_state(player, live.elapsed);
         for a in world.0.interact(
             live::Actor {
-                id: LOCAL_PLAYER,
+                id: me,
                 body: &mut player.body,
             },
             &ps,

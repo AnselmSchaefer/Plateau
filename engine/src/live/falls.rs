@@ -519,9 +519,9 @@ impl World {
         let mut meshes = vec![far; pts.len()];
         let (lo, hi) = bounds(pts);
         let (qlo, qhi) = (lo.map(|v| v - far), hi.map(|v| v + far));
-        let carried = self.held.map(|h| h.id);
+        let carried = self.held_ids();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
-            if other == id || Some(other) == carried {
+            if other == id || carried.contains(&other) {
                 continue;
             }
             for (i, p) in pts.iter().enumerate() {
@@ -540,7 +540,7 @@ impl World {
             }
         }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
-            if Some(entry.placed.id) == carried {
+            if carried.contains(&entry.placed.id) {
                 continue;
             }
             // An element's field is never nearer than its bounds: where those are no nearer than
@@ -571,9 +571,9 @@ impl World {
         let pad = eps.max(1e-3);
         let qlo = lo.map(|v| v - pad);
         let qhi = hi.map(|v| v + pad);
-        let carried = self.held.map(|h| h.id);
+        let carried = self.held_ids();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
-            if other == id || Some(other) == carried {
+            if other == id || carried.contains(&other) {
                 continue;
             }
             let Some(pl) = self.find(other).cloned() else { continue };
@@ -1002,9 +1002,9 @@ impl World {
         let (lo, hi) = bounds(pts);
         let qlo = lo.map(|v| v - far);
         let qhi = hi.map(|v| v + far);
-        let carried = self.held.map(|h| h.id);
+        let carried = self.held_ids();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
-            if other == id || Some(other) == carried {
+            if other == id || carried.contains(&other) {
                 continue;
             }
             let Some(pl) = self.find(other).cloned() else { continue };
@@ -1248,7 +1248,7 @@ impl World {
             let pts: Vec<[f32; 3]> = local.iter().map(|&p| out.local_to_world_point(p)).collect();
             // Signed: the fields, every placed element's exact solid and the areas' objects (a
             // scene element's meshes alone say how far, not whether it is in them).
-            let (field, _) = self.solid_distances(&pts, size, span + 4.0 * stop, &super::moves::Except::one(id), None);
+            let (field, _) = self.solid_distances(&pts, size, span + 4.0 * stop, &super::moves::Except::one(id), &[]);
             let into = field.iter().zip(&radii).map(|(d, r)| r - d).fold(0.0f32, f32::max);
             if into <= stop || out.pos[1] - tf.pos[1] > 2.0 * span {
                 break;

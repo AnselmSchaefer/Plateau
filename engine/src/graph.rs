@@ -61,6 +61,15 @@ impl Node {
         }
     }
 
+    /// The node with its edit renumbered by `to` (`Graph::renumber_edits`): `None` if it was an
+    /// edit `to` takes away.
+    pub fn renumbered(self, to: &dyn Fn(u32) -> Option<u32>) -> Option<Node> {
+        match self {
+            Node::Edit(i) => to(i).map(Node::Edit),
+            other => Some(other),
+        }
+    }
+
     /// As a save writes it: `3`, `terrain`, `@name`, `char:<module>`.
     pub fn to_token(&self) -> String {
         match self {
@@ -846,6 +855,28 @@ impl GraphDelta {
             self.removed.push(rel);
         }
     }
+
+    /// The terrain's edits in it renumbered by `to` (`Graph::renumber_edits`); what names an edit
+    /// `to` takes away is dropped.
+    pub fn renumber_edits(&mut self, to: &dyn Fn(u32) -> Option<u32>) {
+        for list in [&mut self.added, &mut self.removed] {
+            *list = std::mem::take(list)
+                .into_iter()
+                .filter_map(|r| {
+                    let (from, to_node) = (r.from.clone().renumbered(to)?, r.to.clone().renumbered(to)?);
+                    Some(Relation { from, to: to_node, ..r })
+                })
+                .collect();
+        }
+    }
+
+    /// The elements it names (either end of a relation added or taken away), in order, once each.
+    pub fn elements(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self.added.iter().chain(&self.removed).flat_map(|r| [r.from.clone().element(), r.to.clone().element()]).flatten().collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 /// The world graph: relations by `(kind, from, to)`, and the kinds declared (phase O).
@@ -1062,6 +1093,16 @@ impl Graph {
                 self.declared_revision.0 += 1;
             }
             delta.note_removed(Relation { data, ..rel.clone() });
+        }
+    }
+
+    /// The terrain's edits renumbered by `to` (`Node::Edit(i)` becomes `Edit(to(i))`, and goes where
+    /// `to` gives `None`): an edit taken out from among the others (one player's undo, R1).
+    pub fn renumber_edits(&mut self, to: &dyn Fn(u32) -> Option<u32>) {
+        let relations = std::mem::take(&mut self.relations);
+        for ((kind, from, to_node), data) in relations {
+            let (Some(from), Some(to_node)) = (from.renumbered(to), to_node.renumbered(to)) else { continue };
+            self.relations.insert((kind, from, to_node), data);
         }
     }
 

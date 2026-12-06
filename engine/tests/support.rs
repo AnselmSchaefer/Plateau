@@ -773,9 +773,11 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    a cut's push is given once, not again when a fall goes on in a later settle. And again: a
     //    tip asks every point that moves (not only what goes down), and what hangs over an edge
     //    stopped as it starts to turn slides off. Made again 2026-11-30 (phase L): the giant was
-    //    dropped (`LARGEST` 34 → 3.4 m, `garden.wasm` rebuilt without its giant place).
+    //    dropped (`LARGEST` 34 → 3.4 m, `garden.wasm` rebuilt without its giant place). The log's
+    //    made again 2026-12-06 (R1): `plateau-log 2` keeps the world's clock on each line; the
+    //    save, the SDF and the chunks the same, and the log replayed onto that same save.
     const KEPT_SAVE_SHA: &str = "b9cf976123e5711e2a6f261c38a7efd5f19a09a0067d88a98c5825dcc34b5832";
-    const KEPT_LOG_SHA: &str = "9a9daa7c79bbcb30df807b99c91eb27b33fa288f6c51b9d0bab18aba09f29343";
+    const KEPT_LOG_SHA: &str = "c8675407d17a2a97ea3e98c97e43f91dd2126ae341e752ac076163b736fd5ea8";
     const KEPT_SDF: [u64; 8] = [
         0xa4ec_3407_8b19_e715,
         0xf95f_54d6_4d05_8f32,

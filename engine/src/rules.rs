@@ -19,9 +19,6 @@ use wasmtime::bail;
 use crate::character::CapabilityCaps;
 use crate::{Result, START, Size, WIDTH};
 
-/// Default player identifier in local single-player sessions.
-pub const LOCAL_PLAYER: &str = "local";
-
 /// Effective role a player holds on an area tile or plot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
@@ -115,6 +112,22 @@ impl RolePolicy {
             interact: true,
             sculpt_max: Some(Size::Tiny),
             place_max: Some(Size::Tiny),
+            water_max: None,
+            cut_carry: CutCarryPolicy::OwnOnly,
+        }
+    }
+
+    /// The wilderness (`WORLD_PLAN.md`, R1; V's tier A and placing): in a world shared by several
+    /// players, a tile no one claimed lets everyone walk, fly, swim, drive and ride, work doors,
+    /// seats and controls, place elements (person-sized at most, within a quota the world keeps:
+    /// `live::WILD_QUOTA`), and pick up, put down, cut or take away their own; nothing that changes
+    /// the land (no sculpting, no water changed), nothing of others'.
+    pub fn wilderness() -> RolePolicy {
+        RolePolicy {
+            visit: true,
+            interact: true,
+            sculpt_max: None,
+            place_max: Some(Size::Person),
             water_max: None,
             cut_carry: CutCarryPolicy::OwnOnly,
         }
@@ -529,11 +542,18 @@ impl RuleBook {
         self.areas.iter().find(|a| a.tile == tile)
     }
 
+    /// Checks whether `player` is allowed to perform `action` in a world played alone: every tile
+    /// no one claimed is theirs (`check_in`).
+    pub fn check(&self, player: &str, action: &Action<'_>) -> std::result::Result<(), Denial> {
+        self.check_in(player, action, false)
+    }
+
     /// Checks whether `player` is allowed to perform `action`.
     /// Validates every tile overlapped by the action's bounding box, honoring sub-plot grants
     /// when an action lies strictly inside a plot where the player has elevated rights, and
-    /// protecting claimed plots from outsiders.
-    pub fn check(&self, player: &str, action: &Action<'_>) -> std::result::Result<(), Denial> {
+    /// protecting claimed plots from outsiders. In a world `shared` by several players a tile no
+    /// one claimed is the wilderness (`RolePolicy::wilderness`); played alone, it is its player's.
+    pub fn check_in(&self, player: &str, action: &Action<'_>, shared: bool) -> std::result::Result<(), Denial> {
         let (lo, hi) = action.bounds();
         let own = action.as_owner(player, &self.grants);
 
@@ -588,7 +608,13 @@ impl RuleBook {
         for gx in gx0..=gx1 {
             for gz in gz0..=gz1 {
                 let tile = [gx, gz];
-                let Some(area) = self.area_policy(tile) else { continue };
+                let area = self.area_policy(tile).filter(|a| a.is_claimed());
+                let Some(area) = area else {
+                    if shared {
+                        check_policy(tile, own, &RolePolicy::wilderness(), action, "the wilderness")?;
+                    }
+                    continue;
+                };
                 let role = area.role_of(player);
                 if role == Role::Owner {
                     continue;
@@ -640,7 +666,16 @@ impl RuleBook {
 
     /// Whether `player` may change what holds for the whole world at once (its `world` / `workshop`
     /// mode): only one who owns every claimed area in it. A world with no claimed areas (single
-    /// player, open sandboxes) lets anyone.
+    /// player, open sandboxes) lets anyone; one `wild`, shared by several players with wilderness
+    /// in it, no one (its wilderness is no one's).
+    pub fn check_world_in(&self, player: &str, wild: bool) -> std::result::Result<(), Denial> {
+        if wild {
+            return Err(Denial { tile: [0, 0], reason: "the world is shared: its wilderness is no one's, and its mode stays as it is".into() });
+        }
+        self.check_world(player)
+    }
+
+    /// `check_world_in` for a world with no wilderness shared.
     pub fn check_world(&self, player: &str) -> std::result::Result<(), Denial> {
         match self.areas.iter().find(|a| a.role_of(player) != Role::Owner) {
             None => Ok(()),
