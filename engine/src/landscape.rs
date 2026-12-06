@@ -9,7 +9,8 @@
 //! the ground there is raised into a low dam, so the lake is held by ground all round and a tile
 //! can bound its water by the region alone. A river through a lake runs at the lake's level, and on
 //! from it no lower than the ground lets it (without lakes, a river through a hollow kept the
-//! hollow's floor's level, and ran under the rim beyond it).
+//! hollow's floor's level, and ran under the rim beyond it); a lake a river comes into from lower
+//! (out of a shallow hollow upstream that is no lake) is lowered to the river's level.
 //!
 //! Tiles add detail on it: each area in a world that has one is given its part of it
 //! (`Landscape::window`, the host's `landscape` import, `plateau:region@0.9.0`): the control
@@ -500,7 +501,7 @@ impl Landscape {
     /// water's level is found once for each control point a river passes (below the ground about
     /// it there), then made to fall downstream through the whole network, so a river's courses
     /// meet at one level where it widens, and a tributary meets the river it flows into at its level.
-    fn trace_rivers(&self, grid: &Grid, flow: &Flow) -> Vec<Course> {
+    fn trace_rivers(&mut self, grid: &Grid, flow: &Flow) -> Vec<Course> {
         let n = self.across;
         let cell_area = SPACING * SPACING;
         let is_river = |k: usize| flow.area[k] * cell_area >= RIVER_AREA;
@@ -559,15 +560,38 @@ impl Landscape {
             }
         }
         // Falling downstream: each no higher than any river flowing into it (highest first, so all
-        // that flows into a point is in before it is passed on).
-        for &k in &flow.order {
-            let r = flow.receiver[k];
-            if r == k {
-                continue;
+        // that flows into a point is in before it is passed on). A lake a river comes into below
+        // its level (from a shallow hollow upstream that is no lake) is lowered to the river's,
+        // and every river in it with it; lowered, it is passed on downstream again. Levels only
+        // fall, so this ends.
+        loop {
+            for &k in &flow.order {
+                let r = flow.receiver[k];
+                if r == k {
+                    continue;
+                }
+                if let (Some(&l), Some(lr)) = (level.get(&k), level.get(&r)) {
+                    if l < *lr {
+                        level.insert(r, l);
+                    }
+                }
             }
-            if let (Some(&l), Some(lr)) = (level.get(&k), level.get(&r)) {
-                if l < *lr {
-                    level.insert(r, l);
+            let mut lowered = false;
+            for (&k, &l) in &level {
+                if let o @ 1.. = self.lake_of[k] {
+                    let lake = &mut self.lakes[o as usize - 1];
+                    if l < lake.level {
+                        lake.level = l;
+                        lowered = true;
+                    }
+                }
+            }
+            if !lowered {
+                break;
+            }
+            for (&k, l) in level.iter_mut() {
+                if let o @ 1.. = self.lake_of[k] {
+                    *l = l.min(self.lakes[o as usize - 1].level);
                 }
             }
         }

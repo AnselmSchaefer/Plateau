@@ -2335,6 +2335,26 @@ of a tile outside 0 to 64.
     looking across it. Tests: `a_hollow_holds_a_lake_held_by_ground_all_round_and_rivers_run_at_
     its_level_not_under_its_rim`, `the_ground_fills_a_lake_to_its_level_and_tiles_meet_across_it`,
     `a_tile_built_for_0_9_is_given_the_landscape_without_its_lakes`.
+- **Three tiles by three agents, one brook through them** (2026-12-06): on seed 1, the brook of
+  course 125 (4.2 m wide, 470 m north-west of the garden) runs west through (-4, -5), (-5, -5)
+  and (-6, -5). Each tile made by its own `plateau make --landscape --at`, side by side, none told
+  another's code or borders: `brook-mill` (a waterwheel beside a miller's hut, stepping stones;
+  2 rounds), `brook-bridge` (a stone footbridge, a willow, a fisher's seat; 3 rounds, once sent
+  back for a gate), `brook-reeds` (reeds, an otter's holt, a path of flat stones; 4 rounds, sent
+  back twice, first under `meets the landscape` among others). All keep every law, and again on the landscape remade
+  with the lake mend below. At both joins: the brook's water the same from either side to a
+  centimetre and at its course's level, the ground within 3 and 8 cm, the material the same every
+  half metre of the edge. Opened together in world mode (which refuses a broken join). The land
+  tour, given made tiles (`--tile`), stands at each join of two a river crosses, twelve metres
+  upstream on its bank, looking down it across the join
+  (`person-where-a-river-crosses-from-GX,GZ-to-GX,GZ`).
+- **A river into a lake from lower** (mended 2026-12-06): a river from a shallow hollow upstream
+  that is no lake came into a lake below its level and ran through it and over its dam so, a step
+  of water where it came in and where it left (seed 1: five lakes, up to 29 cm). Now such a lake is
+  lowered to the river's level and every river in it with it, passed on downstream again until
+  nothing is lowered (levels only fall, so it ends); its dam stays a metre over its first level.
+  Seed 1: the five lakes 17 to 29 cm lower, ten courses changed, no river in a lake off its level.
+  Test: `a_river_in_a_lake_is_at_its_level_and_comes_into_it_from_no_lower` (fails on the old).
 - **Joins shown where they break** (2026-12-05): the law finds every place an edge breaks, not
   only the first (`laws::joins_broken`, each break with its places in the world;
   `meets_the_landscape` is its first). `World::open` keeps them for each tile
@@ -2359,18 +2379,13 @@ of a tile outside 0 to 64.
   chunks 5 to 7 ms each (the area 4 to 6 of it), about a thousand made on arrival in 0.5 to 1 s.
 
 Left of T:
-- **Two agents, two tiles, one river through three**: done with stand-ins and the ground; not yet
-  made by Claude on a landscape.
 - **The contract's two mends from Y**: a far chunk asked as the viewer it is (the trunk Y lost),
   with the law that nothing a coarse ring draws floats; water told apart from the ground under it
   inside. Not begun: they change what every area answers, so wait for the next contract change
   (`0.10.0` was taken by the lakes alone).
 - **Courses other than rivers**: roads, paths, ridges, walls, coasts as lines of the landscape;
   wetness in the cover.
-- **Lakes, left**: a river may come into a lake a little below its level, from a shallow hollow
-  upstream that is no lake, and so leave it below its level too (a step of a few centimetres where
-  its water meets the lake's at the dam); the plain's lakes are wide and shallow, much of their
-  hollows a sand flat.
+- **Lakes, left**: the plain's lakes are wide and shallow, much of their hollows a sand flat.
 
 ### U. How it looks; a hand that grabs (two weeks; the hand after L)
 

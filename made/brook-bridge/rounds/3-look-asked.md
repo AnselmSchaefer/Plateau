@@ -1,0 +1,15 @@
+It builds and keeps every law. These are pictures of it, as the engine draws it (read them with your Read tool; start with `over-the-area.png`, `plan.png`, `reach.png`, and each place's view and reach map):
+
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/over-the-area.png`: the whole area from above its south edge
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/tiny-at-the-start.png`: standing at the start, looking north into the area, as a tiny person sees it
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/person-at-the-start.png`: standing at the start, looking north into the area, as a person sees it
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/tiny-the-hollow-inside-the-bridge-s-abutment.png`: a place you describe, looked at from near it, as a tiny person sees it
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/person-the-crown-of-the-old-footbridge.png`: a place you describe, looked at from near it, as a person sees it
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/plan.png`: the whole area, straight down, north at the top, cut away a little above it
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/reach.png`: the whole area's reach map: tinted orange where only those who have been tiny get to; left as it is where anyone gets; greyed where nobody stands at these heights, darkened where nobody stands at all; each place ringed in its size's colour
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/plan-tiny-the-hollow-inside-the-bridge-s-abutment.png`: the place tiny-the-hollow-inside-the-bridge-s-abutment, straight down, north at the top, cut away a little above it
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/reach-tiny-the-hollow-inside-the-bridge-s-abutment.png`: the place tiny-the-hollow-inside-the-bridge-s-abutment's reach map: tinted orange where only those who have been tiny get to; left as it is where anyone gets; greyed where nobody stands at these heights, darkened where nobody stands at all; each place ringed in its size's colour
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/plan-person-the-crown-of-the-old-footbridge.png`: the place person-the-crown-of-the-old-footbridge, straight down, north at the top, cut away a little above it
+- `/home/anselm/Projects/plateau/made/brook-bridge/pictures/reach-person-the-crown-of-the-old-footbridge.png`: the place person-the-crown-of-the-old-footbridge's reach map: tinted orange where only those who have been tiny get to; left as it is where anyone gets; greyed where nobody stands at these heights, darkened where nobody stands at all; each place ringed in its size's colour
+
+Look at them as the one who asked for it would. Does it look like what was asked? Is each size's world worth walking: the tiny's and a person's? Is anything missing, wrong, too plain, or broken up? Then answer with the whole of `area.rs` again, made better, in one ```rust block, keeping every law. If it is already as good as you can make it, answer with it unchanged.
