@@ -126,11 +126,17 @@ When a neighbour border is given, the law **Borders match** holds along that sha
 ## On a landscape (when given)
 
 Sometimes the area is **a tile of a landscape** (`plateau make --landscape FILE --at GX,GZ`): the
-world's large shape (plains, hills, mountains, rivers and lakes, a sea) made once from a seed, with
+world's large shape (plains, hills, mountains, rivers and lakes, a sea, paths and roads) made once
+from a seed, with
 every tile no one has made open ground on it (wilderness). You are told where the tile lies, the
-landscape's heights every 8 m over your square, its cover, its rivers and its lakes. `land()` gives
+landscape's heights every 8 m over your square, its cover, its rivers, its lakes, and its paths and
+roads. `land()` gives
 your area the same, in its own metres (`plateau_sdk::Land`, in `sdk/src/land.rs` below):
-`height(x, z)`, `gradient`, `slope`, `cover(x, z)`, `rivers_at(p)` (what the landscape's rivers
+`height(x, z)`, `gradient`, `slope`, `cover(x, z)` (on a path soil, on a road stone),
+`ways_at(x, z, ground)` (your ground's height with the landscape's paths and roads on it: flat
+across each at its height, back to yours over its shoulder; and which it is on), `ways_steep()`
+(how much steeper they can make your ground: add it to the steepness you divide by),
+`rivers_at(p)` (what the landscape's rivers
 open, their sand and their water there), `lakes_at(p, ground)` (how far its lakes' water is, given
 your ground's distance there), `lake_calm(x, z)` (how much of your own swell to keep: none on a
 lake's bed and shore), `sea`, and `steepest()` (the most it rises a metre: divide a distance from
@@ -149,6 +155,10 @@ of every edge:
 - **The sea** where the landscape is under it, at `land.sea`.
 - **Lakes** where the landscape puts them, at their level: union `lakes_at(p, ground)` as water
   with your ground (after its rivers are cut), and calm your swell on them (`lake_calm`).
+- **Paths and roads** where the landscape puts them: bring your ground to them with
+  `ways_at(x, z, ground).height` before cutting the rivers, coat them as `cover` says; where one
+  crosses an edge, its surface at its height across its middle (within 15 cm). Paths of your own
+  may join them inside.
 - **No other water at an edge**: a brook or pond of your own must end inside the square.
 
 Inside, the tile is yours: carve, build and place as you like, keeping places, gates and walls
@@ -311,7 +321,7 @@ the place and size where it broke and what to do.
 | Surfaces have an inside | Wherever the distance comes to nought, something is solid right by it |
 | Materials go down | Below every solid surface, thin coats (grass, moss, leaf) give way to subsoil or core material (soil, mud, sand, stone, wood) |
 | Borders match (when beside a neighbour) | Ground height (within 15 cm), water level (within 5 cm), and surface material are continuous along the shared edge |
-| Meets the landscape (when a tile of one) | Along every edge: the ground within 1 m of the landscape's, its rivers carried at their level (within 35 cm), the sea where it is under it, its lakes at their level, no other water, and the landscape's cover |
+| Meets the landscape (when a tile of one) | Along every edge: the ground within 1 m of the landscape's (with its paths and roads), its rivers carried at their level (within 35 cm), the sea where it is under it, its lakes at their level, its paths and roads at their height and of their stuff (within 15 cm), no other water, and the landscape's cover |
 
 ## How finished
 

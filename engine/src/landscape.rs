@@ -1,7 +1,7 @@
 //! The landscape (WORLD_PLAN.md, phase T): relief at large scale (a plain about the middle,
 //! mountains to the north, a coast to the south, valleys worn into them), the courses of its
-//! rivers and its lakes, made once for a whole world from a seed, saved as data and named by its
-//! hash.
+//! rivers, its lakes, and its paths and roads, made once for a whole world from a seed, saved as
+//! data and named by its hash.
 //!
 //! **Lakes**: every hollow of its smooth surface at least `LAKE_DEPTH` deep holds a lake,
 //! `LAKE_FREEBOARD` below where it spills. Its region is the hollow and `LAKE_RING` control points
@@ -12,9 +12,19 @@
 //! hollow's floor's level, and ran under the rim beyond it); a lake a river comes into from lower
 //! (out of a shallow hollow upstream that is no lake) is lowered to the river's level.
 //!
+//! **Ways**: roads from the garden to the coast, up toward the mountains and out to the edges, and
+//! paths to the lakes nearest it, each routed over the control points by least cost (a step
+//! dearer the steeper, none steeper than its kind allows; a river dear to cross and its bank to
+//! walk; the cost wandering a little with noise; going along a way cheap, so later ways join
+//! earlier ones), then smoothed, a road's level eased and cut into the ground no more than
+//! `ROAD_CUT` and its climb kept under `ROAD_CLIMB`; a path lies on the ground. The ground is
+//! brought to a way flat across its width and back to its own over its shoulder (`ways_surface`,
+//! as the SDK's `Land::ways_at`), soil on a path, stone on a road.
+//!
 //! Tiles add detail on it: each area in a world that has one is given its part of it
 //! (`Landscape::window`, the host's `landscape` import, `plateau:region@0.9.0`): the control
-//! points of a smooth surface about its square and the rivers that pass near. Two tiles side by
+//! points of a smooth surface about its square and the rivers that pass near (its lakes from
+//! 0.10.0, its ways from 0.11.0). Two tiles side by
 //! side meet because both are built on the same landscape, not because either was told the other's
 //! borders. Far off, past what tiles are drawn for, the engine draws the landscape itself
 //! (`Landscape::height`), with the same arithmetic as the SDK's `Land::height`.
@@ -71,8 +81,53 @@ const DAM_ABOVE: f32 = 1.0;
 /// `within`, read across each cell between its corners): the water ends between the region's
 /// outermost points and the dam on them (`plateau_sdk::land::LAKE_EDGE`, the same).
 pub const LAKE_EDGE: f32 = 0.9;
-/// What the file begins with.
-const MAGIC: &[u8] = b"plateau-landscape 2\n";
+/// What the file begins with (version 3: its ways).
+const MAGIC: &[u8] = b"plateau-landscape 3\n";
+/// How wide a path and a road are, and how far out from their edges the ground about them is
+/// brought back to its own (`plateau_sdk::land`'s, the same).
+pub const PATH_WIDTH: f32 = 1.6;
+pub const ROAD_WIDTH: f32 = 4.0;
+pub const PATH_SHOULDER: f32 = 2.0;
+pub const ROAD_SHOULDER: f32 = 3.0;
+/// How far a road's level may stand above or below the landscape's height under it: it is
+/// smoothed along its length, cut into rises and built up over dips by at most this (more only
+/// where it is held to `ROAD_CLIMB`, at a switchback).
+const ROAD_CUT: f32 = 0.8;
+/// The steepest a road's surface climbs, its rise a metre: held to it along its length after it
+/// is smoothed (its route's steps are no steeper than `ROAD_STEEPEST` between control points, but
+/// a turn smoothed may cross steeper ground between them).
+const ROAD_CLIMB: f32 = 0.25;
+/// How steep a way may climb (its rise a metre) at most, and how steep it rather would not: each
+/// step's cost grows with the square of its rise over this.
+const ROAD_STEEPEST: f32 = 0.22;
+const ROAD_GRADE: f32 = 0.08;
+const PATH_STEEPEST: f32 = 0.5;
+const PATH_GRADE: f32 = 0.2;
+/// What a way pays, in metres walked, for each control point of a river it crosses, and for
+/// each beside one (so ways keep off rivers' banks and cross them square).
+const ROAD_RIVER: f32 = 400.0;
+const PATH_RIVER: f32 = 80.0;
+const BESIDE_RIVER: f32 = 6.0;
+/// What a step along a way already made costs, of what it would: new ways join the old.
+const ALONG_A_WAY: f32 = 0.3;
+/// How much more a step may cost where the land is less easy to cross, from place to place (slow
+/// noise about `WANDER_WIDTH` across): ways bend about it, as they do, not ruled straight over a
+/// plain.
+const WANDER: f32 = 1.2;
+const WANDER_WIDTH: f32 = 260.0;
+/// How far above the garden the road to the mountains goes.
+const ROAD_UP: f32 = 120.0;
+/// How far a path goes to a lake (from the garden, its middle), and to how many lakes.
+const PATH_REACH: f32 = 3000.0;
+const PATH_LAKES: usize = 6;
+/// How far apart a way's points are before thinning, and how far a thinned way may stray from
+/// them: across, and up or down (its level), and its longest stretch.
+const WAY_STEP: f32 = 4.0;
+const WAY_TOLERANCE: f32 = 0.4;
+const WAY_LEVEL_TOLERANCE: f32 = 0.1;
+const WAY_LONGEST: f32 = 16.0;
+/// How far up or down the ground a point of a way may be moved as it is smoothed.
+const WAY_SMOOTH_RISE: f32 = 0.3;
 
 /// What a landscape is made from: a seed, and how many tiles it reaches from the middle tile's
 /// corner each way (`reach` 8 is a kilometre across; 64 is eight).
@@ -103,6 +158,50 @@ pub struct Course {
     pub points: Vec<[f32; 3]>,
 }
 
+/// What kind of way a way is (`way-kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WayKind {
+    /// Worn earth, a person's width and a little more, following the ground.
+    Path,
+    /// Stone, a cart's width, smoothed along its length: cut into rises, built up over dips.
+    Road,
+}
+
+impl WayKind {
+    pub fn width(self) -> f32 {
+        match self {
+            WayKind::Path => PATH_WIDTH,
+            WayKind::Road => ROAD_WIDTH,
+        }
+    }
+
+    pub fn shoulder(self) -> f32 {
+        match self {
+            WayKind::Path => PATH_SHOULDER,
+            WayKind::Road => ROAD_SHOULDER,
+        }
+    }
+
+    /// What its surface is.
+    pub fn material(self) -> crate::Material {
+        match self {
+            WayKind::Path => crate::Material::Soil,
+            WayKind::Road => crate::Material::Stone,
+        }
+    }
+}
+
+/// A way the landscape draws across many tiles: a path or a road (WORLD_PLAN.md, phase T). Its
+/// points in world metres, `[x, z, y]`: where its middle runs, and its surface's height there.
+/// Flat across its width; the ground about it brought to it over its shoulder
+/// (`ways_surface`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Way {
+    pub kind: WayKind,
+    pub width: f32,
+    pub points: Vec<[f32; 3]>,
+}
+
 /// A lake: its water's level, and the control points of its region (indices into the grid it is
 /// in, row by row: the landscape's, or a tile's window), in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +223,9 @@ pub struct Window {
     /// The lakes whose regions reach into the window, each with the window's points it holds
     /// (`plateau:region@0.10.0`; a module of 0.9.0 is given none).
     pub lakes: Vec<Lake>,
+    /// The stretches of the ways near the window's square (`plateau:region@0.11.0`; a module of
+    /// 0.10.0 and before is given none).
+    pub ways: Vec<Way>,
 }
 
 /// A landscape, made (`Landscape::make`) or read (`Landscape::decode`).
@@ -139,6 +241,7 @@ pub struct Landscape {
     pub lakes: Vec<Lake>,
     /// Which lake's region each control point is in: its index and one, or nought.
     lake_of: Vec<u32>,
+    pub ways: Vec<Way>,
 }
 
 impl Landscape {
@@ -239,6 +342,39 @@ impl Landscape {
         }
     }
 
+    /// The ground's height at world `(x, z)` with its ways: the landscape's height, brought to each
+    /// way's level across it and over its shoulder (`ways_surface`). What a tile's ground is held
+    /// to at its edges.
+    pub fn ground(&self, x: f32, z: f32) -> f32 {
+        ways_surface(&self.ways, x, z, self.height(x, z)).0
+    }
+
+    /// What the ground is coated with at world `(x, z)` with its ways (`plateau_sdk::Land::cover`):
+    /// on a way, the way's surface (worn earth on a path, stone on a road); else as `cover`.
+    pub fn ground_cover(&self, x: f32, z: f32) -> crate::Material {
+        let bare = self.cover(x, z);
+        if bare == crate::Material::Water {
+            return bare;
+        }
+        match ways_surface(&self.ways, x, z, 0.0).1 {
+            Some(kind) => kind.material(),
+            None => bare,
+        }
+    }
+
+    /// The way whose middle world `(x, z)` is on (within a quarter of its width of its middle; a
+    /// road's over a path's), and its surface's height there.
+    pub fn way_middle(&self, x: f32, z: f32) -> Option<(WayKind, f32)> {
+        let mut best: Option<(WayKind, f32)> = None;
+        for w in &self.ways {
+            let (across, at) = way_nearest(&w.points, x, z);
+            if across <= w.width * 0.25 && best.is_none_or(|b| w.kind > b.0) {
+                best = Some((w.kind, at[2]));
+            }
+        }
+        best
+    }
+
     /// What the tile at `at` is given (the host's `landscape`): the control points about its
     /// square, `WINDOW_MARGIN` past it each way (those past the landscape's edge as its edge), and
     /// the stretches of each course near it, all in the tile's own metres.
@@ -291,7 +427,14 @@ impl Landscape {
         }
         lakes.sort_by_key(|(o, _)| *o);
         let lakes = lakes.into_iter().map(|(_, l)| l).collect();
-        Window { west, north, spacing: SPACING, across: WINDOW_ACROSS as u32, heights, sea: self.sea, courses, lakes }
+        let mut ways = Vec::new();
+        for w in &self.ways {
+            if let Some(range) = points_near(&w.points, w.width * 0.5 + w.kind.shoulder() + 4.0, lo, hi) {
+                let points = w.points[range].iter().map(|p| [p[0] - ox, p[1] - oz, p[2]]).collect();
+                ways.push(Way { points, ..w.clone() });
+            }
+        }
+        Window { west, north, spacing: SPACING, across: WINDOW_ACROSS as u32, heights, sea: self.sea, courses, lakes, ways }
     }
 
     /// The landscape as bytes: what its file holds and its hash is of.
@@ -328,6 +471,20 @@ impl Landscape {
                 out.extend(c.to_le_bytes());
             }
         }
+        out.extend((self.ways.len() as u32).to_le_bytes());
+        for w in &self.ways {
+            out.push(match w.kind {
+                WayKind::Path => 0,
+                WayKind::Road => 1,
+            });
+            out.extend(w.width.to_le_bytes());
+            out.extend((w.points.len() as u32).to_le_bytes());
+            for p in &w.points {
+                for v in p {
+                    out.extend(v.to_le_bytes());
+                }
+            }
+        }
         out
     }
 
@@ -340,7 +497,7 @@ impl Landscape {
     pub fn decode(bytes: &[u8]) -> Result<Landscape> {
         let mut r = Reader { bytes, at: 0 };
         if r.take(MAGIC.len())? != MAGIC {
-            return Err(format_err!("not a landscape of this engine (it does not begin `plateau-landscape 2`: one made before lakes is made again from its seed)"));
+            return Err(format_err!("not a landscape of this engine (it does not begin `plateau-landscape 3`: one made before its ways is made again from its seed)"));
         }
         let seed = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
         let reach = r.u32()? as i32;
@@ -390,11 +547,30 @@ impl Landscape {
             }
             lakes.push(Lake { level, cells });
         }
+        let n = r.u32()? as usize;
+        let mut ways = Vec::with_capacity(n.min(1 << 12));
+        for _ in 0..n {
+            let kind = match r.take(1)?[0] {
+                0 => WayKind::Path,
+                1 => WayKind::Road,
+                k => return Err(format_err!("a way of kind {k}")),
+            };
+            let width = r.finite()?;
+            let m = r.u32()? as usize;
+            if !(2..=1 << 16).contains(&m) {
+                return Err(format_err!("a way of {m} points"));
+            }
+            let mut points = Vec::with_capacity(m);
+            for _ in 0..m {
+                points.push([r.finite()?, r.finite()?, r.finite()?]);
+            }
+            ways.push(Way { kind, width, points });
+        }
         if r.at != bytes.len() {
             return Err(format_err!("{} bytes after the landscape", bytes.len() - r.at));
         }
         let lake_of = lake_owners(across, &lakes)?;
-        Ok(Landscape { spec: Spec { seed, reach }, sea, across, first, heights, courses, lakes, lake_of })
+        Ok(Landscape { spec: Spec { seed, reach }, sea, across, first, heights, courses, lakes, lake_of, ways })
     }
 
     /// Read from `path`, refused unless its hash is `hash`.
@@ -409,7 +585,8 @@ impl Landscape {
 
     /// A map of it, `pixels` across, north at the top: the ground shaded by its slope from the
     /// north-west and coloured as tiles cover it (sand, grass, moss, stone), the sea blue, its
-    /// rivers drawn over, and the middle tile's square outlined. For people only.
+    /// rivers drawn over, then its roads (dark) and paths (light), and the middle tile's square
+    /// outlined. For people only.
     pub fn picture(&self, pixels: usize) -> Vec<[u8; 3]> {
         let (lo, hi) = self.extent();
         let per = (hi - lo) / pixels as f32;
@@ -460,6 +637,19 @@ impl Landscape {
                 }
             }
         }
+        for w in &self.ways {
+            let colour = match w.kind {
+                WayKind::Road => [90, 70, 60],
+                WayKind::Path => [200, 150, 90],
+            };
+            for s in w.points.windows(2) {
+                let steps = ((s[1][0] - s[0][0]).abs().max((s[1][1] - s[0][1]).abs()) / (per * 0.5)).ceil().max(1.0) as usize;
+                for k in 0..=steps {
+                    let t = k as f32 / steps as f32;
+                    dot(s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t, colour);
+                }
+            }
+        }
         for s in 0..=64 {
             let s = s as f32;
             for (x, z) in [(s, 0.0), (s, 64.0), (0.0, s), (64.0, s)] {
@@ -491,8 +681,9 @@ impl Landscape {
         let lakes = grid.make_lakes();
         let lake_of = lake_owners(across, &lakes).expect("the lakes made hold each point once");
         let flow = grid.flow();
-        let mut land = Landscape { spec, sea, across, first, heights: grid.heights.clone(), courses: Vec::new(), lakes, lake_of };
+        let mut land = Landscape { spec, sea, across, first, heights: grid.heights.clone(), courses: Vec::new(), lakes, lake_of, ways: Vec::new() };
         land.courses = land.trace_rivers(&grid, &flow);
+        land.ways = land.make_ways(&grid, &flow);
         land
     }
 
@@ -600,6 +791,291 @@ impl Landscape {
             courses.extend(self.courses_along(path, xz, flow, &level, &high));
         }
         courses
+    }
+
+    /// The ways (WORLD_PLAN.md, phase T): roads from the garden to the coast and to the landscape's
+    /// edges, then paths from them to the lakes about the garden; each the cheapest way over the
+    /// control points (a step's cost grows with the square of its rise; the sea, lakes and the
+    /// steepest ground are not crossed; rivers are crossed at a price), joining the ways already
+    /// made where it can. Smoothed, a point every `WAY_STEP` with its level (a path's the
+    /// ground's, a road's the ground's smoothed along it, within `ROAD_CUT`, and the ground's where
+    /// it fords a river), then thinned.
+    fn make_ways(&self, grid: &Grid, flow: &Flow) -> Vec<Way> {
+        let n = self.across;
+        let total = n * n;
+        let cell_area = SPACING * SPACING;
+        let river: Vec<bool> = (0..total).map(|k| flow.area[k] * cell_area >= RIVER_AREA && !grid.is_sea(k)).collect();
+        let mut beside = vec![false; total];
+        for k in (0..total).filter(|&k| river[k]) {
+            for (m, _) in grid.neighbours(k) {
+                beside[m] = true;
+            }
+        }
+        // Not the sea, nor a lake's water: the dry part of its region (its shore, its dam) may be.
+        let lake_level = |k: usize| match self.lake_of[k] {
+            0 => None,
+            o => Some(self.lakes[o as usize - 1].level),
+        };
+        let passable: Vec<bool> = (0..total).map(|k| !grid.is_edge(k) && self.heights[k] > self.sea + 1.0 && lake_level(k).is_none_or(|l| self.heights[k] > l + 0.5)).collect();
+        let seed = (self.spec.seed ^ (self.spec.seed >> 32)) as u32 ^ 0x5a7e;
+        let wander: Vec<f32> = (0..total)
+            .map(|k| {
+                let [x, z] = [self.first + (k % n) as f32 * SPACING, self.first + (k / n) as f32 * SPACING];
+                1.0 + WANDER * (0.5 + 0.5 * fbm(x / WANDER_WIDTH, z / WANDER_WIDTH, 2, seed)).clamp(0.0, 1.0)
+            })
+            .collect();
+        let pos = |k: usize| [self.first + (k % n) as f32 * SPACING, self.first + (k / n) as f32 * SPACING];
+        let nearest = |x: f32, z: f32| {
+            let f = |v: f32| (((v - self.first) / SPACING).round().max(1.0) as usize).min(n - 2);
+            f(z) * n + f(x)
+        };
+        let hub = nearest(crate::START[0] as f32, crate::START[1] as f32);
+        if !passable[hub] {
+            return Vec::new();
+        }
+        let mut on_way = vec![false; total];
+        let mut ways: Vec<Way> = Vec::new();
+        // Roads: to the coast, up toward the mountains, then out to the landscape's other edges.
+        let coast: Vec<bool> = (0..total).map(|k| passable[k] && grid.neighbours(k).any(|(m, _)| grid.is_sea(m))).collect();
+        let up = self.heights[hub] + ROAD_UP;
+        let side = |f: &dyn Fn(usize, usize) -> bool| -> Vec<bool> { (0..total).map(|k| passable[k] && f(k % n, k / n)).collect() };
+        let mountains: Vec<bool> = (0..total).map(|k| passable[k] && self.heights[k] >= up).collect();
+        let ends = [coast, mountains, side(&|i, _| i == n - 2), side(&|i, _| i == 1), side(&|_, j| j == n - 2)];
+        for target in &ends {
+            let sources: Vec<usize> = std::iter::once(hub).chain((0..total).filter(|&k| on_way[k])).collect();
+            if let Some(cells) = self.route(grid, &sources, target, WayKind::Road, &passable, &river, &beside, &on_way, &wander) {
+                self.lay(&mut ways, &mut on_way, &cells, WayKind::Road, &pos, &river);
+            }
+        }
+        // Paths: to the lakes nearest the garden, the nearest first.
+        let [sx, sz] = pos(hub);
+        let mut lakes: Vec<(f32, usize)> = self
+            .lakes
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.cells.len() >= 40)
+            .map(|(i, l)| {
+                let (mx, mz) = l.cells.iter().map(|&c| pos(c as usize)).fold((0.0, 0.0), |a, p| (a.0 + p[0], a.1 + p[1]));
+                let c = l.cells.len() as f32;
+                ({ let (dx, dz) = (mx / c - sx, mz / c - sz); (dx * dx + dz * dz).sqrt() }, i)
+            })
+            .filter(|&(far, _)| far < PATH_REACH)
+            .collect();
+        lakes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for &(_, l) in lakes.iter().take(PATH_LAKES) {
+            // Its shore: the dry ground of its region beside its water.
+            let (owner, level) = (l as u32 + 1, self.lakes[l].level);
+            let shore: Vec<bool> = (0..total).map(|k| passable[k] && self.lake_of[k] == owner && grid.neighbours(k).any(|(m, _)| self.lake_of[m] == owner && self.heights[m] < level)).collect();
+            let sources: Vec<usize> = std::iter::once(hub).chain((0..total).filter(|&k| on_way[k])).collect();
+            if let Some(cells) = self.route(grid, &sources, &shore, WayKind::Path, &passable, &river, &beside, &on_way, &wander) {
+                self.lay(&mut ways, &mut on_way, &cells, WayKind::Path, &pos, &river);
+            }
+        }
+        ways
+    }
+
+    /// The cheapest way from any of `sources` to a point of `target` (Dijkstra's, ties by the
+    /// point), as the control points it passes, from where it starts. A step goes to any of
+    /// sixteen points about (the eight beside and the eight a knight's move off, past the two it
+    /// passes between, each passable and paid for), so a way turns by less than an eighth.
+    #[allow(clippy::too_many_arguments)]
+    fn route(&self, _grid: &Grid, sources: &[usize], target: &[bool], kind: WayKind, passable: &[bool], river: &[bool], beside: &[bool], on_way: &[bool], wander: &[f32]) -> Option<Vec<usize>> {
+        let n = self.across as i64;
+        let total = self.across * self.across;
+        // Each step: across, down, how long (in spacings), and the points it passes between.
+        const K: f32 = 2.236_068;
+        const STEPS: [(i64, i64, f32, [(i64, i64); 2]); 16] = [
+            (1, 0, 1.0, [(0, 0), (0, 0)]),
+            (-1, 0, 1.0, [(0, 0), (0, 0)]),
+            (0, 1, 1.0, [(0, 0), (0, 0)]),
+            (0, -1, 1.0, [(0, 0), (0, 0)]),
+            (1, 1, std::f32::consts::SQRT_2, [(1, 0), (0, 1)]),
+            (1, -1, std::f32::consts::SQRT_2, [(1, 0), (0, -1)]),
+            (-1, 1, std::f32::consts::SQRT_2, [(-1, 0), (0, 1)]),
+            (-1, -1, std::f32::consts::SQRT_2, [(-1, 0), (0, -1)]),
+            (2, 1, K, [(1, 0), (1, 1)]),
+            (2, -1, K, [(1, 0), (1, -1)]),
+            (-2, 1, K, [(-1, 0), (-1, 1)]),
+            (-2, -1, K, [(-1, 0), (-1, -1)]),
+            (1, 2, K, [(0, 1), (1, 1)]),
+            (-1, 2, K, [(0, 1), (-1, 1)]),
+            (1, -2, K, [(0, -1), (1, -1)]),
+            (-1, -2, K, [(0, -1), (-1, -1)]),
+        ];
+        let (steepest, grade, crossing) = match kind {
+            WayKind::Road => (ROAD_STEEPEST, ROAD_GRADE, ROAD_RIVER),
+            WayKind::Path => (PATH_STEEPEST, PATH_GRADE, PATH_RIVER),
+        };
+        let mut cost = vec![f32::INFINITY; total];
+        let mut from = vec![usize::MAX; total];
+        let mut heap = BinaryHeap::new();
+        for &s in sources {
+            if cost[s] > 0.0 {
+                cost[s] = 0.0;
+                heap.push(Low(0.0, s));
+            }
+        }
+        while let Some(Low(c, k)) = heap.pop() {
+            if c > cost[k] {
+                continue;
+            }
+            if target[k] {
+                let mut cells = vec![k];
+                let mut at = k;
+                while from[at] != usize::MAX {
+                    at = from[at];
+                    cells.push(at);
+                }
+                cells.reverse();
+                return (cells.len() >= 2).then_some(cells);
+            }
+            let (i, j) = ((k % self.across) as i64, (k / self.across) as i64);
+            for &(di, dj, step, between) in &STEPS {
+                let (a, b) = (i + di, j + dj);
+                if a < 0 || b < 0 || a >= n || b >= n {
+                    continue;
+                }
+                let m = (b * n + a) as usize;
+                let past: Vec<usize> = between.iter().filter(|&&(x, z)| (x, z) != (0, 0) && (x, z) != (di, dj)).map(|&(x, z)| ((j + z) * n + i + x) as usize).collect();
+                if !passable[m] || past.iter().any(|&q| !passable[q]) {
+                    continue;
+                }
+                let run = step * SPACING;
+                let rise = (self.heights[m] - self.heights[k]).abs() / run;
+                if rise > steepest {
+                    continue;
+                }
+                let g = rise / grade;
+                let mut d = run * (1.0 + g * g) * 0.5 * (wander[k] + wander[m]);
+                if river[m] || past.iter().any(|&q| river[q]) {
+                    d += crossing;
+                } else if beside[m] {
+                    d += BESIDE_RIVER;
+                }
+                if on_way[k] && on_way[m] {
+                    d *= ALONG_A_WAY;
+                }
+                let next = c + d;
+                if next < cost[m] {
+                    cost[m] = next;
+                    from[m] = k;
+                    heap.push(Low(next, m));
+                }
+            }
+        }
+        None
+    }
+
+    /// A way along `cells` laid: begun on the way it leaves (if it starts on one, at its level
+    /// there), smoothed, its levels found, thinned; and its points marked as on a way.
+    fn lay(&self, ways: &mut Vec<Way>, on_way: &mut [bool], cells: &[usize], kind: WayKind, pos: &dyn Fn(usize) -> [f32; 2], river: &[bool]) {
+        // Where it leaves the ways already made: the last of its first points that is on one (it
+        // may run along one before it turns off it); begun there, on that way, at its level.
+        let leave = cells.iter().take_while(|&&k| on_way[k]).count().saturating_sub(1).min(cells.len() - 2);
+        let cells = &cells[leave..];
+        let mut xz: Vec<[f32; 2]> = cells.iter().map(|&k| pos(k)).collect();
+        let mut start_level = None;
+        if on_way[cells[0]] {
+            let p = xz[0];
+            let mut best: Option<(f32, [f32; 3])> = None;
+            for w in ways.iter() {
+                let (across, at) = way_nearest(&w.points, p[0], p[1]);
+                if best.is_none_or(|b| across < b.0) {
+                    best = Some((across, at));
+                }
+            }
+            if let Some((_, at)) = best {
+                xz[0] = [at[0], at[1]];
+                start_level = Some(at[2]);
+            }
+        }
+        // Smoothed as a river's course is, but no point moved where it would take the way up or
+        // down the slope (a switchback's turn cut across it).
+        let mut xz = xz;
+        for _ in 0..2 {
+            let before = xz.clone();
+            for k in 1..xz.len().saturating_sub(1) {
+                let to = [0.25 * before[k - 1][0] + 0.5 * before[k][0] + 0.25 * before[k + 1][0], 0.25 * before[k - 1][1] + 0.5 * before[k][1] + 0.25 * before[k + 1][1]];
+                if (self.height(to[0], to[1]) - self.height(before[k][0], before[k][1])).abs() <= WAY_SMOOTH_RISE {
+                    xz[k] = to;
+                }
+            }
+        }
+        // A point every `WAY_STEP` along it.
+        let mut dense: Vec<[f32; 2]> = vec![xz[0]];
+        for w in xz.windows(2) {
+            let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+            let len = (dx * dx + dz * dz).sqrt();
+            let steps = (len / WAY_STEP).ceil().max(1.0) as usize;
+            for s in 1..=steps {
+                let t = s as f32 / steps as f32;
+                dense.push([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]);
+            }
+        }
+        let ground: Vec<f32> = dense.iter().map(|p| self.height(p[0], p[1])).collect();
+        let fording = |p: [f32; 2]| {
+            let k = {
+                let f = |v: f32| (((v - self.first) / SPACING).round().max(0.0) as usize).min(self.across - 1);
+                f(p[1]) * self.across + f(p[0])
+            };
+            let (i, j) = ((k % self.across) as i64, (k / self.across) as i64);
+            (-1..=1i64).any(|b| (-1..=1i64).any(|a| {
+                let (ii, jj) = (i + a, j + b);
+                ii >= 0 && jj >= 0 && (ii as usize) < self.across && (jj as usize) < self.across && river[jj as usize * self.across + ii as usize]
+            }))
+        };
+        // How far each point may be cut or built up: a road's `ROAD_CUT`, eased down to nought
+        // over `EASE` points toward where it fords a river (it goes down to the water's edge); a
+        // path's nought.
+        const EASE: usize = 6;
+        let ford: Vec<bool> = dense.iter().map(|&p| fording(p)).collect();
+        let cut: Vec<f32> = (0..dense.len())
+            .map(|i| match kind {
+                WayKind::Path => 0.0,
+                WayKind::Road => {
+                    let near = (0..=EASE).find(|&d| (i >= d && ford[i - d]) || (i + d < dense.len() && ford[i + d])).unwrap_or(EASE + 1);
+                    ROAD_CUT * (near.min(EASE + 1) as f32 / (EASE + 1) as f32)
+                }
+            })
+            .collect();
+        let mut level: Vec<f32> = (0..dense.len())
+            .map(|i| {
+                let (a, b) = (i.saturating_sub(4), (i + 4).min(dense.len() - 1));
+                let mean = ground[a..=b].iter().sum::<f32>() / (b - a + 1) as f32;
+                mean.clamp(ground[i] - cut[i], ground[i] + cut[i])
+            })
+            .collect();
+        // Begun on another way: from its level there, eased into its own over `EASE` points.
+        if let Some(l) = start_level {
+            for (i, v) in level.iter_mut().enumerate().take(EASE + 1) {
+                let t = i as f32 / (EASE + 1) as f32;
+                *v = l + (*v - l) * t;
+            }
+        }
+        // A road no steeper than `ROAD_CLIMB` anywhere: each level held within that of the one
+        // before it, forward and back.
+        if kind == WayKind::Road {
+            let run = |i: usize| {
+                let (dx, dz) = (dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]);
+                (dx * dx + dz * dz).sqrt() * ROAD_CLIMB
+            };
+            for i in 1..level.len() {
+                let r = run(i);
+                level[i] = level[i].clamp(level[i - 1] - r, level[i - 1] + r);
+            }
+            for i in (1..level.len()).rev() {
+                let r = run(i);
+                level[i - 1] = level[i - 1].clamp(level[i] - r, level[i] + r);
+            }
+        }
+        let kept = thin_level(&dense, &level, WAY_TOLERANCE, WAY_LEVEL_TOLERANCE, WAY_LONGEST);
+        let points: Vec<[f32; 3]> = kept.iter().map(|&i| [dense[i][0], dense[i][1], level[i]]).collect();
+        for &k in cells {
+            on_way[k] = true;
+        }
+        if points.len() >= 2 {
+            ways.push(Way { kind, width: kind.width(), points });
+        }
     }
 
     /// The lowest and highest the ground is about the `i`th of a course's points `xz`, `half` its
@@ -1132,14 +1608,102 @@ fn thin(xz: &[[f32; 2]], tolerance: f32, longest: f32) -> Vec<usize> {
     keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect()
 }
 
+/// Which of the points `xz` (with their levels `level`) are the fewest that stay within
+/// `tolerance` across and `level_tolerance` up or down of the line they make, none farther apart
+/// than `longest` (as `thin`, the levels read along each stretch).
+fn thin_level(xz: &[[f32; 2]], level: &[f32], tolerance: f32, level_tolerance: f32, longest: f32) -> Vec<usize> {
+    if xz.len() < 3 {
+        return (0..xz.len()).collect();
+    }
+    let mut keep = vec![false; xz.len()];
+    keep[0] = true;
+    keep[xz.len() - 1] = true;
+    let mut stack = vec![(0, xz.len() - 1)];
+    while let Some((a, b)) = stack.pop() {
+        if b <= a + 1 {
+            continue;
+        }
+        let (p, q) = (xz[a], xz[b]);
+        let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+        let len2 = dx * dx + dz * dz;
+        let (mut worst, mut at) = (0.0f32, a + 1);
+        for k in a + 1..b {
+            let r = xz[k];
+            let t = if len2 > 1e-8 { (((r[0] - p[0]) * dx + (r[1] - p[1]) * dz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let (ex, ez) = (r[0] - p[0] - dx * t, r[1] - p[1] - dz * t);
+            let across = (ex * ex + ez * ez).sqrt() / tolerance;
+            let up = (level[k] - (level[a] + (level[b] - level[a]) * t)).abs() / level_tolerance;
+            let e = across.max(up);
+            if e > worst {
+                worst = e;
+                at = k;
+            }
+        }
+        if worst > 1.0 || len2 > longest * longest {
+            keep[at] = true;
+            stack.push((a, at));
+            stack.push((at, b));
+        }
+    }
+    keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect()
+}
+
+/// Where on the line `points` (`[x, z, y]`) is nearest world `(x, z)`: how far across from it, and
+/// that place with the line's level there, read along the stretch (`plateau_sdk::land`'s, the
+/// same arithmetic).
+pub fn way_nearest(points: &[[f32; 3]], x: f32, z: f32) -> (f32, [f32; 3]) {
+    let mut best = (f32::MAX, [x, z, 0.0]);
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (abx, abz) = (b[0] - a[0], b[1] - a[1]);
+        let (apx, apz) = (x - a[0], z - a[1]);
+        let len2 = abx * abx + abz * abz;
+        let t = if len2 > 1e-8 { ((apx * abx + apz * abz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let (ex, ez) = (apx - abx * t, apz - abz * t);
+        let across = (ex * ex + ez * ez).sqrt();
+        if across < best.0 {
+            best = (across, [a[0] + abx * t, a[1] + abz * t, a[2] + (b[2] - a[2]) * t]);
+        }
+    }
+    best
+}
+
+/// The ground at world `(x, z)` with the ways on it, `ground` its height without them: brought to
+/// each way's level in turn, wholly across its width and less and less over its shoulder (a
+/// smoothstep), and which way's surface it is on there (a road's over a path's). The same
+/// arithmetic as `plateau_sdk::Land::ways_at`.
+pub fn ways_surface(ways: &[Way], x: f32, z: f32, ground: f32) -> (f32, Option<WayKind>) {
+    let mut h = ground;
+    let mut on: Option<WayKind> = None;
+    for w in ways {
+        let half = w.width * 0.5;
+        let reach = half + w.kind.shoulder();
+        let (across, at) = way_nearest(&w.points, x, z);
+        if across >= reach {
+            continue;
+        }
+        let t = ((across - half) / (reach - half)).clamp(0.0, 1.0);
+        let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+        h += (at[2] - h) * weight;
+        if across <= half && on.is_none_or(|o| w.kind > o) {
+            on = Some(w.kind);
+        }
+    }
+    (h, on)
+}
+
 /// The points of `course` whose stretches come into the box `lo`..`hi` (world x and z), with one
 /// more either side; at most `MOST_STRETCHES` stretches from the first that comes in.
 fn stretches_near(course: &Course, lo: [f32; 2], hi: [f32; 2]) -> Option<std::ops::Range<usize>> {
-    let pad = course.width * 0.5 + BANK_SLOPE * course.bank + 4.0;
+    points_near(&course.points, course.width * 0.5 + BANK_SLOPE * course.bank + 4.0, lo, hi)
+}
+
+/// The same, of any line's `points`, the box made larger by `pad`.
+fn points_near(points: &[[f32; 3]], pad: f32, lo: [f32; 2], hi: [f32; 2]) -> Option<std::ops::Range<usize>> {
     let (lo, hi) = ([lo[0] - pad, lo[1] - pad], [hi[0] + pad, hi[1] + pad]);
     let mut first = None;
     let mut last = 0;
-    for (k, w) in course.points.windows(2).enumerate() {
+    for (k, w) in points.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
         let inside = a[0].min(b[0]) <= hi[0] && a[0].max(b[0]) >= lo[0] && a[1].min(b[1]) <= hi[1] && a[1].max(b[1]) >= lo[1];
         if inside {
@@ -1149,7 +1713,7 @@ fn stretches_near(course: &Course, lo: [f32; 2], hi: [f32; 2]) -> Option<std::op
     }
     let first = first?;
     let start = first.saturating_sub(1);
-    let end = (last + 3).min(course.points.len()).min(start + MOST_STRETCHES + 1);
+    let end = (last + 3).min(points.len()).min(start + MOST_STRETCHES + 1);
     Some(start..end)
 }
 

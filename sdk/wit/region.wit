@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.10.0;
+package plateau:region@0.11.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -406,6 +406,31 @@ interface types {
         cells: list<u32>,
     }
 
+    /// What kind of way a way of the landscape is. Since 0.11.0.
+    enum way-kind {
+        /// Worn earth (soil), a person's width and a little more, following the ground.
+        path,
+        /// Stone, a cart's width, smoothed along its length: cut into rises, built up over dips.
+        road,
+    }
+
+    /// One point of a way, in the area's metres: where its middle runs, and the height of its
+    /// surface there. Since 0.11.0.
+    record way-point { x: f32, z: f32, y: f32 }
+
+    /// A way the landscape draws across many tiles (WORLD_PLAN.md, phase T): a path or a road. A
+    /// tile is given the stretches of it near its square and must carry it where the landscape
+    /// puts it: its surface flat across its width at its height (read along each stretch), of its
+    /// material, and the ground about it brought back to the tile's own over its shoulder
+    /// (`plateau_sdk::Land::ways_at`), so the tile beside it meets it. Since 0.11.0.
+    record way {
+        kind: way-kind,
+        /// How wide its surface is, in metres.
+        width: f32,
+        /// Its points, the stretches near the area's square and one more past each end.
+        points: list<way-point>,
+    }
+
     /// The landscape where the area lies (WORLD_PLAN.md, phase T): relief at large scale, made once
     /// for the whole world, so that tiles side by side meet because both are built on it. Since
     /// 0.9.0.
@@ -427,6 +452,8 @@ interface types {
         /// The lakes whose regions reach into the land given, each with the points of it they
         /// hold. Since 0.10.0.
         lakes: list<lake>,
+        /// The ways (paths and roads) that pass near the area's square. Since 0.11.0.
+        ways: list<way>,
     }
 
     /// Local SDF bounding box and smooth blend width for a standalone composable element.

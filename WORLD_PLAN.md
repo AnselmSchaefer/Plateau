@@ -52,7 +52,7 @@ P one way things move ─► Q detail at the viewer's size ─► L characters p
                                    O relations players define (M's seats and controls are kinds of it)
 
 Shared worlds (after N and O):
-R1 many hands, one process ─► R2 contract 0.11.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
+R1 many hands, one process ─► R2 contract 0.12.0 ─► R3 sequencer ─► R5 over a network ─► R6 building side by side
                                                        R4 floats across machines ─┘
 
 What was made, kept and used again (after I's parameters; the shared part after R5):
@@ -65,7 +65,8 @@ Y seeing far ─► S ground and features ─► T landscape, joins and edge
 Decided 2026-12-05: what Y left that only areas can mend (trunks thinner than a far voxel lost,
 far water drawn low) is mended with T's change to the contract, so areas are asked to change once.
 (Not kept: T's lakes took `0.10.0` without them, as rivers ran buried under hollows' rims; the
-mends wait for the next change, with R2's.)
+mends wait for the next change, with R2's. Decided 2026-12-06: T's paths and roads take `0.11.0`
+alone too, and R2 is `0.12.0`.)
 
 D and E come first and block everything else. After E, H and J can run alongside F and G. K starts
 once F's graph is saved; it is a separate project that only reads what the engine writes.
@@ -1981,9 +1982,9 @@ over a network.
   *Done when* two scripted players build side by side (one carves a cave while the other places a
   bridge beside it; one carries a log while the other flies the quadcopter over it), each undoes
   only their own, their joint log replays bit for bit, and the laws hold throughout.
-- **R2. The contract, `0.11.0`** (half a week; `0.8.0` was taken by S's `opens`, `0.9.0` by T's `landscape` and `0.10.0` by its lakes; with the angular velocity phase N left for it):
+- **R2. The contract, `0.12.0`** (half a week; `0.8.0` was taken by S's `opens`, `0.9.0` by T's `landscape`, `0.10.0` by its lakes and `0.11.0` by its paths and roads; with the angular velocity phase N left for it):
   `tick` and `interact` are given the players near (at most 8, nearest first), `interact` also who
-  pressed; a module of `0.10.0` and before sees the nearest. *Done when* a door opens for whichever
+  pressed; a module of `0.11.0` and before sees the nearest. *Done when* a door opens for whichever
   of two players walks up, and old modules load and behave as before.
 - **R3. A sequencer, in one process** (one week): `Session::submit(player, action) -> seq`; two
   `World`s fed the same lines stay hash-equal (a world hash every N lines); joining from a save and
@@ -2374,6 +2375,37 @@ of a tile outside 0 to 64.
   now from the surface as carved, rounding and all, so the banks keep the ground's coat. Tests:
   `where_a_river_widens_or_another_flows_in_its_water_is_open`,
   `a_river_of_the_landscape_keeps_the_grounds_coat_on_its_banks` (both fail on the old ground).
+- **Paths and roads** (2026-12-06, contract `0.11.0`): the landscape's first lines that are not
+  rivers. Routed from the garden by least cost over its control points (16 moves, a knight's
+  among them, the cells between checked): a step dearer the steeper past its kind's grade, none
+  steeper than its steepest (a road 0.22, a path 0.5); a river dear to cross (a road 400, a path
+  80) and its bank to walk; the cost wandering with noise (up to 2.2 times), so a way bends as
+  one walked does; along a way three tenths as dear, so a later way joins an earlier one and leaves it
+  where it must. Roads go to the coast, up toward the mountains (120 m above the garden) and out
+  to the east, west and south edges; paths to the lakes nearest the garden (at least 40 cells,
+  within 3 km), to the dry ground beside their water. Then smoothed (no corner cut across a
+  slope), a road's level the mean of its ground eased in from where it joins, cut into the ground
+  no more than 0.8 m (none at a ford), its climb at most 1 in 4; a path on the ground.
+  - Each a line of points with a kind, a width (a road 4 m of stone, a path 1.6 m of soil) and a
+    level. The ground is brought to it flat across its width and back to its own over its
+    shoulder (3 m, 2 m) with a smoothstep, in the engine (`landscape::ways_surface`) and the SDK
+    (`Land::ways_at`) alike; `Land::ways_steep` bounds how much steeper that makes the ground, for
+    a tile's distance. The cover is soil or stone on them.
+  - **The contract** `0.11.0` gives a tile the ways near its square in its `land`; a tile of
+    `0.10.0` is given the record without them and of `0.9.0` without lakes too, and the law judges
+    each by what it was given (`check::reads_ways`). **The law** holds a way crossing an edge to
+    its level within 15 cm across its middle, of its material; **the ground** carries them;
+    **far off** they are drawn as strips (`play/far.rs`); **`plateau make`** tells the agent of
+    the ways through its square (the cover map marks `=` a road and `-` a path), the guide of
+    `ways_at` and `ways_steep`. The landscape's file is at version 3.
+  - Seed 1, reach 64: 4 roads and 5 paths, 16.0 km of ways, the landscape made in 11.3 s. The
+    land tour stands on the first road 250 m from the garden
+    (`person-on-the-road-from-the-garden`) and 20 m before the end of the first path, looking at
+    its lake (`person-on-a-path-to-a-lake`). The three brook tiles, made on `0.10.0`, still open
+    in world mode, judged without ways. Tests: `roads_run_from_the_garden_to_the_coast_and_paths_
+    to_lakes_and_both_keep_off_the_water`, `a_way_crosses_tiles_at_its_height_and_of_its_stuff_
+    and_the_tiles_meet_it`, `a_tile_built_for_0_10_is_given_the_landscape_without_its_ways_and_
+    judged_without_them`.
 - **Measured** (the land tour, on mains): 113 frames a second in the garden looking north, 158 in
   the wilderness, 190 for the tiny there, 147 across a river, 180 on the coast, 194 on the peak;
   chunks 5 to 7 ms each (the area 4 to 6 of it), about a thousand made on arrival in 0.5 to 1 s.
@@ -2382,9 +2414,10 @@ Left of T:
 - **The contract's two mends from Y**: a far chunk asked as the viewer it is (the trunk Y lost),
   with the law that nothing a coarse ring draws floats; water told apart from the ground under it
   inside. Not begun: they change what every area answers, so wait for the next contract change
-  (`0.10.0` was taken by the lakes alone).
-- **Courses other than rivers**: roads, paths, ridges, walls, coasts as lines of the landscape;
-  wetness in the cover.
+  (`0.10.0` was taken by the lakes alone, `0.11.0` by the paths and roads; R2's is `0.12.0`).
+- **Lines other than rivers, paths and roads**: ridges, walls, coasts as lines of the landscape;
+  wetness in the cover; bridges where a road crosses a river (it fords now: on the ground at
+  the river, its channel cut through it); ways between tiles made by players, not only from the garden.
 - **Lakes, left**: the plain's lakes are wide and shallow, much of their hollows a sand flat.
 
 ### U. How it looks; a hand that grabs (two weeks; the hand after L)

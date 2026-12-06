@@ -1,12 +1,12 @@
 //! The landscape drawn far off (WORLD_PLAN.md, phase T): past what the rings of chunks draw (about
 //! 700 m about the viewer), the landscape's own heights (`plateau_engine::landscape`), as squares
-//! of a coarse mesh, coloured as tiles cover it, out to its edge, its lakes flat at their levels;
-//! and the sea, a plane to the horizon. A square wholly within the rings' reach is hidden; one partly within it is drawn a
+//! of a coarse mesh, coloured as tiles cover it, out to its edge, its lakes flat at their levels,
+//! its paths and roads strips a little above it; and the sea, a plane to the horizon. A square wholly within the rings' reach is hidden; one partly within it is drawn a
 //! little lower than the landscape (`DROP`), so the ground the chunks draw stands over it, and
 //! only past them is it seen.
 
 use bevy::prelude::*;
-use plateau_engine::landscape::{LAKE_EDGE, Landscape};
+use plateau_engine::landscape::{LAKE_EDGE, Landscape, WayKind};
 use plateau_engine::picture::colour;
 
 use crate::Player;
@@ -20,6 +20,12 @@ const DROP: f32 = 2.5;
 /// How far the sea is drawn out, every way, and how far below its level (under the chunks' water).
 const SEA_OUT: f32 = 60_000.0;
 const SEA_DROP: f32 = 0.3;
+/// How wide a road and a path are drawn far off (wider than they are, to be seen from afar), how
+/// far above the coarse ground, and how long each piece of them.
+const FAR_ROAD: f32 = 5.0;
+const FAR_PATH: f32 = 3.0;
+const WAY_LIFT: f32 = 0.6;
+const WAY_PIECE: f32 = 8.0;
 
 /// One square of the far landscape: its corner in the world.
 #[derive(Component)]
@@ -70,6 +76,38 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
                     let k = (b * across + a) as u32;
                     let (right, down) = (k + 1, k + across as u32);
                     indices.extend([k, down, right, right, down, down + 1]);
+                }
+            }
+            // Its ways: each stretch whose middle is in the square, in pieces, a strip across it.
+            for w in &land.ways {
+                let (half, kind) = (0.5 * if w.kind == WayKind::Road { FAR_ROAD } else { FAR_PATH }, w.kind);
+                let [r, g, b] = colour(kind.material());
+                for st in w.points.windows(2) {
+                    let (a, e) = (st[0], st[1]);
+                    let mid = [(a[0] + e[0]) * 0.5, (a[1] + e[1]) * 0.5];
+                    if mid[0] < corner[0] || mid[0] >= corner[0] + SQUARE || mid[1] < corner[1] || mid[1] >= corner[1] + SQUARE {
+                        continue;
+                    }
+                    let (dx, dz) = (e[0] - a[0], e[1] - a[1]);
+                    let len = (dx * dx + dz * dz).sqrt();
+                    if len < 1e-3 {
+                        continue;
+                    }
+                    let (nx, nz) = (-dz / len * half, dx / len * half);
+                    let pieces = (len / WAY_PIECE).ceil().max(1.0) as usize;
+                    for k in 0..pieces {
+                        let base = positions.len() as u32;
+                        for t in [k as f32 / pieces as f32, (k + 1) as f32 / pieces as f32] {
+                            let (x, z) = (a[0] + dx * t, a[1] + dz * t);
+                            let y = a[2] + (e[2] - a[2]) * t - DROP + WAY_LIFT;
+                            for side in [-1.0, 1.0] {
+                                positions.push([x + nx * side - corner[0], y, z + nz * side - corner[1]]);
+                                normals.push([0.0, 1.0, 0.0]);
+                                colours.push([r, g, b, 1.0]);
+                            }
+                        }
+                        indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+                    }
                 }
             }
             let mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::RENDER_WORLD)

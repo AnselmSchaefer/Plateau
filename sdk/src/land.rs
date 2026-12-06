@@ -1,5 +1,6 @@
-//! The landscape an area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0, WORLD_PLAN.md
-//! phase T): relief at large scale, the courses of rivers and its lakes, made once for the whole
+//! The landscape an area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0, its ways from
+//! 0.11.0, WORLD_PLAN.md phase T): relief at large scale, the courses of rivers, its lakes, and
+//! its paths and roads, made once for the whole
 //! world and given to each tile as data
 //! (`land()`), so that tiles side by side meet because both are built on the same landscape, not
 //! because either was told the other's borders.
@@ -16,11 +17,14 @@
 //! - **Lakes**: each standing at one level in a hollow, held by ground all round its region:
 //!   `Land::lake_at` says which lake a place is in and how much, `Land::lakes_at` how far its water
 //!   is (water where the ground is below the level, in the region).
+//! - **Ways**: paths and roads, each a line with its surface's height along it: `Land::ways_at`
+//!   brings the ground to each way's height across its width and back to the tile's own over its
+//!   shoulder, and says which way's surface a place is on (`Land::cover` coats it so).
 //!
 //! The same arithmetic is the engine's (`plateau_engine::landscape`), so the engine draws the
 //! landscape far off as the tiles do near.
 
-use crate::{Material, Point, abs, clamp, max, min, mix, point, smooth_union};
+use crate::{Material, Point, WayKind, abs, clamp, max, min, mix, point, smooth_union};
 
 /// How far a river's banks run out for each metre they rise.
 pub const BANK_SLOPE: f32 = 2.0;
@@ -56,6 +60,92 @@ const ROCK_SLOPE: f32 = 0.9;
 const MOSS_ABOVE: f32 = 260.0;
 const STONE_ABOVE: f32 = 380.0;
 
+/// How far out from a path's and a road's edges the ground about it is brought back to its own
+/// (`plateau_engine::landscape`'s, the same).
+pub const PATH_SHOULDER: f32 = 2.0;
+pub const ROAD_SHOULDER: f32 = 3.0;
+/// How much more than its shoulder's own slope a smoothstep over it can make the ground rise.
+const SHOULDER_SLOPE: f32 = 1.5;
+
+/// A path or a road of the landscape near the area: its points in the area's metres, `(x, y, z)`
+/// where `y` is its surface's height there.
+#[derive(Clone, Debug)]
+pub struct Way {
+    pub kind: WayKind,
+    pub width: f32,
+    pub points: Vec<Point>,
+    /// The box it changes the ground in: its points, out by its width and shoulder.
+    lo: (f32, f32),
+    hi: (f32, f32),
+}
+
+impl Way {
+    /// A way of `kind`, `width` wide, along `points`.
+    pub fn new(kind: WayKind, width: f32, points: Vec<Point>) -> Way {
+        let mut way = Way { kind, width, points, lo: (0.0, 0.0), hi: (0.0, 0.0) };
+        let reach = way.reach();
+        let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+        for p in &way.points {
+            lo = (min(lo.0, p.x - reach), min(lo.1, p.z - reach));
+            hi = (max(hi.0, p.x + reach), max(hi.1, p.z + reach));
+        }
+        way.lo = lo;
+        way.hi = hi;
+        way
+    }
+
+    /// How far out from its edges the ground about it is brought back to its own.
+    pub fn shoulder(&self) -> f32 {
+        match self.kind {
+            WayKind::Path => PATH_SHOULDER,
+            WayKind::Road => ROAD_SHOULDER,
+        }
+    }
+
+    /// How far from its middle it changes the ground: half its width and its shoulder.
+    pub fn reach(&self) -> f32 {
+        self.width * 0.5 + self.shoulder()
+    }
+
+    /// What its surface is: worn earth on a path, stone on a road.
+    pub fn material(&self) -> Material {
+        match self.kind {
+            WayKind::Path => Material::Soil,
+            WayKind::Road => Material::Stone,
+        }
+    }
+
+    /// How far `(x, z)` is from its middle, and its surface's height at the nearest place of it
+    /// (read along the stretch). The engine's arithmetic (`plateau_engine::landscape::way_nearest`).
+    pub fn nearest(&self, x: f32, z: f32) -> (f32, f32) {
+        let mut best = (f32::MAX, 0.0);
+        for w in self.points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let (abx, abz) = (b.x - a.x, b.z - a.z);
+            let (apx, apz) = (x - a.x, z - a.z);
+            let len2 = abx * abx + abz * abz;
+            let t = if len2 > 1e-8 { ((apx * abx + apz * abz) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let (ex, ez) = (apx - abx * t, apz - abz * t);
+            let across = (ex * ex + ez * ez).sqrt();
+            if across < best.0 {
+                best = (across, a.y + (b.y - a.y) * t);
+            }
+        }
+        best
+    }
+}
+
+/// What the ways are at a place (`Land::ways_at`).
+#[derive(Clone, Copy, Debug)]
+pub struct WaysAt {
+    /// The ground's height there with the ways on it.
+    pub height: f32,
+    /// Which way's surface it is on (a road's over a path's), if any.
+    pub on: Option<WayKind>,
+    /// How much of the height is the ways' (one across a way, less over its shoulder, none away).
+    pub weight: f32,
+}
+
 /// The landscape where an area lies, read from what the engine gives it.
 #[derive(Clone, Debug)]
 pub struct Land {
@@ -74,10 +164,14 @@ pub struct Land {
     pub lakes: Vec<f32>,
     /// Which lake's region each control point is in: its index and one, or nought.
     lake_of: Vec<u32>,
+    /// The paths and roads near the area's square.
+    pub ways: Vec<Way>,
     steepest: f32,
+    ways_steep: f32,
 }
 
-/// The landscape the area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0), or `None` for an
+/// The landscape the area lies in (`plateau:region@0.9.0`, its lakes from 0.10.0, its ways from
+/// 0.11.0), or `None` for an
 /// area by itself, or an element. Ask once, in `new`.
 pub fn land() -> Option<Land> {
     #[cfg(target_arch = "wasm32")]
@@ -125,8 +219,15 @@ impl Land {
                 }
             }
         }
-        let mut land = Land { west: raw.west, north: raw.north, spacing, across, heights, sea: raw.sea, rivers, lakes, lake_of, steepest: 0.0 };
+        let ways = raw
+            .ways
+            .iter()
+            .filter(|w| w.points.len() >= 2 && w.width.is_finite() && w.width > 0.0 && w.points.iter().all(|q| q.x.is_finite() && q.y.is_finite() && q.z.is_finite()))
+            .map(|w| Way::new(w.kind, w.width, w.points.iter().map(|q| point(q.x, q.y, q.z)).collect()))
+            .collect();
+        let mut land = Land { west: raw.west, north: raw.north, spacing, across, heights, sea: raw.sea, rivers, lakes, lake_of, ways, steepest: 0.0, ways_steep: 0.0 };
         land.steepest = land.find_steepest();
+        land.ways_steep = land.find_ways_steep();
         land
     }
 
@@ -195,6 +296,81 @@ impl Land {
         self.steepest
     }
 
+    /// How much more steeply the ways can make a tile's ground rise than it would without them,
+    /// at most: over a shoulder the ground goes from its own height to a way's (a smoothstep, so at
+    /// most `SHOULDER_SLOPE` times the difference over the shoulder), and along a way as the way
+    /// does. For a tile whose own ground stands within `swell` of the landscape's: divide a
+    /// distance from its height by `sqrt(1 + (steepest + its own + ways_steep)²)` to keep it never
+    /// too long. Nought where no way is near.
+    pub fn ways_steep(&self) -> f32 {
+        self.ways_steep
+    }
+
+    fn find_ways_steep(&self) -> f32 {
+        // The most a tile's own swell and roughness stand off the landscape's height (the ground's:
+        // at most 0.575 m), and a little more for what the line between two points misses.
+        const SWELL: f32 = 0.8;
+        let mut sum = 0.0;
+        for w in &self.ways {
+            let reach = w.reach();
+            let (mut off, mut along): (f32, f32) = (0.0, 0.0);
+            // Only where it can reach the area's square (a point past the window's grid would be read
+            // at its edge): its stretches with an end within its reach and a stretch's length.
+            let near = |p: &Point| p.x > -reach - 20.0 && p.x < crate::WIDTH + reach + 20.0 && p.z > -reach - 20.0 && p.z < crate::WIDTH + reach + 20.0;
+            for (k, p) in w.points.iter().enumerate() {
+                if !near(p) && !w.points.get(k + 1).is_some_and(near) {
+                    continue;
+                }
+                // Across its reach about each point, and halfway to the next.
+                let mut at = vec![*p];
+                if let Some(q) = w.points.get(k + 1) {
+                    at.push((*p + *q) * 0.5);
+                    let run = ((q.x - p.x) * (q.x - p.x) + (q.z - p.z) * (q.z - p.z)).sqrt();
+                    if run > 1e-3 {
+                        along = max(along, abs(q.y - p.y) / run);
+                    }
+                }
+                for c in at {
+                    for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7071, 0.7071), (0.7071, -0.7071), (-0.7071, 0.7071), (-0.7071, -0.7071)] {
+                        off = max(off, abs(c.y - self.height(c.x + dx * reach, c.z + dz * reach)));
+                    }
+                }
+            }
+            sum += along + SHOULDER_SLOPE * (off + SWELL) / w.shoulder();
+        }
+        sum
+    }
+
+    /// The ground at `(x, z)` with the ways on it, `ground` its height there without them (the
+    /// tile's own: the landscape's with its swell): brought to each way's height in turn, wholly
+    /// across its width and less and less over its shoulder (a smoothstep), and which way's surface
+    /// it is on. The engine's arithmetic (`plateau_engine::landscape::ways_surface`), so a tile and
+    /// the law, and the tile beside it, agree on it.
+    pub fn ways_at(&self, x: f32, z: f32, ground: f32) -> WaysAt {
+        let mut h = ground;
+        let mut on: Option<WayKind> = None;
+        let mut most: f32 = 0.0;
+        for w in &self.ways {
+            if x < w.lo.0 || x > w.hi.0 || z < w.lo.1 || z > w.hi.1 {
+                continue;
+            }
+            let half = w.width * 0.5;
+            let reach = w.reach();
+            let (across, y) = w.nearest(x, z);
+            if across >= reach {
+                continue;
+            }
+            let t = ((across - half) / (reach - half)).clamp(0.0, 1.0);
+            let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+            h += (y - h) * weight;
+            most = max(most, weight);
+            if across <= half && on.is_none_or(|o| w.kind == WayKind::Road && o == WayKind::Path) {
+                on = Some(w.kind);
+            }
+        }
+        WaysAt { height: h, on, weight: most }
+    }
+
     fn find_steepest(&self) -> f32 {
         let (mut sx, mut sz): (f32, f32) = (0.0, 0.0);
         for j in 0..self.across {
@@ -211,9 +387,16 @@ impl Land {
         (sx * sx + sz * sz).sqrt()
     }
 
-    /// What the ground is coated with at `(x, z)`, from the landscape alone: sand on the sea's
-    /// shore and a lake's, bare stone where it is steep, and high up moss, then stone; else grass.
+    /// What the ground is coated with at `(x, z)`, from the landscape alone: on a way, its surface
+    /// (worn earth on a path, stone on a road); sand on the sea's shore and a lake's, bare stone
+    /// where it is steep, and high up moss, then stone; else grass.
     pub fn cover(&self, x: f32, z: f32) -> Material {
+        if let Some(kind) = self.ways_at(x, z, 0.0).on {
+            return match kind {
+                WayKind::Path => Material::Soil,
+                WayKind::Road => Material::Stone,
+            };
+        }
         let height = self.height(x, z);
         let above = height - self.sea;
         let slope = self.slope(x, z);

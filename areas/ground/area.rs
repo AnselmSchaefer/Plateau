@@ -12,7 +12,9 @@
 //! large shape the landscape's, with the smaller swell and the roughness on it; its coat as the
 //! landscape covers it (sand by the sea and its lakes, stone where steep or high, moss below that,
 //! grass); the landscape's rivers carved through it, water in them; the sea where it lies lower
-//! than the sea, and the landscape's lakes where it lies lower than them.
+//! than the sea, and the landscape's lakes where it lies lower than them; and its paths and roads
+//! on it, the ground brought to each across its width and back to its own over its shoulder,
+//! worn earth on a path, stone on a road.
 //! Wilderness is made of it: every tile of a world no one has made.
 
 use plateau_sdk::*;
@@ -34,8 +36,12 @@ impl Area for Ground {
         let land = land();
         // The swell's and roughness's slopes add up to about one where they line up, as the
         // garden's lawn's do: the distance made shorter to stay never too long.
+        // On a landscape with ways, they can make it steeper still over their shoulders.
         let keep = match &land {
-            Some(l) => 1.0 / (1.0 + (l.steepest() + 1.0) * (l.steepest() + 1.0)).sqrt(),
+            Some(l) => {
+                let s = l.steepest() + 1.0 + l.ways_steep();
+                1.0 / (1.0 + s * s).sqrt()
+            }
             None => 0.7,
         };
         Ground { seed: (seed ^ (seed >> 32)) as u32, west: WIDTH * gx as f32, north: WIDTH * gz as f32, land, keep }
@@ -48,6 +54,11 @@ impl Area for Ground {
     fn sample(&self, p: Point, view: &View) -> Answer {
         let (x, z) = (p.x + self.west, p.z + self.north);
         let surface = self.height(p.x, p.z) + detail(point(x, 0.0, z), view, 1.5, 0.04, self.seed ^ 0x9e37);
+        // The paths and roads: the ground brought to them, roughness and all.
+        let surface = match &self.land {
+            Some(land) => land.ways_at(p.x, p.z, surface).height,
+            None => surface,
+        };
         let depth = surface - p.y;
         let Some(land) = &self.land else {
             let material = strata(depth, &[(Material::Grass, 0.08), (Material::Soil, 0.7), (Material::Stone, 0.0)]);
