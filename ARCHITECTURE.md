@@ -34,7 +34,9 @@ plan is `WORLD_PLAN.md`.
 - **The landscape** (phase T) is the world's large shape above its tiles: plains, hills and
   mountains worn by erosion, rivers down to a sea, lakes in its hollows (each at one level, held
   by ground all round its region, a dam raised where it spills), paths and roads from the garden
-  (routed by least cost, the ground brought to them), made once from a seed
+  (routed by least cost, the ground brought to them; a road over a river on a stone bridge, its
+  deck the SDF layer's like the road it carries, the river's banks left their own under it), made
+  once from a seed
   (`landscape::Landscape::make`, `plateau landscape`) and saved as hashed data beside the save
   (`landscape <path> sha256 <hex> seed <n> reach <r> wild <module>`, made again from its seed if
   the file is missing). A tile is given its part of it, the control points about its square and
@@ -45,7 +47,8 @@ plan is `WORLD_PLAN.md`.
   (`atlas::Wild`, at most `WILD_KEPT` kept), not blended with wilderness beside it; past the chunks,
   `play/far.rs` draws the landscape's own heights kilometres out, and the sea. A tile that reads
   the landscape is held to it at every edge (`laws::meets_the_landscape`): ground, rivers, sea,
-  lakes, paths and roads, cover, no other water; in world mode a world with one that does not is not opened.
+  lakes, paths and roads, bridges (the deck, and the river's water under it), cover, no other
+  water; in world mode a world with one that does not is not opened.
 - **The scene layer** owns what is thin, repeated, built, or moved: grass, reeds, trees, bridges,
   boats, lanterns. Meshes from `MeshBuilder`, instanced; solid ones collide through
   `scene::Combined`. A scene element carved into is **promoted**: its solid meshes become an exact

@@ -1488,12 +1488,15 @@ struct Landed {
     sea: bool,
     lake: Option<f32>,
     way: Option<(crate::landscape::WayKind, f32)>,
+    /// On a bridge's deck (between its parapets), its top.
+    deck: Option<f32>,
 }
 
 fn landed(land: &crate::landscape::Landscape, x: f32, z: f32, ways: bool) -> Landed {
     let bare = land.height(x, z);
     let height = if ways { land.ground(x, z) } else { bare };
     let way = if ways { land.way_middle(x, z) } else { None };
+    let deck = if ways { land.deck(x, z) } else { None };
     let mut course: Option<(f32, f32, f32, f32)> = None;
     for c in &land.courses {
         for w in c.points.windows(2) {
@@ -1514,7 +1517,7 @@ fn landed(land: &crate::landscape::Landscape, x: f32, z: f32, ways: bool) -> Lan
     // Within a lake's region, where its water may be: a tile's swell may dip under its level by
     // the shore, as its neighbour's does there.
     let lake = land.lake_at(x, z).filter(|&(_, _, within)| within > crate::landscape::LAKE_EDGE).map(|l| l.1);
-    Landed { height, course, sea: bare < land.sea, lake, way }
+    Landed { height, course, sea: bare < land.sea, lake, way, deck }
 }
 
 /// **Meets the landscape** (WORLD_PLAN.md, phase T): every edge of the tile at `at`, made on
@@ -1526,8 +1529,9 @@ fn landed(land: &crate::landscape::Landscape, x: f32, z: f32, ways: bool) -> Lan
 /// (a brook or pond must end inside the tile, or follow a course of the landscape); and the
 /// ground's coat the landscape's cover. With `ways` (a tile told of them, `plateau:region@0.11.0`
 /// on), the ground the landscape's with its paths and roads, and across the middle of each that
-/// crosses the edge, the way's surface at its height (`JOIN_WAY_TOL`) and of its material. The
-/// first of `joins_broken`.
+/// crosses the edge, the way's surface at its height (`JOIN_WAY_TOL`) and of its material; on a
+/// bridge's deck, the deck at the road's height, of stone, and across the river's middle its water
+/// under it with open air between. The first of `joins_broken`.
 pub fn meets_the_landscape(area: &mut dyn Region, land: &crate::landscape::Landscape, at: [i32; 2], ways: bool) -> Result<Verdict> {
     Ok(match joins_broken(area, land, at, ways)?.into_iter().next() {
         Some(b) => Err(b.why),
@@ -1578,6 +1582,48 @@ pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, a
             let here = vec![[w[0], s.surface_y, w[1]]];
             let in_course = l.course.filter(|c| c.0 < c.1 + BORDER_EDGE_TOL);
             let in_cut = l.course.is_some_and(|c| c.0 < c.3);
+            // On a bridge: its deck at the road's surface, of stone, and across the river's middle
+            // its water under it (no lower than `JOIN_WATER_TOL` under its level).
+            if let Some(top) = l.deck {
+                if (s.solid_y - top).abs() > JOIN_WAY_TOL || s.material != Material::Stone {
+                    broken.push(BrokenJoin {
+                        why: format!(
+                            "{place}: the landscape's road crosses a river here on a bridge, its deck's top at y = {top:.2} m, but this tile has {} at y = {:.2} m. Lay each bridge `land()` gives (`Land::bridges_at`, stone) over the river, the road's ground left its own under it (`Land::ways_at`).",
+                            s.material.name(),
+                            s.solid_y
+                        ),
+                        places: here,
+                    });
+                    continue;
+                }
+                if let Some((across, hw, level, _)) = in_course
+                    && across < hw * 0.5
+                {
+                    // Its water, and open air between it and the deck.
+                    let (p, n) = (side.edge_point(s.s), side.inward_normal());
+                    let (x, z) = (p[0] + n[0] * 0.05, p[1] + n[1] * 0.05);
+                    let under = level + 0.5 * (top - crate::landscape::DECK_DEPTH - level);
+                    let probes = [[x, level - (JOIN_WATER_TOL - 0.05), z], [x, under, z]];
+                    let a = answers(area, &probes, SIZES[1].1)?;
+                    let found = |a: &Answer| if a.distance > 0.0 { "air" } else { a.material.name() };
+                    let why = if a[0].distance > 0.0 || a[0].material != Material::Water {
+                        Some((probes[0][1], format!("{} at y = {:.2} m", found(&a[0]), probes[0][1])))
+                    } else if a[1].distance <= 0.0 {
+                        Some((under, format!("{} at y = {under:.2} m, where it should be open over the water", found(&a[1]))))
+                    } else {
+                        None
+                    };
+                    if let Some((y, what)) = why {
+                        broken.push(BrokenJoin {
+                            why: format!(
+                                "{place}: the landscape's river runs under a bridge here, its water at y = {level:.2} m, but under this tile's deck there is {what}. Carry each course `land()` gives where it puts it, under its bridges too (`Channel`), and leave your ground its own under them (`Land::ways_at`)."
+                            ),
+                            places: vec![[w[0], y, w[1]]],
+                        });
+                    }
+                }
+                continue;
+            }
             let why = match (s.water, in_course) {
                 (Some(water), Some((_, _, level, _))) if (water - level).abs() > JOIN_WATER_TOL => Some(format!(
                     "{place}: the landscape's river crosses here with its water at y = {level:.2} m, but this tile's water is at y = {water:.2} m ({} off, at most {} allowed). Carry the course `land()` gives where it puts it, at its level (`Channel`).",

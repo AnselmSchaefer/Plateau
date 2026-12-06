@@ -14,7 +14,8 @@
 //! grass); the landscape's rivers carved through it, water in them; the sea where it lies lower
 //! than the sea, and the landscape's lakes where it lies lower than them; and its paths and roads
 //! on it, the ground brought to each across its width and back to its own over its shoulder,
-//! worn earth on a path, stone on a road.
+//! worn earth on a path, stone on a road; and where a road crosses a river, a stone bridge over it,
+//! the river's banks running under it.
 //! Wilderness is made of it: every tile of a world no one has made.
 
 use plateau_sdk::*;
@@ -81,7 +82,8 @@ impl Area for Ground {
         // lower than it in its region.
         let sea = max(p.y - land.sea, -ground.distance);
         let lake = land.lakes_at(p, ground.distance);
-        ground.or(Answer::new(min(sea, lake), Material::Water))
+        // Where a road crosses a river: its bridge, over the water.
+        ground.or(Answer::new(min(sea, lake), Material::Water)).or(Answer::new(land.bridges_at(p), Material::Stone))
     }
 
     /// To the tiny, tufts of blades a forest about them; to the tiny and a person, daisies.

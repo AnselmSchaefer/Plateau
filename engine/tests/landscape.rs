@@ -566,8 +566,10 @@ fn roads_run_from_the_garden_to_the_coast_and_paths_to_lakes_and_both_keep_off_t
                 assert!(!in_lake, "a {:?} in a lake at ({x}, {z})", w.kind);
                 // Its surface on the ground: a road cut and built up within a metre or so (a
                 // little more where it is held to its steepest), a path on it.
+                // On a bridge and the ramps up to it, a road stands higher.
+                let bridged = land.bridges.iter().any(|b| (x - b.centre[0]).hypot(z - b.centre[1]) < b.span() + 16.0);
                 let most = if w.kind == WayKind::Road { 1.5 } else { 0.6 };
-                assert!((y - h).abs() < most, "a {:?} at ({x}, {z}) stands {} m off the ground", w.kind, y - h);
+                assert!(bridged || (y - h).abs() < most, "a {:?} at ({x}, {z}) stands {} m off the ground", w.kind, y - h);
             }
         }
         // Its climb over every 20 m along it: a road gentle (held to 0.25), a path no steeper than a
@@ -620,6 +622,120 @@ fn a_way_crosses_tiles_at_its_height_and_of_its_stuff_and_the_tiles_meet_it() {
             }
             assert!((seen[0].0 - seen[1].0).abs() < 0.02, "the {kind:?} steps at {p:?}: {} against {}", seen[0].0, seen[1].0);
         }
+    }
+}
+
+/// A small landscape whose road crosses its river on a tile's edge (seed 24's, two kilometres
+/// across: at (-616, 128.3), 0.3 m south of z = 128), the deck and the water under it on the edge.
+fn bridged() -> Landscape {
+    Landscape::make(Spec { seed: 24, reach: 16 })
+}
+
+#[test]
+fn a_road_crosses_a_river_on_a_bridge_the_river_running_under_it_and_the_tiles_meet_it() {
+    use plateau_engine::landscape::{DECK_DEPTH, DECK_LEAST, PARAPET_HIGH, flat_dist, meet, way_nearest};
+    let ground = ground();
+    let tile_of = |x: f32, z: f32| [(x / 64.0).floor() as i32, (z / 64.0).floor() as i32];
+    let mut at_edge = 0;
+    for land in [wide(), bridged()] {
+        // Every road crosses every river it meets high over its water: none fords.
+        let mut crossings = 0;
+        for w in land.ways.iter().filter(|w| w.kind == WayKind::Road) {
+            for s in w.points.windows(2) {
+                for c in &land.courses {
+                    for r in c.points.windows(2) {
+                        if let Some((t, u, _)) = meet(s[0], s[1], r[0], r[1]) {
+                            let (level, water) = (s[0][2] + (s[1][2] - s[0][2]) * t, r[0][2] + (r[1][2] - r[0][2]) * u);
+                            assert!(level - water >= 2.0 * DECK_LEAST - 0.01, "a road fords a river at {:?}, {} m over its water", s[0], level - water);
+                            crossings += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(crossings > 0 && crossings == land.bridges.len(), "{crossings} crossings, {} bridges", land.bridges.len());
+        for b in &land.bridges {
+            let w = &land.ways[b.way];
+            let local = |x: f32, z: f32| {
+                let t = tile_of(x, z);
+                (t, x - t[0] as f32 * 64.0, z - t[1] as f32 * 64.0)
+            };
+            let (t, x, z) = local(b.centre[0], b.centre[1]);
+            let mut region = tile(&ground, &land, t);
+            // Its deck at the road's surface, of stone; open air under it; the river's water under that.
+            let (top, m) = surface(&mut region, x, z, b.level + 3.0, b.level - 3.0);
+            assert_eq!(m, Material::Stone, "the bridge at {:?}", b.centre);
+            assert!((top - b.level).abs() < 0.05, "the bridge at {:?}: its deck at {top}, the road at {}", b.centre, b.level);
+            let under = answer(&mut region, [x, b.water + 0.5 * (b.level - DECK_DEPTH - b.water), z], PERSON);
+            assert!(under.distance > 0.2, "the bridge at {:?}: no room under it ({under:?})", b.centre);
+            let water = answer(&mut region, [x, b.water - 0.1, z], PERSON);
+            assert!(water.distance < 0.0 && water.material == Material::Water, "the bridge at {:?}: no water under it ({water:?})", b.centre);
+            // A low wall along each side of it.
+            let (_, near) = way_nearest(&w.points, b.centre[0], b.centre[1]);
+            let k = w.points.windows(2).position(|s| flat_dist([s[0][0], s[0][1]], [near[0], near[1]]) + flat_dist([s[1][0], s[1][1]], [near[0], near[1]]) <= flat_dist([s[0][0], s[0][1]], [s[1][0], s[1][1]]) + 0.01).unwrap();
+            let (a, c) = (w.points[k], w.points[k + 1]);
+            let len = flat_dist([a[0], a[1]], [c[0], c[1]]);
+            let (dx, dz) = ((c[0] - a[0]) / len, (c[1] - a[1]) / len);
+            for side in [-1.0f32, 1.0] {
+                let off = side * (w.width * 0.5 - 0.15);
+                let (wall, m) = surface(&mut region, x - dz * off, z + dx * off, b.level + 3.0, b.level - 3.0);
+                assert!(m == Material::Stone && (wall - (b.level + PARAPET_HIGH)).abs() < 0.08, "the bridge at {:?}: its wall at {wall} ({m:?})", b.centre);
+            }
+            // Along the road from before it to past it (by its own line, a quarter metre at a
+            // time), its surface where the road's is, without a step.
+            let mut stations: Vec<[f32; 3]> = Vec::new();
+            let mut walked = 0.0;
+            let mut centre_at = 0.0;
+            for (j, s) in w.points.windows(2).enumerate() {
+                let len = flat_dist([s[0][0], s[0][1]], [s[1][0], s[1][1]]);
+                if j == k {
+                    centre_at = walked + flat_dist([s[0][0], s[0][1]], [near[0], near[1]]);
+                }
+                let n = (len / 0.25).ceil() as usize;
+                for i in 0..n {
+                    let t = i as f32 / n as f32;
+                    stations.push([s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t, walked + len * t]);
+                }
+                walked += len;
+            }
+            let mut last: Option<(f32, f32)> = None;
+            let mut regions: Vec<([i32; 2], plateau_engine::Wasm)> = vec![(t, region)];
+            for st in stations.iter().filter(|st| (st[2] - centre_at).abs() <= b.span() + 12.0) {
+                let (_, on) = way_nearest(&w.points, st[0], st[1]);
+                let along = st[2] - centre_at;
+                let (t, x, z) = local(st[0], st[1]);
+                if !regions.iter().any(|r| r.0 == t) {
+                    regions.push((t, tile(&ground, &land, t)));
+                }
+                let region = &mut regions.iter_mut().find(|r| r.0 == t).unwrap().1;
+                let (sy, m) = surface(region, x, z, on[2] + 3.0, on[2] - 3.0);
+                assert_eq!(m, Material::Stone, "the road over the bridge at {:?}, {along} m along", b.centre);
+                assert!((sy - on[2]).abs() < 0.06, "the road over the bridge at {:?}, {along} m along: at {sy}, its height {}", b.centre, on[2]);
+                if let Some((l, a)) = last {
+                    assert!((sy - l).abs() < 0.25 * (along - a) + 0.05, "the road over the bridge at {:?} steps {} m, {along} m along", b.centre, sy - l);
+                }
+                last = Some((sy, along));
+            }
+            // Every tile it reaches meets the landscape, the deck at its edge too.
+            let reach = b.span() + w.width;
+            let touched: std::collections::BTreeSet<[i32; 2]> = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0), (0.0, 0.0)].iter().map(|(sx, sz)| tile_of(b.centre[0] + sx * reach, b.centre[1] + sz * reach)).collect();
+            at_edge += (touched.len() > 1) as usize;
+            for t in touched {
+                let mut region = tile(&ground, &land, t);
+                assert_eq!(laws::meets_the_landscape(&mut region, &land, t, true).unwrap(), Ok(()), "the tile {t:?} by the bridge at {:?}", b.centre);
+            }
+        }
+    }
+    assert!(at_edge > 0, "no bridge reaches a tile's edge");
+    // The ground as it was before bridges (the river cut through the road where it forded) is
+    // refused where the bridge lies on the edge, from either side.
+    let land = bridged();
+    let b = land.bridges.iter().find(|b| (b.centre[1] - 128.0).abs() < 1.0).expect("seed 24's bridge on z = 128");
+    let fords = Compiled::new(&std::fs::read(repo_root().join("engine/tests/modules/ground-0.11.0-fords.wasm")).unwrap(), Limits::default()).unwrap();
+    for t in [tile_of(b.centre[0], 127.0), tile_of(b.centre[0], 129.0)] {
+        let mut region = tile(&fords, &land, t);
+        let broken = laws::joins_broken(&mut region, &land, t, true).unwrap();
+        assert!(broken.iter().any(|j| j.why.contains("on a bridge")), "the ground before bridges at {t:?}: {:?}", broken.first().map(|j| &j.why));
     }
 }
 
