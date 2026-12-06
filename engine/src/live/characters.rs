@@ -195,7 +195,7 @@ impl World {
                 notes.push("stood up from seat".into());
             }
         }
-        if let Some(held) = self.held {
+        if let Some(held) = self.held_by(actor.id) {
             let can_hold = self.carry_physics(held.id).is_some_and(|phys| {
                 let is_sdf = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
                 check_carry_with_strength(&phys, is_sdf, height, strength, self.carried_pack_kg(actor.id)).is_allowed()
@@ -205,7 +205,7 @@ impl World {
                 let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
                 let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(drop_pos, held.from.rot, scale));
                 let what = self.element_name(held.id);
-                self.release_held(tf, true, Some(&mut *actor.body));
+                self.release_held(actor.id, tf, true, Some(&mut *actor.body));
                 self.shaken(held.id);
                 self.unrelate_moved(held.id);
                 if self.physics_of(held.id).is_some_and(|p| p.rooted) && !self.graph.contains(&Relation::uprooted(held.id)) {
@@ -217,13 +217,13 @@ impl World {
                 notes.push(format!("dropped {what} (too heavy for {name})"));
             }
         }
-        if let Some(boat_id) = self.piloting
+        if let Some(boat_id) = self.piloting.get(actor.id).copied()
             && let (Some(pl), Some(phys)) = (self.find(boat_id).cloned(), self.runtime.physics_of(boat_id))
         {
             let rider_kg = mass + self.carried_pack_kg(actor.id);
             if let Ok(BuoyancyState::Sinking { .. }) = compute_buoyancy(&phys, pl.transform(), &mut self.region, rider_kg) {
                 let what = self.element_name(boat_id);
-                self.piloting = None;
+                self.piloting.remove(actor.id);
                 notes.push(format!("dismounted {what} (too heavy)"));
             }
         }

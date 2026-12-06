@@ -36,7 +36,7 @@ impl World {
             return Outcome::Denied("Workshop tool (all) is only available in workshop mode — switch to Saw or Pickaxe".into());
         }
         let Some(original) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to chop (K)".into()) };
-        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         let name = self.element_name(id);
@@ -109,11 +109,14 @@ impl World {
 
     /// Picks the element `id` up, if the player's size can carry it.
     pub(super) fn grab(&mut self, actor: &mut Actor<'_>, id: u32) -> Outcome {
-        if self.held.is_some() {
+        if self.held.contains_key(actor.id) {
             return Outcome::Denied("already carrying something".into());
         }
+        if self.is_held(id) {
+            return Outcome::Denied(format!("{} is being carried by someone else", self.element_name(id)));
+        }
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to grab (G)".into()) };
-        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         let Some(phys) = self.carry_physics(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
@@ -122,7 +125,7 @@ impl World {
         match check_carry_with_strength(&phys, self.is_sdf_element(&pl), actor.body.size, max_mass_kg, extra_kg) {
             CarryDecision::Blocked(reason) => Outcome::Denied(reason),
             CarryDecision::Allowed { .. } => {
-                self.take_held(id);
+                self.take_held(actor.id, id);
                 let name = self.element_name(id);
                 Outcome::Done(self.said(format!("carrying {name} ({}) — H flat, R/T turn, Wheel tilt, LMB/G place", format_mass(phys.world_mass_kg))))
             }
@@ -133,17 +136,26 @@ impl World {
     /// it now touches; what rested on it or was fixed to it is so no longer, nor does it fill or
     /// hang from what it did.
     pub(super) fn drop_held(&mut self, actor: &mut Actor<'_>, pos: [f32; 3], rot: [f32; 4]) -> Outcome {
-        let Some(held) = self.held else { return Outcome::Denied("carrying nothing".into()) };
+        let Some(held) = self.held_by(actor.id) else { return Outcome::Denied("carrying nothing".into()) };
         if !pos.iter().chain(&rot).all(|c| c.is_finite()) {
             return Outcome::Denied("cannot set it down there".into());
         }
-        if let Err(denial) = self.rules.check(actor.id, &Rule::PlaceElement { at: pos, player_size: actor.body.size }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::PlaceElement { at: pos, player_size: actor.body.size }) {
             return Outcome::Denied(denial.reason);
         }
         let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
         // Set down out of whatever the ghost was in, on it.
         let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(pos, rot, scale));
-        self.release_held(tf, true, Some(&mut *actor.body));
+        // In the wilderness, out of every route (R1).
+        if let Some(mut pl) = self.find(held.id).cloned()
+            && self.in_wilderness(tf.pos)
+        {
+            pl.set_transform(tf);
+            if let Some(why) = self.blocks_route(&pl) {
+                return Outcome::Denied(why);
+            }
+        }
+        self.release_held(actor.id, tf, true, Some(&mut *actor.body));
         self.shaken(held.id);
         self.unrelate_moved(held.id);
         // Carried away, its roots hold in nothing: a half stump sawn down its length, set down
@@ -160,27 +172,30 @@ impl World {
         Outcome::Done(self.said(format!("placed {name} down")))
     }
 
-    /// Puts the carried element back where it was picked up.
-    pub(super) fn return_held(&mut self) -> Outcome {
-        let Some(held) = self.held else { return Outcome::Unchanged(String::new()) };
-        self.release_held(held.from, false, None);
+    /// Puts what `player` carries back where it was picked up.
+    pub(super) fn return_held(&mut self, player: &str) -> Outcome {
+        let Some(held) = self.held_by(player) else { return Outcome::Unchanged(String::new()) };
+        self.release_held(player, held.from, false, None);
         let name = self.element_name(held.id);
         Outcome::Done(self.said(format!("returned {name}")))
     }
 
-    /// Takes the helm of the floating element `id` (`Some`), or lets it go (`None`).
-    pub(super) fn pilot(&mut self, id: Option<u32>) -> Outcome {
+    /// `player` takes the helm of the floating element `id` (`Some`), or lets it go (`None`).
+    pub(super) fn pilot(&mut self, player: &str, id: Option<u32>) -> Outcome {
         match id {
             Some(id) => {
                 if !self.floating.contains_key(&id) {
                     return Outcome::Denied("stand on something floating to paddle it".into());
                 }
-                self.piloting = Some(id);
+                if self.piloting.iter().any(|(p, &b)| b == id && p != player) {
+                    return Outcome::Denied(format!("someone else paddles {}", self.element_name(id)));
+                }
+                self.piloting.insert(player.to_string(), id);
                 let name = self.element_name(id);
                 Outcome::Done(self.said(format!("paddling {name} — W/S row, A/D steer, F/Space dismount")))
             }
             None => {
-                let Some(id) = self.piloting.take() else { return Outcome::Unchanged(String::new()) };
+                let Some(id) = self.piloting.remove(player) else { return Outcome::Unchanged(String::new()) };
                 // Unloaded, it rests where it was left.
                 let _ = self.settle_buoyancy_for(id, 0.0);
                 Outcome::Done(self.said("released helm"))
@@ -191,9 +206,9 @@ impl World {
     /// Paddles the piloted element for `dt`, `forward` and `turn` from -1 to 1; the player aboard is
     /// carried along.
     pub(super) fn steer(&mut self, actor: &mut Actor<'_>, forward: f32, turn: f32, dt: f32) -> Outcome {
-        let Some(id) = self.piloting else { return Outcome::Denied("not paddling anything".into()) };
+        let Some(id) = self.piloting.get(actor.id).copied() else { return Outcome::Denied("not paddling anything".into()) };
         let (Some(pl), Some(phys)) = (self.find(id).cloned(), self.runtime.physics_of(id)) else {
-            self.piloting = None;
+            self.piloting.remove(actor.id);
             return Outcome::Denied("nothing to paddle".into());
         };
         let body = &mut *actor.body;
@@ -209,7 +224,7 @@ impl World {
             Err(e) => return Outcome::Denied(format!("paddling failed: {e}")),
         };
         if let BuoyancyState::Sinking { .. } = buoy {
-            self.piloting = None;
+            self.piloting.retain(|_, b| *b != id);
             self.floating.remove(&id);
             self.relocate_placed_fast(id, new_tf);
             self.dirty = true;
@@ -242,7 +257,7 @@ impl World {
             Some(super::relations::Footing::Floating) => return Outcome::Denied(format!("{name} is afloat: paddle it")),
             Some(super::relations::Footing::Held) | None => return Outcome::Denied(format!("{name} cannot be shoved")),
         }
-        if let Err(denial) = self.rules.check(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied(format!("{name} cannot be shoved")) };
@@ -335,7 +350,7 @@ impl World {
 
     /// Whether the player may use (`F`) what is at `at`.
     pub(super) fn may_interact(&self, actor: &Actor<'_>, at: [f32; 3]) -> Outcome {
-        match self.rules.check(actor.id, &Rule::Interact { at }) {
+        match self.check_rule(actor.id, &Rule::Interact { at }) {
             Ok(()) => Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() }),
             Err(denial) => Outcome::Denied(denial.reason),
         }

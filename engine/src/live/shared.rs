@@ -1,0 +1,411 @@
+//! Many players in one world (`WORLD_PLAN.md`, R1): what each change reaches, so one player's undo
+//! is refused when another's later change rests on it or relates to it.
+//!
+//! A change reaches the elements it placed, took away, cut, moved, carved or promoted, and those its
+//! graph delta names (what was set down on it, tied to it); and the space it changed: a stroke's
+//! reach, an element's box where it was and where it is. Two changes meet where they share an
+//! element or their spaces overlap. Overlapping is a bound, not a proof: a stroke beside a bridge
+//! that does not touch it may still be refused, never one that does let through.
+
+use crate::compose::PlacedElement;
+use crate::graph::{Kind, Node};
+
+use super::World;
+use super::history::{Done, WorldAction};
+
+/// A box's least and greatest corners.
+pub type Box3 = ([f32; 3], [f32; 3]);
+
+/// What a change reaches: the elements, and the space.
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    pub elements: Vec<u32>,
+    pub boxes: Vec<Box3>,
+}
+
+impl Reach {
+    /// Whether two changes meet: an element both reach, or space both changed.
+    pub fn meets(&self, other: &Reach) -> bool {
+        self.elements.iter().any(|e| other.elements.binary_search(e).is_ok())
+            || self.boxes.iter().any(|a| other.boxes.iter().any(|b| (0..3).all(|k| a.1[k] >= b.0[k] && a.0[k] <= b.1[k])))
+    }
+}
+
+fn corners_box(tf: crate::compose::PlacementTransform, lo: [f32; 3], hi: [f32; 3]) -> Box3 {
+    tf.world_bounds(crate::ElementBounds { lo, hi, blend: 0.0 })
+}
+
+impl World {
+    /// The box round `pl`, in its own frame: its SDF's, its exact solid's, or what its physics
+    /// measured (an element without a solid: a flower).
+    fn local_box(&mut self, pl: &PlacedElement) -> Option<Box3> {
+        if let Some(b) = self.sdf_bounds_of(pl) {
+            return Some(([0, 1, 2].map(|a| b.lo[a] - b.blend), [0, 1, 2].map(|a| b.hi[a] + b.blend)));
+        }
+        if let Ok(Some(sdf)) = self.catalog.mesh_sdf_of(pl) {
+            let b = sdf.bounds();
+            return Some((b.lo, b.hi));
+        }
+        self.physics_of(pl.id).map(|p| (p.local_lo, p.local_hi))
+    }
+
+    /// The box round `pl` where it stands.
+    fn placed_box(&mut self, pl: &PlacedElement) -> Option<Box3> {
+        let (lo, hi) = self.local_box(pl)?;
+        Some(corners_box(pl.transform(), lo, hi))
+    }
+
+    fn reach_into(&mut self, action: &WorldAction, out: &mut Reach) {
+        match action {
+            WorldAction::SdfEdit { edit, .. } => out.boxes.push(edit.influence_bounds()),
+            WorldAction::ElementSdfEdit { id, edit, .. } => {
+                if let Some(pl) = self.find(*id).cloned() {
+                    let w = crate::cut::local_edit_to_world(edit, pl.transform());
+                    out.boxes.push(w.influence_bounds());
+                }
+            }
+            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => out.boxes.extend(self.placed_box(pl)),
+            WorldAction::CutElement { original, .. } => out.boxes.extend(self.placed_box(original)),
+            WorldAction::RelocateElement { id, before, after } => {
+                if let Some(pl) = self.find(*id).cloned()
+                    && let Some((lo, hi)) = self.local_box(&pl)
+                {
+                    out.boxes.push(corners_box(*before, lo, hi));
+                    out.boxes.push(corners_box(*after, lo, hi));
+                }
+            }
+            WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
+                out.boxes.extend(self.placed_box(before));
+                out.boxes.extend(self.placed_box(after));
+            }
+            WorldAction::Many(all) => {
+                for a in all {
+                    self.reach_into(a, out);
+                }
+            }
+            WorldAction::Become { .. } | WorldAction::Related => {}
+        }
+    }
+
+    /// What the change `done` reaches.
+    pub fn reach_of(&mut self, done: &Done) -> Reach {
+        let mut out = Reach { elements: done.action.elements(), boxes: Vec::new() };
+        out.elements.extend(done.graph.elements());
+        out.elements.sort_unstable();
+        out.elements.dedup();
+        self.reach_into(&done.action, &mut out);
+        out
+    }
+
+    /// Why the change at `at` (in `history.undo`) may not be undone by its author, if it may not:
+    /// another's later change rests on it or relates to it, another carries what it made, or
+    /// another is in it or tied to it now.
+    pub(super) fn undo_refused(&mut self, at: usize) -> Option<String> {
+        let done = self.history.undo[at].clone();
+        let reach = self.reach_of(&done);
+        for &id in &reach.elements {
+            if let Some((who, _)) = self.held.iter().find(|(p, h)| h.id == id && **p != done.author) {
+                return Some(format!("{who} is carrying {}: it cannot be undone now", self.element_name(id)));
+            }
+            let me = Node::Element(id);
+            let other = self.graph.relations().find(|r| {
+                r.kind != Kind::OwnedBy
+                    && ((r.from == me && matches!(&r.to, Node::Player(p) if *p != done.author)) || (r.to == me && matches!(&r.from, Node::Player(p) if *p != done.author)))
+            });
+            if let Some(r) = other {
+                let who = if r.from == me { r.to } else { r.from };
+                return Some(format!("{who} is in or tied to {}: it cannot be undone now", self.element_name(id)));
+            }
+        }
+        for j in at + 1..self.history.undo.len() {
+            if self.history.undo[j].author == done.author {
+                continue;
+            }
+            let later = self.history.undo[j].clone();
+            if reach.meets(&self.reach_of(&later)) {
+                return Some(format!("{} has built on it since: undo is refused", later.author));
+            }
+        }
+        None
+    }
+
+    /// The change just made (the last in `history.undo`) is its author's: what they undid is no
+    /// longer theirs to redo, and what others undid that it meets is no longer theirs.
+    pub(super) fn after_new_change(&mut self) {
+        let Some(done) = self.history.undo.last().cloned() else { return };
+        self.history.redo_of(&done.author).clear();
+        let reach = self.reach_of(&done);
+        let others: Vec<String> = self.history.redo.keys().filter(|p| **p != done.author).cloned().collect();
+        for p in others {
+            let stack = self.history.redo.get(&p).cloned().unwrap_or_default();
+            let mut last_met = None;
+            for (i, d) in stack.iter().enumerate() {
+                if reach.meets(&self.reach_of(d)) {
+                    last_met = Some(i);
+                }
+            }
+            // Undone after it (nearer the top) is earlier made, and stays; it and what was made
+            // after it (below) go.
+            if let Some(i) = last_met
+                && let Some(s) = self.history.redo.get_mut(&p)
+            {
+                s.drain(..=i);
+            }
+        }
+        self.history.redo.retain(|_, s| !s.is_empty());
+    }
+
+    /// `done`, to be redone now, its terrain edit (if it made one) at the end of the log: every
+    /// place in the log it names from its edit on moved there.
+    pub(super) fn retarget_edit(&self, done: &mut Done) {
+        let Some(old) = done.action.terrain_edit() else { return };
+        let now = self.edits.len();
+        if old == now {
+            return;
+        }
+        let to = move |i: usize| if i >= old { i - old + now } else { i };
+        done.renumber_edits(&to, None);
+    }
+}
+
+/// How many elements a player may have placed in the wilderness at once (R1; V makes it the rule
+/// book's, larger with play).
+pub const WILD_QUOTA: usize = 32;
+/// Headroom a river keeps clear over its water: a seated rower's, at a person's size.
+pub const ROWER_HEADROOM: f32 = 1.2;
+/// Height a path or road keeps clear over its surface: a person's head and a little more.
+pub const HEAD_HEIGHT: f32 = 2.0;
+/// Samples a side of an element's box when asking whether its solid enters a route.
+const ROUTE_SAMPLES: usize = 12;
+
+impl World {
+    /// Whether the world is shared: more than one player is in it. Played alone, every tile no one
+    /// claimed is its player's; shared, such a tile is the wilderness (`RolePolicy::wilderness`).
+    pub fn shared(&self) -> bool {
+        self.players.len() > 1
+    }
+
+    /// `player`'s `rule` checked by the rule book, the world shared or not.
+    pub(super) fn check_rule(&self, player: &str, rule: &crate::rules::Action<'_>) -> Result<(), crate::rules::Denial> {
+        self.rules.check_in(player, rule, self.shared())
+    }
+
+    /// Whether `at` is in the wilderness: the world is shared, and no one claimed its tile or a plot
+    /// about it.
+    pub fn in_wilderness(&self, at: [f32; 3]) -> bool {
+        self.shared() && self.rules.area_policy(crate::rules::tile_of_point(at)).is_none_or(|a| !a.is_claimed()) && !self.rules.plots.iter().any(|p| !p.owners.is_empty() && p.contains_point(at))
+    }
+
+    /// Why `player` may not place `pl` (not yet in the world) in the wilderness, if they may not: a
+    /// landform changes the land; they have placed their quota there; or it would stand in a route.
+    pub(super) fn wild_place_refused(&mut self, player: &str, pl: &PlacedElement) -> Option<String> {
+        if !self.in_wilderness(pl.pos) {
+            return None;
+        }
+        if self.catalog.get(&pl.module).is_some_and(|c| c.is_sdf()) {
+            return Some("a landform changes the land: none is placed in the wilderness".into());
+        }
+        let mine = self.placed.iter().filter(|e| self.graph.owner_of(e.id) == Some(player) && self.in_wilderness(e.pos)).count();
+        if mine >= WILD_QUOTA {
+            return Some(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
+        }
+        self.blocks_route(pl)
+    }
+
+    /// Why `pl` may not stand where it is, if it may not: a solid of it would enter a route's clear
+    /// volume (`WORLD_PLAN.md`, V, "Routes kept passable"): a river's channel (its water's width,
+    /// from its bed to `ROWER_HEADROOM` over its water), or a path's or road's width to
+    /// `HEAD_HEIGHT` over it. A bridge whose deck spans above the channel passes; a tree in the
+    /// river does not. (Piers between which a boat still passes are V's.)
+    pub(super) fn blocks_route(&mut self, pl: &PlacedElement) -> Option<String> {
+        let land = self.atlas.land()?.landscape.clone();
+        let sdf = self.catalog.mesh_sdf_of(pl).ok().flatten()?;
+        let b = sdf.bounds();
+        let tf = pl.transform();
+        let (lo, hi) = corners_box(tf, b.lo, b.hi);
+        let mid = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[2] + hi[2])];
+        let round = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+        // Each route near, and the clear volume it keeps.
+        let mut near: Vec<Clear<'_>> = Vec::new();
+        for c in &land.courses {
+            if crate::landscape::way_nearest(&c.points, mid[0], mid[1]).0 <= round + 0.5 * c.width {
+                near.push(Clear { points: &c.points, half: 0.5 * c.width, below: c.depth, above: ROWER_HEADROOM, what: "the river's channel" });
+            }
+        }
+        for w in &land.ways {
+            if crate::landscape::way_nearest(&w.points, mid[0], mid[1]).0 <= round + 0.5 * w.width {
+                let what = match w.kind {
+                    crate::landscape::WayKind::Path => "the path",
+                    crate::landscape::WayKind::Road => "the road",
+                };
+                near.push(Clear { points: &w.points, half: 0.5 * w.width, below: 0.0, above: HEAD_HEIGHT, what });
+            }
+        }
+        if near.is_empty() {
+            return None;
+        }
+        let n = ROUTE_SAMPLES;
+        for i in 0..=n {
+            for j in 0..=n {
+                for k in 0..=n {
+                    let t = [i, j, k].map(|v| v as f32 / n as f32);
+                    let p = [0, 1, 2].map(|a| lo[a] + (hi[a] - lo[a]) * t[a]);
+                    for r in &near {
+                        let (across, at) = crate::landscape::way_nearest(r.points, p[0], p[2]);
+                        if across <= r.half && p[1] >= at[2] - r.below && p[1] <= at[2] + r.above && sdf.sample(tf.world_to_local_point(p), 1e-3).is_some_and(|a| a.distance < 0.0) {
+                            return Some(format!("it would stand in {}: routes are kept passable", r.what));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `actor` in the world: joined if they were not; what the world did to their body since they
+    /// last acted (carried by what they stood on, moved with their seat) given to it; then their
+    /// body, as they bring it, kept (`World::players`).
+    pub(super) fn bring_in(&mut self, id: &str, body: &mut crate::body::Body) {
+        if self.moved_bodies.remove(id)
+            && let Some(kept) = self.players.get(id)
+        {
+            body.feet = kept.feet;
+            body.yaw = kept.yaw;
+            body.seat = kept.seat;
+            body.velocity = kept.velocity;
+        }
+        self.players.insert(id.to_string(), body.clone());
+    }
+
+    /// `player`'s body as the world knows it, if they are in it.
+    pub fn body_of(&self, player: &str) -> Option<&crate::body::Body> {
+        self.players.get(player)
+    }
+
+    /// What the world did to `player`'s body since they last acted (carried, moved with a seat),
+    /// given to `body`: whether it did anything. A window asks it each frame before stepping.
+    pub fn take_moved(&mut self, player: &str, body: &mut crate::body::Body) -> bool {
+        if !self.moved_bodies.contains(player) {
+            return false;
+        }
+        self.bring_in(player, body);
+        true
+    }
+
+    /// The bodies of every player but `except`, as things in the way: `(who, body)`.
+    pub(super) fn others_in_way(&self, except: &[&str]) -> Vec<super::moves::InBody> {
+        self.players
+            .iter()
+            .filter(|(p, _)| !except.contains(&p.as_str()))
+            .map(|(p, b)| (p.clone(), super::moves::InTheWayRef::of(b.feet, b.size)))
+            .collect()
+    }
+
+    /// Every other player's body moved where their seat now is, if they sit in something (it may
+    /// have moved, or be gone).
+    pub(super) fn follow_others_seats(&mut self, actor: &str) {
+        let others: Vec<String> = self.players.keys().filter(|p| *p != actor).cloned().collect();
+        for p in others {
+            let Some(mut body) = self.players.get(&p).cloned() else { continue };
+            if body.seat.is_none() && self.seat_of(&p).is_none() {
+                continue;
+            }
+            let was = (body.feet, body.seat.map(|s| (s.at, s.element)));
+            self.follow_seat(&p, &mut body);
+            if (body.feet, body.seat.map(|s| (s.at, s.element))) != was {
+                self.players.insert(p.clone(), body);
+                self.moved_bodies.insert(p);
+            }
+        }
+    }
+
+    /// `Action::Depart`: the actor leaves the world. What they carry is put down where they are and
+    /// falls as anything falls; they get up from their seat and let go of what they work (a vehicle
+    /// they drive stops where it is); they let go of a helm. Nothing they made changes hands.
+    pub(super) fn depart(&mut self, actor: &mut super::Actor<'_>) -> super::Outcome {
+        let mut said = Vec::new();
+        if let Some(held) = self.held_by(actor.id) {
+            let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
+            let at = actor.body.feet.map(|c| c as f32);
+            let tf = self.lifted_clear(held.id, crate::compose::PlacementTransform::with_rot(at, held.from.rot, scale));
+            self.release_held(actor.id, tf, true, None);
+            self.shaken(held.id);
+            self.unrelate_moved(held.id);
+            if self.physics_of(held.id).is_some_and(|p| p.rooted) && !self.graph.contains(&crate::graph::Relation::uprooted(held.id)) {
+                self.relate(crate::graph::Relation::uprooted(held.id));
+            }
+            self.settle_relations(held.id);
+            self.pending.mend.insert(held.id);
+            self.pending.unsteady.insert(held.id);
+            said.push(format!("put {} down", self.element_name(held.id)));
+        }
+        if self.seat_of(actor.id).is_some() || self.work_of(actor.id).is_some() {
+            let _ = self.leave(actor);
+            said.push("got up".into());
+        }
+        self.piloting.remove(actor.id);
+        self.held_inputs.remove(actor.id);
+        self.moved_bodies.remove(actor.id);
+        if self.players.remove(actor.id).is_none() && said.is_empty() {
+            return super::Outcome::Unchanged("not in the world".into());
+        }
+        said.push("left the world".into());
+        super::Outcome::Done(self.summary(said.join("; ")))
+    }
+}
+
+/// A region with players' bodies in it, solid (R1): what a player walks in, so they meet each
+/// other as they meet a wall (`World::walking`). A body is balls up its axis, as `Body` collides.
+pub struct AmongBodies<R: crate::Region> {
+    pub region: R,
+    /// Each other body: its balls' middles and how wide they are.
+    pub bodies: Vec<([[f32; 3]; 5], f32)>,
+}
+
+impl<R: crate::Region> crate::Region for AmongBodies<R> {
+    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<crate::Answer>) -> crate::Result<()> {
+        self.region.sample(points, size, out)?;
+        for (p, ans) in points.iter().zip(out.iter_mut()) {
+            for (balls, r) in &self.bodies {
+                for c in balls {
+                    let d = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt() - r;
+                    if d < ans.distance {
+                        *ans = crate::Answer { distance: d, material: crate::Material::Wood };
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn describe(&mut self) -> crate::Result<crate::Description> {
+        self.region.describe()
+    }
+
+    fn element_bounds(&mut self) -> crate::Result<Option<crate::ElementBounds>> {
+        self.region.element_bounds()
+    }
+
+    fn scatter(&mut self) -> crate::Result<Vec<crate::Scatter>> {
+        self.region.scatter()
+    }
+}
+
+impl World {
+    /// What `player` walks in: the world as bodies meet it (`combined`), with every other player's
+    /// body solid in it (R1).
+    pub fn walking(&mut self, player: &str) -> AmongBodies<crate::scene::Combined<'_, crate::compose::Composed<crate::atlas::Atlas<crate::Wasm>, std::sync::Arc<crate::compose::ComposedLog>>>> {
+        let bodies = self.others_in_way(&[player]).into_iter().map(|(_, b)| b.balls()).collect();
+        AmongBodies { region: self.combined(), bodies }
+    }
+}
+
+/// A route's clear volume: along its points, out to `half` its width either side, from `below` its
+/// level to `above` it; `what` it is, as a refusal names it.
+struct Clear<'a> {
+    points: &'a [[f32; 3]],
+    half: f32,
+    below: f32,
+    above: f32,
+    what: &'a str,
+}

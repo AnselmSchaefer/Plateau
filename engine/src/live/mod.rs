@@ -38,6 +38,7 @@ mod near;
 mod objects;
 mod refit;
 pub mod relations;
+pub mod shared;
 pub mod vehicles;
 
 use std::collections::BTreeMap;
@@ -77,6 +78,7 @@ pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, Vehicle};
 /// solid, the edits its save records on it, and all that carves it now.
 pub(crate) type ElementBrush = (PlacementTransform, Arc<crate::mesh_sdf::MeshSdf>, Vec<Edit>, Vec<Edit>);
 pub use relations::Footing;
+pub use shared::{HEAD_HEIGHT, ROWER_HEADROOM, Reach, WILD_QUOTA};
 
 /// Elements a carve promoted (id, edit index), their bounds, and their names.
 type Promoted = (Vec<(u32, usize)>, Vec<(PlacementTransform, ElementBounds)>, Vec<String>);
@@ -256,12 +258,14 @@ pub struct World {
     pub dirty: bool,
     /// The height of whoever the world is shown to, for elements' macro proxies.
     pub viewer_size: f32,
-    /// The element carried, if any: out of the SDF and of collisions while it is.
-    pub held: Option<Held>,
+    /// What each player carries, by player (`WORLD_PLAN.md`, R1): out of the SDF and of collisions
+    /// while it is. One thing a player.
+    pub held: BTreeMap<String, Held>,
     pub falling: Vec<FallingElement>,
     /// Elements floating, by id (ordered, so every machine walks them alike).
     pub floating: BTreeMap<u32, CachedBuoyancy>,
-    pub piloting: Option<u32>,
+    /// What each player paddles (`Action::Pilot`), by player.
+    pub piloting: BTreeMap<String, u32>,
     /// What each player last held the control they work at (`Action::Work`'s inputs, as clamped):
     /// a body of parts' control is worked again with them each time the world's clock steps it
     /// (`World::poll_controls`), as a stick is held, not pressed. Made again from the log's `work`
@@ -314,6 +318,17 @@ pub struct World {
     vehicles: BTreeMap<u32, vehicles::Vehicle>,
     /// The graph's `declared_revision` the elements were last shown their relations at (phase O).
     relations_shown: Option<u64>,
+    /// The terrain edit an undo took out from among others (R1), for the graph to be renumbered
+    /// once the undo's own delta is reverted.
+    gone_edit: Option<usize>,
+    /// Every player in the world, by id, their body as the world last knows it (`WORLD_PLAN.md`,
+    /// R1): joined by their first action, gone by `Action::Depart`. What moves stops at each of
+    /// them; walking, each meets the others (`World::walking`). Not saved: a world opened has no
+    /// one in it.
+    pub players: BTreeMap<String, Body>,
+    /// Players whose bodies the world moved since they last acted (carried, moved with a seat):
+    /// given back to them as they next act (`World::take_moved`).
+    moved_bodies: std::collections::BTreeSet<String>,
 }
 
 /// `atlas` on the landscape `save` lies on, if it lies on one (phase T): the landscape read and
@@ -426,10 +441,10 @@ impl World {
             next_id,
             dirty: false,
             viewer_size,
-            held: None,
+            held: BTreeMap::new(),
             falling: Vec::new(),
             floating: BTreeMap::new(),
-            piloting: None,
+            piloting: BTreeMap::new(),
             held_inputs: BTreeMap::new(),
             float_time: 0.0,
             shown: BTreeMap::new(),
@@ -455,6 +470,9 @@ impl World {
             char_catalog,
             vehicles: BTreeMap::new(),
             relations_shown: None,
+            gone_edit: None,
+            players: BTreeMap::new(),
+            moved_bodies: std::collections::BTreeSet::new(),
         };
         world.note_area_objects();
         world.restore_objects(&save.objects.iter().map(|o| (o.owner, o.id, moves::Pose { pos: o.pos, rot: o.rot, scale: o.scale })).collect::<Vec<_>>());
@@ -514,12 +532,12 @@ impl World {
         for name in saved.named_modules() {
             saved.read_module(&name, &self.root, self.module_check)?;
         }
-        self.held = None;
+        self.held.clear();
         self.falling.clear();
         self.floating.clear();
         self.shown.clear();
         self.vehicles.clear();
-        self.piloting = None;
+        self.piloting.clear();
         self.modules = saved.modules.clone();
         self.catalog.expect_hashes(&saved.modules, self.module_check);
         self.char_catalog.expect_hashes(&saved.modules, self.module_check);
@@ -655,7 +673,7 @@ impl World {
     /// Movement speed multiplier in `[0.35..=1.0]` accounting for both any held object and carried
     /// bulk materials in `world` mode (`WORLD_PLAN.md`, phase H & L).
     pub fn carry_speed_factor(&self, player: &str, player_size: f32) -> f32 {
-        let obj_kg = self.held.and_then(|h| self.physics_of(h.id)).map_or(0.0, |p| p.world_mass_kg);
+        let obj_kg = self.held.get(player).and_then(|h| self.physics_of(h.id)).map_or(0.0, |p| p.world_mass_kg);
         let total = obj_kg + self.carried_pack_kg(player);
         if total <= 0.0 {
             return 1.0;
@@ -672,7 +690,7 @@ impl World {
     /// Whether `player` at `player_size` can still hold whatever object they are currently carrying
     /// (counting their carried material pack in `world` mode and active character strength).
     pub fn can_still_hold(&self, player: &str, player_size: f32) -> bool {
-        let Some(held) = self.held else { return true };
+        let Some(held) = self.held.get(player).copied() else { return true };
         let Some(phys) = self.carry_physics(held.id) else { return false };
         let is_sdf = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
         let max_m = self.player_strength_kg(player, player_size);
@@ -853,7 +871,7 @@ impl World {
     /// for the elements `left_out`: a new snapshot, under a revision of its own.
     pub(super) fn composed_without(&mut self, left_out: &[u32]) -> Arc<ComposedLog> {
         let mut exclude: Vec<u32> = self.falling.iter().map(|f| f.id).collect();
-        exclude.extend(self.held.map(|h| h.id));
+        exclude.extend(self.held_ids());
         exclude.extend_from_slice(left_out);
         self.composed_revision += 1;
         let mut sdf_elements = Vec::new();
@@ -1074,9 +1092,7 @@ impl World {
         self.falling.retain(|f| f.id != id);
         self.floating.remove(&id);
         self.shown.remove(&id);
-        if self.piloting == Some(id) {
-            self.piloting = None;
-        }
+        self.piloting.retain(|_, p| *p != id);
     }
 
     /// Moves the element `id` to `tf`, its scene made again there and (unless it is falling) its SDF
@@ -1201,30 +1217,43 @@ impl World {
         (promoted, bounds_list, names)
     }
 
-    /// Picks the element `id` up: out of collisions, its layer away, out of the SDF.
-    pub fn take_held(&mut self, id: u32) {
+    /// What `player` carries, if anything.
+    pub fn held_by(&self, player: &str) -> Option<Held> {
+        self.held.get(player).copied()
+    }
+
+    /// Whether anyone carries the element `id`.
+    pub fn is_held(&self, id: u32) -> bool {
+        self.held.values().any(|h| h.id == id)
+    }
+
+    /// Every element carried, by anyone (in order of who carries it).
+    pub fn held_ids(&self) -> Vec<u32> {
+        self.held.values().map(|h| h.id).collect()
+    }
+
+    /// `player` picks the element `id` up: out of collisions, its layer away, out of the SDF.
+    pub fn take_held(&mut self, player: &str, id: u32) {
         let Some(pl) = self.find(id).cloned() else { return };
         let sdf_bounds = self.sdf_bounds_of(&pl);
         self.runtime.set_held(id, true, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
-        self.held = Some(Held { id, from: pl.transform() });
+        self.held.insert(player.to_string(), Held { id, from: pl.transform() });
         // Carried, no one sits in it or works it (phase M), and it is no body the world steps.
         self.unseat_from(id);
         self.forget_vehicle(id);
         self.floating.remove(&id);
         self.shown.remove(&id);
-        if self.piloting == Some(id) {
-            self.piloting = None;
-        }
+        self.piloting.retain(|_, p| *p != id);
         if let Some(bounds) = sdf_bounds {
             self.commit(Invalidation::element(pl.transform(), bounds));
         }
     }
 
-    /// Sets the element carried down at `tf`: back in collisions and the SDF, settled on water;
+    /// Sets what `player` carries down at `tf`: back in collisions and the SDF, settled on water;
     /// the move recorded for undo if `undoable`; `body`, if given, lifted out of it.
-    pub fn release_held(&mut self, tf: PlacementTransform, undoable: bool, body: Option<&mut Body>) -> Option<u32> {
-        let Held { id, from } = self.held.take()?;
+    pub fn release_held(&mut self, player: &str, tf: PlacementTransform, undoable: bool, body: Option<&mut Body>) -> Option<u32> {
+        let Held { id, from } = self.held.remove(player)?;
         let sdf_bounds = self.find(id).and_then(|pl| self.sdf_bounds_of(pl));
         let scale = self.find(id).map_or(1.0, |pl| pl.scale);
         if let Some(pos) = self.index_of(id) {
@@ -1348,9 +1377,7 @@ impl World {
                     self.floating.insert(id, CachedBuoyancy { state: buoy, world_rev, rider_kg: extra_load_kg });
                 } else {
                     self.floating.remove(&id);
-                    if self.piloting == Some(id) {
-                        self.piloting = None;
-                    }
+                    self.piloting.retain(|_, p| *p != id);
                 }
                 let mut tf = old_tf;
                 tf.pos[1] = target_y;
@@ -1360,9 +1387,7 @@ impl World {
             }
             BuoyancyState::Dry { .. } => {
                 self.floating.remove(&id);
-                if self.piloting == Some(id) {
-                    self.piloting = None;
-                }
+                self.piloting.retain(|_, p| *p != id);
             }
         }
         Some(buoy)
@@ -1392,7 +1417,7 @@ impl World {
             ids.push(sid);
         }
         for id in ids {
-            if self.held.is_some_and(|h| h.id == id) || self.falling.iter().any(|f| f.id == id) {
+            if self.is_held(id) || self.falling.iter().any(|f| f.id == id) {
                 continue;
             }
             let Some(pl) = self.find(id).cloned() else {

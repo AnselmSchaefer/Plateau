@@ -945,6 +945,30 @@ impl EditLog {
         Some(removed)
     }
 
+    /// Removes and returns the edit at `index` (one player's undo in a shared world, `WORLD_PLAN.md`
+    /// R1: their stroke need not be the last), bumping `revision`. Those after it move one place
+    /// down (their fields with them); baked past it, the bake is of edits it no longer has.
+    pub fn remove(&mut self, index: usize) -> Option<Edit> {
+        if index + 1 == self.edits.len() {
+            return self.pop();
+        }
+        if index >= self.edits.len() {
+            return None;
+        }
+        let removed = self.edits.remove(index);
+        let masks = std::mem::take(&mut self.masks);
+        self.masks = masks.into_iter().filter(|(i, _)| *i != index).map(|(i, m)| (if i > index { i - 1 } else { i }, m)).collect();
+        self.spatial = Spatial::default();
+        for e in &self.edits {
+            self.spatial.push(e);
+        }
+        self.revision += 1;
+        if self.bake.as_ref().is_some_and(|b| b.upto > index) {
+            self.bake = None;
+        }
+        Some(removed)
+    }
+
     /// Clears all edits, bumping `revision` if non-empty.
     pub fn clear(&mut self) {
         if !self.edits.is_empty() {

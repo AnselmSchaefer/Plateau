@@ -63,7 +63,7 @@ pub use physics::{
     BrushCheck, BuoyancyState, Inventory, MaterialProps, Tool, WATER_DENSITY, WorldMode, check_carve_brush, compute_buoyancy,
     effective_displacement_m3, estimate_add_mass_kg, material_props, player_mass_kg, step_floating_move, verify_edit_tool,
 };
-pub use rules::{Action, AreaPolicy, CutCarryPolicy, Denial, LOCAL_PLAYER, Plot, Role, RolePolicy, RuleBook, Strengths};
+pub use rules::{Action, AreaPolicy, CutCarryPolicy, Denial, Plot, Role, RolePolicy, RuleBook, Strengths};
 pub use site::{Cavity, SiteContext, SiteProbe};
 pub use wasm::{Compiled, Limits, Wasm};
 pub use water::{WaterBasin, WaterBody, WaterLog};

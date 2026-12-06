@@ -1,5 +1,13 @@
 //! Undo and redo (`WORLD_PLAN.md`, phase E): what each change did, kept so it can be undone, across
 //! sculpting, promotion, placing, chopping and moving.
+//!
+//! **Each player their own** (R1): every change keeps who made it. A player's undo takes back
+//! their own last change, wherever it is among the others' (`World::undo`), and is refused when a
+//! later change of another's rests on it or relates to it; what they undid is theirs to redo.
+//! The terrain's edits are numbered by their place in the log, so a stroke taken out from among
+//! the others moves those after it one place down, wherever they are named (`renumber_edits`).
+
+use std::collections::BTreeMap;
 
 use crate::Material;
 use crate::compose::{PlacedElement, PlacementTransform};
@@ -9,9 +17,9 @@ use crate::graph::GraphDelta;
 /// One change, as undo and redo need it.
 #[derive(Clone, Debug)]
 pub enum WorldAction {
-    /// A stamp on the terrain, and the scene elements it promoted (id, edit index).
-    /// A terrain edit; a carve that takes only some materials keeps its field, to be done again.
-    SdfEdit { edit: Edit, promoted_ids: Vec<(u32, usize)>, mask: Option<std::sync::Arc<crate::edit::MaskField>> },
+    /// A stamp on the terrain, made at `index` in the edit log, and the scene elements it promoted
+    /// (id, edit index). A carve that takes only some materials keeps its field, to be done again.
+    SdfEdit { edit: Edit, index: usize, promoted_ids: Vec<(u32, usize)>, mask: Option<std::sync::Arc<crate::edit::MaskField>> },
     /// A stamp on a placed element, in its frame, and whether it promoted it (at that edit index).
     ElementSdfEdit { id: u32, edit: Edit, newly_promoted: Option<usize> },
     PlaceElement(PlacedElement),
@@ -41,7 +49,79 @@ pub enum WorldAction {
     Related,
 }
 
-/// A change kept for undo: what it did to the world, to the graph, and to player inventories.
+impl WorldAction {
+    /// Every place in the edit log it names (an edit's, or where an element begins to be carved)
+    /// renumbered by `to`.
+    pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize) {
+        fn element(pl: &mut PlacedElement, to: &dyn Fn(usize) -> usize) {
+            pl.after_edits = to(pl.after_edits);
+            pl.promoted = pl.promoted.map(to);
+        }
+        match self {
+            WorldAction::SdfEdit { index, promoted_ids, .. } => {
+                *index = to(*index);
+                for (_, i) in promoted_ids {
+                    *i = to(*i);
+                }
+            }
+            WorldAction::ElementSdfEdit { newly_promoted, .. } => *newly_promoted = newly_promoted.map(to),
+            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => element(pl, to),
+            WorldAction::CutElement { original, lower, upper } => {
+                for pl in [original, lower, upper] {
+                    element(pl, to);
+                }
+            }
+            WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
+                element(before, to);
+                element(after, to);
+            }
+            WorldAction::Many(all) => {
+                for a in all {
+                    a.renumber_edits(to);
+                }
+            }
+            WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+        }
+    }
+
+    /// The terrain edit it made, and where in the log, if it made one.
+    pub fn terrain_edit(&self) -> Option<usize> {
+        match self {
+            WorldAction::SdfEdit { index, .. } => Some(*index),
+            WorldAction::Many(all) => all.iter().find_map(WorldAction::terrain_edit),
+            _ => None,
+        }
+    }
+
+    /// The elements it changed (placed, took away, cut, moved, carved, promoted), in order, once
+    /// each.
+    pub fn elements(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.elements_into(&mut out);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn elements_into(&self, out: &mut Vec<u32>) {
+        match self {
+            WorldAction::SdfEdit { promoted_ids, .. } => out.extend(promoted_ids.iter().map(|&(id, _)| id)),
+            WorldAction::ElementSdfEdit { id, .. } | WorldAction::RelocateElement { id, .. } => out.push(*id),
+            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => out.push(pl.id),
+            WorldAction::CutElement { original, lower, upper } => out.extend([original.id, lower.id, upper.id]),
+            WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => out.extend([before.id, after.id]),
+            WorldAction::Many(all) => {
+                for a in all {
+                    a.elements_into(out);
+                }
+            }
+            WorldAction::Become { .. } | WorldAction::Related => {}
+        }
+    }
+}
+
+/// A change kept for undo: who made it, what it did to the world, to the graph, and to player
+/// inventories.
 #[derive(Clone, Debug)]
 pub struct Done {
     pub action: WorldAction,
@@ -51,24 +131,36 @@ pub struct Done {
     /// It settled further what the change before it left unsettled (`Action::Settle`): undone and
     /// redone with that one.
     pub continues: bool,
+    /// The player who made it (`World::apply` names it once the action is done); only they undo it.
+    pub author: String,
 }
 
-/// Changes to undo, most recent last, and those undone, to redo.
+impl Done {
+    /// Every place in the edit log it names renumbered by `to`, in what it did and in its graph
+    /// delta; what its delta says of the edit `gone` (taken out) is dropped.
+    pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize, gone: Option<usize>) {
+        self.action.renumber_edits(to);
+        self.graph.renumber_edits(&|i| (Some(i as usize) != gone).then(|| to(i as usize) as u32));
+    }
+}
+
+/// Changes to undo, every player's in the order they were made, and what each player undid, to
+/// redo.
 #[derive(Clone, Debug, Default)]
 pub struct History {
     pub undo: Vec<Done>,
-    pub redo: Vec<Done>,
+    pub redo: BTreeMap<String, Vec<Done>>,
     /// Changes pushed, ever: so `World::apply` knows whether the action it applied pushed one, to
     /// give it the action's graph delta.
     pub pushed: u64,
 }
 
 impl History {
-    /// A new change: undoable, and what was undone is no longer redone. Its graph and inventory
-    /// deltas are given once the action is done (`World::apply`).
+    /// A new change: undoable. Its author and its graph and inventory deltas are given once the
+    /// action is done (`World::apply`), and what of others' undoing it overlaps is no longer
+    /// redone then.
     pub fn push(&mut self, action: WorldAction) {
-        self.undo.push(Done { action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false });
-        self.redo.clear();
+        self.undo.push(Done { action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new() });
         self.pushed += 1;
     }
 
@@ -84,6 +176,43 @@ impl History {
             graph: GraphDelta::default(),
             inventory: Vec::new(),
             continues: false,
+            author: String::new(),
         });
+    }
+
+    /// Where `player`'s last change is among every player's.
+    pub fn last_by(&self, player: &str) -> Option<usize> {
+        self.undo.iter().rposition(|d| d.author == player)
+    }
+
+    /// What `player` undid, to redo, the next on top.
+    pub fn redo_of(&mut self, player: &str) -> &mut Vec<Done> {
+        self.redo.entry(player.to_string()).or_default()
+    }
+
+    /// Every change kept, to undo and to redo, renumbered by `to` (`Done::renumber_edits`).
+    pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize, gone: Option<usize>) {
+        for d in self.undo.iter_mut().chain(self.redo.values_mut().flatten()) {
+            d.renumber_edits(to, gone);
+        }
+    }
+
+    /// Whether `player` has anything to undo.
+    pub fn can_undo(&self, player: &str) -> bool {
+        self.last_by(player).is_some()
+    }
+
+    /// Whether `player` has anything to redo.
+    pub fn can_redo(&self, player: &str) -> bool {
+        self.redo.get(player).is_some_and(|r| !r.is_empty())
+    }
+}
+
+/// The edit-log place `i` once the edit at `gone` is taken out: those after it one place down (a
+/// place between edits, where an element begins to be carved, at `gone` stays).
+pub fn without_edit(gone: usize) -> impl Fn(usize) -> usize {
+    move |i| match i.cmp(&gone) {
+        std::cmp::Ordering::Greater => i - 1,
+        _ => i,
     }
 }

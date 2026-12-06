@@ -144,6 +144,12 @@ pub enum Action {
     /// lead), and is farther from their hand than its length, drawn back to it: slid over the
     /// ground, or floated, as far as it is free to go. Asked by `World::tick` when there is any.
     Draw,
+    /// The player enters the world (R1), as any action of theirs does: so their body is in it
+    /// before they do anything else.
+    Join,
+    /// The player leaves the world (R1): what they carry is put down where they are, they get up
+    /// from their seat; they join again by acting.
+    Depart,
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -176,6 +182,8 @@ impl Action {
             Action::Unrelate { .. } => "unrelate",
             Action::Drive { .. } => "drive",
             Action::Draw => "draw",
+            Action::Join => "join",
+            Action::Depart => "depart",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
@@ -262,6 +270,8 @@ impl World {
         // A topple under way has ended by the time anything else is done, seen or not: so a world
         // replayed without frames between its actions is the world that was played.
         self.finish_all_falls(None);
+        // The actor is in the world, with what the world did to their body since (R1).
+        self.bring_in(actor.id, actor.body);
         // A character is held to the caps where its body now stands, before it does anything there
         // (the window asks every frame; a replayed log asks here, where the body was).
         let _ = self.hold_to_caps(actor.id, actor.body);
@@ -271,6 +281,7 @@ impl World {
         let size = actor.body.size;
         let yaw = actor.body.yaw;
         let id = actor.id.to_string();
+        let clock = self.clock;
         self.journal = GraphDelta::default();
         self.inv_journal.clear();
         self.pending = Default::default();
@@ -284,8 +295,8 @@ impl World {
             Action::Cut { id, hit, dir, tool, material } => self.cut(&mut actor, *id, *hit, *dir, *tool, *material),
             Action::Grab { id } => self.grab(&mut actor, *id),
             Action::Drop { pos, rot } => self.drop_held(&mut actor, *pos, *rot),
-            Action::Return => self.return_held(),
-            Action::Pilot { id } => self.pilot(*id),
+            Action::Return => self.return_held(actor.id),
+            Action::Pilot { id } => self.pilot(actor.id, *id),
             Action::Steer { forward, turn, dt } => self.steer(&mut actor, *forward, *turn, *dt),
             Action::Interact { at } => self.may_interact(&actor, *at),
             Action::Move { moves } => self.move_asked(&mut actor, moves),
@@ -300,7 +311,9 @@ impl World {
             Action::Unrelate { kind, from, to } => self.unrelate_declared(&actor, kind, from, to),
             Action::Drive { ticks } => self.drive(&mut actor, *ticks),
             Action::Draw => self.draw(&mut actor),
-            Action::Undo => self.undo(actor.body),
+            Action::Join => Outcome::Done(self.summary(format!("{} is in the world", actor.id))),
+            Action::Depart => self.depart(&mut actor),
+            Action::Undo => self.undo(&mut actor),
             Action::Redo => self.redo(&mut actor),
             Action::Settle => match self.unsettled {
                 Some(_) => Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() }),
@@ -334,7 +347,7 @@ impl World {
             action,
             Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw
         );
-        if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. }) && (!moving || self.pending.any()) {
+        if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. } | Action::Join) && (!moving || self.pending.any()) {
             let settled = self.settle_support();
             if let Outcome::Done(summary) = &mut outcome
                 && !(settled.added.is_empty() && settled.fell.is_empty())
@@ -365,8 +378,13 @@ impl World {
         if outcome.is_done() && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. }) {
             self.wake_after(&action, &outcome, edits_before, water_before);
         }
-        // Whoever sits in something is where its seat now is (it may have moved, or be gone).
+        // Whoever sits in something is where its seat now is (it may have moved, or be gone): the
+        // actor, and every other player.
         self.follow_seat(&id, actor.body);
+        if !matches!(action, Action::Depart) && self.players.contains_key(&id) {
+            self.players.insert(id.clone(), actor.body.clone());
+        }
+        self.follow_others_seats(&id);
         let joined = (self.history.pushed - pushed) as usize;
         self.history.join_last(joined);
         // Settling further continues what was left: undone and redone with it.
@@ -385,6 +403,17 @@ impl World {
             done.graph = delta.clone();
             done.inventory = inv_delta.clone();
         }
+        // Its change is the actor's (settling further, the change's it continues), and what of
+        // others' undoing it meets is no longer redone (R1).
+        if self.history.pushed != pushed {
+            let n = self.history.undo.len();
+            let author = match n {
+                2.. if self.history.undo[n - 1].continues => self.history.undo[n - 2].author.clone(),
+                _ => id.clone(),
+            };
+            self.history.undo[n - 1].author = author;
+            self.after_new_change();
+        }
         if let Outcome::Done(summary) = &mut outcome {
             summary.graph = delta;
             summary.inventory = inv_delta.iter().filter(|(p, _, _)| p == &id).map(|(_, m, kg)| (*m, *kg)).collect();
@@ -396,7 +425,7 @@ impl World {
             && !unlogged
         {
             let after = self.region.log.revision();
-            if let Err(e) = log.write(&id, feet, size, yaw, &action, &outcome, before, after) {
+            if let Err(e) = log.write(&id, feet, size, yaw, clock, &action, &outcome, before, after) {
                 self.changes.said.push(format!("action log failed: {e}"));
                 self.log = None;
             }
@@ -440,8 +469,10 @@ impl World {
         if self.mode == mode {
             return Outcome::Unchanged(format!("already in {} mode", mode.name()));
         }
-        // The mode holds for everyone in the world: only who owns all of it may change it.
-        if let Err(denial) = self.rules.check_world(actor.id) {
+        // The mode holds for everyone in the world: only who owns all of it may change it; a world
+        // shared with wilderness in it (a landscape's, or a tile no one claimed) is no one's.
+        let wild = self.shared() && (self.landscape.is_some() || self.tiles.iter().any(|t| self.rules.area_policy(t.at).is_none_or(|a| !a.is_claimed())));
+        if let Err(denial) = self.rules.check_world_in(actor.id, wild) {
             return Outcome::Denied(denial.reason);
         }
         self.mode = mode;
@@ -634,7 +665,7 @@ impl World {
         {
             let _span = info_span!("rules").entered();
             let check = Rule::SculptElement { at: edit.center, player_size: actor.body.size, owner: self.owner_of(id), given: &self.given_of(id) };
-            if let Err(denial) = self.rules.check(actor.id, &check) {
+            if let Err(denial) = self.check_rule(actor.id, &check) {
                 return Outcome::Denied(denial.reason);
             }
         }
@@ -675,13 +706,13 @@ impl World {
         {
             let _span = info_span!("rules").entered();
             let check = Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(Material::Water) };
-            if let Err(denial) = self.rules.check(actor.id, &check) {
+            if let Err(denial) = self.check_rule(actor.id, &check) {
                 return Outcome::Denied(denial.reason);
             }
         }
         // A carve that opens onto water below its level floods (it, and any dry carve it joins).
         let water_before = self.water.clone();
-        let water_bounds = if edit.op == Op::Carve && self.rules.check(actor.id, &Rule::ModifyWater { lo, hi, player_size: size }).is_ok() {
+        let water_bounds = if edit.op == Op::Carve && self.check_rule(actor.id, &Rule::ModifyWater { lo, hi, player_size: size }).is_ok() {
             let _span = info_span!("water").entered();
             let mut next = (*self.water).clone();
             match next.expand_from_carve(&mut self.region, &self.edits, &edit, Some(actor.id.to_string())) {
@@ -720,7 +751,7 @@ impl World {
         self.edits = Arc::new(next);
         self.edit_authors.push(Some(actor.id.to_string()));
         self.dirty = true;
-        self.history.push(WorldAction::SdfEdit { edit, promoted_ids: promoted_ids.clone(), mask });
+        self.history.push(WorldAction::SdfEdit { edit, index: edit_idx, promoted_ids: promoted_ids.clone(), mask });
         for what in carved.iter().cloned() {
             self.relate(Relation::carved_into(edit_idx as u32, what));
         }
@@ -771,7 +802,7 @@ impl World {
         {
             return Outcome::Denied("cannot place there".into());
         }
-        if let Err(denial) = self.rules.check(actor.id, &Rule::PlaceElement { at: pos, player_size: size }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::PlaceElement { at: pos, player_size: size }) {
             return Outcome::Denied(denial.reason);
         }
         if let Err(e) = self.catalog.get_or_load(module) {
@@ -796,6 +827,11 @@ impl World {
             author: Some(actor.id.to_string()),
             params: params.to_vec(),
         };
+        // In the wilderness (R1): no landform, within a quota, and out of every route.
+        if let Some(why) = self.wild_place_refused(actor.id, &pl) {
+            self.next_id = id;
+            return Outcome::Denied(why);
+        }
         match self.spawn_placed(pl.clone(), Some(&mut *actor.body)) {
             Ok(name) => {
                 self.relate(Relation::owned_by(id, actor.id));
@@ -826,7 +862,7 @@ impl World {
 
     fn remove(&mut self, actor: &Actor<'_>, id: u32) -> Outcome {
         let Some(pl) = self.find(id) else { return Outcome::Denied(format!("no element #{id} to remove")) };
-        if let Err(denial) = self.rules.check(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
         self.shaken(id);
@@ -857,42 +893,75 @@ impl World {
         let _ = body.surface_from_solid(&mut self.combined(), max_lift);
     }
 
-    fn undo(&mut self, body: &mut Body) -> Outcome {
+    /// The actor's last change undone (and what settled further after it), wherever it is among
+    /// others' (R1): refused when another's later change rests on it or relates to it.
+    fn undo(&mut self, actor: &mut Actor<'_>) -> Outcome {
+        let player = actor.id.to_string();
+        let body = &mut *actor.body;
         self.finish_all_falls(Some(&mut *body));
+        let Some(last) = self.history.last_by(&player) else { return Outcome::Unchanged("nothing to undo".into()) };
+        // It, and the changes of theirs it continued, latest first.
+        let mut group = vec![last];
+        while let Some(&g) = group.last()
+            && self.history.undo[g].continues
+        {
+            match self.history.undo[..g].iter().rposition(|d| d.author == player) {
+                Some(i) => group.push(i),
+                None => break,
+            }
+        }
+        for &g in &group {
+            if let Some(why) = self.undo_refused(g) {
+                return Outcome::Denied(why);
+            }
+        }
         let mut said = String::new();
-        // What settled further after an action is undone with it.
-        loop {
-            let Some(done) = self.history.undo.pop() else {
-                return if said.is_empty() { Outcome::Unchanged("nothing to undo".into()) } else { Outcome::Done(self.summary(said)) };
-            };
+        for g in group {
+            let done = self.history.undo.remove(g);
+            self.gone_edit = None;
             said = match self.undo_one(done.action.clone(), body) {
                 Ok(said) => said,
                 Err(Refused::Unchanged(why)) => {
-                    self.history.undo.push(done);
+                    self.history.undo.insert(g, done);
                     return Outcome::Unchanged(why);
                 }
                 Err(Refused::Denied(why)) => return Outcome::Denied(why),
             };
             self.revert_graph(&done.graph, false);
             self.revert_inventory(&done.inventory, false);
-            let more = done.continues;
-            self.history.redo.push(done);
-            if !more {
-                return Outcome::Done(self.summary(said));
+            // A stroke taken out from among others: the graph names those after it one place down.
+            if let Some(gone) = self.gone_edit.take() {
+                let to = super::history::without_edit(gone);
+                self.graph.renumber_edits(&|i| (i as usize != gone).then(|| to(i as usize) as u32));
             }
+            self.history.redo_of(&player).push(done);
         }
+        Outcome::Done(self.summary(said))
     }
 
     /// Undoes one change (its graph is reverted by `undo`): what to say, or why it could not be.
     fn undo_one(&mut self, action: WorldAction, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, promoted_ids, .. } => {
+            WorldAction::SdfEdit { edit, index, promoted_ids, .. } => {
                 let mut next = (*self.edits).clone();
-                if next.pop().is_none() {
+                let last = index + 1 == next.len();
+                if next.remove(index).is_none() {
                     return Err(Refused::Unchanged("nothing to undo".into()));
                 }
                 self.edits = Arc::new(next);
-                self.edit_authors.pop();
+                if index < self.edit_authors.len() {
+                    self.edit_authors.remove(index);
+                }
+                // Taken out from among others' strokes (R1): every place after it, one down.
+                if !last {
+                    let to = super::history::without_edit(index);
+                    for pl in &mut self.placed {
+                        pl.after_edits = to(pl.after_edits);
+                        pl.promoted = pl.promoted.map(&to);
+                    }
+                    self.history.renumber_edits(&to, Some(index));
+                    self.gone_edit = Some(index);
+                }
                 self.dirty = true;
                 let water = if edit.op == Op::Carve && !self.water.is_empty() { self.rebuild_water() } else { None };
                 let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
@@ -961,26 +1030,33 @@ impl World {
         })
     }
 
+    /// What the actor last undid done again (and what settled further after it), at the end of
+    /// every player's changes.
     fn redo(&mut self, actor: &mut Actor<'_>) -> Outcome {
         let author = actor.id.to_string();
         let body = &mut *actor.body;
         self.finish_all_falls(Some(&mut *body));
-        let Some(done) = self.history.redo.pop() else { return Outcome::Unchanged("nothing to redo".into()) };
+        let Some(mut done) = self.history.redo_of(&author).pop() else { return Outcome::Unchanged("nothing to redo".into()) };
+        self.retarget_edit(&mut done);
         let mut said = match self.redo_one(done.action.clone(), &author, body) {
             Ok(said) => said,
-            Err(Refused::Unchanged(why)) => return Outcome::Unchanged(why),
+            Err(Refused::Unchanged(why)) => {
+                self.history.redo_of(&author).push(done);
+                return Outcome::Unchanged(why);
+            }
             Err(Refused::Denied(why)) => return Outcome::Denied(why),
         };
         self.revert_graph(&done.graph, true);
         self.revert_inventory(&done.inventory, true);
         self.history.undo.push(done);
         // And what settled further after it.
-        while self.history.redo.last().is_some_and(|d| d.continues) {
-            let Some(next) = self.history.redo.pop() else { break };
+        while self.history.redo_of(&author).last().is_some_and(|d| d.continues) {
+            let Some(mut next) = self.history.redo_of(&author).pop() else { break };
+            self.retarget_edit(&mut next);
             said = match self.redo_one(next.action.clone(), &author, body) {
                 Ok(s) => s,
                 Err(_) => {
-                    self.history.redo.push(next);
+                    self.history.redo_of(&author).push(next);
                     break;
                 }
             };
@@ -988,13 +1064,14 @@ impl World {
             self.revert_inventory(&next.inventory, true);
             self.history.undo.push(next);
         }
+        self.history.redo.retain(|_, s| !s.is_empty());
         Outcome::Done(self.summary(said))
     }
 
     /// Redoes one change (its graph is redone by `redo`): what to say, or why it could not be.
     fn redo_one(&mut self, action: WorldAction, author: &str, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, promoted_ids, mask } => {
+            WorldAction::SdfEdit { edit, promoted_ids, mask, .. } => {
                 let repromote: Vec<_> = promoted_ids.iter().map(|&(id, idx)| (id, Some(idx))).collect();
                 let bounds = self.set_elements_promoted(&repromote);
                 let mut next = (*self.edits).clone();

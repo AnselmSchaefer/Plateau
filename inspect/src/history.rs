@@ -1,4 +1,4 @@
-//! What the action log (`plateau-log 1`) says happened to each object, in words: placed, carved,
+//! What the action log (`plateau-log 2`) says happened to each object, in words: placed, carved,
 //! cut, cut from, carried, laid down, fell, refused, undone, redone, rode, left behind. Read from
 //! the log's lines alone, in order (who holds what is followed from `Grab` to `Drop`; who rides
 //! what, from the moves of `Move` and `Steer`: `rides`).
@@ -145,8 +145,8 @@ pub fn ride_text(r: &Ride) -> String {
 pub fn read_log(text: &str) -> Result<Vec<Line>, String> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header: Value = serde_json::from_str(lines.next().ok_or("an empty log")?).map_err(|e| format!("line 1: {e}"))?;
-    if header["log"] != "plateau-log 1" {
-        return Err(format!("not a plateau-log 1: {header}"));
+    if header["log"] != "plateau-log 2" {
+        return Err(format!("not a plateau-log 2: {header}"));
     }
     let mut out = Vec::new();
     for (n, text) in lines.enumerate() {
@@ -357,7 +357,7 @@ pub fn events(lines: &[Line]) -> Vec<Event> {
 mod tests {
     use super::*;
 
-    const LOG: &str = r#"{"log":"plateau-log 1"}
+    const LOG: &str = r#"{"log":"plateau-log 2"}
 {"seq":1,"player":{"id":"local","feet":[35.0,0.0,50.0],"size":1.7,"yaw":0.0},"action":{"Place":{"module":"elements/modules/tree.wasm","pos":[38.0,0.0,50.0],"yaw":0.0,"rot":null,"scale":1.0,"fitted":false}},"outcome":{"Done":{"edits":0,"elements":1,"added":[1],"said":"placed Oak Tree (1.00x)"}},"revision":[1,1]}
 {"seq":2,"player":{"id":"local","feet":[35.0,0.0,50.0],"size":1.7,"yaw":0.0},"action":{"Sculpt":{"edit":{"op":"Carve","shape":{"Sphere":{"radius":0.02}},"center":[38.0,0.3,50.0],"blend":0.007,"material":null,"stamp_size":0.017,"tool":"All"},"hit":[38.0,0.3,50.0],"tool":"Saw","target":{"Element":1}}},"outcome":{"Done":{"edits":0,"elements":1,"promoted":[1],"said":"Oak Tree sculpted"}},"revision":[1,2]}
 {"seq":3,"player":{"id":"local","feet":[35.0,0.0,50.0],"size":1.7,"yaw":0.0},"action":{"Cut":{"id":1,"hit":[38.0,0.9,50.0],"dir":[1.0,0.0,0.0],"tool":"Shovel","material":"Wood"}},"outcome":{"Denied":"Shovel cannot cut wood"},"revision":[2,2]}
@@ -381,7 +381,7 @@ mod tests {
         assert_eq!((c[1].to.as_str(), c[2].seq, c[2].to.as_str()), ("terrain", 7, "element:2"));
     }
 
-    const RIDE: &str = r#"{"log":"plateau-log 1"}
+    const RIDE: &str = r#"{"log":"plateau-log 2"}
 {"seq":1,"player":{"id":"local","feet":[33.5,-0.2,41.8],"size":1.7,"yaw":0.0},"action":{"Move":{"moves":[]}},"outcome":{"Done":{"edits":0,"elements":1,"moved":[{"what":{"Object":[0,100]},"from":[33.2,-0.3,41.6],"to":[33.2,-0.3,40.6],"carried":[{"Element":4},{"Player":"local"}]}]}},"revision":[1,1]}
 {"seq":2,"player":{"id":"local","feet":[33.5,-0.2,40.8],"size":1.7,"yaw":0.0},"action":{"Move":{"moves":[]}},"outcome":{"Done":{"edits":0,"elements":1,"moved":[{"what":{"Object":[0,100]},"from":[33.2,-0.3,40.6],"to":[33.2,-0.3,39.6],"met":"Terrain","carried":[{"Player":"local"}],"left":[{"Element":4}]}]}},"revision":[1,1]}
 "#;

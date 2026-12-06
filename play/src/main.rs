@@ -50,13 +50,15 @@ use plateau_engine::laws::length;
 use plateau_engine::live::{self, ActionLog, Actor, LayerChange, Outcome, SculptTarget, World};
 use plateau_engine::modules::{self, ModuleCheck};
 use plateau_engine::physics::WorldMode;
-use plateau_engine::rules::LOCAL_PLAYER;
 use plateau_engine::scene::{Applied, BASE_OWNER, SceneWorld};
 use plateau_engine::site::{SiteContext, SiteProbe};
 use plateau_engine::{Limits, PlayerState, Region, SIZES, START, Scene, WIDTH, rings};
 use scene::SceneVisuals;
 use sculpt::{BrushGhost, Sculpt};
 use surface::{Materials, SurfaceMaterial};
+
+/// Who plays in this window, unless told otherwise (`--player`).
+const LOCAL_PLAYER: &str = "local";
 
 /// The physics' steps a second.
 const HZ: f32 = 120.0;
@@ -1674,7 +1676,7 @@ fn character_input(ctx: &mut EditCtx<'_>, player: &mut Player) {
     };
     let done = ctx.apply(player, action).is_done();
     ctx.characters.refused = (!done).then_some((next, current));
-    if done && ctx.world.0.held.is_none() {
+    if done && ctx.world.0.held_by(&ctx.sculpt.player_id).is_none() {
         ctx.carry.held = None;
     }
 }
@@ -1764,13 +1766,16 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
     // Carved elements are drawn finer near and coarser far, by how far they are in player heights.
     world.set_view(player.body.eye(), player.body.size);
 
-    // Sitting in an element, the body is where its seat now is (it may be rowed away).
+    // Sitting in an element, the body is where its seat now is (it may be rowed away); what the
+    // world did to it since (carried by what another drives) is taken up.
     world.follow_seat(&sculpt.player_id, &mut player.body);
+    world.take_moved(&sculpt.player_id, &mut player.body);
     player.owed = (player.owed + time.delta_secs()).min(0.25);
     let intent = player.intent;
     while player.owed >= 1.0 / HZ {
         player.owed -= 1.0 / HZ;
-        player.body.step(&mut world.combined(), intent, 1.0 / HZ).expect("the area asked");
+        // Others' bodies are solid to it (R1).
+        player.body.step(&mut world.walking(&sculpt.player_id), intent, 1.0 / HZ).expect("the area asked");
         if player.body.change.is_some() {
             if let Some(f) = player.focus {
                 let e = player.body.eye();
@@ -2503,11 +2508,13 @@ fn go_on_tour(
     mut player: ResMut<Player>,
     mut world: NonSendMut<Live>,
     mut chunks: ResMut<Chunks>,
+    sculpt: Res<Sculpt>,
     time: Res<Time>,
     mut exit: MessageWriter<AppExit>,
     drawn: Query<&ViewVisibility, With<Mesh3d>>,
 ) {
     let tour = &mut *tour;
+    let me = sculpt.player_id.as_str();
     match &mut tour.phase {
         Phase::Arrive => {
             let Some(stop) = tour.stops.get(tour.next) else {
@@ -2526,7 +2533,7 @@ fn go_on_tour(
             drop(combined);
             if let Some(module) = &stop.character {
                 let action = if module.is_empty() { live::Action::Unbecome } else { live::Action::Become { module: module.clone(), params: Vec::new(), seed: None } };
-                let outcome = world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut body }, action);
+                let outcome = world.0.apply(live::Actor { id: me, body: &mut body }, action);
                 if let live::Outcome::Denied(why) = outcome {
                     tour.written += &format!("{}: {why}\n", stop.name);
                 }
@@ -2546,7 +2553,7 @@ fn go_on_tour(
                     SeatStop::Cart => ([stop.at[0] as f32, 0.0, stop.at[1] as f32 - 1.6], 0.0),
                 };
                 let place = live::Action::Place { module: what.module().into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() };
-                let id = match world.0.apply_settled(live::Actor { id: LOCAL_PLAYER, body: &mut body }, place) {
+                let id = match world.0.apply_settled(live::Actor { id: me, body: &mut body }, place) {
                     live::Outcome::Done(s) => s.added.first().copied(),
                     other => {
                         tour.written += &format!("{}: {other:?}\n", stop.name);
@@ -2559,7 +2566,7 @@ fn go_on_tour(
                             if let Some(p) = world.0.seat_place(id, 0) {
                                 body.feet = [p.at[0] as f64, p.at[1] as f64, p.at[2] as f64 + 0.3];
                             }
-                            world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut body }, live::Action::Sit { id, seat: 0 })
+                            world.0.apply(live::Actor { id: me, body: &mut body }, live::Action::Sit { id, seat: 0 })
                         }
                         SeatStop::Cart => {
                             if let Some(c) = world.0.control_place(id, 0) {
@@ -2568,7 +2575,7 @@ fn go_on_tour(
                                     body.feet = b.feet;
                                 }
                             }
-                            world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut body }, live::Action::Work { id, control: 0, inputs: plateau_engine::Inputs::default(), dt: 1.0 / 60.0 })
+                            world.0.apply(live::Actor { id: me, body: &mut body }, live::Action::Work { id, control: 0, inputs: plateau_engine::Inputs::default(), dt: 1.0 / 60.0 })
                         }
                     };
                     if !outcome.is_done() {
@@ -2603,7 +2610,7 @@ fn go_on_tour(
                 if let (Some(id), Some(_)) = (tour.working, stop.walk) {
                     // Rowing or pushing: the oars or the handle worked, as W does.
                     let inputs = plateau_engine::Inputs { control: 0, axes: vec![1.0, 0.25], buttons: 0 };
-                    world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut player.body }, live::Action::Work { id, control: 0, inputs, dt: time.delta_secs().clamp(1e-3, 0.1) });
+                    world.0.apply(live::Actor { id: me, body: &mut player.body }, live::Action::Work { id, control: 0, inputs, dt: time.delta_secs().clamp(1e-3, 0.1) });
                 } else if let Some((_, run)) = stop.walk {
                     player.intent = if stop.sideways { Intent { right: 1.0, run, ..Intent::default() } } else { Intent { forward: 1.0, run, ..Intent::default() } };
                 }
@@ -2657,7 +2664,7 @@ fn go_on_tour(
         Phase::Shot(left) => {
             if *left == 0 {
                 if tour.working.take().is_some() {
-                    world.0.apply(live::Actor { id: LOCAL_PLAYER, body: &mut player.body }, live::Action::Leave);
+                    world.0.apply(live::Actor { id: me, body: &mut player.body }, live::Action::Leave);
                 }
                 tour.next += 1;
                 tour.phase = Phase::Arrive;

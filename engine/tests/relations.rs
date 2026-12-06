@@ -17,8 +17,10 @@ use plateau_engine::graph::{Cardinality, Declaration, Kind, KindName, Lasting, N
 use plateau_engine::live::{Action, ActionLog, Actor, Footing, Outcome, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::Tool;
-use plateau_engine::rules::LOCAL_PLAYER;
 use plateau_engine::{Inputs, Limits, Material, PlayerState, laws};
+
+/// The one player of a world played alone.
+const LOCAL_PLAYER: &str = "local";
 
 const PERSON: f32 = 1.7;
 const ROPE: &str = "elements/modules/rope.wasm";

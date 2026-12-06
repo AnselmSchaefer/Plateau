@@ -11,9 +11,12 @@ use std::sync::Arc;
 use plateau_engine::body::{Body, Intent};
 use plateau_engine::compose::{Composed, ComposedLog, PlacedElement};
 use plateau_engine::edit::{Edit, EditLog, SavedTile, Shape, WorldSave};
-use plateau_engine::rules::{Action, AreaPolicy, CutCarryPolicy, LOCAL_PLAYER, Plot, Role, RolePolicy, RuleBook};
+use plateau_engine::rules::{Action, AreaPolicy, CutCarryPolicy, Plot, Role, RolePolicy, RuleBook};
 use plateau_engine::water::{WaterBasin, WaterBody, WaterLog};
 use plateau_engine::{Material, Region, SIZES, Size, chunk, laws};
+
+/// The one player of a world played alone.
+const LOCAL_PLAYER: &str = "local";
 
 fn garden(seed: u64) -> played::Native {
     played::area("garden", seed)

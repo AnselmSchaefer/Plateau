@@ -2,8 +2,8 @@
 //! (by people, by the inspector of phase K) and replayed (`replay`) onto the save it began from.
 //!
 //! ```text
-//! {"log":"plateau-log 1"}
-//! {"seq":1,"player":{"id":"local","feet":[..],"size":1.7,"yaw":0.0},"action":{..},"outcome":{..},"revision":[3,4]}
+//! {"log":"plateau-log 2"}
+//! {"seq":1,"player":{"id":"local","feet":[..],"size":1.7,"yaw":0.0},"action":{..},"outcome":{..},"clock":0,"revision":[3,4]}
 //! ```
 //!
 //! Numbers are written shortest and read back to the same bits (`f32`, `f64`), so a replayed action
@@ -27,7 +27,7 @@ use crate::physics::{BrushTarget, Tool, verify_edit_tool};
 use crate::{Limits, Result, SIZES};
 
 /// The log format's name and version, on its first line.
-pub const LOG_VERSION: &str = "plateau-log 1";
+pub const LOG_VERSION: &str = "plateau-log 2";
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -50,6 +50,10 @@ pub struct Logged {
     pub player: LoggedPlayer,
     pub action: Action,
     pub outcome: Outcome,
+    /// The world's clock (`World::clock`, ticks) when it was done: what a control is told the time
+    /// is (a quadcopter's lever moves for as long as it is held), which only the window's frames
+    /// move on (`World::tick`), so a log keeps it.
+    pub clock: u64,
     /// The world's SDF revision before and after.
     pub revision: [u64; 2],
 }
@@ -81,13 +85,14 @@ impl ActionLog {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn write(&mut self, id: &str, feet: [f64; 3], size: f32, yaw: f32, action: &Action, outcome: &Outcome, before: u64, after: u64) -> Result<()> {
+    pub(crate) fn write(&mut self, id: &str, feet: [f64; 3], size: f32, yaw: f32, clock: u64, action: &Action, outcome: &Outcome, before: u64, after: u64) -> Result<()> {
         self.seq += 1;
         let line = Logged {
             seq: self.seq,
             player: LoggedPlayer { id: id.to_string(), feet, size, yaw },
             action: action.clone(),
             outcome: outcome.clone(),
+            clock,
             revision: [before, after],
         };
         serde_json::to_writer(&mut self.out, &line)?;
@@ -122,13 +127,16 @@ impl ActionLog {
 /// Applies the logged actions to `world` in order, each by its player as they then stood, and checks
 /// each comes out as it did: an error names the first that does not.
 pub fn replay(world: &mut World, log: &[Logged]) -> Result<()> {
-    let mut body = Body::of_size(1.7);
+    // Each player's own body (R1): where they sit is theirs, not the last line's player's.
+    let mut bodies: std::collections::BTreeMap<String, Body> = std::collections::BTreeMap::new();
     for line in log {
+        let body = bodies.entry(line.player.id.clone()).or_insert_with(|| Body::of_size(1.7));
         body.feet = line.player.feet;
         body.size = line.player.size;
         body.yaw = line.player.yaw;
-        world.sync_body_profile(&line.player.id, &mut body);
-        let outcome = world.apply(Actor { id: &line.player.id, body: &mut body }, line.action.clone());
+        world.sync_body_profile(&line.player.id, body);
+        world.clock = line.clock;
+        let outcome = world.apply(Actor { id: &line.player.id, body }, line.action.clone());
         if outcome != line.outcome {
             bail!("replaying action {} ({}): came out {:?}, logged {:?}", line.seq, line.action.name(), outcome, line.outcome);
         }

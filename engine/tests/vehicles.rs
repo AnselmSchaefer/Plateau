@@ -14,9 +14,12 @@ use plateau_engine::body::Body;
 use plateau_engine::edit::{SavedTile, WorldSave};
 use plateau_engine::live::{Action, ActionLog, Actor, Driven, Moved, Outcome, World, replay};
 use plateau_engine::modules::ModuleCheck;
-use plateau_engine::rules::{LOCAL_PLAYER, Strengths};
+use plateau_engine::rules::{Strengths};
 use plateau_engine::vehicle::Medium;
 use plateau_engine::{Inputs, Limits, PartKind, PartSpec, Parts, laws};
+
+/// The one player of a world played alone.
+const LOCAL_PLAYER: &str = "local";
 
 const PERSON: f32 = 1.7;
 /// The garden's pond: its middle, and the water's level.
