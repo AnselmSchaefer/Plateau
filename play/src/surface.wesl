@@ -68,13 +68,13 @@ fn hash2(p: vec2<f32>) -> f32 {
     return fract((r.x + r.y) * r.x);
 }
 
-fn wrap2(p: vec2<f32>, tile: f32) -> vec2<f32> {
+fn wrap2(p: vec2<f32>, tile: vec2<f32>) -> vec2<f32> {
     return p - floor(p / tile) * tile;
 }
 
-// Value noise in [-1, 1], repeating every `tile` (so it meets itself where the world-locked
-// coordinates wrap).
-fn noise2(p: vec2<f32>, tile: f32) -> f32 {
+// Value noise in [-1, 1], repeating every `tile` (per-axis integer period so it meets itself
+// seamlessly where the world-locked coordinates wrap).
+fn noise2(p: vec2<f32>, tile: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
@@ -89,32 +89,61 @@ fn noise2(p: vec2<f32>, tile: f32) -> f32 {
 
 // A material's pattern on one face of the projection: a factor on its colour about 1. Its scale is
 // in the renderer's units, so it is the same to every viewer: the world is drawn at their size.
-fn pattern(m: u32, uv: vec2<f32>, period: f32) -> f32 {
+// `detail_w` attenuates high-frequency octaves at distance to prevent shimmering and save ALU.
+fn pattern(m: u32, uv: vec2<f32>, period: f32, detail_w: f32) -> f32 {
     switch m {
         // Soil and mud: specks, in clods.
         case 0u, 3u: {
-            return 1.0 + 0.10 * noise2(uv * 9.0, period * 9.0) * (0.6 + 0.4 * noise2(uv * 2.0, period * 2.0));
+            let coarse = noise2(uv * 2.0, vec2<f32>(period * 2.0));
+            if detail_w > 0.01 {
+                let fine = noise2(uv * 9.0, vec2<f32>(period * 9.0));
+                return 1.0 + 0.10 * detail_w * fine * (0.6 + 0.4 * coarse) + 0.03 * coarse;
+            }
+            return 1.0 + 0.04 * coarse;
         }
         // Grass: blades, drawn out across the face.
         case 1u: {
-            return 1.0 + 0.08 * noise2(vec2<f32>(uv.x * 26.0, uv.y * 5.0), period * 26.0) + 0.04 * noise2(uv * 3.0, period * 3.0);
+            let broad = noise2(uv * 3.0, vec2<f32>(period * 3.0));
+            if detail_w > 0.01 {
+                let blades = noise2(vec2<f32>(uv.x * 26.0, uv.y * 5.0), vec2<f32>(period * 26.0, period * 5.0));
+                return 1.0 + 0.08 * detail_w * blades + 0.04 * broad;
+            }
+            return 1.0 + 0.04 * broad;
         }
         // Sand: a fine grain.
         case 2u: {
-            return 1.0 + 0.05 * noise2(uv * 30.0, period * 30.0);
+            if detail_w > 0.01 {
+                return 1.0 + 0.05 * detail_w * noise2(uv * 30.0, vec2<f32>(period * 30.0));
+            }
+            return 1.0;
         }
-        // Stone: cracks between blocks, and a mottle.
+        // Stone: natural multi-scale rock mottle and mineral grain (integer wrap periods, no contour seams).
         case 4u: {
-            let crack = 1.0 - smoothstep(0.0, 0.07, abs(noise2(uv * 1.3, period * 1.3)));
-            return 1.0 - 0.18 * crack + 0.05 * noise2(uv * 5.0, period * 5.0);
+            let broad = noise2(uv * 2.0, vec2<f32>(period * 2.0));
+            let mid = noise2(uv * 6.0, vec2<f32>(period * 6.0));
+            var v = 1.0 + 0.055 * broad + 0.045 * mid;
+            if detail_w > 0.01 {
+                let speckle = noise2(uv * 18.0, vec2<f32>(period * 18.0));
+                v += 0.035 * detail_w * speckle;
+            }
+            return v;
         }
-        // Wood: grain, wavering.
+        // Wood: grain, wavering (integer per-axis period so zero wrap seams).
         case 5u: {
-            return 1.0 + 0.07 * sin(uv.x * 30.0 + 5.0 * noise2(uv * vec2<f32>(2.0, 0.6), period * 2.0));
+            if detail_w > 0.01 {
+                let warp = noise2(vec2<f32>(uv.x * 2.0, uv.y * 1.0), vec2<f32>(period * 2.0, period * 1.0));
+                return 1.0 + 0.07 * detail_w * sin(uv.x * 30.0 + 5.0 * warp);
+            }
+            return 1.0;
         }
-        // Leaf and moss: blotches.
+        // Leaf and moss: organic blotches (integer periods).
         case 6u, 7u: {
-            return 1.0 + 0.12 * noise2(uv * 2.5, period * 2.5) + 0.05 * noise2(uv * 11.0, period * 11.0);
+            let broad = noise2(uv * 3.0, vec2<f32>(period * 3.0));
+            if detail_w > 0.01 {
+                let fine = noise2(uv * 11.0, vec2<f32>(period * 11.0));
+                return 1.0 + 0.10 * broad + 0.05 * detail_w * fine;
+            }
+            return 1.0 + 0.10 * broad;
         }
         default: {
             return 1.0;
@@ -122,11 +151,26 @@ fn pattern(m: u32, uv: vec2<f32>, period: f32) -> f32 {
     }
 }
 
-// The pattern projected from the three sides, each as much as the surface faces it.
-fn triplanar(m: u32, p: vec3<f32>, n: vec3<f32>, period: f32) -> f32 {
+// The pattern projected from the three sides, skipping axes with negligible weight (saves 50-66%
+// of pattern evaluations on flat ground and vertical walls).
+fn triplanar(m: u32, p: vec3<f32>, n: vec3<f32>, period: f32, detail_w: f32) -> f32 {
     var w = pow(abs(n), vec3<f32>(4.0));
     w = w / max(w.x + w.y + w.z, 1e-5);
-    return w.x * pattern(m, p.zy, period) + w.y * pattern(m, p.xz, period) + w.z * pattern(m, p.xy, period);
+    var acc = 0.0;
+    var wsum = 0.0;
+    if w.x > 0.02 {
+        acc += w.x * pattern(m, p.zy, period, detail_w);
+        wsum += w.x;
+    }
+    if w.y > 0.02 {
+        acc += w.y * pattern(m, p.xz, period, detail_w);
+        wsum += w.y;
+    }
+    if w.z > 0.02 {
+        acc += w.z * pattern(m, p.xy, period, detail_w);
+        wsum += w.z;
+    }
+    return select(1.0, acc / wsum, wsum > 0.0);
 }
 
 @fragment
@@ -147,14 +191,15 @@ fn fragment(
 
     var in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    let orig_world_pos = pbr_input.world_position;
     // A chunk of a cross-fade asks the sun's shadow one of its voxels nearer the sun
     // (`ATTRIBUTE_UV_1`'s second: its voxel, in metres). Both levels cast shadows while they fade,
     // and the one lies inside the other by up to the coarser one's voxel, a pebble's height for the
     // tiny: in the other's shadow, stones and the grass about them went dark while one walked
-    // (played by hand, 2026-11-29).
+    // (played by hand, 2026-11-29). Restored before post-lighting so fog distance stays exact.
     @if(VERTEX_UVS_B) {
         if abs(mode) > 0.5 && lights.n_directional_lights > 0u {
-            let lift = in.uv_b.y * surface.fade_mode.w;
+            let lift = abs(in.uv_b.y) * surface.fade_mode.w;
             let to_sun = normalize(lights.directional_lights[0].direction_to_light);
             pbr_input.world_position = vec4<f32>(pbr_input.world_position.xyz + to_sun * lift, pbr_input.world_position.w);
         }
@@ -162,34 +207,87 @@ fn fragment(
 
     let period = max(surface.eye_mod.w, 1.0);
     let wp = in.world_position.xyz + surface.eye_mod.xyz;
-    let p_mod = wrap3(wp, period);
-    let g1 = noise3(p_mod * 6.0, period * 6.0);
-    let g2 = noise3(p_mod * 19.0, period * 19.0);
-    let grain = g1 * 0.65 + g2 * 0.35;
+    // Screen-space footprint in renderer units: fade and skip high-frequency procedural noise at
+    // distance so distant terrain never shimmers and skips unnecessary 3D/2D noise octaves.
+    let fw = max(length(fwidth(wp)), 1e-4);
+    let w_fine = 1.0 - smoothstep(0.03, 0.14, fw);
+    let w_med = 1.0 - smoothstep(0.12, 0.48, fw);
+    let w_pat = 1.0 - smoothstep(0.18, 0.75, fw);
 
+    let p_mod = wrap3(wp, period);
     let rough = clamp(in.uv.x, 0.06, 0.98);
     let amp = in.uv.y;
 
+    var grain = 0.0;
+    if amp > 0.001 && w_med > 0.01 {
+        let g1 = noise3(p_mod * 6.0, period * 6.0);
+        if w_fine > 0.01 {
+            let g2 = noise3(p_mod * 19.0, period * 19.0);
+            grain = g1 * 0.65 * w_med + g2 * 0.35 * w_fine;
+        } else {
+            grain = g1 * 0.65 * w_med;
+        }
+    }
+
     var shade = clamp(1.0 + grain * amp, 0.80, 1.20);
-    // Each material's pattern (`ATTRIBUTE_UV_1`: which material).
+    // Each material's pattern (`ATTRIBUTE_UV_1`: which material). Attenuate across mixed-material
+    // triangles so linear interpolation between two enum IDs never triggers an unrelated pattern.
     @if(VERTEX_UVS_B) {
-        shade = shade * triplanar(u32(round(in.uv_b.x)), p_mod, normalize(in.world_normal), period);
+        let mat_raw = in.uv_b.x;
+        let mat_err = abs(mat_raw - round(mat_raw)) + fwidth(mat_raw) * 1.5;
+        let mat_w = w_pat * (1.0 - smoothstep(0.01, 0.08, mat_err));
+        if mat_w > 0.01 {
+            let pat = triplanar(u32(round(mat_raw)), p_mod, normalize(in.world_normal), period, w_fine);
+            shade = shade * mix(1.0, pat, mat_w);
+        }
     }
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * shade, pbr_input.material.base_color.a);
     pbr_input.material.perceptual_roughness = clamp(rough + grain * amp * 0.6, 0.05, 0.98);
+
+    // Thin foliage ribbons (scattered grass blades, reeds, petals: marked by negative `uv_b.y`):
+    // soften grazing normals slightly upward and add gentle backlit sun translucency so shaded
+    // blade backs look lush and natural instead of pitch dark.
+    var is_foliage = false;
+    @if(VERTEX_UVS_B) {
+        is_foliage = in.uv_b.y < 0.0;
+    }
+    var foliage_trans = vec3<f32>(0.0);
+    if is_foliage {
+        pbr_input.N = normalize(mix(pbr_input.N, vec3<f32>(0.0, 1.0, 0.0), 0.25));
+        if lights.n_directional_lights > 0u {
+            let to_sun = normalize(lights.directional_lights[0].direction_to_light);
+            let back = max(dot(-pbr_input.N, to_sun), 0.0);
+            let wrap = 0.22 + 0.35 * back;
+            foliage_trans = pbr_input.material.base_color.rgb * vec3<f32>(1.05, 1.12, 0.85) * wrap * 0.35;
+        }
+    }
+
+    // Water: subtle distance-attenuated surface ripples and realistic grazing sky Fresnel.
     if rough < 0.2 {
         pbr_input.material.reflectance = vec3<f32>(0.65);
-        let r1 = noise3(p_mod * 4.0 + vec3<f32>(0.0, 1.7, 0.0), period * 4.0);
-        let r2 = noise3(p_mod * 4.0 + vec3<f32>(3.1, 0.0, 2.3), period * 4.0);
-        pbr_input.N = normalize(pbr_input.N + vec3<f32>(r1, 0.0, r2) * 0.035);
+        if w_med > 0.01 {
+            let r1 = noise3(p_mod * 4.0 + vec3<f32>(0.0, 1.7, 0.0), period * 4.0);
+            let r2 = noise3(p_mod * 4.0 + vec3<f32>(3.1, 0.0, 2.3), period * 4.0);
+            pbr_input.N = normalize(pbr_input.N + vec3<f32>(r1, 0.0, r2) * (0.035 * w_med));
+        }
+        let ndotv = max(dot(pbr_input.N, pbr_input.V), 0.0);
+        let fresnel = pow(1.0 - ndotv, 4.0);
+        // Subtle horizon sky tint at grazing angles so distant water blends naturally.
+        let sky_lin = vec3<f32>(0.34, 0.48, 0.67);
+        pbr_input.material.base_color = vec4<f32>(
+            mix(pbr_input.material.base_color.rgb, sky_lin, fresnel * 0.45),
+            pbr_input.material.base_color.a,
+        );
     }
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_pbr_lighting(pbr_input);
+        out.color = vec4<f32>(out.color.rgb + foliage_trans, out.color.a);
     } else {
         out.color = pbr_input.material.base_color;
     }
+    pbr_input.world_position = orig_world_pos;
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

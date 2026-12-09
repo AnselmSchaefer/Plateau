@@ -141,6 +141,8 @@ struct Ground<'a> {
     mesh: &'a Mesh,
     side: f32,
     bins: Vec<Vec<u32>>,
+    /// Precomputed upward normal `y` per triangle so `under()` never recomputes cross/sqrt.
+    tri_up: Vec<f32>,
 }
 
 /// Where the surface is under a point: how high, how upright, of what, how open.
@@ -154,10 +156,13 @@ struct Hit {
 impl Ground<'_> {
     fn of(mesh: &Mesh, side: f32) -> Ground<'_> {
         let mut bins = vec![Vec::new(); BINS * BINS];
+        let tris = mesh.indices.as_chunks::<3>().0;
+        let mut tri_up = vec![0.0f32; tris.len()];
         let bin = |v: f32| ((v / side * BINS as f32).floor() as i64).clamp(0, BINS as i64 - 1) as usize;
-        for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        for (t, tri) in tris.iter().enumerate() {
             let p = tri.map(|i| mesh.positions[i as usize]);
             let n = normal(p);
+            tri_up[t] = n[1];
             if n[1] <= 0.0 {
                 continue;
             }
@@ -172,16 +177,17 @@ impl Ground<'_> {
                 }
             }
         }
-        Ground { mesh, side, bins }
+        Ground { mesh, side, bins, tri_up }
     }
 
-    /// Every upward surface over `(x, z)` (the chunk's frame), lowest first.
-    fn under(&self, x: f32, z: f32) -> Vec<Hit> {
+    /// Every upward surface over `(x, z)` (the chunk's frame), lowest first, into `hits`.
+    fn under_into(&self, x: f32, z: f32, hits: &mut Vec<Hit>) {
+        hits.clear();
         let bin = |v: f32| ((v / self.side * BINS as f32).floor() as i64).clamp(0, BINS as i64 - 1) as usize;
         let m = self.mesh;
-        let mut hits: Vec<Hit> = Vec::new();
+        let tris = m.indices.as_chunks::<3>().0;
         for &t in &self.bins[bin(x) * BINS + bin(z)] {
-            let tri = m.indices.as_chunks::<3>().0[t as usize];
+            let tri = tris[t as usize];
             let p = tri.map(|i| m.positions[i as usize]);
             // Where `(x, z)` is in the triangle, seen from above.
             let (ax, az, bx, bz, cx, cz) = (p[0][0], p[0][2], p[1][0], p[1][2], p[2][0], p[2][2]);
@@ -198,14 +204,15 @@ impl Ground<'_> {
             let w = [w0, w1, w2];
             let y = w0 * p[0][1] + w1 * p[1][1] + w2 * p[2][1];
             let most = if w0 >= w1 && w0 >= w2 { 0 } else if w1 >= w2 { 1 } else { 2 };
-            let open = (0..3).map(|k| w[k] * m.open[tri[k] as usize]).sum::<f32>();
+            let open = w[0] * m.open[tri[0] as usize] + w[1] * m.open[tri[1] as usize] + w[2] * m.open[tri[2] as usize];
             if hits.iter().any(|h| (h.y - y).abs() < 1e-6) {
                 continue;
             }
-            hits.push(Hit { y, up: normal(p)[1], material: m.materials[tri[most] as usize], open });
+            hits.push(Hit { y, up: self.tri_up[t as usize], material: m.materials[tri[most] as usize], open });
         }
-        hits.sort_by(|a, b| a.y.total_cmp(&b.y));
-        hits
+        if hits.len() > 1 {
+            hits.sort_by(|a, b| a.y.total_cmp(&b.y));
+        }
     }
 }
 
@@ -255,9 +262,14 @@ pub fn thinned(key: Key, viewer: i32, height: f32) -> u32 {
 /// The kinds a chunk `key` may hold: the areas' (`scatters`, in their order), then those of the
 /// placed landforms of `log` whose bounds reach it, each over its bounds, seeded by its placement.
 pub fn kinds_for(scatters: &Scatters, key: Key, log: Option<&ComposedLog>) -> Vec<Kind> {
-    let mut kinds = scatters.kinds.clone();
-    let Some(log) = log else { return kinds };
     let (o, side) = (key.origin().map(|c| c as f32), key.side() as f32);
+    let mut kinds: Vec<Kind> = scatters
+        .kinds
+        .iter()
+        .filter(|k| k.hi[0] > o[0] && k.lo[0] < o[0] + side && k.hi[1] > o[2] && k.lo[1] < o[2] + side)
+        .cloned()
+        .collect();
+    let Some(log) = log else { return kinds };
     for e in log.sdf_elements.iter().filter(|e| !e.scatter.is_empty()) {
         let reach = e.world_blend;
         if e.world_hi[0] + reach < o[0] || e.world_lo[0] - reach > o[0] + side || e.world_hi[2] + reach < o[2] || e.world_lo[2] - reach > o[2] + side {
@@ -277,6 +289,7 @@ pub fn kinds_for(scatters: &Scatters, key: Key, log: Option<&ComposedLog>) -> Ve
 #[allow(clippy::too_many_arguments)]
 fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: f32, s: &Scatter, ground: &Ground<'_>, bare: &dyn Fn([f32; 3]) -> bool) -> Vec<Placed> {
     let mut out = Vec::new();
+    let mut hits = Vec::with_capacity(4);
     let coarse = fine * 2f32.powi(k as i32);
     let first = [(origin[0] / coarse).floor() as i64, (origin[2] / coarse).floor() as i64];
     let last = [((origin[0] + side) / coarse).floor() as i64, ((origin[2] + side) / coarse).floor() as i64];
@@ -298,7 +311,8 @@ fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: 
                 continue;
             }
             let (lx, lz) = (x - origin[0], z - origin[2]);
-            for hit in ground.under(lx, lz) {
+            ground.under_into(lx, lz, &mut hits);
+            for hit in &hits {
                 if hit.y < 0.0 || hit.y >= side || hit.up < s.upright || !s.grows_on(hit.material) || bare([x, origin[1] + hit.y, z]) {
                     continue;
                 }

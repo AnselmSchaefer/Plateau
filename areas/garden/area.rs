@@ -162,9 +162,12 @@ impl Garden {
     /// moss at its foot.
     fn wall(&self, p: Point, view: &View) -> Answer {
         let q = p - MIDDLE;
-        let ring = abs(square(q.x, q.z, RING, RING)) - THICK;
+        // At coarse far voxels (1 m+), widen the 0.6 m stone wall to stay solid on grid corners
+        // while keeping finer levels (voxel <= 0.5 m) at exact architectural dimensions.
+        let thick = if view.voxel() >= 1.0 { view.drawn_at_least(THICK) } else { THICK };
+        let ring = abs(square(q.x, q.z, RING, RING)) - thick;
         let body = extrude(ring, p.y, (BOTTOM + TOP) * 0.5, (TOP - BOTTOM) * 0.5);
-        let coping = extrude(abs(square(q.x, q.z, RING, RING)) - 0.4, p.y, TOP + 0.075, 0.075) - 0.02;
+        let coping = extrude(abs(square(q.x, q.z, RING, RING)) - max(0.4, thick + 0.1), p.y, TOP + 0.075, 0.075) - 0.02;
         let gate = cuboid(p - point(MIDDLE.x, 1.2, MIDDLE.z + RING), point(0.75, 1.6, 0.6));
         let coarse = cut(min(body, coping), gate);
         // Rough stone and the mortar between blocks, only near the wall's face.
@@ -276,7 +279,7 @@ impl Garden {
         // what was left float: a block as it is seen from there, its seat and its back.
         if view.voxel() >= 2.0 {
             let seat = cuboid(q - point(0.0, 0.5 * (SEAT - 0.4), -0.1), point(5.4, 0.5 * (SEAT + 0.4), 1.9));
-            let back = cuboid(q - point(0.0, 3.8, -1.6), point(5.6, 4.2, 0.4));
+            let back = cuboid(q - point(0.0, 3.8, -1.6), point(5.6, 4.2, view.drawn_at_least(0.4)));
             return Answer::new(union(seat, back), Material::Wood);
         }
         // Four planks along x, 4 cm apart, 90 cm thick: sturdy even at coarse distance levels.
@@ -285,12 +288,14 @@ impl Garden {
         // overlap: planks that only touched would be a surface inside the seat, where the distance
         // is nought, and a coarse view that asks there finds none.
         let seen = view.sees(0.04);
-        let plank = |k: f32| rounded_cuboid(q - point(0.0, SEAT - 0.45, -1.5 + k), point(6.0, 0.45, 0.48 + 0.04 * (1.0 - seen)), 0.05 * seen);
+        let seat_half = view.drawn_at_least(0.45);
+        let leg_half = view.drawn_at_least(0.4);
+        let plank = |k: f32| rounded_cuboid(q - point(0.0, SEAT - seat_half, -1.5 + k), point(6.0, seat_half, 0.48 + 0.04 * (1.0 - seen)), 0.05 * seen);
         let seat = union(union(plank(0.0), plank(1.0)), union(plank(2.0), plank(3.0)));
-        let leg = |x: f32, z: f32, top: f32| cuboid(q - point(x, (top - 0.4) * 0.5, z), point(0.4, (top + 0.4) * 0.5, 0.4));
-        let front = union(leg(-5.0, 1.4, SEAT - 0.9), leg(5.0, 1.4, SEAT - 0.9));
+        let leg = |x: f32, z: f32, top: f32| cuboid(q - point(x, (top - 0.4) * 0.5, z), point(leg_half, (top + 0.4) * 0.5, leg_half));
+        let front = union(leg(-5.0, 1.4, SEAT - 0.5), leg(5.0, 1.4, SEAT - 0.5));
         let back = union(leg(-5.0, -1.6, 8.0), leg(5.0, -1.6, 8.0));
-        let rest = rounded_cuboid(q - point(0.0, 6.8, -1.6), point(5.6, 1.0, 0.4), 0.05);
+        let rest = rounded_cuboid(q - point(0.0, 6.8, -1.6), point(5.6, 1.0, leg_half), 0.05);
         let coarse = union(union(seat, rest), union(front, back));
         // The grain runs along the planks: noise drawn out ten times along x.
         // Near the wood, and faded out further off into the most it could add (a centimetre), so the
