@@ -98,14 +98,20 @@ impl World {
     }
 
     /// Why the change at `at` (in `history.undo`) may not be undone by its author, if it may not:
-    /// another's later change rests on it or relates to it, another carries what it made, or
-    /// another is in it or tied to it now.
+    /// another's later change rests on it or relates to it, someone carries what it made, another
+    /// paddles it, or another is in it or tied to it now.
     pub(super) fn undo_refused(&mut self, at: usize) -> Option<String> {
         let done = self.history.undo[at].clone();
         let reach = self.reach_of(&done);
         for &id in &reach.elements {
-            if let Some((who, _)) = self.held.iter().find(|(p, h)| h.id == id && **p != done.author) {
+            if let Some((who, _)) = self.held.iter().find(|(_, h)| h.id == id) {
+                if *who == done.author {
+                    return Some(format!("you are carrying {}: set it down before undoing", self.element_name(id)));
+                }
                 return Some(format!("{who} is carrying {}: it cannot be undone now", self.element_name(id)));
+            }
+            if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == id && **p != done.author) {
+                return Some(format!("{who} is paddling {}: it cannot be undone now", self.element_name(id)));
             }
             let me = Node::Element(id);
             let other = self.graph.relations().find(|r| {
@@ -134,7 +140,13 @@ impl World {
     pub(super) fn after_new_change(&mut self) {
         let Some(done) = self.history.undo.last().cloned() else { return };
         self.history.redo_of(&done.author).clear();
-        let reach = self.reach_of(&done);
+        self.trim_others_redo(&done);
+    }
+
+    /// What others undid that `done` meets is no longer theirs to redo (called after a new change
+    /// and after a redo, so two players cannot redo conflicting changes on top of each other).
+    pub(super) fn trim_others_redo(&mut self, done: &Done) {
+        let reach = self.reach_of(done);
         let others: Vec<String> = self.history.redo.keys().filter(|p| **p != done.author).cloned().collect();
         for p in others {
             let stack = self.history.redo.get(&p).cloned().unwrap_or_default();
@@ -155,16 +167,74 @@ impl World {
         self.history.redo.retain(|_, s| !s.is_empty());
     }
 
-    /// `done`, to be redone now, its terrain edit (if it made one) at the end of the log: every
-    /// place in the log it names from its edit on moved there.
+    /// Why `author` (of height `size`) may not redo `action` under the world's current rules and
+    /// wilderness state, if they may not.
+    pub(super) fn redo_refused(&mut self, author: &str, size: f32, action: &WorldAction) -> Option<String> {
+        use crate::rules::Action as Rule;
+        match action {
+            WorldAction::SdfEdit { edit, .. } => {
+                let (lo, hi) = edit.influence_bounds();
+                self.check_rule(author, &Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) })
+                    .err()
+                    .map(|d| d.reason)
+            }
+            WorldAction::ElementSdfEdit { id, edit, .. } => {
+                let pl = self.find(*id)?;
+                let world = crate::cut::local_edit_to_world(edit, pl.transform());
+                self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id) })
+                    .err()
+                    .map(|d| d.reason)
+            }
+            WorldAction::PlaceElement(pl) => {
+                if let Err(d) = self.check_rule(author, &Rule::PlaceElement { at: pl.pos, player_size: size }) {
+                    return Some(d.reason);
+                }
+                self.wild_place_refused(author, pl)
+            }
+            WorldAction::RemoveElement(pl) => {
+                if self.is_held(pl.id) {
+                    return Some(format!("{} is being carried: set it down first", self.element_name(pl.id)));
+                }
+                if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == pl.id && **p != author) {
+                    return Some(format!("{who} is paddling {}: it cannot be removed now", self.element_name(pl.id)));
+                }
+                self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id) })
+                    .err()
+                    .map(|d| d.reason)
+            }
+            WorldAction::CutElement { original, .. } => {
+                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id) }) {
+                    return Some(d.reason);
+                }
+                if self.in_wilderness(original.pos) {
+                    let who = self.owner_of(original.id).unwrap_or(author);
+                    let mine = self.wild_count(who);
+                    if mine >= WILD_QUOTA {
+                        return Some(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
+                    }
+                }
+                None
+            }
+            WorldAction::RelocateElement { id, before, after } => {
+                if let Err(d) = self.check_rule(author, &Rule::PlaceElement { at: after.pos, player_size: size }) {
+                    return Some(d.reason);
+                }
+                if let Some(mut pl) = self.find(*id).cloned() {
+                    pl.set_transform(*after);
+                    return self.wild_drop_refused(author, &pl, before.pos);
+                }
+                None
+            }
+            WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
+            WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
+        }
+    }
+
+    /// `done`, to be redone now, its terrain edit (if it made one) at the end of the log: its edit
+    /// index, its promotions, and its graph delta moved there.
     pub(super) fn retarget_edit(&self, done: &mut Done) {
         let Some(old) = done.action.terrain_edit() else { return };
-        let now = self.edits.len();
-        if old == now {
-            return;
-        }
-        let to = move |i: usize| if i >= old { i - old + now } else { i };
-        done.renumber_edits(&to, None);
+        done.retarget_terrain_edit(old, self.edits.len());
     }
 }
 
@@ -196,6 +266,11 @@ impl World {
         self.shared() && self.rules.area_policy(crate::rules::tile_of_point(at)).is_none_or(|a| !a.is_claimed()) && !self.rules.plots.iter().any(|p| !p.owners.is_empty() && p.contains_point(at))
     }
 
+    /// How many elements `player` currently owns in the wilderness.
+    pub(super) fn wild_count(&self, player: &str) -> usize {
+        self.placed.iter().filter(|e| self.graph.owner_of(e.id) == Some(player) && self.in_wilderness(e.pos)).count()
+    }
+
     /// Why `player` may not place `pl` (not yet in the world) in the wilderness, if they may not: a
     /// landform changes the land; they have placed their quota there; or it would stand in a route.
     pub(super) fn wild_place_refused(&mut self, player: &str, pl: &PlacedElement) -> Option<String> {
@@ -205,9 +280,29 @@ impl World {
         if self.catalog.get(&pl.module).is_some_and(|c| c.is_sdf()) {
             return Some("a landform changes the land: none is placed in the wilderness".into());
         }
-        let mine = self.placed.iter().filter(|e| self.graph.owner_of(e.id) == Some(player) && self.in_wilderness(e.pos)).count();
+        let mine = self.wild_count(player);
         if mine >= WILD_QUOTA {
             return Some(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
+        }
+        self.blocks_route(pl)
+    }
+
+    /// Why `player` may not set `pl` (already in the world, picked up from `from_pos`) down at
+    /// `pl.pos` in the wilderness, if they may not: bringing a landform or exceeding `WILD_QUOTA`
+    /// when crossing into the wilderness from outside it, or standing in a route.
+    pub(super) fn wild_drop_refused(&mut self, player: &str, pl: &PlacedElement, from_pos: [f32; 3]) -> Option<String> {
+        if !self.in_wilderness(pl.pos) {
+            return None;
+        }
+        if !self.in_wilderness(from_pos) {
+            if self.catalog.get(&pl.module).is_some_and(|c| c.is_sdf()) {
+                return Some("a landform changes the land: none is placed in the wilderness".into());
+            }
+            let who = self.owner_of(pl.id).unwrap_or(player);
+            let mine = self.wild_count(who);
+            if mine >= WILD_QUOTA {
+                return Some(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
+            }
         }
         self.blocks_route(pl)
     }
@@ -310,9 +405,9 @@ impl World {
             if body.seat.is_none() && self.seat_of(&p).is_none() {
                 continue;
             }
-            let was = (body.feet, body.seat.map(|s| (s.at, s.element)));
+            let was = (body.feet, body.yaw, body.seat.map(|s| (s.at, s.facing, s.element)));
             self.follow_seat(&p, &mut body);
-            if (body.feet, body.seat.map(|s| (s.at, s.element))) != was {
+            if (body.feet, body.yaw, body.seat.map(|s| (s.at, s.facing, s.element))) != was {
                 self.players.insert(p.clone(), body);
                 self.moved_bodies.insert(p);
             }
@@ -320,24 +415,36 @@ impl World {
     }
 
     /// `Action::Depart`: the actor leaves the world. What they carry is put down where they are and
-    /// falls as anything falls; they get up from their seat and let go of what they work (a vehicle
-    /// they drive stops where it is); they let go of a helm. Nothing they made changes hands.
+    /// falls as anything falls (or returned to where they picked it up if putting it down here is
+    /// refused by rules or a route); they get up from their seat and let go of what they work (a
+    /// vehicle they drive stops where it is); they let go of a helm. Nothing they made changes
+    /// hands.
     pub(super) fn depart(&mut self, actor: &mut super::Actor<'_>) -> super::Outcome {
         let mut said = Vec::new();
         if let Some(held) = self.held_by(actor.id) {
             let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
             let at = actor.body.feet.map(|c| c as f32);
             let tf = self.lifted_clear(held.id, crate::compose::PlacementTransform::with_rot(at, held.from.rot, scale));
-            self.release_held(actor.id, tf, true, None);
-            self.shaken(held.id);
-            self.unrelate_moved(held.id);
-            if self.physics_of(held.id).is_some_and(|p| p.rooted) && !self.graph.contains(&crate::graph::Relation::uprooted(held.id)) {
-                self.relate(crate::graph::Relation::uprooted(held.id));
+            let may_drop = self.check_rule(actor.id, &crate::rules::Action::PlaceElement { at: tf.pos, player_size: actor.body.size }).is_ok()
+                && self.find(held.id).cloned().is_none_or(|mut pl| {
+                    pl.set_transform(tf);
+                    self.wild_drop_refused(actor.id, &pl, held.from.pos).is_none()
+                });
+            if may_drop {
+                self.release_held(actor.id, tf, true, None);
+                self.shaken(held.id);
+                self.unrelate_moved(held.id);
+                if self.physics_of(held.id).is_some_and(|p| p.rooted) && !self.graph.contains(&crate::graph::Relation::uprooted(held.id)) {
+                    self.relate(crate::graph::Relation::uprooted(held.id));
+                }
+                self.settle_relations(held.id);
+                self.pending.mend.insert(held.id);
+                self.pending.unsteady.insert(held.id);
+                said.push(format!("put {} down", self.element_name(held.id)));
+            } else {
+                self.release_held(actor.id, held.from, false, None);
+                said.push(format!("returned {}", self.element_name(held.id)));
             }
-            self.settle_relations(held.id);
-            self.pending.mend.insert(held.id);
-            self.pending.unsteady.insert(held.id);
-            said.push(format!("put {} down", self.element_name(held.id)));
         }
         if self.seat_of(actor.id).is_some() || self.work_of(actor.id).is_some() {
             let _ = self.leave(actor);

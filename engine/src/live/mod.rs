@@ -1072,6 +1072,7 @@ impl World {
     pub fn remove_placed(&mut self, id: u32) -> Option<PlacedElement> {
         let _span = info_span!("remove_placed", id).entered();
         self.forget_motion(id);
+        self.held.retain(|_, h| h.id != id);
         let idx = self.index_of(id)?;
         // Gone, no one sits in it or works it (phase M).
         self.unseat_from(id);

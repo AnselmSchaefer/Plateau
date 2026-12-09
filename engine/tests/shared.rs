@@ -463,3 +463,220 @@ fn a_door_opens_for_whichever_of_two_players_walks_up() {
     assert!(said.contains("swings open"), "{said}");
     laws_hold(&mut world);
 }
+
+#[test]
+fn undoing_a_middle_edit_keeps_other_players_redo_graph_relations() {
+    let mut start = garden();
+    start.rules.areas[0].builders.push("carl".into());
+    let mut world = open(start);
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+    let mut carl = Body::standing(&mut world.combined(), [28.0, 40.0, 50.0], PERSON).unwrap();
+
+    // Three disjoint terrain carves: ann (0), bea (1), carl (2).
+    let (a1, b1, c1) = ([38.0, 0.0, 44.0], [46.0, 0.0, 44.0], [28.0, 0.0, 44.0]);
+    assert!(carve(&mut world, ANN, &mut ann, a1, 0.6).is_done());
+    assert!(carve(&mut world, BEA, &mut bea, b1, 0.6).is_done());
+    assert!(carve(&mut world, "carl", &mut carl, c1, 0.6).is_done());
+
+    // Ann undoes edit 0 -> b1 shifts to 0, c1 to 1; ann's redo entry holds index 0.
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert_eq!(centres(&world), vec![b1, c1]);
+    // Bea now undoes b1 (at index 0, not last because c1 is at 1): must not wipe ann's redo graph.
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    assert_eq!(centres(&world), vec![c1]);
+    // Ann redoes a1 -> placed at index 1 with its `carved_into(Edit(1), Terrain)` intact.
+    done(&mut world, ANN, &mut ann, Action::Redo);
+    assert_eq!(centres(&world), vec![c1, a1]);
+    assert!(
+        world.graph.contains(&plateau_engine::graph::Relation::carved_into(1, plateau_engine::graph::Node::Terrain)),
+        "redone edit #1 must keep its carved_into relation"
+    );
+    laws_hold(&mut world);
+}
+
+#[test]
+fn redo_invalidates_conflicting_redo_stacks_and_rechecks_wilderness_rules() {
+    // 1. Conflicting redo stacks: both undo overlapping placements, one redoes -> other's redo is trimmed.
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+    let _tree = placed(&mut world, ANN, &mut ann, TREE, [38.0, 0.0, 44.0], 0.0);
+    let _lantern = placed(&mut world, BEA, &mut bea, "elements/modules/lantern.wasm", [38.2, 0.0, 44.0], 0.0);
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert!(world.history.can_redo(ANN) && world.history.can_redo(BEA));
+    done(&mut world, ANN, &mut ann, Action::Redo);
+    assert!(!world.history.can_redo(BEA), "conflicting redo entry of another player must be invalidated on redo");
+    laws_hold(&mut world);
+
+    // 2. Wilderness re-check on redo: placing in a river channel alone, undoing, then redoing once shared is refused.
+    let wild = wilderness();
+    let mut world = open(wild.save.clone());
+    let [x, y, z] = wild.dry;
+    let mut ann = Body::standing(&mut world.combined(), [x as f64, y as f64 + 20.0, z as f64], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [(x + 3.0) as f64, y as f64 + 20.0, z as f64], PERSON).unwrap();
+    let [rx, rz, level] = wild.river;
+    // Alone (not wilderness), placing in the river succeeds; undo puts it on ann's redo stack.
+    let _ = placed(&mut world, ANN, &mut ann, TREE, [rx, level - 0.3, rz], 0.0);
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    // Bea joins -> tile becomes wilderness -> redo is refused and kept on redo stack.
+    done(&mut world, BEA, &mut bea, Action::Join);
+    let why = denied(act(&mut world, ANN, &mut ann, Action::Redo));
+    assert!(why.contains("river's channel"), "{why}");
+    assert!(world.history.can_redo(ANN), "denied redo stays on the player's redo stack");
+    std::fs::remove_file(&wild.path).ok();
+}
+
+#[test]
+fn vehicle_carries_standing_passenger_and_pure_yaw_marks_moved_bodies() {
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+    done(&mut world, ANN, &mut ann, Action::Join);
+    done(&mut world, BEA, &mut bea, Action::Join);
+
+    // Place a handcart on the flat lawn; bea stands in its bed (not seated), ann pushes its handle.
+    let cart = placed(&mut world, ANN, &mut ann, "elements/modules/cart.wasm", [32.0, 0.0, 42.0], 0.0);
+    let cart_pos = world.find(cart).unwrap().pos;
+    bea = Body::standing(&mut world.combined(), [cart_pos[0] as f64, cart_pos[1] as f64 + 2.5, cart_pos[2] as f64], PERSON).unwrap();
+    assert_eq!(world.standing_on(bea.feet, bea.size), Some(plateau_engine::live::Mover::Element(cart)), "bea stands on the cart");
+    done(&mut world, BEA, &mut bea, Action::Join);
+    let bea_start = bea.feet;
+
+    let handle = world.control_place(cart, 0).unwrap().at;
+    ann = Body::standing(&mut world.combined(), [handle[0] as f64, 5.0, handle[2] as f64 + 0.35], PERSON).unwrap();
+    for step in 0..60 {
+        let w = world.apply(Actor { id: ANN, body: &mut ann }, Action::Work { id: cart, control: 0, inputs: Inputs { control: 0, axes: vec![1.0, 0.0], buttons: 0 }, dt: 1.0 / 60.0 });
+        assert!(w.is_done(), "step {step}: {w:?} (ann={:?}, bea={:?}, cart={:?})", ann.feet, world.body_of(BEA).map(|b| b.feet), world.find(cart).map(|p| p.pos));
+        world.apply(Actor { id: ANN, body: &mut ann }, Action::Drive { ticks: 1 });
+    }
+    let cart_end = world.find(cart).unwrap().pos;
+    let moved_cart = ((cart_end[0] - cart_pos[0]).powi(2) + (cart_end[2] - cart_pos[2]).powi(2)).sqrt();
+    assert!(moved_cart > 0.3, "cart moved: {cart_pos:?} → {cart_end:?}");
+    assert!(world.take_moved(BEA, &mut bea), "standing passenger must be flagged moved");
+    let moved_bea = ((bea.feet[0] - bea_start[0]).powi(2) + (bea.feet[2] - bea_start[2]).powi(2)).sqrt();
+    assert!((moved_bea - moved_cart as f64).abs() < 0.25, "standing passenger carried with cart: cart {moved_cart:.3} m, bea {moved_bea:.3} m");
+
+    // Pure yaw rotation of a seated bench marks `moved_bodies` so `take_moved` updates seat facing.
+    let bench = placed(&mut world, ANN, &mut ann, "elements/modules/bench.wasm", [34.0, 0.0, 50.0], 0.0);
+    let seat = world.seat_place(bench, 0).unwrap().at;
+    bea = Body::standing(&mut world.combined(), [seat[0] as f64, seat[1] as f64 + 1.0, seat[2] as f64 + 0.4], PERSON).unwrap();
+    done(&mut world, BEA, &mut bea, Action::Sit { id: bench, seat: 0 });
+    let facing_before = bea.seat.unwrap().facing;
+    let mut tf = world.find(bench).unwrap().transform();
+    tf.rot = euler_quat(0.8, 0.0, 0.0);
+    world.relocate_placed(bench, tf, None);
+    // Any action by ann triggers `follow_others_seats` for bea.
+    done(&mut world, ANN, &mut ann, Action::Join);
+    assert!(world.take_moved(BEA, &mut bea), "pure seat rotation must flag moved_bodies");
+    assert_ne!(bea.seat.unwrap().facing, facing_before, "seat facing must update");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn wilderness_quota_blocks_cut_and_cross_border_drop_and_depart_returns_disallowed() {
+    let mut wild = wilderness();
+    // Claim the neighbouring tile (west of the river tile) for ann, so she can try carrying into wilderness.
+    let river_tile = wild.save.tiles[0].at;
+    let claimed_tile = [river_tile[0] - 1, river_tile[1]];
+    wild.save.tiles.push(SavedTile { at: claimed_tile, module: "areas/modules/ground.wasm".into(), seed: 7 });
+    wild.save.rules.set_area(AreaPolicy::owned(claimed_tile, ANN));
+    let mut world = open(wild.save.clone());
+    let [x, y, z] = wild.dry;
+    let stand = |world: &mut World, px: f32, pz: f32| Body::standing(&mut world.combined(), [px as f64, y as f64 + 40.0, pz as f64], PERSON).unwrap();
+    let mut ann = stand(&mut world, x, z);
+    let mut bea = stand(&mut world, x + 3.0, z);
+    done(&mut world, ANN, &mut ann, Action::Join);
+    done(&mut world, BEA, &mut bea, Action::Join);
+
+    // Fill ann's WILD_QUOTA in the wilderness (kept near `wild.dry`, strictly inside the unclaimed tile).
+    let mut first_sapling = 0;
+    for k in 0..plateau_engine::live::WILD_QUOTA {
+        let dx = -3.5 + (k % 8) as f32 * 1.0;
+        let dz = -3.5 + (k / 8) as f32 * 1.0;
+        let gy = stand(&mut world, x + dx, z + dz).feet[1] as f32;
+        let at = [x + dx, gy, z + dz];
+        assert!(world.in_wilderness(at), "sapling #{k} at {at:?} must be in wilderness");
+        let id = match place_scaled(&mut world, ANN, &mut ann, TREE, at, 0.0, SAPLING) {
+            Outcome::Done(s) => s.added[0],
+            other => panic!("placing wild #{k}: {other:?}"),
+        };
+        if k == 0 {
+            first_sapling = id;
+        }
+    }
+    // Cutting an owned tree in wilderness at quota is refused (would create a net +1 element).
+    let p = world.find(first_sapling).unwrap().pos;
+    let cut_why = denied(act(&mut world, ANN, &mut ann, Action::Cut { id: first_sapling, hit: [p[0], p[1] + 0.3, p[2]], dir: [1.0, 0.0, 0.0], tool: Tool::All, material: None }));
+    assert!(cut_why.contains("as many as one may"), "{cut_why}");
+
+    // Carrying an element from ann's claimed tile into the wilderness at quota is refused on drop.
+    let cx = claimed_tile[0] as f32 * 64.0 + 32.0;
+    let cz = claimed_tile[1] as f32 * 64.0 + 32.0;
+    let cy = stand(&mut world, cx, cz).feet[1] as f32;
+    let claimed_sapling = match place_scaled(&mut world, ANN, &mut ann, TREE, [cx, cy, cz], 0.0, SAPLING) {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("placing on claimed tile: {other:?}"),
+    };
+    done(&mut world, ANN, &mut ann, Action::Grab { id: claimed_sapling });
+    let drop_why = denied(put_down(&mut world, ANN, &mut ann, x, z + 5.0));
+    assert!(drop_why.contains("as many as one may"), "{drop_why}");
+    done(&mut world, ANN, &mut ann, Action::Return);
+
+    // Departing while carrying a tree inside the river's channel returns it instead of blocking the river.
+    let from = world.find(first_sapling).unwrap().pos;
+    done(&mut world, ANN, &mut ann, Action::Grab { id: first_sapling });
+    let [rx, rz, level] = wild.river;
+    ann.feet = [rx as f64, (level - 0.3) as f64, rz as f64];
+    let out = done(&mut world, ANN, &mut ann, Action::Depart);
+    assert!(out.said.as_deref().unwrap_or("").contains("returned"), "{:?}", out.said);
+    let after = world.find(first_sapling).unwrap().pos;
+    assert!(((after[0] - from[0]).powi(2) + (after[2] - from[2]).powi(2)).sqrt() < 1e-3, "returned to pickup spot: {from:?} → {after:?}");
+    laws_hold(&mut world);
+    std::fs::remove_file(&wild.path).ok();
+}
+
+#[test]
+fn undo_and_remove_refused_while_carrying_or_piloting() {
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+
+    // Carrying one's own element refuses Undo and Remove instead of leaving `World::held` dangling.
+    let log = placed(&mut world, ANN, &mut ann, "elements/modules/log.wasm", [36.0, 0.0, 50.0], 0.0);
+    done(&mut world, ANN, &mut ann, Action::Grab { id: log });
+    assert!(denied(act(&mut world, ANN, &mut ann, Action::Undo)).contains("carrying"));
+    assert!(denied(act(&mut world, ANN, &mut ann, Action::Remove { id: log })).contains("carried"));
+    assert_eq!(world.held_by(ANN).map(|h| h.id), Some(log));
+    done(&mut world, ANN, &mut ann, Action::Return);
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert!(world.find(log).is_none() && world.held.is_empty());
+
+    // Another player piloting a floating log in the garden pond refuses Undo and Remove on it.
+    let raft = placed(&mut world, ANN, &mut ann, "elements/modules/log.wasm", [22.0, -0.3, 36.0], 0.0);
+    assert!(world.floating.contains_key(&raft), "log should float in the garden pond");
+    done(&mut world, BEA, &mut bea, Action::Pilot { id: Some(raft) });
+    assert!(denied(act(&mut world, ANN, &mut ann, Action::Undo)).contains("paddling"));
+    assert!(denied(act(&mut world, ANN, &mut ann, Action::Remove { id: raft })).contains("paddling"));
+    done(&mut world, BEA, &mut bea, Action::Pilot { id: None });
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    laws_hold(&mut world);
+}
+
+#[test]
+fn interact_nearest_always_includes_who_with_more_than_eight_players() {
+    use plateau_engine::{MOST_NEAR, PlayerState, Seen, nearest_with};
+    let mut players = Vec::new();
+    for i in 0..10 {
+        players.push(Seen { state: PlayerState { feet: [i as f32 + 1.0, 0.0, 0.0], ..Default::default() }, hit: (0, 0) });
+    }
+    // Player 9 is the farthest (x = 10.0), yet must be included when `must = Some(9)`.
+    let near = nearest_with(&players, [0.0, 0.0, 0.0], false, 0, Some(9), |p, _| *p);
+    assert_eq!(near.len(), MOST_NEAR);
+    assert!(near.iter().any(|p| p.feet[0] == 10.0), "who (x=10) must be included in interact players: {near:?}");
+    // Still sorted nearest-first.
+    for w in near.windows(2) {
+        assert!(w[0].feet[0] <= w[1].feet[0], "nearest-first order preserved: {near:?}");
+    }
+}

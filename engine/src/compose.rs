@@ -930,7 +930,12 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                             let d_world = ans_e.distance * scale;
                             // Its water too: what it opens is cut out of the water about it, then its
                             // own added.
-                            let water = min_f32(max_f32(cur.water, -o_world), water_of(ans_e, scale));
+                            let carved_water = if cur.water < 0.5 * crate::DRY {
+                                if blend > 0.0 { -smooth_union(-cur.water, o_world, blend) } else { max_f32(cur.water, -o_world) }
+                            } else {
+                                cur.water
+                            };
+                            let water = min_f32(carved_water, water_of(ans_e, scale));
                             out[idx] = if d_world < carved { Answer { distance: d_world, material: ans_e.material, water } } else { Answer { distance: carved, material: cur.material, water } };
                         }
                         continue;
@@ -1554,7 +1559,7 @@ impl ElementRuntime {
         let (player, hit_owner) = (seen.state, seen.hit.0);
         let mut ask = |l: &mut LiveElement, results: &mut Vec<Applied>| {
             let tf = l.placed.transform();
-            let near = crate::nearest(players, l.placed.pos, false, l.placed.id, |p, target| tf.world_to_local_player(p, target));
+            let near = crate::nearest_with(players, l.placed.pos, false, l.placed.id, Some(who), |p, target| tf.world_to_local_player(p, target));
             let me = tf.world_to_local_player(&player, seen.target_in(l.placed.id));
             match l.wasm.interact(time, &me, &near) {
                 Ok(cmds) if !cmds.is_empty() => {

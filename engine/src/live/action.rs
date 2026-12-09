@@ -862,6 +862,12 @@ impl World {
 
     fn remove(&mut self, actor: &Actor<'_>, id: u32) -> Outcome {
         let Some(pl) = self.find(id) else { return Outcome::Denied(format!("no element #{id} to remove")) };
+        if self.is_held(id) {
+            return Outcome::Denied(format!("{} is being carried: set it down first", self.element_name(id)));
+        }
+        if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == id && **p != actor.id) {
+            return Outcome::Denied(format!("{who} is paddling {}: it cannot be removed now", self.element_name(id)));
+        }
         if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
@@ -1037,6 +1043,11 @@ impl World {
         let body = &mut *actor.body;
         self.finish_all_falls(Some(&mut *body));
         let Some(mut done) = self.history.redo_of(&author).pop() else { return Outcome::Unchanged("nothing to redo".into()) };
+        if let Some(why) = self.redo_refused(&author, body.size, &done.action) {
+            self.history.redo_of(&author).push(done);
+            return Outcome::Denied(why);
+        }
+        let retarget = done.action.terrain_edit().map(|old| (old, self.edits.len()));
         self.retarget_edit(&mut done);
         let mut said = match self.redo_one(done.action.clone(), &author, body) {
             Ok(said) => said,
@@ -1044,15 +1055,23 @@ impl World {
                 self.history.redo_of(&author).push(done);
                 return Outcome::Unchanged(why);
             }
-            Err(Refused::Denied(why)) => return Outcome::Denied(why),
+            Err(Refused::Denied(why)) => {
+                self.history.redo_of(&author).push(done);
+                return Outcome::Denied(why);
+            }
         };
         self.revert_graph(&done.graph, true);
         self.revert_inventory(&done.inventory, true);
+        self.trim_others_redo(&done);
         self.history.undo.push(done);
         // And what settled further after it.
         while self.history.redo_of(&author).last().is_some_and(|d| d.continues) {
             let Some(mut next) = self.history.redo_of(&author).pop() else { break };
-            self.retarget_edit(&mut next);
+            if let Some((old, now)) = retarget {
+                next.retarget_terrain_edit(old, now);
+            } else {
+                self.retarget_edit(&mut next);
+            }
             said = match self.redo_one(next.action.clone(), &author, body) {
                 Ok(s) => s,
                 Err(_) => {
@@ -1062,6 +1081,7 @@ impl World {
             };
             self.revert_graph(&next.graph, true);
             self.revert_inventory(&next.inventory, true);
+            self.trim_others_redo(&next);
             self.history.undo.push(next);
         }
         self.history.redo.retain(|_, s| !s.is_empty());

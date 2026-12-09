@@ -139,3 +139,43 @@ fn nothing_floats_far_off_in_the_kept_areas() {
         assert_eq!(laws::nothing_floats_far(&mut area, &d).unwrap(), Ok(()), "{path}");
     }
 }
+
+/// A small floating SDF prop (e.g. a bird perched on `Scene`-layer legs) that floats at both coarse
+/// and fine levels is accepted by `nothing_floats_far` without blowing up sample counts on `level = 3`.
+#[test]
+fn floating_prop_at_coarse_level_stays_cheap_and_accepted() {
+    struct FloatingProp {
+        with_prop: bool,
+        sampled: usize,
+    }
+    impl Region for FloatingProp {
+        fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
+            self.sampled += points.len();
+            out.clear();
+            for p in points {
+                let ground = p[1];
+                if !self.with_prop {
+                    out.push(Answer::new(ground, Material::Soil));
+                    continue;
+                }
+                // Centered on a coarse (8 m) grid corner at (32, 16, 32), radius 1.2 m so it hits
+                // every far level including level = 3 without touching the ground at FINER_LEVEL.
+                let prop = ((p[0] - 32.0).powi(2) + (p[1] - 16.0).powi(2) + (p[2] - 32.0).powi(2)).sqrt() - 1.2;
+                out.push(Answer::new(ground.min(prop), if ground < prop { Material::Soil } else { Material::Wood }));
+            }
+            Ok(())
+        }
+        fn describe(&mut self) -> Result<Description> {
+            let edge = Edge { ground: vec![0.0; 65], water: None };
+            Ok(Description { name: "floating prop".into(), places: Vec::new(), borders: Borders { north: edge.clone(), east: edge.clone(), south: edge.clone(), west: edge } })
+        }
+    }
+    let mut base = FloatingProp { with_prop: false, sampled: 0 };
+    let d = base.describe().unwrap();
+    assert_eq!(laws::nothing_floats_far(&mut base, &d).unwrap(), Ok(()));
+    let mut area = FloatingProp { with_prop: true, sampled: 0 };
+    assert_eq!(laws::nothing_floats_far(&mut area, &d).unwrap(), Ok(()));
+    let extra = area.sampled.saturating_sub(base.sampled);
+    // Dense sampling on level = 3 alone added > 680k points; lazy frontier BFS across all 4 levels stays tiny.
+    assert!(extra < 20_000, "stands_finer sampled too many extra points: {extra} (total {}, base {})", area.sampled, base.sampled);
+}

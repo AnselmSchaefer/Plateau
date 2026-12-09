@@ -39,6 +39,13 @@ impl World {
         if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
+        if self.in_wilderness(original.pos) {
+            let who = self.owner_of(id).unwrap_or(actor.id);
+            let mine = self.wild_count(who);
+            if mine >= super::WILD_QUOTA {
+                return Outcome::Denied(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
+            }
+        }
         let name = self.element_name(id);
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
         if let Err(reason) = check_cut_with_tool(&phys, self.is_sdf_element(&original), actor.body.size, tool, material) {
@@ -146,12 +153,12 @@ impl World {
         let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
         // Set down out of whatever the ghost was in, on it.
         let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(pos, rot, scale));
-        // In the wilderness, out of every route (R1).
+        // In the wilderness, within the quota (if brought in from outside) and out of every route (R1).
         if let Some(mut pl) = self.find(held.id).cloned()
             && self.in_wilderness(tf.pos)
         {
             pl.set_transform(tf);
-            if let Some(why) = self.blocks_route(&pl) {
+            if let Some(why) = self.wild_drop_refused(actor.id, &pl, held.from.pos) {
                 return Outcome::Denied(why);
             }
         }
