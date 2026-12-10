@@ -427,7 +427,7 @@ const SAME_OPEN: f32 = 0.04;
 /// of cells (those a neighbouring chunk makes too, and the next) are never moved, so chunks still
 /// meet exactly; the collar's quads are kept, renumbered. The surface drawn is the same, up to the
 /// flatness allowed; vertices no face uses are dropped.
-fn simplify(mesh: &mut Mesh, collar: &mut Vec<u32>, voxel: f32) {
+fn simplify(mesh: &mut Mesh, collar: &mut [u32], voxel: f32) {
     let n = mesh.positions.len();
     if mesh.indices.is_empty() {
         return;

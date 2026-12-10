@@ -535,18 +535,8 @@ pub fn parse_tile(s: &str) -> Result<[i32; 2], String> {
     Ok([n(x)?, n(z)?])
 }
 
-/// The module checked (`check::check`), made with `SEED`, and held to the laws: sizes agree,
-/// distances never too long, surfaces have an inside, gates are real, no traps, NaNs unseen, and
-/// (when `sketch` is given) the sketch's two laws (`sketch_materials`, `sketch_places`). ("The
-/// same everywhere" asks for hashes kept, which a new area has none of; it is the areas of `areas/`
-/// that keep them.) A law that cannot be asked of it (the module traps, or runs out of fuel) is
-/// broken.
-pub fn judge(module: &[u8], sketch: Option<&Sketch>, settings: Settings) -> Judged {
-    judge_with_neighbors(module, sketch, &[], settings)
-}
-
-/// Same as [`judge`], additionally holding the area to `laws::borders_match` against every
-/// neighbouring area in `neighbors`.
+/// The module checked (`check::check`), made with `SEED`, and held to the laws (including
+/// `laws::borders_match` against every neighbouring area in `neighbors`).
 pub fn judge_with_neighbors(module: &[u8], sketch: Option<&Sketch>, neighbors: &[Neighbor], settings: Settings) -> Judged {
     judge_on(module, sketch, neighbors, None, settings)
 }
@@ -1333,6 +1323,7 @@ pub fn make_on(
     let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0 };
     let mut prompt = first_prompt(words, sketch_info.as_ref().map(|(p, s)| (p.as_path(), s)), neighbors, land);
     let mut asked = "write";
+    let mut rendered_kept = false;
     let mut pictures_for: Option<PathBuf> = sketch_info.as_ref().map(|_| dir.to_path_buf());
     loop {
         say(&format!("round {}: asking Claude ({asked})", made.rounds.len() + 1));
@@ -1371,6 +1362,7 @@ pub fn make_on(
                             std::fs::write(dir.join("area.wasm"), &module).map_err(|e| e.to_string())?;
                             made.kept = Some(source);
                             if made.looked {
+                                rendered_kept = false;
                                 ("keeps every law".into(), None)
                             } else {
                                 let pics = dir.join("pictures");
@@ -1379,6 +1371,7 @@ pub fn make_on(
                                 if let Some((copied, _)) = &sketch_info {
                                     std::fs::copy(copied, pics.join("sketch.png")).ok();
                                 }
+                                rendered_kept = true;
                                 pictures_for = Some(pics.clone());
                                 ("keeps every law".into(), Some(("look", look_said(&pics, &shown, sketch.is_some(), !neighbors.is_empty()))))
                             }
@@ -1402,8 +1395,10 @@ pub fn make_on(
         asked = kind;
         prompt = words;
     }
-    // The pictures of what is kept, whether or not it was looked at since.
-    if let Some(source) = &made.kept {
+    // The pictures of what is kept, if not already rendered for the final kept version.
+    if !rendered_kept
+        && let Some(source) = &made.kept
+    {
         let module = builder.build(source, &dir.join("build"))?;
         pictures_on(&module, land, &dir.join("pictures"), settings)?;
         seam_pictures(&module, neighbors, &dir.join("pictures"), settings)?;
@@ -1680,6 +1675,9 @@ pub fn make_character(
         std::fs::write(rounds_dir.join(format!("{n}-{asked}-asked.md")), &prompt).ok();
         std::fs::write(rounds_dir.join(format!("{n}-{asked}-answer.md")), &reply.text).ok();
         say(&format!("round {n}: answered in {:.0} s, reckoned at ${:.2}", reply.seconds, reply.cost));
+        if asked == "look" {
+            pictures_for = None;
+        }
 
         let (came, next): (String, Option<(&'static str, String)>) = match source_of(&reply.text) {
             None => (
@@ -1748,10 +1746,12 @@ pub fn make_character(
         say(&format!("round {n}: {came}"));
         made.rounds.push(Round { asked, reply, came });
         let Some((kind, words)) = next else { break };
-        if made.fixes >= MOST_FIXES {
-            break;
+        if kind != "look" {
+            if made.fixes >= MOST_FIXES {
+                break;
+            }
+            made.fixes += 1;
         }
-        made.fixes += 1;
         asked = kind;
         prompt = words;
     }

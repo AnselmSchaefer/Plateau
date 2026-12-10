@@ -515,11 +515,6 @@ impl RuleBook {
         }
     }
 
-    /// Capability caps for the tile containing world position `pos`.
-    pub fn capability_caps_at(&self, pos: [f32; 3]) -> CapabilityCaps {
-        self.capability_caps(tile_of_point(pos))
-    }
-
     /// Inserts or replaces the `AreaPolicy` for `policy.tile`.
     pub fn set_area(&mut self, policy: AreaPolicy) {
         if let Some(existing) = self.areas.iter_mut().find(|a| a.tile == policy.tile) {
@@ -571,11 +566,14 @@ impl RuleBook {
             let is_plot_owner = plot.owners.iter().any(|o| o == player);
             let is_plot_builder = plot.builders.iter().any(|b| b == player);
             if plot.contains_box(lo, hi) && (is_plot_owner || is_plot_builder) {
-                granted_by_plot = Some(if is_plot_owner {
+                let candidate = if is_plot_owner {
                     (Role::Owner, RolePolicy::full())
                 } else {
                     (Role::Builder, plot.builder_policy)
-                });
+                };
+                if granted_by_plot.is_none_or(|(prev, _)| candidate.0 == Role::Owner && prev != Role::Owner) {
+                    granted_by_plot = Some(candidate);
+                }
                 continue;
             }
             // Action touches a plot owned by someone else.

@@ -403,6 +403,7 @@ pub struct Wasm {
     parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     declares: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     /// What it opens (`opens`): none for a module that does not give it.
+    #[allow(clippy::type_complexity)]
     opens: Option<(TypedFunc<(u32, u32, f32), u32>, TypedFunc<u32, ()>)>,
     fuel_per_sample: Option<u64>,
 }
@@ -416,11 +417,6 @@ impl Wasm {
     /// Like `new`, given `params` (`Compiled::instantiate_with`).
     pub fn with_params(bytes: &[u8], seed: u64, params: &[f32], limits: Limits) -> Result<Wasm> {
         Compiled::new(bytes, limits)?.instantiate_with(seed, params)
-    }
-
-    /// The fuel left after the last call, if counted.
-    pub fn fuel_left(&self) -> Option<u64> {
-        self.fuel_per_sample.and_then(|_| self.store.get_fuel().ok())
     }
 
     /// What `host.relations` answers from now on: the relations of declared kinds it is an end of.
@@ -990,12 +986,19 @@ fn read_light(b: &[u8; 36]) -> Result<Light> {
     let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let id = u(0);
     let pos = [f(4), f(8), f(12)];
-    let color = [f(16).clamp(0.0, 1.0), f(20).clamp(0.0, 1.0), f(24).clamp(0.0, 1.0)];
-    let intensity = f(28).clamp(0.0, 100_000.0);
-    let radius = f(32).clamp(0.01, 64.0);
-    if !pos.iter().all(|v| v.is_finite() && (-128.0..=192.0).contains(v)) || !f(28).is_finite() || !f(32).is_finite() {
+    let raw_color = [f(16), f(20), f(24)];
+    let raw_intensity = f(28);
+    let raw_radius = f(32);
+    if !pos.iter().all(|v| v.is_finite() && (-128.0..=192.0).contains(v))
+        || !raw_color.iter().all(|v| v.is_finite())
+        || !raw_intensity.is_finite()
+        || !raw_radius.is_finite()
+    {
         return Err(format_err!("a light has a non-finite or out-of-range value"));
     }
+    let color = raw_color.map(|v| v.clamp(0.0, 1.0));
+    let intensity = raw_intensity.clamp(0.0, 100_000.0);
+    let radius = raw_radius.clamp(0.01, 64.0);
     Ok(Light { id, pos, color, intensity, radius })
 }
 

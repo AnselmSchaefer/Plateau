@@ -63,7 +63,7 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 const api = async p => { const r = await fetch('/api/' + p); const j = await r.json(); if (j.error) throw new Error(j.error); return j; };
 const ms = us => (us / 1000).toFixed(2) + ' ms';
 const named = n => n === 'terrain' ? 'the terrain' : n.startsWith('element:') ? '#' + n.slice(8) : n.startsWith('player:') ? '@' + n.slice(7) : n.replace(':', ' ');
-let index = null, view = 'architecture', cy = null;
+let index = null, cy = null;
 
 function rows(items, render, pick, start = 0) {
   const list = $('#list');
@@ -148,7 +148,7 @@ async function action() {
     const most = Math.max(1, ...v.stages.map(s => s.dur));
     const stages = v.stages.map(s => `<div class="stage"><span class="mono" style="padding-left:${s.depth * 14}px">${esc(s.name)} <span class="muted">${s.args !== '{}' ? esc(s.args) : ''}</span></span>
       <span><div class="bar" style="width:${Math.max(2, 90 * s.dur / most)}px"></div><small class="muted">${ms(s.dur)}</small></span><span class="site">${s.sites.map(esc).join(' · ')}</span></div>`).join('');
-    const following = v.following.map(f => `<div class="stage"><span class="mono" style="padding-left:${(f.depth || 0) * 0}px">${esc(f.name)} ×${f.count}</span><span><small class="muted">${ms(f.dur)}</small></span><span class="site">${f.sites.map(esc).join(' · ')}</span></div>`).join('');
+    const following = v.following.map(f => `<div class="stage"><span class="mono">${esc(f.name)} ×${f.count}</span><span><small class="muted">${ms(f.dur)}</small></span><span class="site">${f.sites.map(esc).join(' · ')}</span></div>`).join('');
     const line = v.line;
     $('#act').innerHTML = `<h2>Log line ${line.seq}: ${esc(line.name)} by @${esc(line.player)} (${(+line.size).toFixed(2)} m)</h2>
       <p class="${line.outcome === 'denied' ? 'denied' : ''}">${esc(line.outcome)}${line.said ? ': ' + esc(line.said) : ''} <span class="muted">· revision ${line.rev_before} → ${line.rev_after}</span></p>
@@ -176,10 +176,13 @@ async function object() {
 async function graphView() {
   const last = index.actions.length ? index.actions[index.actions.length - 1].seq : 0;
   $('#view').innerHTML = `<div class="card"><h2 id="gseq"></h2><input type="range" id="seq" min="0" max="${last}" value="${last}"><div class="legend" id="kinds"></div></div>`;
-  const kinds = ['derived_from', 'rests_on', 'owned_by', 'attached_to', 'fills', 'carved_into', 'flooded_by', 'uprooted'];
+  const kinds = ['derived_from', 'rests_on', 'owned_by', 'attached_to', 'fills', 'carved_into', 'flooded_by', 'uprooted', 'seated_in', 'works', 'plays_as', 'declared'];
   // One colour a kind, mid-toned to read on light and dark alike.
-  const palette = ['#3a78b5', '#3c9a5f', '#b5483a', '#8a5cc2', '#c28a2e', '#7a8089', '#2e9a9a', '#b0447e'];
-  const kc = k => palette[kinds.indexOf(k)] || '#7a8089';
+  const palette = ['#3a78b5', '#3c9a5f', '#b5483a', '#8a5cc2', '#c28a2e', '#7a8089', '#2e9a9a', '#b0447e', '#4c8c74', '#b57b3a', '#6b6cc2', '#5b8a3a'];
+  const kc = k => {
+    const i = kinds.indexOf(k);
+    return i >= 0 ? palette[i] : (k.includes('/') ? palette[palette.length - 1] : '#7a8089');
+  };
   $('#kinds').innerHTML = kinds.map(k => `<span><i style="background:${kc(k)}"></i>${k}</span>`).join('');
   async function draw(seq) {
     const g = await api('graph/' + seq);
@@ -201,7 +204,6 @@ async function graphView() {
 }
 
 async function show(v) {
-  view = v;
   document.querySelectorAll('header button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   if (cy) { cy.destroy(); cy = null; }
   $('#list').innerHTML = ''; $('#view').innerHTML = '';

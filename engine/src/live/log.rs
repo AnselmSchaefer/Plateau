@@ -191,6 +191,7 @@ pub fn verify_save_edits(
     let mut base = WorldSave::new(save.area.clone(), save.seed, Vec::new());
     base.mode = save.mode;
     base.tiles = save.tiles.clone();
+    base.landscape = save.landscape.clone();
     base.modules = save.modules.clone();
     base.rules = save.rules.clone();
     let (mut world, _) = World::open(base, tiles, root, limits, check, SIZES[1].1)?;
@@ -215,12 +216,12 @@ pub fn verify_save_edits(
         // Apply this edit to the running world so subsequent edits see its result.
         let water_bounds = if edit.op == Op::Carve {
             let mut next = (*world.water).clone();
-            match next.expand_from_carve(&mut world.region, &world.edits, &edit, None) {
-                Ok(Some(b)) => {
+            match next.expand_from_carve(&mut world.region, &world.edits, &edit, None)? {
+                Some(b) => {
                     world.water = Arc::new(next);
                     Some(b)
                 }
-                _ => None,
+                None => None,
             }
         } else {
             None

@@ -60,8 +60,19 @@ const MOST_NORMALS: usize = 32;
 pub const SETTLE_TICKS: u32 = 360;
 
 /// What a body's build was made for: its module, seed, params, scale, cuts, and carving (when it
-/// was promoted, and its own edits).
-type BuildKey = (String, u64, Vec<u32>, u32, usize, Option<usize>, usize);
+/// was promoted, its own edits' content hash, and the terrain's edit revision when promoted).
+#[derive(Clone, PartialEq, Eq)]
+struct BuildKey {
+    module: String,
+    seed: u64,
+    params: Vec<u32>,
+    scale: u32,
+    clips: Vec<[u32; 4]>,
+    promoted: Option<usize>,
+    local_edits_len: usize,
+    local_edits_hash: u64,
+    terrain_rev: u64,
+}
 
 /// A body of parts the world steps: how it moves, what its parts were last asked, and whether it is
 /// awake.
@@ -276,19 +287,31 @@ impl World {
         self.wake(id);
     }
 
-    /// The body `id`'s build (its mass, inertia, points and cells), as the world steps it.
-    pub fn vehicle_build(&mut self, id: u32) -> Option<Arc<Build>> {
-        if !self.is_vehicle(id) {
-            return None;
-        }
-        self.build_of(id)
-    }
-
     /// The body `id`'s build (its mass, inertia, points and cells), made again when what it was made
     /// for changed.
     fn build_of(&mut self, id: u32) -> Option<Arc<Build>> {
+        use std::hash::{Hash, Hasher};
         let pl = self.find(id)?.clone();
-        let key: BuildKey = (pl.module.clone(), pl.seed, pl.params.iter().map(|p| p.to_bits()).collect(), pl.scale.to_bits(), pl.clips.len(), pl.promoted, pl.local_edits.len());
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for e in &pl.local_edits {
+            (e.op as u8, e.center.map(f32::to_bits), e.blend.to_bits(), e.stamp_size.to_bits()).hash(&mut h);
+            match e.shape {
+                crate::Shape::Sphere { radius } => (0u8, radius.to_bits()).hash(&mut h),
+                crate::Shape::Box { half, round } => (1u8, half.map(f32::to_bits), round.to_bits()).hash(&mut h),
+                crate::Shape::Cylinder { radius, half_height, round } => (2u8, radius.to_bits(), half_height.to_bits(), round.to_bits()).hash(&mut h),
+            }
+        }
+        let key = BuildKey {
+            module: pl.module.clone(),
+            seed: pl.seed,
+            params: pl.params.iter().map(|p| p.to_bits()).collect(),
+            scale: pl.scale.to_bits(),
+            clips: pl.clips.iter().map(|c| c.key_bits()).collect(),
+            promoted: pl.promoted,
+            local_edits_len: pl.local_edits.len(),
+            local_edits_hash: h.finish(),
+            terrain_rev: if pl.is_promoted() { self.edits.revision() } else { 0 },
+        };
         if let Some((k, b)) = self.vehicles.get(&id).and_then(|v| v.build.as_ref())
             && *k == key
         {
@@ -1004,11 +1027,10 @@ impl World {
         v.w = [0.0; 3];
         v.awake = true;
         v.still = 0;
-        let mut spent = 0usize;
         let mut summary = Summary::default();
         let mut left = SETTLE_TICKS;
         while left > 0 && self.vehicles.get(&id).is_some_and(|v| v.awake) {
-            spent = 0;
+            let mut spent = 0usize;
             let n = left.min(MOST_DRIVE_TICKS);
             let undone = self.step_vehicle(id, n, None, &mut spent, &mut summary);
             left = left.saturating_sub(n - undone);
@@ -1016,6 +1038,5 @@ impl World {
                 break;
             }
         }
-        let _ = spent;
     }
 }

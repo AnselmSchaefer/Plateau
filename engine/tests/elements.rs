@@ -320,7 +320,7 @@ fn world_save_round_trip_is_bit_exact_and_a_save_without_elements_loads() {
         PlacedElement { id: 2, module: tree.module.clone(), seed: 77, pos: [25.0, 0.0, 42.0], yaw: 1.2, rot: None, scale: 0.85, stamp_size: 1.7, after_edits: 2, promoted: Some(2), clips: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new() },
     ];
     let save = WorldSave::with_elements("The walled garden", 7, edits, elements);
-    let tmp = std::env::temp_dir().join(format!("plateau-8b-save-{}.plateau", std::process::id()));
+    let tmp = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plateau-8b-save-{}.plateau", std::process::id()));
     save.save(&tmp).unwrap();
     let reloaded = WorldSave::load(&tmp).unwrap();
     let _ = std::fs::remove_file(&tmp);
@@ -877,7 +877,7 @@ fn world_save_step_8c_round_trip_preserves_cuts_quaternions_and_optional_fields(
     // Chunk mesh of the promoted, clipped, rotated felled log matches bit-for-bit after save/reload!
     let sdf_a = catalog.mesh_sdf_of(&bridge_log).unwrap().unwrap();
     let rlog = &reloaded.elements[1];
-    let sdf_b = catalog.mesh_sdf_of(&rlog).unwrap().unwrap();
+    let sdf_b = catalog.mesh_sdf_of(rlog).unwrap().unwrap();
     let mut ca = Composed::new(
         garden(7),
         Arc::new(ComposedLog::new(Arc::new(EditLog::from_edits(save.edits.clone()).unwrap()), vec![SdfElementEntry::from_promoted_mesh(bridge_log, sdf_a)], 1)),

@@ -844,6 +844,7 @@ impl World {
         let deps: Vec<Relation> = self.graph.relations().filter(|r| r.to == node && Graph::rests_on_host(r.kind)).collect();
         // Its declared relations, carried to its pieces as each kind says (phase O).
         let declared = self.declared_of_element(id);
+        let prev_rels: Vec<Relation> = self.graph.relations().filter(|r| r.from == node || r.to == node).collect();
         let rest_id = self.alloc_id();
         let part_id = self.alloc_id();
         rest.id = rest_id;
@@ -859,6 +860,9 @@ impl World {
             self.remove_placed(rest_id);
             self.remove_placed(part_id);
             let _ = self.spawn_placed(original, None);
+            for r in prev_rels {
+                self.relate(r);
+            }
             return None;
         }
         for (piece, data) in [(rest_id, rest_rel), (part_id, part_rel)] {

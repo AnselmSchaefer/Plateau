@@ -83,6 +83,7 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
         said.push(load_code(&tx, &map)?);
         sql(tx.execute("INSERT INTO meta VALUES ('code', ?1)", params![path.display().to_string()]))?;
     }
+    let has_end = inputs.end.is_some();
     for (role, path) in [("start", &inputs.start), ("end", &inputs.end)] {
         if let Some(path) = path {
             let s = save::Save::parse(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -90,10 +91,11 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
             for r in &s.relations {
                 sql(tx.execute("INSERT INTO relations VALUES (?1, ?2, ?3, ?4, ?5)", params![role, r.kind, r.from, r.to, r.data]))?;
             }
+            let alive = (!has_end || role == "end") as i64;
             for e in s.elements.values() {
                 sql(tx.execute(
                     "INSERT INTO objects VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(id) DO UPDATE SET alive = excluded.alive, x = excluded.x, y = excluded.y, z = excluded.z, promoted = excluded.promoted, clips = excluded.clips, own_edits = excluded.own_edits",
-                    params![e.id, e.module, e.seed as i64, (role == "end") as i64, e.pos[0], e.pos[1], e.pos[2], e.promoted as i64, e.clips as i64, e.own_edits as i64, e.author],
+                    params![e.id, e.module, e.seed as i64, alive, e.pos[0], e.pos[1], e.pos[2], e.promoted as i64, e.clips as i64, e.own_edits as i64, e.author],
                 ))?;
             }
             said.push(format!("the {role} save ({}: {} elements, {} edits, {} relations)", s.area, s.elements.len(), s.edits, s.relations.len()));
@@ -107,7 +109,8 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
                 params![l.seq as i64, l.player, l.size, l.feet[0], l.feet[1], l.feet[2], l.name, l.fields.to_string(), l.outcome, l.summary.to_string(), l.said, l.revision[0] as i64, l.revision[1] as i64],
             ))?;
         }
-        for c in history::changes(&lines) {
+        let changes = history::changes(&lines);
+        for c in &changes {
             sql(tx.execute("INSERT INTO graph_changes VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![c.seq as i64, c.op.to_string(), c.kind, c.from, c.to, c.data]))?;
         }
         for r in history::rides(&lines) {
@@ -127,7 +130,7 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
         sql(tx.execute_batch(
             "UPDATE objects SET module = (SELECT o.module FROM graph_changes g JOIN objects o ON g.to_node = 'element:' || o.id WHERE g.kind = 'derived_from' AND g.from_node = 'element:' || objects.id AND o.module != '' LIMIT 1) WHERE module = '' OR module IS NULL;",
         ))?;
-        said.push(format!("the log ({} actions, {} events, {} relation changes)", lines.len(), events.len(), history::changes(&lines).len()));
+        said.push(format!("the log ({} actions, {} events, {} relation changes)", lines.len(), events.len(), changes.len()));
     }
     if let Some(path) = &inputs.trace {
         let spans = trace::read_trace(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -171,4 +174,28 @@ fn load_code(tx: &rusqlite::Transaction, map: &Value) -> Result<String> {
         sql(tx.execute("INSERT INTO span_sites VALUES (?1, ?2, ?3, ?4)", params![s(&sp["name"]), s(&sp["module"]), s(&sp["file"]), sp["line"].as_i64()]))?;
     }
     Ok(format!("the code map ({} crates, {} modules, {} items, {} concepts, {} span sites)", list("crates").len(), list("modules").len(), list("items").len(), list("concepts").len(), list("spans").len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_with_start_save_only_marks_start_elements_alive() {
+        let dir = std::env::temp_dir().join(format!("plateau-inspect-db-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = dir.join("start.plateau");
+        let db_path = dir.join("start-only.db");
+        std::fs::write(
+            &start,
+            "plateau-world 2\narea Test\nseed 1\nelement 7 elements/modules/tree.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
+        )
+        .unwrap();
+        let inputs = Inputs { start: Some(start), ..Inputs::default() };
+        load(&db_path, &inputs).unwrap();
+        let conn = open(&db_path).unwrap();
+        let alive: i64 = conn.query_row("SELECT alive FROM objects WHERE id = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(alive, 1, "start-only save elements must have alive = 1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

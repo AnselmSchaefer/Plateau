@@ -410,7 +410,8 @@ fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
     save.water = vec![water_body];
     save.edit_authors = vec![Some("alice".into()), Some("carol".into())];
 
-    let tmp = std::env::temp_dir().join(format!("plateau-phase-a-{}.plateau", std::process::id()));
+    let tmp = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("plateau-phase-a-{}.plateau", std::process::id()));
     save.save(&tmp).unwrap();
     let reloaded = WorldSave::load(&tmp).unwrap();
     let _ = std::fs::remove_file(&tmp);
@@ -577,9 +578,7 @@ fn tiny_cave_breaching_gentle_pond_sketched_shoreline_fills_with_water() {
         .parent()
         .unwrap()
         .join("made/pond-sketched/area.wasm");
-    if !wasm_path.exists() {
-        return;
-    }
+    assert!(wasm_path.exists(), "missing required fixture {}", wasm_path.display());
     let bytes = std::fs::read(&wasm_path).unwrap();
     let compiled = plateau_engine::Compiled::new(&bytes, plateau_engine::Limits::default()).unwrap();
     let mut base = compiled.instantiate(7).unwrap();

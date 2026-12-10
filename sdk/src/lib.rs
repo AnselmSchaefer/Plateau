@@ -351,7 +351,7 @@ pub fn relations() -> Vec<Relation> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        native::RELATIONS.with(|r| r.borrow().clone())
+        Vec::new()
     }
 }
 
@@ -483,7 +483,7 @@ impl Inputs {
 
     /// Whether button `k` is held.
     pub fn button(&self, k: u32) -> bool {
-        self.buttons >> k & 1 == 1
+        k < 32 && (self.buttons >> k) & 1 == 1
     }
 }
 
@@ -695,7 +695,6 @@ pub mod native {
     use crate::{Answer, Area, Command, Description, ElementBounds, Now, PlayerState, Point, Scatter, Scene};
 
     thread_local!(pub(crate) static PARAMS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) });
-    thread_local!(pub(crate) static RELATIONS: std::cell::RefCell<Vec<crate::Relation>> = const { std::cell::RefCell::new(Vec::new()) });
     thread_local!(pub(crate) static LAND: std::cell::RefCell<Option<crate::bindings::plateau::region::types::Land>> = const { std::cell::RefCell::new(None) });
 
     /// Runs `f` (making an area natively, as `played`) with `land` as what `land()` answers, as the
@@ -704,15 +703,6 @@ pub mod native {
         let old = LAND.with(|l| std::mem::replace(&mut *l.borrow_mut(), land));
         let out = f();
         LAND.with(|l| *l.borrow_mut() = old);
-        out
-    }
-
-    /// Runs `f` with `relations` as what `relations()` answers, as the engine gives an element
-    /// those it is in.
-    pub fn with_relations<R>(relations: &[crate::Relation], f: impl FnOnce() -> R) -> R {
-        let old = RELATIONS.with(|r| std::mem::replace(&mut *r.borrow_mut(), relations.to_vec()));
-        let out = f();
-        RELATIONS.with(|r| *r.borrow_mut() = old);
         out
     }
 
@@ -970,7 +960,11 @@ pub fn ease(t: f32) -> f32 {
 
 /// How far `x` has gone from `a` to `b`, eased: 0 at `a`, 1 at `b`.
 pub fn between(x: f32, a: f32, b: f32) -> f32 {
-    ease((x - a) / (b - a))
+    if abs(b - a) <= 1e-12 {
+        if x < a { 0.0 } else { 1.0 }
+    } else {
+        ease((x - a) / (b - a))
+    }
 }
 
 pub const PI: f32 = std::f32::consts::PI;
@@ -1060,6 +1054,9 @@ pub fn union(a: f32, b: f32) -> f32 {
 
 /// Both shapes, blended where they meet over about `k` metres.
 pub fn smooth_union(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return min(a, b);
+    }
     let h = max(k - abs(a - b), 0.0) / k;
     min(a, b) - h * h * k * 0.25
 }
@@ -1234,7 +1231,7 @@ pub fn scatter(p: Point, spacing: f32, seed: u32, thing: impl Fn(Point, &mut See
     best
 }
 
-/// A little generator of numbers, the same for the same seed and number (Caprice's own).
+/// A little generator of numbers, the same for the same seed and number (Plateau's own).
 #[derive(Clone, Debug)]
 pub struct Seeds(u64);
 
@@ -1255,8 +1252,11 @@ impl Seeds {
         lo + (hi - lo) * (self.0 % 10_000) as f32 / 10_000.0
     }
 
-    /// A whole number below `n`.
+    /// A whole number below `n` (0 when `n == 0`).
     pub fn below(&mut self, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -1314,5 +1314,44 @@ impl Borders {
             south: Edge::along(|s| height(s, WIDTH)),
             west: Edge::along(|s| height(0.0, s)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn math_and_edge_helpers_handle_degenerate_inputs() {
+        // Inputs::button must not shift-overflow for k >= 32.
+        let inp = Inputs { control: 0, axes: Vec::new(), buttons: 0xFFFF_FFFF };
+        assert!(inp.button(0));
+        assert!(inp.button(31));
+        assert!(!inp.button(32));
+        assert!(!inp.button(99));
+
+        // between(x, a, b) with equal endpoints returns finite 0.0/1.0 without NaN.
+        assert_eq!(between(4.0, 5.0, 5.0), 0.0);
+        assert_eq!(between(5.0, 5.0, 5.0), 1.0);
+        assert_eq!(between(6.0, 5.0, 5.0), 1.0);
+        assert!((between(5.0, 0.0, 10.0) - 0.5).abs() < 1e-6);
+
+        // smooth_union with k <= 0 degrades cleanly to sharp min (never NaN).
+        assert_eq!(smooth_union(2.0, 5.0, 0.0), 2.0);
+        assert_eq!(smooth_union(2.0, 5.0, -1.0), 2.0);
+        assert!(smooth_union(2.0, 2.0, 0.5) < 2.0);
+
+        // Seeds::below(0) returns 0 without dividing by zero.
+        let mut s = Seeds::of(42, 0);
+        assert_eq!(s.below(0), 0);
+        assert!(s.below(10) < 10);
+
+        // edge_height handles empty slices and clamping cleanly.
+        assert_eq!(edge_height(&[], 10.0), 0.0);
+        let b = Borders::of_ground(|x, z| x * 0.1 + z * 0.2);
+        assert!((b.north.height_at(10.0) - 1.0).abs() < 1e-5);
+        assert!((b.east.height_at(10.0) - (WIDTH * 0.1 + 2.0)).abs() < 1e-5);
+        assert!((b.south.height_at(-5.0) - (WIDTH * 0.2)).abs() < 1e-5);
+        assert!((b.west.height_at(100.0) - (WIDTH * 0.2)).abs() < 1e-5);
     }
 }

@@ -68,9 +68,41 @@ pub fn serve(db_path: &Path, port: u16) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_module_named_in_a_url_is_read_back() {
-        assert_eq!(super::percent_decoded("a_crate%3A%3Aedit"), "a_crate::edit");
-        assert_eq!(super::percent_decoded("live::falls"), "live::falls");
+        assert_eq!(percent_decoded("a_crate%3A%3Aedit"), "a_crate::edit");
+        assert_eq!(percent_decoded("live::falls"), "live::falls");
+    }
+
+    #[test]
+    fn api_routes_dispatch_and_validate_arguments() {
+        let dir = std::env::temp_dir().join(format!("plateau-inspect-serve-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = dir.join("start.plateau");
+        let code = dir.join("code.json");
+        let db_path = dir.join("serve.db");
+        std::fs::write(
+            &start,
+            "plateau-world 2\narea Test\nseed 1\nelement 1 elements/modules/tree.wasm seed 1 pos 1 0 1 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @local\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &code,
+            r#"{"crates":[{"name":"plateau-engine","ident":"plateau_engine","folder":"engine","doc":"","uses":[]}],"modules":[{"path":"plateau_engine::edit","crate":"plateau-engine","file":"engine/src/edit.rs","doc":"Edits","layers":[],"uses":[]}],"items":[],"concepts":[],"spans":[]}"#,
+        )
+        .unwrap();
+        db::load(&db_path, &db::Inputs { start: Some(start), code: Some(code), ..db::Inputs::default() }).unwrap();
+
+        assert!(answer(&db_path, "/api/index").is_ok());
+        assert!(answer(&db_path, "/api/architecture").is_ok());
+        assert!(answer(&db_path, "/api/object/1").is_ok());
+        assert!(answer(&db_path, "/api/graph/0").is_ok());
+        assert!(answer(&db_path, "/api/owns/plateau_engine%3A%3Aedit").is_ok());
+        assert!(answer(&db_path, "/api/owns/no_such_module").is_err());
+        assert!(answer(&db_path, "/api/action/notanumber").unwrap_err().contains("not a number"));
+        assert!(answer(&db_path, "/api/unknown").unwrap_err().contains("nothing at /api/unknown"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

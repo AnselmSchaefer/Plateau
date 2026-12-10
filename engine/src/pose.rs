@@ -318,12 +318,7 @@ fn about(axis: [f32; 3], a: f32) -> [f32; 4] {
 
 /// `a` then `b` applied after it in `a`'s frame (`a * b`).
 pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-    ]
+    crate::compose::quat_mul(a, b)
 }
 
 const X: [f32; 3] = [1.0, 0.0, 0.0];
@@ -332,19 +327,19 @@ const Z: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// The turn of `joint` in `pose`, as a quaternion `[x, y, z, w]` about its pivot.
 pub fn turn(joint: Joint, pose: &Pose) -> [f32; 4] {
-    let limb = |i: u32| (i as usize).min(LIMBS - 1);
+    const ID: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
     match joint {
         Joint::Root => quat_mul(quat_mul(about(Y, pose.body[2]), about(Z, pose.body[1])), about(X, pose.body[0])),
         Joint::Chest => quat_mul(quat_mul(about(Y, pose.chest[2]), about(Z, pose.chest[1])), about(X, pose.chest[0])),
         Joint::Neck => quat_mul(about(Y, pose.neck[1]), about(X, pose.neck[0])),
-        Joint::Shoulder(i) => {
-            let [x, z] = pose.shoulder[limb(i)];
-            quat_mul(about(Z, z), about(X, x))
-        }
-        Joint::Elbow(i) => about(X, pose.elbow[limb(i)]),
-        Joint::Hip(i) => about(X, pose.hip[limb(i)]),
-        Joint::Knee(i) => about(X, pose.knee[limb(i)]),
-        Joint::Ankle(i) => about(X, pose.ankle[limb(i)]),
+        Joint::Shoulder(i) => match pose.shoulder.get(i as usize) {
+            Some(&[x, z]) => quat_mul(about(Z, z), about(X, x)),
+            None => ID,
+        },
+        Joint::Elbow(i) => pose.elbow.get(i as usize).map_or(ID, |&a| about(X, a)),
+        Joint::Hip(i) => pose.hip.get(i as usize).map_or(ID, |&a| about(X, a)),
+        Joint::Knee(i) => pose.knee.get(i as usize).map_or(ID, |&a| about(X, a)),
+        Joint::Ankle(i) => pose.ankle.get(i as usize).map_or(ID, |&a| about(X, a)),
         Joint::Tail => quat_mul(about(Y, pose.tail[1]), about(X, pose.tail[0])),
     }
 }

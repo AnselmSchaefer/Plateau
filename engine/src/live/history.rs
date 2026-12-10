@@ -171,13 +171,23 @@ impl History {
             return;
         }
         let tail = self.undo.split_off(self.undo.len() - n);
-        self.undo.push(Done {
-            action: WorldAction::Many(tail.into_iter().map(|d| d.action).collect()),
-            graph: GraphDelta::default(),
-            inventory: Vec::new(),
-            continues: false,
-            author: String::new(),
-        });
+        let mut actions = Vec::with_capacity(tail.len());
+        let mut graph = GraphDelta::default();
+        let mut inventory = Vec::new();
+        let mut continues = false;
+        let mut author = String::new();
+        for (i, d) in tail.into_iter().enumerate() {
+            if i == 0 {
+                continues = d.continues;
+            }
+            if author.is_empty() && !d.author.is_empty() {
+                author = d.author;
+            }
+            actions.push(d.action);
+            graph.extend(d.graph);
+            inventory.extend(d.inventory);
+        }
+        self.undo.push(Done { action: WorldAction::Many(actions), graph, inventory, continues, author });
     }
 
     /// Where `player`'s last change is among every player's.

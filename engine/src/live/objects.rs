@@ -22,10 +22,6 @@ pub fn is_rot_horizontal(rot: [f32; 4]) -> bool {
 }
 
 impl World {
-    fn said(&self, said: impl Into<String>) -> Summary {
-        Summary { edits: self.edits.len(), elements: self.placed.len(), said: Some(said.into()), ..Summary::default() }
-    }
-
     /// Chops the element `id` where `hit` is, with `tool`, across its longest axis, into two new
     /// elements, each `derived_from` the original and owned by its owner (not the cutter), both
     /// where it stood (a lying one's upper piece nudged apart along the cut). Then the support
@@ -69,6 +65,8 @@ impl World {
         let uprooted = self.graph.contains(&Relation::uprooted(id));
         // Its declared relations, carried to its pieces as each kind says (phase O).
         let declared = self.declared_of_element(id);
+        let node = crate::graph::Node::Element(id);
+        let prev_rels: Vec<Relation> = self.graph.relations().filter(|r| r.from == node || r.to == node).collect();
         self.shaken(id);
         self.unrelate_leaving(id);
         // While the pieces' carvings are made, each shows the original's cut as it lies.
@@ -77,6 +75,12 @@ impl World {
         self.remove_placed(id);
         let spawned = self.spawn_placed(lower.clone(), Some(&mut *actor.body)).and_then(|_| self.spawn_placed(upper.clone(), Some(&mut *actor.body)));
         if let Err(e) = spawned {
+            self.remove_placed(lower_id);
+            self.remove_placed(upper_id);
+            let _ = self.spawn_placed(original, Some(&mut *actor.body));
+            for r in prev_rels {
+                self.relate(r);
+            }
             return Outcome::Denied(format!("chop failed: {e}"));
         }
         for (piece, clip) in [(lower_id, plane.flipped()), (upper_id, plane)] {
@@ -101,7 +105,7 @@ impl World {
         }
         let upper = self.find(upper_id).cloned().unwrap_or(upper);
         self.history.push(WorldAction::CutElement { original, lower, upper });
-        let mut summary = self.said(format!("chopped {name} — press G to carry"));
+        let mut summary = self.summary(format!("chopped {name} — press G to carry"));
         summary.added = vec![lower_id, upper_id];
         summary.removed = vec![id];
         Outcome::Done(summary)
@@ -127,7 +131,7 @@ impl World {
             CarryDecision::Allowed { .. } => {
                 self.take_held(actor.id, id);
                 let name = self.element_name(id);
-                Outcome::Done(self.said(format!("carrying {name} ({}) — H flat, R/T turn, Wheel tilt, LMB/G place", format_mass(phys.world_mass_kg))))
+                Outcome::Done(self.summary(format!("carrying {name} ({}) — H flat, R/T turn, Wheel tilt, LMB/G place", format_mass(phys.world_mass_kg))))
             }
         }
     }
@@ -169,7 +173,7 @@ impl World {
         self.pending.mend.insert(held.id);
         self.pending.unsteady.insert(held.id);
         let name = self.element_name(held.id);
-        Outcome::Done(self.said(format!("placed {name} down")))
+        Outcome::Done(self.summary(format!("placed {name} down")))
     }
 
     /// Puts what `player` carries back where it was picked up.
@@ -177,7 +181,7 @@ impl World {
         let Some(held) = self.held_by(player) else { return Outcome::Unchanged(String::new()) };
         self.release_held(player, held.from, false, None);
         let name = self.element_name(held.id);
-        Outcome::Done(self.said(format!("returned {name}")))
+        Outcome::Done(self.summary(format!("returned {name}")))
     }
 
     /// `player` takes the helm of the floating element `id` (`Some`), or lets it go (`None`).
@@ -192,13 +196,13 @@ impl World {
                 }
                 self.piloting.insert(player.to_string(), id);
                 let name = self.element_name(id);
-                Outcome::Done(self.said(format!("paddling {name} — W/S row, A/D steer, F/Space dismount")))
+                Outcome::Done(self.summary(format!("paddling {name} — W/S row, A/D steer, F/Space dismount")))
             }
             None => {
                 let Some(id) = self.piloting.remove(player) else { return Outcome::Unchanged(String::new()) };
                 // Unloaded, it rests where it was left.
                 let _ = self.settle_buoyancy_for(id, 0.0);
-                Outcome::Done(self.said("released helm"))
+                Outcome::Done(self.summary("released helm"))
             }
         }
     }
@@ -229,7 +233,7 @@ impl World {
             self.relocate_placed_fast(id, new_tf);
             self.dirty = true;
             let name = self.element_name(id);
-            return Outcome::Done(self.said(format!("too heavy — {name} is sinking!")));
+            return Outcome::Done(self.summary(format!("too heavy — {name} is sinking!")));
         }
         // Through the one move (phase P): swept against everything, and what is aboard (its pilot,
         // what rests on it) carried.
@@ -280,7 +284,8 @@ impl World {
         // A body of parts is given the shove as a push, and its own physics does the rest (phase N).
         if self.is_vehicle(id) {
             self.push_vehicle(id, [dir[0] * v, 0.0, dir[1] * v]);
-            return Outcome::Done(self.said(format!("shoved {name}")));
+            self.dirty = true;
+            return Outcome::Done(self.summary(format!("shoved {name}")));
         }
         let far = v * v / (2.0 * SHOVE_FRICTION * crate::body::GRAVITY);
         if far < 0.01 * phys.world_span {
@@ -300,7 +305,7 @@ impl World {
         self.pending.unsteady.insert(id);
         self.history.push(WorldAction::RelocateElement { id, before, after });
         let went = ((after.pos[0] - before.pos[0]).powi(2) + (after.pos[2] - before.pos[2]).powi(2)).sqrt();
-        let mut summary = self.said(format!("shoved {name} {went:.2} m"));
+        let mut summary = self.summary(format!("shoved {name} {went:.2} m"));
         summary.moved = moved;
         Outcome::Done(summary)
     }

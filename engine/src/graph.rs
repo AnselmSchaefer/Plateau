@@ -839,6 +839,16 @@ impl GraphDelta {
         self.added.is_empty() && self.removed.is_empty()
     }
 
+    /// Combines `other` (made after `self`) into `self`, cancelling opposite edits.
+    pub(crate) fn extend(&mut self, other: GraphDelta) {
+        for rel in other.added {
+            self.note_added(rel);
+        }
+        for rel in other.removed {
+            self.note_removed(rel);
+        }
+    }
+
     /// Records `rel` added: if it was removed earlier in the same delta, the two cancel.
     fn note_added(&mut self, rel: Relation) {
         if let Some(i) = self.removed.iter().position(|r| *r == rel) {
@@ -904,18 +914,6 @@ impl Graph {
         Graph::default()
     }
 
-    /// The graph of `relations`, each checked; a relation given twice (same kind and ends) is refused.
-    pub fn from_relations(relations: impl IntoIterator<Item = Relation>) -> Result<Graph> {
-        let mut g = Graph::new();
-        for rel in relations {
-            rel.validate()?;
-            if g.relations.insert(rel.key(), rel.data).is_some() {
-                bail!("relation `{}` given twice", rel.to_record());
-            }
-        }
-        Ok(g)
-    }
-
     /// The graph of the kinds declared `kinds` and `relations`, each checked (a declared relation
     /// against its declaration, and the declaration's laws: `Graph::admits`).
     pub fn from_save(kinds: impl IntoIterator<Item = Declaration>, relations: impl IntoIterator<Item = Relation>) -> Result<Graph> {
@@ -979,7 +977,7 @@ impl Graph {
         if v.n != d.values {
             bail!("`{name}` carries {} numbers, not {}", d.values, v.n);
         }
-        if d.length && !(v.values()[0] >= 0.0) {
+        if d.length && !(v.values()[0].is_finite() && v.values()[0] >= 0.0) {
             bail!("`{name}`: its length ({}) is less than nought", v.values()[0]);
         }
         for (at, end) in [(v.from_at, &rel.from), (v.to_at, &rel.to)] {

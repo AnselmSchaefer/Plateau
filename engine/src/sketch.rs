@@ -231,9 +231,9 @@ impl Sketch {
             return Err("empty PNG".into());
         }
         let rgba: Vec<[u8; 4]> = match info.color_type {
-            png::ColorType::Rgba => data.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
-            png::ColorType::Rgb => data.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect(),
-            png::ColorType::GrayscaleAlpha => data.chunks_exact(2).map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+            png::ColorType::Rgba => data.as_chunks::<4>().0.to_vec(),
+            png::ColorType::Rgb => data.as_chunks::<3>().0.iter().map(|&[r, g, b]| [r, g, b, 255]).collect(),
+            png::ColorType::GrayscaleAlpha => data.as_chunks::<2>().0.iter().map(|&[g, a]| [g, g, g, a]).collect(),
             png::ColorType::Grayscale => data.iter().map(|&g| [g, g, g, 255]).collect(),
             other => return Err(format!("unsupported PNG colour type: {other:?}")),
         };
@@ -305,17 +305,15 @@ impl Sketch {
 
         // 2. Place marks: Orange (Tiny).
         let mut places = Vec::new();
-        for (pen, size) in [(Pen::Orange, Size::Tiny)] {
-            for comp in components(&pens, width, height, pen, true) {
-                if comp.len() < 4 {
-                    continue;
-                }
-                let area = comp.len() as f32 * px_area;
-                let (centre, bounds) = stats(&comp, width, height);
-                let radius = (area / std::f32::consts::PI).sqrt();
-                let outline = simplify_closed(&trace_outer_contour(&comp, width, height), 0.35);
-                places.push(PlaceMark { size, centre, radius, bounds, outline, pixels: comp });
+        for comp in components(&pens, width, height, Pen::Orange, true) {
+            if comp.len() < 4 {
+                continue;
             }
+            let area = comp.len() as f32 * px_area;
+            let (centre, bounds) = stats(&comp, width, height);
+            let radius = (area / std::f32::consts::PI).sqrt();
+            let outline = simplify_closed(&trace_outer_contour(&comp, width, height), 0.35);
+            places.push(PlaceMark { size: Size::Tiny, centre, radius, bounds, outline, pixels: comp });
         }
         places.sort_by(|a, b| (a.size as u8).cmp(&(b.size as u8)).then(a.centre[0].total_cmp(&b.centre[0])));
 
@@ -408,9 +406,8 @@ impl Sketch {
         if !self.places.is_empty() {
             s += "### Places (orange = tiny only)\n\n";
             for p in &self.places {
-                let colour = "orange (tiny only)";
                 s += &format!(
-                    "- **{colour}**: centre ({:.1}, {:.1}), radius ~{:.1} m, bounds x=[{:.1}, {:.1}] z=[{:.1}, {:.1}]\n",
+                    "- **orange (tiny only)**: centre ({:.1}, {:.1}), radius ~{:.1} m, bounds x=[{:.1}, {:.1}] z=[{:.1}, {:.1}]\n",
                     p.centre[0],
                     p.centre[1],
                     p.radius,
@@ -533,7 +530,7 @@ fn trace_outer_contour(comp: &[(usize, usize)], w: usize, h: usize) -> Vec<[f32;
         mask[j * w + i] = true;
     }
     // Directed boundary edges around the component (clockwise around solid in screen coords).
-    let mut adj: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
+    let mut adj: std::collections::BTreeMap<(usize, usize), Vec<(usize, usize)>> = std::collections::BTreeMap::new();
     for &(i, j) in comp {
         if j == 0 || !mask[(j - 1) * w + i] {
             adj.entry((i, j)).or_default().push((i + 1, j));
@@ -774,7 +771,7 @@ fn trace_arrow(comp: &[(usize, usize)], w: usize, h: usize) -> Vec<[f32; 2]> {
 /// Reads words written in black from the black-only mask using `tesseract`, if installed.
 /// Returns an empty list if there are no black pixels or `tesseract` is not available.
 fn read_words(pens: &[Pen], w: usize, h: usize) -> Vec<Word> {
-    if !pens.iter().any(|&p| p == Pen::Black) {
+    if !pens.contains(&Pen::Black) {
         return Vec::new();
     }
     // Upscale small images 2x with a white border so small paint-program text reads cleanly.
@@ -823,7 +820,8 @@ fn read_words(pens: &[Pen], w: usize, h: usize) -> Vec<Word> {
     }
 
     // Group word tokens by (block, par, line) into phrases.
-    let mut lines: HashMap<(u32, u32, u32), Vec<(f32, f32, f32, f32, String)>> = HashMap::new();
+    type OcrToken = (f32, f32, f32, f32, String);
+    let mut lines: HashMap<(u32, u32, u32), Vec<OcrToken>> = HashMap::new();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let (kx, kz) = (WIDTH / (w * scale) as f32, WIDTH / (h * scale) as f32);
     for row in stdout.lines().skip(1) {

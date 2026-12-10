@@ -24,7 +24,7 @@
 //! more than it may (a covered stand of the tiny's is taken as reached, wherever in the person's
 //! column it is), never less, so a place one size alone should reach is not wrongly passed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::body::{Body, FLOATS_BELOW, JUMP, RADIUS, STEP};
 use crate::{Material, Place, Region, Result, START, Size, WIDTH, chunk};
@@ -68,7 +68,7 @@ pub struct Floor {
 }
 
 /// Where a body can be: its size, its column, and which floor down that column (from the top).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Stand {
     pub size: Size,
     pub at: [i32; 2],
@@ -544,7 +544,7 @@ impl<'a> World<'a> {
         let Some(at) = self.at_place(place, Size::Tiny)? else { return Ok(Vec::new()) };
         // Out from the place, along ways in either direction.
         let mut region = HashSet::from([at]);
-        let mut rim: HashMap<Stand, usize> = HashMap::new();
+        let mut rim: BTreeMap<Stand, usize> = BTreeMap::new();
         let mut wave = vec![at];
         while !wave.is_empty() {
             if self.tiny_columns - before > MOST_TINY_COLUMNS {

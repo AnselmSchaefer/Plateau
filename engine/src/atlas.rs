@@ -638,18 +638,8 @@ impl<R> Atlas<R> {
         self.wild.as_ref().map_or(0, |w| w.slots.len())
     }
 
-    /// Overrides the border seam half-width (in metres); `0.0` disables blending.
-    pub fn with_seam_half(mut self, seam_half: f32) -> Self {
-        self.seam_half = if seam_half > 0.0 { seam_half } else { 0.0 };
-        self
-    }
-
     pub fn tiles(&self) -> &[AtlasTile<R>] {
         &self.tiles
-    }
-
-    pub fn tiles_mut(&mut self) -> &mut [AtlasTile<R>] {
-        &mut self.tiles
     }
 
     pub fn tile_coords(&self) -> Vec<[i32; 2]> {
@@ -679,34 +669,32 @@ impl<R> Atlas<R> {
 
 /// Index of the tile of `tiles` nearest to `(x, z)` in world space.
 fn nearest_tile<R>(tiles: &[AtlasTile<R>], x: f32, z: f32) -> usize {
-    {
-        let mut best_idx = 0;
-        let mut best_d2 = f32::INFINITY;
-        for (idx, tile) in tiles.iter().enumerate() {
-            let ox = tile.at[0] as f32 * WIDTH;
-            let oz = tile.at[1] as f32 * WIDTH;
-            let dx = if x < ox {
-                ox - x
-            } else if x > ox + WIDTH {
-                x - (ox + WIDTH)
-            } else {
-                0.0
-            };
-            let dz = if z < oz {
-                oz - z
-            } else if z > oz + WIDTH {
-                z - (oz + WIDTH)
-            } else {
-                0.0
-            };
-            let d2 = dx * dx + dz * dz;
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_idx = idx;
-            }
+    let mut best_idx = 0;
+    let mut best_d2 = f32::INFINITY;
+    for (idx, tile) in tiles.iter().enumerate() {
+        let ox = tile.at[0] as f32 * WIDTH;
+        let oz = tile.at[1] as f32 * WIDTH;
+        let dx = if x < ox {
+            ox - x
+        } else if x > ox + WIDTH {
+            x - (ox + WIDTH)
+        } else {
+            0.0
+        };
+        let dz = if z < oz {
+            oz - z
+        } else if z > oz + WIDTH {
+            z - (oz + WIDTH)
+        } else {
+            0.0
+        };
+        let d2 = dx * dx + dz * dz;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_idx = idx;
         }
-        best_idx
     }
+    best_idx
 }
 
 impl<R: Region> Atlas<R> {
@@ -824,13 +812,7 @@ fn to_tile_player_state(ps: &PlayerState, at: [i32; 2], target: u32) -> PlayerSt
 /// Deterministic C¹ smoothstep matching `plateau_sdk::ease`.
 #[inline]
 fn ease_f32(t: f32) -> f32 {
-    let c = if t < 0.0 {
-        0.0
-    } else if t > 1.0 {
-        1.0
-    } else {
-        t
-    };
+    let c = crate::math::clamp_f32(t, 0.0, 1.0);
     c * c * (3.0 - 2.0 * c)
 }
 

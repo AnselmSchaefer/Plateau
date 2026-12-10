@@ -234,25 +234,37 @@ fn explore() {
     let d: Description = garden.describe().unwrap();
     for seed in 1..=std::env::var("SEEDS").ok().and_then(|r| r.parse().ok()).unwrap_or(1) {
         let t = std::time::Instant::now();
-        eprintln!("{:?}", laws::sizes_agree(&mut garden, &d, seed, rays).unwrap());
+        let r = laws::sizes_agree(&mut garden, &d, seed, rays).unwrap();
+        eprintln!("{r:?}");
         timed("sizes agree", t);
+        assert_eq!(r, Ok(()), "sizes_agree failed for seed {seed}");
         let t = std::time::Instant::now();
-        eprintln!("{:?}", laws::never_too_long(&mut garden, &d, seed, rays).unwrap());
+        let r = laws::never_too_long(&mut garden, &d, seed, rays).unwrap();
+        eprintln!("{r:?}");
         timed("never too long", t);
+        assert_eq!(r, Ok(()), "never_too_long failed for seed {seed}");
         let t = std::time::Instant::now();
-        eprintln!("{:?}", laws::surfaces_have_an_inside(&mut garden, &d, seed, rays).unwrap());
+        let r = laws::surfaces_have_an_inside(&mut garden, &d, seed, rays).unwrap();
+        eprintln!("{r:?}");
         timed("surfaces have an inside", t);
+        assert_eq!(r, Ok(()), "surfaces_have_an_inside failed for seed {seed}");
     }
     let mut world = World::new(&mut garden, &d.places);
     let t = std::time::Instant::now();
     let all = world.reach(&Size::ALL).unwrap();
     timed("reach", t);
     for s in Size::ALL {
-        eprintln!("{}: {} columns, {} stands reached", s.name(), world.columns(s).count(), all.stands.iter().filter(|t| t.size == s).count());
+        let stands = all.stands.iter().filter(|t| t.size == s).count();
+        eprintln!("{}: {} columns, {} stands reached", s.name(), world.columns(s).count(), stands);
+        assert!(stands > 0, "{} reached no stands", s.name());
     }
     let t = std::time::Instant::now();
-    eprintln!("{:?}", laws::gates_are_real(&mut world, &all, &d).unwrap());
-    eprintln!("{:?}", laws::no_traps(&world, &all).unwrap());
+    let gates = laws::gates_are_real(&mut world, &all, &d).unwrap();
+    let traps = laws::no_traps(&world, &all).unwrap();
+    eprintln!("{gates:?}");
+    eprintln!("{traps:?}");
     timed("gates and traps", t);
+    assert_eq!(gates, Ok(()));
+    assert_eq!(traps, Ok(()));
 }
 

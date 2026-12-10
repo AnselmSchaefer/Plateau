@@ -20,9 +20,9 @@ use crate::compose::{PlacementTransform, quat_mul, quat_rotate};
 use crate::cut::{ObjectPhysics, format_mass};
 use crate::edit::Edit;
 use crate::mesh_sdf::MeshSdf;
-use crate::{Answer, Material, Region, Result, SIZES, math};
+use crate::{Answer, Material, Region, Result, math};
 
-const PERSON_HEIGHT: f32 = SIZES[1].1;
+use crate::math::PERSON_HEIGHT;
 /// Water density in kg/m³.
 pub const WATER_DENSITY: f32 = 1000.0;
 
@@ -812,7 +812,7 @@ pub fn compute_buoyancy(
         [cx - hx, cy, cz + hz],
         [cx + hx, cy, cz + hz],
     ];
-    let probe_size = max_f32(min_f32(phys.world_span * 0.6, 17.0), 0.017);
+    let probe_size = max_f32(min_f32(phys.world_span * 0.6, crate::LARGEST), 0.017);
     let scan_top = tf.pos[1] + max_y + max_f32(height * 1.2, 0.6 * scale);
     let scan_bot = min_f32(tf.pos[1] + min_y - max_f32(height * 4.0, 4.0 * scale), tf.pos[1] + min_y - 3.0);
 
@@ -933,7 +933,7 @@ pub fn step_floating_move(
                     water_y + height * 0.35,
                     candidate_pos[2] + fz * sign * bow_dist,
                 ];
-                let probe_size = max_f32(min_f32(phys.world_span * 0.6, 17.0), 0.017);
+                let probe_size = max_f32(min_f32(phys.world_span * 0.6, crate::LARGEST), 0.017);
                 let mut out = Vec::new();
                 chunk::sample(region, &[bow], probe_size, &mut out)?;
                 // Leaves give way: a boat noses through lily pads (`live::moves::gives_way`).
@@ -1023,8 +1023,9 @@ fn probe_water_surface_y(
     for _ in 0..8 {
         chunk::sample(region, &[[x, hi, z]], size, &mut out)?;
         if out[0].material == Material::Water && out[0].distance <= 0.0 {
+            let step = max_f32(0.25, (hi - lo) * 2.0);
             lo = hi;
-            hi += max_f32(0.25, hi - lo);
+            hi += step;
         } else {
             break;
         }
@@ -1085,22 +1086,4 @@ fn probe_solid_floor_y(
     Ok(Some(0.5 * (lo + hi)))
 }
 
-#[inline]
-fn min_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-#[inline]
-fn max_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
-#[inline]
-fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
-    min_f32(max_f32(x, lo), hi)
-}
-
-#[inline]
-fn abs_f32(x: f32) -> f32 {
-    if x < 0.0 { -x } else { x }
-}
+use crate::math::{abs_f32, clamp_f32, max_f32, min_f32};

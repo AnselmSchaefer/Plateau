@@ -81,17 +81,7 @@ pub fn why(conn: &Connection, id: i64) -> Result<Value> {
 }
 
 /// A node as the text says it: `#3`, `the terrain`, `@local`, `edit 1`.
-fn named(node: &str) -> String {
-    if node == "terrain" {
-        "the terrain".into()
-    } else if let Some(i) = node.strip_prefix("element:") {
-        format!("#{i}")
-    } else if let Some(p) = node.strip_prefix("player:") {
-        format!("@{p}")
-    } else {
-        node.replace(':', " ")
-    }
-}
+use crate::history::node_words as named;
 
 fn change_text(c: &Value) -> String {
     let s = |k: &str| c[k].as_str().unwrap_or_default().to_string();

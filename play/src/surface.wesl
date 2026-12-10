@@ -7,7 +7,7 @@ import bevy_pbr::render::{
 };
 
 struct SurfaceParams {
-    // x = fade (0..1), y = mode (0 opaque, +1 fade in, -1 fade out), z = grain_scale,
+    // x = fade (0..1), y = mode (0 opaque, +1 fade in, -1 fade out), z = unused,
     // w = renderer units a metre
     fade_mode: vec4<f32>,
     // xyz = world-locked offset in renderer units (eye * scale mod period), w = period
@@ -68,13 +68,13 @@ fn hash2(p: vec2<f32>) -> f32 {
     return fract((r.x + r.y) * r.x);
 }
 
-fn wrap2(p: vec2<f32>, tile: f32) -> vec2<f32> {
+fn wrap2(p: vec2<f32>, tile: vec2<f32>) -> vec2<f32> {
     return p - floor(p / tile) * tile;
 }
 
 // Value noise in [-1, 1], repeating every `tile` (so it meets itself where the world-locked
 // coordinates wrap).
-fn noise2(p: vec2<f32>, tile: f32) -> f32 {
+fn noise2(p: vec2<f32>, tile: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
@@ -89,32 +89,36 @@ fn noise2(p: vec2<f32>, tile: f32) -> f32 {
 
 // A material's pattern on one face of the projection: a factor on its colour about 1. Its scale is
 // in the renderer's units, so it is the same to every viewer: the world is drawn at their size.
+// Every frequency multiplied by `period` (16.0) is an integer so tiling has no wrap seams.
 fn pattern(m: u32, uv: vec2<f32>, period: f32) -> f32 {
     switch m {
         // Soil and mud: specks, in clods.
         case 0u, 3u: {
-            return 1.0 + 0.10 * noise2(uv * 9.0, period * 9.0) * (0.6 + 0.4 * noise2(uv * 2.0, period * 2.0));
+            return 1.0 + 0.10 * noise2(uv * 9.0, vec2<f32>(period * 9.0)) * (0.6 + 0.4 * noise2(uv * 2.0, vec2<f32>(period * 2.0)));
         }
         // Grass: blades, drawn out across the face.
         case 1u: {
-            return 1.0 + 0.08 * noise2(vec2<f32>(uv.x * 26.0, uv.y * 5.0), period * 26.0) + 0.04 * noise2(uv * 3.0, period * 3.0);
+            let s = vec2<f32>(26.0, 5.0);
+            return 1.0 + 0.08 * noise2(uv * s, period * s) + 0.04 * noise2(uv * 3.0, vec2<f32>(period * 3.0));
         }
         // Sand: a fine grain.
         case 2u: {
-            return 1.0 + 0.05 * noise2(uv * 30.0, period * 30.0);
+            return 1.0 + 0.05 * noise2(uv * 30.0, vec2<f32>(period * 30.0));
         }
-        // Stone: cracks between blocks, and a mottle.
+        // Stone: cracks between blocks, and a mottle (`1.25 * 16 = 20`, exact integer period).
         case 4u: {
-            let crack = 1.0 - smoothstep(0.0, 0.07, abs(noise2(uv * 1.3, period * 1.3)));
-            return 1.0 - 0.18 * crack + 0.05 * noise2(uv * 5.0, period * 5.0);
+            let crack = 1.0 - smoothstep(0.0, 0.07, abs(noise2(uv * 1.25, vec2<f32>(period * 1.25))));
+            return 1.0 - 0.18 * crack + 0.05 * noise2(uv * 5.0, vec2<f32>(period * 5.0));
         }
-        // Wood: grain, wavering.
+        // Wood: grain, wavering (integer wave count over `period` + exact integer noise period).
         case 5u: {
-            return 1.0 + 0.07 * sin(uv.x * 30.0 + 5.0 * noise2(uv * vec2<f32>(2.0, 0.6), period * 2.0));
+            let ws = vec2<f32>(2.0, 0.5);
+            let wave = uv.x * (76.0 * 6.2831853 / period);
+            return 1.0 + 0.07 * sin(wave + 5.0 * noise2(uv * ws, period * ws));
         }
-        // Leaf and moss: blotches.
+        // Leaf and moss: blotches (`2.5 * 16 = 40`, exact integer period).
         case 6u, 7u: {
-            return 1.0 + 0.12 * noise2(uv * 2.5, period * 2.5) + 0.05 * noise2(uv * 11.0, period * 11.0);
+            return 1.0 + 0.12 * noise2(uv * 2.5, vec2<f32>(period * 2.5)) + 0.05 * noise2(uv * 11.0, vec2<f32>(period * 11.0));
         }
         default: {
             return 1.0;

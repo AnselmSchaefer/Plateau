@@ -242,15 +242,17 @@ pub(super) fn drive_tour(
             };
             let person = sizes()[1];
             // Beside where it will be, then it is put down and taken.
-            let mut combined = world.0.combined();
-            let mut body = Body::standing(
-                &mut combined,
-                [ride.at[0] as f64, 2.0, ride.at[1] as f64 + 3.0],
-                person,
-            )
-            .expect("the area asked");
-            body.yaw = ride.yaw;
-            drop(combined);
+            let mut body = {
+                let mut combined = world.0.combined();
+                let mut body = Body::standing(
+                    &mut combined,
+                    [ride.at[0] as f64, 2.0, ride.at[1] as f64 + 3.0],
+                    person,
+                )
+                .expect("the area asked");
+                body.yaw = ride.yaw;
+                body
+            };
             let place = live::Action::Place {
                 module: ride.module.into(),
                 pos: [ride.at[0], 0.0, ride.at[1]],

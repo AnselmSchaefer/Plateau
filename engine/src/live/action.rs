@@ -734,7 +734,12 @@ impl World {
         let mask = match edit.only {
             Some(_) => match self.bake_mask(&edit) {
                 Ok(field) => Some(field),
-                Err(e) => return Outcome::Denied(format!("sculpt error: {e}")),
+                Err(e) => {
+                    self.water = water_before;
+                    let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
+                    self.set_elements_promoted(&demote);
+                    return Outcome::Denied(format!("sculpt error: {e}"));
+                }
             },
             None => None,
         };
@@ -746,6 +751,9 @@ impl World {
             }
         };
         if let Err(e) = pushed {
+            self.water = water_before;
+            let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
+            self.set_elements_promoted(&demote);
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
         self.edits = Arc::new(next);
@@ -780,7 +788,6 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn place(
         &mut self,
         actor: &mut Actor<'_>,
@@ -797,6 +804,8 @@ impl World {
         let size = actor.body.size;
         if !(scale.is_finite() && scale > 0.0)
             || !pos.iter().all(|c| c.is_finite())
+            || !yaw.is_finite()
+            || rot.is_some_and(|r| !r.iter().all(|c| c.is_finite()))
             || opening.is_some_and(|o| o.validate().is_err())
             || crate::wasm::check_params(params).is_err()
         {
@@ -967,6 +976,9 @@ impl World {
                 let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
                 let bounds = self.set_elements_promoted(&demote);
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });
+                if water.is_some() || !self.floating.is_empty() {
+                    self.refresh_all_buoyancy();
+                }
                 format!("undo sculpt ({} edits)", self.edits.len())
             }
             WorldAction::ElementSdfEdit { id, newly_promoted, .. } => {
@@ -1008,7 +1020,7 @@ impl World {
             WorldAction::Fell { before, .. } => {
                 let id = before.id;
                 self.restore_placed(before);
-                self.floating.remove(&id);
+                let _ = self.settle_buoyancy_for(id, 0.0);
                 "undo fall".into()
             }
             WorldAction::Refit { before, .. } => {
@@ -1038,7 +1050,8 @@ impl World {
         self.finish_all_falls(Some(&mut *body));
         let Some(mut done) = self.history.redo_of(&author).pop() else { return Outcome::Unchanged("nothing to redo".into()) };
         self.retarget_edit(&mut done);
-        let mut said = match self.redo_one(done.action.clone(), &author, body) {
+        let redo_author = if done.author.is_empty() { author.as_str() } else { done.author.as_str() };
+        let mut said = match self.redo_one(done.action.clone(), redo_author, body) {
             Ok(said) => said,
             Err(Refused::Unchanged(why)) => {
                 self.history.redo_of(&author).push(done);
@@ -1053,7 +1066,8 @@ impl World {
         while self.history.redo_of(&author).last().is_some_and(|d| d.continues) {
             let Some(mut next) = self.history.redo_of(&author).pop() else { break };
             self.retarget_edit(&mut next);
-            said = match self.redo_one(next.action.clone(), &author, body) {
+            let next_author = if next.author.is_empty() { author.as_str() } else { next.author.as_str() };
+            said = match self.redo_one(next.action.clone(), next_author, body) {
                 Ok(s) => s,
                 Err(_) => {
                     self.history.redo_of(&author).push(next);

@@ -393,10 +393,9 @@ impl Chunks {
                     }
                 }
                 Err(why) => {
+                    // Do not permanently cache transient chunk failures as `Known::Empty`, so the
+                    // chunk can be retried once conditions clear.
                     error!("chunk {:?} could not be made: {why}", done.key);
-                    if let Some(Known::Shown { entity: old_entity, .. }) = self.known.insert(done.key, Known::Empty { revision: done.revision }) {
-                        commands.entity(old_entity).despawn();
-                    }
                 }
             }
             if was_known {
@@ -607,19 +606,14 @@ fn drawn(composed: &Arc<ComposedLog>) -> Arc<ComposedLog> {
 /// moved, turned and sized as it was placed, of its own materials, shaded as the ground under it
 /// is open to the sky.
 fn scatter_into(mesh: &mut chunk::Mesh, placed: &[Placed], kinds: &[Kind]) {
-    let rotate = |q: [f32; 4], v: [f32; 3]| -> [f32; 3] {
-        let [x, y, z, w] = q;
-        let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
-        [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])]
-    };
     for p in placed {
         let Some(kind) = kinds.get(p.kind as usize) else { continue };
         let m = &kind.scatter.mesh;
         let base = mesh.positions.len() as u32;
         for v in &m.vertices {
-            let r = rotate(p.rot, v.pos.map(|c| c * p.scale));
+            let r = plateau_engine::compose::quat_rotate(p.rot, v.pos.map(|c| c * p.scale));
             mesh.positions.push([p.pos[0] + r[0], p.pos[1] + r[1], p.pos[2] + r[2]]);
-            mesh.normals.push(rotate(p.rot, v.normal));
+            mesh.normals.push(plateau_engine::compose::quat_rotate(p.rot, v.normal));
             mesh.materials.push(v.material);
             // The tint, as the scene's props are drawn, and the ground's openness.
             let t = v.tint.map(|c| c as f32 / 255.0);

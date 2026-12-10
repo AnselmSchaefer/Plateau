@@ -188,6 +188,7 @@ impl World {
     /// The tie of some length from the element `id` to `to` (a kind that moves with and has a
     /// length, phase O): its length, and where it is tied on each end, in that end's own frame
     /// (`None`: its middle). `None` if they are not so tied, or are tied rigidly as well.
+    #[allow(clippy::type_complexity)]
     pub(super) fn tie_of(&self, id: u32, to: &Node) -> Option<(f32, Option<[f32; 3]>, Option<[f32; 3]>)> {
         let from = Node::Element(id);
         let mut ties = self.graph.relations().filter(|r| r.from == from && r.to == *to && self.graph.moves_with(r.kind));

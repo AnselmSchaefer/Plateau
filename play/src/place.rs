@@ -317,3 +317,31 @@ pub fn place_ghost(
     }
     vis.set_if_neq(Visibility::Visible);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn place_mode_scales_with_player_size_and_clamps() {
+        let mut pm = PlaceMode {
+            active: false,
+            palette: Vec::new(),
+            selected: 0,
+            extra_paths: Vec::new(),
+            yaw: 0.0,
+            scale_mult: 1.0,
+            aim: None,
+            fitted: None,
+            last_site: None,
+        };
+        assert!((pm.placement_scale(PERSON_HEIGHT) - 1.0).abs() < 1e-5);
+        assert!((pm.placement_scale(SIZES[0].1) - (SIZES[0].1 / PERSON_HEIGHT)).abs() < 1e-5);
+        pm.adjust_scale(100.0);
+        assert!((pm.scale_mult - 4.0).abs() < 1e-6);
+        pm.adjust_scale(0.001);
+        assert!((pm.scale_mult - 0.25).abs() < 1e-6);
+        assert!(pm.placement_scale(0.0001) >= 0.002);
+        pm.next_element(); // empty palette must not panic
+    }
+}

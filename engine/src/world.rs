@@ -9,11 +9,11 @@ use wasmtime::bail;
 
 use crate::atlas::{Atlas, CompiledAtlas, TileSpec};
 use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, SdfElementEntry};
-use crate::edit::{EditLog, SavedTile, WorldSave};
+use crate::edit::{EditLog, Edited, MaskField, SavedTile, WorldSave};
 use crate::modules::ModuleCheck;
 use crate::scene::{Combined, SceneWorld};
 use crate::water::WaterLog;
-use crate::{Answer, Compiled, Description, Limits, Region, Result, Wasm};
+use crate::{Answer, Compiled, Description, Instance, Limits, Region, Result, Wasm};
 
 /// A world's areas, what was done to them, and their solid procedural geometry.
 pub struct OpenWorld {
@@ -56,8 +56,15 @@ impl OpenWorld {
             specs.push(TileSpec { at: t.at, seed: t.seed, compiled: Arc::new(Compiled::new(&read.bytes, limits)?) });
         }
         let atlas = crate::live::land_of(&save, CompiledAtlas::new(specs)?, root, limits, check)?;
+        let mut live = atlas.instantiate()?;
         let mut scene = SceneWorld::default();
-        atlas.instantiate()?.load_scenes_into(&mut scene)?;
+        live.load_scenes_into(&mut scene)?;
+        for o in &save.objects {
+            if let Some(existing) = scene.dynamic.get(&(o.owner, o.id)) {
+                let inst = Instance { pos: o.pos, rot: o.rot, scale: o.scale, ..existing.instance };
+                scene.place_dynamic((o.owner, o.id), inst);
+            }
+        }
         let mut catalog = ElementCatalog::new(root, limits);
         catalog.expect_hashes(&save.modules, check);
         let mut runtime = ElementRuntime::new();
@@ -68,12 +75,12 @@ impl OpenWorld {
             if let Some(bounds) = element.sdf_bounds_for(&pl.params) {
                 sdf.push(SdfElementEntry::new(pl.clone(), element.compiled.clone(), bounds));
             } else if pl.is_promoted()
-                && let Some(mesh) = catalog.mesh_sdf_of(&pl)?
+                && let Some(mesh) = catalog.mesh_sdf_of(pl)?
             {
                 sdf.push(SdfElementEntry::from_promoted_mesh(pl.clone(), mesh));
             }
         }
-        let edits = Arc::new(EditLog::from_edits(save.edits.clone())?);
+        let edits = Arc::new(EditLog::from_edits_baking(save.edits.clone(), 0, &mut |before, e| MaskField::bake(&mut Edited::new(&mut live, before), e))?);
         let water = Arc::new(WaterLog::from_bodies(save.water.clone())?);
         let log = Arc::new(ComposedLog::new_with_water(edits, sdf, water, 1));
         for m in catalog.changed_modules() {

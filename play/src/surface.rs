@@ -60,7 +60,7 @@ impl Materials {
                 base: base.clone(),
                 extension: SurfaceExt {
                     params: SurfaceParams {
-                        fade_mode: Vec4::new(threshold, mode, 1.0, 0.0),
+                        fade_mode: Vec4::new(threshold, mode, 0.0, 0.0),
                         eye_mod: Vec4::new(0.0, 0.0, 0.0, GRAIN_PERIOD as f32),
                     },
                 },

@@ -20,6 +20,7 @@ use super::moves::{Mover, Pose};
 use super::World;
 use crate::body::{Body, Seat};
 use crate::graph::{Data, Kind, Node, Relation};
+use crate::laws::length;
 use crate::physics::{BuoyancyState, compute_buoyancy, step_floating_move};
 use crate::{ControlOffer, Inputs, PlayerState, SeatOffer, math};
 
@@ -334,6 +335,7 @@ impl World {
             return Outcome::Unchanged("not sitting in or working anything".into());
         }
         let mut said = String::from("stopped working");
+        self.held_inputs.remove(actor.id);
         if let Some((id, k)) = seat {
             let name = self.element_name(id);
             let place = self.seat_place(id, k);
@@ -563,16 +565,5 @@ impl World {
         self.pending.mend.insert(id);
         self.pending.unsteady.insert(id);
         out
-    }
-}
-
-/// A length for a person to read: metres, centimetres or millimetres.
-fn length(m: f32) -> String {
-    if m >= 1.0 {
-        format!("{m:.2} m")
-    } else if m >= 0.01 {
-        format!("{:.1} cm", m * 100.0)
-    } else {
-        format!("{:.1} mm", m * 1000.0)
     }
 }

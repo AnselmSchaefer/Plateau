@@ -25,6 +25,7 @@ pub struct Claude {
     /// Where Claude Code runs: its sessions are kept by the folder they ran in, so it is the same
     /// for every question of one area.
     folder: PathBuf,
+    model: String,
     session: String,
     started: bool,
     /// What the session is reckoned to have cost so far: Claude Code's `total_cost_usd` is the
@@ -35,8 +36,54 @@ pub struct Claude {
 impl Claude {
     /// Claude for one area, made in `folder`, instructed by the guide in the file `guide`.
     pub fn new(guide: &Path, folder: &Path) -> Claude {
-        Claude { guide: guide.to_path_buf(), folder: folder.to_path_buf(), session: uuid(), started: false, spent: 0.0 }
+        Claude::with_model(guide, folder, None)
     }
+
+    /// As `new`, overriding the model if `model` is `Some`.
+    pub fn with_model(guide: &Path, folder: &Path, model: Option<&str>) -> Claude {
+        Claude {
+            guide: guide.to_path_buf(),
+            folder: folder.to_path_buf(),
+            model: model.unwrap_or(MODEL).to_string(),
+            session: uuid(),
+            started: false,
+            spent: 0.0,
+        }
+    }
+}
+
+/// Parses Claude Code's `--output-format json` stdout into `(text, delta_cost, new_spent)`.
+pub(crate) fn parse_claude_output(stdout: &[u8], stderr: &[u8], success: bool, spent: f64) -> Result<(String, f64, f64), String> {
+    let json: serde_json::Value = serde_json::from_slice(stdout).map_err(|e| {
+        format!("claude answered what is not JSON ({e}): {}{}", String::from_utf8_lossy(stdout), String::from_utf8_lossy(stderr))
+    })?;
+    if json["is_error"].as_bool().unwrap_or(false) || !success {
+        return Err(format!("claude failed: {json}"));
+    }
+    let total = json["total_cost_usd"].as_f64().unwrap_or(spent);
+    let cost = (total - spent).max(0.0);
+    let next_spent = spent.max(total);
+    Ok((json["result"].as_str().unwrap_or_default().to_string(), cost, next_spent))
+}
+
+/// Parses `agy --output-format json` stdout into `(response_text, conversation_id)`.
+pub(crate) fn parse_agy_output(stdout: &str, stderr: &str, success: bool) -> Result<(String, Option<String>), String> {
+    let json: serde_json::Value = serde_json::from_str(stdout.trim())
+        .or_else(|_| {
+            stdout
+                .lines()
+                .rev()
+                .find(|l| l.trim_start().starts_with('{'))
+                .ok_or_else(|| serde_json::Error::io(std::io::Error::other("no JSON line")))
+                .and_then(serde_json::from_str)
+        })
+        .map_err(|e| format!("agy answered what is not JSON ({e}): {stdout}{stderr}"))?;
+    let cid = json["conversation_id"].as_str().map(str::to_string);
+    let status = json["status"].as_str().unwrap_or("");
+    if !success || (!status.is_empty() && status != "SUCCESS") {
+        return Err(format!("agy failed: {json}"));
+    }
+    Ok((json["response"].as_str().unwrap_or_default().to_string(), cid))
 }
 
 impl Writer for Claude {
@@ -48,7 +95,7 @@ impl Writer for Claude {
             .stdin(Stdio::null())
             .arg("-p")
             .arg(prompt)
-            .args(["--model", MODEL, "--effort", EFFORT, "--output-format", "json", "--system-prompt-file"])
+            .args(["--model", &self.model, "--effort", EFFORT, "--output-format", "json", "--system-prompt-file"])
             .arg(&self.guide);
         if self.started {
             c.args(["--resume", &self.session]);
@@ -64,23 +111,10 @@ impl Writer for Claude {
             }
         }
         let out = c.output().map_err(|e| format!("claude: {e}"))?;
-        let json: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
-            format!("claude answered what is not JSON ({e}): {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-        })?;
+        let (text, cost, next_spent) = parse_claude_output(&out.stdout, &out.stderr, out.status.success(), self.spent)?;
         self.started = true;
-        if json["is_error"].as_bool().unwrap_or(false) || !out.status.success() {
-            return Err(format!("claude failed: {}", json));
-        }
-        // This question's share of the session's total (found 2026-11-22: summing the totals
-        // counted the first question once a round).
-        let total = json["total_cost_usd"].as_f64().unwrap_or(self.spent);
-        let cost = (total - self.spent).max(0.0);
-        self.spent = self.spent.max(total);
-        Ok(Reply {
-            text: json["result"].as_str().unwrap_or_default().to_string(),
-            cost,
-            seconds: started.elapsed().as_secs_f64(),
-        })
+        self.spent = next_spent;
+        Ok(Reply { text, cost, seconds: started.elapsed().as_secs_f64() })
     }
 }
 
@@ -157,28 +191,49 @@ impl Writer for Agy {
         }
         let out = c.output().map_err(|e| format!("agy: {e}"))?;
         let stdout = String::from_utf8_lossy(&out.stdout);
-        // `agy` may print a status line before the final JSON line; parse the whole output or its last JSON line.
-        let json: serde_json::Value = serde_json::from_str(stdout.trim())
-            .or_else(|_| {
-                stdout
-                    .lines()
-                    .rev()
-                    .find(|l| l.trim_start().starts_with('{'))
-                    .ok_or_else(|| serde_json::Error::io(std::io::Error::other("no JSON line")))
-                    .and_then(serde_json::from_str)
-            })
-            .map_err(|e| format!("agy answered what is not JSON ({e}): {stdout}{}", String::from_utf8_lossy(&out.stderr)))?;
-        if let Some(cid) = json["conversation_id"].as_str() {
-            self.conversation = Some(cid.to_string());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let (text, cid) = parse_agy_output(&stdout, &stderr, out.status.success())?;
+        if let Some(cid) = cid {
+            self.conversation = Some(cid);
         }
-        let status = json["status"].as_str().unwrap_or("");
-        if !out.status.success() || (!status.is_empty() && status != "SUCCESS") {
-            return Err(format!("agy failed: {json}"));
-        }
-        Ok(Reply {
-            text: json["response"].as_str().unwrap_or_default().to_string(),
-            cost: 0.0,
-            seconds: started.elapsed().as_secs_f64(),
-        })
+        Ok(Reply { text, cost: 0.0, seconds: started.elapsed().as_secs_f64() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_claude_output_handles_success_cost_delta_and_errors() {
+        let json = br#"{"type":"result","is_error":false,"result":"```rust\n// ok\n```","total_cost_usd":1.25}"#;
+        let (text, cost, total) = parse_claude_output(json, b"", true, 0.5).unwrap();
+        assert_eq!(text, "```rust\n// ok\n```");
+        assert!((cost - 0.75).abs() < 1e-6);
+        assert!((total - 1.25).abs() < 1e-6);
+
+        let err_json = br#"{"is_error":true,"result":"quota exceeded","total_cost_usd":1.25}"#;
+        let err = parse_claude_output(err_json, b"", true, 1.25).unwrap_err();
+        assert!(err.contains("quota exceeded"), "{err}");
+
+        assert!(parse_claude_output(b"not json", b"boom", false, 0.0).unwrap_err().contains("boom"));
+    }
+
+    #[test]
+    fn parse_agy_output_extracts_trailing_json_and_conversation_id() {
+        let stdout = "Connecting...\n{\"status\":\"SUCCESS\",\"response\":\"code\",\"conversation_id\":\"conv-42\"}\n";
+        let (text, cid) = parse_agy_output(stdout, "", true).unwrap();
+        assert_eq!(text, "code");
+        assert_eq!(cid.as_deref(), Some("conv-42"));
+
+        assert!(parse_agy_output(r#"{"status":"ERROR","response":""}"#, "", true).is_err());
+        assert!(parse_agy_output("", "auth failed", false).unwrap_err().contains("auth failed"));
+        assert!(parse_agy_output("no json here", "", true).is_err());
+    }
+
+    #[test]
+    fn claude_with_model_records_requested_model() {
+        let c = Claude::with_model(Path::new("g.md"), Path::new("."), Some("claude-opus-4-6"));
+        assert_eq!(c.model, "claude-opus-4-6");
     }
 }

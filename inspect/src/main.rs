@@ -168,17 +168,25 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
     }
 
+    fn codemap_json() -> &'static str {
+        static MAP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        MAP.get_or_init(|| {
+            // A code map from the sources alone (`gen.sh` adds rustdoc's), for where each span is opened.
+            let metadata = std::process::Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).args(["metadata", "--no-deps", "--format-version", "1"]).current_dir(repo()).output().unwrap();
+            let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+            let architecture = std::fs::read_to_string(repo().join("ARCHITECTURE.md")).unwrap();
+            codemap::make(&metadata, &BTreeMap::new(), &repo(), &architecture).to_string()
+        })
+    }
+
     fn showcase_db(name: &str) -> PathBuf {
-        let db = repo().join("target/tmp/inspect").join(format!("{name}.db"));
+        let base = std::env::var_os("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(|| repo().join("target/tmp"));
+        let dir = base.join(format!("inspect-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join(format!("{name}.db"));
         let mut inputs = db::Inputs::of_folder(&repo().join("inspect/showcase"));
-        // A code map from the sources alone (`gen.sh` adds rustdoc's), for where each span is opened.
-        let metadata = std::process::Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).args(["metadata", "--no-deps", "--format-version", "1"]).current_dir(repo()).output().unwrap();
-        let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
-        let architecture = std::fs::read_to_string(repo().join("ARCHITECTURE.md")).unwrap();
-        let map = codemap::make(&metadata, &BTreeMap::new(), &repo(), &architecture);
-        let code = repo().join("target/tmp/inspect").join(format!("{name}-codemap.json"));
-        std::fs::create_dir_all(code.parent().unwrap()).unwrap();
-        std::fs::write(&code, map.to_string()).unwrap();
+        let code = dir.join(format!("{name}-codemap.json"));
+        std::fs::write(&code, codemap_json()).unwrap();
         inputs.code = Some(code);
         assert!(inputs.log.is_some() && inputs.trace.is_some() && inputs.end.is_some(), "inspect/showcase/ is made by engine/tests/showcase.rs");
         db::load(&db, &inputs).unwrap();

@@ -59,7 +59,7 @@ use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldS
 use crate::MeshSdf;
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
-use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy, player_mass_kg};
+use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy};
 use crate::rules::RuleBook;
 use crate::scene::{Combined, SceneWorld};
 use crate::water::{WaterLog, bounds_affect_chunk};
@@ -538,6 +538,18 @@ impl World {
         self.shown.clear();
         self.vehicles.clear();
         self.piloting.clear();
+        self.held_inputs.clear();
+        self.cells.clear();
+        self.alone.clear();
+        self.local_logs.clear();
+        self.clock = 0;
+        self.clock_owed = 0.0;
+        self.float_time = 0.0;
+        self.pending = falls::Pending::default();
+        self.moved_bodies.clear();
+        self.gone_edit = None;
+        self.inv_journal.clear();
+        self.landscape = saved.landscape;
         self.modules = saved.modules.clone();
         self.catalog.expect_hashes(&saved.modules, self.module_check);
         self.char_catalog.expect_hashes(&saved.modules, self.module_check);
@@ -571,6 +583,7 @@ impl World {
         self.placed.clear();
         self.history = History::default();
         self.unsettled = None;
+        self.next_id = 1;
         let edit_count = self.edits.len();
         for pl in saved.elements {
             let id = pl.id;
@@ -1405,10 +1418,19 @@ impl World {
     /// pressing a boat down (or under), and `body` carried up and down with what it stands on. No
     /// saved transform moves.
     pub fn animate(&mut self, dt: f32, body: &mut Body) {
+        self.animate_with_load(dt, body, body.mass_kg());
+    }
+
+    /// As `animate`, accounting for `player`'s active character and carried pack mass.
+    pub fn animate_for(&mut self, player: &str, dt: f32, body: &mut Body) {
+        let rider_kg = self.player_mass_kg(player, body.size) + self.carried_pack_kg(player);
+        self.animate_with_load(dt, body, rider_kg);
+    }
+
+    fn animate_with_load(&mut self, dt: f32, body: &mut Body, rider_kg: f32) {
         let _span = info_span!("animate").entered();
         self.float_time += dt;
         let standing = self.scene.standing_on_placed(body.feet, body.size);
-        let rider_kg = player_mass_kg(body.size);
         let world_rev = self.world_rev();
         let mut ids: Vec<u32> = self.floating.keys().copied().collect();
         if let Some(sid) = standing

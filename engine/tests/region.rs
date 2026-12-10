@@ -125,7 +125,7 @@ fn an_area_that_looks_at_a_nans_bits_breaks_the_law() {
 fn scene_tick_interact_and_solid_collision_work_and_are_capped() {
     use plateau_engine::body::Body;
     use plateau_engine::scene::{Combined, SceneWorld};
-    use plateau_engine::{Command, Instance, Light, MeshData, PlayerState, Scene, Vertex};
+    use plateau_engine::{Command, PlayerState, Scene};
 
     // Old modules without `scene`/`tick`/`interact` still load cleanly and return empty defaults.
     let mut old = Wasm::new(&module(GROUND), 7, Limits::default()).unwrap();
@@ -170,7 +170,7 @@ fn scene_tick_interact_and_solid_collision_work_and_are_capped() {
         }
         area!(Plugin);
     "#;
-    let tmp = std::env::temp_dir().join(format!("plateau-scene-test-{}", std::process::id()));
+    let tmp = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plateau-scene-test-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let rs = tmp.join("area.rs");
     let rlib = tmp.join("libplateau_sdk.rlib");
@@ -218,7 +218,4 @@ fn scene_tick_interact_and_solid_collision_work_and_are_capped() {
     let applied2 = world.apply(&icmds2);
     assert_eq!(applied2.said.as_deref(), Some("lamp off"));
     assert!(!world.lights.contains_key(&(0, 1)));
-
-    // Suppress unused imports check on Vertex/MeshData/Instance/Light types.
-    let _ = (Vertex { pos: [0.0; 3], normal: [0.0, 1.0, 0.0], material: Material::Stone, tint: [255; 3] }, MeshData::default(), Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: false }, Light { id: 0, pos: [0.0; 3], color: [1.0; 3], intensity: 0.0, radius: 1.0 });
 }

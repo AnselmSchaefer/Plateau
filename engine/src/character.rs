@@ -30,10 +30,10 @@ pub const MOST_BALLS: usize = 8;
 pub const MOST_ABILITIES: usize = 8;
 /// The most mesh parts a character may declare.
 pub const MOST_PARTS: usize = 24;
-/// The most limb index a `shoulder`/`elbow`/`hip`/`knee` joint may carry (0..=7 limbs).
-pub const MOST_LIMB_INDEX: u32 = 8;
+/// The most limb index a `shoulder`/`elbow`/`hip`/`knee`/`ankle` joint may carry (matches `gait::MOST_LEGS`).
+pub const MOST_LIMB_INDEX: u32 = MOST_LEGS as u32;
 
-const PERSON_H: f32 = 1.7;
+use crate::math::PERSON_HEIGHT as PERSON_H;
 
 type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 
@@ -521,6 +521,9 @@ impl CapabilityCaps {
         {
             return Err(format!("strength {:.2} kg exceeds cap {:.2} kg", spec.capabilities.strength, mk));
         }
+        if self.deny_abilities.iter().any(|d| d == "climb") && spec.capabilities.grip > 0.49 + 1e-4 {
+            return Err(format!("grip {:.2} exceeds cap 0.49 when climb is disallowed", spec.capabilities.grip));
+        }
         for a in &spec.abilities {
             if !self.allows_ability(a) {
                 return Err(format!("ability `{}` is disallowed here", a.name));
@@ -691,7 +694,7 @@ fn give_params(mut caller: Caller<'_, Ctx>, ret: i32) -> Result<()> {
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("character has no memory"))?;
     let data = memory.data_mut(&mut caller);
     if !params.is_empty() {
-        let at = ptr as usize;
+        let at = ptr as u32 as usize;
         let end = at.checked_add(params.len() * 4).ok_or_else(|| format_err!("params pointer overflow"))?;
         if end > data.len() {
             bail!("params pointer out of character memory");
@@ -700,8 +703,9 @@ fn give_params(mut caller: Caller<'_, Ctx>, ret: i32) -> Result<()> {
             data[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
     }
-    let r = ret as usize;
-    if r + 8 > data.len() {
+    let r = ret as u32 as usize;
+    let r_end = r.checked_add(8).ok_or_else(|| format_err!("params return pointer overflow"))?;
+    if r_end > data.len() {
         bail!("params return pointer out of character memory");
     }
     data[r..r + 4].copy_from_slice(&(ptr as u32).to_le_bytes());
@@ -712,6 +716,9 @@ fn give_params(mut caller: Caller<'_, Ctx>, ret: i32) -> Result<()> {
 struct Bytes<'a>(&'a [u8]);
 
 impl<'a> Bytes<'a> {
+    fn add(base: u32, off: u32) -> Result<u32> {
+        base.checked_add(off).ok_or_else(|| format_err!("character pointer overflow"))
+    }
     fn slice(&self, at: u32, count: usize, size: usize) -> Result<&'a [u8]> {
         let len = count.checked_mul(size).ok_or_else(|| format_err!("character list too large"))?;
         let start = at as usize;
@@ -728,7 +735,7 @@ impl<'a> Bytes<'a> {
         Ok(f32::from_le_bytes(self.slice(at, 1, 4)?.try_into().unwrap()))
     }
     fn string(&self, at: u32, max_len: usize) -> Result<String> {
-        let (ptr, len) = (self.u32(at)?, self.u32(at + 4)? as usize);
+        let (ptr, len) = (self.u32(at)?, self.u32(Self::add(at, 4)?)? as usize);
         if len > max_len {
             bail!("character string is {len} bytes, more than {max_len}");
         }
@@ -795,47 +802,50 @@ impl CompiledCharacter {
         let body = {
             let d = Bytes(memory.data(&store));
             let name = d.string(ret, LONGEST_NAME)?;
-            let height = d.f32(ret + 8)?;
-            let mass = d.f32(ret + 12)?;
-            let eye = d.f32(ret + 16)?;
-            let shape = match d.u8(ret + 20)? {
-                0 => BodyShape::Capsule(d.f32(ret + 24)?),
+            let height = d.f32(Bytes::add(ret, 8)?)?;
+            let mass = d.f32(Bytes::add(ret, 12)?)?;
+            let eye = d.f32(Bytes::add(ret, 16)?)?;
+            let shape = match d.u8(Bytes::add(ret, 20)?)? {
+                0 => BodyShape::Capsule(d.f32(Bytes::add(ret, 24)?)?),
                 1 => {
-                    let (bptr, blen) = (d.u32(ret + 24)?, d.u32(ret + 28)? as usize);
+                    let (bptr, blen) = (d.u32(Bytes::add(ret, 24)?)?, d.u32(Bytes::add(ret, 28)?)? as usize);
                     if blen > MOST_BALLS {
                         bail!("character has {blen} balls, at most {MOST_BALLS}");
                     }
                     let mut balls = Vec::with_capacity(blen);
                     for i in 0..blen as u32 {
-                        let base = bptr + i * 16;
-                        balls.push(Ball { center: [d.f32(base)?, d.f32(base + 4)?, d.f32(base + 8)?], radius: d.f32(base + 12)? });
+                        let base = Bytes::add(bptr, i.checked_mul(16).ok_or_else(|| format_err!("character pointer overflow"))?)?;
+                        balls.push(Ball {
+                            center: [d.f32(base)?, d.f32(Bytes::add(base, 4)?)?, d.f32(Bytes::add(base, 8)?)?],
+                            radius: d.f32(Bytes::add(base, 12)?)?,
+                        });
                     }
                     BodyShape::Balls(balls)
                 }
                 tag => bail!("unknown character shape variant {tag}"),
             };
-            let (pptr, plen) = (d.u32(ret + 32)?, d.u32(ret + 36)? as usize);
+            let (pptr, plen) = (d.u32(Bytes::add(ret, 32)?)?, d.u32(Bytes::add(ret, 36)?)? as usize);
             if plen > MOST_PARTS {
                 bail!("character mesh has {plen} parts, at most {MOST_PARTS}");
             }
             let mut parts = Vec::with_capacity(plen);
             for i in 0..plen as u32 {
-                let base = pptr + i * 36;
+                let base = Bytes::add(pptr, i.checked_mul(36).ok_or_else(|| format_err!("character pointer overflow"))?)?;
                 let joint = match d.u8(base)? {
                     0 => Joint::Root,
                     1 => Joint::Chest,
                     2 => Joint::Neck,
-                    3 => Joint::Shoulder(d.u32(base + 4)?),
-                    4 => Joint::Elbow(d.u32(base + 4)?),
-                    5 => Joint::Hip(d.u32(base + 4)?),
-                    6 => Joint::Knee(d.u32(base + 4)?),
+                    3 => Joint::Shoulder(d.u32(Bytes::add(base, 4)?)?),
+                    4 => Joint::Elbow(d.u32(Bytes::add(base, 4)?)?),
+                    5 => Joint::Hip(d.u32(Bytes::add(base, 4)?)?),
+                    6 => Joint::Knee(d.u32(Bytes::add(base, 4)?)?),
                     7 => Joint::Tail,
-                    8 => Joint::Ankle(d.u32(base + 4)?),
+                    8 => Joint::Ankle(d.u32(Bytes::add(base, 4)?)?),
                     tag => bail!("unknown character mesh joint variant {tag}"),
                 };
-                let pivot = [d.f32(base + 8)?, d.f32(base + 12)?, d.f32(base + 16)?];
-                let (vptr, vlen) = (d.u32(base + 20)?, d.u32(base + 24)? as usize);
-                let (iptr, ilen) = (d.u32(base + 28)?, d.u32(base + 32)? as usize);
+                let pivot = [d.f32(Bytes::add(base, 8)?)?, d.f32(Bytes::add(base, 12)?)?, d.f32(Bytes::add(base, 16)?)?];
+                let (vptr, vlen) = (d.u32(Bytes::add(base, 20)?)?, d.u32(Bytes::add(base, 24)?)? as usize);
+                let (iptr, ilen) = (d.u32(Bytes::add(base, 28)?)?, d.u32(Bytes::add(base, 32)?)? as usize);
                 if vlen > MOST_CHAR_VERTICES {
                     bail!("character mesh part {i} has {vlen} vertices, more than {MOST_CHAR_VERTICES}");
                 }
@@ -871,12 +881,12 @@ impl CompiledCharacter {
             let d = Bytes(memory.data(&store));
             Capabilities {
                 walk: d.f32(cret)?,
-                run: d.f32(cret + 4)?,
-                swim: d.f32(cret + 8)?,
-                jump: d.f32(cret + 12)?,
-                strength: d.f32(cret + 16)?,
-                reach: d.f32(cret + 20)?,
-                grip: d.f32(cret + 24)?,
+                run: d.f32(Bytes::add(cret, 4)?)?,
+                swim: d.f32(Bytes::add(cret, 8)?)?,
+                jump: d.f32(Bytes::add(cret, 12)?)?,
+                strength: d.f32(Bytes::add(cret, 16)?)?,
+                reach: d.f32(Bytes::add(cret, 20)?)?,
+                grip: d.f32(Bytes::add(cret, 24)?)?,
             }
         };
 
@@ -887,18 +897,18 @@ impl CompiledCharacter {
         let aret = f_abilities.call(&mut store, ())? as u32;
         let abilities = {
             let d = Bytes(memory.data(&store));
-            let (aptr, alen) = (d.u32(aret)?, d.u32(aret + 4)? as usize);
+            let (aptr, alen) = (d.u32(aret)?, d.u32(Bytes::add(aret, 4)?)? as usize);
             if alen > MOST_ABILITIES {
                 bail!("character has {alen} abilities, more than {MOST_ABILITIES}");
             }
             let mut out = Vec::with_capacity(alen);
             for i in 0..alen as u32 {
-                let base = aptr + i * 16;
+                let base = Bytes::add(aptr, i.checked_mul(16).ok_or_else(|| format_err!("character pointer overflow"))?)?;
                 let name = d.string(base, 64)?;
-                let verb = match d.u8(base + 8)? {
-                    0 => AbilityVerb::Climb(d.f32(base + 12)?),
-                    1 => AbilityVerb::Shove(d.f32(base + 12)?),
-                    2 => AbilityVerb::Leap(d.f32(base + 12)?),
+                let verb = match d.u8(Bytes::add(base, 8)?)? {
+                    0 => AbilityVerb::Climb(d.f32(Bytes::add(base, 12)?)?),
+                    1 => AbilityVerb::Shove(d.f32(Bytes::add(base, 12)?)?),
+                    2 => AbilityVerb::Leap(d.f32(Bytes::add(base, 12)?)?),
                     tag => bail!("unknown character ability verb {tag}"),
                 };
                 out.push(Ability { name, verb });
