@@ -63,6 +63,40 @@ const TEST_SET: [(&str, &str); 5] = [
     ("castle", "A ruined castle whose mossy stone cracks hold tiny chambers and whose keep a person can explore."),
 ];
 
+fn slug(words: &str) -> String {
+    let s: String = words
+        .split_whitespace()
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-')
+        .take(32)
+        .collect();
+    let trimmed = s.trim_matches('-');
+    if trimmed.is_empty() { "made".into() } else { trimmed.into() }
+}
+
+/// Positional arguments after a subcommand, skipping `--flag value` pairs and boolean flags.
+fn test_set_names(args: &[String]) -> Vec<&str> {
+    const WITH_VALUE: &[&str] = &["--writer", "--model", "--landscape", "--at", "--sketch", "--beside", "--name"];
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if WITH_VALUE.contains(&a) {
+            i += 2;
+        } else if a.starts_with("--") {
+            i += 1;
+        } else {
+            out.push(a);
+            i += 1;
+        }
+    }
+    out
+}
+
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).map(|i| args.get(i + 1).cloned().unwrap_or_else(|| usage()))
 }
@@ -122,9 +156,7 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("make") => {
             let words = args.get(1).cloned().unwrap_or_else(|| usage());
-            let name = flag(&args, "--name").unwrap_or_else(|| {
-                words.split_whitespace().take(4).collect::<Vec<_>>().join("-").to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '-', "")
-            });
+            let name = flag(&args, "--name").unwrap_or_else(|| slug(&words));
             let sketch = flag(&args, "--sketch").map(PathBuf::from);
             let beside = flags(&args, "--beside");
             parse_beside(&repo, &beside).and_then(|neighbors| {
@@ -134,7 +166,7 @@ fn main() {
         }
         Some("landscape") => landscape(&repo, &args),
         Some("test-set") => {
-            let named: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let named = test_set_names(&args);
             let mut failed = None;
             for (name, words) in TEST_SET.iter().filter(|(n, _)| named.is_empty() || named.contains(n)) {
                 match one(&repo, name, words, None, &[], None, &args) {
@@ -181,10 +213,11 @@ fn main() {
         }
         Some("make-element") => {
             let words = args.get(1).cloned().unwrap_or_else(|| usage());
-            let name = flag(&args, "--name").unwrap_or_else(|| {
-                words.split_whitespace().take(4).collect::<Vec<_>>().join("-").to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '-', "")
-            });
+            let name = flag(&args, "--name").unwrap_or_else(|| slug(&words));
             site_of(&repo, &args).and_then(|site| {
+                if args.iter().any(|a| a == "--place") && site.is_none() {
+                    return Err("--place needs a site (--site FILE.site or --at X,Y,Z with --save)".into());
+                }
                 let made = one_element(&repo, &name, &words, site.as_ref(), &args)?;
                 println!("{}", log(&words, &made));
                 match &site {
@@ -199,9 +232,7 @@ fn main() {
         }
         Some("make-character") => {
             let words = args.get(1).cloned().unwrap_or_else(|| usage());
-            let name = flag(&args, "--name").unwrap_or_else(|| {
-                words.split_whitespace().take(4).collect::<Vec<_>>().join("-").to_lowercase().replace(|c: char| !c.is_alphanumeric() && c != '-', "")
-            });
+            let name = flag(&args, "--name").unwrap_or_else(|| slug(&words));
             one_character(&repo, &name, &words, &args).map(|made| println!("{}", log(&words, &made)))
         }
         Some("check-character") => {
@@ -313,7 +344,7 @@ fn make_writer(guide_file: &Path, dir: &Path, args: &[String]) -> Result<Box<dyn
         .unwrap_or_else(|| "claude".to_string());
     let model = flag(args, "--model").or_else(|| std::env::var("PLATEAU_MODEL").ok());
     match kind.as_str() {
-        "claude" => Ok(Box::new(Claude::new(guide_file, dir))),
+        "claude" => Ok(Box::new(Claude::with_model(guide_file, dir, model.as_deref()))),
         "agy" => Ok(Box::new(Agy::new(guide_file, dir, model.as_deref()))),
         other => Err(format!("unknown --writer `{other}` (expected `claude` or `agy`)")),
     }
@@ -643,4 +674,25 @@ fn look_character(repo: &Path, name: &str, out: Option<String>, cell: usize) -> 
     let caption = plateau_make::character_sheet(&module, &out, cell.clamp(64, 1024))?;
     println!("{}\n{caption}", out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_set_names_skips_flag_values() {
+        let args: Vec<String> = ["test-set", "pond", "--writer", "agy", "--model", "gemini-2.5", "cliff"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(test_set_names(&args), vec!["pond", "cliff"]);
+    }
+
+    #[test]
+    fn slug_sanitises_phrases_and_defaults_empty() {
+        assert_eq!(slug("Stone Arch Bridge!"), "stone-arch-bridge");
+        assert_eq!(slug("  ---  "), "made");
+        assert_eq!(slug("a".repeat(50).as_str()).len(), 32);
+    }
 }

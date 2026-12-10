@@ -5,7 +5,7 @@
 # into the module) and the paths remapped (a path is in the module, where a panic would say it
 # happened), so the same source gives the same bytes wherever the repo is. Into areas/modules/
 # <name>.wasm, or the folder given. `-C strip=debuginfo` keeps the component-type sections the
-# SDK's bindings put in, so every area can still be made a component of `plateau:region@0.1.0`.
+# SDK's bindings put in, so every area can still be made a component of `plateau:region@0.12.0`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 into=$(realpath "${1:-areas/modules}")

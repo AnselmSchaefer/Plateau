@@ -117,18 +117,30 @@ fn parse_element(words: &[&str]) -> Element {
     let mut i = 3;
     while i < words.len() {
         match words[i] {
-            "seed" => e.seed = words.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or_default(),
+            "seed" => {
+                e.seed = words.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or_default();
+                i += 2;
+            }
             "pos" => {
                 for a in 0..3 {
                     e.pos[a] = words.get(i + 1 + a).and_then(|s| s.parse().ok()).unwrap_or_default();
                 }
+                i += 4;
             }
-            "promoted" => e.promoted = true,
-            "clip" => e.clips += 1,
-            "author" => e.author = words.get(i + 1).map(|s| s.to_string()),
-            _ => {}
+            "promoted" => {
+                e.promoted = true;
+                i += 2;
+            }
+            "clip" => {
+                e.clips += 1;
+                i += 5;
+            }
+            "author" => {
+                e.author = words.get(i + 1).map(|s| s.to_string());
+                i += 2;
+            }
+            _ => i += 1,
         }
-        i += 1;
     }
     e
 }
@@ -156,5 +168,15 @@ mod tests {
         for (token, json) in [("3", r#"{"Element":3}"#), ("terrain", r#""Terrain""#), ("@local", r#"{"Player":"local"}"#), ("edit:2", r#"{"Edit":2}"#), ("water:1", r#"{"Water":1}"#), ("obj:0:100", r#"{"Object":[0,100]}"#)] {
             assert_eq!(node_of_token(token), node_of_json(&serde_json::from_str(json).unwrap()));
         }
+    }
+
+    #[test]
+    fn parse_element_advances_past_author_matching_keyword() {
+        // An author named "clip" must not be misinterpreted as a clip plane record.
+        let text = "plateau-world 2\narea Test\nseed 1\nelement 4 elements/modules/tree.wasm seed 9 pos 1 2 3 yaw 0 scale 1 size 1.7 after 0 author clip\n";
+        let save = Save::parse(text).unwrap();
+        let e = &save.elements[&4];
+        assert_eq!(e.author.as_deref(), Some("clip"));
+        assert_eq!(e.clips, 0);
     }
 }

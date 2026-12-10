@@ -199,17 +199,49 @@ pub fn changes(lines: &[Line]) -> Vec<Change> {
     out
 }
 
-/// A relation's data in words: `clip 0 1 0 0.9`, `split`, `opening …`.
+/// A relation's data in words, matching `Relation::to_record` (`clip …`, `opening …`, `seat …`,
+/// `control …`, `values …`, `split`, or empty).
 pub fn data_text(v: &Value) -> String {
+    let num = |v: &Value| v.as_f64().map(|x| format!("{x}")).unwrap_or_else(|| v.to_string());
     match v {
         Value::Null => String::new(),
+        Value::String(s) if s == "None" => String::new(),
         Value::String(s) => s.to_lowercase(),
         Value::Object(m) => match m.iter().next() {
             Some((k, inner)) if k == "Cut" => {
                 // Numbers as the save writes them (`-0`, `1`, `0.9`), so a log's and a save's agree.
-                let num = |v: &Value| v.as_f64().map(|x| format!("{x}")).unwrap_or_else(|| v.to_string());
                 let n = &inner["normal"];
                 format!("clip {} {} {} {}", num(&n[0]), num(&n[1]), num(&n[2]), num(&inner["offset"]))
+            }
+            Some((k, inner)) if k == "Opening" => {
+                let t = &inner["target"];
+                let n = &inner["normal"];
+                format!("opening {} {} {} normal {} {} {} size {}", num(&t[0]), num(&t[1]), num(&t[2]), num(&n[0]), num(&n[1]), num(&n[2]), num(&inner["size"]))
+            }
+            Some((k, inner)) if k == "Seat" => format!("seat {inner}"),
+            Some((k, inner)) if k == "Control" => format!("control {inner}"),
+            Some((k, inner)) if k == "Declared" => {
+                let mut parts = Vec::new();
+                let n = inner["n"].as_u64().unwrap_or(0) as usize;
+                if n > 0
+                    && let Some(vals) = inner["values"].as_array()
+                {
+                    parts.push("values".to_string());
+                    for x in vals.iter().take(n) {
+                        parts.push(num(x));
+                    }
+                }
+                for key in ["from_at", "to_at"] {
+                    if let Some(arr) = inner[key].as_array()
+                        && arr.len() == 3
+                    {
+                        parts.push(key.to_string());
+                        for x in arr {
+                            parts.push(num(x));
+                        }
+                    }
+                }
+                parts.join(" ")
             }
             Some((k, inner)) => format!("{} {inner}", k.to_lowercase()),
             None => String::new(),
@@ -218,7 +250,7 @@ pub fn data_text(v: &Value) -> String {
     }
 }
 
-fn ids(v: &Value) -> Vec<u32> {
+pub fn ids(v: &Value) -> Vec<u32> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect()).unwrap_or_default()
 }
 
@@ -415,5 +447,22 @@ mod tests {
         assert!(text.starts_with("@local stood on the area's object 100"), "{text}");
         assert!(rides[0].metres > 10.0 && rides[0].metres < 11.5, "{text}");
         assert!(text.ends_with("still aboard; the area's object 100 stopped where it met the terrain"), "{text}");
+    }
+
+    #[test]
+    fn data_text_matches_save_format_for_all_relation_variants() {
+        assert_eq!(data_text(&serde_json::json!("None")), "");
+        assert_eq!(data_text(&serde_json::json!("Split")), "split");
+        assert_eq!(data_text(&serde_json::json!({"Cut": {"normal": [0, 1, 0], "offset": 0.9}})), "clip 0 1 0 0.9");
+        assert_eq!(
+            data_text(&serde_json::json!({"Opening": {"target": [1, 2, 3], "normal": [0, 0, 1], "size": 1.7}})),
+            "opening 1 2 3 normal 0 0 1 size 1.7"
+        );
+        assert_eq!(data_text(&serde_json::json!({"Seat": 2})), "seat 2");
+        assert_eq!(data_text(&serde_json::json!({"Control": 1})), "control 1");
+        assert_eq!(
+            data_text(&serde_json::json!({"Declared": {"values": [3.5, 1.0, 0.0, 0.0], "n": 2, "from_at": [1, 2, 3], "to_at": [4, 5, 6]}})),
+            "values 3.5 1 from_at 1 2 3 to_at 4 5 6"
+        );
     }
 }

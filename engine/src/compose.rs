@@ -73,12 +73,6 @@ impl PlacementTransform {
         PlacementTransform { pos, rot: euler_quat(yaw, pitch, roll), scale }
     }
 
-    /// Unit quaternion `[x, y, z, w]` of this placement.
-    #[inline]
-    pub fn rot_quat(self) -> [f32; 4] {
-        self.rot
-    }
-
     #[inline]
     pub fn local_to_world_dir(self, d: [f32; 3]) -> [f32; 3] {
         quat_rotate(self.rot, d)
@@ -220,15 +214,7 @@ impl PlacementTransform {
     /// Whether an SDF element with `bounds` at this transform can affect chunk `key`.
     pub fn affects_chunk(self, bounds: ElementBounds, key: chunk::Key) -> bool {
         let (elo, ehi) = self.world_influence_bounds(bounds);
-        let o = key.origin();
-        let side = key.side();
-        let pad = 2.0 * key.voxel() + 0.4 * key.size() as f64;
-        for a in 0..3 {
-            if (ehi[a] as f64) < o[a] - pad || (elo[a] as f64) > o[a] + side + pad {
-                return false;
-            }
-        }
-        true
+        crate::math::bounds_affect_chunk(elo, ehi, key)
     }
 }
 
@@ -1374,9 +1360,10 @@ impl ElementRuntime {
         let tf = placed.transform();
         world.add_layer_filtered(placed.id, &local_scene, Some(tf), skip_solid);
         // Spawned again as it was (an undo, a reload), it shows what it drew until made again.
+        let prev = self.live.iter().position(|l| l.placed.id == placed.id).map(|i| self.live.remove(i));
         let meanwhile = match self.meanwhile.remove(&placed.id) {
             Some(s) => s,
-            None => self.live.iter().find(|l| l.placed.id == placed.id).map_or_else(|| local_scene.clone(), |l| l.drawn_scene.clone()),
+            None => prev.map_or_else(|| local_scene.clone(), |l| l.drawn_scene),
         };
         let level = self.view.map_or(0, |(eye, size)| level_for(&placed, &physics, eye, size, None));
         let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, affordances, parts, held: false, solid_proxy };
@@ -1518,6 +1505,7 @@ impl ElementRuntime {
 
     /// Removes all placed elements and clears their layers from `world`.
     pub fn clear(&mut self, world: &mut SceneWorld) {
+        self.meanwhile.clear();
         for l in self.live.drain(..) {
             world.remove_layer(l.placed.id);
             if let Some(w) = &mut self.worker {
@@ -1667,20 +1655,7 @@ fn water_of(a: Answer, scale: f32) -> f32 {
     if a.water < 0.5 * crate::DRY { a.water * scale } else { crate::DRY }
 }
 
-#[inline]
-fn min_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-#[inline]
-fn max_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
-#[inline]
-fn abs_f32(a: f32) -> f32 {
-    if a < 0.0 { -a } else { a }
-}
+use crate::math::{aabb_to_aabb_distance, abs_f32, max_f32, min_f32, point_to_aabb_distance, smooth_union};
 
 /// The engine's deterministic sine (`math::sin`), under the name `site` and `cut` know it by.
 #[inline]
@@ -1691,26 +1666,4 @@ pub(crate) fn sin_f32(x: f32) -> f32 {
 #[inline]
 pub(crate) fn cos_f32(x: f32) -> f32 {
     crate::math::cos(x)
-}
-
-#[inline]
-fn smooth_union(a: f32, b: f32, k: f32) -> f32 {
-    let h = max_f32(k - abs_f32(a - b), 0.0) / k;
-    min_f32(a, b) - h * h * k * 0.25
-}
-
-#[inline]
-fn point_to_aabb_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
-    let dx = max_f32(max_f32(lo[0] - p[0], 0.0), p[0] - hi[0]);
-    let dy = max_f32(max_f32(lo[1] - p[1], 0.0), p[1] - hi[1]);
-    let dz = max_f32(max_f32(lo[2] - p[2], 0.0), p[2] - hi[2]);
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-#[inline]
-fn aabb_to_aabb_distance(alo: [f32; 3], ahi: [f32; 3], blo: [f32; 3], bhi: [f32; 3]) -> f32 {
-    let dx = max_f32(max_f32(blo[0] - ahi[0], 0.0), alo[0] - bhi[0]);
-    let dy = max_f32(max_f32(blo[1] - ahi[1], 0.0), alo[1] - bhi[1]);
-    let dz = max_f32(max_f32(blo[2] - ahi[2], 0.0), alo[2] - bhi[2]);
-    (dx * dx + dy * dy + dz * dz).sqrt()
 }

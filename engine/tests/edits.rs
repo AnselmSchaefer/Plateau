@@ -172,7 +172,7 @@ fn made_again_equals_played_save_and_reload() {
     assert_eq!(save, parsed, "WorldSave text round-trip must be exact");
 
     // Also test disk round-trip.
-    let path = std::env::temp_dir().join(format!("plateau_edit_test_{}.plateau", std::process::id()));
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plateau_edit_test_{}.plateau", std::process::id()));
     save.save(&path).unwrap();
     let from_disk = WorldSave::load(&path).unwrap();
     let _ = std::fs::remove_file(&path);

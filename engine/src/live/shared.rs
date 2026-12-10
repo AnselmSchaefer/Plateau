@@ -421,7 +421,7 @@ impl World {
         self.players
             .iter()
             .filter(|(p, _)| !except.contains(&p.as_str()))
-            .map(|(p, b)| (p.clone(), super::moves::InTheWayRef::of(b.feet, b.size)))
+            .map(|(p, b)| (p.clone(), super::moves::InTheWay::of(b.feet, b.size)))
             .collect()
     }
 

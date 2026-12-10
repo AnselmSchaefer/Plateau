@@ -143,11 +143,11 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
         root.spawn((Transform::from_xyz(0.0, 0.95, 0.0), Visibility::Inherited)).with_children(|hips| {
             hips.spawn(part(&pelvis, &trousers, Vec3::new(0.0, -0.01, 0.0)));
             hips.spawn((Joint::Chest, Transform::from_xyz(0.0, 0.02, 0.0), Visibility::Inherited)).with_children(|chest| {
-                chest.spawn(part(&torso, &shirt, Vec3::new(0.0, 0.27, 0.0))).insert(Transform::from_xyz(0.0, 0.27, 0.0).with_scale(Vec3::new(1.15, 1.0, 0.75)));
+                chest.spawn((Mesh3d(torso.clone()), MeshMaterial3d(shirt.clone()), Transform::from_xyz(0.0, 0.27, 0.0).with_scale(Vec3::new(1.15, 1.0, 0.75))));
                 chest.spawn((Joint::Neck, Transform::from_xyz(0.0, 0.53, 0.0), Visibility::Inherited)).with_children(|neck| {
                     neck.spawn(part(&head, &skin, Vec3::new(0.0, 0.10, 0.0)));
                     // Hair over the top and back; the face is to -z.
-                    neck.spawn(part(&cap, &hair, Vec3::new(0.0, 0.13, 0.02))).insert(Transform::from_xyz(0.0, 0.13, 0.02).with_scale(Vec3::new(1.0, 0.86, 1.0)));
+                    neck.spawn((Mesh3d(cap.clone()), MeshMaterial3d(hair.clone()), Transform::from_xyz(0.0, 0.13, 0.02).with_scale(Vec3::new(1.0, 0.86, 1.0))));
                     for side in [Side::Left, Side::Right] {
                         neck.spawn(part(&eye, &dark, Vec3::new(0.042 * side.x(), 0.115, -0.103)));
                     }
@@ -197,6 +197,7 @@ type Root = (&'static mut Transform, &'static mut Visibility);
 /// draws its parts (`spec.body.parts`) in place of the built-in figure, each part hanging from a
 /// `CustomJoint` turned by the same pose.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub fn animate(
     mut commands: Commands,
     time: Res<Time>,

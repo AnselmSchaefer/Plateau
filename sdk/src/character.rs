@@ -181,3 +181,30 @@ macro_rules! character {
         };
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_builder_and_material_conversion_preserve_joints_and_fallbacks() {
+        let mut pb = PartsBuilder::new();
+        pb.cuboid(crate::point(0.0, 0.5, 0.0), crate::point(0.3, 0.4, 0.2), crate::Material::Cloud);
+        pb.part(CharacterJoint::Neck, [0.0, 1.5, 0.0]);
+        pb.cuboid(crate::point(0.0, 1.6, 0.0), crate::point(0.2, 0.2, 0.2), crate::Material::Wood);
+        pb.part(CharacterJoint::Shoulder(0), [0.25, 1.3, 0.0]);
+        // Empty part at the end should be dropped.
+        let mesh = pb.build();
+        assert_eq!(mesh.parts.len(), 2);
+        assert!(matches!(mesh.parts[0].joint, CharacterJoint::Root));
+        assert!(matches!(mesh.parts[1].joint, CharacterJoint::Neck));
+        assert!(mesh.parts[0].vertices.iter().all(|v| matches!(v.material, CharacterMaterial::Water)));
+        assert!(mesh.parts[1].vertices.iter().all(|v| matches!(v.material, CharacterMaterial::Wood)));
+
+        let mut mb = crate::MeshBuilder::new();
+        mb.cuboid(crate::point(0.0, 0.5, 0.0), crate::point(0.2, 0.2, 0.2), crate::Material::Stone);
+        let single = to_character_mesh(mb.build());
+        assert_eq!(single.parts.len(), 1);
+        assert!(matches!(single.parts[0].joint, CharacterJoint::Root));
+    }
+}

@@ -301,13 +301,16 @@ fn missing_or_reachable_places_break_sketch_places() {
 fn the_repo_s_sketches_for_headland_and_pond_are_read_cleanly() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sketches");
 
+    let has_tesseract = std::process::Command::new("tesseract").arg("--version").output().is_ok_and(|o| o.status.success());
+
     let headland = Sketch::open(&dir.join("headland.png")).unwrap();
     assert!(headland.regions.iter().any(|r| r.pen == Pen::Blue));
     assert!(headland.regions.iter().any(|r| r.pen == Pen::Brown));
     assert!(headland.regions.iter().filter(|r| r.pen == Pen::Grey).count() >= 2);
     assert_eq!(headland.places.iter().filter(|p| p.size == Size::Tiny).count(), 1);
     let words: String = headland.words.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" | ");
-    if !headland.words.is_empty() {
+    if has_tesseract {
+        assert!(!headland.words.is_empty(), "tesseract is installed but read no words from headland.png");
         assert!(words.contains("lighthouse") && words.contains("cliff") && words.contains("sea stack"), "headland words: {words}");
     }
 
@@ -317,7 +320,8 @@ fn the_repo_s_sketches_for_headland_and_pond_are_read_cleanly() {
     assert!(pond.regions.iter().any(|r| r.pen == Pen::Grey));
     assert_eq!(pond.places.iter().filter(|p| p.size == Size::Tiny).count(), 1);
     let words: String = pond.words.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" | ");
-    if !pond.words.is_empty() {
+    if has_tesseract {
+        assert!(!pond.words.is_empty(), "tesseract is installed but read no words from pond.png");
         assert!(words.contains("lily pads") && words.contains("mossy rock") && words.contains("heron"), "pond words: {words}");
     }
 }

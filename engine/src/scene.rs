@@ -7,7 +7,7 @@
 //! and `body::look` automatically walk on and collide with solid procedural meshes alongside the
 //! SDF terrain.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::compose::PlacementTransform;
 use crate::mesh_sdf::MeshSdf;
@@ -42,13 +42,15 @@ struct BvhNode {
     count: u32,
 }
 
+type SceneTri = ([f32; 3], [f32; 3], [f32; 3], Material);
+
 /// Precomputed local AABB, triangle data, and AABB BVH for one mesh, for fast collision & raycasting.
 #[derive(Clone, Debug)]
 struct MeshBounds {
     lo: [f32; 3],
     hi: [f32; 3],
     /// Triangles as `(a, b, c, material)`, reordered in BVH leaf order.
-    tris: Vec<([f32; 3], [f32; 3], [f32; 3], Material)>,
+    tris: Vec<SceneTri>,
     bvh: Vec<BvhNode>,
 }
 
@@ -215,7 +217,7 @@ impl MeshBounds {
     }
 }
 
-fn build_bvh(tris: &mut [([f32; 3], [f32; 3], [f32; 3], Material)], nodes: &mut Vec<BvhNode>, node_idx: usize, start: usize, end: usize) {
+fn build_bvh(tris: &mut [SceneTri], nodes: &mut Vec<BvhNode>, node_idx: usize, start: usize, end: usize) {
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
     for &(a, b, c, _) in &tris[start..end] {
@@ -314,13 +316,13 @@ pub struct SceneWorld {
     /// Local mesh collision bounds, namespaced per owner.
     bounds: HashMap<u32, Vec<MeshBounds>>,
     /// Solid static instances (`id == 0, solid == true`), keyed by owner for clean removal.
-    solid_static: HashMap<u32, Vec<LiveInstance>>,
+    solid_static: BTreeMap<u32, Vec<LiveInstance>>,
     /// Per-owner aggregate world AABB over `solid_static[owner]` for fast whole-tile/element reject.
     solid_static_bounds: HashMap<u32, ([f32; 3], [f32; 3])>,
     /// Non-solid static instances belonging to placed elements (`owner > 0`) for removal picking.
-    placed_static: HashMap<u32, Vec<LiveInstance>>,
+    placed_static: BTreeMap<u32, Vec<LiveInstance>>,
     /// All dynamic instances (`id > 0`), keyed by `(owner, local_id)`.
-    pub dynamic: HashMap<(u32, u32), LiveInstance>,
+    pub dynamic: BTreeMap<(u32, u32), LiveInstance>,
     /// Active point lights, keyed by `(owner, local_id)`.
     pub lights: HashMap<(u32, u32), Light>,
     /// The same lights in their owners' own frames, as last set: what they are placed from again
@@ -491,39 +493,6 @@ impl SceneWorld {
         owners
     }
 
-    /// Raycasts against visible **solid** instances belonging to placed elements,
-    /// returning `(placement_id, hit_t)` for lazy Scene→SDF sculpt targeting.
-    pub fn raycast_solid_placed(&self, origin: [f32; 3], dir: [f32; 3], max_dist: f32) -> Option<(u32, f32)> {
-        let mut best_t = max_dist;
-        let mut best_owner = None;
-        for (&owner, list) in &self.solid_static {
-            if is_area_owner(owner) {
-                continue;
-            }
-            if let Some(&(olo, ohi)) = self.solid_static_bounds.get(&owner)
-                && ray_aabb(origin, dir, olo, ohi, best_t).is_none()
-            {
-                continue;
-            }
-            for live in list {
-                if let Some(t) = ray_aabb(origin, dir, live.world_lo, live.world_hi, best_t) {
-                    best_t = t;
-                    best_owner = Some(owner);
-                }
-            }
-        }
-        for (&(owner, _), live) in &self.dynamic {
-            if is_area_owner(owner) || !live.visible || !live.instance.solid {
-                continue;
-            }
-            if let Some(t) = ray_aabb(origin, dir, live.world_lo, live.world_hi, best_t) {
-                best_t = t;
-                best_owner = Some(owner);
-            }
-        }
-        best_owner.map(|o| (o, best_t))
-    }
-
     /// Updates instance transforms & AABBs for an existing `owner` layer in-place without
     /// rebuilding `MeshBounds` or BVHs (used every frame for smooth bobbing, sailing, & toppling).
     pub fn relocate_layer_fast(&mut self, owner: u32, local_scene: &Scene, transform: PlacementTransform, skip_solid: bool) -> bool {
@@ -611,11 +580,6 @@ impl SceneWorld {
             }
         }
         out
-    }
-
-    /// The exact solid of an area's mesh `mesh` (of `owner`), in the mesh's own frame.
-    pub fn area_sdf(&self, owner: u32, mesh: u32) -> Option<&std::sync::Arc<MeshSdf>> {
-        self.area_sdfs.get(&(owner, mesh))
     }
 
     /// Signed distance from `p` to the area's solid `s`, if nearer than `far` (or inside it).
@@ -821,8 +785,8 @@ impl SceneWorld {
                     }
                 }
                 Command::ApplyImpulse(dv) => {
-                    for a in 0..3 {
-                        applied.impulse[a] += dv[a];
+                    for (acc, v) in applied.impulse.iter_mut().zip(dv) {
+                        *acc += v;
                     }
                 }
                 Command::SetLight(l) => {
@@ -1231,54 +1195,7 @@ fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) 
     Some(tmin)
 }
 
-/// Exact unsigned Euclidean distance from point `p` to triangle `(a, b, c)` (Ericson, RTCD).
-fn point_triangle_distance(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
-    let sub = |u: [f32; 3], v: [f32; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
-    let dot = |u: [f32; 3], v: [f32; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    let dist = |u: [f32; 3], v: [f32; 3]| {
-        let d = sub(u, v);
-        dot(d, d).sqrt()
-    };
-    let ab = sub(b, a);
-    let ac = sub(c, a);
-    let ap = sub(p, a);
-    let d1 = dot(ab, ap);
-    let d2 = dot(ac, ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return dist(p, a);
-    }
-    let bp = sub(p, b);
-    let d3 = dot(ab, bp);
-    let d4 = dot(ac, bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return dist(p, b);
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return dist(p, [a[0] + v * ab[0], a[1] + v * ab[1], a[2] + v * ab[2]]);
-    }
-    let cp = sub(p, c);
-    let d5 = dot(ab, cp);
-    let d6 = dot(ac, cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return dist(p, c);
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return dist(p, [a[0] + w * ac[0], a[1] + w * ac[1], a[2] + w * ac[2]]);
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return dist(p, [b[0] + w * (c[0] - b[0]), b[1] + w * (c[1] - b[1]), b[2] + w * (c[2] - b[2])]);
-    }
-    let denom = 1.0 / (va + vb + vc);
-    let v = vb * denom;
-    let w = vc * denom;
-    dist(p, [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w])
-}
+use crate::mesh_sdf::point_triangle_distance;
 
 fn aggregate_aabb(list: &[LiveInstance]) -> ([f32; 3], [f32; 3]) {
     let mut lo = [f32::INFINITY; 3];

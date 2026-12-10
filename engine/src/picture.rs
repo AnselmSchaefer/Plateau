@@ -445,16 +445,15 @@ pub fn tint(pixels: &mut [[u8; 3]], map: &Map, plan: &Plan, width: usize, places
     let Map { all, near, anywhere, opens } = map;
     let mix = |a: [u8; 3], b: [u8; 3], t: f32| [0, 1, 2].map(|c| (a[c] as f32 + (b[c] as f32 - a[c] as f32) * t) as u8);
     for (k, p) in pixels.iter_mut().enumerate() {
-        let (i, j) = (k % width, k / width);
-        let needs: Vec<usize> = (0..Size::ALL.len()).filter(|&s| opens[k] >> s & 1 == 1).collect();
+        let opens_tiny = (opens[k] >> Size::Tiny as usize) & 1 == 1;
         *p = if all[k] == 0 && near[k] == 0 && anywhere[k] != 0 {
             mix(*p, [128, 128, 128], 0.6)
         } else if all[k] == 0 && near[k] == 0 {
             p.map(|c| (c as f32 * 0.45) as u8)
-        } else if needs.is_empty() {
+        } else if !opens_tiny {
             *p
         } else {
-            mix(*p, COLOURS[needs[(i + j) / 6 % needs.len()]], 0.6)
+            mix(*p, COLOURS[Size::Tiny as usize], 0.6)
         };
     }
     let r = (width as f32 / 80.0).max(4.0);
@@ -513,8 +512,8 @@ pub fn map(world: &World, reaches: &Reaches, plan: &Plan, (low, high): (f32, f32
     let all = reached(world, &reaches.all, plan, low, high, width, false);
     let near = reached(world, &reaches.all, plan, low, high, width, true);
     let anywhere = reached(world, &reaches.all, plan, f32::NEG_INFINITY, f32::INFINITY, width, true);
-    let without: Vec<_> = reaches.without.iter().map(|r| reached(world, r, plan, low, high, width, true)).collect();
-    let opens = opens(&near, [&without[0], &without[1]]);
+    let without_tiny = reached(world, &reaches.without[Size::Tiny as usize], plan, low, high, width, true);
+    let opens = opens(&near, [&without_tiny, &[]]);
     Map { all, near, anywhere, opens }
 }
 

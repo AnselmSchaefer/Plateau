@@ -182,7 +182,7 @@ module {GARDEN} sha256 {hash}
 ")).is_err());
     // Any other version is refused, saying which it reads.
     for v in [1, 3] {
-        let e = WorldSave::from_text(&v2.replace("plateau-world 2", &format!("plateau-world {v}"))).err().expect("another version");
+        let e = WorldSave::from_text(&v2.replace("plateau-world 2", &format!("plateau-world {v}"))).expect_err("another version");
         assert!(format!("{e:#}").contains("reads only `plateau-world 2`"), "{e:#}");
     }
 }
@@ -199,7 +199,7 @@ fn sealing_keeps_a_hash_it_cannot_read_again_and_refuses_one_it_never_had() {
     assert_eq!(save.modules, recorded, "the tree's hash kept from the save it came from");
 
     save.elements.push(tree_at(2, "elements/modules/no-such.wasm"));
-    let e = save.seal(&root).err().expect("a module with no hash and no file");
+    let e = save.seal(&root).expect_err("a module with no hash and no file");
     assert!(format!("{e:#}").contains("no-such.wasm"));
 }
 
@@ -216,6 +216,16 @@ fn paths_outside_the_root_are_kept_as_they_are() {
 /// keeps may come from it (`engine/src/math.rs`). Pictures, for people, are exempt.
 #[test]
 fn the_engine_does_its_own_transcendental_maths() {
+    fn collect_rs(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
     const LIBRARY: [&str; 16] = [
         ".sin()", ".cos()", ".tan()", ".asin()", ".acos()", ".atan()", ".atan2(", ".sin_cos()", ".powf(", ".exp()", ".exp2()", ".ln()",
         ".log2()", ".log10()", ".hypot(", ".cbrt()",
@@ -223,18 +233,20 @@ fn the_engine_does_its_own_transcendental_maths() {
     const EXEMPT: [&str; 2] = ["picture.rs", "math.rs"];
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect();
+    let mut files = Vec::new();
+    collect_rs(&src, &mut files);
     files.sort();
+    assert!(files.iter().any(|p| p.starts_with(src.join("live"))), "must scan engine/src/live/ recursively");
     for file in files {
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        if EXEMPT.contains(&name.as_str()) {
+        let rel = file.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+        if EXEMPT.contains(&rel.as_str()) {
             continue;
         }
         for (n, line) in std::fs::read_to_string(&file).unwrap().lines().enumerate() {
             let code = line.split("//").next().unwrap();
             for call in LIBRARY {
                 if code.contains(call) {
-                    found.push(format!("{name}:{}: {call} in `{}`", n + 1, line.trim()));
+                    found.push(format!("{rel}:{}: {call} in `{}`", n + 1, line.trim()));
                 }
             }
         }

@@ -79,15 +79,13 @@ impl World {
         if !crate::Region::opens(&mut wasm, &local, crate::SIZES[1].1, &mut opened).ok()? {
             return None;
         }
-        let inside = |i: i64, j: i64| i >= 0 && j >= 0 && i < RIM_GRID as i64 && j < RIM_GRID as i64 && opened[(j * RIM_GRID as i64 + i) as usize] < 0.0;
         let tf = PlacementTransform::new([x, 0.0, z], yaw, scale);
         let mut lowest = f32::INFINITY;
         let mut rim = Vec::new();
         for (k, p) in local.iter().enumerate() {
-            let (i, j) = ((k % RIM_GRID) as i64, (k / RIM_GRID) as i64);
             // A cell outside what it opens, near it (within `SHORE` of its rim, across): ground the
             // water must not stand above, nor its shore's sand.
-            if inside(i, j) || opened[k] > RIM_REACH * SHORE / scale.max(1e-6) {
+            if opened[k] < 0.0 || opened[k] > RIM_REACH * SHORE / scale.max(1e-6) {
                 continue;
             }
             let w = tf.local_to_world_point(*p);

@@ -16,9 +16,9 @@ use wasmtime::bail;
 use crate::compose::PlacementTransform;
 use crate::edit::{Edit, Op, Shape};
 use crate::physics::{Tool, material_props};
-use crate::{Instance, Material, MeshData, Result, SIZES, Scene, Vertex};
+use crate::{Instance, Material, MeshData, Result, Scene, Vertex};
 
-const PERSON_HEIGHT: f32 = SIZES[1].1;
+use crate::math::PERSON_HEIGHT;
 
 /// An element-local half-space plane keeping points with `dot(normal, p) >= offset`.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -284,12 +284,6 @@ impl CarryDecision {
 pub fn max_carry_mass_kg(player_size: f32) -> f32 {
     let r = max_f32(player_size / PERSON_HEIGHT, 1e-4);
     1400.0 * r * r * r
-}
-
-/// Maximum rooted mass (kg) a player can uproot straight out of the ground without chopping first.
-pub fn max_uproot_mass_kg(player_size: f32) -> f32 {
-    let r = max_f32(player_size / PERSON_HEIGHT, 1e-4);
-    260.0 * r * r * r
 }
 
 /// Maximum object span (metres) a player of height `player_size` can carry.
@@ -1141,71 +1135,13 @@ fn plane_basis(n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
 
 // Deterministic math helpers (no libm sin/cos/min/max/clamp).
 
-const PI: f32 = std::f32::consts::PI;
-const TAU: f32 = std::f32::consts::TAU;
-
-#[inline]
-fn min_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-#[inline]
-fn max_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
-#[inline]
-fn abs_f32(a: f32) -> f32 {
-    if a < 0.0 { -a } else { a }
-}
-
-#[inline]
-fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
-    min_f32(max_f32(x, lo), hi)
-}
-
-#[inline]
-fn sub3(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
-    [u[0] - v[0], u[1] - v[1], u[2] - v[2]]
-}
-
-#[inline]
-fn dot3(u: [f32; 3], v: [f32; 3]) -> f32 {
-    u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
-}
-
-#[inline]
-fn cross3(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
-    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
-}
-
-#[inline]
-fn len3(v: [f32; 3]) -> f32 {
-    dot3(v, v).sqrt()
-}
+use crate::compose::{quat_mul, quat_rotate};
+use crate::math::{abs_f32, clamp_f32, cos as cos_f32, cross3, dot3, len3, max_f32, min_f32, sin as sin_f32, sub3};
 
 #[inline]
 fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = sub3(a, b);
     dot3(d, d)
-}
-
-#[inline]
-fn sin_f32(x: f32) -> f32 {
-    let turns = x * (1.0 / TAU);
-    let mut r = (turns - (turns + 0.5).floor()) * TAU;
-    if r > PI / 2.0 {
-        r = PI - r;
-    } else if r < -PI / 2.0 {
-        r = -PI - r;
-    }
-    let r2 = r * r;
-    r * (1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0 + r2 * (1.0 / 362_880.0 + r2 * (-1.0 / 39_916_800.0))))))
-}
-
-#[inline]
-fn cos_f32(x: f32) -> f32 {
-    sin_f32(x + PI / 2.0)
 }
 
 #[inline]
@@ -1217,27 +1153,4 @@ fn quat_from_axis_angle(axis: [f32; 3], angle: f32) -> [f32; 4] {
     let h = angle * 0.5;
     let s = sin_f32(h) / l;
     [axis[0] * s, axis[1] * s, axis[2] * s, cos_f32(h)]
-}
-
-#[inline]
-fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-    ]
-}
-
-#[inline]
-fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let [qx, qy, qz, qw] = q;
-    let tx = 2.0 * (qy * v[2] - qz * v[1]);
-    let ty = 2.0 * (qz * v[0] - qx * v[2]);
-    let tz = 2.0 * (qx * v[1] - qy * v[0]);
-    [
-        v[0] + qw * tx + (qy * tz - qz * ty),
-        v[1] + qw * ty + (qz * tx - qx * tz),
-        v[2] + qw * tz + (qx * ty - qy * tx),
-    ]
 }

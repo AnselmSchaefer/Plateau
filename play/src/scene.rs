@@ -67,11 +67,14 @@ pub struct SceneLight {
     pub id: u32,
 }
 
+/// A layer's mesh, and how far it reaches from its middle, in metres.
+type LayerMesh = (Handle<Mesh>, f32);
+
 #[derive(Resource)]
 pub struct SceneVisuals {
     /// The surface materials all scene geometry is drawn with.
     materials: Materials,
-    layer_meshes: HashMap<u32, Vec<Option<(Handle<Mesh>, f32)>>>,
+    layer_meshes: HashMap<u32, Vec<Option<LayerMesh>>>,
     layer_entities: HashMap<u32, Vec<Entity>>,
     layer_triangles: HashMap<u32, usize>,
     /// Optional rigid relocation `(baked_tf, current_tf)` for placed static layers so bobbing,
@@ -221,7 +224,7 @@ pub fn to_bevy_mesh(m: &MeshData) -> Option<Mesh> {
         return None;
     }
     let sides = Sides::of(m);
-    let mut acc = BatchAccum::new();
+    let mut acc = BatchAccum::default();
     acc.push_instance(m, &sides, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
     acc.finish(f64::INFINITY, true).map(|b| b.mesh)
 }
@@ -235,7 +238,6 @@ struct MergedBatch {
     cast_shadows: bool,
 }
 
-#[derive(Default)]
 struct BatchAccum {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
@@ -248,11 +250,24 @@ struct BatchAccum {
     max_item_r: f32,
 }
 
-impl BatchAccum {
-    fn new() -> Self {
-        BatchAccum { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], ..default() }
+impl Default for BatchAccum {
+    /// Holding nothing: its bounds take up the first point given.
+    fn default() -> Self {
+        BatchAccum {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            colors: Vec::new(),
+            uvs: Vec::new(),
+            which: Vec::new(),
+            indices: Vec::new(),
+            lo: [f32::INFINITY; 3],
+            hi: [f32::NEG_INFINITY; 3],
+            max_item_r: 0.0,
+        }
     }
+}
 
+impl BatchAccum {
     fn push_instance(&mut self, m: &MeshData, sides: &Sides, pos: Vec3, rot: Quat, sc: Vec3) {
         let inv_sc = Vec3::new(
             if sc.x.abs() > 1e-5 { 1.0 / sc.x } else { 1.0 },
@@ -265,9 +280,9 @@ impl BatchAccum {
         for (i, v) in m.vertices.iter().enumerate() {
             let p = pos + rot * (Vec3::from_array(v.pos) * sc);
             let pa = p.to_array();
-            for a in 0..3 {
-                self.lo[a] = self.lo[a].min(pa[a]);
-                self.hi[a] = self.hi[a].max(pa[a]);
+            for ((lo, hi), c) in self.lo.iter_mut().zip(&mut self.hi).zip(pa) {
+                *lo = lo.min(c);
+                *hi = hi.max(c);
             }
             let n = (rot * (Vec3::from_array(v.normal) * inv_sc)).normalize_or(Vec3::Y);
             self.positions.push(pa);
@@ -346,7 +361,7 @@ fn build_static_batches(scene: &Scene, is_area: bool) -> Vec<MergedBatch> {
             (1u8, (inst.pos[0] / 16.0).floor() as i32, (inst.pos[2] / 16.0).floor() as i32)
         };
 
-        let acc = buckets.entry((tier, cx, cz)).or_insert_with(BatchAccum::new);
+        let acc = buckets.entry((tier, cx, cz)).or_default();
         acc.max_item_r = acc.max_item_r.max(item_r);
 
         let q = Quat::from_array(inst.rot);
@@ -374,7 +389,7 @@ fn build_static_batches(scene: &Scene, is_area: bool) -> Vec<MergedBatch> {
 
 pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usize)> {
     let sides: Vec<Sides> = scene.meshes.iter().map(Sides::of).collect();
-    let mut acc = BatchAccum::new();
+    let mut acc = BatchAccum::default();
     for inst in &scene.instances {
         if static_only && inst.id != 0 {
             continue;
@@ -475,7 +490,7 @@ pub fn spawn_layer(
     // Only what the drawn scene still has: a promoted element's solid instances are drawn carved,
     // in its static batch, even where `SceneWorld` keeps them to collide with (a macro proxy).
     let drawn: HashSet<u32> = scene.instances.iter().filter(|i| i.id != 0).map(|i| i.id).collect();
-    let mesh_handles: Vec<Option<(Handle<Mesh>, f32)>> = scene
+    let mesh_handles: Vec<Option<LayerMesh>> = scene
         .meshes
         .iter()
         .map(|m| {

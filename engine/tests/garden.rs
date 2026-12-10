@@ -90,7 +90,7 @@ fn every_area_can_still_be_made_a_component_of_the_world() {
 #[test]
 fn the_modules_carried_are_built_again_the_same_from_their_sources() {
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let into = std::env::temp_dir().join(format!("plateau-areas-{}", std::process::id()));
+    let into = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plateau-areas-{}", std::process::id()));
     std::fs::create_dir_all(&into).unwrap();
     let built = std::process::Command::new(here.join("areas/build.sh")).arg(&into).output().unwrap();
     assert!(built.status.success(), "areas/build.sh: {}", String::from_utf8_lossy(&built.stderr));

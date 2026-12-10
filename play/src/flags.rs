@@ -80,3 +80,23 @@ pub fn compass(from: [f64; 3], to: [f64; 3]) -> &'static str {
     let turn = dx.atan2(-dz).to_degrees().rem_euclid(360.0);
     ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][((turn + 22.5) / 45.0) as usize % 8]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compass_reports_all_eight_cardinal_directions() {
+        let o = [0.0, 0.0, 0.0];
+        assert_eq!(compass(o, [0.0, 0.0, -10.0]), "north");
+        assert_eq!(compass(o, [10.0, 0.0, -10.0]), "north-east");
+        assert_eq!(compass(o, [10.0, 0.0, 0.0]), "east");
+        assert_eq!(compass(o, [10.0, 0.0, 10.0]), "south-east");
+        assert_eq!(compass(o, [0.0, 0.0, 10.0]), "south");
+        assert_eq!(compass(o, [-10.0, 0.0, 10.0]), "south-west");
+        assert_eq!(compass(o, [-10.0, 0.0, 0.0]), "west");
+        assert_eq!(compass(o, [-10.0, 0.0, -10.0]), "north-west");
+        assert!(flagged(Size::Tiny));
+        assert!(!flagged(Size::Person));
+    }
+}

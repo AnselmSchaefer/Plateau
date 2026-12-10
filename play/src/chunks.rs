@@ -15,7 +15,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use plateau_engine::atlas::{Atlas, CompiledAtlas};
 use plateau_engine::chunk::{self, Key};
-use plateau_engine::compose::{Composed, ComposedLog};
+use plateau_engine::compose::{Composed, ComposedLog, quat_rotate};
 use plateau_engine::live::Invalidation;
 use plateau_engine::picture::colour;
 use plateau_engine::scatter::{Kind, Placed, Scatters};
@@ -34,6 +34,8 @@ const MOST_KEPT_TRIANGLES: usize = 6_000_000;
 /// walking never starves real terrain chunks behind empty air chunks.
 const MOST_A_FRAME: usize = 48;
 const MOST_DRAIN_A_FRAME: usize = 512;
+/// How often a chunk that could not be made is tried before it is let be.
+const MOST_TRIES: u32 = 3;
 
 /// Chunk mesh built off-thread and ready to upload into Bevy `Assets<Mesh>` on the main thread.
 struct BuiltChunk {
@@ -120,6 +122,8 @@ pub struct Chunks {
     /// atomically in the same frame (preventing 1-frame rectangular sky holes).
     pending_stale: HashMap<Key, Done>,
     stale_wait_frames: u32,
+    /// How often each chunk that could not be made has been tried (`MOST_TRIES`).
+    failed: HashMap<Key, u32>,
     composed_rev: u64,
     rings: rings::Rings,
     /// The finest level of the viewer every chunk is shaded for: when it changes (the viewer grew
@@ -191,6 +195,7 @@ impl Chunks {
             stale: HashMap::new(),
             pending_stale: HashMap::new(),
             stale_wait_frames: 0,
+            failed: HashMap::new(),
             composed_rev: 0,
             rings: rings::Rings::with_tiles(tiles),
             shade: rings::COARSEST,
@@ -516,14 +521,29 @@ impl Chunks {
                     }
                 }
                 Err(why) => {
-                    error!("chunk {:?} could not be made: {why}", done.key);
-                    if let Some(Known::Shown { entity: old_entity, triangles: old_tris, .. }) = self.known.insert(done.key, Known::Empty { wanted: self.frame, revision: done.revision }) {
-                        self.kept_triangles = self.kept_triangles.saturating_sub(old_tris);
-                        commands.entity(old_entity).despawn();
-                        self.active_shown.remove(&done.key);
+                    // Tried again a few times, for what it lacked may have passed; meanwhile what
+                    // was shown there stays. Then let be, or the world would never be whole.
+                    let tries = self.failed.entry(done.key).or_insert(0);
+                    *tries += 1;
+                    error!("chunk {:?} could not be made ({tries} of {MOST_TRIES}): {why}", done.key);
+                    if *tries < MOST_TRIES {
+                        if was_known {
+                            self.stale.insert(done.key, self.composed_rev);
+                        }
+                        self.choose_dirty = true;
+                        continue;
                     }
+                    self.failed.remove(&done.key);
+                    match self.known.get_mut(&done.key) {
+                        Some(Known::Empty { revision, .. } | Known::Shown { revision, .. }) => *revision = done.revision,
+                        None => {
+                            self.known.insert(done.key, Known::Empty { wanted: self.frame, revision: done.revision });
+                        }
+                    }
+                    continue;
                 }
             }
+            self.failed.remove(&done.key);
             if was_known {
                 self.fading_in.remove(&done.key);
                 self.fading_out.remove(&done.key);
@@ -898,11 +918,6 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
             .collect();
         let twinned: Vec<Vec<usize>> = sides.iter().map(Sides::twinned).collect();
         let foliage_voxel = -(voxel.max(1e-4));
-        let rotate = |q: [f32; 4], v: [f32; 3]| -> [f32; 3] {
-            let [x, y, z, w] = q;
-            let t = [2.0 * (y * v[2] - z * v[1]), 2.0 * (z * v[0] - x * v[2]), 2.0 * (x * v[1] - y * v[0])];
-            [v[0] + w * t[0] + (y * t[2] - z * t[1]), v[1] + w * t[1] + (z * t[0] - x * t[2]), v[2] + w * t[2] + (x * t[1] - y * t[0])]
-        };
         for p in placed {
             let Some(kind) = kinds.get(p.kind as usize) else { continue };
             // Skip near-sub-pixel scattered items in distant coarse rings: at ring inner radius
@@ -916,9 +931,9 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
             let sides = &sides[p.kind as usize];
             let front_base = positions.len() as u32;
             for (i, v) in m.vertices.iter().enumerate() {
-                let r = rotate(p.rot, v.pos.map(|c| c * p.scale));
+                let r = quat_rotate(p.rot, v.pos.map(|c| c * p.scale));
                 positions.push([p.pos[0] + r[0], p.pos[1] + r[1], p.pos[2] + r[2]]);
-                normals.push(rotate(p.rot, v.normal));
+                normals.push(quat_rotate(p.rot, v.normal));
                 let [cr, cg, cb] = colour(v.material);
                 let t = v.tint.map(|c| c as f32 / 255.0);
                 colours.push([cr * p.open * t[0], cg * p.open * t[1], cb * p.open * t[2], 1.0]);

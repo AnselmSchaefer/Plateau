@@ -31,7 +31,6 @@ use super::{Footing, World};
 use crate::body::{Body, RADIUS, STEP};
 use crate::compose::{PlacementTransform, quat_conj, quat_mul, quat_normalize, quat_rotate};
 use crate::graph::{Node, Relation};
-use crate::scene::{AreaSolid, instance_local_to_world};
 use crate::scene::Applied;
 use crate::{Instance, LARGEST, PlayerState, Region, SMALLEST, math};
 
@@ -198,14 +197,22 @@ impl Except {
 
 /// A body in a move's way: where it stands and how tall it is.
 #[derive(Clone, Copy, Debug)]
-struct InTheWay {
+pub(crate) struct InTheWay {
     feet: [f64; 3],
     size: f32,
 }
 
+/// A player's body in the way of what moves: who, and where it stands (R1: every player's).
+pub(crate) type InBody = (String, InTheWay);
+
 impl InTheWay {
+    /// A body `size` tall standing at `feet`, in the way.
+    pub(crate) fn of(feet: [f64; 3], size: f32) -> InTheWay {
+        InTheWay { feet, size }
+    }
+
     /// The body as balls up its axis, as `Body` collides: the middles and how wide.
-    fn balls(&self) -> ([[f32; 3]; 5], f32) {
+    pub(crate) fn balls(&self) -> ([[f32; 3]; 5], f32) {
         let (h, r) = (self.size, RADIUS * self.size);
         let (low, high) = (STEP * h + r, h - r);
         let f = self.feet.map(|c| c as f32);
@@ -521,7 +528,7 @@ impl World {
             }
         }
         for (who, b) in bodies {
-            let (balls, r) = b.0.balls();
+            let (balls, r) = b.balls();
             for i in 0..n {
                 for c in &balls {
                     let d = dist(pts[i], *c) - r;
@@ -698,7 +705,7 @@ impl World {
         if let Some((who, b)) = &rider
             && !rides
         {
-            in_way.push((who.to_string(), InTheWayRef(InTheWay { feet: b.feet, size: b.size })));
+            in_way.push((who.to_string(), InTheWay::of(b.feet, b.size)));
         }
         let (t, met) = self.sweep(&local, &radii, from, to, span, &ex, &in_way);
         let pushed = Vec::new();
@@ -1158,15 +1165,6 @@ impl World {
         }
     }
 
-    /// Where the solid `s`'s mesh points are, in the world (for laws and pictures).
-    pub fn area_solid_points(&mut self, s: &AreaSolid) -> Vec<[f32; 3]> {
-        let pts = match self.objects.get(&(s.owner, s.id)).and_then(|o| o.points.clone()) {
-            Some(p) => p,
-            None => surface_points(&self.scene.mesh_triangles(s.owner, s.instance.mesh), MOVE_POINTS),
-        };
-        pts.iter().map(|&p| instance_local_to_world(p, &s.instance)).collect()
-    }
-
     /// How far into solids `what` is where it now is: the deepest of its points, past nought
     /// (nought if none is in anything), and what that is. For the law `laws::moves_clear`.
     pub fn depth_in_solids(&mut self, what: Mover) -> Option<(f32, Option<Node>)> {
@@ -1177,7 +1175,7 @@ impl World {
         let mut ex = Except::of(what);
         // What it carries is let through: it rests on it, as it must.
         if let Mover::Element(id) = what {
-            ex.elements.push(id);
+            ex.elements.extend(self.riders_of(Node::Element(id)).into_iter().map(|(r, _)| r));
         }
         let (d, who) = self.solid_distances(&pts, span.clamp(SMALLEST, LARGEST), span, &ex, &[]);
         let mut worst = (0.0f32, None);
@@ -1188,24 +1186,5 @@ impl World {
             }
         }
         Some(worst)
-    }
-}
-
-/// A body in the way, passed by value through the sweep.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct InTheWayRef(InTheWay);
-
-/// A player's body in the way of what moves: who, and where it stands (R1: every player's).
-pub(crate) type InBody = (String, InTheWayRef);
-
-impl InTheWayRef {
-    /// A body `size` tall standing at `feet`, in the way.
-    pub(crate) fn of(feet: [f64; 3], size: f32) -> InTheWayRef {
-        InTheWayRef(InTheWay { feet, size })
-    }
-
-    /// The body as balls up its axis: the middles and how wide.
-    pub(crate) fn balls(&self) -> ([[f32; 3]; 5], f32) {
-        self.0.balls()
     }
 }

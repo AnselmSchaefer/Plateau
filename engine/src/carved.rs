@@ -224,7 +224,7 @@ impl Carver {
                 bricks
             };
             let mut key = DefaultHasher::new();
-            (VERSION, carving.source, base, coarser, &bricks).hash(&mut key);
+            (VERSION, carving.source, grid.fine.to_bits(), base, coarser, &bricks).hash(&mut key);
             for c in &carving.clips {
                 c.key_bits().hash(&mut key);
             }
@@ -518,8 +518,9 @@ fn skirt(tris: &mut Vec<Tri>, field: &Field, lo: [i32; 3], h: f32, faces: [bool;
     if !faces.contains(&true) {
         return;
     }
+    type EdgeKey = ([u32; 3], [u32; 3]);
     let key = |v: &Vertex| v.pos.map(f32::to_bits);
-    let mut edges: HashMap<([u32; 3], [u32; 3]), (usize, Vertex, Vertex)> = HashMap::new();
+    let mut edges: HashMap<EdgeKey, (usize, Vertex, Vertex)> = HashMap::new();
     for t in tris.iter() {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let (ka, kb) = (key(&a), key(&b));
@@ -541,7 +542,7 @@ fn skirt(tris: &mut Vec<Tri>, field: &Field, lo: [i32; 3], h: f32, faces: [bool;
         })
     };
     let mut open: Vec<(Vertex, Vertex)> = edges.into_values().filter(|(n, a, b)| *n == 1 && on_face(a, b)).map(|(_, a, b)| (a, b)).collect();
-    open.sort_by(|x, y| (key(&x.0), key(&x.1)).cmp(&(key(&y.0), key(&y.1))));
+    open.sort_by_key(|x| (key(&x.0), key(&x.1)));
     for (a, b) in open {
         let (a2, b2) = (lowered(a), lowered(b));
         if a2.pos == a.pos && b2.pos == b.pos {

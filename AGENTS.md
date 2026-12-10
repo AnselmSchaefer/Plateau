@@ -39,7 +39,7 @@ Keep a clean split between the two geometric representations so carving and port
 
 ```bash
 ./areas/build.sh                                                            # rebuild carried areas after SDK/area edits
-cargo test --workspace --exclude view-bevy --exclude view-wgpu --exclude plateau-play
+cargo test --workspace --exclude plateau-play
 cargo run --release -p plateau-play -- made/pond-sketched/area.wasm         # walk & interact (F / right-click)
 cargo run --release -p plateau-make --bin plateau -- check <name>           # verify area.rs against all laws
 ```

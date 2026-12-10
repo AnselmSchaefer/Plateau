@@ -705,10 +705,13 @@ impl Landscape {
         }
         let seed = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
         let reach = r.u32()? as i32;
-        let sea = r.f32()?;
+        if !(1..=1024).contains(&reach) {
+            return Err(format_err!("a landscape of reach {reach}"));
+        }
+        let sea = r.finite()?;
         let across = r.u32()? as usize;
-        let first = r.f32()?;
-        if across < 4 || across > 1 << 13 {
+        let first = r.finite()?;
+        if !(4..=1 << 13).contains(&across) {
             return Err(format_err!("a landscape {across} control points across"));
         }
         let mut heights = Vec::with_capacity(across * across);
@@ -716,13 +719,19 @@ impl Landscape {
             heights.push(r.finite()?);
         }
         let n = r.u32()? as usize;
-        let mut courses = Vec::with_capacity(n.min(1 << 16));
+        if n > 1 << 16 {
+            return Err(format_err!("a landscape with {n} courses"));
+        }
+        let mut courses = Vec::with_capacity(n);
         for _ in 0..n {
             let kind = match r.take(1)?[0] {
                 0 => CourseKind::River,
                 k => return Err(format_err!("a course of kind {k}")),
             };
             let [width, depth, bank, level_slope, steepest] = [r.finite()?, r.finite()?, r.finite()?, r.finite()?, r.finite()?];
+            if width <= 0.0 || depth <= 0.0 || bank < 0.0 {
+                return Err(format_err!("a course with width {width}, depth {depth}, bank {bank}"));
+            }
             let m = r.u32()? as usize;
             if !(2..=1 << 16).contains(&m) {
                 return Err(format_err!("a course of {m} points"));
@@ -734,7 +743,10 @@ impl Landscape {
             courses.push(Course { kind, width, depth, bank, level_slope, steepest, points });
         }
         let n = r.u32()? as usize;
-        let mut lakes = Vec::with_capacity(n.min(1 << 16));
+        if n > 1 << 16 {
+            return Err(format_err!("a landscape with {n} lakes"));
+        }
+        let mut lakes = Vec::with_capacity(n);
         for _ in 0..n {
             let level = r.finite()?;
             let m = r.u32()? as usize;
@@ -752,7 +764,10 @@ impl Landscape {
             lakes.push(Lake { level, cells });
         }
         let n = r.u32()? as usize;
-        let mut ways = Vec::with_capacity(n.min(1 << 12));
+        if n > 1 << 12 {
+            return Err(format_err!("a landscape with {n} ways"));
+        }
+        let mut ways = Vec::with_capacity(n);
         for _ in 0..n {
             let kind = match r.take(1)?[0] {
                 0 => WayKind::Path,
@@ -760,6 +775,9 @@ impl Landscape {
                 k => return Err(format_err!("a way of kind {k}")),
             };
             let width = r.finite()?;
+            if width <= 0.0 {
+                return Err(format_err!("a way with width {width}"));
+            }
             let m = r.u32()? as usize;
             if !(2..=1 << 16).contains(&m) {
                 return Err(format_err!("a way of {m} points"));
@@ -813,11 +831,11 @@ impl Landscape {
                 } else if let Some((_, level, _)) = lake {
                     let deep = ((level - h) / 20.0).clamp(0.0, 1.0);
                     [50.0 - 20.0 * deep, 115.0 - 40.0 * deep, 180.0 - 40.0 * deep]
-                } else if h - self.sea < 1.2 {
+                } else if h - self.sea < BEACH {
                     [215.0, 200.0, 150.0]
-                } else if slope > 0.9 || h - self.sea > 380.0 {
+                } else if slope > ROCK_SLOPE || h - self.sea > STONE_ABOVE {
                     [150.0, 145.0, 140.0]
-                } else if h - self.sea > 260.0 {
+                } else if h - self.sea > MOSS_ABOVE {
                     [110.0, 130.0, 90.0]
                 } else {
                     [95.0, 150.0, 70.0]
@@ -967,10 +985,10 @@ impl Landscape {
                 if r == k {
                     continue;
                 }
-                if let (Some(&l), Some(lr)) = (level.get(&k), level.get(&r)) {
-                    if l < *lr {
-                        level.insert(r, l);
-                    }
+                if let (Some(&l), Some(lr)) = (level.get(&k), level.get(&r))
+                    && l < *lr
+                {
+                    level.insert(r, l);
                 }
             }
             let mut lowered = false;
@@ -1049,7 +1067,7 @@ impl Landscape {
         let ends = [coast, mountains, side(&|i, _| i == n - 2), side(&|i, _| i == 1), side(&|_, j| j == n - 2)];
         for target in &ends {
             let sources: Vec<usize> = std::iter::once(hub).chain((0..total).filter(|&k| on_way[k])).collect();
-            if let Some(cells) = self.route(grid, &sources, target, WayKind::Road, &passable, &river, &beside, &on_way, &wander) {
+            if let Some(cells) = self.route(&sources, target, WayKind::Road, &passable, &river, &beside, &on_way, &wander) {
                 self.lay(&mut ways, &mut on_way, &cells, WayKind::Road, &pos, &river);
             }
         }
@@ -1073,7 +1091,7 @@ impl Landscape {
             let (owner, level) = (l as u32 + 1, self.lakes[l].level);
             let shore: Vec<bool> = (0..total).map(|k| passable[k] && self.lake_of[k] == owner && grid.neighbours(k).any(|(m, _)| self.lake_of[m] == owner && self.heights[m] < level)).collect();
             let sources: Vec<usize> = std::iter::once(hub).chain((0..total).filter(|&k| on_way[k])).collect();
-            if let Some(cells) = self.route(grid, &sources, &shore, WayKind::Path, &passable, &river, &beside, &on_way, &wander) {
+            if let Some(cells) = self.route(&sources, &shore, WayKind::Path, &passable, &river, &beside, &on_way, &wander) {
                 self.lay(&mut ways, &mut on_way, &cells, WayKind::Path, &pos, &river);
             }
         }
@@ -1085,12 +1103,13 @@ impl Landscape {
     /// sixteen points about (the eight beside and the eight a knight's move off, past the two it
     /// passes between, each passable and paid for), so a way turns by less than an eighth.
     #[allow(clippy::too_many_arguments)]
-    fn route(&self, _grid: &Grid, sources: &[usize], target: &[bool], kind: WayKind, passable: &[bool], river: &[bool], beside: &[bool], on_way: &[bool], wander: &[f32]) -> Option<Vec<usize>> {
+    fn route(&self, sources: &[usize], target: &[bool], kind: WayKind, passable: &[bool], river: &[bool], beside: &[bool], on_way: &[bool], wander: &[f32]) -> Option<Vec<usize>> {
         let n = self.across as i64;
         let total = self.across * self.across;
         // Each step: across, down, how long (in spacings), and the points it passes between.
         const K: f32 = 2.236_068;
-        const STEPS: [(i64, i64, f32, [(i64, i64); 2]); 16] = [
+        type RouteStep = (i64, i64, f32, [(i64, i64); 2]);
+        const STEPS: [RouteStep; 16] = [
             (1, 0, 1.0, [(0, 0), (0, 0)]),
             (-1, 0, 1.0, [(0, 0), (0, 0)]),
             (0, 1, 1.0, [(0, 0), (0, 0)]),
@@ -1197,7 +1216,6 @@ impl Landscape {
         }
         // Smoothed as a river's course is, but no point moved where it would take the way up or
         // down the slope (a switchback's turn cut across it).
-        let mut xz = xz;
         for _ in 0..2 {
             let before = xz.clone();
             for k in 1..xz.len().saturating_sub(1) {
@@ -1280,7 +1298,8 @@ impl Landscape {
         // of the one before it, forward and back: none is lowered).
         if kind == WayKind::Road && dense.len() >= 2 {
             let (lo, hi) = dense.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
-            let mut decks: Vec<([f32; 2], [f32; 2], [f32; 2], f32)> = Vec::new();
+            type Deck = ([f32; 2], [f32; 2], [f32; 2], f32);
+            let mut decks: Vec<Deck> = Vec::new();
             let laid: Vec<[f32; 3]> = dense.iter().zip(&level).map(|(p, &l)| [p[0], p[1], l]).collect();
             for c in &self.courses {
                 let pad = c.width * 0.5;
@@ -1442,6 +1461,9 @@ fn hash2(x: i32, z: i32, seed: u32) -> u32 {
 /// sixteen ways (gradient noise, which has no flat at each point as values eased between have).
 fn noise2(x: f32, z: f32, seed: u32) -> f32 {
     // Sixteen directions about the circle, as numbers (no trigonometry at run time).
+    // Not `FRAC_1_SQRT_2`, which is another number in its last digit: every landscape kept would be
+    // made otherwise than it was (`landscapes/`, named by their hashes).
+    #[allow(clippy::approx_constant)]
     const WAYS: [(f32, f32); 16] = [
         (1.0, 0.0), (0.923_88, 0.382_683), (0.707_107, 0.707_107), (0.382_683, 0.923_88),
         (0.0, 1.0), (-0.382_683, 0.923_88), (-0.707_107, 0.707_107), (-0.923_88, 0.382_683),
@@ -1561,7 +1583,7 @@ impl Grid {
         let mut order = Vec::with_capacity(total);
         while let Some(Low(h, k)) = heap.pop() {
             order.push(k);
-            for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+            for (m, _) in self.neighbours(k) {
                 if done[m] {
                     continue;
                 }
@@ -1694,7 +1716,7 @@ impl Grid {
             }
         }
         while let Some(Low(h, k)) = heap.pop() {
-            for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+            for (m, _) in self.neighbours(k) {
                 if !done[m] {
                     done[m] = true;
                     if filled[m] < h {
@@ -1724,7 +1746,7 @@ impl Grid {
             seen[start] = true;
             while let Some(k) = stack.pop() {
                 cells.push(k);
-                for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+                for (m, _) in self.neighbours(k) {
                     if !seen[m] && filled[m] > smooth[m] {
                         seen[m] = true;
                         stack.push(m);
@@ -1758,7 +1780,7 @@ impl Grid {
             for (l, region) in regions.iter_mut().enumerate() {
                 let mut grown = Vec::new();
                 for &k in region.iter() {
-                    for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+                    for (m, _) in self.neighbours(k) {
                         if owner[m] == 0 && !self.is_edge(m) {
                             owner[m] = l as u32 + 1;
                             grown.push(m);
@@ -1797,15 +1819,15 @@ impl Grid {
             sea[k] = true;
         }
         while let Some(k) = stack.pop() {
-            for (m, _) in self.neighbours(k).collect::<Vec<_>>() {
+            for (m, _) in self.neighbours(k) {
                 if !sea[m] && self.is_sea(m) {
                     sea[m] = true;
                     stack.push(m);
                 }
             }
         }
-        for k in 0..total {
-            if !sea[k] && self.is_sea(k) {
+        for (k, &is_ocean) in sea.iter().enumerate() {
+            if !is_ocean && self.is_sea(k) {
                 self.heights[k] = self.sea + 0.3;
             }
         }
@@ -1999,6 +2021,7 @@ fn lake_owners(across: usize, lakes: &[Lake]) -> Result<Vec<u32>> {
 /// within (the corners of the cell about it it holds, each weighed as near as it is; a cell no
 /// corner of which it holds is not within it). Outside the grid, none. As
 /// `plateau_sdk::Land::lake_at`, the same arithmetic.
+#[allow(clippy::too_many_arguments)]
 pub fn lake_in_cell(x: f32, z: f32, west: f32, north: f32, spacing: f32, across: usize, owner: &dyn Fn(usize) -> u32, level: &dyn Fn(usize) -> f32) -> Option<(usize, f32, f32)> {
     let (u, v) = ((x - west) / spacing, (z - north) / spacing);
     let (fi, fj) = (u.floor(), v.floor());

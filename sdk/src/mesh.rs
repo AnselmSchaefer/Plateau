@@ -41,6 +41,7 @@ impl Quat {
         qy.mul(qp).mul(qr)
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, o: Quat) -> Quat {
         Quat {
             x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
@@ -63,11 +64,17 @@ fn norm(v: Point) -> Point {
 }
 
 /// Builds a raw procedural triangle mesh from scratch or using geometric workshop tools.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MeshBuilder {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     tint: [u8; 3],
+}
+
+impl Default for MeshBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MeshBuilder {
@@ -586,4 +593,48 @@ pub fn instance(id: u32, mesh: u32, pos: Point, rot: Quat, scale: Point, solid: 
 /// Convenience constructor for `Light` (useful inside `Command::SetLight`).
 pub fn light(id: u32, pos: Point, color: [f32; 3], intensity: f32, radius: f32) -> Light {
     Light { id, pos, r: color[0], g: color[1], b: color[2], intensity, radius }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mesh_builder_default_matches_new_white_tint() {
+        let mut a = MeshBuilder::new();
+        let mut b = MeshBuilder::default();
+        a.cuboid(point(0.0, 0.0, 0.0), point(1.0, 1.0, 1.0), Material::Wood);
+        b.cuboid(point(0.0, 0.0, 0.0), point(1.0, 1.0, 1.0), Material::Wood);
+        let ma = a.build();
+        let mb = b.build();
+        assert_eq!(ma.vertices.len(), mb.vertices.len());
+        assert!(mb.vertices.iter().all(|v| (v.tint_r, v.tint_g, v.tint_b) == (255, 255, 255)));
+    }
+
+    #[test]
+    fn quat_and_scene_builders_emit_valid_geometry() {
+        let q = Quat::from_y(PI * 0.5);
+        let r = q.rotate(point(1.0, 0.0, 0.0));
+        assert!(abs(r.x) < 1e-5 && abs(r.z + 1.0) < 1e-5);
+        assert_eq!(Quat::from_axis_angle(point(0.0, 0.0, 0.0), 1.0), Quat::IDENTITY);
+
+        let mut mb = MeshBuilder::new();
+        mb.tint(120, 180, 200);
+        mb.cone(point(0.0, 1.0, 0.0), 0.8, 0.5, 8, Material::Leaf);
+        mb.capsule(point(0.0, 0.0, 0.0), point(0.0, 1.0, 0.0), 0.2, 6, Material::Wood);
+        mb.ellipsoid(point(1.0, 0.0, 0.0), point(0.3, 0.2, 0.4), 6, 4, Material::Moss);
+        mb.lathe(point(0.0, 0.0, 0.0), &[(0.4, 0.0), (0.3, 0.5), (0.1, 1.0)], 8, Material::Stone);
+        mb.ribbon(&[(point(0.0, 0.0, 0.0), 0.1, point(0.0, 0.0, 1.0)), (point(0.0, 0.5, 0.0), 0.05, point(0.0, 0.0, 1.0))], Material::Grass);
+        mb.clear_tint();
+        let m = mb.build();
+        assert!(!m.vertices.is_empty() && m.indices.len().is_multiple_of(3));
+        assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
+
+        let mut sb = SceneBuilder::new();
+        let mid = sb.add_mesh(m);
+        sb.spawn(1, mid, point(1.0, 2.0, 3.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), true);
+        sb.light(2, point(0.0, 3.0, 0.0), [1.0, 0.9, 0.8], 10.0, 5.0);
+        let scene = sb.build();
+        assert_eq!((scene.meshes.len(), scene.instances.len(), scene.lights.len()), (1, 1, 1));
+    }
 }

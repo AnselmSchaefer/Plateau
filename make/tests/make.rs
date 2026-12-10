@@ -509,8 +509,8 @@ fn a_character_with_out_of_bounds_height_is_refused_and_fixed() {
     };
     let made = make_character(&mut writer, builder(), "a tiny wall-climbing explorer", &dir, &mut |_| {}).unwrap();
     assert!(made.kept.is_some());
-    // Fixed once, then shown its sheet once to make it better (as an area is shown its pictures).
-    assert_eq!(made.fixes, 2);
+    // Fixed once, then shown its sheet once to make it better (the look round does not count as a fix).
+    assert_eq!(made.fixes, 1);
     assert!(made.looked);
     assert!(writer.asked[1].0.contains("character bounds"), "{}", writer.asked[1].0);
     let (look, pictures) = &writer.asked[2];

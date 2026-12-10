@@ -7,7 +7,7 @@ import bevy_pbr::render::{
 };
 
 struct SurfaceParams {
-    // x = fade (0..1), y = mode (0 opaque, +1 fade in, -1 fade out), z = grain_scale,
+    // x = fade (0..1), y = mode (0 opaque, +1 fade in, -1 fade out), z = unused,
     // w = renderer units a metre
     fade_mode: vec4<f32>,
     // xyz = world-locked offset in renderer units (eye * scale mod period), w = period

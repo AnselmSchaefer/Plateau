@@ -511,14 +511,13 @@ fn what_is_set_down_tilted_with_roots_is_uprooted_and_tips_over() {
     let mut world = open(garden_save());
     let mut p = person(&mut world);
     // Place a sapling-scale oak (0.3x, ~20 kg) so a person can uproot it whole without chopping.
-    let tree = match done(act_as(
+    let tree = done(act_as(
         &mut world,
         "local",
         &mut p,
         Action::Place { module: TREE.into(), pos: LAWN, yaw: 0.0, rot: None, scale: 0.3, fitted: false, opening: None, seed: None, params: Vec::new() },
-    )) {
-        s => s.added[0],
-    };
+    ))
+    .added[0];
     assert_eq!(world.footing(tree), Some(Footing::Rooted));
 
     // Pull the whole sapling up and set it down a little away, leaning 40° east.

@@ -269,16 +269,7 @@ impl Edit {
     /// Whether this edit can affect the surface, collar, or ambient-occlusion shading of `key`.
     pub fn affects_chunk(&self, key: chunk::Key) -> bool {
         let (elo, ehi) = self.influence_bounds();
-        let o = key.origin();
-        let side = key.side();
-        // Account for 1-cell border collar (2 voxels), surface-net margin, and AO probes (0.36 * size).
-        let pad = 2.0 * key.voxel() + 0.4 * key.size() as f64;
-        for a in 0..3 {
-            if (ehi[a] as f64) < o[a] - pad || (elo[a] as f64) > o[a] + side + pad {
-                return false;
-            }
-        }
-        true
+        crate::math::bounds_affect_chunk(elo, ehi, key)
     }
 
     /// Exact Euclidean signed distance from `p` to this edit's shape.
@@ -1088,7 +1079,7 @@ impl EditLog {
         if !start.is_finite() {
             for i in range {
                 let (elo, ehi) = self.spatial.bounds[i];
-                Self::apply_one(&self.edits[i], self.masks.get(&i).map(|m| &**m), elo, ehi, points, out, &mut 0.0);
+                Self::apply_one(&self.edits[i], self.masks.get(&i).map(|m| &**m), elo, ehi, points, out);
             }
             return;
         }
@@ -1140,7 +1131,7 @@ impl EditLog {
                 if gap > 0.0 && gap > into + edit.blend {
                     continue;
                 }
-                Self::apply_one(edit, self.masks.get(&(i as usize)).map(|m| &**m), elo, ehi, points, out, &mut 0.0);
+                Self::apply_one(edit, self.masks.get(&(i as usize)).map(|m| &**m), elo, ehi, points, out);
                 (above, below) = side(out);
                 most_above = max_f32(most_above, above);
                 most_below = max_f32(most_below, below);
@@ -1154,9 +1145,8 @@ impl EditLog {
         }
     }
 
-    /// `edit` (its bounds `elo..ehi`) on each point it can change, as a sequential evaluation does;
-    /// `seen`, the greatest distance (either sign) a point it changed now has, if greater.
-    fn apply_one(edit: &Edit, mask: Option<&MaskField>, elo: [f32; 3], ehi: [f32; 3], points: &[[f32; 3]], out: &mut [Answer], seen: &mut f32) {
+    /// `edit` (its bounds `elo..ehi`) on each point it can change, as a sequential evaluation does.
+    fn apply_one(edit: &Edit, mask: Option<&MaskField>, elo: [f32; 3], ehi: [f32; 3], points: &[[f32; 3]], out: &mut [Answer]) {
         EDITS_ASKED.with(|c| c.set(c.get() + points.len() as u64));
         let blend = edit.blend;
         for (&p, ans) in points.iter().zip(out.iter_mut()) {
@@ -1172,7 +1162,6 @@ impl EditLog {
                 Some(field) => edit.apply_masked(p, *ans, field),
                 None => edit.apply(p, *ans),
             };
-            *seen = max_f32(*seen, abs_f32(ans.distance));
         }
     }
 
@@ -1260,7 +1249,7 @@ impl EditLog {
                     continue;
                 }
                 let pts = BakeBrick::points(origin, cell);
-                let size = cell * BAKE_CELLS_A_HEIGHT;
+                let size = min_f32(max_f32(cell * BAKE_CELLS_A_HEIGHT, crate::SMALLEST), crate::LARGEST);
                 let mut ans = Vec::new();
                 base(&pts, size, &mut ans)?;
                 let base_d: Vec<f32> = ans.iter().map(|a| a.distance).collect();
@@ -1337,7 +1326,7 @@ impl EditLog {
         for i in range_start..range_end.min(self.edits.len()) {
             let edit = &self.edits[i];
             let (elo, ehi) = edit.bounds();
-            Self::apply_one(edit, self.masks.get(&i).map(|m| &**m), elo, ehi, points, out, &mut 0.0);
+            Self::apply_one(edit, self.masks.get(&i).map(|m| &**m), elo, ehi, points, out);
         }
     }
 }
@@ -1565,10 +1554,8 @@ impl WorldSave {
         }
         write_module_records(&self.modules, &mut s);
         self.rules.write_records(&mut s);
-        if !self.water.is_empty()
-            && let Ok(wl) = WaterLog::from_bodies(self.water.clone())
-        {
-            wl.write_records(&mut s);
+        if !self.water.is_empty() {
+            WaterLog::write_body_records(&self.water, &mut s);
         }
         for (idx, e) in self.edits.iter().enumerate() {
             let author = self.edit_authors.get(idx).and_then(|a| a.as_deref());
@@ -1726,7 +1713,11 @@ impl WorldSave {
             } else if line.starts_with("plot ") {
                 rules.set_plot(RuleBook::parse_plot_line(line, line_no + 1)?);
             } else if line.starts_with("water ") {
-                water.push(WaterLog::parse_water_line(line, line_no + 1)?);
+                let w = WaterLog::parse_water_line(line, line_no + 1)?;
+                if water.iter().any(|b| b.id == w.id) {
+                    bail!("line {}: water body {} recorded twice", line_no + 1, w.id);
+                }
+                water.push(w);
             } else if line.starts_with("water-basin ") {
                 let (id, basin) = WaterLog::parse_basin_line(line, line_no + 1)?;
                 let body = water
@@ -1745,6 +1736,9 @@ impl WorldSave {
             } else if line.starts_with("element ") {
                 let el = parse_element_line(line, line_no + 1)?;
                 el.validate()?;
+                if elements.iter().any(|e| e.id == el.id) {
+                    bail!("line {}: element {} recorded twice", line_no + 1, el.id);
+                }
                 elements.push(el);
             } else if let Some(rest) = line.strip_prefix("el-sdf ") {
                 let mut parts = rest.splitn(2, char::is_whitespace);
@@ -1753,6 +1747,9 @@ impl WorldSave {
                 let sdf_tail = parts.next().ok_or_else(|| wasmtime::format_err!("line {}: missing el-sdf payload", line_no + 1))?.trim();
                 let (edit, _) = parse_sdf_line(&format!("sdf {sdf_tail}"), line_no + 1)?;
                 edit.validate()?;
+                if edit.only.is_some() {
+                    bail!("line {}: el-sdf cannot restrict materials with `only`", line_no + 1);
+                }
                 let target = elements
                     .iter_mut()
                     .find(|e| e.id == id)
@@ -2203,39 +2200,5 @@ fn material_from_name(name: &str) -> Option<Material> {
     Material::ALL.into_iter().find(|m| m.name() == name)
 }
 
-// Deterministic float helpers (matching `plateau_sdk`, avoiding signed-zero ambiguity).
-
-#[inline]
-fn min_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-#[inline]
-fn max_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
-#[inline]
-fn abs_f32(a: f32) -> f32 {
-    if a < 0.0 { -a } else { a }
-}
-
-#[inline]
-fn smooth_union(a: f32, b: f32, k: f32) -> f32 {
-    let h = max_f32(k - abs_f32(a - b), 0.0) / k;
-    min_f32(a, b) - h * h * k * 0.25
-}
-
-#[inline]
-fn smooth_cut(a: f32, b: f32, k: f32) -> f32 {
-    -smooth_union(-a, b, k)
-}
-
-#[inline]
-fn point_to_aabb_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
-    let dx = max_f32(max_f32(lo[0] - p[0], 0.0), p[0] - hi[0]);
-    let dy = max_f32(max_f32(lo[1] - p[1], 0.0), p[1] - hi[1]);
-    let dz = max_f32(max_f32(lo[2] - p[2], 0.0), p[2] - hi[2]);
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
+use crate::math::{abs_f32, max_f32, min_f32, point_to_aabb_distance, smooth_cut, smooth_union};
 

@@ -1,5 +1,5 @@
 //! Plateau, played (POC_PLAN.md, steps 2, 7, 8, and 9): one or more areas stitched side by side,
-//! walked at three sizes, the player seen from behind (`figure`) or through their own eyes, with
+//! walked at two sizes (tiny and person), the player seen from behind (`figure`) or through their own eyes, with
 //! live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`),
 //! and physical chopping (`K`) & carrying (`G`).
 //!
@@ -83,90 +83,159 @@ const SEEN: f32 = 800.0;
 const SEEN_FAR: f32 = 9000.0;
 pub const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
 
-fn main() {
-    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut args = std::env::args().skip(1);
-    let (mut module, mut seed, mut tour, mut behind, mut save_arg) = (here.join("areas/modules/garden.wasm"), 7u64, None, false, None);
-    let mut player_id = LOCAL_PLAYER.to_string();
-    let mut extra_elements: Vec<PathBuf> = Vec::new();
-    let mut extra_characters: Vec<PathBuf> = Vec::new();
-    let mut extra_tiles: Vec<([i32; 2], PathBuf)> = Vec::new();
-    let mut module_given = false;
-    let mut characters_tour = false;
-    let mut seats_tour = false;
-    let mut far_tour = false;
-    let mut land_tour = false;
-    let mut vehicles_tour = false;
-    let mut module_check = ModuleCheck::Strict;
-    let mut mode_arg: Option<WorldMode> = None;
-    let mut log_arg: Option<PathBuf> = None;
-    let mut replay_arg: Option<PathBuf> = None;
-    let mut replay_until: Option<u64> = None;
-    let mut landscape_arg: Option<PathBuf> = None;
-    let mut wild_arg: Option<PathBuf> = None;
+#[derive(Debug, PartialEq)]
+struct CliArgs {
+    module: PathBuf,
+    module_given: bool,
+    seed: u64,
+    tour: Option<PathBuf>,
+    behind: bool,
+    save_arg: Option<PathBuf>,
+    player_id: String,
+    extra_elements: Vec<PathBuf>,
+    extra_characters: Vec<PathBuf>,
+    extra_tiles: Vec<([i32; 2], PathBuf)>,
+    characters_tour: bool,
+    seats_tour: bool,
+    far_tour: bool,
+    land_tour: bool,
+    vehicles_tour: bool,
+    module_check: ModuleCheck,
+    mode_arg: Option<WorldMode>,
+    log_arg: Option<PathBuf>,
+    replay_arg: Option<PathBuf>,
+    replay_until: Option<u64>,
+    trace_arg: Option<PathBuf>,
+    landscape_arg: Option<PathBuf>,
+    wild_arg: Option<PathBuf>,
+}
+
+fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) -> Result<CliArgs, String> {
+    let mut args = args.into_iter().collect::<Vec<_>>().into_iter();
+    let mut cli = CliArgs {
+        module: default_module,
+        module_given: false,
+        seed: 7,
+        tour: None,
+        behind: false,
+        save_arg: None,
+        player_id: LOCAL_PLAYER.to_string(),
+        extra_elements: Vec::new(),
+        extra_characters: Vec::new(),
+        extra_tiles: Vec::new(),
+        characters_tour: false,
+        seats_tour: false,
+        far_tour: false,
+        land_tour: false,
+        vehicles_tour: false,
+        module_check: ModuleCheck::Strict,
+        mode_arg: None,
+        log_arg: None,
+        replay_arg: None,
+        replay_until: None,
+        trace_arg: None,
+        landscape_arg: None,
+        wild_arg: None,
+    };
     while let Some(arg) = args.next() {
+        let need = |args: &mut std::vec::IntoIter<String>, msg: &str| args.next().ok_or_else(|| msg.to_string());
         match arg.as_str() {
-            "--seed" => seed = args.next().and_then(|s| s.parse().ok()).expect("--seed takes a number"),
-            "--player" => player_id = args.next().expect("--player takes a player id"),
+            "--seed" => cli.seed = need(&mut args, "--seed takes a number")?.parse().map_err(|_| "--seed takes a number".to_string())?,
+            "--player" => cli.player_id = need(&mut args, "--player takes a player id")?,
             "--mode" => {
-                let name = args.next().expect("--mode takes `world` or `workshop`");
-                mode_arg = Some(WorldMode::from_name(&name).unwrap_or_else(|| panic!("unknown --mode `{name}` (use `world` or `workshop`)")));
+                let name = need(&mut args, "--mode takes `world` or `workshop`")?;
+                cli.mode_arg = Some(WorldMode::from_name(&name).ok_or_else(|| format!("unknown --mode `{name}` (use `world` or `workshop`)"))?);
             }
-            "--workshop" => mode_arg = Some(WorldMode::Workshop),
-            "--tour" => tour = Some(PathBuf::from(args.next().expect("--tour takes a folder"))),
+            "--workshop" => cli.mode_arg = Some(WorldMode::Workshop),
+            "--tour" => cli.tour = Some(PathBuf::from(need(&mut args, "--tour takes a folder")?)),
             "--vehicles-tour" => {
-                tour = Some(PathBuf::from(args.next().expect("--vehicles-tour takes a folder")));
-                vehicles_tour = true;
+                cli.tour = Some(PathBuf::from(need(&mut args, "--vehicles-tour takes a folder")?));
+                cli.vehicles_tour = true;
             }
             "--seats-tour" => {
-                tour = Some(PathBuf::from(args.next().expect("--seats-tour takes a folder")));
-                seats_tour = true;
-                behind = true;
+                cli.tour = Some(PathBuf::from(need(&mut args, "--seats-tour takes a folder")?));
+                cli.seats_tour = true;
+                cli.behind = true;
             }
             "--land-tour" => {
-                tour = Some(PathBuf::from(args.next().expect("--land-tour takes a folder")));
-                land_tour = true;
+                cli.tour = Some(PathBuf::from(need(&mut args, "--land-tour takes a folder")?));
+                cli.land_tour = true;
             }
             "--far-tour" => {
-                tour = Some(PathBuf::from(args.next().expect("--far-tour takes a folder")));
-                far_tour = true;
-                behind = true;
+                cli.tour = Some(PathBuf::from(need(&mut args, "--far-tour takes a folder")?));
+                cli.far_tour = true;
+                cli.behind = true;
             }
             "--characters-tour" => {
-                tour = Some(PathBuf::from(args.next().expect("--characters-tour takes a folder")));
-                characters_tour = true;
-                behind = true;
+                cli.tour = Some(PathBuf::from(need(&mut args, "--characters-tour takes a folder")?));
+                cli.characters_tour = true;
+                cli.behind = true;
             }
-            "--behind" => behind = true,
-            "--save" => save_arg = Some(PathBuf::from(args.next().expect("--save takes a file path"))),
-            "--accept-changed-modules" => module_check = ModuleCheck::AcceptChanged,
-            "--log" => log_arg = Some(PathBuf::from(args.next().expect("--log takes a file path"))),
-            "--replay" => replay_arg = Some(PathBuf::from(args.next().expect("--replay takes a log file"))),
-            "--replay-until" => replay_until = Some(args.next().and_then(|s| s.parse().ok()).expect("--replay-until takes an action number")),
-            "--trace" => {
-                let _ = trace::TRACE_TO.set(PathBuf::from(args.next().expect("--trace takes a file path")));
-            }
-            "--landscape" => landscape_arg = Some(PathBuf::from(args.next().expect("--landscape takes a .landscape file (plateau landscape)"))),
-            "--wild" => wild_arg = Some(PathBuf::from(args.next().expect("--wild takes the .wasm the wilderness is made of"))),
-            "--element" => extra_elements.push(PathBuf::from(args.next().expect("--element takes a .wasm path"))),
-            "--character" => extra_characters.push(PathBuf::from(args.next().expect("--character takes a .wasm path"))),
-            "--north" => extra_tiles.push((Side::North.step(), PathBuf::from(args.next().expect("--north takes a .wasm path")))),
-            "--east" => extra_tiles.push((Side::East.step(), PathBuf::from(args.next().expect("--east takes a .wasm path")))),
-            "--south" => extra_tiles.push((Side::South.step(), PathBuf::from(args.next().expect("--south takes a .wasm path")))),
-            "--west" => extra_tiles.push((Side::West.step(), PathBuf::from(args.next().expect("--west takes a .wasm path")))),
+            "--behind" => cli.behind = true,
+            "--save" => cli.save_arg = Some(PathBuf::from(need(&mut args, "--save takes a file path")?)),
+            "--accept-changed-modules" => cli.module_check = ModuleCheck::AcceptChanged,
+            "--log" => cli.log_arg = Some(PathBuf::from(need(&mut args, "--log takes a file path")?)),
+            "--replay" => cli.replay_arg = Some(PathBuf::from(need(&mut args, "--replay takes a log file")?)),
+            "--replay-until" => cli.replay_until = Some(need(&mut args, "--replay-until takes an action number")?.parse().map_err(|_| "--replay-until takes an action number".to_string())?),
+            "--trace" => cli.trace_arg = Some(PathBuf::from(need(&mut args, "--trace takes a file path")?)),
+            "--landscape" => cli.landscape_arg = Some(PathBuf::from(need(&mut args, "--landscape takes a .landscape file (plateau landscape)")?)),
+            "--wild" => cli.wild_arg = Some(PathBuf::from(need(&mut args, "--wild takes the .wasm the wilderness is made of")?)),
+            "--element" => cli.extra_elements.push(PathBuf::from(need(&mut args, "--element takes a .wasm path")?)),
+            "--character" => cli.extra_characters.push(PathBuf::from(need(&mut args, "--character takes a .wasm path")?)),
+            "--north" => cli.extra_tiles.push((Side::North.step(), PathBuf::from(need(&mut args, "--north takes a .wasm path")?))),
+            "--east" => cli.extra_tiles.push((Side::East.step(), PathBuf::from(need(&mut args, "--east takes a .wasm path")?))),
+            "--south" => cli.extra_tiles.push((Side::South.step(), PathBuf::from(need(&mut args, "--south takes a .wasm path")?))),
+            "--west" => cli.extra_tiles.push((Side::West.step(), PathBuf::from(need(&mut args, "--west takes a .wasm path")?))),
             "--tile" => {
-                let spec = args.next().expect("--tile takes GX,GZ:PATH");
-                let (coord, path) = spec.split_once(':').expect("--tile expects GX,GZ:PATH");
-                let (gx_s, gz_s) = coord.split_once(',').expect("--tile expects GX,GZ:PATH");
-                let gx: i32 = gx_s.parse().expect("bad tile gx");
-                let gz: i32 = gz_s.parse().expect("bad tile gz");
-                extra_tiles.push(([gx, gz], PathBuf::from(path)));
+                let spec = need(&mut args, "--tile takes GX,GZ:PATH")?;
+                let (coord, path) = spec.split_once(':').ok_or_else(|| "--tile expects GX,GZ:PATH".to_string())?;
+                let (gx_s, gz_s) = coord.split_once(',').ok_or_else(|| "--tile expects GX,GZ:PATH".to_string())?;
+                let gx: i32 = gx_s.parse().map_err(|_| "bad tile gx".to_string())?;
+                let gz: i32 = gz_s.parse().map_err(|_| "bad tile gz".to_string())?;
+                cli.extra_tiles.push(([gx, gz], PathBuf::from(path)));
             }
+            other if other.starts_with('-') => return Err(format!("unknown option `{other}`")),
             _ => {
-                module = PathBuf::from(arg);
-                module_given = true;
+                cli.module = PathBuf::from(arg);
+                cli.module_given = true;
             }
         }
+    }
+    Ok(cli)
+}
+
+fn main() {
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let CliArgs {
+        mut module,
+        module_given,
+        mut seed,
+        tour,
+        behind,
+        save_arg,
+        player_id,
+        extra_elements,
+        extra_characters,
+        extra_tiles,
+        characters_tour,
+        seats_tour,
+        far_tour,
+        land_tour,
+        vehicles_tour,
+        module_check,
+        mode_arg,
+        log_arg,
+        replay_arg,
+        replay_until,
+        trace_arg,
+        landscape_arg,
+        wild_arg,
+    } = parse_cli(std::env::args().skip(1), here.join("areas/modules/garden.wasm")).unwrap_or_else(|e| {
+        eprintln!("plateau-play: {e}");
+        std::process::exit(2);
+    });
+    if let Some(path) = trace_arg {
+        let _ = trace::TRACE_TO.set(path);
     }
     let loaded = match &save_arg {
         Some(path) if path.exists() => Some((path.clone(), WorldSave::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))),
@@ -246,7 +315,14 @@ fn main() {
         let mut combined = world.combined();
         described.places.iter().filter(|p| flags::flagged(p.size)).map(|p| (p.size, flags::foot(&mut combined, p.at.map(|c| c as f64)))).collect()
     };
-    let mut body = Body::standing(&mut world.combined(), [START[0], 40.0, START[1]], SIZES[1].1).expect("the area asked");
+    let spawn_y = toured_land
+        .as_ref()
+        .map(|l| l.height(START[0] as f32, START[1] as f32).max(l.sea) as f64 + 10.0)
+        .or_else(|| world.atlas.land().map(|l| l.landscape.height(START[0] as f32, START[1] as f32).max(l.landscape.sea) as f64 + 10.0))
+        .or_else(|| described.places.iter().map(|p| p.at[1] as f64 + 10.0).reduce(f64::max))
+        .unwrap_or(40.0)
+        .max(40.0);
+    let mut body = Body::standing(&mut world.combined(), [START[0], spawn_y, START[1]], SIZES[1].1).expect("the area asked");
     let char_palette = CharacterPalette::discover(&here, &extra_characters);
     let char_modules = char_palette.modules.clone();
     if let Some(first_char) = extra_characters.first() {
@@ -1043,7 +1119,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                             module: elem.module.clone(),
                             transform: saved_site.frame,
                             summary,
-                            opening: Some(Opening { target: saved_site.target, normal: saved_site.normal, size: saved_site.size }),
+                            opening: saved_site.cavity.is_some().then_some(Opening { target: saved_site.target, normal: saved_site.normal, size: saved_site.size }),
                             params: saved_site.params(),
                         });
                         player.say(format!("snapped {} to the site it was made for — LMB to place", elem.name));
@@ -1079,16 +1155,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         }
 
         if grabbed && (buttons.just_pressed(MouseButton::Right) || keys.just_pressed(KeyCode::KeyX)) {
-            let piv32 = pivot.map(|c| c as f32);
-            let scene_hit = ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach);
-            let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach);
-            let target_id = match (scene_hit, sdf_hit) {
-                (Some((a, ta)), Some((b, tb))) => Some(if ta <= tb { a } else { b }),
-                (Some((a, _)), None) => Some(a),
-                (None, Some((b, _))) => Some(b),
-                (None, None) => None,
-            };
-            match target_id {
+            match raycast_placed_id(ctx, pivot, dir, reach, false) {
                 Some(id) => {
                     ctx.apply(player, live::Action::Remove { id });
                 }
@@ -1099,16 +1166,30 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 
 }
 
+/// Nearest placed element hit along `(pivot, dir)` within `reach`, checking both scene and SDF layers.
+fn raycast_placed_id(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: f32, exact_surface: bool) -> Option<u32> {
+    raycast_placed_hit(ctx, pivot, dir, reach, exact_surface).map(|(id, _)| id)
+}
+
+fn raycast_placed_hit(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: f32, exact_surface: bool) -> Option<(u32, f32)> {
+    let piv32 = pivot.map(|c| c as f32);
+    let scene_hit = if exact_surface {
+        ctx.world.0.scene.raycast_placed_surface(piv32, dir, reach).map(|(o, t, _)| (o, t)).or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach))
+    } else {
+        ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach)
+    };
+    let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach);
+    match (scene_hit, sdf_hit) {
+        (Some((x, tx)), Some((y, ty))) => Some(if tx <= ty { (x, tx) } else { (y, ty) }),
+        (Some(h), None) | (None, Some(h)) => Some(h),
+        (None, None) => None,
+    }
+}
+
 /// The placed element aimed at within `reach`, and where on it.
 fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, [f32; 3])> {
     let piv32 = a.pivot.map(|c| c as f32);
-    let scene_hit = ctx.world.0.scene.raycast_placed_surface(piv32, a.dir, reach).map(|(o, t, _)| (o, t)).or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, a.dir, reach));
-    let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, a.dir, reach);
-    let (id, t) = match (scene_hit, sdf_hit) {
-        (Some((x, tx)), Some((y, ty))) => if tx <= ty { (x, tx) } else { (y, ty) },
-        (Some(h), None) | (None, Some(h)) => h,
-        (None, None) => return None,
-    };
+    let (id, t) = raycast_placed_hit(ctx, a.pivot, a.dir, reach, true)?;
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
 }
 
@@ -1211,8 +1292,8 @@ fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 /// `X` (not carrying): a character with a shove ability shoves the loose object aimed at, the way
 /// it faces.
 fn shove_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
-    let Asking { keys, ctrl, pivot, dir, .. } = *a;
-    if ctrl || !keys.just_pressed(KeyCode::KeyX) || ctx.carry.is_carrying() {
+    let Asking { keys, ctrl, tool_active, pivot, dir, .. } = *a;
+    if ctrl || tool_active || !keys.just_pressed(KeyCode::KeyX) || ctx.carry.is_carrying() {
         return;
     }
     if player.body.shove_impulse() <= 0.0 {
@@ -1220,16 +1301,7 @@ fn shove_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         return;
     }
     let reach = a.reach * 10.0;
-    let piv32 = pivot.map(|c| c as f32);
-    let scene_hit = ctx.world.0.scene.raycast_placed_surface(piv32, dir, reach).map(|(o, t, _)| (o, t)).or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach));
-    let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach);
-    let target = match (scene_hit, sdf_hit) {
-        (Some((a, ta)), Some((b, tb))) => Some(if ta <= tb { a } else { b }),
-        (Some((a, _)), None) => Some(a),
-        (None, Some((b, _))) => Some(b),
-        (None, None) => None,
-    };
-    match target {
+    match raycast_placed_id(ctx, pivot, dir, reach, true) {
         Some(id) => {
             let way = [dir[0], dir[2]];
             ctx.apply(player, live::Action::Shove { id, way });
@@ -1283,17 +1355,7 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         ctx.place.aim = None;
         ctx.place.fitted = None;
         let reach = a.reach * 10.0;
-        let piv32 = pivot.map(|c| c as f32);
-        let scene_hit = ctx.world.0.scene.raycast_placed_surface(piv32, dir, reach).map(|(o, t, _)| (o, t))
-            .or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach));
-        let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach);
-        let target_id = match (scene_hit, sdf_hit) {
-            (Some((a, ta)), Some((b, tb))) => Some(if ta <= tb { a } else { b }),
-            (Some((a, _)), None) => Some(a),
-            (None, Some((b, _))) => Some(b),
-            (None, None) => None,
-        };
-        match target_id {
+        match raycast_placed_id(ctx, pivot, dir, reach, true) {
             Some(id) => {
                 if ctx.apply(player, live::Action::Grab { id }).is_done() {
                     // How it is shown in hand, and aimed: the world holds it.
@@ -1349,11 +1411,21 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         player.say(msg);
     }
     if keys.just_pressed(KeyCode::F9) || (ctrl && keys.just_pressed(KeyCode::KeyL)) {
-        ctx.carry.held = None;
         let path = ctx.sculpt.save_path.clone();
         let msg = match ctx.world.0.reload(&path) {
             Ok((edits_n, elems_n)) => {
+                ctx.carry.held = None;
+                ctx.carry.tying = None;
+                ctx.live.working = None;
+                ctx.live.worked_axes.clear();
+                ctx.place.fitted = None;
                 ctx.sculpt.tool = ctx.world.0.default_tool();
+                player.body.seat = None;
+                if let Some(active) = ctx.world.0.active_character(&ctx.sculpt.player_id).cloned() {
+                    player.body.apply_character(&active.spec);
+                } else {
+                    player.body.reset_to_size(player.body.size);
+                }
                 format!("reloaded {edits_n} edits & {elems_n} elements from {}", path.display())
             }
             Err(e) => format!("reload failed: {e:#}"),
@@ -1450,7 +1522,7 @@ fn look_and_ask(
             ctx.live.worked_axes.clear();
         }
     }
-    ctx.world.0.animate(dt, &mut player.body);
+    ctx.world.0.animate_for(&ctx.sculpt.player_id, dt, &mut player.body);
 
     let carry_speed = ctx.world.0.carry_speed_factor(&ctx.sculpt.player_id, player.body.size);
     if let Some(item) = &mut ctx.carry.held {
@@ -2013,12 +2085,12 @@ fn size_name(size: f32) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// What runs after the HUD is Bevy's own: animation, transforms, rendering.
 fn after_hud() {
     hang::at("Bevy, after the HUD (transforms, rendering)");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hud(
     mut text: Query<&mut Text, With<Hud>>,
     cursor: Query<&CursorOptions, With<PrimaryWindow>>,
@@ -2130,13 +2202,7 @@ fn hud(
         );
     } else if sculpt.active {
         let r = sculpt.radius(b.size);
-        let r_str = if r < 0.1 {
-            format!("{:.1} mm", r * 1000.0)
-        } else if r < 1.0 {
-            format!("{:.1} cm", r * 1000.0)
-        } else {
-            format!("{r:.2} m")
-        };
+        let r_str = plateau_engine::laws::length(r);
         let hint = if !grabbed {
             "  [click window to lock mouse]"
         } else if sculpt.aim.is_none() {
@@ -2223,12 +2289,11 @@ fn screenshot(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, mut playe
 }
 
 struct Stop {
-    name: &'static str,
+    name: std::borrow::Cow<'static, str>,
     size: f32,
     at: [f64; 2],
     yaw: f32,
     pitch: f32,
-    sit: bool,
     then: Option<f32>,
     walk: Option<(f32, bool)>,
     /// The character to be there (`Some("")`: yourself), and whether to walk sideways past the
@@ -2284,20 +2349,20 @@ impl Tour {
         use std::f32::consts::FRAC_PI_2;
         let [tiny, person] = sizes();
         let stops = vec![
-            Stop { name: "person-at-the-start", size: person, at: START, yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "person-at-the-crack", size: person, at: [52.4, 30.0], yaw: -FRAC_PI_2, pitch: -0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "person-under-the-bench", size: person, at: [40.0, 21.5], yaw: 0.0, pitch: 0.55, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "person-shrunk-at-the-crack", size: person, at: [53.4, 30.0], yaw: -FRAC_PI_2, pitch: -1.38, sit: false, then: Some(tiny), walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "tiny-at-the-crack", size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "tiny-in-the-cave", size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "tiny-on-the-pond", size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-at-the-start".into(), size: person, at: START, yaw: 0.0, pitch: -0.05, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-at-the-crack".into(), size: person, at: [52.4, 30.0], yaw: -FRAC_PI_2, pitch: -0.55, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-under-the-bench".into(), size: person, at: [40.0, 21.5], yaw: 0.0, pitch: 0.55, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-shrunk-at-the-crack".into(), size: person, at: [53.4, 30.0], yaw: -FRAC_PI_2, pitch: -1.38, then: Some(tiny), walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-at-the-crack".into(), size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-in-the-cave".into(), size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-on-the-pond".into(), size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
             // The meadow of `pond-sketched` (the lawn outside the garden's wall): the tiny among
             // the blades it scatters, standing and walking (`WORLD_PLAN.md`, phase Q).
-            Stop { name: "tiny-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "tiny-walking-in-the-meadow", size: tiny, at: [56.0, 56.0], yaw: 1.57, pitch: -0.1, sit: false, then: None, walk: Some((4.0, false)), character: None, sideways: false, seat: None, from: None },
-            Stop { name: "person-in-the-meadow", size: person, at: [56.0, 56.0], yaw: 1.2, pitch: -0.2, sit: false, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
-            Stop { name: "person-running-in-at-the-gate", size: person, at: START, yaw: 0.0, pitch: -0.1, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
-            Stop { name: "tiny-running-along-the-wall", size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, sit: false, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-in-the-meadow".into(), size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-walking-in-the-meadow".into(), size: tiny, at: [56.0, 56.0], yaw: 1.57, pitch: -0.1, then: None, walk: Some((4.0, false)), character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-in-the-meadow".into(), size: person, at: [56.0, 56.0], yaw: 1.2, pitch: -0.2, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-running-in-at-the-gate".into(), size: person, at: START, yaw: 0.0, pitch: -0.1, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-running-along-the-wall".into(), size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
         ];
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
     }
@@ -2307,12 +2372,11 @@ impl Tour {
     fn seats(folder: PathBuf) -> Tour {
         let person = sizes()[1];
         let stop = |name: &'static str, at: [f64; 2], yaw: f32, walk: Option<(f32, bool)>, seat: SeatStop| Stop {
-            name,
+            name: name.into(),
             size: person,
             at,
             yaw,
             pitch: -0.3,
-            sit: false,
             then: None,
             walk,
             character: None,
@@ -2335,12 +2399,11 @@ impl Tour {
     fn far(folder: PathBuf) -> Tour {
         let [tiny, person] = sizes();
         let stop = |name: &'static str, size: f32, at: [f64; 2], yaw: f32, pitch: f32| Stop {
-            name,
+            name: name.into(),
             size,
             at,
             yaw,
             pitch,
-            sit: false,
             then: None,
             walk: None,
             character: None,
@@ -2379,13 +2442,12 @@ impl Tour {
     /// lake. On the bridge nearest the garden, and below it on its river's bank.
     fn land(folder: PathBuf, land: &plateau_engine::landscape::Landscape, first_break: Option<([i32; 2], [f32; 3])>, made: &[[i32; 2]]) -> Tour {
         let [tiny, person] = sizes();
-        let stop = |name: &'static str, size: f32, at: [f32; 2], yaw: f32, pitch: f32| Stop {
+        let stop_owned = |name: std::borrow::Cow<'static, str>, size: f32, at: [f32; 2], yaw: f32, pitch: f32| Stop {
             name,
             size,
             at: [at[0] as f64, at[1] as f64],
             yaw,
             pitch,
-            sit: false,
             then: None,
             walk: None,
             character: None,
@@ -2393,6 +2455,7 @@ impl Tour {
             seat: None,
             from: Some(land.height(at[0], at[1]).max(land.sea) as f64 + 4.0),
         };
+        let stop = |name: &'static str, size: f32, at: [f32; 2], yaw: f32, pitch: f32| stop_owned(name.into(), size, at, yaw, pitch);
         // Facing along `(dx, dz)` (a body's forward is `(-sin yaw, -cos yaw)`).
         let facing = |dx: f32, dz: f32| (-dx).atan2(-dz);
         let near_river = |x: f32, z: f32, by: f32| land.courses.iter().any(|c| c.points.iter().any(|q| (q[0] - x).hypot(q[1] - z) < by + c.width));
@@ -2493,8 +2556,8 @@ impl Tour {
                 let (ax, az) = ((b[0] - a[0]) / l, (b[1] - a[1]) / l);
                 let out = c.width / 2.0 + 3.0;
                 let at = [p[0] - ax * 12.0 + az * out, p[1] - az * 12.0 - ax * out];
-                let name: &'static str = Box::leak(format!("person-where-a-river-crosses-from-{},{}-to-{},{}", ta[0], ta[1], tb[0], tb[1]).into_boxed_str());
-                stops.push(stop(name, person, at, facing(ax - az * 0.25, az + ax * 0.25), -0.18));
+                let name = format!("person-where-a-river-crosses-from-{},{}-to-{},{}", ta[0], ta[1], tb[0], tb[1]);
+                stops.push(stop_owned(name.into(), person, at, facing(ax - az * 0.25, az + ax * 0.25), -0.18));
             }
         }
         // The lake nearest the garden at least 150 m off: on its shore nearest its deepest point,
@@ -2550,16 +2613,15 @@ impl Tour {
             modules.iter().map(|m| (std::path::Path::new(m).with_extension("").iter().rev().find(|c| *c != "character").map_or(m.clone(), |c| c.to_string_lossy().into_owned()), m.clone())),
         );
         for (name, module) in who {
-            let name: &'static str = Box::leak(name.into_boxed_str());
             for (what, walk) in [("standing", None), ("walking", Some((2.5, false))), ("running", Some((2.0, true)))] {
-                let label: &'static str = Box::leak(format!("{name}-{what}").into_boxed_str());
-                stops.push(Stop { name: label, size: sizes()[1], at: [30.0, 44.0], yaw: 0.0, pitch: -0.25, sit: false, then: None, walk, character: Some(module.clone()), sideways: true, seat: None, from: None });
+                stops.push(Stop { name: format!("{name}-{what}").into(), size: sizes()[1], at: [30.0, 44.0], yaw: 0.0, pitch: -0.25, then: None, walk, character: Some(module.clone()), sideways: true, seat: None, from: None });
             }
         }
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn go_on_tour(
     mut commands: Commands,
     mut tour: ResMut<Tour>,
@@ -2581,14 +2643,13 @@ fn go_on_tour(
                 exit.write(AppExit::Success);
                 return;
             };
-            let mut combined = world.0.combined();
-            let from = stop.from.unwrap_or(0.1) + stop.size as f64 * 0.5;
-            let mut body = Body::standing(&mut combined, [stop.at[0], from, stop.at[1]], stop.size).expect("the area asked");
-            body.yaw = stop.yaw;
-            if stop.sit && !body.sit(&mut combined).expect("the area asked") {
-                tour.written += &format!("{}: found nothing to sit on\n", stop.name);
-            }
-            drop(combined);
+            let mut body = {
+                let mut combined = world.0.combined();
+                let from = stop.from.unwrap_or(0.1) + stop.size as f64 * 0.5;
+                let mut body = Body::standing(&mut combined, [stop.at[0], from, stop.at[1]], stop.size).expect("the area asked");
+                body.yaw = stop.yaw;
+                body
+            };
             if let Some(module) = &stop.character {
                 let action = if module.is_empty() { live::Action::Unbecome } else { live::Action::Become { module: module.clone(), params: Vec::new(), seed: None } };
                 let outcome = world.0.apply(live::Actor { id: me, body: &mut body }, action);
@@ -2730,5 +2791,40 @@ fn go_on_tour(
                 *left -= 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<CliArgs, String> {
+        parse_cli(args.iter().map(|s| s.to_string()), PathBuf::from("areas/modules/garden.wasm"))
+    }
+
+    #[test]
+    fn parse_cli_accepts_flags_and_rejects_unknown_flags() {
+        let cli = parse(&["--seed", "42", "--tile", "1,-2:foo.wasm", "--mode", "world", "--behind", "custom.wasm"]).unwrap();
+        assert_eq!(cli.seed, 42);
+        assert!(cli.module_given);
+        assert_eq!(cli.module, PathBuf::from("custom.wasm"));
+        assert!(cli.behind);
+        assert_eq!(cli.mode_arg, Some(WorldMode::World));
+        assert_eq!(cli.extra_tiles, vec![([1, -2], PathBuf::from("foo.wasm"))]);
+
+        // Unknown flags must fail instead of being treated as a module path!
+        let err = parse(&["--definitely-not-a-flag"]).unwrap_err();
+        assert!(err.contains("unknown option"), "{err}");
+
+        // Invalid --tile syntax must fail cleanly.
+        assert!(parse(&["--tile", "bad"]).is_err());
+    }
+
+    #[test]
+    fn hud_length_formats_centimetres_without_ten_x_bug() {
+        // Regression test: 0.5 m brush radius must format as "50.0 cm", not "500.0 cm".
+        assert_eq!(length(0.5), "50.0 cm");
+        assert_eq!(length(0.017), "1.7 cm");
+        assert_eq!(length(1.7), "1.70 m");
     }
 }

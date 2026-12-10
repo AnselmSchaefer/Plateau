@@ -363,9 +363,8 @@ fn real_made_pair_pond_and_forest_walk_seamlessly_at_every_size() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let pond_path = root.join("made/pond-sketched/area.wasm");
     let forest_path = root.join("made/forest-beside-pond/area.wasm");
-    if !pond_path.exists() || !forest_path.exists() {
-        return;
-    }
+    assert!(pond_path.exists(), "missing required fixture {}", pond_path.display());
+    assert!(forest_path.exists(), "missing required fixture {}", forest_path.display());
     let pond_bytes = std::fs::read(&pond_path).unwrap();
     let forest_bytes = std::fs::read(&forest_path).unwrap();
 

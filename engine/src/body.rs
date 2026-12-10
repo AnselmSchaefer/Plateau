@@ -224,7 +224,7 @@ fn around() -> [[f64; 3]; 26] {
 }
 
 /// A surface a sphere touches: how far from its middle, and the way out of it (of length one).
-type Touch = (f64, [f64; 3]);
+type Touch = (f64, [f64; 3], Material);
 
 const DOWN: [f64; 3] = [0.0, -1.0, 0.0];
 const UP: [f64; 3] = [0.0, 1.0, 0.0];
@@ -448,13 +448,15 @@ impl Body {
         for a in 0..3 {
             self.feet[a] += (self.velocity[a] * dt) as f64;
         }
-        let hit_wall = self.resolve(area)?;
-        if climb_speed > 0.0 && hit_wall {
+        let wall_mat = self.resolve(area)?;
+        if climb_speed > 0.0
+            && let Some(mat) = wall_mat
+        {
             // Character with climbing grip pressed forward into a vertical surface climbs it.
             self.feet[1] += (climb_speed * dt) as f64;
             self.velocity[1] = 0.0;
-            self.resolve(area)?;
-            self.on = Some(Material::Stone);
+            let wall_after = self.resolve(area)?;
+            self.on = Some(wall_after.unwrap_or(mat));
             return Ok(());
         }
         let snap = if was_on && self.velocity[1] <= 0.0 { 0.1 * h } else { 0.0 };
@@ -469,12 +471,7 @@ impl Body {
         Ok(())
     }
 
-    /// The middles of the spheres along the body's axis above its step.
-    fn spheres(&self) -> [[f64; 3]; 4] {
-        self.spheres_at(self.feet)
-    }
-
-    /// The same, for the body standing at `feet` (capsule path).
+    /// The middles of the spheres along the body's axis above its step, standing at `feet` (capsule path).
     pub(crate) fn spheres_at(&self, feet: [f64; 3]) -> [[f64; 3]; 4] {
         let h = self.size;
         let r = self.radius().min((1.0 - STEP) * 0.5 * h);
@@ -545,9 +542,9 @@ impl Body {
         let mut found: Vec<Option<Touch>> = vec![None; spheres.len()];
         let mut weights = vec![([0.0f64; 3], 0.0f64); spheres.len()];
         for ((ray, &(k, start, reach)), hit) in rays.iter().zip(&whose).zip(&hits) {
-            let t = match *hit {
-                Hit::At(t, _) => start + t,
-                Hit::Inside(_) => start,
+            let (t, mat) = match *hit {
+                Hit::At(t, m) => (start + t, m),
+                Hit::Inside(m) => (start, m),
                 Hit::Miss => continue,
             };
             // The way out of it: away from the directions it was met in, the nearest most.
@@ -556,12 +553,12 @@ impl Body {
                 weights[k].0[a] -= ray.along[a] * w;
             }
             weights[k].1 = weights[k].1.max(w);
-            if found[k].is_none_or(|(near, _)| t < near) {
-                found[k] = Some((t, [0.0; 3]));
+            if found[k].is_none_or(|(near, _, _)| t < near) {
+                found[k] = Some((t, [0.0; 3], mat));
             }
         }
         for (k, f) in found.iter_mut().enumerate() {
-            if let Some((t, way)) = f {
+            if let Some((t, way, _)) = f {
                 let reach = spheres[k].1 * reach_scale;
                 let l = weights[k].0.iter().map(|c| c * c).sum::<f64>().sqrt();
                 *way = if l > 1e-6 * reach { weights[k].0.map(|c| c / l) } else { UP };
@@ -572,11 +569,11 @@ impl Body {
     }
 
     /// Pushes the spheres above the step out of what they touch, across the ground or down, never
-    /// up: the ground under the feet holds the body up. Returns whether any sphere pushed off a
-    /// lateral wall.
-    fn resolve(&mut self, area: &mut dyn Region) -> Result<bool> {
+    /// up: the ground under the feet holds the body up. Returns the material of any lateral wall
+    /// pushed off.
+    fn resolve(&mut self, area: &mut dyn Region) -> Result<Option<Material>> {
         let r_ref = self.radius() as f64;
-        let mut hit_wall = false;
+        let mut hit_wall: Option<Material> = None;
         for _ in 0..3 {
             let spheres = self.collision_spheres_at(self.feet);
             let touching = self.touching_spheres(area, &spheres, 1.0)?;
@@ -584,10 +581,15 @@ impl Body {
                 break;
             }
             let (mut most, mut least) = ([0f64; 3], [0f64; 3]);
+            let mut lateral_mat: Option<(f64, Material)> = None;
             for ((_, r), hit) in spheres.iter().zip(touching) {
-                let Some((t, way)) = hit else { continue };
+                let Some((t, way, mat)) = hit else { continue };
                 let mut push = way.map(|c| c * (*r - t));
                 push[1] = push[1].min(0.0);
+                let lat = push[0] * push[0] + push[2] * push[2];
+                if lat > 0.0 && lateral_mat.is_none_or(|(best, _)| lat > best) {
+                    lateral_mat = Some((lat, mat));
+                }
                 for a in 0..3 {
                     most[a] = most[a].max(push[a]);
                     least[a] = least[a].min(push[a]);
@@ -595,8 +597,10 @@ impl Body {
             }
             let dx = most[0] + least[0];
             let dz = most[2] + least[2];
-            if dx * dx + dz * dz > (1e-5 * r_ref) * (1e-5 * r_ref) {
-                hit_wall = true;
+            if dx * dx + dz * dz > (1e-5 * r_ref) * (1e-5 * r_ref)
+                && let Some((_, mat)) = lateral_mat
+            {
+                hit_wall = Some(mat);
             }
             for a in 0..3 {
                 self.feet[a] += most[a] + least[a];
@@ -732,8 +736,8 @@ impl Body {
     /// feet[2])` within `max_lift`, zeroing velocity so the player rises smoothly onto the new
     /// surface instead of being pushed sideways or catapulted.
     pub fn surface_from_solid(&mut self, area: &mut dyn Region, max_lift: f64) -> Result<bool> {
-        let r = self.radius() as f64;
-        if self.touching(area, &self.spheres(), r)?.iter().all(Option::is_none) {
+        let spheres = self.collision_spheres_at(self.feet);
+        if self.touching_spheres(area, &spheres, 1.0)?.iter().all(Option::is_none) {
             return Ok(false);
         }
         let h = self.size as f64;
@@ -743,7 +747,8 @@ impl Body {
         let mut y = orig_y + step;
         while y <= orig_y + limit {
             let candidate = [self.feet[0], y, self.feet[2]];
-            let clear = self.touching(area, &self.spheres_at(candidate), r)?.iter().all(Option::is_none);
+            let cand_spheres = self.collision_spheres_at(candidate);
+            let clear = self.touching_spheres(area, &cand_spheres, 1.0)?.iter().all(Option::is_none);
             if clear {
                 let probe_from = [candidate[0], y + STEP as f64 * h, candidate[2]];
                 if let Hit::At(t, m) = self.cast(area, &[Ray { from: probe_from, along: DOWN, length: (y - orig_y) + STEP as f64 * h }])?[0] {

@@ -6,17 +6,20 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc as grow};
 use std::ptr::NonNull;
 
-/// The canonical ABI's allocator, as wit-bindgen has it: Caprice asks for room for the input and
+/// The canonical ABI's allocator, as wit-bindgen has it: Plateau asks for room for the input and
 /// the events through it.
 ///
 /// # Safety
 /// As `std::alloc`'s: `old` was given by this for `old_len` bytes aligned to `align`.
 pub unsafe fn realloc(old: *mut u8, old_len: usize, align: usize, new_len: usize) -> *mut u8 {
     let ptr = unsafe {
-        if old_len == 0 {
-            if new_len == 0 {
-                return align as *mut u8;
+        if new_len == 0 {
+            if old_len > 0 {
+                dealloc(old, Layout::from_size_align_unchecked(old_len, align));
             }
+            return align as *mut u8;
+        }
+        if old_len == 0 {
             alloc(Layout::from_size_align_unchecked(new_len, align))
         } else {
             grow(old, Layout::from_size_align_unchecked(old_len, align), new_len)
@@ -70,5 +73,30 @@ impl Cleanup {
 impl Drop for Cleanup {
     fn drop(&mut self) {
         unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn realloc_handles_alloc_grow_shrink_and_free_to_zero() {
+        unsafe {
+            // 0 -> 0 returns dangling aligned pointer.
+            let p0 = realloc(std::ptr::null_mut(), 0, 8, 0);
+            assert_eq!(p0 as usize, 8);
+            // 0 -> 16 allocates writable memory.
+            let p1 = realloc(std::ptr::null_mut(), 0, 8, 16);
+            assert!(!p1.is_null());
+            std::ptr::write_bytes(p1, 0xAB, 16);
+            // 16 -> 32 grows and preserves prefix.
+            let p2 = realloc(p1, 16, 8, 32);
+            assert!(!p2.is_null());
+            assert_eq!(std::slice::from_raw_parts(p2, 16), &[0xAB; 16]);
+            // 32 -> 0 frees cleanly and returns aligned non-null sentinel (no UB).
+            let p3 = realloc(p2, 32, 8, 0);
+            assert_eq!(p3 as usize, 8);
+        }
     }
 }

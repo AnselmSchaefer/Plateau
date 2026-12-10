@@ -1,20 +1,20 @@
-/// Exact, deterministic, BVH-accelerated Signed Distance Field built from a procedural `Scene`'s
-/// solid triangle meshes (`MeshSdf`).
-///
-/// Enables **lazy Scene → SDF conversion ("promote on first sculpt")**:
-/// - Untouched `Scene` elements (trees, bridges, cottages) stay lightweight triangle meshes with
-///   zero SDF cost.
-/// - The moment a player carves or sculpts onto a solid `Scene` element, its `solid: true`
-///   instances are baked into an element-local `MeshSdf` while decorative `solid: false` instances
-///   (e.g. swaying oak canopy, bridge handrails, glowing lantern head) remain crisp in `Scene`.
-/// - **Exact union of overlapping closed sub-parts**: each `solid: true` instance is partitioned
-///   into connected closed components (e.g., oak trunk + 4 buttress roots + 5 boughs, or
-///   overlapping bridge planks) and evaluated as `min_k d_k(p)`. This eliminates internal buried
-///   zero-crossings where sub-parts overlap, preventing `smooth_cut` tearing and Surface Nets
-///   distortions when carving deep tunnels into multi-part procedural meshes!
-/// - **Exact `|grad d| <= 1`** at every scale (down to sub-millimetre tiny caves) via per-component
-///   BVH point-to-triangle distance + **exact generalized solid-angle winding number** (Van Oosterom
-///   & Strackee 1983, `sum(Omega) / 4pi > 0.5`), which has zero ray-edge cracks or sign flips.
+//! Exact, deterministic, BVH-accelerated Signed Distance Field built from a procedural `Scene`'s
+//! solid triangle meshes (`MeshSdf`).
+//!
+//! Enables **lazy Scene → SDF conversion ("promote on first sculpt")**:
+//! - Untouched `Scene` elements (trees, bridges, cottages) stay lightweight triangle meshes with
+//!   zero SDF cost.
+//! - The moment a player carves or sculpts onto a solid `Scene` element, its `solid: true`
+//!   instances are baked into an element-local `MeshSdf` while decorative `solid: false` instances
+//!   (e.g. swaying oak canopy, bridge handrails, glowing lantern head) remain crisp in `Scene`.
+//! - **Exact union of overlapping closed sub-parts**: each `solid: true` instance is partitioned
+//!   into connected closed components (e.g., oak trunk + 4 buttress roots + 5 boughs, or
+//!   overlapping bridge planks) and evaluated as `min_k d_k(p)`. This eliminates internal buried
+//!   zero-crossings where sub-parts overlap, preventing `smooth_cut` tearing and Surface Nets
+//!   distortions when carving deep tunnels into multi-part procedural meshes!
+//! - **Exact `|grad d| <= 1`** at every scale (down to sub-millimetre tiny caves) via per-component
+//!   BVH point-to-triangle distance + **exact generalized solid-angle winding number** (Van Oosterom
+//!   & Strackee 1983, `sum(Omega) / 4pi > 0.5`), which has zero ray-edge cracks or sign flips.
 
 use std::collections::HashMap;
 
@@ -78,7 +78,6 @@ pub struct MeshSdf {
     components: Vec<ComponentSdf>,
     lo: [f32; 3],
     hi: [f32; 3],
-    total_tris: usize,
 }
 
 impl ComponentSdf {
@@ -296,7 +295,6 @@ impl MeshSdf {
     /// in `scene` (in the scene's own local space). Returns `None` if no solid triangles exist.
     pub fn from_solid_scene(scene: &Scene) -> Option<MeshSdf> {
         let mut components = Vec::new();
-        let mut total_tris = 0usize;
         for inst in &scene.instances {
             if !inst.solid {
                 continue;
@@ -307,7 +305,6 @@ impl MeshSdf {
             if inst_tris.is_empty() {
                 continue;
             }
-            total_tris += inst_tris.len();
             for group in split_connected_components(inst_tris) {
                 if let Some(comp) = ComponentSdf::from_tris(group) {
                     components.push(comp);
@@ -325,7 +322,7 @@ impl MeshSdf {
                 hi[a] = max_f32(hi[a], c.hi[a]);
             }
         }
-        Some(MeshSdf { components, lo, hi, total_tris })
+        Some(MeshSdf { components, lo, hi })
     }
 
     pub fn lo(&self) -> [f32; 3] {
@@ -338,10 +335,6 @@ impl MeshSdf {
 
     pub fn bounds(&self) -> ElementBounds {
         ElementBounds { lo: self.lo, hi: self.hi, blend: 0.0 }
-    }
-
-    pub fn triangle_count(&self) -> usize {
-        self.total_tris
     }
 
     /// Evaluates the exact union signed distance `min_k d_k(p)` and surface material at local
@@ -662,83 +655,9 @@ fn ray_hits_aabb(ro: [f32; 3], inv: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> boo
     tmax >= -PAD
 }
 
-// Deterministic math helpers (matching `plateau-sdk`, no libm atan2/min/max).
-
-const PI: f32 = std::f32::consts::PI;
-
-#[inline]
-fn atan_unit(x: f32) -> f32 {
-    let x2 = x * x;
-    x * (0.999_999_34 + x2 * (-0.333_298_56 + x2 * (0.199_465_36 + x2 * (-0.139_085_34 + x2 * (0.096_420_04 + x2 * (-0.055_909_89 + x2 * (0.021_861_23 - x2 * 0.004_054_06)))))))
-}
-
-#[inline]
-fn atan2_f32(y: f32, x: f32) -> f32 {
-    if x == 0.0 && y == 0.0 {
-        return 0.0;
-    }
-    let ax = abs_f32(x);
-    let ay = abs_f32(y);
-    let a = if ax >= ay { atan_unit(ay / ax) } else { PI * 0.5 - atan_unit(ax / ay) };
-    let r = if x < 0.0 { PI - a } else { a };
-    if y < 0.0 { -r } else { r }
-}
-
-#[inline]
-fn min_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-#[inline]
-fn max_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
-#[inline]
-fn abs_f32(a: f32) -> f32 {
-    if a < 0.0 { -a } else { a }
-}
-
-#[inline]
-fn sub3(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
-    [u[0] - v[0], u[1] - v[1], u[2] - v[2]]
-}
-
-#[inline]
-fn dot3(u: [f32; 3], v: [f32; 3]) -> f32 {
-    u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
-}
-
-#[inline]
-fn cross3(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
-    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
-}
-
-#[inline]
-fn len3(v: [f32; 3]) -> f32 {
-    dot3(v, v).sqrt()
-}
-
-#[inline]
-fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let [qx, qy, qz, qw] = q;
-    let tx = 2.0 * (qy * v[2] - qz * v[1]);
-    let ty = 2.0 * (qz * v[0] - qx * v[2]);
-    let tz = 2.0 * (qx * v[1] - qy * v[0]);
-    [
-        v[0] + qw * tx + (qy * tz - qz * ty),
-        v[1] + qw * ty + (qz * tx - qx * tz),
-        v[2] + qw * tz + (qx * ty - qy * tx),
-    ]
-}
-
-#[inline]
-fn point_to_aabb_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
-    let dx = max_f32(max_f32(lo[0] - p[0], 0.0), p[0] - hi[0]);
-    let dy = max_f32(max_f32(lo[1] - p[1], 0.0), p[1] - hi[1]);
-    let dz = max_f32(max_f32(lo[2] - p[2], 0.0), p[2] - hi[2]);
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
+// Deterministic math helpers (shared from `crate::math` and `crate::compose`).
+use crate::compose::quat_rotate;
+use crate::math::{PI, abs_f32, atan2 as atan2_f32, cross3, dot3, len3, max_f32, min_f32, point_to_aabb_distance, sub3};
 
 /// Exact unsigned Euclidean distance from point `p` to triangle `(a, b, c)` (Ericson, RTCD).
 pub(crate) fn point_triangle_distance(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {

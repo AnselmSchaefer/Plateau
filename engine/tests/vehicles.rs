@@ -298,10 +298,9 @@ fn a_plane_flies_through_a_cloud_and_not_through_rock() {
     // carried, in the way beyond it.
     let plane = place(&mut world, &mut body, "elements/modules/plane.wasm", [15.0, 0.5, RUNWAY], -FRAC_PI_2);
     let cloud = place(&mut world, &mut body, "elements/modules/cloud.wasm", [44.5, -1.1, RUNWAY], 0.0);
-    let rock = place_scaled(&mut world, &mut body, "elements/modules/pillar.wasm", [51.5, 0.0, RUNWAY], 0.0, 3.0);
+    let _rock = place_scaled(&mut world, &mut body, "elements/modules/pillar.wasm", [51.5, 0.0, RUNWAY], 0.0, 3.0);
     assert_eq!(world.medium_at([44.5, 2.0, RUNWAY], 1.7), Medium::Cloud, "the cloud is cloud");
     assert_eq!(world.footing(cloud), Some(plateau_engine::live::Footing::Ground));
-    let _ = rock;
     sit(&mut world, &mut body, plane, 0);
     let mut flew = 0.0f32;
     let mut through_cloud: Option<f32> = None;

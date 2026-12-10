@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use plateau_engine::body::{Body, Intent};
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
-use plateau_engine::graph::{Kind, Node, Relation};
+use plateau_engine::graph::{Node, Relation};
 use plateau_engine::live::{Action, ActionLog, Actor, Mover, Outcome, SculptTarget, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::Tool;
@@ -283,7 +283,6 @@ fn a_ride_on_the_raft_replays_bit_for_bit() {
         _ => None,
     });
     assert!(rode.sum::<usize>() > 50, "the person rode the raft");
-    let _ = Kind::RestsOn;
 }
 
 /// A script cannot put a solid where there is no room by making it passable, moving it, and making

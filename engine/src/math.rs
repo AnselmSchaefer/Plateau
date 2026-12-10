@@ -56,7 +56,7 @@ pub fn atan2(y: f32, x: f32) -> f32 {
 /// The base-2 logarithm of a positive, finite, normal `x`, to within a few parts in ten million.
 /// Exact for powers of two.
 pub fn log2(x: f32) -> f32 {
-    if !(x > 0.0) || !x.is_finite() {
+    if x <= 0.0 || !x.is_finite() {
         return f32::NAN;
     }
     let bits = x.to_bits();
@@ -120,6 +120,96 @@ fn abs(x: f32) -> f32 {
     if x < 0.0 { -x } else { x }
 }
 
+/// Standard person height in metres (`SIZES[1].1`), used as the reference scale for physics.
+pub(crate) const PERSON_HEIGHT: f32 = crate::SIZES[1].1;
+
+#[inline]
+pub(crate) fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+#[inline]
+pub(crate) fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+#[inline]
+pub(crate) fn abs_f32(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+#[inline]
+pub(crate) fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    min_f32(max_f32(x, lo), hi)
+}
+
+#[inline]
+pub(crate) fn sub3(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
+    [u[0] - v[0], u[1] - v[1], u[2] - v[2]]
+}
+
+#[inline]
+pub(crate) fn dot3(u: [f32; 3], v: [f32; 3]) -> f32 {
+    u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+}
+
+#[inline]
+pub(crate) fn cross3(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
+    [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+}
+
+#[inline]
+pub(crate) fn len3(v: [f32; 3]) -> f32 {
+    dot3(v, v).sqrt()
+}
+
+#[inline]
+pub(crate) fn point_to_aabb_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
+    let dx = max_f32(max_f32(lo[0] - p[0], 0.0), p[0] - hi[0]);
+    let dy = max_f32(max_f32(lo[1] - p[1], 0.0), p[1] - hi[1]);
+    let dz = max_f32(max_f32(lo[2] - p[2], 0.0), p[2] - hi[2]);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+#[inline]
+pub(crate) fn aabb_to_aabb_distance(alo: [f32; 3], ahi: [f32; 3], blo: [f32; 3], bhi: [f32; 3]) -> f32 {
+    let dx = max_f32(max_f32(blo[0] - ahi[0], 0.0), alo[0] - bhi[0]);
+    let dy = max_f32(max_f32(blo[1] - ahi[1], 0.0), alo[1] - bhi[1]);
+    let dz = max_f32(max_f32(blo[2] - ahi[2], 0.0), alo[2] - bhi[2]);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// Checks whether a world AABB `(lo, hi)` can affect chunk `key` (including border collar & AO).
+#[inline]
+pub(crate) fn bounds_affect_chunk(lo: [f32; 3], hi: [f32; 3], key: crate::chunk::Key) -> bool {
+    let o = key.origin();
+    let side = key.side();
+    let pad = 2.0 * key.voxel() + 0.4 * key.size() as f64;
+    for a in 0..3 {
+        if (hi[a] as f64) < o[a] - pad || (lo[a] as f64) > o[a] + side + pad {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+pub(crate) fn smooth_union(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return min_f32(a, b);
+    }
+    let h = max_f32(k - abs_f32(a - b), 0.0) / k;
+    min_f32(a, b) - h * h * k * 0.25
+}
+
+#[inline]
+pub(crate) fn smooth_cut(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return max_f32(a, -b);
+    }
+    -smooth_union(-a, b, k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +245,6 @@ mod tests {
         }
         assert_eq!(pow(0.017, 1.0), 0.017);
         assert_eq!(pow(17.0, 0.0), 1.0);
-        assert_eq!(log10(1000.0) - 3.0 < 1e-6, true);
+        assert!((log10(1000.0) - 3.0).abs() < 1e-6);
     }
 }

@@ -224,10 +224,29 @@ pub const RINGS_ASKED: i32 = 3;
 
 /// Points on the ground all over the area, a grid of `n` a side, as a viewer `size` tall finds it
 /// looking straight down from high above: where `rings_agree` looks.
-fn ground_spots(area: &mut dyn Region, n: usize, size: f32) -> Result<Vec<[f32; 3]>> {
-    let rays: Vec<([f32; 3], [f32; 3])> =
-        (0..n * n).map(|k| ([(k % n) as f32 * WIDTH / n as f32 + 0.5 * WIDTH / n as f32, 30.0, (k / n) as f32 * WIDTH / n as f32 + 0.5 * WIDTH / n as f32], [0.0, -1.0, 0.0])).collect();
-    let hits = thick(area, &rays, size, 0.0, 60.0)?;
+fn ground_spots(area: &mut dyn Region, description: &Description, n: usize, size: f32) -> Result<Vec<[f32; 3]>> {
+    let mut top = HIGHEST;
+    let mut bot = LOWEST;
+    for p in &description.places {
+        top = top.max(p.at[1] + 32.0);
+        bot = bot.min(p.at[1] - 32.0);
+    }
+    // If any column is still inside solid at `top` (e.g., a high mountain tile with no places),
+    // raise `top` until above the terrain.
+    let coords: Vec<[f32; 2]> = (0..n * n)
+        .map(|k| [(k % n) as f32 * WIDTH / n as f32 + 0.5 * WIDTH / n as f32, (k / n) as f32 * WIDTH / n as f32 + 0.5 * WIDTH / n as f32])
+        .collect();
+    for _ in 0..8 {
+        let probes: Vec<[f32; 3]> = coords.iter().map(|&[x, z]| [x, top, z]).collect();
+        let out = answers(area, &probes, size)?;
+        if out.iter().all(|a| a.distance > 0.0) {
+            break;
+        }
+        top += 64.0;
+    }
+    let far = (top - bot).max(60.0);
+    let rays: Vec<([f32; 3], [f32; 3])> = coords.iter().map(|&[x, z]| ([x, top, z], [0.0, -1.0, 0.0])).collect();
+    let hits = thick(area, &rays, size, 0.0, far)?;
     Ok(rays.iter().zip(hits).filter_map(|(r, t)| t.map(|t| along(r, t))).collect())
 }
 
@@ -246,11 +265,10 @@ fn ground_spots(area: &mut dyn Region, n: usize, size: f32) -> Result<Vec<[f32; 
 pub fn rings_agree(area: &mut dyn Region, description: &Description, seed: u32, rays_a_ring: usize) -> Result<Verdict> {
     let mut next = numbers(seed);
     let (mut worst, mut broken, mut looked): (Option<(f32, String)>, usize, usize) = (None, 0, 0);
-    let _ = description;
     for &(_, played) in &SIZES {
         let own = rings::finest(played);
         let small = chunk::level_size(own);
-        let spots = ground_spots(area, 16, small)?;
+        let spots = ground_spots(area, description, 16, small)?;
         if spots.is_empty() {
             continue;
         }
@@ -341,10 +359,9 @@ pub const FAR_LEVELS: std::ops::RangeInclusive<i32> = 0..=rings::COARSEST;
 /// every piece must reach the bottom of what was asked, or the tile's edge (a neighbour may hold
 /// it up). On failure, says the largest piece that floats, where, and in which ring.
 pub fn nothing_floats_far(area: &mut dyn Region, description: &Description) -> Result<Verdict> {
-    let _ = description;
     // From below the lowest ground found to well above the highest: a person's look down from
     // high over the tile, at the finest of these levels.
-    let spots = ground_spots(area, 16, chunk::level_size(*FAR_LEVELS.start()))?;
+    let spots = ground_spots(area, description, 16, chunk::level_size(*FAR_LEVELS.start()))?;
     let (low, high) = spots.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), s| (l.min(s[1]), h.max(s[1])));
     let (low, high) = if spots.is_empty() { (-16.0, 16.0) } else { (low, high) };
     let mut worst: Option<(usize, String)> = None;
@@ -1258,73 +1275,59 @@ pub fn sketch_materials(area: &mut dyn Region, sketch: &Sketch) -> Result<Verdic
         }
 
         let mut misses: Vec<(usize, usize)> = Vec::new();
+        let check_material = |pred: &dyn Fn(usize) -> bool, label: &str, mat_name: &str, advice: &str| -> Option<String> {
+            let mut m = Vec::new();
+            for &(i, j) in &cells {
+                if !has_nearby(i, j, pred) {
+                    m.push((i, j));
+                }
+            }
+            let allowed = (cells.len() / 20).max(1);
+            if m.len() > allowed && m.len() * 100 >= cells.len() * 5 {
+                let &(wi, wj) = m
+                    .iter()
+                    .max_by(|&&(a, b), &&(c, d)| {
+                        nearest_matching(a, b, pred).unwrap_or(999.0).total_cmp(&nearest_matching(c, d, pred).unwrap_or(999.0))
+                    })
+                    .unwrap();
+                let found = hit[wj * N + wi].map_or("empty air", |(_, mat)| mat.name());
+                let far = match nearest_matching(wi, wj, pred) {
+                    Some(d) => format!("{d:.1} m from the nearest {mat_name}"),
+                    None => format!("there is no {mat_name} anywhere in the area"),
+                };
+                let pct = (m.len() * 100) / cells.len().max(1);
+                return Some(format!(
+                    "the sketch's materials do not match: where the sketch has {label} around ({:.1}, {:.1}), {pct}% of it has \
+                     no {mat_name} within {SKETCH_TOLERANCE:.1} m (at ({:.1}, {:.1}) the surface is {found}; {far}). {advice}",
+                    region.centre[0],
+                    region.centre[1],
+                    wi as f32 + 0.5,
+                    wj as f32 + 0.5
+                ));
+            }
+            None
+        };
         match region.pen {
             Pen::Blue => {
                 let is_water = |k: usize| matches!(hit[k], Some((_, Material::Water)));
-                for &(i, j) in &cells {
-                    if !has_nearby(i, j, &is_water) {
-                        misses.push((i, j));
-                    }
-                }
-                let allowed = (cells.len() / 20).max(1);
-                if misses.len() > allowed && misses.len() * 100 >= cells.len() * 5 {
-                    let &(wi, wj) = misses
-                        .iter()
-                        .max_by(|&&(a, b), &&(c, d)| {
-                            nearest_matching(a, b, &is_water)
-                                .unwrap_or(999.0)
-                                .total_cmp(&nearest_matching(c, d, &is_water).unwrap_or(999.0))
-                        })
-                        .unwrap();
-                    let found = hit[wj * N + wi].map_or("empty air", |(_, m)| m.name());
-                    let far = match nearest_matching(wi, wj, &is_water) {
-                        Some(d) => format!("{:.1} m from the nearest water", d),
-                        None => "there is no water anywhere in the area".into(),
-                    };
-                    let pct = (misses.len() * 100) / cells.len().max(1);
-                    return Ok(Err(format!(
-                        "the sketch's materials do not match: where the sketch has water (blue) around ({:.1}, {:.1}), {pct}% of it has \
-                         no water within {SKETCH_TOLERANCE:.1} m (at ({:.1}, {:.1}) the surface is {found}; {far}). Put water where the \
-                         sketch is blue, within {SKETCH_TOLERANCE:.1} m.",
-                        region.centre[0],
-                        region.centre[1],
-                        wi as f32 + 0.5,
-                        wj as f32 + 0.5
-                    )));
+                if let Some(err) = check_material(
+                    &is_water,
+                    "water (blue)",
+                    "water",
+                    &format!("Put water where the sketch is blue, within {SKETCH_TOLERANCE:.1} m."),
+                ) {
+                    return Ok(Err(err));
                 }
             }
             Pen::Grey => {
                 let is_rock = |k: usize| is_stone[k];
-                for &(i, j) in &cells {
-                    if !has_nearby(i, j, &is_rock) {
-                        misses.push((i, j));
-                    }
-                }
-                let allowed = (cells.len() / 20).max(1);
-                if misses.len() > allowed && misses.len() * 100 >= cells.len() * 5 {
-                    let &(wi, wj) = misses
-                        .iter()
-                        .max_by(|&&(a, b), &&(c, d)| {
-                            nearest_matching(a, b, &is_rock)
-                                .unwrap_or(999.0)
-                                .total_cmp(&nearest_matching(c, d, &is_rock).unwrap_or(999.0))
-                        })
-                        .unwrap();
-                    let found = hit[wj * N + wi].map_or("empty air", |(_, m)| m.name());
-                    let far = match nearest_matching(wi, wj, &is_rock) {
-                        Some(d) => format!("{:.1} m from the nearest stone", d),
-                        None => "there is no stone anywhere in the area".into(),
-                    };
-                    let pct = (misses.len() * 100) / cells.len().max(1);
-                    return Ok(Err(format!(
-                        "the sketch's materials do not match: where the sketch has rock or cliff (grey) around ({:.1}, {:.1}), {pct}% \
-                         of it has no stone within {SKETCH_TOLERANCE:.1} m (at ({:.1}, {:.1}) the surface is {found}; {far}). Make the \
-                         surface (or cliff face) stone where the sketch is grey, within {SKETCH_TOLERANCE:.1} m.",
-                        region.centre[0],
-                        region.centre[1],
-                        wi as f32 + 0.5,
-                        wj as f32 + 0.5
-                    )));
+                if let Some(err) = check_material(
+                    &is_rock,
+                    "rock or cliff (grey)",
+                    "stone",
+                    &format!("Make the surface (or cliff face) stone where the sketch is grey, within {SKETCH_TOLERANCE:.1} m."),
+                ) {
+                    return Ok(Err(err));
                 }
             }
             Pen::Brown => {
@@ -1341,7 +1344,7 @@ pub fn sketch_materials(area: &mut dyn Region, sketch: &Sketch) -> Result<Verdic
                 }
                 let allowed = (cells.len() / 20).max(1);
                 if misses.len() > allowed || (flooded.len() > 20 && flooded.len() * 100 >= cells.len() * 3) {
-                    let bad = if !misses.is_empty() { &misses } else { &flooded };
+                    let bad = if misses.len() > allowed { &misses } else { &flooded };
                     let &(wi, wj) = bad
                         .iter()
                         .max_by(|&&(a, b), &&(c, d)| {
@@ -2255,11 +2258,29 @@ pub fn body_clear(area: &mut dyn Region, body: &crate::body::Body) -> Result<Ver
 pub fn character_nans_unseen(bytes: &[u8], seed: u64, params: &[f32]) -> Result<Verdict> {
     let a = crate::character::CompiledCharacter::load("a", bytes, crate::Limits { canonical_nans: false, ..crate::Limits::default() })?.eval(seed, params)?;
     let b = crate::character::CompiledCharacter::load("b", bytes, crate::Limits { canonical_nans: true, ..crate::Limits::default() })?.eval(seed, params)?;
+    let same_shape = match (&a.body.shape, &b.body.shape) {
+        (crate::character::BodyShape::Capsule(x), crate::character::BodyShape::Capsule(y)) => x.to_bits() == y.to_bits(),
+        (crate::character::BodyShape::Balls(xs), crate::character::BodyShape::Balls(ys)) => {
+            xs.len() == ys.len()
+                && xs.iter().zip(ys).all(|(x, y)| x.center.map(f32::to_bits) == y.center.map(f32::to_bits) && x.radius.to_bits() == y.radius.to_bits())
+        }
+        _ => false,
+    };
+    let same_abilities = a.abilities.len() == b.abilities.len()
+        && a.abilities.iter().zip(&b.abilities).all(|(x, y)| {
+            x.name == y.name
+                && match (x.verb, y.verb) {
+                    (crate::character::AbilityVerb::Climb(u), crate::character::AbilityVerb::Climb(v))
+                    | (crate::character::AbilityVerb::Shove(u), crate::character::AbilityVerb::Shove(v))
+                    | (crate::character::AbilityVerb::Leap(u), crate::character::AbilityVerb::Leap(v)) => u.to_bits() == v.to_bits(),
+                    _ => false,
+                }
+        });
     let same = a.body.name == b.body.name
         && a.body.height.to_bits() == b.body.height.to_bits()
         && a.body.mass.to_bits() == b.body.mass.to_bits()
         && a.body.eye.to_bits() == b.body.eye.to_bits()
-        && a.body.shape == b.body.shape
+        && same_shape
         && a.body.parts.len() == b.body.parts.len()
         && a.body.parts.iter().zip(&b.body.parts).all(|(x, y)| {
             x.joint == y.joint
@@ -2280,7 +2301,7 @@ pub fn character_nans_unseen(bytes: &[u8], seed: u64, params: &[f32]) -> Result<
         && a.capabilities.strength.to_bits() == b.capabilities.strength.to_bits()
         && a.capabilities.reach.to_bits() == b.capabilities.reach.to_bits()
         && a.capabilities.grip.to_bits() == b.capabilities.grip.to_bits()
-        && a.abilities == b.abilities;
+        && same_abilities;
     if same {
         Ok(Ok(()))
     } else {

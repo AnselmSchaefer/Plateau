@@ -54,6 +54,9 @@ fn a_landscape_is_made_the_same_and_read_back_to_its_hash() {
     let a = small();
     let b = small();
     assert_eq!(a.hash(), b.hash(), "made twice from one seed, the same");
+    // And the same as ever: a landscape kept is named by its hash, and one made otherwise from its
+    // seed is another, whose tiles no longer meet (found 2026-12: a constant's last digit).
+    assert_eq!(a.hash(), "8971c435051c221ac70f6b77aaedbd479c38350da10757bbcdb9c1f180ddb95d");
     let read = Landscape::decode(&a.encode()).unwrap();
     assert_eq!(read, a);
     assert_eq!(read.hash(), a.hash());
@@ -867,7 +870,7 @@ fn a_tile_whose_brook_ends_at_its_edge_is_refused_in_world_mode() {
     let mut beside = tile(&ground(), &land, [1, 0]);
     assert_eq!(laws::meets_the_landscape(&mut beside, &land, [1, 0]).unwrap(), Ok(()));
 
-    let path = std::env::temp_dir().join(format!("plateau-brook-{}.landscape", std::process::id()));
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plateau-brook-{}.landscape", std::process::id()));
     std::fs::write(&path, land.encode()).unwrap();
     let open = |mode| World::open(brook_world(&land, &path, mode), None, &repo_root(), Limits::default(), ModuleCheck::Strict, PERSON);
     let refused = format!("{:#}", open(WorldMode::World).err().expect("not opened in world mode"));
@@ -891,7 +894,7 @@ fn a_tile_made_before_the_landscape_is_blended_and_where_its_joins_break_is_post
     use plateau_engine::modules::ModuleCheck;
     use plateau_engine::WorldMode;
     let land = small();
-    let path = std::env::temp_dir().join(format!("plateau-garden-{}.landscape", std::process::id()));
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plateau-garden-{}.landscape", std::process::id()));
     std::fs::write(&path, land.encode()).unwrap();
     let mut save = WorldSave::new("The garden on a landscape", SEED, Vec::new());
     save.tiles = vec![SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: SEED }];

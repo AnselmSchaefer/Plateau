@@ -179,3 +179,19 @@ pub fn sync_visuals(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carried_item_detects_horizontal_vs_upright_rotation() {
+        let upright = euler_quat(0.7, 0.0, 0.0);
+        assert!(!CarriedItem::is_rot_horizontal(upright));
+        let flat = euler_quat(0.7, std::f32::consts::FRAC_PI_2, 0.0);
+        assert!(CarriedItem::is_rot_horizontal(flat));
+
+        let cs = CarryState::default();
+        assert!(!cs.is_carrying());
+    }
+}
+

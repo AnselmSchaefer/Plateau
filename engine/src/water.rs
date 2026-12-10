@@ -312,26 +312,6 @@ impl WaterLog {
         }
     }
 
-    /// Queries the hydrostatic water surface level at `(x, z)` from engine-managed `WaterBody`s,
-    /// if `(x, y, z)` lies horizontally inside an active basin (used by buoyancy & connectivity).
-    pub fn water_level_at(&self, p: [f32; 3]) -> Option<f32> {
-        let mut best: Option<f32> = None;
-        for (body, b_opt) in self.bodies.iter().zip(&self.bounds) {
-            let Some((wlo, whi)) = *b_opt else { continue };
-            if p[0] < wlo[0] || p[0] > whi[0] || p[2] < wlo[2] || p[2] > whi[2] {
-                continue;
-            }
-            let probe = [p[0], min_f32(p[1], body.level - 0.01), p[2]];
-            if body.distance(probe) <= 0.0 {
-                best = Some(match best {
-                    Some(cur) => max_f32(cur, body.level),
-                    None => body.level,
-                });
-            }
-        }
-        best
-    }
-
     /// Detects whether a newly applied `Op::Carve` edit connects to existing water (in `world_before`,
     /// which should include the base area + existing edits + existing `WaterLog`). If connected,
     /// floods `new_edit` AND any transitively overlapping earlier `Op::Carve` edits in `edits`
@@ -447,7 +427,7 @@ impl WaterLog {
     pub fn recompute_from_edits(base_region: &mut dyn Region, edits: &EditLog) -> Result<WaterLog> {
         let mut water = WaterLog::new();
         let mut replay = EditLog::new();
-        for &edit in edits.edits() {
+        for (i, &edit) in edits.edits().iter().enumerate() {
             if edit.op == Op::Carve {
                 let detected = {
                     let mut view = ReplayView { base: base_region, edits: &replay, water: &water };
@@ -457,14 +437,23 @@ impl WaterLog {
                     let _ = water.flood_from_seed(level, seed_point, &replay, &edit, None);
                 }
             }
-            replay.push(edit)?;
+            if let Some(mask) = edits.mask(i) {
+                replay.push_masked(edit, std::sync::Arc::clone(mask))?;
+            } else {
+                replay.push(edit)?;
+            }
         }
         Ok(water)
     }
 
     /// Serializes all `water` and `water-basin` records for `WorldSave`.
     pub fn write_records(&self, out: &mut String) {
-        for body in &self.bodies {
+        Self::write_body_records(&self.bodies, out);
+    }
+
+    /// Serializes a slice of `WaterBody` records without requiring `WaterLog::from_bodies` validation.
+    pub(crate) fn write_body_records(bodies: &[WaterBody], out: &mut String) {
+        for body in bodies {
             out.push_str(&format!(
                 "water {} level {} seed {} {} {}",
                 body.id, body.level, body.seed_point[0], body.seed_point[1], body.seed_point[2]
@@ -614,7 +603,7 @@ fn detect_connected_water(region: &mut dyn Region, edit: &Edit) -> Result<Option
             probes.push([x, y, z]);
         }
     }
-    let size = max_f32(edit.stamp_size, 0.017).min(17.0);
+    let size = max_f32(edit.stamp_size, 0.017).min(crate::LARGEST);
     let mut out = Vec::new();
     chunk::sample(region, &probes, size, &mut out)?;
 
@@ -755,39 +744,7 @@ impl Region for ReplayView<'_> {
 
 /// Checks whether a world AABB `(lo, hi)` can affect chunk `key` (including border collar & AO).
 pub fn bounds_affect_chunk(lo: [f32; 3], hi: [f32; 3], key: chunk::Key) -> bool {
-    let o = key.origin();
-    let side = key.side();
-    let pad = 2.0 * key.voxel() + 0.4 * key.size() as f64;
-    for a in 0..3 {
-        if (hi[a] as f64) < o[a] - pad || (lo[a] as f64) > o[a] + side + pad {
-            return false;
-        }
-    }
-    true
+    crate::math::bounds_affect_chunk(lo, hi, key)
 }
 
-#[inline]
-fn min_f32(a: f32, b: f32) -> f32 {
-    if a < b { a } else { b }
-}
-
-#[inline]
-fn max_f32(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
-#[inline]
-fn point_to_aabb_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
-    let dx = max_f32(max_f32(lo[0] - p[0], 0.0), p[0] - hi[0]);
-    let dy = max_f32(max_f32(lo[1] - p[1], 0.0), p[1] - hi[1]);
-    let dz = max_f32(max_f32(lo[2] - p[2], 0.0), p[2] - hi[2]);
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-#[inline]
-fn aabb_to_aabb_distance(alo: [f32; 3], ahi: [f32; 3], blo: [f32; 3], bhi: [f32; 3]) -> f32 {
-    let dx = max_f32(max_f32(blo[0] - ahi[0], 0.0), alo[0] - bhi[0]);
-    let dy = max_f32(max_f32(blo[1] - ahi[1], 0.0), alo[1] - bhi[1]);
-    let dz = max_f32(max_f32(blo[2] - ahi[2], 0.0), alo[2] - bhi[2]);
-    (dx * dx + dy * dy + dz * dz).sqrt()
-}
+use crate::math::{aabb_to_aabb_distance, max_f32, min_f32, point_to_aabb_distance};

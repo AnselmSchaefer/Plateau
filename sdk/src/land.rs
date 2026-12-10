@@ -202,6 +202,9 @@ impl Bridge {
 /// behind), as far as `DECK_SEARCH` along it or its end (`plateau_engine::landscape::walk`, the
 /// same arithmetic).
 pub fn walk(points: &[Point], k: usize, t: f32, ahead: bool) -> Vec<Point> {
+    if k + 1 >= points.len() {
+        return Vec::new();
+    }
     let lerp = |a: Point, b: Point, t: f32| point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
     let mut out = vec![lerp(points[k], points[k + 1], t)];
     let mut at = out[0];
@@ -240,6 +243,9 @@ pub fn walk(points: &[Point], k: usize, t: f32, ahead: bool) -> Vec<Point> {
 /// river's channel (`course`, its points at its water's level, as wide as it opens at the road's
 /// height there), and `DECK_PAST` more (`plateau_engine::landscape::deck_reach`, the same).
 pub fn deck_reach(places: &[Point], course: &[Point], width: f32, bank: f32, half: f32) -> f32 {
+    if places.is_empty() || course.is_empty() {
+        return DECK_PAST;
+    }
     let c = (places[0].x, places[0].z);
     let (hw, bank) = (clamp(width, 0.3, 64.0) * 0.5, clamp(bank, 1.0, 24.0));
     let mut reach: f32 = 0.0;
@@ -471,8 +477,9 @@ impl Land {
                         along = max(along, abs(q.y - p.y) / run);
                     }
                 }
+                const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
                 for c in at {
-                    for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7071, 0.7071), (0.7071, -0.7071), (-0.7071, 0.7071), (-0.7071, -0.7071)] {
+                    for (dx, dz) in [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (D, D), (D, -D), (-D, D), (-D, -D)] {
                         off = max(off, abs(c.y - self.height(c.x + dx * reach, c.z + dz * reach)));
                     }
                 }
@@ -802,11 +809,16 @@ impl Channel {
         let level_slope = clamp(level_slope, 0.0, 16.0);
         let k = BANK_SLOPE;
         let out = half_width + BANK_SLOPE * bank + SAND_WIDE + 1.0;
-        let (mut lo, mut hi) = (course[0], course[0]);
-        for &c in &course {
-            lo = lo.min(c);
-            hi = hi.max(c);
-        }
+        let (lo, hi) = if let Some(&first) = course.first() {
+            let (mut lo, mut hi) = (first, first);
+            for &c in &course[1..] {
+                lo = lo.min(c);
+                hi = hi.max(c);
+            }
+            (point(lo.x - out, lo.y - depth - SAND_DEEP - 1.0, lo.z - out), point(hi.x + out, hi.y + bank + 1.0, hi.z + out))
+        } else {
+            (point(f32::MAX, f32::MAX, f32::MAX), point(f32::MIN, f32::MIN, f32::MIN))
+        };
         Channel {
             half_width,
             depth,
@@ -819,8 +831,8 @@ impl Channel {
                 (1.0 + g * g).sqrt()
             },
             level_slope,
-            lo: point(lo.x - out, lo.y - depth - SAND_DEEP - 1.0, lo.z - out),
-            hi: point(hi.x + out, hi.y + bank + 1.0, hi.z + out),
+            lo,
+            hi,
             course,
         }
     }
@@ -865,13 +877,17 @@ impl Channel {
 
     /// What it opens at `p`, its water there, and how far it is above where its sand may reach.
     pub fn nearest(&self, p: Point) -> (f32, f32, f32) {
+        if self.course.len() < 2 {
+            return (f32::MAX, f32::MAX, f32::MAX);
+        }
         let (mut open, mut lid) = (f32::MAX, f32::MAX);
         let mut nearest_across = f32::MAX;
         let mut level = f32::MAX;
         // Each stretch's distance across from `p` and its level there, for the water's level.
-        let mut near: [(f32, f32); 64] = [(0.0, 0.0); 64];
-        let stretches = (self.course.len() - 1).min(64);
-        for (i, w) in self.course.windows(2).take(stretches).enumerate() {
+        let stretches = self.course.len() - 1;
+        let mut near_stack: [(f32, f32); 64] = [(0.0, 0.0); 64];
+        let mut near_heap: Vec<(f32, f32)> = if stretches > 64 { Vec::with_capacity(stretches) } else { Vec::new() };
+        for (i, w) in self.course.windows(2).enumerate() {
             let (a, b) = (w[0], w[1]);
             let ab = point(b.x - a.x, 0.0, b.z - a.z);
             let ap = point(p.x - a.x, 0.0, p.z - a.z);
@@ -879,8 +895,12 @@ impl Channel {
             let t = if len2 > 1e-8 { clamp(ap.dot(ab) / len2, 0.0, 1.0) } else { 0.0 };
             let across = (ap - ab * t).flat_length();
             let l = mix(a.y, b.y, t);
+            if stretches <= 64 {
+                near_stack[i] = (across, l);
+            } else {
+                near_heap.push((across, l));
+            }
             let up = p.y - l;
-            near[i] = (across, l);
             nearest_across = min(nearest_across, across);
             let bowl = rounded_trough(across - self.half_width, up, self.depth, 0.8 * min(self.depth, self.half_width)) / self.bowl_k;
             let cone = (across - self.half_width - BANK_SLOPE * up) / self.cone_k;
@@ -895,7 +915,8 @@ impl Channel {
             // over it).
             lid = min(lid, max(up / self.level_k, across - (self.half_width + 1.0)));
         }
-        for &(across, l) in &near[..stretches] {
+        let near: &[(f32, f32)] = if stretches <= 64 { &near_stack[..stretches] } else { &near_heap };
+        for &(across, l) in near {
             level = min(level, l + self.level_slope * (across - nearest_across));
         }
         // Sand up to a little above the water, near it: its top falls with the water's level, so
@@ -934,6 +955,9 @@ pub fn steepest_stretch(course: &[Point]) -> f32 {
 /// nearest: one and a half times how steeply the course falls between any two of its points across
 /// the ground (four to a stretch), and at least three times its steepest stretch.
 pub fn level_slope(course: &[Point], steepest: f32) -> f32 {
+    if course.is_empty() {
+        return 3.0 * steepest;
+    }
     let mut along = Vec::with_capacity(course.len() * 4);
     for w in course.windows(2) {
         for k in 0..4 {
@@ -966,4 +990,76 @@ fn rounded_trough(out: f32, up: f32, depth: f32, round: f32) -> f32 {
 /// The larger of two distances, their meeting rounded within `k`: never too long where they are not.
 pub fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
     -smooth_union(-a, -b, k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_slices_do_not_panic() {
+        assert!(walk(&[], 0, 0.5, true).is_empty());
+        assert_eq!(deck_reach(&[], &[], 4.0, 2.0, 2.0), DECK_PAST);
+        assert_eq!(steepest_stretch(&[]), 0.0);
+        assert_eq!(level_slope(&[], 0.2), 0.6);
+        let empty = Channel::with_slopes(4.0, 1.0, 2.0, Vec::new(), 0.0, 0.0);
+        let (open, water, sand) = empty.nearest(point(0.0, 0.0, 0.0));
+        assert!(open.is_finite() && water.is_finite() && sand.is_finite());
+        assert!(open > 1e6);
+    }
+
+    #[test]
+    fn channel_handles_over_64_stretches_without_truncating() {
+        // 80 stretches (> 64 stack buffer): the tail stretches past index 64 must still be sampled!
+        let course: Vec<Point> = (0..=80).map(|i| point(i as f32 * 2.0, 10.0 - i as f32 * 0.05, 0.0)).collect();
+        let ch = Channel::along(4.0, 1.5, 2.0, course);
+        // Point right in the water at stretch #75 (x = 150, y = 10 - 75*0.05 - 0.5 = 5.75).
+        let (open, water, _sand) = ch.nearest(point(150.0, 5.75, 0.0));
+        assert!(open < 0.0, "stretch 75 must be carved open, got {open}");
+        assert!(water < 0.0, "stretch 75 must contain water below its level, got {water}");
+    }
+
+    #[test]
+    fn land_from_raw_and_queries_work_for_ways_bridges_and_lakes() {
+        use crate::bindings::plateau::region::types as raw;
+
+        let across = 8u32;
+        let spacing = 16.0f32;
+        let mut heights = vec![5.0f32; (across * across) as usize];
+        // A shallow basin at cell (2, 2) for a lake at level 4.5.
+        heights[2 * across as usize + 2] = 2.0;
+        let land = Land::from_raw(raw::Land {
+            west: -16.0,
+            north: -16.0,
+            spacing,
+            across,
+            heights,
+            sea: 0.0,
+            courses: vec![raw::Course {
+                kind: crate::CourseKind::River,
+                width: 4.0,
+                depth: 1.5,
+                bank: 2.0,
+                level_slope: 0.2,
+                steepest: 0.05,
+                points: vec![
+                    raw::CoursePoint { x: 32.0, z: 0.0, level: 3.5 },
+                    raw::CoursePoint { x: 32.0, z: 64.0, level: 3.0 },
+                ],
+            }],
+            lakes: vec![raw::Lake { level: 4.5, cells: vec![2 * across + 2] }],
+            ways: vec![raw::Way {
+                kind: WayKind::Road,
+                width: 4.0,
+                points: vec![raw::WayPoint { x: 0.0, y: 5.0, z: 32.0 }, raw::WayPoint { x: 64.0, y: 5.0, z: 32.0 }],
+            }],
+        });
+        assert!((land.height(48.0, 48.0) - 5.0).abs() < 1e-4);
+        assert!(land.lake_at(16.0, 16.0).is_some());
+        let w = land.ways_at(16.0, 32.0, 5.0);
+        assert_eq!(w.on, Some(WayKind::Road));
+        assert!(!land.bridges.is_empty(), "road crossing river should detect a bridge");
+        assert!(land.bridges_at(point(32.0, 4.9, 32.0)) < 0.0);
+        assert!(land.bridges_at(point(32.0, 20.0, 32.0)) > 5.0);
+    }
 }

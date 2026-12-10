@@ -173,6 +173,8 @@ pub fn spawn_ghost(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials
 pub fn place_ghost(
     sculpt: Res<Sculpt>,
     player: Res<crate::Player>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     assets: Res<GhostAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ghost_q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d), With<BrushGhost>>,
@@ -192,7 +194,8 @@ pub fn place_ghost(
     let scale = (crate::DRAWN_AS / player_size) as f64;
     let r = sculpt.radius(player_size);
     let (shape, _) = sculpt.preset.shape_and_blend(r);
-    let center = sculpt.preset.placement_center(Op::Add, hit, normal, r);
+    let op = if buttons.pressed(MouseButton::Right) || keys.pressed(KeyCode::KeyX) { Op::Carve } else { Op::Add };
+    let center = sculpt.preset.placement_center(op, hit, normal, r);
     let (target_mesh, ext) = match shape {
         Shape::Sphere { radius } => (&assets.sphere, [radius, radius, radius]),
         Shape::Box { half, .. } => (&assets.cube, half),
@@ -214,4 +217,35 @@ pub fn place_ghost(
     tf.rotation = Quat::IDENTITY;
     tf.scale = Vec3::new(ext[0] * scale as f32, ext[1] * scale as f32, ext[2] * scale as f32);
     vis.set_if_neq(Visibility::Visible);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brush_preset_placement_center_lifts_add_but_centers_carve() {
+        let hit = [10.0, 2.0, 5.0];
+        let normal = [0.0, 1.0, 0.0];
+        let add_c = BrushPreset::BlockBox.placement_center(Op::Add, hit, normal, 1.0);
+        assert!((add_c[1] - 2.65).abs() < 1e-5, "BlockBox add should lift along normal: {add_c:?}");
+        let carve_c = BrushPreset::BlockBox.placement_center(Op::Carve, hit, normal, 1.0);
+        assert!((carve_c[1] - 2.0).abs() < 1e-5, "BlockBox carve should stay centered on hit: {carve_c:?}");
+        assert_eq!(BrushPreset::HillSphere.next(), BrushPreset::MoundCylinder);
+        assert_eq!(BrushPreset::SmoothBox.next(), BrushPreset::HillSphere);
+    }
+
+    #[test]
+    fn sculpt_radius_clamps_and_builds_expected_edit() {
+        let mut s = Sculpt::new("local".into(), PathBuf::from("world.plateau"), Tool::Shovel);
+        s.adjust_radius(100.0);
+        assert!((s.radius_mult - 2.5).abs() < 1e-6);
+        s.adjust_radius(0.001);
+        assert!((s.radius_mult - 0.2).abs() < 1e-6);
+        assert!(s.radius(0.001) >= 0.003);
+
+        let e = s.make_edit(Op::Carve, 1.7, [1.0, 2.0, 3.0], [0.0, 1.0, 0.0]);
+        assert_eq!(e.op, Op::Carve);
+        assert_eq!(e.material, None);
+    }
 }
