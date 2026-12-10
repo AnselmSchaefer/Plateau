@@ -20,6 +20,7 @@ mod place;
 mod replay;
 mod scene;
 mod sculpt;
+mod sides;
 mod surface;
 mod trace;
 
@@ -482,7 +483,7 @@ fn setup(
     let surface = Materials::new(&mut surface_materials);
     let area_scenes = std::mem::take(&mut area.initial_area_scenes);
     let world = &mut world.0;
-    let mut visuals = scene::spawn_areas(&mut commands, &mut meshes, surface.opaque.clone(), &area_scenes, &world.scene);
+    let mut visuals = scene::spawn_areas(&mut commands, &mut meshes, surface.clone(), &area_scenes, &world.scene);
     // The elements the save placed; the chunks are made from the SDF as it now is.
     let changes = world.take_changes();
     show_layers(&mut commands, &mut meshes, &mut visuals, &world.scene, changes.layers);
@@ -491,7 +492,7 @@ fn setup(
     let surface_opaque = surface.opaque.clone();
     far::spawn_sky(&mut commands, &mut meshes, &mut materials);
     if let Some(land) = area.atlas.land() {
-        far::spawn(&mut commands, &mut meshes, &mut materials, &land.landscape);
+        far::spawn(&mut commands, &mut meshes, &mut materials, surface_opaque.clone(), &land.landscape);
     }
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
     figure::spawn(&mut commands, &mut meshes, &mut materials);
@@ -1883,7 +1884,7 @@ fn draw(
     mut open_cache: Local<OpenCache>,
     mut transforms: Placed,
     mut static_q: Query<
-        (&scene::StaticSceneMesh, &mut Transform, &mut Visibility),
+        (&scene::StaticSceneMesh, &mut Transform, &mut Visibility, &mut MeshMaterial3d<SurfaceMaterial>),
         (
             With<scene::SceneNode>,
             Without<scene::DynamicInstance>,
@@ -1893,7 +1894,7 @@ fn draw(
         ),
     >,
     mut dynamic_q: Query<
-        (&scene::DynamicInstance, &mut Transform, &mut Visibility, &mut Mesh3d),
+        (&scene::DynamicInstance, &mut Transform, &mut Visibility, &mut Mesh3d, &mut MeshMaterial3d<SurfaceMaterial>),
         (With<scene::SceneNode>, Without<scene::StaticSceneMesh>, Without<scene::SceneLight>, Without<Camera3d>, Without<Sun>),
     >,
     mut light_q: Query<

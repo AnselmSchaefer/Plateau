@@ -168,7 +168,7 @@ impl Garden {
         let ring = abs(square(q.x, q.z, RING, RING)) - thick;
         let body = extrude(ring, p.y, (BOTTOM + TOP) * 0.5, (TOP - BOTTOM) * 0.5);
         let coping = extrude(abs(square(q.x, q.z, RING, RING)) - max(0.4, thick + 0.1), p.y, TOP + 0.075, 0.075) - 0.02;
-        let gate = cuboid(p - point(MIDDLE.x, 1.2, MIDDLE.z + RING), point(0.75, 1.6, 0.6));
+        let gate = cuboid(p - point(MIDDLE.x, 1.2, MIDDLE.z + RING), point(0.75, 1.6, max(0.6, thick + 0.3)));
         let coarse = cut(min(body, coping), gate);
         // Rough stone and the mortar between blocks, only near the wall's face.
         if coarse > 0.1 {
@@ -271,7 +271,9 @@ impl Garden {
     /// of its wood for the tiny.
     fn bench(&self, p: Point, view: &View) -> Answer {
         let q = p - BENCH;
-        let bound = cuboid(q - point(0.0, 4.0, -0.4), point(6.2, 4.4, 2.6));
+        // As much wider as its legs and back are drawn thicker far off.
+        let wider = max(0.0, view.drawn_at_least(0.4) - 0.8);
+        let bound = cuboid(q - point(0.0, 4.0, -0.4), point(6.2 + wider, 4.4, 2.6 + wider));
         if bound > 0.5 {
             return Answer::new(bound, Material::Wood);
         }

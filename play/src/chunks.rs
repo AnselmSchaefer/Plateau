@@ -20,8 +20,9 @@ use plateau_engine::live::Invalidation;
 use plateau_engine::picture::colour;
 use plateau_engine::scatter::{Kind, Placed, Scatters};
 use plateau_engine::spent::Spent;
-use plateau_engine::{MeshData, Wasm, rings};
+use plateau_engine::{Material, Wasm, rings};
 
+use crate::sides::Sides;
 use crate::surface::{FADE_SECONDS, Materials, SurfaceMaterial, properties};
 
 const MOST_KEPT: usize = 12_000;
@@ -466,10 +467,7 @@ impl Chunks {
         let any_applied = !ready_to_apply.is_empty();
         for done in ready_to_apply {
             let was_known = self.known.contains_key(&done.key);
-            // Chunks whose ring inner radius lies past the directional shadow cascade range
-            // (`level >= 2` at person scale ≈ 192 m, or `shade + 8` at tiny scale ≈ 6 m) skip
-            // shadow casting to save hundreds of thousands of shadow-pass vertices per frame.
-            let far_no_shadow = done.key.level >= (self.shade + 8).min(2);
+            let far_no_shadow = !casts_shadow(done.key.level, self.shade);
             match done.made {
                 Ok(BuiltChunk { mesh: Some((bevy_mesh, triangles)), .. }) => {
                     let handle = meshes.add(bevy_mesh);
@@ -827,49 +825,20 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
     }
 }
 
+/// Whether a chunk of `level` can lie within the sun's shadow maps, for a viewer whose finest level
+/// is `shade`; those that cannot are left out of them, which saves hundreds of thousands of vertices
+/// a frame. The block of the level within it may lag the viewer (`rings::LAG`), so a level begins as
+/// near as 1.7 sides of the level within: level 2 at 109 m and level 3 at 218 m, where a person's
+/// shadows (to 240 m, `draw`) have all but faded out; and for the tiny, whose shadows end at 6 m,
+/// level `shade + 8` at 3.4 m and `shade + 9` at 6.8 m.
+fn casts_shadow(level: i32, shade: i32) -> bool {
+    level < (shade + 9).min(rings::COARSEST)
+}
+
 /// What the chunks draw of `composed`: all but promoted elements, which draw themselves carved
 /// (`plateau_engine::carved`), so a sculpted tree looks as it did before it was sculpted.
 fn drawn(composed: &Arc<ComposedLog>) -> Arc<ComposedLog> {
     if composed.sdf_elements.iter().any(|e| e.placed.is_promoted()) { Arc::new(composed.without_promoted()) } else { composed.clone() }
-}
-
-/// Classifies each triangle of a `MeshData` as `(winding_flipped, is_open_ribbon)`:
-/// - `winding_flipped`: true when geometric normal opposes declared outward vertex normal (e.g.
-///   clockwise `MeshBuilder::ellipsoid`).
-/// - `is_open_ribbon`: true when the triangle borders an open boundary edge (1-sided blade/petal)
-///   and needs a back-face twin under backface culling.
-pub(crate) fn classify_mesh_tris(m: &MeshData) -> Vec<(bool, bool)> {
-    let tris = m.indices.as_chunks::<3>().0;
-    let mut edge_counts: HashMap<(u32, u32), u32> = HashMap::with_capacity(tris.len() * 2);
-    for tri in tris {
-        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            *edge_counts.entry((a.min(b), a.max(b))).or_insert(0) += 1;
-        }
-    }
-    tris.iter()
-        .map(|tri| {
-            let v0 = &m.vertices[tri[0] as usize];
-            let v1 = &m.vertices[tri[1] as usize];
-            let v2 = &m.vertices[tri[2] as usize];
-            let e1 = [v1.pos[0] - v0.pos[0], v1.pos[1] - v0.pos[1], v1.pos[2] - v0.pos[2]];
-            let e2 = [v2.pos[0] - v0.pos[0], v2.pos[1] - v0.pos[1], v2.pos[2] - v0.pos[2]];
-            let gn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            let an = [v0.normal[0] + v1.normal[0] + v2.normal[0], v0.normal[1] + v1.normal[1] + v2.normal[1], v0.normal[2] + v1.normal[2] + v2.normal[2]];
-            let flip = gn[0] * an[0] + gn[1] * an[1] + gn[2] * an[2] < 0.0;
-            let has_open_edge = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])]
-                .iter()
-                .any(|&(a, b)| edge_counts.get(&(a.min(b), a.max(b))).copied().unwrap_or(0) == 1);
-            // Only true flat thin ribbons (grass blades, leaves, petals — all 3 vertex normals
-            // nearly parallel) need back-face twins; uncapped cylinders/stems (`sweep_tube`) have
-            // radial normals around the ring and stay single-sided.
-            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-            let n0 = Vec3::from_array(v0.normal).normalize_or(Vec3::Y).to_array();
-            let n1 = Vec3::from_array(v1.normal).normalize_or(Vec3::Y).to_array();
-            let n2 = Vec3::from_array(v2.normal).normalize_or(Vec3::Y).to_array();
-            let flat_ribbon = has_open_edge && dot(n0, n1) > 0.85 && dot(n0, n2) > 0.85;
-            (flip, flat_ribbon)
-        })
-        .collect()
 }
 
 fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], voxel: f32) -> (Mesh, usize) {
@@ -888,48 +857,46 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
     let mut which: Vec<[f32; 2]> = mesh.materials.iter().map(|&m| [m as u8 as f32, voxel]).collect();
     let mut indices = mesh.indices;
 
+    // The water's surface is seen from below too, by a diver.
+    let water: Vec<u32> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|tri| tri.iter().any(|&i| mesh.materials[i as usize] == Material::Water))
+        .flatten()
+        .copied()
+        .collect();
+    let mut under: HashMap<u32, u32> = HashMap::new();
+    for tri in water.as_chunks::<3>().0 {
+        let [a, b, c] = tri.map(|i| {
+            *under.entry(i).or_insert_with(|| {
+                let i = i as usize;
+                positions.push(positions[i]);
+                normals.push(normals[i].map(|n| -n));
+                colours.push(colours[i]);
+                uvs.push(uvs[i]);
+                which.push(which[i]);
+                positions.len() as u32 - 1
+            })
+        });
+        indices.extend([a, c, b]);
+    }
+
     if !placed.is_empty() {
-        let meta: Vec<(Vec<(bool, bool)>, Vec<u32>, Vec<bool>)> = kinds
+        let sides: Vec<Sides> = kinds
             .iter()
             .map(|k| {
-                let m = &k.scatter.mesh;
-                let mut flags = classify_mesh_tris(m);
-                let mut open_vert = vec![false; m.vertices.len()];
-                for (tri, (_, open)) in m.indices.as_chunks::<3>().0.iter().zip(flags.iter_mut()) {
-                    if *open {
-                        // At person scale (`voxel >= 0.0625`), flat upward-facing petals (e.g.
-                        // 7 cm daisies viewed from 1.7 m eye height) are never seen from below;
-                        // skipping their back-face twins saves ~30-40% of scatter triangles while
-                        // tiny-world chunks (`voxel < 0.0625`) keep full two-sided petals.
-                        if voxel >= 0.0625 {
-                            let n0 = m.vertices[tri[0] as usize].normal;
-                            let n1 = m.vertices[tri[1] as usize].normal;
-                            let n2 = m.vertices[tri[2] as usize].normal;
-                            let ny = n0[1] + n1[1] + n2[1];
-                            let nx = n0[0] + n1[0] + n2[0];
-                            let nz = n0[2] + n1[2] + n2[2];
-                            let len = (nx * nx + ny * ny + nz * nz).sqrt();
-                            if len > 1e-6 && ny > 0.75 * len {
-                                *open = false;
-                                continue;
-                            }
-                        }
-                        open_vert[tri[0] as usize] = true;
-                        open_vert[tri[1] as usize] = true;
-                        open_vert[tri[2] as usize] = true;
-                    }
-                }
-                let mut back_map = vec![u32::MAX; m.vertices.len()];
-                let mut next = 0u32;
-                for (i, &is_open) in open_vert.iter().enumerate() {
-                    if is_open {
-                        back_map[i] = next;
-                        next += 1;
-                    }
-                }
-                (flags, back_map, open_vert)
+                // At person scale (`voxel >= 0.0625`), flat upward-facing petals (e.g. 7 cm daisies
+                // viewed from 1.7 m eye height) are never seen from below; skipping their back twins
+                // saves ~30-40% of scatter triangles while tiny-world chunks (`voxel < 0.0625`) keep
+                // full two-sided petals.
+                Sides::seen(&k.scatter.mesh, |[nx, ny, nz]| {
+                    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                    voxel < 0.0625 || len <= 1e-6 || ny <= 0.75 * len
+                })
             })
             .collect();
+        let twinned: Vec<Vec<usize>> = sides.iter().map(Sides::twinned).collect();
         let foliage_voxel = -(voxel.max(1e-4));
         let rotate = |q: [f32; 4], v: [f32; 3]| -> [f32; 3] {
             let [x, y, z, w] = q;
@@ -946,7 +913,7 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
                 continue;
             }
             let m = &kind.scatter.mesh;
-            let (flags, back_map, open_vert) = &meta[p.kind as usize];
+            let sides = &sides[p.kind as usize];
             let front_base = positions.len() as u32;
             for (i, v) in m.vertices.iter().enumerate() {
                 let r = rotate(p.rot, v.pos.map(|c| c * p.scale));
@@ -956,32 +923,18 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
                 let t = v.tint.map(|c| c as f32 / 255.0);
                 colours.push([cr * p.open * t[0], cg * p.open * t[1], cb * p.open * t[2], 1.0]);
                 uvs.push(properties(v.material));
-                which.push([v.material as u8 as f32, if open_vert[i] { foliage_voxel } else { voxel }]);
+                which.push([v.material as u8 as f32, if sides.leaf[i] { foliage_voxel } else { voxel }]);
             }
             let back_base = positions.len() as u32;
-            for (i, &is_open) in open_vert.iter().enumerate() {
-                if !is_open {
-                    continue;
-                }
+            for &i in &twinned[p.kind as usize] {
                 let src = front_base as usize + i;
                 positions.push(positions[src]);
-                let n = normals[src];
-                normals.push([-n[0], -n[1], -n[2]]);
+                normals.push(normals[src].map(|n| -n));
                 colours.push(colours[src]);
                 uvs.push(uvs[src]);
-                which.push([which[src][0], foliage_voxel]);
+                which.push(which[src]);
             }
-            for (tri, &(flip, open)) in m.indices.as_chunks::<3>().0.iter().zip(flags) {
-                let (a, b, c) = if flip { (tri[0], tri[2], tri[1]) } else { (tri[0], tri[1], tri[2]) };
-                indices.extend_from_slice(&[front_base + a, front_base + b, front_base + c]);
-                if open {
-                    indices.extend_from_slice(&[
-                        back_base + back_map[a as usize],
-                        back_base + back_map[c as usize],
-                        back_base + back_map[b as usize],
-                    ]);
-                }
-            }
+            sides.indices(m, front_base, back_base, false, &mut indices);
         }
     }
 

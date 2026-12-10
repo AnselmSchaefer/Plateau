@@ -132,7 +132,8 @@ fn pattern(m: u32, uv: vec2<f32>, period: f32, detail_w: f32) -> f32 {
         case 5u: {
             if detail_w > 0.01 {
                 let warp = noise2(vec2<f32>(uv.x * 2.0, uv.y * 1.0), vec2<f32>(period * 2.0, period * 1.0));
-                return 1.0 + 0.07 * detail_w * sin(uv.x * 30.0 + 5.0 * warp);
+                // 76 waves a period, so they meet where it wraps.
+                return 1.0 + 0.07 * detail_w * sin(uv.x * (76.0 * 6.2831853 / period) + 5.0 * warp);
             }
             return 1.0;
         }
@@ -262,28 +263,34 @@ fn fragment(
         }
     }
 
-    // Water: subtle distance-attenuated surface ripples and realistic grazing sky Fresnel.
-    if rough < 0.2 {
+    // Water: subtle distance-attenuated surface ripples; the sky in it is laid on once it is lit.
+    let is_water = rough < 0.2;
+    var open_sky = 1.0;
+    @if(VERTEX_COLORS) {
+        open_sky = clamp(in.color.b / 0.22, 0.0, 1.0);
+    }
+    if is_water {
         pbr_input.material.reflectance = vec3<f32>(0.65);
         if w_med > 0.01 {
             let r1 = noise3(p_mod * 4.0 + vec3<f32>(0.0, 1.7, 0.0), period * 4.0);
             let r2 = noise3(p_mod * 4.0 + vec3<f32>(3.1, 0.0, 2.3), period * 4.0);
             pbr_input.N = normalize(pbr_input.N + vec3<f32>(r1, 0.0, r2) * (0.035 * w_med));
         }
-        let ndotv = max(dot(pbr_input.N, pbr_input.V), 0.0);
-        let fresnel = pow(1.0 - ndotv, 4.0);
-        // Subtle horizon sky tint at grazing angles so distant water blends naturally.
-        let sky_lin = vec3<f32>(0.34, 0.48, 0.67);
-        pbr_input.material.base_color = vec4<f32>(
-            mix(pbr_input.material.base_color.rgb, sky_lin, fresnel * 0.45),
-            pbr_input.material.base_color.a,
-        );
     }
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_pbr_lighting(pbr_input);
         out.color = vec4<f32>(out.color.rgb + foliage_trans, out.color.a);
+        // What water mirrors of the sky, more the flatter it is looked along: all of it at the
+        // horizon, where it is the sky's colour there (`SKY`, the fog's too), so the sea meets the
+        // sky without an edge. Less where little sky is seen (the vertex's colour, darkened by what
+        // stands about it), and none from below.
+        if is_water && in.world_normal.y > -0.1 {
+            let ndotv = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
+            let mirrored = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
+            out.color = vec4<f32>(mix(out.color.rgb, vec3<f32>(0.342, 0.477, 0.674) * open_sky, mirrored), out.color.a);
+        }
     } else {
         out.color = pbr_input.material.base_color;
     }

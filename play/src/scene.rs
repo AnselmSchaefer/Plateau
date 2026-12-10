@@ -3,14 +3,14 @@
 //! - Base area (`owner = 0`) and each placed standalone `.wasm` element (`owner > 0`) live in their
 //!   own layer so placing or removing elements never rebuilds the base area's static mesh batch.
 //! - Static instances (`id == 0`) normalize any inverted triangle winding against declared vertex
-//!   normals and emit explicit back-faces only for thin open-edge ribbons so every mesh stays
+//!   normals and emit back twins only where a mesh's back can be seen (`sides`), so every mesh is
 //!   backface-culled on the GPU. Area-tile decorative details are partitioned into 16 m spatial
-//!   cells with distance culling so multi-tile worlds never draw millions of sub-pixel distant
-//!   flowers, ferns, and leaf clusters.
+//!   cells that fade out where they are a few pixels tall, so multi-tile worlds never draw millions
+//!   of distant flowers, ferns, and leaf clusters.
 //! - Dynamic instances (`id > 0`) share uploaded `Handle<Mesh>` assets per owner and update their
 //!   `Transform`, `Visibility`, and mesh index from `SceneWorld` only when changed.
 //! - Dynamic point lights (`SceneWorld::lights`) are spawned/updated/despawned per `(owner, id)`
-//!   with physically scaled intensities (`intensity * scale²`), distance-culled when far from the
+//!   with physically scaled intensities (`intensity * scale²`), fading out far from the
 //!   viewer, and only written to ECS when changed.
 
 use std::collections::{HashMap, HashSet};
@@ -23,8 +23,18 @@ use plateau_engine::picture::colour;
 use plateau_engine::scene::{SceneWorld, is_area_owner};
 use plateau_engine::{Light, Material, MeshData, Scene};
 
-use crate::chunks::classify_mesh_tris;
-use crate::surface::{SurfaceMaterial, properties};
+use crate::sides::Sides;
+use crate::surface::{Materials, SurfaceMaterial, properties};
+
+/// What marks a leaf's vertex (`ATTRIBUTE_UV_1`'s second, `surface.wesl`): below nought, and as
+/// little as can be, for how far it is from nought lifts a fading mesh out of its own shadow.
+const LEAF: f32 = -0.01;
+/// Over how much of its reach a batch of details fades out, and a light.
+const DETAIL_FADE: f64 = 0.15;
+const LIGHT_FADE: f64 = 0.25;
+/// How far off a batch of details is drawn, for each metre of the radius of its largest: there it
+/// is nine pixels across on a screen 900 tall.
+const DETAIL_REACH: f64 = 200.0;
 
 /// Shared marker for every entity owned by the procedural scene so chunk placement skips them.
 #[derive(Component)]
@@ -59,8 +69,8 @@ pub struct SceneLight {
 
 #[derive(Resource)]
 pub struct SceneVisuals {
-    /// Backface-culled surface material shared by all scene geometry.
-    pub material: Handle<SurfaceMaterial>,
+    /// The surface materials all scene geometry is drawn with.
+    materials: Materials,
     layer_meshes: HashMap<u32, Vec<Option<(Handle<Mesh>, f32)>>>,
     layer_entities: HashMap<u32, Vec<Entity>>,
     layer_triangles: HashMap<u32, usize>,
@@ -210,55 +220,10 @@ pub fn to_bevy_mesh(m: &MeshData) -> Option<Mesh> {
     if m.vertices.is_empty() || m.indices.is_empty() {
         return None;
     }
-    let meta = precompute_meta(m);
-    let extra_verts = meta.back_count as usize;
-    let mut positions = Vec::with_capacity(m.vertices.len() + extra_verts);
-    let mut normals = Vec::with_capacity(m.vertices.len() + extra_verts);
-    let mut colors = Vec::with_capacity(m.vertices.len() + extra_verts);
-    let mut uvs = Vec::with_capacity(m.vertices.len() + extra_verts);
-    let mut which = Vec::with_capacity(m.vertices.len() + extra_verts);
-    let mut indices = Vec::with_capacity(m.indices.len() + if extra_verts > 0 { m.indices.len() } else { 0 });
-
-    for (i, v) in m.vertices.iter().enumerate() {
-        positions.push(v.pos);
-        normals.push(Vec3::from_array(v.normal).normalize_or(Vec3::Y).to_array());
-        colors.push(vertex_color(v.material, v.tint));
-        uvs.push(properties(v.material));
-        which.push([v.material as u8 as f32, if meta.open_vert[i] { -1.0 } else { 0.0 }]);
-    }
-    let back_base = positions.len() as u32;
-    if extra_verts > 0 {
-        for (i, &is_open) in meta.open_vert.iter().enumerate() {
-            if !is_open {
-                continue;
-            }
-            positions.push(positions[i]);
-            let n = normals[i];
-            normals.push([-n[0], -n[1], -n[2]]);
-            colors.push(colors[i]);
-            uvs.push(uvs[i]);
-            which.push([which[i][0], -1.0]);
-        }
-    }
-    for (tri, &(flip, open)) in m.indices.as_chunks::<3>().0.iter().zip(&meta.flags) {
-        let (a, b, c) = if flip { (tri[0], tri[2], tri[1]) } else { (tri[0], tri[1], tri[2]) };
-        indices.extend_from_slice(&[a, b, c]);
-        if open {
-            indices.extend_from_slice(&[
-                back_base + meta.back_map[a as usize],
-                back_base + meta.back_map[c as usize],
-                back_base + meta.back_map[b as usize],
-            ]);
-        }
-    }
-    let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-    out.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    out.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    out.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    out.insert_attribute(Mesh::ATTRIBUTE_UV_1, which);
-    out.insert_indices(Indices::U32(indices));
-    Some(out)
+    let sides = Sides::of(m);
+    let mut acc = BatchAccum::new();
+    acc.push_instance(m, &sides, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+    acc.finish(f64::INFINITY, true).map(|b| b.mesh)
 }
 
 struct MergedBatch {
@@ -288,7 +253,7 @@ impl BatchAccum {
         BatchAccum { lo: [f32::INFINITY; 3], hi: [f32::NEG_INFINITY; 3], ..default() }
     }
 
-    fn push_instance(&mut self, m: &MeshData, meta: &MeshMeta, pos: Vec3, rot: Quat, sc: Vec3) {
+    fn push_instance(&mut self, m: &MeshData, sides: &Sides, pos: Vec3, rot: Quat, sc: Vec3) {
         let inv_sc = Vec3::new(
             if sc.x.abs() > 1e-5 { 1.0 / sc.x } else { 1.0 },
             if sc.y.abs() > 1e-5 { 1.0 / sc.y } else { 1.0 },
@@ -309,35 +274,18 @@ impl BatchAccum {
             self.normals.push(n.to_array());
             self.colors.push(vertex_color(v.material, v.tint));
             self.uvs.push(properties(v.material));
-            self.which.push([v.material as u8 as f32, if meta.open_vert[i] { -1.0 } else { 0.0 }]);
+            self.which.push([v.material as u8 as f32, if sides.leaf[i] { LEAF } else { 0.0 }]);
         }
         let back_base = self.positions.len() as u32;
-        if meta.back_count > 0 {
-            for (i, &is_open) in meta.open_vert.iter().enumerate() {
-                if !is_open {
-                    continue;
-                }
-                let src = front_base as usize + i;
-                self.positions.push(self.positions[src]);
-                let n = self.normals[src];
-                self.normals.push([-n[0], -n[1], -n[2]]);
-                self.colors.push(self.colors[src]);
-                self.uvs.push(self.uvs[src]);
-                self.which.push([self.which[src][0], -1.0]);
-            }
+        for i in sides.twinned() {
+            let src = front_base as usize + i;
+            self.positions.push(self.positions[src]);
+            self.normals.push(self.normals[src].map(|n| -n));
+            self.colors.push(self.colors[src]);
+            self.uvs.push(self.uvs[src]);
+            self.which.push(self.which[src]);
         }
-        for (tri, &(flip, open)) in m.indices.as_chunks::<3>().0.iter().zip(&meta.flags) {
-            let swap = flip ^ mirror;
-            let (a, b, c) = if swap { (tri[0], tri[2], tri[1]) } else { (tri[0], tri[1], tri[2]) };
-            self.indices.extend_from_slice(&[front_base + a, front_base + b, front_base + c]);
-            if open {
-                self.indices.extend_from_slice(&[
-                    back_base + meta.back_map[a as usize],
-                    back_base + meta.back_map[c as usize],
-                    back_base + meta.back_map[b as usize],
-                ]);
-            }
-        }
+        sides.indices(m, front_base, back_base, mirror, &mut self.indices);
     }
 
     fn finish(self, cull_dist: f64, cast_shadows: bool) -> Option<MergedBatch> {
@@ -359,38 +307,6 @@ impl BatchAccum {
     }
 }
 
-/// Precomputed per-mesh classification (`flags`, `open_vert`, `back_map`, `back_count`, `bounds`).
-struct MeshMeta {
-    lo: [f32; 3],
-    hi: [f32; 3],
-    flags: Vec<(bool, bool)>,
-    open_vert: Vec<bool>,
-    back_map: Vec<u32>,
-    back_count: u32,
-}
-
-fn precompute_meta(m: &MeshData) -> MeshMeta {
-    let (lo, hi) = mesh_local_bounds(m);
-    let flags = classify_mesh_tris(m);
-    let mut open_vert = vec![false; m.vertices.len()];
-    for (tri, &(_, open)) in m.indices.as_chunks::<3>().0.iter().zip(&flags) {
-        if open {
-            open_vert[tri[0] as usize] = true;
-            open_vert[tri[1] as usize] = true;
-            open_vert[tri[2] as usize] = true;
-        }
-    }
-    let mut back_map = vec![u32::MAX; m.vertices.len()];
-    let mut back_count = 0u32;
-    for (i, &is_open) in open_vert.iter().enumerate() {
-        if is_open {
-            back_map[i] = back_count;
-            back_count += 1;
-        }
-    }
-    MeshMeta { lo, hi, flags, open_vert, back_map, back_count }
-}
-
 /// Builds static batches for one scene layer.
 ///
 /// For base area tiles (`is_area == true`), splits non-solid decorative foliage/details into 16 m
@@ -398,7 +314,8 @@ fn precompute_meta(m: &MeshData) -> MeshMeta {
 /// flowers, and leaf clusters cleanly while keeping solid structures and large landmarks visible
 /// to the horizon.
 fn build_static_batches(scene: &Scene, is_area: bool) -> Vec<MergedBatch> {
-    let metas: Vec<MeshMeta> = scene.meshes.iter().map(precompute_meta).collect();
+    let sides: Vec<Sides> = scene.meshes.iter().map(Sides::of).collect();
+    let bounds: Vec<_> = scene.meshes.iter().map(mesh_local_bounds).collect();
     // Key: (tier, cell_x, cell_z)
     // tier 0 = fine (<0.45 m, 16 m cells), tier 1 = medium foliage (0.45..1.8 m, 16 m cells),
     // tier 2 = solid or large landmarks (whole layer, never culled).
@@ -412,12 +329,12 @@ fn build_static_batches(scene: &Scene, is_area: bool) -> Vec<MergedBatch> {
         if m.vertices.is_empty() || m.indices.is_empty() {
             continue;
         }
-        let meta = &metas[inst.mesh as usize];
+        let (lo, hi) = bounds[inst.mesh as usize];
         let sc = Vec3::from_array(inst.scale);
         let half_ext = Vec3::new(
-            0.5 * (meta.hi[0] - meta.lo[0]) * sc.x.abs(),
-            0.5 * (meta.hi[1] - meta.lo[1]) * sc.y.abs(),
-            0.5 * (meta.hi[2] - meta.lo[2]) * sc.z.abs(),
+            0.5 * (hi[0] - lo[0]) * sc.x.abs(),
+            0.5 * (hi[1] - lo[1]) * sc.y.abs(),
+            0.5 * (hi[2] - lo[2]) * sc.z.abs(),
         );
         let item_r = half_ext.length();
 
@@ -435,14 +352,14 @@ fn build_static_batches(scene: &Scene, is_area: bool) -> Vec<MergedBatch> {
         let q = Quat::from_array(inst.rot);
         let rot = if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY };
         let pos = Vec3::from_array(inst.pos);
-        acc.push_instance(m, meta, pos, rot, sc);
+        acc.push_instance(m, &sides[inst.mesh as usize], pos, rot, sc);
     }
 
     let mut out = Vec::with_capacity(buckets.len());
     for ((tier, _, _), acc) in buckets {
         let cull_dist = match tier {
-            0 => ((acc.max_item_r as f64) * 135.0).clamp(32.0, 62.0),
-            1 => ((acc.max_item_r as f64) * 78.0).clamp(58.0, 108.0),
+            0 => (acc.max_item_r as f64 * DETAIL_REACH).clamp(32.0, 90.0),
+            1 => acc.max_item_r as f64 * DETAIL_REACH,
             _ => f64::INFINITY,
         };
         // Fine sub-45 cm floor details (fallen leaves, tiny flowers) don't need directional shadow
@@ -456,7 +373,7 @@ fn build_static_batches(scene: &Scene, is_area: bool) -> Vec<MergedBatch> {
 }
 
 pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usize)> {
-    let metas: Vec<MeshMeta> = scene.meshes.iter().map(precompute_meta).collect();
+    let sides: Vec<Sides> = scene.meshes.iter().map(Sides::of).collect();
     let mut acc = BatchAccum::new();
     for inst in &scene.instances {
         if static_only && inst.id != 0 {
@@ -466,12 +383,11 @@ pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usiz
         if m.vertices.is_empty() || m.indices.is_empty() {
             continue;
         }
-        let meta = &metas[inst.mesh as usize];
         let q = Quat::from_array(inst.rot);
         let rot = if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY };
         let sc = Vec3::from_array(inst.scale);
         let pos = Vec3::from_array(inst.pos);
-        acc.push_instance(m, meta, pos, rot, sc);
+        acc.push_instance(m, &sides[inst.mesh as usize], pos, rot, sc);
     }
     acc.finish(f64::INFINITY, true).map(|b| (b.mesh, b.triangles))
 }
@@ -497,12 +413,12 @@ fn light_components(l: &Light, eye: [f64; 3], scale: f64) -> (PointLight, Transf
 pub fn spawn_areas(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    material: Handle<SurfaceMaterial>,
+    materials: Materials,
     areas: &[(u32, Scene)],
     world: &SceneWorld,
 ) -> SceneVisuals {
     let mut visuals = SceneVisuals {
-        material,
+        materials,
         layer_meshes: HashMap::new(),
         layer_entities: HashMap::new(),
         layer_triangles: HashMap::new(),
@@ -538,7 +454,7 @@ pub fn spawn_layer(
         tris += batch.triangles;
         let mut ec = commands.spawn((
             Mesh3d(meshes.add(batch.mesh)),
-            MeshMaterial3d(visuals.material.clone()),
+            MeshMaterial3d(visuals.materials.opaque.clone()),
             Transform::default(),
             Visibility::Visible,
             SceneNode,
@@ -581,7 +497,7 @@ pub fn spawn_layer(
         let entity = commands
             .spawn((
                 Mesh3d(handle),
-                MeshMaterial3d(visuals.material.clone()),
+                MeshMaterial3d(visuals.materials.opaque.clone()),
                 Transform::default(),
                 if live.visible { Visibility::Visible } else { Visibility::Hidden },
                 SceneNode,
@@ -648,11 +564,11 @@ pub fn sync(
     origin: [f64; 3],
     scale: f64,
     static_q: &mut Query<
-        (&StaticSceneMesh, &mut Transform, &mut Visibility),
+        (&StaticSceneMesh, &mut Transform, &mut Visibility, &mut MeshMaterial3d<SurfaceMaterial>),
         (With<SceneNode>, Without<DynamicInstance>, Without<SceneLight>, Without<Camera3d>, Without<crate::Sun>),
     >,
     dynamic_q: &mut Query<
-        (&DynamicInstance, &mut Transform, &mut Visibility, &mut Mesh3d),
+        (&DynamicInstance, &mut Transform, &mut Visibility, &mut Mesh3d, &mut MeshMaterial3d<SurfaceMaterial>),
         (With<SceneNode>, Without<StaticSceneMesh>, Without<SceneLight>, Without<Camera3d>, Without<crate::Sun>),
     >,
     light_q: &mut Query<
@@ -670,16 +586,22 @@ pub fn sync(
     let detail_scale = if player_size < 0.5 { 0.65 } else { 1.0 };
 
     let mut visible_static_tris = 0usize;
-    for (sm, mut tf, mut vis) in static_q.iter_mut() {
-        let show = if sm.cull_dist.is_finite() {
-            let dx = sm.center[0] - player_eye[0];
-            let dy = sm.center[1] - player_eye[1];
-            let dz = sm.center[2] - player_eye[2];
+    for (sm, mut tf, mut vis, mut material) in static_q.iter_mut() {
+        // How far out of its reach: nought and more, it is not drawn; in the last of it, it fades.
+        let out = if sm.cull_dist.is_finite() {
+            let d = (0..3).map(|a| (sm.center[a] - player_eye[a]).powi(2)).sum::<f64>().sqrt();
             let limit = sm.cull_dist * detail_scale + sm.radius;
-            dx * dx + dy * dy + dz * dz <= limit * limit
+            (d / limit - 1.0) / DETAIL_FADE
         } else {
-            true
+            f64::NEG_INFINITY
         };
+        let show = out < 0.0;
+        if show {
+            let want = if out > -1.0 { visuals.materials.outgoing((1.0 + out) as f32) } else { &visuals.materials.opaque };
+            if material.0 != *want {
+                material.0 = want.clone();
+            }
+        }
         let target_vis = if show { Visibility::Visible } else { Visibility::Hidden };
         let newly_shown = *vis != Visibility::Visible && show;
         vis.set_if_neq(target_vis);
@@ -725,7 +647,7 @@ pub fn sync(
     }
     visuals.triangles = visible_static_tris;
 
-    for (di, mut tf, mut vis, mut mesh3d) in dynamic_q.iter_mut() {
+    for (di, mut tf, mut vis, mut mesh3d, mut material) in dynamic_q.iter_mut() {
         let key = (di.owner, di.id);
         let Some(live) = world.dynamic.get(&key) else {
             vis.set_if_neq(Visibility::Hidden);
@@ -761,6 +683,12 @@ pub fn sync(
         if *tf != next_tf {
             *tf = next_tf;
         }
+        // Placed at a mirroring scale, its triangles are wound the other way.
+        let mirrored = drawn.scale.iter().product::<f32>() < 0.0;
+        let want = if mirrored { &visuals.materials.mirrored } else { &visuals.materials.opaque };
+        if material.0 != *want {
+            material.0 = want.clone();
+        }
         if let Some(Some((handle, _))) = visuals.layer_meshes.get(&di.owner).and_then(|v| v.get(drawn.mesh as usize))
             && mesh3d.0 != *handle
         {
@@ -776,20 +704,21 @@ pub fn sync(
         }
     }
 
-    // Update existing lights, culling distant point lights outside their effective illumination radius.
+    // Update existing lights, fading out those far past what they light.
     for (sl, mut tf, mut pl, mut vis) in light_q.iter_mut() {
         if let Some(l) = world.lights.get(&(sl.owner, sl.id)) {
             let mut l = *l;
             if let Some(s) = visuals.shift(sl.owner) {
                 l.pos = s.point(l.pos.map(|c| c as f64)).map(|c| c as f32);
             }
-            let (dx, dy, dz) = (l.pos[0] as f64 - player_eye[0], l.pos[1] as f64 - player_eye[1], l.pos[2] as f64 - player_eye[2]);
-            let max_dist = (l.radius as f64 * 2.5 + 24.0).max(40.0);
-            let show = dx * dx + dy * dy + dz * dz <= max_dist * max_dist;
-            vis.set_if_neq(if show { Visibility::Visible } else { Visibility::Hidden });
-            if !show {
+            let d = (0..3).map(|a| (l.pos[a] as f64 - player_eye[a]).powi(2)).sum::<f64>().sqrt();
+            let reach = (l.radius as f64 * 6.0 + 40.0).max(90.0);
+            let left = ((1.0 - d / reach) / LIGHT_FADE).clamp(0.0, 1.0);
+            vis.set_if_neq(if left > 0.0 { Visibility::Visible } else { Visibility::Hidden });
+            if left <= 0.0 {
                 continue;
             }
+            l.intensity *= left as f32;
             let (next_pl, next_tf) = light_components(&l, origin, scale);
             if *tf != next_tf {
                 *tf = next_tf;

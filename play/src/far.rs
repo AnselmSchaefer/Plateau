@@ -13,9 +13,11 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use plateau_engine::landscape::{LAKE_EDGE, Landscape, WayKind};
+use plateau_engine::Material;
 use plateau_engine::picture::colour;
 
 use crate::chunks::Chunks;
+use crate::surface::{SurfaceMaterial, properties};
 use crate::{Player, SKY};
 
 /// How wide each far terrain square is, and how far apart its height samples, in metres.
@@ -160,23 +162,29 @@ fn grid_height(heights: &[f32], across: usize, lx: f32, lz: f32) -> f32 {
     }
 }
 
+/// Water far off, drawn with the chunks' own material, so where the two meet neither the water nor
+/// the sky in it changes.
+fn water(positions: Vec<[f32; 3]>, normals: Vec<[f32; 3]>, indices: Vec<u32>) -> Mesh {
+    let n = positions.len();
+    let [r, g, b] = colour(Material::Water);
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[r, g, b, 1.0]; n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![properties(Material::Water); n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[Material::Water as u8 as f32, STEP]; n])
+        .with_inserted_indices(Indices::U32(indices))
+}
+
 /// Makes the far landscape's squares (terrain + smooth lake sheets + rivers + roads/paths) and
 /// the sea plane, once.
-pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, land: &Landscape) {
+pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, water_mat: Handle<SurfaceMaterial>, land: &Landscape) {
     let terrain_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 0.90,
         reflectance: 0.25,
         ..default()
     });
-    let [wr, wg, wb] = colour(plateau_engine::Material::Water);
-    let water_mat = materials.add(StandardMaterial {
-        base_color: Color::linear_rgb(wr, wg, wb),
-        perceptual_roughness: 0.14,
-        reflectance: 0.55,
-        ..default()
-    });
-
     let (lo, hi) = land.extent();
     let n = ((hi - lo) / SQUARE).ceil().max(1.0) as i32;
     let across = (SQUARE / STEP) as usize + 1;
@@ -212,8 +220,8 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
                             sq_lakes.insert(lake_idx);
                             lake_water_y[b * across + a] = Some(level);
                         }
-                        if cover == plateau_engine::Material::Water {
-                            cover = plateau_engine::Material::Sand;
+                        if cover == Material::Water {
+                            cover = Material::Sand;
                         }
                     }
                     let [r, g, b_col] = colour(cover);
@@ -357,12 +365,8 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
             }
 
             if !w_idx.is_empty() {
-                let water_mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-                    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, w_pos)
-                    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, w_nrm)
-                    .with_inserted_indices(Indices::U32(w_idx));
                 commands.spawn((
-                    Mesh3d(meshes.add(water_mesh)),
+                    Mesh3d(meshes.add(water(w_pos, w_nrm, w_idx))),
                     MeshMaterial3d(water_mat.clone()),
                     Transform::default(),
                     Visibility::Hidden,
@@ -374,7 +378,8 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
         }
     }
 
-    let plane = Mesh::from(Plane3d::new(Vec3::Y, Vec2::splat(1.0)));
+    let corners = vec![[-1.0, 0.0, -1.0], [-1.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 0.0, -1.0]];
+    let plane = water(corners, vec![[0.0, 1.0, 0.0]; 4], vec![0, 1, 2, 0, 2, 3]);
     commands.spawn((
         Mesh3d(meshes.add(plane)),
         MeshMaterial3d(water_mat),

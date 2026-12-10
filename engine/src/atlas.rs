@@ -519,7 +519,7 @@ impl CompiledAtlas {
                             Some(w) => w,
                             None => {
                                 let w = Arc::new(l.landscape.window(at));
-                                windows.lock().unwrap().insert(at, w.clone());
+                                keep_window(&mut windows.lock().unwrap(), at, w.clone());
                                 w
                             }
                         }
@@ -530,6 +530,24 @@ impl CompiledAtlas {
             None => atlas,
         })
     }
+}
+
+/// How many of the landscape's windows are kept: more than the tiles one viewer's chunks reach
+/// over, and far fewer than a landscape has (16,384 of them 64 tiles to each side).
+const MOST_WINDOWS: usize = 1024;
+
+/// Keeps the window of the tile at `at`; past `MOST_WINDOWS`, those furthest from it are let go,
+/// down to half: who walks on comes back for the near ones first, and one let go is made again.
+fn keep_window(windows: &mut HashMap<[i32; 2], Arc<Window>>, at: [i32; 2], window: Arc<Window>) {
+    if windows.len() >= MOST_WINDOWS {
+        let off = |t: &[i32; 2]| (t[0] - at[0]).abs().max((t[1] - at[1]).abs());
+        let mut tiles: Vec<[i32; 2]> = windows.keys().copied().collect();
+        tiles.sort_unstable_by_key(|t| (off(t), *t));
+        for t in &tiles[MOST_WINDOWS / 2..] {
+            windows.remove(t);
+        }
+    }
+    windows.insert(at, window);
 }
 
 /// What an area is given as its `params` where its tile is at `at` on the grid
@@ -1125,5 +1143,24 @@ impl<R: Region> Region for Atlas<R> {
         }
         // Each tile's scatter grows on its own ground alone: `Atlas::tile_scatters`.
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_kept_are_bounded_and_the_near_ones_stay() {
+        let window = || {
+            let (heights, courses, lakes, ways) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            Arc::new(Window { west: 0.0, north: 0.0, spacing: 1.0, across: 0, heights, sea: 0.0, courses, lakes, ways })
+        };
+        let mut windows = HashMap::new();
+        for x in 0..3 * MOST_WINDOWS as i32 {
+            keep_window(&mut windows, [x, 0], window());
+            assert!(windows.len() <= MOST_WINDOWS);
+            assert!((0..=x.min(100)).all(|back| windows.contains_key(&[x - back, 0])), "at {x}");
+        }
     }
 }

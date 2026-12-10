@@ -42,9 +42,11 @@ impl MaterialExtension for SurfaceExt {
 
 #[derive(Clone)]
 pub struct Materials {
-    /// Backface-culled surface material for all chunks (with back-to-back faces emitted for thin
-    /// scattered ribbons) and scene geometry.
+    /// Backface-culled surface material for all chunks and scene geometry, whose meshes have back
+    /// twins where both their sides are seen (`sides`).
     pub opaque: Handle<SurfaceMaterial>,
+    /// The same for what is placed at a mirroring scale, whose triangles are wound the other way.
+    pub mirrored: Handle<SurfaceMaterial>,
     pub fade_in: [Handle<SurfaceMaterial>; FADE_STEPS],
     pub fade_out: [Handle<SurfaceMaterial>; FADE_STEPS],
     last_eye_mod: Vec4,
@@ -57,13 +59,12 @@ impl Materials {
             base_color: Color::WHITE,
             perceptual_roughness: 0.92,
             reflectance: 0.3,
-            cull_mode: Some(Face::Back),
             double_sided: false,
             ..default()
         };
-        let mut make = |threshold: f32, mode: f32| {
+        let mut make = |threshold: f32, mode: f32, culled: Face| {
             assets.add(ExtendedMaterial {
-                base: base.clone(),
+                base: StandardMaterial { cull_mode: Some(culled), ..base.clone() },
                 extension: SurfaceExt {
                     params: SurfaceParams {
                         fade_mode: Vec4::new(threshold, mode, 1.0, 0.0),
@@ -72,11 +73,13 @@ impl Materials {
                 },
             })
         };
-        let opaque = make(1.0, 0.0);
-        let fade_in = std::array::from_fn(|k| make((k + 1) as f32 / (FADE_STEPS + 1) as f32, 1.0));
-        let fade_out = std::array::from_fn(|k| make((k + 1) as f32 / (FADE_STEPS + 1) as f32, -1.0));
+        let opaque = make(1.0, 0.0, Face::Back);
+        let mirrored = make(1.0, 0.0, Face::Front);
+        let fade_in = std::array::from_fn(|k| make((k + 1) as f32 / (FADE_STEPS + 1) as f32, 1.0, Face::Back));
+        let fade_out = std::array::from_fn(|k| make((k + 1) as f32 / (FADE_STEPS + 1) as f32, -1.0, Face::Back));
         Materials {
             opaque,
+            mirrored,
             fade_in,
             fade_out,
             last_eye_mod: Vec4::splat(f32::NAN),
@@ -93,7 +96,7 @@ impl Materials {
         }
         self.last_eye_mod = eye_mod;
         self.last_scale = s;
-        for handle in std::iter::once(&self.opaque).chain(&self.fade_in).chain(&self.fade_out) {
+        for handle in [&self.opaque, &self.mirrored].into_iter().chain(&self.fade_in).chain(&self.fade_out) {
             if let Some(mut mat) = assets.get_mut(handle) {
                 mat.extension.params.eye_mod = eye_mod;
                 mat.extension.params.fade_mode.w = s;
