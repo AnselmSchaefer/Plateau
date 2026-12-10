@@ -282,13 +282,14 @@ fn fragment(
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_pbr_lighting(pbr_input);
         out.color = vec4<f32>(out.color.rgb + foliage_trans, out.color.a);
-        // What water mirrors of the sky, more the flatter it is looked along: all of it at the
-        // horizon, where it is the sky's colour there (`SKY`, the fog's too), so the sea meets the
-        // sky without an edge. Less where little sky is seen (the vertex's colour, darkened by what
-        // stands about it), and none from below.
+        // What water mirrors of the sky, more the flatter it is looked along. At the horizon that is
+        // the sky's colour there (`SKY`, the fog's too), so no bright edge stands where the sea meets
+        // the sky; but not all of it, for its waves turn it from the eye, and the sea is told from the
+        // sky. Less where little sky is seen (the vertex's colour, darkened by what stands about it),
+        // and none from below.
         if is_water && in.world_normal.y > -0.1 {
             let ndotv = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
-            let mirrored = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
+            let mirrored = 0.02 + 0.73 * pow(1.0 - ndotv, 5.0);
             out.color = vec4<f32>(mix(out.color.rgb, vec3<f32>(0.342, 0.477, 0.674) * open_sky, mirrored), out.color.a);
         }
     } else {
