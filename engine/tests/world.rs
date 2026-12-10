@@ -339,3 +339,29 @@ fn a_boat_is_paddled_across_the_pond_and_the_paddling_replays() {
     replay(&mut replayed, &log).unwrap();
     assert_eq!(replayed.to_save().to_text(), world.to_save().to_text());
 }
+
+/// Every world kept in the repository opens on the modules carried with it: one whose module was
+/// built again since must be written again in the same change (AGENTS.md, "One contract").
+#[test]
+fn the_worlds_kept_open_on_the_modules_carried() {
+    fn saves(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                saves(&path, found);
+            } else if path.extension().is_some_and(|e| e == "plateau") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for dir in ["made/elements", "inspect/showcase"] {
+        saves(&repo_root().join(dir), &mut found);
+    }
+    assert!(found.len() >= 3, "{found:?}");
+    for path in found {
+        let save = WorldSave::load(&path).unwrap();
+        assert_eq!(save.changed_modules(&repo_root()), Vec::<String>::new(), "{}", path.display());
+        World::open(save, None, &repo_root(), Limits::default(), ModuleCheck::Strict, TINY).unwrap();
+    }
+}

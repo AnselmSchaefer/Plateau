@@ -457,13 +457,22 @@ fn simplify(mesh: &mut Mesh, collar: &mut [u32], voxel: f32) {
         (len > 1e-12).then(|| x.map(|c| c / len))
     };
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut fan: Vec<u32> = Vec::with_capacity(16);
+    let mut edges: Vec<u32> = Vec::with_capacity(32);
+    let mut nv: Vec<u32> = Vec::with_capacity(16);
+    let mut nu: Vec<u32> = Vec::with_capacity(16);
     for _pass in 0..4 {
         let mut moved = 0;
         for v in 0..n {
             if fixed[v] {
                 continue;
             }
-            let fan: Vec<u32> = around[v].iter().copied().filter(|&t| alive[t as usize]).collect();
+            fan.clear();
+            for &t in &around[v] {
+                if alive[t as usize] {
+                    fan.push(t);
+                }
+            }
             if fan.len() < 3 {
                 continue;
             }
@@ -472,7 +481,7 @@ fn simplify(mesh: &mut Mesh, collar: &mut [u32], voxel: f32) {
             if !fan.iter().all(|&t| face(&mesh.positions, tris[t as usize]).is_some_and(|f| dot(f, plane) >= FLAT)) {
                 continue;
             }
-            let mut edges: Vec<u32> = Vec::new();
+            edges.clear();
             for &t in &fan {
                 for &w in &tris[t as usize] {
                     if w as usize != v {
@@ -509,13 +518,22 @@ fn simplify(mesh: &mut Mesh, collar: &mut [u32], voxel: f32) {
             });
             let Some(u) = onto else { continue };
             // The link condition: the vertices next to both are only the two faces' third corners.
-            let next_to = |x: u32| -> Vec<u32> {
-                let mut s: Vec<u32> = around[x as usize].iter().filter(|&&t| alive[t as usize]).flat_map(|&t| tris[t as usize]).filter(|&w| w != x).collect();
+            let fill_next = |x: u32, s: &mut Vec<u32>| {
+                s.clear();
+                for &t in &around[x as usize] {
+                    if alive[t as usize] {
+                        for w in tris[t as usize] {
+                            if w != x {
+                                s.push(w);
+                            }
+                        }
+                    }
+                }
                 s.sort_unstable();
                 s.dedup();
-                s
             };
-            let (nv, nu) = (next_to(v as u32), next_to(u));
+            fill_next(v as u32, &mut nv);
+            fill_next(u, &mut nu);
             let shared = nv.iter().filter(|w| nu.binary_search(w).is_ok()).count();
             if shared != 2 {
                 continue;
@@ -589,17 +607,60 @@ fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], ori
     let at: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32)).collect();
     let mut out = Vec::new();
     sample(area, &at, size, &mut out)?;
+    let d0: Vec<f32> = out.iter().map(|a| a.drawn()).collect();
+    let m0: Vec<Material> = out.iter().map(|a| a.material).collect();
     let watery: Vec<bool> = out.iter().map(|a| a.material == Material::Water).collect();
     let depth = MATERIAL_DEPTH.min(0.05 * voxel);
-    let to_surface: Vec<f32> = out.iter().zip(slopes).map(|(a, slope)| (a.drawn() / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel)).collect();
+    let mut to_surface: Vec<f32> = d0.iter().zip(slopes).map(|(&d, slope)| (d / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel)).collect();
     let below: Vec<[f32; 3]> = at.iter().zip(&mesh.normals).zip(&to_surface).map(|((p, n), t)| [0, 1, 2].map(|i| p[i] - n[i] * (t + depth))).collect();
     sample(area, &below, size, &mut out)?;
-    for ((m, a), water_here) in mesh.materials.iter_mut().zip(&out).zip(watery) {
-        if a.drawn() <= 0.0 && (a.material.is_solid() || a.material == Material::Water && water_here) {
-            *m = a.material;
+    let mut asked = 2 * at.len();
+
+    // Refine vertices where the single slope step either missed outside the solid (`d1 > 0`, which
+    // would otherwise keep the deep coarse voxel corner's interior material) or overshot deep
+    // inside a coarse voxel (`d1 < -0.025`, punching through thin surface coats such as 8 cm tree
+    // leaf canopies or 3 cm moss over stone/wood).
+    let check_deep = voxel >= 0.125;
+    let mut retry_idx: Vec<usize> = Vec::new();
+    let mut retry_t: Vec<f32> = Vec::new();
+    let mut retry_pts: Vec<[f32; 3]> = Vec::new();
+    for (i, a) in out.iter().enumerate() {
+        let d1 = a.drawn();
+        let accepted = d1 <= 0.0 && (a.material.is_solid() || a.material == Material::Water && watery[i]);
+        if accepted {
+            mesh.materials[i] = a.material;
+        }
+        if d1 > 0.0 || (check_deep && d1 < -0.025 && a.material.is_solid()) {
+            let t1 = to_surface[i] + depth;
+            let dd = d0[i] - d1;
+            let t_zero = if dd.abs() > 1e-4 && (d0[i] >= 0.0) != (d1 >= 0.0) {
+                (d0[i] * t1 / dd).clamp(-voxel, voxel)
+            } else if d1 > 0.0 {
+                (t1 + (d1 / slopes[i].clamp(0.3, 1.0)).clamp(depth, 0.5 * voxel)).clamp(-voxel, voxel)
+            } else {
+                (t1 + (d1 / slopes[i].clamp(0.3, 1.0)).clamp(-0.5 * voxel, -depth)).clamp(-voxel, voxel)
+            };
+            let p = at[i];
+            let n = mesh.normals[i];
+            retry_idx.push(i);
+            retry_t.push(t_zero);
+            retry_pts.push([0, 1, 2].map(|k| p[k] - n[k] * (t_zero + depth)));
         }
     }
-    Ok((2 * at.len(), to_surface))
+    if !retry_pts.is_empty() {
+        sample(area, &retry_pts, size, &mut out)?;
+        asked += retry_pts.len();
+        for ((&i, &t_zero), a) in retry_idx.iter().zip(&retry_t).zip(&out) {
+            if a.drawn() <= 0.0 && (a.material.is_solid() || a.material == Material::Water && watery[i]) {
+                mesh.materials[i] = a.material;
+                to_surface[i] = t_zero;
+            } else if d0[i] <= 0.0 && (m0[i].is_solid() || m0[i] == Material::Water && watery[i]) {
+                // Still closer to the surface than the deep coarse corner fallback.
+                mesh.materials[i] = m0[i];
+            }
+        }
+    }
+    Ok((asked, to_surface))
 }
 
 /// How far out from the surface `shade` asks, in heights of the viewer a chunk is shaded for.
@@ -676,6 +737,9 @@ fn skirt(area: &mut dyn Region, mesh: &mut Mesh, depth: f32, origin: [f64; 3], s
             open.push((edges[k].2, edges[k].3));
         }
         k += n;
+    }
+    if open.is_empty() {
+        return Ok(0);
     }
     // Each end's line down, asked at once.
     let mut ends: Vec<u32> = open.iter().flat_map(|&(a, b)| [a, b]).collect();

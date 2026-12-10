@@ -20,6 +20,7 @@ mod place;
 mod replay;
 mod scene;
 mod sculpt;
+mod sides;
 mod surface;
 mod trace;
 
@@ -32,7 +33,7 @@ use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::log::LogPlugin;
-use bevy::light::{CascadeShadowConfigBuilder, GlobalAmbientLight};
+use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, GlobalAmbientLight};
 use bevy::pbr::{DistanceFog, FogFalloff, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -80,7 +81,7 @@ const SEEN: f32 = 800.0;
 /// How far a person sees on a landscape, past the rings (`far`): mountains three kilometres off
 /// stand clear, the landscape's edge (four kilometres from its middle) fades.
 const SEEN_FAR: f32 = 9000.0;
-const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
+pub const SKY: Color = Color::srgb(0.62, 0.72, 0.84);
 
 #[derive(Debug, PartialEq)]
 struct CliArgs {
@@ -558,15 +559,16 @@ fn setup(
     let surface = Materials::new(&mut surface_materials);
     let area_scenes = std::mem::take(&mut area.initial_area_scenes);
     let world = &mut world.0;
-    let mut visuals = scene::spawn_areas(&mut commands, &mut meshes, surface.opaque.clone(), &area_scenes, &world.scene);
+    let mut visuals = scene::spawn_areas(&mut commands, &mut meshes, surface.clone(), &area_scenes, &world.scene);
     // The elements the save placed; the chunks are made from the SDF as it now is.
     let changes = world.take_changes();
     show_layers(&mut commands, &mut meshes, &mut visuals, &world.scene, changes.layers);
     commands.insert_resource(visuals);
     let composed = world.composed();
     let surface_opaque = surface.opaque.clone();
+    far::spawn_sky(&mut commands, &mut meshes, &mut materials);
     if let Some(land) = area.atlas.land() {
-        far::spawn(&mut commands, &mut meshes, &mut materials, &land.landscape);
+        far::spawn(&mut commands, &mut meshes, &mut materials, surface_opaque.clone(), &land.landscape);
     }
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
     figure::spawn(&mut commands, &mut meshes, &mut materials);
@@ -1409,14 +1411,14 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         player.say(msg);
     }
     if keys.just_pressed(KeyCode::F9) || (ctrl && keys.just_pressed(KeyCode::KeyL)) {
-        ctx.carry.held = None;
-        ctx.carry.tying = None;
-        ctx.live.working = None;
-        ctx.live.worked_axes.clear();
-        ctx.place.fitted = None;
         let path = ctx.sculpt.save_path.clone();
         let msg = match ctx.world.0.reload(&path) {
             Ok((edits_n, elems_n)) => {
+                ctx.carry.held = None;
+                ctx.carry.tying = None;
+                ctx.live.working = None;
+                ctx.live.worked_axes.clear();
+                ctx.place.fitted = None;
                 ctx.sculpt.tool = ctx.world.0.default_tool();
                 player.body.seat = None;
                 if let Some(active) = ctx.world.0.active_character(&ctx.sculpt.player_id).cloned() {
@@ -1929,6 +1931,18 @@ type Placed<'w, 's> = Query<
     (Without<Camera3d>, Without<Sun>, Without<BrushGhost>, Without<ElementGhost>, Without<HeldVisual>, Without<CarryGhost>, Without<scene::SceneNode>),
 >;
 
+/// Cached result of `rings::open` to avoid 14–28 sequential main-thread WASM calls every frame
+/// when the player's eye hasn't moved appreciably and the world's SDF revision hasn't changed.
+#[derive(Default)]
+struct OpenCache {
+    eye: [f64; 3],
+    size: f32,
+    rev: u64,
+    open: i32,
+    valid: bool,
+    shadow_tiny: Option<bool>,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     mut commands: Commands,
@@ -1939,9 +1953,10 @@ fn draw(
     mut visuals: ResMut<SceneVisuals>,
     player: Res<Player>,
     mut world: NonSendMut<Live>,
+    mut open_cache: Local<OpenCache>,
     mut transforms: Placed,
     mut static_q: Query<
-        (&scene::StaticSceneMesh, &mut Transform),
+        (&scene::StaticSceneMesh, &mut Transform, &mut Visibility, &mut MeshMaterial3d<SurfaceMaterial>),
         (
             With<scene::SceneNode>,
             Without<scene::DynamicInstance>,
@@ -1951,14 +1966,15 @@ fn draw(
         ),
     >,
     mut dynamic_q: Query<
-        (&scene::DynamicInstance, &mut Transform, &mut Visibility, &mut Mesh3d),
+        (&scene::DynamicInstance, &mut Transform, &mut Visibility, &mut Mesh3d, &mut MeshMaterial3d<SurfaceMaterial>),
         (With<scene::SceneNode>, Without<scene::StaticSceneMesh>, Without<scene::SceneLight>, Without<Camera3d>, Without<Sun>),
     >,
     mut light_q: Query<
-        (&scene::SceneLight, &mut Transform, &mut PointLight),
+        (&scene::SceneLight, &mut Transform, &mut PointLight, &mut Visibility),
         (With<scene::SceneNode>, Without<scene::StaticSceneMesh>, Without<scene::DynamicInstance>, Without<Camera3d>, Without<Sun>),
     >,
-    mut camera: Query<(&mut Transform, &mut DistanceFog), With<Camera3d>>,
+    mut camera: Query<(&mut Transform, &mut DistanceFog, &mut Projection), (With<Camera3d>, Without<Sun>)>,
+    mut sun_q: Query<&mut CascadeShadowConfig, (With<Sun>, Without<Camera3d>)>,
 ) {
     hang::at("chunks and drawing (draw)");
     let size = player.body.size;
@@ -1976,9 +1992,31 @@ fn draw(
     let frame = bevy::log::info_span!("chunks", ahead = ahead.len()).entered();
     let world = &mut world.0;
     let opening = bevy::log::info_span!("rings_open").entered();
-    let mut open = |e: [f64; 3], s: f32| rings::open(&mut world.region, e, s).expect("the area asked");
-    let here = open(eye, size);
-    let ahead: Vec<_> = ahead.into_iter().map(|(e, s)| (e, s, open(e, s))).collect();
+    let rev = world.composed().revision();
+    let move_thresh = (0.05 * size as f64).max(1e-4);
+    let eye_moved = !open_cache.valid
+        || open_cache.rev != rev
+        || (open_cache.size - size).abs() > 1e-5
+        || (0..3).any(|a| (eye[a] - open_cache.eye[a]).abs() > move_thresh);
+    let here = if eye_moved {
+        let h = rings::open(&mut world.region, eye, size).expect("the area asked");
+        open_cache.eye = eye;
+        open_cache.size = size;
+        open_cache.rev = rev;
+        open_cache.open = h;
+        open_cache.valid = true;
+        h
+    } else {
+        open_cache.open
+    };
+    let ahead: Vec<_> = ahead
+        .into_iter()
+        .map(|(e, s)| {
+            let close = (s - size).abs() <= 1e-5 && (0..3).all(|a| (e[a] - eye[a]).abs() <= 0.15 * size as f64);
+            let o = if close { here } else { rings::open(&mut world.region, e, s).expect("the area asked") };
+            (e, s, o)
+        })
+        .collect();
     drop(opening);
     let scale = (DRAWN_AS / size) as f64;
     let origin = player.origin;
@@ -1993,15 +2031,34 @@ fn draw(
     }
     {
         let _span = bevy::log::info_span!("scene_sync").entered();
-        scene::sync(&mut commands, &mut visuals, &world.scene, origin, scale, &mut static_q, &mut dynamic_q, &mut light_q);
+        scene::sync(&mut commands, &mut visuals, &world.scene, eye, size, origin, scale, &mut static_q, &mut dynamic_q, &mut light_q);
     }
     drop(frame);
     chunks.counts.longest = chunks.counts.longest.max(started.elapsed());
-    if let Ok((mut camera, mut fog)) = camera.single_mut() {
+    let is_tiny = size < 0.5;
+    if open_cache.shadow_tiny != Some(is_tiny) {
+        open_cache.shadow_tiny = Some(is_tiny);
+        if let Ok(mut cascades) = sun_q.single_mut() {
+            *cascades = if is_tiny {
+                // At tiny scale (100 renderer units = 1 m), extend cascades to 600 units (6 m)
+                // so grass/pebble shadows don't cut off abruptly 2 m in front of the player.
+                CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 8.0, maximum_distance: 600.0, ..default() }.build()
+            } else {
+                CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 6.0, maximum_distance: 240.0, ..default() }.build()
+            };
+        }
+    }
+    if let Ok((mut camera, mut fog, mut projection)) = camera.single_mut() {
         camera.rotation = look(player.body.yaw, player.pitch);
         // Seen through the eyes both are nought, unless the eye is in stone (`frame`).
         camera.translation = player.eye_drawn() + Vec3::Y * player.lift - player.looking() * player.back;
         fog.falloff = FogFalloff::from_visibility(if chunks.far { seen_far(size) } else { seen_to(size) } * DRAWN_AS / size);
+        if let Projection::Perspective(ref mut p) = *projection {
+            let want_far = 400_000.0 * (scale as f32).max(1.0);
+            if (p.far - want_far).abs() > 1.0 {
+                p.far = want_far;
+            }
+        }
     }
 }
 
@@ -2013,9 +2070,10 @@ fn seen_to(size: f32) -> f32 {
 }
 
 /// How far a viewer sees on a landscape (phase T), drawn past the rings to its edge (`far`): a
-/// person to the mountains (`SEEN_FAR`), the tiny still about 250 m.
+/// person to the mountains (`SEEN_FAR`), the tiny out to ~520 m so distant mountains retain soft
+/// atmospheric depth rather than becoming a flat opaque fog cutout.
 fn seen_far(size: f32) -> f32 {
-    SEEN_FAR * (size / DRAWN_AS).powf(0.77)
+    SEEN_FAR * (size / DRAWN_AS).powf(0.62)
 }
 
 fn size_name(size: f32) -> String {

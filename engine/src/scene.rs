@@ -144,6 +144,77 @@ impl MeshBounds {
         }
         hit
     }
+
+    /// Returns nearest `(t, material)` strictly less than `best_t` along ray `(ro, rd)`, pruned by BVH.
+    fn raycast_local(&self, ro: [f32; 3], rd: [f32; 3], mut best_t: f32) -> Option<(f32, Material)> {
+        if self.bvh.is_empty() {
+            return None;
+        }
+        ray_aabb(ro, rd, self.bvh[0].lo, self.bvh[0].hi, best_t)?;
+        let mut hit: Option<(f32, Material)> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.bvh[stack[sp]];
+            if ray_aabb(ro, rd, node.lo, node.hi, best_t).is_none() {
+                continue;
+            }
+            if node.count > 0 {
+                let start = node.first as usize;
+                let end = start + node.count as usize;
+                for &(ta, tb, tc, mat) in &self.tris[start..end] {
+                    if let Some(t) = ray_triangle(ro, rd, ta, tb, tc, best_t) {
+                        best_t = t;
+                        hit = Some((t, mat));
+                    }
+                }
+            } else {
+                let left = node.first as usize;
+                let right = left + 1;
+                let tl = ray_aabb(ro, rd, self.bvh[left].lo, self.bvh[left].hi, best_t);
+                let tr = ray_aabb(ro, rd, self.bvh[right].lo, self.bvh[right].hi, best_t);
+                match (tl, tr) {
+                    (Some(dl), Some(dr)) => {
+                        if dl <= dr {
+                            if sp < stack.len() {
+                                stack[sp] = right;
+                                sp += 1;
+                            }
+                            if sp < stack.len() {
+                                stack[sp] = left;
+                                sp += 1;
+                            }
+                        } else {
+                            if sp < stack.len() {
+                                stack[sp] = left;
+                                sp += 1;
+                            }
+                            if sp < stack.len() {
+                                stack[sp] = right;
+                                sp += 1;
+                            }
+                        }
+                    }
+                    (Some(_), None) => {
+                        if sp < stack.len() {
+                            stack[sp] = left;
+                            sp += 1;
+                        }
+                    }
+                    (None, Some(_)) => {
+                        if sp < stack.len() {
+                            stack[sp] = right;
+                            sp += 1;
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+        hit
+    }
 }
 
 fn build_bvh(tris: &mut [SceneTri], nodes: &mut Vec<BvhNode>, node_idx: usize, start: usize, end: usize) {
@@ -246,6 +317,8 @@ pub struct SceneWorld {
     bounds: HashMap<u32, Vec<MeshBounds>>,
     /// Solid static instances (`id == 0, solid == true`), keyed by owner for clean removal.
     solid_static: BTreeMap<u32, Vec<LiveInstance>>,
+    /// Per-owner aggregate world AABB over `solid_static[owner]` for fast whole-tile/element reject.
+    solid_static_bounds: HashMap<u32, ([f32; 3], [f32; 3])>,
     /// Non-solid static instances belonging to placed elements (`owner > 0`) for removal picking.
     placed_static: BTreeMap<u32, Vec<LiveInstance>>,
     /// All dynamic instances (`id > 0`), keyed by `(owner, local_id)`.
@@ -383,6 +456,7 @@ impl SceneWorld {
         }
         self.bounds.insert(owner, bounds);
         if !solid_static.is_empty() {
+            self.solid_static_bounds.insert(owner, aggregate_aabb(&solid_static));
             self.solid_static.insert(owner, solid_static);
         }
         if !placed_static.is_empty() {
@@ -396,6 +470,11 @@ impl SceneWorld {
         let overlaps = |a_lo: [f32; 3], a_hi: [f32; 3]| (0..3).all(|i| a_hi[i] >= lo[i] && a_lo[i] <= hi[i]);
         for (&owner, list) in &self.solid_static {
             if is_area_owner(owner) || owners.contains(&owner) {
+                continue;
+            }
+            if let Some(&(olo, ohi)) = self.solid_static_bounds.get(&owner)
+                && !overlaps(olo, ohi)
+            {
                 continue;
             }
             if list.iter().any(|l| overlaps(l.world_lo, l.world_hi)) {
@@ -459,7 +538,9 @@ impl SceneWorld {
         self.placed_at.insert(owner, transform);
         if solid_static.is_empty() {
             self.solid_static.remove(&owner);
+            self.solid_static_bounds.remove(&owner);
         } else {
+            self.solid_static_bounds.insert(owner, aggregate_aabb(&solid_static));
             self.solid_static.insert(owner, solid_static);
         }
         if placed_static.is_empty() {
@@ -479,6 +560,11 @@ impl SceneWorld {
         owners.sort_unstable();
         let mut out = Vec::new();
         for owner in owners {
+            if let Some(&(olo, ohi)) = self.solid_static_bounds.get(&owner)
+                && !(0..3).all(|i| ohi[i] >= lo[i] && olo[i] <= hi[i])
+            {
+                continue;
+            }
             for l in &self.solid_static[&owner] {
                 if overlaps(l) {
                     out.push(AreaSolid { owner, id: 0, instance: l.instance });
@@ -527,13 +613,9 @@ impl SceneWorld {
             let Some(b) = self.bounds.get(&key.0).and_then(|v| v.get(live.instance.mesh as usize)) else { continue };
             let ro = world_to_local(origin, &live.instance);
             let rd = world_dir_to_local(dir, &live.instance);
-            for &(ta, tb, tc, _) in &b.tris {
-                // The same `t` in either frame: the frames are affine.
-                if let Some(world_t) = ray_triangle(ro, rd, ta, tb, tc, reach)
-                    && best.is_none_or(|(bt, _)| world_t < bt)
-                {
-                    best = Some((world_t, *key));
-                }
+            let max_t = best.map_or(reach, |(bt, _)| bt);
+            if let Some((world_t, _)) = b.raycast_local(ro, rd, max_t) {
+                best = Some((world_t, *key));
             }
         }
         best.map(|(_, k)| k)
@@ -605,6 +687,7 @@ impl SceneWorld {
         self.area_sdfs.retain(|&(o, _), _| o != owner);
         self.bounds.remove(&owner);
         self.solid_static.remove(&owner);
+        self.solid_static_bounds.remove(&owner);
         self.placed_static.remove(&owner);
         self.dynamic.retain(|&(o, _), _| o != owner);
         self.lights.retain(|&(o, _), _| o != owner);
@@ -757,15 +840,35 @@ impl SceneWorld {
         !self.solid_static.is_empty() || self.dynamic.values().any(|l| l.visible && l.instance.solid)
     }
 
-    /// Unsigned distance from `p` to the nearest solid procedural mesh triangle (fast AABB reject).
+    /// Unsigned distance from `p` to the nearest solid procedural mesh triangle (fast per-owner + per-instance AABB reject).
     pub fn distance_to_solids(&self, p: [f32; 3], best: f32) -> Option<Answer> {
         let mut d_best = best;
         let mut hit: Option<Answer> = None;
-        let statics = self.solid_static.values().flat_map(|v| v.iter());
-        let dynamics = self.dynamic.values().filter(|l| l.visible && l.instance.solid);
-        for live in statics.chain(dynamics) {
-            let box_d = aabb_distance(p, live.world_lo, live.world_hi);
-            if box_d >= d_best {
+        for (&owner, list) in &self.solid_static {
+            if let Some(&(olo, ohi)) = self.solid_static_bounds.get(&owner)
+                && aabb_distance(p, olo, ohi) >= d_best
+            {
+                continue;
+            }
+            let Some(owner_bounds) = self.bounds.get(&owner) else { continue };
+            for live in list {
+                if aabb_distance(p, live.world_lo, live.world_hi) >= d_best {
+                    continue;
+                }
+                let Some(b) = owner_bounds.get(live.instance.mesh as usize) else { continue };
+                let local = world_to_local(p, &live.instance);
+                let max_local = d_best / live.min_scale.max(1e-5);
+                if let Some((d_local, mat)) = b.nearest_local(local, max_local) {
+                    let d_world = d_local * live.min_scale;
+                    if d_world < d_best {
+                        d_best = d_world;
+                        hit = Some(Answer::new(d_world, mat));
+                    }
+                }
+            }
+        }
+        for live in self.dynamic.values().filter(|l| l.visible && l.instance.solid) {
+            if aabb_distance(p, live.world_lo, live.world_hi) >= d_best {
                 continue;
             }
             let Some(b) = self.bounds.get(&live.owner).and_then(|v| v.get(live.instance.mesh as usize)) else {
@@ -892,20 +995,15 @@ impl SceneWorld {
             let Some(b) = self.bounds.get(&owner).and_then(|v| v.get(live.instance.mesh as usize)) else {
                 return;
             };
-            // Transform ray into the instance's mesh-local space for exact Möller–Trumbore hit.
+            // Transform ray into the instance's mesh-local space for exact BVH-accelerated hit.
             let ro = world_to_local(origin, &live.instance);
             let rd = world_dir_to_local(dir, &live.instance);
-            let mut local_best = max_dist;
-            let mut local_mat = Material::Wood;
-            let mut hit_any = false;
-            for &(ta, tb, tc, mat) in &b.tris {
-                if let Some(t) = ray_triangle(ro, rd, ta, tb, tc, local_best) {
-                    local_best = t;
-                    local_mat = mat;
-                    hit_any = true;
-                }
-            }
-            if hit_any {
+            let limit = if live.instance.solid {
+                best_solid.map_or(max_dist, |(_, bt, _)| bt)
+            } else {
+                max_t
+            };
+            if let Some((local_best, local_mat)) = b.raycast_local(ro, rd, limit) {
                 if live.instance.solid && best_solid.is_none_or(|(_, bt, _)| local_best < bt) {
                     best_solid = Some((owner, local_best, local_mat));
                 }
@@ -1098,3 +1196,15 @@ fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) 
 }
 
 use crate::mesh_sdf::point_triangle_distance;
+
+fn aggregate_aabb(list: &[LiveInstance]) -> ([f32; 3], [f32; 3]) {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for l in list {
+        for a in 0..3 {
+            lo[a] = lo[a].min(l.world_lo[a]);
+            hi[a] = hi[a].max(l.world_hi[a]);
+        }
+    }
+    (lo, hi)
+}

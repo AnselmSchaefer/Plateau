@@ -509,13 +509,35 @@ impl Seen {
 /// `flat`: a tile is near whoever is over it), each made the script's own by `local` (given what
 /// they aim at of `owner`'s). Those as near keep the order they are given in.
 pub fn nearest(players: &[Seen], at: [f32; 3], flat: bool, owner: u32, local: impl Fn(&PlayerState, u32) -> PlayerState) -> Vec<PlayerState> {
+    nearest_with(players, at, flat, owner, None, local)
+}
+
+/// `nearest`, making sure `must` (if any, an index into `players`) is among those returned
+/// (replacing the farthest if `MOST_NEAR` others are nearer, so `interact`'s `who` is always in its
+/// `players` list as the contract promises).
+pub fn nearest_with(
+    players: &[Seen],
+    at: [f32; 3],
+    flat: bool,
+    owner: u32,
+    must: Option<usize>,
+    local: impl Fn(&PlayerState, u32) -> PlayerState,
+) -> Vec<PlayerState> {
     let far = |p: &Seen| {
         let d = [p.state.feet[0] - at[0], if flat { 0.0 } else { p.state.feet[1] - at[1] }, p.state.feet[2] - at[2]];
         d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
     };
     let mut order: Vec<usize> = (0..players.len()).collect();
     order.sort_by(|&a, &b| far(&players[a]).total_cmp(&far(&players[b])));
-    order.into_iter().take(MOST_NEAR).map(|k| local(&players[k].state, players[k].target_in(owner))).collect()
+    order.truncate(MOST_NEAR);
+    if let Some(m) = must
+        && m < players.len()
+        && !order.contains(&m)
+        && !order.is_empty()
+    {
+        *order.last_mut().unwrap() = m;
+    }
+    order.into_iter().map(|k| local(&players[k].state, players[k].target_in(owner))).collect()
 }
 
 /// Local SDF bounding box and optional smooth blend width for a standalone composable element.
