@@ -32,6 +32,7 @@
 //! never by both, and never with the chunks it is replacing still shown beside it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::chunk::{CELLS, Key, VOXELS_A_HEIGHT, level_size};
 use crate::{Region, Result, WIDTH};
@@ -82,28 +83,96 @@ pub fn open(area: &mut dyn Region, eye: [f64; 3], size: f32) -> Result<i32> {
     Ok(COARSEST)
 }
 
+/// Cached tile set shared across `Rings` clones without copying thousands of tile coordinates.
+#[derive(Clone, Debug)]
+struct TileSet {
+    tiles: Vec<[i32; 2]>,
+    /// World-space `[min_x, max_x, min_z, max_z]` bounding all tiles.
+    bounds: [f64; 4],
+    /// If `tiles` forms a complete dense integer rectangle `gx0..=gx1` × `gz0..=gz1` (such as a
+    /// landscape or rectangular grid), stores `(gx0, gx1, gz0, gz1)` for O(1) overlap checks.
+    rect: Option<(i32, i32, i32, i32)>,
+}
+
+impl TileSet {
+    fn from_tiles(mut tiles: Vec<[i32; 2]>) -> Self {
+        tiles.sort_unstable();
+        tiles.dedup();
+        if tiles.is_empty() {
+            return TileSet {
+                tiles,
+                bounds: [0.0, WIDTH as f64, 0.0, WIDTH as f64],
+                rect: Some((0, 0, 0, 0)),
+            };
+        }
+        let (mut gx0, mut gx1, mut gz0, mut gz1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
+        for &[gx, gz] in &tiles {
+            gx0 = gx0.min(gx);
+            gx1 = gx1.max(gx);
+            gz0 = gz0.min(gz);
+            gz1 = gz1.max(gz);
+        }
+        let w = WIDTH as f64;
+        let bounds = [gx0 as f64 * w, (gx1 as f64 + 1.0) * w, gz0 as f64 * w, (gz1 as f64 + 1.0) * w];
+        let count = (gx1 as i64 - gx0 as i64 + 1) * (gz1 as i64 - gz0 as i64 + 1);
+        let rect = if count == tiles.len() as i64 { Some((gx0, gx1, gz0, gz1)) } else { None };
+        TileSet { tiles, bounds, rect }
+    }
+
+    #[inline]
+    fn contains_key(&self, key: Key) -> bool {
+        let side = key.side();
+        let x0 = key.at[0] as f64 * side;
+        let x1 = x0 + side;
+        let z0 = key.at[2] as f64 * side;
+        let z1 = z0 + side;
+        if x1 <= self.bounds[0] || x0 >= self.bounds[1] || z1 <= self.bounds[2] || z0 >= self.bounds[3] {
+            return false;
+        }
+        if self.rect.is_some() {
+            return true;
+        }
+        over_tiles(key, self.as_slice())
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[[i32; 2]] {
+        if self.tiles.is_empty() { &SINGLE_TILE } else { &self.tiles }
+    }
+}
+
 /// The blocks about a viewer, remembered from one moment to the next so they can lag.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Rings {
     /// Each level's block on the next level's grid: low corner for horizontal axes (`x`, `z`, 6
     /// chunks wide = 3 parent chunks), middle for vertical (`y`, 4 chunks tall = 2 parent chunks).
     middles: HashMap<i32, [i32; 3]>,
-    /// Grid tiles `(gx, gz)` covered by the world; empty means the single default tile `[0, 0]`.
-    tiles: Vec<[i32; 2]>,
+    /// Grid tiles `(gx, gz)` covered by the world; shared across clones via `Arc`.
+    tiles: Arc<TileSet>,
+}
+
+impl Default for Rings {
+    fn default() -> Self {
+        Rings { middles: HashMap::new(), tiles: Arc::new(TileSet::from_tiles(Vec::new())) }
+    }
 }
 
 const SINGLE_TILE: [[i32; 2]; 1] = [[0, 0]];
 
 impl Rings {
     /// Rings covering a multi-area atlas grid of 64 m tiles `(gx, gz)`.
-    pub fn with_tiles(mut tiles: Vec<[i32; 2]>) -> Rings {
-        tiles.sort();
-        Rings { middles: HashMap::new(), tiles }
+    pub fn with_tiles(tiles: Vec<[i32; 2]>) -> Rings {
+        Rings { middles: HashMap::new(), tiles: Arc::new(TileSet::from_tiles(tiles)) }
     }
 
     /// The grid tiles this ring set covers (defaults to `&[[0, 0]]`).
     pub fn tiles(&self) -> &[[i32; 2]] {
-        if self.tiles.is_empty() { &SINGLE_TILE } else { &self.tiles }
+        self.tiles.as_slice()
+    }
+
+    /// Snapshot of each level's current block middle (cheap comparison for frame-to-frame caching).
+    pub fn middles(&self) -> &HashMap<i32, [i32; 3]> {
+        &self.middles
     }
 
     /// Every chunk a viewer with their eye at `eye`, `size` tall, sees, finest first, each level's
@@ -123,7 +192,7 @@ impl Rings {
     pub fn wanted_open(&mut self, eye: [f64; 3], size: f32, open: i32) -> Vec<Key> {
         let finest = finest(size);
         let middle_of_body = [eye[0], eye[1] - MIDDLE * size as f64, eye[2]];
-        let mut blocks = Vec::new();
+        let mut blocks = Vec::with_capacity((COARSEST - finest + 1) as usize);
         let mut outer: Option<[i32; 3]> = None;
         for level in (finest..=COARSEST).rev() {
             let between = 2.0 * 2f64.powi(level) * CELLS as f64;
@@ -141,8 +210,8 @@ impl Rings {
             blocks.push((level, at));
             outer = Some(at);
         }
-        let tiles = self.tiles();
-        let mut keys = Vec::new();
+        let tiles = &self.tiles;
+        let mut keys = Vec::with_capacity(blocks.len() * 126);
         let mut inner: Option<[i32; 3]> = None;
         for &(level, b) in blocks.iter().rev() {
             for x in 2 * b[0]..2 * b[0] + 6 {
@@ -160,7 +229,7 @@ impl Rings {
                             continue;
                         }
                         let key = Key::new(level, at).capped(open);
-                        if over_tiles(key, tiles) {
+                        if tiles.contains_key(key) {
                             keys.push(key);
                         }
                     }
@@ -171,23 +240,19 @@ impl Rings {
         keys
     }
 
+    /// What to show of `wanted` over this ring set's tiles (uses the O(1) tile bounds/rect check).
+    pub fn shown(&self, wanted: &[Key], made: &dyn Fn(Key) -> bool) -> (Vec<Key>, usize) {
+        shown_with(wanted, &|k| self.tiles.contains_key(k), made)
+    }
+
     /// The space the chunks last wanted fill: the coarsest block, as its lowest and highest
-    /// corners (x and z cut to the world's tiles' bounding extent).
+    /// corners (x and z cut to the world's tiles' bounding extent). O(1) via cached tile bounds.
     pub fn reach(&self) -> Option<([f64; 3], [f64; 3])> {
         let m = self.middles.get(&COARSEST)?;
         let side = 2f64.powi(COARSEST) * CELLS as f64;
         let mut lo = [(2 * m[0]) as f64 * side, (2 * m[1] - 2) as f64 * side, (2 * m[2]) as f64 * side];
         let mut hi = [(2 * m[0] + 6) as f64 * side, (2 * m[1] + 2) as f64 * side, (2 * m[2] + 6) as f64 * side];
-        let tiles = self.tiles();
-        let (mut min_x, mut max_x, mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-        for &[gx, gz] in tiles {
-            let tx = gx as f64 * WIDTH as f64;
-            let tz = gz as f64 * WIDTH as f64;
-            min_x = min_x.min(tx);
-            max_x = max_x.max(tx + WIDTH as f64);
-            min_z = min_z.min(tz);
-            max_z = max_z.max(tz + WIDTH as f64);
-        }
+        let [min_x, max_x, min_z, max_z] = self.tiles.bounds;
         lo[0] = lo[0].max(min_x);
         hi[0] = hi[0].min(max_x);
         lo[2] = lo[2].max(min_z);
@@ -237,10 +302,14 @@ pub fn shown(wanted: &[Key], made: &dyn Fn(Key) -> bool) -> (Vec<Key>, usize) {
 /// each wanted chunk not yet made stood in for by the coarser chunk about it or the finer ones
 /// within it. With how many wanted chunks have nothing shown in their space.
 pub fn shown_over(wanted: &[Key], tiles: &[[i32; 2]], made: &dyn Fn(Key) -> bool) -> (Vec<Key>, usize) {
+    shown_with(wanted, &|k| over_tiles(k, tiles), made)
+}
+
+fn shown_with(wanted: &[Key], over: &dyn Fn(Key) -> bool, made: &dyn Fn(Key) -> bool) -> (Vec<Key>, usize) {
     let wanted_set: HashSet<Key> = wanted.iter().copied().collect();
     let open = wanted.iter().filter(|k| k.asked < k.level).map(|k| k.asked).min().unwrap_or(COARSEST);
     // Every chunk about a wanted one, up to the coarsest.
-    let mut about: HashSet<Key> = HashSet::new();
+    let mut about: HashSet<Key> = HashSet::with_capacity(wanted.len());
     for k in wanted {
         let mut p = *k;
         while p.level < COARSEST {
@@ -250,13 +319,13 @@ pub fn shown_over(wanted: &[Key], tiles: &[[i32; 2]], made: &dyn Fn(Key) -> bool
             }
         }
     }
-    let roots: HashSet<Key> = wanted_set.iter().chain(&about).filter(|k| k.level == COARSEST).copied().collect();
-    let look = Look { wanted: &wanted_set, about: &about, tiles, made, open };
-    let (mut shown, mut holes) = (Vec::new(), 0);
+    let mut roots: Vec<Key> = wanted_set.iter().chain(&about).filter(|k| k.level == COARSEST).copied().collect();
+    roots.sort_unstable();
+    roots.dedup();
+    let look = Look { wanted: &wanted_set, about: &about, over, made, open };
+    let (mut shown, mut holes) = (Vec::with_capacity(wanted.len()), 0);
     for root in roots {
-        let (keys, h) = look.show(root);
-        shown.extend(keys);
-        holes += h;
+        holes += look.show(root, &mut shown);
     }
     (shown, holes)
 }
@@ -264,55 +333,62 @@ pub fn shown_over(wanted: &[Key], tiles: &[[i32; 2]], made: &dyn Fn(Key) -> bool
 struct Look<'a> {
     wanted: &'a HashSet<Key>,
     about: &'a HashSet<Key>,
-    tiles: &'a [[i32; 2]],
+    over: &'a dyn Fn(Key) -> bool,
     made: &'a dyn Fn(Key) -> bool,
     /// The level whose viewer every chunk is asked for at most.
     open: i32,
 }
 
 impl Look<'_> {
-    /// What to show in `key`'s space, and how many wanted chunks there have nothing shown.
-    fn show(&self, key: Key) -> (Vec<Key>, usize) {
-        if !over_tiles(key, self.tiles) {
-            return (Vec::new(), 0);
+    /// Appends what to show in `key`'s space to `out`, returning how many wanted chunks there have
+    /// nothing shown. Uses in-place rollback (`out.truncate`) to avoid per-node heap allocations.
+    fn show(&self, key: Key, out: &mut Vec<Key>) -> usize {
+        if !(self.over)(key) {
+            return 0;
         }
         if self.wanted.contains(&key) {
-            return match self.finer(key, 0) {
-                Some(keys) => (keys, 0),
-                None => (Vec::new(), 1),
-            };
+            let start = out.len();
+            if self.finer(key, 0, out) {
+                return 0;
+            }
+            out.truncate(start);
+            return 1;
         }
         if !self.about.contains(&key) {
-            return (Vec::new(), 0);
+            return 0;
         }
-        let (mut keys, mut holes) = (Vec::new(), 0);
+        let start = out.len();
+        let mut holes = 0;
         for child in key.children() {
-            let (k, h) = self.show(child.capped(self.open));
-            keys.extend(k);
-            holes += h;
+            holes += self.show(child.capped(self.open), out);
         }
         // Not all of it made yet: the coarser chunk instead, if that is.
         if holes > 0 && (self.made)(key) {
-            return (vec![key], 0);
+            out.truncate(start);
+            out.push(key);
+            return 0;
         }
-        (keys, holes)
+        holes
     }
 
-    /// `key` if it is made, or else the finer chunks made within it, a few levels down at most.
-    fn finer(&self, key: Key, depth: u32) -> Option<Vec<Key>> {
-        if !over_tiles(key, self.tiles) {
-            return Some(Vec::new());
+    /// Appends `key` if it is made, or else the finer chunks made within it, a few levels down at
+    /// most. Returns `false` if any sub-region has no made chunk (caller truncates `out`).
+    fn finer(&self, key: Key, depth: u32, out: &mut Vec<Key>) -> bool {
+        if !(self.over)(key) {
+            return true;
         }
         if (self.made)(key) {
-            return Some(vec![key]);
+            out.push(key);
+            return true;
         }
         if depth == FINER_AT_MOST {
-            return None;
+            return false;
         }
-        let mut keys = Vec::new();
         for child in key.children() {
-            keys.extend(self.finer(child.capped(self.open), depth + 1)?);
+            if !self.finer(child.capped(self.open), depth + 1, out) {
+                return false;
+            }
         }
-        Some(keys)
+        true
     }
 }

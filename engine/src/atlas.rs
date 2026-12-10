@@ -18,14 +18,14 @@
 //!   `laws::borders_match` and Claude's adjacent-area prompt.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use wasmtime::bail;
 
 use crate::compose::PlacementTransform;
 use crate::reach::{HIGHEST, LOWEST};
 use crate::scene::{Applied, SceneWorld, tile_owner};
-use crate::landscape::Landscape;
+use crate::landscape::{Landscape, Window};
 use crate::{Answer, Borders, Compiled, Description, Edge, ElementBounds, Material, Place, PlayerState, Region, Result, SIZES, Scene, Seen, WIDTH, Wasm, chunk, nearest, nearest_with};
 
 /// Half-width in metres of the smooth C¹ SDF blend band on each side of a shared tile border.
@@ -437,6 +437,9 @@ pub struct TileSpec {
 pub struct CompiledAtlas {
     tiles: Vec<TileSpec>,
     land: Option<LandSpec>,
+    /// Shared cache of per-tile landscape windows across all worker threads so `Landscape::window`
+    /// is computed at most once per tile coordinate.
+    wild_windows: Arc<Mutex<HashMap<[i32; 2], Arc<Window>>>>,
 }
 
 /// The landscape a world lies on (WORLD_PLAN.md, phase T), and the module its wilderness is made
@@ -451,7 +454,7 @@ pub struct LandSpec {
 impl CompiledAtlas {
     /// A single area at grid tile `(0, 0)`.
     pub fn single(compiled: Arc<Compiled>, seed: u64) -> CompiledAtlas {
-        CompiledAtlas { tiles: vec![TileSpec { at: [0, 0], seed, compiled }], land: None }
+        CompiledAtlas { tiles: vec![TileSpec { at: [0, 0], seed, compiled }], land: None, wild_windows: Arc::new(Mutex::new(HashMap::new())) }
     }
 
     /// A grid of compiled areas; rejects empty lists or duplicate grid coordinates.
@@ -465,7 +468,7 @@ impl CompiledAtlas {
                 bail!("duplicate area tile at grid coordinate ({}, {})", t.at[0], t.at[1]);
             }
         }
-        Ok(CompiledAtlas { tiles, land: None })
+        Ok(CompiledAtlas { tiles, land: None, wild_windows: Arc::new(Mutex::new(HashMap::new())) })
     }
 
     /// On a landscape: each tile given its part of it, and every tile no one made made of `wild`.
@@ -508,11 +511,43 @@ impl CompiledAtlas {
         Ok(match &self.land {
             Some(l) => {
                 let l = l.clone();
-                atlas.with_wild(Box::new(move |at| l.wild.instantiate_in(l.seed, &tile_params(at), Some(Arc::new(l.landscape.window(at))))))
+                let windows = self.wild_windows.clone();
+                atlas.with_wild(Box::new(move |at| {
+                    let window = {
+                        let cached = windows.lock().unwrap().get(&at).cloned();
+                        match cached {
+                            Some(w) => w,
+                            None => {
+                                let w = Arc::new(l.landscape.window(at));
+                                keep_window(&mut windows.lock().unwrap(), at, w.clone());
+                                w
+                            }
+                        }
+                    };
+                    l.wild.instantiate_in(l.seed, &tile_params(at), Some(window))
+                }))
             }
             None => atlas,
         })
     }
+}
+
+/// How many of the landscape's windows are kept: more than the tiles one viewer's chunks reach
+/// over, and far fewer than a landscape has (16,384 of them 64 tiles to each side).
+const MOST_WINDOWS: usize = 1024;
+
+/// Keeps the window of the tile at `at`; past `MOST_WINDOWS`, those furthest from it are let go,
+/// down to half: who walks on comes back for the near ones first, and one let go is made again.
+fn keep_window(windows: &mut HashMap<[i32; 2], Arc<Window>>, at: [i32; 2], window: Arc<Window>) {
+    if windows.len() >= MOST_WINDOWS {
+        let off = |t: &[i32; 2]| (t[0] - at[0]).abs().max((t[1] - at[1]).abs());
+        let mut tiles: Vec<[i32; 2]> = windows.keys().copied().collect();
+        tiles.sort_unstable_by_key(|t| (off(t), *t));
+        for t in &tiles[MOST_WINDOWS / 2..] {
+            windows.remove(t);
+        }
+    }
+    windows.insert(at, window);
 }
 
 /// What an area is given as its `params` where its tile is at `at` on the grid
@@ -552,6 +587,15 @@ pub fn tile_transform(at: [i32; 2]) -> PlacementTransform {
     PlacementTransform::new([at[0] as f32 * WIDTH, 0.0, at[1] as f32 * WIDTH], 0.0, 1.0)
 }
 
+/// Reusable scratch buffers for `Atlas::sample` to avoid per-call heap allocations.
+#[derive(Default)]
+struct SampleScratch {
+    single_pts: Vec<[f32; 3]>,
+    tile_pts: Vec<Vec<[f32; 3]>>,
+    tile_answers: Vec<Vec<Answer>>,
+    plans: Vec<BlendPlan>,
+}
+
 /// One or more 64 m × 64 m `Region`s stitched side by side on an integer tile grid with smooth C¹
 /// seam blending across every shared border.
 pub struct Atlas<R> {
@@ -560,11 +604,12 @@ pub struct Atlas<R> {
     seam_half: f32,
     /// The tiles no one made, on a landscape (phase T): made when first asked about.
     wild: Option<Wild<R>>,
+    scratch: SampleScratch,
 }
 
 /// How many wilderness tiles an atlas keeps made at once: those not asked about longest are let go
 /// (and made again if asked again; a tile's answers depend on nothing but where it is).
-pub const WILD_KEPT: usize = 96;
+pub const WILD_KEPT: usize = 256;
 
 /// The wilderness: tiles no one made, each made of one module on the landscape when first asked
 /// about (`make`), at most `WILD_KEPT` kept.
@@ -607,7 +652,7 @@ impl<R> Atlas<R> {
     pub fn single(region: R) -> Atlas<R> {
         let mut grid = HashMap::new();
         grid.insert([0, 0], 0);
-        Atlas { tiles: vec![AtlasTile { at: [0, 0], owner: tile_owner(0), region }], grid, seam_half: SEAM_HALF, wild: None }
+        Atlas { tiles: vec![AtlasTile { at: [0, 0], owner: tile_owner(0), region }], grid, seam_half: SEAM_HALF, wild: None, scratch: SampleScratch::default() }
     }
 
     /// Creates an atlas from `(grid_coord, region)` pairs.
@@ -623,7 +668,7 @@ impl<R> Atlas<R> {
             }
             built.push(AtlasTile { at, owner: tile_owner(idx), region });
         }
-        Ok(Atlas { tiles: built, grid, seam_half: SEAM_HALF, wild: None })
+        Ok(Atlas { tiles: built, grid, seam_half: SEAM_HALF, wild: None, scratch: SampleScratch::default() })
     }
 
     /// With wilderness about its tiles: every tile no one made made by `make` when first asked
@@ -846,14 +891,62 @@ impl<R: Region> Region for Atlas<R> {
         if self.is_single_origin() {
             return self.tiles[0].region.sample(points, size, out);
         }
+        if points.is_empty() {
+            out.clear();
+            return Ok(());
+        }
         let n_made = self.tiles.len();
         if let Some(w) = &mut self.wild {
             w.batch += 1;
         }
-        // Each point's tiles: a made one's index, or a wilderness slot's after them.
-        let mut tile_pts: Vec<Vec<[f32; 3]>> = (0..n_made).map(|_| Vec::new()).collect();
-        let mut plans: Vec<BlendPlan> = Vec::with_capacity(points.len());
         let w = self.seam_half;
+        // Fast path: check if every point in this batch falls strictly inside one tile with no
+        // seam blending needed (true for the vast majority of interior chunks at all scales!).
+        let gx0 = (points[0][0] / WIDTH).floor() as i32;
+        let gz0 = (points[0][2] / WIDTH).floor() as i32;
+        let ox0 = gx0 as f32 * WIDTH;
+        let oz0 = gz0 as f32 * WIDTH;
+        let is_made0 = self.grid.get(&[gx0, gz0]).copied();
+        let has_wild = self.wild.is_some();
+        if is_made0.is_some() || has_wild {
+            // Wilderness tiles only blend with adjacent made tiles; made tiles blend across seams
+            // with any neighbour. Check if every point stays clear of any active seam.
+            let need_seam = if is_made0.is_some() {
+                w > 0.0
+            } else {
+                // Wilderness tile: only needs seam checks if any of its 8 neighbours is a made tile.
+                w > 0.0
+                    && (-1..=1).any(|dx| (-1..=1).any(|dz| (dx != 0 || dz != 0) && self.grid.contains_key(&[gx0 + dx, gz0 + dz])))
+            };
+            let (lo_x, hi_x, lo_z, hi_z) = if need_seam { (ox0 + w, ox0 + WIDTH - w, oz0 + w, oz0 + WIDTH - w) } else { (ox0, ox0 + WIDTH, oz0, oz0 + WIDTH) };
+            let all_interior = points.iter().all(|&[px, _, pz]| px >= lo_x && px < hi_x && pz >= lo_z && pz < hi_z);
+            if all_interior {
+                let tile_idx = match is_made0 {
+                    Some(k) => k,
+                    None => n_made + self.wild.as_mut().unwrap().slot([gx0, gz0])?,
+                };
+                self.scratch.single_pts.clear();
+                self.scratch.single_pts.reserve(points.len());
+                for &[px, py, pz] in points {
+                    self.scratch.single_pts.push([px - ox0, py, pz - oz0]);
+                }
+                let region = if tile_idx < n_made { &mut self.tiles[tile_idx].region } else { &mut self.wild.as_mut().unwrap().slots[tile_idx - n_made].1 };
+                return chunk::sample(region, &self.scratch.single_pts, size, out);
+            }
+        }
+
+        // General path: reuse scratch buffers to avoid per-batch Vec allocations.
+        let scratch = &mut self.scratch;
+        for v in &mut scratch.tile_pts {
+            v.clear();
+        }
+        if scratch.tile_pts.len() < n_made {
+            scratch.tile_pts.resize_with(n_made, Vec::new);
+        }
+        scratch.plans.clear();
+        scratch.plans.reserve(points.len());
+        let tile_pts = &mut scratch.tile_pts;
+        let plans = &mut scratch.plans;
         let inv_2w = if w > 0.0 { 1.0 / (2.0 * w) } else { 0.0 };
         let grid = &self.grid;
         let made = &self.tiles;
@@ -917,38 +1010,42 @@ impl<R: Region> Region for Atlas<R> {
                 let diag = if dx != 0 && dz != 0 { across([gx + dx, gz + dz])? } else { None };
                 let norm = if dx != 0 && dz != 0 && diag.is_none() { 1.0 / (w00 + w10 + w01) } else { 1.0 };
 
-                push_contrib(&mut plan, &mut tile_pts, primary, [gx, gz], w00 * norm);
+                push_contrib(&mut plan, tile_pts, primary, [gx, gz], w00 * norm);
                 if let Some(nb) = nx {
-                    push_contrib(&mut plan, &mut tile_pts, nb, [gx + dx, gz], w10 * norm);
+                    push_contrib(&mut plan, tile_pts, nb, [gx + dx, gz], w10 * norm);
                 }
                 if let Some(nb) = nz {
-                    push_contrib(&mut plan, &mut tile_pts, nb, [gx, gz + dz], w01 * norm);
+                    push_contrib(&mut plan, tile_pts, nb, [gx, gz + dz], w01 * norm);
                 }
                 if let Some(d_idx) = diag {
-                    push_contrib(&mut plan, &mut tile_pts, d_idx, [gx + dx, gz + dz], w11);
+                    push_contrib(&mut plan, tile_pts, d_idx, [gx + dx, gz + dz], w11);
                 }
             } else {
                 let nearest = nearest_tile(made, px, pz);
                 let at = made[nearest].at;
-                push_contrib(&mut plan, &mut tile_pts, nearest, at, 1.0);
+                push_contrib(&mut plan, tile_pts, nearest, at, 1.0);
             }
             plans.push(plan);
         }
 
         // Dispatch one batch per tile that received points.
-        let mut tile_answers: Vec<Vec<Answer>> = (0..tile_pts.len()).map(|_| Vec::new()).collect();
-        for (idx, pts) in tile_pts.iter().enumerate() {
-            if pts.is_empty() {
+        let n_slots = self.scratch.tile_pts.len();
+        if self.scratch.tile_answers.len() < n_slots {
+            self.scratch.tile_answers.resize_with(n_slots, Vec::new);
+        }
+        for idx in 0..n_slots {
+            if self.scratch.tile_pts[idx].is_empty() {
                 continue;
             }
             let region = if idx < n_made { &mut self.tiles[idx].region } else { &mut self.wild.as_mut().expect("a wilderness slot").slots[idx - n_made].1 };
-            chunk::sample(region, pts, size, &mut tile_answers[idx])?;
+            chunk::sample(region, &self.scratch.tile_pts[idx], size, &mut self.scratch.tile_answers[idx])?;
         }
 
         // Reconstruct combined answers deterministically.
         out.clear();
         out.reserve(points.len());
-        for plan in plans {
+        let tile_answers = &self.scratch.tile_answers;
+        for &plan in &self.scratch.plans {
             if plan.len == 1 {
                 let (ti, si, _) = plan.entries[0];
                 out.push(tile_answers[ti as usize][si as usize]);
@@ -1046,5 +1143,24 @@ impl<R: Region> Region for Atlas<R> {
         }
         // Each tile's scatter grows on its own ground alone: `Atlas::tile_scatters`.
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_kept_are_bounded_and_the_near_ones_stay() {
+        let window = || {
+            let (heights, courses, lakes, ways) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            Arc::new(Window { west: 0.0, north: 0.0, spacing: 1.0, across: 0, heights, sea: 0.0, courses, lakes, ways })
+        };
+        let mut windows = HashMap::new();
+        for x in 0..3 * MOST_WINDOWS as i32 {
+            keep_window(&mut windows, [x, 0], window());
+            assert!(windows.len() <= MOST_WINDOWS);
+            assert!((0..=x.min(100)).all(|back| windows.contains_key(&[x - back, 0])), "at {x}");
+        }
     }
 }
