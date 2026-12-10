@@ -22,6 +22,7 @@ use crate::compose::{quat_conj, quat_mul, quat_normalize, quat_rotate};
 use crate::physics::{WATER_DENSITY, material_props};
 use crate::rules::Strengths;
 use crate::{Answer, Material, PartInput, PartKind, PartSpec, Parts, math};
+use crate::math::Exact;
 
 /// How many times a body is stepped each tick of the world's clock (`live::TICK_HZ`).
 pub const STEPS_PER_TICK: u32 = 2;
@@ -119,7 +120,7 @@ pub fn wet_share(top: Answer, middle: Answer, half_height: f32) -> f32 {
     if middle.material != Material::Water {
         return 0.0;
     }
-    (0.5 - middle.distance / (2.0 * half_height.max(1e-4))).clamp(0.0, 1.0)
+    (0.5 - middle.distance / (2.0 * half_height.most(1e-4))).clamp(0.0, 1.0)
 }
 
 /// A body made of parts, as the world steps it (`build`): its mass and where its middle is, how it
@@ -208,11 +209,11 @@ pub fn mass_centre(scene: &crate::Scene) -> Option<[f32; 3]> {
 /// frame is within its solid.
 #[allow(clippy::too_many_arguments)]
 pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo: [f32; 3], hi: [f32; 3], volume: f32, mass: f32, inside: &dyn Fn([f32; 3]) -> bool) -> Build {
-    let s = scale.max(1e-4);
+    let s = scale.most(1e-4);
     let s3 = s * s * s;
     // Mass: the meshes about where theirs is, each part's own where it is.
     let mid = centre;
-    let mut total = mass.max(1e-3);
+    let mut total = mass.most(1e-3);
     let mut moment = mid.map(|c| c * total);
     for p in &parts.parts {
         let m = p.mass * s3;
@@ -221,7 +222,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     }
     let com = moment.map(|m| m / total);
     // Inertia: the meshes as a box, the parts as points, about `com`, in the world.
-    let ext = [0, 1, 2].map(|a| ((hi[a] - lo[a]) * s).max(0.02 * s));
+    let ext = [0, 1, 2].map(|a| ((hi[a] - lo[a]) * s).most(0.02 * s));
     let mut inertia = [
         mass / 12.0 * (ext[1] * ext[1] + ext[2] * ext[2]),
         mass / 12.0 * (ext[0] * ext[0] + ext[2] * ext[2]),
@@ -237,8 +238,8 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     for p in &parts.parts {
         add_point(p.at, p.mass * s3);
     }
-    let least = total * (0.05 * ext[0].max(ext[1]).max(ext[2])).powi(2);
-    let inertia = inertia.map(|i| i.max(least));
+    let least = total * (0.05 * ext[0].most(ext[1]).most(ext[2])).powi(2);
+    let inertia = inertia.map(|i| i.most(least));
     // What it touches by: its surface, but inside its wheels and legs, and their rims' upper halves.
     let ground: Vec<&PartSpec> = parts.parts.iter().filter(|p| p.kind.touches_ground()).collect();
     let mut points: Vec<[f32; 3]> = solid
@@ -284,7 +285,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     let hulled = !cells.is_empty();
     if !hulled {
         let n = 3usize;
-        let half = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / (2 * n) as f32).max(1e-3));
+        let half = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / (2 * n) as f32).most(1e-3));
         let mut at_all = Vec::new();
         for i in 0..n {
             for j in 0..n {
@@ -295,7 +296,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
             }
         }
         let within: Vec<[f32; 3]> = at_all.iter().copied().filter(|&p| inside(p)).collect();
-        let total = volume.max(0.0) * s3;
+        let total = volume.most(0.0) * s3;
         if !within.is_empty() {
             // A solid: its volume where it is.
             let vol = total / within.len() as f32;
@@ -304,7 +305,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
             // A shell of planks, no cell's middle in it: its volume where its surface is (a floor of
             // planks floats low, its sides stand above it).
             let cell_of = |q: [f32; 3]| -> usize {
-                let k = |a: usize| (((q[a] - lo[a]) / (2.0 * half[a])).floor().max(0.0) as usize).min(n - 1);
+                let k = |a: usize| (((q[a] - lo[a]) / (2.0 * half[a])).floor().most(0.0) as usize).min(n - 1);
                 (k(0) * n + k(1)) * n + k(2)
             };
             let mut count = vec![0usize; n * n * n];
@@ -320,10 +321,10 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
                 .collect();
         }
     }
-    let span = ext[0].max(ext[1]).max(ext[2]);
+    let span = ext[0].most(ext[1]).most(ext[2]);
     // What it shows to what it moves through, as its solid's volume does (a thin wing shows its
     // edge, not its face, and lifts and drags by itself: `wing_push`).
-    let frontal = 2.0 * math::pow((volume.max(0.0) * s3).max(1e-9), 2.0 / 3.0);
+    let frontal = 2.0 * math::pow((volume.most(0.0) * s3).most(1e-9), 2.0 / 3.0);
     Build { mass: total, com, inertia, points, cells, hulled, span, frontal, scale: s }
 }
 
@@ -398,7 +399,7 @@ pub fn thrust(power: f32, throttle: f32, area: f32, density: f32, along: f32) ->
     let p = power * throttle.abs();
     let standing = math::pow(2.0 * density * area * p * p, 1.0 / 3.0);
     let moving = along * throttle.signum();
-    let t = if moving > 0.5 { standing.min(p / moving) } else { standing };
+    let t = if moving > 0.5 { standing.least(p / moving) } else { standing };
     throttle.signum() * t
 }
 
@@ -417,8 +418,8 @@ pub fn paddle_thrust(power: f32, throttle: f32, area: f32, density: f32, along: 
     }
     let p = power * throttle.abs();
     let held = 0.5 * density * 1.2 * area * STROKE * STROKE;
-    let moving = (along * throttle.signum()).max(0.5);
-    throttle.signum() * (p / moving).min(held)
+    let moving = (along * throttle.signum()).most(0.5);
+    throttle.signum() * (p / moving).least(held)
 }
 
 /// A jet's push along its axis, driven with `power` watts at `throttle`: what it breathes leaves at
@@ -448,7 +449,7 @@ pub fn wing_push(up: [f32; 3], chord: [f32; 3], area: f32, density: f32, airspee
     }
     let speed = q2.sqrt();
     // Angle of attack: the flow meets it from below when it sinks (normal < 0) as it goes ahead.
-    let alpha = math::atan2(-normal, along.abs().max(1e-6)) + flap;
+    let alpha = math::atan2(-normal, along.abs().most(1e-6)) + flap;
     let stall = 0.26;
     let a = alpha.abs();
     let cl_mag = if a <= stall {
@@ -457,18 +458,18 @@ pub fn wing_push(up: [f32; 3], chord: [f32; 3], area: f32, density: f32, airspee
         5.5 * stall * (1.0 - 0.5 * (a - stall) / (0.6 - stall))
     } else {
         // A flat plate.
-        let s2 = math::sin(2.0 * a.min(std::f32::consts::FRAC_PI_2));
-        0.6 * s2.max(0.0) + 0.2
+        let s2 = math::sin(2.0 * a.least(std::f32::consts::FRAC_PI_2));
+        0.6 * s2.most(0.0) + 0.2
     };
     // Going backwards, it lifts poorly.
     let cl = alpha.signum() * cl_mag * if along >= 0.0 { 1.0 } else { 0.3 };
-    let sa = math::sin(a.min(std::f32::consts::FRAC_PI_2));
+    let sa = math::sin(a.least(std::f32::consts::FRAC_PI_2));
     let cd = 0.03 + 0.07 * cl * cl + 1.2 * sa * sa;
     let qa = 0.5 * density * q2 * area;
     // Lift is across the flow, in the wing's plane, toward its up when the flow meets it from below.
     let flow = [0, 1, 2].map(|i| (chord[i] * along + up[i] * normal) / speed);
     let lift_dir = [0, 1, 2].map(|i| (up[i] * along - chord[i] * normal) / speed);
-    let l = qa * cl * lift.max(0.0);
+    let l = qa * cl * lift.most(0.0);
     let d = qa * cd;
     [0, 1, 2].map(|i| lift_dir[i] * l - flow[i] * d)
 }
@@ -490,7 +491,7 @@ pub fn cell_drag(cell: &Cell, axes: [[f32; 3]; 3], v: [f32; 3], medium: Medium, 
     if rho <= 0.0 || share <= 0.0 {
         return [0.0; 3];
     }
-    let area = math::pow(cell.volume.max(1e-12), 2.0 / 3.0);
+    let area = math::pow(cell.volume.most(1e-12), 2.0 / 3.0);
     let mut f = [0.0f32; 3];
     for (axis, drag) in axes.iter().zip(cell.drag) {
         let va = dot(v, *axis);
@@ -520,7 +521,7 @@ pub struct Contact {
 #[allow(clippy::too_many_arguments)]
 pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], stiff: f32, damp: f32, share: f32, h: f32, drive: f32, brake: f32, rolls: bool, gravity: [f32; 3]) -> [f32; 3] {
     let vn = dot(v, c.normal);
-    let press = (stiff * c.depth - damp * vn).max(0.0);
+    let press = (stiff * c.depth - damp * vn).most(0.0);
     if press <= 0.0 {
         return [0.0; 3];
     }
@@ -532,7 +533,7 @@ pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], s
         // On its side: it slides.
         let vt = sub(v, scale(c.normal, vn));
         let t = len(vt);
-        let f = if t > 1e-6 { most.min(t * share / h) / t } else { 0.0 };
+        let f = if t > 1e-6 { most.least(t * share / h) / t } else { 0.0 };
         return add(scale(c.normal, press), scale(vt, -f));
     }
     roll = scale(roll, 1.0 / rl);
@@ -544,11 +545,11 @@ pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], s
     // its own, overshoots and rocks the body), and gravity pulling on it along the ground as much as
     // this contact bears its weight (as hard as it is pressed: a wheel brushing the bed of a pond
     // under a floating car holds next to nothing).
-    let bears = press / dot(gravity, c.normal).abs().max(1e-3);
+    let bears = press / dot(gravity, c.normal).abs().most(1e-3);
     let pull = |way: [f32; 3]| 0.5 * dot(v, way) * share / h + bears * dot(gravity, way);
     let held = |way: [f32; 3], most: f32| {
         let p = pull(way);
-        -p.signum() * p.abs().min(most)
+        -p.signum() * p.abs().least(most)
     };
     let vl = dot(v, roll);
     let mut fl = if rolls {
@@ -556,7 +557,7 @@ pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], s
         let mut f = drive;
         // Driven against the way it goes, it brakes (as a car's driver presses back).
         if drive * vl < 0.0 {
-            f = held(roll, drive.abs().min(most));
+            f = held(roll, drive.abs().least(most));
         }
         if drive == 0.0 {
             f += held(roll, (0.015 + brake) * most);
@@ -601,10 +602,10 @@ pub fn power_to(parts: &Parts, inputs: &[PartInput], muscle: f32, scale: f32) ->
 /// One step `h` of a body of `mass` kg and `inertia` (about its own axes) under `pushes` (gravity in
 /// them): its velocity and spin first, then where it is (semi-implicit Euler), its turn kept a unit.
 pub fn integrate(state: State, pushes: &Pushes, mass: f32, inertia: [f32; 3], h: f32) -> State {
-    let v = add(state.v, scale(pushes.force, h / mass.max(1e-6)));
+    let v = add(state.v, scale(pushes.force, h / mass.most(1e-6)));
     // Turned into its own axes, divided by its inertia there, turned back.
     let local_t = quat_rotate(quat_conj(state.rot), pushes.torque);
-    let dw_local = [0, 1, 2].map(|a| local_t[a] / inertia[a].max(1e-9) * h);
+    let dw_local = [0, 1, 2].map(|a| local_t[a] / inertia[a].most(1e-9) * h);
     let mut w = add(state.w, quat_rotate(state.rot, dw_local));
     // A little spin is lost to what it turns in (bearings, the air close about it).
     w = scale(w, 1.0 / (1.0 + 0.3 * h));

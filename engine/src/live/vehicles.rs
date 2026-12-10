@@ -23,6 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use crate::math::Exact;
 
 use serde::{Deserialize, Serialize};
 
@@ -206,7 +207,7 @@ impl World {
         let ids: Vec<u32> = self.runtime.with_parts();
         for id in ids {
             let Some((blo, bhi)) = self.world_box(id) else { continue };
-            let m = (0..3).map(|a| bhi[a] - blo[a]).fold(0.0f32, f32::max);
+            let m = (0..3).map(|a| bhi[a] - blo[a]).fold(0.0f32, f32::most);
             if (0..3).all(|a| bhi[a] + m >= lo[a] && blo[a] - m <= hi[a]) {
                 self.wake(id);
             }
@@ -357,7 +358,7 @@ impl World {
             _ => self.characters.get(&worker).map_or(crate::SIZES[1].1, |c| c.spec.body.height),
         };
         let mass = self.player_mass_kg(&worker, size);
-        let usual = crate::cut::max_carry_mass_kg(size).max(1e-6);
+        let usual = crate::cut::max_carry_mass_kg(size).most(1e-6);
         let strength = (self.player_strength_kg(&worker, size) / usual).clamp(0.5, 3.0);
         vehicle::MUSCLE_W_PER_KG * mass * strength
     }
@@ -435,7 +436,7 @@ impl World {
             }
         }
         let speed = len(state.v) + len(state.w) * b.span;
-        let far = b.span.max(4.0 * speed * h);
+        let far = b.span.most(4.0 * speed * h);
         let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, &ctx.ex, &ctx.bodies);
         let mut spent = pts.len();
         // Which way the surface faces where a point is in it, or touching it: the deepest first. A
@@ -447,7 +448,7 @@ impl World {
         touching.truncate(MOST_NORMALS);
         let mut normals = BTreeMap::new();
         if !touching.is_empty() {
-            let hg = (0.01 * b.span).max(1e-3);
+            let hg = (0.01 * b.span).most(1e-3);
             let mut gp = Vec::with_capacity(touching.len() * 3);
             for &i in &touching {
                 for a in 0..3 {
@@ -472,7 +473,7 @@ impl World {
         let wet: Vec<usize> = ground.iter().enumerate().filter(|&(g, _)| (0..4).any(|i| gave[n_body + 4 * g + i])).map(|(_, &k)| k).collect();
         if !wet.is_empty() {
             let hubs: Vec<[f32; 3]> = wet.iter().map(|&k| tf.local_to_world_point(ctx.parts.parts[k].at)).collect();
-            let most = wet.iter().map(|&k| 1.5 * ctx.parts.parts[k].size[0] * b.scale).fold(0.0f32, f32::max);
+            let most = wet.iter().map(|&k| 1.5 * ctx.parts.parts[k].size[0] * b.scale).fold(0.0f32, f32::most);
             let below = self.ground_below(&hubs, most, size);
             spent += 8 * hubs.len();
             for (j, &k) in wet.iter().enumerate() {
@@ -507,7 +508,7 @@ impl World {
             }
             let normal = unit(grad);
             let hub = tf.local_to_world_point(p.at);
-            let point = sub(hub, scale(normal, mean.max(0.0)));
+            let point = sub(hub, scale(normal, mean.most(0.0)));
             // How well what it touches holds: an element by what it is mostly made of; the terrain
             // by what is just under the contact (asked below).
             let nearest = (0..4).min_by(|&i, &j| ds[i].total_cmp(&ds[j])).map_or(Node::Terrain, |i| nodes[n_body + 4 * g + i].clone());
@@ -584,17 +585,17 @@ impl World {
         for (&k, c) in &q.contacts {
             let p = &ctx.parts.parts[k];
             let r = p.size[0] * s;
-            let stiff = m * g.max(1.0) / (ground * vehicle::WHEEL_REST * r);
+            let stiff = m * g.most(1.0) / (ground * vehicle::WHEEL_REST * r);
             let damp = 2.0 * 0.7 * (stiff * m / ground).sqrt();
             let axle = tf.local_to_world_dir(steered(p.axis, k));
             let v = state.velocity_at(c.point);
             let i = input(k);
-            let along = dot(v, forward).abs().max(1.0);
+            let along = dot(v, forward).abs().most(1.0);
             let mut drive = if ctx.power[k] > 0.0 { i.throttle * ctx.power[k] / along } else { 0.0 };
             // Worked by hand by one walking with it, no faster than they walk.
             if drive != 0.0 && ctx.pace.is_finite() && ctx.parts.motors_of(k).next().is_none() {
                 let going = dot(v, forward) * i.throttle.signum();
-                drive *= (1.0 - going / ctx.pace.max(1e-3)).clamp(0.0, 1.0);
+                drive *= (1.0 - going / ctx.pace.most(1e-3)).clamp(0.0, 1.0);
             }
             let brake = if p.brakes { i.brake } else { 0.0 };
             let rolls = p.kind == PartKind::Wheel;
@@ -610,28 +611,28 @@ impl World {
         }
         // The rest of it, where its points are in something.
         let pts: Vec<[f32; 3]> = b.points.iter().map(|&p| tf.local_to_world_point(p)).collect();
-        let n_expect = (pts.len() as f32 / 4.0).max(4.0);
-        let stiff = m * g.max(1.0) / (n_expect * vehicle::REST_DEPTH * b.span);
+        let n_expect = (pts.len() as f32 / 4.0).most(4.0);
+        let stiff = m * g.most(1.0) / (n_expect * vehicle::REST_DEPTH * b.span);
         let damp = 2.0 * 0.7 * (stiff * m / n_expect).sqrt();
         let pressed: Vec<usize> = q.normals.keys().copied().filter(|&i| q.d[i] < 0.0).collect();
         let share = m / (pressed.len().max(1) as f32);
         let mu = 0.5 * ctx.strengths.grip;
         for &i in &pressed {
             let (n, rate) = q.normals[&i];
-            let depth = (-q.d[i] / rate).min(0.1 * b.span);
+            let depth = (-q.d[i] / rate).least(0.1 * b.span);
             let v = state.velocity_at(pts[i]);
             let vn = dot(v, n);
-            let press = (stiff * depth - damp * vn).max(0.0);
+            let press = (stiff * depth - damp * vn).most(0.0);
             if press <= 0.0 {
                 continue;
             }
             // Friction: what would stop it sliding (half its speed this step, and gravity along the
             // surface as much as this point bears the weight), within its grip.
             let gt = sub([0.0, -g, 0.0], scale(n, -g * n[1]));
-            let bears = press / (g * n[1]).abs().max(1e-3);
+            let bears = press / (g * n[1]).abs().most(1e-3);
             let want = add(scale(sub(v, scale(n, vn)), 0.5 * share / h), scale(gt, bears));
             let t = len(want);
-            let fric = if t > 1e-6 { (mu * press).min(t) / t } else { 0.0 };
+            let fric = if t > 1e-6 { (mu * press).least(t) / t } else { 0.0 };
             out.push(state, pts[i], sub(scale(n, press), scale(want, fric)), By::Contact);
         }
         // What displaces water: held up as much as it displaces, slowed as it goes through it.
@@ -707,11 +708,11 @@ impl World {
         }
         let inv_i = |x: [f32; 3]| {
             let l = quat_rotate(quat_conj(state.rot), x);
-            quat_rotate(state.rot, [0, 1, 2].map(|a| l[a] / ctx.inertia[a].max(1e-9)))
+            quat_rotate(state.rot, [0, 1, 2].map(|a| l[a] / ctx.inertia[a].most(1e-9)))
         };
         let rn = cross(r, n);
         let k = 1.0 / ctx.mass + dot(n, cross(inv_i(rn), r));
-        let j = -vn / k.max(1e-9);
+        let j = -vn / k.most(1e-9);
         state.v = add(state.v, scale(n, j / ctx.mass));
         state.w = add(state.w, inv_i(scale(rn, j)));
         state.w = scale(state.w, 0.5);
@@ -744,11 +745,11 @@ impl World {
                 if now.d[i] > NEAR * b.span && !now.wet[i] {
                     let sp = len(state.velocity_at(tf.local_to_world_point(p)));
                     if sp > 1e-6 {
-                        safe = safe.min(now.d[i] / sp);
+                        safe = safe.least(now.d[i] / sp);
                     }
                 }
             }
-            let step = if round == 7 { left } else { left.min(safe.max(h / 8.0)) };
+            let step = if round == 7 { left } else { left.least(safe.most(h / 8.0)) };
             let pushes = Self::pushes(ctx, state, &now, step);
             let next = vehicle::integrate(*state, &pushes, ctx.mass, ctx.inertia, step);
             let (then, n) = self.query(ctx, &next, step);

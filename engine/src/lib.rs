@@ -12,6 +12,8 @@
 //! `scene`, `cut`, `physics`), water (`water`), and measured sites (`site`) for elements made to fit
 //! them (`fit`). The window is `play/`.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 pub mod atlas;
 pub mod body;
 pub mod carved;
@@ -70,6 +72,7 @@ pub use wasm::{Compiled, Limits, Wasm};
 pub use water::{WaterBasin, WaterBody, WaterLog};
 pub use world::{OpenWorld, Solids};
 pub use wasmtime::{Error, Result};
+use crate::math::Exact;
 
 /// A relation of a declared kind as an element it joins sees it (`host.relations`,
 /// WORLD_PLAN.md phase O): its kind's full name, whether the element is its
@@ -467,7 +470,7 @@ impl Scatter {
 
     /// How tall its mesh is, at most.
     pub fn height(&self) -> f32 {
-        self.mesh.vertices.iter().map(|v| v.pos[1]).fold(0.0, f32::max)
+        self.mesh.vertices.iter().map(|v| v.pos[1]).fold(0.0, f32::most)
     }
 }
 

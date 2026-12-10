@@ -216,7 +216,10 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 - **Sandbox**: areas and elements are single `.wasm` modules with no host capability but their seed;
   checked on every load (`check`), run with fuel and memory caps (`wasm`), their outputs capped.
 - **Determinism**: the same inputs give the same bits on every machine. Areas use the SDK's maths;
-  the engine uses `math` (no platform maths library outside `picture`, enforced by a test); saves name
+  the engine uses `math` (no platform maths library outside `picture`, enforced by a test; `least` and
+  `most` for `min` and `max`, which differ between machines in the sign of nought, enforced by
+  `engine/clippy.toml`); recorded sessions come to the same on x86 and ARM, optimized or not
+  (`engine/tests/machines.rs`, run on each by `.github/workflows/machines.yml`); saves name
   modules by hash (`modules`); chunk hashes are kept (`laws`, `areas/*/hashes.txt`).
 - **No Bevy in the engine.**
 

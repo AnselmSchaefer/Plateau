@@ -18,6 +18,7 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use crate::math::Exact;
 
 use wasmtime::bail;
 
@@ -501,7 +502,7 @@ struct Spatial {
 
 impl Spatial {
     fn level_of(lo: [f32; 3], hi: [f32; 3]) -> i32 {
-        let extent = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max);
+        let extent = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::most);
         let mut level = -20;
         while SPATIAL_BASE * 2f32.powi(level) < extent && level < 30 {
             level += 1;
@@ -1379,7 +1380,7 @@ impl<R: Region, E: Borrow<EditLog>> Region for Edited<R, E> {
 /// Estimates the unit outward surface normal of `area` at `at` (for a viewer `size` tall) using
 /// four tetrahedral SDF probes.
 pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<[f32; 3]> {
-    let eps = (0.015 * size).max(1e-4) as f64;
+    let eps = (0.015 * size).most(1e-4) as f64;
     let offs = [[1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, -1.0], [1.0, 1.0, 1.0]];
     let pts: Vec<[f32; 3]> = offs.iter().map(|o| [0, 1, 2].map(|a| (at[a] + o[a] * eps) as f32)).collect();
     let mut out = Vec::new();

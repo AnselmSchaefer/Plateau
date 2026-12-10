@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use crate::math::Exact;
 
 use wasmtime::bail;
 
@@ -314,7 +315,7 @@ pub fn sample_edge_within(area: &mut dyn Region, side: Side, steps: usize, span:
                 hit[k] = Some((y[k], a.material));
             } else {
                 prev_y[k] = y[k];
-                y[k] -= a.distance.max(least);
+                y[k] -= a.distance.most(least);
                 if y[k] >= spans[k].1 {
                     still.push(k);
                 }

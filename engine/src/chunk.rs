@@ -23,6 +23,7 @@
 
 use crate::spent::Spent;
 use crate::{FARTHEST, Material, Region, Result, SMALLEST};
+use crate::math::Exact;
 
 /// Cells along each side of a chunk.
 pub const CELLS: usize = 32;
@@ -288,7 +289,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     let (asked, to_surface) = surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
     samples += asked;
     if making.shading {
-        let reach = (SHADE_REACH * level_size(making.shade.unwrap_or(key.asked))).max(SHADE_VOXELS * voxel as f32);
+        let reach = (SHADE_REACH * level_size(making.shade.unwrap_or(key.asked))).most(SHADE_VOXELS * voxel as f32);
         samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach)?;
     }
     drop(shading);
@@ -358,7 +359,7 @@ fn net(distance: &[f32], material: &[Material], voxel: f32, with_collar: bool) -
                     g
                 };
                 let g = [along(0), along(1), along(2)];
-                let len = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt().max(1e-20);
+                let len = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt().most(1e-20);
                 // The material of the solid corner nearest the surface.
                 let nearest = (0..8).filter(|&k| d[k] < 0.0).max_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
                 let o = CUBE[nearest];
@@ -610,7 +611,7 @@ fn surface_materials(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], ori
     let d0: Vec<f32> = out.iter().map(|a| a.drawn()).collect();
     let m0: Vec<Material> = out.iter().map(|a| a.material).collect();
     let watery: Vec<bool> = out.iter().map(|a| a.material == Material::Water).collect();
-    let depth = MATERIAL_DEPTH.min(0.05 * voxel);
+    let depth = MATERIAL_DEPTH.least(0.05 * voxel);
     let mut to_surface: Vec<f32> = d0.iter().zip(slopes).map(|(&d, slope)| (d / slope.clamp(0.3, 1.0)).clamp(-voxel, voxel)).collect();
     let below: Vec<[f32; 3]> = at.iter().zip(&mesh.normals).zip(&to_surface).map(|((p, n), t)| [0, 1, 2].map(|i| p[i] - n[i] * (t + depth))).collect();
     sample(area, &below, size, &mut out)?;
@@ -696,7 +697,7 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f
     sample(area, &points, size, &mut out)?;
     for ((open, a), slope) in mesh.open.iter_mut().zip(&out).zip(slopes) {
         let alone = reach * slope.clamp(0.3, 1.0);
-        *open -= SHADE_WEIGHT * (alone - a.drawn()).max(0.0) / alone;
+        *open -= SHADE_WEIGHT * (alone - a.drawn()).most(0.0) / alone;
     }
     // Water is open to the sky, flat and glossy: what is near it (a bank, a lily pad, or where an
     // area's distance only bounds where pads could be) does not darken it. Shaded, the finer chunks

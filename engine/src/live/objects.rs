@@ -10,6 +10,7 @@ use crate::cut::{CarryDecision, check_carry_with_strength, check_cut_with_tool, 
 use crate::math;
 use crate::physics::{BuoyancyState, Tool, WorldMode, step_floating_move};
 use crate::rules::Action as Rule;
+use crate::math::Exact;
 
 /// How hard the ground holds back what is shoved across it (a sliding friction coefficient).
 pub const SHOVE_FRICTION: f32 = 0.6;
@@ -66,7 +67,7 @@ impl World {
         if !upright {
             // Lying, the pieces are nudged apart along the cut, so it is seen.
             let wn = orig_tf.local_to_world_dir(plane.normal);
-            let gap = (0.14 * upper.scale).max(0.01);
+            let gap = (0.14 * upper.scale).most(0.01);
             upper.set_transform(PlacementTransform::with_rot([0, 1, 2].map(|a| orig_tf.pos[a] + wn[a] * gap), orig_tf.rot, orig_tf.scale));
         }
         let owner = self.owner_of(id).map(str::to_string);
@@ -225,7 +226,7 @@ impl World {
         };
         let body = &mut *actor.body;
         let old_tf = pl.transform();
-        let speed = forward.clamp(-1.0, 1.0) * (2.8 * old_tf.scale.max(0.01));
+        let speed = forward.clamp(-1.0, 1.0) * (2.8 * old_tf.scale.most(0.01));
         let turn_rate = turn.clamp(-1.0, 1.0) * 1.65;
         if speed.abs() <= 1e-4 && turn_rate.abs() <= 1e-4 {
             return Outcome::Unchanged(String::new());
@@ -283,12 +284,12 @@ impl World {
         if away > actor.body.reach_distance() {
             return Outcome::Denied(format!("{name} is out of reach to shove"));
         }
-        let strength = self.player_strength_kg(actor.id, actor.body.size).max(1e-6);
-        let mass = phys.world_mass_kg.max(1e-6);
+        let strength = self.player_strength_kg(actor.id, actor.body.size).most(1e-6);
+        let mass = phys.world_mass_kg.most(1e-6);
         if mass > 2.0 * strength {
             return Outcome::Denied(format!("{name} ({}) is too heavy to shove", format_mass(mass)));
         }
-        let v = speed * (strength / mass).min(1.0);
+        let v = speed * (strength / mass).least(1.0);
         // A body of parts is given the shove as a push, and its own physics does the rest (phase N).
         if self.is_vehicle(id) {
             self.push_vehicle(id, [dir[0] * v, 0.0, dir[1] * v]);
@@ -327,11 +328,11 @@ impl World {
         let mut moved = Vec::new();
         let mut blocked = None;
         let mut left = far;
-        let span = self.physics_of(id).map_or(1.0, |p| p.world_span).max(1e-3);
+        let span = self.physics_of(id).map_or(1.0, |p| p.world_span).most(1e-3);
         // A move goes at most the solid's own size: the rest is asked again.
         for _ in 0..48 {
             let Some(at) = self.pose_of(super::Mover::Element(id)) else { break };
-            let step = left.min(0.2 * span);
+            let step = left.least(0.2 * span);
             let rise = SHOVE_CLIMB * step;
             let to = super::Pose { pos: [at.pos[0] + dir[0] * step, at.pos[1] + rise, at.pos[2] + dir[1] * step], ..at };
             let aboard = rider.is_some();

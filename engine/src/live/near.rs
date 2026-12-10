@@ -7,6 +7,7 @@
 use super::World;
 use crate::graph::{Kind, Node, Opening};
 use crate::site::SiteContext;
+use crate::math::Exact;
 
 /// How far round a site to look, in the measuring player's heights.
 const ROUND: f32 = 6.0;
@@ -19,7 +20,7 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 fn to_box(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
-    let d = [0, 1, 2].map(|a| (lo[a] - p[a]).max(0.0).max(p[a] - hi[a]));
+    let d = [0, 1, 2].map(|a| (lo[a] - p[a]).most(0.0).most(p[a] - hi[a]));
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
@@ -44,8 +45,8 @@ impl World {
                 for z in [phys.local_lo[2], phys.local_hi[2]] {
                     let p = tf.local_to_world_point([x, y, z]);
                     for a in 0..3 {
-                        lo[a] = lo[a].min(p[a]);
-                        hi[a] = hi[a].max(p[a]);
+                        lo[a] = lo[a].least(p[a]);
+                        hi[a] = hi[a].most(p[a]);
                     }
                 }
             }
@@ -135,7 +136,7 @@ impl World {
 
     /// The scene element whose solid mesh `p` is on (within a tenth of `size`), the nearest.
     fn scene_surface_at(&self, p: [f32; 3], size: f32) -> Option<u32> {
-        let reach = (0.1 * size).max(1e-4);
+        let reach = (0.1 * size).most(1e-4);
         let lo = [p[0] - reach, p[1] - reach, p[2] - reach];
         let hi = [p[0] + reach, p[1] + reach, p[2] + reach];
         let mut best: Option<(f32, u32)> = None;
@@ -181,7 +182,7 @@ impl World {
             let Some(id) = r.from.clone().element() else { continue };
             let on_it = self.world_box(id).is_some_and(|(lo, hi)| to_box(site.target, lo, hi) <= size);
             if let crate::graph::Data::Opening(o) = r.data
-                && (on_it || dist(o.target, site.target) < 2.0 * size.max(o.size))
+                && (on_it || dist(o.target, site.target) < 2.0 * size.most(o.size))
             {
                 out.push(format!("This opening is filled already, by {}, fitted into {}.", self.node_words(&Node::Element(id)), self.node_words(&r.to)));
             }
@@ -199,7 +200,7 @@ impl World {
             .collect();
         if !carves.is_empty() {
             let sizes: Vec<f32> = carves.iter().map(|&i| self.edits.edits()[i as usize].stamp_size).collect();
-            let (lo, hi) = sizes.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+            let (lo, hi) = sizes.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), &s| (lo.least(s), hi.most(s)));
             let made = if hi <= lo * 1.01 { crate::laws::length(lo) } else { format!("{} to {}", crate::laws::length(lo), crate::laws::length(hi)) };
             let mut into: Vec<String> = Vec::new();
             for &i in &carves {

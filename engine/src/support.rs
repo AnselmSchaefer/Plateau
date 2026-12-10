@@ -19,6 +19,7 @@
 
 use crate::cut::ClipPlane;
 use crate::edit::{Edit, Shape};
+use crate::math::Exact;
 
 /// Cells along an element's longest side.
 pub const CELLS: usize = 48;
@@ -67,7 +68,7 @@ impl Grid {
     /// `None` if the box is empty or not finite.
     pub fn over(lo: [f32; 3], hi: [f32; 3], cells: usize) -> Option<Grid> {
         let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-        let longest = ext[0].max(ext[1]).max(ext[2]);
+        let longest = ext[0].most(ext[1]).most(ext[2]);
         if !(longest.is_finite() && longest > 1e-6) || ext.iter().any(|e| !(e.is_finite() && *e >= 0.0)) {
             return None;
         }
@@ -197,11 +198,11 @@ pub fn separating_plane(grid: &Grid, labels: &[u32], part: u32, up: [f32; 3]) ->
             let c = grid.centre(i);
             let d = n[0] * c[0] + n[1] * c[1] + n[2] * c[2];
             if l == part {
-                part_lo = part_lo.min(d);
-                part_hi = part_hi.max(d);
+                part_lo = part_lo.least(d);
+                part_hi = part_hi.most(d);
             } else {
-                rest_lo = rest_lo.min(d);
-                rest_hi = rest_hi.max(d);
+                rest_lo = rest_lo.least(d);
+                rest_hi = rest_hi.most(d);
             }
         }
         if !part_lo.is_finite() || !rest_lo.is_finite() {
@@ -327,7 +328,7 @@ pub fn mask_boxes(grid: &Grid, labels: &[u32], remove: impl Fn(u32) -> bool, sta
 
     const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
     let pad = 0.30 * grid.cell;
-    let stamp = stamp_size.max(1e-4);
+    let stamp = stamp_size.most(1e-4);
     let mut boxes = Vec::new();
     let mut scan = 0usize;
 
@@ -420,9 +421,9 @@ pub fn overhang(points: &[[f32; 2]], com: [f32; 2], grip: f32) -> Option<([f32; 
                 hi = d;
                 at = i;
             }
-            lo = lo.min(d);
+            lo = lo.least(d);
         }
-        let width = (hi - lo).max(0.0);
+        let width = (hi - lo).most(0.0);
         // Beyond its farthest point that way, by more than it may.
         let over = -hi - grip * width;
         if over > 0.0 && worst.as_ref().is_none_or(|(w, _, _)| over > *w) {

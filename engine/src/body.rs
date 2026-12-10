@@ -25,6 +25,7 @@
 
 use crate::character::{BodyShape, CharacterSpec};
 use crate::{Answer, LARGEST, Material, Region, Result, SMALLEST, chunk, math};
+use crate::math::Exact;
 
 /// A body's proportions, as fractions of its height: its radius, its eye standing and seated
 /// (above the seat), the highest step it climbs without jumping, how high it jumps, its pace
@@ -319,7 +320,7 @@ impl Body {
 
     pub fn climb_grip(&self) -> f32 {
         match &self.profile {
-            Some(p) => p.climb.max(p.grip),
+            Some(p) => p.climb.most(p.grip),
             None => 0.0,
         }
     }
@@ -417,7 +418,7 @@ impl Body {
                 self.on = None;
             }
         } else {
-            let k = (3.0 * dt).min(1.0);
+            let k = (3.0 * dt).least(1.0);
             self.velocity[0] += (wish[0] - self.velocity[0]) * k;
             self.velocity[2] += (wish[1] - self.velocity[2]) * k;
         }
@@ -443,7 +444,7 @@ impl Body {
         let h = self.size;
         let was_on = self.on.is_some();
         if !was_on {
-            self.velocity[1] = (self.velocity[1] - self.gravity() * dt).max(-FASTEST_FALL * h);
+            self.velocity[1] = (self.velocity[1] - self.gravity() * dt).most(-FASTEST_FALL * h);
         }
         for a in 0..3 {
             self.feet[a] += (self.velocity[a] * dt) as f64;
@@ -474,7 +475,7 @@ impl Body {
     /// The middles of the spheres along the body's axis above its step, standing at `feet` (capsule path).
     pub(crate) fn spheres_at(&self, feet: [f64; 3]) -> [[f64; 3]; 4] {
         let h = self.size;
-        let r = self.radius().min((1.0 - STEP) * 0.5 * h);
+        let r = self.radius().least((1.0 - STEP) * 0.5 * h);
         let (low, high) = (STEP * h + r, h - r);
         [0.0, 1.0, 2.0, 3.0].map(|k| [feet[0], feet[1] + (low + (high - low) * k / 3.0) as f64, feet[2]])
     }
@@ -491,9 +492,9 @@ impl Body {
             return balls
                 .iter()
                 .map(|b| {
-                    let eff_r = b.radius.min(max_r).max(1e-4);
+                    let eff_r = b.radius.least(max_r).most(1e-4);
                     let lo = STEP * h + eff_r;
-                    let hi = (h - eff_r).max(lo);
+                    let hi = (h - eff_r).most(lo);
                     let wx = b.center[0] * c + b.center[2] * s;
                     let wz = -b.center[0] * s + b.center[2] * c;
                     let wy = b.center[1].clamp(lo, hi);
@@ -501,7 +502,7 @@ impl Body {
                 })
                 .collect();
         }
-        let r = self.radius().min(max_r) as f64;
+        let r = self.radius().least(max_r) as f64;
         self.spheres_at(feet).into_iter().map(|m| (m, r)).collect()
     }
 
@@ -529,7 +530,7 @@ impl Body {
         let mut whose = Vec::new();
         for (k, &(m, r)) in spheres.iter().enumerate() {
             let reach = r * reach_scale;
-            let start = clear[k].unwrap_or(0.0).max(0.0);
+            let start = clear[k].unwrap_or(0.0).most(0.0);
             if start >= reach {
                 continue;
             }
@@ -552,7 +553,7 @@ impl Body {
             for a in 0..3 {
                 weights[k].0[a] -= ray.along[a] * w;
             }
-            weights[k].1 = weights[k].1.max(w);
+            weights[k].1 = weights[k].1.most(w);
             if found[k].is_none_or(|(near, _, _)| t < near) {
                 found[k] = Some((t, [0.0; 3], mat));
             }
@@ -562,7 +563,7 @@ impl Body {
                 let reach = spheres[k].1 * reach_scale;
                 let l = weights[k].0.iter().map(|c| c * c).sum::<f64>().sqrt();
                 *way = if l > 1e-6 * reach { weights[k].0.map(|c| c / l) } else { UP };
-                *t = (*t).min(reach);
+                *t = (*t).least(reach);
             }
         }
         Ok(found)
@@ -585,14 +586,14 @@ impl Body {
             for ((_, r), hit) in spheres.iter().zip(touching) {
                 let Some((t, way, mat)) = hit else { continue };
                 let mut push = way.map(|c| c * (*r - t));
-                push[1] = push[1].min(0.0);
+                push[1] = push[1].least(0.0);
                 let lat = push[0] * push[0] + push[2] * push[2];
                 if lat > 0.0 && lateral_mat.is_none_or(|(best, _)| lat > best) {
                     lateral_mat = Some((lat, mat));
                 }
                 for a in 0..3 {
-                    most[a] = most[a].max(push[a]);
-                    least[a] = least[a].min(push[a]);
+                    most[a] = most[a].most(push[a]);
+                    least[a] = least[a].least(push[a]);
                 }
             }
             let dx = most[0] + least[0];
@@ -677,7 +678,7 @@ impl Body {
                 };
                 outside[k] = Some(t[k]);
                 if t[k] < rays[k].length {
-                    t[k] = (t[k] + step).min(rays[k].length);
+                    t[k] = (t[k] + step).least(rays[k].length);
                     still.push(k);
                 }
             }
@@ -741,8 +742,8 @@ impl Body {
             return Ok(false);
         }
         let h = self.size as f64;
-        let step = (0.15 * h).max(1e-4);
-        let limit = max_lift.max(h);
+        let step = (0.15 * h).most(1e-4);
+        let limit = max_lift.most(h);
         let orig_y = self.feet[1];
         let mut y = orig_y + step;
         while y <= orig_y + limit {
@@ -771,7 +772,7 @@ impl Body {
     /// growing stops where there is no room to.
     fn change_size(&mut self, area: &mut dyn Region, dt: f32) -> Result<()> {
         let Some(mut change) = self.change else { return Ok(()) };
-        change.done = (change.done + dt / CHANGE_SECONDS).min(1.0);
+        change.done = (change.done + dt / CHANGE_SECONDS).least(1.0);
         let t = change.done * change.done * (3.0 - 2.0 * change.done);
         let before = self.size;
         let next = if change.done >= 1.0 { change.to } else { change.from * math::pow(change.to / change.from, t) };
@@ -835,7 +836,7 @@ pub fn look(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, far
         if d < 0.001 * size + 0.001 * t {
             return Ok(Some([0, 1, 2].map(|a| from[a] + (dir[a] * t) as f64)));
         }
-        t += d.max(0.0005 * size);
+        t += d.most(0.0005 * size);
         if t > far {
             break;
         }
@@ -858,7 +859,7 @@ pub fn clear_along(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f
         if gap < 0.001 * size {
             return Ok(t);
         }
-        t += gap.max(0.0005 * size);
+        t += gap.most(0.0005 * size);
         if t >= far {
             return Ok(far);
         }
@@ -888,7 +889,7 @@ pub fn way_out(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, 
             return Ok(Some(t));
         }
         // A surface is at least |d| away: step to where it could first be `radius` clear.
-        t += (radius - d).max(0.002 * size);
+        t += (radius - d).most(0.002 * size);
         if t > far {
             break;
         }

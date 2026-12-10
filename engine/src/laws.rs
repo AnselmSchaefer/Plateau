@@ -36,6 +36,7 @@ use crate::reach::{HIGHEST, LOWEST, Reach, Stand, World};
 use crate::sketch::{Pen, Sketch};
 use crate::wasm::{Compiled, Limits};
 use crate::{Answer, Description, Material, Region, Result, SIZES, START, Size, WIDTH, chunk, hash, numbers, rings};
+use crate::math::Exact;
 
 /// A law kept, or broken and why.
 pub type Verdict = std::result::Result<(), String>;
@@ -87,7 +88,7 @@ fn rays(spots: &[[f32; 3]], size: f32, n: usize, next: &mut impl FnMut() -> f32)
                 [next() * WIDTH, next() * (3.0 * size + 3.0) - 1.0, next() * WIDTH]
             };
             let mut d = [next() * 2.0 - 1.0, next() * 1.3 - 1.0, next() * 2.0 - 1.0];
-            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().most(1e-6);
             d = d.map(|c| c / l);
             (o, d)
         })
@@ -228,8 +229,8 @@ fn ground_spots(area: &mut dyn Region, description: &Description, n: usize, size
     let mut top = HIGHEST;
     let mut bot = LOWEST;
     for p in &description.places {
-        top = top.max(p.at[1] + 32.0);
-        bot = bot.min(p.at[1] - 32.0);
+        top = top.most(p.at[1] + 32.0);
+        bot = bot.least(p.at[1] - 32.0);
     }
     // If any column is still inside solid at `top` (e.g., a high mountain tile with no places),
     // raise `top` until above the terrain.
@@ -244,7 +245,7 @@ fn ground_spots(area: &mut dyn Region, description: &Description, n: usize, size
         }
         top += 64.0;
     }
-    let far = (top - bot).max(60.0);
+    let far = (top - bot).most(60.0);
     let rays: Vec<([f32; 3], [f32; 3])> = coords.iter().map(|&[x, z]| ([x, top, z], [0.0, -1.0, 0.0])).collect();
     let hits = thick(area, &rays, size, 0.0, far)?;
     Ok(rays.iter().zip(hits).filter_map(|(r, t)| t.map(|t| along(r, t))).collect())
@@ -286,7 +287,7 @@ pub fn rings_agree(area: &mut dyn Region, description: &Description, seed: u32, 
                     let s = spots[k % spots.len()];
                     let o = [s[0] + (next() * 2.0 - 1.0) * 3.0 * played, s[1] + (0.3 + 1.7 * next()) * played, s[2] + (next() * 2.0 - 1.0) * 3.0 * played];
                     let d = [next() * 2.0 - 1.0, next() * 1.3 - 1.0, next() * 2.0 - 1.0];
-                    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-6);
+                    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().most(1e-6);
                     (o, d.map(|c| c / l))
                 })
                 .collect();
@@ -362,7 +363,7 @@ pub fn nothing_floats_far(area: &mut dyn Region, description: &Description) -> R
     // From below the lowest ground found to well above the highest: a person's look down from
     // high over the tile, at the finest of these levels.
     let spots = ground_spots(area, description, 16, chunk::level_size(*FAR_LEVELS.start()))?;
-    let (low, high) = spots.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), s| (l.min(s[1]), h.max(s[1])));
+    let (low, high) = spots.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), s| (l.least(s[1]), h.most(s[1])));
     let (low, high) = if spots.is_empty() { (-16.0, 16.0) } else { (low, high) };
     let mut worst: Option<(usize, String)> = None;
     let mut floating = 0usize;
@@ -432,7 +433,7 @@ pub fn nothing_floats_far(area: &mut dyn Region, description: &Description) -> R
                     let corner = |i: [usize; 3]| [i[0] as f32 * voxel, y0 + i[1] as f32 * voxel, i[2] as f32 * voxel];
                     let (plo, phi) = (corner(lo), corner(hi));
                     // From a little below the lowest ground, or the piece itself in a shaft below that.
-                    let fine_low = y0.max((low - 2.0).min(plo[1] - voxel));
+                    let fine_low = y0.most((low - 2.0).least(plo[1] - voxel));
                     if !stands_finer(area, [plo[0] - voxel, fine_low, plo[2] - voxel], [phi[0] + voxel, phi[1] + voxel, phi[2] + voxel], (plo, phi))? {
                         continue;
                     }
@@ -480,15 +481,15 @@ const FINER_LEVEL: i32 = -2;
 fn stands_finer(area: &mut dyn Region, lo: [f32; 3], hi: [f32; 3], piece: ([f32; 3], [f32; 3])) -> Result<bool> {
     let voxel = 2f32.powi(FINER_LEVEL);
     let size = chunk::level_size(FINER_LEVEL);
-    let n = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / voxel).ceil().max(0.0) as usize + 1);
+    let n = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / voxel).ceil().most(0.0) as usize + 1);
     let index = |i: [usize; 3]| (i[0] * n[1] + i[1]) * n[2] + i[2];
     let at = |i: [usize; 3]| [0, 1, 2].map(|a| lo[a] + i[a] as f32 * voxel);
     let on_edge = |i: [usize; 3]| i[1] == 0 || i[0] == 0 || i[2] == 0 || i[0] + 1 == n[0] || i[1] + 1 == n[1] || i[2] + 1 == n[2];
     let (plo, phi) = piece;
     let mut visited = vec![false; n[0] * n[1] * n[2]];
     let mut pending: Vec<[usize; 3]> = Vec::new();
-    let i_lo = [0, 1, 2].map(|a| (((plo[a] - lo[a]) / voxel).ceil().max(0.0) as usize).min(n[a]));
-    let i_hi = [0, 1, 2].map(|a| (((phi[a] - lo[a]) / voxel).floor().max(-1.0) as isize + 1).max(0) as usize);
+    let i_lo = [0, 1, 2].map(|a| (((plo[a] - lo[a]) / voxel).ceil().most(0.0) as usize).min(n[a]));
+    let i_hi = [0, 1, 2].map(|a| (((phi[a] - lo[a]) / voxel).floor().most(-1.0) as isize + 1).max(0) as usize);
     for x in i_lo[0]..i_hi[0].min(n[0]) {
         for y in i_lo[1]..i_hi[1].min(n[1]) {
             for z in i_lo[2]..i_hi[2].min(n[2]) {
@@ -618,7 +619,7 @@ pub fn never_too_long(area: &mut dyn Region, description: &Description, seed: u3
                 if d.signum() == d0.signum() { t_in = mid } else { t1 = mid }
             }
             let way = t1 - t0;
-            let ratio = d0.abs() / way.max(1e-9);
+            let ratio = d0.abs() / way.most(1e-9);
             if d0.abs() > way * (1.0 + TOO_LONG) + slack {
                 bad.insert(k);
                 report(ratio, size, along(&rays[k], t0), d0.abs(), way, &mut worst);
@@ -636,7 +637,7 @@ pub fn never_too_long(area: &mut dyn Region, description: &Description, seed: u3
                 for _ in 0..4 {
                     let reach = next() * 0.3 * size;
                     let v = [next() * 2.0 - 1.0, next() * 2.0 - 1.0, next() * 2.0 - 1.0];
-                    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+                    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().most(1e-6);
                     near.push((k, [0, 1, 2].map(|a| q[a] + v[a] / l * reach), reach + 1.5 * close));
                 }
             }
@@ -658,7 +659,7 @@ pub fn never_too_long(area: &mut dyn Region, description: &Description, seed: u3
              the true one, never more: the engine steps that far without looking, so it would step through the surface. Scaling a \
              distance never moves its surface: multiply the part that is too long by {:.2} or less (steep detail, sums that are not \
              distances, a bound answered close to what it bounds).",
-            (1.0 / ratio * 0.95).min(0.95)
+            (1.0 / ratio * 0.95).least(0.95)
         )),
     })
 }
@@ -725,7 +726,7 @@ pub fn surfaces_have_an_inside(area: &mut dyn Region, description: &Description,
         }
         let out = answers(area, &probes, size)?;
         for (n, &k) in stops.iter().enumerate() {
-            let nearest = out[n * 15..n * 15 + 15].iter().map(|a| a.distance).fold(f32::INFINITY, f32::min);
+            let nearest = out[n * 15..n * 15 + 15].iter().map(|a| a.distance).fold(f32::INFINITY, f32::least);
             if nearest >= 0.0 {
                 broken += 1;
                 let q = along(&rays[k], t[k]);
@@ -800,7 +801,7 @@ pub fn materials_go_down(area: &mut dyn Region, description: &Description, seed:
                 continue;
             }
             let max_t = if k < GRID * GRID { far_grid } else { far_ray };
-            t[k] += a.distance.max(0.02);
+            t[k] += a.distance.most(0.02);
             if t[k] <= max_t {
                 still.push(k);
             }
@@ -1163,7 +1164,7 @@ pub fn sketch_materials(area: &mut dyn Region, sketch: &Sketch) -> Result<Verdic
             if a.distance < close {
                 hit[k] = Some((y[k], a.material));
             } else {
-                y[k] -= a.distance.max(least);
+                y[k] -= a.distance.most(least);
                 if y[k] >= LOWEST {
                     still.push(k);
                 }
@@ -1192,7 +1193,7 @@ pub fn sketch_materials(area: &mut dyn Region, sketch: &Sketch) -> Result<Verdic
                     && nj < N as isize
                     && let Some((h_nb, _)) = hit[nj as usize * N + ni as usize]
                 {
-                    min_nb = min_nb.min(h_nb);
+                    min_nb = min_nb.least(h_nb);
                 }
             }
             if h_here - min_nb >= 1.5 {
@@ -1752,7 +1753,7 @@ pub fn joins_broken(area: &mut dyn Region, land: &crate::landscape::Landscape, a
     for side in Side::ALL {
         let span = |p: [f32; 2]| {
             let (x, z) = (p[0] + west, p[1] + north);
-            let h = land.ground(x, z).max(land.sea);
+            let h = land.ground(x, z).most(land.sea);
             (h + 40.0, h - 60.0)
         };
         let samples = sample_edge_within(area, side, STEPS, &span)?;
@@ -2076,7 +2077,7 @@ pub fn objects_clear(world: &mut crate::live::World) -> Verdict {
 /// floats, slows and settles.
 pub fn moved_by_parts(world: &crate::live::World, driven: &[crate::live::Driven]) -> Verdict {
     for d in driven {
-        let g = world.find(d.id).map_or(world.rules.strengths, |p| world.rules.strengths_at(p.pos)).gravity.max(1.0);
+        let g = world.find(d.id).map_or(world.rules.strengths, |p| world.rules.strengths_at(p.pos)).gravity.most(1.0);
         let span = world.physics_of(d.id).map_or(1.0, |p| p.world_span);
         let slack = 0.02 * d.mass * g * span + 1.0;
         if !(d.gained.is_finite() && d.parts.is_finite() && d.medium.is_finite()) || d.gained > d.parts + d.medium + slack {

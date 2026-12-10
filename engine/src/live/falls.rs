@@ -36,6 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use crate::math::Exact;
 
 use super::relations::{Nothing, solid_points};
 use super::{FallingElement, Footing, Invalidation, LayerChange, World, WorldAction};
@@ -200,8 +201,8 @@ fn bounds(pts: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for p in pts {
         for a in 0..3 {
-            lo[a] = lo[a].min(p[a]);
-            hi[a] = hi[a].max(p[a]);
+            lo[a] = lo[a].least(p[a]);
+            hi[a] = hi[a].most(p[a]);
         }
     }
     (lo, hi)
@@ -449,7 +450,7 @@ impl World {
         for (&i, d) in asked.iter().zip(solid.distances(&pts)) {
             if d <= near {
                 grid.solid[i] = true;
-                depth[i] = (-d).max(0.0);
+                depth[i] = (-d).most(0.0);
             }
         }
         let solid_cells: Vec<usize> = (0..grid.len()).filter(|&i| grid.solid[i]).collect();
@@ -490,8 +491,8 @@ impl World {
                 }
             }
             Node::Object(o, i) => {
-                let lo = pts.iter().fold([f32::INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].min(p[a] - far)));
-                let hi = pts.iter().fold([f32::NEG_INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].max(p[a] + far)));
+                let lo = pts.iter().fold([f32::INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].least(p[a] - far)));
+                let hi = pts.iter().fold([f32::NEG_INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].most(p[a] + far)));
                 match self.scene.area_solids_overlapping(lo, hi, &[]).into_iter().find(|s| (s.owner, s.id) == (*o, *i)) {
                     Some(s) => pts.iter().map(|&p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect(),
                     None => vec![far; pts.len()],
@@ -535,7 +536,7 @@ impl World {
             }
             for (i, p) in pts.iter().enumerate() {
                 if let Some(x) = self.scene.distance_to_solids_of(other, *p, meshes[i]) {
-                    meshes[i] = meshes[i].min(x);
+                    meshes[i] = meshes[i].least(x);
                 }
             }
         }
@@ -544,7 +545,7 @@ impl World {
             for (i, p) in pts.iter().enumerate() {
                 let limit = if field[i] > 0.0 { field[i] } else { far };
                 if let Some(d) = self.scene.area_solid_distance(&s, *p, limit) {
-                    field[i] = field[i].min(d);
+                    field[i] = field[i].least(d);
                 }
             }
         }
@@ -560,7 +561,7 @@ impl World {
             }
             if let Some(e) = self.entry_distances(&entry, pts, size) {
                 for (a, b) in field.iter_mut().zip(e) {
-                    *a = a.min(b);
+                    *a = a.least(b);
                 }
             }
         }
@@ -577,7 +578,7 @@ impl World {
             return hit;
         }
         let (lo, hi) = bounds(pts);
-        let pad = eps.max(1e-3);
+        let pad = eps.most(1e-3);
         let qlo = lo.map(|v| v - pad);
         let qhi = hi.map(|v| v + pad);
         let carried = self.held_ids();
@@ -595,7 +596,7 @@ impl World {
                 continue;
             };
             let tf = pl.transform();
-            let eps_local = pad / tf.scale.max(1e-4);
+            let eps_local = pad / tf.scale.most(1e-4);
             for (i, (&p, &w)) in pts.iter().zip(ways).enumerate() {
                 if hit[i] {
                     continue;
@@ -628,7 +629,7 @@ impl World {
         let mut met = vec![false; pts.len()];
         let ask_mesh: Vec<usize> = (0..pts.len()).filter(|&i| meshes[i] - radii[i] <= stop).collect();
         if !ask_mesh.is_empty() {
-            let eps = (0.25 * stop).max(1e-3);
+            let eps = (0.25 * stop).most(1e-3);
             let mways: Vec<[f32; 3]> = ask_mesh.iter().map(|&i| ways[i]).collect();
             let on: Vec<[f32; 3]> = ask_mesh.iter().map(|&i| [0, 1, 2].map(|a| pts[i][a] + ways[i][a] * (radii[i] + stop))).collect();
             let mid: Vec<[f32; 3]> = ask_mesh.iter().map(|&i| [0, 1, 2].map(|a| pts[i][a] + ways[i][a] * (radii[i] + 0.25 * stop))).collect();
@@ -695,7 +696,7 @@ impl World {
             return Some(Parting::Plane(plane));
         }
         // No single plane separates them (interlocking or ring-cut): fall back to a box-carve mask.
-        let stamp = cells.grid.cell.max(1e-4);
+        let stamp = cells.grid.cell.most(1e-4);
         loose.into_iter().find_map(|l| {
             let for_rest = support::mask_boxes(&cells.grid, &labels, |x| x == l, stamp)?;
             let for_part = support::mask_boxes(&cells.grid, &labels, |x| x != l, stamp)?;
@@ -741,14 +742,14 @@ impl World {
         let cell_w = cells.grid.cell * tf.scale;
         let anchored = self.anchored(id, &cells, tf);
         // Held from above or beside (hanging), it is not asked what it holds up.
-        let top_anchor = world.iter().zip(&anchored).filter(|(_, a)| **a).map(|(p, _)| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        let top_anchor = world.iter().zip(&anchored).filter(|(_, a)| **a).map(|(p, _)| p[1]).fold(f32::NEG_INFINITY, f32::most);
         if !top_anchor.is_finite() {
             return None;
         }
-        let (ylo, yhi) = world.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        let (ylo, yhi) = world.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.least(p[1]), hi.most(p[1])));
         let mut heights = Vec::new();
         for (lo, hi) in reaches {
-            let (lo, hi) = (lo.max(ylo), hi.min(yhi));
+            let (lo, hi) = (lo.most(ylo), hi.least(yhi));
             if lo >= hi {
                 continue;
             }
@@ -949,7 +950,7 @@ impl World {
         }
         let (solid, at_home, _) = self.own_solid(&pl)?;
         let tf = at_home.transform();
-        let span = self.physics_of(id).map_or(1.0, |p| p.world_span).max(1e-4);
+        let span = self.physics_of(id).map_or(1.0, |p| p.world_span).most(1e-4);
         let world: Vec<[f32; 3]> = pts.iter().map(|&p| tf.local_to_world_point(p)).collect();
         Some(solid.distances(&world).into_iter().map(|d| d <= share * span).collect())
     }
@@ -1019,12 +1020,12 @@ impl World {
             let Some(pl) = self.find(other).cloned() else { continue };
             let Ok(Some(msdf)) = self.catalog.mesh_sdf_of(&pl) else { continue };
             let tf = pl.transform();
-            let inv_scale = 1.0 / tf.scale.max(1e-4);
+            let inv_scale = 1.0 / tf.scale.most(1e-4);
             for (i, &p) in pts.iter().enumerate() {
                 let lp = tf.world_to_local_point(p);
                 let limit = if best[i] > 0.0 { best[i] * inv_scale } else { f32::INFINITY };
                 if let Some(a) = msdf.sample(lp, limit) {
-                    best[i] = best[i].min(a.distance * tf.scale);
+                    best[i] = best[i].least(a.distance * tf.scale);
                 }
             }
         }
@@ -1038,7 +1039,7 @@ impl World {
     /// any obstacle. Returns the world-space displacement, or `None` if it cannot move safely.
     fn slide_off_snag(&mut self, id: u32, pts: &[[f32; 3]], radii: &[f32], span: f32, size: f32) -> Option<[f32; 3]> {
         let _span = tracing::info_span!("slide_off_snag").entered();
-        let stop = (STOP * span).max(1e-4);
+        let stop = (STOP * span).most(1e-4);
         let far = 4.0 * span + 8.0;
         let down = vec![[0.0, -1.0, 0.0]; pts.len()];
         let (field, meshes) = self.obstacle_distances(id, pts, size, far);
@@ -1052,7 +1053,7 @@ impl World {
         if snags.is_empty() {
             return None;
         }
-        let eps = (0.5 * stop).max(2e-3);
+        let eps = (0.5 * stop).most(2e-3);
         let mut probes = Vec::with_capacity(snags.len() * 6);
         for p in &snags {
             probes.push([p[0] + eps, p[1], p[2]]);
@@ -1086,8 +1087,8 @@ impl World {
             return None;
         }
         let dir = raw.map(|c| c / rl);
-        let step = (2.0 * stop).max(5e-3);
-        let max_dist = (0.35 * span).max(4.0 * step);
+        let step = (2.0 * stop).most(5e-3);
+        let max_dist = (0.35 * span).most(4.0 * step);
         let steps = ((max_dist / step).ceil() as usize).clamp(1, 32);
         let ways_dir = vec![dir; pts.len()];
         let mut moved = 0.0f32;
@@ -1111,7 +1112,7 @@ impl World {
     /// something from above; nought if nothing is beneath them.
     fn drop_distance(&mut self, id: u32, pts: &[[f32; 3]], radii: &[f32], span: f32, size: f32) -> f32 {
         let _span = tracing::info_span!("drop_distance").entered();
-        let stop = (STOP * span).max(1e-4);
+        let stop = (STOP * span).most(1e-4);
         let far = 4.0 * span + 8.0;
         let mut t = vec![0.0f32; pts.len()];
         let mut active: Vec<usize> = (0..pts.len()).collect();
@@ -1122,8 +1123,8 @@ impl World {
             }
             // Out of budget, it drops as far as every point is known to be free, and on later.
             if self.settle_spent >= SETTLE_BUDGET {
-                let free = active.iter().map(|&i| t[i]).fold(best, f32::min);
-                return if hit { best.min(free) } else { free.min(MAX_DROP) };
+                let free = active.iter().map(|&i| t[i]).fold(best, f32::least);
+                return if hit { best.least(free) } else { free.least(MAX_DROP) };
             }
             let q: Vec<[f32; 3]> = active.iter().map(|&i| [pts[i][0], pts[i][1] - t[i], pts[i][2]]).collect();
             let qr: Vec<f32> = active.iter().map(|&i| radii[i]).collect();
@@ -1132,12 +1133,12 @@ impl World {
             let mut next = Vec::with_capacity(active.len());
             for (k, &i) in active.iter().enumerate() {
                 if met[k] {
-                    best = best.min(t[i]);
+                    best = best.least(t[i]);
                     hit = true;
                     continue;
                 }
-                let d = field[k].min(meshes[k]) - radii[i];
-                t[i] += (0.9 * d).max(0.5 * stop);
+                let d = field[k].least(meshes[k]) - radii[i];
+                t[i] += (0.9 * d).most(0.5 * stop);
                 if t[i] < best {
                     next.push(i);
                 }
@@ -1155,7 +1156,7 @@ impl World {
         let _span = tracing::info_span!("tip").entered();
         // Turning about (u.z, 0, -u.x) carries up towards u.
         let k = [u[1], 0.0, -u[0]];
-        let stop = (STOP * span).max(1e-4);
+        let stop = (STOP * span).most(1e-4);
         let near = 0.05 * span;
         let at = |angle: f32| {
             let (s, c) = (math::sin(0.5 * angle), math::cos(0.5 * angle));
@@ -1186,23 +1187,23 @@ impl World {
                     continue;
                 }
                 ask.push(i);
-                ways.push(v.map(|c| c / vl.max(1e-9)));
+                ways.push(v.map(|c| c / vl.most(1e-9)));
                 arms.push(rl);
             }
             let apts: Vec<[f32; 3]> = ask.iter().map(|&i| pts[i]).collect();
             let aradii: Vec<f32> = ask.iter().map(|&i| radii[i]).collect();
             // Nothing further than a whole step's turn (and a ball and a stop) changes the step or
             // what is met: asked no further, the step comes out the same, with fewer elements near.
-            let far = arms.iter().zip(&aradii).map(|(a, r)| MAX_TIP_STEP * a / 0.9 + r + 2.0 * stop).fold(4.0 * stop, f32::max);
+            let far = arms.iter().zip(&aradii).map(|(a, r)| MAX_TIP_STEP * a / 0.9 + r + 2.0 * stop).fold(4.0 * stop, f32::most);
             let (afield, ameshes) = self.obstacle_distances(id, &apts, size, far);
             let hits = self.meets(id, &apts, &aradii, &ways, &afield, &ameshes, stop, size);
             for k in 0..ask.len() {
-                let d = afield[k].min(ameshes[k]) - aradii[k];
+                let d = afield[k].least(ameshes[k]) - aradii[k];
                 if hits[k] {
                     met = true;
                     pressed |= d < -stop;
                 } else {
-                    step = step.min(0.9 * d.max(0.0) / arms[k]);
+                    step = step.least(0.9 * d.most(0.0) / arms[k]);
                 }
             }
             if met {
@@ -1215,7 +1216,7 @@ impl World {
                 break;
             }
             prev = angle;
-            angle = (angle + step.max(MIN_TIP_STEP)).min(MAX_TIP);
+            angle = (angle + step.most(MIN_TIP_STEP)).least(MAX_TIP);
         }
         (at(angle), angle)
     }
@@ -1224,7 +1225,7 @@ impl World {
     /// edge it overhangs: a tenth of its size, if no point of it then enters anything.
     fn slid(&mut self, id: u32, pts: &[[f32; 3]], radii: &[f32], u: [f32; 2], span: f32, size: f32) -> Option<[f32; 2]> {
         let _span = tracing::info_span!("slid").entered();
-        let stop = (STOP * span).max(1e-4);
+        let stop = (STOP * span).most(1e-4);
         let step = 0.1 * span;
         let moved: Vec<[f32; 3]> = pts.iter().map(|p| [p[0] + u[0] * step, p[1], p[2] + u[1] * step]).collect();
         let (field, _) = self.obstacle_distances(id, &moved, size, 4.0 * stop);
@@ -1241,9 +1242,9 @@ impl World {
     pub(super) fn lifted_clear(&mut self, id: u32, tf: PlacementTransform) -> PlacementTransform {
         let _span = tracing::info_span!("lifted_clear").entered();
         let (Some(phys), Some(scene)) = (self.physics_of(id), self.runtime.local_scene_of(id).cloned()) else { return tf };
-        let span = phys.world_span.max(1e-4);
+        let span = phys.world_span.most(1e-4);
         let size = span.clamp(SMALLEST, LARGEST);
-        let stop = (STOP * span).max(1e-4);
+        let stop = (STOP * span).most(1e-4);
         let (local, radii) = match self.cells_of(id) {
             Some(c) if !c.solid.is_empty() => c.body(),
             _ => {
@@ -1258,7 +1259,7 @@ impl World {
             // Signed: the fields, every placed element's exact solid and the areas' objects (a
             // scene element's meshes alone say how far, not whether it is in them).
             let (field, _) = self.solid_distances(&pts, size, span + 4.0 * stop, &super::moves::Except::one(id), &[]);
-            let into = field.iter().zip(&radii).map(|(d, r)| r - d).fold(0.0f32, f32::max);
+            let into = field.iter().zip(&radii).map(|(d, r)| r - d).fold(0.0f32, f32::most);
             if into <= stop || out.pos[1] - tf.pos[1] > 2.0 * span {
                 break;
             }
@@ -1284,7 +1285,7 @@ impl World {
             self.restore_placed(taken);
         }
         let start = before.transform();
-        let span = phys.world_span.max(1e-4);
+        let span = phys.world_span.most(1e-4);
         let size = span.clamp(SMALLEST, LARGEST);
         let cells = self.cells_of(id);
         // Its body as balls on its surface (its carving, too); else its meshes' points.
@@ -1577,6 +1578,6 @@ impl World {
 
 /// How far `p` is from the box `lo..hi` (0 within it).
 fn box_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
-    let d = [0, 1, 2].map(|a| (lo[a] - p[a]).max(p[a] - hi[a]).max(0.0));
+    let d = [0, 1, 2].map(|a| (lo[a] - p[a]).most(p[a] - hi[a]).most(0.0));
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }

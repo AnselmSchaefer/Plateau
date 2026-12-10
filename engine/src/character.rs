@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use crate::math::Exact;
 
 use serde::{Deserialize, Serialize};
 use wasmparser::ValType::{I32, I64};
@@ -66,7 +67,7 @@ impl BodyShape {
     pub fn radius(&self) -> f32 {
         match self {
             BodyShape::Capsule(r) => *r,
-            BodyShape::Balls(balls) => balls.iter().map(|b| b.radius).fold(0.0f32, f32::max),
+            BodyShape::Balls(balls) => balls.iter().map(|b| b.radius).fold(0.0f32, f32::most),
         }
     }
 }
@@ -183,12 +184,12 @@ impl BodySpec {
     /// (its `root` and `chest` parts) rests on the seat, never further than its hips. A character
     /// without legs is not lowered.
     pub fn seat_drop(&self) -> f32 {
-        let Some(hip) = self.legs().iter().map(|l| l.hip).reduce(f32::min) else { return 0.0 };
+        let Some(hip) = self.legs().iter().map(|l| l.hip).reduce(f32::least) else { return 0.0 };
         self.parts
             .iter()
             .filter(|p| matches!(p.joint, Joint::Root | Joint::Chest))
             .flat_map(|p| p.mesh.vertices.iter().map(|v| v.pos[1]))
-            .reduce(f32::min)
+            .reduce(f32::least)
             .map_or(0.9 * hip, |low| (low / self.height).clamp(0.0, hip))
     }
 }
@@ -208,7 +209,7 @@ pub struct Capabilities {
 impl Capabilities {
     /// Standard capabilities for a body `height` metres tall, matching legacy proportions exactly.
     pub fn standard(height: f32) -> Capabilities {
-        let r = (height / PERSON_H).max(1e-4);
+        let r = (height / PERSON_H).most(1e-4);
         Capabilities {
             walk: crate::body::WALK * height,
             run: crate::body::RUN * height,
@@ -297,7 +298,7 @@ impl CharacterSpec {
             bail!("character height {} must be in [{SMALLEST}, {LARGEST}] m", b.height);
         }
         let h = b.height;
-        let r = (h / PERSON_H).max(1e-4);
+        let r = (h / PERSON_H).most(1e-4);
         let max_mass = 1000.0 * r * r * r;
         if !b.mass.is_finite() || b.mass <= 0.0 || b.mass > max_mass {
             bail!("character mass {} kg must be in (0, {max_mass:.6}] for height {h} m", b.mass);
@@ -489,15 +490,15 @@ impl CapabilityCaps {
             }
         }
         if let Some(ms) = self.max_speed {
-            out.capabilities.walk = out.capabilities.walk.min(ms);
-            out.capabilities.run = out.capabilities.run.min(ms);
-            out.capabilities.swim = out.capabilities.swim.min(ms);
+            out.capabilities.walk = out.capabilities.walk.least(ms);
+            out.capabilities.run = out.capabilities.run.least(ms);
+            out.capabilities.swim = out.capabilities.swim.least(ms);
         }
         if let Some(mk) = self.max_strength {
-            out.capabilities.strength = out.capabilities.strength.min(mk);
+            out.capabilities.strength = out.capabilities.strength.least(mk);
         }
         if self.deny_abilities.iter().any(|d| d == "climb") {
-            out.capabilities.grip = out.capabilities.grip.min(0.49);
+            out.capabilities.grip = out.capabilities.grip.least(0.49);
         }
         out.abilities.retain(|a| self.allows_ability(a));
         out
@@ -511,7 +512,7 @@ impl CapabilityCaps {
             return Err(format!("height {:.3} m exceeds cap {:.3} m", spec.body.height, mh));
         }
         if let Some(ms) = self.max_speed {
-            let fastest = spec.capabilities.walk.max(spec.capabilities.run).max(spec.capabilities.swim);
+            let fastest = spec.capabilities.walk.most(spec.capabilities.run).most(spec.capabilities.swim);
             if fastest > ms + 1e-4 {
                 return Err(format!("speed {:.3} m/s exceeds cap {:.3} m/s", fastest, ms));
             }

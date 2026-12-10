@@ -12,6 +12,7 @@
 //!   water and dry pits far from water remain dry!
 
 use std::collections::VecDeque;
+use crate::math::Exact;
 
 use wasmtime::bail;
 
@@ -603,7 +604,7 @@ fn detect_connected_water(region: &mut dyn Region, edit: &Edit) -> Result<Option
             probes.push([x, y, z]);
         }
     }
-    let size = max_f32(edit.stamp_size, 0.017).min(crate::LARGEST);
+    let size = max_f32(edit.stamp_size, 0.017).least(crate::LARGEST);
     let mut out = Vec::new();
     chunk::sample(region, &probes, size, &mut out)?;
 
@@ -692,7 +693,7 @@ fn detect_connected_water(region: &mut dyn Region, edit: &Edit) -> Result<Option
 
     // Refine exact hydrostatic water surface height straight up from the submerged `seed`.
     let mut y_in = seed[1];
-    let mut step = max_f32(0.001, r * 0.1).min(0.5);
+    let mut step = max_f32(0.001, r * 0.1).least(0.5);
     let mut y_out = y_in;
     for _ in 0..80 {
         let test_y = y_in + step;

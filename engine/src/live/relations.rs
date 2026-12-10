@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use crate::math::Exact;
 
 use super::World;
 use crate::compose::{Composed, ComposedLog, PlacementTransform, SdfElementEntry, quat_rotate};
@@ -238,15 +239,15 @@ impl World {
         if pts.is_empty() {
             return (Vec::new(), touched);
         }
-        let span = phys.world_span.max(1e-4);
+        let span = phys.world_span.most(1e-4);
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for p in pts {
             for a in 0..3 {
-                lo[a] = lo[a].min(p[a]);
-                hi[a] = hi[a].max(p[a]);
+                lo[a] = lo[a].least(p[a]);
+                hi[a] = hi[a].most(p[a]);
             }
         }
-        let depth = (hi[1] - lo[1]).max(1e-4);
+        let depth = (hi[1] - lo[1]).most(1e-4);
         let size = span.clamp(SMALLEST, LARGEST);
         let raise = |tol: f32| pts.iter().map(|p| [p[0], p[1] + tol, p[2]]).collect::<Vec<_>>();
         // A field (signed) is touched from above where a point within reach of it is in it once let
@@ -269,7 +270,7 @@ impl World {
         };
 
         // The terrain: the areas and the sculpting, without water or placed elements.
-        let tol = (share * span).max(least);
+        let tol = (share * span).most(least);
         let edits = self.edits.clone();
         if let Some(d) = self.terrain_distances(edits.clone(), pts, size) {
             let d = less(d);
@@ -282,7 +283,7 @@ impl World {
 
         // Every other element near enough: scene elements by their solid meshes, SDF ones (native
         // or promoted) by their own field.
-        let reach = (CONTACT_TOLERANCE * span).max(1e-4).max(tol);
+        let reach = (CONTACT_TOLERANCE * span).most(1e-4).most(tol);
         let (qlo, qhi) = ([lo[0] - reach, lo[1] - reach, lo[2] - reach], [hi[0] + reach, hi[1] + reach, hi[2] + reach]);
         let carried = self.held_ids();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
@@ -290,7 +291,7 @@ impl World {
                 continue;
             }
             let other_span = self.physics_of(other).map_or(span, |p| p.world_span);
-            let tol = (share * span.min(other_span)).max(least);
+            let tol = (share * span.least(other_span)).most(least);
             let far = 4.0 * tol + depth;
             let dist = |p: [f32; 3]| self.scene.distance_to_solids_of(other, p, far).unwrap_or(far);
             let d: Vec<f32> = pts.iter().map(|&p| dist(p)).collect();
@@ -300,7 +301,7 @@ impl World {
         // The areas' own solids: a dynamic one (the pond's raft) is a node of its own, a static one
         // is the area's, as the terrain is. Signed, as fields are.
         for s in self.scene.area_solids_overlapping(qlo, qhi, &[]) {
-            let tol = (share * span).max(least);
+            let tol = (share * span).most(least);
             let far = 4.0 * tol + depth;
             let d: Vec<f32> = pts.iter().map(|&p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect();
             if !less(d.clone()).iter().any(|&d| d <= tol) {
@@ -314,12 +315,12 @@ impl World {
             if carried.contains(&entry.placed.id) {
                 continue;
             }
-            let ext = (0..3).map(|a| entry.world_hi[a] - entry.world_lo[a]).fold(0.0f32, f32::max);
-            let tol = (share * span.min(ext)).max(least);
+            let ext = (0..3).map(|a| entry.world_hi[a] - entry.world_lo[a]).fold(0.0f32, f32::most);
+            let tol = (share * span.least(ext)).most(least);
             // Its field is never nearer than its bounds: none of `pts` within `tol` of those (less
             // its ball), it touches none of them, and is not asked.
             let beyond = |i: usize, p: &[f32; 3]| {
-                let d = [0, 1, 2].map(|a| (entry.world_lo[a] - p[a]).max(p[a] - entry.world_hi[a]).max(0.0));
+                let d = [0, 1, 2].map(|a| (entry.world_lo[a] - p[a]).most(p[a] - entry.world_hi[a]).most(0.0));
                 (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - entry.world_blend - radii.map_or(0.0, |r| r[i]) > tol
             };
             if pts.iter().enumerate().all(|(i, p)| beyond(i, p)) {
@@ -379,7 +380,7 @@ impl World {
     /// nearest. Used by aiming so overlapping AABBs of neighbouring pieces (such as a fallen trunk
     /// lying behind its stump) never hijack strokes aimed at another piece or at the terrain.
     pub fn scene_element_at(&mut self, p: [f32; 3], size: f32) -> Option<u32> {
-        let tol = (0.05 * size).max(2e-3);
+        let tol = (0.05 * size).most(2e-3);
         let lo = [p[0] - tol, p[1] - tol, p[2] - tol];
         let hi = [p[0] + tol, p[1] + tol, p[2] + tol];
         let held = self.held_ids();
@@ -412,7 +413,7 @@ impl World {
     /// What the opening pointed at by `o` is in: the thing solid just behind its wall (the terrain,
     /// or an SDF element, most deeply), or else the scene element whose solid the wall is.
     pub fn host_at(&mut self, o: Opening) -> Option<Node> {
-        let eps = (0.05 * o.size).max(1e-3);
+        let eps = (0.05 * o.size).most(1e-3);
         let n = o.normal;
         let p = [o.target[0] - n[0] * eps, o.target[1] - n[1] * eps, o.target[2] - n[2] * eps];
         let size = o.size.clamp(SMALLEST, LARGEST);

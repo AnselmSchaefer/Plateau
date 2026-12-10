@@ -9,12 +9,13 @@
 //! them together for a body's legs.
 
 use std::f32::consts::PI;
+use crate::math::Exact;
 
 use crate::math;
 
 /// The angle whose cosine is `c` (0 to PI), from the engine's own `atan2`.
 fn acos(c: f32) -> f32 {
-    math::atan2((1.0 - c * c).max(0.0).sqrt(), c)
+    math::atan2((1.0 - c * c).most(0.0).sqrt(), c)
 }
 
 /// The leg length (hip height, in heights) of a person, the reference a stride is scaled from.
@@ -53,7 +54,7 @@ pub struct Stride {
 /// person strides), and a running foot is on the ground for less of each stride.
 pub fn stride(leg: f32, running: f32) -> Stride {
     let r = running.clamp(0.0, 1.0);
-    let cycle = (0.9 + 0.8 * r) * (leg.max(SHORTEST_LEG) / PERSON_LEG);
+    let cycle = (0.9 + 0.8 * r) * (leg.most(SHORTEST_LEG) / PERSON_LEG);
     let duty = 0.55 - 0.2 * r;
     // The stance foot covers exactly what the body covers while it is on the ground, so it does
     // not slide: duty * cycle = 2 * reach.
@@ -121,7 +122,7 @@ pub fn foot(phase: f32, duty: f32, reach: f32, clear: f32) -> (f32, f32) {
 /// reached as far as the leg allows.
 pub fn leg_ik(fwd: f32, down: f32, thigh: f32, shin: f32) -> (f32, f32) {
     let d2 = fwd * fwd + down * down;
-    let d = d2.sqrt().clamp(1e-5, (thigh + shin).max(1e-5));
+    let d = d2.sqrt().clamp(1e-5, (thigh + shin).most(1e-5));
     // Knee: the interior angle of the triangle hip-knee-foot, and the bend is what is left of PI.
     let cos_inner = ((thigh * thigh + shin * shin - d * d) / (2.0 * thigh * shin)).clamp(-1.0, 1.0);
     let knee = -(PI - acos(cos_inner));
@@ -170,9 +171,9 @@ impl Leg {
     /// The same, the leg ending at its `ankle` pivot (if it has one) rather than on the ground: a
     /// foot below the ankle is kept flat (`pose`), so the leg reaches only to the ankle.
     pub fn from_pivots_with_ankle(hip: [f32; 3], knee: Option<[f32; 3]>, ankle: Option<[f32; 3]>, height: f32) -> Leg {
-        let h = height.max(1e-4);
-        let floor = ankle.map_or(0.0, |a| a[1].clamp(0.0, 0.5 * hip[1].max(0.0)));
-        let up = ((hip[1] - floor) / h).max(SHORTEST_LEG);
+        let h = height.most(1e-4);
+        let floor = ankle.map_or(0.0, |a| a[1].clamp(0.0, 0.5 * hip[1].most(0.0)));
+        let up = ((hip[1] - floor) / h).most(SHORTEST_LEG);
         // From the hip to the knee: down, and forward (the body faces -z).
         let (down, fwd) = knee.map_or((0.0, 0.0), |k| ((hip[1] - k[1]) / h, (hip[2] - k[2]) / h));
         let to_knee = (down * down + fwd * fwd).sqrt();
@@ -218,7 +219,7 @@ pub fn walk(legs: &[Leg], phase: f32, stride: Stride, moving: f32) -> Walk {
         let most = 0.95 * leg.length();
         let fwd = (leg.rest() * (1.0 - m) + stepped).clamp(-most, most);
         feet[i] = (fwd, lift);
-        out.dip = out.dip.min((leg.length() * leg.length() - fwd * fwd).max(0.0).sqrt() - leg.hip);
+        out.dip = out.dip.least((leg.length() * leg.length() - fwd * fwd).most(0.0).sqrt() - leg.hip);
     }
     for (i, leg) in legs.iter().enumerate() {
         let (fwd, lift) = feet[i];

@@ -22,6 +22,7 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use crate::math::Exact;
 
 use wasmtime::{bail, format_err};
 
@@ -1061,8 +1062,8 @@ const LEVEL_HYSTERESIS: f64 = 1.25;
 fn level_for(placed: &PlacedElement, physics: &ObjectPhysics, eye: [f64; 3], size: f32, now: Option<u32>) -> u32 {
     let tf = placed.transform();
     let c = tf.local_to_world_point(physics.local_center);
-    let d = ((0..3).map(|a| (c[a] as f64 - eye[a]).powi(2)).sum::<f64>().sqrt() - 0.5 * physics.world_span as f64).max(0.0);
-    let heights = d / size.max(1e-4) as f64;
+    let d = ((0..3).map(|a| (c[a] as f64 - eye[a]).powi(2)).sum::<f64>().sqrt() - 0.5 * physics.world_span as f64).most(0.0);
+    let heights = d / size.most(1e-4) as f64;
     let at = |k: f64| -> u32 {
         let mut level = 0;
         while level < crate::carved::MAX_LEVEL && heights > FINEST_WITHIN * k * 2f64.powi(level as i32) {
@@ -1247,7 +1248,7 @@ impl ElementRuntime {
         l.generation = *generations;
         l.seen = view;
         let tf = l.placed.transform();
-        let eye = view.map(|(e, size)| Eye { at: tf.world_to_local_point(e.map(|c| c as f32)), size: size / tf.scale.max(1e-6) });
+        let eye = view.map(|(e, size)| Eye { at: tf.world_to_local_point(e.map(|c| c as f32)), size: size / tf.scale.most(1e-6) });
         match (&l.carving, worker) {
             (None, w) => {
                 if let Some(w) = w {

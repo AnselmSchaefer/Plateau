@@ -46,6 +46,7 @@ pub mod vehicles;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use crate::math::Exact;
 
 use tracing::info_span;
 use wasmtime::bail;
@@ -174,7 +175,7 @@ pub struct FallingElement {
 
 impl FallingElement {
     pub fn sample(&self) -> PlacementTransform {
-        let u = (self.elapsed / self.duration.max(1e-3)).clamp(0.0, 1.0);
+        let u = (self.elapsed / self.duration.most(1e-3)).clamp(0.0, 1.0);
         // Quadratic ease-in: tipping over, faster and faster.
         let t = u * u;
         let rot = nlerp_quat(self.from_rot, self.to_rot, t);
@@ -724,12 +725,12 @@ impl World {
         if total <= 0.0 {
             return 1.0;
         }
-        let max_m = self.player_strength_kg(player, player_size).max(1e-9);
+        let max_m = self.player_strength_kg(player, player_size).most(1e-9);
         if total <= max_m {
             1.0 - 0.36 * (total / max_m).clamp(0.0, 1.0)
         } else {
             let over = ((total - max_m) / max_m).clamp(0.0, 1.0);
-            (0.64 - 0.29 * over).max(0.35)
+            (0.64 - 0.29 * over).most(0.35)
         }
     }
 
@@ -888,8 +889,8 @@ impl World {
                 if e.op == Op::Add {
                     let (elo, ehi) = e.influence_bounds();
                     for a in 0..3 {
-                        b.lo[a] = b.lo[a].min(elo[a]);
-                        b.hi[a] = b.hi[a].max(ehi[a]);
+                        b.lo[a] = b.lo[a].least(elo[a]);
+                        b.hi[a] = b.hi[a].most(ehi[a]);
                     }
                 }
             }
@@ -1001,7 +1002,7 @@ impl World {
                     Invalidation::Some { mut edits, bounds, water } => {
                         // Each changed box stands for an edit of its bounds: what it makes stale.
                         for (lo, hi) in changed {
-                            let half = [0, 1, 2].map(|a| (0.5 * (hi[a] - lo[a])).max(1e-4));
+                            let half = [0, 1, 2].map(|a| (0.5 * (hi[a] - lo[a])).most(1e-4));
                             let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
                             edits.push(Edit::carve(Shape::Box { half, round: 0.0 }, centre, 0.0, None, 1.0));
                         }
@@ -1101,7 +1102,7 @@ impl World {
         let max_lift = if let Some(bounds) = sdf_bounds {
             self.commit(Invalidation::element(pl.transform(), bounds));
             let (_, hi) = pl.transform().world_influence_bounds(bounds);
-            body.as_ref().map(|b| (hi[1] as f64 - b.feet[1]).max(0.0) + b.size as f64 * 2.0)
+            body.as_ref().map(|b| (hi[1] as f64 - b.feet[1]).most(0.0) + b.size as f64 * 2.0)
         } else {
             // A boat floats, a stone sinks; a body of parts settles as its own physics says.
             let _ = self.settle_buoyancy_for(pl.id, 0.0);
@@ -1558,7 +1559,7 @@ impl World {
                 BuoyancyState::Dry { .. } => (rest.pos[1], 6.0),
             };
             let shown = self.shown.get(&id).copied().unwrap_or(rest.pos[1]);
-            let next = shown + (desired - shown) * (dt * rate).min(1.0);
+            let next = shown + (desired - shown) * (dt * rate).least(1.0);
             if (next - shown).abs() <= 1e-5 {
                 continue;
             }
@@ -1594,8 +1595,8 @@ fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) 
             if t0 > t1 {
                 std::mem::swap(&mut t0, &mut t1);
             }
-            tmin = tmin.max(t0);
-            tmax = tmax.min(t1);
+            tmin = tmin.most(t0);
+            tmax = tmax.least(t1);
             if tmin > tmax {
                 return None;
             }

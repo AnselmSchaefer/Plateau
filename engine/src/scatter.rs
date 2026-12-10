@@ -25,6 +25,7 @@
 //! Only IEEE arithmetic and `math`: the same on every machine.
 
 use std::sync::Arc;
+use crate::math::Exact;
 
 use crate::chunk::{Key, Mesh, level_size};
 use crate::compose::ComposedLog;
@@ -166,8 +167,8 @@ impl Ground<'_> {
             if n[1] <= 0.0 {
                 continue;
             }
-            let lo = [p[0][0].min(p[1][0]).min(p[2][0]), p[0][2].min(p[1][2]).min(p[2][2])];
-            let hi = [p[0][0].max(p[1][0]).max(p[2][0]), p[0][2].max(p[1][2]).max(p[2][2])];
+            let lo = [p[0][0].least(p[1][0]).least(p[2][0]), p[0][2].least(p[1][2]).least(p[2][2])];
+            let hi = [p[0][0].most(p[1][0]).most(p[2][0]), p[0][2].most(p[1][2]).most(p[2][2])];
             if hi[0] < 0.0 || hi[1] < 0.0 || lo[0] >= side || lo[1] >= side {
                 continue;
             }
@@ -219,7 +220,7 @@ impl Ground<'_> {
 fn normal(p: [[f32; 3]; 3]) -> [f32; 3] {
     let (u, v) = ([0, 1, 2].map(|a| p[1][a] - p[0][a]), [0, 1, 2].map(|a| p[2][a] - p[0][a]));
     let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-20);
+    let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().most(1e-20);
     c.map(|x| x / l)
 }
 
@@ -251,7 +252,7 @@ pub fn thinned(key: Key, viewer: i32, height: f32) -> u32 {
     // A ring's inner edge is three of the next finer level's chunks from the middle of its block
     // (`rings`: a level's block is six of its chunks wide).
     let inner = 3.0 * 32.0 * 2f32.powi(key.level - 1);
-    let full = FULL_HEIGHTS * viewer_size(viewer).max(height);
+    let full = FULL_HEIGHTS * viewer_size(viewer).most(height);
     let mut k = 0;
     while full * 2f32.powi(k as i32) < inner && k < 16 {
         k += 1;

@@ -19,6 +19,7 @@
 //! side forward.
 
 use std::f32::consts::{PI, TAU};
+use crate::math::Exact;
 
 use crate::character::{BodySpec, Joint};
 use crate::gait::{self, Leg, MOST_LEGS};
@@ -54,7 +55,7 @@ impl Build {
     }
 
     fn shortest_leg(&self) -> f32 {
-        self.legs.iter().map(|l| l.hip).reduce(f32::min).unwrap_or(gait::PERSON_LEG)
+        self.legs.iter().map(|l| l.hip).reduce(f32::least).unwrap_or(gait::PERSON_LEG)
     }
 
     fn quadruped(&self) -> bool {
@@ -102,10 +103,10 @@ impl Motion {
     /// stride turned as far as the body went over the ground.
     pub fn advance(&mut self, build: &Build, body: Moving, dt: f32) {
         let ease = |rate: f32| 1.0 - math::exp2(-rate * dt * std::f32::consts::LOG2_E);
-        let walk = body.walk.max(1e-6);
-        let target = if body.sitting { 0.0 } else { (body.across / walk).min(1.0) };
+        let walk = body.walk.most(1e-6);
+        let target = if body.sitting { 0.0 } else { (body.across / walk).least(1.0) };
         self.moving += (target - self.moving) * ease(10.0);
-        let running = ((body.across - walk) / (body.run - walk).max(1e-4)).clamp(0.0, 1.0);
+        let running = ((body.across - walk) / (body.run - walk).most(1e-4)).clamp(0.0, 1.0);
         self.running += (running - self.running) * ease(6.0);
         self.air += ((!body.on_ground && !body.sitting) as i32 as f32 - self.air) * ease(12.0);
         self.sitting += (body.sitting as i32 as f32 - self.sitting) * ease(8.0);
@@ -114,7 +115,7 @@ impl Motion {
         self.time += dt;
         if body.on_ground {
             let st = gait::stride(build.shortest_leg(), self.running);
-            let heights = body.across / body.height.max(1e-6);
+            let heights = body.across / body.height.most(1e-6);
             self.phase = (self.phase + TAU * dt * heights / gait::travel(st, self.moving)).rem_euclid(TAU);
         }
     }
@@ -182,7 +183,7 @@ fn foot_roll(planted: bool, u: f32, moving: f32, running: f32) -> f32 {
     let heel = (0.22 - 0.1 * running) * moving;
     let toes = (0.5 + 0.2 * running) * moving;
     if planted {
-        heel * (1.0 - u / 0.2).max(0.0) - toes * smooth((u - 0.6) / 0.4)
+        heel * (1.0 - u / 0.2).most(0.0) - toes * smooth((u - 0.6) / 0.4)
     } else {
         -toes + (toes + heel) * smooth(u / 0.8)
     }
@@ -229,7 +230,7 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
         let leg = gait::swing(phase + gait::limb_offset(i, n_legs.max(2), r), st.duty);
         let out = if i % 2 == 0 { -1.0 } else { 1.0 };
         walking.shoulder[i] = [-leg * arm, out * (0.07 + 0.05 * r * m)];
-        walking.elbow[i] = 0.2 + (0.25 + 0.2 * (-leg).max(0.0)) * m * (1.0 - r) + 1.35 * r * m;
+        walking.elbow[i] = 0.2 + (0.25 + 0.2 * (-leg).most(0.0)) * m * (1.0 - r) + 1.35 * r * m;
     }
     if n_legs == 0 {
         // No legs: it hops and waddles as a whole.
