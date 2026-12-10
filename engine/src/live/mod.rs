@@ -27,6 +27,7 @@
 
 pub mod action;
 pub mod characters;
+pub mod clock;
 mod declared;
 mod falls;
 pub mod features;
@@ -39,6 +40,7 @@ mod objects;
 mod refit;
 pub mod relations;
 pub mod shared;
+pub mod state;
 pub mod vehicles;
 
 use std::collections::BTreeMap;
@@ -67,9 +69,11 @@ use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chun
 
 pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
+pub use clock::{Gaze, MOST_TICKS, Told};
+pub use state::{Checkpoint, State};
 pub use history::{History, WorldAction};
-pub use log::{ActionLog, LOG_VERSION, Logged, replay, verify_save_edits};
-pub use falls::{FALL_LIMIT, MAX_ROUNDS, SETTLE_BUDGET};
+pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, verify_save_edits};
+pub use falls::{FALL_LIMIT, MAX_ROUNDS, MOST_FALLS_OF_ONE, SETTLE_BUDGET};
 pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
 pub use seats::{ControlPlace, SeatPlace};
 pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, Vehicle};
@@ -142,11 +146,14 @@ pub struct Changes {
     pub composed: Vec<(Arc<ComposedLog>, Invalidation)>,
     pub layers: Vec<LayerChange>,
     pub said: Vec<String>,
+    /// What scripts did to players while a session's clock ran (`clock`): each player's window does
+    /// its own.
+    pub told: Vec<Told>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.composed.is_empty() && self.layers.is_empty() && self.said.is_empty()
+        self.composed.is_empty() && self.layers.is_empty() && self.said.is_empty() && self.told.is_empty()
     }
 }
 
@@ -191,7 +198,7 @@ impl FallingElement {
 }
 
 /// The element carried, and where it was picked up from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Held {
     pub id: u32,
     pub from: PlacementTransform,
@@ -228,7 +235,7 @@ pub struct World {
     pub catalog: ElementCatalog,
     pub placed: Vec<PlacedElement>,
     pub edits: Arc<EditLog>,
-    pub edit_authors: Vec<Option<String>>,
+    pub edit_authors: Arc<Vec<Option<String>>>,
     pub water: Arc<WaterLog>,
     pub rules: RuleBook,
     /// Play vs workshop mode (`WORLD_PLAN.md`, phase H).
@@ -307,8 +314,8 @@ pub struct World {
     clock_owed: f32,
     /// The areas' solid objects, by `(owner, id)`: where each was spawned, what was refused.
     objects: BTreeMap<(u32, u32), moves::ObjectState>,
-    /// Scripted instances refused becoming solid (`moves::solidify_asked`), and where they were.
-    unsolid: BTreeMap<(u32, u32), (crate::Instance, [f64; 3])>,
+    /// Scripted instances refused becoming solid (`World::solidify_asked`).
+    unsolid: moves::Unsolid,
     /// Active player-made characters (`WORLD_PLAN.md`, phase L), keyed by player id.
     pub characters: BTreeMap<String, ActiveCharacter>,
     /// Compiled cache & hash checker for `plateau:character@0.2.0` `.wasm` modules.
@@ -329,6 +336,18 @@ pub struct World {
     /// Players whose bodies the world moved since they last acted (carried, moved with a seat):
     /// given back to them as they next act (`World::take_moved`).
     moved_bodies: std::collections::BTreeSet<String>,
+    /// How far the world has carried each player who stands on what moves, in all.
+    carried: BTreeMap<String, Carried>,
+    /// What each player last said they look at (`Action::Walk`, `Action::Press`).
+    gazes: BTreeMap<String, Gaze>,
+    /// What came of the actions applied as part of one other (`clock::together`), while it is.
+    within: Option<Vec<Outcome>>,
+    /// True while `Action::Tick` (`clock::run_clock`) is executing: internal actions do not wipe
+    /// any player's redo stack and script ties resolve `@` to the nearest player.
+    in_clock: bool,
+    /// SHA-256 digests of area/wilderness modules loaded in memory (`World::open`), used by
+    /// `World::checkpoint` so sealing never reads potentially modified files from disk.
+    loaded_hashes: BTreeMap<String, String>,
 }
 
 /// `atlas` on the landscape `save` lies on, if it lies on one (phase T): the landscape read and
@@ -353,15 +372,23 @@ impl World {
         let mut specs = Vec::with_capacity(tiles.len());
         let mut on_land = Vec::new();
         let mut changed_modules = Vec::new();
+        let mut loaded_hashes = BTreeMap::new();
         for t in &tiles {
             let name = relative_to_root(&t.module, root);
             let read = save.read_module(&name, root, check)?;
+            loaded_hashes.insert(name.clone(), crate::modules::sha256_hex(&read.bytes));
             if read.changed {
                 changed_modules.push(name);
             }
             let compiled = Arc::new(Compiled::new(&read.bytes, limits)?);
             on_land.push((t.at, t.seed, compiled.clone(), crate::check::reads_landscape(&read.bytes)));
             specs.push(TileSpec { at: t.at, seed: t.seed, compiled });
+        }
+        if let Some(l) = &save.landscape {
+            let wild = relative_to_root(&l.wild, root);
+            if let Ok(read) = save.read_module(&wild, root, check) {
+                loaded_hashes.insert(wild, crate::modules::sha256_hex(&read.bytes));
+            }
         }
         for name in save.elements.iter().map(|e| e.module.clone()) {
             if save.read_module(&name, root, check)?.changed && !changed_modules.contains(&name) {
@@ -423,7 +450,7 @@ impl World {
             catalog,
             placed: Vec::new(),
             edits,
-            edit_authors: save.edit_authors.clone(),
+            edit_authors: Arc::new(save.edit_authors.clone()),
             water,
             rules: save.rules.clone(),
             mode: save.mode,
@@ -473,6 +500,11 @@ impl World {
             gone_edit: None,
             players: BTreeMap::new(),
             moved_bodies: std::collections::BTreeSet::new(),
+            carried: BTreeMap::new(),
+            gazes: BTreeMap::new(),
+            within: None,
+            in_clock: false,
+            loaded_hashes,
         };
         world.note_area_objects();
         world.restore_objects(&save.objects.iter().map(|o| (o.owner, o.id, moves::Pose { pos: o.pos, rot: o.rot, scale: o.scale })).collect::<Vec<_>>());
@@ -504,7 +536,7 @@ impl World {
         save.modules = self.modules.clone();
         save.rules = self.rules.clone();
         save.water = self.water.bodies().to_vec();
-        save.edit_authors = self.edit_authors.clone();
+        save.edit_authors = (*self.edit_authors).clone();
         save.kinds = self.graph.kinds().copied().collect();
         save.relations = self.graph.relations().collect();
         save.inventories = self.inventories.iter().filter(|(_, inv)| !inv.is_empty()).map(|(k, v)| (k.clone(), *v)).collect();
@@ -547,6 +579,8 @@ impl World {
         self.float_time = 0.0;
         self.pending = falls::Pending::default();
         self.moved_bodies.clear();
+        self.gazes.clear();
+        self.carried.clear();
         self.gone_edit = None;
         self.inv_journal.clear();
         self.modules = saved.modules.clone();
@@ -560,7 +594,7 @@ impl World {
         let next_rev = self.edits.revision() + 1;
         let region = &mut self.region.region;
         self.edits = Arc::new(EditLog::from_edits_baking(saved.edits, next_rev, &mut |before, e| MaskField::bake(&mut Edited::new(&mut *region, before), e))?);
-        self.edit_authors = saved.edit_authors;
+        self.edit_authors = Arc::new(saved.edit_authors);
         self.water = Arc::new(WaterLog::from_bodies(saved.water)?);
         self.rules = saved.rules;
         self.mode = saved.mode;
@@ -1313,12 +1347,58 @@ impl World {
 
     /// The element `id`, no longer shown falling, shown (and in the SDF) where it is.
     fn finish_fall(&mut self, id: u32) {
-        if let Some(tf) = self.find(id).map(|pl| pl.transform()) {
-            let pl = self.find(id).cloned();
-            self.relocate_placed(id, tf, None);
-            // `relocate_placed` writes the transform back; keep the record exactly as it was.
-            if let (Some(pl), Some(i)) = (pl, self.index_of(id)) {
-                self.placed[i] = pl;
+        let Some(pl) = self.find(id).cloned() else { return };
+        let old = self.sdf_bounds_of(&pl);
+        self.shown.remove(&id);
+        if let Some(scene) = self.runtime.put_record(&pl, &mut self.scene) {
+            self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
+        }
+        if let Some(bounds) = old {
+            self.commit(Invalidation::element(pl.transform(), bounds));
+        }
+        self.dirty = true;
+    }
+
+    /// The element `pl.id` put where its record `pl` says, its layer with it and the record kept to
+    /// the bit (moving it, `relocate_placed`, works its angle out again): nothing made again but
+    /// its place, nor the SDF committed.
+    pub(super) fn put_record(&mut self, pl: &PlacedElement) {
+        let Some(i) = self.index_of(pl.id) else { return };
+        let from = self.placed[i].transform();
+        self.placed[i] = pl.clone();
+        self.shown.remove(&pl.id);
+        if let Some(scene) = self.runtime.put_record(pl, &mut self.scene)
+            && from != pl.transform()
+        {
+            self.changes.layers.push(LayerChange::Spawn { owner: pl.id, scene });
+        }
+    }
+
+    /// What is shown bobbing put at its rest, where it is, before an action meets it: so an action
+    /// comes to the same whether a window shows the world or not. `show_bobbing` puts it back.
+    fn lay_still(&mut self) -> BTreeMap<u32, (f32, PlacementTransform)> {
+        let mut was = BTreeMap::new();
+        for (id, y) in std::mem::take(&mut self.shown) {
+            if let Some(pl) = self.find(id).cloned() {
+                self.runtime.put_record(&pl, &mut self.scene);
+                was.insert(id, (y, pl.transform()));
+            }
+        }
+        was
+    }
+
+    /// What was shown bobbing before an action (`lay_still`), and is still floating where it was,
+    /// shown as it was: nothing for a window to draw again.
+    fn show_bobbing(&mut self, was: BTreeMap<u32, (f32, PlacementTransform)>) {
+        for (id, (y, rest)) in was {
+            let Some(pl) = self.find(id).filter(|pl| pl.transform() == rest && !pl.is_promoted()) else { continue };
+            if self.is_held(id) || self.shown.contains_key(&id) || self.falling.iter().any(|f| f.id == id) {
+                continue;
+            }
+            let mut tf = pl.transform();
+            tf.pos[1] = y;
+            if self.runtime.relocate_fast(id, tf, &mut self.scene) {
+                self.shown.insert(id, y);
             }
         }
     }
@@ -1468,7 +1548,10 @@ impl World {
             let Some(buoy) = buoy else { continue };
             let (desired, rate) = match buoy {
                 BuoyancyState::Floating { target_y, bob_amplitude, .. } => {
-                    self.floating.insert(id, CachedBuoyancy { state: buoy, world_rev, rider_kg: load });
+                    // Only what floats is kept so: showing it changes nothing the world knows.
+                    if let Some(c) = self.floating.get_mut(&id) {
+                        *c = CachedBuoyancy { state: buoy, world_rev, rider_kg: load };
+                    }
                     (target_y + math::sin(self.float_time * 2.2 + id as f32 * 1.13) * bob_amplitude, 6.0)
                 }
                 BuoyancyState::Sinking { target_y, .. } => (target_y, 4.0),

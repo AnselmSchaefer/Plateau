@@ -482,6 +482,8 @@ impl World {
         self.piloting.remove(actor.id);
         self.held_inputs.remove(actor.id);
         self.moved_bodies.remove(actor.id);
+        self.gazes.remove(actor.id);
+        self.carried.remove(actor.id);
         if self.players.remove(actor.id).is_none() && said.is_empty() {
             return super::Outcome::Unchanged("not in the world".into());
         }

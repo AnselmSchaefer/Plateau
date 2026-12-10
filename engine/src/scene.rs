@@ -340,6 +340,23 @@ pub struct SceneWorld {
     area_sdfs: HashMap<(u32, u32), std::sync::Arc<MeshSdf>>,
 }
 
+/// What scripts and moves have made of the layers' dynamic instances and lights since the layers were
+/// added (`SceneWorld::dynamics`): where each is, shown or hidden, solid or not, how lit.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Dynamics {
+    /// By `(owner, id)`, in order: the instance in the world, and in its owner's own frame.
+    instances: Vec<((u32, u32), DynamicState)>,
+    /// By `(owner, id)`, in order, each in its owner's own frame.
+    lights: Vec<((u32, u32), Light)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct DynamicState {
+    instance: Instance,
+    local: Instance,
+    visible: bool,
+}
+
 /// One solid instance of an area's own scene, where it is: static (`id == 0`) or dynamic.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AreaSolid {
@@ -351,6 +368,8 @@ pub struct AreaSolid {
 /// Side effects from applying a batch of runtime WASM `Command`s that the player/renderer should act on.
 #[derive(Clone, Debug, Default)]
 pub struct Applied {
+    /// Whose script asked it: an area's tile, or an element.
+    pub owner: u32,
     pub impulse: [f32; 3],
     pub said: Option<String>,
     pub dirty_instances: Vec<(u32, u32)>,
@@ -682,6 +701,43 @@ impl SceneWorld {
         }
     }
 
+    /// Every dynamic instance and light as scripts and moves have left it. An owner `at_rest` gives a
+    /// place for is told of as if it stood there: it is only shown elsewhere (falling, bobbing).
+    pub fn dynamics(&self, at_rest: &dyn Fn(u32) -> Option<PlacementTransform>) -> Dynamics {
+        let instances = self
+            .dynamic
+            .iter()
+            .map(|(&key, l)| {
+                let instance = match at_rest(key.0) {
+                    Some(tf) => {
+                        let at = tf.transform_instance(l.local);
+                        Instance { pos: at.pos, rot: at.rot, scale: at.scale, ..l.instance }
+                    }
+                    None => l.instance,
+                };
+                (key, DynamicState { instance, local: l.local, visible: l.visible })
+            })
+            .collect();
+        let mut lights: Vec<((u32, u32), Light)> = self.light_local.iter().map(|(&k, &l)| (k, l)).collect();
+        lights.sort_unstable_by_key(|(k, _)| *k);
+        Dynamics { instances, lights }
+    }
+
+    /// Puts every dynamic instance and light back as `kept` has it (the layers the same as when it
+    /// was asked).
+    pub fn set_dynamics(&mut self, kept: &Dynamics) {
+        for (key, d) in &kept.instances {
+            let Some(live) = self.dynamic.get_mut(key) else { continue };
+            let moved = live.instance != d.instance;
+            (live.instance, live.local, live.visible, live.shown) = (d.instance, d.local, d.visible, None);
+            if moved && let Some(b) = self.bounds.get(&key.0).and_then(|v| v.get(d.instance.mesh as usize)) {
+                live.recompute_aabb(b);
+            }
+        }
+        self.light_local = kept.lights.iter().copied().collect();
+        self.lights = kept.lights.iter().map(|&(k, l)| (k, self.placed_at.get(&k.0).map_or(l, |tf| tf.transform_light(l)))).collect();
+    }
+
     /// Removes every mesh, static/dynamic instance, and light owned by `owner`.
     pub fn remove_layer(&mut self, owner: u32) {
         self.area_sdfs.retain(|&(o, _), _| o != owner);
@@ -703,7 +759,7 @@ impl SceneWorld {
     /// Applies validated runtime `Command`s strictly within `owner`'s namespace. When `transform`
     /// is `Some`, local transforms, lights, and impulses are converted to world space first.
     pub fn apply_for(&mut self, owner: u32, commands: &[Command], transform: Option<PlacementTransform>) -> Applied {
-        let mut applied = Applied::default();
+        let mut applied = Applied { owner, ..Applied::default() };
         for raw_cmd in commands {
             let cmd = match transform {
                 Some(tf) => tf.transform_command(raw_cmd.clone()),

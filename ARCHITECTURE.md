@@ -136,7 +136,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   the first thing beneath, then over the edge its centre of mass overhangs, turning until it meets
   something, against the terrain and every other element, then onto water. What rested on it is
   asked next. At most `World::fall_limit` falls an action (`FALL_LIMIT`, 24); what is left falls
-  with the next action. A chop (`K`) is a cut and a push the way the player faces: no scripted
+  with the next action. One element falls, or runs out of budget falling, at most `MOST_FALLS_OF_ONE`
+  times by one change, however often it settles further (`Action::Settle`), and then stays. A chop (`K`) is a cut and a push the way the player faces: no scripted
   topple.
 - **One way things move** (`live::moves`, phase P): every solid that moves goes through
   `World::move_solid` — a script's `SetTransform` of a solid (an area's raft), a boat paddled, and
@@ -184,6 +185,20 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   a river's channel up to `ROWER_HEADROOM` over its water, or a path or road up to
   `HEAD_HEIGHT` over it (`World::blocks_route`). A player who departs has what they carry put
   down where they stand, where it falls; what they own stays theirs.
+- **A shared world** (`session`; R3, in one process so far): a `Session` puts what every player asks
+  in one order and answers each `Submission` with a `Line` (its number, who, what, what came of it);
+  every `Replica` applies the same lines in that order and so holds the same world. Only actions
+  travel. The session owns the clock: `Action::Tick` runs the scripts, steps the bodies of parts and
+  draws what is tied, on every replica alike (`live::clock`); `Walk` says where a player is and what
+  they look at, `Press` is `F` with the scripts' answer part of it. A replica makes its own player's
+  change at once and takes it back if the session's next lines are not what it guessed:
+  `World::state` and `World::restore` (`live::state`), which make again only what differs. Actions
+  that run scripts are not guessed (`Action::is_guessed`): a script's memory cannot be taken back.
+  Every line's outcome is compared, and every `HASH_EVERY` lines the whole world's hash
+  (`World::hash`); what differs is told by `World::unlike`. A player joins from a `Checkpoint` (a
+  sealed save, what a save does not keep, the history, every script's memory) and the lines since.
+  What a window shows of a replica (bobbing, a topple) is laid to rest before each line, so a world
+  looked at is the same world as one that is not.
 - **A site's neighbourhood** (`World::neighbourhood`, `live::near`): what a measured site is in and
   who owns it, what that was cut from, carves and water there, what already fills it, and the
   elements near by, in words, saved in the `.site` file (`near` lines) and given to Claude in
@@ -264,6 +279,11 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Player, body in the world | Who acts (`Actor::id`) and their body as the world keeps it (`World::players`): solid to others and to what moves, pushed by nothing; joined by acting, left with `Action::Depart` | `live::shared` |
 | Wilderness tier, route | Land no one claimed in a world several play in: go, work, place within `WILD_QUOTA`, take up one's own; no sculpting, no water, nothing placed in a route's clear volume (a river's channel, a path's or road's width) | `rules::RolePolicy::wilderness`, `World::in_wilderness`, `World::blocks_route` |
 | Author, reach | Who made a change (only they undo it), and what it touched (its elements and boxes); an undo is refused while another's later change meets its reach | `live::history::Done`, `live::Reach` |
+| Session, line, submission | Who orders a shared world; one action of it in its place, with what came of it; what a player asks of it | `session` |
+| Replica, guess | A player's copy of a shared world; their own change made in it before the session answers, taken back if it came otherwise | `session::Replica`, `Action::is_guessed` |
+| State, checkpoint | Everything a world knows between two actions, to put it back to; the same as data with every script's memory, to begin another copy from | `live::State`, `live::Checkpoint` |
+| Carried | How far the world has carried a player who stands on what moves, in all: a client's word of where they are is corrected by what came since | `live::Carried` |
+| Gaze, told | What a player looks at, as scripts are told it; what a script did to a player, for their own window to do | `live::Gaze`, `live::Told` |
 | Move, mover | A solid swept from where it is toward where it is asked, stopped at first contact (`World::move_solid`); a placed element, or a scene's solid object | `live::moves`, `live::Mover` |
 | Area object | A dynamic solid instance of an area's own scene (the pond's raft): a node of the graph (`obj:0:100`), moved only by the world, saved where it rests | `graph::Node::Object`, `live::moves` |
 | Rider | What goes with a mover: a body standing on it, and the elements resting on it alone (or on another rider) | `World::standing_on`, `riders_of` |

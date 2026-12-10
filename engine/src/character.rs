@@ -114,7 +114,7 @@ impl Joint {
 
 /// One part of a character's visual mesh, hanging from `joint` at `pivot` (character-local
 /// metres, feet at y = 0); the renderer rotates the part's vertices about the pivot.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Part {
     pub joint: Joint,
     pub pivot: [f32; 3],
@@ -122,7 +122,7 @@ pub struct Part {
 }
 
 /// A character's physical body and mesh.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BodySpec {
     pub name: String,
     pub height: f32,
@@ -240,7 +240,7 @@ pub struct Ability {
 }
 
 /// Validated character specification loaded from a `plateau:character@0.2.0` `.wasm` module.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CharacterSpec {
     pub body: BodySpec,
     pub capabilities: Capabilities,
@@ -980,14 +980,19 @@ impl CharacterCatalog {
             }
             return Ok(c.clone());
         }
-        let disk = locate(module_path, &self.root)?;
-        let bytes = std::fs::read(&disk).map_err(|e| format_err!("{}: {e}", disk.display()))?;
+        let disk = locate(module_path, &self.root).map_err(|_| format_err!("{module_path}: not found"))?;
+        let bytes = std::fs::read(&disk).map_err(|e| format_err!("{module_path}: {}", crate::modules::io_reason(e.kind())))?;
         if check_bytes(expected, module_path, &bytes, self.check)? && !self.changed.iter().any(|p| p == module_path) {
             self.changed.push(module_path.to_string());
         }
         let compiled = Arc::new(CompiledCharacter::load(module_path, &bytes, self.limits)?);
         self.modules.insert(module_path.to_string(), compiled.clone());
         Ok(compiled)
+    }
+
+    /// The SHA-256 hex digest of an already-loaded character module, if any.
+    pub fn sha256_of(&self, module: &str) -> Option<&str> {
+        self.modules.get(module).map(|c| c.sha256.as_str())
     }
 
     pub fn root(&self) -> &Path {

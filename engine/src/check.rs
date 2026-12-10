@@ -114,6 +114,14 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
                     }
                 }
             }
+            // A script keeps what it keeps in its memory (`Wasm::memory`), where the engine can read it
+            // and give it to another instance; the one global a compiler needs is the stack's.
+            Payload::GlobalSection(r) => {
+                let changing = r.into_iter().flatten().filter(|g| g.ty.mutable).count();
+                if changing > 1 {
+                    why.push(format!("it keeps {changing} globals it may change; it may have one, its stack's, and keep the rest in its memory"));
+                }
+            }
             Payload::FunctionSection(r) => funcs.extend(r.into_iter().flatten()),
             Payload::MemorySection(r) => {
                 for m in r.into_iter().flatten() {

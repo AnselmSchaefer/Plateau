@@ -396,8 +396,8 @@ fn history_join_last_preserves_metadata_and_world_validation_and_reload() {
     g1.added.push(Relation { kind: Kind::OwnedBy, from: Node::Element(1), to: Node::Player("alice".into()), data: Data::None });
     let mut g2 = GraphDelta::default();
     g2.added.push(Relation { kind: Kind::RestsOn, from: Node::Element(1), to: Node::Terrain, data: Data::None });
-    h.undo.push(Done { action: WorldAction::Related, graph: g1, inventory: vec![("alice".into(), Material::Wood, 2.0)], continues: true, author: "alice".into() });
-    h.undo.push(Done { action: WorldAction::Related, graph: g2, inventory: vec![("alice".into(), Material::Stone, 1.0)], continues: false, author: "alice".into() });
+    h.undo.push(Done { action: WorldAction::Related, graph: g1, inventory: vec![("alice".into(), Material::Wood, 2.0)], continues: true, author: "alice".into() }.into());
+    h.undo.push(Done { action: WorldAction::Related, graph: g2, inventory: vec![("alice".into(), Material::Stone, 1.0)], continues: false, author: "alice".into() }.into());
     h.join_last(2);
     assert_eq!(h.undo.len(), 1);
     let joined = &h.undo[0];

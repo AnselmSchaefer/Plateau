@@ -223,7 +223,12 @@ impl World {
                 }
                 None => format!("{own}/{}", tie.kind),
             };
-            let other = if tie.other == "@" { Some(Node::Player(actor.id.to_string())) } else { Node::from_token(&tie.other) };
+            let other = if tie.other == "@" {
+                let target = if self.in_clock { self.nearest_player(id) } else { Some(actor.id.to_string()) };
+                target.map(Node::Player)
+            } else {
+                Node::from_token(&tie.other)
+            };
             let Some(other) = other else {
                 refused.push(format!("{} named `{}`, which is no end", self.element_name(id), tie.other));
                 continue;
@@ -235,7 +240,18 @@ impl World {
             } else {
                 super::Action::Unrelate { kind, from, to }
             };
-            if let Outcome::Denied(why) = self.apply(Actor { id: actor.id, body: &mut *actor.body }, action) {
+            // On the session clock, a script's tie runs under its element's owner (not whichever
+            // player happens to sort first in `World::players`).
+            let as_who = if self.in_clock { self.graph.owner_of(id).map(str::to_string) } else { None };
+            let outcome = match as_who.filter(|who| who != actor.id) {
+                // Theirs is the body it is asked with: the world keeps what an action leaves of it.
+                Some(who) => {
+                    let mut body = self.players.get(&who).cloned().unwrap_or_else(|| actor.body.clone());
+                    self.apply(Actor { id: &who, body: &mut body }, action)
+                }
+                None => self.apply(Actor { id: actor.id, body: &mut *actor.body }, action),
+            };
+            if let Outcome::Denied(why) = outcome {
                 refused.push(why);
             }
         }

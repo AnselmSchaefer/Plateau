@@ -758,7 +758,7 @@ fn a_cut_whose_piece_split_again_is_redone() {
     let stood: Vec<u32> = world.placed.iter().map(|p| p.id).collect();
     // As one change, as a cut is kept whose piece comes apart again as it settles.
     let tail = world.history.undo.split_off(made);
-    let mut one = tail[0].clone();
+    let mut one = (*tail[0]).clone();
     one.continues = false;
     one.action = plateau_engine::live::WorldAction::Many(tail.iter().map(|d| d.action.clone()).collect());
     for d in &tail[1..] {
@@ -770,7 +770,7 @@ fn a_cut_whose_piece_split_again_is_redone() {
         }
         one.graph.added.extend(d.graph.added.iter().cloned());
     }
-    world.history.undo.push(one);
+    world.history.undo.push(one.into());
     done(&mut world, BEA, &mut bea, Action::Undo);
     done(&mut world, BEA, &mut bea, Action::Redo);
     assert_eq!(world.placed.iter().map(|p| p.id).collect::<Vec<_>>(), stood);
@@ -789,11 +789,11 @@ fn what_settled_after_a_carve_keeps_its_place_through_undo_and_redo() {
     let before = world.find(log).unwrap().clone();
     let mut after = before.clone();
     after.promoted = Some(1);
-    let mut settled = world.history.undo.last().unwrap().clone();
+    let mut settled = (**world.history.undo.last().unwrap()).clone();
     settled.action = WorldAction::Fell { before, after };
     settled.graph = Default::default();
     settled.continues = true;
-    world.history.undo.push(settled);
+    world.history.undo.push(settled.into());
     assert!(carve(&mut world, BEA, &mut bea, [46.0, 0.0, 44.0], 0.6).is_done());
 
     done(&mut world, ANN, &mut ann, Action::Undo);
@@ -813,7 +813,7 @@ fn a_redo_that_cannot_be_finished_changes_nothing() {
     done(&mut world, ANN, &mut ann, Action::Undo);
     // A second part that cannot be done: its element is gone.
     let edit = Edit::carve(Shape::Sphere { radius: 0.1 }, [0.0; 3], 0.0, None, PERSON);
-    let top = world.history.redo_of(ANN).last_mut().unwrap();
+    let top = std::sync::Arc::make_mut(world.history.redo_of(ANN).last_mut().unwrap());
     top.action = WorldAction::Many(vec![top.action.clone(), WorldAction::ElementSdfEdit { id: 999, edit, newly_promoted: None }]);
     for _ in 0..2 {
         assert!(!act(&mut world, ANN, &mut ann, Action::Redo).is_done());

@@ -231,7 +231,23 @@ impl InTheWay {
 pub struct ObjectState {
     pub spawned: Instance,
     pub refused: Option<Instance>,
-    points: Option<Vec<[f32; 3]>>,
+    pub(super) points: Option<Vec<[f32; 3]>>,
+}
+
+/// Instances refused becoming solid, each with where it was, and where everyone stood, when it was
+/// last asked (`World::solidify_asked`).
+pub(super) type Unsolid = BTreeMap<(u32, u32), (Instance, Vec<[f64; 3]>)>;
+
+/// What scripts did and asked while they ran (`World::run_scripts`, `World::interact`).
+#[derive(Default)]
+pub(super) struct Ran {
+    /// Ticks of the clock they ran for.
+    ticks: u32,
+    /// Solids asked to move, where last.
+    asked: BTreeMap<(u32, u32), Instance>,
+    solidify: BTreeSet<(u32, u32)>,
+    ties: Vec<(u32, bool, crate::Tie)>,
+    effects: Vec<Applied>,
 }
 
 /// Whether `ask` is within `rest`'s band (a solid `span` large): only shown, not a move.
@@ -962,57 +978,82 @@ impl World {
         }
         let tick = 1.0 / TICK_HZ;
         self.clock_owed = (self.clock_owed + dt.max(0.0)).min(TICKS_PER_FRAME as f32 * tick);
-        let mut effects = Vec::new();
-        let mut asked: BTreeMap<(u32, u32), Instance> = BTreeMap::new();
-        let mut solidify: BTreeSet<(u32, u32)> = BTreeSet::new();
+        let mut ticks = 0;
+        while ticks < TICKS_PER_FRAME && self.clock_owed + 1e-6 >= tick {
+            self.clock_owed -= tick;
+            ticks += 1;
+        }
         let players = self.seen(actor.id, ps, (hit_owner, hit_id));
-        let mut ran = 0u32;
-        let mut ties = Vec::new();
         let shown_before = self.changes.layers.len();
+        let mut ran = Ran::default();
+        self.run_scripts(ticks, &players, &mut ran);
+        let effects = self.after_scripts(actor, ran);
+        // What the clock moved is drawn between its last two ticks (`LayerChange::Moved`).
+        if ticks > 0 {
+            for change in &mut self.changes.layers[shown_before..] {
+                if let super::LayerChange::Moved { ticked, .. } = change {
+                    *ticked = true;
+                }
+            }
+        }
+        effects
+    }
+
+    /// The scripts run for `ticks` ticks of the clock, told of `players`: what they did and asked,
+    /// into `ran`.
+    pub(super) fn run_scripts(&mut self, ticks: u32, players: &[crate::Seen], ran: &mut Ran) {
         // The scripts see the relations they are in as they now are (phase O).
         self.show_relations();
-        for _ in 0..TICKS_PER_FRAME {
-            if self.clock_owed + 1e-6 < tick {
-                break;
-            }
-            self.clock_owed -= tick;
+        let tick = 1.0 / TICK_HZ;
+        for _ in 0..ticks {
             self.clock += 1;
-            ran += 1;
+            ran.ticks += 1;
             let time = self.clock as f32 / TICK_HZ;
-            let mut ticked = self.region.region.tick_all(tick, time, &players, &mut self.scene);
-            ticked.extend(self.runtime.tick_all(tick, time, &players, &mut self.scene));
-            for mut a in ticked {
-                ties.append(&mut a.ties);
-                for (k, inst) in a.asked.drain(..) {
-                    asked.insert(k, inst);
-                }
-                for k in a.passable.drain(..) {
-                    solidify.remove(&k);
-                    self.unsolid.remove(&k);
-                }
-                solidify.extend(a.solidify.drain(..));
-                effects.push(a);
+            let mut ticked = self.region.region.tick_all(tick, time, players, &mut self.scene);
+            ticked.extend(self.runtime.tick_all(tick, time, players, &mut self.scene));
+            for a in ticked {
+                self.note_asked(a, ran);
             }
         }
+    }
+
+    /// What one script asked, sorted into `ran`, the rest of it kept as its effect.
+    fn note_asked(&mut self, mut a: Applied, ran: &mut Ran) {
+        ran.ties.append(&mut a.ties);
+        ran.asked.extend(a.asked.drain(..));
+        for k in a.passable.drain(..) {
+            ran.solidify.remove(&k);
+            self.unsolid.remove(&k);
+        }
+        ran.solidify.extend(a.solidify.drain(..));
+        ran.effects.push(a);
+    }
+
+    /// What the scripts asked, done (`run_scripts`): made solid, moved and tied, as `actor`; the
+    /// bodies of parts awake stepped as far as the clock ran; what is tied to a player by a length
+    /// drawn after them. What else they did, for the window.
+    pub(super) fn after_scripts(&mut self, actor: Actor<'_>, mut ran: Ran) -> Vec<Applied> {
         // What was refused becoming solid is asked again, as long as it waits (the door shut while
         // the player stood in its doorway is solid once they step out).
-        solidify.extend(self.unsolid.keys().copied());
-        self.solidify_asked(actor.body, solidify);
+        if ran.ticks > 0 {
+            ran.solidify.extend(self.unsolid.keys().copied());
+        }
+        self.solidify_asked(actor.body, ran.solidify);
         // The bodies of parts awake, stepped as far as the clock ran (phase N), logged.
-        if ran > 0 && self.vehicles_awake() {
-            self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Drive { ticks: ran });
+        if ran.ticks > 0 && self.vehicles_awake() {
+            self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Drive { ticks: ran.ticks });
         }
         // What the scripts asked of their relations (phase O), as the actor's.
-        let refused = self.ask_ties(Actor { id: actor.id, body: &mut *actor.body }, ties);
+        let refused = self.ask_ties(Actor { id: actor.id, body: &mut *actor.body }, ran.ties);
         if let Some(why) = refused.into_iter().next() {
-            effects.push(Applied { said: Some(why), ..Applied::default() });
+            ran.effects.push(Applied { said: Some(why), ..Applied::default() });
         }
         // What is tied to a player by a length is drawn after them (phase O): the actor's, and
         // every other player's (R1).
-        if ran > 0 && !self.taut_toward(actor.id, actor.body).is_empty() {
-            self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Draw);
-        }
-        if ran > 0 {
+        if ran.ticks > 0 {
+            if !self.taut_toward(actor.id, actor.body).is_empty() {
+                self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Draw);
+            }
             let others: Vec<String> = self.players.keys().filter(|p| *p != actor.id).cloned().collect();
             for p in others {
                 let Some(mut body) = self.players.get(&p).cloned() else { continue };
@@ -1021,16 +1062,8 @@ impl World {
                 }
             }
         }
-        self.ask_moves(actor, asked);
-        // What the clock moved is drawn between its last two ticks (`LayerChange::Moved`).
-        if ran > 0 {
-            for change in &mut self.changes.layers[shown_before..] {
-                if let super::LayerChange::Moved { ticked, .. } = change {
-                    *ticked = true;
-                }
-            }
-        }
-        effects
+        self.ask_moves(actor, ran.asked);
+        ran.effects
     }
 
     /// How far the world's clock is from its last tick to its next, 0 to 1: where a window draws
@@ -1046,35 +1079,19 @@ impl World {
         let time = self.clock as f32 / TICK_HZ;
         // Every player near is told of, the one who pressed first (R2).
         let players = self.seen(actor.id, ps, (hit_owner, hit_id));
-        let mut effects = Vec::new();
         self.show_relations();
+        let mut answers = Vec::new();
         if crate::scene::is_area_owner(hit_owner)
             && let Some(eff) = self.region.region.interact_tile(time, &players, 0, &mut self.scene)
         {
-            effects.push(eff);
+            answers.push(eff);
         }
-        effects.extend(self.runtime.interact(time, &players, 0, &mut self.scene));
-        let mut asked = BTreeMap::new();
-        let mut solidify = BTreeSet::new();
-        let mut ties = Vec::new();
-        for a in &mut effects {
-            ties.append(&mut a.ties);
-            for (k, inst) in a.asked.drain(..) {
-                asked.insert(k, inst);
-            }
-            for k in a.passable.drain(..) {
-                solidify.remove(&k);
-                self.unsolid.remove(&k);
-            }
-            solidify.extend(a.solidify.drain(..));
+        answers.extend(self.runtime.interact(time, &players, 0, &mut self.scene));
+        let mut ran = Ran::default();
+        for a in answers {
+            self.note_asked(a, &mut ran);
         }
-        self.solidify_asked(actor.body, solidify);
-        let refused = self.ask_ties(Actor { id: actor.id, body: &mut *actor.body }, ties);
-        if let Some(why) = refused.into_iter().next() {
-            effects.push(Applied { said: Some(why), ..Applied::default() });
-        }
-        self.ask_moves(actor, asked);
-        effects
+        self.after_scripts(actor, ran)
     }
 
     /// What scripts asked to become solid again (`Applied::solidify`): made so where it is clear of
@@ -1082,14 +1099,18 @@ impl World {
     /// passable and waits (`World::tick` asks again once it or the body moved), until it is made so
     /// or the script makes it passable.
     pub fn solidify_asked(&mut self, body: &Body, keys: BTreeSet<(u32, u32)>) {
+        if keys.is_empty() {
+            return;
+        }
+        let standing: Vec<[f64; 3]> = std::iter::once(body.feet).chain(self.players.values().map(|b| b.feet)).collect();
         for key in keys {
             let Some(live) = self.scene.dynamic.get(&key) else {
                 self.unsolid.remove(&key);
                 continue;
             };
             let at = live.instance;
-            // Asked again only once it or the body moved.
-            if self.unsolid.get(&key) == Some(&(at, body.feet)) {
+            // Asked again only once it or someone moved.
+            if self.unsolid.get(&key).is_some_and(|(was, who)| *was == at && *who == standing) {
                 continue;
             }
             let what = Mover::Object { owner: key.0, id: key.1 };
@@ -1112,7 +1133,7 @@ impl World {
                 self.unsolid.remove(&key);
                 self.dirty = true;
             } else {
-                self.unsolid.insert(key, (at, body.feet));
+                self.unsolid.insert(key, (at, standing.clone()));
             }
         }
     }

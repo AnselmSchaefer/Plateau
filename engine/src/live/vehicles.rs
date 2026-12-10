@@ -76,7 +76,7 @@ struct BuildKey {
 
 /// A body of parts the world steps: how it moves, what its parts were last asked, and whether it is
 /// awake.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Vehicle {
     pub v: [f32; 3],
     pub w: [f32; 3],
@@ -90,7 +90,18 @@ pub struct Vehicle {
     /// its way, for as long as it still rests on it.
     dropped: std::collections::BTreeSet<u32>,
     owed: u32,
+    #[serde(skip)]
     build: Option<(BuildKey, Arc<Build>)>,
+}
+
+impl Vehicle {
+    /// Forgets what it was built as, if carved by the terrain's strokes: that is kept by the edits'
+    /// revision, which may have gone back (`World::restore`).
+    pub(super) fn forget_carved_build(&mut self) {
+        if self.build.as_ref().is_some_and(|(k, _)| k.promoted.is_some()) {
+            self.build = None;
+        }
+    }
 }
 
 impl std::fmt::Debug for Vehicle {

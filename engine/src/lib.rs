@@ -39,6 +39,7 @@ pub mod rings;
 pub mod rules;
 pub mod scatter;
 pub mod scene;
+pub mod session;
 pub mod site;
 pub mod spent;
 pub mod sketch;
@@ -365,7 +366,7 @@ pub struct Description {
 }
 
 /// One vertex of a raw procedural mesh emitted by an area.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
@@ -374,14 +375,14 @@ pub struct Vertex {
 }
 
 /// A raw procedural triangle mesh emitted by an area.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
 }
 
 /// One placed instance of a mesh (`id == 0` static, `id > 0` dynamic/controllable).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Instance {
     pub id: u32,
     pub mesh: u32,
@@ -393,7 +394,7 @@ pub struct Instance {
 }
 
 /// A point light placed in the area (`intensity <= 0.0` disables/removes it).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Light {
     pub id: u32,
     pub pos: [f32; 3],

@@ -78,7 +78,7 @@ pub struct Intent {
 }
 
 /// A size being changed: from and to (metres), and how much of it is done (0 to 1).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Change {
     pub from: f32,
     pub to: f32,
@@ -86,7 +86,7 @@ pub struct Change {
 }
 
 /// Sitting: where (the seat's top), and where the body stood before, to stand up again.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Seat {
     pub at: [f64; 3],
     pub stood: [f64; 3],
@@ -100,7 +100,7 @@ pub struct Seat {
 /// Physical profile supplied by an active player-made character (`WORLD_PLAN.md`, phase L).
 /// When `Body::profile` is `None`, all methods use the legacy size-proportional constants so
 /// bodies without a character remain bit-for-bit identical to earlier versions.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BodyProfile {
     pub name: String,
     pub shape: BodyShape,
@@ -160,7 +160,7 @@ impl BodyProfile {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Body {
     /// The bottom of the body, in the area's metres.
     pub feet: [f64; 3],

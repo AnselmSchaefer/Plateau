@@ -1,0 +1,142 @@
+plateau-world 2
+area The walled garden
+seed 7
+tile 0 0 areas/modules/garden.wasm seed 7
+module areas/modules/garden.wasm sha256 140fddb57de9bc48b53f25202270cd113cdad7265e526eaac52278da4ae74cda
+module elements/modules/cart.wasm sha256 1e63880d01f57fc481aab135051d37b733a9bd40475a4f459c487091f8383e09
+module elements/modules/lantern.wasm sha256 fc035783c2761bfdf125ec3800bd45569699bea5dae9635a44b6a1cd1f00936e
+module elements/modules/log.wasm sha256 0799c6cf323f27583c6a3fc63f14432d69fa20e3b47b873d6210d7c0dc94ddd8
+module elements/modules/tree.wasm sha256 a886a7dbbc2caa379f28e9547e17b86e508c162051ec394e6e575fc8971b0599
+policy 0 0 owners ann builders bea,cal builder 1,1,person,person,person,any visitor 1,1,none,none,none,none border 2 spawn 3
+sdf add sphere 47.248802 0 43.9152 0.44395 blend 0.1 mat soil size 1.7 tool all author cal
+sdf carve sphere 40.158 0.29304004 45.1936 0.55235004 blend 0.1 mat none size 1.7 tool all author bea
+sdf carve sphere 40.5336 0.16032001 49.744 0.54910004 blend 0.1 mat none size 1.7 tool all author ann
+sdf carve sphere 36.5856 0.13008001 49.4696 0.45285 blend 0.1 mat none size 1.7 tool all author ann
+sdf carve sphere 45.0132 0.28728002 43.4016 0.75825 blend 0.1 mat none size 1.7 tool all author bea
+sdf add sphere 44.965202 0 43.5408 0.45235002 blend 0.1 mat soil size 1.7 tool all author cal
+sdf carve sphere 44.523598 0.51636 47.9416 0.56930006 blend 0.1 mat none size 1.7 tool all author ann
+sdf carve sphere 47.7216 0.6516 44.1624 0.53305 blend 0.1 mat none size 1.7 tool all author bea
+sdf carve sphere 42.1044 0.88368005 46.7472 0.56920004 blend 0.1 mat none size 1.7 tool all author ann
+sdf carve sphere 43.7004 0.55032 45.592 0.47405002 blend 0.1 mat none size 1.7 tool all author cal
+sdf carve sphere 39.4608 0.46392 47.8664 0.3668 blend 0.1 mat none size 1.7 tool all author bea
+sdf carve sphere 42.4884 0.09852001 43.4528 0.7199 blend 0.1 mat none size 1.7 tool all author cal
+sdf carve sphere 43.3668 0.35220003 47.032 0.3239 blend 0.1 mat none size 1.7 tool all author cal
+sdf carve sphere 41.4096 -0.28416002 43.7328 0.7163 blend 0.1 mat none size 1.7 tool all author cal
+sdf add sphere 44.178 0 48.8576 0.47755003 blend 0.1 mat soil size 1.7 tool all author cal
+sdf carve sphere 44.703598 0.16128 45.1568 0.56135 blend 0.1 mat none size 1.7 tool all author bea
+sdf carve sphere 37.7652 0.1848 48.5936 0.514 blend 0.1 mat none size 1.7 tool all author ann
+sdf carve sphere 40.554 0.60528004 48.136 0.42800003 blend 0.1 mat none size 1.7 tool all author bea
+sdf carve sphere 36.2052 0.7870801 44.0928 0.59695005 blend 0.1 mat none size 1.7 tool all author bea
+sdf carve sphere 40.1076 -0.16656001 47.0752 0.54995 blend 0.1 mat none size 1.7 tool all author bea
+sdf add sphere 40.3296 0 43.1504 0.36905003 blend 0.1 mat soil size 1.7 tool all author bea
+sdf carve sphere 44.8224 0.15959999 50.2384 0.40260002 blend 0.1 mat none size 1.7 tool all author bea
+element 4 elements/modules/log.wasm seed 5 pos 45.822 0 50.9216 yaw 0.70493996 scale 1 size 1.7 after 2 clip -1 -0 -0 -0 author ann
+element 11 elements/modules/log.wasm seed 5 pos 42.456 0 44.4816 yaw 5.09888 scale 1 size 1.7 after 8 clip 1 0 0 0 author cal
+element 14 elements/modules/log.wasm seed 5 pos 36.246 0 48.0664 yaw 5.7009 scale 1 size 1.7 after 8 promoted 18 author bea
+el-sdf 14 carve sphere 0 0.4 0 0.3 blend 0.05 mat none size 1.7 tool all
+element 15 elements/modules/cart.wasm seed 5 pos 40.25511 -0.0414066 50.28191 yaw 0 scale 1 size 1.7 after 10 rot -0.27147487 -0.06844712 -0.011901045 0.95993483 author ann
+element 17 elements/modules/lantern.wasm seed 5 pos 41.16451 -0.00092574954 47.610516 yaw 0.55241996 scale 1 size 1.7 after 8 rot -0.017399438 -0.10559751 -0.6963333 -0.7096946 clip -0 -1 -0 -0.8 clip 0 1 0 0.6628 author ann
+element 18 elements/modules/log.wasm seed 5 pos 42.456 0 44.4816 yaw 5.09888 scale 1 size 1.7 after 8 promoted 11 clip -1 -0 -0 -0 clip -1 -0 -0 0.13980204 author cal
+element 20 elements/modules/log.wasm seed 5 pos 45.89225 0 51.038914 yaw 0.7049832 scale 1 size 1.7 after 2 clip 1 0 0 0 clip -1 -0 -0 -0.13980204 author ann
+element 21 elements/modules/log.wasm seed 5 pos 45.8764 0 51.052937 yaw 0.7049832 scale 1 size 1.7 after 2 clip 1 0 0 0 clip 1 0 0 0.13980204 author ann
+element 22 elements/modules/tree.wasm seed 5 pos 44.6352 0 44.4496 yaw 3.50982 scale 1 size 1.7 after 15 promoted 15 author cal
+element 24 elements/modules/log.wasm seed 5 pos 42.456 0 44.4816 yaw 5.09888 scale 1 size 1.7 after 8 promoted 11 clip -1 -0 -0 -0 clip 1 0 0 -0.13980204 clip 0 0 1 0 author cal
+element 25 elements/modules/lantern.wasm seed 5 pos 37.602 0 44.1696 yaw 0.16678 scale 1 size 1.7 after 16 author bea
+element 28 elements/modules/log.wasm seed 5 pos 39.138912 -0.055473983 44.6216 yaw 0 scale 1 size 1.7 after 8 rot 0 0 0.007999917 0.999968 clip -1 -0 -0 -0.022397079 clip -1 -0 -0 0.120540515 author cal
+element 29 elements/modules/log.wasm seed 5 pos 39.107197 -0.055473983 44.6216 yaw 0 scale 1 size 1.7 after 8 rot 0 0 0.007999917 0.999968 clip -1 -0 -0 -0.022397079 clip 1 0 0 -0.120540515 author cal
+element 30 elements/modules/cart.wasm seed 5 pos 46.64977 0.0425947 49.292233 yaw 3.3821 scale 1 size 1.7 after 19 rot 0.0015584382 0.9927542 -0.014060504 -0.11932703 author ann
+element 31 elements/modules/log.wasm seed 5 pos 45.2016 0 49.3904 yaw 2.24068 scale 1 size 1.7 after 19 author ann
+element 32 elements/modules/lantern.wasm seed 5 pos 37.99139 -0.896691 49.07401 yaw 0 scale 1 size 1.7 after 8 rot 0 0 0.0123222135 0.9999241 promoted 22 clip 0 1 0 0.8 clip -0 -1 -0 -1.0043914 author ann
+el-sdf 32 carve sphere -0.20639801 1.0736324 -0.4804077 0.514 blend 0.1 mat none size 1.7 tool all
+element 33 elements/modules/lantern.wasm seed 5 pos 37.029625 0.30446923 49.07401 yaw 0 scale 1 size 1.7 after 8 rot 0 0 -0.7468326 0.66501206 promoted 22 clip 0 1 0 0.8 clip 0 1 0 1.0043914 author ann
+el-sdf 33 carve sphere -0.20639801 1.0736324 -0.4804077 0.514 blend 0.1 mat none size 1.7 tool all
+element 34 elements/modules/log.wasm seed 5 pos 42.456 0 44.4816 yaw 5.09888 scale 1 size 1.7 after 8 promoted 11 clip -1 -0 -0 -0 clip 1 0 0 -0.13980204 clip -0 -0 -1 -0 clip -0 -1 -0 -0.27276787 author cal
+element 35 elements/modules/log.wasm seed 5 pos 42.445107 0.0038504303 44.4816 yaw 5.09888 scale 1 size 1.7 after 8 rot 0.01116223 0.55803704 0.016593715 -0.82957506 promoted 22 clip -1 -0 -0 -0 clip 1 0 0 -0.13980204 clip -0 -0 -1 -0 clip 0 1 0 0.27276787 author cal
+element 36 elements/modules/log.wasm seed 5 pos 39.036785 -0.04821197 44.6216 yaw 0 scale 1 size 1.7 after 8 rot 0 0 0.013999545 0.999902 clip 1 0 0 0.022397079 clip -1 -0 -0 -0.15906353 author cal
+element 37 elements/modules/log.wasm seed 5 pos 39.035625 -0.043448646 44.6216 yaw 0 scale 1 size 1.7 after 8 rot 0 0 0.013999543 0.999902 clip 1 0 0 0.022397079 clip 1 0 0 0.15906353 author cal
+rel derived_from 4 1 clip -1 -0 -0 -0
+rel derived_from 11 3 clip 1 0 0 0
+rel derived_from 17 7 clip 0 1 0 0.6628
+rel derived_from 18 10 clip -1 -0 -0 0.13980204
+rel derived_from 20 5 clip -1 -0 -0 -0.13980204
+rel derived_from 21 5 clip 1 0 0 0.13980204
+rel derived_from 24 19 clip 0 0 1 0
+rel derived_from 28 26 clip -1 -0 -0 0.120540515
+rel derived_from 29 26 clip 1 0 0 -0.120540515
+rel derived_from 32 8 clip -0 -1 -0 -1.0043914
+rel derived_from 33 8 clip 0 1 0 1.0043914
+rel derived_from 34 23 clip -0 -1 -0 -0.27276787
+rel derived_from 35 23 clip 0 1 0 0.27276787
+rel derived_from 36 27 clip -1 -0 -0 -0.15906353
+rel derived_from 37 27 clip 1 0 0 0.15906353
+rel rests_on 4 terrain
+rel rests_on 4 20
+rel rests_on 11 terrain
+rel rests_on 11 24
+rel rests_on 11 34
+rel rests_on 11 35
+rel rests_on 14 terrain
+rel rests_on 17 terrain
+rel rests_on 18 terrain
+rel rests_on 20 4
+rel rests_on 20 21
+rel rests_on 21 terrain
+rel rests_on 21 20
+rel rests_on 24 terrain
+rel rests_on 24 11
+rel rests_on 28 terrain
+rel rests_on 28 29
+rel rests_on 29 28
+rel rests_on 29 36
+rel rests_on 31 terrain
+rel rests_on 32 terrain
+rel rests_on 33 terrain
+rel rests_on 33 32
+rel rests_on 34 terrain
+rel rests_on 35 11
+rel rests_on 35 34
+rel rests_on 36 29
+rel rests_on 36 37
+rel rests_on 37 terrain
+rel rests_on 37 36
+rel owned_by 4 @ann
+rel owned_by 11 @cal
+rel owned_by 14 @bea
+rel owned_by 15 @ann
+rel owned_by 17 @ann
+rel owned_by 18 @cal
+rel owned_by 20 @ann
+rel owned_by 21 @ann
+rel owned_by 22 @cal
+rel owned_by 24 @cal
+rel owned_by 25 @bea
+rel owned_by 28 @cal
+rel owned_by 29 @cal
+rel owned_by 30 @ann
+rel owned_by 31 @ann
+rel owned_by 32 @ann
+rel owned_by 33 @ann
+rel owned_by 34 @cal
+rel owned_by 35 @cal
+rel owned_by 36 @cal
+rel owned_by 37 @cal
+rel carved_into edit:1 terrain
+rel carved_into edit:2 terrain
+rel carved_into edit:3 terrain
+rel carved_into edit:4 terrain
+rel carved_into edit:6 terrain
+rel carved_into edit:7 terrain
+rel carved_into edit:9 terrain
+rel carved_into edit:11 terrain
+rel carved_into edit:11 10
+rel carved_into edit:12 terrain
+rel carved_into edit:13 terrain
+rel carved_into edit:13 18
+rel carved_into edit:15 terrain
+rel carved_into edit:15 22
+rel carved_into edit:16 terrain
+rel carved_into edit:16 8
+rel carved_into edit:19 terrain
+rel carved_into edit:21 terrain
+body 15 vel 0.0018737136 0.000020554908 -0.011404533 spin -0.005311124 -0.00027084287 -0.0012905544
+body 30 vel -0.00020199343 -0.00022563958 -0.0009362318 spin -0.0007059896 0.000004857243 0.000084412524

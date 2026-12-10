@@ -2233,7 +2233,7 @@ pub fn characters_within_caps(world: &crate::live::World) -> Verdict {
         let Some(tile) = c.tile else { continue };
         let caps = world.rules.capability_caps(tile);
         caps.check_spec(&c.spec).map_err(|why| format!("@{player}'s character {}: {why}", c.spec.body.name))?;
-        if c.spec != caps.clamp_spec(&c.raw) {
+        if *c.spec != caps.clamp_spec(&c.raw) {
             return Err(format!("@{player}'s character {} is not its module's held to the caps of tile {tile:?}", c.spec.body.name));
         }
     }

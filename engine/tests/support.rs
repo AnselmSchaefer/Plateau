@@ -1165,3 +1165,51 @@ fn a_stump_pulled_up_and_set_down_in_the_pond_goes_into_the_water() {
         done(act(&mut world, &mut body, Action::Grab { id: piece }));
     }
 }
+
+/// A log set down where two others lie on each other, found by chance (R3): the two tipped each
+/// other over without end, a little further with every `Settle`, so a session never came to the
+/// next change (and a window settled every frame for ever). Each falls so often, and then stays.
+#[test]
+fn pieces_that_tip_each_other_over_come_to_rest() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let save = WorldSave::load(&root.join("engine/tests/corpus/tipping-for-ever.plateau")).unwrap();
+    let mut world = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap().0;
+    let cal = |feet: [f64; 3]| plateau_engine::live::LoggedPlayer { id: "cal".into(), feet, size: 1.7, yaw: 0.0, carried: None };
+    let log = world.find(4).unwrap().pos.map(|c| c as f64);
+    assert!(world.apply_as(&cal(log), Action::Grab { id: 4 }).is_done());
+    let down = Action::Drop { pos: [38.938892, -0.11038062, 44.9904], rot: [0.0, 0.0, 0.0, 0.99999964] };
+    let stands = cal([42.4387, 0.02594, 48.591]);
+    assert!(world.apply_as(&stands, down).is_done());
+    let mut settles = 0;
+    while world.unsettled() {
+        world.apply_as(&stands, Action::Settle);
+        settles += 1;
+        assert!(settles < 4 * plateau_engine::live::MOST_FALLS_OF_ONE, "still settling");
+    }
+    assert!(settles > 4, "they did tip on ({settles})");
+    if let Err(e) = laws::world_graph(&mut world).unwrap() {
+        panic!("{e}");
+    }
+}
+
+/// A log cut among others, found by chance (R3): what one of its pieces asks before it may fall
+/// costs more than one action may (`SETTLE_BUDGET`), so it asked the same again with every `Settle`.
+#[test]
+fn a_piece_that_asks_more_than_the_budget_comes_to_rest() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let save = WorldSave::load(&root.join("engine/tests/corpus/asking-for-ever.plateau")).unwrap();
+    let mut world = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap().0;
+    let bea = plateau_engine::live::LoggedPlayer { id: "bea".into(), feet: [42.0166, 0.026546, 50.33024], size: 1.7, yaw: 0.0, carried: None };
+    let cut = Action::Cut { id: 2, hit: [40.228798, 0.8, 45.6552], dir: [1.0, 0.0, 0.0], tool: Tool::All, material: Some(Material::Wood) };
+    assert!(world.apply_as(&bea, cut).is_done());
+    let mut settles = 0;
+    while world.unsettled() {
+        world.apply_as(&bea, Action::Settle);
+        settles += 1;
+        assert!(settles < 4 * plateau_engine::live::MOST_FALLS_OF_ONE, "still settling");
+    }
+    assert!(settles > 4, "it did ask again ({settles})");
+    if let Err(e) = laws::world_graph(&mut world).unwrap() {
+        panic!("{e}");
+    }
+}

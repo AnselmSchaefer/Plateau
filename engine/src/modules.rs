@@ -50,6 +50,19 @@ pub struct ModuleRead {
     pub changed: bool,
 }
 
+/// A platform-independent description of an I/O error kind, so refused actions in a shared session
+/// report the exact same `Outcome::Denied` across machines and operating systems.
+pub fn io_reason(kind: std::io::ErrorKind) -> &'static str {
+    use std::io::ErrorKind::*;
+    match kind {
+        NotFound => "not found",
+        PermissionDenied => "permission denied",
+        IsADirectory => "is a directory",
+        InvalidInput => "invalid path",
+        _ => "could not be read",
+    }
+}
+
 /// SHA-256 of `bytes` as 64 lowercase hex digits.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -142,6 +155,13 @@ impl WorldSave {
     /// A module that cannot be read keeps the hash the save already had for it (loaded from an
     /// earlier save); one with neither is an error, naming it.
     pub fn seal(&mut self, root: &Path) -> Result<()> {
+        self.seal_with(root, &BTreeMap::new())
+    }
+
+    /// Like `seal`, but prefers already-loaded in-memory hashes from `known` over reading from
+    /// disk: used by `World::checkpoint` so a checkpoint never hits disk or picks up a file that
+    /// changed while the session was running.
+    pub fn seal_with(&mut self, root: &Path, known: &BTreeMap<String, String>) -> Result<()> {
         for t in &mut self.tiles {
             t.module = relative_to_root(&t.module, root);
         }
@@ -169,12 +189,16 @@ impl WorldSave {
         }
         let mut modules = Vec::new();
         for name in self.named_modules() {
-            let sha256 = match locate(&name, root).and_then(|p| std::fs::read(&p).map_err(|e| format_err!("{}: {e}", p.display()))) {
-                Ok(bytes) => sha256_hex(&bytes),
-                Err(e) => match before.get(&name) {
-                    Some(h) => h.clone(),
-                    None => bail!("cannot record module {name} in the save: {e:#}"),
-                },
+            let sha256 = if let Some(h) = known.get(&name) {
+                h.clone()
+            } else {
+                match locate(&name, root).and_then(|p| std::fs::read(&p).map_err(|e| format_err!("{}: {e}", p.display()))) {
+                    Ok(bytes) => sha256_hex(&bytes),
+                    Err(e) => match before.get(&name) {
+                        Some(h) => h.clone(),
+                        None => bail!("cannot record module {name} in the save: {e:#}"),
+                    },
+                }
             };
             modules.push(SavedModule { path: name, sha256 });
         }

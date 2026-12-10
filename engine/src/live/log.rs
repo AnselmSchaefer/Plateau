@@ -41,6 +41,18 @@ pub struct LoggedPlayer {
     pub feet: [f64; 3],
     pub size: f32,
     pub yaw: f32,
+    /// How far the world had carried them (`World::carried`) where `feet` and `yaw` were said, if
+    /// that was elsewhere (a client of a session, R3): what it has carried them since is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried: Option<Carried>,
+}
+
+/// How far the world has carried a player who stands on what moves, and turned them, in all since
+/// they joined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Carried {
+    pub by: [f64; 3],
+    pub turned: f32,
 }
 
 /// One line of the log.
@@ -89,7 +101,7 @@ impl ActionLog {
         self.seq += 1;
         let line = Logged {
             seq: self.seq,
-            player: LoggedPlayer { id: id.to_string(), feet, size, yaw },
+            player: LoggedPlayer { id: id.to_string(), feet, size, yaw, carried: None },
             action: action.clone(),
             outcome: outcome.clone(),
             clock,
@@ -127,21 +139,46 @@ impl ActionLog {
 /// Applies the logged actions to `world` in order, each by its player as they then stood, and checks
 /// each comes out as it did: an error names the first that does not.
 pub fn replay(world: &mut World, log: &[Logged]) -> Result<()> {
-    // Each player's own body (R1): where they sit is theirs, not the last line's player's.
-    let mut bodies: std::collections::BTreeMap<String, Body> = std::collections::BTreeMap::new();
     for line in log {
-        let body = bodies.entry(line.player.id.clone()).or_insert_with(|| Body::of_size(1.7));
-        body.feet = line.player.feet;
-        body.size = line.player.size;
-        body.yaw = line.player.yaw;
-        world.sync_body_profile(&line.player.id, body);
         world.clock = line.clock;
-        let outcome = world.apply(Actor { id: &line.player.id, body }, line.action.clone());
+        let outcome = world.apply_as(&line.player, line.action.clone());
         if outcome != line.outcome {
             bail!("replaying action {} ({}): came out {:?}, logged {:?}", line.seq, line.action.name(), outcome, line.outcome);
         }
     }
     Ok(())
+}
+
+impl World {
+    /// How far the world has carried `player` in all (`Carried`).
+    pub fn carried(&self, player: &str) -> Carried {
+        self.carried.get(player).copied().unwrap_or_default()
+    }
+
+    /// Makes the change `action` as `player`, who stood as it says, their body otherwise as the world
+    /// last had it: how a log is replayed, and how every replica of a shared world applies a line
+    /// (R3), so all of it that matters is in the line or the world.
+    pub fn apply_as(&mut self, player: &LoggedPlayer, action: Action) -> Outcome {
+        let in_world = self.players.contains_key(&player.id);
+        let mut body = self.players.get(&player.id).cloned().unwrap_or_else(|| Body::of_size(player.size));
+        // Settling further is no one's doing: where they said they were is no news of them.
+        if !matches!(action, Action::Settle) {
+            (body.feet, body.size, body.yaw) = (player.feet, player.size, player.yaw);
+            // Only apply carried delta while the player is continuously in the world: after a
+            // `Depart` resets `self.carried`, a stale `said` must not shift them back by lifetime drift.
+            if in_world && let Some(said) = player.carried {
+                let now = self.carried(&player.id);
+                for a in 0..3 {
+                    body.feet[a] += now.by[a] - said.by[a];
+                }
+                body.yaw += now.turned - said.turned;
+            }
+            // Where they are is said: what the world did to them is in it.
+            self.moved_bodies.remove(&player.id);
+        }
+        self.sync_body_profile(&player.id, &mut body);
+        self.apply(Actor { id: &player.id, body: &mut body }, action)
+    }
 }
 
 /// Elements that carry a component-mask split's engine-made mask boxes in their `local_edits`: the

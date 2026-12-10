@@ -103,6 +103,39 @@ fn a_module_that_runs_out_of_fuel_is_stopped() {
     assert!(format!("{e:?}").contains("fuel"), "{e:?}");
 }
 
+/// What a module keeps it keeps in its memory, where the engine can read it and give it to another
+/// instance (a player joining late, R3): in no global but its stack's.
+#[test]
+fn a_module_that_keeps_anything_outside_its_memory_is_refused() {
+    let counts = area(GROUND).replace("(global $next", "(global $count (mut i32) (i32.const 0))\n  (global $next");
+    let why = refused(&counts);
+    assert!(why.len() == 1 && why[0].contains("2 globals it may change"), "{why:?}");
+    // One that never changes is no matter.
+    let fixed = area(GROUND).replace("(global $next", "(global $size i32 (i32.const 4))\n  (global $next");
+    assert_eq!(check(&wat::parse_str(fixed).unwrap()), Ok(()));
+}
+
+/// A script that fails once may have left anything in its memory: it is told so once, and run no
+/// more, here or wherever its memory is given.
+#[test]
+fn a_script_that_fails_is_run_no_more() {
+    let script = r#"
+  (func (export "tick") (param f32 f32 i32 i32) (result i32) (loop $ever (br $ever)) (i32.const 0))
+  (func (export "cabi_post_tick") (param i32))
+  (func (export "cabi_post_describe")"#;
+    let bytes = wat::parse_str(area(GROUND).replace(r#"
+  (func (export "cabi_post_describe")"#, script)).unwrap();
+    let mut wasm = Wasm::new(&bytes, 7, Limits::default()).unwrap();
+    let before = wasm.memory();
+    assert!(format!("{:?}", wasm.tick(0.016, 0.0, &[]).unwrap_err()).contains("fuel"));
+    assert_eq!(wasm.tick(0.016, 0.0, &[]).unwrap(), []);
+    let mut other = Wasm::new(&bytes, 7, Limits::default()).unwrap();
+    other.set_memory(&wasm.memory()).unwrap();
+    assert_eq!(other.tick(0.016, 0.0, &[]).unwrap(), [], "nor is another that goes on from it");
+    other.set_memory(&before).unwrap();
+    assert!(other.tick(0.016, 0.0, &[]).is_err());
+}
+
 /// An answer made from a NaN made from the point (so that nothing can fold it ahead): its sign bit.
 /// x86's own NaN has it set, the one NaN has not.
 const LOOKS_AT_NANS: &str = r#"
