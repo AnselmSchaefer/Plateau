@@ -66,7 +66,7 @@ impl World {
             }
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => out.boxes.extend(self.placed_box(pl)),
             WorldAction::CutElement { original, .. } => out.boxes.extend(self.placed_box(original)),
-            WorldAction::RelocateElement { id, before, after } => {
+            WorldAction::RelocateElement { id, before, after, .. } => {
                 if let Some(pl) = self.find(*id).cloned()
                     && let Some((lo, hi)) = self.local_box(&pl)
                 {
@@ -168,7 +168,8 @@ impl World {
     }
 
     /// Why `author` (of height `size`) may not redo `action` under the world's current rules and
-    /// wilderness state, if they may not.
+    /// wilderness state, if they may not. A piece the same change made (a cut's, split again as it
+    /// settled) is not in the world yet: what it came of is asked, once.
     pub(super) fn redo_refused(&mut self, author: &str, size: f32, action: &WorldAction) -> Option<String> {
         use crate::rules::Action as Rule;
         match action {
@@ -179,7 +180,10 @@ impl World {
                     .map(|d| d.reason)
             }
             WorldAction::ElementSdfEdit { id, edit, .. } => {
-                let pl = self.find(*id)?;
+                let pl = self.find(*id)?.clone();
+                if let Some(why) = self.in_use(*id, author) {
+                    return Some(why);
+                }
                 let world = crate::cut::local_edit_to_world(edit, pl.transform());
                 self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id) })
                     .err()
@@ -192,38 +196,41 @@ impl World {
                 self.wild_place_refused(author, pl)
             }
             WorldAction::RemoveElement(pl) => {
-                if self.is_held(pl.id) {
-                    return Some(format!("{} is being carried: set it down first", self.element_name(pl.id)));
-                }
-                if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == pl.id && **p != author) {
-                    return Some(format!("{who} is paddling {}: it cannot be removed now", self.element_name(pl.id)));
+                self.find(pl.id)?;
+                if let Some(why) = self.in_use(pl.id, author) {
+                    return Some(why);
                 }
                 self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id) })
                     .err()
                     .map(|d| d.reason)
             }
             WorldAction::CutElement { original, .. } => {
+                self.find(original.id)?;
+                if let Some(why) = self.in_use(original.id, author) {
+                    return Some(why);
+                }
                 if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id) }) {
                     return Some(d.reason);
                 }
-                if self.in_wilderness(original.pos) {
-                    let who = self.owner_of(original.id).unwrap_or(author);
-                    let mine = self.wild_count(who);
-                    if mine >= WILD_QUOTA {
-                        return Some(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
-                    }
-                }
-                None
+                if self.in_wilderness(original.pos) { self.wild_quota_refused(author, self.owner_of(original.id)) } else { None }
             }
-            WorldAction::RelocateElement { id, before, after } => {
+            WorldAction::RelocateElement { id, before, after, dropped } => {
+                let mut pl = self.find(*id)?.clone();
+                if let Some(why) = self.in_use(*id, author) {
+                    return Some(why);
+                }
+                // Taken up, or shoved, where it was; and set down, if it was, where it went.
+                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: before.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }) {
+                    return Some(d.reason);
+                }
+                if !dropped {
+                    return None;
+                }
                 if let Err(d) = self.check_rule(author, &Rule::PlaceElement { at: after.pos, player_size: size }) {
                     return Some(d.reason);
                 }
-                if let Some(mut pl) = self.find(*id).cloned() {
-                    pl.set_transform(*after);
-                    return self.wild_drop_refused(author, &pl, before.pos);
-                }
-                None
+                pl.set_transform(*after);
+                self.wild_drop_refused(author, &pl, before.pos)
             }
             WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
             WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
@@ -271,6 +278,31 @@ impl World {
         self.placed.iter().filter(|e| self.graph.owner_of(e.id) == Some(player) && self.in_wilderness(e.pos)).count()
     }
 
+    /// Why `player` may not bring one thing more into the wilderness for `owner` (themself, if no
+    /// one owns it): its owner has their quota there already.
+    pub(super) fn wild_quota_refused(&self, player: &str, owner: Option<&str>) -> Option<String> {
+        let who = owner.unwrap_or(player);
+        let count = self.wild_count(who);
+        if count < WILD_QUOTA {
+            return None;
+        }
+        Some(if who == player {
+            format!("you have placed {count} things in the wilderness, as many as one may: take one up first")
+        } else {
+            format!("{who} has placed {count} things in the wilderness, as many as one may: one must be taken up first")
+        })
+    }
+
+    /// Why `player` may not change the element `id` now, if they may not: someone carries it, or
+    /// another paddles it.
+    pub(super) fn in_use(&self, id: u32, player: &str) -> Option<String> {
+        if self.is_held(id) {
+            return Some(format!("{} is being carried: set it down first", self.element_name(id)));
+        }
+        let (who, _) = self.piloting.iter().find(|(p, b)| **b == id && **p != player)?;
+        Some(format!("{who} is paddling {}: it cannot be changed now", self.element_name(id)))
+    }
+
     /// Why `player` may not place `pl` (not yet in the world) in the wilderness, if they may not: a
     /// landform changes the land; they have placed their quota there; or it would stand in a route.
     pub(super) fn wild_place_refused(&mut self, player: &str, pl: &PlacedElement) -> Option<String> {
@@ -280,9 +312,8 @@ impl World {
         if self.catalog.get(&pl.module).is_some_and(|c| c.is_sdf()) {
             return Some("a landform changes the land: none is placed in the wilderness".into());
         }
-        let mine = self.wild_count(player);
-        if mine >= WILD_QUOTA {
-            return Some(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
+        if let Some(why) = self.wild_quota_refused(player, None) {
+            return Some(why);
         }
         self.blocks_route(pl)
     }
@@ -298,10 +329,8 @@ impl World {
             if self.catalog.get(&pl.module).is_some_and(|c| c.is_sdf()) {
                 return Some("a landform changes the land: none is placed in the wilderness".into());
             }
-            let who = self.owner_of(pl.id).unwrap_or(player);
-            let mine = self.wild_count(who);
-            if mine >= WILD_QUOTA {
-                return Some(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
+            if let Some(why) = self.wild_quota_refused(player, self.owner_of(pl.id)) {
+                return Some(why);
             }
         }
         self.blocks_route(pl)

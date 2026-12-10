@@ -1271,7 +1271,7 @@ impl World {
         }
         self.dirty = true;
         if undoable {
-            self.history.push(WorldAction::RelocateElement { id, before: from, after: tf });
+            self.history.push(WorldAction::RelocateElement { id, before: from, after: tf, dropped: true });
         }
         if let Some(body) = body {
             let max_lift = (scale * 3.0) as f64 + body.size as f64;
