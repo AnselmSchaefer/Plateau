@@ -303,7 +303,7 @@ impl WorldMode {
 
 /// Per-player carried bulk materials in kilograms, indexed by `Material as usize`
 /// (`WORLD_PLAN.md`, phase H). Deterministic and bit-exact.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Inventory {
     pub kg: [f32; Material::ALL.len()],
 }

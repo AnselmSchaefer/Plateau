@@ -150,6 +150,22 @@ pub enum Action {
     /// The player leaves the world (R1): what they carry is put down where they are, they get up
     /// from their seat; they join again by acting.
     Depart,
+    /// The world's clock run `ticks` ticks for everyone in it (R3): the scripts run, and what they
+    /// ask is done (`clock`). A session's to ask, never a player's.
+    Tick { ticks: u32 },
+    /// The player is where their line says, as their window walked them (R3): going as fast as
+    /// `velocity`, standing on `on`, looking at what `gaze` says. Nothing else of theirs changes.
+    Walk {
+        #[serde(default)]
+        velocity: [f32; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<Material>,
+        #[serde(default)]
+        gaze: super::Gaze,
+    },
+    /// `F` on what `gaze` aims at (R3): asked as `Interact` is, and the scripts answer as part of
+    /// it, on every replica alike.
+    Press { gaze: super::Gaze },
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -184,9 +200,54 @@ impl Action {
             Action::Draw => "draw",
             Action::Join => "join",
             Action::Depart => "depart",
+            Action::Tick { .. } => "tick",
+            Action::Walk { .. } => "walk",
+            Action::Press { .. } => "press",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
+        }
+    }
+
+    /// Whether it is the world's own, asked by whoever runs its clock (a window playing alone, a
+    /// session): never by a player of a session.
+    pub fn is_the_clocks(&self) -> bool {
+        matches!(self, Action::Tick { .. } | Action::Drive { .. } | Action::Move { .. } | Action::Draw | Action::Settle)
+    }
+
+    /// Whether a client may make it at once and take it back (`session`): it runs no script, whose
+    /// state could not be taken back with it.
+    pub fn is_guessed(&self) -> bool {
+        !(self.is_the_clocks()
+            || matches!(
+                self,
+                Action::Press { .. } | Action::Interact { .. } | Action::Work { .. } | Action::Steer { .. } | Action::Join | Action::Depart
+            ))
+    }
+
+    /// Every placed element it names, each through `to`.
+    pub fn rename_elements(&mut self, to: &mut dyn FnMut(&mut u32)) {
+        use crate::graph::Node;
+        let node = |n: &mut Node, to: &mut dyn FnMut(&mut u32)| {
+            if let Node::Element(id) = n {
+                to(id);
+            }
+        };
+        match self {
+            Action::Sculpt { target: SculptTarget::Element(id) | SculptTarget::Terrain { aimed: Some(id) }, .. }
+            | Action::Remove { id }
+            | Action::Cut { id, .. }
+            | Action::Grab { id }
+            | Action::Pilot { id: Some(id) }
+            | Action::Shove { id, .. }
+            | Action::Sit { id, .. }
+            | Action::Work { id, .. } => to(id),
+            Action::Relate { from, to: other, .. } | Action::Unrelate { from, to: other, .. } => {
+                node(from, to);
+                node(other, to);
+            }
+            Action::Walk { gaze, .. } | Action::Press { gaze } if !crate::scene::is_area_owner(gaze.hit.0) => to(&mut gaze.hit.0),
+            _ => {}
         }
     }
 }
@@ -227,6 +288,34 @@ pub struct Summary {
     pub said: Option<String>,
 }
 
+impl Summary {
+    /// What was done next (`more`) with it, as one change: what the world holds is as it was left.
+    pub fn add(&mut self, more: Summary) {
+        fn each(into: &mut Vec<u32>, more: Vec<u32>) {
+            for id in more {
+                if !into.contains(&id) {
+                    into.push(id);
+                }
+            }
+        }
+        each(&mut self.added, more.added);
+        each(&mut self.removed, more.removed);
+        each(&mut self.promoted, more.promoted);
+        each(&mut self.fell, more.fell);
+        self.water |= more.water;
+        self.graph.added.extend(more.graph.added);
+        self.graph.removed.extend(more.graph.removed);
+        self.inventory.extend(more.inventory);
+        self.moved.extend(more.moved);
+        self.driven.extend(more.driven);
+        (self.edits, self.elements) = (more.edits, more.elements);
+        self.said = match (self.said.take().filter(|s| !s.is_empty()), more.said.filter(|s| !s.is_empty())) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
 /// Why a change could not be undone or redone.
 enum Refused {
     /// There was nothing to undo or redo.
@@ -263,6 +352,51 @@ impl World {
     /// Makes the change `action` asks for, as `actor`: checked by the rule book and the tool, made,
     /// and followed by what it entails. Written to the action log if one is open.
     pub fn apply(&mut self, mut actor: Actor<'_>, action: Action) -> Outcome {
+        // Part of another action (`clock::together`), it is that one's to write down.
+        if self.within.is_some() {
+            let outcome = self.make(&mut actor, action);
+            if let Some(done) = &mut self.within {
+                done.push(outcome.clone());
+            }
+            return outcome;
+        }
+        // What bobs is met at its rest.
+        let bobbing = self.lay_still();
+        // Where those it may carry stand: every player but the actor, whom no one else's line moves
+        // (and the clock's is everyone's).
+        let clocks = matches!(action, Action::Tick { .. });
+        let who = actor.id.to_string();
+        let stood: Vec<(String, [f64; 3], f32)> =
+            self.players.iter().filter(|(p, b)| b.seat.is_none() && (clocks || **p != who)).map(|(p, b)| (p.clone(), b.feet, b.yaw)).collect();
+        let outcome = match action {
+            // Each is many actions made together, logged as one.
+            Action::Tick { .. } | Action::Press { .. } => {
+                let (before, clock) = (self.composed().revision(), self.clock);
+                let said = (actor.body.feet, actor.body.size, actor.body.yaw);
+                let outcome = match &action {
+                    Action::Tick { ticks } => self.run_clock(*ticks),
+                    Action::Press { gaze } => self.press(&mut actor, *gaze),
+                    _ => unreachable!("matched above"),
+                };
+                self.write_log(actor.id, said, clock, &action, &outcome, before);
+                outcome
+            }
+            action => self.make(&mut actor, action),
+        };
+        for (p, feet, yaw) in stood {
+            let Some(b) = self.players.get(&p).filter(|b| b.seat.is_none() && (b.feet != feet || b.yaw != yaw)) else { continue };
+            let carried = self.carried.entry(p).or_default();
+            for (by, (is, was)) in carried.by.iter_mut().zip(b.feet.iter().zip(feet)) {
+                *by += is - was;
+            }
+            carried.turned += b.yaw - yaw;
+        }
+        self.show_bobbing(bobbing);
+        outcome
+    }
+
+    /// `apply`, for one action alone.
+    fn make(&mut self, actor: &mut Actor<'_>, action: Action) -> Outcome {
         // The log line it will be (0 if none is written), so a trace's spans and the log read
         // together (the inspector, phase K).
         let seq = self.log.as_ref().map_or(0, ActionLog::next_seq);
@@ -270,11 +404,16 @@ impl World {
         // A topple under way has ended by the time anything else is done, seen or not: so a world
         // replayed without frames between its actions is the world that was played.
         self.finish_all_falls(None);
-        // The actor is in the world, with what the world did to their body since (R1).
-        self.bring_in(actor.id, actor.body);
+        // The actor is in the world, with what the world did to their body since (R1). Settling
+        // further is no one's doing.
+        if self.within.is_none() && !matches!(action, Action::Settle) {
+            self.bring_in(actor.id, actor.body);
+        }
         // A character is held to the caps where its body now stands, before it does anything there
         // (the window asks every frame; a replayed log asks here, where the body was).
-        let _ = self.hold_to_caps(actor.id, actor.body);
+        if !matches!(action, Action::Settle) {
+            let _ = self.hold_to_caps(actor.id, actor.body);
+        }
         let before = self.composed().revision();
         let (edits_before, water_before) = (self.edits.len(), self.water.revision());
         let feet = actor.body.feet;
@@ -287,34 +426,36 @@ impl World {
         self.pending = Default::default();
         let pushed = self.history.pushed;
         let mut outcome = match &action {
-            Action::Sculpt { edit, hit, tool, target } => self.sculpt(&mut actor, *edit, *hit, *tool, *target),
+            Action::Sculpt { edit, hit, tool, target } => self.sculpt(actor, *edit, *hit, *tool, *target),
             Action::Place { module, pos, yaw, rot, scale, fitted, opening, seed, params } => {
-                self.place(&mut actor, module, *pos, *yaw, *rot, *scale, *fitted, *opening, *seed, params)
+                self.place(actor, module, *pos, *yaw, *rot, *scale, *fitted, *opening, *seed, params)
             }
-            Action::Remove { id } => self.remove(&actor, *id),
-            Action::Cut { id, hit, dir, tool, material } => self.cut(&mut actor, *id, *hit, *dir, *tool, *material),
-            Action::Grab { id } => self.grab(&mut actor, *id),
-            Action::Drop { pos, rot } => self.drop_held(&mut actor, *pos, *rot),
+            Action::Remove { id } => self.remove(actor, *id),
+            Action::Cut { id, hit, dir, tool, material } => self.cut(actor, *id, *hit, *dir, *tool, *material),
+            Action::Grab { id } => self.grab(actor, *id),
+            Action::Drop { pos, rot } => self.drop_held(actor, *pos, *rot),
             Action::Return => self.return_held(actor.id),
             Action::Pilot { id } => self.pilot(actor.id, *id),
-            Action::Steer { forward, turn, dt } => self.steer(&mut actor, *forward, *turn, *dt),
-            Action::Interact { at } => self.may_interact(&actor, *at),
-            Action::Move { moves } => self.move_asked(&mut actor, moves),
-            Action::SetMode { mode } => self.set_mode(&actor, *mode),
-            Action::Become { module, params, seed } => self.become_character(&mut actor, module, params, *seed),
-            Action::Unbecome => self.unbecome(&mut actor),
-            Action::Shove { id, way } => self.shove(&mut actor, *id, *way),
-            Action::Sit { id, seat } => self.sit(&mut actor, *id, *seat),
-            Action::Work { id, control, inputs, dt } => self.work(&mut actor, *id, *control, inputs, *dt),
-            Action::Leave => self.leave(&mut actor),
-            Action::Relate { kind, from, to, values, from_at, to_at } => self.relate_declared(&actor, kind, from, to, values, *from_at, *to_at),
-            Action::Unrelate { kind, from, to } => self.unrelate_declared(&actor, kind, from, to),
-            Action::Drive { ticks } => self.drive(&mut actor, *ticks),
-            Action::Draw => self.draw(&mut actor),
+            Action::Steer { forward, turn, dt } => self.steer(actor, *forward, *turn, *dt),
+            Action::Interact { at } => self.may_interact(actor, *at),
+            Action::Move { moves } => self.move_asked(actor, moves),
+            Action::SetMode { mode } => self.set_mode(actor, *mode),
+            Action::Become { module, params, seed } => self.become_character(actor, module, params, *seed),
+            Action::Unbecome => self.unbecome(actor),
+            Action::Shove { id, way } => self.shove(actor, *id, *way),
+            Action::Sit { id, seat } => self.sit(actor, *id, *seat),
+            Action::Work { id, control, inputs, dt } => self.work(actor, *id, *control, inputs, *dt),
+            Action::Leave => self.leave(actor),
+            Action::Relate { kind, from, to, values, from_at, to_at } => self.relate_declared(actor, kind, from, to, values, *from_at, *to_at),
+            Action::Unrelate { kind, from, to } => self.unrelate_declared(actor, kind, from, to),
+            Action::Drive { ticks } => self.drive(actor, *ticks),
+            Action::Draw => self.draw(actor),
             Action::Join => Outcome::Done(self.summary(format!("{} is in the world", actor.id))),
-            Action::Depart => self.depart(&mut actor),
-            Action::Undo => self.undo(&mut actor),
-            Action::Redo => self.redo(&mut actor),
+            Action::Depart => self.depart(actor),
+            Action::Walk { velocity, on, gaze } => self.walk(actor, *velocity, *on, *gaze),
+            Action::Tick { .. } | Action::Press { .. } => Outcome::Denied("it is no part of another action".into()),
+            Action::Undo => self.undo(actor),
+            Action::Redo => self.redo(actor),
             Action::Settle => match self.unsettled {
                 Some(_) => Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() }),
                 None => Outcome::Unchanged("nothing to settle".into()),
@@ -345,7 +486,7 @@ impl World {
         // A move, paddle stroke, or character swap settles only what it left or dropped.
         let moving = matches!(
             action,
-            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw
+            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
         );
         if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::SetMode { .. } | Action::Join) && (!moving || self.pending.any()) {
             let settled = self.settle_support();
@@ -392,7 +533,7 @@ impl World {
             && joined > 0
             && let Some(done) = self.history.undo.last_mut()
         {
-            done.continues = true;
+            Arc::make_mut(done).continues = true;
         }
         // What it did to the graph and player inventories goes with its undo, and is said in its outcome.
         let delta = self.take_journal();
@@ -400,6 +541,7 @@ impl World {
         if self.history.pushed != pushed
             && let Some(done) = self.history.undo.last_mut()
         {
+            let done = Arc::make_mut(done);
             done.graph = delta.clone();
             done.inventory = inv_delta.clone();
         }
@@ -411,7 +553,7 @@ impl World {
                 2.. if self.history.undo[n - 1].continues => self.history.undo[n - 2].author.clone(),
                 _ => id.clone(),
             };
-            self.history.undo[n - 1].author = author;
+            Arc::make_mut(&mut self.history.undo[n - 1]).author = author;
             self.after_new_change();
         }
         if let Outcome::Done(summary) = &mut outcome {
@@ -421,16 +563,20 @@ impl World {
         // A move that moved nothing changed nothing: a script asking its raft into the shelf it
         // rests against again and again is not logged each time.
         let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. } | Action::Draw) && !outcome.is_done();
-        if let Some(log) = &mut self.log
-            && !unlogged
-        {
-            let after = self.region.log.revision();
-            if let Err(e) = log.write(&id, feet, size, yaw, clock, &action, &outcome, before, after) {
-                self.changes.said.push(format!("action log failed: {e}"));
-                self.log = None;
-            }
+        if !unlogged && self.within.is_none() {
+            self.write_log(&id, (feet, size, yaw), clock, &action, &outcome, before);
         }
         outcome
+    }
+
+    /// Writes down what was asked and what came of it, if a log is open.
+    fn write_log(&mut self, id: &str, (feet, size, yaw): ([f64; 3], f32, f32), clock: u64, action: &Action, outcome: &Outcome, before: u64) {
+        let Some(log) = &mut self.log else { return };
+        let after = self.region.log.revision();
+        if let Err(e) = log.write(id, feet, size, yaw, clock, action, outcome, before, after) {
+            self.changes.said.push(format!("action log failed: {e}"));
+            self.log = None;
+        }
     }
 
     /// Applies `action`, then settles all it left unsettled (`Action::Settle`, as the window does
@@ -441,21 +587,7 @@ impl World {
         while self.unsettled() {
             let more = self.apply(Actor { id: actor.id, body: &mut *actor.body }, Action::Settle);
             if let (Outcome::Done(s), Outcome::Done(m)) = (&mut outcome, more) {
-                for id in m.added {
-                    if !s.added.contains(&id) {
-                        s.added.push(id);
-                    }
-                }
-                s.removed.extend(m.removed);
-                for id in m.fell {
-                    if !s.fell.contains(&id) {
-                        s.fell.push(id);
-                    }
-                }
-                s.graph.added.extend(m.graph.added);
-                s.graph.removed.extend(m.graph.removed);
-                s.edits = m.edits;
-                s.elements = m.elements;
+                s.add(m);
             }
         }
         outcome
@@ -1068,7 +1200,7 @@ impl World {
             return Outcome::Denied(why);
         }
         let retarget = done.action.terrain_edit().map(|old| (old, self.edits.len()));
-        self.retarget_edit(&mut done);
+        self.retarget_edit(Arc::make_mut(&mut done));
         let redo_author = if done.author.is_empty() { author.as_str() } else { done.author.as_str() };
         let mut said = match self.redo_one(done.action.clone(), redo_author, body) {
             Ok(said) => said,
@@ -1089,9 +1221,9 @@ impl World {
         while self.history.redo_of(&author).last().is_some_and(|d| d.continues) {
             let Some(mut next) = self.history.redo_of(&author).pop() else { break };
             if let Some((old, now)) = retarget {
-                next.retarget_terrain_edit(old, now);
+                Arc::make_mut(&mut next).retarget_terrain_edit(old, now);
             } else {
-                self.retarget_edit(&mut next);
+                self.retarget_edit(Arc::make_mut(&mut next));
             }
             let next_author = if next.author.is_empty() { author.as_str() } else { next.author.as_str() };
             said = match self.redo_one(next.action.clone(), next_author, body) {

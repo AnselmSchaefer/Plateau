@@ -328,7 +328,7 @@ impl Edit {
 /// bounds, a distance to the boundary of what is open or of a material allowed, negative within it
 /// and never too long (`MaskField::bake`); asked between its points trilinearly. Beyond the grid
 /// nothing is taken.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaskField {
     origin: [f32; 3],
     cell: f32,

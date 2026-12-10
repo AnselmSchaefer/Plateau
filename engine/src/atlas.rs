@@ -742,6 +742,29 @@ fn nearest_tile<R>(tiles: &[AtlasTile<R>], x: f32, z: f32) -> usize {
     best_idx
 }
 
+impl Atlas<Wasm> {
+    /// What each made tile's module keeps between calls (`Wasm::memory`), in order. (The wilderness
+    /// has no script.)
+    pub fn script_memories(&self) -> Vec<crate::wasm::ScriptMemory> {
+        self.tiles.iter().map(|t| t.region.memory()).collect()
+    }
+
+    /// Each made tile's module going on from `kept` (`Wasm::set_memory`), in the same order.
+    pub fn set_script_memories(&mut self, kept: &[crate::wasm::ScriptMemory]) -> Result<()> {
+        if kept.len() != self.tiles.len() {
+            wasmtime::bail!("{} tiles' scripts for a world of {}", kept.len(), self.tiles.len());
+        }
+        self.tiles.iter_mut().zip(kept).try_for_each(|(t, m)| t.region.set_memory(m))
+    }
+}
+
+impl<R> Atlas<R> {
+    /// The middle of the tile whose layer is `owner`'s, if there is one (`AtlasTile::middle`).
+    pub fn middle_of(&self, owner: u32) -> Option<[f32; 3]> {
+        self.tiles.iter().find(|t| t.owner == owner).map(AtlasTile::middle)
+    }
+}
+
 impl<R: Region> Atlas<R> {
     /// Extracts each tile's `(owner, transform, local_scene)` for loading into `SceneWorld` and the renderer.
     pub fn scenes(&mut self) -> Result<Vec<(u32, PlacementTransform, Scene)>> {

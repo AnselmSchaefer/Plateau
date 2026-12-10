@@ -2046,7 +2046,7 @@ over a network.
   "Cleanup before R"): every module is built again on it, none kept on the old. *Done when* a door
   opens for whichever of two players walks up, and every carried and made module is rebuilt on
   `0.12.0` and keeps its laws.
-- **R3. A sequencer, in one process** (one week): `Session::submit(player, action) -> seq`; two
+- **R3. A sequencer, in one process** (one week; done 2026-12-10, below): `Session::submit(player, action) -> seq`; two
   `World`s fed the same lines stay hash-equal (a world hash every N lines); joining from a save and
   a log's tail; a client's guessed action rolled back and replayed when the order differs. *Done
   when* three simulated clients with random delays and conflicting actions (two grabs of one log,
@@ -2213,6 +2213,91 @@ save resealed on the rebuilt garden and tree). Tested by `engine/tests/shared.rs
   distance is the longer (a small stone placed in a brook reads as water inside); it was so before
   (the water's distance was then cut short by the bed), and is for the `Combined` rule of what is
   solid before what is not, with its laws.
+
+### R3, done: a sequencer, in one process (2026-12-10)
+
+`engine/src/session.rs`: a `Session` orders, every `Replica` applies the same lines. Tested by
+`engine/tests/session.rs`. No network and no window yet: what goes between them (`Submission`,
+`Line`, `Joining`) is data, for R5 to carry.
+
+- **A line** is one action in its place: its number, who asked (and which of their submissions it
+  answers), the action, what came of it. Refused actions are lines too, so every replica refuses
+  them alike. The session settles what a change leaves falling at once, as lines of its own: no
+  one's change comes between another's and its falls.
+- **The clock is the session's** (table above, rows 4 and 6): `Action::Tick { ticks }` runs every
+  script on every replica, told of every player as the world has them; what they ask (moves, ties,
+  bodies of parts, what is drawn after a player) is done inside that one line, and is no one's to
+  undo. In a world no one is in, time stands still. Two more actions carry what a window used to
+  tell the scripts itself: `Walk` (where a player is, how fast, what they look at) and `Press`
+  (`F`, the scripts' answer part of it). What a script does to a player (an impulse, words) is told
+  to whoever pressed or stood nearest (`Changes::told`), for their own window to do. The window
+  played alone still runs the clock by its frames (`World::tick`), and its logs read as before.
+- **One's own changes at once**: `Replica::act` makes the change in the player's own copy and
+  guesses the line. If the next line is that line, nothing is done again. If not, the world is put
+  back (`World::restore`), the lines that came applied, and what is unanswered guessed again, once
+  however many lines came. Other players' walking, the most frequent line, is applied under the
+  guesses without undoing them. Not guessed: what runs a script (`Work`, `Press`), so driving and
+  `F` answer after the round trip.
+- **`World::state`, `restore`, `hash`** (`live::state`): everything a later action can depend on,
+  saved or not (each player's undo, what is carried, bodies, vehicles and held controls, what
+  scripts did to their layers, the clock). Strokes, water and history are shared, not copied. In
+  a world of 400 things and 2,000 strokes: a state 0.1 ms, a stroke 0.9 ms, put back 0.3 ms, a hash
+  2 ms; none of them grows with how much was ever done but the hash, every 64 lines.
+- **An element just made** has no certain id until its line is back (another's may have taken the
+  number): a submission that names one says whose submission made it, and the session puts its true
+  id in. What one sets down and takes up again at once is one's own, whoever came first.
+- **Where a walker is**: a client's word of where they stand is older than what the world has
+  carried them since. Each line says how much of that carrying it counted (`Carried`), and the rest
+  is added: one walks about on a cart another pushes, however late the lines.
+- **Joining late**: a `Checkpoint` (a sealed save, what a save does not keep, the history, every
+  script's memory: 85 KB of it for the garden, a lantern and a quadcopter) and the lines since. A
+  module keeps nothing but its memory: one with more than the stack's global that can change is
+  refused on load (`check`).
+- **Done when, as tested**: three simulated clients with random delays grab one log in the same
+  moment, carve where another builds, and undo what was built on since; every copy ends hash-equal
+  with the session's world, every refusal is the same on each, and the session's log replays to the
+  same world. The same holds for random sessions of three players doing whatever near each other,
+  one more joining halfway from data alone (three in the suite; thirty longer ones with
+  `cargo test --release --test session -- --ignored many`).
+
+Found by it, and mended:
+
+- **Bobbing was not only shown**: an action met a floating log where the window had it bobbing, so a
+  world looked at came out otherwise than its replay. What bobs is laid at its rest before each
+  action.
+- **An `f64` in a log did not always read back to the same bits** (`serde_json` without
+  `float_roundtrip`): a body's feet, now and then, off in the last place.
+- **Settling could go on without end**: two pieces tipping each other over, a little further with
+  every `Settle`; or one whose question alone costs more than the budget, asking it again each time.
+  A window settled every frame for ever; a session would never have come to the next line. One
+  element falls, or runs out of budget falling, at most 16 times by one change
+  (`MOST_FALLS_OF_ONE`), then stays.
+- A fall's end left an element's layer turned by its angle worked out again, not as its record has
+  it, off in the last place: a world opened from its save was not quite the world played.
+- A script that failed once (a trap, its fuel spent) was run again on whatever its memory then was;
+  it is now run no more.
+
+Left, and where it goes:
+
+- **No window plays in a session yet**: R5, with the transport. It should take `Told`, walk its body
+  with `Replica::take_moved`, and open every replica for the same viewer size (which promoted
+  elements the very large still collide with, `World::sync_viewer_size`, is part of the world).
+- **A topple is cut short by the next line**, as it always was by the next action: with a `Tick`
+  several times a second it is hardly seen. A window must draw falls by itself. R5.
+- **Where a client says it walked is believed** if it is a place at all: speed and solids are to be
+  checked by the session ("Who walks a body", decided above). R5, with the limits on actions a second
+  and fuel a tick.
+- **A checkpoint stops the session** while it is made (0.2 s for 400 things: every script's memory
+  is read): at most once every 256 lines, and only when someone joins. R5 may take it from a replica
+  of its own.
+- **One heavy change holds up everyone**: a log cut or carved in a pile of carved logs takes 0.4 to
+  1 s (the cells and contacts of every piece, `SETTLE_BUDGET` counting each point alike though a
+  carved piece's cost more). Alone it is a frame that hangs; in a session every player waits for it,
+  and a replica that guessed it makes it again at each batch of lines until it is answered. To be
+  made cheaper before strangers share a world (R5): first the cost itself, then lines that cannot
+  meet a guess applied under it, as walking is.
+- **Steering with a round trip's delay**: the script of one control could be copied and run ahead.
+  After R5, if it is felt.
 
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
 

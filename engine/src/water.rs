@@ -22,7 +22,7 @@ use crate::{Answer, Material, Region, Result};
 /// One geometric pocket belonging to a `WaterBody` (exact `Shape` + `center` expanded by `pad`
 /// so the water presses seamlessly into carved dirt walls when cut by `solid_d`, without sticking
 /// out into open air).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaterBasin {
     pub shape: Shape,
     pub center: [f32; 3],
@@ -72,7 +72,7 @@ impl WaterBasin {
 }
 
 /// One hydrostatic water body (an expanded pond/channel or placed spring) at constant height `level`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaterBody {
     pub id: u32,
     pub level: f32,

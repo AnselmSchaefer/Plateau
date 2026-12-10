@@ -51,6 +51,11 @@ use crate::{LARGEST, Region, SMALLEST, math};
 pub const FALL_LIMIT: usize = 24;
 /// Rounds of falls one action may set off (what rested on what fell, and so on).
 pub const MAX_ROUNDS: usize = 8;
+/// How often one element may fall, or run out of budget falling, by one change, settled further as often as it takes
+/// (`Action::Settle`): then it stays as it lies. Two pieces lying on each other may tip each other
+/// over without end, and one whose question costs more than `SETTLE_BUDGET` would ask it again for
+/// ever (both found by chance, R3: a session settling one change never came to the next).
+pub const MOST_FALLS_OF_ONE: u32 = 16;
 /// Pieces one action may break elements into.
 const MAX_SPLITS: usize = 8;
 /// What a body stands on: its points within this share of its size of what is beneath.
@@ -79,7 +84,7 @@ const MAX_KEPT_CELLS: usize = 512;
 const SECTION_SAMPLES: usize = 24;
 
 /// What an action may have shaken, for `settle_support`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Pending {
     /// Carved or cut: does it still hold together?
     pub reshaped: BTreeSet<u32>,
@@ -91,6 +96,10 @@ pub(super) struct Pending {
     pub roots: BTreeSet<u32>,
     /// Pushed over the way (x, z) it was cut, about the edge it broke at if that is known.
     pub pushed: BTreeMap<u32, ([f32; 2], Option<[f32; 3]>)>,
+    /// How often each has fallen (or run out of budget) since the change that set it off, while that
+    /// settles further.
+    #[serde(default)]
+    pub fallen: BTreeMap<u32, u32>,
 }
 
 impl Pending {
@@ -969,18 +978,14 @@ impl World {
     pub(super) fn restore_placed(&mut self, pl: PlacedElement) {
         let Some(idx) = self.placed.iter().position(|e| e.id == pl.id) else { return };
         let cur = self.placed[idx].clone();
-        if cur.local_edits == pl.local_edits
-            && cur.promoted == pl.promoted
-            && cur.clips == pl.clips
-            && cur.scale == pl.scale
-            && cur.params == pl.params
-            && cur.module == pl.module
-            && cur.seed == pl.seed
-        {
-            if cur.transform() != pl.transform() {
-                self.relocate_placed(pl.id, pl.transform(), None);
+        if super::state::same_form(&cur, &pl) {
+            let moved = cur.transform() != pl.transform();
+            let at = self.sdf_bounds_of(&cur).filter(|_| moved).map(|b| vec![(cur.transform(), b), (pl.transform(), b)]);
+            self.put_record(&pl);
+            if let Some(bounds) = at {
+                self.commit(Invalidation::Some { edits: Vec::new(), bounds, water: None });
             }
-            self.placed[idx] = pl;
+            self.dirty |= moved;
             return;
         }
         let old = self.sdf_bounds_of(&cur).map(|b| (cur.transform(), b));
@@ -1379,7 +1384,9 @@ impl World {
         let mut shown = Vec::new();
         let (mut falls, mut splits) = (0usize, 0usize);
         // What an earlier action left unsettled settles first.
+        let mut fallen = BTreeMap::new();
         if let Some(left) = self.unsettled.take() {
+            fallen = left.fallen;
             let p = &mut self.pending;
             p.reshaped.extend(left.reshaped);
             p.mend.extend(left.mend);
@@ -1438,6 +1445,7 @@ impl World {
             }
             let grounded = self.grounded();
             let mut movers: Vec<u32> = self.placed.iter().map(|p| p.id).filter(|id| (!grounded.contains(id) && self.footing(*id) == Some(Footing::Loose)) || unsteady.contains(id) || pushed.contains_key(id)).collect();
+            movers.retain(|id| fallen.get(id).is_none_or(|&n| n < MOST_FALLS_OF_ONE));
             let low = |w: &World, id: u32| w.world_box(id).map_or(0.0, |(lo, _)| lo[1]);
             movers.sort_by(|&a, &b| low(self, a).total_cmp(&low(self, b)).then(a.cmp(&b)));
             for (k, &id) in movers.iter().enumerate() {
@@ -1467,6 +1475,10 @@ impl World {
                 // the pond, and stood on it; played by hand, 2026-11-28.)
                 let mut push = pushed.get(&id).copied();
                 let fell = self.fall(id, &mut push, &mut shown);
+                // Out of budget before it fell, it would ask the same again: that counts too.
+                if fell || self.settle_spent >= SETTLE_BUDGET {
+                    *fallen.entry(id).or_insert(0) += 1;
+                }
                 match push {
                     Some(p) => pushed.insert(id, p),
                     None => pushed.remove(&id),
@@ -1507,6 +1519,9 @@ impl World {
             if falls >= self.fall_limit {
                 break;
             }
+        }
+        if let Some(left) = &mut self.unsettled {
+            left.fallen = fallen;
         }
         self.pending = Pending::default();
         // The fields asked are kept by what they were made of, but not past the action; the cells,

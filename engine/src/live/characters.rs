@@ -19,7 +19,7 @@ use crate::{LARGEST, Result, SMALLEST};
 
 /// A player's active character module: as the module made it, and as the caps where the body
 /// stands hold it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActiveCharacter {
     pub module: String,
     pub sha256: String,

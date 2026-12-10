@@ -114,7 +114,7 @@ impl Joint {
 
 /// One part of a character's visual mesh, hanging from `joint` at `pivot` (character-local
 /// metres, feet at y = 0); the renderer rotates the part's vertices about the pivot.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Part {
     pub joint: Joint,
     pub pivot: [f32; 3],
@@ -122,7 +122,7 @@ pub struct Part {
 }
 
 /// A character's physical body and mesh.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BodySpec {
     pub name: String,
     pub height: f32,
@@ -240,7 +240,7 @@ pub struct Ability {
 }
 
 /// Validated character specification loaded from a `plateau:character@0.2.0` `.wasm` module.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CharacterSpec {
     pub body: BodySpec,
     pub capabilities: Capabilities,

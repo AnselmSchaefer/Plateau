@@ -19,7 +19,7 @@
 
 use std::time::Instant;
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -47,7 +47,7 @@ pub const PROMOTED_SDF_MAX_SIZE_RATIO: f32 = 6.5;
 
 /// World placement transform of a standalone element: position, full 3D unit quaternion rotation,
 /// and uniform scale. Rigid rotation + uniform scale preserves exact SDF Lipschitz safety (`|grad d| <= 1`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlacementTransform {
     pub pos: [f32; 3],
     /// Unit quaternion `[x, y, z, w]`.
@@ -219,7 +219,7 @@ impl PlacementTransform {
 }
 
 /// One placed standalone `.wasm` element record (persisted in `WorldSave`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlacedElement {
     /// Monotonic placement id (`>= 1`; `0` is reserved for the base area).
     pub id: u32,
@@ -996,6 +996,8 @@ struct LiveElement {
     seen: Option<([f64; 3], f32)>,
     physics: ObjectPhysics,
     wasm: Wasm,
+    /// Which of the instances made in this runtime `wasm` is (`ElementRuntime::script_of`).
+    script: u64,
     /// What it offers a character (`Region::affordances`, phase M), in its own frame: nothing once
     /// it is cut apart (a piece of a bench is no bench).
     affordances: crate::Affordances,
@@ -1019,7 +1021,14 @@ impl LiveElement {
 /// synchronizes their procedural `Scene` layers into `SceneWorld`.
 #[derive(Default)]
 pub struct ElementRuntime {
+    /// In order of id: every replica of a world (R3) runs their scripts in the same order, however
+    /// each came to have them.
     live: Vec<LiveElement>,
+    /// Instances made, ever.
+    scripts: u64,
+    /// The scripts of elements taken away since `keep_scripts`, by which each is: an element put
+    /// back as it was is given its own again (`give_script`), not one begun anew.
+    kept: Option<BTreeMap<u64, Wasm>>,
     carver: Carver,
     /// With it, carvings are made on its thread and shown when done (`carve_in_background`).
     worker: Option<CarveWorker>,
@@ -1128,6 +1137,12 @@ impl ElementRuntime {
         ElementRuntime::default()
     }
 
+    /// Carved elements are left as their modules made them to look at (`true`): for a world no one
+    /// looks at, as a session's is. What they are to everything else does not change.
+    pub fn leave_undrawn(&mut self, undrawn: bool) {
+        self.carver.unseen = undrawn;
+    }
+
     /// Makes carvings on a thread of their own (`true`) and shows each when done (`finished_carvings`),
     /// or here, before an action returns (`false`, the default: tests and tools see them at once).
     pub fn carve_in_background(&mut self, on: bool) {
@@ -1233,6 +1248,8 @@ impl ElementRuntime {
                 }
                 l.drawn_scene = l.local_scene.clone();
             }
+            // No one looks: it is drawn as its module made it.
+            (Some(_), _) if carver.unseen => l.drawn_scene = l.local_scene.clone(),
             (Some(c), None) => l.drawn_scene = carver.carve_seen(&l.local_scene, c, l.level, eye),
             (Some(c), Some(w)) => {
                 w.ask(l.placed.id, l.generation, l.level, eye, &l.local_scene, c);
@@ -1360,17 +1377,79 @@ impl ElementRuntime {
         let tf = placed.transform();
         world.add_layer_filtered(placed.id, &local_scene, Some(tf), skip_solid);
         // Spawned again as it was (an undo, a reload), it shows what it drew until made again.
-        let prev = self.live.iter().position(|l| l.placed.id == placed.id).map(|i| self.live.remove(i));
+        let prev = self.take_live(placed.id);
         let meanwhile = match self.meanwhile.remove(&placed.id) {
             Some(s) => s,
-            None => prev.map_or_else(|| local_scene.clone(), |l| l.drawn_scene),
+            None => prev.unwrap_or_else(|| local_scene.clone()),
         };
         let level = self.view.map_or(0, |(eye, size)| level_for(&placed, &physics, eye, size, None));
-        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, affordances, parts, held: false, solid_proxy };
+        self.scripts += 1;
+        let script = self.scripts;
+        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, script, affordances, parts, held: false, solid_proxy };
         Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile, self.view);
         let world_scene = transform_scene(&l.drawn_scene, tf);
-        self.live.push(l);
+        self.live.insert(self.live.partition_point(|o| o.placed.id < l.placed.id), l);
         Ok(world_scene)
+    }
+
+    /// The element `id` taken out, its script kept if scripts are (`keep_scripts`): what it drew.
+    fn take_live(&mut self, id: u32) -> Option<Scene> {
+        let i = self.live.iter().position(|l| l.placed.id == id)?;
+        let l = self.live.remove(i);
+        if let Some(kept) = &mut self.kept {
+            kept.insert(l.script, l.wasm);
+        }
+        Some(l.drawn_scene)
+    }
+
+    /// From now on (`true`), the script of an element taken away is kept, so the element can be put
+    /// back as it was (`give_script`); or (`false`) no more, and those kept are let go.
+    pub fn keep_scripts(&mut self, keep: bool) {
+        match (keep, &self.kept) {
+            (true, None) => self.kept = Some(BTreeMap::new()),
+            (false, Some(_)) => self.kept = None,
+            _ => {}
+        }
+    }
+
+    /// Lets go of the scripts kept (`keep_scripts`) that `wanted` does not want.
+    pub fn let_go_scripts(&mut self, wanted: &dyn Fn(u64) -> bool) {
+        if let Some(kept) = &mut self.kept {
+            kept.retain(|s, _| wanted(*s));
+        }
+    }
+
+    /// Which of the instances made here runs the element `id`'s script.
+    pub fn script_of(&self, id: u32) -> Option<u64> {
+        self.live.iter().find(|l| l.placed.id == id).map(|l| l.script)
+    }
+
+    /// Gives the element `id`, put back, the script it had (`script_of`), if it was kept. Whether it
+    /// now has it.
+    pub fn give_script(&mut self, id: u32, script: u64) -> bool {
+        let Some(l) = self.live.iter_mut().find(|l| l.placed.id == id) else { return false };
+        if l.script == script {
+            return true;
+        }
+        let Some(kept) = self.kept.as_mut() else { return false };
+        let Some(wasm) = kept.remove(&script) else { return false };
+        let was = std::mem::replace(&mut l.wasm, wasm);
+        kept.insert(std::mem::replace(&mut l.script, script), was);
+        true
+    }
+
+    /// What each element's script keeps between calls (`Wasm::memory`), by id, in order.
+    pub fn script_memories(&self) -> Vec<(u32, crate::wasm::ScriptMemory)> {
+        self.live.iter().map(|l| (l.placed.id, l.wasm.memory())).collect()
+    }
+
+    /// The elements' scripts going on from `kept` (`script_memories` of another runtime).
+    pub fn set_script_memories(&mut self, kept: &[(u32, crate::wasm::ScriptMemory)]) -> Result<()> {
+        for (id, memory) in kept {
+            let l = self.live.iter_mut().find(|l| l.placed.id == *id).ok_or_else(|| wasmtime::format_err!("there is no element {id} to give its script"))?;
+            l.wasm.set_memory(memory)?;
+        }
+        Ok(())
     }
 
     /// Draws the element `id`'s promoted solid as `carving` carves it (`None`: as its module made
@@ -1436,6 +1515,27 @@ impl ElementRuntime {
         Some(transform_scene(&l.drawn_scene, tf))
     }
 
+    /// The element `record.id` put exactly where `record` says (to the bit: no angle worked out
+    /// again), its layer with it, as `relocate_fast` moves it. Its world scene, if it is here.
+    pub fn put_record(&mut self, record: &PlacedElement, world: &mut SceneWorld) -> Option<Scene> {
+        let l = self.live.iter_mut().find(|l| l.placed.id == record.id)?;
+        let scale_changed = l.placed.scale != record.scale;
+        (l.placed.pos, l.placed.yaw, l.placed.rot, l.placed.scale) = (record.pos, record.yaw, record.rot, record.scale);
+        let tf = l.placed.transform();
+        if scale_changed {
+            l.physics = ObjectPhysics::compute(&l.local_scene, l.placed.scale);
+        }
+        if !l.held {
+            world.relocate_layer_fast(record.id, &l.local_scene, tf, l.skip_solid());
+        }
+        Some(transform_scene(&l.drawn_scene, tf))
+    }
+
+    /// The elements in someone's hands, by id, in order.
+    pub fn held_ids(&self) -> Vec<u32> {
+        self.live.iter().filter(|l| l.held).map(|l| l.placed.id).collect()
+    }
+
     /// Fast in-place transform update for bobbing, sailing, or falling un-held elements: updates
     /// `SceneWorld` instance transforms & AABBs directly while reusing existing `MeshBounds`/BVHs
     /// (zero triangle-BVH rebuilds, zero `ObjectPhysics` recomputation when scale is unchanged).
@@ -1494,13 +1594,13 @@ impl ElementRuntime {
 
     /// Removes a placed element by `id`, dropping its Wasmtime store and removing its `SceneWorld` layer.
     pub fn remove(&mut self, id: u32, world: &mut SceneWorld) -> Option<PlacedElement> {
-        let pos = self.live.iter().position(|l| l.placed.id == id)?;
-        let removed = self.live.remove(pos);
+        let placed = self.get(id)?.clone();
+        self.take_live(id);
         world.remove_layer(id);
         if let Some(w) = &mut self.worker {
             w.forget(id);
         }
-        Some(removed.placed)
+        Some(placed)
     }
 
     /// Removes all placed elements and clears their layers from `world`.

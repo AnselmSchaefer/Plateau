@@ -221,11 +221,11 @@ impl World {
     }
 
     /// Every player as the scripts are told of them (R2): `actor` first, as `ps` (their window's)
-    /// says, aiming at `hit`; then the others in the world, as their bodies stand, aiming at
-    /// nothing.
+    /// says, aiming at `hit`; then the others in the world, as their bodies stand, looking at
+    /// what they last said they do (`clock::Gaze`).
     pub(super) fn seen(&self, actor: &str, ps: &PlayerState, hit: (u32, u32)) -> Vec<crate::Seen> {
         let mut out = vec![crate::Seen { state: *ps, hit }];
-        out.extend(self.players.iter().filter(|(p, _)| p.as_str() != actor).map(|(_, b)| crate::Seen { state: self.player_state_of(b), hit: (0, 0) }));
+        out.extend(self.others_seen(Some(actor)));
         out
     }
 

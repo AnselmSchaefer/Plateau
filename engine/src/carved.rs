@@ -137,6 +137,8 @@ pub struct Carver {
     /// next carving of it starts there, not at the finest, so the bricks of a level it would only
     /// throw away are not made at every stroke.
     coarser: HashMap<u64, u32>,
+    /// No one looks at what it would carve: nothing is (`ElementRuntime::leave_undrawn`).
+    pub unseen: bool,
 }
 
 impl Carver {

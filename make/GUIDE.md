@@ -268,7 +268,9 @@ presses `F` or right-click; `who` is the one who pressed). `now.time` is the wor
 `now.players` the players near (at most 8, `MOST_NEAR`, nearest first; `now.nearest()`,
 `now.within(at, reach)`): many may play in one world (`0.12.0`), so a door that will not shut on
 whoever stands in it looks at all of them, not only at who pressed. Both run under strict per-step
-fuel limits and return orthogonal, engine-validated `Command` verbs:
+fuel limits, and a script that fails once (a panic, its fuel spent) is run no more. In a shared world
+every player's machine runs them, each on its own copy, so what they do may depend on nothing but
+their own state, `now` and who pressed. They return orthogonal, engine-validated `Command` verbs:
 
 - `Command::SetTransform(instance(id, mesh, pos, rot, scale, solid))` — sway foliage, fly creatures, move platforms/rafts, open doors, swap meshes
 - `Command::SetVisible(id, visible)` / `Command::SetSolid(id, solid)` — hide/reveal or toggle collision

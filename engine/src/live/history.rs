@@ -8,6 +8,9 @@
 //! the others moves those after it one place down, wherever they are named (`renumber_edits`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 use crate::Material;
 use crate::compose::{PlacedElement, PlacementTransform};
@@ -15,11 +18,11 @@ use crate::edit::Edit;
 use crate::graph::GraphDelta;
 
 /// One change, as undo and redo need it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum WorldAction {
     /// A stamp on the terrain, made at `index` in the edit log, and the scene elements it promoted
     /// (id, edit index). A carve that takes only some materials keeps its field, to be done again.
-    SdfEdit { edit: Edit, index: usize, promoted_ids: Vec<(u32, usize)>, mask: Option<std::sync::Arc<crate::edit::MaskField>> },
+    SdfEdit { edit: Edit, index: usize, promoted_ids: Vec<(u32, usize)>, mask: Option<Arc<crate::edit::MaskField>> },
     /// A stamp on a placed element, in its frame, and whether it promoted it (at that edit index).
     ElementSdfEdit { id: u32, edit: Edit, newly_promoted: Option<usize> },
     PlaceElement(PlacedElement),
@@ -123,7 +126,7 @@ impl WorldAction {
 
 /// A change kept for undo: who made it, what it did to the world, to the graph, and to player
 /// inventories.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Done {
     pub action: WorldAction,
     pub graph: GraphDelta,
@@ -189,10 +192,13 @@ impl Done {
 
 /// Changes to undo, every player's in the order they were made, and what each player undid, to
 /// redo.
-#[derive(Clone, Debug, Default)]
+///
+/// Each change is shared (`Arc`), so the history a world's state keeps (`State`, R3) costs a pointer a
+/// change, however much was played.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
-    pub undo: Vec<Done>,
-    pub redo: BTreeMap<String, Vec<Done>>,
+    pub undo: Vec<Arc<Done>>,
+    pub redo: BTreeMap<String, Vec<Arc<Done>>>,
     /// Changes pushed, ever: so `World::apply` knows whether the action it applied pushed one, to
     /// give it the action's graph delta.
     pub pushed: u64,
@@ -203,7 +209,7 @@ impl History {
     /// action is done (`World::apply`), and what of others' undoing it overlaps is no longer
     /// redone then.
     pub fn push(&mut self, action: WorldAction) {
-        self.undo.push(Done { action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new() });
+        self.undo.push(Arc::new(Done { action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new() }));
         self.pushed += 1;
     }
 
@@ -219,7 +225,7 @@ impl History {
         let mut inventory = Vec::new();
         let mut continues = false;
         let mut author = String::new();
-        for (i, d) in tail.into_iter().enumerate() {
+        for (i, d) in tail.into_iter().map(Arc::unwrap_or_clone).enumerate() {
             if i == 0 {
                 continues = d.continues;
             }
@@ -230,7 +236,7 @@ impl History {
             graph.extend(d.graph);
             inventory.extend(d.inventory);
         }
-        self.undo.push(Done { action: WorldAction::Many(actions), graph, inventory, continues, author });
+        self.undo.push(Arc::new(Done { action: WorldAction::Many(actions), graph, inventory, continues, author }));
     }
 
     /// Where `player`'s last change is among every player's.
@@ -239,7 +245,7 @@ impl History {
     }
 
     /// What `player` undid, to redo, the next on top.
-    pub fn redo_of(&mut self, player: &str) -> &mut Vec<Done> {
+    pub fn redo_of(&mut self, player: &str) -> &mut Vec<Arc<Done>> {
         self.redo.entry(player.to_string()).or_default()
     }
 
@@ -250,7 +256,7 @@ impl History {
     /// it names (`gone == own` is another player's edit shifted into its old slot, not its own).
     pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize, gone: Option<usize>) {
         for d in &mut self.undo {
-            d.renumber_edits(to, gone);
+            Arc::make_mut(d).renumber_edits(to, gone);
         }
         for stack in self.redo.values_mut() {
             let mut group_own: Option<usize> = None;
@@ -263,7 +269,7 @@ impl History {
                 {
                     continue;
                 }
-                d.renumber_edits(to, gone);
+                Arc::make_mut(d).renumber_edits(to, gone);
             }
         }
     }

@@ -184,6 +184,7 @@ impl Compiled {
             store,
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
+            stopped: false,
         })
     }
 }
@@ -406,9 +407,69 @@ pub struct Wasm {
     #[allow(clippy::type_complexity)]
     opens: Option<(TypedFunc<(u32, u32, f32), u32>, TypedFunc<u32, ()>)>,
     fuel_per_sample: Option<u64>,
+    /// Its script (`tick`, `interact`, `control`) failed once: it is not run again (`script`).
+    stopped: bool,
+}
+
+/// What a module keeps from one call to the next (`Wasm::memory`): its memory, and whether its
+/// script has been stopped. Given to another instance of the same module, seed and params, that one
+/// goes on as this one would (`WORLD_PLAN.md`, R3: a player joining late is given each script's).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScriptMemory {
+    /// How large the memory is, in bytes.
+    len: usize,
+    /// The blocks of `BLOCK` bytes that are not all nought, by their place.
+    blocks: Vec<(u32, Vec<u8>)>,
+    stopped: bool,
+}
+
+/// The bytes a block of `ScriptMemory` holds.
+const BLOCK: usize = 1024;
+
+impl ScriptMemory {
+    /// How many bytes it holds (the blocks kept).
+    pub fn bytes(&self) -> usize {
+        self.blocks.iter().map(|(_, b)| b.len()).sum()
+    }
 }
 
 impl Wasm {
+    /// What it keeps from one call to the next, as it is now. A module keeps nothing else: the one
+    /// global it may change is its stack's, back where it was after every call (`check::check`).
+    pub fn memory(&self) -> ScriptMemory {
+        let data = self.memory.data(&self.store);
+        let blocks = data.chunks(BLOCK).enumerate().filter(|(_, b)| b.iter().any(|&x| x != 0)).map(|(i, b)| (i as u32, b.to_vec())).collect();
+        ScriptMemory { len: data.len(), blocks, stopped: self.stopped }
+    }
+
+    /// Goes on from `kept`, another instance's of the same module, seed and params.
+    pub fn set_memory(&mut self, kept: &ScriptMemory) -> Result<()> {
+        const PAGE: usize = 1 << 16;
+        let len = self.memory.data_size(&self.store);
+        if kept.len > len {
+            self.memory.grow(&mut self.store, (kept.len - len).div_ceil(PAGE) as u64)?;
+        }
+        let data = self.memory.data_mut(&mut self.store);
+        data.fill(0);
+        for (i, b) in &kept.blocks {
+            let at = *i as usize * BLOCK;
+            data.get_mut(at..at + b.len()).ok_or_else(|| format_err!("a script's memory reaches past its end"))?.copy_from_slice(b);
+        }
+        self.stopped = kept.stopped;
+        Ok(())
+    }
+
+    /// Runs a call of its script, unless an earlier one failed (a trap, its fuel spent): its memory
+    /// may then be anything, so it is run no more, and answers with nothing.
+    fn script(&mut self, call: impl FnOnce(&mut Wasm) -> Result<Vec<Command>>) -> Result<Vec<Command>> {
+        if self.stopped {
+            return Ok(Vec::new());
+        }
+        let out = call(self);
+        self.stopped = out.is_err();
+        out
+    }
+
     /// Checks, compiles and makes a module in one: for when one instance is enough.
     pub fn new(bytes: &[u8], seed: u64, limits: Limits) -> Result<Wasm> {
         Compiled::new(bytes, limits)?.instantiate(seed)
@@ -692,37 +753,41 @@ impl Region for Wasm {
         let Some((call_tick, post_tick)) = self.tick.clone() else {
             return Ok(Vec::new());
         };
-        self.fuel(|_| FUEL_PER_TICK)?;
-        // `dt`, `time`, then `list<player-state>`: a pointer and a length, the list the area owns
-        // from the call on.
-        let (list, len) = self.write_players(players)?;
-        let ret = call_tick.call(&mut self.store, (dt, time, list, len))?;
-        let cmds = read_commands(Bytes(self.memory.data(&self.store)), ret)?;
-        post_tick.call(&mut self.store, ret)?;
-        Ok(cmds)
+        self.script(|area| {
+            area.fuel(|_| FUEL_PER_TICK)?;
+            // `dt`, `time`, then `list<player-state>`: a pointer and a length, the list the area owns
+            // from the call on.
+            let (list, len) = area.write_players(players)?;
+            let ret = call_tick.call(&mut area.store, (dt, time, list, len))?;
+            let cmds = read_commands(Bytes(area.memory.data(&area.store)), ret)?;
+            post_tick.call(&mut area.store, ret)?;
+            Ok(cmds)
+        })
     }
 
     fn interact(&mut self, time: f32, who: &PlayerState, players: &[PlayerState]) -> Result<Vec<Command>> {
         let Some((call_interact, post_interact)) = self.interact.clone() else {
             return Ok(Vec::new());
         };
-        self.fuel(|_| FUEL_PER_TICK)?;
-        // `time` (4), `who` (`PLAYER_BYTES`), the list of players (a pointer and a length): 96
-        // bytes, aligned to 4.
-        let (list, len) = self.write_players(players)?;
-        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 96))?;
-        {
-            let data = self.memory.data_mut(&mut self.store);
-            let room = data.get_mut(arg as usize..arg as usize + 96).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
-            room[0..4].copy_from_slice(&time.to_le_bytes());
-            write_player_state(&mut room[4..4 + PLAYER_BYTES], who);
-            room[88..92].copy_from_slice(&list.to_le_bytes());
-            room[92..96].copy_from_slice(&len.to_le_bytes());
-        }
-        let ret = call_interact.call(&mut self.store, arg)?;
-        let cmds = read_commands(Bytes(self.memory.data(&self.store)), ret)?;
-        post_interact.call(&mut self.store, ret)?;
-        Ok(cmds)
+        self.script(|area| {
+            area.fuel(|_| FUEL_PER_TICK)?;
+            // `time` (4), `who` (`PLAYER_BYTES`), the list of players (a pointer and a length): 96
+            // bytes, aligned to 4.
+            let (list, len) = area.write_players(players)?;
+            let arg = area.realloc.call(&mut area.store, (0, 0, 4, 96))?;
+            {
+                let data = area.memory.data_mut(&mut area.store);
+                let room = data.get_mut(arg as usize..arg as usize + 96).ok_or_else(|| format_err!("the area gave room outside its memory"))?;
+                room[0..4].copy_from_slice(&time.to_le_bytes());
+                write_player_state(&mut room[4..4 + PLAYER_BYTES], who);
+                room[88..92].copy_from_slice(&list.to_le_bytes());
+                room[92..96].copy_from_slice(&len.to_le_bytes());
+            }
+            let ret = call_interact.call(&mut area.store, arg)?;
+            let cmds = read_commands(Bytes(area.memory.data(&area.store)), ret)?;
+            post_interact.call(&mut area.store, ret)?;
+            Ok(cmds)
+        })
     }
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
@@ -820,32 +885,34 @@ impl Region for Wasm {
         if inputs.axes.len() > Affordances::MOST_AXES || !inputs.axes.iter().all(|a| a.is_finite() && a.abs() <= 1.0) {
             return Err(format_err!("a control is worked with {} axes, at most {}, each -1 to 1", inputs.axes.len(), Affordances::MOST_AXES));
         }
-        self.fuel(|_| FUEL_PER_TICK)?;
-        // `inputs` (its control, its axes as a list the element owns from the call on, its
-        // buttons: 16 bytes), `time` (4), then `player-state` (`PLAYER_BYTES`): 104 bytes,
-        // aligned to 4.
-        let axes = if inputs.axes.is_empty() { 4 } else { self.realloc.call(&mut self.store, (0, 0, 4, (inputs.axes.len() * 4) as u32))? };
-        let arg = self.realloc.call(&mut self.store, (0, 0, 4, 104))?;
-        {
-            let data = self.memory.data_mut(&mut self.store);
-            if !inputs.axes.is_empty() {
-                let room = data.get_mut(axes as usize..axes as usize + inputs.axes.len() * 4).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
-                for (a, b) in inputs.axes.iter().zip(room.as_chunks_mut::<4>().0) {
-                    *b = a.to_le_bytes();
+        self.script(|area| {
+            area.fuel(|_| FUEL_PER_TICK)?;
+            // `inputs` (its control, its axes as a list the element owns from the call on, its
+            // buttons: 16 bytes), `time` (4), then `player-state` (`PLAYER_BYTES`): 104 bytes,
+            // aligned to 4.
+            let axes = if inputs.axes.is_empty() { 4 } else { area.realloc.call(&mut area.store, (0, 0, 4, (inputs.axes.len() * 4) as u32))? };
+            let arg = area.realloc.call(&mut area.store, (0, 0, 4, 104))?;
+            {
+                let data = area.memory.data_mut(&mut area.store);
+                if !inputs.axes.is_empty() {
+                    let room = data.get_mut(axes as usize..axes as usize + inputs.axes.len() * 4).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
+                    for (a, b) in inputs.axes.iter().zip(room.as_chunks_mut::<4>().0) {
+                        *b = a.to_le_bytes();
+                    }
                 }
+                let room = data.get_mut(arg as usize..arg as usize + 104).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
+                room[0..4].copy_from_slice(&inputs.control.to_le_bytes());
+                room[4..8].copy_from_slice(&axes.to_le_bytes());
+                room[8..12].copy_from_slice(&(inputs.axes.len() as u32).to_le_bytes());
+                room[12..16].copy_from_slice(&inputs.buttons.to_le_bytes());
+                room[16..20].copy_from_slice(&time.to_le_bytes());
+                write_player_state(&mut room[20..20 + PLAYER_BYTES], worker);
             }
-            let room = data.get_mut(arg as usize..arg as usize + 104).ok_or_else(|| format_err!("the element gave room outside its memory"))?;
-            room[0..4].copy_from_slice(&inputs.control.to_le_bytes());
-            room[4..8].copy_from_slice(&axes.to_le_bytes());
-            room[8..12].copy_from_slice(&(inputs.axes.len() as u32).to_le_bytes());
-            room[12..16].copy_from_slice(&inputs.buttons.to_le_bytes());
-            room[16..20].copy_from_slice(&time.to_le_bytes());
-            write_player_state(&mut room[20..20 + PLAYER_BYTES], worker);
-        }
-        let ret = call.call(&mut self.store, arg)?;
-        let cmds = read_commands(Bytes(self.memory.data(&self.store)), ret)?;
-        post.call(&mut self.store, ret)?;
-        Ok(cmds)
+            let ret = call.call(&mut area.store, arg)?;
+            let cmds = read_commands(Bytes(area.memory.data(&area.store)), ret)?;
+            post.call(&mut area.store, ret)?;
+            Ok(cmds)
+        })
     }
 
     fn parts(&mut self) -> Result<Parts> {
