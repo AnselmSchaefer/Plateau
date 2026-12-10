@@ -26,7 +26,8 @@ pub enum WorldAction {
     RemoveElement(PlacedElement),
     /// An element chopped into a lower and an upper piece.
     CutElement { original: PlacedElement, lower: PlacedElement, upper: PlacedElement },
-    RelocateElement { id: u32, before: PlacementTransform, after: PlacementTransform },
+    /// An element moved: carried and set down (`dropped`), or shoved.
+    RelocateElement { id: u32, before: PlacementTransform, after: PlacementTransform, dropped: bool },
     /// An element fallen (phase G): as it was, and as it came to rest (with the terrain's carves
     /// into it its own, if it was promoted).
     Fell { before: PlacedElement, after: PlacedElement },

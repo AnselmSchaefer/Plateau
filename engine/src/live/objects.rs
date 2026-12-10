@@ -39,12 +39,13 @@ impl World {
         if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
-        if self.in_wilderness(original.pos) {
-            let who = self.owner_of(id).unwrap_or(actor.id);
-            let mine = self.wild_count(who);
-            if mine >= super::WILD_QUOTA {
-                return Outcome::Denied(format!("you have placed {mine} things in the wilderness, as many as one may: take one up first"));
-            }
+        if let Some(why) = self.in_use(id, actor.id) {
+            return Outcome::Denied(why);
+        }
+        if self.in_wilderness(original.pos)
+            && let Some(why) = self.wild_quota_refused(actor.id, self.owner_of(id))
+        {
+            return Outcome::Denied(why);
         }
         let name = self.element_name(id);
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
@@ -305,7 +306,7 @@ impl World {
         self.settle_relations(id);
         self.pending.mend.insert(id);
         self.pending.unsteady.insert(id);
-        self.history.push(WorldAction::RelocateElement { id, before, after });
+        self.history.push(WorldAction::RelocateElement { id, before, after, dropped: false });
         let went = ((after.pos[0] - before.pos[0]).powi(2) + (after.pos[2] - before.pos[2]).powi(2)).sqrt();
         let mut summary = self.said(format!("shoved {name} {went:.2} m"));
         summary.moved = moved;

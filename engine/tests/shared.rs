@@ -680,3 +680,145 @@ fn interact_nearest_always_includes_who_with_more_than_eight_players() {
         assert!(w[0].feet[0] <= w[1].feet[0], "nearest-first order preserved: {near:?}");
     }
 }
+
+/// Pushes `cart` by its handle as `who` for a second, the world's clock run by `clock`'s window.
+fn pushed(world: &mut World, cart: u32, who: (&str, &mut Body), clock: (&str, &mut Body)) {
+    for _ in 0..60 {
+        world.take_moved(who.0, who.1);
+        let w = world.apply(Actor { id: who.0, body: who.1 }, Action::Work { id: cart, control: 0, inputs: Inputs { control: 0, axes: vec![1.0, 0.0], buttons: 0 }, dt: 1.0 / 60.0 });
+        assert!(w.is_done(), "{w:?}");
+        world.apply(Actor { id: clock.0, body: &mut *clock.1 }, Action::Drive { ticks: 1 });
+    }
+}
+
+#[test]
+fn whose_window_runs_the_clock_rides_anothers_cart_too() {
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+    done(&mut world, BEA, &mut bea, Action::Join);
+    let cart = placed(&mut world, ANN, &mut ann, "elements/modules/cart.wasm", [32.0, 0.0, 42.0], 0.0);
+    let from = world.find(cart).unwrap().pos;
+    ann = Body::standing(&mut world.combined(), [from[0] as f64, from[1] as f64 + 2.5, from[2] as f64], PERSON).unwrap();
+    assert_eq!(world.standing_on(ann.feet, ann.size), Some(plateau_engine::live::Mover::Element(cart)));
+    done(&mut world, ANN, &mut ann, Action::Join);
+    let stood = ann.feet;
+    let handle = world.control_place(cart, 0).unwrap().at;
+    bea = Body::standing(&mut world.combined(), [handle[0] as f64, 5.0, handle[2] as f64 + 0.35], PERSON).unwrap();
+    pushed(&mut world, cart, (BEA, &mut bea), (ANN, &mut ann));
+    let to = world.find(cart).unwrap().pos;
+    let cart_went = ((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt() as f64;
+    let ann_went = ((ann.feet[0] - stood[0]).powi(2) + (ann.feet[2] - stood[2]).powi(2)).sqrt();
+    assert!(cart_went > 0.3, "the cart went {cart_went:.3} m");
+    assert!((cart_went - ann_went).abs() < 0.25, "the cart went {cart_went:.3} m, ann on it {ann_went:.3} m");
+    assert_eq!(world.body_of(ANN).unwrap().feet, ann.feet);
+}
+
+#[test]
+fn a_shove_is_redone_by_the_rule_it_was_made_by() {
+    let mut save = garden();
+    save.rules.areas[0].builder_policy.place_max = Some(plateau_engine::Size::Tiny);
+    save.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::Any;
+    let mut world = open(save);
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let log = placed(&mut world, ANN, &mut ann, "elements/modules/log.wasm", [32.0, 0.0, 42.6], 0.0);
+    let mut bea = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], PERSON).unwrap();
+    done(&mut world, BEA, &mut bea, Action::Become { module: "characters/modules/strong-person.wasm".into(), params: Vec::new(), seed: None });
+    done(&mut world, BEA, &mut bea, Action::Shove { id: log, way: [1.0, 0.0] });
+    let went = world.find(log).unwrap().pos;
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    done(&mut world, BEA, &mut bea, Action::Redo);
+    assert_eq!(world.find(log).unwrap().pos, went);
+    // No longer allowed to move what is ann's, bea may not redo it either.
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    world.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::OwnOnly;
+    denied(act(&mut world, BEA, &mut bea, Action::Redo));
+    // Nor while another carries it.
+    world.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::Any;
+    ann = Body::standing(&mut world.combined(), [32.0, 5.0, 41.0], PERSON).unwrap();
+    done(&mut world, ANN, &mut ann, Action::Grab { id: log });
+    assert!(denied(act(&mut world, BEA, &mut bea, Action::Redo)).contains("carried"));
+    assert!(denied(act(&mut world, ANN, &mut ann, Action::Cut { id: log, hit: went, dir: [1.0, 0.0, 0.0], tool: Tool::All, material: None })).contains("carried"));
+}
+
+#[test]
+fn a_cut_whose_piece_split_again_is_redone() {
+    let mut save = garden();
+    save.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::OwnOnly;
+    let mut world = open(save);
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+    let tree = placed(&mut world, BEA, &mut bea, TREE, [38.0, 0.0, 44.0], 0.0);
+    let cut = |world: &mut World, bea: &mut Body, id: u32, h: f32| {
+        let p = world.find(id).unwrap().pos;
+        done(world, BEA, bea, Action::Cut { id, hit: [p[0], p[1] + h, p[2]], dir: [1.0, 0.0, 0.0], tool: Tool::All, material: None }).added
+    };
+    let made = world.history.undo.len();
+    let low = cut(&mut world, &mut bea, tree, 1.2)[0];
+    cut(&mut world, &mut bea, low, 0.5);
+    let stood: Vec<u32> = world.placed.iter().map(|p| p.id).collect();
+    // As one change, as a cut is kept whose piece comes apart again as it settles.
+    let tail = world.history.undo.split_off(made);
+    let mut one = tail[0].clone();
+    one.continues = false;
+    one.action = plateau_engine::live::WorldAction::Many(tail.iter().map(|d| d.action.clone()).collect());
+    for d in &tail[1..] {
+        for r in &d.graph.removed {
+            match one.graph.added.iter().position(|x| x == r) {
+                Some(i) => drop(one.graph.added.remove(i)),
+                None => one.graph.removed.push(r.clone()),
+            }
+        }
+        one.graph.added.extend(d.graph.added.iter().cloned());
+    }
+    world.history.undo.push(one);
+    done(&mut world, BEA, &mut bea, Action::Undo);
+    done(&mut world, BEA, &mut bea, Action::Redo);
+    assert_eq!(world.placed.iter().map(|p| p.id).collect::<Vec<_>>(), stood);
+    laws_hold(&mut world);
+}
+
+#[test]
+fn what_settled_after_a_carve_keeps_its_place_through_undo_and_redo() {
+    use plateau_engine::live::WorldAction;
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
+    let log = placed(&mut world, ANN, &mut ann, "elements/modules/log.wasm", [32.0, 0.0, 50.0], 0.0);
+    assert!(carve(&mut world, ANN, &mut ann, [38.0, 0.0, 44.0], 0.6).is_done());
+    // The log fell as ann's carve settled, that carve (#0) then its own: carved by those from #1 on.
+    let before = world.find(log).unwrap().clone();
+    let mut after = before.clone();
+    after.promoted = Some(1);
+    let mut settled = world.history.undo.last().unwrap().clone();
+    settled.action = WorldAction::Fell { before, after };
+    settled.graph = Default::default();
+    settled.continues = true;
+    world.history.undo.push(settled);
+    assert!(carve(&mut world, BEA, &mut bea, [46.0, 0.0, 44.0], 0.6).is_done());
+
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert_eq!(world.edits.len(), 1);
+    done(&mut world, ANN, &mut ann, Action::Redo);
+    // Ann's carve is #1 now: the log is carved from #2 on, not by ann's again.
+    assert_eq!(world.edits.len(), 2);
+    assert_eq!(world.find(log).unwrap().promoted, Some(2));
+}
+
+#[test]
+fn a_redo_that_cannot_be_finished_changes_nothing() {
+    use plateau_engine::live::WorldAction;
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    assert!(carve(&mut world, ANN, &mut ann, [38.0, 0.0, 44.0], 0.6).is_done());
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    // A second part that cannot be done: its element is gone.
+    let edit = Edit::carve(Shape::Sphere { radius: 0.1 }, [0.0; 3], 0.0, None, PERSON);
+    let top = world.history.redo_of(ANN).last_mut().unwrap();
+    top.action = WorldAction::Many(vec![top.action.clone(), WorldAction::ElementSdfEdit { id: 999, edit, newly_promoted: None }]);
+    for _ in 0..2 {
+        assert!(!act(&mut world, ANN, &mut ann, Action::Redo).is_done());
+        assert_eq!(world.edits.len(), 0);
+        assert_eq!(world.edit_authors.len(), 0);
+        assert!(world.history.can_redo(ANN));
+    }
+}

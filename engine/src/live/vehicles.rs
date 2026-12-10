@@ -782,6 +782,9 @@ impl World {
             let left = if spent >= DRIVE_BUDGET {
                 n
             } else if let Some(p) = worker {
+                // The actor may stand on it: where the world has their body is where they are, and
+                // where it was carried to is given back to them.
+                self.players.insert(actor.id.to_string(), actor.body.clone());
                 let mut body = self.players.get(&p).cloned().expect("a player in the world");
                 let was = (body.feet, body.yaw);
                 let left = self.step_vehicle(id, n, Some(&mut Actor { id: &p, body: &mut body }), &mut spent, &mut summary);
@@ -789,6 +792,7 @@ impl World {
                     self.moved_bodies.insert(p.clone());
                 }
                 self.players.insert(p, body);
+                self.bring_in(actor.id, actor.body);
                 left
             } else {
                 self.step_vehicle(id, n, Some(actor), &mut spent, &mut summary)

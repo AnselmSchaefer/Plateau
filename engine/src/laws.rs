@@ -414,7 +414,8 @@ pub fn nothing_floats_far(area: &mut dyn Region, description: &Description) -> R
                     // answer: a heron on legs of the `Scene` layer) is not this law's.
                     let corner = |i: [usize; 3]| [i[0] as f32 * voxel, y0 + i[1] as f32 * voxel, i[2] as f32 * voxel];
                     let (plo, phi) = (corner(lo), corner(hi));
-                    let fine_low = y0.max(low - 2.0);
+                    // From a little below the lowest ground, or the piece itself in a shaft below that.
+                    let fine_low = y0.max((low - 2.0).min(plo[1] - voxel));
                     if !stands_finer(area, [plo[0] - voxel, fine_low, plo[2] - voxel], [phi[0] + voxel, phi[1] + voxel, phi[2] + voxel], (plo, phi))? {
                         continue;
                     }
