@@ -33,6 +33,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
+use crate::math::Exact;
 
 use crate::cut::{ClipPlane, cut_face_tint, lerp_vertex};
 use crate::edit::{Edit, Shape};
@@ -381,7 +382,7 @@ impl Reach {
 }
 
 fn gmin(reach: &[Reach], p: [f32; 3]) -> f32 {
-    reach.iter().fold(f32::INFINITY, |m, r| m.min(r.g(p)))
+    reach.iter().fold(f32::INFINITY, |m, r| m.least(r.g(p)))
 }
 
 /// The carved solid's SDF.
@@ -395,7 +396,7 @@ impl Field<'_> {
     /// The cut planes, then the edits, on `a` (the uncut solid at `p`).
     fn apply(&self, p: [f32; 3], mut a: Answer) -> Answer {
         for c in self.clips {
-            a.distance = a.distance.max(beyond(c, p));
+            a.distance = a.distance.most(beyond(c, p));
         }
         for e in self.edits {
             a = e.apply(p, a);
@@ -824,10 +825,10 @@ fn keep_outside(t: Tri, reach: &[Reach], h_at: &dyn Fn([f32; 3]) -> f32, depth: 
     let h = h_at(mid);
     let keep = KEEP * h;
     // Only the reaches whose bounds come within `keep` of the triangle's can cut it.
-    let (tlo, thi) = ([0, 1, 2].map(|a| t[0].pos[a].min(t[1].pos[a]).min(t[2].pos[a]) - keep), [0, 1, 2].map(|a| t[0].pos[a].max(t[1].pos[a]).max(t[2].pos[a]) + keep));
+    let (tlo, thi) = ([0, 1, 2].map(|a| t[0].pos[a].least(t[1].pos[a]).least(t[2].pos[a]) - keep), [0, 1, 2].map(|a| t[0].pos[a].most(t[1].pos[a]).most(t[2].pos[a]) + keep));
     let near: Vec<Reach> = reach.iter().filter(|r| (0..3).all(|a| r.hi[a] >= tlo[a] && r.lo[a] <= thi[a])).copied().collect();
     let reach = &near[..];
-    let rad = t.iter().map(|v| dist2(v.pos, mid)).fold(0.0f32, f32::max).sqrt();
+    let rad = t.iter().map(|v| dist2(v.pos, mid)).fold(0.0f32, f32::most).sqrt();
     let mut crossed = false;
     for r in reach {
         // Each reach is convex: a triangle whose corners are all within one is wholly within it.
@@ -848,7 +849,7 @@ fn keep_outside(t: Tri, reach: &[Reach], h_at: &dyn Fn([f32; 3]) -> f32, depth: 
         out.push(t);
         return;
     }
-    let longest = dist2(t[0].pos, t[1].pos).max(dist2(t[1].pos, t[2].pos)).max(dist2(t[2].pos, t[0].pos)).sqrt();
+    let longest = dist2(t[0].pos, t[1].pos).most(dist2(t[1].pos, t[2].pos)).most(dist2(t[2].pos, t[0].pos)).sqrt();
     if longest <= h || depth >= MAX_DEPTH {
         let s = t.map(|v| gmin(reach, v.pos) - keep);
         clip_keep(t, s, out);
@@ -908,16 +909,16 @@ impl Grid {
         for e in edits {
             let feature = match e.shape {
                 Shape::Sphere { radius } => radius,
-                Shape::Box { half, .. } => half[0].min(half[1]).min(half[2]),
-                Shape::Cylinder { radius, half_height, .. } => radius.min(half_height),
+                Shape::Box { half, .. } => half[0].least(half[1]).least(half[2]),
+                Shape::Cylinder { radius, half_height, .. } => radius.least(half_height),
             };
             // `stamp_size` is the maker's height, in the element's units as the edit is.
             let finest = e.stamp_size / CELLS_PER_STAMP;
-            h = h.min((feature / CELLS_PER_FEATURE).max(finest));
+            h = h.least((feature / CELLS_PER_FEATURE).most(finest));
         }
         let (lo, hi) = (sdf.lo(), sdf.hi());
-        let longest = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-3);
-        let h = h.clamp(longest / FINEST_ALONG, longest / COARSEST_ALONG).max(1e-4);
+        let longest = (hi[0] - lo[0]).most(hi[1] - lo[1]).most(hi[2] - lo[2]).most(1e-3);
+        let h = h.clamp(longest / FINEST_ALONG, longest / COARSEST_ALONG).most(1e-4);
         // The power of two at or below (a positive, normal float's exponent alone).
         let fine = f32::from_bits(h.to_bits() & 0x7f80_0000);
         let mut most = 0;
@@ -986,8 +987,8 @@ impl Wanted {
     fn level_of_box(&self, lo: [f32; 3], hi: [f32; 3]) -> u32 {
         match self.eye {
             Some(e) => {
-                let d = len3([0, 1, 2].map(|a| (lo[a] - e.at[a]).max(e.at[a] - hi[a]).max(0.0)));
-                self.level(d / e.size.max(1e-6))
+                let d = len3([0, 1, 2].map(|a| (lo[a] - e.at[a]).most(e.at[a] - hi[a]).most(0.0)));
+                self.level(d / e.size.most(1e-6))
             }
             None => self.level(0.0),
         }

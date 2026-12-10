@@ -1,0 +1,6 @@
+plateau-world 2
+area The walled garden
+seed 7
+tile 0 0 areas/modules/garden.wasm seed 7
+module areas/modules/garden.wasm sha256 140fddb57de9bc48b53f25202270cd113cdad7265e526eaac52278da4ae74cda
+policy 0 0 owners ann builders bea,cal builder 1,1,person,person,person,any visitor 1,1,none,none,none,none border 2 spawn 3

@@ -12,6 +12,7 @@
 
 use super::{Action, World};
 use crate::compose::PlacementTransform;
+use crate::math::Exact;
 
 /// How far below the lowest ground about it the water stands.
 pub const FREEBOARD: f32 = 0.15;
@@ -45,8 +46,8 @@ impl World {
         let mut bank: f32 = 1.0;
         for r in rim {
             let out = [r[0] - x, r[1] - z];
-            let len = run([0.0, 0.0], out).max(1e-3);
-            bank = bank.max(self.bank_to_ground(r, [out[0] / len, out[1] / len], level)?);
+            let len = run([0.0, 0.0], out).most(1e-3);
+            bank = bank.most(self.bank_to_ground(r, [out[0] / len, out[1] / len], level)?);
         }
         Some(place(module, [x, level, z], vec![half[0], half[1], depth, bank]))
     }
@@ -85,11 +86,11 @@ impl World {
         for (k, p) in local.iter().enumerate() {
             // A cell outside what it opens, near it (within `SHORE` of its rim, across): ground the
             // water must not stand above, nor its shore's sand.
-            if opened[k] < 0.0 || opened[k] > RIM_REACH * SHORE / scale.max(1e-6) {
+            if opened[k] < 0.0 || opened[k] > RIM_REACH * SHORE / scale.most(1e-6) {
                 continue;
             }
             let w = tf.local_to_world_point(*p);
-            lowest = lowest.min(self.ground_height(w[0], w[2])?);
+            lowest = lowest.least(self.ground_height(w[0], w[2])?);
             rim.push([w[0], w[2]]);
         }
         if !lowest.is_finite() {
@@ -111,7 +112,7 @@ impl World {
             }
             d += STEP;
         }
-        Some((d / BANK_SLOPE + 0.5).min(HIGHEST_BANK))
+        Some((d / BANK_SLOPE + 0.5).least(HIGHEST_BANK))
     }
 
     /// The lowest the ground is across a course at each of `at`, from `reach` on its one side to
@@ -123,7 +124,7 @@ impl World {
         for &c in at {
             for k in -n..=n {
                 let o = (k as f32 * ACROSS_STEP).clamp(-reach, reach);
-                lowest = lowest.min(self.ground_height(c[0] + side[0] * o, c[1] + side[1] * o)?);
+                lowest = lowest.least(self.ground_height(c[0] + side[0] * o, c[1] + side[1] * o)?);
             }
         }
         Some(lowest)
@@ -151,8 +152,8 @@ impl World {
         let (mut lo, mut hi) = (course[0], course[0]);
         for c in &course {
             for a in 0..2 {
-                lo[a] = lo[a].min(c[a]);
-                hi[a] = hi[a].max(c[a]);
+                lo[a] = lo[a].least(c[a]);
+                hi[a] = hi[a].most(c[a]);
             }
         }
         let middle = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
@@ -169,13 +170,13 @@ impl World {
         levels.push(lowest - FREEBOARD);
         for (i, w) in course.windows(2).enumerate() {
             let run = run(w[0], w[1]);
-            let steps = (run / STEP).ceil().max(1.0) as usize;
+            let steps = (run / STEP).ceil().most(1.0) as usize;
             let dir = direction(w[0], w[1]);
             let mut at: Vec<[f32; 2]> = (1..=steps).map(|k| along(w[0], dir, run * k as f32 / steps as f32)).collect();
             if i + 2 == course.len() {
                 at.extend((1..=(shore / ACROSS_STEP).ceil() as usize).map(|k| along(w[1], dir, k as f32 * ACROSS_STEP)));
             }
-            lowest = lowest.min(self.lowest_across(&at, dir, shore)?);
+            lowest = lowest.least(self.lowest_across(&at, dir, shore)?);
             levels.push(lowest - FREEBOARD);
         }
         // Smoothed toward an even fall, never above what the ground allows nor rising downstream
@@ -184,14 +185,14 @@ impl World {
         let caps = levels.clone();
         for _ in 0..64 {
             for i in 1..levels.len() - 1 {
-                levels[i] = caps[i].min((levels[i - 1] + levels[i + 1]) * 0.5);
+                levels[i] = caps[i].least((levels[i - 1] + levels[i + 1]) * 0.5);
             }
         }
         // Its banks as high as the ground beside it needs, on either side, at each point and between.
         let mut bank: f32 = 1.0;
         for i in 0..course.len() {
             let (a, b) = (course[i.saturating_sub(1)], course[(i + 1).min(course.len() - 1)]);
-            let len = run(a, b).max(1e-3);
+            let len = run(a, b).most(1e-3);
             let across = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
             let mut at = vec![(course[i], levels[i])];
             if i + 1 < course.len() {
@@ -202,7 +203,7 @@ impl World {
                 for side in [1.0, -1.0] {
                     let out = [across[0] * side, across[1] * side];
                     let from = [c[0] + out[0] * width * 0.5, c[1] + out[1] * width * 0.5];
-                    bank = bank.max(self.bank_to_ground(from, out, level)?);
+                    bank = bank.most(self.bank_to_ground(from, out, level)?);
                 }
             }
         }

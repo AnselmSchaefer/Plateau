@@ -17,6 +17,7 @@
 //!   & Strackee 1983, `sum(Omega) / 4pi > 0.5`), which has zero ray-edge cracks or sign flips.
 
 use std::collections::HashMap;
+use crate::math::Exact;
 
 use crate::{Answer, ElementBounds, Instance, Material, Scene};
 
@@ -390,7 +391,7 @@ impl MeshSdf {
             n.map(|c| c / l)
         } else {
             let g = cross3(sub3(tri.b, tri.a), sub3(tri.c, tri.a));
-            let gl = len3(g).max(1e-20);
+            let gl = len3(g).most(1e-20);
             g.map(|c| c / gl)
         };
         Some(SurfacePoint { distance, normal, material: tri.material, tint: tri.tint })

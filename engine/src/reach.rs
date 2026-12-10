@@ -25,6 +25,7 @@
 //! column it is), never less, so a place one size alone should reach is not wrongly passed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::math::Exact;
 
 use crate::body::{Body, FLOATS_BELOW, JUMP, RADIUS, STEP};
 use crate::{Material, Place, Region, Result, START, Size, WIDTH, chunk};
@@ -39,7 +40,7 @@ pub const WIDEST: f32 = 0.4;
 
 /// How wide a size's columns are, in metres.
 pub fn cell(size: Size) -> f32 {
-    (CELL * size.height()).min(WIDEST)
+    (CELL * size.height()).least(WIDEST)
 }
 /// How far about a place for the tiny they are searched, across the ground and up and down.
 pub const TINY_ACROSS: f32 = 2.0;
@@ -111,7 +112,7 @@ impl Layer {
             .iter()
             .filter(|(lo, hi)| (lo[0]..=hi[0]).contains(&x) && (lo[2]..=hi[2]).contains(&z))
             .map(|(lo, hi)| (lo[1], hi[1]))
-            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .reduce(|a, b| (a.0.least(b.0), a.1.most(b.1)))
     }
 
     fn floor(&self, s: Stand) -> Floor {
@@ -252,10 +253,10 @@ impl<'a> World<'a> {
                 tiles.iter().filter_map(move |&[gx, gz]| {
                     let tx0 = gx as f32 * WIDTH;
                     let tz0 = gz as f32 * WIDTH;
-                    let ix0 = bx0.max(tx0);
-                    let iz0 = bz0.max(tz0);
-                    let ix1 = bx1.min(tx0 + WIDTH);
-                    let iz1 = bz1.min(tz0 + WIDTH);
+                    let ix0 = bx0.most(tx0);
+                    let iz0 = bz0.most(tz0);
+                    let ix1 = bx1.least(tx0 + WIDTH);
+                    let iz1 = bz1.least(tz0 + WIDTH);
                     (ix0 < ix1 && iz0 < iz1).then_some(([ix0, y - TINY_UP, iz0], [ix1, y + TINY_UP, iz1]))
                 })
             })
@@ -333,7 +334,7 @@ impl<'a> World<'a> {
         let floors = self.layer(size).columns.get(&at)?;
         let j = floors.iter().position(|g| g.y <= f.y + JUMP * h)?;
         let g = floors[j];
-        let overhead = g.ceiling >= f.y.max(g.y) + 0.9 * h && (g.y <= f.y || f.ceiling >= g.y + 0.9 * h);
+        let overhead = g.ceiling >= f.y.most(g.y) + 0.9 * h && (g.y <= f.y || f.ceiling >= g.y + 0.9 * h);
         overhead.then_some((j, g))
     }
 
@@ -374,7 +375,7 @@ impl<'a> World<'a> {
         let at = self.column_of(from, size);
         let floors = self.layer(size).columns.get(&at)?;
         let y = self.floor(from).y;
-        let larger = from.size.height().max(size.height());
+        let larger = from.size.height().most(size.height());
         let j = floors.iter().position(|g| g.y <= y + SAME_FLOOR * larger)?;
         let g = floors[j];
         let growing = size.height() > from.size.height();
@@ -387,8 +388,8 @@ impl<'a> World<'a> {
     pub fn at_place(&mut self, place: &Place, size: Size) -> Result<Option<Stand>> {
         let [x, y, z] = place.at;
         let h = size.height();
-        let here = floors(self.area, h, &[([x, z], y - TINY_UP.max(h), y + TINY_UP.max(2.0 * h))])?.remove(0);
-        let near = AT_PLACE * h.min(place.size.height());
+        let here = floors(self.area, h, &[([x, z], y - TINY_UP.most(h), y + TINY_UP.most(2.0 * h))])?.remove(0);
+        let near = AT_PLACE * h.least(place.size.height());
         let Some(f) = here.iter().filter(|f| f.fits && (f.y - y).abs() <= near).min_by(|a, b| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
         else {
             return Ok(None);
@@ -660,7 +661,7 @@ fn floors(area: &mut dyn Region, h: f32, columns: &[([f32; 2], f32, f32)]) -> Re
             let m = &mut marches[k];
             let solid = (a.material.is_solid() || (a.material == Material::Water && floats)).then_some(a.distance);
             let air_step = |d: Option<f32>| match d {
-                Some(d) => d.max(least),
+                Some(d) => d.most(least),
                 None => a.distance.abs().clamp(least, h / 20.0),
             };
             match m.state {
@@ -678,7 +679,7 @@ fn floors(area: &mut dyn Region, h: f32, columns: &[([f32; 2], f32, f32)]) -> Re
                     }
                 }
                 State::Solid => match solid {
-                    Some(d) if d <= 0.0 => m.y -= (-d).max(least),
+                    Some(d) if d <= 0.0 => m.y -= (-d).most(least),
                     // A floor with nothing under it, thinner than a step: none (where a shape
                     // cut out ends exactly at the surface it is cut from, the distance is nought
                     // across its mouth; the law `surfaces_have_an_inside` refuses it).
@@ -754,7 +755,7 @@ fn clear(area: &mut dyn Region, size: f32, lines: &[([f32; 3], [f32; 3])], r: f3
         .map(|(a, b)| {
             let d = [0, 1, 2].map(|i| b[i] - a[i]);
             let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            (d.map(|c| c / l.max(1e-9)), l)
+            (d.map(|c| c / l.most(1e-9)), l)
         })
         .collect();
     let mut t = vec![0.0f32; lines.len()];
@@ -771,7 +772,7 @@ fn clear(area: &mut dyn Region, size: f32, lines: &[([f32; 3], [f32; 3])], r: f3
         for (j, &k) in active.iter().enumerate() {
             let a = answers[j];
             // Water is no wall to anyone: the tiny walk on it, the others through it; nor cloud.
-            let d = if !a.material.is_solid() { a.distance.abs().max(r * 2.0) } else { a.distance };
+            let d = if !a.material.is_solid() { a.distance.abs().most(r * 2.0) } else { a.distance };
             if d < r {
                 continue;
             }

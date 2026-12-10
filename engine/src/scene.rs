@@ -8,6 +8,7 @@
 //! SDF terrain.
 
 use std::collections::{BTreeMap, HashMap};
+use crate::math::Exact;
 
 use crate::compose::PlacementTransform;
 use crate::mesh_sdf::MeshSdf;
@@ -60,8 +61,8 @@ impl MeshBounds {
         let mut hi = [f32::NEG_INFINITY; 3];
         for v in &m.vertices {
             for a in 0..3 {
-                lo[a] = lo[a].min(v.pos[a]);
-                hi[a] = hi[a].max(v.pos[a]);
+                lo[a] = lo[a].least(v.pos[a]);
+                hi[a] = hi[a].most(v.pos[a]);
             }
         }
         if m.vertices.is_empty() {
@@ -223,8 +224,8 @@ fn build_bvh(tris: &mut [SceneTri], nodes: &mut Vec<BvhNode>, node_idx: usize, s
     for &(a, b, c, _) in &tris[start..end] {
         for p in [a, b, c] {
             for ax in 0..3 {
-                lo[ax] = lo[ax].min(p[ax]);
-                hi[ax] = hi[ax].max(p[ax]);
+                lo[ax] = lo[ax].least(p[ax]);
+                hi[ax] = hi[ax].most(p[ax]);
             }
         }
     }
@@ -297,15 +298,15 @@ impl LiveInstance {
                     let rot = quat_rotate(self.instance.rot, scaled);
                     for a in 0..3 {
                         let c = rot[a] + self.instance.pos[a];
-                        wlo[a] = wlo[a].min(c);
-                        whi[a] = whi[a].max(c);
+                        wlo[a] = wlo[a].least(c);
+                        whi[a] = whi[a].most(c);
                     }
                 }
             }
         }
         self.world_lo = wlo;
         self.world_hi = whi;
-        self.min_scale = self.instance.scale[0].abs().min(self.instance.scale[1].abs()).min(self.instance.scale[2].abs()).max(1e-4);
+        self.min_scale = self.instance.scale[0].abs().least(self.instance.scale[1].abs()).least(self.instance.scale[2].abs()).most(1e-4);
     }
 }
 
@@ -604,7 +605,7 @@ impl SceneWorld {
     /// Signed distance from `p` to the area's solid `s`, if nearer than `far` (or inside it).
     pub fn area_solid_distance(&self, s: &AreaSolid, p: [f32; 3], far: f32) -> Option<f32> {
         let sdf = self.area_sdfs.get(&(s.owner, s.instance.mesh))?;
-        let ms = s.instance.scale.iter().fold(f32::INFINITY, |m, c| m.min(c.abs())).max(1e-5);
+        let ms = s.instance.scale.iter().fold(f32::INFINITY, |m, c| m.least(c.abs())).most(1e-5);
         let local = instance_world_to_local(p, &s.instance);
         sdf.sample(local, far / ms).map(|a| a.distance * ms)
     }
@@ -617,8 +618,8 @@ impl SceneWorld {
     /// The area's dynamic solid instance directly under a body `size` tall standing at `feet`, if
     /// any (the pond's raft): what it rides.
     pub fn standing_on_area_object(&self, feet: [f64; 3], size: f32) -> Option<(u32, u32)> {
-        let lift = (0.18 * size).max(0.005);
-        let reach = (0.45 * size).max(0.025);
+        let lift = (0.18 * size).most(0.005);
+        let reach = (0.45 * size).most(0.025);
         let origin = [feet[0] as f32, feet[1] as f32 + lift, feet[2] as f32];
         let dir = [0.0, -1.0, 0.0];
         let mut best: Option<(f32, (u32, u32))> = None;
@@ -913,7 +914,7 @@ impl SceneWorld {
                 }
                 let Some(b) = owner_bounds.get(live.instance.mesh as usize) else { continue };
                 let local = world_to_local(p, &live.instance);
-                let max_local = d_best / live.min_scale.max(1e-5);
+                let max_local = d_best / live.min_scale.most(1e-5);
                 if let Some((d_local, mat)) = b.nearest_local(local, max_local) {
                     let d_world = d_local * live.min_scale;
                     if d_world < d_best {
@@ -931,7 +932,7 @@ impl SceneWorld {
                 continue;
             };
             let local = world_to_local(p, &live.instance);
-            let max_local = d_best / live.min_scale.max(1e-5);
+            let max_local = d_best / live.min_scale.most(1e-5);
             if let Some((d_local, mat)) = b.nearest_local(local, max_local) {
                 let d_world = d_local * live.min_scale;
                 if d_world < d_best {
@@ -957,7 +958,7 @@ impl SceneWorld {
             }
             let Some(b) = self.bounds.get(&live.owner).and_then(|v| v.get(live.instance.mesh as usize)) else { continue };
             let local = world_to_local(p, &live.instance);
-            if let Some((d_local, _)) = b.nearest_local(local, d_best / live.min_scale.max(1e-5)) {
+            if let Some((d_local, _)) = b.nearest_local(local, d_best / live.min_scale.most(1e-5)) {
                 let d_world = d_local * live.min_scale;
                 if d_world < d_best {
                     d_best = d_world;
@@ -1093,8 +1094,8 @@ impl SceneWorld {
     /// Returns the `placement_id` of the solid placed element directly supporting a player's `feet`
     /// (if any), for platform riding and piloting floating boats/logs.
     pub fn standing_on_placed(&self, feet: [f64; 3], size: f32) -> Option<u32> {
-        let lift = (0.18 * size).max(0.005);
-        let reach = (0.45 * size).max(0.025);
+        let lift = (0.18 * size).most(0.005);
+        let reach = (0.45 * size).most(0.025);
         let origin = [feet[0] as f32, feet[1] as f32 + lift, feet[2] as f32];
         let (owner, t, _, _) = self.raycast_placed_surface_material(origin, [0.0, -1.0, 0.0], reach)?;
         let is_solid = self.solid_static.contains_key(&owner)
@@ -1124,7 +1125,7 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
             } else if !ans.material.is_solid() {
                 // Solid procedural geometry (boat hulls, floating logs, submerged piers, sunken
                 // stone) displaces liquid water so wading players stand cleanly on submerged decks.
-                let reach = (size * 0.08).max(0.03);
+                let reach = (size * 0.08).most(0.03);
                 if let Some(hit) = self.world.distance_to_solids(p, reach) {
                     *ans = hit;
                 }
@@ -1175,9 +1176,9 @@ fn world_to_local(p: [f32; 3], inst: &Instance) -> [f32; 3] {
     let inv_q = [-inst.rot[0], -inst.rot[1], -inst.rot[2], inst.rot[3]];
     let r = quat_rotate(inv_q, d);
     [
-        r[0] / inst.scale[0].abs().max(1e-5).copysign(inst.scale[0]),
-        r[1] / inst.scale[1].abs().max(1e-5).copysign(inst.scale[1]),
-        r[2] / inst.scale[2].abs().max(1e-5).copysign(inst.scale[2]),
+        r[0] / inst.scale[0].abs().most(1e-5).copysign(inst.scale[0]),
+        r[1] / inst.scale[1].abs().most(1e-5).copysign(inst.scale[1]),
+        r[2] / inst.scale[2].abs().most(1e-5).copysign(inst.scale[2]),
     ]
 }
 
@@ -1185,9 +1186,9 @@ fn world_dir_to_local(d: [f32; 3], inst: &Instance) -> [f32; 3] {
     let inv_q = [-inst.rot[0], -inst.rot[1], -inst.rot[2], inst.rot[3]];
     let r = quat_rotate(inv_q, d);
     [
-        r[0] / inst.scale[0].abs().max(1e-5).copysign(inst.scale[0]),
-        r[1] / inst.scale[1].abs().max(1e-5).copysign(inst.scale[1]),
-        r[2] / inst.scale[2].abs().max(1e-5).copysign(inst.scale[2]),
+        r[0] / inst.scale[0].abs().most(1e-5).copysign(inst.scale[0]),
+        r[1] / inst.scale[1].abs().most(1e-5).copysign(inst.scale[1]),
+        r[2] / inst.scale[2].abs().most(1e-5).copysign(inst.scale[2]),
     ]
 }
 
@@ -1221,7 +1222,7 @@ fn ray_triangle(ro: [f32; 3], rd: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3
 fn aabb_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
     let mut s = 0.0;
     for a in 0..3 {
-        let d = (lo[a] - p[a]).max(0.0).max(p[a] - hi[a]);
+        let d = (lo[a] - p[a]).most(0.0).most(p[a] - hi[a]);
         s += d * d;
     }
     s.sqrt()
@@ -1241,8 +1242,8 @@ fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) 
             if t0 > t1 {
                 std::mem::swap(&mut t0, &mut t1);
             }
-            tmin = tmin.max(t0);
-            tmax = tmax.min(t1);
+            tmin = tmin.most(t0);
+            tmax = tmax.least(t1);
             if tmin > tmax {
                 return None;
             }
@@ -1258,8 +1259,8 @@ fn aggregate_aabb(list: &[LiveInstance]) -> ([f32; 3], [f32; 3]) {
     let mut hi = [f32::NEG_INFINITY; 3];
     for l in list {
         for a in 0..3 {
-            lo[a] = lo[a].min(l.world_lo[a]);
-            hi[a] = hi[a].max(l.world_hi[a]);
+            lo[a] = lo[a].least(l.world_lo[a]);
+            hi[a] = hi[a].most(l.world_hi[a]);
         }
     }
     (lo, hi)

@@ -7,6 +7,7 @@
 use crate::character::{BodySpec, Joint};
 use crate::math;
 use crate::pose::{self, Build, Motion, Pose};
+use crate::math::Exact;
 
 /// One triangle posed: its corners, their normals, and their tints.
 #[derive(Clone, Copy, Debug)]
@@ -150,11 +151,11 @@ fn draw(tris: &[Tri], floor_y: f32, yaw: f32, down: f32, lo: [f32; 3], hi: [f32;
         let c = [if k & 1 == 0 { lo[0] } else { hi[0] }, if k & 2 == 0 { lo[1] } else { hi[1] }, if k & 4 == 0 { lo[2] } else { hi[2] }];
         let v = view(c);
         for a in 0..2 {
-            vlo[a] = vlo[a].min(v[a]);
-            vhi[a] = vhi[a].max(v[a]);
+            vlo[a] = vlo[a].least(v[a]);
+            vhi[a] = vhi[a].most(v[a]);
         }
     }
-    let scale = (0.9 * w as f32 / (vhi[0] - vlo[0]).max(1e-6)).min(0.9 * h as f32 / (vhi[1] - vlo[1]).max(1e-6));
+    let scale = (0.9 * w as f32 / (vhi[0] - vlo[0]).most(1e-6)).least(0.9 * h as f32 / (vhi[1] - vlo[1]).most(1e-6));
     let mid = [0.5 * (vlo[0] + vhi[0]), 0.5 * (vlo[1] + vhi[1])];
     let to_px = |v: [f32; 3]| [0.5 * w as f32 + (v[0] - mid[0]) * scale, 0.5 * h as f32 - (v[1] - mid[1]) * scale, v[2]];
     let mut depth = vec![f32::NEG_INFINITY; w * h];
@@ -164,7 +165,7 @@ fn draw(tris: &[Tri], floor_y: f32, yaw: f32, down: f32, lo: [f32; 3], hi: [f32;
         }
     }
     // The ground (y = 0) under the figure, drawn as the figure is.
-    let (gx, gz) = (0.6 * (hi[0] - lo[0]).max(hi[1] - lo[1]), 0.6 * (hi[2] - lo[2]).max(hi[1] - lo[1]));
+    let (gx, gz) = (0.6 * (hi[0] - lo[0]).most(hi[1] - lo[1]), 0.6 * (hi[2] - lo[2]).most(hi[1] - lo[1]));
     let (mx, mz) = (0.5 * (lo[0] + hi[0]), 0.5 * (lo[2] + hi[2]));
     let corner = |a: f32, b: f32| [mx + a * gx, floor_y, mz + b * gz];
     let floor = [[corner(-1.0, -1.0), corner(1.0, 1.0), corner(1.0, -1.0)], [corner(-1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)]];
@@ -185,10 +186,10 @@ fn draw(tris: &[Tri], floor_y: f32, yaw: f32, down: f32, lo: [f32; 3], hi: [f32;
         if area.abs() < 1e-9 {
             continue;
         }
-        let x0 = v.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
-        let x1 = (v.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max).ceil() as usize).min(w.saturating_sub(1));
-        let y0 = v.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min).floor().max(0.0) as usize;
-        let y1 = (v.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max).ceil() as usize).min(h.saturating_sub(1));
+        let x0 = v.iter().map(|p| p[0]).fold(f32::INFINITY, f32::least).floor().most(0.0) as usize;
+        let x1 = (v.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::most).ceil() as usize).min(w.saturating_sub(1));
+        let y0 = v.iter().map(|p| p[1]).fold(f32::INFINITY, f32::least).floor().most(0.0) as usize;
+        let y1 = (v.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::most).ceil() as usize).min(h.saturating_sub(1));
         for y in y0..=y1 {
             for x in x0..=x1 {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -213,8 +214,8 @@ fn draw(tris: &[Tri], floor_y: f32, yaw: f32, down: f32, lo: [f32; 3], hi: [f32;
                         c[a] += w * to_linear(t.tint[i][a]);
                     }
                 }
-                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-                let lit = ((n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]) / l).max(0.0);
+                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().most(1e-6);
+                let lit = ((n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]) / l).most(0.0);
                 let sky = 0.5 + 0.5 * n[1] / l;
                 let shade = 0.25 + 0.2 * sky + 0.75 * lit;
                 pixels[(at.1 + y) * stride + at.0 + x] = c.map(|c| to_srgb(c * shade));
@@ -234,14 +235,14 @@ pub fn sheet(body: &BodySpec, cell: usize) -> (Vec<[u8; 3]>, usize, usize) {
     for t in posed_all.iter().flatten() {
         for p in t.p {
             for a in 0..3 {
-                lo[a] = lo[a].min(p[a]);
-                hi[a] = hi[a].max(p[a]);
+                lo[a] = lo[a].least(p[a]);
+                hi[a] = hi[a].most(p[a]);
             }
         }
     }
     // Seated, the body's feet are on the seat: the floor is a seat's height below them.
     let seat = 0.26 * body.height;
-    lo[1] = lo[1].min(-seat);
+    lo[1] = lo[1].least(-seat);
     let (w, h) = (cell * frames.len(), cell * VIEWS.len());
     let mut pixels = vec![SKY; w * h];
     for (row, &(_, yaw, down)) in VIEWS.iter().enumerate() {

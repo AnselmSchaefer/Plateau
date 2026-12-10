@@ -5,6 +5,7 @@
 //! to the same world gives the same world, which is what lets the action log replay.
 
 use std::sync::Arc;
+use crate::math::Exact;
 
 use serde::{Deserialize, Serialize};
 use tracing::info_span;
@@ -909,7 +910,7 @@ impl World {
     /// bounds and a cell about them): the field is made without them, so it is not used there.
     fn sdf_elements_near(&self, edit: &Edit) -> bool {
         let (lo, hi) = edit.influence_bounds();
-        let pad = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max) * 0.1;
+        let pad = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::most) * 0.1;
         let log = self.composed();
         log.sdf_elements.iter().any(|e| (0..3).all(|a| e.world_hi[a] + e.world_blend >= lo[a] - pad && e.world_lo[a] - e.world_blend <= hi[a] + pad))
     }
@@ -1038,7 +1039,7 @@ impl World {
             self.refresh_all_buoyancy();
         }
         if edit.op == Op::Add {
-            let max_lift = (hi[1] as f64 - actor.body.feet[1]).max(0.0) + size as f64 * 2.0;
+            let max_lift = (hi[1] as f64 - actor.body.feet[1]).most(0.0) + size as f64 * 2.0;
             self.lift(actor.body, max_lift);
         }
         let said = if promo_names.is_empty() { String::new() } else { format!("{} converted to carvable solid", promo_names.join(", ")) };
@@ -1398,7 +1399,7 @@ impl World {
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });
                 if edit.op == Op::Add {
                     let (_, hi) = edit.influence_bounds();
-                    let max_lift = (hi[1] as f64 - body.feet[1]).max(0.0) + body.size as f64 * 2.0;
+                    let max_lift = (hi[1] as f64 - body.feet[1]).most(0.0) + body.size as f64 * 2.0;
                     self.lift(body, max_lift);
                 }
                 format!("redo sculpt ({} edits)", self.edits.len())

@@ -23,6 +23,7 @@ use crate::graph::{Data, Kind, Node, Relation};
 use crate::laws::length;
 use crate::physics::{BuoyancyState, compute_buoyancy, step_floating_move};
 use crate::{ControlOffer, Inputs, PlayerState, SeatOffer, math};
+use crate::math::Exact;
 
 /// A seat as it is in the world: its offer held to the element's size, its top, which way the one
 /// sitting faces (a body's yaw), and the element's name.
@@ -488,7 +489,7 @@ impl World {
     fn step_behind(&mut self, actor: &mut Actor<'_>, id: u32, handle: [f32; 3]) {
         let Some(tf) = self.find(id).map(|p| p.transform()) else { return };
         let way = tf.local_to_world_dir([0.0, 0.0, -1.0]);
-        let flat = (way[0] * way[0] + way[2] * way[2]).sqrt().max(1e-6);
+        let flat = (way[0] * way[0] + way[2] * way[2]).sqrt().most(1e-6);
         let (wx, wz) = (way[0] / flat, way[2] / flat);
         let h = actor.body.size;
         let from = [(handle[0] - wx * 0.38 * h) as f64, (handle[1] + 0.5 * h) as f64, (handle[2] - wz * 0.38 * h) as f64];
@@ -557,7 +558,7 @@ impl World {
         if speed.abs() > 1e-6 {
             let now = self.find(id).map_or(tf, |p| p.transform());
             let way = now.local_to_world_dir([0.0, 0.0, -speed.signum()]);
-            let flat = (way[0] * way[0] + way[2] * way[2]).sqrt().max(1e-6);
+            let flat = (way[0] * way[0] + way[2] * way[2]).sqrt().most(1e-6);
             let rider = rides.then_some((actor.id, &mut *actor.body));
             out.extend(self.slide(id, [way[0] / flat, way[2] / flat], speed.abs() * dt, rider).0);
         }

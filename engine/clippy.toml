@@ -1,0 +1,8 @@
+# What the engine may not call, as it is not the same on every machine (WORLD_PLAN.md, R4): denied in
+# `src/lib.rs`, let be in the tests. (The platform's maths library is refused by a test, `phase_d`.)
+disallowed-methods = [
+    { path = "f32::max", reason = "which of 0.0 and -0.0 it gives differs between machines: `most` (math::Exact)" },
+    { path = "f32::min", reason = "which of 0.0 and -0.0 it gives differs between machines: `least` (math::Exact)" },
+    { path = "f64::max", reason = "which of 0.0 and -0.0 it gives differs between machines: `most` (math::Exact)" },
+    { path = "f64::min", reason = "which of 0.0 and -0.0 it gives differs between machines: `least` (math::Exact)" },
+]

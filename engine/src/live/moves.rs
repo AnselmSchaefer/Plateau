@@ -23,6 +23,7 @@
 //! Only IEEE arithmetic and `math`: the same move on every machine.
 
 use std::collections::{BTreeMap, BTreeSet};
+use crate::math::Exact;
 
 use serde::{Deserialize, Serialize};
 
@@ -301,7 +302,7 @@ pub(crate) fn surface_points(tris: &[[[f32; 3]; 3]], n: usize) -> Vec<[f32; 3]> 
         }
     }
     // Spacing so that about `n` points cover the surface; each face split at most so far.
-    let h = (2.0 * total / n.max(1) as f32).sqrt().max(1e-6);
+    let h = (2.0 * total / n.max(1) as f32).sqrt().most(1e-6);
     for t in tris {
         let mut stack = vec![(*t, 0u32)];
         while let Some((t, depth)) = stack.pop() {
@@ -352,9 +353,9 @@ impl World {
     pub fn span_of(&self, what: Mover) -> f32 {
         match what {
             Mover::Element(id) => self.physics_of(id).map_or(1.0, |p| p.world_span),
-            Mover::Object { owner, id } => self.scene.dynamic.get(&(owner, id)).map_or(1.0, |l| (0..3).map(|a| l.world_hi[a] - l.world_lo[a]).fold(0.0, f32::max)),
+            Mover::Object { owner, id } => self.scene.dynamic.get(&(owner, id)).map_or(1.0, |l| (0..3).map(|a| l.world_hi[a] - l.world_lo[a]).fold(0.0, f32::most)),
         }
-        .max(1e-4)
+        .most(1e-4)
     }
 
     /// `what`'s solid as points (and, for a carved element, balls) in its own frame.
@@ -402,7 +403,7 @@ impl World {
         let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
         let mut out = Vec::new();
         crate::compose::Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
-        Some((out.iter().map(|a| if gives_way(a.material) { a.distance.abs().min(wet) } else { a.distance }).collect(), out.iter().map(|a| gives_way(a.material)).collect()))
+        Some((out.iter().map(|a| if gives_way(a.material) { a.distance.abs().least(wet) } else { a.distance }).collect(), out.iter().map(|a| gives_way(a.material)).collect()))
     }
 
     /// The terrain's surface straight below each of `pts` (the areas and their sculpting, through
@@ -479,8 +480,8 @@ impl World {
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for p in pts {
             for a in 0..3 {
-                lo[a] = lo[a].min(p[a]);
-                hi[a] = hi[a].max(p[a]);
+                lo[a] = lo[a].least(p[a]);
+                hi[a] = hi[a].most(p[a]);
             }
         }
         let (qlo, qhi) = (lo.map(|v| v - far), hi.map(|v| v + far));
@@ -491,7 +492,7 @@ impl World {
                 continue;
             }
             let near = |p: &[f32; 3]| {
-                let d = [0, 1, 2].map(|a| (entry.world_lo[a] - p[a]).max(p[a] - entry.world_hi[a]).max(0.0));
+                let d = [0, 1, 2].map(|a| (entry.world_lo[a] - p[a]).most(p[a] - entry.world_hi[a]).most(0.0));
                 (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - entry.world_blend
             };
             if pts.iter().zip(&best).all(|(p, &d)| near(p) >= d) {
@@ -517,9 +518,9 @@ impl World {
             }
             let Ok(Some(msdf)) = self.catalog.mesh_sdf_of(&pl) else { continue };
             let tf = pl.transform();
-            let inv = 1.0 / tf.scale.max(1e-4);
+            let inv = 1.0 / tf.scale.most(1e-4);
             for i in 0..n {
-                let limit = if best[i] > 0.0 { best[i].min(far) * inv } else { f32::INFINITY };
+                let limit = if best[i] > 0.0 { best[i].least(far) * inv } else { f32::INFINITY };
                 if let Some(a) = msdf.sample(tf.world_to_local_point(pts[i]), limit) {
                     let d = a.distance * tf.scale;
                     if d < best[i] {
@@ -533,7 +534,7 @@ impl World {
         for s in self.scene.area_solids_overlapping(qlo, qhi, &ex.objects) {
             let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
             for i in 0..n {
-                let limit = if best[i] > 0.0 { best[i].min(far) } else { far.max(1.0) * 4.0 };
+                let limit = if best[i] > 0.0 { best[i].least(far) } else { far.most(1.0) * 4.0 };
                 if let Some(d) = self.scene.area_solid_distance(&s, pts[i], limit)
                     && d < best[i]
                 {
@@ -569,7 +570,7 @@ impl World {
             return (1.0, None);
         }
         let size = span.clamp(SMALLEST, LARGEST);
-        let stop = (STOP * span).max(1e-4);
+        let stop = (STOP * span).most(1e-4);
         let end: Vec<[f32; 3]> = local.iter().map(|&p| to.to_world(p)).collect();
         let mut t = 0.0f32;
         // How far each point may be in something: as far as it was as it set off, or a quarter of a
@@ -580,14 +581,14 @@ impl World {
             let at = from.toward(to, t);
             let cur: Vec<[f32; 3]> = local.iter().map(|&p| at.to_world(p)).collect();
             let disp: Vec<f32> = cur.iter().zip(&end).map(|(c, e)| dist(*c, *e)).collect();
-            let most = disp.iter().fold(0.0f32, |m, &d| m.max(d));
+            let most = disp.iter().fold(0.0f32, |m, &d| m.most(d));
             if most <= 1e-6 || t >= 1.0 {
                 return (1.0, None);
             }
             let far = most + 4.0 * stop;
             let (d, what) = self.solid_distances_wet(&cur, size, far, 2.0 * stop, ex, bodies);
             let clear: Vec<f32> = d.iter().zip(radii).map(|(d, r)| d - r).collect();
-            let began = began.get_or_insert_with(|| clear.iter().map(|&c| c.min(-0.25 * stop)).collect());
+            let began = began.get_or_insert_with(|| clear.iter().map(|&c| c.least(-0.25 * stop)).collect());
             // Of the points within a stop of something, those that would go further into it.
             let near: Vec<usize> = (0..cur.len()).filter(|&i| clear[i] <= stop && disp[i] > 1e-7).collect();
             if !near.is_empty() {
@@ -609,7 +610,7 @@ impl World {
             let mut s = 1.0f32;
             for i in 0..cur.len() {
                 if disp[i] > 1e-7 {
-                    s = s.min((0.9 * clear[i]).max(0.5 * stop) / disp[i]);
+                    s = s.least((0.9 * clear[i]).most(0.5 * stop) / disp[i]);
                 }
             }
             if s >= 1.0 {
@@ -697,7 +698,7 @@ impl World {
             let q = quat_mul(quat_conj(from.rot), to.rot);
             2.0 * math::atan2((q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt(), q[3].abs())
         };
-        let k = (span / travel.max(1e-9)).min(MOST_TURN / turn.max(1e-9)).min(1.0);
+        let k = (span / travel.most(1e-9)).least(MOST_TURN / turn.most(1e-9)).least(1.0);
         if k < 1.0 {
             to = from.toward(to, k);
         }
@@ -924,7 +925,7 @@ impl World {
             // Across the ground: as far as it must go for its tie to be no longer than its length.
             let a = from_at.map_or(was.pos, |p| was.to_world(p));
             let dy = hand[1] - a[1];
-            let level = (len * len - dy * dy).max(0.0).sqrt();
+            let level = (len * len - dy * dy).most(0.0).sqrt();
             let (dx, dz) = (hand[0] - a[0], hand[2] - a[2]);
             let across = (dx * dx + dz * dz).sqrt();
             let far = across - level;
@@ -977,7 +978,7 @@ impl World {
             self.bring_in(actor.id, actor.body);
         }
         let tick = 1.0 / TICK_HZ;
-        self.clock_owed = (self.clock_owed + dt.max(0.0)).min(TICKS_PER_FRAME as f32 * tick);
+        self.clock_owed = (self.clock_owed + dt.most(0.0)).least(TICKS_PER_FRAME as f32 * tick);
         let mut ticks = 0;
         while ticks < TICKS_PER_FRAME && self.clock_owed + 1e-6 >= tick {
             self.clock_owed -= tick;
@@ -1144,7 +1145,7 @@ impl World {
         for (key, inst) in asked {
             let Some(live) = self.scene.dynamic.get(&key) else { continue };
             let rest = live.instance;
-            let span = (0..3).map(|a| live.world_hi[a] - live.world_lo[a]).fold(0.0f32, f32::max).max(1e-4);
+            let span = (0..3).map(|a| live.world_hi[a] - live.world_lo[a]).fold(0.0f32, f32::most).most(1e-4);
             if within_band(&rest, &inst, span) {
                 self.scene.show_at(key, Some(inst));
                 continue;

@@ -33,6 +33,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use crate::math::Exact;
 
 use crate::chunk::{CELLS, Key, VOXELS_A_HEIGHT, level_size};
 use crate::{Region, Result, WIDTH};
@@ -253,10 +254,10 @@ impl Rings {
         let mut lo = [(2 * m[0]) as f64 * side, (2 * m[1] - 2) as f64 * side, (2 * m[2]) as f64 * side];
         let mut hi = [(2 * m[0] + 6) as f64 * side, (2 * m[1] + 2) as f64 * side, (2 * m[2] + 6) as f64 * side];
         let [min_x, max_x, min_z, max_z] = self.tiles.bounds;
-        lo[0] = lo[0].max(min_x);
-        hi[0] = hi[0].min(max_x);
-        lo[2] = lo[2].max(min_z);
-        hi[2] = hi[2].min(max_z);
+        lo[0] = lo[0].most(min_x);
+        hi[0] = hi[0].least(max_x);
+        lo[2] = lo[2].most(min_z);
+        hi[2] = hi[2].least(max_z);
         Some((lo, hi))
     }
 }

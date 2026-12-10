@@ -41,6 +41,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use crate::math::Exact;
 
 use crate::{Result, WIDTH};
 use wasmtime::format_err;
@@ -246,7 +247,7 @@ pub struct Bridge {
 impl Bridge {
     /// How far its deck reaches at the most, either way.
     pub fn span(&self) -> f32 {
-        self.reach[0].max(self.reach[1])
+        self.reach[0].most(self.reach[1])
     }
 
     /// How far it reaches on the side of `at` (world `[x, z]`, the road's middle there), and how far
@@ -310,7 +311,7 @@ pub fn deck_reach(places: &[[f32; 3]], course: &[[f32; 3]], width: f32, bank: f3
         let (d, at) = way_nearest(course, p[0], p[1]);
         let rise = (level.unwrap_or(p[2]) - at[2]).clamp(0.0, bank);
         if d < hw + BANK_SLOPE * rise + half + DECK_CLEAR {
-            reach = reach.max(flat_dist([p[0], p[1]], c));
+            reach = reach.most(flat_dist([p[0], p[1]], c));
         }
     }
     reach + DECK_PAST
@@ -373,7 +374,7 @@ pub fn under_bridges(bridges: &[Bridge], way: usize, at: [f32; 2]) -> f32 {
         }
         let (reach, d) = b.reach_at(at);
         let t = ((d - (reach - ABUTMENT)) / ABUTMENT).clamp(0.0, 1.0);
-        g = g.min(t * t * (3.0 - 2.0 * t));
+        g = g.least(t * t * (3.0 - 2.0 * t));
     }
     g
 }
@@ -853,7 +854,7 @@ impl Landscape {
         };
         for c in &self.courses {
             for w in c.points.windows(2) {
-                let steps = ((w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs()) / (per * 0.5)).ceil().max(1.0) as usize;
+                let steps = ((w[1][0] - w[0][0]).abs().most((w[1][1] - w[0][1]).abs()) / (per * 0.5)).ceil().most(1.0) as usize;
                 for s in 0..=steps {
                     let t = s as f32 / steps as f32;
                     dot(w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t, [30, 80, 200]);
@@ -866,7 +867,7 @@ impl Landscape {
                 WayKind::Path => [200, 150, 90],
             };
             for s in w.points.windows(2) {
-                let steps = ((s[1][0] - s[0][0]).abs().max((s[1][1] - s[0][1]).abs()) / (per * 0.5)).ceil().max(1.0) as usize;
+                let steps = ((s[1][0] - s[0][0]).abs().most((s[1][1] - s[0][1]).abs()) / (per * 0.5)).ceil().most(1.0) as usize;
                 for k in 0..=steps {
                     let t = k as f32 / steps as f32;
                     dot(s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t, colour);
@@ -965,13 +966,13 @@ impl Landscape {
                 let (low, top) = self.ground_about(xz, i, half);
                 // In a lake's region, the lake's level: the river is in it, or through its dam.
                 let l = match self.lake_of[k] {
-                    0 => (low - RIVER_FREEBOARD).max(self.sea - 0.5),
+                    0 => (low - RIVER_FREEBOARD).most(self.sea - 0.5),
                     o => self.lakes[o as usize - 1].level,
                 };
                 let e = level.entry(k).or_insert(l);
-                *e = e.min(l);
+                *e = e.least(l);
                 let h = high.entry(k).or_insert(top);
-                *h = h.max(top);
+                *h = h.most(top);
             }
         }
         // Falling downstream: each no higher than any river flowing into it (highest first, so all
@@ -1006,7 +1007,7 @@ impl Landscape {
             }
             for (&k, l) in level.iter_mut() {
                 if let o @ 1.. = self.lake_of[k] {
-                    *l = l.min(self.lakes[o as usize - 1].level);
+                    *l = l.least(self.lakes[o as usize - 1].level);
                 }
             }
         }
@@ -1050,7 +1051,7 @@ impl Landscape {
             .collect();
         let pos = |k: usize| [self.first + (k % n) as f32 * SPACING, self.first + (k / n) as f32 * SPACING];
         let nearest = |x: f32, z: f32| {
-            let f = |v: f32| (((v - self.first) / SPACING).round().max(1.0) as usize).min(n - 2);
+            let f = |v: f32| (((v - self.first) / SPACING).round().most(1.0) as usize).min(n - 2);
             f(z) * n + f(x)
         };
         let hub = nearest(crate::START[0] as f32, crate::START[1] as f32);
@@ -1230,7 +1231,7 @@ impl Landscape {
         for w in xz.windows(2) {
             let (dx, dz) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
             let len = (dx * dx + dz * dz).sqrt();
-            let steps = (len / WAY_STEP).ceil().max(1.0) as usize;
+            let steps = (len / WAY_STEP).ceil().most(1.0) as usize;
             for s in 1..=steps {
                 let t = s as f32 / steps as f32;
                 dense.push([w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]);
@@ -1239,7 +1240,7 @@ impl Landscape {
         let ground: Vec<f32> = dense.iter().map(|p| self.height(p[0], p[1])).collect();
         let fording = |p: [f32; 2]| {
             let k = {
-                let f = |v: f32| (((v - self.first) / SPACING).round().max(0.0) as usize).min(self.across - 1);
+                let f = |v: f32| (((v - self.first) / SPACING).round().most(0.0) as usize).min(self.across - 1);
                 f(p[1]) * self.across + f(p[0])
             };
             let (i, j) = ((k % self.across) as i64, (k / self.across) as i64);
@@ -1297,14 +1298,14 @@ impl Landscape {
         // ramped up to it from either side at its climb (each level raised to within `ROAD_CLIMB`
         // of the one before it, forward and back: none is lowered).
         if kind == WayKind::Road && dense.len() >= 2 {
-            let (lo, hi) = dense.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+            let (lo, hi) = dense.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].least(p[0]), lo[1].least(p[1])], [hi[0].most(p[0]), hi[1].most(p[1])]));
             type Deck = ([f32; 2], [f32; 2], [f32; 2], f32);
             let mut decks: Vec<Deck> = Vec::new();
             let laid: Vec<[f32; 3]> = dense.iter().zip(&level).map(|(p, &l)| [p[0], p[1], l]).collect();
             for c in &self.courses {
                 let pad = c.width * 0.5;
                 let near = c.points.iter().any(|q| q[0] >= lo[0] - pad && q[0] <= hi[0] + pad && q[1] >= lo[1] - pad && q[1] <= hi[1] + pad)
-                    || c.points.windows(2).any(|r| r[0][0].min(r[1][0]) <= hi[0] && r[0][0].max(r[1][0]) >= lo[0] && r[0][1].min(r[1][1]) <= hi[1] && r[0][1].max(r[1][1]) >= lo[1]);
+                    || c.points.windows(2).any(|r| r[0][0].least(r[1][0]) <= hi[0] && r[0][0].most(r[1][0]) >= lo[0] && r[0][1].least(r[1][1]) <= hi[1] && r[0][1].most(r[1][1]) >= lo[1]);
                 if !near {
                     continue;
                 }
@@ -1313,7 +1314,7 @@ impl Landscape {
                     for r in c.points.windows(2) {
                         let Some((t, u, _)) = meet(a, b, r[0], r[1]) else { continue };
                         let water = r[0][2] + (r[1][2] - r[0][2]) * u;
-                        let deck = (a[2] + (b[2] - a[2]) * t).max(water + DECK_RISE);
+                        let deck = (a[2] + (b[2] - a[2]) * t).most(water + DECK_RISE);
                         let centre = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
                         let len = flat_dist([a[0], a[1]], [b[0], b[1]]);
                         let ahead = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
@@ -1329,16 +1330,16 @@ impl Landscape {
                     for &(c, ahead, reach, deck) in &decks {
                         let side = if (p[0] - c[0]) * ahead[0] + (p[1] - c[1]) * ahead[1] >= 0.0 { 1 } else { 0 };
                         if flat_dist(*p, c) <= reach[side] {
-                            level[i] = level[i].max(deck);
+                            level[i] = level[i].most(deck);
                         }
                     }
                 }
                 let run = |i: usize| flat_dist(dense[i], dense[i - 1]) * ROAD_CLIMB;
                 for i in 1..level.len() {
-                    level[i] = level[i].max(level[i - 1] - run(i));
+                    level[i] = level[i].most(level[i - 1] - run(i));
                 }
                 for i in (1..level.len()).rev() {
-                    level[i - 1] = level[i - 1].max(level[i] - run(i));
+                    level[i - 1] = level[i - 1].most(level[i] - run(i));
                 }
             }
         }
@@ -1359,19 +1360,19 @@ impl Landscape {
         let prev = xz[i.saturating_sub(1)];
         let next = xz[(i + 1).min(xz.len() - 1)];
         let (dx, dz) = (next[0] - prev[0], next[1] - prev[1]);
-        let len = (dx * dx + dz * dz).sqrt().max(1e-3);
+        let len = (dx * dx + dz * dz).sqrt().most(1e-3);
         let (nx, nz) = (-dz / len, dx / len);
         let (mut low, mut high) = (f32::MAX, f32::MIN);
         let reach = half + RIVER_SHORE;
         for s in 0..=8 {
             let s = -reach + 2.0 * reach * s as f32 / 8.0;
             let h = self.height(p[0] + nx * s, p[1] + nz * s);
-            low = low.min(h);
-            high = high.max(h);
+            low = low.least(h);
+            high = high.most(h);
         }
         for t in 1..4 {
             let q = [p[0] + (next[0] - p[0]) * t as f32 / 4.0, p[1] + (next[1] - p[1]) * t as f32 / 4.0];
-            low = low.min(self.height(q[0], q[1]));
+            low = low.least(self.height(q[0], q[1]));
         }
         (low, high)
     }
@@ -1393,13 +1394,13 @@ impl Landscape {
             let kept = thin(&xz[start..=end], COURSE_TOLERANCE, LONGEST_STRETCH);
             let mut points: Vec<[f32; 3]> = kept.iter().map(|&i| [xz[start + i][0], xz[start + i][1], level[&path[start + i]]]).collect();
             for k in 1..points.len() {
-                points[k][2] = points[k][2].min(points[k - 1][2]);
+                points[k][2] = points[k][2].least(points[k - 1][2]);
             }
-            let bank = kept.iter().zip(&points).map(|(&i, p)| high[&path[start + i]] - p[2] + 0.3).fold(1.0f32, f32::max);
+            let bank = kept.iter().zip(&points).map(|(&i, p)| high[&path[start + i]] - p[2] + 0.3).fold(1.0f32, f32::most);
             let as_points: Vec<[f32; 3]> = points.iter().map(|p| [p[0], p[2], p[1]]).collect();
             let steepest = steepest_stretch(&as_points);
             let level_slope = level_slope(&as_points, steepest);
-            out.push(Course { kind: CourseKind::River, width, depth, bank: bank.min(24.0), level_slope, steepest, points });
+            out.push(Course { kind: CourseKind::River, width, depth, bank: bank.least(24.0), level_slope, steepest, points });
             start = end;
         }
         out
@@ -1652,7 +1653,7 @@ impl Grid {
             let f = ERODE_RATE * (flow.area[k] * SPACING * SPACING).sqrt() / dist;
             let lowered = (self.heights[k] + f * self.heights[r]) / (1.0 + f);
             if lowered < self.heights[k] {
-                self.heights[k] = lowered.max(self.heights[r]);
+                self.heights[k] = lowered.most(self.heights[r]);
             }
         }
         self.slump(1.2);
@@ -1754,8 +1755,8 @@ impl Grid {
                 }
             }
             cells.sort_unstable();
-            let spill = cells.iter().map(|&k| filled[k]).fold(f32::MIN, f32::max);
-            let deepest = cells.iter().map(|&k| filled[k] - smooth[k]).fold(0.0, f32::max);
+            let spill = cells.iter().map(|&k| filled[k]).fold(f32::MIN, f32::most);
+            let deepest = cells.iter().map(|&k| filled[k] - smooth[k]).fold(0.0, f32::most);
             let level = spill - LAKE_FREEBOARD;
             let mut clear = true;
             for &k in &cells {
@@ -1910,7 +1911,7 @@ fn thin_level(xz: &[[f32; 2]], level: &[f32], tolerance: f32, level_tolerance: f
             let (ex, ez) = (r[0] - p[0] - dx * t, r[1] - p[1] - dz * t);
             let across = (ex * ex + ez * ez).sqrt() / tolerance;
             let up = (level[k] - (level[a] + (level[b] - level[a]) * t)).abs() / level_tolerance;
-            let e = across.max(up);
+            let e = across.most(up);
             if e > worst {
                 worst = e;
                 at = k;
@@ -1987,7 +1988,7 @@ fn points_near(points: &[[f32; 3]], pad: f32, lo: [f32; 2], hi: [f32; 2]) -> Opt
     let mut last = 0;
     for (k, w) in points.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
-        let inside = a[0].min(b[0]) <= hi[0] && a[0].max(b[0]) >= lo[0] && a[1].min(b[1]) <= hi[1] && a[1].max(b[1]) >= lo[1];
+        let inside = a[0].least(b[0]) <= hi[0] && a[0].most(b[0]) >= lo[0] && a[1].least(b[1]) <= hi[1] && a[1].most(b[1]) >= lo[1];
         if inside {
             first.get_or_insert(k);
             last = k;
@@ -2090,7 +2091,7 @@ pub fn steepest_stretch(course: &[[f32; 3]]) -> f32 {
     for w in course.windows(2) {
         let run = flat(w[0], w[1]);
         if run > 1e-4 {
-            steep = steep.max((w[0][1] - w[1][1]) / run);
+            steep = steep.most((w[0][1] - w[1][1]) / run);
         }
     }
     steep
@@ -2117,7 +2118,7 @@ pub fn level_slope(course: &[[f32; 3]], steepest: f32) -> f32 {
         for b in &along[i + 1..] {
             let run = flat(*a, *b);
             if run > 0.25 {
-                fall = fall.max((a[1] - b[1]).abs() / run);
+                fall = fall.most((a[1] - b[1]).abs() / run);
             }
         }
     }

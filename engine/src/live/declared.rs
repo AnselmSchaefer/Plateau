@@ -20,11 +20,12 @@ use super::{World, WorldAction};
 use crate::cut::ClipPlane;
 use crate::graph::{Kind, MOST_DECLARED, MOST_DECLARED_AN_END, Node, OnCut, Relation, Values};
 use crate::rules::Action as Rule;
+use crate::math::Exact;
 
 /// Whether `clips` (a piece's, in its element's own frame) keep the point `p`, and by how much (the
 /// least margin over its planes: below nought, outside).
 fn margin(clips: &[ClipPlane], p: [f32; 3]) -> f32 {
-    clips.iter().map(|c| c.normal[0] * p[0] + c.normal[1] * p[1] + c.normal[2] * p[2] - c.offset).fold(f32::INFINITY, f32::min)
+    clips.iter().map(|c| c.normal[0] * p[0] + c.normal[1] * p[1] + c.normal[2] * p[2] - c.offset).fold(f32::INFINITY, f32::least)
 }
 
 /// Which of the pieces (each its clips, in the original's own frame) keeps the point `p` by the

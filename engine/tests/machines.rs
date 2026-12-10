@@ -1,0 +1,426 @@
+//! R4 (`WORLD_PLAN.md`): the engine's own floats on every machine. A module's are bit-exact by
+//! design; the engine's physics is native Rust, and replicas of a shared world agree only if it
+//! comes to the same on x86, on ARM, and however far the compiler optimized it. So sessions are kept
+//! as they were recorded on one machine (`tests/corpus/machines/`), and each machine that runs this
+//! (`.github/workflows/machines.yml`) plays them again: every outcome must be the one written down,
+//! and every few lines the whole world's hash. The first line that is not is named.
+//!
+//! The recordings go where the engine computes most itself: a crowd cutting, carving, stacking and
+//! undoing; everything that drives, rows, sails and flies; a landscape with its river, wild trees,
+//! characters and the tools' rules. What is not in a log is asked besides: a landscape made from its
+//! seed, bodies walking, what the chunks draw.
+//!
+//! After a change to what the engine does: `PLATEAU_KEEP=1 cargo test --release --test machines`,
+//! then look at what changed, and let the other machines say whether they agree.
+
+use std::f32::consts::FRAC_PI_2;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+
+use plateau_engine::body::{Body, Intent};
+use plateau_engine::compose::{PlacedElement, euler_quat};
+use plateau_engine::cut::placement_pos_for_aim;
+use plateau_engine::edit::{Edit, SavedLandscape, SavedTile, Shape, WorldSave};
+use plateau_engine::landscape::{Landscape, Spec};
+use plateau_engine::live::{Action, ActionLog, Gaze, LoggedPlayer, Outcome, SculptTarget, World, replay};
+use plateau_engine::modules::ModuleCheck;
+use plateau_engine::physics::{Tool, WorldMode};
+use plateau_engine::rules::{AreaPolicy, Strengths};
+use plateau_engine::session::{Session, Submission};
+use plateau_engine::{Inputs, Limits, Material, Region, chunk, points_near};
+
+const PERSON: f32 = 1.7;
+/// Lines between two hashes kept.
+const EVERY: usize = 16;
+
+const CROWD: &str = "crowd";
+const MOVERS: &str = "movers";
+const WILDS: &str = "wilds";
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn kept(name: &str) -> PathBuf {
+    repo().join("engine/tests/corpus/machines").join(name)
+}
+
+fn open(save: WorldSave) -> World {
+    World::open(save, None, &repo(), Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0
+}
+
+fn element(name: &str) -> String {
+    format!("elements/modules/{name}.wasm")
+}
+
+fn garden() -> WorldSave {
+    let mut save = WorldSave::new("The walled garden", 7, Vec::new());
+    save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
+    let mut rights = AreaPolicy::owned([0, 0], "ann");
+    rights.builders = vec!["bea".into(), "cal".into()];
+    save.rules.set_area(rights);
+    save
+}
+
+/// A hash of words, each as its bits.
+#[derive(Clone, Copy)]
+struct Hash(u64);
+
+impl Hash {
+    fn new() -> Hash {
+        Hash(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn add(&mut self, word: u64) {
+        for b in word.to_le_bytes() {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+/// The log played on `start`: each part's hash, then what no log holds (`besides`). The first line
+/// to come out otherwise than `log` has it is an error (`replay`).
+fn played(name: &str, start: WorldSave, log: &Path, about: [f32; 3]) -> String {
+    let lines = ActionLog::read(log).unwrap();
+    let mut world = open(start);
+    let mut out = String::new();
+    for part in lines.chunks(EVERY) {
+        if let Err(e) = replay(&mut world, part) {
+            panic!("{name}: this machine ({}, {}) comes to something else: {e}", std::env::consts::ARCH, std::env::consts::OS);
+        }
+        writeln!(out, "line {} {:016x}", part.last().unwrap().seq, world.hash()).unwrap();
+    }
+    besides(&mut world, about, &mut out);
+    out
+}
+
+/// What no log holds: how bodies of each size walk about `about`, and what is drawn there.
+fn besides(world: &mut World, about: [f32; 3], out: &mut String) {
+    for size in [PERSON, 0.17, 0.017] {
+        let mut body = Body::standing(&mut world.combined(), [about[0] as f64, about[1] as f64 + 8.0, about[2] as f64], size).unwrap();
+        let mut h = Hash::new();
+        for k in 0..600u32 {
+            body.yaw += 0.013;
+            let intent = Intent { forward: 1.0, right: if k % 90 < 20 { 1.0 } else { 0.0 }, run: k % 200 > 120, jump: k % 70 == 0 };
+            body.step(&mut world.walking("no one"), intent, 1.0 / 60.0).unwrap();
+            body.feet.iter().for_each(|f| h.add(f.to_bits()));
+            body.velocity.iter().for_each(|v| h.add(v.to_bits() as u64));
+        }
+        writeln!(out, "walked at {size} {:016x}", h.0).unwrap();
+    }
+    for (reach, size) in [(12.0, PERSON), (1.0, 0.017)] {
+        let mut answers = Vec::new();
+        world.region.sample(&points_near(about, reach, 4000, 3), size, &mut answers).unwrap();
+        writeln!(out, "asked within {reach} {:016x}", plateau_engine::hash(&answers)).unwrap();
+    }
+    for level in [-3, -1, 1] {
+        let side = 2f32.powi(level) * chunk::CELLS as f32;
+        let mut h = Hash::new();
+        let mut corners = 0usize;
+        for k in 0..8 {
+            let at = [k & 1, (k >> 1) & 1, k >> 2].map(|d| d as f32 - 0.5);
+            let key = chunk::Key::new(level, [0, 1, 2].map(|a| (about[a] / side + at[a]).floor() as i32));
+            let made = chunk::make(&mut world.region, key).unwrap();
+            if let Some(mesh) = made.mesh {
+                corners += mesh.positions.len();
+                mesh.positions.iter().chain(&mesh.normals).flatten().for_each(|v| h.add(v.to_bits() as u64));
+            }
+        }
+        writeln!(out, "drawn at level {level} {corners} corners {:016x}", h.0).unwrap();
+    }
+}
+
+/// The recording `name`, played here, is as it was where it was made; with `PLATEAU_KEEP`, made
+/// again by `record`.
+fn holds(name: &str, about: [f32; 3], record: impl FnOnce(&Path) -> WorldSave) {
+    let (start, log, hashes) = (kept(&format!("{name}.plateau")), kept(&format!("{name}.jsonl")), kept(&format!("{name}.hashes")));
+    let keep = std::env::var_os("PLATEAU_KEEP").is_some();
+    if keep {
+        std::fs::create_dir_all(kept("")).unwrap();
+        let mut save = record(&log);
+        save.save_sealed(&start, &repo()).unwrap();
+    }
+    let now = played(name, WorldSave::load(&start).unwrap(), &log, about);
+    if keep {
+        std::fs::write(&hashes, &now).unwrap();
+    }
+    let was = std::fs::read_to_string(&hashes).unwrap();
+    for (n, w) in now.lines().zip(was.lines()) {
+        assert_eq!(n, w, "{name}: this machine ({}, {}) comes to something else", std::env::consts::ARCH, std::env::consts::OS);
+    }
+    assert_eq!(now, was);
+}
+
+/// Whoever records: a session, and where each player stands.
+struct Rec {
+    session: Session,
+    tags: [u64; 3],
+    bodies: [Body; 3],
+    dice: u64,
+}
+
+const NAMES: [&str; 3] = ["ann", "bea", "cal"];
+
+impl Rec {
+    fn new(start: &WorldSave, log: &Path, at: [[f32; 3]; 3]) -> Rec {
+        let mut world = open(start.clone());
+        let bodies = at.map(|p| Body::standing(&mut world.combined(), p.map(|c| c as f64), PERSON).unwrap());
+        world.set_log(Some(ActionLog::create(log).unwrap()));
+        Rec { session: Session::new(world), tags: [0; 3], bodies, dice: 0x5eed_0001 }
+    }
+
+    fn world(&mut self) -> &mut World {
+        self.session.world_mut()
+    }
+
+    fn act(&mut self, i: usize, action: Action) -> Outcome {
+        self.tags[i] += 1;
+        let b = &self.bodies[i];
+        let player = LoggedPlayer { id: NAMES[i].into(), feet: b.feet, size: b.size, yaw: b.yaw, carried: None };
+        let seq = self.session.submit(Submission { epoch: 0, tag: self.tags[i], player, action, named: Vec::new() }).unwrap();
+        if let Some(b) = self.session.world().body_of(NAMES[i]) {
+            self.bodies[i] = b.clone();
+        }
+        self.session.since(seq - 1).unwrap()[0].outcome.clone()
+    }
+
+    fn done(&mut self, i: usize, action: Action) -> Vec<u32> {
+        let what = format!("{action:?}");
+        match self.act(i, action) {
+            Outcome::Done(s) => s.added,
+            o => panic!("{} {what}: {o:?}", NAMES[i]),
+        }
+    }
+
+    fn tick(&mut self, n: u32) {
+        for _ in 0..n {
+            self.session.tick(4);
+        }
+        for (i, who) in NAMES.iter().enumerate() {
+            if let Some(b) = self.session.world().body_of(who) {
+                self.bodies[i] = b.clone();
+            }
+        }
+    }
+
+    fn stand(&mut self, i: usize, at: [f32; 3]) {
+        let size = self.bodies[i].size;
+        self.bodies[i] = Body::standing(&mut self.world().combined(), [at[0] as f64, at[1] as f64 + 1.5, at[2] as f64], size).unwrap();
+        self.act(i, Action::Walk { velocity: [0.0; 3], on: self.bodies[i].on, gaze: Gaze::default() });
+    }
+
+    /// `i` sits in `id` and works it with each of `how` (axes, buttons, steps of four ticks).
+    fn ride(&mut self, i: usize, id: u32, how: &[(&[f32], u32, u32)]) {
+        let seat = self.world().seat_place(id, 0).expect("a seat").at;
+        self.stand(i, [seat[0], seat[1], seat[2] + 0.5]);
+        self.done(i, Action::Sit { id, seat: 0 });
+        for &(axes, buttons, n) in how {
+            for _ in 0..n {
+                self.act(i, Action::Work { id, control: 0, inputs: Inputs { control: 0, axes: axes.to_vec(), buttons }, dt: 1.0 / 15.0 });
+                self.tick(1);
+            }
+        }
+        self.act(i, Action::Leave);
+        self.tick(6);
+    }
+
+    fn roll(&mut self, n: u64) -> u64 {
+        self.dice ^= self.dice << 13;
+        self.dice ^= self.dice >> 7;
+        self.dice ^= self.dice << 17;
+        (self.dice >> 11) % n
+    }
+
+    fn between(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.roll(10_000) as f32 / 10_000.0
+    }
+
+    fn finish(mut self) {
+        self.world().set_log(None);
+    }
+}
+
+fn place(module: &str, pos: [f32; 3], yaw: f32) -> Action {
+    place_with(module, pos, yaw, 1.0, Vec::new())
+}
+
+fn place_with(module: &str, pos: [f32; 3], yaw: f32, scale: f32, params: Vec<f32>) -> Action {
+    Action::Place { module: element(module), pos, yaw, rot: None, scale, fitted: false, opening: None, seed: Some(5), params }
+}
+
+fn sculpt(edit: Edit, tool: Tool) -> Action {
+    Action::Sculpt { edit, hit: edit.center, tool, target: SculptTarget::Terrain { aimed: None } }
+}
+
+/// Three at close quarters doing whatever, by chance.
+#[test]
+fn a_crowd_comes_to_the_same_on_every_machine() {
+    holds(CROWD, [41.0, 0.4, 47.0], |log| {
+        let start = garden();
+        let mut rec = Rec::new(&start, log, [[37.0, 5.0, 50.0], [41.0, 5.0, 51.0], [45.0, 5.0, 50.0]]);
+        for k in 0..260 {
+            let i = k % 3;
+            let (x, z, yaw) = (rec.between(36.0, 47.0), rec.between(43.0, 51.0), rec.between(0.0, 6.2));
+            let (y, r, what, pick) = (rec.between(-0.3, 0.9), rec.between(0.25, 0.8), rec.roll(20), rec.roll(1 << 20) as usize);
+            let some = |w: &World| (!w.placed.is_empty()).then(|| w.placed[pick % w.placed.len()].clone());
+            let held = rec.world().held_by(NAMES[i]).map(|h| h.id);
+            let target = some(rec.world());
+            let action = match (held, what) {
+                (Some(id), 0..=9) => {
+                    let rot = euler_quat(yaw, 0.2 * y, 0.0);
+                    let ground = Body::standing(&mut rec.world().combined(), [x as f64, 6.0, z as f64], PERSON).unwrap().feet[1] as f32;
+                    let Some(phys) = rec.world().physics_of(id) else { continue };
+                    Action::Drop { pos: placement_pos_for_aim(&phys, [x, ground, z], rot, 1.0), rot }
+                }
+                (_, 0..=3) => sculpt(Edit::carve(Shape::Sphere { radius: r }, [x, y, z], 0.1, None, PERSON), Tool::All),
+                (_, 4) => sculpt(Edit::carve(Shape::Box { half: [r, 0.5 * r, r], round: 0.05 }, [x, y, z], 0.0, None, PERSON), Tool::All),
+                (_, 5) => sculpt(Edit::add(Shape::Sphere { radius: r }, [x, 0.0, z], 0.1, Material::Soil, PERSON), Tool::All),
+                (_, 6..=9) => place(["log", "bridge", "tree", "log", "pillar", "lantern", "hill", "bench"][pick % 8], [x, 0.0, z], yaw),
+                (_, 10 | 11) => match target {
+                    Some(p) => Action::Grab { id: p.id },
+                    None => continue,
+                },
+                (_, 12 | 13) => match target {
+                    Some(p) => Action::Cut { id: p.id, hit: [p.pos[0], p.pos[1] + 0.8 * r + 0.3, p.pos[2]], dir: [0.6, 0.0, 0.8], tool: Tool::All, material: Some(Material::Wood) },
+                    None => continue,
+                },
+                (_, 14) => match target {
+                    Some(p) => {
+                        let hit = [p.pos[0], p.pos[1] + 0.4, p.pos[2]];
+                        let edit = Edit::carve(Shape::Sphere { radius: 0.3 }, hit, 0.05, None, PERSON);
+                        Action::Sculpt { edit, hit, tool: Tool::All, target: SculptTarget::Element(p.id) }
+                    }
+                    None => continue,
+                },
+                (_, 15 | 16) => Action::Undo,
+                (_, 17) => Action::Redo,
+                _ => Action::Walk { velocity: [0.3 * y, 0.0, 0.1], on: Some(Material::Grass), gaze: Gaze::default() },
+            };
+            rec.act(i, action);
+            rec.tick(1);
+        }
+        rec.finish();
+        start
+    });
+}
+
+/// All that has parts: wheels, hulls, oars, sails, wings, rotors, legs and a jet, on grass, water
+/// and in the wind.
+#[test]
+fn what_moves_comes_to_the_same_on_every_machine() {
+    holds(MOVERS, [21.0, 0.2, 40.0], |log| {
+        let mut start = garden();
+        start.rules.set_strengths([0, 0], Strengths { wind: [2.5, 0.0, 1.0], ..Strengths::default() });
+        let mut rec = Rec::new(&start, log, [[34.0, 5.0, 46.0], [30.0, 5.0, 52.0], [46.0, 5.0, 46.0]]);
+        let pond = [21.0f32, 36.0];
+        let boat = rec.done(1, place("boat", [pond[0], -0.2, pond[1]], -FRAC_PI_2))[0];
+        rec.ride(1, boat, &[(&[1.0, 0.3], 0, 30), (&[1.0, -0.6], 0, 20)]);
+        rec.done(1, place("sailboat", [pond[0] - 3.0, -0.2, pond[1] + 1.0], -FRAC_PI_2));
+        rec.tick(30);
+        let car = rec.done(0, place("car", [30.0, 0.5, 46.0], -FRAC_PI_2))[0];
+        rec.ride(0, car, &[(&[1.0, 0.0], 0, 22), (&[0.7, 1.0], 0, 20), (&[0.0, -0.5], 1, 10)]);
+        let amphibian = rec.done(0, place("amphibian", [34.0, 0.5, pond[1]], FRAC_PI_2))[0];
+        rec.ride(0, amphibian, &[(&[1.0, 0.0], 0, 70), (&[1.0, 0.5], 0, 20)]);
+        let plane = rec.done(2, place("plane", [15.0, 0.5, 46.0], -FRAC_PI_2))[0];
+        rec.ride(2, plane, &[(&[1.0, 0.0, 0.0], 0, 30), (&[1.0, 0.6, 0.0], 0, 25), (&[0.6, -0.2, 0.3], 0, 20)]);
+        let copter = rec.done(2, place("copter", [42.0, 0.5, 52.0], 0.0))[0];
+        rec.ride(2, copter, &[(&[1.0, 0.0, 0.0], 0, 30), (&[0.2, 0.7, 0.4], 0, 25), (&[-1.0, 0.0, 0.0], 0, 25)]);
+        let kart = rec.done(0, place("jetkart", [34.0, 0.5, 50.0], -FRAC_PI_2))[0];
+        rec.ride(0, kart, &[(&[1.0, 0.0], 0, 20), (&[0.4, 0.8], 0, 15)]);
+        let strider = rec.done(1, place("strider", [40.0, 0.6, 46.0], 0.0))[0];
+        rec.ride(1, strider, &[(&[1.0, 0.0], 0, 30), (&[0.8, 0.8], 0, 20)]);
+        rec.tick(20);
+        rec.finish();
+        start
+    });
+}
+
+/// The landscape the wilds lie on, kept by its seed.
+const LAND: Spec = Spec { seed: 7, reach: 16 };
+
+
+/// A landscape, its river and wild ground, a character, the tools' rules, and water let in.
+#[test]
+fn the_wilds_come_to_the_same_on_every_machine() {
+    let land = Landscape::make(LAND);
+    let river = land
+        .courses
+        .iter()
+        .filter(|c| c.width > 3.0)
+        .flat_map(|c| c.points.iter().copied())
+        .find(|p| p[..2].iter().all(|c| (20.0..44.0).contains(&c.rem_euclid(64.0))) && land.holds_tile([(p[0] / 64.0).floor() as i32, (p[1] / 64.0).floor() as i32]))
+        .expect("a river through the middle of a tile");
+    let tile = [(river[0] / 64.0).floor() as i32, (river[1] / 64.0).floor() as i32];
+    let ground = |dx: f32, dz: f32| {
+        let (x, z) = (tile[0] as f32 * 64.0 + dx, tile[1] as f32 * 64.0 + dz);
+        [x, land.height(x, z), z]
+    };
+    holds(WILDS, [river[0] + 3.0, river[2], river[1]], |log| {
+        let tree = |id: u32, pos: [f32; 3]| PlacedElement {
+            id,
+            module: element("tree"),
+            seed: 3 + id as u64,
+            pos,
+            yaw: id as f32,
+            rot: None,
+            scale: 0.5 + 0.2 * id as f32,
+            stamp_size: PERSON,
+            after_edits: 0,
+            promoted: None,
+            clips: Vec::new(),
+            local_edits: Vec::new(),
+            author: None,
+            params: Vec::new(),
+        };
+        let mut start = WorldSave::with_elements("Wild ground by a river", 7, Vec::new(), vec![tree(1, ground(14.0, 14.0)), tree(2, ground(18.0, 16.0))]);
+        start.tiles = vec![SavedTile { at: tile, module: "areas/modules/ground.wasm".into(), seed: 7 }];
+        start.landscape = Some(SavedLandscape { path: "landscapes/machines.landscape".into(), sha256: land.hash(), spec: LAND, wild: "areas/modules/ground.wasm".into() });
+        std::fs::create_dir_all(repo().join("landscapes")).unwrap();
+        std::fs::write(repo().join("landscapes/machines.landscape"), land.encode()).unwrap();
+        start.mode = WorldMode::World;
+        let mut rights = AreaPolicy::owned(tile, NAMES[0]);
+        rights.builders = NAMES[1..].iter().map(|n| n.to_string()).collect();
+        start.rules.set_area(rights);
+        let up = |p: [f32; 3]| [p[0], p[1] + 10.0, p[2]];
+        let mut rec = Rec::new(&start, log, [up(ground(12.0, 12.0)), up(ground(20.0, 12.0)), up(ground(16.0, 20.0))]);
+        rec.done(0, Action::Become { module: "characters/modules/strong-person.wasm".into(), params: Vec::new(), seed: None });
+        rec.done(2, Action::Become { module: "characters/modules/nimble-tiny.wasm".into(), params: Vec::new(), seed: None });
+        for k in 0..14 {
+            let t = k as f32;
+            // A trench toward the river, then into it: what it opens floods.
+            let d = ground(22.0 + 0.5 * t, 22.0 - 0.3 * t);
+            let dig = |at: [f32; 3], r: f32| Edit::carve(Shape::Sphere { radius: r }, at, 0.1, None, PERSON);
+            rec.act(0, sculpt(dig(d, 0.6), Tool::Shovel));
+            rec.act(1, sculpt(dig([d[0] + 2.0, d[1] - 0.6, d[2]], 0.7), Tool::Pickaxe));
+            rec.act(1, sculpt(dig([river[0] + 2.8 - 0.2 * t, river[2] - 0.3, river[1] + 0.3 * t], 0.6), Tool::Shovel));
+            rec.act(2, Action::Walk { velocity: [0.1, 0.0, 0.0], on: Some(Material::Grass), gaze: Gaze::default() });
+            rec.tick(1);
+        }
+        for (id, dir) in [(1, [1.0, 0.0, 0.0]), (2, [0.0, 0.0, -1.0])] {
+            let Some(p) = rec.world().find(id).cloned() else { continue };
+            rec.stand(0, [p.pos[0] + 1.0, p.pos[1], p.pos[2] + 0.6]);
+            rec.act(0, Action::Cut { id, hit: [p.pos[0], p.pos[1] + 0.5, p.pos[2]], dir, tool: Tool::Saw, material: Some(Material::Wood) });
+            rec.tick(2);
+        }
+        rec.act(1, place("log", ground(24.0, 24.0), 0.8));
+        rec.act(0, Action::Undo);
+        rec.act(1, Action::Undo);
+        rec.act(2, Action::Unbecome);
+        rec.tick(4);
+        rec.finish();
+        start
+    });
+}
+
+/// A landscape is made of its seed alike everywhere: kept by its hash in every save that names it.
+#[test]
+fn a_landscape_is_made_the_same_on_every_machine() {
+    let of = |spec: Spec| format!("seed {} reach {} {}\n", spec.seed, spec.reach, Landscape::make(spec).hash());
+    let now: String = [LAND, Spec { seed: 1, reach: 8 }, Spec { seed: 99, reach: 24 }].map(of).concat();
+    let path = kept("landscapes.hashes");
+    if std::env::var_os("PLATEAU_KEEP").is_some() {
+        std::fs::create_dir_all(kept("")).unwrap();
+        std::fs::write(&path, &now).unwrap();
+    }
+    assert_eq!(now, std::fs::read_to_string(path).unwrap());
+}

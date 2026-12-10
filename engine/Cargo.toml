@@ -31,3 +31,7 @@ plateau-sdk = { path = "../sdk" }
 wat = "1.263.0"
 # Only for the test that every area can still be made a component of the world.
 wit-component = "0.263.0"
+
+# Denied in the engine itself (`src/lib.rs`); its tests may compare as they like (`clippy.toml`).
+[lints.clippy]
+disallowed_methods = "allow"

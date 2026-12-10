@@ -13,6 +13,7 @@
 //!   their own placed objects without griefing others'.
 
 use std::collections::{BTreeMap, BTreeSet};
+use crate::math::Exact;
 
 use wasmtime::bail;
 
@@ -633,10 +634,10 @@ impl RuleBook {
                     let tz1 = tz0 + WIDTH;
                     if area.border_guard > 0.0 {
                         let g = area.border_guard;
-                        let cl_x0 = lo[0].max(tx0);
-                        let cl_x1 = hi[0].min(tx1);
-                        let cl_z0 = lo[2].max(tz0);
-                        let cl_z1 = hi[2].min(tz1);
+                        let cl_x0 = lo[0].most(tx0);
+                        let cl_x1 = hi[0].least(tx1);
+                        let cl_z0 = lo[2].most(tz0);
+                        let cl_z1 = hi[2].least(tz1);
                         if cl_x0 < tx0 + g || cl_x1 > tx1 - g || cl_z0 < tz0 + g || cl_z1 > tz1 - g {
                             return Err(Denial {
                                 tile,
@@ -647,8 +648,8 @@ impl RuleBook {
                     if area.spawn_guard > 0.0 {
                         let sx = tx0 + START[0] as f32;
                         let sz = tz0 + START[1] as f32;
-                        let dx = (sx - lo[0].max(sx.min(hi[0]))).abs();
-                        let dz = (sz - lo[2].max(sz.min(hi[2]))).abs();
+                        let dx = (sx - lo[0].most(sx.least(hi[0]))).abs();
+                        let dz = (sz - lo[2].most(sz.least(hi[2]))).abs();
                         if dx * dx + dz * dz < area.spawn_guard * area.spawn_guard {
                             return Err(Denial {
                                 tile,

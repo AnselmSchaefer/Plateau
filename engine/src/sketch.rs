@@ -15,6 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use crate::math::Exact;
 
 use crate::{Size, WIDTH};
 
@@ -73,8 +74,8 @@ pub fn classify(rgb: [u8; 3], alpha: u8) -> Pen {
         return Pen::None;
     }
     let [r, g, b] = rgb.map(|c| c as f32 / 255.0);
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
+    let max = r.most(g).most(b);
+    let min = r.least(g).least(b);
     let delta = max - min;
     let v = max;
     let s = if max > 0.0 { delta / max } else { 0.0 };
@@ -163,8 +164,8 @@ impl PlaceMark {
         let mut best = f32::INFINITY;
         for &(i, j) in &self.pixels {
             let [px, pz] = sketch.pixel_centre(i, j);
-            let dx = ((x - px).abs() - hx).max(0.0);
-            let dz = ((z - pz).abs() - hz).max(0.0);
+            let dx = ((x - px).abs() - hx).most(0.0);
+            let dz = ((z - pz).abs() - hz).most(0.0);
             let d = (dx * dx + dz * dz).sqrt();
             if d < best {
                 best = d;
@@ -513,10 +514,10 @@ fn stats(comp: &[(usize, usize)], w: usize, h: usize) -> ([f32; 2], ([f32; 2], [
         let (x, z) = ((i as f32 + 0.5) * kx, (j as f32 + 0.5) * kz);
         sx += x as f64;
         sz += z as f64;
-        min_x = min_x.min(i as f32 * kx);
-        max_x = max_x.max((i + 1) as f32 * kx);
-        min_z = min_z.min(j as f32 * kz);
-        max_z = max_z.max((j + 1) as f32 * kz);
+        min_x = min_x.least(i as f32 * kx);
+        max_x = max_x.most((i + 1) as f32 * kx);
+        min_z = min_z.least(j as f32 * kz);
+        max_z = max_z.most((j + 1) as f32 * kz);
     }
     let n = comp.len().max(1) as f64;
     ([(sx / n) as f32, (sz / n) as f32], ([min_x, min_z], [max_x, max_z]))
@@ -856,10 +857,10 @@ fn read_words(pens: &[Pen], w: usize, h: usize) -> Vec<Word> {
         if text.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
             continue;
         }
-        let x0 = parts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
-        let z0 = parts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
-        let x1 = parts.iter().map(|p| p.2).fold(f32::NEG_INFINITY, f32::max);
-        let z1 = parts.iter().map(|p| p.3).fold(f32::NEG_INFINITY, f32::max);
+        let x0 = parts.iter().map(|p| p.0).fold(f32::INFINITY, f32::least);
+        let z0 = parts.iter().map(|p| p.1).fold(f32::INFINITY, f32::least);
+        let x1 = parts.iter().map(|p| p.2).fold(f32::NEG_INFINITY, f32::most);
+        let z1 = parts.iter().map(|p| p.3).fold(f32::NEG_INFINITY, f32::most);
         words.push(Word { text, at: [(x0 + x1) * 0.5, (z0 + z1) * 0.5], bounds: ([x0, z0], [x1, z1]) });
     }
     words.sort_by(|a, b| a.at[1].total_cmp(&b.at[1]).then(a.at[0].total_cmp(&b.at[0])));

@@ -17,6 +17,7 @@ use crate::atlas::Side;
 use crate::body::Body;
 use crate::reach::{Reach, Reaches, SAME_FLOOR, World, cell};
 use crate::{Answer, Description, Material, Region, Result, SIZES, START, Size, WIDTH};
+use crate::math::Exact;
 
 /// Where a picture is taken from, and by whom.
 #[derive(Clone, Copy, Debug)]
@@ -129,7 +130,7 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
                     (camera.eye, normal(add(forward, add(scale(right, u), scale(up, v)))))
                 })
                 .collect();
-            (rays, (0.0, 2.0 * half / width as f32), (size * 400.0).min(300.0), size * 0.05)
+            (rays, (0.0, 2.0 * half / width as f32), (size * 400.0).least(300.0), size * 0.05)
         }
         Shot::Plan(plan) => {
             let pixel = 2.0 * plan.half / width as f32;
@@ -163,7 +164,7 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
                 hit[i] = Some(a);
                 cut[i] = t[i] == start && a.distance < 0.0 && matches!(shot, Shot::Plan(_));
             } else {
-                t[i] += a.distance.max(wide(t[i]) * 0.25);
+                t[i] += a.distance.most(wide(t[i]) * 0.25);
                 if t[i] < far {
                     still.push(i);
                 }
@@ -174,7 +175,7 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
     // At each hit, which way the surface faces and how much sun reaches it.
     let hits: Vec<usize> = (0..rays.len()).filter(|&i| hit[i].is_some()).collect();
     let at: Vec<[f32; 3]> = hits.iter().map(|&i| along(rays[i].0, rays[i].1, t[i])).collect();
-    let step: Vec<f32> = hits.iter().map(|&i| wide(t[i]).max(size * 0.001)).collect();
+    let step: Vec<f32> = hits.iter().map(|&i| wide(t[i]).most(size * 0.001)).collect();
     let mut normals = vec![[0.0f32; 3]; hits.len()];
     for axis in 0..3 {
         let shifted = |sign: f32| -> Vec<[f32; 3]> {
@@ -197,11 +198,11 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
     // it, so cracks and caves are dark.
     let mut open = vec![1.0f32; hits.len()];
     for k in 1..=5 {
-        let reach: Vec<f32> = hits.iter().map(|&i| hollows(t[i]).max(size * 0.005) * k as f32).collect();
+        let reach: Vec<f32> = hits.iter().map(|&i| hollows(t[i]).most(size * 0.005) * k as f32).collect();
         let points: Vec<_> = (0..hits.len()).map(|j| add(at[j], scale(normals[j], reach[j]))).collect();
         sample(area, &points, size, &mut out)?;
         for j in 0..hits.len() {
-            open[j] -= 1.5 * (reach[j] - out[j].distance).max(0.0) / reach[j] / (1 << k) as f32;
+            open[j] -= 1.5 * (reach[j] - out[j].distance).most(0.0) / reach[j] / (1 << k) as f32;
         }
     }
     for (i, pixel) in band.iter_mut().enumerate() {
@@ -212,13 +213,13 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
             Ok(k) => {
                 let (n, a) = (normals[k], hit[i].unwrap());
                 let base = colour(a.material);
-                let sun = dot(n, SUN).max(0.0) * light[k];
+                let sun = dot(n, SUN).most(0.0) * light[k];
                 let ambient = (0.30 + 0.15 * n[1]) * open[k].clamp(0.0, 1.0);
                 // A lamp at the eye, lighting what the sun does not, within a few of the
                 // viewer's heights: a room the tiny stand in is otherwise lit by the hollows'
                 // dim ambient alone, a brown fog (found in step 5, by Claude, of its own areas).
                 let lamp = match shot {
-                    Shot::View(_) => 0.9 * (1.0 - light[k]) * (-dot(d, n)).max(0.0) / (1.0 + (t[i] / (4.0 * size)).powi(2)),
+                    Shot::View(_) => 0.9 * (1.0 - light[k]) * (-dot(d, n)).most(0.0) / (1.0 + (t[i] / (4.0 * size)).powi(2)),
                     Shot::Plan(_) => 0.0,
                 };
                 let mut c = base.map(|b| b * (ambient + 1.6 * sun + lamp));
@@ -253,8 +254,8 @@ fn shadows(area: &mut dyn Region, at: &[[f32; 3]], normals: &[[f32; 3]], step: &
         let mut still = Vec::with_capacity(active.len());
         for (j, &k) in active.iter().enumerate() {
             let d = out[j].distance;
-            light[k] = light[k].min((8.0 * d / t[k]).clamp(0.0, 1.0));
-            t[k] += d.max(step[k]);
+            light[k] = light[k].least((8.0 * d / t[k]).clamp(0.0, 1.0));
+            t[k] += d.most(step[k]);
             if light[k] > 0.02 && t[k] < reach && points[j][1] < roof {
                 still.push(k);
             }
@@ -275,7 +276,7 @@ fn sample(area: &mut dyn Region, points: &[[f32; 3]], size: f32, out: &mut Vec<A
 }
 
 fn sky(d: [f32; 3]) -> [f32; 3] {
-    let up = d[1].max(0.0);
+    let up = d[1].most(0.0);
     mix([0.62, 0.70, 0.78], [0.22, 0.40, 0.70], up.sqrt())
 }
 
@@ -392,7 +393,7 @@ pub fn reached(world: &World, reach: &Reach, plan: &Plan, low: f32, high: f32, w
     let k = width as f32 / (2.0 * plan.half);
     let span = |c: f32, half: f32, m: f32| {
         let (a, b) = ((c - half - m + plan.half) * k, (c + half - m + plan.half) * k);
-        (b > 0.0 && a < width as f32).then(|| (a.max(0.0) as usize, (b.ceil() as usize).clamp(1, width) - 1))
+        (b > 0.0 && a < width as f32).then(|| (a.most(0.0) as usize, (b.ceil() as usize).clamp(1, width) - 1))
     };
     for &s in &reach.stands {
         let [x, y, z] = world.point(s);
@@ -456,7 +457,7 @@ pub fn tint(pixels: &mut [[u8; 3]], map: &Map, plan: &Plan, width: usize, places
             mix(*p, COLOURS[Size::Tiny as usize], 0.6)
         };
     }
-    let r = (width as f32 / 80.0).max(4.0);
+    let r = (width as f32 / 80.0).most(4.0);
     for &(size, at) in places {
         let Some((ci, cj)) = plan.pixel(at[0], at[2], width) else { continue };
         let reach = (r + 3.0).ceil() as isize;
@@ -490,7 +491,7 @@ pub fn plans(d: &Description) -> Vec<(String, Plan, (f32, f32))> {
     for place in &d.places {
         let h = place.size.height();
         let [x, y, z] = place.at;
-        let plan = Plan { middle: [x, z], half: (30.0 * h).min(32.0), top: y + 10.0 * h, size: h };
+        let plan = Plan { middle: [x, z], half: (30.0 * h).least(32.0), top: y + 10.0 * h, size: h };
         plans.push((format!("plan-{}-{}", place.size.name(), slug(&place.name)), plan, (y - 0.2 * h - 0.2, plan.top)));
     }
     plans

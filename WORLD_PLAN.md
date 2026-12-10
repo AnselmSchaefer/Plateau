@@ -2052,7 +2052,8 @@ over a network.
   when* three simulated clients with random delays and conflicting actions (two grabs of one log,
   carving where another builds) end hash-equal with the sequencer, and every refusal is the same
   on every replica.
-- **R4. The engine's floats across machines** (half a week; before R5 is relied on): WASM is
+- **R4. The engine's floats across machines** (half a week; before R5 is relied on; done
+  2026-12-10, below): WASM is
   bit-exact by design, but the engine's own physics is native Rust on x86, ARM and in the browser.
   A CI job replays one recorded session on two architectures (and `-O`/`-O0`) and compares
   hashes. If it fails and cannot be fixed (fused multiply-add, libm, ordering), fall back to the
@@ -2308,6 +2309,38 @@ Left, and where it goes:
   meet a guess applied under it, as walking is.
 - **Steering with a round trip's delay**: the script of one control could be copied and run ahead.
   After R5, if it is felt.
+
+### R4, done: the engine's floats across machines (2026-12-10)
+
+The engine comes to the same, to the bit, on x86 and on ARM, optimized and not. Replicas may be built
+on; the fallback (the server correcting clients with snapshots) is not needed.
+
+- **Recordings** (`engine/tests/machines.rs`, `tests/corpus/machines/`): three sessions kept as they
+  were recorded on x86, optimized: a crowd of three cutting, carving, stacking and undoing (159
+  falls); seven vehicles on grass, on water, in the air and in wind; a landscape with its river let
+  into a trench, trees felled, characters, and the tools' rules. A machine plays them again: every
+  line's outcome must be the one written down, and the world's hash every 16 lines, so the first
+  action that differs is named. Besides, what no log holds: three landscapes made from their seeds,
+  bodies of three sizes walking, the chunks drawn. After a change to the engine they are made again
+  with `PLATEAU_KEEP=1`.
+- **Checked here** on x86 optimized and not (`-O0`), and on ARM under `qemu-aarch64`, every engine
+  test there too. **In CI**
+  (`.github/workflows/machines.yml`): every engine test on x86 and ARM runners, the recordings
+  without optimizing on both and on a Mac, and the lint below.
+- **Found, and closed before it did harm**: Rust's `max` and `min` leave open which of `0.0` and
+  `-0.0` they give, and machines differ: `0.0.max(-0.0)` is `-0.0` on x86 and `0.0` on ARM, and on x86 a constant nought
+  comes out otherwise with and without optimizing. `signum`, `atan2` and a save's text make a
+  difference of a sign's. The engine used them in 453 places; it now has its own, `least` and `most`
+  (`math::Exact`), which say. `engine/clippy.toml` refuses Rust's in the engine. No recording
+  came out otherwise for it: played on ARM with Rust's own, all were still the same. It is a
+  difference no test would have promised to find, not one that was met.
+
+Left:
+
+- **Windows** is not in CI: the tests compare files by their text, and its paths and line ends are
+  to be looked at first. Before R5 is played on it.
+- **The browser**: wasmtime does not run there, so the engine does not yet either (`0.2.0`'s risk,
+  above). Its floats would be WebAssembly's, exact by design.
 
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
 
@@ -3081,7 +3114,7 @@ windmill's bridge.
 - **"Materials go down"** may make carried areas fail and need re-authoring by Claude.
 - **`0.2.0`** is the first interface change since step 1; the browser host must follow it.
 - **Bricks** add memory per chunk; bound the cache and evict by distance.
-- **R4 may fail**: if the engine's native floats differ between machines, replicas diverge and the
+- **R4 may fail** (it did not, 2026-12-10): if the engine's native floats differ between machines, replicas diverge and the
   server must send corrections; measure it before building on replicas.
 - **Coarse rings** (Y) ask areas at sizes they were never asked at; carried areas may need
   re-authoring where they answer nonsense from 8 m voxels (hollows that open, walls that vanish).

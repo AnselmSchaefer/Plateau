@@ -120,6 +120,41 @@ fn abs(x: f32) -> f32 {
     if x < 0.0 { -x } else { x }
 }
 
+/// The lesser and the greater of two numbers, the same to the bit on every machine (`WORLD_PLAN.md`,
+/// R4). Rust leaves open which of `0.0` and `-0.0` its own `min` and `max` give: x86 gives the second,
+/// ARM the one its sign says, and a build without optimizing another again; and a sign is all it takes
+/// (`signum`, `atan2`, a save's text). `engine/clippy.toml` refuses those in the engine.
+pub trait Exact: Copy {
+    /// The lesser: `other` if they are equal, the one that is a number if one is not.
+    fn least(self, other: Self) -> Self;
+    /// The greater: `other` if they are equal, the one that is a number if one is not.
+    fn most(self, other: Self) -> Self;
+}
+
+impl Exact for f32 {
+    #[inline]
+    fn least(self, other: f32) -> f32 {
+        if self < other || other.is_nan() { self } else { other }
+    }
+
+    #[inline]
+    fn most(self, other: f32) -> f32 {
+        if self > other || other.is_nan() { self } else { other }
+    }
+}
+
+impl Exact for f64 {
+    #[inline]
+    fn least(self, other: f64) -> f64 {
+        if self < other || other.is_nan() { self } else { other }
+    }
+
+    #[inline]
+    fn most(self, other: f64) -> f64 {
+        if self > other || other.is_nan() { self } else { other }
+    }
+}
+
 /// Standard person height in metres (`SIZES[1].1`), used as the reference scale for physics.
 pub(crate) const PERSON_HEIGHT: f32 = crate::SIZES[1].1;
 
@@ -213,6 +248,17 @@ pub(crate) fn smooth_cut(a: f32, b: f32, k: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Signs of nought and all, whichever machine: Rust's own `max` and `min` leave them open (R4).
+    #[test]
+    fn the_lesser_and_the_greater_are_the_same_on_every_machine() {
+        let (p, n) = (std::hint::black_box(0.0f32), std::hint::black_box(-0.0f32));
+        let bits = [p.most(n), n.most(p), p.least(n), n.least(p)].map(f32::to_bits);
+        assert_eq!(bits, [n, p, n, p].map(f32::to_bits), "equal, it is the second");
+        assert_eq!([(p as f64).most(n as f64), (n as f64).least(p as f64)].map(f64::to_bits), [-0.0f64, 0.0].map(f64::to_bits));
+        assert_eq!([f32::NAN.most(1.0), 1.0f32.most(f32::NAN), f32::NAN.least(1.0), 1.0f32.least(f32::NAN)], [1.0; 4], "what is no number is passed over");
+        assert_eq!([2.0f32.most(1.0), 1.0f32.most(2.0), 2.0f32.least(1.0), 1.0f32.least(2.0)], [2.0, 2.0, 1.0, 1.0]);
+    }
 
     #[test]
     fn agrees_with_the_library_closely() {
