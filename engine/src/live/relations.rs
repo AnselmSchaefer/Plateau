@@ -300,8 +300,7 @@ impl World {
         // The areas' own solids: a dynamic one (the pond's raft) is a node of its own, a static one
         // is the area's, as the terrain is. Signed, as fields are.
         for s in self.scene.area_solids_overlapping(qlo, qhi, &[]) {
-            let ext = (0..3).map(|a| s.instance.scale[a]).fold(0.0f32, f32::max).max(1e-4);
-            let tol = (share * span.min(ext)).max(least);
+            let tol = (share * span).max(least);
             let far = 4.0 * tol + depth;
             let d: Vec<f32> = pts.iter().map(|&p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect();
             if !less(d.clone()).iter().any(|&d| d <= tol) {

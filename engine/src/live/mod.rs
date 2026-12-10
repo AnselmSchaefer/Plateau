@@ -549,7 +549,6 @@ impl World {
         self.moved_bodies.clear();
         self.gone_edit = None;
         self.inv_journal.clear();
-        self.landscape = saved.landscape;
         self.modules = saved.modules.clone();
         self.catalog.expect_hashes(&saved.modules, self.module_check);
         self.char_catalog.expect_hashes(&saved.modules, self.module_check);

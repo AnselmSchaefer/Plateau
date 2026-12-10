@@ -1461,12 +1461,14 @@ fn hash2(x: i32, z: i32, seed: u32) -> u32 {
 /// sixteen ways (gradient noise, which has no flat at each point as values eased between have).
 fn noise2(x: f32, z: f32, seed: u32) -> f32 {
     // Sixteen directions about the circle, as numbers (no trigonometry at run time).
-    const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // Not `FRAC_1_SQRT_2`, which is another number in its last digit: every landscape kept would be
+    // made otherwise than it was (`landscapes/`, named by their hashes).
+    #[allow(clippy::approx_constant)]
     const WAYS: [(f32, f32); 16] = [
-        (1.0, 0.0), (0.923_88, 0.382_683), (D, D), (0.382_683, 0.923_88),
-        (0.0, 1.0), (-0.382_683, 0.923_88), (-D, D), (-0.923_88, 0.382_683),
-        (-1.0, 0.0), (-0.923_88, -0.382_683), (-D, -D), (-0.382_683, -0.923_88),
-        (0.0, -1.0), (0.382_683, -0.923_88), (D, -D), (0.923_88, -0.382_683),
+        (1.0, 0.0), (0.923_88, 0.382_683), (0.707_107, 0.707_107), (0.382_683, 0.923_88),
+        (0.0, 1.0), (-0.382_683, 0.923_88), (-0.707_107, 0.707_107), (-0.923_88, 0.382_683),
+        (-1.0, 0.0), (-0.923_88, -0.382_683), (-0.707_107, -0.707_107), (-0.382_683, -0.923_88),
+        (0.0, -1.0), (0.382_683, -0.923_88), (0.707_107, -0.707_107), (0.923_88, -0.382_683),
     ];
     let (fx, fz) = (x.floor(), z.floor());
     let (ix, iz) = (fx as i32, fz as i32);

@@ -8,9 +8,9 @@ use plateau_engine::body::Body;
 use plateau_engine::character::{BodyShape, BodySpec, Capabilities, CapabilityCaps, CharacterSpec, CompiledCharacter, Joint};
 use plateau_engine::compose::PlacementTransform;
 use plateau_engine::cut::ObjectPhysics;
-use plateau_engine::edit::{Edit, EditLog, Edited, Mask, MaskField, SavedObject, Shape, WorldSave};
+use plateau_engine::edit::{Edit, EditLog, Edited, Mask, MaskField, SavedLandscape, SavedObject, Shape, WorldSave};
 use plateau_engine::graph::{Data, GraphDelta, Kind, Node, Relation};
-use plateau_engine::landscape::Landscape;
+use plateau_engine::landscape::{Landscape, Spec};
 use plateau_engine::live::history::{Done, History, WorldAction};
 use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World};
 use plateau_engine::modules::ModuleCheck;
@@ -455,8 +455,12 @@ fn history_join_last_preserves_metadata_and_world_validation_and_reload() {
     world.animate(0.5, &mut body);
 
     let tmp_save = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("audit-reload-{}.plateau", std::process::id()));
-    save.save(&tmp_save).unwrap();
+    // The tiles stay those that are open, and so does the landscape they lie on, whatever the save says.
+    let mut elsewhere = save.clone();
+    elsewhere.landscape = Some(SavedLandscape { path: "landscapes/another.landscape".into(), sha256: "0".repeat(64), spec: Spec { seed: 1, reach: 16 }, wild: "areas/modules/ground.wasm".into() });
+    elsewhere.save(&tmp_save).unwrap();
     world.reload(&tmp_save).unwrap();
+    assert!(world.landscape.is_none(), "the world open lies on no landscape");
     let _ = std::fs::remove_file(&tmp_save);
     assert_eq!(world.placed.len(), 0);
     assert_eq!(world.edits.len(), 0);

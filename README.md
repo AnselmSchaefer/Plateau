@@ -40,7 +40,7 @@ physical objects across scales, and walk seamlessly from one area to the next.
 
 ```bash
 ./areas/build.sh && ./elements/build.sh                                    # rebuild carried areas & elements
-cargo test --workspace --exclude view-bevy --exclude view-wgpu --exclude plateau-play
+cargo test --workspace --exclude plateau-play
 
 # Walk a single area (or two stitched side by side!)
 cargo run --release -p plateau-play -- made/pond-sketched/area.wasm

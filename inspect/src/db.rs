@@ -126,6 +126,16 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
             let module = lines.iter().find(|l| l.seq == e.seq).and_then(|l| l.fields["module"].as_str()).unwrap_or_default().to_string();
             sql(tx.execute("INSERT OR IGNORE INTO objects (id, module, alive) VALUES (?1, ?2, 0)", params![e.object, module]))?;
         }
+        // Without the save it ended in, what is in the world is what the log left there.
+        if !has_end {
+            for l in lines.iter().filter(|l| l.outcome == "done") {
+                for (key, alive) in [("removed", 0), ("added", 1)] {
+                    for id in history::ids(&l.summary[key]) {
+                        sql(tx.execute("UPDATE objects SET alive = ?2 WHERE id = ?1", params![id, alive]))?;
+                    }
+                }
+            }
+        }
         // A piece's module is its original's.
         sql(tx.execute_batch(
             "UPDATE objects SET module = (SELECT o.module FROM graph_changes g JOIN objects o ON g.to_node = 'element:' || o.id WHERE g.kind = 'derived_from' AND g.from_node = 'element:' || objects.id AND o.module != '' LIMIT 1) WHERE module = '' OR module IS NULL;",
@@ -179,6 +189,25 @@ fn load_code(tx: &rusqlite::Transaction, map: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the log alone says is left in the world is what the save it ended in holds.
+    #[test]
+    fn without_an_end_save_the_log_says_what_is_left() {
+        let dir = std::env::temp_dir().join(format!("plateau-inspect-db-left-{}", std::process::id()));
+        let alive = |inputs: &Inputs, name: &str| -> Vec<(u32, i64)> {
+            let db = dir.join(name);
+            load(&db, inputs).unwrap();
+            let conn = open(&db).unwrap();
+            let mut stmt = conn.prepare("SELECT id, alive FROM objects ORDER BY id").unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+        };
+        let mut inputs = Inputs::of_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("showcase"));
+        let told = alive(&inputs, "with-end.db");
+        assert!(told.iter().any(|o| o.1 == 1) && told.iter().any(|o| o.1 == 0), "{told:?}");
+        inputs.end = None;
+        assert_eq!(alive(&inputs, "without-end.db"), told);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn load_with_start_save_only_marks_start_elements_alive() {

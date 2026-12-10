@@ -54,6 +54,9 @@ fn a_landscape_is_made_the_same_and_read_back_to_its_hash() {
     let a = small();
     let b = small();
     assert_eq!(a.hash(), b.hash(), "made twice from one seed, the same");
+    // And the same as ever: a landscape kept is named by its hash, and one made otherwise from its
+    // seed is another, whose tiles no longer meet (found 2026-12: a constant's last digit).
+    assert_eq!(a.hash(), "8971c435051c221ac70f6b77aaedbd479c38350da10757bbcdb9c1f180ddb95d");
     let read = Landscape::decode(&a.encode()).unwrap();
     assert_eq!(read, a);
     assert_eq!(read.hash(), a.hash());
