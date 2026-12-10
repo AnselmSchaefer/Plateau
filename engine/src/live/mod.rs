@@ -1072,6 +1072,7 @@ impl World {
     pub fn remove_placed(&mut self, id: u32) -> Option<PlacedElement> {
         let _span = info_span!("remove_placed", id).entered();
         self.forget_motion(id);
+        self.held.retain(|_, h| h.id != id);
         let idx = self.index_of(id)?;
         // Gone, no one sits in it or works it (phase M).
         self.unseat_from(id);
@@ -1270,7 +1271,7 @@ impl World {
         }
         self.dirty = true;
         if undoable {
-            self.history.push(WorldAction::RelocateElement { id, before: from, after: tf });
+            self.history.push(WorldAction::RelocateElement { id, before: from, after: tf, dropped: true });
         }
         if let Some(body) = body {
             let max_lift = (scale * 3.0) as f64 + body.size as f64;

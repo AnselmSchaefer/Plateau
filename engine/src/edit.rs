@@ -301,8 +301,14 @@ impl Edit {
                     _ => cur.material,
                 };
                 let dist = if self.blend > 0.0 { smooth_cut(cur.distance, d, self.blend) } else { max_f32(cur.distance, -d) };
-                // What is carved is open, not drawn full of the water about it.
-                Answer { distance: dist, material: mat, water: max_f32(cur.water, -d) }
+                // What is carved is open, not drawn full of the water about it (smooth-cut when
+                // blended, matching `distance` so the fillet matches physics).
+                let water = if cur.water < 0.5 * crate::DRY {
+                    if self.blend > 0.0 { smooth_cut(cur.water, d, self.blend) } else { max_f32(cur.water, -d) }
+                } else {
+                    cur.water
+                };
+                Answer { distance: dist, material: mat, water }
             }
         }
     }
@@ -318,7 +324,12 @@ impl Edit {
     pub fn apply_masked(&self, p: [f32; 3], cur: Answer, field: &MaskField) -> Answer {
         let taken = max_f32(self.distance(p), field.sample(p));
         let dist = if self.blend > 0.0 { smooth_cut(cur.distance, taken, self.blend) } else { max_f32(cur.distance, -taken) };
-        Answer { distance: dist, material: cur.material, water: max_f32(cur.water, -taken) }
+        let water = if cur.water < 0.5 * crate::DRY {
+            if self.blend > 0.0 { smooth_cut(cur.water, taken, self.blend) } else { max_f32(cur.water, -taken) }
+        } else {
+            cur.water
+        };
+        Answer { distance: dist, material: cur.material, water }
     }
 }
 

@@ -414,7 +414,9 @@ pub fn nothing_floats_far(area: &mut dyn Region, description: &Description) -> R
                     // answer: a heron on legs of the `Scene` layer) is not this law's.
                     let corner = |i: [usize; 3]| [i[0] as f32 * voxel, y0 + i[1] as f32 * voxel, i[2] as f32 * voxel];
                     let (plo, phi) = (corner(lo), corner(hi));
-                    if !stands_finer(area, [plo[0] - voxel, y0, plo[2] - voxel], [phi[0] + voxel, phi[1] + voxel, phi[2] + voxel], (plo, phi))? {
+                    // From a little below the lowest ground, or the piece itself in a shaft below that.
+                    let fine_low = y0.max((low - 2.0).min(plo[1] - voxel));
+                    if !stands_finer(area, [plo[0] - voxel, fine_low, plo[2] - voxel], [phi[0] + voxel, phi[1] + voxel, phi[2] + voxel], (plo, phi))? {
                         continue;
                     }
                     floating += 1;
@@ -456,52 +458,57 @@ const FINER_LEVEL: i32 = -2;
 /// Whether what a coarse ring drew floating in `piece` (its lowest and highest corners) stands on
 /// something as the ring of `FINER_LEVEL` sees it, within the box `lo` to `hi`: whether what that
 /// ring draws within the piece reaches the box's bottom or its sides (what reaches past the box
-/// is taken to stand).
+/// is taken to stand). Samples lazily along the BFS frontier so large coarse-ring boxes do not
+/// sample empty air around a small floating prop.
 fn stands_finer(area: &mut dyn Region, lo: [f32; 3], hi: [f32; 3], piece: ([f32; 3], [f32; 3])) -> Result<bool> {
     let voxel = 2f32.powi(FINER_LEVEL);
     let size = chunk::level_size(FINER_LEVEL);
-    let n = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / voxel).ceil() as usize + 1);
+    let n = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / voxel).ceil().max(0.0) as usize + 1);
     let index = |i: [usize; 3]| (i[0] * n[1] + i[1]) * n[2] + i[2];
     let at = |i: [usize; 3]| [0, 1, 2].map(|a| lo[a] + i[a] as f32 * voxel);
-    let mut points = Vec::with_capacity(n[0] * n[1] * n[2]);
-    for x in 0..n[0] {
-        for y in 0..n[1] {
-            for z in 0..n[2] {
-                points.push(at([x, y, z]));
-            }
-        }
-    }
-    let mut drawn = Vec::with_capacity(points.len());
-    for batch in points.chunks(crate::wasm::MOST_POINTS) {
-        drawn.extend(answers(area, batch, size)?.into_iter().map(|a| a.drawn() < 0.0 && !matches!(a.material, Material::Cloud | Material::Mist)));
-    }
-    // From every corner drawn within the piece.
+    let on_edge = |i: [usize; 3]| i[1] == 0 || i[0] == 0 || i[2] == 0 || i[0] + 1 == n[0] || i[1] + 1 == n[1] || i[2] + 1 == n[2];
     let (plo, phi) = piece;
-    let mut seen = vec![false; drawn.len()];
-    let mut stack = Vec::new();
-    for x in 0..n[0] {
-        for y in 0..n[1] {
-            for z in 0..n[2] {
-                let p = at([x, y, z]);
-                if (0..3).all(|a| p[a] >= plo[a] && p[a] <= phi[a]) && drawn[index([x, y, z])] {
-                    seen[index([x, y, z])] = true;
-                    stack.push([x, y, z]);
+    let mut visited = vec![false; n[0] * n[1] * n[2]];
+    let mut pending: Vec<[usize; 3]> = Vec::new();
+    let i_lo = [0, 1, 2].map(|a| (((plo[a] - lo[a]) / voxel).ceil().max(0.0) as usize).min(n[a]));
+    let i_hi = [0, 1, 2].map(|a| (((phi[a] - lo[a]) / voxel).floor().max(-1.0) as isize + 1).max(0) as usize);
+    for x in i_lo[0]..i_hi[0].min(n[0]) {
+        for y in i_lo[1]..i_hi[1].min(n[1]) {
+            for z in i_lo[2]..i_hi[2].min(n[2]) {
+                let i = [x, y, z];
+                let p = at(i);
+                if (0..3).all(|a| p[a] >= plo[a] && p[a] <= phi[a]) {
+                    visited[index(i)] = true;
+                    pending.push(i);
                 }
             }
         }
     }
-    while let Some(i) = stack.pop() {
-        if i[1] == 0 || i[0] == 0 || i[2] == 0 || i[0] + 1 == n[0] || i[1] + 1 == n[1] || i[2] + 1 == n[2] {
-            return Ok(true);
+    let mut frontier: Vec<[usize; 3]> = Vec::new();
+    while !pending.is_empty() {
+        frontier.clear();
+        for batch in pending.chunks(crate::wasm::MOST_POINTS) {
+            let pts: Vec<[f32; 3]> = batch.iter().map(|&i| at(i)).collect();
+            for (&i, a) in batch.iter().zip(answers(area, &pts, size)?) {
+                if a.drawn() < 0.0 && !matches!(a.material, Material::Cloud | Material::Mist) {
+                    if on_edge(i) {
+                        return Ok(true);
+                    }
+                    frontier.push(i);
+                }
+            }
         }
-        for dx in 0..3 {
-            for dy in 0..3 {
-                for dz in 0..3 {
-                    let j = [i[0] + dx - 1, i[1] + dy - 1, i[2] + dz - 1];
-                    let k = index(j);
-                    if drawn[k] && !seen[k] {
-                        seen[k] = true;
-                        stack.push(j);
+        pending.clear();
+        for &i in &frontier {
+            for dx in 0..3 {
+                for dy in 0..3 {
+                    for dz in 0..3 {
+                        let j = [i[0] + dx - 1, i[1] + dy - 1, i[2] + dz - 1];
+                        let k = index(j);
+                        if !visited[k] {
+                            visited[k] = true;
+                            pending.push(j);
+                        }
                     }
                 }
             }

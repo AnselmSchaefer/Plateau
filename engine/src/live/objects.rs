@@ -39,6 +39,14 @@ impl World {
         if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
+        if let Some(why) = self.in_use(id, actor.id) {
+            return Outcome::Denied(why);
+        }
+        if self.in_wilderness(original.pos)
+            && let Some(why) = self.wild_quota_refused(actor.id, self.owner_of(id))
+        {
+            return Outcome::Denied(why);
+        }
         let name = self.element_name(id);
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
         if let Err(reason) = check_cut_with_tool(&phys, self.is_sdf_element(&original), actor.body.size, tool, material) {
@@ -146,12 +154,12 @@ impl World {
         let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
         // Set down out of whatever the ghost was in, on it.
         let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(pos, rot, scale));
-        // In the wilderness, out of every route (R1).
+        // In the wilderness, within the quota (if brought in from outside) and out of every route (R1).
         if let Some(mut pl) = self.find(held.id).cloned()
             && self.in_wilderness(tf.pos)
         {
             pl.set_transform(tf);
-            if let Some(why) = self.blocks_route(&pl) {
+            if let Some(why) = self.wild_drop_refused(actor.id, &pl, held.from.pos) {
                 return Outcome::Denied(why);
             }
         }
@@ -298,7 +306,7 @@ impl World {
         self.settle_relations(id);
         self.pending.mend.insert(id);
         self.pending.unsteady.insert(id);
-        self.history.push(WorldAction::RelocateElement { id, before, after });
+        self.history.push(WorldAction::RelocateElement { id, before, after, dropped: false });
         let went = ((after.pos[0] - before.pos[0]).powi(2) + (after.pos[2] - before.pos[2]).powi(2)).sqrt();
         let mut summary = self.said(format!("shoved {name} {went:.2} m"));
         summary.moved = moved;

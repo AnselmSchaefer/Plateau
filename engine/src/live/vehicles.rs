@@ -782,13 +782,17 @@ impl World {
             let left = if spent >= DRIVE_BUDGET {
                 n
             } else if let Some(p) = worker {
+                // The actor may stand on it: where the world has their body is where they are, and
+                // where it was carried to is given back to them.
+                self.players.insert(actor.id.to_string(), actor.body.clone());
                 let mut body = self.players.get(&p).cloned().expect("a player in the world");
-                let was = body.feet;
+                let was = (body.feet, body.yaw);
                 let left = self.step_vehicle(id, n, Some(&mut Actor { id: &p, body: &mut body }), &mut spent, &mut summary);
-                if body.feet != was {
+                if (body.feet, body.yaw) != was {
                     self.moved_bodies.insert(p.clone());
                 }
                 self.players.insert(p, body);
+                self.bring_in(actor.id, actor.body);
                 left
             } else {
                 self.step_vehicle(id, n, Some(actor), &mut spent, &mut summary)
@@ -844,11 +848,19 @@ impl World {
             && !stands
             && actor.as_ref().is_some_and(|a| a.body.seat.is_none() && self.work_of(a.id).is_some_and(|(e, c)| e == id && self.control_place(id, c).is_some_and(|p| p.offer.seat.is_none())));
         let pace = if walks { actor.as_ref().map_or(f32::INFINITY, |a| a.body.walk_speed()) } else { f32::INFINITY };
-        // Who is aboard weighs where they are: in their seat, or standing on it (phase N).
+        // Who is aboard weighs where they are: in their seat, or standing on it (phase N, R1).
+        let others_aboard = if who.is_some() { self.others_aboard(Mover::Element(id), who.as_ref().map(|(w, ..)| w.as_str())) } else { Vec::new() };
+        let others_standing: Vec<String> = others_aboard.iter().filter(|p| self.seat_of(p).is_none()).cloned().collect();
         let mut load = self.aboard_at(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s)));
         if stands && let Some((w, feet, size)) = &who {
             let middle = [feet[0] as f32, feet[1] as f32 + 0.55 * size, feet[2] as f32];
             load.push((self.player_mass_kg(w, *size), from.world_to_local_point(middle)));
+        }
+        for p in &others_standing {
+            if let Some(pb) = self.players.get(p) {
+                let middle = [pb.feet[0] as f32, pb.feet[1] as f32 + 0.55 * pb.size, pb.feet[2] as f32];
+                load.push((self.player_mass_kg(p, pb.size), from.world_to_local_point(middle)));
+            }
         }
         let b = Arc::new(empty.loaded(&load));
         let Some(mut state) = self.state_of(id, &b) else { return 0 };
@@ -867,7 +879,7 @@ impl World {
         // Every player's body is in its way as anything solid is (R1: a body is pushed by nothing),
         // but for who rides it: seated in it, standing on it, or walking with it at its handle.
         let bodies = if who.is_some() {
-            let mut aboard = self.others_aboard(Mover::Element(id), who.as_ref().map(|(w, ..)| w.as_str()));
+            let mut aboard = others_aboard;
             if rides_seat || stands || walks {
                 aboard.extend(who.as_ref().map(|(w, ..)| w.clone()));
             }
@@ -902,7 +914,7 @@ impl World {
         // What rides it goes with it each tick (so what is stopped is left no further into it than a
         // tick's way); once something is left, the rest of its ticks wait for the next drive, which
         // meets what was left.
-        let carrying = !riders.is_empty() || stands || walks;
+        let carrying = !riders.is_empty() || stands || walks || !others_standing.is_empty();
         let mut tick_from = from;
         let (mut carried, mut left_behind) = (Vec::new(), Vec::new());
         while done < n {
@@ -923,12 +935,15 @@ impl World {
                     self.set_pose(Mover::Element(id), pt);
                     let riding: Vec<(u32, Node)> = riders.iter().filter(|(r, _)| !left_behind.contains(&Node::Element(*r))).cloned().collect();
                     let rider = if stands || walks { actor.as_mut().map(|a| (a.id, &mut *a.body)) } else { None };
-                    let (c, l) = self.carry_along(Mover::Element(id), pf, pt, &riding, rider, stands || walks);
-                    for node in c {
+                    let (c, mut l) = self.carry_along(Mover::Element(id), pf, pt, &riding, rider, stands || walks);
+                    let standing_now: Vec<String> = others_standing.iter().filter(|p| !left_behind.contains(&Node::Player((*p).clone()))).cloned().collect();
+                    let (oc, ol) = self.carry_others(&standing_now, pf, pt);
+                    for node in c.into_iter().chain(oc) {
                         if !carried.contains(&node) {
                             carried.push(node);
                         }
                     }
+                    l.extend(ol);
                     let stop = !l.is_empty();
                     if let Some(v) = self.vehicles.get_mut(&id) {
                         v.dropped.extend(l.iter().filter_map(|n| n.clone().element()));

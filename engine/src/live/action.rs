@@ -862,6 +862,9 @@ impl World {
 
     fn remove(&mut self, actor: &Actor<'_>, id: u32) -> Outcome {
         let Some(pl) = self.find(id) else { return Outcome::Denied(format!("no element #{id} to remove")) };
+        if let Some(why) = self.in_use(id, actor.id) {
+            return Outcome::Denied(why);
+        }
         if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
@@ -916,6 +919,10 @@ impl World {
             }
         }
         let mut said = String::new();
+        // What is undone, onto the redo stack once all of it is: what settled further after a carve
+        // names the carve's own place in the log, and is not renumbered as the carve is taken out.
+        let mut undone = Vec::new();
+        let mut refused = None;
         for g in group {
             let done = self.history.undo.remove(g);
             self.gone_edit = None;
@@ -923,9 +930,13 @@ impl World {
                 Ok(said) => said,
                 Err(Refused::Unchanged(why)) => {
                     self.history.undo.insert(g, done);
-                    return Outcome::Unchanged(why);
+                    refused = Some(Outcome::Unchanged(why));
+                    break;
                 }
-                Err(Refused::Denied(why)) => return Outcome::Denied(why),
+                Err(Refused::Denied(why)) => {
+                    refused = Some(Outcome::Denied(why));
+                    break;
+                }
             };
             self.revert_graph(&done.graph, false);
             self.revert_inventory(&done.inventory, false);
@@ -934,9 +945,12 @@ impl World {
                 let to = super::history::without_edit(gone);
                 self.graph.renumber_edits(&|i| (i as usize != gone).then(|| to(i as usize) as u32));
             }
-            self.history.redo_of(&player).push(done);
+            undone.push(done);
         }
-        Outcome::Done(self.summary(said))
+        if !undone.is_empty() {
+            self.history.redo_of(&player).extend(undone);
+        }
+        refused.unwrap_or_else(|| Outcome::Done(self.summary(said)))
     }
 
     /// Undoes one change (its graph is reverted by `undo`): what to say, or why it could not be.
@@ -1037,6 +1051,11 @@ impl World {
         let body = &mut *actor.body;
         self.finish_all_falls(Some(&mut *body));
         let Some(mut done) = self.history.redo_of(&author).pop() else { return Outcome::Unchanged("nothing to redo".into()) };
+        if let Some(why) = self.redo_refused(&author, body.size, &done.action) {
+            self.history.redo_of(&author).push(done);
+            return Outcome::Denied(why);
+        }
+        let retarget = done.action.terrain_edit().map(|old| (old, self.edits.len()));
         self.retarget_edit(&mut done);
         let mut said = match self.redo_one(done.action.clone(), &author, body) {
             Ok(said) => said,
@@ -1044,15 +1063,23 @@ impl World {
                 self.history.redo_of(&author).push(done);
                 return Outcome::Unchanged(why);
             }
-            Err(Refused::Denied(why)) => return Outcome::Denied(why),
+            Err(Refused::Denied(why)) => {
+                self.history.redo_of(&author).push(done);
+                return Outcome::Denied(why);
+            }
         };
         self.revert_graph(&done.graph, true);
         self.revert_inventory(&done.inventory, true);
+        self.trim_others_redo(&done);
         self.history.undo.push(done);
         // And what settled further after it.
         while self.history.redo_of(&author).last().is_some_and(|d| d.continues) {
             let Some(mut next) = self.history.redo_of(&author).pop() else { break };
-            self.retarget_edit(&mut next);
+            if let Some((old, now)) = retarget {
+                next.retarget_terrain_edit(old, now);
+            } else {
+                self.retarget_edit(&mut next);
+            }
             said = match self.redo_one(next.action.clone(), &author, body) {
                 Ok(s) => s,
                 Err(_) => {
@@ -1062,13 +1089,15 @@ impl World {
             };
             self.revert_graph(&next.graph, true);
             self.revert_inventory(&next.inventory, true);
+            self.trim_others_redo(&next);
             self.history.undo.push(next);
         }
         self.history.redo.retain(|_, s| !s.is_empty());
         Outcome::Done(self.summary(said))
     }
 
-    /// Redoes one change (its graph is redone by `redo`): what to say, or why it could not be.
+    /// Redoes one change (its graph is redone by `redo`): what to say, or why it could not be, the
+    /// world then as it was before.
     fn redo_one(&mut self, action: WorldAction, author: &str, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
             WorldAction::SdfEdit { edit, promoted_ids, mask, .. } => {
@@ -1080,6 +1109,8 @@ impl World {
                     None => next.push(edit),
                 };
                 if let Err(e) = pushed {
+                    let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
+                    self.set_elements_promoted(&demote);
                     return Err(Refused::Denied(format!("redo failed: {e}")));
                 }
                 self.edits = Arc::new(next);
@@ -1122,7 +1153,12 @@ impl World {
             }
             WorldAction::CutElement { original, lower, upper } => {
                 self.remove_placed(original.id);
+                let pieces = [lower.id, upper.id];
                 if let Err(e) = self.spawn_placed(lower, Some(&mut *body)).and_then(|_| self.spawn_placed(upper, Some(&mut *body))) {
+                    for id in pieces {
+                        self.remove_placed(id);
+                    }
+                    let _ = self.spawn_placed(original, None);
                     return Err(Refused::Denied(format!("redo failed: {e}")));
                 }
                 "redo chop".into()
@@ -1149,10 +1185,19 @@ impl World {
             WorldAction::Related => "redo relation".into(),
             WorldAction::Many(actions) => {
                 let mut said = String::new();
-                for (i, a) in actions.into_iter().enumerate() {
-                    let s = self.redo_one(a, author, body)?;
-                    if i == 0 {
-                        said = s;
+                let was = body.clone();
+                for (i, a) in actions.iter().enumerate() {
+                    match self.redo_one(a.clone(), author, body) {
+                        Ok(s) if i == 0 => said = s,
+                        Ok(_) => {}
+                        Err(why) => {
+                            // All of it or none: it stays to be redone, so what was is taken back.
+                            for done in actions[..i].iter().rev() {
+                                let _ = self.undo_one(done.clone(), body);
+                            }
+                            *body = was;
+                            return Err(why);
+                        }
                     }
                 }
                 said

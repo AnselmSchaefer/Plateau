@@ -405,3 +405,46 @@ fn real_made_pair_pond_and_forest_walk_seamlessly_at_every_size() {
         assert!(max_dy < (size as f64) * 0.25, "{label}: seam height jump {max_dy:.4} m too large");
     }
 }
+
+#[test]
+fn dry_border_keeps_water_dry_so_smooth_carves_match_drawn() {
+    let west = Native(Box::new(TileArea::west()));
+    let east = Native(Box::new(TileArea::east()));
+    let mut atlas = Atlas::new(vec![([0, 0], west), ([1, 0], east)]).unwrap();
+
+    // Sample inside the 3 m border blend band on dry land (z = 12, well away from the z = 32 stream).
+    let seam_y = shared_edge_height(12.0);
+    let mut raw = Vec::new();
+    atlas.sample(&[[WIDTH, seam_y - 1.0, 12.0], [WIDTH - 0.5, seam_y - 1.0, 12.0]], 1.7, &mut raw).unwrap();
+    for a in &raw {
+        assert_eq!(a.water, plateau_engine::DRY, "dry tile border must keep water == DRY, got {a:?}");
+    }
+
+    // A smooth-blended carve across the dry border must have `drawn() == distance` everywhere in the fillet
+    // (no phantom `water < 0 < distance` sharp surface).
+    let mut log = EditLog::new();
+    log.push(Edit {
+        op: Op::Carve,
+        shape: Shape::Sphere { radius: 1.5 },
+        center: [WIDTH, seam_y - 0.5, 12.0],
+        blend: 0.4,
+        material: None,
+        stamp_size: 1.7,
+        tool: plateau_engine::Tool::All,
+        mode: plateau_engine::WorldMode::Workshop,
+        only: None,
+    })
+    .unwrap();
+    let mut composed = Composed::new(atlas, Arc::new(ComposedLog::with_edits(Arc::new(log))));
+    let mut pts = Vec::new();
+    for ix in -8..=8 {
+        for iy in -8..=8 {
+            pts.push([WIDTH + ix as f32 * 0.2, seam_y - 0.5 + iy as f32 * 0.2, 12.0]);
+        }
+    }
+    let mut out = Vec::new();
+    composed.sample(&pts, 1.7, &mut out).unwrap();
+    for (p, a) in pts.iter().zip(&out) {
+        assert_eq!(a.drawn(), a.distance, "at {p:?}, dry smooth carve had drawn() != distance: {a:?}");
+    }
+}

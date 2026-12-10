@@ -26,7 +26,8 @@ pub enum WorldAction {
     RemoveElement(PlacedElement),
     /// An element chopped into a lower and an upper piece.
     CutElement { original: PlacedElement, lower: PlacedElement, upper: PlacedElement },
-    RelocateElement { id: u32, before: PlacementTransform, after: PlacementTransform },
+    /// An element moved: carried and set down (`dropped`), or shoved.
+    RelocateElement { id: u32, before: PlacementTransform, after: PlacementTransform, dropped: bool },
     /// An element fallen (phase G): as it was, and as it came to rest (with the terrain's carves
     /// into it its own, if it was promoted).
     Fell { before: PlacedElement, after: PlacedElement },
@@ -142,6 +143,48 @@ impl Done {
         self.action.renumber_edits(to);
         self.graph.renumber_edits(&|i| (Some(i as usize) != gone).then(|| to(i as usize) as u32));
     }
+
+    /// Moves `done`'s own undone terrain edit from `old` to `now` (at the end of the edit log on
+    /// redo): its `SdfEdit` index, promotions at or after `old`, and `Node::Edit(old)` in its
+    /// graph delta. Pre-existing `after_edits` of elements placed before `old` stay untouched.
+    pub fn retarget_terrain_edit(&mut self, old: usize, now: usize) {
+        if old == now {
+            return;
+        }
+        let shift = |i: usize| if i >= old { i - old + now } else { i };
+        fn shift_promoted(pl: &mut PlacedElement, shift: &impl Fn(usize) -> usize) {
+            pl.promoted = pl.promoted.map(shift);
+        }
+        fn retarget_action(action: &mut WorldAction, shift: &impl Fn(usize) -> usize) {
+            match action {
+                WorldAction::SdfEdit { index, promoted_ids, .. } => {
+                    *index = shift(*index);
+                    for (_, i) in promoted_ids {
+                        *i = shift(*i);
+                    }
+                }
+                WorldAction::ElementSdfEdit { newly_promoted, .. } => *newly_promoted = newly_promoted.map(shift),
+                WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => shift_promoted(pl, shift),
+                WorldAction::CutElement { original, lower, upper } => {
+                    for pl in [original, lower, upper] {
+                        shift_promoted(pl, shift);
+                    }
+                }
+                WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
+                    shift_promoted(before, shift);
+                    shift_promoted(after, shift);
+                }
+                WorldAction::Many(all) => {
+                    for a in all {
+                        retarget_action(a, shift);
+                    }
+                }
+                WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+            }
+        }
+        retarget_action(&mut self.action, &shift);
+        self.graph.renumber_edits(&|i| Some(if i as usize == old { now as u32 } else { i }));
+    }
 }
 
 /// Changes to undo, every player's in the order they were made, and what each player undid, to
@@ -191,9 +234,27 @@ impl History {
     }
 
     /// Every change kept, to undo and to redo, renumbered by `to` (`Done::renumber_edits`).
+    ///
+    /// A redo entry that made a terrain edit at `own` (and any `continues` entry below it) is
+    /// already undone: if `gone >= own`, the removed edit was made after it and cannot be anything
+    /// it names (`gone == own` is another player's edit shifted into its old slot, not its own).
     pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize, gone: Option<usize>) {
-        for d in self.undo.iter_mut().chain(self.redo.values_mut().flatten()) {
+        for d in &mut self.undo {
             d.renumber_edits(to, gone);
+        }
+        for stack in self.redo.values_mut() {
+            let mut group_own: Option<usize> = None;
+            for d in stack.iter_mut().rev() {
+                if !d.continues {
+                    group_own = d.action.terrain_edit();
+                }
+                if let (Some(g), Some(own)) = (gone, group_own)
+                    && g >= own
+                {
+                    continue;
+                }
+                d.renumber_edits(to, gone);
+            }
         }
     }
 

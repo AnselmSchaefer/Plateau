@@ -26,7 +26,7 @@ use crate::compose::PlacementTransform;
 use crate::reach::{HIGHEST, LOWEST};
 use crate::scene::{Applied, SceneWorld, tile_owner};
 use crate::landscape::Landscape;
-use crate::{Answer, Borders, Compiled, Description, Edge, ElementBounds, Material, Place, PlayerState, Region, Result, SIZES, Scene, Seen, WIDTH, Wasm, chunk, nearest};
+use crate::{Answer, Borders, Compiled, Description, Edge, ElementBounds, Material, Place, PlayerState, Region, Result, SIZES, Scene, Seen, WIDTH, Wasm, chunk, nearest, nearest_with};
 
 /// Half-width in metres of the smooth C¹ SDF blend band on each side of a shared tile border.
 /// At 1.5 m (3.0 m total band), the maximum blend slope contribution for a 0.15 m border tolerance
@@ -791,7 +791,7 @@ impl<R: Region> Atlas<R> {
         let tile = &mut self.tiles[idx];
         let tf = tile.transform();
         let local = |p: &PlayerState, target| to_tile_player_state(p, tile.at, target);
-        let near = nearest(players, tile.middle(), true, tile.owner, local);
+        let near = nearest_with(players, tile.middle(), true, tile.owner, Some(who), local);
         let me = local(&seen.state, seen.target_in(tile.owner));
         match tile.region.interact(time, &me, &near) {
             Ok(cmds) if !cmds.is_empty() => Some(world.apply_for(tile.owner, &cmds, Some(tf))),
@@ -961,14 +961,22 @@ impl<R: Region> Region for Atlas<R> {
             };
             let mut best_solid_w = -1.0f32;
             let mut solid_mat = primary_ans.material;
-            // The water's shape blended too, a tile with none near taken as what it draws (its
-            // distance), so a brook across the join is drawn whole and a dry tile stays dry.
-            let mut water = 0.0f32;
+            // The water's shape blended too when any contributing tile has water near (a dry
+            // neighbour counted as what it draws, its distance, so a brook across the join is
+            // drawn whole). When every contributing tile is dry, keep `DRY` so smooth carves across
+            // a dry border are not clamped by a synthetic water field.
+            let any_water = (0..plan.len as usize).any(|k| {
+                let (ti, si, _) = plan.entries[k];
+                tile_answers[ti as usize][si as usize].water < 0.5 * crate::DRY
+            });
+            let mut water = if any_water { 0.0f32 } else { crate::DRY };
             for k in 0..plan.len as usize {
                 let (ti, si, weight) = plan.entries[k];
                 let ans = tile_answers[ti as usize][si as usize];
                 dist += weight * ans.distance;
-                water += weight * if ans.water < 0.5 * crate::DRY { ans.water } else { ans.distance };
+                if any_water {
+                    water += weight * if ans.water < 0.5 * crate::DRY { ans.water } else { ans.distance };
+                }
                 if ans.distance < 0.0 && weight > best_solid_w {
                     best_solid_w = weight;
                     solid_mat = ans.material;
