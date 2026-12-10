@@ -756,6 +756,11 @@ impl Atlas<Wasm> {
         }
         self.tiles.iter_mut().zip(kept).try_for_each(|(t, m)| t.region.set_memory(m))
     }
+
+    /// Whether each made tile's script has been stopped (`Wasm::is_stopped`), in order.
+    pub fn stopped_scripts(&self) -> Vec<bool> {
+        self.tiles.iter().map(|t| t.region.is_stopped()).collect()
+    }
 }
 
 impl<R> Atlas<R> {

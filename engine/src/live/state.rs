@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use super::clock::Gaze;
 use super::falls::Pending;
-use super::log::Carried;
+use super::log::{Carried, LoggedPlayer};
 use super::moves::{ObjectState, Unsolid};
 use super::{ActiveCharacter, CachedBuoyancy, Held, History, Invalidation, LayerChange, Vehicle, World};
 use crate::body::Body;
@@ -46,7 +46,7 @@ use crate::{Instance, Limits, Result};
 #[derive(Clone)]
 pub struct State {
     edits: Arc<EditLog>,
-    edit_authors: Vec<Option<String>>,
+    edit_authors: Arc<Vec<Option<String>>>,
     placed: Vec<PlacedElement>,
     water: Arc<WaterLog>,
     rules: RuleBook,
@@ -115,14 +115,14 @@ impl Checkpoint {
         let mut characters = world.characters.clone();
         for (player, &tile) in &self.live.character_tiles {
             if let Some(c) = characters.get_mut(player) {
-                c.spec = save.rules.capability_caps(tile).clamp_spec(&c.raw);
+                c.spec = Arc::new(save.rules.capability_caps(tile).clamp_spec(&c.raw));
                 c.tile = Some(tile);
             }
         }
         let state = State {
             // As opened: its masks and bricks made again from the same strokes.
             edits: world.edits.clone(),
-            edit_authors: save.edit_authors,
+            edit_authors: Arc::new(save.edit_authors),
             placed: save.elements,
             water: Arc::new(WaterLog::from_bodies(save.water)?),
             rules: save.rules,
@@ -138,6 +138,7 @@ impl Checkpoint {
         world.region.region.set_script_memories(&self.areas)?;
         world.runtime.set_script_memories(&self.elements)?;
         world.dirty = false;
+        let _ = world.take_changes();
         Ok(world)
     }
 }
@@ -148,14 +149,23 @@ impl State {
         self.scripts.values().any(|s| *s == script)
     }
 
-    /// Whether `player` is, here, as they are in `world`, and walking to `feet` changes nothing but
-    /// where they are: they sit nowhere, and no other caps hold their character there.
-    pub(crate) fn walks_plainly(&self, world: &World, player: &str, feet: [f64; 3]) -> bool {
+    /// Whether `player` is, here, as they are in `world`, and walking to where `player` will stand
+    /// (including any carried offset since `player.carried`) changes nothing but where they are:
+    /// they sit nowhere, and no other caps hold their character there.
+    pub(crate) fn walks_plainly(&self, world: &World, player: &LoggedPlayer) -> bool {
+        let mut feet = player.feet;
+        if let Some(said) = player.carried {
+            let now = world.carried(&player.id);
+            for (f, (n, s)) in feet.iter_mut().zip(now.by.iter().zip(said.by)) {
+                *f += n - s;
+            }
+        }
         let tile = tile_of_point(feet.map(|c| c as f32));
-        self.live.players.get(player).is_some_and(|b| b.seat.is_none() && world.players.get(player) == Some(b))
-            && self.live.carried.get(player) == world.carried.get(player)
-            && self.characters.get(player).is_none_or(|c| c.tile == Some(tile))
-            && world.characters.get(player).is_none_or(|c| c.tile == Some(tile))
+        let who = player.id.as_str();
+        self.live.players.get(who).is_some_and(|b| b.seat.is_none() && world.players.get(who) == Some(b))
+            && self.live.carried.get(who) == world.carried.get(who)
+            && self.characters.get(who).is_none_or(|c| c.tile == Some(tile))
+            && world.characters.get(who).is_none_or(|c| c.tile == Some(tile))
     }
 
     /// `player` walked since, as `world` now has them (`walks_plainly`).
@@ -224,26 +234,42 @@ impl World {
     /// A hash of everything `State` holds: two replicas that were told the same lines in the same
     /// order have the same, and so will answer the next one alike. Of each change that may be
     /// undone, only whose it is and what it changed (undone, what it comes to is its line's outcome,
-    /// which is compared too). What each module's script keeps to itself is not in it: it shows in
-    /// what the script next does.
+    /// which is compared too). What each module's script keeps to itself is not in it (except
+    /// whether it has stopped): it shows in what the script next does.
     pub fn hash(&self) -> u64 {
         let _span = tracing::info_span!("hash").entered();
-        let mut h = Sha256::new();
-        let (save, live, changes) = self.told();
-        h.update(save.as_bytes());
-        h.update(json(&live));
-        for c in changes {
-            h.update(c);
+        let mut h = Sha256Writer(Sha256::new());
+        let mut save = self.to_save();
+        // Which modules it was made of is checked as it is opened, and kept by whoever saves it.
+        save.modules.clear();
+        h.0.update(save.to_text().as_bytes());
+        h.0.update(self.viewer_size.to_bits().to_le_bytes());
+        for stopped in self.region.region.stopped_scripts() {
+            h.0.update([u8::from(stopped)]);
         }
-        let out = h.finalize();
+        for id in self.runtime.stopped_scripts() {
+            h.0.update(id.to_le_bytes());
+        }
+        let live = self.live_state();
+        serde_json::to_writer(&mut h, &live).expect("what a world knows is written as JSON");
+        for d in &self.history.undo {
+            serde_json::to_writer(&mut h, &(None::<&String>, &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))
+                .expect("what a world knows is written as JSON");
+        }
+        for (p, s) in &self.history.redo {
+            for d in s {
+                serde_json::to_writer(&mut h, &(Some(p), &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))
+                    .expect("what a world knows is written as JSON");
+            }
+        }
+        let out = h.0.finalize();
         u64::from_le_bytes(out[..8].try_into().expect("eight bytes of thirty-two"))
     }
 
-    /// What `hash` is of: the save's text, what it does not keep, and each change that may be undone
-    /// or redone.
+    /// What `unlike` compares: the save's text, what it does not keep, and each change that may be
+    /// undone or redone.
     fn told(&self) -> (String, Live, Vec<Vec<u8>>) {
         let mut save = self.to_save();
-        // Which modules it was made of is checked as it is opened, and kept by whoever saves it.
         save.modules.clear();
         let changes = self.history.undo.iter().map(|d| (None, d)).chain(self.history.redo.iter().flat_map(|(p, s)| s.iter().map(move |d| (Some(p), d))));
         let changes = changes.map(|(undone_by, d)| json(&(undone_by, &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))).collect();
@@ -256,6 +282,15 @@ impl World {
         const MOST: usize = 12;
         let ((text, live, changes), (their_text, their_live, their_changes)) = (self.told(), other.told());
         let mut out: Vec<String> = Vec::new();
+        if self.viewer_size.to_bits() != other.viewer_size.to_bits() {
+            out.push(format!("viewer_size: {} here, {} there", self.viewer_size, other.viewer_size));
+        }
+        if self.region.region.stopped_scripts() != other.region.region.stopped_scripts() {
+            out.push(format!("stopped area scripts: {:?} here, {:?} there", self.region.region.stopped_scripts(), other.region.region.stopped_scripts()));
+        }
+        if self.runtime.stopped_scripts() != other.runtime.stopped_scripts() {
+            out.push(format!("stopped element scripts: {:?} here, {:?} there", self.runtime.stopped_scripts(), other.runtime.stopped_scripts()));
+        }
         let (ours, theirs): (Vec<&str>, Vec<&str>) = (text.lines().collect(), their_text.lines().collect());
         out.extend(ours.iter().filter(|l| !theirs.contains(l)).map(|l| format!("saved here: {l}")).take(MOST));
         out.extend(theirs.iter().filter(|l| !ours.contains(l)).map(|l| format!("saved there: {l}")).take(MOST));
@@ -274,7 +309,21 @@ impl World {
     pub fn checkpoint(&self) -> Result<Checkpoint> {
         let _span = tracing::info_span!("checkpoint").entered();
         let mut save = self.to_save();
-        save.seal(&self.root)?;
+        // Seal using the hashes of the modules actually loaded in memory rather than re-reading
+        // disk (which could stall on I/O or pick up files rebuilt mid-session).
+        let mut known = self.loaded_hashes.clone();
+        for pl in &self.placed {
+            let rel = crate::modules::relative_to_root(&pl.module, &self.root);
+            if let Some(h) = self.catalog.sha256_of(&pl.module).or_else(|| self.catalog.sha256_of(&rel)) {
+                known.insert(rel, h.to_string());
+            }
+        }
+        for c in self.characters.values() {
+            let rel = crate::modules::relative_to_root(&c.module, &self.root);
+            let h = self.char_catalog.sha256_of(&c.module).or_else(|| self.char_catalog.sha256_of(&rel)).unwrap_or(&c.sha256);
+            known.insert(rel, h.to_string());
+        }
+        save.seal_with(&self.root, &known)?;
         Ok(Checkpoint {
             save: save.to_text(),
             viewer_size: self.viewer_size,
@@ -307,7 +356,7 @@ impl World {
         let reground = !Arc::ptr_eq(&self.edits, &state.edits) || self.water.bodies() != state.water.bodies();
         self.edits = state.edits.clone();
         self.water = state.water.clone();
-        self.edit_authors.clone_from(&state.edit_authors);
+        self.edit_authors = state.edit_authors.clone();
         self.rules.clone_from(&state.rules);
         self.mode = state.mode;
         self.inventories.clone_from(&state.inventories);
@@ -323,7 +372,8 @@ impl World {
         }
 
         // Elements that are no more, then those there were: made again where more than their place
-        // differs, or their script is another's (taken away and put back since).
+        // differs, or their script is another's (taken away and put back since). Both `self.placed`
+        // and `state.placed` are sorted by id, so unchanged elements take O(log N) and zero clones.
         let sdf_at = |world: &World, pl: &PlacedElement| world.sdf_bounds_of(pl).map(|b| (pl.transform(), b));
         let gone: Vec<PlacedElement> = self.placed.iter().filter(|p| state.placed.binary_search_by_key(&p.id, |t| t.id).is_err()).cloned().collect();
         for pl in gone {
@@ -332,23 +382,26 @@ impl World {
         }
         for want in &state.placed {
             let script = state.scripts.get(&want.id).copied();
-            let cur = self.find(want.id).cloned();
-            match cur {
-                Some(cur) if same_form(&cur, want) && script.is_none_or(|s| self.runtime.script_of(want.id) == Some(s)) => {
-                    if cur == *want {
+            let found = self.placed.binary_search_by_key(&want.id, |p| p.id).ok();
+            match found {
+                Some(idx) if same_form(&self.placed[idx], want) && script.is_none_or(|s| self.runtime.script_of(want.id) == Some(s)) => {
+                    if self.placed[idx] == *want {
                         continue;
                     }
-                    bounds.extend(sdf_at(self, &cur));
+                    bounds.extend(sdf_at(self, &self.placed[idx]));
                     self.put_record(want);
                 }
-                cur => {
-                    if let Some(cur) = cur {
-                        bounds.extend(sdf_at(self, &cur));
-                        self.take_out(cur.id);
+                found => {
+                    if let Some(idx) = found {
+                        bounds.extend(sdf_at(self, &self.placed[idx]));
+                        self.take_out(want.id);
                     }
                     self.spawn_layer_for(want.clone())?;
-                    if let Some(s) = script {
-                        self.runtime.give_script(want.id, s);
+                    if let Some(s) = script
+                        && !self.runtime.give_script(want.id, s)
+                        && self.runtime.is_keeping_scripts()
+                    {
+                        wasmtime::bail!("element {} lost its script {s}", want.id);
                     }
                 }
             }
@@ -357,16 +410,18 @@ impl World {
 
         // What is carried is out of the world; what no longer is, in it again.
         let live = &state.live;
-        let carried: BTreeSet<u32> = live.held.values().map(|h| h.id).collect();
-        let carried_now: BTreeSet<u32> = self.runtime.held_ids().into_iter().collect();
-        for &id in carried_now.symmetric_difference(&carried) {
-            bounds.extend(self.find(id).and_then(|pl| sdf_at(self, pl)));
-            let held = carried.contains(&id);
-            let scene = self.runtime.set_held(id, held, &mut self.scene);
-            self.changes.layers.push(match scene {
-                Some(scene) if !held => LayerChange::Spawn { owner: id, scene },
-                _ => LayerChange::Despawn { owner: id },
-            });
+        if !live.held.is_empty() || !self.held.is_empty() {
+            let carried: BTreeSet<u32> = live.held.values().map(|h| h.id).collect();
+            let carried_now: BTreeSet<u32> = self.runtime.held_ids().into_iter().collect();
+            for &id in carried_now.symmetric_difference(&carried) {
+                bounds.extend(self.find(id).and_then(|pl| sdf_at(self, pl)));
+                let held = carried.contains(&id);
+                let scene = self.runtime.set_held(id, held, &mut self.scene);
+                self.changes.layers.push(match scene {
+                    Some(scene) if !held => LayerChange::Spawn { owner: id, scene },
+                    _ => LayerChange::Despawn { owner: id },
+                });
+            }
         }
         self.held.clone_from(&live.held);
 
@@ -414,6 +469,20 @@ impl World {
         self.placed.retain(|p| p.id != id);
         self.shown.remove(&id);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
+    }
+}
+
+/// Streams bytes straight into SHA-256 so `World::hash` avoids intermediate JSON allocations.
+struct Sha256Writer(Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 

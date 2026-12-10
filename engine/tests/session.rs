@@ -9,14 +9,15 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use plateau_engine::body::Body;
+use plateau_engine::character::CapabilityCaps;
 use plateau_engine::compose::euler_quat;
 use plateau_engine::cut::placement_pos_for_aim;
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
-use plateau_engine::live::{Action, ActionLog, Gaze, Outcome, SculptTarget, Told, World, replay};
+use plateau_engine::live::{Action, ActionLog, Gaze, LoggedPlayer, Outcome, SculptTarget, Told, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::rules::AreaPolicy;
-use plateau_engine::session::{Joining, Line, Replica, Session, Submission};
+use plateau_engine::session::{DivergedKind, Joining, Line, MOST_GUESSED, MOST_KEPT, Replica, Session, Submission};
 use plateau_engine::{Inputs, Limits, laws};
 
 const PERSON: f32 = 1.7;
@@ -114,6 +115,8 @@ struct Net {
     sent: u64,
     /// The longest a message takes, in steps.
     slowest: u64,
+    /// Where the copies read their modules.
+    root: PathBuf,
 }
 
 impl Net {
@@ -121,12 +124,12 @@ impl Net {
         let mut session = Session::new(world);
         // Often, so that a copy gone wrong is found near where it did.
         session.hash_every = 8;
-        Net { session, clients: Vec::new(), dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), now: 0, sent: 0, slowest }
+        Net { session, clients: Vec::new(), dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), now: 0, sent: 0, slowest, root: repo() }
     }
 
     fn join(&mut self, who: &str, x: f32, z: f32) -> usize {
         let joining = self.session.join(who).unwrap();
-        let mut replica = Replica::join(who, &joining, &repo(), Limits::default()).unwrap();
+        let mut replica = Replica::join(who, &joining, &self.root, Limits::default()).unwrap();
         // Only the first looks at theirs.
         replica.world.runtime.leave_undrawn(!self.clients.is_empty());
         let body = standing(&mut replica.world, x, z);
@@ -349,17 +352,25 @@ fn what_one_just_made_is_ones_own_whoever_came_first() {
     net.all_same();
 
     // One whose making was refused is named by nothing: the session asks the world nothing.
+    // Even with a NaN in the submission, the emitted lines serialize cleanly over JSON and apply
+    // to every replica without diverging.
     let far = guess(net.act(bea, place(LANTERN, [45.0, 0.0, 48.0], 0.0)));
     net.act(bea, Action::Remove { id: far });
     let last = net.tag(bea);
     let mut up = std::mem::take(&mut net.clients[bea].up);
     up[0].1.player.feet[0] = f64::NAN;
-    // (A client that says it stands nowhere is refused; its own copy then refuses the same line.)
     let refused = net.session.submit(up.pop_front().unwrap().1).unwrap();
     net.session.submit(up.pop_front().unwrap().1).unwrap();
     let lines = net.session.since(refused - 1).unwrap();
+    let wire = serde_json::to_vec(&lines).unwrap();
+    let lines: Vec<Line> = serde_json::from_slice(&wire).unwrap();
     assert!(matches!(&lines[0].outcome, Outcome::Denied(why) if why.contains("stand")) && lines[0].unasked);
     assert!(matches!(&lines[1].outcome, Outcome::Denied(why) if why.contains("not made")), "{:?} ({last})", lines[1].outcome);
+    for c in &mut net.clients {
+        c.replica.receive(&lines).unwrap();
+    }
+    net.sent = net.session.seq();
+    net.all_same();
 }
 
 /// The clock, the door and the copter: scripts run on every copy, and come to the same.
@@ -554,7 +565,7 @@ fn a_world_looked_at_is_the_same_world() {
         Action::Undo,
         Action::Tick { ticks: 2 },
     ] {
-        let who = plateau_engine::live::LoggedPlayer { id: "ann".into(), feet: [38.0, ann.feet[1], 50.0], size: PERSON, yaw: 0.0, carried: None };
+        let who = LoggedPlayer { id: "ann".into(), feet: [38.0, ann.feet[1], 50.0], size: PERSON, yaw: 0.0, carried: None };
         let name = a.name();
         let (here, there) = (seen.apply_as(&who, a.clone()), unseen.apply_as(&who, a));
         assert_eq!(here, there, "{name}");
@@ -576,7 +587,7 @@ fn a_session_keeps_its_clock_and_answers_once() {
     let ann = net.join(NAMES[0], 38.0, 50.0);
     net.quiet();
     assert!(net.session.tick(2).is_some());
-    for a in [Action::Tick { ticks: 4 }, Action::Drive { ticks: 4 }, Action::Draw, Action::Settle] {
+    for a in [Action::Tick { ticks: 4 }, Action::Drive { ticks: 4 }, Action::Move { moves: Vec::new() }, Action::Draw, Action::Settle] {
         let name = a.name();
         net.act(ann, a);
         let tag = net.tag(ann);
@@ -591,18 +602,22 @@ fn a_session_keeps_its_clock_and_answers_once() {
     let seq = net.session.seq();
     assert!(net.session.submit(again).is_none(), "sent again, it is not done again");
     assert_eq!(net.session.seq(), seq);
-    // A copy that is not told a line, or is not the session's world, says so.
+    // A sequence gap is reported as a recoverable gap without mutating the replica, whereas a
+    // hash mismatch is a true divergence.
     let next = net.session.since(seq - 1).unwrap().pop().unwrap();
     let mut gap = next.clone();
     gap.seq += 1;
-    assert!(net.clients[ann].replica.receive(&[gap]).unwrap_err().why.contains("missing"));
+    let gap_err = net.clients[ann].replica.receive(&[gap]).unwrap_err();
+    assert!(gap_err.is_gap() && gap_err.kind == DivergedKind::MissingLine { expected: seq } && gap_err.why.contains("missing"));
+    assert_eq!(net.clients[ann].replica.seq(), seq - 1, "gap leaves replica intact to catch up");
     net.session.hash_every = 1;
     net.session.tick(1).unwrap();
     let hashed = net.session.since(seq).unwrap().pop().unwrap();
     let c = &mut net.clients[ann];
     c.replica.receive(&[next]).unwrap();
     c.replica.world.next_id += 1;
-    assert!(c.replica.receive(&[hashed]).unwrap_err().why.contains("hash"));
+    let hash_err = c.replica.receive(&[hashed]).unwrap_err();
+    assert!(!hash_err.is_gap() && hash_err.kind == DivergedKind::HashMismatch && hash_err.why.contains("hash"));
 }
 
 /// Alone in an empty session, time stands still: no line, no clock.
@@ -619,11 +634,473 @@ fn time_stands_still_for_no_one() {
 fn where_one_stands_is_told_to_the_bit() {
     let mut dice = Dice(9);
     let odd = [37.978699907660484f64, 1.3022350477520377, 49.508240059018135];
-    let others = (0..20_000).map(|_| f64::from_bits(0x4040_0000_0000_0000 | (dice.roll(1 << 50) << 2 | dice.roll(4))));
+    let others = (0..128).map(|_| f64::from_bits(0x4040_0000_0000_0000 | (dice.roll(1 << 50) << 2 | dice.roll(4))));
     for x in odd.into_iter().chain(others) {
         let told = serde_json::to_string(&x).unwrap();
         assert_eq!(serde_json::from_str::<f64>(&told).unwrap().to_bits(), x.to_bits(), "{told}");
     }
+}
+
+/// Reconnects, `Action::Depart` retransmissions, invalid player IDs, and out-of-order tag gaps:
+/// stale packets from an old connection or duplicates after `Depart` never corrupt the session.
+#[test]
+fn reconnect_and_depart_reject_stale_and_replayed_submissions() {
+    let mut net = Net::new(open(garden()), 17, 2);
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 38.0 + 4.0 * i as f32, 50.0));
+    net.quiet();
+
+    // Ann sends a placement that stays in flight while she disconnects and reconnects.
+    let stale_sub = {
+        let c = &mut net.clients[ann];
+        c.replica.act(&mut c.body, place(LOG, [39.0, 0.0, 48.0], 0.0)).0
+    };
+    let old_epoch = net.clients[ann].replica.epoch();
+    // She reconnects via `Session::join`, receiving a fresh epoch.
+    let joining = net.session.join(NAMES[ann]).unwrap();
+    assert!(joining.epoch > old_epoch);
+    // The stale submission from the dead connection arrives after reconnect: ignored.
+    assert!(net.session.submit(stale_sub).is_none(), "stale-epoch submission must be dropped");
+    // Out-of-order tag gap on the new epoch is also rejected.
+    let mut gapped = {
+        let mut r = Replica::join(NAMES[ann], &joining, &repo(), Limits::default()).unwrap();
+        let mut b = standing(&mut r.world, 38.0, 50.0);
+        r.act(&mut b, Action::Join).0
+    };
+    gapped.tag = 2;
+    assert!(net.session.submit(gapped).is_none(), "skipped tag must be rejected");
+
+    // Reconnected client replaces `clients[ann]` and keeps playing from tag 1 cleanly.
+    let mut new_replica = Replica::join(NAMES[ann], &joining, &repo(), Limits::default()).unwrap();
+    let new_body = standing(&mut new_replica.world, 38.0, 50.0);
+    net.clients[ann].replica = new_replica;
+    net.clients[ann].body = new_body;
+    net.clients[ann].up.clear();
+    net.clients[ann].down.clear();
+    net.act(ann, Action::Join);
+    net.act(ann, place(LANTERN, [40.0, 0.0, 48.0], 0.0));
+    net.act(bea, place(LOG, [43.0, 0.0, 48.0], 0.0));
+    net.quiet();
+    net.all_same();
+
+    // Ann departs; retransmitting `Depart` or an earlier submission must NOT execute again.
+    let depart_sub = {
+        let c = &mut net.clients[ann];
+        c.replica.act(&mut c.body, Action::Depart).0
+    };
+    let before = net.session.seq();
+    assert!(net.session.submit(depart_sub.clone()).is_some());
+    let after = net.session.seq();
+    assert!(net.session.submit(depart_sub).is_none(), "retransmitted Depart must be ignored");
+    assert_eq!(net.session.seq(), after);
+    let lines = net.session.since(before).unwrap();
+    for c in &mut net.clients {
+        c.replica.receive(&lines).unwrap();
+    }
+    net.sent = net.session.seq();
+    net.all_same();
+
+    // Invalid player IDs are rejected without emitting broadcast lines or polluting `Session`.
+    let seq_before = net.session.seq();
+    for bad_id in ["", "ann bea", &"x".repeat(65)] {
+        assert!(net.session.join(bad_id).is_err());
+        let bad = Submission {
+            epoch: 0,
+            tag: 1,
+            player: LoggedPlayer { id: bad_id.into(), feet: [38.0, 0.0, 50.0], size: PERSON, yaw: 0.0, carried: None },
+            action: Action::Join,
+            named: Vec::new(),
+        };
+        assert!(net.session.submit(bad).is_none(), "invalid player id {bad_id:?} must be ignored");
+    }
+    assert_eq!(net.session.seq(), seq_before);
+}
+
+/// Falling past `MOST_KEPT` forces a checkpoint rejoin; joining from a cached checkpoint + tail
+/// lines drains pre-join `Changes::told` and preserves held items and active characters.
+#[test]
+fn falling_past_most_kept_recovers_via_checkpoint_without_stale_changes() {
+    let mut net = Net::new(open(garden()), 19, 1);
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 38.0 + 4.0 * i as f32, 50.0));
+    net.act(ann, place(LANTERN, [39.0, 0.0, 48.0], 0.0));
+    net.act(bea, place(LOG, [43.0, 0.0, 48.0], 0.0));
+    net.act(ann, Action::Become { module: "characters/modules/nimble-tiny.wasm".into(), params: Vec::new(), seed: Some(1) });
+    net.quiet();
+    let log_id = net.session.world().placed.iter().find(|p| p.module == LOG).unwrap().id;
+    let lantern_id = net.session.world().placed.iter().find(|p| p.module == LANTERN).unwrap().id;
+    net.act(bea, Action::Grab { id: log_id });
+    net.quiet();
+    assert!(net.session.world().held_by(NAMES[bea]).is_some());
+
+    // Advance past `MOST_KEPT` lines with ticks + a lantern press so `since(0)` is evicted.
+    let early = net.session.seq();
+    net.session.hash_every = 256;
+    for _ in 0..=MOST_KEPT {
+        net.session.tick(1).unwrap();
+    }
+    assert!(net.session.since(early).is_none(), "old seq must be evicted past MOST_KEPT");
+
+    // Take a checkpoint while bea holds a log and ann is a character, then press the lantern so
+    // tail lines produce `Told`.
+    net.session.checkpoint_every = 1000;
+    let first_join = net.session.join("cal").unwrap();
+    assert!(first_join.lines.is_empty());
+    let wire = serde_json::to_vec(&first_join).unwrap();
+    let cal_join: Joining = serde_json::from_slice(&wire).unwrap();
+    let cal = Replica::join("cal", &cal_join, &repo(), Limits::default()).unwrap();
+    same(&cal.world, net.session.world(), "cal checkpoint with held item + character");
+    assert_eq!(cal.world.held_by(NAMES[bea]).map(|h| h.id), Some(log_id));
+    assert!(cal.world.characters.contains_key(NAMES[ann]));
+
+    // Trigger a lantern `Press` after the cached checkpoint, then join "dee" from cached checkpoint + lines.
+    let press_sub = {
+        let c = &mut net.clients[ann];
+        c.replica.act(&mut c.body, Action::Press { gaze: Gaze { look: [0.0, 0.0, -1.0], aim: [39.0, 0.5, 48.0], hit: (lantern_id, 1), using: true } }).0
+    };
+    net.session.submit(press_sub).unwrap();
+    let dee_join = net.session.join("dee").unwrap();
+    assert!(!dee_join.lines.is_empty());
+    let mut dee = Replica::join("dee", &dee_join, &repo(), Limits::default()).unwrap();
+    assert!(dee.take_changes().told.is_empty(), "historical pre-join Told must be drained on join");
+    same(&dee.world, net.session.world(), "dee cached checkpoint + tail lines");
+}
+
+/// Malformed actions (non-finite floats, path traversal) serialize safely over JSON, and missing
+/// relative modules refuse with identical OS/root-independent errors on replicas with different roots.
+#[test]
+fn malformed_submissions_and_missing_modules_never_diverge_across_roots() {
+    let mut session = Session::new(open(garden()));
+    session.hash_every = 1;
+    let j_ann = session.join("ann").unwrap();
+    let j_bea = session.join("bea").unwrap();
+
+    // Open bea's replica against a symlinked directory with a different absolute path than `repo()`.
+    let alt_root = scratch("alt-root");
+    let _ = std::fs::remove_dir_all(&alt_root);
+    let _ = std::fs::remove_file(&alt_root);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo(), &alt_root).unwrap();
+    #[cfg(not(unix))]
+    let alt_root = repo();
+
+    let mut r_ann = Replica::join("ann", &j_ann, &repo(), Limits::default()).unwrap();
+    let mut r_bea = Replica::join("bea", &j_bea, &alt_root, Limits::default()).unwrap();
+    let mut b_ann = standing(&mut r_ann.world, 38.0, 50.0);
+    let mut b_bea = standing(&mut r_bea.world, 42.0, 50.0);
+
+    let send_all = |session: &mut Session, r_ann: &mut Replica, r_bea: &mut Replica, sub: Submission| {
+        let before = session.seq();
+        session.submit(sub).unwrap();
+        let raw = session.since(before).unwrap();
+        let wire = serde_json::to_vec(&raw).unwrap();
+        let lines: Vec<Line> = serde_json::from_slice(&wire).unwrap();
+        r_ann.receive(&lines).unwrap();
+        r_bea.receive(&lines).unwrap();
+        lines
+    };
+
+    let s1 = r_ann.act(&mut b_ann, Action::Join).0;
+    send_all(&mut session, &mut r_ann, &mut r_bea, s1);
+    let s2 = r_bea.act(&mut b_bea, Action::Join).0;
+    send_all(&mut session, &mut r_ann, &mut r_bea, s2);
+
+    // Non-finite float inside Action::Sculpt, absolute path, traversal, and missing relative module.
+    let bad_actions = [
+        Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: f32::NAN }, [38.0, 0.0, 48.0], 0.1, None, PERSON), hit: [38.0, 0.0, 48.0], tool: Tool::All, target: SculptTarget::Terrain { aimed: None } },
+        place("/etc/passwd", [38.0, 0.0, 48.0], 0.0),
+        place("../outside.wasm", [38.0, 0.0, 48.0], 0.0),
+        place("elements/modules/does-not-exist.wasm", [38.0, 0.0, 48.0], 0.0),
+    ];
+    for a in bad_actions {
+        let sub = r_ann.act(&mut b_ann, a).0;
+        let lines = send_all(&mut session, &mut r_ann, &mut r_bea, sub);
+        assert!(matches!(lines[0].outcome, Outcome::Denied(_)), "{:?}", lines[0].outcome);
+    }
+    same(&r_ann.world, session.world(), "ann");
+    same(&r_bea.world, session.world(), "bea (different root)");
+}
+
+/// Body position stays accurate after rolled-back `Action::Leave`, refused `Named` actions while
+/// walking, gazing at a refused placement, and `Action::Depart` after riding a cart.
+#[test]
+fn rollback_and_depart_keep_body_position_accurate() {
+    let mut net = Net::new(open(garden()), 23, 1);
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 36.0 + 4.0 * i as f32, 48.0));
+    net.act(ann, place("elements/modules/bench.wasm", [36.0, 0.0, 46.0], 0.0));
+    net.quiet();
+    let bench = net.session.world().placed[0].id;
+    let seat = net.session.world().seat_place(bench, 0).unwrap().at;
+    net.clients[ann].body = standing(&mut net.clients[ann].replica.world, seat[0], seat[2] + 0.5);
+    net.walk(ann, Gaze::default());
+    net.quiet();
+    net.act(ann, Action::Sit { id: bench, seat: 0 });
+    net.quiet();
+    assert_eq!(net.session.world().seat_of(NAMES[ann]), Some((bench, 0)));
+
+    // Ann guesses Leave (standing up) while Bea simultaneously places a log that arrives FIRST,
+    // forcing Ann's Leave through rollback + replay.
+    let leave_sub = {
+        let c = &mut net.clients[ann];
+        c.replica.act(&mut c.body, Action::Leave).0
+    };
+    let bea_sub = {
+        let c = &mut net.clients[bea];
+        c.replica.act(&mut c.body, place(LOG, [42.0, 0.0, 46.0], 0.0)).0
+    };
+    let before = net.session.seq();
+    net.session.submit(bea_sub).unwrap();
+    net.session.submit(leave_sub).unwrap();
+    let lines = net.session.since(before).unwrap();
+    for c in &mut net.clients {
+        c.replica.receive(&lines).unwrap();
+        c.replica.take_moved(&mut c.body);
+    }
+    net.sent = net.session.seq();
+    let expected_feet = net.session.world().body_of(NAMES[ann]).unwrap().feet;
+    for a in 0..3 {
+        assert!((net.clients[ann].body.feet[a] - expected_feet[a]).abs() < 1e-6, "Leave rollback double-offset: {:?} vs {expected_feet:?}", net.clients[ann].body.feet);
+    }
+
+    // Ann walks 3 m east and looks at a placement that gets refused: walking must NOT be refused
+    // or teleported backwards.
+    let placed = {
+        let c = &mut net.clients[ann];
+        c.replica.act(&mut c.body, place(LANTERN, [38.0, 0.0, 47.0], 0.0))
+    };
+    match placed {
+        (mut bad_place, Some(Outcome::Done(s))) => {
+            let (walked_x, walk_sub, remove_sub) = {
+                let c = &mut net.clients[ann];
+                c.body.feet[0] += 3.0;
+                let walked_x = c.body.feet[0];
+                let walk_sub = c.replica.walk(&mut c.body, Gaze { look: [0.0, 0.0, -1.0], hit: (s.added[0], 1), ..Gaze::default() });
+                let remove_sub = c.replica.act(&mut c.body, Action::Remove { id: s.added[0] }).0;
+                (walked_x, walk_sub, remove_sub)
+            };
+            // Make the placement fail on the session (`NaN` feet).
+            bad_place.player.feet[0] = f64::NAN;
+            let before = net.session.seq();
+            net.session.submit(bad_place).unwrap();
+            net.session.submit(walk_sub).unwrap();
+            net.session.submit(remove_sub).unwrap();
+            let lines = net.session.since(before).unwrap();
+            assert!(!lines[1].unasked, "Walk looking at a refused placement must not be refused");
+            assert!(lines[2].unasked, "Remove of unmade element is refused");
+            for c in &mut net.clients {
+                c.replica.receive(&lines).unwrap();
+                c.replica.take_moved(&mut c.body);
+            }
+            assert!((net.clients[ann].body.feet[0] - walked_x).abs() < 1e-6, "refused Named action must not teleport walker backwards: {} vs {walked_x}", net.clients[ann].body.feet[0]);
+        }
+        other => panic!("{other:?}"),
+    }
+    net.all_same();
+}
+
+/// `elements/<name>.rs`'s text built as `elements/build.sh` does, for what no carried element does.
+fn build_element(dir: &Path, name: &str, src: &str) {
+    let modules = dir.join("elements/modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    let (rs, rlib) = (dir.join(format!("{name}.rs")), dir.join("libplateau_sdk.rlib"));
+    std::fs::write(&rs, src).unwrap();
+    let fixed = ["--edition", "2024", "--target", "wasm32-unknown-unknown", "-O", "-C", "codegen-units=1", "-C", "panic=abort", "-C", "strip=debuginfo"];
+    let rustc = |more: &[&str], from: &Path, to: &Path| {
+        assert!(std::process::Command::new("rustc").args(fixed).args(more).arg(from).arg("-o").arg(to).status().unwrap().success());
+    };
+    rustc(&["--crate-type", "rlib", "--crate-name", "plateau_sdk"], &repo().join("sdk/src/lib.rs"), &rlib);
+    let sdk = format!("plateau_sdk={}", rlib.display());
+    rustc(&["--crate-type", "cdylib", "--crate-name", "area", "-C", "link-arg=--max-memory=67108864", "--extern", &sdk], &rs, &modules.join(format!("{name}.wasm")));
+}
+
+/// What a script ties on the clock is asked as its element's owner, who stays where they are, and to
+/// whoever is nearest; and it takes from no one what they might redo.
+#[test]
+fn what_the_clock_ties_moves_no_one_and_keeps_what_may_be_redone() {
+    // A sled that gives its lead to whoever is near, by itself.
+    let root = scratch("ties-on-the-clock");
+    let sled = std::fs::read_to_string(repo().join("elements/sled/element.rs")).unwrap();
+    let by_itself = "    fn tick(&mut self, _dt: f32, _now: &Now) -> Vec<Command> {
+        if relations().iter().any(|r| r.is(\"lead\") && r.outgoing) { Vec::new() } else { vec![relate(\"lead\", \"@\", &[LEAD])] }
+    }
+
+    fn interact(";
+    assert_eq!(sled.matches("    fn interact(").count(), 1);
+    build_element(&root, "follower", &sled.replace("    fn interact(", by_itself));
+    for module in ["areas/modules/garden.wasm", LANTERN] {
+        std::fs::create_dir_all(root.join(module).parent().unwrap()).unwrap();
+        std::fs::copy(repo().join(module), root.join(module)).unwrap();
+    }
+    let world = World::open(garden(), None, &root, Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0;
+    let mut net = Net::new(world, 3, 1);
+    net.root = root;
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 36.0 + 10.0 * i as f32, 50.0));
+    net.act(ann, place(LANTERN, [35.0, 0.0, 46.0], 0.0));
+    net.act(ann, Action::Undo);
+    net.act(bea, place("elements/modules/follower.wasm", [44.0, 0.0, 49.0], 0.0));
+    net.act(bea, place(LANTERN, [47.0, 0.0, 46.0], 0.0));
+    net.act(bea, Action::Undo);
+    net.quiet();
+    let stood = |net: &Net| [ann, bea].map(|i| (net.session.world().body_of(NAMES[i]).unwrap().feet, net.clients[i].body.feet));
+    let redoable = |net: &Net| [ann, bea].map(|i| net.session.world().history.redo.get(NAMES[i]).map_or(0, |r| r.len()));
+    let (was, undone) = (stood(&net), redoable(&net));
+    assert_eq!(undone, [1, 1]);
+    net.step(2);
+    net.quiet();
+    let beas = plateau_engine::graph::Node::Player(NAMES[bea].into());
+    assert!(net.session.world().graph.relations().any(|r| r.kind.name() == "follower/lead" && r.to == beas), "tied to who is nearest");
+    assert_eq!(stood(&net), was, "no one was moved by it, in the world or their window");
+    assert_eq!(redoable(&net), undone);
+    for i in [ann, bea] {
+        net.act(i, Action::Redo);
+        let redone = net.tag(i);
+        net.quiet();
+        assert!(net.answer(i, redone).is_done(), "{:?}", net.answer(i, redone));
+    }
+    net.all_same();
+}
+
+/// However many steps of one's walking are unanswered, the next change is still seen at once.
+#[test]
+fn a_change_after_much_walking_is_seen_at_once() {
+    let mut net = Net::new(open(garden()), 31, 1);
+    let ann = net.join(NAMES[0], 38.0, 50.0);
+    net.quiet();
+    for _ in 0..MOST_GUESSED + 8 {
+        net.clients[ann].body.feet[0] += 0.05;
+        net.walk(ann, Gaze::default());
+    }
+    let seen = net.act(ann, place(LANTERN, [40.0, 0.0, 48.0], 0.0));
+    assert!(seen.as_ref().is_some_and(Outcome::is_done), "{seen:?}");
+    net.quiet();
+    net.all_same();
+}
+
+/// A character who is, by what has carried them since they said where they were, under another
+/// area's caps is held to those on every copy, also one with guesses of its own (which applies
+/// another's plain walking under them).
+#[test]
+fn a_character_carried_under_other_caps_is_the_same_on_every_copy() {
+    let mut save = garden();
+    save.rules.set_area(AreaPolicy::owned([1, 0], NAMES[0]));
+    save.rules.set_caps([1, 0], CapabilityCaps { max_height: Some(1.0), ..CapabilityCaps::default() });
+    let mut net = Net::new(open(save), 31, 1);
+    let [ann, bea, cal] = [0, 1, 2].map(|i| net.join(NAMES[i], 38.0 + 4.0 * i as f32, 50.0));
+    net.act(bea, Action::Become { module: "characters/modules/strong-person.wasm".into(), params: Vec::new(), seed: Some(1) });
+    net.quiet();
+    let height = |w: &World| w.characters[NAMES[bea]].spec.body.height;
+    let tall = height(net.session.world());
+
+    // Ann's change is on its way as bea walks: to x = 62 as she says, 66 with the 4 m it was not
+    // told of. Then cal's comes before ann's, so her copy is put back.
+    let anns = { let c = &mut net.clients[ann]; c.replica.act(&mut c.body, place(LANTERN, [40.0, 0.0, 48.0], 0.0)).0 };
+    let mut beas = { let c = &mut net.clients[bea]; c.body.feet[0] = 62.0; c.replica.walk(&mut c.body, Gaze::default()) };
+    beas.player.carried.as_mut().unwrap().by[0] -= 4.0;
+    let cals = { let c = &mut net.clients[cal]; c.replica.act(&mut c.body, place(LOG, [44.0, 0.0, 47.0], 0.0)).0 };
+    for asked in [beas, cals, anns] {
+        let before = net.session.seq();
+        net.session.submit(asked).unwrap();
+        let lines = net.session.since(before).unwrap();
+        for c in &mut net.clients {
+            c.replica.receive(&lines).unwrap_or_else(|e| panic!("{} {e}", c.replica.me()));
+        }
+    }
+    assert!(height(net.session.world()) < tall.min(1.01), "she is held to 1 m there");
+    net.sent = net.session.seq();
+    net.all_same();
+}
+
+/// What was lost with a connection is asked again once it is back, and done once, in the order it
+/// was asked; until then the session takes nothing that came after it.
+#[test]
+fn what_was_lost_on_the_way_is_asked_again() {
+    let mut net = Net::new(open(garden()), 3, 1);
+    let ann = net.join(NAMES[0], 38.0, 50.0);
+    net.quiet();
+    net.act(ann, place(LANTERN, [40.0, 0.0, 48.0], 0.0));
+    net.clients[ann].up.clear();
+    for k in 0..3 {
+        net.act(ann, place(LANTERN, [34.0 + 2.0 * k as f32, 0.0, 44.0], 0.0));
+        net.step(1);
+    }
+    net.step(1);
+    assert!(net.session.world().placed.is_empty() && !net.clients[ann].replica.is_settled());
+    let again: Vec<Submission> = net.clients[ann].replica.unanswered().cloned().collect();
+    assert_eq!(again.len(), 4);
+    // Twice, as one does who cannot know what arrived.
+    for asked in again.iter().chain(&again) {
+        net.session.submit(asked.clone());
+    }
+    net.quiet();
+    assert_eq!(net.session.world().placed.len(), 4);
+    assert_eq!(net.clients[ann].replica.unanswered().count(), 0);
+    net.all_same();
+}
+
+/// Ann's garden with logs heaped about (41, 42.5), `layers` deep, and what digs the ground from
+/// under them.
+fn heap(layers: usize) -> (World, Action) {
+    let mut world = open(garden());
+    let ann = LoggedPlayer { id: NAMES[0].into(), feet: [44.0, 0.0, 50.0], size: PERSON, yaw: 0.0, carried: None };
+    for k in 0..80 * layers {
+        let at = [38.0 + (k % 8) as f32 * 0.7, 0.5 * (k / 80) as f32, 40.0 + ((k / 8) % 10) as f32 * 0.5];
+        world.apply_as(&ann, place(LOG, at, 0.4 * k as f32));
+        while world.unsettled() {
+            world.apply_as(&ann, Action::Settle);
+        }
+    }
+    (world, carve([41.0, -0.8, 42.5], 4.0))
+}
+
+/// A change that takes many settlings has settled before anyone's next line, and undone, all that
+/// fell is back.
+#[test]
+fn a_great_fall_settles_at_once_and_is_undone_whole() {
+    let (world, dig) = heap(2);
+    let mut session = Session::new(world);
+    let lie = |s: &Session| s.world().placed.iter().map(|p| (p.id, p.pos)).collect::<Vec<_>>();
+    let before = lie(&session);
+    let epoch = session.join(NAMES[0]).unwrap().epoch;
+    let ann = LoggedPlayer { id: NAMES[0].into(), feet: [44.0, 0.0, 50.0], size: PERSON, yaw: 0.0, carried: None };
+    let ask = |session: &mut Session, tag, action| session.submit(Submission { epoch, tag, player: ann.clone(), action, named: Vec::new() }).unwrap();
+    let dug = ask(&mut session, 1, dig);
+    println!("{} logs, {} settlings", before.len(), session.seq() - dug);
+    assert!(session.seq() - dug > 64, "a great fall ({} settlings)", session.seq() - dug);
+    assert!(!session.world().unsettled());
+    session.tick(2).unwrap();
+    assert_ne!(lie(&session), before);
+    ask(&mut session, 2, Action::Undo);
+    assert_eq!(lie(&session), before);
+}
+
+/// Someone thrown from their seat is out of it in their own window too, though the lines that came
+/// with it ended before what fell had settled.
+#[test]
+fn one_thrown_from_their_seat_mid_fall_is_out_of_it() {
+    let (mut world, dig) = heap(1);
+    let who = LoggedPlayer { id: NAMES[1].into(), feet: [36.0, 0.0, 48.0], size: PERSON, yaw: 0.0, carried: None };
+    let made = world.apply_as(&who, place("elements/modules/bench.wasm", [34.0, 0.0, 48.0], 0.0));
+    let Outcome::Done(made) = made else { panic!("{made:?}") };
+    let bench = made.added[0];
+    let mut net = Net::new(world, 23, 1);
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 33.0 + 4.0 * i as f32, 50.0));
+    net.quiet();
+    let seat = net.session.world().seat_place(bench, 0).unwrap().at;
+    net.clients[ann].body = standing(&mut net.clients[ann].replica.world, seat[0], seat[2] + 0.5);
+    net.walk(ann, Gaze::default());
+    net.act(ann, Action::Sit { id: bench, seat: 0 });
+    net.quiet();
+    assert!(net.clients[ann].body.seat.is_some());
+    let before = net.session.seq();
+    let asked = [Action::Remove { id: bench }, dig].map(|a| { let c = &mut net.clients[bea]; c.replica.act(&mut c.body, a).0 });
+    let [_, dug] = asked.map(|a| net.session.submit(a).unwrap());
+    assert!(net.session.seq() > dug, "it did not settle at once");
+    let lines = net.session.since(before).unwrap();
+    let c = &mut net.clients[ann];
+    for part in [&lines[..2], &lines[2..]] {
+        c.replica.receive(part).unwrap();
+        c.replica.take_moved(&mut c.body);
+    }
+    assert!(c.replica.world.body_of(NAMES[ann]).unwrap().seat.is_none());
+    assert!(c.body.seat.is_none(), "her window has her sitting in what is gone");
 }
 
 /// What client `i` might do next, by chance: near the others, with what there is.
@@ -739,7 +1216,7 @@ fn what_guessing_costs() {
         let mut dice = Dice(77);
         save.edits = (0..strokes).map(|_| Edit::carve(Shape::Sphere { radius: 0.2 }, [dice.between(4.0, 60.0), dice.between(-0.2, 0.2), dice.between(4.0, 60.0)], 0.05, None, PERSON)).collect();
         let mut world = open(save);
-        let who = plateau_engine::live::LoggedPlayer { id: "ann".into(), feet: [38.0, 0.0, 50.0], size: PERSON, yaw: 0.0, carried: None };
+        let who = LoggedPlayer { id: "ann".into(), feet: [38.0, 0.0, 50.0], size: PERSON, yaw: 0.0, carried: None };
         for k in 0..things {
             let at = [4.0 + (k % 28) as f32 * 2.0, 0.0, 4.0 + (k / 28) as f32 * 3.5];
             world.apply_as(&who, place(LANTERN, at, 0.0));

@@ -331,6 +331,7 @@ impl PlacedElement {
 /// A compiled, sandbox-verified standalone element module with cached metadata & preview scene.
 pub struct CompiledElement {
     pub module: String,
+    pub sha256: String,
     pub name: String,
     pub compiled: Arc<Compiled>,
     /// Its bounds in the SDF layer given no params (`None`: it is all `Scene`); see `sdf_bounds_for`.
@@ -359,6 +360,7 @@ impl CompiledElement {
     /// Verifies, compiles, and probes metadata (`describe`, `element_bounds`, `scene`) for `bytes`.
     pub fn load(module: impl Into<String>, bytes: &[u8], limits: Limits) -> Result<Arc<CompiledElement>> {
         let module = module.into();
+        let sha256 = crate::modules::sha256_hex(bytes);
         let compiled = Arc::new(Compiled::new(bytes, limits)?);
         let mut probe = compiled.instantiate(1)?;
         let desc = probe.describe()?;
@@ -371,7 +373,7 @@ impl CompiledElement {
         probe.parts()?;
         // The kinds of relation it declares, named after it (phase O).
         let kinds = probe.declares(&namespace_of(&module))?;
-        Ok(Arc::new(CompiledElement { module, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
+        Ok(Arc::new(CompiledElement { module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
     }
 
     /// Its bounds in the SDF layer for a placement given `params`: an element with params may grow
@@ -500,7 +502,7 @@ impl ElementCatalog {
         }
         let path = Path::new(module);
         let full = if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
-        let bytes = std::fs::read(&full).map_err(|e| format_err!("{}: {e}", full.display()))?;
+        let bytes = std::fs::read(&full).map_err(|e| format_err!("{module}: {}", crate::modules::io_reason(e.kind())))?;
         self.verify(module, &bytes)?;
         let compiled = CompiledElement::load(module.to_string(), &bytes, self.limits)?;
         self.entries.insert(module.to_string(), compiled.clone());
@@ -509,6 +511,11 @@ impl ElementCatalog {
 
     pub fn get(&self, module: &str) -> Option<&Arc<CompiledElement>> {
         self.entries.get(module)
+    }
+
+    /// The SHA-256 hex digest of an already-loaded module, if any.
+    pub fn sha256_of(&self, module: &str) -> Option<&str> {
+        self.entries.get(module).map(|e| e.sha256.as_str())
     }
 
     /// Discovers `.wasm` files under `elements/modules/*.wasm` and `made/elements/*/element.wasm`.
@@ -1394,7 +1401,7 @@ impl ElementRuntime {
 
     /// The element `id` taken out, its script kept if scripts are (`keep_scripts`): what it drew.
     fn take_live(&mut self, id: u32) -> Option<Scene> {
-        let i = self.live.iter().position(|l| l.placed.id == id)?;
+        let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
         let l = self.live.remove(i);
         if let Some(kept) = &mut self.kept {
             kept.insert(l.script, l.wasm);
@@ -1412,6 +1419,11 @@ impl ElementRuntime {
         }
     }
 
+    /// Whether scripts of removed elements are currently being kept (`keep_scripts`).
+    pub fn is_keeping_scripts(&self) -> bool {
+        self.kept.is_some()
+    }
+
     /// Lets go of the scripts kept (`keep_scripts`) that `wanted` does not want.
     pub fn let_go_scripts(&mut self, wanted: &dyn Fn(u64) -> bool) {
         if let Some(kept) = &mut self.kept {
@@ -1421,35 +1433,43 @@ impl ElementRuntime {
 
     /// Which of the instances made here runs the element `id`'s script.
     pub fn script_of(&self, id: u32) -> Option<u64> {
-        self.live.iter().find(|l| l.placed.id == id).map(|l| l.script)
+        let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
+        Some(self.live[i].script)
     }
 
     /// Gives the element `id`, put back, the script it had (`script_of`), if it was kept. Whether it
     /// now has it.
     pub fn give_script(&mut self, id: u32, script: u64) -> bool {
-        let Some(l) = self.live.iter_mut().find(|l| l.placed.id == id) else { return false };
+        let Ok(i) = self.live.binary_search_by_key(&id, |l| l.placed.id) else { return false };
+        let l = &mut self.live[i];
         if l.script == script {
             return true;
         }
         let Some(kept) = self.kept.as_mut() else { return false };
         let Some(wasm) = kept.remove(&script) else { return false };
-        let was = std::mem::replace(&mut l.wasm, wasm);
-        kept.insert(std::mem::replace(&mut l.script, script), was);
+        l.wasm = wasm;
+        l.script = script;
         true
     }
 
-    /// What each element's script keeps between calls (`Wasm::memory`), by id, in order.
+    /// What each scripted element's module keeps between calls (`Wasm::memory`), by id, in order.
+    /// Stateless elements (no `tick`, `interact`, or `control`) are omitted.
     pub fn script_memories(&self) -> Vec<(u32, crate::wasm::ScriptMemory)> {
-        self.live.iter().map(|l| (l.placed.id, l.wasm.memory())).collect()
+        self.live.iter().filter(|l| l.wasm.has_script()).map(|l| (l.placed.id, l.wasm.memory())).collect()
     }
 
     /// The elements' scripts going on from `kept` (`script_memories` of another runtime).
     pub fn set_script_memories(&mut self, kept: &[(u32, crate::wasm::ScriptMemory)]) -> Result<()> {
         for (id, memory) in kept {
-            let l = self.live.iter_mut().find(|l| l.placed.id == *id).ok_or_else(|| wasmtime::format_err!("there is no element {id} to give its script"))?;
-            l.wasm.set_memory(memory)?;
+            let i = self.live.binary_search_by_key(id, |l| l.placed.id).map_err(|_| wasmtime::format_err!("there is no element {id} to give its script"))?;
+            self.live[i].wasm.set_memory(memory)?;
         }
         Ok(())
+    }
+
+    /// Placed element ids whose scripts have stopped (`Wasm::is_stopped`), in order.
+    pub fn stopped_scripts(&self) -> Vec<u32> {
+        self.live.iter().filter(|l| l.wasm.is_stopped()).map(|l| l.placed.id).collect()
     }
 
     /// Draws the element `id`'s promoted solid as `carving` carves it (`None`: as its module made
@@ -1518,7 +1538,8 @@ impl ElementRuntime {
     /// The element `record.id` put exactly where `record` says (to the bit: no angle worked out
     /// again), its layer with it, as `relocate_fast` moves it. Its world scene, if it is here.
     pub fn put_record(&mut self, record: &PlacedElement, world: &mut SceneWorld) -> Option<Scene> {
-        let l = self.live.iter_mut().find(|l| l.placed.id == record.id)?;
+        let i = self.live.binary_search_by_key(&record.id, |l| l.placed.id).ok()?;
+        let l = &mut self.live[i];
         let scale_changed = l.placed.scale != record.scale;
         (l.placed.pos, l.placed.yaw, l.placed.rot, l.placed.scale) = (record.pos, record.yaw, record.rot, record.scale);
         let tf = l.placed.transform();

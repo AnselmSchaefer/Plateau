@@ -159,11 +159,14 @@ impl World {
     /// last had it: how a log is replayed, and how every replica of a shared world applies a line
     /// (R3), so all of it that matters is in the line or the world.
     pub fn apply_as(&mut self, player: &LoggedPlayer, action: Action) -> Outcome {
+        let in_world = self.players.contains_key(&player.id);
         let mut body = self.players.get(&player.id).cloned().unwrap_or_else(|| Body::of_size(player.size));
         // Settling further is no one's doing: where they said they were is no news of them.
         if !matches!(action, Action::Settle) {
             (body.feet, body.size, body.yaw) = (player.feet, player.size, player.yaw);
-            if let Some(said) = player.carried {
+            // Only apply carried delta while the player is continuously in the world: after a
+            // `Depart` resets `self.carried`, a stale `said` must not shift them back by lifetime drift.
+            if in_world && let Some(said) = player.carried {
                 let now = self.carried(&player.id);
                 for a in 0..3 {
                     body.feet[a] += now.by[a] - said.by[a];

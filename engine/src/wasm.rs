@@ -419,8 +419,83 @@ pub struct ScriptMemory {
     /// How large the memory is, in bytes.
     len: usize,
     /// The blocks of `BLOCK` bytes that are not all nought, by their place.
+    #[serde(with = "blocks_b64")]
     blocks: Vec<(u32, Vec<u8>)>,
     stopped: bool,
+}
+
+/// Compact base64 serialization for `ScriptMemory::blocks` so JSON checkpoints stay small instead
+/// of writing every byte as a decimal integer.
+mod blocks_b64 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    fn encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        }
+        out
+    }
+
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    fn decode(s: &str) -> Result<Vec<u8>, String> {
+        let raw = s.as_bytes();
+        if !raw.len().is_multiple_of(4) {
+            return Err("invalid base64 length".into());
+        }
+        let mut out = Vec::with_capacity(raw.len() / 4 * 3);
+        let (chunks, _) = raw.as_chunks::<4>();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let last = idx + 1 == chunks.len();
+            let a = val(chunk[0]).ok_or_else(|| "invalid base64 byte".to_string())? as u32;
+            let b = val(chunk[1]).ok_or_else(|| "invalid base64 byte".to_string())? as u32;
+            let c_pad = chunk[2] == b'=';
+            let d_pad = chunk[3] == b'=';
+            if (c_pad && !d_pad) || ((c_pad || d_pad) && !last) {
+                return Err("invalid base64 padding".into());
+            }
+            let c = if c_pad { 0 } else { val(chunk[2]).ok_or_else(|| "invalid base64 byte".to_string())? as u32 };
+            let d = if d_pad { 0 } else { val(chunk[3]).ok_or_else(|| "invalid base64 byte".to_string())? as u32 };
+            let n = (a << 18) | (b << 12) | (c << 6) | d;
+            out.push(((n >> 16) & 0xff) as u8);
+            if !c_pad {
+                out.push(((n >> 8) & 0xff) as u8);
+            }
+            if !d_pad {
+                out.push((n & 0xff) as u8);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn serialize<S: Serializer>(blocks: &[(u32, Vec<u8>)], s: S) -> Result<S::Ok, S::Error> {
+        let encoded: Vec<(u32, String)> = blocks.iter().map(|(i, b)| (*i, encode(b))).collect();
+        encoded.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(u32, Vec<u8>)>, D::Error> {
+        let encoded = Vec::<(u32, String)>::deserialize(d)?;
+        encoded.into_iter().map(|(i, s)| decode(&s).map(|b| (i, b)).map_err(D::Error::custom)).collect()
+    }
 }
 
 /// The bytes a block of `ScriptMemory` holds.
@@ -434,6 +509,16 @@ impl ScriptMemory {
 }
 
 impl Wasm {
+    /// Whether this module exports any stateful script (`tick`, `interact`, or `control`).
+    pub fn has_script(&self) -> bool {
+        self.tick.is_some() || self.interact.is_some() || self.control.is_some()
+    }
+
+    /// Whether this module's script failed once and is no longer run (`script`).
+    pub fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
     /// What it keeps from one call to the next, as it is now. A module keeps nothing else: the one
     /// global it may change is its stack's, back where it was after every call (`check::check`).
     pub fn memory(&self) -> ScriptMemory {
@@ -450,10 +535,14 @@ impl Wasm {
             self.memory.grow(&mut self.store, (kept.len - len).div_ceil(PAGE) as u64)?;
         }
         let data = self.memory.data_mut(&mut self.store);
+        if data.len() != kept.len {
+            return Err(format_err!("a script's memory is {} bytes, not {}", kept.len, data.len()));
+        }
         data.fill(0);
         for (i, b) in &kept.blocks {
-            let at = *i as usize * BLOCK;
-            data.get_mut(at..at + b.len()).ok_or_else(|| format_err!("a script's memory reaches past its end"))?.copy_from_slice(b);
+            let at = (*i as usize).checked_mul(BLOCK).ok_or_else(|| format_err!("a script's memory reaches past its end"))?;
+            let end = at.checked_add(b.len()).ok_or_else(|| format_err!("a script's memory reaches past its end"))?;
+            data.get_mut(at..end).ok_or_else(|| format_err!("a script's memory reaches past its end"))?.copy_from_slice(b);
         }
         self.stopped = kept.stopped;
         Ok(())

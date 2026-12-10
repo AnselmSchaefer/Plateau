@@ -128,6 +128,7 @@ impl World {
         // Moved by an earlier line and not yet told, they are told of both.
         let untold = self.moved_bodies.clone();
         let seen = self.others_seen(None);
+        self.in_clock = true;
         let ((), done) = self.together(|world| {
             let mut ran = Ran::default();
             world.run_scripts(ticks, &seen, &mut ran);
@@ -143,6 +144,7 @@ impl World {
                 world.apply(Actor { id: &id, body: &mut body }, Action::Settle);
             }
         });
+        self.in_clock = false;
         self.history.undo.truncate(changes);
         if self.players.contains_key(&id) {
             self.players.insert(id, body);
@@ -179,7 +181,7 @@ impl World {
     }
 
     /// The player nearest the element or tile `owner`, as its script is told of them (`nearest`).
-    fn nearest_player(&self, owner: u32) -> Option<String> {
+    pub(super) fn nearest_player(&self, owner: u32) -> Option<String> {
         let flat = is_area_owner(owner);
         let at = if flat { self.region.region.middle_of(owner)? } else { self.find(owner)?.pos };
         let far = |b: &Body| (0..3).filter(|a| !(flat && *a == 1)).map(|a| (b.feet[a] as f32 - at[a]).powi(2)).sum::<f32>();

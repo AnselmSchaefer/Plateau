@@ -980,14 +980,19 @@ impl CharacterCatalog {
             }
             return Ok(c.clone());
         }
-        let disk = locate(module_path, &self.root)?;
-        let bytes = std::fs::read(&disk).map_err(|e| format_err!("{}: {e}", disk.display()))?;
+        let disk = locate(module_path, &self.root).map_err(|_| format_err!("{module_path}: not found"))?;
+        let bytes = std::fs::read(&disk).map_err(|e| format_err!("{module_path}: {}", crate::modules::io_reason(e.kind())))?;
         if check_bytes(expected, module_path, &bytes, self.check)? && !self.changed.iter().any(|p| p == module_path) {
             self.changed.push(module_path.to_string());
         }
         let compiled = Arc::new(CompiledCharacter::load(module_path, &bytes, self.limits)?);
         self.modules.insert(module_path.to_string(), compiled.clone());
         Ok(compiled)
+    }
+
+    /// The SHA-256 hex digest of an already-loaded character module, if any.
+    pub fn sha256_of(&self, module: &str) -> Option<&str> {
+        self.modules.get(module).map(|c| c.sha256.as_str())
     }
 
     pub fn root(&self) -> &Path {

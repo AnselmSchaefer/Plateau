@@ -250,6 +250,136 @@ impl Action {
             _ => {}
         }
     }
+
+    /// Whether every float carried by this action is finite (so it can safely round-trip over JSON
+    /// without turning into `null`).
+    pub fn is_finite(&self) -> bool {
+        let f3 = |v: &[f32; 3]| v.iter().all(|c| c.is_finite());
+        let edit_ok = |e: &Edit| {
+            let shape = match e.shape {
+                crate::edit::Shape::Sphere { radius } => radius.is_finite(),
+                crate::edit::Shape::Box { half, round } => f3(&half) && round.is_finite(),
+                crate::edit::Shape::Cylinder { radius, half_height, round } => radius.is_finite() && half_height.is_finite() && round.is_finite(),
+            };
+            shape && f3(&e.center) && e.blend.is_finite() && e.stamp_size.is_finite()
+        };
+        match self {
+            Action::Sculpt { edit, hit, .. } => edit_ok(edit) && f3(hit),
+            Action::Place { pos, yaw, rot, scale, opening, params, .. } => {
+                f3(pos)
+                    && yaw.is_finite()
+                    && rot.is_none_or(|r| r.iter().all(|c| c.is_finite()))
+                    && scale.is_finite()
+                    && opening.is_none_or(|o| f3(&o.target) && f3(&o.normal) && o.size.is_finite())
+                    && params.iter().all(|p| p.is_finite())
+            }
+            Action::Cut { hit, dir, .. } => f3(hit) && f3(dir),
+            Action::Drop { pos, rot } => f3(pos) && rot.iter().all(|c| c.is_finite()),
+            Action::Steer { forward, turn, dt } => forward.is_finite() && turn.is_finite() && dt.is_finite(),
+            Action::Interact { at } => f3(at),
+            Action::Move { moves } => moves.iter().all(|m| m.to.pos.iter().chain(&m.to.rot).chain(&m.to.scale).all(|c| c.is_finite())),
+            Action::Become { params, .. } => params.iter().all(|p| p.is_finite()),
+            Action::Shove { way, .. } => way.iter().all(|c| c.is_finite()),
+            Action::Work { inputs, dt, .. } => dt.is_finite() && inputs.axes.iter().all(|a| a.is_finite()),
+            Action::Relate { values, from_at, to_at, .. } => {
+                values.iter().all(|v| v.is_finite()) && from_at.is_none_or(|a| f3(&a)) && to_at.is_none_or(|a| f3(&a))
+            }
+            Action::Walk { velocity, gaze, .. } => f3(velocity) && gaze.is_finite(),
+            Action::Press { gaze } => gaze.is_finite(),
+            _ => true,
+        }
+    }
+
+    /// Replaces any non-finite float with `0.0` so a refused `Line` can always be serialized and
+    /// deserialized as JSON by every replica.
+    pub fn sanitize_non_finite(&mut self) {
+        let fix = |x: &mut f32| {
+            if !x.is_finite() {
+                *x = 0.0;
+            }
+        };
+        let fix3 = |v: &mut [f32; 3]| v.iter_mut().for_each(fix);
+        match self {
+            Action::Sculpt { edit, hit, .. } => {
+                match &mut edit.shape {
+                    crate::edit::Shape::Sphere { radius } => fix(radius),
+                    crate::edit::Shape::Box { half, round } => {
+                        fix3(half);
+                        fix(round);
+                    }
+                    crate::edit::Shape::Cylinder { radius, half_height, round } => {
+                        fix(radius);
+                        fix(half_height);
+                        fix(round);
+                    }
+                }
+                fix3(&mut edit.center);
+                fix(&mut edit.blend);
+                fix(&mut edit.stamp_size);
+                fix3(hit);
+            }
+            Action::Place { pos, yaw, rot, scale, opening, params, .. } => {
+                fix3(pos);
+                fix(yaw);
+                if let Some(r) = rot {
+                    r.iter_mut().for_each(fix);
+                }
+                fix(scale);
+                if let Some(o) = opening {
+                    fix3(&mut o.target);
+                    fix3(&mut o.normal);
+                    fix(&mut o.size);
+                }
+                params.iter_mut().for_each(fix);
+            }
+            Action::Cut { hit, dir, .. } => {
+                fix3(hit);
+                fix3(dir);
+            }
+            Action::Drop { pos, rot } => {
+                fix3(pos);
+                rot.iter_mut().for_each(fix);
+            }
+            Action::Steer { forward, turn, dt } => {
+                fix(forward);
+                fix(turn);
+                fix(dt);
+            }
+            Action::Interact { at } => fix3(at),
+            Action::Move { moves } => {
+                for m in moves {
+                    fix3(&mut m.to.pos);
+                    m.to.rot.iter_mut().for_each(fix);
+                    fix3(&mut m.to.scale);
+                }
+            }
+            Action::Become { params, .. } => params.iter_mut().for_each(fix),
+            Action::Shove { way, .. } => way.iter_mut().for_each(fix),
+            Action::Work { inputs, dt, .. } => {
+                fix(dt);
+                inputs.axes.iter_mut().for_each(fix);
+            }
+            Action::Relate { values, from_at, to_at, .. } => {
+                values.iter_mut().for_each(fix);
+                if let Some(a) = from_at {
+                    fix3(a);
+                }
+                if let Some(a) = to_at {
+                    fix3(a);
+                }
+            }
+            Action::Walk { velocity, gaze, .. } => {
+                fix3(velocity);
+                fix3(&mut gaze.look);
+                fix3(&mut gaze.aim);
+            }
+            Action::Press { gaze } => {
+                fix3(&mut gaze.look);
+                fix3(&mut gaze.aim);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What a change did, in brief: for the log and the inspector.
@@ -554,7 +684,9 @@ impl World {
                 _ => id.clone(),
             };
             Arc::make_mut(&mut self.history.undo[n - 1]).author = author;
-            self.after_new_change();
+            if !self.in_clock {
+                self.after_new_change();
+            }
         }
         if let Outcome::Done(summary) = &mut outcome {
             summary.graph = delta;
@@ -889,7 +1021,7 @@ impl World {
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
         self.edits = Arc::new(next);
-        self.edit_authors.push(Some(actor.id.to_string()));
+        Arc::make_mut(&mut self.edit_authors).push(Some(actor.id.to_string()));
         self.dirty = true;
         self.history.push(WorldAction::SdfEdit { edit, index: edit_idx, promoted_ids: promoted_ids.clone(), mask });
         for what in carved.iter().cloned() {
@@ -1105,7 +1237,7 @@ impl World {
                 }
                 self.edits = Arc::new(next);
                 if index < self.edit_authors.len() {
-                    self.edit_authors.remove(index);
+                    Arc::make_mut(&mut self.edit_authors).remove(index);
                 }
                 // Taken out from among others' strokes (R1): every place after it, one down.
                 if !last {
@@ -1260,7 +1392,7 @@ impl World {
                     return Err(Refused::Denied(format!("redo failed: {e}")));
                 }
                 self.edits = Arc::new(next);
-                self.edit_authors.push(Some(author.to_string()));
+                Arc::make_mut(&mut self.edit_authors).push(Some(author.to_string()));
                 self.dirty = true;
                 let water = if edit.op == Op::Carve { self.rebuild_water() } else { None };
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });

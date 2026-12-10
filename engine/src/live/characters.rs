@@ -4,6 +4,8 @@
 //! where the new body has no room, refitting what the character is part of (a seat, what it carries,
 //! a boat), and keeping the world graph's `plays_as` edge (ownership stays the player's).
 
+use std::sync::Arc;
+
 use super::action::{Actor, Outcome};
 use super::{World, WorldAction};
 use crate::body::{Body, RADIUS, SEAT_HIGHEST, SEAT_LOWEST};
@@ -18,7 +20,8 @@ use crate::rules::{RuleBook, tile_of_point};
 use crate::{LARGEST, Result, SMALLEST};
 
 /// A player's active character module: as the module made it, and as the caps where the body
-/// stands hold it.
+/// stands hold it. `raw` and `spec` are shared (`Arc`) so snapshotting `World::state` does not
+/// deep-clone character meshes.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActiveCharacter {
     pub module: String,
@@ -26,11 +29,11 @@ pub struct ActiveCharacter {
     pub seed: u64,
     pub params: Vec<f32>,
     /// What the module asked, before any area's caps.
-    pub raw: CharacterSpec,
+    pub raw: Arc<CharacterSpec>,
     /// The tile whose caps `spec` keeps (`None`: not yet asked where the body is, as after a load).
     pub tile: Option<[i32; 2]>,
     /// What the player is: `raw` held to the caps of `tile`.
-    pub spec: CharacterSpec,
+    pub spec: Arc<CharacterSpec>,
     /// The player's own height before they became any character: what `Unbecome` makes them again.
     pub own: f32,
 }
@@ -40,8 +43,8 @@ impl ActiveCharacter {
     /// body is asked where it stands (`World::hold_to_caps`).
     pub(super) fn load(catalog: &mut crate::character::CharacterCatalog, rules: &RuleBook, sc: &SavedCharacter) -> Result<ActiveCharacter> {
         let compiled = catalog.get_or_load_expected(&sc.module, sc.sha256.as_deref())?;
-        let raw = compiled.eval(sc.seed, &sc.params)?;
-        let spec = rules.capability_caps([0, 0]).clamp_spec(&raw);
+        let raw = Arc::new(compiled.eval(sc.seed, &sc.params)?);
+        let spec = Arc::new(rules.capability_caps([0, 0]).clamp_spec(&raw));
         Ok(ActiveCharacter {
             module: sc.module.clone(),
             sha256: compiled.sha256.clone(),
@@ -108,18 +111,18 @@ impl World {
             return None;
         }
         let spec = self.rules.capability_caps(tile).clamp_spec(&c.raw);
-        if spec == c.spec {
+        if spec == *c.spec {
             self.characters.get_mut(player)?.tile = Some(tile);
             return None;
         }
-        let held = spec != c.raw;
+        let held = spec != *c.raw;
         if !self.room_for(body, Some(&spec), spec.body.height).unwrap_or(false) {
             return None;
         }
         let name = spec.body.name.clone();
         body.apply_character(&spec);
         let c = self.characters.get_mut(player)?;
-        c.spec = spec;
+        c.spec = Arc::new(spec);
         c.tile = Some(tile);
         self.dirty = true;
         Some(if held { format!("{name}: held to this area's caps") } else { format!("{name}: no longer held by caps here") })
@@ -147,7 +150,7 @@ impl World {
     /// Makes `player`'s body `to` (a character) or plain `size` tall: for undo and redo, refused
     /// (and kept to do later) where there is no room.
     pub(super) fn switch_character(&mut self, player: &str, body: &mut Body, to: Option<super::ActiveCharacter>, size: f32) -> std::result::Result<(), String> {
-        if !self.room_for(body, to.as_ref().map(|c| &c.spec), size).unwrap_or(false) {
+        if !self.room_for(body, to.as_ref().map(|c| c.spec.as_ref()), size).unwrap_or(false) {
             return Err("not enough room here".into());
         }
         match to {
@@ -241,12 +244,12 @@ impl World {
         };
         let seed = seed.unwrap_or(self.seed);
         let raw = match compiled.eval(seed, params) {
-            Ok(s) => s,
+            Ok(s) => Arc::new(s),
             Err(e) => return Outcome::Denied(format!("character invalid: {e:#}")),
         };
         let tile = tile_of_point(actor.body.feet.map(|c| c as f32));
-        let spec = self.rules.capability_caps(tile).clamp_spec(&raw);
-        let clamped = spec != raw;
+        let spec = Arc::new(self.rules.capability_caps(tile).clamp_spec(&raw));
+        let clamped = *spec != *raw;
         match self.room_for(actor.body, Some(&spec), spec.body.height) {
             Ok(true) => {}
             Ok(false) => return Outcome::Denied(format!("not enough room to become {} ({:.2} m tall) here", spec.body.name, spec.body.height)),

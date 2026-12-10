@@ -2253,6 +2253,13 @@ save resealed on the rebuilt garden and tree). Tested by `engine/tests/shared.rs
   script's memory: 85 KB of it for the garden, a lantern and a quadcopter) and the lines since. A
   module keeps nothing but its memory: one with more than the stack's global that can change is
   refused on load (`check`).
+- **A connection that fails**: each joining has a number of its own (`Joining::epoch`), and what was
+  sent before it is ignored. The session takes a player's submissions only in the order they were
+  asked, each once: after a break, a client asks for the lines it missed (`Session::since`; a gap is
+  told apart from a copy gone wrong, `Diverged::is_gap`), then sends again all that is unanswered
+  (`Replica::unanswered`). Only if the lines are no longer kept does it join anew. What is malformed
+  (a number that is none, a module outside the world's folder) is refused, and its line can still be
+  read by everyone.
 - **Done when, as tested**: three simulated clients with random delays grab one log in the same
   moment, carve where another builds, and undo what was built on since; every copy ends hash-equal
   with the session's world, every refusal is the same on each, and the session's log replays to the
@@ -2279,6 +2286,9 @@ Found by it, and mended:
 
 Left, and where it goes:
 
+- **One whose connection is gone stays in the world**, with what they carry and where they sit, and
+  the clock runs on for them: a session is not told. R5, with the transport: after a while, `Depart`
+  asked for them (today only by joining as them first).
 - **No window plays in a session yet**: R5, with the transport. It should take `Told`, walk its body
   with `Replica::take_moved`, and open every replica for the same viewer size (which promoted
   elements the very large still collide with, `World::sync_viewer_size`, is part of the world).

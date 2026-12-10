@@ -63,7 +63,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `rules` | Multi-scale ownership & permission Rule Book (Phase A). | `character`, `graph` |
 | `scatter` | What is thin and repeated, scattered over the surface at the viewer's own size (`WORLD_PLAN.md`, phase Q): grass blades, tufts, flowers, as an area declares them (`Region::scatter`, `Scatter`), placed by the engine chunk by chunk about the viewer (`place`), drawn with the chunk, never collided with, carved or saved. | `chunk`, `compose`, `edit`, `math` |
 | `scene` | Runtime procedural scene state, multi-layer composable element isolation, dynamic instance collision, and crosshair targeting. | `compose`, `mesh_sdf` |
-| `session` | A shared world in one process (`WORLD_PLAN.md`, R3): one `Session` puts what every player asks in one order, and every `Replica` applies the same lines in that order and so holds the same world. | `body`, `live` |
+| `session` | A shared world in one process (`WORLD_PLAN.md`, R3): one `Session` puts what every player asks in one order, and every `Replica` applies the same lines in that order and so holds the same world. | `body`, `live`, `scene` |
 | `site` | Site & cavity measurement (Phase C; AGENTS.md §1, §2). | `body`, `chunk`, `compose`, `laws` |
 | `sketch` | A sketched map of an area, from above (CONCEPT.md, "The sketch"; POC_PLAN.md, step 6): drawn in any paint program on a white background with the six pens of `sketches/plateau.gpl`, north at the top (z = 0) and east to the right (x = 64). |  |
 | `spent` | Where a chunk's time goes (`WORLD_PLAN.md`, phase J, "measure first"): asking the area (its module), applying the edits, asking the placed elements, and meshing. |  |

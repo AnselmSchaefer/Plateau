@@ -235,7 +235,7 @@ pub struct World {
     pub catalog: ElementCatalog,
     pub placed: Vec<PlacedElement>,
     pub edits: Arc<EditLog>,
-    pub edit_authors: Vec<Option<String>>,
+    pub edit_authors: Arc<Vec<Option<String>>>,
     pub water: Arc<WaterLog>,
     pub rules: RuleBook,
     /// Play vs workshop mode (`WORLD_PLAN.md`, phase H).
@@ -342,6 +342,12 @@ pub struct World {
     gazes: BTreeMap<String, Gaze>,
     /// What came of the actions applied as part of one other (`clock::together`), while it is.
     within: Option<Vec<Outcome>>,
+    /// True while `Action::Tick` (`clock::run_clock`) is executing: internal actions do not wipe
+    /// any player's redo stack and script ties resolve `@` to the nearest player.
+    in_clock: bool,
+    /// SHA-256 digests of area/wilderness modules loaded in memory (`World::open`), used by
+    /// `World::checkpoint` so sealing never reads potentially modified files from disk.
+    loaded_hashes: BTreeMap<String, String>,
 }
 
 /// `atlas` on the landscape `save` lies on, if it lies on one (phase T): the landscape read and
@@ -366,15 +372,23 @@ impl World {
         let mut specs = Vec::with_capacity(tiles.len());
         let mut on_land = Vec::new();
         let mut changed_modules = Vec::new();
+        let mut loaded_hashes = BTreeMap::new();
         for t in &tiles {
             let name = relative_to_root(&t.module, root);
             let read = save.read_module(&name, root, check)?;
+            loaded_hashes.insert(name.clone(), crate::modules::sha256_hex(&read.bytes));
             if read.changed {
                 changed_modules.push(name);
             }
             let compiled = Arc::new(Compiled::new(&read.bytes, limits)?);
             on_land.push((t.at, t.seed, compiled.clone(), crate::check::reads_landscape(&read.bytes)));
             specs.push(TileSpec { at: t.at, seed: t.seed, compiled });
+        }
+        if let Some(l) = &save.landscape {
+            let wild = relative_to_root(&l.wild, root);
+            if let Ok(read) = save.read_module(&wild, root, check) {
+                loaded_hashes.insert(wild, crate::modules::sha256_hex(&read.bytes));
+            }
         }
         for name in save.elements.iter().map(|e| e.module.clone()) {
             if save.read_module(&name, root, check)?.changed && !changed_modules.contains(&name) {
@@ -436,7 +450,7 @@ impl World {
             catalog,
             placed: Vec::new(),
             edits,
-            edit_authors: save.edit_authors.clone(),
+            edit_authors: Arc::new(save.edit_authors.clone()),
             water,
             rules: save.rules.clone(),
             mode: save.mode,
@@ -489,6 +503,8 @@ impl World {
             carried: BTreeMap::new(),
             gazes: BTreeMap::new(),
             within: None,
+            in_clock: false,
+            loaded_hashes,
         };
         world.note_area_objects();
         world.restore_objects(&save.objects.iter().map(|o| (o.owner, o.id, moves::Pose { pos: o.pos, rot: o.rot, scale: o.scale })).collect::<Vec<_>>());
@@ -520,7 +536,7 @@ impl World {
         save.modules = self.modules.clone();
         save.rules = self.rules.clone();
         save.water = self.water.bodies().to_vec();
-        save.edit_authors = self.edit_authors.clone();
+        save.edit_authors = (*self.edit_authors).clone();
         save.kinds = self.graph.kinds().copied().collect();
         save.relations = self.graph.relations().collect();
         save.inventories = self.inventories.iter().filter(|(_, inv)| !inv.is_empty()).map(|(k, v)| (k.clone(), *v)).collect();
@@ -578,7 +594,7 @@ impl World {
         let next_rev = self.edits.revision() + 1;
         let region = &mut self.region.region;
         self.edits = Arc::new(EditLog::from_edits_baking(saved.edits, next_rev, &mut |before, e| MaskField::bake(&mut Edited::new(&mut *region, before), e))?);
-        self.edit_authors = saved.edit_authors;
+        self.edit_authors = Arc::new(saved.edit_authors);
         self.water = Arc::new(WaterLog::from_bodies(saved.water)?);
         self.rules = saved.rules;
         self.mode = saved.mode;
