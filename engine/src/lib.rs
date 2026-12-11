@@ -34,6 +34,7 @@ pub mod live;
 pub mod math;
 pub mod mesh_sdf;
 pub mod modules;
+pub mod pace;
 pub mod physics;
 pub mod picture;
 pub mod reach;

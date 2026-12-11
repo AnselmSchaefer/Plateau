@@ -141,6 +141,9 @@ pub enum LayerChange {
     Moved { owner: u32, from: PlacementTransform, to: PlacementTransform, ticked: bool },
 }
 
+/// Cells an element was made into, with the element and the edits reaching it as they were.
+type KeptCells = (PlacedElement, Vec<Edit>, Arc<falls::Cells>);
+
 /// What changed since the window last looked, in order.
 #[derive(Default)]
 pub struct Changes {
@@ -150,11 +153,14 @@ pub struct Changes {
     /// What scripts did to players while a session's clock ran (`clock`): each player's window does
     /// its own.
     pub told: Vec<Told>,
+    /// What began to fall. In a shared world the next line ends every fall (`finish_all_falls`), so a
+    /// window there draws them by itself.
+    pub falls: Vec<FallingElement>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.composed.is_empty() && self.layers.is_empty() && self.said.is_empty() && self.told.is_empty()
+        self.composed.is_empty() && self.layers.is_empty() && self.said.is_empty() && self.told.is_empty() && self.falls.is_empty()
     }
 }
 
@@ -174,6 +180,11 @@ pub struct FallingElement {
 }
 
 impl FallingElement {
+    /// Where it is shown `seconds` after it began.
+    pub fn sample_at(&self, seconds: f32) -> PlacementTransform {
+        FallingElement { elapsed: seconds, ..*self }.sample()
+    }
+
     pub fn sample(&self) -> PlacementTransform {
         let u = (self.elapsed / self.duration.most(1e-3)).clamp(0.0, 1.0);
         // Quadratic ease-in: tipping over, faster and faster.
@@ -303,7 +314,7 @@ pub struct World {
     /// What the action being applied may have shaken (`falls`).
     pending: falls::Pending,
     /// Elements made into cells, by id, with the edits' revision and the element as they were.
-    cells: BTreeMap<u32, (PlacedElement, Vec<Edit>, falls::Cells)>,
+    cells: BTreeMap<u32, Vec<KeptCells>>,
     /// SDF elements asked alone (`entry_distances`), by id, with the edits' revision and the element.
     alone: BTreeMap<u32, (u64, PlacedElement, Arc<ComposedLog>)>,
     /// Each promoted element's own edits as a log (`local_log`), with the solid it was baked on.
@@ -313,6 +324,9 @@ pub struct World {
     /// The world's clock for its scripts (`moves`): ticks run, and time owed to the next.
     pub clock: u64,
     clock_owed: f32,
+    /// Elements whose scripts did not run last tick, their owner's having spent what one player's
+    /// may (`FUEL_PER_PLAYER_TICK`): the first to run the next, in this order.
+    scripts_waiting: Vec<u32>,
     /// The areas' solid objects, by `(owner, id)`: where each was spawned, what was refused.
     objects: BTreeMap<(u32, u32), moves::ObjectState>,
     /// Scripted instances refused becoming solid (`World::solidify_asked`).
@@ -492,6 +506,7 @@ impl World {
             scatters,
             clock: 0,
             clock_owed: 0.0,
+            scripts_waiting: Vec::new(),
             objects: BTreeMap::new(),
             unsolid: BTreeMap::new(),
             characters,
@@ -647,6 +662,14 @@ impl World {
             self.changes.layers.push(LayerChange::Spawn { owner, scene });
         }
         std::mem::take(&mut self.changes)
+    }
+
+    /// For a window that comes to a world already open: each tile's scene, as `open` gives it, and
+    /// every placed element's layer among the changes. No script of the world's runs.
+    pub fn draw_all(&mut self) -> Result<Vec<(u32, Scene)>> {
+        let areas = self.atlas.instantiate()?.load_scenes_into(&mut SceneWorld::default())?;
+        self.changes.layers.extend(self.runtime.drawn_layers().into_iter().map(|(owner, scene)| LayerChange::Spawn { owner, scene }));
+        Ok(areas)
     }
 
     /// Points settling asked in the last action (`SETTLE_BUDGET`), for budgets.

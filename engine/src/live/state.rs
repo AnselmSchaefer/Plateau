@@ -65,6 +65,8 @@ pub struct State {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Live {
     clock: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scripts_waiting: Vec<u32>,
     next_id: u32,
     held: BTreeMap<String, Held>,
     /// What floats (how it does is worked out again).
@@ -195,6 +197,7 @@ impl World {
         };
         Live {
             clock: self.clock,
+            scripts_waiting: self.scripts_waiting.clone(),
             next_id: self.next_id,
             held: self.held.clone(),
             floating: self.floating.keys().copied().collect(),
@@ -444,6 +447,7 @@ impl World {
             v.forget_carved_build();
         }
         self.clock = live.clock;
+        self.scripts_waiting.clone_from(&live.scripts_waiting);
         self.next_id = live.next_id;
         self.piloting.clone_from(&live.piloting);
         self.held_inputs.clone_from(&live.held_inputs);

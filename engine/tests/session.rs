@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use plateau_engine::body::Body;
+use plateau_engine::body::{Body, Intent};
 use plateau_engine::character::CapabilityCaps;
 use plateau_engine::compose::euler_quat;
 use plateau_engine::cut::placement_pos_for_aim;
@@ -1242,4 +1242,177 @@ fn what_guessing_costs() {
             ms(0, N), ms(1, N), ms(2, N), ms(3, N), ms(4, 1)
         );
     }
+}
+
+/// One player's scripts spend no more of a tick than one player may (R5): past it, the rest of
+/// theirs wait and go first in the next, so each of them still runs; another's, and what is no
+/// one's, run every tick; and whose turn it is is the same on every copy, a late joiner's too.
+#[test]
+fn one_players_scripts_take_turns_and_no_one_elses_wait() {
+    let root = scratch("heavy-scripts");
+    // A lantern that reckons much each tick, for nothing.
+    let lantern = std::fs::read_to_string(repo().join("elements/lantern/element.rs")).unwrap();
+    assert_eq!(lantern.matches("    fn interact(").count(), 1);
+    let at = lantern.find("    fn tick(").expect("a lantern ticks");
+    let body = at + lantern[at..].find('{').unwrap() + 1;
+    let heavy = format!("{}\n        for i in 0..60_000u64 {{ self.seed = core::hint::black_box(self.seed.wrapping_mul(31).wrapping_add(i)); }}{}", &lantern[..body], &lantern[body..]);
+    build_element(&root, "heavy", &heavy);
+    for module in ["areas/modules/garden.wasm", LANTERN] {
+        std::fs::create_dir_all(root.join(module).parent().unwrap()).unwrap();
+        std::fs::copy(repo().join(module), root.join(module)).unwrap();
+    }
+    const HEAVY: &str = "elements/modules/heavy.wasm";
+    let world = World::open(garden(), None, &root, Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0;
+    let mut net = Net::new(world, 5, 1);
+    net.root = root;
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 36.0 + 10.0 * i as f32, 50.0));
+    for k in 0..6 {
+        net.act(ann, place(HEAVY, [34.0 + 1.5 * k as f32, 0.0, 46.0], 0.0));
+    }
+    net.act(bea, place(HEAVY, [46.0, 0.0, 47.0], 0.0));
+    net.quiet();
+    let owned = |net: &Net, who: &str| -> Vec<u32> { net.session.world().placed.iter().map(|p| p.id).filter(|id| net.session.world().owner_of(*id) == Some(who)).collect() };
+    let (anns, beas) = (owned(&net, NAMES[ann]), owned(&net, NAMES[bea]));
+    assert_eq!((anns.len(), beas.len()), (6, 1));
+    // Whose scripts ran, by what they keep having changed.
+    let mut ran = std::collections::BTreeMap::<u32, u32>::new();
+    const TICKS: u32 = 24;
+    for tick in 0..TICKS {
+        let before = net.session.world().runtime.script_memories();
+        net.step(1);
+        let after = net.session.world().runtime.script_memories();
+        let these: Vec<u32> = before.iter().zip(&after).filter(|(a, b)| a != b).map(|(a, _)| a.0).collect();
+        assert!(these.iter().filter(|id| anns.contains(id)).count() < anns.len(), "not all of ann's in one tick: {these:?}");
+        for id in these {
+            *ran.entry(id).or_default() += 1;
+        }
+        if tick == TICKS / 2 {
+            net.quiet();
+            net.join(NAMES[2], 40.0, 52.0);
+        }
+    }
+    assert_eq!(ran[&beas[0]], TICKS, "bea's runs every tick");
+    let (least, most) = (anns.iter().map(|id| ran[id]).min().unwrap(), anns.iter().map(|id| ran[id]).max().unwrap());
+    assert!(least > 0 && most - least <= 1, "ann's take turns: {ran:?}");
+    net.quiet();
+    net.all_same();
+}
+
+/// Where players say they are is held to how they can go (R5), and no one who only walks is ever held
+/// back: people run, jump and turn about the garden at the pace of a window, told late of each other.
+#[test]
+fn who_only_walks_is_never_held_back() {
+    let mut net = Net::new(open(garden()), 17, 6);
+    net.session.watch();
+    let spots = [[38.0, 50.0], [44.0, 50.0], [40.0, 46.0]];
+    let all = [0, 1, 2].map(|i| net.join(NAMES[i], spots[i][0], spots[i][1]));
+    let mut went = [0.0f64; 3];
+    // Sixty frames a second, a word of where they are every fourth, the clock every second step.
+    for frame in 0..1500u32 {
+        for i in all {
+            let way = Intent { forward: 1.0, right: net.dice.between(-0.3, 0.3), run: (frame / 200) % 3 != 2, jump: net.dice.roll(50) == 0 };
+            let turn = net.dice.between(-0.08, 0.09);
+            let c = &mut net.clients[i];
+            let was = c.body.feet;
+            c.body.yaw += turn;
+            c.body.step(&mut c.replica.world.walking(NAMES[i]), way, 1.0 / 60.0).unwrap();
+            went[i] += (0..3).map(|a| (c.body.feet[a] - was[a]).powi(2)).sum::<f64>().sqrt();
+            if frame % 4 == 0 {
+                net.walk(i, Gaze::default());
+            }
+        }
+        if frame == 700 {
+            net.act(all[0], carve([40.0, 0.0, 48.0], 1.2));
+        }
+        net.session.pass(1.0 / 60.0);
+        net.step(frame % 2);
+    }
+    net.quiet();
+    for i in all {
+        assert!(went[i] > 30.0, "{} went {} m", NAMES[i], went[i]);
+        assert_eq!(net.clients[i].replica.counts().held, 0, "{} was held back", NAMES[i]);
+    }
+    net.all_same();
+}
+
+/// Who says they are farther on than they can have come is as far as they can have; who says they are
+/// behind a wall is before it. Their window has them there too, however much it asked meanwhile, and
+/// every copy agrees.
+#[test]
+fn no_one_goes_faster_than_they_can_nor_through_a_wall() {
+    let mut net = Net::new(open(garden()), 19, 5);
+    net.session.watch();
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 36.0 + 8.0 * i as f32, 50.0));
+    net.quiet();
+    let stands = |net: &Net, i: usize| net.session.world().body_of(NAMES[i]).unwrap().feet;
+    let same_place = |net: &Net, i: usize| {
+        let (here, there) = (net.clients[i].body.feet, stands(net, i));
+        assert!((0..3).all(|a| (here[a] - there[a]).abs() < 1e-6), "{here:?} in {}'s window, {there:?} in the world", NAMES[i]);
+    };
+    // Up and away at a hundred metres a second, saying so three times before the answer.
+    let from = stands(&net, ann);
+    for _ in 0..3 {
+        net.clients[ann].body.feet[1] += 30.0;
+        net.walk(ann, Gaze::default());
+    }
+    net.quiet();
+    let up = stands(&net, ann)[1] - from[1];
+    assert!(up > 1.0 && up < 20.0, "she rose {up} m");
+    assert!(net.clients[ann].replica.counts().held > 0);
+    same_place(&net, ann);
+
+    // A wall before bea: she says she is behind it.
+    let at = stands(&net, bea);
+    let wall = Edit::add(Shape::Box { half: [2.0, 2.0, 0.2], round: 0.0 }, [at[0] as f32, at[1] as f32 + 1.0, at[2] as f32 - 1.5], 0.0, plateau_engine::Material::Stone, PERSON);
+    net.act(ann, Action::Sculpt { edit: wall, hit: wall.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+    net.quiet();
+    net.clients[bea].body.feet[2] -= 3.0;
+    net.walk(bea, Gaze::default());
+    net.clients[bea].body.feet[2] -= 0.2;
+    net.act(bea, place(LANTERN, [at[0] as f32 + 3.0, 0.0, at[2] as f32 - 3.0], 0.0));
+    net.quiet();
+    assert!(stands(&net, bea)[2] > at[2] - 1.3, "she stands before it: {:?} from {at:?}", stands(&net, bea));
+    same_place(&net, bea);
+    net.all_same();
+}
+
+/// Whose connection is gone leaves the world, whatever it still sends; whose comes back in time goes on
+/// as if nothing had been; and only what everyone has may be placed.
+#[test]
+fn a_lost_connection_goes_on_or_is_gone_for_good() {
+    let mut net = Net::new(open(garden()), 23, 1);
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 36.0 + 8.0 * i as f32, 50.0));
+    net.quiet();
+    net.session.modules = Some([LANTERN, LOG].map(String::from).into());
+    // What ann asks while cut off, and the lines meanwhile, are lost on the way.
+    net.act(ann, place(LANTERN, [36.0, 0.0, 47.0], 0.0));
+    let (_, heard) = net.clients[ann].up.pop_front().unwrap();
+    net.session.submit(heard).unwrap();
+    net.act(ann, place(LOG, [38.0, 0.0, 47.0], 0.0));
+    net.clients[ann].up.clear();
+    net.act(bea, place(BRIDGE, [46.0, 0.0, 46.0], 0.0));
+    net.session.submit(net.clients[bea].up.pop_front().unwrap().1).unwrap();
+    net.session.tick(2);
+    // Back, she hears what she missed and says again what is not answered.
+    let (epoch, seq) = (net.clients[ann].replica.epoch(), net.clients[ann].replica.seq());
+    assert!(net.session.resume(NAMES[ann], epoch + 7, seq).is_none());
+    let again: Vec<Submission> = net.clients[ann].replica.unanswered().cloned().collect();
+    assert_eq!(again.len(), 2);
+    let missed = net.session.resume(NAMES[ann], epoch, seq).unwrap();
+    net.clients[ann].replica.receive(&missed).unwrap();
+    let answers: Vec<Option<u64>> = again.into_iter().map(|s| net.session.submit(s)).collect();
+    assert!(answers[0].is_none() && answers[1].is_some(), "{answers:?}");
+    let rest = net.session.resume(NAMES[ann], epoch, net.clients[ann].replica.seq()).unwrap();
+    net.clients[ann].replica.receive(&rest).unwrap();
+    assert!(net.clients[ann].replica.is_settled());
+    let modules = |net: &Net| net.session.world().placed.iter().map(|p| p.module.clone()).collect::<Vec<_>>();
+    assert_eq!(modules(&net), [LANTERN, LOG], "each once, and no bridge, which is not everyone's");
+    net.clients[bea].replica.receive(&net.session.since(seq).unwrap()).unwrap();
+    net.all_same();
+
+    let late = { let c = &mut net.clients[ann]; c.replica.act(&mut c.body, place(LOG, [36.0, 0.0, 52.0], 0.0)).0 };
+    assert!(net.session.depart(NAMES[ann]).is_some());
+    assert!(net.session.world().body_of(NAMES[ann]).is_none());
+    assert!(net.session.submit(late).is_none() && net.session.resume(NAMES[ann], epoch, seq).is_none() && net.session.depart(NAMES[ann]).is_none());
+    assert_eq!(modules(&net), [LANTERN, LOG]);
 }

@@ -28,6 +28,8 @@ physical objects across scales, and walk seamlessly from one area to the next.
 - `play/`: Bevy desktop client — multi-area walking at three sizes (`1`/`2`/`3`, `Q`/`E`), live
   multi-scale SDF sculpting (`B`), element placement (`P`), chopping (`K`), carrying & rotating
   (`G`, `H`, `R`/`T`, wheel), undo/redo (`Z`/`Y`), and save/reload (`Ctrl+S`/`Ctrl+L`).
+- `net/`: playing together — `plateau-server` (one world for everyone who comes in), the window's side
+  of it (`plateau-play --connect`), and `plateau-bot` (a player no one plays).
 - `areas/`: carried hand-written areas (`areas/garden/area.rs`, built via `areas/build.sh`).
 - `elements/`: carried standalone composable `.wasm` elements (`tree`, `bridge`, `lantern`, `hill`,
   `boat`, `pillar`, `sign`, and `hobbit-door`, which makes itself for any opening from its site's
@@ -51,3 +53,30 @@ cargo run --release -p plateau-make --bin plateau -- make "<words>" [--sketch sk
 cargo run --release -p plateau-make --bin plateau -- check-pair pond-sketched east forest-beside-pond
 cargo run --release -p plateau-make --bin plateau -- make-element "<words>"
 ```
+
+## Playing together at home
+
+One machine keeps the world, every other comes in over the home network; nothing is hosted elsewhere.
+All of them need this repository at the same commit (a server and a window that differ say so).
+
+```bash
+# On the machine that keeps the world (an old PC without a screen will do; a Raspberry Pi 4 for a small one):
+cargo run --release -p plateau-net --bin plateau-server -- areas/modules/garden.wasm --listen 0.0.0.0:7528 --public ann
+
+# On each machine with a window (the server's name or address on the network, and a name for yourself):
+cargo run --release -p plateau-play -- --connect potato --player ann
+
+# A player no one plays, to try it out, or for a machine without a screen:
+cargo run --release -p plateau-net --bin plateau-bot -- potato --name pi
+```
+
+- The world is kept in `target/saves/shared-garden.plateau` (`--save <file>` for another), every minute
+  and as the server stops (Ctrl+C); started again, it goes on from there. A save of your own can be
+  shared the same way: `plateau-server my-world.plateau`.
+- `--public ann`: the areas are ann's, and everyone may dig, build and cut there. Without it, two in a
+  world may place things and take up their own, but not dig: no one owns the land.
+- `--password <word>` asks for one (`plateau-play --connect … --password <word>`). What is sent is not
+  encrypted: keep it to a network you trust, and do not open the port to the internet.
+- Only elements and characters the server has can be placed; after building new ones, start it again.
+- A name is kept by the first who comes with it: their key is in `~/.config/plateau/key`.
+- All options: the top of `net/src/bin/server.rs`.

@@ -498,7 +498,7 @@ impl World {
             if pts.iter().zip(&best).all(|(p, &d)| near(p) >= d) {
                 continue;
             }
-            if let Some(d) = self.entry_distances(&entry, pts, size) {
+            if let Some(d) = self.entry_distances(&entry, pts, size, Some(&best)) {
                 for i in 0..n {
                     if d[i] < best[i] {
                         best[i] = d[i];
@@ -1011,7 +1011,8 @@ impl World {
             ran.ticks += 1;
             let time = self.clock as f32 / TICK_HZ;
             let mut ticked = self.region.region.tick_all(tick, time, players, &mut self.scene);
-            ticked.extend(self.runtime.tick_all(tick, time, players, &mut self.scene));
+            let graph = &self.graph;
+            ticked.extend(self.runtime.tick_all(tick, time, players, &mut self.scene, &|id| graph.owner_of(id), &mut self.scripts_waiting));
             for a in ticked {
                 self.note_asked(a, ran);
             }

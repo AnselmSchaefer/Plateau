@@ -240,7 +240,7 @@ fn multiple_lantern_placements_isolate_state_transforms_and_scale_lights() {
 
     // Ticking updates both lanterns independently in world space.
     let ps = PlayerState { size: 1.7, ..PlayerState::default() };
-    let ticked = runtime.tick_all(0.016, 0.8, &[Seen { state: ps, hit: (0, 0) }], &mut world);
+    let ticked = runtime.tick_all(0.016, 0.8, &[Seen { state: ps, hit: (0, 0) }], &mut world, &|_| None, &mut Vec::new());
     assert_eq!(ticked.len(), 2);
 
     // Interacting specifically with lantern #2 turns OFF #2 while leaving #1 ON!
@@ -468,7 +468,7 @@ fn lazy_scene_to_sdf_promotion_carves_tiny_home_inside_oak_tree_while_keeping_ca
     // Solid trunk moved out of SceneWorld into SDF, while swaying canopy stays crisp in SceneWorld!
     assert!(!world.dynamic.contains_key(&(1, 1)), "promoted trunk must leave SceneWorld to avoid double render/collision");
     assert!(world.dynamic.contains_key(&(1, 2)), "non-solid canopy must stay in SceneWorld");
-    let tick_res = runtime.tick_all(0.016, 1.0, &[Seen { state: PlayerState { size: 1.7, ..PlayerState::default() }, hit: (0, 0) }], &mut world);
+    let tick_res = runtime.tick_all(0.016, 1.0, &[Seen { state: PlayerState { size: 1.7, ..PlayerState::default() }, hit: (0, 0) }], &mut world, &|_| None, &mut Vec::new());
     assert_eq!(tick_res.len(), 1, "canopy should still sway on tick after trunk promotion");
 
     // Before carving, trunk core at (32, 0.5, 48) is solid Wood in the promoted SDF.

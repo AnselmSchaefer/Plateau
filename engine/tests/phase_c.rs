@@ -361,7 +361,7 @@ fn a_tiny_is_kept_out_by_the_shut_door_opens_it_walks_in_and_shuts_it_behind() {
         let said = runtime.interact(time, &players, 0, world).into_iter().find_map(|a| a.said);
         for _ in 0..60 {
             time += 1.0 / 30.0;
-            runtime.tick_all(1.0 / 30.0, time, &players, world);
+            runtime.tick_all(1.0 / 30.0, time, &players, world, &|_| None, &mut Vec::new());
         }
         said
     };

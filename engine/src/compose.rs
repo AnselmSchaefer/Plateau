@@ -19,7 +19,7 @@
 
 use std::time::Instant;
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use crate::math::Exact;
@@ -32,7 +32,7 @@ use crate::edit::{Edit, EditLog, Op};
 use crate::mesh_sdf::MeshSdf;
 use crate::modules::{ModuleCheck, SavedModule, check_bytes};
 use crate::scene::{Applied, SceneWorld};
-use crate::wasm::MAX_IMPULSE;
+use crate::wasm::{FUEL_PER_PLAYER_TICK, FUEL_TO_ASK, MAX_IMPULSE};
 use crate::water::WaterLog;
 use crate::{Answer, Command, Compiled, Description, ElementBounds, Instance, LARGEST, Light, Limits, PlayerState, Region, Result, SMALLEST, Scene, Wasm, chunk};
 
@@ -856,9 +856,10 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                             continue;
                         }
                         let local_p = tf.world_to_local_point(p);
-                        // Tight upper bound: only care about triangles closer than `cur.distance`
-                        // when outside, or any distance when inside the element AABB (`pd == 0`).
-                        let max_local = if pd > 0.0 && !has_local_add { cur.distance * inv_scale } else { f32::INFINITY };
+                        // Tight upper bound: only care about triangles closer than `cur.distance`,
+                        // or any distance where the point is in a solid already (it may be deeper in
+                        // this one). Within this one, the mesh says how deep whatever the bound.
+                        let max_local = if cur.distance > 0.0 && !has_local_add { cur.distance * inv_scale } else { f32::INFINITY };
                         let ans_local = match mesh_sdf.sample(local_p, max_local) {
                             Some(a) => a,
                             None if has_local_add => Answer::new(1e4, cur.material),
@@ -1342,6 +1343,11 @@ impl ElementRuntime {
         self.live.iter().find(|l| l.placed.id == id).map(|l| &l.drawn_scene)
     }
 
+    /// What is drawn of every element not in someone's hands, where each is.
+    pub fn drawn_layers(&self) -> Vec<(u32, Scene)> {
+        self.live.iter().filter(|l| !l.held).map(|l| (l.placed.id, transform_scene(&l.drawn_scene, l.placed.transform()))).collect()
+    }
+
     /// Whether `id` should currently omit its solid meshes from `SceneWorld` / Bevy rendering.
     pub fn should_skip_solid(&self, id: u32) -> bool {
         self.live.iter().find(|l| l.placed.id == id).is_some_and(LiveElement::skip_solid)
@@ -1640,10 +1646,34 @@ impl ElementRuntime {
     /// Runs `tick` on every placed element in its own local coordinate frame, told of the players
     /// nearest it, applying transformed commands strictly within each element's own `SceneWorld`
     /// layer.
-    pub fn tick_all(&mut self, dt: f32, time: f32, players: &[crate::Seen], world: &mut SceneWorld) -> Vec<Applied> {
+    ///
+    /// Once the elements `owner` says are one player's have spent `FUEL_PER_PLAYER_TICK` between
+    /// them, the rest of that player's wait: their ids are left in `waiting`, and they are the first
+    /// to run the next tick, so each has its turn, only less often. (What is no one's is the
+    /// world's own, and always runs.)
+    pub fn tick_all<'a>(
+        &mut self,
+        dt: f32,
+        time: f32,
+        players: &[crate::Seen],
+        world: &mut SceneWorld,
+        owner: &dyn Fn(u32) -> Option<&'a str>,
+        waiting: &mut Vec<u32>,
+    ) -> Vec<Applied> {
         let mut results = Vec::new();
-        for l in &mut self.live {
-            if l.held {
+        let waited = std::mem::take(waiting);
+        let mut spent: BTreeMap<&str, u64> = BTreeMap::new();
+        let first: Vec<usize> = waited.iter().filter_map(|id| self.live.binary_search_by_key(id, |l| l.placed.id).ok()).collect();
+        let ahead: BTreeSet<usize> = first.iter().copied().collect();
+        let rest = (0..self.live.len()).filter(|i| !ahead.contains(i));
+        for i in first.iter().copied().chain(rest) {
+            let l = &mut self.live[i];
+            if l.held || !l.wasm.ticks() {
+                continue;
+            }
+            let whose = owner(l.placed.id);
+            if whose.is_some_and(|p| spent.get(p).is_some_and(|s| *s >= FUEL_PER_PLAYER_TICK)) {
+                waiting.push(l.placed.id);
                 continue;
             }
             let tf = l.placed.transform();
@@ -1654,6 +1684,9 @@ impl ElementRuntime {
                 }
                 Ok(_) => {}
                 Err(e) => eprintln!("element {} ({}) tick error: {e}", l.placed.id, l.placed.module),
+            }
+            if let Some(p) = whose {
+                *spent.entry(p).or_default() += l.wasm.spent() + FUEL_TO_ASK;
             }
         }
         results

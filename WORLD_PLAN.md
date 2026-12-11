@@ -2058,7 +2058,8 @@ over a network.
   A CI job replays one recorded session on two architectures (and `-O`/`-O0`) and compares
   hashes. If it fails and cannot be fixed (fused multiply-add, libm, ordering), fall back to the
   server correcting clients with snapshots of what diverged.
-- **R5. Over a network** (one and a half weeks): a `plateau-server` binary; a transport
+- **R5. Over a network** (one and a half weeks; done 2026-12-11 but for the try on two machines,
+  below): a `plateau-server` binary; a transport
   (WebSocket, later QUIC); modules fetched by hash; per player a limit on actions a second and on
   module fuel a tick, so one player cannot make the world slow for the rest. *Done when* two
   windows on two machines build in one world, drive past each other, and a third joins late and
@@ -2341,6 +2342,43 @@ Left:
   to be looked at first. Before R5 is played on it.
 - **The browser**: wasmtime does not run there, so the engine does not yet either (`0.2.0`'s risk,
   above). Its floats would be WebAssembly's, exact by design.
+
+### R5, done: over a network (2026-12-11)
+
+`plateau-server` keeps a world, `plateau-play --connect host --player name` plays in it,
+`plateau-bot` plays in it without a window (crate `net/`; `ARCHITECTURE.md`, "Over a network"; how to
+do it at home: `README.md`). Everything runs at home; nothing is hosted elsewhere.
+
+- **Tried**: over real connections, two who build and drive, a third who joins late, the server
+  stopped and started (`net/tests/together.rs`, whose copies are held against the server's to the bit);
+  two windows on one machine, driving, carrying, digging, changing size and character, the server lost
+  and back (by hand, through the keyboard). **Not yet**: two windows on two machines, which is what R5
+  is done when. That is the old PC and the laptop's to try.
+- **No one slows the rest**: asks are queued for each player and served in turn (40 a second, 80 at
+  once, 35% of the server's time); a player's scripts have 2,000,000 fuel a tick between them, those
+  that do not get their turn waiting for the next tick (the owner's of an element, not who looks at it).
+- **Walking is checked** (`pace`): how far in how long, and that nothing solid was passed through. Not
+  seen: hanging in the air, or claiming a size there is no room for.
+- **Settling made cheaper** (left by R3): the worst cut of a pile 2.1 s before, 0.5 s now; the crowd's
+  recording 23 s before, 8 s now; every line and hash as it was.
+- **In the window**: what lines move, twenty a second, is drawn evenly between them; falls are drawn by
+  the window; the others are seen walking, sitting and as what they have become, their names over them
+  and what they carry named.
+- **Digging together needs an owner**: land no one claimed is wilderness while two play (decided
+  2026-12-06), where no one digs. `--public <name>` makes the made areas that player's, and public (V's
+  preset), until V lets a player claim one in the game.
+- **CI**: the new crate's tests and lint run on x86 for every pull request. The Mac's recordings run weekly
+  and when asked, no longer on each (its runners were waited for longest).
+
+Left, and where it goes:
+
+- **Windows** is untested, as before. **The browser** too.
+- **Not encrypted**, and a password is no more than a word at the door: for a home network. Before
+  strangers come: encryption, and the server's own look at what each sends in all.
+- **`F` and driving answer after a round trip** (the home network's, and up to 50 ms until the next
+  line): to be judged by hand first, as R3 left it.
+- **A car wedged into a wall** costs its server 2 to 7 ms a line, of 50: bounded, and more on an old PC.
+- **New modules into a running world**: X. **What others aim and hold in hand**: R6.
 
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
 

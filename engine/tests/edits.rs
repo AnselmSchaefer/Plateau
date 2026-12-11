@@ -380,3 +380,11 @@ fn edits_asked_by_place_answer_as_every_edit_in_order_does() {
         }
     }
 }
+
+/// A world no one has named yet (a server's, started from an area alone) is read back as it was written.
+#[test]
+fn a_save_whose_area_has_no_name_is_read_back() {
+    let save = plateau_engine::edit::WorldSave::new("", 7, Vec::new());
+    let back = plateau_engine::edit::WorldSave::from_text(&save.to_text()).expect("what it wrote");
+    assert_eq!(back.to_text(), save.to_text());
+}

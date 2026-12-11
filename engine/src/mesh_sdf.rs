@@ -113,11 +113,10 @@ impl ComponentSdf {
         if root_d > 0.0 && root_d >= max_dist {
             return None;
         }
-        // When `root_d == 0.0`, `p` may be inside this component; search with unbounded `f32::INFINITY`
-        // so interior depth is always exact.
-        let search_limit = if root_d == 0.0 { f32::INFINITY } else { max_dist };
-        let (best_d, best_mat) = self.closest_triangle(p, search_limit)?;
-        let inside = if root_d == 0.0 { self.is_inside(p) } else { false };
+        // Within the bounds, `p` may be inside this component: then how deep is always said exactly,
+        // however much nearer something else is; outside it, only what is nearer than `max_dist`.
+        let inside = root_d == 0.0 && self.is_inside(p);
+        let (best_d, best_mat) = self.closest_triangle(p, if inside { f32::INFINITY } else { max_dist })?;
         let distance = if inside { -max_f32(best_d, 1e-5) } else { best_d };
         Some(Answer::new(distance, best_mat))
     }
