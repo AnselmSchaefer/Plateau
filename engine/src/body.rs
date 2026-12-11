@@ -645,6 +645,12 @@ impl Body {
     /// not float on, a twentieth of the body at a time, since there the answers say nothing of the
     /// floor), and brought back to the surface by halving if it stepped into a solid.
     fn cast(&self, area: &mut dyn Region, rays: &[Ray]) -> Result<Vec<Hit>> {
+        self.cast_with(area, rays, true)
+    }
+
+    /// `cast`, the surface brought near by halving only if `refine_hits`: whether a ray hits, and
+    /// whether it starts inside, is known without.
+    fn cast_with(&self, area: &mut dyn Region, rays: &[Ray], refine_hits: bool) -> Result<Vec<Hit>> {
         let h = self.size as f64;
         let close = 0.002 * h;
         let mut t = vec![0.0f64; rays.len()];
@@ -684,17 +690,19 @@ impl Body {
             }
             active = still;
         }
-        for _ in 0..10 {
-            if refine.is_empty() {
-                break;
-            }
-            let points: Vec<[f32; 3]> = refine.iter().map(|&(k, o, i, _)| rays[k].at((o + i) * 0.5)).collect();
-            chunk::sample(area, &points, self.size, &mut out)?;
-            for (j, r) in refine.iter_mut().enumerate() {
-                let mid = (r.1 + r.2) * 0.5;
-                match self.solid(&out[j]) {
-                    Some(d) if d < 0.0 => (r.2, r.3) = (mid, out[j].material),
-                    _ => r.1 = mid,
+        if refine_hits {
+            for _ in 0..10 {
+                if refine.is_empty() {
+                    break;
+                }
+                let points: Vec<[f32; 3]> = refine.iter().map(|&(k, o, i, _)| rays[k].at((o + i) * 0.5)).collect();
+                chunk::sample(area, &points, self.size, &mut out)?;
+                for (j, r) in refine.iter_mut().enumerate() {
+                    let mid = (r.1 + r.2) * 0.5;
+                    match self.solid(&out[j]) {
+                        Some(d) if d < 0.0 => (r.2, r.3) = (mid, out[j].material),
+                        _ => r.1 = mid,
+                    }
                 }
             }
         }
@@ -702,6 +710,15 @@ impl Body {
             found[k] = Hit::At(clear, m);
         }
         Ok(found)
+    }
+
+    /// Whether any point at `heights` above the feet lies inside a solid.
+    pub(crate) fn inside_at(&self, area: &mut dyn Region, heights: &[f32]) -> Result<bool> {
+        let close = 0.002 * self.size as f64;
+        let points: Vec<[f32; 3]> = heights.iter().map(|&h| [self.feet[0] as f32, (self.feet[1] + h as f64) as f32, self.feet[2] as f32]).collect();
+        let mut out = Vec::new();
+        chunk::sample(area, &points, self.size, &mut out)?;
+        Ok(out.iter().any(|a| self.solid(a).is_some_and(|d| (d as f64) < -close)))
     }
 
     /// Whether a point at any of `heights` above the feet, taken straight to as high above `to`, meets
@@ -713,7 +730,7 @@ impl Body {
             return Ok((false, true));
         }
         let rays: Vec<Ray> = heights.iter().map(|&h| Ray { from: [self.feet[0], self.feet[1] + h as f64, self.feet[2]], along: by.map(|c| c / length), length }).collect();
-        let hits = self.cast(area, &rays)?;
+        let hits = self.cast_with(area, &rays, false)?;
         Ok((hits.iter().any(|h| matches!(h, Hit::Inside(_))), hits.iter().any(|h| matches!(h, Hit::Miss))))
     }
 

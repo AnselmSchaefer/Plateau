@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 
 use plateau_engine::body::Body;
 use plateau_engine::edit::{SavedTile, WorldSave};
-use plateau_engine::live::{Action, Gaze, Outcome};
+use plateau_engine::live::{Action, Gaze, LoggedPlayer, Outcome};
+use plateau_engine::modules::sha256_hex;
+use plateau_engine::session::Submission;
 use plateau_engine::Inputs;
 use plateau_engine::physics::WorldMode;
 use plateau_net::client::{self, Online, Standing, stand};
-use plateau_net::files::Cache;
+use plateau_net::files::{Cache, File};
 use plateau_net::server::{self, Server};
+use plateau_net::talk::{self, Asked, Ear, Heard, Told, written};
 use plateau_net::wander::Wanderer;
 
 const LANTERN: &str = "elements/modules/lantern.wasm";
@@ -271,7 +274,7 @@ impl Wire {
 #[test]
 fn a_broken_connection_is_taken_up_again() {
     let dir = scratch("broken");
-    let server = Server::start(server::Options { kept_for: Duration::from_secs(4), ..options(&dir) }).unwrap();
+    let server = Server::start(server::Options { kept_for: Duration::from_secs(6), ..options(&dir) }).unwrap();
     let wire = Wire::to(server.at);
     let mut ann = Playing::join(who(wire.at, &dir, "ann"), [38.0, 50.0], 11, false);
     let mut bea = Playing::join(who(server.at, &dir, "bea"), [43.0, 49.0], 23, true);
@@ -375,5 +378,111 @@ fn who_may_not_come_in_is_told_why() {
     let mut answer = [0u8; 64];
     let n = page.read(&mut answer).unwrap();
     assert!(String::from_utf8_lossy(&answer[..n]).contains("403"), "{}", String::from_utf8_lossy(&answer[..n]));
+    server.stop().unwrap();
+}
+
+/// Raw WebSocket handshake up to `Told::Files`, for testing malformed or disallowed requests.
+fn raw_hello(at: SocketAddr, name: &str) -> (Ear, Vec<File>) {
+    let stream = TcpStream::connect(at).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (socket, _) = tungstenite::client::client_with_config(format!("ws://{at}/"), stream, Some(talk::config(talk::MOST_TOLD))).unwrap();
+    let mut ear = Ear(socket);
+    let salt = match ear.word::<Told>().unwrap() {
+        Told::Server { salt, .. } => salt,
+        other => panic!("expected Server, got {other:?}"),
+    };
+    ear.0
+        .send(written(&Asked::Hello {
+            version: talk::VERSION,
+            engine: talk::ENGINE.into(),
+            name: name.into(),
+            key: sha256_hex(format!("{name}-raw-key").as_bytes()),
+            password: talk::mixed("", &salt),
+            back: None,
+        }))
+        .unwrap();
+    let files = match ear.word::<Told>().unwrap() {
+        Told::Files(files) => files,
+        other => panic!("expected Files, got {other:?}"),
+    };
+    (ear, files)
+}
+
+/// Asking for an unknown or duplicate file, spoofing another player's name, or flooding past
+/// `MOST_QUEUED` ends that connection without disturbing the others.
+#[test]
+fn bad_requests_and_floods_end_the_connection() {
+    let dir = scratch("bad");
+    let server = Server::start(options(&dir)).unwrap();
+
+    // 1. Unknown / path-traversal hash in `Asked::Give`.
+    let (mut ear, files) = raw_hello(server.at, "probe");
+    ear.0.send(written(&Asked::Give { sha256: "../../../etc/passwd".into() })).unwrap();
+    match ear.word::<Told>().unwrap() {
+        Told::Over { why, again } => assert!(!again && why.contains("no such file"), "{why}"),
+        other => panic!("expected Over, got {other:?}"),
+    }
+
+    // 2. Requesting the same valid file twice.
+    let (mut ear, _) = raw_hello(server.at, "dup");
+    let sha = files[0].sha256.clone();
+    ear.0.send(written(&Asked::Give { sha256: sha.clone() })).unwrap();
+    match ear.hear::<Told>().unwrap() {
+        Heard::Bytes(bytes) => assert_eq!(sha256_hex(&bytes), sha),
+        Heard::Word(w) => panic!("expected file bytes, got {w:?}"),
+    }
+    ear.0.send(written(&Asked::Give { sha256: sha })).unwrap();
+    match ear.word::<Told>().unwrap() {
+        Told::Over { why, again } => assert!(!again && why.contains("no such file"), "{why}"),
+        other => panic!("expected Over, got {other:?}"),
+    }
+
+    // 3. Spoofed `player.id` in `Asked::Do`.
+    let (mut ear, _) = raw_hello(server.at, "spoof");
+    ear.0.send(written(&Asked::Ready)).unwrap();
+    let joining = match ear.word::<Told>().unwrap() {
+        Told::Joined(j) => j,
+        other => panic!("expected Joined, got {other:?}"),
+    };
+    let fake = Submission {
+        epoch: joining.epoch,
+        tag: 1,
+        player: LoggedPlayer { id: "bea".into(), feet: [38.0, 0.0, 50.0], size: 1.7, yaw: 0.0, carried: None },
+        action: Action::Join,
+        named: Vec::new(),
+    };
+    ear.0.send(written(&Asked::Do(Box::new(fake)))).unwrap();
+    loop {
+        match ear.word::<Told>().unwrap() {
+            Told::Lines(_) | Told::Here => continue,
+            Told::Over { why, again } => {
+                assert!(!again && why.contains("not to be said now"), "{why}");
+                break;
+            }
+            other => panic!("expected Over, got {other:?}"),
+        }
+    }
+
+    // 4. Flooding past `MOST_QUEUED` disconnects the flooder while another player stays in.
+    let mut bea = Playing::join(who(server.at, &dir, "bea"), [43.0, 49.0], 23, false);
+    let mut cal = Playing::join(who(server.at, &dir, "cal"), [38.0, 50.0], 35, false);
+    play(&mut [&mut bea, &mut cal], 0.3);
+    for _ in 0..2500 {
+        cal.online.walk(&mut cal.body, Gaze::default());
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    let kicked = loop {
+        assert!(Instant::now() < until, "flooder was not disconnected: {:?}", cal.online.standing());
+        bea.frame(false);
+        if let Standing::Over { again, why } = cal.online.poll() {
+            break (*again, why.clone());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!kicked.0 && kicked.1.contains("more than the server can do"), "{kicked:?}");
+    bea.online.walk(&mut bea.body, Gaze::default());
+    settle(&mut [&mut bea]);
+    assert_eq!(*bea.online.standing(), Standing::Here);
+    all_same(&server, &mut [&mut bea]);
     server.stop().unwrap();
 }

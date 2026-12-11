@@ -13,9 +13,11 @@ use serde::{Deserialize, Serialize};
 const MOST_FILES: usize = 4096;
 const LARGEST: u64 = 128 * 1024 * 1024;
 const MOST_BYTES: u64 = 1024 * 1024 * 1024;
-/// Where the modules lie that may be placed, or become: the folder, and what each is called in it.
-const PLACED: [(&str, Option<&str>); 4] =
-    [("elements/modules", None), ("made/elements", Some("element.wasm")), ("characters/modules", None), ("made/characters", Some("character.wasm"))];
+/// Where the modules lie that may be placed, and those that may be become.
+const ELEMENTS: [Folder; 2] = [("elements/modules", None), ("made/elements", Some("element.wasm"))];
+const CHARACTERS: [Folder; 2] = [("characters/modules", None), ("made/characters", Some("character.wasm"))];
+/// A folder of modules, and what each is called in it.
+type Folder = (&'static str, Option<&'static str>);
 
 /// One file of a world.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +36,11 @@ fn is_plain(path: &str) -> bool {
     path.len() <= 200
         && path.split('/').all(plain)
         && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Whether the module at `path` is one to become, not to place, by the folder it lies in.
+pub fn is_character(path: &str) -> bool {
+    CHARACTERS.iter().any(|(folder, _)| Path::new(path).starts_with(folder))
 }
 
 /// Whether the files a server names can be what it says: each once, plainly named, not too much.
@@ -69,7 +76,7 @@ pub fn of_world(save: &WorldSave, root: &Path, cache: &Cache) -> Result<Vec<File
         files.push(File { path, sha256, bytes: bytes.len() as u64, placed });
         Ok(())
     };
-    for (folder, inner) in PLACED {
+    for (folder, inner) in ELEMENTS.into_iter().chain(CHARACTERS) {
         let Ok(there) = std::fs::read_dir(root.join(folder)) else { continue };
         let mut names: Vec<String> = there.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
         names.sort();
@@ -169,6 +176,16 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_character_is_told_by_its_folder() {
+        for character in ["characters/modules/strong-person.wasm", "made/characters/badger/character.wasm"] {
+            assert!(is_character(character), "{character}");
+        }
+        for element in ["elements/modules/cart.wasm", "made/elements/characters/element.wasm", "made/characters-hall/element.wasm"] {
+            assert!(!is_character(element), "{element}");
+        }
+    }
 
     #[test]
     fn a_file_is_only_ever_kept_under_the_root() {

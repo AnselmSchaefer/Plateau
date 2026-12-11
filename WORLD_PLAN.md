@@ -2378,6 +2378,12 @@ Left, and where it goes:
 - **`F` and driving answer after a round trip** (the home network's, and up to 50 ms until the next
   line): to be judged by hand first, as R3 left it.
 - **A car wedged into a wall** costs its server 2 to 7 ms a line, of 50: bounded, and more on an old PC.
+- **Three things stop the server for everyone while they are done**, as one thread does all that
+  touches the world: the checkpoint for who comes late (0.2 s for 400 things and 2000 strokes, which
+  R3 left too), the save every minute, and reading a file and its hash for who has it not (a
+  landscape may be 128 MB). The files never change once the server runs, so a connection's own thread
+  can give them, which is the first and easiest; the checkpoint and the save want a copy of the world
+  to be made from. Before worlds grow large or many come and go.
 - **New modules into a running world**: X. **What others aim and hold in hand**: R6.
 
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together

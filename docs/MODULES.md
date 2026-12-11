@@ -83,7 +83,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `client` | A player's side: coming in to a server, and a copy of its world kept as it is there (`Online`). | `files`, `talk`, engine::`body`, engine::`live`, engine::`modules`, engine::`session` |
 | `files` | The files a world is made of, named by their hash: its areas' modules, those of everything placed in it and everything that may be, its landscape. | engine::`edit`, engine::`modules` |
 | `lib` | Plateau over a network (`WORLD_PLAN.md`, R5). |  |
-| `server` | The server: one world's session, on one thread (the hall), and whoever has come to play in it, each read and written by threads of their own. | `files`, `talk`, engine::`edit`, engine::`live`, engine::`modules`, engine::`session` |
+| `server` | The server: one world's session, on one thread (the hall), and whoever has come to play in it, each read and written by threads of their own. | `files`, `talk`, engine::`character`, engine::`edit`, engine::`live`, engine::`modules`, engine::`session` |
 | `talk` | What a server and a client say to each other, and how it is written. | `files`, engine::`modules`, engine::`session` |
 | `wander` | A player no one plays: walks about a world, builds in it, presses what is there, sits down at what can be driven and drives it. | `client`, engine::`body`, engine::`edit`, engine::`live`, engine::`physics` |
 

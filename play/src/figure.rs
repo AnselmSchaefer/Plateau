@@ -359,10 +359,22 @@ impl Figured {
     /// The made character's parts, built again whenever who it is of becomes another (or is held to
     /// another height by an area's caps).
     fn rebuild(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>, look: &Handle<StandardMaterial>, active: Option<&ActiveCharacter>) {
-        let key = active.map(|a| (a.module.clone(), a.sha256.clone(), a.seed, a.params.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), a.spec.body.height.to_bits()));
-        if self.mesh.key == key {
+        let same = match (&self.mesh.key, active) {
+            (None, None) => true,
+            (Some((m, h, s, p, ht)), Some(a)) => {
+                m == &a.module
+                    && h == &a.sha256
+                    && *s == a.seed
+                    && *ht == a.spec.body.height.to_bits()
+                    && p.len() == a.params.len()
+                    && p.iter().zip(&a.params).all(|(x, y)| *x == y.to_bits())
+            }
+            _ => false,
+        };
+        if same {
             return;
         }
+        let key = active.map(|a| (a.module.clone(), a.sha256.clone(), a.seed, a.params.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), a.spec.body.height.to_bits()));
         commands.entity(self.custom).despawn_related::<Children>();
         if let Some(active) = active {
             rebuild_custom_parts(commands, self.custom, self.of, meshes, look, &active.spec.body);
