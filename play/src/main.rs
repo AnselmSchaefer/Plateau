@@ -585,7 +585,7 @@ fn setup(
         // the camera (played by hand, 2026-11-29). It had been raised for blotches on far walls that
         // were the chunks' own shading (`chunk::shade`), since fixed. Gaussian filtering keeps the
         // edges soft and free of acne at this bias.
-        DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, shadow_depth_bias: 0.02, shadow_normal_bias: 1.0, ..default() },
+        DirectionalLight { illuminance: 9000.0, shadow_maps_enabled: true, shadow_depth_bias: 0.015, shadow_normal_bias: 0.8, ..default() },
         Transform::default().looking_to(-sun, Vec3::Y),
         CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 6.0, maximum_distance: 220.0, ..default() }.build(),
         Sun,
@@ -2040,9 +2040,10 @@ fn draw(
         open_cache.shadow_tiny = Some(is_tiny);
         if let Ok(mut cascades) = sun_q.single_mut() {
             *cascades = if is_tiny {
-                // At tiny scale (100 renderer units = 1 m), extend cascades to 600 units (6 m)
-                // so grass/pebble shadows don't cut off abruptly 2 m in front of the player.
-                CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 8.0, maximum_distance: 600.0, ..default() }.build()
+                // At tiny scale (100 renderer units = 1 m), keep Cascade 0 crisp at 8 cm while
+                // extending Cascade 3 to 3200 units (32 m, `chunks::casts_shadow`) so distant walls and trees
+                // cast continuous real directional shadows across the entire garden.
+                CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 8.0, maximum_distance: 3200.0, ..default() }.build()
             } else {
                 CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 6.0, maximum_distance: 240.0, ..default() }.build()
             };

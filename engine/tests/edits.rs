@@ -213,7 +213,7 @@ fn targeted_chunk_invalidation_is_sound_and_local() {
     let mut affected_count = 0usize;
     let mut unaffected_count = 0usize;
     for key in wanted {
-        let affects = edit.affects_chunk(key);
+        let affects = edit.affects_chunk(key, key.asked);
         if affects {
             affected_count += 1;
         } else {

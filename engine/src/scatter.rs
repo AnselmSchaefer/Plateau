@@ -346,7 +346,7 @@ pub fn place(kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]
     let side = key.side() as f32;
     let ground = Ground::of(mesh, side);
     // The carves that reach the chunk; a point on what one carved (within a voxel of it) is bare.
-    let carved: Vec<&Edit> = carves.iter().filter(|e| e.op == Op::Carve && e.affects_chunk(key)).collect();
+    let carved: Vec<&Edit> = carves.iter().filter(|e| e.op == Op::Carve && e.affects_chunk(key, viewer)).collect();
     let bare_within = key.voxel() as f32;
     let bare = |p: [f32; 3]| carved.iter().any(|e| e.distance(p) <= bare_within);
     for (n, kind) in kinds.iter().enumerate() {

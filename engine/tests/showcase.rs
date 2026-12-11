@@ -138,7 +138,7 @@ fn remake_chunks(world: &mut World, body: &Body) -> usize {
     let mut made = 0;
     for (log, stale) in changes.composed {
         let mut region = Composed::new(&mut world.region.region, log);
-        for &key in wanted.iter().filter(|&&k| stale.affects(k)) {
+        for &key in wanted.iter().filter(|&&k| stale.affects(k, rings::finest(PERSON))) {
             chunk::make_for(&mut region, key, rings::finest(PERSON)).unwrap();
             made += 1;
         }

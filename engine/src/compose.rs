@@ -212,10 +212,11 @@ impl PlacementTransform {
         ([lo[0] - b, lo[1] - b, lo[2] - b], [hi[0] + b, hi[1] + b, hi[2] + b])
     }
 
-    /// Whether an SDF element with `bounds` at this transform can affect chunk `key`.
-    pub fn affects_chunk(self, bounds: ElementBounds, key: chunk::Key) -> bool {
+    /// Whether an SDF element with `bounds` at this transform can affect chunk `key`, as the viewer
+    /// whose finest level is `viewer` sees it.
+    pub fn affects_chunk(self, bounds: ElementBounds, key: chunk::Key, viewer: i32) -> bool {
         let (elo, ehi) = self.world_influence_bounds(bounds);
-        crate::math::bounds_affect_chunk(elo, ehi, key)
+        crate::math::bounds_affect_chunk(elo, ehi, key, viewer)
     }
 }
 
@@ -649,8 +650,8 @@ impl SdfElementEntry {
         }
     }
 
-    pub fn affects_chunk(&self, key: chunk::Key) -> bool {
-        self.placed.transform().affects_chunk(self.bounds, key)
+    pub fn affects_chunk(&self, key: chunk::Key, viewer: i32) -> bool {
+        self.placed.transform().affects_chunk(self.bounds, key, viewer)
     }
 }
 

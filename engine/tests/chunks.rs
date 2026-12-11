@@ -5,10 +5,12 @@
 mod played;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use plateau_engine::chunk::{self, CELLS, Key, Making, Mesh};
+use plateau_engine::edit::{Edit, EditLog, Edited, Shape};
 use plateau_engine::rings::{self, COARSEST, Rings, finest, shown, wanted};
-use plateau_engine::{Region, SIZES, WIDTH};
+use plateau_engine::{Answer, Description, Material, Region, SIZES, WIDTH};
 
 const SEED: u64 = 7;
 
@@ -55,13 +57,14 @@ fn the_coarse_pass_makes_the_same_surface_asking_far_less() {
 fn open_edges(key: Key, mesh: &Mesh) -> Vec<([i64; 3], [i64; 3])> {
     let o = key.origin();
     let place = |v: u32| -> [i64; 3] { [0, 1, 2].map(|a| ((o[a] + mesh.positions[v as usize][a] as f64) * 1e6).round() as i64) };
-    let mut count: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut count: HashMap<([i64; 3], [i64; 3]), usize> = HashMap::new();
     for t in mesh.indices.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            *count.entry((a.min(b), a.max(b))).or_default() += 1;
+            let (pa, pb) = (place(a), place(b));
+            *count.entry((pa.min(pb), pa.max(pb))).or_default() += 1;
         }
     }
-    let mut edges: Vec<_> = count.into_iter().filter(|(_, n)| *n == 1).map(|((a, b), _)| (place(a).min(place(b)), place(a).max(place(b)))).collect();
+    let mut edges: Vec<_> = count.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
     edges.sort();
     edges
 }
@@ -238,25 +241,27 @@ fn blocks_lag_behind_a_walker_and_still_fill_the_space_once() {
         let mut rings = Rings::default();
         let mut next = numbers(7);
         let mut eye = [53.6, 0.5 * size as f64, 30.0];
-        let (mut changes, mut changes_without_lag, mut before, mut before_without_lag) = (0, 0, Vec::new(), Vec::new());
+        // Chunks wanted anew, a step: what the lag is there to save (a block let go of makes nothing).
+        let (mut anew, mut anew_without_lag, mut before, mut before_without_lag) = (0, 0, HashSet::new(), HashSet::new());
         // To and fro about where it started, and drifting, a tenth of a height a step.
         for step in 0..400 {
             let way = if step % 40 < 20 { 1.0 } else { -1.0 };
             for a in [0, 2] {
                 eye[a] = (eye[a] + (way * 0.7 + next() - 0.5) * 0.1 * size as f64).clamp(1.0, WIDTH as f64 - 1.0);
             }
-            let mut keys = rings.wanted(eye, size);
+            let keys = rings.wanted(eye, size);
             fill_once(&keys, eye, size, rings.reach().unwrap(), 400);
-            keys.sort();
-            changes += (keys != before) as usize;
-            before = keys;
-            let mut plain = wanted(eye, size);
-            plain.sort();
-            changes_without_lag += (plain != before_without_lag) as usize;
-            before_without_lag = plain;
+            let keys: HashSet<Key> = keys.into_iter().collect();
+            let plain: HashSet<Key> = wanted(eye, size).into_iter().collect();
+            if step > 0 {
+                anew += keys.difference(&before).count();
+                anew_without_lag += plain.difference(&before_without_lag).count();
+            }
+            (before, before_without_lag) = (keys, plain);
         }
-        if changes_without_lag > 1 {
-            assert!(changes * 3 < changes_without_lag * 2, "a {size} m viewer's chunks changed {changes} times lagging, {changes_without_lag} not");
+        println!("a {size} m viewer: {anew} chunks wanted anew lagging, {anew_without_lag} not");
+        if anew_without_lag > 0 {
+            assert!(anew * 3 < anew_without_lag * 2, "a {size} m viewer wanted {anew} chunks anew lagging, {anew_without_lag} not");
         }
     }
     for (_, size) in SIZES {
@@ -546,4 +551,294 @@ fn flat_stretches_are_drawn_with_fewer_triangles_and_the_surface_stays() {
     }
     println!("{all} triangles drawn as {fewer}");
     assert!(fewer * 10 <= all * 7, "lawn and wall drawn with {fewer} triangles of {all}");
+}
+
+/// Bottom-up ring nesting guarantees at least one full chunk of each coarser level surrounds every
+/// horizontal side of its finer block, so adjacent horizontal chunks never jump by 4× (e.g. 6.25 cm
+/// directly to 25 cm voxels).
+#[test]
+fn horizontal_rings_never_jump_more_than_one_level() {
+    for (_, size) in SIZES {
+        let mut rings = Rings::default();
+        // Walk across the garden including the south-wall approach where top-down lag used to pin
+        // level -4 flush against level -3's low edge (jumping straight from -4 to -2 at x = 24).
+        let path: [[f64; 3]; 5] = [
+            [36.0, 1.65, 57.5],
+            [33.5, 1.65, 57.5],
+            [31.343, 1.65, 57.552],
+            [56.0, 1.61, 56.0],
+            [24.37, 0.5, 36.82],
+        ];
+        for eye in path {
+            let keys = rings.wanted(eye, size);
+            let holder = |p: [f64; 3]| -> Option<i32> {
+                keys.iter()
+                    .find(|k| (0..3).all(|a| p[a] >= k.origin()[a] && p[a] < k.origin()[a] + k.side()))
+                    .map(|k| k.level)
+            };
+            for k in &keys {
+                let o = k.origin();
+                let s = k.side();
+                let mid_y = o[1] + 0.5 * s;
+                let eps = 1e-4;
+                for probe in [
+                    [o[0] - eps, mid_y, o[2] + 0.5 * s],
+                    [o[0] + s + eps, mid_y, o[2] + 0.5 * s],
+                    [o[0] + 0.5 * s, mid_y, o[2] - eps],
+                    [o[0] + 0.5 * s, mid_y, o[2] + s + eps],
+                ] {
+                    if let Some(adj) = holder(probe) {
+                        assert!(
+                            (adj - k.level).abs() <= 1,
+                            "at {eye:?} (size {size}): {k:?} abuts level {adj} at {probe:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Swaying to and fro about a line where every level's grid has one (x = 32, the garden's middle)
+/// swaps no more than the finest blocks, and only what is nearest: the coarser blocks, each with one
+/// place only about the one within, all moved with the finest's, and a tiny swaying 6 mm there
+/// swapped 540 chunks each way, up to voxels of half a metre (review of PR 25). And a viewer put
+/// down elsewhere has the blocks of one who was always there.
+#[test]
+fn swaying_about_a_line_of_every_grid_swaps_no_coarse_chunks() {
+    for size in [SIZES[0].1, 0.17, SIZES[1].1] {
+        let finest = finest(size);
+        let step = 2.0 * 2f64.powi(finest) * CELLS as f64;
+        for line in [32.0, 24.0, 31.75, 40.0] {
+            for (offset, sway, most, above) in (-20..=20).flat_map(|k| [(0.2, 54, 1), (0.4, 162, 3)].map(|(s, most, above)| (k as f64 * 0.125 * step, s * step, most, above))) {
+                let eye = |side: f64| [line + offset + side * sway, 0.95 * size as f64, 40.3];
+                let mut rings = Rings::default();
+                for side in [-1.0, 1.0] {
+                    rings.wanted(eye(side), size);
+                }
+                let a: HashSet<Key> = rings.wanted(eye(-1.0), size).into_iter().collect();
+                assert!(rings.would_change(eye(1.0), size) == (rings.clone().wanted(eye(1.0), size).into_iter().collect::<HashSet<_>>() != a));
+                let b: HashSet<Key> = rings.wanted(eye(1.0), size).into_iter().collect();
+                let swapped: Vec<&Key> = b.difference(&a).collect();
+                let coarsest = swapped.iter().map(|k| k.level).max().unwrap_or(finest);
+                rings.wanted([eye(0.0)[0] - 9.0, eye(0.0)[1], 22.0], size);
+                // Of the levels whose blocks there and here are apart (8 chunks of 1 m).
+                let near = |keys: Vec<Key>| keys.into_iter().filter(|k| k.level <= -5).collect::<HashSet<_>>();
+                assert_eq!(near(rings.wanted(eye(0.0), size)), near(wanted(eye(0.0), size)), "put down at x = {}", line + offset);
+                assert!(swapped.len() <= most && coarsest <= finest + above, "a {size} m viewer swaying {sway} m about x = {} swaps {} chunks, up to level {coarsest}", line + offset, swapped.len());
+            }
+        }
+    }
+}
+
+/// The ground under a thin slab is darkened, however thin, whatever of it the shading's reach comes
+/// out beyond; and as dark drawn by each of the levels a person sees near by. A second probe, meant
+/// to tell an area's short distances from a surface, passed through a 10 cm slab 30 cm up and left
+/// the ground beneath wholly lit (review of PR 25).
+#[test]
+fn the_ground_under_a_thin_slab_is_darkened() {
+    let person = finest(SIZES[1].1);
+    for (under, thick) in [(0.2, 0.06), (0.3, 0.1), (0.4, 0.04), (0.4, 0.3)] {
+        let slab = Edit::add(Shape::Box { half: [1.5, thick * 0.5, 1.5], round: 0.0 }, [10.0, 0.01 + under + thick * 0.5, 10.0], 0.0, Material::Wood, 1.7);
+        let mut area = Edited::new(Level(0.01), Arc::new(EditLog::from_edits(vec![slab]).unwrap()));
+        let key = holding([10.0, 0.01, 10.0], person);
+        let mesh = chunk::make_with(&mut area, key, Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() }).unwrap().mesh.unwrap();
+        let o = key.origin();
+        let beneath: Vec<f32> = (0..mesh.positions.len())
+            .filter(|&i| {
+                let p = [0, 1, 2].map(|a| o[a] + mesh.positions[i][a] as f64);
+                mesh.normals[i][1] > 0.95 && (p[1] - 0.01).abs() < 0.02 && (p[0] - 10.0).abs() < 0.5 && (p[2] - 10.0).abs() < 0.5
+            })
+            .map(|i| mesh.open[i])
+            .collect();
+        let most = beneath.iter().copied().fold(0.0, f32::max);
+        assert!(!beneath.is_empty() && most < 0.8, "{} points of the ground {under} m under a {thick} m slab, the lightest {most}", beneath.len());
+    }
+}
+
+/// Level ground at a height, asked exactly.
+struct Level(f32);
+impl Region for Level {
+    fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> plateau_engine::Result<()> {
+        out.clear();
+        out.extend(points.iter().map(|p| Answer::new(p[1] - self.0, Material::Grass)));
+        Ok(())
+    }
+    fn describe(&mut self) -> plateau_engine::Result<Description> {
+        unreachable!("not asked")
+    }
+}
+
+/// No chunk an edit changes is left as it was: where `affects_chunk` says it cannot reach one, the
+/// chunk made again is the same, however near the edit and at every level a viewer sees. What a
+/// chunk's shading asks was farther than the edits it was made again for (review of PR 25).
+#[test]
+fn a_chunk_an_edit_is_said_not_to_reach_is_drawn_the_same() {
+    let mut spared = 0;
+    for viewer in [finest(SIZES[0].1), finest(SIZES[1].1)] {
+        for level in viewer..=viewer + 4 {
+            // Ground a tenth of a chunk's side under its top, so what is above is near.
+            let key = Key::new(level, [5, 0, 5]);
+            let (o, side, voxel) = (key.origin().map(|c| c as f32), key.side() as f32, key.voxel() as f32);
+            let ground = o[1] + side - 1.3 * voxel;
+            let making = Making { shade: Some(viewer), ..Making::default() };
+            let middle = [o[0] + 0.5 * side, ground, o[2] + 0.5 * side];
+            let lip = Edit::add(Shape::Box { half: [4.0 * voxel, 0.4 * voxel, 4.0 * voxel], round: 0.0 }, [middle[0], ground + 5.0 * voxel, middle[2]], 0.0, Material::Wood, 1.7);
+            for before in [vec![], vec![lip]] {
+                let made = |edits: Vec<Edit>| chunk::make_with(&mut Edited::new(Level(ground), Arc::new(EditLog::from_edits(edits).unwrap())), key, making).unwrap().mesh;
+                let was = made(before.clone());
+                for away in (1..=40).map(|k| k as f32 * 0.5 * voxel) {
+                    let half = [side, voxel, side];
+                    let above = [middle[0], o[1] + side + away + voxel, middle[2]];
+                    let beside = [o[0] + side + away + voxel, ground, middle[2]];
+                    for edit in [
+                        Edit::add(Shape::Box { half, round: 0.0 }, above, 0.0, Material::Stone, 1.7),
+                        Edit::add(Shape::Box { half: [voxel, side, side], round: 0.0 }, beside, 0.0, Material::Stone, 1.7),
+                        Edit::carve(Shape::Box { half: [voxel, side, side], round: 0.0 }, beside, 0.0, None, 1.7),
+                    ] {
+                        if edit.affects_chunk(key, viewer) {
+                            continue;
+                        }
+                        spared += 1;
+                        let mut after = before.clone();
+                        after.push(edit);
+                        assert!(made(after) == was, "level {level} for a viewer of level {viewer}: {edit:?}, {} voxels off, changed it unsaid", away / voxel);
+                    }
+                }
+            }
+        }
+    }
+    assert!(spared > 200, "{spared} edits spared a chunk");
+}
+
+/// Across levels -4 (6.25 cm) through -1 (50 cm), QEF sharp-feature placement, edge root-finding,
+/// and sub-cell step detection preserve both the garden wall's 12 cm coping overhang and its
+/// dark sun-facing underside normal so the coping shadow never disappears at a LOD boundary.
+#[test]
+fn coarse_wall_preserves_coping_overhang_and_underside_shadow_normal() {
+    let sun = [0.48f32, 0.70, 0.53];
+    let sun_len = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+    let sun = sun.map(|c| c / sun_len);
+    let person = finest(1.7);
+    for level in -4..=-1 {
+        let key = holding([24.0, 2.4, 54.3], level);
+        let making = Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.expect("wall surface");
+        let o = key.origin();
+        let mut max_z = f64::NEG_INFINITY;
+        let mut min_ndotl = f32::INFINITY;
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            let wx = o[0] + p[0] as f64;
+            let wy = o[1] + p[1] as f64;
+            let wz = o[2] + p[2] as f64;
+            if (20.0..28.0).contains(&wx) && (54.2..54.5).contains(&wz) {
+                if (2.35..2.65).contains(&wy) {
+                    max_z = max_z.max(wz);
+                }
+                if (2.15..2.48).contains(&wy) && n[2] >= 0.0 {
+                    let ndotl = n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2];
+                    min_ndotl = min_ndotl.min(ndotl);
+                }
+            }
+        }
+        assert!(max_z >= 54.39, "level {level}: coping overhang collapsed (max_z = {max_z:.4})");
+        assert!(min_ndotl <= 0.05, "level {level}: coping underside shadow normal lost (min_ndotl = {min_ndotl:.3})");
+    }
+}
+
+/// Owned chunk geometry is clipped flush to `[0, side]^3` so adjacent chunks of different LOD
+/// levels meet directly on the shared boundary plane instead of leaving a `0.25 * voxel` recessed
+/// trench or overlapping strip.
+#[test]
+fn clipped_chunk_geometry_stays_within_and_reaches_exact_bounds() {
+    for level in [-4, -3, -2, -1] {
+        let key = holding([24.0, 1.2, 54.3], level);
+        let making = Making { skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.expect("wall surface");
+        let side = key.side() as f32;
+        let eps = 1e-4 * key.voxel() as f32;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for p in &mesh.positions {
+            for a in 0..3 {
+                assert!(p[a] >= -eps && p[a] <= side + eps, "level {level}: vertex {p:?} outside [0, {side}]");
+            }
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+        }
+        assert!(min_x <= eps, "level {level}: wall mesh does not reach low face x=0 (min_x = {min_x})");
+        assert!(max_x >= side - eps, "level {level}: wall mesh does not reach high face x={side} (max_x = {max_x})");
+    }
+}
+
+/// For a tiny viewer too, every level's flat wall face is shaded alike: conservative SDF
+/// bounding shells (`if coarse > 0.1 { coarse - 0.05 }`) must not darken one LOD band (such as
+/// level -3 at `reach = 0.125 m`) relative to its neighbours.
+#[test]
+fn tiny_flat_wall_shaded_alike_across_levels() {
+    let tiny = finest(0.017);
+    let p = [50.0, 1.8, 54.3];
+    let n = [0.0f32, 0.0, 1.0];
+    let mut by_level = Vec::new();
+    for level in -4..=-1 {
+        let key = holding(p, level);
+        let making = Making { shade: Some(tiny), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.unwrap();
+        let o = key.origin();
+        let near = 0.2 + 0.8 * key.voxel();
+        let open: Vec<f32> = (0..mesh.positions.len())
+            .filter(|&i| {
+                let q = mesh.positions[i];
+                let d = (0..3).map(|a| (o[a] + q[a] as f64 - p[a]).powi(2)).sum::<f64>().sqrt();
+                let m = mesh.normals[i];
+                d < near && m[0] * n[0] + m[1] * n[1] + m[2] * n[2] > 0.85
+            })
+            .map(|i| mesh.open[i])
+            .collect();
+        assert!(!open.is_empty(), "level {level} has no wall vertices near {p:?}");
+        let mean = open.iter().sum::<f32>() / open.len() as f32;
+        assert!(mean >= 0.95, "level {level} flat wall falsely darkened to open={mean:.3}");
+        by_level.push(mean);
+    }
+    let (lo, hi) = by_level.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(hi - lo <= 0.05, "tiny flat wall levels disagree: {by_level:?}");
+}
+
+/// Coarse wall chunks (levels -2 and -1) expand the sub-cell coping step into sharp 2-vertex
+/// geometry with vertical wall normals up to `y = 2.38`, crisp `[0, -1, 0]` underside normals, and
+/// zero cross-axis normal leakage even right on clipped chunk boundaries (`z = 24`, `z = 16`).
+#[test]
+fn coarse_coping_step_geometry_has_no_normal_smear_or_boundary_dots() {
+    let tiny = finest(0.017);
+    for (key, z_bound) in [(Key::new(-2, [1, 0, 2]), 24.0), (Key::new(-1, [0, 0, 0]), 16.0)] {
+        let making = Making { shade: Some(tiny), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.unwrap();
+        let o = key.origin();
+        let mut saw_underside = false;
+        let mut saw_vertical_wall_top = false;
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            let wx = o[0] + p[0] as f64;
+            let wy = o[1] + p[1] as f64;
+            let wz = o[2] + p[2] as f64;
+            if !(10.25..10.45).contains(&wx) || !(z_bound - 2.0..=z_bound + 0.01).contains(&wz) {
+                continue;
+            }
+            // Straight N-S west wall must not have spurious Z normal leakage from 90° edges.
+            if (1.5..2.57).contains(&wy) {
+                assert!(n[2].abs() < 0.08, "{key:?} wp=[{wx:.3},{wy:.3},{wz:.3}] has cross-axis normal leakage n={n:?}");
+            }
+            // Wall face below the coping must stay strictly vertical (no 63 cm downward smear).
+            if (1.5..2.35).contains(&wy) && wx < 10.33 {
+                assert!(n[1].abs() < 0.1, "{key:?} wp=[{wx:.3},{wy:.3},{wz:.3}] smeared downward normal n={n:?}");
+            }
+            if (2.36..2.40).contains(&wy) && n[1] < -0.95 {
+                saw_underside = true;
+            }
+            if (2.36..2.40).contains(&wy) && wx < 10.33 && n[0] > 0.95 && n[1].abs() < 0.1 {
+                saw_vertical_wall_top = true;
+            }
+        }
+        assert!(saw_underside, "{key:?}: missing sharp downward underside vertices at y≈2.38");
+        assert!(saw_vertical_wall_top, "{key:?}: missing vertical wall top vertices at y≈2.38");
+    }
 }

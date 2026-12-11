@@ -361,7 +361,7 @@ fn targeted_chunk_invalidation_for_sdf_element_is_sound_and_local() {
 
     // Far chunk: affects_chunk == false AND chunk mesh is bit-identical to unedited base!
     let far = chunk::Key { level: -4, at: [2, 0, 2], asked: -4 };
-    assert!(!entry.affects_chunk(far), "far chunk should not be invalidated");
+    assert!(!entry.affects_chunk(far, far.asked), "far chunk should not be invalidated");
     let mf_a = chunk::make(&mut base, far).unwrap().mesh.unwrap();
     let mf_b = chunk::make(&mut with_hill, far).unwrap().mesh.unwrap();
     assert_eq!(mf_a.positions, mf_b.positions);
@@ -369,7 +369,7 @@ fn targeted_chunk_invalidation_for_sdf_element_is_sound_and_local() {
 
     // Overlapping chunk: affects_chunk == true AND mesh actually changed!
     let near = chunk::Key { level: -4, at: [16, 0, 24], asked: -4 };
-    assert!(entry.affects_chunk(near), "overlapping chunk must be invalidated");
+    assert!(entry.affects_chunk(near, near.asked), "overlapping chunk must be invalidated");
     let mn_a = chunk::make(&mut base, near).unwrap().mesh.unwrap();
     let mn_b = chunk::make(&mut with_hill, near).unwrap().mesh.unwrap();
     assert_ne!(mn_a.positions, mn_b.positions);

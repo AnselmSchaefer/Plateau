@@ -229,18 +229,19 @@ impl Chunks {
     /// overwrite or leave permanent holes).
     pub fn set_composed(&mut self, composed: Arc<ComposedLog>, inv: &Invalidation) {
         let rev = composed.revision();
+        let shade = self.shade;
         self.composed_rev = rev;
         let in_flight: Vec<Key> = {
             let mut jobs = self.queue.jobs.lock().unwrap();
             jobs.composed = drawn(&composed);
             jobs.making
                 .iter()
-                .filter(|&(&k, &r)| r < rev && inv.affects(k))
+                .filter(|&(&k, &r)| r < rev && inv.affects(k, shade))
                 .map(|(&k, _)| k)
                 .collect()
         };
         for (&key, known) in &self.known {
-            if known.revision() < rev && inv.affects(key) {
+            if known.revision() < rev && inv.affects(key, shade) {
                 self.stale.insert(key, rev);
             }
         }
@@ -248,7 +249,7 @@ impl Chunks {
             self.stale.insert(key, rev);
         }
         self.pending_stale.retain(|&key, done| {
-            if done.revision < rev && inv.affects(key) {
+            if done.revision < rev && inv.affects(key, shade) {
                 self.stale.insert(key, rev);
                 false
             } else {
@@ -301,18 +302,15 @@ impl Chunks {
             .collect();
 
         // Check whether the lagged ring blocks would change before allocating `wanted`.
-        let middles_before = self.rings.middles().clone();
+        let blocks_before = self.rings.blocks().clone();
         let look_dot = look[0] * self.last_look[0] + look[1] * self.last_look[1] + look[2] * self.last_look[2];
         let need_reprioritize = (self.counts.waiting > 0 || self.counts.ahead > 0) && look_dot < 0.96;
-        let maybe_rings_changed = self.choose_dirty || shade != self.last_finest || open != self.last_open || ahead_sig != self.last_ahead || need_reprioritize || {
-            let middle_of_body = [eye[0], eye[1] - 0.45 * size as f64, eye[2]];
-            (shade..=rings::COARSEST).any(|level| {
-                let Some(&m) = middles_before.get(&level) else { return true };
-                let between = 2.0 * 2f64.powi(level) * chunk::CELLS as f64;
-                let ideal = [middle_of_body[0] / between - 1.5, middle_of_body[1] / between, middle_of_body[2] / between - 1.5];
-                (0..3).any(|a| (ideal[a] - m[a] as f64).abs() > 0.5 + rings::LAG)
-            })
-        };
+        let maybe_rings_changed = self.choose_dirty
+            || shade != self.last_finest
+            || open != self.last_open
+            || ahead_sig != self.last_ahead
+            || need_reprioritize
+            || self.rings.would_change(eye, size);
 
         let mut wanted_changed = false;
         if maybe_rings_changed {
@@ -342,8 +340,8 @@ impl Chunks {
             };
             let mut wanted = self.rings.wanted_open(eye, size, open);
             order(&mut wanted, eye);
-            let middles_changed = *self.rings.middles() != middles_before || shade != self.last_finest || open != self.last_open || self.choose_dirty;
-            if middles_changed {
+            let blocks_changed = *self.rings.blocks() != blocks_before || shade != self.last_finest || open != self.last_open || self.choose_dirty;
+            if blocks_changed {
                 self.wanted = wanted.iter().copied().collect();
                 wanted_changed = true;
             }
@@ -847,12 +845,11 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
 
 /// Whether a chunk of `level` can lie within the sun's shadow maps, for a viewer whose finest level
 /// is `shade`; those that cannot are left out of them, which saves hundreds of thousands of vertices
-/// a frame. The block of the level within it may lag the viewer (`rings::LAG`), so a level begins as
-/// near as 1.7 sides of the level within: level 2 at 109 m and level 3 at 218 m, where a person's
-/// shadows (to 240 m, `draw`) have all but faded out; and for the tiny, whose shadows end at 6 m,
-/// level `shade + 8` at 3.4 m and `shade + 9` at 6.8 m.
+/// a frame. A level begins one of its own chunks from the viewer at the nearest
+/// (`rings::Rings::wanted_open`): level 3 at 256 m, beyond a person's shadows (to 240 m, `draw`),
+/// and for the tiny, whose shadows reach 32 m, level `shade + 11` just there.
 fn casts_shadow(level: i32, shade: i32) -> bool {
-    level < (shade + 9).min(rings::COARSEST)
+    level < (shade + 11).min(rings::COARSEST)
 }
 
 /// What the chunks draw of `composed`: all but promoted elements, which draw themselves carved
@@ -862,6 +859,7 @@ fn drawn(composed: &Arc<ComposedLog>) -> Arc<ComposedLog> {
 }
 
 fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], voxel: f32) -> (Mesh, usize) {
+    let orig_verts = mesh.positions.len();
     let mut positions = mesh.positions;
     let mut normals = mesh.normals;
     let mut colours: Vec<[f32; 4]> = mesh
@@ -877,12 +875,88 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
     let mut which: Vec<[f32; 2]> = mesh.materials.iter().map(|&m| [m as u8 as f32, voxel]).collect();
     let mut indices = mesh.indices;
 
+    // Auto-smooth sharp cross-material & hard creases (wall-ground feet, pebble bases, wood-grass
+    // junctions, sharp 90° corners): split a corner vertex to the triangle's face normal only when
+    // either (a) it sits on a cross-material crease (0.25 < dot < 0.78 and the face's non-crease
+    // vertices share a different solid material), or (b) the face diverges very sharply from the
+    // vertex normal (0.25 < dot < 0.58, > 55°). Keeps smooth rounded same-material bevels (like
+    // the stone coping curve) and curved bumps/hills 100% smooth while eliminating bright 45°
+    // corner highlights and grey-on-grass colour bleeding at wall feet and pebble bases.
+    let mut split_cache: HashMap<(u32, [i8; 3], u8), u32> = HashMap::new();
+    for tri in indices.as_chunks_mut::<3>().0 {
+        let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        let [pa, pb, pc] = [positions[a], positions[b], positions[c]];
+        let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let w = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let cx = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        let len = (cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]).sqrt();
+        if len <= 1e-12 {
+            continue;
+        }
+        let fnorm = [cx[0] / len, cx[1] / len, cx[2] / len];
+        let dots = [a, b, c].map(|vi| {
+            let n = normals[vi];
+            fnorm[0] * n[0] + fnorm[1] * n[1] + fnorm[2] * n[2]
+        });
+        let maybe_crease = dots.map(|d| d > 0.25 && d < 0.78);
+        if !maybe_crease[0] && !maybe_crease[1] && !maybe_crease[2] {
+            continue;
+        }
+        // Determine face material from non-crease vertices if they agree on one solid material.
+        let mut face_mat: Option<Material> = None;
+        let mut mixed = false;
+        for (k, &vi) in [a, b, c].iter().enumerate() {
+            if !maybe_crease[k] && vi < orig_verts {
+                let m = mesh.materials[vi];
+                if !m.is_solid() {
+                    mixed = true;
+                    break;
+                }
+                match face_mat {
+                    None => face_mat = Some(m),
+                    Some(prev) if prev != m => {
+                        mixed = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let face_mat = if mixed { None } else { face_mat };
+        let qn = fnorm.map(|x| (x * 16.0).round().clamp(-16.0, 16.0) as i8);
+        for (k, &vi) in [a, b, c].iter().enumerate() {
+            if !maybe_crease[k] || vi >= orig_verts {
+                continue;
+            }
+            let orig_mat = mesh.materials[vi];
+            let cross_mat = face_mat.is_some_and(|fm| fm != orig_mat);
+            let hard_angle = dots[k] < 0.58;
+            if !cross_mat && !hard_angle {
+                continue;
+            }
+            let mat = face_mat.unwrap_or(orig_mat);
+            let key = (vi as u32, qn, mat as u8);
+            let nv = *split_cache.entry(key).or_insert_with(|| {
+                let id = positions.len() as u32;
+                let open = mesh.open[vi];
+                let [r, g, b] = colour(mat);
+                positions.push(positions[vi]);
+                normals.push(fnorm);
+                colours.push([r * open, g * open, b * open, 1.0]);
+                uvs.push(properties(mat));
+                which.push([mat as u8 as f32, voxel]);
+                id
+            });
+            tri[k] = nv;
+        }
+    }
+
     // The water's surface is seen from below too, by a diver.
     let water: Vec<u32> = indices
         .as_chunks::<3>()
         .0
         .iter()
-        .filter(|tri| tri.iter().any(|&i| mesh.materials[i as usize] == Material::Water))
+        .filter(|tri| tri.iter().any(|&i| (i as usize) < orig_verts && mesh.materials[i as usize] == Material::Water))
         .flatten()
         .copied()
         .collect();

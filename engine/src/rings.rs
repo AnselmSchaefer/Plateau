@@ -1,8 +1,8 @@
 //! Which chunks a viewer sees (POC_PLAN.md, step 2): the finest about them, coarser further off;
 //! and, while some are still being made, which to show instead.
 //!
-//! Each level is a block of four chunks a side about the viewer, its middle on the next level's
-//! grid, so it is two of the next level's chunks a side and lies within the next level's block.
+//! Each level is a block of chunks about the viewer, six across and four up, on the next level's
+//! grid, so it is three of the next level's chunks across and two up, and lies within its block.
 //! Each level leaves out the part of its block the level below fills, so every point near the
 //! viewer is in exactly one chunk, and the levels nest without gaps. The finest level's voxel is
 //! the power of two at or below a twentieth of the viewer's height; the coarsest (`COARSEST`, 8 m)
@@ -19,7 +19,8 @@
 //!
 //! **Blocks lag.** A level's block follows the viewer only once they are `LAG` past the middle
 //! between two of its places (`Rings`), so walking to and fro about that middle does not swap its
-//! chunks to and fro. A lag under a sixth keeps every level within the next.
+//! chunks to and fro. The finest stays where it was till then; a coarser one, which must leave a
+//! chunk to spare about the one within, covers both places till then (`Rings::blocks_about`).
 //!
 //! **In a hollow only smaller viewers see** (a cave behind a crack too small for a person, a
 //! village under a bowl), the viewers of the coarser levels see solid all about the eye, and a
@@ -142,19 +143,34 @@ impl TileSet {
     }
 }
 
+/// A level's block, in chunks of the next level: from `[0]` up to `[1]` across (`x`, `z`), and one
+/// to each side of `y` up and down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    x: [i32; 2],
+    y: i32,
+    z: [i32; 2],
+}
+
+impl Block {
+    /// Whether the next level's chunk at `at` is within it.
+    fn holds(self, [x, y, z]: [i32; 3]) -> bool {
+        (self.x[0]..self.x[1]).contains(&x) && (self.y - 1..self.y + 1).contains(&y) && (self.z[0]..self.z[1]).contains(&z)
+    }
+}
+
 /// The blocks about a viewer, remembered from one moment to the next so they can lag.
 #[derive(Clone, Debug)]
 pub struct Rings {
-    /// Each level's block on the next level's grid: low corner for horizontal axes (`x`, `z`, 6
-    /// chunks wide = 3 parent chunks), middle for vertical (`y`, 4 chunks tall = 2 parent chunks).
-    middles: HashMap<i32, [i32; 3]>,
+    /// Each level's, as last wanted.
+    blocks: HashMap<i32, Block>,
     /// Grid tiles `(gx, gz)` covered by the world; shared across clones via `Arc`.
     tiles: Arc<TileSet>,
 }
 
 impl Default for Rings {
     fn default() -> Self {
-        Rings { middles: HashMap::new(), tiles: Arc::new(TileSet::from_tiles(Vec::new())) }
+        Rings { blocks: HashMap::new(), tiles: Arc::new(TileSet::from_tiles(Vec::new())) }
     }
 }
 
@@ -163,7 +179,7 @@ const SINGLE_TILE: [[i32; 2]; 1] = [[0, 0]];
 impl Rings {
     /// Rings covering a multi-area atlas grid of 64 m tiles `(gx, gz)`.
     pub fn with_tiles(tiles: Vec<[i32; 2]>) -> Rings {
-        Rings { middles: HashMap::new(), tiles: Arc::new(TileSet::from_tiles(tiles)) }
+        Rings { blocks: HashMap::new(), tiles: Arc::new(TileSet::from_tiles(tiles)) }
     }
 
     /// The grid tiles this ring set covers (defaults to `&[[0, 0]]`).
@@ -171,9 +187,75 @@ impl Rings {
         self.tiles.as_slice()
     }
 
-    /// Snapshot of each level's current block middle (cheap comparison for frame-to-frame caching).
-    pub fn middles(&self) -> &HashMap<i32, [i32; 3]> {
-        &self.middles
+    /// Each level's current block (cheap comparison for frame-to-frame caching).
+    pub fn blocks(&self) -> &HashMap<i32, Block> {
+        &self.blocks
+    }
+
+    /// Cheap check whether `wanted_open(eye, size, _)` would change any level's block.
+    pub fn would_change(&self, eye: [f64; 3], size: f32) -> bool {
+        self.blocks_about(eye, size).any(|(level, block)| self.blocks.get(&level) != Some(&block))
+    }
+
+    /// Each level's block about a viewer with their eye at `eye`, finest first, given where the
+    /// blocks last were.
+    ///
+    /// The finest follows the viewer, lagging (`LAG`). Every coarser one is nested about the one
+    /// within it: at least one full chunk of its own lies between that and its own sides, so chunks
+    /// side by side never differ by more than one level (2×). Placed each about the viewer, a finer
+    /// block could sit flush against its parent's side, 4× across one face (6.25 cm directly to 25 cm
+    /// voxels).
+    ///
+    /// Three parent chunks wide, a block has one place only that leaves that chunk, so it cannot lag
+    /// by staying where it was: on a line of every level's grid (the garden's middle) the finest
+    /// block's step moved them all, and a tiny swaying 6 mm there swapped 540 chunks each way, up to
+    /// voxels of half a metre. So it lags by growing: what it must cover now is added at once, and
+    /// what it covered before is let go only once the viewer is `LAG` past the middle between the
+    /// two, four parent chunks wide in between. On a walk that keeps some 4 to 9% more chunks.
+    fn blocks_about(&self, eye: [f64; 3], size: f32) -> impl Iterator<Item = (i32, Block)> + '_ {
+        let middle_of_body = [eye[0], eye[1] - MIDDLE * size as f64, eye[2]];
+        let mut inner: Option<Block> = None;
+        (finest(size)..=COARSEST).map(move |level| {
+            let between = 2.0 * 2f64.powi(level) * CELLS as f64;
+            let ideal = [middle_of_body[0] / between - 1.5, middle_of_body[1] / between, middle_of_body[2] / between - 1.5];
+            let last = self.blocks.get(&level);
+            let near = |a: usize, at: i32| (ideal[a] - at as f64).abs() <= 0.5 + LAG;
+            let follow = |a: usize, was: Option<i32>| was.filter(|&w| near(a, w)).unwrap_or(ideal[a].round() as i32);
+            let block = match inner {
+                None => {
+                    let side = |a: usize, was: Option<[i32; 2]>| {
+                        let lo = follow(a, was.map(|w| w[0]));
+                        [lo, lo + 3]
+                    };
+                    Block { x: side(0, last.map(|b| b.x)), y: follow(1, last.map(|b| b.y)), z: side(2, last.map(|b| b.z)) }
+                }
+                Some(inn) => {
+                    let about = |a: usize, inn: [i32; 2], was: Option<[i32; 2]>| {
+                        // The fewest of its parent chunks with one of its own to spare on each side.
+                        let [mut lo, mut hi] = [(inn[0] - 1).div_euclid(2), (inn[1] + 2).div_euclid(2)];
+                        // And the one it covered before that the viewer is not yet clear of.
+                        let covered = |at: i32| was.is_some_and(|w| (w[0]..w[1]).contains(&at));
+                        if hi - lo == 3 {
+                            if covered(lo - 1) && near(a, lo - 1) {
+                                lo -= 1;
+                            } else if covered(hi) && near(a, hi - 2) {
+                                hi += 1;
+                            }
+                        }
+                        [lo, hi]
+                    };
+                    // Its two places up and down that hold the one within.
+                    let (y_lo, y_hi) = (inn.y.div_euclid(2), (inn.y + 1).div_euclid(2));
+                    Block {
+                        x: about(0, inn.x, last.map(|b| b.x)),
+                        y: follow(1, last.map(|b| b.y)).clamp(y_lo, y_hi),
+                        z: about(2, inn.z, last.map(|b| b.z)),
+                    }
+                }
+            };
+            inner = Some(block);
+            (level, block)
+        })
     }
 
     /// Every chunk a viewer with their eye at `eye`, `size` tall, sees, finest first, each level's
@@ -183,7 +265,8 @@ impl Rings {
     }
 
     /// The same, every level coarser than `open` asked for its viewer (`open`, `Key::capped`):
-    /// each level is 6 chunks wide horizontally (3 parent chunks) and 4 chunks tall vertically.
+    /// each level is 6 chunks wide horizontally (3 parent chunks; 8 for a while as it follows the
+    /// viewer, `blocks_about`) and 4 chunks tall vertically.
     ///
     /// Where the viewer looks plays no part. The blocks used to be shifted forward along the view,
     /// and turning on the spot moved the lines between levels across what was seen: the garden's
@@ -191,45 +274,19 @@ impl Rings {
     /// coping drawn as a shelf, a chamfer or not at all, and its shadow with it (played by hand,
     /// 2026-11-29).
     pub fn wanted_open(&mut self, eye: [f64; 3], size: f32, open: i32) -> Vec<Key> {
-        let finest = finest(size);
-        let middle_of_body = [eye[0], eye[1] - MIDDLE * size as f64, eye[2]];
-        let mut blocks = Vec::with_capacity((COARSEST - finest + 1) as usize);
-        let mut outer: Option<[i32; 3]> = None;
-        for level in (finest..=COARSEST).rev() {
-            let between = 2.0 * 2f64.powi(level) * CELLS as f64;
-            let ideal = [middle_of_body[0] / between - 1.5, middle_of_body[1] / between, middle_of_body[2] / between - 1.5];
-            let mut at = match self.middles.get(&level) {
-                Some(&m) => [0, 1, 2].map(|a| if (ideal[a] - m[a] as f64).abs() > 0.5 + LAG { ideal[a].round() as i32 } else { m[a] }),
-                None => ideal.map(|c| c.round() as i32),
-            };
-            if let Some(o) = outer {
-                at[0] = at[0].clamp(2 * o[0], 2 * o[0] + 3);
-                at[2] = at[2].clamp(2 * o[2], 2 * o[2] + 3);
-                at[1] = at[1].clamp(2 * o[1] - 1, 2 * o[1] + 1);
-            }
-            self.middles.insert(level, at);
-            blocks.push((level, at));
-            outer = Some(at);
-        }
+        let blocks: Vec<(i32, Block)> = self.blocks_about(eye, size).collect();
+        self.blocks.extend(blocks.iter().copied());
         let tiles = &self.tiles;
         let mut keys = Vec::with_capacity(blocks.len() * 126);
-        let mut inner: Option<[i32; 3]> = None;
-        for &(level, b) in blocks.iter().rev() {
-            for x in 2 * b[0]..2 * b[0] + 6 {
-                for y in 2 * b[1] - 2..2 * b[1] + 2 {
-                    for z in 2 * b[2]..2 * b[2] + 6 {
-                        let at = [x, y, z];
-                        if let Some(m) = inner
-                            && at[0] >= m[0]
-                            && at[0] < m[0] + 3
-                            && at[1] >= m[1] - 1
-                            && at[1] < m[1] + 1
-                            && at[2] >= m[2]
-                            && at[2] < m[2] + 3
-                        {
+        let mut inner: Option<Block> = None;
+        for &(level, b) in &blocks {
+            for x in 2 * b.x[0]..2 * b.x[1] {
+                for y in 2 * b.y - 2..2 * b.y + 2 {
+                    for z in 2 * b.z[0]..2 * b.z[1] {
+                        if inner.is_some_and(|m| m.holds([x, y, z])) {
                             continue;
                         }
-                        let key = Key::new(level, at).capped(open);
+                        let key = Key::new(level, [x, y, z]).capped(open);
                         if tiles.contains_key(key) {
                             keys.push(key);
                         }
@@ -249,10 +306,10 @@ impl Rings {
     /// The space the chunks last wanted fill: the coarsest block, as its lowest and highest
     /// corners (x and z cut to the world's tiles' bounding extent). O(1) via cached tile bounds.
     pub fn reach(&self) -> Option<([f64; 3], [f64; 3])> {
-        let m = self.middles.get(&COARSEST)?;
+        let b = self.blocks.get(&COARSEST)?;
         let side = 2f64.powi(COARSEST) * CELLS as f64;
-        let mut lo = [(2 * m[0]) as f64 * side, (2 * m[1] - 2) as f64 * side, (2 * m[2]) as f64 * side];
-        let mut hi = [(2 * m[0] + 6) as f64 * side, (2 * m[1] + 2) as f64 * side, (2 * m[2] + 6) as f64 * side];
+        let mut lo = [(2 * b.x[0]) as f64 * side, (2 * b.y - 2) as f64 * side, (2 * b.z[0]) as f64 * side];
+        let mut hi = [(2 * b.x[1]) as f64 * side, (2 * b.y + 2) as f64 * side, (2 * b.z[1]) as f64 * side];
         let [min_x, max_x, min_z, max_z] = self.tiles.bounds;
         lo[0] = lo[0].most(min_x);
         hi[0] = hi[0].least(max_x);

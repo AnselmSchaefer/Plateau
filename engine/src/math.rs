@@ -214,12 +214,13 @@ pub(crate) fn aabb_to_aabb_distance(alo: [f32; 3], ahi: [f32; 3], blo: [f32; 3],
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// Checks whether a world AABB `(lo, hi)` can affect chunk `key` (including border collar & AO).
+/// Checks whether a world AABB `(lo, hi)` can affect chunk `key` (including border collar & AO), as
+/// the viewer whose finest level is `viewer` sees it.
 #[inline]
-pub(crate) fn bounds_affect_chunk(lo: [f32; 3], hi: [f32; 3], key: crate::chunk::Key) -> bool {
+pub(crate) fn bounds_affect_chunk(lo: [f32; 3], hi: [f32; 3], key: crate::chunk::Key, viewer: i32) -> bool {
     let o = key.origin();
     let side = key.side();
-    let pad = 2.0 * key.voxel() + 0.4 * key.size() as f64;
+    let pad = crate::chunk::drawn_within(key, viewer);
     for a in 0..3 {
         if (hi[a] as f64) < o[a] - pad || (lo[a] as f64) > o[a] + side + pad {
             return false;
