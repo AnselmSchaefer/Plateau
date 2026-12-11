@@ -199,6 +199,12 @@ grow its bounds by as much; where a whole thing is thinner than a voxel (a bench
 voxels of 2 m), give that viewer a block as it is seen from there. The law "nothing floats far off"
 holds you to it. `made/pond-sketched` does it for its trees and its heron's nest.
 
+**Never fade a thing out by growing it thinner** (`d + r * (1.0 - seen)` on a log, a rail, a pole):
+on the way it is about a voxel thick, and is drawn as a twisted, broken strand. No law finds it.
+Keep it whole, `view.drawn_at_least(r)` thick, and let it go only for viewers to whom it is
+nothing: a log 70 cm thick is there up to `view.sees(4.0)`. `made/forest-beside-pond` does it for
+the log across its pool.
+
 ## What is thin and repeated is scattered (`scatter()`)
 
 `sample` keeps what can be carved: ground, rock, walls, caves, water. **What is thin and repeated —
