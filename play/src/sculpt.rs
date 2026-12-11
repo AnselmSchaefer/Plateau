@@ -123,6 +123,13 @@ impl Sculpt {
         (self.radius_mult * player_size).max(0.003)
     }
 
+    /// The brush as it is aimed, to do `op`: its shape, and where its middle is.
+    pub fn aimed(&self, op: Op, player_size: f32) -> Option<(Shape, [f32; 3])> {
+        let (hit, normal) = self.aim?;
+        let r = self.radius(player_size);
+        Some((self.preset.shape_and_blend(r).0, self.preset.placement_center(op, hit, normal, r)))
+    }
+
     pub fn make_edit(&self, op: Op, player_size: f32, hit: [f64; 3], normal: [f32; 3]) -> Edit {
         let r = self.radius(player_size);
         let (shape, blend) = self.preset.shape_and_blend(r);
@@ -140,9 +147,9 @@ pub struct BrushGhost;
 
 #[derive(Resource)]
 pub struct GhostAssets {
-    sphere: Handle<Mesh>,
-    cube: Handle<Mesh>,
-    cylinder: Handle<Mesh>,
+    pub sphere: Handle<Mesh>,
+    pub cube: Handle<Mesh>,
+    pub cylinder: Handle<Mesh>,
     material: Handle<StandardMaterial>,
 }
 
@@ -184,7 +191,8 @@ pub fn place_ghost(
         vis.set_if_neq(Visibility::Hidden);
         return;
     }
-    let Some((hit, normal)) = sculpt.aim else {
+    let op = if buttons.pressed(MouseButton::Right) || keys.pressed(KeyCode::KeyX) { Op::Carve } else { Op::Add };
+    let Some((shape, center)) = sculpt.aimed(op, player.body.size) else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
@@ -192,17 +200,9 @@ pub fn place_ghost(
     // What the world is drawn about (`Player::recentre`).
     let eye = player.origin;
     let scale = (crate::DRAWN_AS / player_size) as f64;
-    let r = sculpt.radius(player_size);
-    let (shape, _) = sculpt.preset.shape_and_blend(r);
-    let op = if buttons.pressed(MouseButton::Right) || keys.pressed(KeyCode::KeyX) { Op::Carve } else { Op::Add };
-    let center = sculpt.preset.placement_center(op, hit, normal, r);
-    let (target_mesh, ext) = match shape {
-        Shape::Sphere { radius } => (&assets.sphere, [radius, radius, radius]),
-        Shape::Box { half, .. } => (&assets.cube, half),
-        Shape::Cylinder { radius, half_height, .. } => (&assets.cylinder, [radius, half_height, radius]),
-    };
-    if mesh3d.0 != *target_mesh {
-        mesh3d.0 = target_mesh.clone();
+    let (target_mesh, ext) = assets.drawn(&shape);
+    if mesh3d.0 != target_mesh {
+        mesh3d.0 = target_mesh;
     }
     if let Some(mut mat) = materials.get_mut(&assets.material) {
         let [cr, cg, cb] = colour(sculpt.material());
@@ -215,7 +215,7 @@ pub fn place_ghost(
         ((center[2] as f64 - eye[2]) * scale) as f32,
     );
     tf.rotation = Quat::IDENTITY;
-    tf.scale = Vec3::new(ext[0] * scale as f32, ext[1] * scale as f32, ext[2] * scale as f32);
+    tf.scale = ext * scale as f32;
     vis.set_if_neq(Visibility::Visible);
 }
 

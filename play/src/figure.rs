@@ -25,6 +25,7 @@ use plateau_engine::pose::{self, Build, Motion, Moving, Pose};
 use plateau_engine::body::Body;
 use plateau_engine::live::{ActiveCharacter, World};
 
+use crate::beside::{self, Talk};
 use crate::scene::{SceneVisuals, Shift};
 use crate::sculpt::Sculpt;
 use crate::shared::Trails;
@@ -156,6 +157,8 @@ struct Figured {
     mesh: CustomCharacterMesh,
     /// Where its head is in the renderer, for its name.
     head: Vec3,
+    /// Where it holds what it carries, which way it is turned, and how tall it is drawn.
+    arms: (Vec3, Quat, f32),
 }
 
 /// Every figure there is.
@@ -174,6 +177,13 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
     let shirt = materials.add(shirt_of(me));
     let own = parts.figure(commands, OWN, &shirt);
     commands.insert_resource(Figures { parts, own, others: BTreeMap::new(), trails: Trails::default(), made: 0 });
+}
+
+impl Figures {
+    /// Where another holds what they carry, which way they are turned, and how tall they are drawn.
+    pub fn arms_of(&self, who: &str) -> Option<(Vec3, Quat, f32)> {
+        self.others.get(who).map(|f| f.arms)
+    }
 }
 
 impl Parts {
@@ -254,7 +264,7 @@ impl Parts {
             });
         });
         let root = root.id();
-        Figured { of, entities: vec![root, custom], custom, gait: Gait::default(), mesh: CustomCharacterMesh::default(), head: Vec3::ZERO }
+        Figured { of, entities: vec![root, custom], custom, gait: Gait::default(), mesh: CustomCharacterMesh::default(), head: Vec3::ZERO, arms: (Vec3::ZERO, Quat::IDENTITY, DRAWN_AS) }
     }
 }
 
@@ -353,7 +363,9 @@ impl Figured {
         });
         let at = at + leaning * (Vec3::Y * pose.lift * DRAWN_AS * size);
         self.head = at + leaning * (Vec3::Y * DRAWN_AS * size * 1.12);
-        Stands { at, rotation: leaning * Quat::from_rotation_y(g.facing) * quat(pose::turn(CharJoint::Root, &pose)), size, pose }
+        let (turned, tall) = (leaning * Quat::from_rotation_y(g.facing), DRAWN_AS * size);
+        self.arms = (at + turned * (Vec3::new(0.0, 0.62, -0.36) * tall), turned, tall);
+        Stands { at, rotation: turned * quat(pose::turn(CharJoint::Root, &pose)), size, pose }
     }
 
     /// The made character's parts, built again whenever who it is of becomes another (or is held to
@@ -384,12 +396,15 @@ impl Figured {
     }
 }
 
+/// A player's colour, the same in every window.
+pub fn colour_of(who: &str) -> Color {
+    let n = who.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
+    Color::hsl((n % 12) as f32 * 30.0, 0.55, 0.45)
+}
+
 /// A player's shirt: in a shared world of their name's colour, so it is the same in every window.
 fn shirt_of(who: Option<&str>) -> StandardMaterial {
-    let base_color = who.map_or(Color::srgb(0.78, 0.34, 0.20), |who| {
-        let n = who.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
-        Color::hsl((n % 12) as f32 * 30.0, 0.55, 0.45)
-    });
+    let base_color = who.map_or(Color::srgb(0.78, 0.34, 0.20), colour_of);
     StandardMaterial { base_color, perceptual_roughness: 0.8, ..default() }
 }
 
@@ -403,7 +418,8 @@ fn name_tag(commands: &mut Commands, of: Of) -> Entity {
             TextFont { font_size: bevy::text::FontSize::Px(15.0), ..default() },
             TextColor(Color::srgba(1.0, 1.0, 1.0, 0.9)),
             TextShadow { offset: Vec2::splat(1.0), ..default() },
-            Node { position_type: PositionType::Absolute, ..default() },
+            TextLayout::justify(Justify::Center),
+            Node { position_type: PositionType::Absolute, max_width: px(360.0), ..default() },
             UiTransform::from_translation(Val2::percent(-50.0, -100.0)),
             Visibility::Hidden,
         ))
@@ -507,10 +523,11 @@ pub fn animate(
     }
 }
 
-/// The other players' names over their heads, and what they carry.
+/// The other players' names over their heads, what they are at, and what they just said.
 pub fn names(
     figures: Res<Figures>,
     world: NonSend<Live>,
+    talk: Res<Talk>,
     camera: Query<(&Camera, &Transform), With<Camera3d>>,
     mut tags: Query<(&Of, &mut Text, &mut Node, &mut Visibility), With<NameTag>>,
 ) {
@@ -524,9 +541,14 @@ pub fn names(
         visibility.set_if_neq(if at.is_some() { Visibility::Visible } else { Visibility::Hidden });
         let Some(at) = at else { continue };
         (node.left, node.top) = (px(at.x), px(at.y));
-        let says = match world.0.held_by(who) {
-            Some(held) => format!("{who}, carrying {}", world.0.element_name(held.id)),
+        let showing = world.0.shared().and_then(|s| s.online.shown(who));
+        let name = match beside::at_work(&world.0, who, showing) {
+            Some(work) => format!("{who}, {work}"),
             None => who.clone(),
+        };
+        let says = match talk.over(who) {
+            Some(said) => format!("\"{said}\"\n{name}"),
+            None => name,
         };
         if text.0 != says {
             text.0 = says;

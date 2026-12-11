@@ -7,7 +7,7 @@
 //! is sent once the server is back (`Session::resume`). Lost for too long, or the copy come apart
 //! from the server's world (it compares them), there is only to come in afresh: `poll` says so.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel, sync_channel};
@@ -21,12 +21,15 @@ use plateau_engine::{Limits, SIZES};
 use tungstenite::protocol::Role;
 
 use crate::files::{self, Cache};
+use crate::shows::{self, Showing};
 use crate::talk::{self, Asked, Ear, Heard, Mouth, Told, written};
 
 /// How long is waited for a server to answer at all.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 /// How long a file, or the world, is waited for as one comes in.
 const GIVES_WITHIN: Duration = Duration::from_secs(60);
+/// How often, at most, the others are shown what this player has in hand.
+const SHOWS_EVERY: Duration = Duration::from_millis(66);
 /// How long a lost server is sought before it is given up.
 const SOUGHT_FOR: Duration = Duration::from_secs(60);
 /// The most lines taken at once: more wait for the next frame.
@@ -146,6 +149,8 @@ fn dial(options: &Options, back: Option<(u64, u64)>) -> Result<Dialled, No> {
 /// What is heard of a server once one is in.
 enum News {
     Lines(Vec<Line>),
+    Shown(Vec<(String, Showing)>),
+    Said(String, String),
     Lost(No),
 }
 
@@ -167,6 +172,8 @@ impl Link {
                 loop {
                     let heard = match ear.word::<Told>() {
                         Ok(Told::Lines(lines)) => News::Lines(lines),
+                        Ok(Told::Shown(shown)) => News::Shown(shown),
+                        Ok(Told::Said { who, text }) => News::Said(who, text),
                         Ok(Told::Here) => continue,
                         Ok(Told::Over { why, again }) => News::Lost(if again { No::Afresh(why) } else { No::Never(why) }),
                         Ok(_) => News::Lost(No::Yet("it said what was not to be said now".into())),
@@ -228,6 +235,13 @@ pub struct Online {
     guessed: VecDeque<(u64, Option<Outcome>)>,
     answers: Vec<Answer>,
     standing: Standing,
+    /// What the others have in hand, as last shown.
+    shown: BTreeMap<String, Showing>,
+    /// What the server was last told this player has in hand, and when.
+    shows: Option<(Showing, Instant)>,
+    heard: Vec<(String, String)>,
+    /// When this player last spoke, each time.
+    spoke: VecDeque<Instant>,
 }
 
 impl Online {
@@ -280,7 +294,7 @@ impl Online {
         let link = Link::new(dialled)?;
         let replica = Replica::join(&options.name, &joining, &root, Limits::default()).map_err(|e| format!("{e:#}"))?;
         let placed = files.into_iter().filter(|f| f.placed).map(|f| f.path).collect();
-        Ok(Online { replica, world, root, placed, options, link: Some(link), sought: None, lines: VecDeque::new(), guessed: VecDeque::new(), answers: Vec::new(), standing: Standing::Here })
+        Ok(Online { replica, world, root, placed, options, link: Some(link), sought: None, lines: VecDeque::new(), guessed: VecDeque::new(), answers: Vec::new(), standing: Standing::Here, shown: BTreeMap::new(), shows: None, heard: Vec::new(), spoke: VecDeque::new() })
     }
 
     pub fn standing(&self) -> &Standing {
@@ -306,6 +320,45 @@ impl Online {
             let asked = self.replica.walk(body, gaze);
             self.ask(asked);
         }
+    }
+
+    /// What this player has in hand, for the others to see: told when it is another than was told last,
+    /// and not more often than is seen.
+    pub fn show(&mut self, showing: &Showing) {
+        let Some(link) = self.link.as_ref().filter(|_| self.standing == Standing::Here) else { return };
+        if self.shows.as_ref().is_some_and(|(last, at)| last == showing || at.elapsed() < SHOWS_EVERY) {
+            return;
+        }
+        link.mouth.say(written(&Asked::Show(showing.clone())));
+        self.shows = Some((showing.clone(), Instant::now()));
+    }
+
+    /// What `who` has in hand, if they showed anything.
+    pub fn shown(&self, who: &str) -> Option<&Showing> {
+        self.shown.get(who).filter(|_| self.replica.world.players.contains_key(who))
+    }
+
+    /// Says `text` to those near: who they are, as far as this copy knows; or why it was not said.
+    pub fn say(&mut self, text: &str) -> Result<Vec<String>, &'static str> {
+        let text = shows::said(text).ok_or("nothing was said")?;
+        let link = self.link.as_ref().filter(|_| self.standing == Standing::Here).ok_or("the server is lost: no one hears you")?;
+        let me = self.replica.me();
+        let players = &self.replica.world.players;
+        let here = players.get(me).ok_or("you are not in the world yet")?.feet;
+        // The server passes on no more than that.
+        let lately = Duration::from_secs_f32(shows::SAID_AT_ONCE / shows::SAID_A_SECOND);
+        self.spoke.retain(|at| at.elapsed() < lately);
+        if self.spoke.len() >= shows::SAID_AT_ONCE as usize {
+            return Err("not so fast");
+        }
+        self.spoke.push_back(Instant::now());
+        link.mouth.say(written(&Asked::Say(text)));
+        Ok(players.iter().filter(|(p, b)| *p != me && shows::hears(here, b.feet)).map(|(p, _)| p.clone()).collect())
+    }
+
+    /// What others near have said since: who, and what.
+    pub fn take_heard(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.heard)
     }
 
     /// Whether something asked, other than walking, is not answered yet.
@@ -374,6 +427,8 @@ impl Online {
             let Some(link) = &self.link else { return };
             match link.news.try_recv() {
                 Ok(News::Lines(lines)) => self.lines.extend(lines),
+                Ok(News::Shown(shown)) => self.shown.extend(shown),
+                Ok(News::Said(who, text)) => self.heard.push((who, text)),
                 Ok(News::Lost(No::Never(why))) => return self.over(false, why),
                 Ok(News::Lost(No::Afresh(why))) => return self.over(true, why),
                 Ok(News::Lost(No::Yet(_))) | Err(TryRecvError::Disconnected) => {
@@ -409,6 +464,7 @@ impl Online {
                     Err(_) => return,
                 }
                 self.lines.extend(lines);
+                self.shows = None;
                 self.standing = Standing::Here;
                 let again: Vec<Submission> = self.replica.unanswered().cloned().collect();
                 for asked in again {

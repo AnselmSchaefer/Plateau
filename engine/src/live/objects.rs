@@ -39,6 +39,9 @@ impl World {
         if let Some(why) = self.in_use(id, actor.id) {
             return Outcome::Denied(why);
         }
+        if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.staked_off_fall(actor.id, &original, dir)) {
+            return Outcome::Denied(why);
+        }
         if self.in_wilderness(original.pos)
             && let Some(why) = self.wild_quota_refused(actor.id, self.owner_of(id))
         {
@@ -132,6 +135,9 @@ impl World {
         if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
+        if let Some(why) = self.staked_off_thing(actor.id, id) {
+            return Outcome::Denied(why);
+        }
         let Some(phys) = self.carry_physics(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
         let extra_kg = self.carried_pack_kg(actor.id);
         let max_mass_kg = self.player_strength_kg(actor.id, actor.body.size);
@@ -159,12 +165,11 @@ impl World {
         let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
         // Set down out of whatever the ghost was in, on it.
         let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(pos, rot, scale));
-        // In the wilderness, within the quota (if brought in from outside) and out of every route (R1).
-        if let Some(mut pl) = self.find(held.id).cloned()
-            && self.in_wilderness(tf.pos)
-        {
+        // In the wilderness, within the quota (if brought in from outside) and out of every route (R1);
+        // nowhere in another's plot (R6).
+        if let Some(mut pl) = self.find(held.id).cloned() {
             pl.set_transform(tf);
-            if let Some(why) = self.wild_drop_refused(actor.id, &pl, held.from.pos) {
+            if let Some(why) = self.wild_drop_refused(actor.id, &pl, held.from.pos).or_else(|| self.staked_off_at(actor.id, &pl)) {
                 return Outcome::Denied(why);
             }
         }
@@ -188,6 +193,12 @@ impl World {
     /// Puts what `player` carries back where it was picked up.
     pub(super) fn return_held(&mut self, player: &str) -> Outcome {
         let Some(held) = self.held_by(player) else { return Outcome::Unchanged(String::new()) };
+        if let Some(mut pl) = self.find(held.id).cloned() {
+            pl.set_transform(held.from);
+            if let Some(why) = self.staked_off_at(player, &pl) {
+                return Outcome::Denied(why);
+            }
+        }
         self.release_held(player, held.from, false, None);
         let name = self.element_name(held.id);
         Outcome::Done(self.summary(format!("returned {name}")))
@@ -272,6 +283,9 @@ impl World {
         }
         if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
+        }
+        if let Some(why) = self.staked_off_thing(actor.id, id) {
+            return Outcome::Denied(why);
         }
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied(format!("{name} cannot be shoved")) };
         let len = (way[0] * way[0] + way[1] * way[1]).sqrt();

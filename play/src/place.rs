@@ -17,7 +17,7 @@ use std::sync::Arc;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use plateau_engine::compose::{CompiledElement, ElementCatalog, PlacementTransform};
+use plateau_engine::compose::{CompiledElement, ElementCatalog, PlacementTransform, euler_quat};
 use plateau_engine::graph::Opening;
 use plateau_engine::live::World;
 use plateau_engine::site::SiteContext;
@@ -81,6 +81,16 @@ impl PlaceMode {
 
     pub fn current(&self) -> Option<&Arc<CompiledElement>> {
         self.palette.get(self.selected)
+    }
+
+    /// What is about to be placed, and where: fitted, or where it is aimed.
+    pub fn aimed(&self, player_size: f32) -> Option<(&Arc<CompiledElement>, PlacementTransform)> {
+        let elem = self.current()?;
+        let transform = match self.fitted.as_ref().filter(|s| s.module == elem.module) {
+            Some(snap) => snap.transform,
+            None => PlacementTransform::with_rot(self.aim?.0.map(|c| c as f32), euler_quat(self.yaw, 0.0, 0.0), self.placement_scale(player_size)),
+        };
+        Some((elem, transform))
     }
 
     pub fn next_element(&mut self) {
@@ -233,7 +243,7 @@ fn build_sdf_preview_mesh(elem: &CompiledElement, bounds: ElementBounds) -> Opti
     Some(out)
 }
 
-fn preview_mesh_for(elem: &CompiledElement, meshes: &mut Assets<Mesh>, assets: &mut PreviewAssets) -> Handle<Mesh> {
+pub fn preview_mesh_for(elem: &CompiledElement, meshes: &mut Assets<Mesh>, assets: &mut PreviewAssets) -> Handle<Mesh> {
     if let Some(handle) = assets.cache.get(&elem.module) {
         return handle.clone();
     }
@@ -267,15 +277,11 @@ pub fn place_ghost(
         vis.set_if_neq(Visibility::Hidden);
         return;
     }
-    let Some(elem) = place.current() else {
+    let Some((elem, stf)) = place.aimed(player.body.size) else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
     let snapped = place.fitted.as_ref().filter(|s| s.module == elem.module);
-    if snapped.is_none() && place.aim.is_none() {
-        vis.set_if_neq(Visibility::Hidden);
-        return;
-    }
     let handle = preview_mesh_for(elem, &mut meshes, &mut assets);
     if mesh3d.0 != handle {
         mesh3d.0 = handle;
@@ -296,25 +302,9 @@ pub fn place_ghost(
     // What the world is drawn about (`Player::recentre`).
     let eye = player.origin;
     let draw_scale = (crate::DRAWN_AS / player_size) as f64;
-    if let Some(snap) = snapped {
-        let stf = snap.transform;
-        tf.translation = Vec3::new(
-            ((stf.pos[0] as f64 - eye[0]) * draw_scale) as f32,
-            ((stf.pos[1] as f64 - eye[1]) * draw_scale) as f32,
-            ((stf.pos[2] as f64 - eye[2]) * draw_scale) as f32,
-        );
-        tf.rotation = Quat::from_array(stf.rot).normalize();
-        tf.scale = Vec3::splat(stf.scale * draw_scale as f32);
-    } else if let Some((hit, _normal)) = place.aim {
-        let elem_scale = place.placement_scale(player_size);
-        tf.translation = Vec3::new(
-            ((hit[0] - eye[0]) * draw_scale) as f32,
-            ((hit[1] - eye[1]) * draw_scale) as f32,
-            ((hit[2] - eye[2]) * draw_scale) as f32,
-        );
-        tf.rotation = Quat::from_rotation_y(place.yaw);
-        tf.scale = Vec3::splat(elem_scale * draw_scale as f32);
-    }
+    tf.translation = Vec3::from_array([0, 1, 2].map(|k| ((stf.pos[k] as f64 - eye[k]) * draw_scale) as f32));
+    tf.rotation = Quat::from_array(stf.rot).normalize();
+    tf.scale = Vec3::splat(stf.scale * draw_scale as f32);
     vis.set_if_neq(Visibility::Visible);
 }
 

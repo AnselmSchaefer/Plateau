@@ -84,8 +84,11 @@ impl World {
     }
 
     /// Whether `actor` may tie, fix or join the element `id` (as they may cut or carry it).
-    fn may_relate(&self, actor: &str, node: &Node) -> Result<(), String> {
+    fn may_relate(&mut self, actor: &str, node: &Node) -> Result<(), String> {
         let Node::Element(id) = node else { return Ok(()) };
+        if let Some(why) = self.staked_off_thing(actor, *id) {
+            return Err(why);
+        }
         let Some(pl) = self.find(*id) else { return Ok(()) };
         self.check_rule(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }).map_err(|d| d.reason)
     }

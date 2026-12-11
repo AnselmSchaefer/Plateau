@@ -211,6 +211,11 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   the server's time), and a limit on what each one's scripts run a tick
   (`wasm::FUEL_PER_PLAYER_TICK`, those waiting taking turns). Where a player says they walked is checked
   (`pace`: how far in how long, and not through a wall), and they are held back where they could not.
+- **Building side by side** (R6): a player may hold a plot while they build (`live::stakes`,
+  `Action::Stake`, `Unstake`, `Welcome`): part of the world (its hash, its checkpoint), no part of a
+  save; every change asks it (`staked_off…`) besides the rule book, and it only ever refuses. What
+  players show each other (tool, brush, preview, what is carried) and say is not the world's: it goes by
+  the server beside the lines (`net::shows`), the latest only, and `play::beside` draws it.
 - **What a window may do in a shared world** (`play`, `shared::Held`): change it only by
   `Online::act`, and take its lines by `Online::poll`; anything else that changes what `World::hash`
   covers takes it apart from the server's. Looking does not (`set_view`, `animate_for`). What the lines
@@ -301,6 +306,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Session, line, submission | Who orders a shared world; one action of it in its place, with what came of it; what a player asks of it | `session` |
 | Replica, guess | A player's copy of a shared world; their own change made in it before the session answers, taken back if it came otherwise | `session::Replica`, `Action::is_guessed` |
 | State, checkpoint | Everything a world knows between two actions, to put it back to; the same as data with every script's memory, to begin another copy from | `live::State`, `live::Checkpoint` |
+| Plot held, stake | The ground a player keeps others from changing while they build, until ten minutes after they last did (a rule book's `Plot` is kept for good) | `live::Stake` |
 | Carried | How far the world has carried a player who stands on what moves, in all: a client's word of where they are is corrected by what came since | `live::Carried` |
 | Gaze, told | What a player looks at, as scripts are told it; what a script did to a player, for their own window to do | `live::Gaze`, `live::Told` |
 | Move, mover | A solid swept from where it is toward where it is asked, stopped at first contact (`World::move_solid`); a placed element, or a scene's solid object | `live::moves`, `live::Mover` |

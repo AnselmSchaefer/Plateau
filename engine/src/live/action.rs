@@ -167,6 +167,16 @@ pub enum Action {
     /// `F` on what `gaze` aims at (R3): asked as `Interact` is, and the scripts answer as part of
     /// it, on every replica alike.
     Press { gaze: super::Gaze },
+    /// The ground about `at`, `half` to each side, is the player's plot while they build (R6,
+    /// `stakes`): no one else changes anything in it without their leave.
+    Stake { at: [f32; 3], half: f32 },
+    /// The player's plot let go; or another's (`whose`), on land the player owns.
+    Unstake {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        whose: Option<String>,
+    },
+    /// `who` may build in the player's plot, or may no longer.
+    Welcome { who: String, may: bool },
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -204,6 +214,9 @@ impl Action {
             Action::Tick { .. } => "tick",
             Action::Walk { .. } => "walk",
             Action::Press { .. } => "press",
+            Action::Stake { .. } => "stake",
+            Action::Unstake { .. } => "unstake",
+            Action::Welcome { .. } => "welcome",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
@@ -287,6 +300,7 @@ impl Action {
             }
             Action::Walk { velocity, gaze, .. } => f3(velocity) && gaze.is_finite(),
             Action::Press { gaze } => gaze.is_finite(),
+            Action::Stake { at, half } => f3(at) && half.is_finite(),
             _ => true,
         }
     }
@@ -377,6 +391,10 @@ impl Action {
             Action::Press { gaze } => {
                 fix3(&mut gaze.look);
                 fix3(&mut gaze.aim);
+            }
+            Action::Stake { at, half } => {
+                fix3(at);
+                fix(half);
             }
             _ => {}
         }
@@ -585,6 +603,9 @@ impl World {
             Action::Depart => self.depart(actor),
             Action::Walk { velocity, on, gaze } => self.walk(actor, *velocity, *on, *gaze),
             Action::Tick { .. } | Action::Press { .. } => Outcome::Denied("it is no part of another action".into()),
+            Action::Stake { at, half } => self.stake(actor, *at, *half),
+            Action::Unstake { whose } => self.unstake(actor, whose.as_deref()),
+            Action::Welcome { who, may } => self.welcome(actor, who, *may),
             Action::Undo => self.undo(actor),
             Action::Redo => self.redo(actor),
             Action::Settle => match self.unsettled {
@@ -687,6 +708,7 @@ impl World {
             Arc::make_mut(&mut self.history.undo[n - 1]).author = author;
             if !self.in_clock {
                 self.after_new_change();
+                self.keep_stakes(&id, feet);
             }
         }
         if let Outcome::Done(summary) = &mut outcome {
@@ -933,6 +955,9 @@ impl World {
             if let Err(denial) = self.check_rule(actor.id, &check) {
                 return Outcome::Denied(denial.reason);
             }
+            if let Some(why) = self.staked_off_thing(actor.id, id) {
+                return Outcome::Denied(why);
+            }
         }
         let edit_idx = self.edits.len();
         let tf = pl.transform();
@@ -974,6 +999,9 @@ impl World {
             if let Err(denial) = self.check_rule(actor.id, &check) {
                 return Outcome::Denied(denial.reason);
             }
+            if let Some(why) = self.staked_off(actor.id, &(lo, hi)) {
+                return Outcome::Denied(why);
+            }
         }
         // A carve that opens onto water below its level floods (it, and any dry carve it joins).
         let water_before = self.water.clone();
@@ -990,6 +1018,12 @@ impl World {
         } else {
             None
         };
+        if let Some(bounds) = &water_bounds
+            && self.staked_off(actor.id, bounds).is_some()
+        {
+            self.water = water_before;
+            return Outcome::Denied("it would let water into another's plot".into());
+        }
         // Carving (never adding) beside a scene element promotes it, so the carve cuts it.
         let edit_idx = self.edits.len();
         let (promoted_ids, promo_bounds, promo_names) =
@@ -1101,8 +1135,9 @@ impl World {
             author: Some(actor.id.to_string()),
             params: params.to_vec(),
         };
-        // In the wilderness (R1): no landform, within a quota, and out of every route.
-        if let Some(why) = self.wild_place_refused(actor.id, &pl) {
+        // In the wilderness (R1): no landform, within a quota, and out of every route. Nowhere in
+        // another's plot (R6).
+        if let Some(why) = self.wild_place_refused(actor.id, &pl).or_else(|| self.staked_off_at(actor.id, &pl)) {
             self.next_id = id;
             return Outcome::Denied(why);
         }
@@ -1141,6 +1176,9 @@ impl World {
         }
         if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
+        }
+        if let Some(why) = self.staked_off_thing(actor.id, id) {
+            return Outcome::Denied(why);
         }
         self.shaken(id);
         self.unrelate_leaving(id);

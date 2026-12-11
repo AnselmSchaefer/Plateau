@@ -13,10 +13,11 @@ use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 use crate::files::File;
+use crate::shows::Showing;
 
 /// How this is spoken: both sides must speak the same, and their engines be the same too, or their
 /// worlds would come apart.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// How often each side says it is there, if it has nothing else to say.
 const HERE_EVERY: Duration = Duration::from_secs(2);
 /// How long a side hears nothing before the other is taken to be gone.
@@ -41,6 +42,10 @@ pub enum Told {
     /// Taken up again where the connection was lost: the lines since.
     Back(Vec<Line>),
     Lines(Vec<Line>),
+    /// What these others have in hand now.
+    Shown(Vec<(String, Showing)>),
+    /// What someone near says.
+    Said { who: String, text: String },
     /// No, or no longer, and why; whether they may come in afresh. The connection ends.
     Over { why: String, again: bool },
     Here,
@@ -57,6 +62,10 @@ pub enum Asked {
     /// They have the files: the world, please.
     Ready,
     Do(Box<Submission>),
+    /// What they have in hand, for the others to see.
+    Show(Showing),
+    /// What they say, to those near.
+    Say(String),
     Here,
 }
 

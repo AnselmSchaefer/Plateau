@@ -40,6 +40,7 @@ mod objects;
 mod refit;
 pub mod relations;
 pub mod shared;
+pub mod stakes;
 pub mod state;
 pub mod vehicles;
 
@@ -70,7 +71,8 @@ use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chun
 
 pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
-pub use clock::{Gaze, MOST_TICKS, Told};
+pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
+pub use stakes::{LEAST_STAKE, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
 pub use state::{Checkpoint, State};
 pub use history::{History, WorldAction};
 pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, verify_save_edits};
@@ -355,6 +357,8 @@ pub struct World {
     carried: BTreeMap<String, Carried>,
     /// What each player last said they look at (`Action::Walk`, `Action::Press`).
     gazes: BTreeMap<String, Gaze>,
+    /// The plots players hold while they build (`stakes`, R6), by whose they are.
+    stakes: BTreeMap<String, Stake>,
     /// What came of the actions applied as part of one other (`clock::together`), while it is.
     within: Option<Vec<Outcome>>,
     /// True while `Action::Tick` (`clock::run_clock`) is executing: internal actions do not wipe
@@ -518,6 +522,7 @@ impl World {
             moved_bodies: std::collections::BTreeSet::new(),
             carried: BTreeMap::new(),
             gazes: BTreeMap::new(),
+            stakes: BTreeMap::new(),
             within: None,
             in_clock: false,
             loaded_hashes,
@@ -596,6 +601,7 @@ impl World {
         self.pending = falls::Pending::default();
         self.moved_bodies.clear();
         self.gazes.clear();
+        self.stakes.clear();
         self.carried.clear();
         self.gone_edit = None;
         self.inv_journal.clear();

@@ -11,6 +11,7 @@
 //! `plateau-play --connect host[:port] --player name [--password word]` comes in to a server's world
 //! instead (`plateau-server`), shared with whoever else is in it (`shared`).
 
+mod beside;
 mod carry;
 mod chunks;
 mod drive_tour;
@@ -447,6 +448,7 @@ fn main() {
         .insert_resource(place_mode)
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
+        .insert_resource(beside::Talk::default())
         .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, holding_use: false, working: None, worked_axes: Vec::new() })
         .insert_resource(Player {
             body,
@@ -467,10 +469,11 @@ fn main() {
         })
         .insert_non_send(Live(world))
         .add_systems(Startup, setup)
+        .add_systems(PreUpdate, beside::type_words.after(bevy::input::InputSystems))
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, figure::names, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::sayings).chain(), figure::names, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
@@ -666,6 +669,7 @@ fn setup(
     joins::spawn(&mut commands, &mut meshes, &mut materials, &world.broken_joins);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
     place::spawn_ghost(&mut commands, &mut meshes, &mut materials);
+    commands.insert_resource(beside::Beside::new(surface_opaque.clone()));
     carry::spawn_visuals(&mut commands, &mut meshes, &mut materials, surface_opaque);
     let sun = Vec3::new(0.48, 0.70, 0.53).normalize();
     commands.spawn((
@@ -697,15 +701,17 @@ fn setup(
     ));
     let text = |size: f32| TextFont { font_size: bevy::text::FontSize::Px(size), ..default() };
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() }, Hud));
-    commands.spawn((
+    let help = (
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site\n\
-             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot",
+             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot\n\
+             shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  Enter talk",
         ),
         text(14.0),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
-        Node { position_type: PositionType::Absolute, bottom: px(10.0), left: px(12.0), ..default() },
-    ));
+    );
+    let corner = Node { position_type: PositionType::Absolute, bottom: px(10.0), left: px(12.0), flex_direction: FlexDirection::Column, row_gap: px(8.0), ..default() };
+    commands.spawn((corner, children![beside::sayings_text(), help]));
     // A mark at the middle of the view.
     commands.spawn((Text::new("+"), text(22.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.6)), Node { position_type: PositionType::Absolute, top: percent(50.0), left: percent(50.0), margin: UiRect { left: px(-6.0), top: px(-14.0), ..default() }, ..default() }));
 }
@@ -1788,6 +1794,7 @@ fn look_and_ask(
     place_input(&mut ctx, &mut player, &asking);
     chop_input(&mut ctx, &mut player, &asking);
     tie_input(&mut ctx, &mut player, &asking);
+    beside::plot_input(&mut ctx, &mut player, &asking);
     shove_input(&mut ctx, &mut player, &asking);
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);
@@ -2340,6 +2347,7 @@ fn hud(
     );
     if let Some(shared) = shared {
         s += &format!("\n{}", shared.standing());
+        s += &beside::plots_near(world, &sculpt.player_id, feet);
     }
     let inv = world.inventory(&sculpt.player_id);
     if world.counts_material() && !inv.is_empty() {

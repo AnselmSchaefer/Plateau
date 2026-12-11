@@ -25,6 +25,8 @@ use crate::{PlayerState, Seen};
 
 /// The most ticks one `Action::Tick` runs: a session behind its time runs slower, as a window does.
 pub const MOST_TICKS: u32 = super::TICKS_PER_FRAME;
+/// How far off, in metres, others hear what a script tells a player.
+pub const EARSHOT: f64 = 8.0;
 /// How often a `Tick` settles further what its scripts' moves set falling, at most.
 const MOST_SETTLES: usize = 8;
 
@@ -145,6 +147,7 @@ impl World {
             }
         });
         self.in_clock = false;
+        self.lapse_stakes();
         self.history.undo.truncate(changes);
         if self.players.contains_key(&id) {
             self.players.insert(id, body);
@@ -188,12 +191,18 @@ impl World {
         self.players.iter().min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(p, _)| p.clone())
     }
 
-    /// What scripts did to players, kept for their windows.
+    /// What scripts did to players, kept for their windows. What one is told, those near them hear
+    /// (R6).
     fn tell(&mut self, effects: Vec<Applied>, whom: &dyn Fn(u32) -> Option<String>) {
         for a in effects {
             if (a.impulse != [0.0; 3] || a.said.is_some())
                 && let Some(player) = whom(a.owner)
             {
+                if let (Some(said), Some(at)) = (&a.said, self.players.get(&player).map(|b| b.feet)) {
+                    let near = self.players.iter().filter(|(p, b)| **p != player && (0..3).map(|k| (b.feet[k] - at[k]).powi(2)).sum::<f64>() <= EARSHOT * EARSHOT);
+                    let heard = near.map(|(p, _)| Told { player: p.clone(), owner: a.owner, impulse: [0.0; 3], said: Some(said.clone()) });
+                    self.changes.told.extend(heard);
+                }
                 self.changes.told.push(Told { player, owner: a.owner, impulse: a.impulse, said: a.said });
             }
         }

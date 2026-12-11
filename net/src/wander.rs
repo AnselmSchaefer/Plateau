@@ -3,15 +3,22 @@
 //! machines as there are.
 
 use plateau_engine::body::{Body, Intent};
+use plateau_engine::compose::euler_quat;
 use plateau_engine::edit::{Edit, Shape};
 use plateau_engine::live::{Action, Gaze, SculptTarget, TICK_HZ};
 use plateau_engine::physics::Tool;
 use plateau_engine::{Inputs, Material};
 
 use crate::client::Online;
+use crate::shows::{Doing as Shown, Showing};
 
 /// The most things of its own one leaves standing: past it, it takes one back for each it sets down.
 const MOST_STANDING: usize = 12;
+
+/// How long it shows what it is about to do before it does it, in seconds.
+const SHOWS_FOR: f32 = 0.8;
+/// How long it carries something about.
+const CARRIES_FOR: f32 = 3.0;
 
 /// What one is up to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +35,8 @@ pub struct Wanderer {
     /// Seconds until it does something, and until it says where it is.
     next: f32,
     word: f32,
+    /// What it is about to do, and in how many seconds.
+    about_to: Option<(Action, f32)>,
     /// Whether it changes the world at all, or only walks.
     builds: bool,
     /// How much it has done.
@@ -37,7 +46,7 @@ pub struct Wanderer {
 
 impl Wanderer {
     pub fn new(seed: u64, builds: bool) -> Wanderer {
-        Wanderer { dice: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, doing: Doing::Walks, turn: 0.0, next: 2.0, word: 0.0, builds, done: 0, refused: 0 }
+        Wanderer { dice: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1, doing: Doing::Walks, turn: 0.0, next: 2.0, word: 0.0, about_to: None, builds, done: 0, refused: 0 }
     }
 
     fn roll(&mut self, n: u64) -> u64 {
@@ -92,15 +101,36 @@ impl Wanderer {
                 }
             }
         }
-        if self.builds && self.next <= 0.0 && self.doing == Doing::Walks {
-            self.next = self.between(0.8, 3.0);
-            if let Some(action) = self.something(online, body) {
-                match online.act(body, action) {
-                    Some(o) if o.is_done() => self.done += 1,
-                    Some(_) => self.refused += 1,
-                    None => {}
-                }
+        if let Some((mut action, left)) = self.about_to.take() {
+            if let Action::Drop { pos, rot } = &mut action {
+                // It walks on with it.
+                (*pos, *rot) = (before(body), euler_quat(body.yaw, 0.0, 0.0));
             }
+            if left > dt {
+                online.show(&Showing { tool: Tool::All, doing: shown(&action) });
+                self.about_to = Some((action, left - dt));
+            } else {
+                online.show(&Showing::default());
+                self.does(online, body, action);
+            }
+        } else if self.builds && self.next <= 0.0 && self.doing == Doing::Walks {
+            self.next = self.between(0.8, 2.4);
+            match self.something(online, body) {
+                Some(action) if shown(&action) != Shown::Nothing => {
+                    let left = if matches!(action, Action::Drop { .. }) { CARRIES_FOR } else { SHOWS_FOR };
+                    self.about_to = Some((action, left));
+                }
+                Some(action) => self.does(online, body, action),
+                None => {}
+            }
+        }
+    }
+
+    fn does(&mut self, online: &mut Online, body: &mut Body, action: Action) {
+        match online.act(body, action) {
+            Some(o) if o.is_done() => self.done += 1,
+            Some(_) => self.refused += 1,
+            None => {}
         }
     }
 
@@ -109,7 +139,10 @@ impl Wanderer {
         let me = online.replica.me().to_string();
         let world = &online.replica.world;
         let [fx, fz] = body.forward();
-        let before = [body.feet[0] as f32 + 2.5 * fx, body.feet[1] as f32, body.feet[2] as f32 + 2.5 * fz];
+        let before = before(body);
+        if world.held_by(&me).is_some() {
+            return Some(Action::Drop { pos: before, rot: euler_quat(body.yaw, 0.0, 0.0) });
+        }
         let mine: Vec<u32> = world.placed.iter().map(|p| p.id).filter(|id| world.owner_of(*id) == Some(&me)).collect();
         if mine.len() > MOST_STANDING {
             return Some(Action::Remove { id: mine[self.roll(mine.len() as u64) as usize] });
@@ -122,7 +155,7 @@ impl Wanderer {
             }
             return Some(Action::Sit { id, seat });
         }
-        match self.roll(8) {
+        match self.roll(10) {
             0..4 => {
                 let placed: Vec<&String> = online.placed.iter().filter(|m| !m.contains("characters")).collect();
                 let module = placed.get(self.roll(placed.len() as u64) as usize)?.to_string();
@@ -134,7 +167,24 @@ impl Wanderer {
                 Some(Action::Sculpt { edit, hit: before, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } })
             }
             6 => Some(Action::Undo),
+            7 | 8 => Some(Action::Grab { id: *mine.last()? }),
             _ => Some(Action::Press { gaze: Gaze { look: [fx, 0.0, fz], aim: before, hit: (*mine.first()?, 1), using: false } }),
         }
+    }
+}
+
+/// Where it sets things down: a step or two before it.
+fn before(body: &Body) -> [f32; 3] {
+    let [fx, fz] = body.forward();
+    [body.feet[0] as f32 + 2.5 * fx, body.feet[1] as f32, body.feet[2] as f32 + 2.5 * fz]
+}
+
+/// What the others are shown of `action` before it is done.
+fn shown(action: &Action) -> Shown {
+    match action {
+        Action::Sculpt { edit, .. } => Shown::Sculpts { shape: edit.shape, at: edit.center, material: edit.material },
+        Action::Place { module, pos, yaw, scale, .. } => Shown::Places { module: module.clone(), pos: *pos, rot: euler_quat(*yaw, 0.0, 0.0), scale: *scale },
+        Action::Drop { pos, rot } => Shown::Carries { pos: *pos, rot: *rot },
+        _ => Shown::Nothing,
     }
 }
