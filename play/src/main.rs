@@ -2041,9 +2041,9 @@ fn draw(
         if let Ok(mut cascades) = sun_q.single_mut() {
             *cascades = if is_tiny {
                 // At tiny scale (100 renderer units = 1 m), keep Cascade 0 crisp at 8 cm while
-                // extending Cascade 3 to 3600 units (36 m) so distant walls, copings, and trees
+                // extending Cascade 3 to 3200 units (32 m, `chunks::casts_shadow`) so distant walls and trees
                 // cast continuous real directional shadows across the entire garden.
-                CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 8.0, maximum_distance: 3600.0, ..default() }.build()
+                CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 8.0, maximum_distance: 3200.0, ..default() }.build()
             } else {
                 CascadeShadowConfigBuilder { num_cascades: 4, minimum_distance: 0.05, first_cascade_far_bound: 6.0, maximum_distance: 240.0, ..default() }.build()
             };

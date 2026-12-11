@@ -111,14 +111,14 @@ impl Invalidation {
         Invalidation::Some { edits: Vec::new(), bounds: vec![(tf, bounds)], water: None }
     }
 
-    /// Whether the chunk `key` is made stale.
-    pub fn affects(&self, key: chunk::Key) -> bool {
+    /// Whether the chunk `key` is made stale, as the viewer whose finest level is `viewer` sees it.
+    pub fn affects(&self, key: chunk::Key, viewer: i32) -> bool {
         match self {
             Invalidation::All => true,
             Invalidation::Some { edits, bounds, water } => {
-                edits.iter().any(|e| e.affects_chunk(key))
-                    || bounds.iter().any(|&(tf, b)| tf.affects_chunk(b, key))
-                    || water.is_some_and(|(lo, hi)| bounds_affect_chunk(lo, hi, key))
+                edits.iter().any(|e| e.affects_chunk(key, viewer))
+                    || bounds.iter().any(|&(tf, b)| tf.affects_chunk(b, key, viewer))
+                    || water.is_some_and(|(lo, hi)| bounds_affect_chunk(lo, hi, key, viewer))
             }
         }
     }

@@ -267,10 +267,11 @@ impl Edit {
         ([lo[0] - b, lo[1] - b, lo[2] - b], [hi[0] + b, hi[1] + b, hi[2] + b])
     }
 
-    /// Whether this edit can affect the surface, collar, or ambient-occlusion shading of `key`.
-    pub fn affects_chunk(&self, key: chunk::Key) -> bool {
+    /// Whether this edit can affect the surface, collar, or ambient-occlusion shading of `key`, as
+    /// the viewer whose finest level is `viewer` sees it.
+    pub fn affects_chunk(&self, key: chunk::Key, viewer: i32) -> bool {
         let (elo, ehi) = self.influence_bounds();
-        crate::math::bounds_affect_chunk(elo, ehi, key)
+        crate::math::bounds_affect_chunk(elo, ehi, key, viewer)
     }
 
     /// Exact Euclidean signed distance from `p` to this edit's shape.
@@ -987,9 +988,9 @@ impl EditLog {
         }
     }
 
-    /// Whether any edit in this log can affect chunk `key`.
-    pub fn affects_chunk(&self, key: chunk::Key) -> bool {
-        self.edits.iter().any(|e| e.affects_chunk(key))
+    /// Whether any edit in this log can affect chunk `key`, as `viewer` sees it (`Edit::affects_chunk`).
+    pub fn affects_chunk(&self, key: chunk::Key, viewer: i32) -> bool {
+        self.edits.iter().any(|e| e.affects_chunk(key, viewer))
     }
 
     /// Applies all edits in chronological order to `(points, out)` (`apply_batch_range`).

@@ -9,12 +9,12 @@
 //!   would see solid all about the eye, so those levels are asked for a smaller one (`Key::asked`,
 //!   `rings::open`).
 //! - **No seams within a level.** Each chunk asks one cell beyond its own on every side, makes the
-//!   vertices of the cells along its edges as its neighbours make them, and makes the quads only of
-//!   the grid edges it owns (those whose first corner is its own): neighbours meet exactly.
+//!   vertices of the cells along its edges as its neighbours make them, and cuts the quads that
+//!   cross its faces off at them (`clip_to_box`), as its neighbours do: they meet exactly.
 //! - **Seams between levels hidden by skirts and a recessed collar**: every edge the mesh ends at
-//!   is hung with a strip two voxels deep into the solid (closing step seams), and a 1-cell border
-//!   collar extends past every face recessed slightly into the solid (invisible behind same-level
-//!   neighbours, while sealing holes where a rough surface grazes a level boundary plane).
+//!   is hung with a strip two voxels deep into the solid (closing step seams), and where the
+//!   surface is rough or grazes a face, a 1-cell border collar extends past it, recessed slightly
+//!   into the solid (invisible behind same-level neighbours, while sealing holes between levels).
 //! - **Only near the surface.** A distance says nothing is nearer than it (it is never too long),
 //!   so a block of corners whose middle is further from any surface than its corners are from the
 //!   middle is all inside or all outside, and is not asked: first the chunk, then its eighths, down
@@ -37,6 +37,11 @@ const NET: usize = CELLS + 2;
 /// How deep into the solid the 1-cell overlap collar sits, in voxels: deep enough never to fight
 /// a same-level neighbour's surface, shallow enough not to poke through thin walls.
 const COLLAR_RECESS: f32 = 0.35;
+/// A surface grazes a face of the chunk's box if its normal is within this (cos) of the face's.
+const GRAZING: f32 = 0.5;
+/// And is rough there if a quad's corners' normals turn from one another by more than this (cos;
+/// about 18°).
+const ROUGH_TURN: f32 = 0.95;
 /// The smallest block of corners the coarse pass proves empty or full before asking every corner.
 const SMALLEST_BLOCK: usize = 4;
 /// Points asked down each end of a skirt for where the solid beneath it is deepest (`skirt`).
@@ -292,8 +297,8 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     let (asked, to_surface) = surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
     samples += asked;
     if making.shading {
-        let reach = (SHADE_REACH * level_size(making.shade.unwrap_or(key.asked))).most(SHADE_VOXELS * voxel as f32);
-        samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach)?;
+        let (reach, weight) = shade_reach(key, making.shade.unwrap_or(key.asked));
+        samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach, weight)?;
     }
     drop(shading);
     // Clip owned triangles cleanly to the chunk's exact world box `[0, side]^3` using f64 world
@@ -453,7 +458,17 @@ fn net(distance: &[f32], material: &[Material], voxel: f32, with_collar: bool) -
                     // Counter-clockwise seen from outside.
                     let verts = if here { quad } else { [quad[0], quad[3], quad[2], quad[1]] };
                     let in_box = (1..=CELLS).contains(&i[axis]);
-                    let in_collar = with_collar && (!in_box || i[u] == 1 || i[u] == CELLS + 1 || i[v] == 1 || i[v] == CELLS + 1);
+                    // The collar closes what a surface grazing a face of the box, or rough where it
+                    // crosses one, leaves open between levels. A flat quad that crosses a face
+                    // squarely meets every level's there, and its skirt closes the rest: collars of
+                    // those were drawn hidden, up to a fourteenth of all the triangles.
+                    let on_face = |a: usize| i[a] == 1 || i[a] == CELLS + 1;
+                    let in_collar = with_collar && (!in_box || on_face(u) || on_face(v)) && {
+                        let n = verts.map(|q| mesh.normals[q as usize]);
+                        let turns = n.iter().any(|m| (0..3).map(|a| m[a] * n[0][a]).sum::<f32>() < ROUGH_TURN);
+                        let grazes = |a: usize| on_face(a) && n.iter().any(|m| m[a].abs() > GRAZING);
+                        turns || !in_box || grazes(u) || grazes(v)
+                    };
                     if in_box || in_collar {
                         quads.push(Quad { verts, edge: (axis as u8, i[0] as u8, i[1] as u8, i[2] as u8), in_box, in_collar });
                     }
@@ -1178,29 +1193,51 @@ fn clip_to_box(mesh: &mut Mesh, world_pos: &mut Vec<[f64; 3]>, collar: &mut [u32
         (2, hi[2], -1.0),
     ];
 
+    // A flat quad (its two triangles one after the other, `[a, b, c, a, c, d]`) is cut whole: cut
+    // each triangle by itself, its diagonal left a point of its own on the face, and twice the
+    // edges there, each with its skirt. Both chunks that share it find it as flat.
+    let flat = |p: [[f64; 3]; 4]| -> bool {
+        let turned = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| -> Option<[f64; 3]> {
+            let (u, w) = ([0, 1, 2].map(|i| b[i] - a[i]), [0, 1, 2].map(|i| c[i] - a[i]));
+            let x = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            let len = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+            (len > min_area2.sqrt()).then(|| x.map(|c| c / len))
+        };
+        let [a, b, c, d] = p;
+        // By either diagonal the same way: flat, and no corner turned in.
+        let n = [turned(a, b, c), turned(a, c, d), turned(b, c, d), turned(d, a, b)];
+        n[0].is_some_and(|n0| n.iter().all(|m| m.is_some_and(|m| n0[0] * m[0] + n0[1] * m[1] + n0[2] * m[2] >= FLAT as f64)))
+    };
+
     let orig_indices = std::mem::take(&mut mesh.indices);
-    for tri in orig_indices.as_chunks::<3>().0 {
-        let v0 = get_v(mesh, world_pos, tri[0]);
-        let v1 = get_v(mesh, world_pos, tri[1]);
-        let v2 = get_v(mesh, world_pos, tri[2]);
+    let tris = orig_indices.as_chunks::<3>().0;
+    let mut next = 0;
+    while next < tris.len() {
+        let tri = tris[next];
+        next += 1;
+        poly_a.clear();
+        poly_a.extend(tri.map(|v| get_v(mesh, world_pos, v)));
         // Fast accept: completely inside [origin, hi]^3.
-        let inside_all = [v0, v1, v2].iter().all(|v| (0..3).all(|a| v.wpos[a] >= origin[a] && v.wpos[a] <= hi[a]));
-        if inside_all {
-            clipped.extend_from_slice(tri);
+        let inside = |v: &Vert| (0..3).all(|a| v.wpos[a] >= origin[a] && v.wpos[a] <= hi[a]);
+        if let Some(&[a, c, d]) = tris.get(next)
+            && a == tri[0]
+            && c == tri[2]
+        {
+            let last = get_v(mesh, world_pos, d);
+            if !(poly_a.iter().all(inside) && inside(&last)) && flat([poly_a[0].wpos, poly_a[1].wpos, poly_a[2].wpos, last.wpos]) {
+                poly_a.push(last);
+                next += 1;
+            }
+        }
+        if poly_a.len() == 3 && poly_a.iter().all(inside) {
+            clipped.extend_from_slice(&tri);
             continue;
         }
         // Fast reject: completely strictly outside one plane.
-        let outside_any = planes.iter().any(|&(axis, plane, sign)| {
-            [v0, v1, v2].iter().all(|v| (v.wpos[axis] - plane) * sign < 0.0)
-        });
+        let outside_any = planes.iter().any(|&(axis, plane, sign)| poly_a.iter().all(|v| (v.wpos[axis] - plane) * sign < 0.0));
         if outside_any {
             continue;
         }
-
-        poly_a.clear();
-        poly_a.push(v0);
-        poly_a.push(v1);
-        poly_a.push(v2);
 
         for &(axis, plane, sign) in &planes {
             if poly_a.is_empty() {
@@ -1562,6 +1599,26 @@ const SHADE_VOXELS: f32 = 1.0;
 /// How much of the sky a surface `reach` away takes at most.
 const SHADE_WEIGHT: f32 = 0.65;
 
+/// How far out the chunk `key` is asked for its shading, seen by the viewer whose finest level is
+/// `viewer`, and how much of the sky what is found there takes at most. A chunk too coarse to ask
+/// as near as the viewer's own reach asks a voxel out and darkens by so much less: what the finer
+/// levels darken in a band as wide as the viewer's reach, spread over a voxel. Asked a voxel out
+/// and darkened in full, an area's distance being 5 cm short there (`SHADE_VOXELS`) took a quarter
+/// of the tiny's sky at voxels of 12 cm and none beside them: a dark band down the wall.
+pub(crate) fn shade_reach(key: Key, viewer: i32) -> (f32, f32) {
+    let own = SHADE_REACH * level_size(viewer);
+    let reach = own.most(SHADE_VOXELS * key.voxel() as f32);
+    (reach, SHADE_WEIGHT * own / reach)
+}
+
+/// How far beyond its own box what is in the world can change how the chunk `key` is drawn, for the
+/// viewer whose finest level is `viewer`: its shading asks `shade_reach` out from a surface up to a
+/// cell beyond the box, and sees what is as far again from there; its corners, skirts and collar
+/// ask two voxels out, and see the surface of the cells they are in.
+pub(crate) fn drawn_within(key: Key, viewer: i32) -> f64 {
+    4.0 * key.voxel() + 2.0 * shade_reach(key, viewer).0 as f64
+}
+
 /// Darkens each vertex as nearby surfaces close it in: the area asked `reach` out along the normal
 /// from the surface under the vertex (`to_surface`), and any surface nearer than the vertex's own
 /// would be there takes away some of the sky. Hollows and the feet of walls are darker (spike:
@@ -1573,7 +1630,8 @@ const SHADE_WEIGHT: f32 = 0.65;
 /// band that came and went (the garden wall's coping: 0.6 on voxels of 6 cm, 1.0 on 25 cm; played
 /// by hand, 2026-11-29). The fine contact shading is the renderer's (screen-space ambient
 /// occlusion), the same at every level.
-fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f32], origin: [f64; 3], size: f32, reach: f32) -> Result<usize> {
+#[allow(clippy::too_many_arguments)]
+fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f32], origin: [f64; 3], size: f32, reach: f32, weight: f32) -> Result<usize> {
     let mut out = Vec::new();
     let points: Vec<[f32; 3]> = mesh
         .positions
@@ -1583,38 +1641,9 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f
         .map(|((p, n), t)| [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32 + n[a] * (reach - t)))
         .collect();
     sample(area, &points, size, &mut out)?;
-    let mut asked = points.len();
-    let mut d1: Vec<f32> = out.iter().map(|a| a.drawn()).collect();
-    // Lazily verify vertices where `d(reach) < alone` by probing at `2 * reach`: on a flat open
-    // surface with a conservative bounding-shell drop (e.g. `if coarse > 0.1 { coarse - 0.05 }`),
-    // `d(2*reach) - d(reach) == reach` (no nearby occluder), whereas in a real hollow, cave, or
-    // wall foot another surface caps `d(2*reach)` so `d(2*reach) - d(reach) <= d(reach)`.
-    let mut check_idx: Vec<usize> = Vec::new();
-    let mut check_pts: Vec<[f32; 3]> = Vec::new();
-    for (i, ((&d, &slope), &m)) in d1.iter().zip(slopes).zip(&mesh.materials).enumerate() {
-        if !m.is_solid() {
-            continue;
-        }
+    for ((open, a), slope) in mesh.open.iter_mut().zip(&out).zip(slopes) {
         let alone = reach * slope.clamp(0.3, 1.0);
-        if d < alone {
-            let p = mesh.positions[i];
-            let n = mesh.normals[i];
-            let t = to_surface[i];
-            check_idx.push(i);
-            check_pts.push([0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32 + n[a] * (2.0 * reach - t)));
-        }
-    }
-    if !check_pts.is_empty() {
-        sample(area, &check_pts, size, &mut out)?;
-        asked += check_pts.len();
-        for (&i, a) in check_idx.iter().zip(&out) {
-            let d2 = a.drawn();
-            d1[i] = d1[i].most(d2 - d1[i]);
-        }
-    }
-    for ((open, &d), slope) in mesh.open.iter_mut().zip(&d1).zip(slopes) {
-        let alone = reach * slope.clamp(0.3, 1.0);
-        *open -= SHADE_WEIGHT * (alone - d).most(0.0) / alone;
+        *open -= weight * (alone - a.drawn()).most(0.0) / alone;
     }
     // Water is open to the sky, flat and glossy: what is near it (a bank, a lily pad, or where an
     // area's distance only bounds where pads could be) does not darken it. Shaded, the finer chunks
@@ -1623,9 +1652,8 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f
     for (open, m) in mesh.open.iter_mut().zip(&mesh.materials) {
         *open = if !m.is_solid() { 1.0 } else { open.clamp(0.15, 1.0) };
     }
-    Ok(asked)
+    Ok(points.len())
 }
-
 
 /// Hangs a strip `depth` deep from every edge the mesh ends at, into the solid, facing away from
 /// the mesh: where a finer chunk meets a coarser one, the coarser one's skirt closes the gap. Each

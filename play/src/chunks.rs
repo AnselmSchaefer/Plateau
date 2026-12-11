@@ -229,18 +229,19 @@ impl Chunks {
     /// overwrite or leave permanent holes).
     pub fn set_composed(&mut self, composed: Arc<ComposedLog>, inv: &Invalidation) {
         let rev = composed.revision();
+        let shade = self.shade;
         self.composed_rev = rev;
         let in_flight: Vec<Key> = {
             let mut jobs = self.queue.jobs.lock().unwrap();
             jobs.composed = drawn(&composed);
             jobs.making
                 .iter()
-                .filter(|&(&k, &r)| r < rev && inv.affects(k))
+                .filter(|&(&k, &r)| r < rev && inv.affects(k, shade))
                 .map(|(&k, _)| k)
                 .collect()
         };
         for (&key, known) in &self.known {
-            if known.revision() < rev && inv.affects(key) {
+            if known.revision() < rev && inv.affects(key, shade) {
                 self.stale.insert(key, rev);
             }
         }
@@ -248,7 +249,7 @@ impl Chunks {
             self.stale.insert(key, rev);
         }
         self.pending_stale.retain(|&key, done| {
-            if done.revision < rev && inv.affects(key) {
+            if done.revision < rev && inv.affects(key, shade) {
                 self.stale.insert(key, rev);
                 false
             } else {
@@ -301,7 +302,7 @@ impl Chunks {
             .collect();
 
         // Check whether the lagged ring blocks would change before allocating `wanted`.
-        let middles_before = self.rings.middles().clone();
+        let blocks_before = self.rings.blocks().clone();
         let look_dot = look[0] * self.last_look[0] + look[1] * self.last_look[1] + look[2] * self.last_look[2];
         let need_reprioritize = (self.counts.waiting > 0 || self.counts.ahead > 0) && look_dot < 0.96;
         let maybe_rings_changed = self.choose_dirty
@@ -339,8 +340,8 @@ impl Chunks {
             };
             let mut wanted = self.rings.wanted_open(eye, size, open);
             order(&mut wanted, eye);
-            let middles_changed = *self.rings.middles() != middles_before || shade != self.last_finest || open != self.last_open || self.choose_dirty;
-            if middles_changed {
+            let blocks_changed = *self.rings.blocks() != blocks_before || shade != self.last_finest || open != self.last_open || self.choose_dirty;
+            if blocks_changed {
                 self.wanted = wanted.iter().copied().collect();
                 wanted_changed = true;
             }
@@ -844,10 +845,9 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
 
 /// Whether a chunk of `level` can lie within the sun's shadow maps, for a viewer whose finest level
 /// is `shade`; those that cannot are left out of them, which saves hundreds of thousands of vertices
-/// a frame. The block of the level within it may lag the viewer (`rings::LAG`), so a level begins as
-/// near as 1.7 sides of the level within: level 2 at 109 m and level 3 at 218 m, where a person's
-/// shadows (to 240 m, `draw`) have all but faded out; and for the tiny, whose shadows end at 6 m,
-/// level `shade + 8` at 3.4 m and `shade + 9` at 6.8 m.
+/// a frame. A level begins one of its own chunks from the viewer at the nearest
+/// (`rings::Rings::wanted_open`): level 3 at 256 m, beyond a person's shadows (to 240 m, `draw`),
+/// and for the tiny, whose shadows reach 32 m, level `shade + 11` just there.
 fn casts_shadow(level: i32, shade: i32) -> bool {
     level < (shade + 11).min(rings::COARSEST)
 }

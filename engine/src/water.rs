@@ -743,9 +743,10 @@ impl Region for ReplayView<'_> {
     }
 }
 
-/// Checks whether a world AABB `(lo, hi)` can affect chunk `key` (including border collar & AO).
-pub fn bounds_affect_chunk(lo: [f32; 3], hi: [f32; 3], key: chunk::Key) -> bool {
-    crate::math::bounds_affect_chunk(lo, hi, key)
+/// Checks whether a world AABB `(lo, hi)` can affect chunk `key` (including border collar & AO), as
+/// the viewer whose finest level is `viewer` sees it.
+pub fn bounds_affect_chunk(lo: [f32; 3], hi: [f32; 3], key: chunk::Key, viewer: i32) -> bool {
+    crate::math::bounds_affect_chunk(lo, hi, key, viewer)
 }
 
 use crate::math::{aabb_to_aabb_distance, max_f32, min_f32, point_to_aabb_distance};
