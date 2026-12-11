@@ -101,14 +101,17 @@ fn pattern(m: u32, uv: vec2<f32>, period: f32, detail_w: f32) -> f32 {
             }
             return 1.0 + 0.04 * coarse;
         }
-        // Grass: blades, drawn out across the face.
+        // Grass: natural multi-scale meadow tufts and crossed blade grain (zero directional stripes).
         case 1u: {
-            let broad = noise2(uv * 3.0, vec2<f32>(period * 3.0));
+            let broad = noise2(uv * 2.0, vec2<f32>(period * 2.0));
+            let tufts = noise2(uv * 7.0, vec2<f32>(period * 7.0));
+            var v = 1.0 + 0.045 * broad + 0.04 * tufts;
             if detail_w > 0.01 {
-                let blades = noise2(vec2<f32>(uv.x * 26.0, uv.y * 5.0), vec2<f32>(period * 26.0, period * 5.0));
-                return 1.0 + 0.08 * detail_w * blades + 0.04 * broad;
+                let b1 = noise2(vec2<f32>(uv.x * 22.0, uv.y * 14.0), vec2<f32>(period * 22.0, period * 14.0));
+                let b2 = noise2(vec2<f32>(uv.x * 14.0, uv.y * 22.0), vec2<f32>(period * 14.0, period * 22.0));
+                v += 0.065 * detail_w * (0.5 * (b1 + b2));
             }
-            return 1.0 + 0.04 * broad;
+            return v;
         }
         // Sand: a fine grain.
         case 2u: {

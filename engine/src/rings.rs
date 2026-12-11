@@ -176,6 +176,39 @@ impl Rings {
         &self.middles
     }
 
+    /// Cheap check whether `wanted_open(eye, size, _)` would shift any level's block.
+    pub fn would_change(&self, eye: [f64; 3], size: f32) -> bool {
+        let finest = finest(size);
+        let middle_of_body = [eye[0], eye[1] - MIDDLE * size as f64, eye[2]];
+        let mut inner: Option<[i32; 3]> = None;
+        for level in finest..=COARSEST {
+            let Some(&cur) = self.middles.get(&level) else { return true };
+            let between = 2.0 * 2f64.powi(level) * CELLS as f64;
+            let ideal = [middle_of_body[0] / between - 1.5, middle_of_body[1] / between, middle_of_body[2] / between - 1.5];
+            let next = if let Some(inn) = inner {
+                let x = (inn[0] - 1).div_euclid(2);
+                let z = (inn[2] - 1).div_euclid(2);
+                let y_lo = inn[1].div_euclid(2);
+                let y_hi = (inn[1] + 1).div_euclid(2);
+                let y = if y_lo == y_hi {
+                    y_lo
+                } else if (ideal[1] - cur[1] as f64).abs() > 0.5 + LAG {
+                    (ideal[1].round() as i32).clamp(y_lo, y_hi)
+                } else {
+                    cur[1].clamp(y_lo, y_hi)
+                };
+                [x, y, z]
+            } else {
+                [0, 1, 2].map(|a| if (ideal[a] - cur[a] as f64).abs() > 0.5 + LAG { ideal[a].round() as i32 } else { cur[a] })
+            };
+            if next != cur {
+                return true;
+            }
+            inner = Some(next);
+        }
+        false
+    }
+
     /// Every chunk a viewer with their eye at `eye`, `size` tall, sees, finest first, each level's
     /// block about the middle of their body: only chunks over the world's tiles.
     pub fn wanted(&mut self, eye: [f64; 3], size: f32) -> Vec<Key> {
@@ -184,6 +217,11 @@ impl Rings {
 
     /// The same, every level coarser than `open` asked for its viewer (`open`, `Key::capped`):
     /// each level is 6 chunks wide horizontally (3 parent chunks) and 4 chunks tall vertically.
+    ///
+    /// Nested bottom-up so every horizontal face of a finer block has at least one full chunk of
+    /// the next coarser level around it: adjacent horizontal chunks never jump by more than one
+    /// level (2×). Top-down clamping previously let a finer block sit flush against its parent's
+    /// edge, jumping 4× across a single face (e.g. 6.25 cm directly to 25 cm voxels).
     ///
     /// Where the viewer looks plays no part. The blocks used to be shifted forward along the view,
     /// and turning on the spot moved the lines between levels across what was seen: the garden's
@@ -194,27 +232,42 @@ impl Rings {
         let finest = finest(size);
         let middle_of_body = [eye[0], eye[1] - MIDDLE * size as f64, eye[2]];
         let mut blocks = Vec::with_capacity((COARSEST - finest + 1) as usize);
-        let mut outer: Option<[i32; 3]> = None;
-        for level in (finest..=COARSEST).rev() {
+        let mut inner: Option<[i32; 3]> = None;
+        for level in finest..=COARSEST {
             let between = 2.0 * 2f64.powi(level) * CELLS as f64;
             let ideal = [middle_of_body[0] / between - 1.5, middle_of_body[1] / between, middle_of_body[2] / between - 1.5];
-            let mut at = match self.middles.get(&level) {
-                Some(&m) => [0, 1, 2].map(|a| if (ideal[a] - m[a] as f64).abs() > 0.5 + LAG { ideal[a].round() as i32 } else { m[a] }),
-                None => ideal.map(|c| c.round() as i32),
+            let at = if let Some(inn) = inner {
+                // Inner covers [inn[a], inn[a]+3) in `level` chunks; outer covers [2*at[a], 2*at[a]+6).
+                // `(inn[a] - 1).div_euclid(2)` is the unique integer leaving at least one full
+                // chunk of `level` margin on both horizontal sides (1 or 2 chunks).
+                let x = (inn[0] - 1).div_euclid(2);
+                let z = (inn[2] - 1).div_euclid(2);
+                // Vertically, inner covers [inn[1]-1, inn[1]+1); outer covers [2*at[1]-2, 2*at[1]+2).
+                let y_lo = inn[1].div_euclid(2);
+                let y_hi = (inn[1] + 1).div_euclid(2);
+                let y = if y_lo == y_hi {
+                    y_lo
+                } else {
+                    match self.middles.get(&level) {
+                        Some(&m) if (ideal[1] - m[1] as f64).abs() <= 0.5 + LAG => m[1].clamp(y_lo, y_hi),
+                        _ => (ideal[1].round() as i32).clamp(y_lo, y_hi),
+                    }
+                };
+                [x, y, z]
+            } else {
+                match self.middles.get(&level) {
+                    Some(&m) => [0, 1, 2].map(|a| if (ideal[a] - m[a] as f64).abs() > 0.5 + LAG { ideal[a].round() as i32 } else { m[a] }),
+                    None => ideal.map(|c| c.round() as i32),
+                }
             };
-            if let Some(o) = outer {
-                at[0] = at[0].clamp(2 * o[0], 2 * o[0] + 3);
-                at[2] = at[2].clamp(2 * o[2], 2 * o[2] + 3);
-                at[1] = at[1].clamp(2 * o[1] - 1, 2 * o[1] + 1);
-            }
             self.middles.insert(level, at);
             blocks.push((level, at));
-            outer = Some(at);
+            inner = Some(at);
         }
         let tiles = &self.tiles;
         let mut keys = Vec::with_capacity(blocks.len() * 126);
         let mut inner: Option<[i32; 3]> = None;
-        for &(level, b) in blocks.iter().rev() {
+        for &(level, b) in &blocks {
             for x in 2 * b[0]..2 * b[0] + 6 {
                 for y in 2 * b[1] - 2..2 * b[1] + 2 {
                     for z in 2 * b[2]..2 * b[2] + 6 {

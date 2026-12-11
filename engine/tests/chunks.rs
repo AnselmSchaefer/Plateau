@@ -55,13 +55,14 @@ fn the_coarse_pass_makes_the_same_surface_asking_far_less() {
 fn open_edges(key: Key, mesh: &Mesh) -> Vec<([i64; 3], [i64; 3])> {
     let o = key.origin();
     let place = |v: u32| -> [i64; 3] { [0, 1, 2].map(|a| ((o[a] + mesh.positions[v as usize][a] as f64) * 1e6).round() as i64) };
-    let mut count: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut count: HashMap<([i64; 3], [i64; 3]), usize> = HashMap::new();
     for t in mesh.indices.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            *count.entry((a.min(b), a.max(b))).or_default() += 1;
+            let (pa, pb) = (place(a), place(b));
+            *count.entry((pa.min(pb), pa.max(pb))).or_default() += 1;
         }
     }
-    let mut edges: Vec<_> = count.into_iter().filter(|(_, n)| *n == 1).map(|((a, b), _)| (place(a).min(place(b)), place(a).max(place(b)))).collect();
+    let mut edges: Vec<_> = count.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
     edges.sort();
     edges
 }
@@ -546,4 +547,182 @@ fn flat_stretches_are_drawn_with_fewer_triangles_and_the_surface_stays() {
     }
     println!("{all} triangles drawn as {fewer}");
     assert!(fewer * 10 <= all * 7, "lawn and wall drawn with {fewer} triangles of {all}");
+}
+
+/// Bottom-up ring nesting guarantees at least one full chunk of each coarser level surrounds every
+/// horizontal side of its finer block, so adjacent horizontal chunks never jump by 4× (e.g. 6.25 cm
+/// directly to 25 cm voxels).
+#[test]
+fn horizontal_rings_never_jump_more_than_one_level() {
+    for (_, size) in SIZES {
+        let mut rings = Rings::default();
+        // Walk across the garden including the south-wall approach where top-down lag used to pin
+        // level -4 flush against level -3's low edge (jumping straight from -4 to -2 at x = 24).
+        let path: [[f64; 3]; 5] = [
+            [36.0, 1.65, 57.5],
+            [33.5, 1.65, 57.5],
+            [31.343, 1.65, 57.552],
+            [56.0, 1.61, 56.0],
+            [24.37, 0.5, 36.82],
+        ];
+        for eye in path {
+            let keys = rings.wanted(eye, size);
+            let holder = |p: [f64; 3]| -> Option<i32> {
+                keys.iter()
+                    .find(|k| (0..3).all(|a| p[a] >= k.origin()[a] && p[a] < k.origin()[a] + k.side()))
+                    .map(|k| k.level)
+            };
+            for k in &keys {
+                let o = k.origin();
+                let s = k.side();
+                let mid_y = o[1] + 0.5 * s;
+                let eps = 1e-4;
+                for probe in [
+                    [o[0] - eps, mid_y, o[2] + 0.5 * s],
+                    [o[0] + s + eps, mid_y, o[2] + 0.5 * s],
+                    [o[0] + 0.5 * s, mid_y, o[2] - eps],
+                    [o[0] + 0.5 * s, mid_y, o[2] + s + eps],
+                ] {
+                    if let Some(adj) = holder(probe) {
+                        assert!(
+                            (adj - k.level).abs() <= 1,
+                            "at {eye:?} (size {size}): {k:?} abuts level {adj} at {probe:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Across levels -4 (6.25 cm) through -1 (50 cm), QEF sharp-feature placement, edge root-finding,
+/// and sub-cell step detection preserve both the garden wall's 12 cm coping overhang and its
+/// dark sun-facing underside normal so the coping shadow never disappears at a LOD boundary.
+#[test]
+fn coarse_wall_preserves_coping_overhang_and_underside_shadow_normal() {
+    let sun = [0.48f32, 0.70, 0.53];
+    let sun_len = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+    let sun = sun.map(|c| c / sun_len);
+    let person = finest(1.7);
+    for level in -4..=-1 {
+        let key = holding([24.0, 2.4, 54.3], level);
+        let making = Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.expect("wall surface");
+        let o = key.origin();
+        let mut max_z = f64::NEG_INFINITY;
+        let mut min_ndotl = f32::INFINITY;
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            let wx = o[0] + p[0] as f64;
+            let wy = o[1] + p[1] as f64;
+            let wz = o[2] + p[2] as f64;
+            if (20.0..28.0).contains(&wx) && (54.2..54.5).contains(&wz) {
+                if (2.35..2.65).contains(&wy) {
+                    max_z = max_z.max(wz);
+                }
+                if (2.15..2.48).contains(&wy) && n[2] >= 0.0 {
+                    let ndotl = n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2];
+                    min_ndotl = min_ndotl.min(ndotl);
+                }
+            }
+        }
+        assert!(max_z >= 54.39, "level {level}: coping overhang collapsed (max_z = {max_z:.4})");
+        assert!(min_ndotl <= 0.05, "level {level}: coping underside shadow normal lost (min_ndotl = {min_ndotl:.3})");
+    }
+}
+
+/// Owned chunk geometry is clipped flush to `[0, side]^3` so adjacent chunks of different LOD
+/// levels meet directly on the shared boundary plane instead of leaving a `0.25 * voxel` recessed
+/// trench or overlapping strip.
+#[test]
+fn clipped_chunk_geometry_stays_within_and_reaches_exact_bounds() {
+    for level in [-4, -3, -2, -1] {
+        let key = holding([24.0, 1.2, 54.3], level);
+        let making = Making { skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.expect("wall surface");
+        let side = key.side() as f32;
+        let eps = 1e-4 * key.voxel() as f32;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for p in &mesh.positions {
+            for a in 0..3 {
+                assert!(p[a] >= -eps && p[a] <= side + eps, "level {level}: vertex {p:?} outside [0, {side}]");
+            }
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+        }
+        assert!(min_x <= eps, "level {level}: wall mesh does not reach low face x=0 (min_x = {min_x})");
+        assert!(max_x >= side - eps, "level {level}: wall mesh does not reach high face x={side} (max_x = {max_x})");
+    }
+}
+
+/// For a tiny viewer too, every level's flat wall face is shaded alike: conservative SDF
+/// bounding shells (`if coarse > 0.1 { coarse - 0.05 }`) must not darken one LOD band (such as
+/// level -3 at `reach = 0.125 m`) relative to its neighbours.
+#[test]
+fn tiny_flat_wall_shaded_alike_across_levels() {
+    let tiny = finest(0.017);
+    let p = [50.0, 1.8, 54.3];
+    let n = [0.0f32, 0.0, 1.0];
+    let mut by_level = Vec::new();
+    for level in -4..=-1 {
+        let key = holding(p, level);
+        let making = Making { shade: Some(tiny), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.unwrap();
+        let o = key.origin();
+        let near = 0.2 + 0.8 * key.voxel();
+        let open: Vec<f32> = (0..mesh.positions.len())
+            .filter(|&i| {
+                let q = mesh.positions[i];
+                let d = (0..3).map(|a| (o[a] + q[a] as f64 - p[a]).powi(2)).sum::<f64>().sqrt();
+                let m = mesh.normals[i];
+                d < near && m[0] * n[0] + m[1] * n[1] + m[2] * n[2] > 0.85
+            })
+            .map(|i| mesh.open[i])
+            .collect();
+        assert!(!open.is_empty(), "level {level} has no wall vertices near {p:?}");
+        let mean = open.iter().sum::<f32>() / open.len() as f32;
+        assert!(mean >= 0.95, "level {level} flat wall falsely darkened to open={mean:.3}");
+        by_level.push(mean);
+    }
+    let (lo, hi) = by_level.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(hi - lo <= 0.05, "tiny flat wall levels disagree: {by_level:?}");
+}
+
+/// Coarse wall chunks (levels -2 and -1) expand the sub-cell coping step into sharp 2-vertex
+/// geometry with vertical wall normals up to `y = 2.38`, crisp `[0, -1, 0]` underside normals, and
+/// zero cross-axis normal leakage even right on clipped chunk boundaries (`z = 24`, `z = 16`).
+#[test]
+fn coarse_coping_step_geometry_has_no_normal_smear_or_boundary_dots() {
+    let tiny = finest(0.017);
+    for (key, z_bound) in [(Key::new(-2, [1, 0, 2]), 24.0), (Key::new(-1, [0, 0, 0]), 16.0)] {
+        let making = Making { shade: Some(tiny), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut played::area("garden", SEED), key, making).unwrap().mesh.unwrap();
+        let o = key.origin();
+        let mut saw_underside = false;
+        let mut saw_vertical_wall_top = false;
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            let wx = o[0] + p[0] as f64;
+            let wy = o[1] + p[1] as f64;
+            let wz = o[2] + p[2] as f64;
+            if !(10.25..10.45).contains(&wx) || !(z_bound - 2.0..=z_bound + 0.01).contains(&wz) {
+                continue;
+            }
+            // Straight N-S west wall must not have spurious Z normal leakage from 90° edges.
+            if (1.5..2.57).contains(&wy) {
+                assert!(n[2].abs() < 0.08, "{key:?} wp=[{wx:.3},{wy:.3},{wz:.3}] has cross-axis normal leakage n={n:?}");
+            }
+            // Wall face below the coping must stay strictly vertical (no 63 cm downward smear).
+            if (1.5..2.35).contains(&wy) && wx < 10.33 {
+                assert!(n[1].abs() < 0.1, "{key:?} wp=[{wx:.3},{wy:.3},{wz:.3}] smeared downward normal n={n:?}");
+            }
+            if (2.36..2.40).contains(&wy) && n[1] < -0.95 {
+                saw_underside = true;
+            }
+            if (2.36..2.40).contains(&wy) && wx < 10.33 && n[0] > 0.95 && n[1].abs() < 0.1 {
+                saw_vertical_wall_top = true;
+            }
+        }
+        assert!(saw_underside, "{key:?}: missing sharp downward underside vertices at y≈2.38");
+        assert!(saw_vertical_wall_top, "{key:?}: missing vertical wall top vertices at y≈2.38");
+    }
 }
