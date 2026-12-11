@@ -79,20 +79,81 @@ impl Pace {
         let jump = was.jump_height().most(as_tall.jump_height());
         let leap = (2.0 * GRAVITY * size.most(was.size) / SIZES[1].1 * jump).sqrt();
         let heights = CLEAR_AT.map(|h| h * size.least(was.size));
-        let (inside, clear) = was.way_clear(area, to, &heights)?;
         let across = ((by[0] * by[0] + by[2] * by[2]).sqrt() as f32) / (SPARE * run + self.pushed);
-        // Lifted out of what was built about them, they are up at once.
-        let up = if inside { 0.0 } else { (by[1] as f32).most(0.0) / (SPARE * run.most(leap) + self.pushed) };
-        let takes = across.most(up);
-        if !inside && !clear {
-            return Ok(Some(was.feet));
-        }
-        if takes <= self.saved {
-            self.saved -= takes;
+        let up_clear = (by[1] as f32).most(0.0) / (SPARE * run.most(leap) + self.pushed);
+        let takes_clear = across.most(up_clear);
+        if takes_clear <= self.saved {
+            let (inside, clear) = was.way_clear(area, to, &heights)?;
+            if !inside && !clear {
+                return Ok(Some(was.feet));
+            }
+            // Lifted out of what was built about them, they are up at once.
+            self.saved -= if inside { across } else { takes_clear };
             return Ok(None);
         }
-        let part = (self.saved / takes) as f64;
+        // Further than their budget reaches: check whether they are inside something already (so
+        // lifting out is free), otherwise cast only as far as their budget lets them go.
+        if was.inside_at(area, &heights)? {
+            if across <= self.saved {
+                self.saved -= across;
+                return Ok(None);
+            }
+            let part = (self.saved / across) as f64;
+            self.saved = 0.0;
+            return Ok(Some([0, 1, 2].map(|a| was.feet[a] + by[a] * part)));
+        }
+        if self.saved <= 0.0 {
+            return Ok(Some(was.feet));
+        }
+        let part = (self.saved / takes_clear) as f64;
+        let clamped = [0, 1, 2].map(|a| was.feet[a] + by[a] * part);
+        let (_, clear) = was.way_clear(area, clamped, &heights)?;
+        if !clear {
+            return Ok(Some(was.feet));
+        }
         self.saved = 0.0;
-        Ok(Some([0, 1, 2].map(|a| was.feet[a] + by[a] * part)))
+        Ok(Some(clamped))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Answer, Description, Material};
+
+    /// Open air everywhere: lets `Pace` be exercised without a full world.
+    struct Air;
+
+    impl Region for Air {
+        fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
+            out.clear();
+            out.resize(points.len(), Answer::new(100.0, Material::Soil));
+            Ok(())
+        }
+
+        fn describe(&mut self) -> Result<Description> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_push_raises_the_speed_cap_until_it_expires() {
+        let mut area = Air;
+        let body = Body::of_size(SIZES[1].1);
+        let far = [0.0, 0.0, 30.0];
+
+        // Without a push, 30 m in one step exceeds `MOST_SAVED * SPARE * run_speed` and is clamped.
+        let mut plain = Pace::default();
+        let clamped = plain.held(&mut area, &body, far, body.size).unwrap().expect("clamped without push");
+        assert!(clamped[2] > 10.0 && clamped[2] < 30.0, "{clamped:?}");
+
+        // With a push of 15 m/s, the same 30 m step is allowed without holding back.
+        let mut pushed = Pace::default();
+        pushed.push(15.0, body.size);
+        assert_eq!(pushed.held(&mut area, &body, far, body.size).unwrap(), None);
+
+        // Once the flight window expires, the push clears and normal clamping resumes.
+        pushed.pass(LONGEST_FLIGHT);
+        assert!(pushed.held(&mut area, &body, far, body.size).unwrap().is_some());
     }
 }

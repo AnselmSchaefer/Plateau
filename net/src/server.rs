@@ -28,11 +28,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use plateau_engine::character::CharacterCatalog;
 use plateau_engine::edit::WorldSave;
 use plateau_engine::live::{ActionLog, MOST_TICKS, TICK_HZ, World};
 use plateau_engine::modules::{ModuleCheck, relative_to_root, sha256_hex};
 use plateau_engine::session::{Session, Submission};
-use plateau_engine::{Limits, Region, SIZES};
+use plateau_engine::{ElementCatalog, Limits, Region, SIZES};
 use tungstenite::Message;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::protocol::Role;
@@ -348,6 +349,19 @@ struct Hall {
     next: usize,
 }
 
+/// Compiles the module at `path` for whoever places it or becomes it: what is wrong with it, if it
+/// cannot be. What the world was opened with is compiled, whatever folder it lies in.
+fn compiled(elements: &mut ElementCatalog, characters: &mut CharacterCatalog, path: &str) -> Result<(), String> {
+    if elements.get(path).is_some() || characters.sha256_of(path).is_some() {
+        return Ok(());
+    }
+    if files::is_character(path) {
+        characters.get_or_load(path).map(|_| ()).map_err(|e| format!("{path}: no one can become it: {e:#}"))
+    } else {
+        elements.get_or_load(path).map(|_| ()).map_err(|e| format!("{path} cannot be placed: {e:#}"))
+    }
+}
+
 impl Hall {
     fn open(options: Options) -> Result<Hall, String> {
         let mut save = options.save.clone();
@@ -368,9 +382,8 @@ impl Hall {
         // Compiled now, not as the first is placed, when all would wait.
         let began = Instant::now();
         for f in files.iter().filter(|f| f.placed) {
-            let element = world.catalog.get_or_load(&f.path).map(|_| ());
-            if let Err(e) = element.or_else(|_| world.char_catalog.get_or_load(&f.path).map(|_| ())) {
-                eprintln!("{} cannot be placed: {e:#}", f.path);
+            if let Err(why) = compiled(&mut world.catalog, &mut world.char_catalog, &f.path) {
+                eprintln!("{why}");
             }
         }
         eprintln!("{} files, compiled in {:.1} s", files.len(), began.elapsed().as_secs_f32());
@@ -421,9 +434,8 @@ impl Hall {
         let (mut last, mut owed) = (Instant::now(), 0.0f32);
         let mut saved = Instant::now();
         let ended = loop {
-            // Until the clock's next, or, if someone's queue waits for its turn, a little.
-            let waits = self.players.values().any(|p| !p.queue.is_empty());
-            let until = if waits { 0.004 } else if self.players.is_empty() { 1.0 } else { (tick - owed).max(0.0) };
+            // Until the clock's next, or sooner when a queued player has budget to go.
+            let until = self.wait_for(tick, owed);
             let mut event = heard.recv_timeout(Duration::from_secs_f32(until));
             let mut stop = false;
             while let Ok(e) = event {
@@ -535,7 +547,8 @@ impl Hall {
         match asked {
             Asked::Give { sha256 } => {
                 let known = self.files.iter().any(|f| f.sha256 == sha256);
-                match self.options.cache.read(&sha256).filter(|_| known && guest.given.insert(sha256)) {
+                let bytes = (known && guest.given.insert(sha256.clone())).then(|| self.options.cache.read(&sha256)).flatten();
+                match bytes {
                     Some(bytes) => {
                         guest.mouth.say(Message::binary(bytes));
                     }
@@ -591,6 +604,21 @@ impl Hall {
             p.conn = Err(Instant::now());
             eprintln!("{} is gone: {why}", guest.name);
         }
+    }
+
+    /// How long to wait for the next event: until the next tick, or sooner when a queued player
+    /// has budget to go.
+    fn wait_for(&self, tick: f32, owed: f32) -> f32 {
+        if self.players.is_empty() {
+            return 1.0;
+        }
+        let mut until = (tick - owed).max(0.0);
+        for p in self.players.values().filter(|p| !p.queue.is_empty()) {
+            let asks = if p.asks >= 1.0 { 0.0 } else { (1.0 - p.asks) / ASKED_A_SECOND + 1e-4 };
+            let time = if p.time > 0.0 { 0.0 } else { (1e-4 - p.time) / SHARE + 1e-4 };
+            until = until.min(asks.max(time));
+        }
+        until
     }
 
     /// Takes what players ask, each in turn, for as long as a sitting.
@@ -656,5 +684,44 @@ impl Hall {
         for guest in self.guests.values().filter(|g| g.joined) {
             guest.mouth.say(said.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is wrong with a module is said of what it was made to be, not of what it is not.
+    #[test]
+    fn a_module_that_cannot_be_used_is_told_why() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dir = std::env::temp_dir().join(format!("plateau-compiled-{}", std::process::id()));
+        // A lantern where a character should be, and a character where an element should be.
+        let swapped = [
+            ("elements/modules/lantern.wasm", "made/characters/odd/character.wasm"),
+            ("characters/modules/strong-person.wasm", "made/elements/odd/element.wasm"),
+        ];
+        for (from, to) in swapped {
+            let (from, to) = (root.join(from), dir.join(to));
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(from, to).unwrap();
+        }
+        let of = |root: &Path| (ElementCatalog::new(root, Limits::default()), CharacterCatalog::new(root.to_path_buf(), Limits::default()));
+
+        let (mut elements, mut characters) = of(root);
+        for (good, _) in swapped {
+            compiled(&mut elements, &mut characters, good).unwrap();
+        }
+        assert!(elements.get(swapped[0].0).is_some() && characters.sha256_of(swapped[1].0).is_some());
+
+        let (mut elements, mut characters) = of(&dir);
+        let [character, element] = swapped.map(|(_, to)| {
+            let why = compiled(&mut elements, &mut characters, to).unwrap_err();
+            let own = if files::is_character(to) { characters.get_or_load(to).err() } else { elements.get_or_load(to).err() };
+            assert!(why.ends_with(&format!("{:#}", own.unwrap())), "{why}");
+            why
+        });
+        assert!(character.contains("no one can become it") && element.contains("cannot be placed"), "{character}\n{element}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

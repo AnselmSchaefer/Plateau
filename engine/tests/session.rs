@@ -1416,3 +1416,105 @@ fn a_lost_connection_goes_on_or_is_gone_for_good() {
     assert!(net.session.submit(late).is_none() && net.session.resume(NAMES[ann], epoch, seq).is_none() && net.session.depart(NAMES[ann]).is_none());
     assert_eq!(modules(&net), [LANTERN, LOG]);
 }
+
+/// Who is built around may lift straight out without being held back; a far-away claim is clamped to
+/// what they can reach before casting, so a wall beyond their budget does not stop them at zero; and
+/// who leaves a moving cart may go farther than they could run, for as long as it may carry them.
+#[test]
+fn who_is_pushed_or_boxed_in_is_not_held_back() {
+    const CART: &str = "elements/modules/cart.wasm";
+    let mut net = Net::new(open(garden()), 29, 3);
+    net.session.watch();
+    let [ann, bea] = [0, 1].map(|i| net.join(NAMES[i], 36.0 + 10.0 * i as f32, 50.0));
+    net.quiet();
+    let stands = |net: &Net, i: usize| net.session.world().body_of(NAMES[i]).unwrap().feet;
+    let same_place = |net: &Net, i: usize| {
+        let (here, there) = (net.clients[i].body.feet, stands(net, i));
+        assert!((0..3).all(|a| (here[a] - there[a]).abs() < 1e-6), "{here:?} in {}'s window, {there:?} in the world", NAMES[i]);
+    };
+
+    // 1. Boxed in: bea builds a solid stone block around ann, who lifts straight up (+20 m, past
+    //    her normal vertical budget) out of it without being held back.
+    let at = stands(&net, ann);
+    let box_edit = Edit::add(Shape::Box { half: [1.5, 1.5, 1.5], round: 0.0 }, [at[0] as f32, at[1] as f32 + 0.9, at[2] as f32], 0.0, plateau_engine::Material::Stone, PERSON);
+    net.act(bea, Action::Sculpt { edit: box_edit, hit: box_edit.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+    net.quiet();
+    net.clients[ann].body.feet[1] = at[1] + 20.0;
+    net.walk(ann, Gaze::default());
+    net.quiet();
+    assert_eq!(net.clients[ann].replica.counts().held, 0, "lifted out of a block is never held back");
+    assert!((stands(&net, ann)[1] - (at[1] + 20.0)).abs() < 1e-3, "ann rose out: {:?} from {at:?}", stands(&net, ann));
+    same_place(&net, ann);
+
+    // 2. Far teleport with a distant wall: ann stands in the open (above the block) with full
+    //    budget, bea builds a wall 32 m ahead, and ann claims +200 m straight through it. Clamping
+    //    to budget first stops ann well before the wall (~15 m) instead of rejecting to 0 m; a
+    //    second immediate claim with zero budget left does not move her at all.
+    net.session.pass(5.0);
+    let from = stands(&net, ann);
+    let wall = Edit::add(Shape::Box { half: [2.0, 4.0, 0.4], round: 0.0 }, [from[0] as f32, from[1] as f32 + 1.0, from[2] as f32 - 32.0], 0.0, plateau_engine::Material::Stone, PERSON);
+    net.act(bea, Action::Sculpt { edit: wall, hit: wall.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+    net.quiet();
+    net.clients[ann].body.feet[2] -= 200.0;
+    net.walk(ann, Gaze::default());
+    net.quiet();
+    let after = stands(&net, ann);
+    let moved = from[2] - after[2];
+    assert!(moved > 5.0 && moved < 30.0, "clamped before the distant wall: moved {moved} m ({from:?} → {after:?})");
+    assert!(net.clients[ann].replica.counts().held > 0);
+    same_place(&net, ann);
+    net.clients[ann].body.feet[2] -= 200.0;
+    net.walk(ann, Gaze::default());
+    net.quiet();
+    assert!((stands(&net, ann)[2] - after[2]).abs() < 1e-6, "no budget left: stayed at {after:?}, got {:?}", stands(&net, ann));
+    same_place(&net, ann);
+
+    // 3. Carried on a moving cart: bea pushes while cal stands in its bed and walks across it.
+    let cal = net.join(NAMES[2], 44.0, 50.0);
+    net.quiet();
+    let bat = stands(&net, bea);
+    net.act(bea, place(CART, [bat[0] as f32, bat[1] as f32, bat[2] as f32 - 3.0], 0.0));
+    net.quiet();
+    let cart = net.session.world().placed.iter().map(|p| p.id).find(|id| net.session.world().owner_of(*id) == Some(NAMES[bea])).expect("the cart");
+    let start = net.session.world().find(cart).unwrap().pos;
+    let handle = net.session.world().control_place(cart, 0).unwrap().at;
+    net.session.pass(5.0);
+    net.clients[cal].body = Body::standing(&mut net.clients[cal].replica.world.combined(), [start[0] as f64 - 0.15, start[1] as f64 + 2.5, start[2] as f64], PERSON).unwrap();
+    net.walk(cal, Gaze::default());
+    net.clients[bea].body = Body::standing(&mut net.clients[bea].replica.world.combined(), [handle[0] as f64, 5.0, handle[2] as f64 + 0.35], PERSON).unwrap();
+    net.walk(bea, Gaze::default());
+    net.quiet();
+    let held_before = net.clients[cal].replica.counts().held;
+    for k in 0..45 {
+        net.act(bea, Action::Work { id: cart, control: 0, inputs: Inputs { control: 0, axes: vec![1.0, 0.0], buttons: 0 }, dt: 1.0 / 60.0 });
+        if k < 25 {
+            net.clients[cal].body.feet[0] += 0.01;
+            net.walk(cal, Gaze::default());
+        }
+        net.session.pass(1.0 / 60.0);
+        net.step(1);
+    }
+    net.quiet();
+    assert!(net.session.world().find(cart).unwrap().pos[2] < start[2] - 0.2, "the cart moved");
+    assert_eq!(net.clients[cal].replica.counts().held, held_before, "riding a moving cart is not held back");
+    same_place(&net, cal);
+
+    // Off it, cal goes a little farther than all the running saved up would take them (three seconds,
+    // a quarter to spare): believed, since `Session::pass` noted how fast the cart went. Once that
+    // has run out, the same again is not.
+    let leap = net.clients[cal].body.run_speed() as f64 * 1.25 * 3.0 * 1.05;
+    net.session.pass(0.5);
+    net.clients[cal].body.feet[0] += leap;
+    net.clients[cal].body.feet[1] += 6.0;
+    net.walk(cal, Gaze::default());
+    net.quiet();
+    assert_eq!(net.clients[cal].replica.counts().held, held_before, "who leaves a moving cart goes on as fast as it went");
+    same_place(&net, cal);
+    net.session.pass(20.0);
+    net.clients[cal].body.feet[0] -= leap;
+    net.walk(cal, Gaze::default());
+    net.quiet();
+    assert!(net.clients[cal].replica.counts().held > held_before, "long after, they go no faster than they run");
+    same_place(&net, cal);
+    net.all_same();
+}
