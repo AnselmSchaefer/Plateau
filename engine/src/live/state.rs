@@ -86,6 +86,8 @@ struct Live {
     /// The tile whose caps each character is held to (a save keeps none).
     character_tiles: BTreeMap<String, [i32; 2]>,
     dynamics: Dynamics,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stakes: BTreeMap<String, super::Stake>,
 }
 
 /// A world for another process to go on from: what `State` holds, with every script's memory,
@@ -213,6 +215,7 @@ impl World {
             moved_bodies: self.moved_bodies.clone(),
             character_tiles: self.characters.iter().filter_map(|(p, c)| Some((p.clone(), c.tile?))).collect(),
             dynamics: self.scene.dynamics(&at_rest),
+            stakes: self.stakes.clone(),
         }
     }
 
@@ -455,6 +458,7 @@ impl World {
         self.players.clone_from(&live.players);
         self.gazes.clone_from(&live.gazes);
         self.carried.clone_from(&live.carried);
+        self.stakes.clone_from(&live.stakes);
         self.moved_bodies.clone_from(&live.moved_bodies);
         self.pending = Pending::default();
         self.journal = Default::default();

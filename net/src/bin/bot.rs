@@ -3,13 +3,15 @@
 //! Raspberry Pi and a PC agree is seen by letting them play together.
 //!
 //! ```text
-//! plateau-bot <server[:port]> --name <name> [--password <word>] [--seconds <n>] [--only-walk] [--seed <n>]
+//! plateau-bot <server[:port]> --name <name> [--password <word>] [--seconds <n>] [--only-walk] [--plot] [--seed <n>]
 //! ```
+//!
+//! `--plot`: it holds a plot about where it comes in, as one who builds does.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use plateau_engine::live::Action;
+use plateau_engine::live::{Action, Outcome, stake_at};
 use plateau_net::client::{Online, Options, Standing, stand};
 use plateau_net::wander::Wanderer;
 
@@ -17,6 +19,8 @@ use plateau_net::wander::Wanderer;
 const FRAME: f32 = 1.0 / 30.0;
 /// Where it walks about, unless it is told: where a window's player starts, a little aside.
 const HOME: [f64; 2] = [36.0, 54.0];
+/// What it answers whoever speaks to it.
+const HELLO: &str = "hello";
 
 fn main() -> ExitCode {
     match run() {
@@ -30,6 +34,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let (mut server, mut name, mut password, mut seconds, mut builds, mut seed) = (None, None, String::new(), None::<f32>, true, 1);
+    let mut plot = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut needs = |what: &str| args.next().ok_or(format!("{arg} takes {what}"));
@@ -39,6 +44,7 @@ fn run() -> Result<(), String> {
             "--seconds" => seconds = Some(needs("a number")?.parse().map_err(|_| "--seconds takes a number")?),
             "--seed" => seed = needs("a number")?.parse().map_err(|_| "--seed takes a number")?,
             "--only-walk" => builds = false,
+            "--plot" => plot = true,
             other if other.starts_with('-') => return Err(format!("there is no option {other}")),
             _ => server = Some(arg),
         }
@@ -51,6 +57,12 @@ fn run() -> Result<(), String> {
     let mut body = stand(&mut online.replica, HOME[0], HOME[1]);
     online.act(&mut body, Action::Join);
     eprintln!("{name} is in {}", online.world);
+    if plot {
+        let stake = stake_at(&body, None);
+        if let Some(Outcome::Denied(why)) = online.act(&mut body, stake) {
+            eprintln!("no plot: {why}");
+        }
+    }
     let mut wanderer = Wanderer::new(seed, builds);
     let began = Instant::now();
     let (mut next, mut told) = (Instant::now(), Instant::now());
@@ -62,6 +74,12 @@ fn run() -> Result<(), String> {
             return Err(why.clone());
         }
         wanderer.step(&mut online, &mut body, HOME, FRAME);
+        for (who, text) in online.take_heard() {
+            eprintln!("{who}: {text}");
+            if !text.starts_with(HELLO) {
+                let _ = online.say(&format!("{HELLO}, {who}"));
+            }
+        }
         let _ = online.replica.take_changes();
         slowest = slowest.max(at.elapsed());
         if told.elapsed() >= Duration::from_secs(10) {

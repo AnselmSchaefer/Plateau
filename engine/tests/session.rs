@@ -523,11 +523,14 @@ fn what_a_refused_guess_took_away_comes_back_as_it_was() {
         net.quiet();
         net.step(2);
         net.quiet();
-        let said: Vec<String> = net.clients.iter_mut().map(|c| c.told.drain(..).map(|t| format!("{}: {}", t.player, t.said.unwrap_or_default())).collect()).collect();
+        let said: Vec<Vec<String>> = net.clients.iter_mut().map(|c| c.told.drain(..).map(|t| format!("{}: {}", t.player, t.said.unwrap_or_default())).collect()).collect();
         assert!(said.iter().all(|s| *s == said[0]), "every copy's script says the same: {said:?}");
         said[0].clone()
     };
-    assert_eq!(press(&mut net, ann), "ann: Lantern extinguished.");
+    // Whoever presses it, the others, standing near, hear it too.
+    let heard = |said: &str| NAMES[..3].iter().map(|n| format!("{n}: {said}")).collect::<std::collections::BTreeSet<_>>();
+    let by = |said: Vec<String>| said.into_iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(by(press(&mut net, ann)), heard("Lantern extinguished."));
     // Cal takes it up; before he hears of it, bea takes it away, and then again what she undid.
     net.act(cal, Action::Grab { id });
     assert!(net.act(bea, Action::Remove { id }).unwrap().is_done());
@@ -543,7 +546,7 @@ fn what_a_refused_guess_took_away_comes_back_as_it_was() {
     net.act(cal, Action::Return);
     net.quiet();
     net.all_same();
-    assert_eq!(press(&mut net, bea), "bea: Lantern lit.");
+    assert_eq!(by(press(&mut net, bea)), heard("Lantern lit."));
     net.all_same();
 }
 
@@ -1108,7 +1111,7 @@ fn whatever(net: &mut Net, i: usize) -> Option<Action> {
     let me = NAMES[i];
     let dice = &mut net.dice;
     let (x, z) = (dice.between(36.0, 48.0), dice.between(43.0, 51.0));
-    let (what, pick, yaw, y, r) = (dice.roll(20), dice.roll(1 << 20) as usize, dice.between(0.0, 6.2), dice.between(-0.3, 0.9), dice.between(0.3, 0.8));
+    let (what, pick, yaw, y, r) = (dice.roll(23), dice.roll(1 << 20) as usize, dice.between(0.0, 6.2), dice.between(-0.3, 0.9), dice.between(0.3, 0.8));
     let world = &mut net.clients[i].replica.world;
     let any = |w: &World| (!w.placed.is_empty()).then(|| w.placed[pick % w.placed.len()].id);
     if world.held_by(me).is_some() && what < 9 {
@@ -1135,6 +1138,9 @@ fn whatever(net: &mut Net, i: usize) -> Option<Action> {
         }
         15..=17 => Action::Undo,
         18 => Action::Redo,
+        19 => Action::Stake { at: [x, 0.0, z], half: 2.0 + r },
+        20 => Action::Unstake { whose: (pick % 3 == 0).then(|| NAMES[pick % 2].to_string()) },
+        21 => Action::Welcome { who: NAMES[pick % 3].into(), may: pick % 2 == 0 },
         _ => {
             let id = any(world)?;
             Action::Press { gaze: Gaze { look: [0.0, 0.0, -1.0], aim: world.find(id)?.pos, hit: (id, 1), using: true } }

@@ -39,6 +39,7 @@ use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::protocol::Role;
 
 use crate::files::{self, Cache, File};
+use crate::shows::{self, SAID_A_SECOND, SAID_AT_ONCE, Showing};
 use crate::talk::{self, Asked, Ear, Mouth, Told, written};
 
 /// Ticks of the world's clock a line: twenty lines a second.
@@ -333,6 +334,16 @@ struct Player {
     /// How many submissions more may be taken now, and for how long, in seconds.
     asks: f32,
     time: f32,
+    /// What they have in hand, and whether the others have been told of it.
+    showing: Showing,
+    shown: bool,
+    /// How much more they may say now.
+    words: f32,
+}
+
+/// What everyone but `name` has in hand, told to them as they come.
+fn shown_to(players: &BTreeMap<String, Player>, name: &str) -> Message {
+    written(&Told::Shown(players.iter().filter(|(n, _)| *n != name).map(|(n, p)| (n.clone(), p.showing.clone())).collect()))
 }
 
 struct Hall {
@@ -451,6 +462,7 @@ impl Hall {
             for p in self.players.values_mut() {
                 p.asks = (p.asks + dt * ASKED_A_SECOND).min(ASKED_AT_ONCE);
                 p.time = (p.time + dt * SHARE).min(MOST_SAVED);
+                p.words = (p.words + dt * SAID_A_SECOND).min(SAID_AT_ONCE);
             }
             self.serve();
             owed = (owed + dt).min(MOST_BEHIND);
@@ -460,6 +472,7 @@ impl Hall {
             }
             self.let_go();
             self.tell();
+            self.show();
             if saved.elapsed() >= self.options.save_every {
                 saved = Instant::now();
                 if let Err(e) = self.save() {
@@ -529,6 +542,7 @@ impl Hall {
         match lines {
             Some(lines) => {
                 mouth.say(written(&Told::Back(lines)));
+                mouth.say(shown_to(&self.players, &name));
                 if let Some(p) = self.players.get_mut(&name) {
                     p.conn = Ok(conn);
                 }
@@ -562,8 +576,9 @@ impl Hall {
                         let Some(guest) = self.guests.get_mut(&conn) else { return };
                         guest.joined = true;
                         guest.mouth.say(written(&Told::Joined(Box::new(joining))));
+                        guest.mouth.say(shown_to(&self.players, &name));
                         eprintln!("{name} has joined");
-                        self.players.insert(name, Player { conn: Ok(conn), queue: VecDeque::new(), asks: ASKED_AT_ONCE, time: MOST_SAVED });
+                        self.players.insert(name, Player { conn: Ok(conn), queue: VecDeque::new(), asks: ASKED_AT_ONCE, time: MOST_SAVED, showing: Showing::default(), shown: true, words: SAID_AT_ONCE });
                     }
                     Err(e) => {
                         eprintln!("{name} could not join: {e:#}");
@@ -578,8 +593,15 @@ impl Hall {
                     self.end(conn, "you ask more than the server can do");
                 }
             }
+            Asked::Show(showing) if guest.joined => {
+                let sound = self.session.world().body_of(&name).is_some_and(|b| showing.is_sound(b.feet));
+                if let Some(p) = self.players.get_mut(&name).filter(|p| sound && p.showing != showing) {
+                    (p.showing, p.shown) = (showing, false);
+                }
+            }
+            Asked::Say(text) if guest.joined => self.say(&name, &text),
             Asked::Here => {}
-            Asked::Hello { .. } | Asked::Ready | Asked::Do(_) => self.end(conn, "that was not to be said now"),
+            Asked::Show(_) | Asked::Say(_) | Asked::Hello { .. } | Asked::Ready | Asked::Do(_) => self.end(conn, "that was not to be said now"),
         }
     }
 
@@ -602,6 +624,7 @@ impl Hall {
             && p.conn == Ok(conn)
         {
             p.conn = Err(Instant::now());
+            (p.showing, p.shown) = (Showing::default(), false);
             eprintln!("{} is gone: {why}", guest.name);
         }
     }
@@ -658,6 +681,39 @@ impl Hall {
             self.players.remove(&name);
             self.session.depart(&name);
             eprintln!("{name} has left the world");
+        }
+    }
+
+    /// What `name` says, to those who hear it.
+    fn say(&mut self, name: &str, text: &str) {
+        let Some(text) = shows::said(text) else { return };
+        let Some(p) = self.players.get_mut(name).filter(|p| p.words >= 1.0) else { return };
+        p.words -= 1.0;
+        let world = self.session.world();
+        let Some(here) = world.body_of(name).map(|b| b.feet) else { return };
+        let said = written(&Told::Said { who: name.into(), text });
+        for guest in self.guests.values().filter(|g| g.joined && g.name != name) {
+            if world.body_of(&guest.name).is_some_and(|b| shows::hears(here, b.feet)) {
+                guest.mouth.say(said.clone());
+            }
+        }
+    }
+
+    /// Everyone is told what the others have in hand, where that has changed.
+    fn show(&mut self) {
+        let mut news: Vec<(String, Showing)> = Vec::new();
+        for (name, p) in self.players.iter_mut().filter(|(_, p)| !p.shown) {
+            p.shown = true;
+            news.push((name.clone(), p.showing.clone()));
+        }
+        if news.is_empty() {
+            return;
+        }
+        for guest in self.guests.values().filter(|g| g.joined) {
+            let others: Vec<_> = news.iter().filter(|(n, _)| *n != guest.name).cloned().collect();
+            if !others.is_empty() {
+                guest.mouth.say(written(&Told::Shown(others)));
+            }
         }
     }
 

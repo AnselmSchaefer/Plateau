@@ -13,8 +13,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::window::PrimaryWindow;
 use plateau_engine::body::Body;
 use plateau_engine::live::{Action, Actor, Gaze, Outcome, Summary, World};
 use plateau_engine::{Inputs, START};
@@ -229,7 +232,9 @@ pub fn leave(mut exits: MessageReader<AppExit>, mut world: NonSendMut<Live>, mut
     }
 }
 
-/// `--connect --tour folder`: a picture every two seconds of what is before the player, eight of them.
+/// `--connect --tour folder`: a picture every two seconds, eight of them, of whoever is nearest. On the
+/// way the player holds a plot, says hello, lets them build in it and lets it go, by the keys anyone
+/// would press.
 #[derive(Resource)]
 pub struct Watch {
     folder: PathBuf,
@@ -243,7 +248,23 @@ impl Watch {
     }
 }
 
-pub fn watch(mut commands: Commands, time: Res<Time>, mut watch: ResMut<Watch>, mut exit: MessageWriter<AppExit>) {
+#[allow(clippy::too_many_arguments)]
+pub fn watch(
+    mut commands: Commands,
+    time: Res<Time>,
+    window: Single<Entity, With<PrimaryWindow>>,
+    world: NonSend<Live>,
+    mut player: ResMut<Player>,
+    mut watch: ResMut<Watch>,
+    mut keys: MessageWriter<KeyboardInput>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let here = player.body.feet;
+    let way = |b: &Body| [b.feet[0] - here[0], b.feet[2] - here[2]];
+    let nearest = world.0.shared().and_then(|s| s.others().map(|(_, b)| way(b)).min_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1]))));
+    if let Some([x, z]) = nearest {
+        player.body.yaw = (-x).atan2(-z) as f32;
+    }
     if time.elapsed_secs() < watch.next {
         return;
     }
@@ -255,6 +276,28 @@ pub fn watch(mut commands: Commands, time: Res<Time>, mut watch: ResMut<Watch>, 
     watch.taken += 1;
     let path = watch.folder.join(format!("{:02}.png", watch.taken));
     commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+    let mut turn = |key_code: KeyCode, logical_key: Key, text: Option<&str>, state: ButtonState| {
+        keys.write(KeyboardInput { key_code, logical_key, state, text: text.map(Into::into), repeat: false, window: *window });
+    };
+    let mut press = |key_code: KeyCode, logical_key: Key, text: Option<&str>| {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            turn(key_code, logical_key.clone(), text, state);
+        }
+    };
+    match watch.taken {
+        1 => press(KeyCode::Digit4, Key::Character("4".into()), Some("4")),
+        3 => {
+            press(KeyCode::Enter, Key::Enter, None);
+            // None of it does what its key does when one is not talking (`4`, `b`, `p`).
+            press(KeyCode::KeyB, Key::Character("b".into()), Some("Grüße! 4bp"));
+        }
+        4 => press(KeyCode::Enter, Key::Enter, None),
+        5 => press(KeyCode::Digit5, Key::Character("5".into()), Some("5")),
+        // Held from one picture to the next, for `Shift+4`.
+        6 => turn(KeyCode::ShiftLeft, Key::Shift, None, ButtonState::Pressed),
+        7 => press(KeyCode::Digit4, Key::Character("$".into()), Some("$")),
+        _ => {}
+    }
 }
 
 /// The window started anew as it was, its place taken by the new one.

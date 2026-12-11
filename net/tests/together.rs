@@ -11,14 +11,16 @@ use std::time::{Duration, Instant};
 
 use plateau_engine::body::Body;
 use plateau_engine::edit::{SavedTile, WorldSave};
-use plateau_engine::live::{Action, Gaze, LoggedPlayer, Outcome};
+use plateau_engine::live::{Action, Gaze, LoggedPlayer, Outcome, stake_at};
 use plateau_engine::modules::sha256_hex;
 use plateau_engine::session::Submission;
 use plateau_engine::Inputs;
-use plateau_engine::physics::WorldMode;
+use plateau_engine::physics::{Tool, WorldMode};
+use plateau_engine::rules::{AreaPolicy, RolePolicy};
 use plateau_net::client::{self, Online, Standing, stand};
 use plateau_net::files::{Cache, File};
 use plateau_net::server::{self, Server};
+use plateau_net::shows::{Doing, Showing};
 use plateau_net::talk::{self, Asked, Ear, Heard, Told, written};
 use plateau_net::wander::Wanderer;
 
@@ -218,6 +220,79 @@ fn two_drive_past_each_other_and_a_third_comes_late() {
     let to = cars.iter().map(|id| at(&cal, *id)[0]).collect::<Vec<_>>();
     eprintln!("the cars went {from:?} → {to:?}; {:?}", [&ann, &bea, &cal].map(|p| p.online.replica.counts()));
     assert!(to[0] > from[0] + 5.0 && to[1] < from[1] - 5.0 && from[0] < from[1] && to[0] > to[1], "past each other: {from:?} → {to:?}");
+    all_same(&server, &mut [&mut ann, &mut bea, &mut cal]);
+    server.stop().unwrap();
+}
+
+/// R6's "done when", over real sockets: two players each build a hut a few metres apart, neither can
+/// spoil the other's without leave, and each sees the other work and hears them; one who comes late
+/// finds the plots as they are.
+#[test]
+fn two_build_huts_side_by_side_and_see_each_other_work() {
+    let dir = scratch("huts");
+    let mut save = garden();
+    // Land where everyone may dig: whose it is does not matter.
+    save.rules.set_area(AreaPolicy { visitor_policy: RolePolicy::full(), border_guard: 0.0, spawn_guard: 0.0, ..AreaPolicy::owned([0, 0], "cal") });
+    let server = Server::start(server::Options { save, ..options(&dir) }).unwrap();
+    let mut ann = Playing::join(who(server.at, &dir, "ann"), [37.0, 48.0], 11, false);
+    let mut bea = Playing::join(who(server.at, &dir, "bea"), [47.0, 48.0], 23, false);
+    for p in [&mut ann, &mut bea] {
+        let stake = stake_at(&p.body, None);
+        let held = p.online.act(&mut p.body, stake);
+        assert!(matches!(&held, Some(Outcome::Done(_))), "{held:?}");
+    }
+    settle(&mut [&mut ann, &mut bea]);
+    let set = |p: &Playing, x: f32, z: f32| {
+        let feet = p.body.feet.map(|c| c as f32);
+        Action::Place { module: LANTERN.into(), pos: [feet[0] + x, feet[1], feet[2] + z], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() }
+    };
+    for x in [-1.5, 0.0, 1.5] {
+        for p in [&mut ann, &mut bea] {
+            let action = set(p, x, -2.0);
+            p.online.act(&mut p.body, action);
+        }
+        settle(&mut [&mut ann, &mut bea]);
+    }
+    assert_eq!(bea.online.replica.world.placed.len(), 6, "each built in their own");
+    // Bea reaches into ann's: refused as she asks, and by the server too.
+    let into = set(&bea, -8.0, 0.0);
+    let spoilt = bea.online.act(&mut bea.body, into);
+    assert!(matches!(&spoilt, Some(Outcome::Denied(why)) if why.contains("ann")), "{spoilt:?}");
+    settle(&mut [&mut ann, &mut bea]);
+    assert_eq!(ann.online.replica.world.placed.len(), 6);
+
+    // Ann aims the next; bea sees what, and where.
+    let at = ann.body.feet.map(|c| c as f32);
+    let aims = Showing { tool: Tool::Saw, doing: Doing::Places { module: LANTERN.into(), pos: at, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0 } };
+    let until = Instant::now() + Duration::from_secs(5);
+    while bea.online.shown("ann") != Some(&aims) {
+        assert!(Instant::now() < until, "bea sees {:?}", bea.online.shown("ann"));
+        ann.online.show(&aims);
+        ann.frame(false);
+        bea.frame(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // What cannot be is shown to no one.
+    ann.online.show(&Showing { tool: Tool::Saw, doing: Doing::Carries { pos: [9e9; 3], rot: [0.0; 4] } });
+
+    let mut cal = Playing::join(who(server.at, &dir, "cal"), [32.0, 59.0], 35, false);
+    play(&mut [&mut ann, &mut bea, &mut cal], 0.3);
+    assert_eq!((cal.online.shown("ann"), bea.online.shown("ann")), (Some(&aims), Some(&aims)), "who comes late sees it too");
+    assert_eq!(cal.online.replica.world.stakes().map(|(p, _)| p.to_string()).collect::<Vec<_>>(), ["ann", "bea"]);
+    assert_eq!(ann.online.say(" good\nwalls "), Ok(vec!["bea".into(), "cal".into()]));
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut heard = Vec::new();
+    while heard.len() < 2 {
+        assert!(Instant::now() < until, "heard {heard:?}");
+        for p in [&mut bea, &mut cal] {
+            p.frame(false);
+            heard.extend(p.online.take_heard());
+        }
+        ann.frame(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(heard.iter().all(|(who, text)| (who.as_str(), text.as_str()) == ("ann", "good walls")), "{heard:?}");
+    assert!((0..20).any(|_| ann.online.say("la").is_err()), "no one talks without end");
     all_same(&server, &mut [&mut ann, &mut bea, &mut cal]);
     server.stop().unwrap();
 }
@@ -454,7 +529,7 @@ fn bad_requests_and_floods_end_the_connection() {
     ear.0.send(written(&Asked::Do(Box::new(fake)))).unwrap();
     loop {
         match ear.word::<Told>().unwrap() {
-            Told::Lines(_) | Told::Here => continue,
+            Told::Lines(_) | Told::Shown(_) | Told::Here => continue,
             Told::Over { why, again } => {
                 assert!(!again && why.contains("not to be said now"), "{why}");
                 break;

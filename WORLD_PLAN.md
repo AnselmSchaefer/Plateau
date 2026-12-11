@@ -2064,7 +2064,7 @@ over a network.
   module fuel a tick, so one player cannot make the world slow for the rest. *Done when* two
   windows on two machines build in one world, drive past each other, and a third joins late and
   sees the same.
-- **R6. Building side by side** (one week): claims while building (a plot held for a while); others'
+- **R6. Building side by side** (one week; done 2026-12-11, below): claims while building (a plot held for a while); others'
   tools, previews and carried things seen; `Say` heard by those near. *Done when* two players
   each building a hut a few metres apart cannot spoil each other's without leave, and see each
   other work.
@@ -2385,6 +2385,32 @@ Left, and where it goes:
   can give them, which is the first and easiest; the checkpoint and the save want a copy of the world
   to be made from. Before worlds grow large or many come and go.
 - **New modules into a running world**: X. **What others aim and hold in hand**: R6.
+
+### R6, done: building side by side (2026-12-11)
+
+- **A plot while one builds** (`live::stakes`): `4` holds the ground about the player, 8.5 m wide for a
+  person (again in it: larger, up to 17 m; a tiny's is a hundredth of that). No one else digs, places,
+  fells, floods or takes away in it, the land's owner neither, though they may end it. `5` lets
+  someone in. It lapses ten minutes after anyone who may last built there, so nothing has to be given
+  back, and is lost when the server stops. It gives its holder no right the land does not. One each,
+  none over another's plot or about another's things.
+- **Seen at work** (`net::shows`, `play::beside`): the brush, what is about to be placed, what is
+  carried and where it would go, each in its player's colour; over their head what they are at. It goes
+  by the server beside the lines, the latest only, and is no part of the world.
+- **Heard**: `Enter` types; it is heard within 30 m, over the head and in the corner. What a script
+  says to one player those within 8 m hear too.
+- **Tried**: the "done when" over real connections (`two_build_huts_side_by_side_and_see_each_other_work`),
+  random plots among the random sessions, and a window beside two bots that hold a plot, build and
+  carry (`plateau-play --connect … --tour <folder>`). **Not yet** by two people at two machines, as R5.
+
+Left, and where it goes:
+
+- **What falls into a plot** because what held it up elsewhere was taken away, or is pushed in by a
+  vehicle, is not kept out (a tree felled towards it is). **A vehicle standing in a plot** may be driven
+  off: locks are V's.
+- **No one is told** they were let into a plot but by the line the window shows as they come near.
+- **Land held for good**, and by more than one: V.
+- The window's font has only plain letters: ä is shown as ae, and other scripts as `?`.
 
 ### Reviewed 2026-12-04: what a world is made of, how it looks, and the two sizes together
 

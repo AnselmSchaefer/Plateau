@@ -1,4 +1,4 @@
-//! Plateau over a network (`WORLD_PLAN.md`, R5). The engine's `session` says what a shared world is:
+//! Plateau over a network (`WORLD_PLAN.md`, R5 and R6). The engine's `session` says what a shared world is:
 //! submissions put in order, lines everyone applies. This crate carries them: a **server** (`server`,
 //! the program `plateau-server`) runs the session, its clock and its save; a **client** (`client`)
 //! joins it, for a window to show or for a player without one (`plateau-bot`).
@@ -13,12 +13,15 @@
 //!   much fuel a tick (in the world itself: `wasm::FUEL_PER_PLAYER_TICK`).
 //! - **A connection lost** is taken up again where it was, if soon enough (`Session::resume`); if not,
 //!   the player leaves the world, what they carried put down.
+//! - **What players show each other** (`shows`): the tool in hand, what they aim, what they say. It is
+//!   no part of the world, and goes beside its lines.
 //!
 //! Nothing here is secret on the way: it is for a home's own network, or within a tunnel.
 
 pub mod client;
 pub mod files;
 pub mod server;
+pub mod shows;
 pub mod talk;
 pub mod wander;
 

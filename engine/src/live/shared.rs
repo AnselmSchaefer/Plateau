@@ -50,7 +50,7 @@ impl World {
     }
 
     /// The box round `pl` where it stands.
-    fn placed_box(&mut self, pl: &PlacedElement) -> Option<Box3> {
+    pub(super) fn placed_box(&mut self, pl: &PlacedElement) -> Option<Box3> {
         let (lo, hi) = self.local_box(pl)?;
         Some(corners_box(pl.transform(), lo, hi))
     }
@@ -123,6 +123,9 @@ impl World {
                 return Some(format!("{who} is in or tied to {}: it cannot be undone now", self.element_name(id)));
             }
         }
+        if let Some(why) = reach.boxes.iter().find_map(|b| self.staked_off(&done.author, b)) {
+            return Some(why);
+        }
         for j in at + 1..self.history.undo.len() {
             if self.history.undo[j].author == done.author {
                 continue;
@@ -172,6 +175,13 @@ impl World {
     /// settled) is not in the world yet: what it came of is asked, once.
     pub(super) fn redo_refused(&mut self, author: &str, size: f32, action: &WorldAction) -> Option<String> {
         use crate::rules::Action as Rule;
+        if !self.stakes.is_empty() && !matches!(action, WorldAction::Many(_) | WorldAction::Fell { .. } | WorldAction::Refit { .. }) {
+            let mut reach = Reach::default();
+            self.reach_into(action, &mut reach);
+            if let Some(why) = reach.boxes.iter().find_map(|b| self.staked_off(author, b)) {
+                return Some(why);
+            }
+        }
         match action {
             WorldAction::SdfEdit { edit, .. } => {
                 let (lo, hi) = edit.influence_bounds();
@@ -457,7 +467,7 @@ impl World {
             let may_drop = self.check_rule(actor.id, &crate::rules::Action::PlaceElement { at: tf.pos, player_size: actor.body.size }).is_ok()
                 && self.find(held.id).cloned().is_none_or(|mut pl| {
                     pl.set_transform(tf);
-                    self.wild_drop_refused(actor.id, &pl, held.from.pos).is_none()
+                    self.wild_drop_refused(actor.id, &pl, held.from.pos).or_else(|| self.staked_off_at(actor.id, &pl)).is_none()
                 });
             if may_drop {
                 self.release_held(actor.id, tf, true, None);
