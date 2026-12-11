@@ -19,9 +19,10 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use plateau_engine::compose::PlacementTransform;
+use plateau_engine::live::FallingElement;
 use plateau_engine::picture::colour;
 use plateau_engine::scene::{SceneWorld, is_area_owner};
-use plateau_engine::{Light, Material, MeshData, Scene};
+use plateau_engine::{Instance, Light, Material, MeshData, Scene};
 
 use crate::sides::Sides;
 use crate::surface::{Materials, SurfaceMaterial, properties};
@@ -91,6 +92,77 @@ pub struct SceneVisuals {
     /// rider) jumped against it (played by hand, 2026-12-04: a quadcopter's rider shook in its seat
     /// and sank through its floor going down).
     pub motion: Motion,
+    /// How a shared world's moves are drawn (`Paced`); one's own is drawn by its clock (`Motion`).
+    pub paced: Option<Paced>,
+}
+
+/// How long, in seconds, what a server's line moved takes to be drawn there: a little more than the
+/// 50 ms between its lines, so that it goes evenly though they come in jolts.
+pub const PACE: f64 = 0.075;
+
+/// A shared world moves by its server's lines, twenty a second: what a line moved is drawn going
+/// there over `PACE` from where it is drawn, and what fell is drawn falling here (the next line has
+/// it lie where it fell).
+#[derive(Default)]
+pub struct Paced {
+    now: f64,
+    /// Where each layer was drawn as it last moved, and when that was.
+    layers: HashMap<u32, (PlacementTransform, f64)>,
+    /// Each moving instance, in the frame of its layer: where it was drawn as it last moved, where it
+    /// is, and when that was.
+    instances: Instances,
+    falls: HashMap<u32, Fall>,
+}
+
+/// A fall drawn by the window: whether the world has it landed, and so the layer made where it ends.
+struct Fall {
+    fall: FallingElement,
+    began: f64,
+    landed: bool,
+}
+
+type Pose = (Vec3, Quat);
+type Instances = HashMap<(u32, u32), (Pose, Pose, f64)>;
+
+impl Fall {
+    /// Where its layer was made, and is as the world has it.
+    fn made_at(&self) -> PlacementTransform {
+        if self.landed { self.fall.end() } else { self.fall.sample_at(0.0) }
+    }
+
+    fn drawn(&self, now: f64) -> PlacementTransform {
+        self.fall.sample_at((now - self.began) as f32)
+    }
+}
+
+/// `instance` of the layer that is at `at` (`None`: the world's own frame), on its way to where it is,
+/// at `now`.
+fn on_its_way(instances: &mut Instances, now: f64, key: (u32, u32), instance: &Instance, at: Option<PlacementTransform>) -> ([f64; 3], Quat) {
+    let (pos, turn) = at.map_or((Vec3::ZERO, Quat::IDENTITY), |at| (Vec3::from_array(at.pos), unit(at.rot)));
+    let is = (turn.inverse() * (Vec3::from_array(instance.pos) - pos), turn.inverse() * unit(instance.rot));
+    let way = instances.entry(key).or_insert((is, is, now));
+    let (from, to, since) = *way;
+    let t = going(now, since);
+    let mut drawn = if t >= 1.0 { to } else { (from.0.lerp(to.0, t), from.1.slerp(to.1, t)) };
+    let off = is.0.distance_squared(to.0);
+    if off > 4.0 {
+        // Put altogether elsewhere, it is there.
+        drawn = is;
+    }
+    if off > 1e-8 || is.1.dot(to.1).abs() < 1.0 - 1e-6 {
+        *way = (drawn, is, now);
+    }
+    ((pos + turn * drawn.0).to_array().map(f64::from), turn * drawn.1)
+}
+
+/// How far what moved at `since` is on its way.
+fn going(now: f64, since: f64) -> f32 {
+    (((now - since) / PACE) as f32).clamp(0.0, 1.0)
+}
+
+fn unit(q: [f32; 4]) -> Quat {
+    let q = Quat::from_array(q);
+    if q.length_squared() > 1e-6 && q.is_finite() { q.normalize() } else { Quat::IDENTITY }
 }
 
 /// Where each layer the clock moves was at its last tick but one (`from`), and how far the clock is
@@ -145,6 +217,13 @@ impl SceneVisuals {
     /// moved it (drawn between its ticks, `Motion`).
     pub fn set_layer_reloc(&mut self, owner: u32, spawn_tf: PlacementTransform, cur_tf: PlacementTransform, ticked: bool) {
         let was = self.layer_reloc.get(&owner).map_or(spawn_tf, |e| e.1);
+        if let Some(paced) = &self.paced {
+            let from = self.shift(owner).map_or(was, |s| s.drawn);
+            let since = paced.now;
+            self.paced.as_mut().expect("as just seen").layers.insert(owner, (from, since));
+            self.layer_reloc.entry(owner).and_modify(|e| e.1 = cur_tf).or_insert((spawn_tf, cur_tf));
+            return;
+        }
         let began = self.motion.began.entry(owner).or_insert((was, ticked));
         began.1 &= ticked;
         self.layer_reloc.entry(owner).and_modify(|e| e.1 = cur_tf).or_insert((spawn_tf, cur_tf));
@@ -176,8 +255,50 @@ impl SceneVisuals {
         self.motion.fraction = fraction;
     }
 
+    /// A shared world's moves drawn `dt` further on (`Paced`).
+    pub fn go_on(&mut self, dt: f32) {
+        if let Some(paced) = &mut self.paced {
+            paced.now += f64::from(dt);
+            let now = paced.now;
+            paced.layers.retain(|_, (_, since)| now - *since < PACE);
+        }
+    }
+
+    /// The falls a shared world told of drawn here, `falling` those it still has falling, `at` where
+    /// each element now is.
+    pub fn falls_shown(&mut self, told: Vec<FallingElement>, falling: &[FallingElement], at: &dyn Fn(u32) -> Option<PlacementTransform>) {
+        let Some(paced) = &mut self.paced else { return };
+        for fall in told {
+            // Guessed, and guessed again as a line came first: one fall.
+            if paced.falls.get(&fall.id).is_none_or(|f| f.fall.end() != fall.end()) {
+                paced.falls.insert(fall.id, Fall { fall, began: paced.now, landed: false });
+            }
+        }
+        let now = paced.now;
+        paced.falls.retain(|id, f| {
+            f.landed = !falling.iter().any(|x| x.id == *id);
+            now - f.began < f64::from(f.fall.duration) && at(*id) == Some(f.fall.end())
+        });
+    }
+
+    /// Where the layer of `owner` was made and where it now is, if it is elsewhere or falls.
+    fn moved(&self, owner: u32) -> Option<(PlacementTransform, PlacementTransform)> {
+        if let Some(fall) = self.paced.as_ref().and_then(|p| p.falls.get(&owner)) {
+            return Some((fall.made_at(), fall.made_at()));
+        }
+        self.layer_reloc.get(&owner).copied()
+    }
+
     /// From where the layer of `owner` is to where it is drawn, while the clock moves it.
     pub fn shift(&self, owner: u32) -> Option<Shift> {
+        if let Some(paced) = &self.paced {
+            if let Some(fall) = paced.falls.get(&owner) {
+                return Some(Shift { at: fall.made_at(), drawn: fall.drawn(paced.now) });
+            }
+            let (from, since) = *paced.layers.get(&owner)?;
+            let at = self.layer_reloc.get(&owner)?.1;
+            return Some(Shift { at, drawn: between(from, at, going(paced.now, since)) });
+        }
         let from = *self.motion.from.get(&owner)?;
         let at = self.layer_reloc.get(&owner)?.1;
         Some(Shift { at, drawn: between(from, at, self.motion.fraction) })
@@ -185,14 +306,14 @@ impl SceneVisuals {
 
     /// Whether any layer is drawn elsewhere than it was made (moved, falling, bobbing).
     pub fn any_moved(&self) -> bool {
-        !self.layer_reloc.is_empty()
+        !self.layer_reloc.is_empty() || self.paced.as_ref().is_some_and(|p| !p.falls.is_empty())
     }
 
     /// From `at`, where the element `owner` is, to where its layer is drawn (between the clock's
     /// ticks, falling, bobbing): what goes with the element as the world has it (who sits in it)
     /// is drawn with its layer. `None` if it is drawn where it was made.
     pub fn shown_from(&self, owner: u32, at: PlacementTransform) -> Option<Shift> {
-        let shown = self.layer_reloc.get(&owner)?.1;
+        let shown = self.moved(owner)?.1;
         let drawn = self.shift(owner).map_or(shown, |s| s.drawn);
         (drawn != at).then_some(Shift { at, drawn })
     }
@@ -443,6 +564,7 @@ pub fn spawn_areas(
         last_origin: [f64::NAN; 3],
         last_scale: f64::NAN,
         motion: Motion::default(),
+        paced: None,
     };
     for (owner, scene) in areas {
         spawn_layer(commands, meshes, &mut visuals, *owner, scene, world);
@@ -549,6 +671,10 @@ pub fn despawn_layer(commands: &mut Commands, visuals: &mut SceneVisuals, owner:
     visuals.layer_reloc.remove(&owner);
     visuals.motion.from.remove(&owner);
     visuals.motion.began.remove(&owner);
+    if let Some(paced) = &mut visuals.paced {
+        paced.layers.remove(&owner);
+        paced.instances.retain(|k, _| k.0 != owner);
+    }
     if let Some(tris) = visuals.layer_triangles.remove(&owner) {
         visuals.triangles = visuals.triangles.saturating_sub(tris);
     }
@@ -624,7 +750,7 @@ pub fn sync(
             continue;
         }
         visible_static_tris += sm.triangles;
-        if let Some(&(baked, at)) = visuals.layer_reloc.get(&sm.owner) {
+        if let Some((baked, at)) = visuals.moved(sm.owner) {
             let cur = visuals.shift(sm.owner).map_or(at, |s| s.drawn);
             let norm_q = |a: [f32; 4]| {
                 let q = Quat::from_array(a);
@@ -662,6 +788,7 @@ pub fn sync(
     }
     visuals.triangles = visible_static_tris;
 
+    let mut paced = visuals.paced.as_mut().map(|p| (std::mem::take(&mut p.instances), p.now));
     for (di, mut tf, mut vis, mut mesh3d, mut material) in dynamic_q.iter_mut() {
         let key = (di.owner, di.id);
         let Some(live) = world.dynamic.get(&key) else {
@@ -674,7 +801,10 @@ pub fn sync(
         }
         let drawn = live.drawn();
         let shift = visuals.shift(di.owner);
-        let p = drawn.pos.map(|c| c as f64);
+        let (p, q) = match &mut paced {
+            Some((instances, now)) => on_its_way(instances, *now, key, drawn, visuals.moved(di.owner).map(|m| m.1)),
+            None => (drawn.pos.map(|c| c as f64), unit(drawn.rot)),
+        };
         let p = shift.map_or(p, |s| s.point(p));
         // Cull tiny non-solid moving props (e.g. distant fireflies in far tiles) past sub-pixel distance.
         if !drawn.solid && di.local_radius > 0.0 && di.local_radius < 0.25 {
@@ -688,8 +818,6 @@ pub fn sync(
             }
         }
         vis.set_if_neq(Visibility::Visible);
-        let q = Quat::from_array(drawn.rot);
-        let q = if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY };
         let next_tf = Transform {
             translation: Vec3::new(((p[0] - origin[0]) * scale) as f32, ((p[1] - origin[1]) * scale) as f32, ((p[2] - origin[2]) * scale) as f32),
             rotation: shift.map_or(q, |s| s.rotation(q)),
@@ -709,6 +837,10 @@ pub fn sync(
         {
             mesh3d.0 = handle.clone();
         }
+    }
+
+    if let (Some(p), Some((instances, _))) = (&mut visuals.paced, paced) {
+        p.instances = instances;
     }
 
     // Despawn lights removed by SetLight(intensity == 0) or despawned layers.
@@ -750,5 +882,76 @@ pub fn sync(
             let (pl, tf) = light_components(l, origin, scale);
             commands.spawn((pl, tf, Visibility::Visible, SceneNode, SceneLight { owner, id })).id()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn visuals() -> SceneVisuals {
+        SceneVisuals {
+            materials: Materials::new(&mut Assets::default()),
+            layer_meshes: HashMap::new(),
+            layer_entities: HashMap::new(),
+            layer_triangles: HashMap::new(),
+            layer_reloc: HashMap::new(),
+            light_entities: HashMap::new(),
+            triangles: 0,
+            last_origin: [0.0; 3],
+            last_scale: 1.0,
+            motion: Motion::default(),
+            paced: Some(Paced::default()),
+        }
+    }
+
+    fn at(x: f32) -> PlacementTransform {
+        PlacementTransform::with_rot([x, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 1.0)
+    }
+
+    #[test]
+    fn a_car_goes_evenly_between_a_servers_lines() {
+        let mut v = visuals();
+        let (mut x, mut last, mut steps) = (0.0, 0.0, Vec::new());
+        for frame in 0..180 {
+            v.go_on(1.0 / 60.0);
+            // A line every third frame, each of half a metre (10 m/s); now and then one is late.
+            let lines = match frame % 30 {
+                9 => 0,
+                10 => 1,
+                f => i32::from(f % 3 == 0),
+            };
+            for _ in 0..lines {
+                v.set_layer_reloc(5, at(x), at(x + 0.5), false);
+                x += 0.5;
+            }
+            let drawn = v.shift(5).map_or(x, |s| s.drawn.pos[0]);
+            steps.push(drawn - last);
+            last = drawn;
+        }
+        let (least, most) = steps[60..].iter().fold((f32::MAX, f32::MIN), |(l, m), s| (l.min(*s), m.max(*s)));
+        assert!(least > 0.08 && most < 0.26, "{least} to {most} m a frame, of 0.167");
+        assert!((last - x).abs() < 0.6, "drawn at {last}, it is at {x}");
+    }
+
+    #[test]
+    fn a_fall_is_drawn_to_its_end_though_the_next_line_ends_it() {
+        let mut v = visuals();
+        let fall = FallingElement { id: 5, from_pos: [0.0, 3.0, 0.0], from_rot: [0.0, 0.0, 0.0, 1.0], to_pos: [0.0; 3], to_rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, elapsed: 0.0, duration: 0.8, pivot: None };
+        v.falls_shown(vec![fall], &[fall], &|_| Some(fall.end()));
+        let mut last = 3.0;
+        for _ in 0..40 {
+            v.go_on(1.0 / 60.0);
+            // Guessed again, it goes on; landed, as the world has it.
+            v.falls_shown(vec![fall], &[], &|_| Some(fall.end()));
+            let s = v.shift(5).expect("it falls");
+            assert_eq!(s.at, fall.end(), "its layer is made where it lies");
+            assert!(s.drawn.pos[1] <= last);
+            last = s.drawn.pos[1];
+        }
+        assert!(last < 1.0, "{last}");
+        v.go_on(0.5);
+        v.falls_shown(Vec::new(), &[], &|_| Some(fall.end()));
+        assert!(v.shift(5).is_none());
     }
 }

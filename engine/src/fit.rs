@@ -232,7 +232,7 @@ impl Rig {
         let dt = 1.0 / 30.0;
         for _ in 0..(OPENS_WITHIN / dt) as usize {
             self.time += dt;
-            self.runtime.tick_all(dt, self.time, &players, &mut self.world);
+            self.runtime.tick_all(dt, self.time, &players, &mut self.world, &|_| None, &mut Vec::new());
         }
     }
 

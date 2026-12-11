@@ -7,6 +7,9 @@
 //! the walled garden (`areas/modules/garden.wasm`) unless another module is given, or the areas the
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
+//!
+//! `plateau-play --connect host[:port] --player name [--password word]` comes in to a server's world
+//! instead (`plateau-server`), shared with whoever else is in it (`shared`).
 
 mod carry;
 mod chunks;
@@ -20,6 +23,7 @@ mod place;
 mod replay;
 mod scene;
 mod sculpt;
+mod shared;
 mod sides;
 mod surface;
 mod trace;
@@ -48,7 +52,7 @@ use plateau_engine::edit::{Op, SavedTile, WorldSave, surface_normal};
 use plateau_engine::fit::{fit_to_site, wall_fit};
 use plateau_engine::graph::Opening;
 use plateau_engine::laws::length;
-use plateau_engine::live::{self, ActionLog, Actor, LayerChange, Outcome, SculptTarget, World};
+use plateau_engine::live::{self, ActionLog, Actor, Gaze, LayerChange, Outcome, SculptTarget, World};
 use plateau_engine::modules::{self, ModuleCheck};
 use plateau_engine::physics::WorldMode;
 use plateau_engine::scene::{Applied, BASE_OWNER, SceneWorld};
@@ -56,6 +60,7 @@ use plateau_engine::site::{SiteContext, SiteProbe};
 use plateau_engine::{Limits, PlayerState, Region, SIZES, START, Scene, WIDTH, rings};
 use scene::SceneVisuals;
 use sculpt::{BrushGhost, Sculpt};
+use shared::{Held, Shared};
 use surface::{Materials, SurfaceMaterial};
 
 /// Who plays in this window, unless told otherwise (`--player`).
@@ -108,6 +113,24 @@ struct CliArgs {
     trace_arg: Option<PathBuf>,
     landscape_arg: Option<PathBuf>,
     wild_arg: Option<PathBuf>,
+    /// A server whose world is played in (`shared`), and the word it asks for.
+    connect: Option<String>,
+    password: String,
+}
+
+impl CliArgs {
+    /// What was asked for that a server's world does not take, if anything.
+    fn not_shared(&self) -> Option<&'static str> {
+        let asked = [
+            (self.module_given || !self.extra_tiles.is_empty() || self.landscape_arg.is_some() || self.wild_arg.is_some(), "an area: the server has its own"),
+            (self.save_arg.is_some(), "--save: the server keeps its world"),
+            (self.mode_arg.is_some(), "--mode: U changes it, for everyone"),
+            (!self.extra_elements.is_empty() || !self.extra_characters.is_empty(), "--element or --character: what may be placed is the server's"),
+            (self.log_arg.is_some() || self.replay_arg.is_some(), "--log or --replay: plateau-server --log keeps one"),
+            (self.vehicles_tour || self.seats_tour || self.land_tour || self.far_tour || self.characters_tour, "a tour but --tour"),
+        ];
+        asked.into_iter().find_map(|(is, what)| is.then_some(what))
+    }
 }
 
 fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) -> Result<CliArgs, String> {
@@ -136,12 +159,16 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
         trace_arg: None,
         landscape_arg: None,
         wild_arg: None,
+        connect: None,
+        password: String::new(),
     };
     while let Some(arg) = args.next() {
         let need = |args: &mut std::vec::IntoIter<String>, msg: &str| args.next().ok_or_else(|| msg.to_string());
         match arg.as_str() {
             "--seed" => cli.seed = need(&mut args, "--seed takes a number")?.parse().map_err(|_| "--seed takes a number".to_string())?,
             "--player" => cli.player_id = need(&mut args, "--player takes a player id")?,
+            "--connect" => cli.connect = Some(need(&mut args, "--connect takes a server: host or host:port")?),
+            "--password" => cli.password = need(&mut args, "--password takes the server's word")?,
             "--mode" => {
                 let name = need(&mut args, "--mode takes `world` or `workshop`")?;
                 cli.mode_arg = Some(WorldMode::from_name(&name).ok_or_else(|| format!("unknown --mode `{name}` (use `world` or `workshop`)"))?);
@@ -201,15 +228,115 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
             }
         }
     }
+    if cli.connect.is_some() {
+        if let Some(what) = cli.not_shared() {
+            return Err(format!("--connect does not take {what}"));
+        }
+        if cli.player_id == LOCAL_PLAYER {
+            return Err("--connect needs --player <name>: what the others call you".into());
+        }
+    } else if !cli.password.is_empty() {
+        return Err("--password is for --connect".into());
+    }
     Ok(cli)
+}
+
+/// Ends the program, saying why.
+fn give_up(why: &str, code: i32) -> ! {
+    eprintln!("plateau-play: {why}");
+    std::process::exit(code);
+}
+
+/// Opens the world the options name, the module and seed it is of put in them: the world, its tiles'
+/// scenes, and the landscape it is on, if it was named here.
+fn open_own(cli: &mut CliArgs, here: &Path) -> (World, Vec<(u32, Scene)>, Option<plateau_engine::landscape::Landscape>) {
+    let CliArgs { module, module_given, seed, save_arg, extra_tiles, module_check, mode_arg, landscape_arg, wild_arg, .. } = cli;
+    let loaded = match &*save_arg {
+        Some(path) if path.exists() => Some((path.clone(), WorldSave::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))),
+        _ => None,
+    };
+    if let Some((path, loaded)) = &loaded
+        && loaded.seed != *seed
+    {
+        eprintln!("note: save {} uses seed {} (overriding --seed {seed})", path.display(), loaded.seed);
+        *seed = loaded.seed;
+    }
+    let mut save = loaded.as_ref().map_or_else(
+        || {
+            let mut s = WorldSave::new("", *seed, Vec::new());
+            // Fresh play sessions start in `world` mode (restrictions on unless switched off).
+            s.mode = WorldMode::World;
+            s
+        },
+        |(_, l)| l.clone(),
+    );
+    if let Some(m) = *mode_arg {
+        save.mode = m;
+    }
+    // On a landscape (phase T): every tile no one made is wilderness, made of the ground.
+    let mut toured_land = None;
+    if let Some(path) = landscape_arg {
+        let bytes = std::fs::read(&*path).unwrap_or_else(|e| panic!("{}: {e} (plateau landscape makes one)", path.display()));
+        let made = plateau_engine::landscape::Landscape::decode(&bytes).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        let wild = wild_arg.clone().unwrap_or_else(|| here.join("areas/modules/ground.wasm"));
+        save.landscape = Some(plateau_engine::edit::SavedLandscape {
+            path: path.to_string_lossy().into_owned(),
+            sha256: modules::sha256_hex(&bytes),
+            spec: made.spec,
+            wild: wild.to_string_lossy().into_owned(),
+        });
+        toured_land = Some(made);
+    }
+    // The areas the save was played on, unless others are named.
+    let save_tiles = !*module_given && extra_tiles.is_empty() && save.tiles.iter().any(|t| t.at == [0, 0]);
+    let tiles = (!save_tiles).then(|| {
+        let mut tiles = vec![SavedTile { at: [0, 0], module: module.to_string_lossy().into_owned(), seed: *seed }];
+        tiles.extend(extra_tiles.iter().map(|(at, p)| SavedTile { at: *at, module: p.to_string_lossy().into_owned(), seed: *seed }));
+        tiles
+    });
+    if save_tiles && let Some(t) = save.tiles.iter().find(|t| t.at == [0, 0]) {
+        *module = modules::locate(&t.module, here).unwrap_or_else(|e| panic!("{e:#}"));
+    }
+    let what = loaded.as_ref().map_or_else(|| module.display().to_string(), |(p, _)| p.display().to_string());
+    let (world, area_scenes) =
+        World::open(save, tiles, here, Limits::default(), *module_check, SIZES[1].1).unwrap_or_else(|e| panic!("{what}: {e:#} (areas/build.sh builds the areas)"));
+    if !world.changed_modules.is_empty() {
+        eprintln!("warning: changed since {what} was saved, loaded anyway: {}", world.changed_modules.join(", "));
+    }
+    (world, area_scenes, toured_land)
+}
+
+/// A server's world, its tiles' scenes, and the player's body in it.
+type CameIn = (Shared, Vec<(u32, Scene)>, Body);
+
+/// Comes in to the server the options name.
+fn come_in(cli: &CliArgs, server: &str) -> Result<CameIn, String> {
+    let options = plateau_net::client::Options { password: cli.password.clone(), ..plateau_net::client::Options::new(server, &cli.player_id)? };
+    let (mut shared, body) = Shared::join(options)?;
+    let areas = shared.online.replica.world.draw_all().map_err(|e| format!("{e:#}"))?;
+    Ok((shared, areas, body))
 }
 
 fn main() {
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut cli = parse_cli(std::env::args().skip(1), here.join("areas/modules/garden.wasm")).unwrap_or_else(|e| give_up(&e, 2));
+    if let Some(path) = cli.trace_arg.take() {
+        let _ = trace::TRACE_TO.set(path);
+    }
+    let (mut world, area_scenes, came_in, toured_land) = match cli.connect.clone() {
+        Some(server) => {
+            let (shared, areas, body) = come_in(&cli, &server).unwrap_or_else(|e| give_up(&e, 1));
+            cli.module = PathBuf::from(&shared.online.world);
+            (Held::Shared(Box::new(shared)), areas, Some(body), None)
+        }
+        None => {
+            let (world, areas, land) = open_own(&mut cli, &here);
+            (Held::Own(Box::new(world)), areas, None, land)
+        }
+    };
     let CliArgs {
-        mut module,
-        module_given,
-        mut seed,
+        module,
+        seed,
         tour,
         behind,
         save_arg,
@@ -222,73 +349,13 @@ fn main() {
         far_tour,
         land_tour,
         vehicles_tour,
-        module_check,
-        mode_arg,
         log_arg,
         replay_arg,
         replay_until,
-        trace_arg,
-        landscape_arg,
-        wild_arg,
-    } = parse_cli(std::env::args().skip(1), here.join("areas/modules/garden.wasm")).unwrap_or_else(|e| {
-        eprintln!("plateau-play: {e}");
-        std::process::exit(2);
-    });
-    if let Some(path) = trace_arg {
-        let _ = trace::TRACE_TO.set(path);
-    }
-    let loaded = match &save_arg {
-        Some(path) if path.exists() => Some((path.clone(), WorldSave::load(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))),
-        _ => None,
-    };
-    if let Some((path, loaded)) = &loaded
-        && loaded.seed != seed
-    {
-        eprintln!("note: save {} uses seed {} (overriding --seed {seed})", path.display(), loaded.seed);
-        seed = loaded.seed;
-    }
-    let mut save = loaded.as_ref().map_or_else(
-        || {
-            let mut s = WorldSave::new("", seed, Vec::new());
-            // Fresh play sessions start in `world` mode (restrictions on unless switched off).
-            s.mode = WorldMode::World;
-            s
-        },
-        |(_, l)| l.clone(),
-    );
-    if let Some(m) = mode_arg {
-        save.mode = m;
-    }
-    // On a landscape (phase T): every tile no one made is wilderness, made of the ground.
-    let mut toured_land = None;
-    if let Some(path) = &landscape_arg {
-        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e} (plateau landscape makes one)", path.display()));
-        let made = plateau_engine::landscape::Landscape::decode(&bytes).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
-        let wild = wild_arg.clone().unwrap_or_else(|| here.join("areas/modules/ground.wasm"));
-        save.landscape = Some(plateau_engine::edit::SavedLandscape {
-            path: path.to_string_lossy().into_owned(),
-            sha256: modules::sha256_hex(&bytes),
-            spec: made.spec,
-            wild: wild.to_string_lossy().into_owned(),
-        });
-        toured_land = Some(made);
-    }
-    // The areas the save was played on, unless others are named.
-    let save_tiles = !module_given && extra_tiles.is_empty() && save.tiles.iter().any(|t| t.at == [0, 0]);
-    let tiles = (!save_tiles).then(|| {
-        let mut tiles = vec![SavedTile { at: [0, 0], module: module.to_string_lossy().into_owned(), seed }];
-        tiles.extend(extra_tiles.iter().map(|(at, p)| SavedTile { at: *at, module: p.to_string_lossy().into_owned(), seed }));
-        tiles
-    });
-    if save_tiles && let Some(t) = save.tiles.iter().find(|t| t.at == [0, 0]) {
-        module = modules::locate(&t.module, &here).unwrap_or_else(|e| panic!("{e:#}"));
-    }
-    let what = loaded.as_ref().map_or_else(|| module.display().to_string(), |(p, _)| p.display().to_string());
-    let (mut world, area_scenes) =
-        World::open(save, tiles, &here, Limits::default(), module_check, SIZES[1].1).unwrap_or_else(|e| panic!("{what}: {e:#} (areas/build.sh builds the areas)"));
-    if !world.changed_modules.is_empty() {
-        eprintln!("warning: changed since {what} was saved, loaded anyway: {}", world.changed_modules.join(", "));
-    }
+        ..
+    } = cli;
+    // Where the world's modules are: a server's are its own, fetched.
+    let root = world.root.clone();
     // Carved elements are drawn on a thread of their own: a stroke or a cut never waits for them.
     world.carve_in_background(true);
     if let Some(path) = &log_arg {
@@ -306,11 +373,14 @@ fn main() {
         .unwrap_or("area");
     let save_path = save_arg.unwrap_or_else(|| here.join("target/saves").join(format!("{stem}-seed{seed}.plateau")));
 
-    let place_mode = PlaceMode::new(extra_elements, &mut world);
-    let tile_names: Vec<([i32; 2], String)> =
-        world.region.region.describe_tiles().expect("the areas described").into_iter().map(|(at, d)| (at, d.name)).collect();
-    let described = world.region.describe().expect("the area described");
-    world.area_name = described.name.clone();
+    let mut place_mode = PlaceMode::new(extra_elements, &mut world);
+    // Asked of a copy: a shared world's own scripts run only as its server's do.
+    let mut asked = world.atlas.instantiate().expect("the areas, opened once already");
+    let tile_names: Vec<([i32; 2], String)> = asked.describe_tiles().expect("the areas described").into_iter().map(|(at, d)| (at, d.name)).collect();
+    let described = asked.describe().expect("the area described");
+    if world.shared().is_none() {
+        world.area_name = described.name.clone();
+    }
     let flags: Vec<_> = {
         let mut combined = world.combined();
         described.places.iter().filter(|p| flags::flagged(p.size)).map(|p| (p.size, flags::foot(&mut combined, p.at.map(|c| c as f64)))).collect()
@@ -322,8 +392,13 @@ fn main() {
         .or_else(|| described.places.iter().map(|p| p.at[1] as f64 + 10.0).reduce(f64::max))
         .unwrap_or(40.0)
         .max(40.0);
-    let mut body = Body::standing(&mut world.combined(), [START[0], spawn_y, START[1]], SIZES[1].1).expect("the area asked");
-    let char_palette = CharacterPalette::discover(&here, &extra_characters);
+    let mut body = came_in.unwrap_or_else(|| Body::standing(&mut world.combined(), [START[0], spawn_y, START[1]], SIZES[1].1).expect("the area asked"));
+    let mut char_palette = CharacterPalette::discover(&root, &extra_characters);
+    if let Some(shared) = world.shared() {
+        let may = &shared.online.placed;
+        place_mode.palette.retain(|e| may.contains(&e.module));
+        char_palette.modules.retain(|m| may.contains(m));
+    }
     let char_modules = char_palette.modules.clone();
     if let Some(first_char) = extra_characters.first() {
         let rel = modules::relative_to_root(&first_char.to_string_lossy(), &here);
@@ -337,13 +412,19 @@ fn main() {
     } else if let Some(active) = world.active_character(&player_id).cloned() {
         body.apply_character(&active.spec);
     }
-    let changed_note = (!world.changed_modules.is_empty())
-        .then(|| (format!("changed since saved, loaded anyway: {}", world.changed_modules.join(", ")), Instant::now() + Duration::from_secs(10)));
+    let came_to = world.shared().map(|s| (s.standing(), Instant::now() + Duration::from_secs(6)));
+    let changed_note = came_to.or_else(|| (!world.changed_modules.is_empty())
+        .then(|| (format!("changed since saved, loaded anyway: {}", world.changed_modules.join(", ")), Instant::now() + Duration::from_secs(10))));
 
     let present_mode = if tour.is_some() || std::env::var_os("PLATEAU_NO_VSYNC").is_some() { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
-    let window = Window { title: format!("Plateau: {}", described.name), present_mode, resolution: (1600, 900).into(), ..default() };
+    let title = match world.shared() {
+        Some(_) => format!("Plateau: {} ({player_id})", described.name),
+        None => format!("Plateau: {}", described.name),
+    };
+    let window = Window { title, present_mode, resolution: (1600, 900).into(), ..default() };
     // The first place a tile's join breaks, for the land tour to look at (phase T).
     let first_break = world.broken_joins.first().and_then(|t| Some((t.at, *t.broken.first()?.places.first()?)));
+    let world_is_shared = world.shared().is_some();
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }).set(LogPlugin { custom_layer: trace::layer, ..default() }),
@@ -375,7 +456,7 @@ fn main() {
             said: changed_note,
             intent: Intent::default(),
             owed: 0.0,
-            third: tour.is_none() || behind,
+            third: tour.is_none() || behind || world_is_shared,
             back: 0.0,
             lift: PIVOT,
             flags: tour.is_none() || behind,
@@ -384,18 +465,18 @@ fn main() {
             origin_scale: 0.0,
             riding: None,
         })
-        .insert_resource(figure::Gait::default())
-        .insert_resource(figure::CustomCharacterMesh::default())
         .insert_non_send(Live(world))
         .add_systems(Startup, setup)
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, figure::names, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
-        if vehicles_tour {
+        if world_is_shared {
+            app.insert_resource(shared::Watch::new(folder)).add_systems(Update, shared::watch);
+        } else if vehicles_tour {
             app.insert_resource(drive_tour::DriveTour::new(folder)).add_systems(Update, drive_tour::drive_tour.after(look_and_ask).before(step));
         } else {
             let t = if seats_tour {
@@ -419,8 +500,14 @@ fn main() {
         eprintln!("replaying {} actions from {}", log.len(), path.display());
         app.insert_resource(replay::Replay::new(log, replay_until)).add_systems(Update, replay::replay_log.before(step));
     }
+    if world_is_shared {
+        app.add_systems(Update, shared::seek_again.after(hud)).add_systems(Last, shared::leave.after(bevy::window::ExitSystems));
+    }
     hang::watch();
-    app.run();
+    let _ = app.run();
+    if shared::AGAIN.load(std::sync::atomic::Ordering::Relaxed) {
+        shared::come_in_again();
+    }
 }
 
 /// `path`, or if a file is there, the first of `name-2.ext`, `name-3.ext`… that is not.
@@ -461,7 +548,7 @@ struct LiveScene {
 
 /// The live world (`plateau_engine::live::World`): its areas, sculpting, elements and their
 /// sandboxed runtimes, scenes, rules and history. Every change to it is made by the engine.
-struct Live(World);
+struct Live(Held);
 
 #[derive(Resource)]
 struct Player {
@@ -558,11 +645,14 @@ fn setup(
 ) {
     let surface = Materials::new(&mut surface_materials);
     let area_scenes = std::mem::take(&mut area.initial_area_scenes);
-    let world = &mut world.0;
+    let paced = world.0.shared().is_some().then(scene::Paced::default);
+    let me = world.0.shared().map(|s| s.online.replica.me().to_string());
+    let world: &mut World = &mut world.0;
     let mut visuals = scene::spawn_areas(&mut commands, &mut meshes, surface.clone(), &area_scenes, &world.scene);
     // The elements the save placed; the chunks are made from the SDF as it now is.
     let changes = world.take_changes();
     show_layers(&mut commands, &mut meshes, &mut visuals, &world.scene, changes.layers);
+    visuals.paced = paced;
     commands.insert_resource(visuals);
     let composed = world.composed();
     let surface_opaque = surface.opaque.clone();
@@ -571,7 +661,7 @@ fn setup(
         far::spawn(&mut commands, &mut meshes, &mut materials, surface_opaque.clone(), &land.landscape);
     }
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
-    figure::spawn(&mut commands, &mut meshes, &mut materials);
+    figure::spawn(&mut commands, &mut meshes, &mut materials, me.as_deref());
     flags::spawn(&mut commands, &mut meshes, &mut materials, &area.flags);
     joins::spawn(&mut commands, &mut meshes, &mut materials, &world.broken_joins);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
@@ -723,6 +813,25 @@ impl EditCtx<'_> {
         outcome
     }
 
+    /// Shows the element `id`, which the world has the player carry, in their hands, to be aimed.
+    fn take_up(&mut self, player: &Player, id: u32) {
+        let world: &World = &self.world.0;
+        let (Some(pl), Some(phys)) = (world.find(id), world.physics_of(id)) else { return };
+        let merged = world.runtime.drawn_scene_of(id).and_then(|sc| scene::build_merged_mesh(sc, false));
+        let mesh = merged.map_or_else(|| self.carry_assets.fallback.clone(), |(m, _)| self.meshes.add(m));
+        self.carry.held = Some(CarriedItem {
+            name: world.element_name(id),
+            scale: pl.scale,
+            physics: phys,
+            speed_factor: world.carry_speed_factor(&self.sculpt.player_id, player.body.size),
+            yaw: player.body.yaw,
+            pitch: 0.0,
+            flat: CarriedItem::is_rot_horizontal(pl.transform().rot),
+            aim: None,
+            mesh,
+        });
+    }
+
     /// Puts the carried object back where it was picked up (saying so if `say`).
     fn cancel_carry(&mut self, player: &mut Player, say: bool) {
         if self.carry.held.take().is_none() {
@@ -764,8 +873,11 @@ fn show_layers(commands: &mut Commands, meshes: &mut Assets<Mesh>, visuals: &mut
 /// Shows what the world changed this frame, after its clock ran (`step`): the new SDF to the
 /// chunks, the elements' layers, and what the player is told. What the clock moved is drawn between
 /// its last two ticks (`scene::Motion`), and so is who rides it, and the eye of who sits in it.
+#[allow(clippy::too_many_arguments)]
 fn show_world_changes(
     mut commands: Commands,
+    time: Res<Time>,
+    mut live: ResMut<LiveScene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut visuals: ResMut<SceneVisuals>,
     mut chunks: ResMut<Chunks>,
@@ -774,7 +886,18 @@ fn show_world_changes(
     sculpt: Res<Sculpt>,
 ) {
     hang::at("showing changes (show_world_changes)");
-    let world = &mut world.0;
+    visuals.go_on(time.delta_secs());
+    if let Some(shared) = world.0.shared_mut() {
+        let (said, let_go) = shared.news();
+        for said in said {
+            player.say(said);
+        }
+        if let_go {
+            live.working = None;
+            live.worked_axes.clear();
+        }
+    }
+    let world: &mut World = &mut world.0;
     let changes = world.take_changes();
     for (composed, inv) in changes.composed {
         chunks.set_composed(composed, &inv);
@@ -783,6 +906,11 @@ fn show_world_changes(
     for said in changes.said {
         player.say(said);
     }
+    // What the scripts of a shared world did to players: to this one, here.
+    for told in changes.told.into_iter().filter(|t| t.player == sculpt.player_id) {
+        apply_side_effects(&mut player, &Applied { impulse: told.impulse, said: told.said, ..Applied::default() });
+    }
+    visuals.falls_shown(changes.falls, &world.falling, &|id| world.find(id).map(|pl| pl.transform()));
     visuals.moves_shown(world.clock, world.tick_fraction());
     // Riding what is drawn moving, the eye goes with it as it is drawn, not eased (an eye eased up a
     // step at a time fell behind a climbing quadcopter and caught up by jumps).
@@ -1045,7 +1173,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                     from: Some([pivot[0] as f32, pivot[1] as f32, pivot[2] as f32]),
                     size: psize,
                 };
-                let world = &mut ctx.world.0;
+                let world: &mut World = &mut ctx.world.0;
                 let site = SiteContext::measure(&mut world.combined(), &probe);
                 site.and_then(|s| {
                     let fitted = fit_to_site(&mut world.region, &world.scene, &s, &elem, 1)?;
@@ -1076,7 +1204,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 // where it was aimed, its back on the wall (`fit::wall_fit`), as the site's frame
                 // has it: facing out of the wall, upright.
                 Some(Ok((site, Err(_)))) if site.cavity.is_none() && !elem.is_sdf() => {
-                    let world = &mut ctx.world.0;
+                    let world: &mut World = &mut ctx.world.0;
                     match wall_fit(&mut world.region, &world.scene, &elem.preview_scene, site.frame, psize) {
                         Ok(Ok(())) => {
                             ctx.place.fitted = Some(FittedSnap {
@@ -1358,25 +1486,7 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         match raycast_placed_id(ctx, pivot, dir, reach, true) {
             Some(id) => {
                 if ctx.apply(player, live::Action::Grab { id }).is_done() {
-                    // How it is shown in hand, and aimed: the world holds it.
-                    let world = &ctx.world.0;
-                    if let (Some(pl), Some(phys)) = (world.find(id), world.physics_of(id)) {
-                        let orig_tf = pl.transform();
-                        let merged = world.runtime.drawn_scene_of(id).and_then(|sc| scene::build_merged_mesh(sc, false));
-                        let mesh = merged.map_or_else(|| ctx.carry_assets.fallback.clone(), |(m, _)| ctx.meshes.add(m));
-                        let speed_factor = world.carry_speed_factor(&ctx.sculpt.player_id, psize);
-                        ctx.carry.held = Some(CarriedItem {
-                            name: world.element_name(id),
-                            scale: pl.scale,
-                            physics: phys,
-                            speed_factor,
-                            yaw: player.body.yaw,
-                            pitch: 0.0,
-                            flat: CarriedItem::is_rot_horizontal(orig_tf.rot),
-                            aim: None,
-                            mesh,
-                        });
-                    }
+                    ctx.take_up(player, id);
                 }
             }
             None => player.say("aim at a placed object within reach to grab (G)"),
@@ -1397,11 +1507,17 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         ctx.apply(player, live::Action::Redo);
     }
 
+    if ctx.world.0.shared().is_some() {
+        if keys.any_just_pressed([KeyCode::F5, KeyCode::F9]) || (ctrl && keys.any_just_pressed([KeyCode::KeyS, KeyCode::KeyL])) {
+            player.say("the server keeps this world: it saves it by itself");
+        }
+        return;
+    }
     // Save / reload the whole world (areas, sculpting, water, rules, placed elements).
     if keys.just_pressed(KeyCode::F5) || (ctrl && keys.just_pressed(KeyCode::KeyS)) {
         ctx.cancel_carry(player, false);
         let path = ctx.sculpt.save_path.clone();
-        let world = &mut ctx.world.0;
+        let world: &mut World = &mut ctx.world.0;
         world.finish_all_falls(Some(&mut player.body));
         let msg = match world.save(&path) {
             Ok(()) => format!("saved {} edits & {} elements to {}", world.edits.len(), world.placed.len(), path.display()),
@@ -1461,8 +1577,11 @@ fn look_and_ask(
     let steering = (ctx.world.0.seat_of(&ctx.sculpt.player_id).is_some() || ctx.live.working.is_some()) && keys.get_pressed().next().is_some();
     let _input = (!pressed.is_empty() || !held_buttons.is_empty() || steering || ctx.world.0.unsettled())
         .then(|| bevy::log::info_span!("input", keys = ?pressed, buttons = ?held_buttons).entered());
-    ctx.world.0.tick_falling(time.delta_secs().min(0.1), &mut player.body);
-    ctx.world.0.sync_viewer_size(player.body.size);
+    // (A shared world's falls are drawn by `scene::Paced`, and its viewer's size is everyone's.)
+    if ctx.world.0.shared().is_none() {
+        ctx.world.0.tick_falling(time.delta_secs().min(0.1), &mut player.body);
+        ctx.world.0.sync_viewer_size(player.body.size);
+    }
 
     let grabbed = cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None);
     if grabbed && player.body.change.is_none() {
@@ -1493,8 +1612,17 @@ fn look_and_ask(
         let offered = ctx.world.0.runtime.affordances_of(id)?;
         offered.controls.iter().position(|c| c.seat == Some(s)).map(|c| (id, c as u32))
     });
-    if seated.is_none() && ctx.world.0.work_of(&me).is_none() {
+    if seated.is_none() && ctx.world.0.work_of(&me).is_none() && !ctx.world.0.awaits() {
         ctx.live.working = None;
+    }
+    // What the world has them carry is what they are shown to: it may have been refused since, or
+    // carried since before they came in.
+    if !ctx.world.0.awaits() {
+        match ctx.world.0.held_by(&me) {
+            None => ctx.carry.held = None,
+            Some(held) if !ctx.carry.is_carrying() => ctx.take_up(&player, held.id),
+            Some(_) => {}
+        }
     }
     let worked = from_seat.or(ctx.live.working);
     // W/S and A/D its first two axes; the arrow keys its third (up pushes, down pulls: a plane's
@@ -1598,9 +1726,13 @@ fn look_and_ask(
     }
 
     if ctrl && keys.just_pressed(KeyCode::KeyR) {
-        let n = ctx.place.rescan(&mut ctx.world.0);
-        place::clear_preview_cache(&mut ctx.preview);
-        player.say(format!("rescanned elements: {n} available"));
+        if ctx.world.0.shared().is_some() {
+            player.say("what may be placed here is the server's: as it started with it");
+        } else {
+            let n = ctx.place.rescan(&mut ctx.world.0);
+            place::clear_preview_cache(&mut ctx.preview);
+            player.say(format!("rescanned elements: {n} available"));
+        }
     }
 
     let tool_active = ctx.sculpt.active || ctx.place.active || ctx.carry.is_carrying();
@@ -1782,7 +1914,12 @@ fn apply_side_effects(player: &mut Player, applied: &Applied) {
 /// The runtime plugins (all base area tiles + placed elements) ticked and the body moved on in steps.
 fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>) {
     hang::at("elements and walking (step)");
-    let world = &mut world.0;
+    let held = &mut world.0;
+    if let Some(shared) = held.shared_mut() {
+        shared.poll(&mut player.body);
+    }
+    let in_shared = held.shared().is_some();
+    let world: &mut World = held;
     let dt = time.delta_secs().min(0.1);
     live.elapsed += dt;
 
@@ -1825,25 +1962,37 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
         spin: [0.0; 3],
     };
 
-    // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the
-    // world, carrying the body if it stands on it (`live::moves`).
-    if dt > 0.0 {
-        for eff in world.tick(dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
-            apply_side_effects(&mut player, &eff);
+    let gaze = Gaze { look: look_dir, aim, hit: (hit_owner, hit_id), using: live.holding_use };
+    if in_shared {
+        if std::mem::take(&mut live.interact_pressed)
+            && let Some(shared) = held.shared_mut()
+        {
+            shared.press(&mut player.body, gaze);
+        }
+    } else {
+        // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the
+        // world, carrying the body if it stands on it (`live::moves`).
+        if dt > 0.0 {
+            for eff in world.tick(dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
+                apply_side_effects(&mut player, &eff);
+            }
+        }
+        if std::mem::take(&mut live.interact_pressed) {
+            for eff in world.interact(live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
+                apply_side_effects(&mut player, &eff);
+            }
         }
     }
-    if std::mem::take(&mut live.interact_pressed) {
-        for eff in world.interact(live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
-            apply_side_effects(&mut player, &eff);
-        }
-    }
+    let world: &mut World = held;
     // Carved elements are drawn finer near and coarser far, by how far they are in player heights.
     world.set_view(player.body.eye(), player.body.size);
 
     // Sitting in an element, the body is where its seat now is (it may be rowed away); what the
     // world did to it since (carried by what another drives) is taken up.
     world.follow_seat(&sculpt.player_id, &mut player.body);
-    world.take_moved(&sculpt.player_id, &mut player.body);
+    if !in_shared {
+        world.take_moved(&sculpt.player_id, &mut player.body);
+    }
     player.owed = (player.owed + time.delta_secs()).min(0.25);
     let intent = player.intent;
     while player.owed >= 1.0 / HZ {
@@ -1868,9 +2017,13 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
         player.body.blocked = false;
         player.say("no room to grow here");
     }
-    // A character walked into another area is held to that area's caps (`World::hold_to_caps`).
-    if let Some(said) = world.hold_to_caps(&sculpt.player_id, &mut player.body) {
+    // A character walked into another area is held to that area's caps (`World::hold_to_caps`); in a
+    // shared world as they are told to have walked there.
+    if !in_shared && let Some(said) = world.hold_to_caps(&sculpt.player_id, &mut player.body) {
         player.say(said);
+    }
+    if let Some(shared) = held.shared_mut() {
+        shared.tell(&mut player.body, time.delta_secs(), || gaze);
     }
     let target = player.body.eye();
     let k = 1.0 - (-25.0 * time.delta_secs() as f64).exp();
@@ -1990,7 +2143,7 @@ fn draw(
     let started = Instant::now();
     // Each part of a frame's chunk work its own span (`plateau inspect spans chunks`).
     let frame = bevy::log::info_span!("chunks", ahead = ahead.len()).entered();
-    let world = &mut world.0;
+    let world: &mut World = &mut world.0;
     let opening = bevy::log::info_span!("rings_open").entered();
     let rev = world.composed().revision();
     let move_thresh = (0.05 * size as f64).max(1e-4);
@@ -2106,7 +2259,8 @@ fn hud(
     world: NonSend<Live>,
 ) {
     hang::at("the HUD (hud)");
-    let world = &world.0;
+    let shared = world.0.shared();
+    let world: &World = &world.0;
     let Ok(mut text) = text.single_mut() else { return };
     let b = &player.body;
     let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
@@ -2184,6 +2338,9 @@ fn hud(
         feet[1],
         feet[2]
     );
+    if let Some(shared) = shared {
+        s += &format!("\n{}", shared.standing());
+    }
     let inv = world.inventory(&sculpt.player_id);
     if world.counts_material() && !inv.is_empty() {
         let pace = (world.carry_speed_factor(&sculpt.player_id, b.size) * 100.0).round() as i32;
@@ -2819,6 +2976,20 @@ mod tests {
 
         // Invalid --tile syntax must fail cleanly.
         assert!(parse(&["--tile", "bad"]).is_err());
+    }
+
+    #[test]
+    fn coming_in_to_a_server_takes_a_name_and_no_world_of_ones_own() {
+        assert_eq!(parse(&["--connect", "potato", "--player", "ann"]).unwrap().connect.as_deref(), Some("potato"));
+        for (args, why) in [
+            (&["--connect", "potato"][..], "--player"),
+            (&["--connect", "potato", "--player", "ann", "custom.wasm"], "an area"),
+            (&["--connect", "potato", "--player", "ann", "--save", "a.plateau"], "--save"),
+            (&["--password", "word"], "--connect"),
+        ] {
+            let err = parse(args).unwrap_err();
+            assert!(err.contains(why), "{args:?}: {err}");
+        }
     }
 
     #[test]

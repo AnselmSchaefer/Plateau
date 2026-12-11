@@ -704,6 +704,19 @@ impl Body {
         Ok(found)
     }
 
+    /// Whether a point at any of `heights` above the feet, taken straight to as high above `to`, meets
+    /// nothing solid; and whether one of them is inside something where it starts.
+    pub(crate) fn way_clear(&self, area: &mut dyn Region, to: [f64; 3], heights: &[f32]) -> Result<(bool, bool)> {
+        let by = [0, 1, 2].map(|a| to[a] - self.feet[a]);
+        let length = by.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if length <= 0.0 {
+            return Ok((false, true));
+        }
+        let rays: Vec<Ray> = heights.iter().map(|&h| Ray { from: [self.feet[0], self.feet[1] + h as f64, self.feet[2]], along: by.map(|c| c / length), length }).collect();
+        let hits = self.cast(area, &rays)?;
+        Ok((hits.iter().any(|h| matches!(h, Hit::Inside(_))), hits.iter().any(|h| matches!(h, Hit::Miss))))
+    }
+
     /// Whether the spheres above the step are clear of anything solid within most of their radius.
     fn room(&self, area: &mut dyn Region) -> Result<bool> {
         let spheres = self.collision_spheres_at(self.feet);

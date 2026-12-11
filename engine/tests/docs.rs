@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The crates mapped: their package name, folder, and the name other crates use them by.
-const CRATES: [(&str, &str, &str); 5] = [
+const CRATES: [(&str, &str, &str); 6] = [
     ("plateau-sdk", "sdk", "plateau_sdk"),
     ("plateau-engine", "engine", "plateau_engine"),
+    ("plateau-net", "net", "plateau_net"),
     ("plateau-play", "play", "plateau_play"),
     ("plateau-make", "make", "plateau_make"),
     ("plateau-inspect", "inspect", "plateau_inspect"),

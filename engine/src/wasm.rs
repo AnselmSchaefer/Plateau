@@ -28,6 +28,11 @@ pub struct Limits {
 pub const FUEL_PER_CALL: u64 = 1_000_000;
 pub const FUEL_TO_DESCRIBE: u64 = 100_000_000;
 pub const FUEL_PER_TICK: u64 = 2_000_000;
+/// The fuel one player's elements may spend between them in a tick before the rest of them wait for
+/// the next (`ElementRuntime::tick_all`): no one's scripts slow the world for everyone else.
+pub const FUEL_PER_PLAYER_TICK: u64 = 2_000_000;
+/// What running a script is counted as besides its own fuel: told of the players, read from.
+pub const FUEL_TO_ASK: u64 = 2_000;
 /// Security caps for procedural scenes & runtime commands emitted by an untrusted `.wasm`.
 pub const MOST_MESHES: usize = 256;
 pub const MOST_VERTICES: usize = 200_000;
@@ -185,6 +190,7 @@ impl Compiled {
             memory,
             fuel_per_sample: self.limits.fuel_per_sample,
             stopped: false,
+            spent: 0,
         })
     }
 }
@@ -409,6 +415,8 @@ pub struct Wasm {
     fuel_per_sample: Option<u64>,
     /// Its script (`tick`, `interact`, `control`) failed once: it is not run again (`script`).
     stopped: bool,
+    /// The fuel its last script call spent (`spent`).
+    spent: u64,
 }
 
 /// What a module keeps from one call to the next (`Wasm::memory`): its memory, and whether its
@@ -514,6 +522,16 @@ impl Wasm {
         self.tick.is_some() || self.interact.is_some() || self.control.is_some()
     }
 
+    /// Whether the world's clock has anything to run here.
+    pub fn ticks(&self) -> bool {
+        self.tick.is_some() && !self.stopped
+    }
+
+    /// The fuel its last `tick` or `interact` spent (none, if none is counted).
+    pub fn spent(&self) -> u64 {
+        self.spent
+    }
+
     /// Whether this module's script failed once and is no longer run (`script`).
     pub fn is_stopped(&self) -> bool {
         self.stopped
@@ -556,6 +574,10 @@ impl Wasm {
         }
         let out = call(self);
         self.stopped = out.is_err();
+        self.spent = match self.fuel_per_sample {
+            Some(_) => FUEL_PER_TICK.saturating_sub(self.store.get_fuel().unwrap_or(0)),
+            None => 0,
+        };
         out
     }
 

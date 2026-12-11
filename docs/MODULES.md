@@ -55,6 +55,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `math` | The engine's own transcendental functions (`WORLD_PLAN.md`, phase D). | `chunk` |
 | `mesh_sdf` | Exact, deterministic, BVH-accelerated Signed Distance Field built from a procedural `Scene`'s solid triangle meshes (`MeshSdf`). | `compose`, `math` |
 | `modules` | Which modules a saved world was made of (`WORLD_PLAN.md`, phase D). | `edit`, `graph`, `landscape` |
+| `pace` | Where a player says they are, held to how they can go (`WORLD_PLAN.md`, R5). | `body`, `math`, `wasm` |
 | `physics` | Material physics table, tool-material interaction capabilities, and Archimedes buoyancy for floating & navigable procedural `Scene` objects (Phase B; AGENTS.md §1.3 & §2). | `chunk`, `compose`, `cut`, `edit`, `math`, `mesh_sdf` |
 | `picture` | Pictures of an area, ray-marched on the CPU from its own answers, headless (POC_PLAN.md, "Pictures", step 4): the same on any machine, in tests, and for Claude to be shown. | `atlas`, `body`, `math`, `reach` |
 | `pose` | How a figure holds itself from moment to moment: the turn of each of its joints as it stands, walks, runs, jumps, falls and sits (`WORLD_PLAN.md`, phase L). | `character`, `compose`, `gait`, `math` |
@@ -63,7 +64,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `rules` | Multi-scale ownership & permission Rule Book (Phase A). | `character`, `graph`, `math` |
 | `scatter` | What is thin and repeated, scattered over the surface at the viewer's own size (`WORLD_PLAN.md`, phase Q): grass blades, tufts, flowers, as an area declares them (`Region::scatter`, `Scatter`), placed by the engine chunk by chunk about the viewer (`place`), drawn with the chunk, never collided with, carved or saved. | `chunk`, `compose`, `edit`, `math` |
 | `scene` | Runtime procedural scene state, multi-layer composable element isolation, dynamic instance collision, and crosshair targeting. | `compose`, `math`, `mesh_sdf` |
-| `session` | A shared world in one process (`WORLD_PLAN.md`, R3): one `Session` puts what every player asks in one order, and every `Replica` applies the same lines in that order and so holds the same world. | `body`, `live`, `scene` |
+| `session` | A shared world in one process (`WORLD_PLAN.md`, R3): one `Session` puts what every player asks in one order, and every `Replica` applies the same lines in that order and so holds the same world. | `body`, `live`, `math`, `pace`, `scene` |
 | `site` | Site & cavity measurement (Phase C; AGENTS.md §1, §2). | `body`, `chunk`, `compose`, `laws` |
 | `sketch` | A sketched map of an area, from above (CONCEPT.md, "The sketch"; POC_PLAN.md, step 6): drawn in any paint program on a white background with the six pens of `sketches/plateau.gpl`, north at the top (z = 0) and east to the right (x = 64). | `math` |
 | `spent` | Where a chunk's time goes (`WORLD_PLAN.md`, phase J, "measure first"): asking the area (its module), applying the edits, asking the placed elements, and meshing. |  |
@@ -73,6 +74,19 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `water` | Engine-managed hydrostatic water bodies & dynamic pond expansion (Phase A). | `chunk`, `edit`, `math` |
 | `world` | A saved world opened without a window (Phase C): its areas, sculpting, water and placed elements, made again from the save as the player has them, for measuring sites in it (`site`), judging what is made for them (`fit`), and picturing both (`picture`). | `atlas`, `compose`, `edit`, `live`, `modules`, `scene`, `water` |
 
+## plateau-net (`net/`)
+
+| Module | What it is | Uses |
+|---|---|---|
+| `bin::bot` | `plateau-bot`: a player no one plays, for machines without a screen. | engine::`live` |
+| `bin::server` | `plateau-server`: one world, for everyone who comes to it. | engine::`edit`, engine::`landscape`, engine::`modules`, engine::`physics`, engine::`rules` |
+| `client` | A player's side: coming in to a server, and a copy of its world kept as it is there (`Online`). | `files`, `talk`, engine::`body`, engine::`live`, engine::`modules`, engine::`session` |
+| `files` | The files a world is made of, named by their hash: its areas' modules, those of everything placed in it and everything that may be, its landscape. | engine::`edit`, engine::`modules` |
+| `lib` | Plateau over a network (`WORLD_PLAN.md`, R5). |  |
+| `server` | The server: one world's session, on one thread (the hall), and whoever has come to play in it, each read and written by threads of their own. | `files`, `talk`, engine::`edit`, engine::`live`, engine::`modules`, engine::`session` |
+| `talk` | What a server and a client say to each other, and how it is written. | `files`, engine::`modules`, engine::`session` |
+| `wander` | A player no one plays: walks about a world, builds in it, presses what is there, sits down at what can be driven and drives it. | `client`, engine::`body`, engine::`edit`, engine::`live`, engine::`physics` |
+
 ## plateau-play (`play/`)
 
 | Module | What it is | Uses |
@@ -81,15 +95,16 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `chunks` | The area's surface about the player, made off the frame (POC_PLAN.md, steps 2, 7, and 8): `6×4×6` rings about the body (where one looks changes none of them), frustum-prioritized chunk streaming, complementary 4×4 Bayer dithered LOD cross-fades, and live targeted chunk invalidation for scale-stamped SDF edits & placed SDF `.wasm` elements with zero-flicker in-place mesh swaps. | `sides`, `surface`, engine::`atlas`, engine::`chunk`, engine::`compose`, engine::`live`, engine::`picture`, engine::`rings`, engine::`scatter`, engine::`spent` |
 | `drive_tour` | The vehicles tour (`--vehicles-tour folder [--behind]`): each of phase N's and O's new things is put on the garden's lawn and worked as a player at the keyboard would work it, in the window's own frames and on its own clock: the axes are the keys' (W/S, A/D, the arrows; Shift the first button), held for some seconds a leg. |  |
 | `far` | The landscape drawn far off (WORLD_PLAN.md, phase T) and the atmospheric sky dome: | `chunks`, `surface`, engine::`landscape`, engine::`picture` |
-| `figure` | The player, seen: a figure of a person drawn where the body is, walking, running, jumping, falling, sitting and standing as the body does, and turning to face the way it goes. | `sculpt`, engine::`character`, engine::`pose` |
+| `figure` | The player, seen: a figure of a person drawn where the body is, walking, running, jumping, falling, sitting and standing as the body does, and turning to face the way it goes. | `scene`, `sculpt`, `shared`, engine::`body`, engine::`character`, engine::`live`, engine::`pose` |
 | `flags` | Flags over the places for the tiny, to find them by: what is meant for the tiny is too small to see from any distance. | engine::`body`, engine::`picture` |
 | `hang` | A watchdog for a window that stops answering ("not responding"): each part of a frame says when it starts (`at`), and a thread of its own prints any part the window has been in for longer than `HUNG`, and how long it took in the end, so a hang played by hand names where it was. |  |
 | `joins` | Posts where a tile does not meet the landscape (WORLD_PLAN.md, phase T; `World::broken_joins`): a post on the tile's surface at each place along its edge where the law finds it breaks (a step in the ground, water the landscape has not, a river not carried, a cover not the landscape's), so a join is seen where it is, not only read of in the HUD. | engine::`live` |
-| `main` | Plateau, played (POC_PLAN.md, steps 2, 7, 8, and 9): one or more areas stitched side by side, walked at two sizes (tiny and person), the player seen from behind (`figure`) or through their own eyes, with live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`), and physical chopping (`K`) & carrying (`G`). | `carry`, `chunks`, `drive_tour`, `far`, `figure`, `flags`, `hang`, `joins`, `place`, `replay`, `scene`, `sculpt`, `surface`, `trace`, engine::`atlas`, engine::`body`, engine::`cut`, engine::`edit`, engine::`fit`, engine::`graph`, engine::`landscape`, engine::`laws`, engine::`live`, engine::`modules`, engine::`physics`, engine::`rings`, engine::`scene`, engine::`site`, engine::`spent` |
+| `main` | Plateau, played (POC_PLAN.md, steps 2, 7, 8, and 9): one or more areas stitched side by side, walked at two sizes (tiny and person), the player seen from behind (`figure`) or through their own eyes, with live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`), and physical chopping (`K`) & carrying (`G`). | `carry`, `chunks`, `drive_tour`, `far`, `figure`, `flags`, `hang`, `joins`, `place`, `replay`, `scene`, `sculpt`, `shared`, `surface`, `trace`, engine::`atlas`, engine::`body`, engine::`cut`, engine::`edit`, engine::`fit`, engine::`graph`, engine::`landscape`, engine::`laws`, engine::`live`, engine::`modules`, engine::`physics`, engine::`rings`, engine::`scene`, engine::`site`, engine::`spent`, net::`client` |
 | `place` | Interactive standalone `.wasm` element placement, cavity fitting & preview ghost in `plateau-play` (Step 8b / Phase C). | `scene`, engine::`compose`, engine::`graph`, engine::`live`, engine::`site` |
 | `replay` | `--replay <log>.jsonl`: plays a session's action log again in the window, one action every `EVERY` seconds (a held stroke's pace), from where and as whom each was done, so what a player saw (chunks remade, carved elements drawn, settling) is seen again at its pace. | `chunks`, engine::`live` |
-| `scene` | Multi-layer GPU procedural scene renderer & runtime sync (`Scene` / `SceneWorld`). | `sides`, `surface`, engine::`compose`, engine::`picture`, engine::`scene` |
+| `scene` | Multi-layer GPU procedural scene renderer & runtime sync (`Scene` / `SceneWorld`). | `sides`, `surface`, engine::`compose`, engine::`live`, engine::`picture`, engine::`scene` |
 | `sculpt` | Live multi-scale SDF sculpting & digging in `plateau-play` (POC_PLAN.md, step 8a). | engine::`edit`, engine::`physics`, engine::`picture` |
+| `shared` | The world the window shows: its own (`Held::Own`), or a copy of a server's, shared with who else is in it (`Held::Shared`, R5: `--connect`). | engine::`body`, engine::`live`, net::`client` |
 | `sides` | Which sides of a scene's or a scatter's mesh are drawn. |  |
 | `surface` | Chunk and prop surface material (POC_PLAN.md, step 7): extends Bevy's `StandardMaterial` with a 4×4 Bayer dithered LOD cross-fade and world-locked procedural micro-grain + glossy water. |  |
 | `trace` | `--trace <file>.json` (`WORLD_PLAN.md`, phase E): the engine's spans (an action applied, its rule and tool checks, promotion, water, commits) written as Chrome trace events, to be read in the Perfetto UI (ui.perfetto.dev) or `chrome://tracing`. |  |

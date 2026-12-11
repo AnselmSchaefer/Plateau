@@ -947,12 +947,20 @@ impl SceneWorld {
     /// Unsigned distance from `p` to the nearest solid mesh triangle of `owner` alone, if nearer
     /// than `best`.
     pub fn distance_to_solids_of(&self, owner: u32, p: [f32; 3], best: f32) -> Option<f32> {
+        self.nearest_of(&self.solids_of(owner), p, best)
+    }
+
+    /// The solid instances of the layer `owner`, to ask many points of (`nearest_of`).
+    pub fn solids_of(&self, owner: u32) -> Vec<&LiveInstance> {
+        let statics = self.solid_static.get(&owner).into_iter().flatten();
+        statics.chain(self.dynamic.range((owner, 0)..=(owner, u32::MAX)).map(|(_, l)| l).filter(|l| l.visible && l.instance.solid)).collect()
+    }
+
+    /// The distance from `p` to the nearest of `solids`, if one is nearer than `best`.
+    pub fn nearest_of(&self, solids: &[&LiveInstance], p: [f32; 3], best: f32) -> Option<f32> {
         let mut d_best = best;
         let mut hit = None;
-        let statics = self.solid_static.get(&owner).into_iter().flatten();
-        let mut dynamics: Vec<&LiveInstance> = self.dynamic.iter().filter(|((o, _), l)| *o == owner && l.visible && l.instance.solid).map(|(_, l)| l).collect();
-        dynamics.sort_by_key(|l| l.instance.id);
-        for live in statics.chain(dynamics) {
+        for live in solids {
             if aabb_distance(p, live.world_lo, live.world_hi) >= d_best {
                 continue;
             }

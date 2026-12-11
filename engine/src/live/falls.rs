@@ -80,7 +80,12 @@ const MAX_HEIGHTS: usize = 12;
 /// not timed, so it comes out the same on every machine and the log replays.
 pub const SETTLE_BUDGET: usize = 20_000;
 /// Elements whose cells are kept between actions, at most.
-const MAX_KEPT_CELLS: usize = 512;
+const MAX_KEPT_CELLS: usize = 256;
+/// The side of the blocks an element's cells are first asked in, in cells.
+const LARGEST_BLOCK: usize = 8;
+/// The forms an element's cells are kept in: with the terrain's carves its own, and not, as a fall
+/// asks by turns (`World::with_carves_taken`, put back if it did not move).
+const KEPT_FORMS: usize = 2;
 /// A cross-section is sampled on a square of this many points a side.
 const SECTION_SAMPLES: usize = 24;
 
@@ -154,11 +159,11 @@ impl Solid {
 }
 
 /// An element made into cells, in its own frame.
-#[derive(Clone)]
 pub(super) struct Cells {
     grid: Grid,
     /// The solid cells, in order, their centres in the element's frame, and how deep inside the
-    /// surface each centre is (in the world, nought if just outside it).
+    /// surface each centre is (in the world, nought if just outside it; of cells with none but solid
+    /// ones about them, no more than at least how deep).
     solid: Vec<usize>,
     centres: Vec<[f32; 3]>,
     inside: Vec<f32>,
@@ -384,10 +389,13 @@ impl World {
                 }
             }
         }
+        // Where among the edits it entered the SDF says which carves are its (`carves`), and no more:
+        // left in, a piece that moved (and so took its carves along) was told apart from itself.
         let mut at_home = pl.clone();
         at_home.set_transform(own);
-        let mut alone = at_home.clone();
-        alone.promoted = Some(0);
+        at_home.after_edits = 0;
+        at_home.promoted = Some(0);
+        let alone = at_home.clone();
         let local = self.local_log(&alone, &mesh);
         let entry = SdfElementEntry::from_promoted_mesh_with(alone, mesh, local);
         let log = ComposedLog::new_with_water(Arc::new(EditLog::from_edits(carves.clone()).ok()?), vec![entry], Arc::new(WaterLog::new()), 0);
@@ -398,55 +406,78 @@ impl World {
     /// carves that reach it are as they were, so a piece tipping or carried over is not made again
     /// at every place it passes (played by hand 2026-11-28: a cut's settling made its pieces' cells
     /// again some twenty times, and every terrain stroke anywhere made all of them again).
-    fn cells_of(&mut self, id: u32) -> Option<Cells> {
+    fn cells_of(&mut self, id: u32) -> Option<Arc<Cells>> {
         let _span = tracing::info_span!("cells_of").entered();
         let pl = self.find(id)?.clone();
         let (solid, at_home, carves) = self.own_solid(&pl)?;
-        if let Some((was, was_carves, c)) = self.cells.get(&id)
-            && *was == at_home
-            && *was_carves == carves
+        if let Some(kept) = self.cells.get_mut(&id)
+            && let Some(i) = kept.iter().position(|(was, was_carves, _)| *was == at_home && *was_carves == carves)
         {
-            return Some(c.clone());
+            kept[..=i].rotate_right(1);
+            return Some(kept[0].2.clone());
         }
+        let _made = tracing::info_span!("cells_made").entered();
         let phys = self.physics_of(id)?;
         let tf = at_home.transform();
         let mut grid = Grid::over(phys.local_lo, phys.local_hi, CELLS)?;
         let cell_w = grid.cell * tf.scale;
         let near = 0.25 * cell_w;
-        // In blocks of four cells a side: a block whose centre is clear of the solid by more than its
-        // reach is left empty, unasked.
-        const B: usize = 4;
-        let bd = grid.dims.map(|d| d.div_ceil(B));
-        let (mut centres, mut blocks) = (Vec::new(), Vec::new());
-        for bz in 0..bd[2] {
-            for by in 0..bd[1] {
-                for bx in 0..bd[0] {
-                    let lo = [bx * B, by * B, bz * B];
-                    let hi = [0, 1, 2].map(|a| (lo[a] + B).min(grid.dims[a]));
-                    let c = [0, 1, 2].map(|a| grid.lo[a] + (lo[a] + hi[a]) as f32 * 0.5 * grid.cell);
-                    centres.push(tf.local_to_world_point(c));
-                    blocks.push((lo, hi));
+        let mut depth = vec![0.0f32; grid.len()];
+        // In blocks of eight cells a side, then of four and two: one whose centre is further from the
+        // surface than any of its cells is all solid or all empty, and they are not asked each.
+        let mut blocks: Vec<[usize; 3]> = Vec::new();
+        for z in (0..grid.dims[2]).step_by(LARGEST_BLOCK) {
+            for y in (0..grid.dims[1]).step_by(LARGEST_BLOCK) {
+                for x in (0..grid.dims[0]).step_by(LARGEST_BLOCK) {
+                    blocks.push([x, y, z]);
                 }
             }
         }
-        let block_d = solid.distances(&centres);
-        let reach = 0.866_025_4 * B as f32 * cell_w + near;
-        let (mut asked, mut pts) = (Vec::new(), Vec::new());
-        for ((lo, hi), d) in blocks.iter().zip(&block_d) {
-            if *d > reach {
-                continue;
-            }
-            for z in lo[2]..hi[2] {
-                for y in lo[1]..hi[1] {
-                    for x in lo[0]..hi[0] {
-                        let i = grid.index([x, y, z]);
-                        asked.push(i);
-                        pts.push(tf.local_to_world_point(grid.centre(i)));
+        let mut side = LARGEST_BLOCK;
+        while side > 1 {
+            let ends = |lo: [usize; 3]| [0, 1, 2].map(|a| (lo[a] + side).min(grid.dims[a]));
+            let middles: Vec<[f32; 3]> = blocks
+                .iter()
+                .map(|&lo| {
+                    let hi = ends(lo);
+                    tf.local_to_world_point([0, 1, 2].map(|a| grid.lo[a] + (lo[a] + hi[a]) as f32 * 0.5 * grid.cell))
+                })
+                .collect();
+            let reach = 0.866_025_4 * side as f32 * cell_w;
+            let mut parts = Vec::new();
+            for (&lo, d) in blocks.iter().zip(solid.distances(&middles)) {
+                let hi = ends(lo);
+                if d > reach + near {
+                    continue;
+                }
+                // So deep that every cell round it is solid too: none of its own is on the surface,
+                // and how deep each is is asked of no one (`Cells::body`).
+                if -d > reach + 1.1 * cell_w && (0..3).all(|a| lo[a] > 0 && hi[a] < grid.dims[a]) {
+                    for z in lo[2]..hi[2] {
+                        for y in lo[1]..hi[1] {
+                            for x in lo[0]..hi[0] {
+                                let i = grid.index([x, y, z]);
+                                grid.solid[i] = true;
+                                depth[i] = -d - reach;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let half = side / 2;
+                for z in (lo[2]..hi[2]).step_by(half) {
+                    for y in (lo[1]..hi[1]).step_by(half) {
+                        for x in (lo[0]..hi[0]).step_by(half) {
+                            parts.push([x, y, z]);
+                        }
                     }
                 }
             }
+            blocks = parts;
+            side /= 2;
         }
-        let mut depth = vec![0.0f32; grid.len()];
+        let asked: Vec<usize> = blocks.iter().map(|&c| grid.index(c)).collect();
+        let pts: Vec<[f32; 3]> = asked.iter().map(|&i| tf.local_to_world_point(grid.centre(i))).collect();
         for (&i, d) in asked.iter().zip(solid.distances(&pts)) {
             if d <= near {
                 grid.solid[i] = true;
@@ -456,11 +487,13 @@ impl World {
         let solid_cells: Vec<usize> = (0..grid.len()).filter(|&i| grid.solid[i]).collect();
         let centres = solid_cells.iter().map(|&i| grid.centre(i)).collect();
         let inside = solid_cells.iter().map(|&i| depth[i]).collect();
-        let cells = Cells { grid, solid: solid_cells, centres, inside };
+        let cells = Arc::new(Cells { grid, solid: solid_cells, centres, inside });
         if self.cells.len() >= MAX_KEPT_CELLS {
             self.cells.clear();
         }
-        self.cells.insert(id, (at_home, carves, cells.clone()));
+        let kept = self.cells.entry(id).or_default();
+        kept.truncate(KEPT_FORMS - 1);
+        kept.insert(0, (at_home, carves, cells.clone()));
         Some(cells)
     }
 
@@ -485,9 +518,12 @@ impl World {
             }
             Node::Element(x) => {
                 if let Some(entry) = self.region.log.sdf_elements.iter().find(|e| e.placed.id == *x).cloned() {
-                    self.entry_distances(&entry, pts, size).unwrap_or_else(|| vec![far; pts.len()])
+                    self.entry_distances(&entry, pts, size, Some(&vec![far; pts.len()])).unwrap_or_else(|| vec![far; pts.len()])
                 } else {
-                    pts.iter().map(|&p| self.scene.distance_to_solids_of(*x, p, far).unwrap_or(far)).collect()
+                    {
+                        let its = self.scene.solids_of(*x);
+                        pts.iter().map(|&p| self.scene.nearest_of(&its, p, far).unwrap_or(far)).collect()
+                    }
                 }
             }
             Node::Object(o, i) => {
@@ -534,8 +570,9 @@ impl World {
             if other == id || carried.contains(&other) {
                 continue;
             }
+            let its = self.scene.solids_of(other);
             for (i, p) in pts.iter().enumerate() {
-                if let Some(x) = self.scene.distance_to_solids_of(other, *p, meshes[i]) {
+                if let Some(x) = self.scene.nearest_of(&its, *p, meshes[i]) {
                     meshes[i] = meshes[i].least(x);
                 }
             }
@@ -556,12 +593,17 @@ impl World {
             // An element's field is never nearer than its bounds: where those are no nearer than
             // what each point has already met, it changes nothing, and is not asked (a pile of
             // carved pieces was asked whole at every step a piece tipped, played by hand 2026-11-28).
-            if pts.iter().zip(&field).all(|(p, &d)| box_distance(*p, entry.world_lo, entry.world_hi) - entry.world_blend >= d) {
+            // Nor are the points among them it is no nearer to.
+            let off: Vec<f32> = pts.iter().map(|&p| box_distance(p, entry.world_lo, entry.world_hi)).collect();
+            if off.iter().zip(&field).all(|(o, &d)| o - entry.world_blend >= d) {
                 continue;
             }
-            if let Some(e) = self.entry_distances(&entry, pts, size) {
-                for (a, b) in field.iter_mut().zip(e) {
-                    *a = a.least(b);
+            let near: Vec<usize> = (0..pts.len()).filter(|&i| off[i] == 0.0 || off[i] - entry.world_blend < field[i]).collect();
+            let asked: Vec<[f32; 3]> = near.iter().map(|&i| pts[i]).collect();
+            let met: Vec<f32> = near.iter().map(|&i| field[i]).collect();
+            if let Some(e) = self.entry_distances(&entry, &asked, size, Some(&met)) {
+                for (&i, b) in near.iter().zip(e) {
+                    field[i] = field[i].least(b);
                 }
             }
         }
@@ -1552,7 +1594,7 @@ impl World {
             }
             let drop = (s.from.pos[1] - s.to.pos[1]).abs();
             let duration = 0.25 + (2.0 * drop / 9.81).sqrt() + if s.pivot.is_some() { 0.35 } else { 0.0 };
-            self.falling.push(FallingElement {
+            let fall = FallingElement {
                 id: s.id,
                 from_pos: s.from.pos,
                 from_rot: s.from.rot,
@@ -1562,7 +1604,9 @@ impl World {
                 elapsed: 0.0,
                 duration,
                 pivot: s.pivot,
-            });
+            };
+            self.falling.push(fall);
+            self.changes.falls.push(fall);
             // Shown from where it began, as its meshes (a carved piece too: its SDF is back where
             // it lands).
             if let Some(bounds) = self.find(s.id).and_then(|pl| self.sdf_bounds_of(pl)) {

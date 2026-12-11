@@ -24,7 +24,7 @@
 //!   its true id in: what one sets down and takes up again at once is one's own, whoever came first.
 //! - **Joining late**: a checkpoint of the session's world (`live::Checkpoint`) and the lines since.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -33,6 +33,8 @@ use wasmtime::bail;
 
 use crate::body::Body;
 use crate::live::{Action, Carried, Changes, Checkpoint, Gaze, LoggedPlayer, Outcome, State, World};
+use crate::math::Exact;
+use crate::pace::Pace;
 use crate::{LARGEST, Limits, Result, SMALLEST};
 
 /// How often a line carries the world's hash, in lines: at a busy session's twenty lines a second,
@@ -217,6 +219,10 @@ pub struct Session {
     pub hash_every: u64,
     /// The most lines a joiner is given after an earlier checkpoint (`CHECKPOINT_EVERY`).
     pub checkpoint_every: u64,
+    /// The only modules anyone may place or become, if it says: those every player has been given.
+    pub modules: Option<BTreeSet<String>>,
+    /// How each player has gone, if it is watched (`watch`), and where the world had carried them.
+    paces: Option<BTreeMap<String, (Pace, Carried)>>,
 }
 
 impl Session {
@@ -232,6 +238,32 @@ impl Session {
             answered: BTreeMap::new(),
             hash_every: HASH_EVERY,
             checkpoint_every: CHECKPOINT_EVERY,
+            modules: None,
+            paces: None,
+        }
+    }
+
+    /// From now on, where players say they are is held to how they can go (`pace`): whoever runs the
+    /// session says how time passes (`pass`).
+    pub fn watch(&mut self) {
+        self.paces.get_or_insert_default();
+    }
+
+    /// `dt` seconds have passed.
+    pub fn pass(&mut self, dt: f32) {
+        let Some(paces) = &mut self.paces else { return };
+        paces.retain(|p, _| self.world.players.contains_key(p));
+        for (p, (pace, carried)) in paces {
+            pace.pass(dt);
+            // Off what carries them, they go on as fast as it went.
+            let now = self.world.carried(p);
+            let by = [0, 1, 2].map(|a| now.by[a] - carried.by[a]);
+            *carried = now;
+            let speed = by.iter().map(|c| c * c).sum::<f64>().sqrt() as f32 / dt.most(1e-3);
+            let size = self.world.players[p].size;
+            if speed > 0.1 * size {
+                pace.push(speed, size);
+            }
         }
     }
 
@@ -271,6 +303,8 @@ impl Session {
         if refused.is_some() {
             sanitize_player(&mut asked.player);
             asked.action.sanitize_non_finite();
+        } else {
+            self.hold(&mut asked.player);
         }
         let (epoch, tag) = (asked.epoch, asked.tag);
         let entry = self.answered.entry(who.clone()).or_insert_with(|| Answered { epoch, last: 0, made: Made::default() });
@@ -302,13 +336,60 @@ impl Session {
             return None;
         }
         let seq = self.issue(0, None, no_one(), Action::Tick { ticks }, None);
+        self.settle();
+        Some(seq)
+    }
+
+    /// `player`, who says where they are, held to how they can have gone there, if that is watched.
+    fn hold(&mut self, player: &mut LoggedPlayer) {
+        let Some(paces) = &mut self.paces else { return };
+        // Coming in, they may be anywhere; sitting in something, they are where it is.
+        let Some(was) = self.world.players.get(&player.id).cloned() else { return };
+        if self.world.seat_of(&player.id).is_some() {
+            return;
+        }
+        let now = self.world.carried(&player.id);
+        let since = player.carried.map_or([0.0; 3], |said| [0, 1, 2].map(|a| now.by[a] - said.by[a]));
+        let to = [0, 1, 2].map(|a| player.feet[a] + since[a]);
+        let (pace, _) = paces.entry(player.id.clone()).or_insert((Pace::default(), now));
+        // What cannot be asked is not held against them.
+        if let Ok(Some(held)) = pace.held(&mut self.world.combined(), &was, to, player.size) {
+            tracing::info!(player = player.id, ?to, ?held, "held back");
+            player.feet = [0, 1, 2].map(|a| held[a] - since[a]);
+        }
+    }
+
+    /// `player`'s connection is gone for good: they leave the world, as if they had asked to
+    /// (`Action::Depart`), and whatever that connection may still send is no longer heard. The
+    /// line's number, if they were in it.
+    pub fn depart(&mut self, player: &str) -> Option<u64> {
+        if let Some(answered) = self.answered.get_mut(player) {
+            self.next_epoch += 1;
+            answered.epoch = self.next_epoch;
+        }
+        let body = self.world.players.get(player)?;
+        let who = LoggedPlayer { id: player.to_string(), feet: body.feet, size: body.size, yaw: body.yaw, carried: None };
+        let seq = self.issue(0, None, who, Action::Depart, None);
+        self.settle();
+        Some(seq)
+    }
+
+    /// The lines `player`'s replica lacks, whose connection (`epoch`) was lost and is back, having
+    /// last applied line `seq`: none if it must join again. It then sends again what is
+    /// `unanswered`; what was answered before the connection was lost is passed over.
+    pub fn resume(&self, player: &str, epoch: u64, seq: u64) -> Option<Vec<Line>> {
+        self.answered.get(player).filter(|a| a.epoch == epoch)?;
+        self.since(seq)
+    }
+
+    /// What was left falling settled, as lines of the session's own.
+    fn settle(&mut self) {
         for _ in 0..MOST_SETTLE_LINES {
             if !self.world.unsettled() {
                 break;
             }
             self.issue(0, None, no_one(), Action::Settle, None);
         }
-        Some(seq)
     }
 
     /// Why the session does not ask the world what `asked` asks, if it does not; its elements given
@@ -325,10 +406,13 @@ impl Session {
         if !asked.action.is_finite() {
             return Some("the action carries a number that is not finite".into());
         }
-        if let Action::Place { module, .. } | Action::Become { module, .. } = &asked.action
-            && !safe_module_path(module)
-        {
-            return Some("the module path must lie under the world root".into());
+        if let Action::Place { module, .. } | Action::Become { module, .. } = &asked.action {
+            if !safe_module_path(module) {
+                return Some("the module path must lie under the world root".into());
+            }
+            if self.modules.as_ref().is_some_and(|m| !m.contains(module)) {
+                return Some(format!("{module} is not among this world's modules"));
+            }
         }
         if asked.action.is_the_clocks() {
             return Some(format!("`{}` is the session's to ask", asked.action.name()));
@@ -341,6 +425,11 @@ impl Session {
         self.seq += 1;
         let _span = tracing::info_span!("line", seq = self.seq, action = action.name()).entered();
         let refused = refused.map(Outcome::Denied);
+        let walk = matches!(action, Action::Walk { .. });
+        let went: Vec<(String, [f32; 3])> = match &self.paces {
+            Some(_) if !walk => self.world.players.iter().map(|(p, b)| (p.clone(), b.velocity)).collect(),
+            _ => Vec::new(),
+        };
         let outcome = step(&mut self.world, &player, &action, refused.as_ref());
         let hash = self.seq.is_multiple_of(self.hash_every.max(1)).then(|| self.world.hash());
         self.lines.push_back(Line { seq: self.seq, epoch, tag, player, action, unasked: refused.is_some(), outcome, hash });
@@ -348,7 +437,19 @@ impl Session {
             self.lines.pop_front();
         }
         // No one looks at the session's own world.
-        let _ = self.world.take_changes();
+        let changes = self.world.take_changes();
+        if let Some(paces) = &mut self.paces {
+            let fast = |v: [f32; 3]| v.iter().map(|c| c * c).sum::<f32>().sqrt();
+            let told = changes.told.iter().map(|t| (&t.player, fast(t.impulse)));
+            let thrown = went.iter().filter_map(|(p, was)| self.world.players.get(p).filter(|b| b.velocity != *was).map(|b| (p, fast(b.velocity))));
+            for (p, speed) in told.chain(thrown) {
+                if speed > 0.0
+                    && let Some(body) = self.world.players.get(p)
+                {
+                    paces.entry(p.clone()).or_default().0.push(speed, body.size);
+                }
+            }
+        }
         self.seq
     }
 
@@ -471,6 +572,8 @@ struct Waiting {
     asked: Submission,
     made: Vec<u32>,
     applied_nudge: [f64; 3],
+    /// `Replica::held` when it was asked.
+    held: [f64; 3],
 }
 
 /// What a replica has done, in counts.
@@ -483,6 +586,8 @@ pub struct Counts {
     pub guessed: u64,
     /// Times the world was put back.
     pub put_back: u64,
+    /// Times the session had the player stand elsewhere than they said (`Session::watch`).
+    pub held: u64,
 }
 
 /// One player's copy of a shared world.
@@ -506,6 +611,9 @@ pub struct Replica {
     carried: Carried,
     nudged: [f64; 3],
     put: Option<Body>,
+    /// How far the session has held them back, in all, from where their window had them
+    /// (`Session::watch`).
+    held: [f64; 3],
     /// What waits is not (all) guessed: lines were applied since.
     behind: bool,
     /// The player's body before the lines that left it `behind`: kept until those have settled.
@@ -530,6 +638,7 @@ impl Replica {
             carried: Carried::default(),
             nudged: [0.0; 3],
             put: None,
+            held: [0.0; 3],
             behind: false,
             stood: None,
             counts: Counts::default(),
@@ -583,7 +692,7 @@ impl Replica {
     /// guessed (`body` then as it left them).
     pub fn act(&mut self, body: &mut Body, action: Action) -> (Submission, Option<Outcome>) {
         self.take_moved(body);
-        let pre_feet = body.feet;
+        let was = body.clone();
         self.tag += 1;
         // What it names that the session has not answered for is named by whose guess made it.
         let mut named: Vec<Named> = Vec::new();
@@ -599,16 +708,21 @@ impl Replica {
         });
         let player = LoggedPlayer { id: self.me.clone(), feet: body.feet, size: body.size, yaw: body.yaw, carried: Some(self.carried) };
         let asked = Submission { epoch: self.epoch, tag: self.tag, player, action, named };
-        self.waiting.push_back(Waiting { asked: asked.clone(), made: Vec::new(), applied_nudge: [0.0; 3] });
+        self.waiting.push_back(Waiting { asked: asked.clone(), made: Vec::new(), applied_nudge: [0.0; 3], held: self.held });
         let idx = self.waiting.len() - 1;
         let outcome = self.guess(idx);
         if outcome.as_ref().is_some_and(Outcome::is_done)
             && let Some(left) = self.world.body_of(&self.me)
         {
             *body = left.clone();
+            // How they go is their window's to say (the world has it as of their last `Walk`), unless
+            // this sat them down, got them up, or made them another.
+            if body.size == was.size && body.seat.map(|s| s.element) == was.seat.map(|s| s.element) {
+                (body.velocity, body.on, body.change, body.blocked) = (was.velocity, was.on, was.change, was.blocked);
+            }
             self.carried = self.world.carried(&self.me);
             if body.seat.is_none() {
-                self.waiting[idx].applied_nudge = [0, 1, 2].map(|a| body.feet[a] - pre_feet[a]);
+                self.waiting[idx].applied_nudge = [0, 1, 2].map(|a| body.feet[a] - was.feet[a]);
             }
         }
         (asked, outcome)
@@ -772,6 +886,15 @@ impl Replica {
         };
         if mine {
             let w = self.waiting.pop_front().unwrap();
+            // Held back, so is their window, less what it has been told of since it asked this.
+            if !line.unasked {
+                self.counts.held += u64::from(line.player.feet != w.asked.player.feet);
+                for a in 0..3 {
+                    let by = line.player.feet[a] - w.asked.player.feet[a] - (self.held[a] - w.held[a]);
+                    self.held[a] += by;
+                    self.nudged[a] += by;
+                }
+            }
             if let Some(actual) = actual_nudge {
                 for (n, (a, applied)) in self.nudged.iter_mut().zip(actual.iter().zip(w.applied_nudge)) {
                     *n += a - applied;

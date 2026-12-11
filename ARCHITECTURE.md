@@ -11,7 +11,8 @@ plan is `WORLD_PLAN.md`.
 |---|---|---|
 | `sdk/` (`plateau-sdk`) | What an area's, element's, or character's program is written with: `sample` answers, shapes and their sums, noise, `MeshBuilder`/`SceneBuilder`, what it scatters (`Scatter`), what it offers a character (`Seat`, `Control`), what it is made of (`Part`, `drive`), `Character` (`plateau:character@0.2.0`), the deterministic maths. Compiled into each `.wasm` | Nothing of the engine |
 | `engine/` (`plateau-engine`) | Everything a world is and does, without a window: modules checked and run in a sandbox, the SDF made into chunks, bodies, player-made characters (`character`), the laws, pictures, and the live world (`live::World`) | The SDK's interfaces (`sdk/wit/region.wit`, `sdk/wit-character/character.wit`), never Bevy |
-| `play/` (`plateau-play`) | The window (Bevy): input, aiming, ghosts, the surface drawn, what changed shown | The engine |
+| `net/` (`plateau-net`) | A shared world over a network: `plateau-server`, which keeps one, a player's side of it (`client::Online`), and `plateau-bot`, a player no one plays | The engine, never Bevy |
+| `play/` (`plateau-play`) | The window (Bevy): input, aiming, ghosts, the surface drawn, what changed shown; its own world, or a server's (`shared`) | The engine, `plateau-net` |
 | `make/` (`plateau-make`, the `plateau` command) | Claude makes areas, elements, and characters: writes the source, builds it with the SDK, judges it by the laws, pictures it, asks again | The engine (to judge and picture) |
 | `inspect/` (`plateau-inspect`, `plateau inspect`) | The inspector: reads what the others write (the code map `inspect/gen.sh` makes, action logs, traces, saves) into SQLite, and says why an object is as it is (`why`), an action's path through the engine (`trace`), what a module owns (`owns`); views on `127.0.0.1` | Nothing of Plateau's: only the files they write |
 | `areas/`, `elements/`, `characters/`, `made/` | Hand-written and Claude-made areas, elements, and characters, as source and `.wasm` | The SDK |
@@ -185,7 +186,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   a river's channel up to `ROWER_HEADROOM` over its water, or a path or road up to
   `HEAD_HEIGHT` over it (`World::blocks_route`). A player who departs has what they carry put
   down where they stand, where it falls; what they own stays theirs.
-- **A shared world** (`session`; R3, in one process so far): a `Session` puts what every player asks
+- **A shared world** (`session`; R3): a `Session` puts what every player asks
   in one order and answers each `Submission` with a `Line` (its number, who, what, what came of it);
   every `Replica` applies the same lines in that order and so holds the same world. Only actions
   travel. The session owns the clock: `Action::Tick` runs the scripts, steps the bodies of parts and
@@ -199,6 +200,21 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   sealed save, what a save does not keep, the history, every script's memory) and the lines since.
   What a window shows of a replica (bobbing, a topple) is laid to rest before each line, so a world
   looked at is the same world as one that is not.
+- **Over a network** (`net/`; R5): the server holds the `Session`, each window and bot a `Replica`;
+  JSON lines over a WebSocket between them, read and written on threads of their own. One who comes in
+  is told the world's files by path and hash, fetches those it lacks, and plays from a copy laid out
+  by hash (`files::Cache`), as the server does, so a module built again changes nothing under a running
+  world. Both sides must be built from the same engine source (`build.rs` hashes it). A name belongs to
+  whoever came with it first (a key made from the player's own secret). A lost connection is
+  sought again and goes on where it was (`Session::resume`); after 30 s its player leaves the world.
+  No one slows the rest: a queue for each player, served in turn (so many asks a second, and a share of
+  the server's time), and a limit on what each one's scripts run a tick
+  (`wasm::FUEL_PER_PLAYER_TICK`, those waiting taking turns). Where a player says they walked is checked
+  (`pace`: how far in how long, and not through a wall), and they are held back where they could not.
+- **What a window may do in a shared world** (`play`, `shared::Held`): change it only by
+  `Online::act`, and take its lines by `Online::poll`; anything else that changes what `World::hash`
+  covers takes it apart from the server's. Looking does not (`set_view`, `animate_for`). What the lines
+  moved is drawn going there between them, and falls are drawn by the window (`scene::Paced`).
 - **A site's neighbourhood** (`World::neighbourhood`, `live::near`): what a measured site is in and
   who owns it, what that was cut from, carves and water there, what already fills it, and the
   elements near by, in words, saved in the `.site` file (`near` lines) and given to Claude in

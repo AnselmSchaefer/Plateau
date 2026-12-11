@@ -74,11 +74,10 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Where a module a save names is: as it is named, or under `root`.
+/// Where a module a save names is: under `root`, or else as it is named. (The root first: what is
+/// there is what the world was made of, whatever lies by the same name where the program was started.)
 pub fn locate(module: &str, root: &Path) -> Result<PathBuf> {
-    let as_named = PathBuf::from(module);
-    let under_root = root.join(module);
-    [as_named, under_root]
+    [root.join(module), PathBuf::from(module)]
         .into_iter()
         .find(|p| p.is_file())
         .ok_or_else(|| format_err!("{module}: not found (nor under {})", root.display()))

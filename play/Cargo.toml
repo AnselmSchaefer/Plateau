@@ -10,6 +10,7 @@ publish.workspace = true
 # Pinned, and not chased (POC_PLAN.md, "Risks"): the spike's version, with text for the HUD.
 bevy = { version = "=0.20.1", default-features = false, features = ["3d", "bevy_ui", "bevy_ui_render"] }
 plateau-engine = { path = "../engine" }
+plateau-net = { path = "../net" }
 
 # The chunk threads are given a lower priority than the frame (`chunks::work`): Linux only.
 [target.'cfg(target_os = "linux")'.dependencies]

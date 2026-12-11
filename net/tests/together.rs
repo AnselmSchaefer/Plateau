@@ -1,0 +1,379 @@
+//! R5 (`WORLD_PLAN.md`): a world over a network, as it is: a server on a real socket, players who come
+//! in, build and drive in each other's way, one who comes late, one whose connection breaks, some who
+//! should not be let in or ask too much. Whatever happens, each copy is the server's world to the bit.
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use plateau_engine::body::Body;
+use plateau_engine::edit::{SavedTile, WorldSave};
+use plateau_engine::live::{Action, Gaze, Outcome};
+use plateau_engine::Inputs;
+use plateau_engine::physics::WorldMode;
+use plateau_net::client::{self, Online, Standing, stand};
+use plateau_net::files::Cache;
+use plateau_net::server::{self, Server};
+use plateau_net::wander::Wanderer;
+
+const LANTERN: &str = "elements/modules/lantern.wasm";
+const FRAME: f32 = 1.0 / 30.0;
+
+fn repo() -> PathBuf {
+    std::fs::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap()
+}
+
+/// A new folder of the test's own.
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("together").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn garden() -> WorldSave {
+    let mut save = WorldSave::new("The walled garden", 7, Vec::new());
+    save.mode = WorldMode::Workshop;
+    save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
+    save
+}
+
+fn options(dir: &std::path::Path) -> server::Options {
+    server::Options { listen: "127.0.0.1:0".into(), cache: Cache(dir.join("server")), ..server::Options::new(garden(), repo(), dir.join("world.plateau")) }
+}
+
+/// Someone at a server: their own cache and key.
+fn who(at: SocketAddr, dir: &std::path::Path, name: &str) -> client::Options {
+    client::Options { server: at.to_string(), name: name.into(), password: String::new(), secret: format!("{name}'s own"), cache: Cache(dir.join("players")) }
+}
+
+struct Playing {
+    online: Online,
+    body: Body,
+    home: [f64; 2],
+    wanderer: Wanderer,
+}
+
+impl Playing {
+    fn join(options: client::Options, home: [f64; 2], seed: u64, builds: bool) -> Playing {
+        let mut online = Online::join(options, &mut |_| {}).unwrap();
+        online.replica.world.runtime.leave_undrawn(true);
+        let mut body = stand(&mut online.replica, home[0], home[1]);
+        online.act(&mut body, Action::Join);
+        Playing { online, body, home, wanderer: Wanderer::new(seed, builds) }
+    }
+
+    fn frame(&mut self, wanders: bool) {
+        self.online.poll();
+        if wanders {
+            self.wanderer.step(&mut self.online, &mut self.body, self.home, FRAME);
+        }
+        let _ = self.online.replica.take_changes();
+        assert!(!matches!(self.online.standing(), Standing::Over { .. }), "{}: {:?}", self.online.replica.me(), self.online.standing());
+    }
+}
+
+/// Everyone plays for `seconds`, then stops until every copy has answered for all it asked.
+fn play(all: &mut [&mut Playing], seconds: f32) {
+    let frames = (seconds / FRAME) as u32;
+    let mut next = Instant::now();
+    for _ in 0..frames {
+        next += Duration::from_secs_f32(FRAME);
+        for p in all.iter_mut() {
+            p.frame(true);
+        }
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    settle(all);
+}
+
+/// Everyone waits where they are until all they asked is answered.
+fn settle(all: &mut [&mut Playing]) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while all.iter().any(|p| !p.online.replica.is_settled() || p.online.is_behind() || *p.online.standing() != Standing::Here) {
+        assert!(Instant::now() < until, "not everything was answered");
+        for p in all.iter_mut() {
+            p.frame(false);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Every copy is the server's world, to the bit: each compared as it passes the line the server had it
+/// at (the clock goes on while they are asked).
+fn all_same(server: &Server, all: &mut [&mut Playing]) {
+    for p in all.iter_mut() {
+        let name = p.online.replica.me().to_string();
+        let mut tries = 0;
+        loop {
+            let there = server.standing().expect("the server runs");
+            let until = Instant::now() + Duration::from_secs(20);
+            while p.online.replica.seq() < there.seq {
+                assert!(Instant::now() < until, "{name} does not hear of line {}", there.seq);
+                p.frame(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if p.online.replica.seq() == there.seq {
+                assert_eq!(p.online.replica.world.hash(), there.hash, "{name}'s world at line {}", there.seq);
+                break;
+            }
+            tries += 1;
+            assert!(tries < 200, "{name} never stands where the server was asked");
+        }
+    }
+}
+
+/// The plan's "done when", in one process but over real sockets: two build and drive in one world, a
+/// third comes late and sees the same; stopped and started again, the world is still there.
+#[test]
+fn players_build_and_drive_in_one_world_and_one_comes_late() {
+    let dir = scratch("build");
+    let server = Server::start(options(&dir)).unwrap();
+    let mut ann = Playing::join(who(server.at, &dir, "ann"), [38.0, 50.0], 11, true);
+    let mut bea = Playing::join(who(server.at, &dir, "bea"), [43.0, 49.0], 23, true);
+    play(&mut [&mut ann, &mut bea], 12.0);
+    let mut cal = Playing::join(who(server.at, &dir, "cal"), [40.0, 46.0], 35, true);
+    play(&mut [&mut ann, &mut bea, &mut cal], 8.0);
+    all_same(&server, &mut [&mut ann, &mut bea, &mut cal]);
+    let done = [&ann, &bea, &cal].map(|p| p.wanderer.done);
+    eprintln!("done {done:?}, counts {:?}", [&ann, &bea, &cal].map(|p| p.online.replica.counts()));
+    assert!(done.iter().all(|d| *d >= 1) && done.iter().sum::<u32>() >= 6, "each did something: {done:?}");
+    for p in [&ann, &bea, &cal] {
+        assert_eq!(p.online.replica.counts().held, 0, "{} only walked", p.online.replica.me());
+    }
+    let standing = server.standing().unwrap();
+    assert_eq!(standing.players, ["ann", "bea", "cal"].map(|n| (n.to_string(), true)));
+    let elements = ann.online.replica.world.placed.len();
+    for p in [ann, bea, cal] {
+        let Playing { mut online, mut body, .. } = p;
+        online.leave(&mut body);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    server.stop().unwrap();
+    let kept = WorldSave::load(&dir.join("world.plateau")).unwrap();
+    assert_eq!(kept.elements.len(), elements, "what was built is kept");
+    // Started again, it goes on from there, and knows whose names are whose.
+    let again = Server::start(server::Options { save: kept, ..options(&dir) }).unwrap();
+    let thief = client::Options { secret: "another's".into(), ..who(again.at, &dir, "bea") };
+    assert!(Online::join(thief, &mut |_| {}).err().unwrap().contains("someone else's"));
+    let mut bea = Playing::join(who(again.at, &dir, "bea"), [43.0, 49.0], 23, false);
+    play(&mut [&mut bea], 0.5);
+    assert_eq!(bea.online.replica.world.placed.len(), elements);
+    all_same(&again, &mut [&mut bea]);
+    again.stop().unwrap();
+}
+
+/// Two drive past each other, each seeing the other's car where it is, and a third who comes as they do
+/// sees them both.
+#[test]
+fn two_drive_past_each_other_and_a_third_comes_late() {
+    const CAR: &str = "elements/modules/car.wasm";
+    let dir = scratch("drive");
+    let server = Server::start(options(&dir)).unwrap();
+    let mut ann = Playing::join(who(server.at, &dir, "ann"), [34.0, 51.0], 11, false);
+    let mut bea = Playing::join(who(server.at, &dir, "bea"), [47.0, 46.5], 23, false);
+    let half = std::f32::consts::FRAC_PI_2;
+    let mut cars = Vec::new();
+    for (p, yaw) in [(&mut ann, -half), (&mut bea, half)] {
+        let feet = p.body.feet.map(|c| c as f32);
+        let set = Action::Place { module: CAR.into(), pos: [feet[0], feet[1], feet[2] - 1.2], yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() };
+        p.online.act(&mut p.body, set);
+    }
+    settle(&mut [&mut ann, &mut bea]);
+    for p in [&mut ann, &mut bea] {
+        let me = p.online.replica.me().to_string();
+        let world = &p.online.replica.world;
+        let id = world.placed.iter().map(|e| e.id).find(|id| world.owner_of(*id) == Some(&me)).expect("their car stands");
+        let seat = world.runtime.affordances_of(id).unwrap().controls[0].seat.unwrap();
+        let sat = p.online.act(&mut p.body, Action::Sit { id, seat });
+        assert!(matches!(&sat, Some(Outcome::Done(_))), "{sat:?}");
+        cars.push(id);
+    }
+    settle(&mut [&mut ann, &mut bea]);
+    let at = |p: &Playing, id: u32| p.online.replica.world.find(id).unwrap().pos;
+    let from = cars.iter().map(|id| at(&ann, *id)[0]).collect::<Vec<_>>();
+    let mut cal = None;
+    for frame in 0..90 {
+        for (p, id) in [(&mut ann, cars[0]), (&mut bea, cars[1])] {
+            if frame % 2 == 0 {
+                let inputs = Inputs { axes: vec![1.0, 0.0], ..Inputs::default() };
+                p.online.act(&mut p.body, Action::Work { id, control: 0, inputs, dt: 4.0 / 60.0 });
+            }
+            p.frame(false);
+            p.online.replica.take_moved(&mut p.body);
+        }
+        if frame == 40 {
+            cal = Some(Playing::join(who(server.at, &dir, "cal"), [40.0, 44.0], 35, false));
+        }
+        std::thread::sleep(Duration::from_secs_f32(FRAME));
+    }
+    let mut cal = cal.unwrap();
+    settle(&mut [&mut ann, &mut bea, &mut cal]);
+    let to = cars.iter().map(|id| at(&cal, *id)[0]).collect::<Vec<_>>();
+    eprintln!("the cars went {from:?} → {to:?}; {:?}", [&ann, &bea, &cal].map(|p| p.online.replica.counts()));
+    assert!(to[0] > from[0] + 5.0 && to[1] < from[1] - 5.0 && from[0] < from[1] && to[0] > to[1], "past each other: {from:?} → {to:?}");
+    all_same(&server, &mut [&mut ann, &mut bea, &mut cal]);
+    server.stop().unwrap();
+}
+
+/// A wire that can be cut, and mended.
+struct Wire {
+    at: SocketAddr,
+    whole: Arc<AtomicBool>,
+    through: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Wire {
+    fn to(server: SocketAddr) -> Wire {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let wire = Wire { at: listener.local_addr().unwrap(), whole: Arc::new(AtomicBool::new(true)), through: Arc::default() };
+        let (whole, through) = (wire.whole.clone(), wire.through.clone());
+        std::thread::spawn(move || {
+            for near in listener.incoming().flatten() {
+                if !whole.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let far = TcpStream::connect(server).unwrap();
+                for (mut from, mut to) in [(near.try_clone().unwrap(), far.try_clone().unwrap()), (far.try_clone().unwrap(), near.try_clone().unwrap())] {
+                    std::thread::spawn(move || {
+                        let mut bytes = [0u8; 4096];
+                        while let Ok(n @ 1..) = from.read(&mut bytes) {
+                            if to.write_all(&bytes[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        let _ = to.shutdown(Shutdown::Write);
+                    });
+                }
+                through.lock().unwrap().extend([near, far]);
+            }
+        });
+        wire
+    }
+
+    fn cut(&self) {
+        self.whole.store(false, Ordering::Relaxed);
+        for s in self.through.lock().unwrap().drain(..) {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn mend(&self) {
+        self.whole.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A connection that breaks is taken up again where it was, with what was asked meanwhile; broken for
+/// too long, its player leaves the world, and may come in afresh.
+#[test]
+fn a_broken_connection_is_taken_up_again() {
+    let dir = scratch("broken");
+    let server = Server::start(server::Options { kept_for: Duration::from_secs(4), ..options(&dir) }).unwrap();
+    let wire = Wire::to(server.at);
+    let mut ann = Playing::join(who(wire.at, &dir, "ann"), [38.0, 50.0], 11, false);
+    let mut bea = Playing::join(who(server.at, &dir, "bea"), [43.0, 49.0], 23, true);
+    play(&mut [&mut ann, &mut bea], 1.0);
+
+    wire.cut();
+    let until = Instant::now() + Duration::from_secs(5);
+    while *ann.online.standing() == Standing::Here {
+        assert!(Instant::now() < until, "she does not notice");
+        ann.frame(false);
+    }
+    let feet = ann.body.feet.map(|c| c as f32);
+    let set = |x: f32| Action::Place { module: LANTERN.into(), pos: [feet[0] + x, feet[1], feet[2] - 2.0], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() };
+    for x in [-1.0, 1.0] {
+        let seen = ann.online.act(&mut ann.body, set(x));
+        assert!(matches!(&seen, Some(Outcome::Done(_))), "she sees it at once: {seen:?}");
+    }
+    // Bea builds on meanwhile.
+    for _ in 0..45 {
+        bea.frame(true);
+        ann.frame(false);
+        std::thread::sleep(Duration::from_secs_f32(FRAME));
+    }
+    wire.mend();
+    play(&mut [&mut ann, &mut bea], 0.5);
+    all_same(&server, &mut [&mut ann, &mut bea]);
+    let anns = |p: &Playing| p.online.replica.world.placed.iter().filter(|e| p.online.replica.world.owner_of(e.id) == Some("ann")).count();
+    assert_eq!((anns(&ann), anns(&bea)), (2, 2), "what she built while cut off is everyone's");
+
+    // Cut for longer than she is kept.
+    wire.cut();
+    let until = Instant::now() + Duration::from_secs(20);
+    while server.standing().unwrap().players.iter().any(|(n, _)| n == "ann") {
+        assert!(Instant::now() < until, "she is never let go");
+        ann.online.poll();
+        bea.frame(false);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    wire.mend();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !matches!(ann.online.poll(), Standing::Over { again: true, .. }) {
+        assert!(Instant::now() < until, "{:?}", ann.online.standing());
+        bea.frame(false);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut ann = Playing::join(who(wire.at, &dir, "ann"), [38.0, 50.0], 11, false);
+    play(&mut [&mut ann, &mut bea], 0.5);
+    all_same(&server, &mut [&mut ann, &mut bea]);
+    server.stop().unwrap();
+}
+
+/// Who asks far more than anyone plays waits for themselves, and the others do not notice: their
+/// answers come as fast.
+#[test]
+fn one_who_asks_too_much_waits_alone() {
+    let dir = scratch("greedy");
+    let server = Server::start(options(&dir)).unwrap();
+    let mut ann = Playing::join(who(server.at, &dir, "ann"), [38.0, 50.0], 11, false);
+    let mut bea = Playing::join(who(server.at, &dir, "bea"), [43.0, 49.0], 23, false);
+    play(&mut [&mut ann, &mut bea], 0.5);
+    // Six hundred steps at once: at forty a second, some thirteen seconds' worth.
+    for _ in 0..600 {
+        ann.online.walk(&mut ann.body, Gaze::default());
+    }
+    let mut slowest = Duration::ZERO;
+    for _ in 0..20 {
+        let asked = Instant::now();
+        bea.online.walk(&mut bea.body, Gaze::default());
+        while !bea.online.replica.is_settled() {
+            bea.frame(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        slowest = slowest.max(asked.elapsed());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert!(slowest < Duration::from_millis(400), "bea waited {slowest:?}");
+    ann.frame(false);
+    assert!(!ann.online.replica.is_settled(), "ann's are taken at the pace of a player's");
+    server.stop().unwrap();
+}
+
+/// Who does not know the password, comes by another name's key, or is a page in a browser, stays out.
+#[test]
+fn who_may_not_come_in_is_told_why() {
+    let dir = scratch("door");
+    let server = Server::start(server::Options { password: Some("heather".into()), most_players: 1, ..options(&dir) }).unwrap();
+    let no = |options: client::Options| Online::join(options, &mut |_| {}).err().expect("stays out");
+    let why = no(who(server.at, &dir, "ann"));
+    assert!(why.contains("password"), "{why}");
+    let knows = |name: &str| client::Options { password: "heather".into(), ..who(server.at, &dir, name) };
+    let why = no(knows("ann of the hill"));
+    assert!(why.contains("a name is"), "{why}");
+    let _ann = Playing::join(knows("ann"), [38.0, 50.0], 1, false);
+    let why = no(client::Options { secret: "not hers".into(), ..knows("ann") });
+    assert!(why.contains("someone else's"), "{why}");
+    let why = no(knows("bea"));
+    assert!(why.contains("full"), "{why}");
+    let mut page = TcpStream::connect(server.at).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(page, "GET / HTTP/1.1\r\nHost: {}\r\nOrigin: http://example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", server.at).unwrap();
+    let mut answer = [0u8; 64];
+    let n = page.read(&mut answer).unwrap();
+    assert!(String::from_utf8_lossy(&answer[..n]).contains("403"), "{}", String::from_utf8_lossy(&answer[..n]));
+    server.stop().unwrap();
+}

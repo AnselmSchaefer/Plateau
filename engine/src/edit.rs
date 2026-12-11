@@ -1667,7 +1667,7 @@ impl WorldSave {
                     bail!("line {}: save version {v}, and this build reads only `plateau-world {SAVE_VERSION}`", line_no + 1);
                 }
                 version = Some(v);
-            } else if let Some(rest) = line.strip_prefix("area ") {
+            } else if let Some(rest) = line.strip_prefix("area").filter(|r| r.is_empty() || r.starts_with(' ')) {
                 area = rest.trim().to_string();
             } else if let Some(rest) = line.strip_prefix("seed ") {
                 seed = Some(rest.trim().parse::<u64>().map_err(|e| wasmtime::format_err!("line {}: invalid seed: {e}", line_no + 1))?);
