@@ -86,6 +86,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `lib` | Plateau over a network (`WORLD_PLAN.md`, R5 and R6). |  |
 | `server` | The server: one world's session, on one thread (the hall), and whoever has come to play in it, each read and written by threads of their own. | `files`, `shows`, `talk`, engine::`character`, engine::`edit`, engine::`live`, engine::`modules`, engine::`session` |
 | `shows` | What players see and hear of each other beside the world itself (`WORLD_PLAN.md`, R6): the tool in hand, where a brush or a thing to be placed is aimed, how what is carried is held, and what they say. | engine::`edit`, engine::`physics` |
+| `spans` | Where a program's time goes, by the engine's tracing spans (`restore`, `support`, `hash`, …), for a program with no window to trace it (`plateau-bot`): set `PLATEAU_SPANS` and it says, as it ends, how often each span was entered and how long it took, its own time apart from the spans within it; and each frame slower than `SLOW` is told as it happens, by what took its time. |  |
 | `talk` | What a server and a client say to each other, and how it is written. | `files`, `shows`, engine::`modules`, engine::`session` |
 | `wander` | A player no one plays: walks about a world, builds in it, presses what is there, sits down at what can be driven and drives it. | `client`, `shows`, engine::`body`, engine::`compose`, engine::`edit`, engine::`live`, engine::`physics` |
 

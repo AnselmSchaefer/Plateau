@@ -3120,7 +3120,8 @@ checkpoints; Apache-2.0).
 - **Size is not the hard part**: a million relations are a few hundred megabytes in the engine's
   maps. What grows is asking (what rests on this, what did this player build, what may this
   player touch here). In the engine: indexes by tile, kind and owner, each action asking only about
-  what it touches (bounded cost), and later the graph split by tile as R's servers are.
+  what it touches (bounded cost), and later the graph split by tile as R's servers are. (Asked
+  again 2026-12-12, below: the indexes were not there yet.)
 - **Relate beside it, for asking**: fed from the log in its order (each `Logged` action's changes
   to the graph written as Cypher), read-only to everything else:
   - the inspector (K) queries it in Cypher instead of SQLite, in the browser through its WASM;
@@ -3133,7 +3134,94 @@ checkpoints; Apache-2.0).
   against the engine's own indexes. If it is fast and the same for the same log on two machines,
   whether it could hold more is asked again then.
 
-### Played 2026-12-05: three areas joined, flown and rowed
+### Decided 2026-12-12: the graph asks only about what an action touches; Relate asked again
+
+Asked again, with hundreds of players as the aim (R, "Later, at scale"), and the worry that a
+graph's questions grow faster than the graph.
+
+**What the graph cost** (as it stood at `6c1b577`): nothing in it is exponential. Every walk keeps
+what it has seen, so a node is visited once; only listing every path would blow up, and nothing
+does. But it had no index: a relation was found by `(kind, from)` alone, and some thirty places
+(`from_node` and `to_node` among them) went through every relation in the world to answer about
+one node. So the cost was the whole world's, at each question:
+
+| Where | Cost | Why |
+|---|---|---|
+| `to_node`, `declared_of`, and scans of `relations()` in `live/` | every relation, a question | no index by `to`, nor by node |
+| `World::grounded` (`live/falls.rs`) | loose elements × holding relations × rounds, over the whole world, at each settle | asked for everything, not for what lost its support; a stack in a bad order takes one round a level |
+| `Graph::admits`, an acyclic kind | nodes × relations | each step of the walk read every relation |
+| `World::restore` | the whole graph copied | `graph.clone()` for every guess of R3 |
+
+None of it is exponential; all of it grows with what was ever built anywhere, which bounded cost
+(J) forbids, and which servers by tile cannot have: a tile must answer about itself.
+
+**Relate again** (released by Neo4j Labs in November 2026, experimental, made first as memory for
+AI agents): **not in the engine, nor for its questions**. Its Cypher makes the one exponential
+question easy to ask (`-[:RESTS_ON*]->`, every path); "what rests on 7" through a planned query is
+far slower than an index read, every time things settle; the 2026-12-05 reasons stand (no order
+promised, not in the save's hash, one writer). And a copy of it for each guess costs no less. It
+stays where 2026-12-05 put it, fed from the log and read only: the inspector, the server's
+questions across worlds and players, a player's own questions. Its spike gains two conditions:
+every query bounded (paths of a fixed most length, a time limit), and SQLite's recursive queries
+measured beside it.
+
+**The work, in the engine** (each keeps the world bit for bit as it was: the same answers in the
+same order, so `engine/tests/machines.rs` needs no new record):
+
+1. **Indexes**: beside `(kind, from, to)`, the graph keeps `(from, kind, to)` and
+   `(to, kind, from)`, made by the same `add` and `remove`, and a count of declared relations. Each
+   question names its node and reads its range; the scans of `relations()` in `live/` go.
+   *Done when* no question about one node reads a relation that does not end on it (a test counts
+   what a question reads in a graph of 10 000 relations), and the tests and `machines.rs` pass
+   unchanged. **Done 2026-12-12**: `Graph::out_of`, `into_node`, `touching`, `of_kind`,
+   `of_kinds` and `get`; `from_node` and `to_node` read their range; `graph::tests` asks each
+   question of the indexes and of every relation in turn, and counts what it reads (a node's
+   support: at most 2 of 11 000; put back to a scan, 11 214). `World::find` halves `placed`, which
+   was kept in order of id already, instead of reading it through.
+2. **Support asked where it was lost**: `grounded` is asked only of what rests, through any number
+   of levels, on what changed, and stops at what still reaches the ground some other way. *Done
+   when* a settle in a world of 2 000 elements reads only the stack it shook, and a tall stack
+   placed top first settles in one pass. **Half done 2026-12-12**: `grounded` spreads up once from
+   what stands of itself (`into_node`), so it reads each element and relation once, in one pass
+   however tall the stack, and answers as the rounds did (`support.rs`,
+   `what_reaches_the_ground_is_found_as_it_was_round_by_round`). It still asks the whole world:
+   a settle moves every loose element nothing holds up, anywhere, and asking only the shaken
+   stack changes that, so it waits for a record of `machines.rs` made on purpose.
+
+**Measured after 1 and 2** (four bots, 40 s, a server on the same machine): the slowest frame
+still grows to about 2.1 s, in all four at once, as before. The graph was not what made them
+wait. Profiled (2026-12-12, `PLATEAU_SPANS=1 plateau-bot …`, `net/src/spans.rs`), one bot's 40 s:
+
+| Span | Time | |
+|---|---|---|
+| `step_vehicle` (all within it) | 11.5 s | 93% of what applying lines cost; 30 `solid_distances` a tick |
+| `solid_distances` (its own) | 10.7 s | 59 000 asked; 0.09 ms each early, 0.4 ms late |
+| `spawn_placed` | 3.2 s | a body of parts placed is stepped until it sleeps, at once: up to 1.1 s in one frame |
+| `guess` | 2.3 s | one's own driving stepped again after each line that put it back |
+| `state`, `restore`, `hash` | 25 ms | the copies and hashes of a guess: nothing yet |
+
+So what made every replica wait together is **bodies of parts stepped on every replica**: each
+vehicle anyone drives or places, wherever it is. A distance asked grows dearer as more is built
+where it drives (each placed solid's mesh field asked at every point near it; all four bots
+build about one spot), and a vehicle placed settles in one frame. The graph, the copies and the
+hashes matter only at sizes these worlds do not have yet. What follows from it (not yet done):
+
+- **Placing settles a little a frame**: `settle_vehicle` within a budget, the rest at the next
+  ticks, as falls already are (`SETTLE_BUDGET`).
+- **Asking fewer and cheaper distances**: a vehicle's points asked against what is near each, not
+  every solid near all of them; the base area kept in bricks after all where bodies of parts go
+  (J measured it for drawing only); one's own driving not stepped again when a line only walks.
+- **By tile** (R, "Later, at scale"): a replica steps only the bodies near its player. This is the
+  one that holds at hundreds.
+3. **Guesses copied cheaply**: a guess's copy of the world shares what it did not change (maps
+   that share their unchanged parts, or the guess's own deltas undone). Not the graph alone:
+   `World::state` copies every placed element (each with its carves), the history and the rule
+   book too, and `State::hash`, which replicas compare every so many lines, writes and hashes the
+   whole save. *Done when* a guess in a world of 100 000 relations and 10 000 elements costs what
+   it changed, and a replica's hash is kept up as changes come (by tile) rather than made again.
+4. **By tile** (with R's servers): each tile's graph its own; a relation across a border (a bridge
+   on two tiles) kept on both sides and changed on both together.
+
 
 The pond with the forest east of it and the windmill (made 2026-11-23, rebuilt from git for it,
 not border-matched) north of it; the quadcopter flown over them, the rowboat rowed under the

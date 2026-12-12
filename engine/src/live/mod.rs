@@ -247,6 +247,7 @@ pub struct World {
     pub scene: SceneWorld,
     pub runtime: ElementRuntime,
     pub catalog: ElementCatalog,
+    /// The elements in the world, in order of id (`find` halves it).
     pub placed: Vec<PlacedElement>,
     pub edits: Arc<EditLog>,
     pub edit_authors: Arc<Vec<Option<String>>>,
@@ -874,12 +875,14 @@ impl World {
         Some((pl.transform(), sdf, pl.local_edits.clone(), carving))
     }
 
+    /// The element `id`, if it is in the world: found by halving, as `placed` is kept in order of id
+    /// (`spawn_layer_for`).
     pub fn find(&self, id: u32) -> Option<&PlacedElement> {
-        self.placed.iter().find(|e| e.id == id)
+        self.index_of(id).map(|i| &self.placed[i])
     }
 
-    fn index_of(&self, id: u32) -> Option<usize> {
-        self.placed.iter().position(|e| e.id == id)
+    pub(super) fn index_of(&self, id: u32) -> Option<usize> {
+        self.placed.binary_search_by_key(&id, |e| e.id).ok()
     }
 
     /// The name of the element `id` is, or `#id`.

@@ -962,7 +962,7 @@ impl World {
         let edit_idx = self.edits.len();
         let tf = pl.transform();
         let newly_promoted = (!pl.is_promoted()).then_some(edit_idx);
-        let pos = self.placed.iter().position(|e| e.id == id).unwrap();
+        let pos = self.index_of(id).unwrap();
         {
             let _span = info_span!("edit_log").entered();
             self.placed[pos].local_edits.push(local_edit);
@@ -1299,7 +1299,7 @@ impl World {
                 format!("undo sculpt ({} edits)", self.edits.len())
             }
             WorldAction::ElementSdfEdit { id, newly_promoted, .. } => {
-                let Some(pos) = self.placed.iter().position(|e| e.id == id) else {
+                let Some(pos) = self.index_of(id) else {
                     return Err(Refused::Unchanged("nothing to undo".into()));
                 };
                 let old_bounds = self.sdf_bounds_of(&self.placed[pos]);
@@ -1443,7 +1443,7 @@ impl World {
                 format!("redo sculpt ({} edits)", self.edits.len())
             }
             WorldAction::ElementSdfEdit { id, edit, newly_promoted } => {
-                let Some(pos) = self.placed.iter().position(|e| e.id == id) else {
+                let Some(pos) = self.index_of(id) else {
                     return Err(Refused::Unchanged("nothing to redo".into()));
                 };
                 let pl = self.placed[pos].clone();

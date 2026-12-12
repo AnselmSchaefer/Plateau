@@ -25,7 +25,8 @@
 //! the terrain, `@name` a player, `edit:4` the terrain's fifth edit, `water:2` water body 2, and
 //! `obj:0:100` the object 100 of the first area's own scene (the pond's raft).
 
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
@@ -890,12 +891,30 @@ impl GraphDelta {
 }
 
 /// The world graph: relations by `(kind, from, to)`, and the kinds declared (phase O).
+///
+/// Each question about one node reads only the relations that end on it (`WORLD_PLAN.md`, "the
+/// graph asks only about what an action touches"): beside the relations, by `(kind, from, to)`,
+/// they are kept by `(from, kind, to)` (`out`) and by `(to, kind, from)` (`into`), all three
+/// changed together by `put` and `take`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     relations: BTreeMap<(Kind, Node, Node), Data>,
+    /// The relations by their `from`: `(from, kind, to)`.
+    out: BTreeSet<(Node, Kind, Node)>,
+    /// The relations by their `to`: `(to, kind, from)`.
+    into: BTreeSet<(Node, Kind, Node)>,
+    /// How many of the relations are of a declared kind.
+    declared: usize,
     kinds: BTreeMap<KindName, Declaration>,
     /// Counts changes to declared relations, so elements are shown theirs again only after one.
     declared_revision: Revision,
+}
+
+/// Counts a relation an index read (in tests, which ask how many a question reads); always true.
+fn read() -> bool {
+    #[cfg(test)]
+    tests::READ.with(|n| n.set(n.get() + 1));
+    true
 }
 
 /// A count of changes, not part of what a graph is: two graphs alike are equal however they came
@@ -925,16 +944,89 @@ impl Graph {
         for rel in &relations {
             rel.validate()?;
             g.check(rel)?;
-            if g.relations.insert(rel.key(), rel.data).is_some() {
+            if g.put(rel.key(), rel.data).is_some() {
                 bail!("relation `{}` given twice", rel.to_record());
             }
         }
         for rel in relations.iter().filter(|r| matches!(r.kind, Kind::Declared(_))) {
-            g.relations.remove(&rel.key());
+            g.take(&rel.key());
             g.admits(rel)?;
-            g.relations.insert(rel.key(), rel.data);
+            g.put(rel.key(), rel.data);
         }
         Ok(g)
+    }
+
+    /// Keeps the relation `key` with `data`, in every index: the data it had, if it was there.
+    fn put(&mut self, key: (Kind, Node, Node), data: Data) -> Option<Data> {
+        match self.relations.entry(key) {
+            Entry::Occupied(mut had) => Some(had.insert(data)),
+            Entry::Vacant(new) => {
+                let (kind, from, to) = new.key();
+                self.out.insert((from.clone(), *kind, to.clone()));
+                self.into.insert((to.clone(), *kind, from.clone()));
+                self.declared += usize::from(matches!(kind, Kind::Declared(_)));
+                new.insert(data);
+                None
+            }
+        }
+    }
+
+    /// Takes the relation `key` out of every index: its data, if it was there.
+    fn take(&mut self, key: &(Kind, Node, Node)) -> Option<Data> {
+        let data = self.relations.remove(key)?;
+        let (kind, from, to) = key;
+        self.out.remove(&(from.clone(), *kind, to.clone()));
+        self.into.remove(&(to.clone(), *kind, from.clone()));
+        self.declared -= usize::from(matches!(kind, Kind::Declared(_)));
+        Some(data)
+    }
+
+    /// The relation `kind` from `from` to `to`, if there is one.
+    pub fn get(&self, kind: Kind, from: &Node, to: &Node) -> Option<Relation> {
+        let key = (kind, from.clone(), to.clone());
+        self.relations.get(&key).map(|data| Relation { kind, from: key.1, to: key.2, data: *data })
+    }
+
+    /// The relation `kind` from `from` to `to`, which an index names, so the graph keeps it.
+    fn kept(&self, kind: Kind, from: &Node, to: &Node) -> Relation {
+        self.get(kind, from, to).expect("an index names only relations the graph keeps")
+    }
+
+    /// Relations of `kind`, in order.
+    pub fn of_kind(&self, kind: Kind) -> impl Iterator<Item = Relation> + '_ {
+        self.relations
+            .range((kind, Node::Terrain, Node::Terrain)..)
+            .take_while(move |((k, _, _), _)| read() && *k == kind)
+            .map(|((kind, from, to), data)| Relation { kind: *kind, from: from.clone(), to: to.clone(), data: *data })
+    }
+
+    /// Relations of the kinds `keep` takes, in order: the engine's kinds, then the declared ones.
+    pub fn of_kinds<'a>(&'a self, keep: impl Fn(Kind) -> bool + 'a) -> impl Iterator<Item = Relation> + 'a {
+        let declared = self.kinds.keys().map(|n| Kind::Declared(*n));
+        Kind::ALL.into_iter().chain(declared).filter(move |k| keep(*k)).flat_map(|k| self.of_kind(k))
+    }
+
+    /// Relations from `node`, of any kind, in order.
+    pub fn out_of<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
+        self.out
+            .range((node.clone(), Kind::DerivedFrom, Node::Terrain)..)
+            .take_while(move |(from, _, _)| read() && from == node)
+            .map(move |(from, kind, to)| self.kept(*kind, from, to))
+    }
+
+    /// Relations to `node`, of any kind, in order.
+    pub fn into_node<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
+        self.into
+            .range((node.clone(), Kind::DerivedFrom, Node::Terrain)..)
+            .take_while(move |(to, _, _)| read() && to == node)
+            .map(move |(to, kind, from)| self.kept(*kind, from, to))
+    }
+
+    /// Relations `node` is an end of, in order (by kind, then from, then to), each once.
+    pub fn touching(&self, node: &Node) -> Vec<Relation> {
+        let mut out: Vec<Relation> = self.out_of(node).chain(self.into_node(node).filter(|r| r.from != *node)).collect();
+        out.sort_by(|a, b| (a.kind, &a.from, &a.to).cmp(&(b.kind, &b.from, &b.to)));
+        out
     }
 
     /// Declares `d`: a kind declared already must be declared the same.
@@ -997,10 +1089,10 @@ impl Graph {
         let same = |r: &Relation| r.kind == rel.kind && !(r.from == rel.from && r.to == rel.to);
         let one_from = matches!(d.cardinality, Cardinality::OnePerFrom | Cardinality::OneToOne);
         let one_to = matches!(d.cardinality, Cardinality::OnePerTo | Cardinality::OneToOne);
-        if one_from && let Some(r) = self.relations().find(|r| same(r) && r.from == rel.from) {
+        if one_from && let Some(r) = self.from_node(rel.kind, &rel.from).find(|r| same(r)) {
             bail!("{} {} {} already, and only one", r.from, d.name, r.to);
         }
-        if one_to && let Some(r) = self.relations().find(|r| same(r) && r.to == rel.to) {
+        if one_to && let Some(r) = self.to_node(rel.kind, &rel.to).find(|r| same(r)) {
             bail!("{} {} {} already, and only one may", r.from, d.name, r.to);
         }
         if d.acyclic {
@@ -1011,7 +1103,7 @@ impl Graph {
                 if n == rel.from {
                     bail!("`{}` may not lead back where it began: {} already leads to {} through it", d.name, rel.to, rel.from);
                 }
-                for r in self.relations().filter(|r| same(r) && r.from == n) {
+                for r in self.from_node(rel.kind, &n).filter(|r| same(r)) {
                     if seen.insert(r.to.clone()) {
                         next.push(r.to);
                     }
@@ -1035,8 +1127,10 @@ impl Graph {
     }
 
     /// The declared relations `node` is an end of, in order.
-    pub fn declared_of<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
-        self.relations().filter(move |r| matches!(r.kind, Kind::Declared(_)) && (r.from == *node || r.to == *node))
+    pub fn declared_of(&self, node: &Node) -> impl Iterator<Item = Relation> + use<> {
+        let mut of = self.touching(node);
+        of.retain(|r| matches!(r.kind, Kind::Declared(_)));
+        of.into_iter()
     }
 
     /// The declared relations moving `node` ends (its kind's `on_move`).
@@ -1046,7 +1140,7 @@ impl Graph {
 
     /// How many declared relations there are.
     pub fn declared_len(&self) -> usize {
-        self.relations.keys().filter(|(k, _, _)| matches!(k, Kind::Declared(_))).count()
+        self.declared
     }
 
     pub fn len(&self) -> usize {
@@ -1059,7 +1153,7 @@ impl Graph {
 
     /// Every relation, in order (by kind, then from, then to).
     pub fn relations(&self) -> impl Iterator<Item = Relation> + '_ {
-        self.relations.iter().map(|((kind, from, to), data)| Relation { kind: *kind, from: from.clone(), to: to.clone(), data: *data })
+        self.relations.iter().filter(|_| read()).map(|((kind, from, to), data)| Relation { kind: *kind, from: from.clone(), to: to.clone(), data: *data })
     }
 
     pub fn contains(&self, rel: &Relation) -> bool {
@@ -1076,7 +1170,7 @@ impl Graph {
         if matches!(rel.kind, Kind::Declared(_)) {
             self.declared_revision.0 += 1;
         }
-        match self.relations.insert(rel.key(), rel.data) {
+        match self.put(rel.key(), rel.data) {
             Some(old) if old == rel.data => return,
             Some(old) => delta.note_removed(Relation { data: old, ..rel.clone() }),
             None => {}
@@ -1086,7 +1180,7 @@ impl Graph {
 
     /// Takes `rel` away (by kind and ends), noting it in `delta` if it was there.
     pub fn remove(&mut self, rel: &Relation, delta: &mut GraphDelta) {
-        if let Some(data) = self.relations.remove(&rel.key()) {
+        if let Some(data) = self.take(&rel.key()) {
             if matches!(rel.kind, Kind::Declared(_)) {
                 self.declared_revision.0 += 1;
             }
@@ -1098,9 +1192,12 @@ impl Graph {
     /// `to` gives `None`): an edit taken out from among the others (one player's undo, R1).
     pub fn renumber_edits(&mut self, to: &dyn Fn(u32) -> Option<u32>) {
         let relations = std::mem::take(&mut self.relations);
+        self.out.clear();
+        self.into.clear();
+        self.declared = 0;
         for ((kind, from, to_node), data) in relations {
             let (Some(from), Some(to_node)) = (from.renumbered(to), to_node.renumbered(to)) else { continue };
-            self.relations.insert((kind, from, to_node), data);
+            self.put((kind, from, to_node), data);
         }
     }
 
@@ -1126,12 +1223,18 @@ impl Graph {
 
     /// Relations of `kind` from `node`, in order.
     pub fn from_node<'a>(&'a self, kind: Kind, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
-        self.relations().filter(move |r| r.kind == kind && r.from == *node)
+        self.relations
+            .range((kind, node.clone(), Node::Terrain)..)
+            .take_while(move |((k, from, _), _)| read() && *k == kind && from == node)
+            .map(|((kind, from, to), data)| Relation { kind: *kind, from: from.clone(), to: to.clone(), data: *data })
     }
 
     /// Relations of `kind` to `node`, in order.
     pub fn to_node<'a>(&'a self, kind: Kind, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
-        self.relations().filter(move |r| r.kind == kind && r.to == *node)
+        self.into
+            .range((node.clone(), kind, Node::Terrain)..)
+            .take_while(move |(to, k, _)| read() && to == node && *k == kind)
+            .map(move |(to, kind, from)| self.kept(*kind, from, to))
     }
 
     /// Who owns the element `id`, if anyone.
@@ -1194,7 +1297,8 @@ impl Graph {
     /// A declared kind goes from either end as its `on_remove` says.
     pub fn leaving(&self, id: u32) -> Vec<Relation> {
         let node = Node::Element(id);
-        self.relations()
+        self.touching(&node)
+            .into_iter()
             .filter(|r| match self.declaration(r.kind) {
                 Some(d) => (r.from == node || r.to == node) && d.on_remove == Lasting::Ends,
                 None if matches!(r.kind, Kind::Declared(_)) => r.from == node || r.to == node,
@@ -1216,7 +1320,7 @@ impl Graph {
 
     /// What is attached to, or fills an opening in, `node`, in order.
     pub fn fixed_to(&self, node: &Node) -> Vec<Relation> {
-        self.relations().filter(|r| r.to == *node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect()
+        self.into_node(node).filter(|r| matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect()
     }
 
     /// What the terrain edit `edit` carved into.
@@ -1258,6 +1362,129 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Relations the indexes read on this thread (`read`).
+        pub(super) static READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many relations `ask` reads, and what it answers.
+    fn reads<T>(ask: impl FnOnce() -> T) -> (u64, T) {
+        READ.with(|n| n.set(0));
+        let answer = ask();
+        (READ.with(|n| n.get()), answer)
+    }
+
+    /// Every question, asked of the indexes and of every relation in turn, answers alike, in order.
+    fn answers_as_a_scan(g: &Graph) {
+        let all: Vec<Relation> = g.relations().collect();
+        let mut nodes: Vec<Node> = all.iter().flat_map(|r| [r.from.clone(), r.to.clone()]).collect();
+        nodes.extend([Node::Element(999_999), Node::Player("nobody".into())]);
+        nodes.sort();
+        nodes.dedup();
+        let kinds: Vec<Kind> = Kind::ALL.into_iter().chain(g.kinds().map(|d| Kind::Declared(d.name))).collect();
+        let scan = |keep: &dyn Fn(&Relation) -> bool| all.iter().filter(|r| keep(r)).cloned().collect::<Vec<_>>();
+        for n in &nodes {
+            assert_eq!(g.out_of(n).collect::<Vec<_>>(), scan(&|r| r.from == *n), "out of {n}");
+            assert_eq!(g.into_node(n).collect::<Vec<_>>(), scan(&|r| r.to == *n), "into {n}");
+            assert_eq!(g.touching(n), scan(&|r| r.from == *n || r.to == *n), "touching {n}");
+            for &k in &kinds {
+                assert_eq!(g.from_node(k, n).collect::<Vec<_>>(), scan(&|r| r.kind == k && r.from == *n), "{} from {n}", k.name());
+                assert_eq!(g.to_node(k, n).collect::<Vec<_>>(), scan(&|r| r.kind == k && r.to == *n), "{} to {n}", k.name());
+            }
+        }
+        for &k in &kinds {
+            assert_eq!(g.of_kind(k).collect::<Vec<_>>(), scan(&|r| r.kind == k), "of {}", k.name());
+        }
+        assert_eq!(g.of_kinds(|k| k.holds_up()).collect::<Vec<_>>(), scan(&|r| r.kind.holds_up()));
+        assert_eq!(g.declared_len(), all.iter().filter(|r| matches!(r.kind, Kind::Declared(_))).count());
+        let fresh = Graph::from_save(g.kinds().copied(), all.iter().cloned()).unwrap();
+        assert_eq!((&fresh.out, &fresh.into), (&g.out, &g.into), "the indexes are what the relations make");
+    }
+
+    /// A graph of `elements` stacked in towers of ten, each owned, some carved into; its delta.
+    fn stacks(elements: u32) -> (Graph, GraphDelta) {
+        let (mut g, mut d) = (Graph::new(), GraphDelta::default());
+        for id in 1..=elements {
+            let under = if id % 10 == 1 { Node::Terrain } else { Node::Element(id - 1) };
+            g.add(Relation::rests_on(id, under), &mut d);
+            g.add(Relation::owned_by(id, ["ann", "bob", "cal"][id as usize % 3]), &mut d);
+            if id % 7 == 0 {
+                g.add(Relation::carved_into(id / 7, Node::Element(id)), &mut d);
+            }
+            if id % 10 == 5 {
+                g.add(Relation::attached_to(id, Node::Element(id - 1)), &mut d);
+            }
+        }
+        (g, d)
+    }
+
+    #[test]
+    fn the_indexes_answer_as_every_relation_would() {
+        let (mut g, d) = stacks(60);
+        answers_as_a_scan(&g);
+        // Taken away, replaced, renumbered, undone and done again: the indexes follow.
+        let mut out = GraphDelta::default();
+        g.remove(&Relation::rests_on(12, Node::Element(11)), &mut out);
+        g.add(Relation::rests_on(12, Node::Terrain), &mut out);
+        g.add(Relation::seated_in("ann", 30, 1), &mut out);
+        g.add(Relation::works("ann", 30, 0), &mut out);
+        answers_as_a_scan(&g);
+        let mut renumbered = g.clone();
+        renumbered.renumber_edits(&|i| (i != 3).then(|| if i > 3 { i - 1 } else { i }));
+        answers_as_a_scan(&renumbered);
+        g.undo(&out, &mut GraphDelta::default());
+        answers_as_a_scan(&g);
+        g.undo(&d, &mut GraphDelta::default());
+        assert!(g.is_empty() && g.out.is_empty() && g.into.is_empty() && g.declared_len() == 0);
+        g.redo(&d, &mut GraphDelta::default());
+        answers_as_a_scan(&g);
+    }
+
+    #[test]
+    fn a_question_reads_only_what_ends_on_its_node() {
+        let (g, _) = stacks(5000);
+        assert!(g.len() > 10_000, "{}", g.len());
+        let mid = Node::Element(2005);
+        // What it rests on and what rests on it, its owner, what is fixed to it, what it takes along.
+        let (n, under) = reads(|| g.supports_of(2005));
+        assert_eq!((under, n <= 2), (vec![Node::Element(2004)], true), "{n} read");
+        let (n, over) = reads(|| g.resting_on(2005));
+        assert_eq!((over, n <= 2), (vec![2006], true), "{n} read");
+        let (n, fixed) = reads(|| g.fixed_to(&Node::Element(2004)));
+        assert_eq!((fixed.len(), n <= 3), (1, true), "{n} read");
+        let (n, leaving) = reads(|| g.leaving(2005));
+        assert!(leaving.len() == 4 && n <= 8, "{} leaving, {n} read", leaving.len());
+        let (n, of) = reads(|| g.touching(&mid).len());
+        assert!(of == 4 && n <= 8, "{of} touching, {n} read");
+        let (n, carves) = reads(|| g.carves_into(&Node::Element(2002)));
+        assert!(carves == vec![286] && n <= 2, "{n} read");
+        // A cycle check walks the chain it checks, not the world.
+        let rope = KindName::new("test/rope").unwrap();
+        let mut g = g;
+        g.declare(Declaration {
+            name: rope,
+            from: Ends::ELEMENT,
+            to: Ends::ELEMENT,
+            cardinality: Cardinality::Many,
+            holds_up: false,
+            moves_with: false,
+            acyclic: true,
+            on_cut: OnCut::Ends,
+            on_remove: Lasting::Ends,
+            on_move: Lasting::Stays,
+            length: false,
+            values: 0,
+        })
+        .unwrap();
+        let mut d = GraphDelta::default();
+        for id in 1..=20 {
+            g.add(Relation::new(Kind::Declared(rope), Node::Element(id), Node::Element(id + 1)), &mut d);
+        }
+        let back = Relation::new(Kind::Declared(rope), Node::Element(21), Node::Element(1));
+        let (n, admitted) = reads(|| g.admits(&back));
+        assert!(admitted.is_err() && n <= 60, "{n} read");
+    }
 
     #[test]
     fn records_read_back_and_deltas_undo() {

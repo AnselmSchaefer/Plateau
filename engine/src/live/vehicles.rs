@@ -867,6 +867,7 @@ impl World {
     /// Steps the body `id` up to `n` ticks (fewer if it falls asleep, or the budget is spent): the
     /// ticks it did not step for want of budget. What it did goes into `summary`.
     fn step_vehicle(&mut self, id: u32, n: u32, mut actor: Option<&mut Actor<'_>>, spent: &mut usize, summary: &mut Summary) -> u32 {
+        let _span = tracing::info_span!("step_vehicle").entered();
         // Carved, it takes the terrain's carves into it along before it goes.
         if self.find(id).is_some_and(|pl| pl.is_promoted()) {
             self.take_carves(id);

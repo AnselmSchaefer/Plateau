@@ -627,7 +627,7 @@ impl World {
     pub(super) fn riders_of(&self, on: Node) -> Vec<(u32, Node)> {
         let mut riding: Vec<(u32, Node)> = Vec::new();
         let mut moving: BTreeSet<Node> = BTreeSet::from([on]);
-        let tethers: Vec<(u32, Node)> = self.graph.relations().filter(|r| self.graph.moves_with(r.kind)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
+        let tethers: Vec<(u32, Node)> = self.graph.of_kinds(|k| self.graph.moves_with(k)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
         loop {
             let before = riding.len();
             for pl in &self.placed {
@@ -746,7 +746,7 @@ impl World {
     pub(crate) fn carry_along(&mut self, what: Mover, from: Pose, reached: Pose, riders: &[(u32, Node)], rider: Option<(&str, &mut Body)>, rides: bool) -> (Vec<Node>, Vec<Node>) {
         let node = what.node();
         // What rested on it, and on something else too, is asked again where it now is.
-        let dependents: Vec<u32> = self.graph.relations().filter(|r| r.to == node && crate::graph::Graph::rests_on_host(r.kind)).filter_map(|r| r.from.element()).collect();
+        let dependents: Vec<u32> = self.graph.into_node(&node).filter(|r| crate::graph::Graph::rests_on_host(r.kind)).filter_map(|r| r.from.element()).collect();
         for d in dependents {
             if !riders.iter().any(|(r, _)| *r == d) {
                 self.pending.mend.insert(d);
@@ -867,6 +867,7 @@ impl World {
     /// Whether a body `size` tall has room standing at `feet`: its balls above its step clear of
     /// everything but `ex`.
     fn body_fits(&mut self, feet: [f64; 3], size: f32, ex: &Except, who: &str) -> bool {
+        let _span = tracing::info_span!("body_fits").entered();
         let (balls, r) = InTheWay { feet, size }.balls();
         let pts = balls[1..].to_vec();
         let others = self.others_in_way(&[who]);
@@ -914,7 +915,7 @@ impl World {
         let player = Node::Player(who.to_string());
         let hand = [body.feet[0] as f32, body.feet[1] as f32 + 0.5 * body.size, body.feet[2] as f32];
         let mut out = Vec::new();
-        for r in self.graph.relations().filter(|r| r.to == player) {
+        for r in self.graph.into_node(&player) {
             let Some(id) = r.from.element() else { continue };
             let Some((len, from_at, _)) = self.tie_of(id, &player) else { continue };
             if !matches!(self.footing(id), Some(Footing::Loose | Footing::Floating)) {
@@ -1191,6 +1192,7 @@ impl World {
     /// How far into solids `what` is where it now is: the deepest of its points, past nought
     /// (nought if none is in anything), and what that is. For the law `laws::moves_clear`.
     pub fn depth_in_solids(&mut self, what: Mover) -> Option<(f32, Option<Node>)> {
+        let _span = tracing::info_span!("depth_in_solids").entered();
         let pose = self.pose_of(what)?;
         let (local, radii) = self.points_of(what)?;
         let span = self.span_of(what);

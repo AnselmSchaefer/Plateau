@@ -257,43 +257,50 @@ impl World {
 
     /// The elements held up by what reaches the ground: SDF landforms, rooted, afloat or carried
     /// ones, and every loose one resting on or attached to the terrain or one of these.
+    ///
+    /// Spread up once from what stands of itself, along what holds what up (`Graph::into_node`):
+    /// each element and relation is read once, where asking every loose element again until none
+    /// changed took a round for each level of a stack.
     pub fn grounded(&self) -> BTreeSet<u32> {
         let mut grounded = BTreeSet::new();
-        let mut loose = Vec::new();
+        let mut loose = BTreeSet::new();
         for pl in &self.placed {
             match self.footing(pl.id) {
-                Some(Footing::Loose) => loose.push(pl.id),
+                Some(Footing::Loose) => {
+                    loose.insert(pl.id);
+                }
                 Some(_) => {
                     grounded.insert(pl.id);
                 }
                 None => {}
             }
         }
-        let holds: Vec<(u32, Node)> = self.graph.relations().filter(|r| self.graph.holds_up(r.kind)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
-        loop {
-            let before = grounded.len();
-            for &id in &loose {
-                if !grounded.contains(&id)
-                    && holds.iter().any(|(f, to)| *f == id && match to {
-                        // An area's object is held up by its area, as the terrain is.
-                        Node::Terrain | Node::Object(..) => true,
-                        Node::Element(x) => grounded.contains(x),
-                        _ => false,
-                    })
-                {
-                    grounded.insert(id);
-                }
-            }
-            if grounded.len() == before {
-                return grounded;
+        // An area's object is held up by its area, as the terrain is.
+        let on_ground = self.graph.of_kinds(|k| self.graph.holds_up(k)).filter(|r| matches!(r.to, Node::Terrain | Node::Object(..))).filter_map(|r| r.from.element());
+        let mut next: Vec<u32> = grounded.iter().copied().collect();
+        for id in on_ground {
+            if loose.contains(&id) && grounded.insert(id) {
+                next.push(id);
             }
         }
+        while let Some(under) = next.pop() {
+            for r in self.graph.into_node(&Node::Element(under)) {
+                if let Some(id) = r.from.element()
+                    && self.graph.holds_up(r.kind)
+                    && loose.contains(&id)
+                    && grounded.insert(id)
+                {
+                    next.push(id);
+                }
+            }
+        }
+        grounded
     }
 
     /// Notes that what rests on, hangs from, fills, or leans against the element `id` may have lost it.
     pub(super) fn shaken(&mut self, id: u32) {
         let node = Node::Element(id);
-        let deps: Vec<u32> = self.graph.relations().filter(|r| r.to == node && (Graph::rests_on_host(r.kind) || self.graph.holds_up(r.kind))).filter_map(|r| r.from.element()).collect();
+        let deps: Vec<u32> = self.graph.into_node(&node).filter(|r| Graph::rests_on_host(r.kind) || self.graph.holds_up(r.kind)).filter_map(|r| r.from.element()).collect();
         for d in deps {
             self.pending.mend.insert(d);
             self.pending.unsteady.insert(d);
@@ -892,11 +899,11 @@ impl World {
         let owner = self.owner_of(id).map(str::to_string);
         let uprooted = self.graph.contains(&Relation::uprooted(id));
         let node = Node::Element(id);
-        let hung: Vec<Relation> = self.graph.relations().filter(|r| r.from == node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect();
-        let deps: Vec<Relation> = self.graph.relations().filter(|r| r.to == node && Graph::rests_on_host(r.kind)).collect();
+        let hung: Vec<Relation> = self.graph.out_of(&node).filter(|r| matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect();
+        let deps: Vec<Relation> = self.graph.into_node(&node).filter(|r| Graph::rests_on_host(r.kind)).collect();
         // Its declared relations, carried to its pieces as each kind says (phase O).
         let declared = self.declared_of_element(id);
-        let prev_rels: Vec<Relation> = self.graph.relations().filter(|r| r.from == node || r.to == node).collect();
+        let prev_rels: Vec<Relation> = self.graph.touching(&node);
         let rest_id = self.alloc_id();
         let part_id = self.alloc_id();
         rest.id = rest_id;
@@ -956,7 +963,7 @@ impl World {
                     self.relate(Relation::attached_to(d, host));
                 }
                 (Kind::AttachedTo, _) => {
-                    if !self.graph.relations().any(|r| r.kind == Kind::Fills && r.from == dep.from) {
+                    if self.graph.from_node(Kind::Fills, &dep.from).next().is_none() {
                         self.relate(Relation::attached_to(d, Node::Element(rest_id)));
                     }
                 }
@@ -1019,7 +1026,7 @@ impl World {
     /// Puts the element back as `pl` says (where it is, its carving and cuts), its layer and SDF made
     /// again only if more than where it is changed; nothing settles on water.
     pub(super) fn restore_placed(&mut self, pl: PlacedElement) {
-        let Some(idx) = self.placed.iter().position(|e| e.id == pl.id) else { return };
+        let Some(idx) = self.index_of(pl.id) else { return };
         let cur = self.placed[idx].clone();
         if super::state::same_form(&cur, &pl) {
             let moved = cur.transform() != pl.transform();

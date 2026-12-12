@@ -528,7 +528,7 @@ impl World {
     /// Whether the element `id` is held up by the graph: it rests on, or is attached to, something.
     pub fn is_held_up(&self, id: u32) -> bool {
         let node = Node::Element(id);
-        self.graph.relations().any(|r| r.from == node && self.graph.holds_up(r.kind))
+        self.graph.out_of(&node).any(|r| self.graph.holds_up(r.kind))
     }
 
     /// The graph of a save written without one (by hand, or by a test): each element owned by

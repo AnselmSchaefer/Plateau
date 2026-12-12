@@ -98,7 +98,7 @@ impl World {
 
     /// Who sits in seat `seat` of `id`.
     pub fn sitter_of(&self, id: u32, seat: u32) -> Option<String> {
-        self.graph.relations().find(|r| r.kind == Kind::SeatedIn && r.to == Node::Element(id) && r.data == Data::Seat(seat)).and_then(|r| match r.from {
+        self.graph.to_node(Kind::SeatedIn, &Node::Element(id)).find(|r| r.data == Data::Seat(seat)).and_then(|r| match r.from {
             Node::Player(p) => Some(p),
             _ => None,
         })
@@ -106,7 +106,7 @@ impl World {
 
     /// Who works `id`.
     pub fn worker_of(&self, id: u32) -> Option<String> {
-        self.graph.relations().find(|r| r.kind == Kind::Works && r.to == Node::Element(id)).and_then(|r| match r.from {
+        self.graph.to_node(Kind::Works, &Node::Element(id)).next().and_then(|r| match r.from {
             Node::Player(p) => Some(p),
             _ => None,
         })
@@ -167,7 +167,8 @@ impl World {
 
     /// Ends every seat and control of the element `id` (it is cut apart, carried, or gone).
     pub(super) fn unseat_from(&mut self, id: u32) {
-        let gone: Vec<Relation> = self.graph.relations().filter(|r| matches!(r.kind, Kind::SeatedIn | Kind::Works) && r.to == Node::Element(id)).collect();
+        let it = Node::Element(id);
+        let gone: Vec<Relation> = self.graph.to_node(Kind::SeatedIn, &it).chain(self.graph.to_node(Kind::Works, &it)).collect();
         for r in gone {
             self.unrelate(&r);
         }
@@ -176,7 +177,7 @@ impl World {
     /// Ends `player`'s seat and what they work.
     fn unseat_player(&mut self, player: &str) {
         let me = Node::Player(player.to_string());
-        let gone: Vec<Relation> = self.graph.relations().filter(|r| matches!(r.kind, Kind::SeatedIn | Kind::Works) && r.from == me).collect();
+        let gone: Vec<Relation> = self.graph.from_node(Kind::SeatedIn, &me).chain(self.graph.from_node(Kind::Works, &me)).collect();
         for r in gone {
             self.unrelate(&r);
         }
@@ -467,7 +468,8 @@ impl World {
                 if Self::holds_on(impulse, size, grip) {
                     continue;
                 }
-                let gone: Vec<Relation> = self.graph.relations().filter(|r| matches!(r.kind, Kind::SeatedIn | Kind::Works) && r.from == Node::Player(sitter.clone())).collect();
+                let sitting = Node::Player(sitter.clone());
+                let gone: Vec<Relation> = self.graph.from_node(Kind::SeatedIn, &sitting).chain(self.graph.from_node(Kind::Works, &sitting)).collect();
                 for r in gone {
                     self.unrelate(&r);
                 }

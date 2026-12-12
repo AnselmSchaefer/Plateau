@@ -78,7 +78,7 @@ impl World {
         // Its declared relations, carried to its pieces as each kind says (phase O).
         let declared = self.declared_of_element(id);
         let node = crate::graph::Node::Element(id);
-        let prev_rels: Vec<Relation> = self.graph.relations().filter(|r| r.from == node || r.to == node).collect();
+        let prev_rels: Vec<Relation> = self.graph.touching(&node);
         self.shaken(id);
         self.unrelate_leaving(id);
         // While the pieces' carvings are made, each shows the original's cut as it lies.
