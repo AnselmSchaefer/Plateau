@@ -2526,6 +2526,14 @@ Left of Y:
   ground is drawn under it, so this is for the cost (triangles), measured once worlds are larger.
 - **Cached tiles past the rings**: not needed while every world is smaller than the rings'
   1.5 km. On a landscape (T), past the rings the landscape is drawn from its own heights instead.
+- **Lily pads fade by shrinking** (found 2026-12-12): the pond's (`made/pond-sketched`, `lilies`)
+  and the garden's (`areas/garden`) are drawn smaller the coarser they are drawn, and are all but
+  gone from about 12 m off. The forest's log, bushes and boulders and the heron's eggs were mended
+  by keeping them whole (`View::drawn_at_least`, until `view.sees(4.0)`), but a pad is a thin disc
+  on the water: at least a voxel thick it would stand out of it as a slab 0.75 m deep in voxels of
+  a metre. So they become `Scene` things, flat at every distance, with the `Scene` layer by
+  distance above. The smaller things that still shrink (pebbles, tufts, paving lines, a few
+  millimetres to two centimetres) are finer than any far voxel, and are left.
 - *What is seen past the last tile*: done with T (2026-12-05): wilderness about the made tiles,
   and the landscape drawn kilometres out, with the sea.
 
