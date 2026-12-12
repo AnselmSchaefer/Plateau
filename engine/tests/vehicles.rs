@@ -218,6 +218,46 @@ fn a_car_sinks_in_the_pond_where_an_amphibious_car_floats() {
     laws_hold(&mut world);
 }
 
+/// How far the body `id` is from upright: its up's height (1 upright, -1 upside down).
+fn upright(world: &World, id: u32) -> f32 {
+    world.find(id).unwrap().transform().local_to_world_dir([0.0, 1.0, 0.0])[1]
+}
+
+#[test]
+fn a_tiny_s_car_and_boat_come_to_rest_as_a_person_s_do() {
+    // Played by hand, 2026-12-12: placed at a tiny's size (a hundredth of a person's), a car came to
+    // rest upside down and a rowboat in a lake laid at that size on its side, neither ever still, and
+    // each frame stepped them both again. Under the world's whole gravity their springs rang ten
+    // times as fast as a person's car's, and the steps overshot; now everything is in proportion.
+    const TINY: f32 = 0.01;
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [29.0, 5.0, 46.0], 0.017).unwrap();
+    let at = |world: &mut World, x: f32, z: f32| [x, world.ground_height(x, z).unwrap(), z];
+    let lawn = at(&mut world, 30.3, 46.0);
+    let car = place_scaled(&mut world, &mut body, "elements/modules/car.wasm", lawn, 0.0, TINY);
+    let lake = world.lay_open("elements/modules/lake.wasm", 30.0, 46.4, 0.0, TINY, Vec::new()).expect("a lake laid");
+    let Outcome::Done(laid) = act(&mut world, LOCAL_PLAYER, &mut body, lake) else { panic!("the lake is laid") };
+    let level = world.find(laid.added[0]).unwrap().pos;
+    let boat = place_scaled(&mut world, &mut body, "elements/modules/boat.wasm", level, 0.0, TINY);
+    let shore = at(&mut world, 29.85, 46.4);
+    let beside = place_scaled(&mut world, &mut body, "elements/modules/car.wasm", shore, 0.0, TINY);
+    // Each comes to rest (the boat once it has glided to a stop, as a person's does).
+    for _ in 0..120 {
+        if !world.vehicles_awake() {
+            break;
+        }
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 16 });
+    }
+    for (id, what) in [(car, "the car on the lawn"), (boat, "the boat on the lake"), (beside, "the car by the lake")] {
+        assert!(upright(&world, id) > 0.95, "{what} is upright: up {:.2}", upright(&world, id));
+        assert!(world.vehicle(id).is_some_and(|v| !v.awake), "{what} is still: {:?}", world.vehicle(id));
+    }
+    let b = pos(&world, boat);
+    assert_eq!(world.medium_at([b[0], level[1] - 0.002, b[2]], 0.017), Medium::Water, "the boat floats in the lake");
+    assert!(!world.vehicles_awake(), "nothing is left for each frame to step");
+    laws_hold(&mut world);
+}
+
 #[test]
 fn an_amphibious_car_drives_and_swims_with_no_rule_written_for_it() {
     let mut world = open(garden());
