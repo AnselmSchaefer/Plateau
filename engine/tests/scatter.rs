@@ -214,6 +214,31 @@ fn a_person_sees_the_meadow_as_grass_not_stumps() {
     assert_eq!(laws::rings_agree(&mut area, &d, 1, 300).unwrap(), Ok(()));
 }
 
+#[test]
+fn what_a_person_sees_from_afar_is_still_there_up_close() {
+    // Played by hand, 2026-12-12: a tussock by the edge of the pond's muddy margin, seen walking
+    // up to it, was gone once its chunk came a level nearer. A chunk's corners lie half a metre
+    // apart a few rings off, and the nearest of them said grass there; up close, mud. Each asks
+    // the area at its own place now, so every level agrees on what it stands on.
+    let mut world = pond();
+    let viewer = rings::finest(PERSON);
+    // Two of the places it happened: a tussock and a flower at the margin's edge.
+    for at in [[10.32, 0.0, 24.0], [13.45, 0.0, 17.2]] {
+        let at = [at[0], ground(&mut world, at[0], at[2], PERSON), at[2]];
+        let mut seen: Vec<Seen> = Vec::new();
+        for level in viewer..=viewer + 3 {
+            seen.push((level, scattered_over(&mut world, level, at, 3.0, viewer)));
+        }
+        for pair in seen.windows(2) {
+            let (near, far) = (&pair[0], &pair[1]);
+            for (w, p) in &far.1 {
+                let kept = near.1.iter().any(|(v, q)| q.kind == p.kind && (v[0] - w[0]).abs() < 1e-3 && (v[2] - w[2]).abs() < 1e-3);
+                assert!(kept, "kind {} at {w:?}, on level {} and gone on level {}", p.kind, far.0, near.0);
+            }
+        }
+    }
+}
+
 /// What is scattered about a tiny in the meadow stays within a budget: every chunk they see, made
 /// for them, holds no more than `MOST_A_CHUNK`, and all of them together no more than 60 000.
 #[test]

@@ -335,7 +335,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     }
     // What is scattered stands on the surface as it was found, before it is simplified or skirted.
     let scattered = match scatter {
-        Some((kinds, viewer, carves)) => crate::scatter::place(kinds, key, viewer, &mesh, carves),
+        Some((kinds, viewer, carves)) => crate::scatter::place(area, kinds, key, viewer, &mesh, carves)?,
         None => Vec::new(),
     };
     if making.simplify {

@@ -140,6 +140,41 @@ fn nothing_floats_far_off_in_the_kept_areas() {
     }
 }
 
+/// Played by hand, 2026-12-12: the forest's bushes, waist high, faded by shrinking, were all but
+/// gone in chunks of half-metre voxels (from some 24 m off) and rose out of the ground as a person
+/// walked up. They are drawn whole, as the log across its pool is, in chunks of a metre's voxels.
+#[test]
+fn the_forest_s_bushes_are_whole_from_afar() {
+    let mut area = Wasm::new(&std::fs::read(repo_root().join("made/forest-beside-pond/area.wasm")).unwrap(), 7, Limits::default()).unwrap();
+    // Three of its bushes, and how far their ground is above nought.
+    for (x, z, r) in [(26.5f32, 30.5f32, 0.8f32), (17.5, 38.0, 0.7), (5.5, 14.0, 0.6)] {
+        let mut out = Vec::new();
+        let mut y = 6.0f32;
+        while y > -5.0 {
+            area.sample(&[[x + 3.0, y, z]], 1.7, &mut out).unwrap();
+            if out[0].distance < 0.02 {
+                break;
+            }
+            y -= out[0].distance.max(0.01);
+        }
+        for level in [-1, 0] {
+            let side = 32.0 * 2f32.powi(level);
+            let key = Key::new(level, [x, y, z].map(|c| (c / side).floor() as i32));
+            let o = key.origin();
+            let m = chunk::make(&mut area, key).unwrap().mesh.expect("a surface");
+            let tall = m
+                .positions
+                .iter()
+                .zip(&m.materials)
+                .map(|(p, m)| ([0, 1, 2].map(|a| (o[a] + p[a] as f64) as f32), *m))
+                .filter(|(p, m)| *m == Material::Leaf && (p[0] - x).hypot(p[2] - z) < 2.0 * r && p[1] < y + 3.0)
+                .map(|(p, _)| p[1] - y)
+                .fold(f32::MIN, f32::max);
+            assert!(tall > 0.3, "the bush at ({x}, {z}) in voxels of {} m: {tall:.2} m tall", 2f32.powi(level));
+        }
+    }
+}
+
 /// A small floating SDF prop (e.g. a bird perched on `Scene`-layer legs) that floats at both coarse
 /// and fine levels is accepted by `nothing_floats_far` without blowing up sample counts on `level = 3`.
 #[test]
