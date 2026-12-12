@@ -10,7 +10,9 @@
 //! - **Seeded by place.** Each kind lays a grid over the world, a cell for each one at its density;
 //!   each cell's one is at a place in it, turned, tipped and sized as the cell's own numbers say, so
 //!   the same on every machine and in every chunk that holds it. It stands on the surface the chunk
-//!   found there (each level up that is upward enough and of a material it grows on), so what the
+//!   found there (each level up that is upward enough, and of a material it grows on as the area
+//!   answers it there for the viewer: every level agrees, though a coarse chunk's corners lie a
+//!   metre apart and its edge between grass and a path falls elsewhere), so what the
 //!   terrain carves away takes it with it, a pit's floor and walls are bare (whatever their
 //!   material: freshly dug), and a chunk made again makes it again.
 //! - **Fewer further off, never shorter.** Out to `FULL_HEIGHTS` of the viewer's height (or the
@@ -30,7 +32,7 @@ use crate::math::Exact;
 use crate::chunk::{Key, Mesh, level_size};
 use crate::compose::ComposedLog;
 use crate::edit::{Edit, Op};
-use crate::{Material, Scatter, WIDTH, math};
+use crate::{Region, Result, Scatter, WIDTH, math};
 
 /// Out to how many of the viewer's heights (or the thing's, if it is taller) every one is placed.
 pub const FULL_HEIGHTS: f32 = 16.0;
@@ -40,6 +42,10 @@ pub const MOST_A_CHUNK: usize = 4096;
 const MOST_CELLS: usize = 16_384;
 /// Bins along each side of a chunk, for finding the surface under a point.
 const BINS: usize = 16;
+/// How far above the surface a chunk found (in its voxels) the area is asked what one stands on:
+/// out of the ground, where it answers the surface's own material (under it, what lies below the
+/// top layer), wherever a coarse chunk's surface runs.
+const ASK_ABOVE: f32 = 0.5;
 
 /// One kind, where it grows: its scatter, the square of the world it is for (its area's tile, or a
 /// placed landform's bounds), and its seed.
@@ -150,7 +156,6 @@ struct Ground<'a> {
 struct Hit {
     y: f32,
     up: f32,
-    material: Material,
     open: f32,
 }
 
@@ -204,12 +209,11 @@ impl Ground<'_> {
             }
             let w = [w0, w1, w2];
             let y = w0 * p[0][1] + w1 * p[1][1] + w2 * p[2][1];
-            let most = if w0 >= w1 && w0 >= w2 { 0 } else if w1 >= w2 { 1 } else { 2 };
             let open = w[0] * m.open[tri[0] as usize] + w[1] * m.open[tri[1] as usize] + w[2] * m.open[tri[2] as usize];
             if hits.iter().any(|h| (h.y - y).abs() < 1e-6) {
                 continue;
             }
-            hits.push(Hit { y, up: self.tri_up[t as usize], material: m.materials[tri[most] as usize], open });
+            hits.push(Hit { y, up: self.tri_up[t as usize], open });
         }
         if hits.len() > 1 {
             hits.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -314,7 +318,7 @@ fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: 
             let (lx, lz) = (x - origin[0], z - origin[2]);
             ground.under_into(lx, lz, &mut hits);
             for hit in &hits {
-                if hit.y < 0.0 || hit.y >= side || hit.up < s.upright || !s.grows_on(hit.material) || bare([x, origin[1] + hit.y, z]) {
+                if hit.y < 0.0 || hit.y >= side || hit.up < s.upright || bare([x, origin[1] + hit.y, z]) {
                     continue;
                 }
                 let yaw = unit(h, 2) * std::f32::consts::TAU;
@@ -335,11 +339,11 @@ fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: 
 /// before it is simplified or skirted), for the viewer whose finest level is `viewer`: nowhere the
 /// terrain was carved (`carves`, the world's edits: a dug pit's floor is bare earth, whatever its
 /// material). Each `Placed::kind` is its place in `kinds`.
-pub fn place(kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]) -> Vec<Placed> {
+pub fn place(area: &mut dyn Region, kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]) -> Result<Vec<Placed>> {
     let _span = tracing::info_span!("chunk_scatter").entered();
     let mut out = Vec::new();
     if kinds.is_empty() || mesh.indices.is_empty() {
-        return out;
+        return Ok(out);
     }
     let size = viewer_size(viewer);
     let origin = key.origin().map(|c| c as f32);
@@ -365,8 +369,15 @@ pub fn place(kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]
         }
         // More than the chunk may hold: thinned a step further down the tree (fewer, evenly
         // spread, each where it was), never cut off at one side of the chunk.
+        let above = ASK_ABOVE * key.voxel() as f32;
+        let mut answers = Vec::new();
         loop {
-            let placed = place_kind(kind, n, k, fine, origin, side, s, &ground, &bare);
+            let mut placed = place_kind(kind, n, k, fine, origin, side, s, &ground, &bare);
+            // On what it grows on, as the area answers there for the viewer.
+            let at: Vec<[f32; 3]> = placed.iter().map(|p| [origin[0] + p.pos[0], origin[1] + p.pos[1] + above, origin[2] + p.pos[2]]).collect();
+            area.sample(&at, size, &mut answers)?;
+            let mut grows = answers.iter().map(|a| s.grows_on(a.material));
+            placed.retain(|_| grows.next().unwrap_or(false));
             if out.len() + placed.len() <= MOST_A_CHUNK || k >= 24 {
                 out.extend(placed.into_iter().take(MOST_A_CHUNK - out.len()));
                 break;
@@ -374,17 +385,32 @@ pub fn place(kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]
             k += 1;
         }
         if out.len() >= MOST_A_CHUNK {
-            return out;
+            return Ok(out);
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chunk::Mesh;
-    use crate::{MeshData, Vertex};
+    use crate::{Material, MeshData, Vertex};
+
+    /// Grass everywhere, as an area answers it.
+    struct Lawn;
+
+    impl Region for Lawn {
+        fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<crate::Answer>) -> Result<()> {
+            out.clear();
+            out.extend(points.iter().map(|p| crate::Answer::new(p[1], Material::Grass)));
+            Ok(())
+        }
+
+        fn describe(&mut self) -> Result<crate::Description> {
+            unreachable!()
+        }
+    }
 
     /// A flat square of grass filling the chunk `key`, `y` up in its frame.
     fn lawn(key: Key, y: f32) -> Mesh {
@@ -419,7 +445,7 @@ mod tests {
         let side = key.side() as f32;
         let kinds = vec![Kind { scatter: Arc::new(blade()), lo: [-1e3; 2], hi: [1e3; 2], seed: 9, height: 0.01, not_in: None }];
         let mesh = lawn(key, 0.5 * side);
-        let placed = place(&kinds, key, key.level, &mesh, &[]);
+        let placed = place(&mut Lawn, &kinds, key, key.level, &mesh, &[]).unwrap();
         assert!(!placed.is_empty() && placed.len() <= MOST_A_CHUNK, "{}", placed.len());
         // Every quarter of the chunk has its share (a cut-off fills from one corner).
         let mut quarters = [0usize; 4];

@@ -741,14 +741,15 @@ impl Forest {
     }
 
     fn rocks(&self, p: Point, view: &View) -> Answer {
-        let seen = view.sees(1.2);
+        // Whole, as the log is (`log`), and gone only for viewers to whom a boulder is nothing.
         let mut best = Answer::new(1000.0, Material::Stone);
-        if seen == 0.0 {
+        if view.sees(4.0) == 0.0 {
             return best;
         }
         for &(at, r) in self.boulders.iter() {
             let q = p - at;
-            let d = sphere(q, r) + r * (1.0 - seen);
+            let r = view.drawn_at_least(r);
+            let d = sphere(q, r);
             if d > 0.3 {
                 best = best.or(Answer::new(d - 0.09, Material::Stone));
                 continue;
@@ -760,15 +761,18 @@ impl Forest {
         best
     }
 
-    /// Bushes, waist high to a person.
+    /// Bushes, waist high to a person: whole, and at least as large as their voxels draw, for every
+    /// viewer up to 20 m tall (a person's world to some 100 m off), then gone, as the log is (`log`).
+    /// Fading by shrinking, they were all but gone from 24 m off and rose out of the ground as a
+    /// person walked up to them (played by hand, 2026-12-12).
     fn shrubs(&self, p: Point, view: &View) -> Answer {
-        let seen = view.sees(1.2);
         let mut best = Answer::new(1000.0, Material::Leaf);
-        if seen == 0.0 {
+        if view.sees(4.0) == 0.0 {
             return best;
         }
         for (i, &(at, r)) in self.bushes.iter().enumerate() {
             let q = p - at;
+            let r = view.drawn_at_least(r);
             let far = sphere(q, r * 1.75);
             if far > 0.5 {
                 best = best.or(Answer::new(far - 0.2, Material::Leaf));
@@ -778,7 +782,7 @@ impl Forest {
             let one = sphere(q, r);
             let two = sphere(q - point(r * 0.75 * side, r * -0.2, r * 0.45), r * 0.7);
             let three = sphere(q - point(r * -0.5 * side, r * -0.25, r * 0.7), r * 0.6);
-            let d = smooth_union(smooth_union(one, two, r * 0.3), three, r * 0.3) + r * (1.0 - seen);
+            let d = smooth_union(smooth_union(one, two, r * 0.3), three, r * 0.3);
             let d = roughened(d, 0.1, 0.25, 0.5, || detail(p, view, 0.6, 0.08, self.seed ^ 0x5a));
             best = best.or(Answer::new(d * 0.55, Material::Leaf));
         }

@@ -1225,13 +1225,15 @@ impl Pond {
             d = min(d, capsule(q, k.a, k.b, k.r));
         }
         nest = nest.or(Answer::new(d, Material::Wood));
-        // Three eggs.
-        let seen = view.sees(0.7);
-        if seen > 0.0 {
+        // Three eggs: whole, and at least as large as their voxels draw, for every viewer up to
+        // 20 m tall (a person's world to some 100 m off), then gone, as the forest's log and bushes
+        // are. Fading by shrinking, they were all but gone from 12 m off.
+        if view.sees(4.0) > 0.0 {
             let mut d = 1000.0;
+            let half = point(view.drawn_at_least(0.45), view.drawn_at_least(0.35), view.drawn_at_least(0.35));
             for &(x, z, a) in [(1.0, 0.45, 0.3), (0.55, 1.15, 1.6), (1.35, 1.2, 2.5)].iter() {
                 let e = (q - point(x, NEST_H + 0.34, z)).turned(a);
-                d = min(d, ellipsoid(e, point(0.45, 0.35, 0.35) * seen));
+                d = min(d, ellipsoid(e, half));
             }
             nest = nest.or(Answer::new(d, Material::Stone));
         }
