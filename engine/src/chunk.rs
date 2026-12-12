@@ -15,6 +15,10 @@
 //!   is hung with a strip two voxels deep into the solid (closing step seams), and where the
 //!   surface is rough or grazes a face, a 1-cell border collar extends past it, recessed slightly
 //!   into the solid (invisible behind same-level neighbours, while sealing holes between levels).
+//! - **Hollows the larger viewers do not see are closed where the finer level ends** (`lids`): a
+//!   cave, or a crack, that a level's viewer sees as solid, or its voxels are too coarse for, stops
+//!   at the line between that level and the finer one, and there is no surface there to hang a skirt
+//!   from. So a chunk draws its own solid on its faces wherever the next finer level has air.
 //! - **Only near the surface.** A distance says nothing is nearer than it (it is never too long),
 //!   so a block of corners whose middle is further from any surface than its corners are from the
 //!   middle is all inside or all outside, and is not asked: first the chunk, then its eighths, down
@@ -127,6 +131,18 @@ pub struct Mesh {
     pub materials: Vec<Material>,
     pub open: Vec<f32>,
     pub indices: Vec<u32>,
+}
+
+impl Mesh {
+    /// Adds all of `other`'s triangles, with their own vertices.
+    fn append(&mut self, other: Mesh) {
+        let first = self.positions.len() as u32;
+        self.positions.extend(other.positions);
+        self.normals.extend(other.normals);
+        self.materials.extend(other.materials);
+        self.open.extend(other.open);
+        self.indices.extend(other.indices.iter().map(|i| first + i));
+    }
 }
 
 /// A chunk made: its surface, if it has one, and how many points the area was asked.
@@ -287,8 +303,17 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     let meshing = tracing::info_span!("chunk_mesh").entered();
     let Net { mut mesh, mut slopes, cell_of, locals: locals_init, non_linear, quads } = net(&distance, &material, voxel as f32, making.skirts);
     drop(meshing);
+    // Where the next finer level has air on this one's solid faces (`lids`): the viewer's finest
+    // level has none finer beside it.
+    let viewer = making.shade.unwrap_or(key.asked);
+    let mut lids = Mesh::default();
+    if making.skirts && key.level > viewer {
+        let _span = tracing::info_span!("chunk_lids").entered();
+        samples += add_lids(area, &mut lids, key, &distance, &material, making.shading.then_some(viewer))?;
+    }
     if quads.is_empty() {
-        return Ok(Made { mesh: None, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() });
+        let mesh = (!lids.indices.is_empty()).then_some(lids);
+        return Ok(Made { mesh, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() });
     }
     let shading = tracing::info_span!("chunk_shade").entered();
     let (asked_sharp, mut world_pos, steps) = sharpen(area, &mut mesh, &mut slopes, &cell_of, &locals_init, &non_linear, &distance, origin, size, voxel as f32)?;
@@ -305,7 +330,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     // coordinates so neighbouring chunks of the same level share bit-identical boundary edges and
     // different LOD levels meet flush with zero gap and zero overlap.
     clip_to_box(&mut mesh, &mut world_pos, &mut collar, origin, (CELLS as f64) * voxel, voxel as f32);
-    if mesh.indices.is_empty() && collar.is_empty() {
+    if mesh.indices.is_empty() && collar.is_empty() && lids.indices.is_empty() {
         return Ok(Made { mesh: None, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() });
     }
     // What is scattered stands on the surface as it was found, before it is simplified or skirted.
@@ -322,6 +347,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
         samples += skirt(area, &mut mesh, 2.0 * voxel as f32, origin, size)?;
         samples += add_collar(area, &mut mesh, &collar, COLLAR_RECESS * voxel as f32, origin, size)?;
     }
+    mesh.append(lids);
     Ok(Made { mesh: Some(mesh), scattered, scatter_kinds: Vec::new(), samples, spent: Spent::default() })
 }
 
@@ -1780,6 +1806,130 @@ fn add_collar(area: &mut dyn Region, mesh: &mut Mesh, collar: &[u32], recess: f3
         mesh.indices.push(map[v as usize]);
     }
     Ok(points.len())
+}
+
+/// Draws the chunk's solid on its own faces wherever the next finer level has air there: each cell
+/// of a face that is solid here, and the cells about it, and that one of the finer level's corners
+/// on it (its grid's, asked for its viewer) finds open, is a quad facing out of the chunk.
+///
+/// Beside a chunk of its own level, which has the same solid there, or a coarser one that has too,
+/// it is hidden; beside a finer one it is the end of a hollow this level does not have. The tiny in
+/// the pond's rock, in the crack to the grotto, with the eye still under the arch a person sees,
+/// saw the sky through the rock: at voxels of 1.6 cm (a viewer of 31 cm) crack and grotto are
+/// solid, so nothing was drawn past the voxels of 8 mm, 75 cm on (played by hand, 2026-12-11).
+/// `rings::open` is of the eye alone, and of no help to who looks into a hollow from outside it.
+///
+/// Asked as the corners are, coarsely first: a block of cells whose middle the finer viewer finds
+/// deeper in the solid than its corners are away is not asked further, so a chunk far within the
+/// ground asks six points, and one in the air none. `shading` is the viewer the chunk is shaded
+/// for (`shade`), if it is. Gives how many points it asked.
+fn add_lids(area: &mut dyn Region, lids: &mut Mesh, key: Key, distance: &[f32], material: &[Material], shading: Option<i32>) -> Result<usize> {
+    let index = |i: [usize; 3]| (i[0] * CORNERS + i[1]) * CORNERS + i[2];
+    let (origin, voxel) = (key.origin(), key.voxel());
+    // The finer level beside this one is asked for its own viewer, or this one's where that is
+    // finer (in a hollow, `Key::capped`).
+    let size = level_size(key.asked.min(key.level - 1));
+    let mut out = Vec::new();
+    let mut asked = 0;
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for far in [false, true] {
+            // Places on the face in half voxels, the finer level's grid.
+            let place = |at: [usize; 2]| -> [f64; 3] {
+                let mut g = [0.0; 3];
+                g[axis] = if far { CELLS as f64 } else { 0.0 };
+                g[u] = at[0] as f64 * 0.5;
+                g[v] = at[1] as f64 * 0.5;
+                g
+            };
+            let world = |g: [f64; 3]| -> [f32; 3] { [0, 1, 2].map(|a| (origin[a] + g[a] * voxel) as f32) };
+            let corner = |at: [usize; 2]| {
+                let mut i = [0; 3];
+                i[axis] = if far { CELLS + 1 } else { 1 };
+                i[u] = at[0] + 1;
+                i[v] = at[1] + 1;
+                index(i)
+            };
+            // Solid, and a cell deep in it: nearer its surface the skirt hangs already, and a lid in
+            // the same place would flicker through it along every line between levels.
+            let solid = |c: [usize; 2]| {
+                let mut i = [0; 3];
+                i[axis] = if far { CELLS + 1 } else { 1 };
+                (0..16).all(|k| {
+                    i[u] = c[0] + k % 4;
+                    i[v] = c[1] + k / 4;
+                    distance[index(i)] < 0.0
+                })
+            };
+            // Blocks of cells that may hold a lid: their lowest cell, and how many each way.
+            let mut blocks = vec![([0usize; 2], CELLS)];
+            let mut cells = Vec::new();
+            while !blocks.is_empty() {
+                blocks.retain(|&(lo, n)| (lo[0]..lo[0] + n).any(|a| (lo[1]..lo[1] + n).any(|b| solid([a, b]))));
+                let middles: Vec<[f32; 3]> = blocks.iter().map(|&(lo, n)| world(place(lo.map(|c| 2 * c + n)))).collect();
+                sample(area, &middles, size, &mut out)?;
+                asked += middles.len();
+                let mut finer = Vec::new();
+                for (&(lo, n), a) in blocks.iter().zip(&out) {
+                    let reach = n as f64 * 0.5 * 2f64.sqrt() * voxel;
+                    if (a.drawn() as f64) < -reach {
+                        continue;
+                    }
+                    if n == 1 {
+                        cells.push(lo);
+                        continue;
+                    }
+                    let h = n / 2;
+                    finer.extend([[0, 0], [h, 0], [0, h], [h, h]].map(|o| ([lo[0] + o[0], lo[1] + o[1]], h)));
+                }
+                blocks = finer;
+            }
+            if cells.is_empty() {
+                continue;
+            }
+            // The finer level's corners on the cells left, each asked once.
+            let mut ends: Vec<[usize; 2]> = cells.iter().flat_map(|c| (0..9).map(move |k| [2 * c[0] + k % 3, 2 * c[1] + k / 3])).collect();
+            ends.sort_unstable();
+            ends.dedup();
+            let points: Vec<[f32; 3]> = ends.iter().map(|&e| world(place(e))).collect();
+            sample(area, &points, size, &mut out)?;
+            asked += points.len();
+            let found = |at: [usize; 2]| &out[ends.binary_search(&at).expect("asked above")];
+            let mut vertex_of = std::collections::HashMap::new();
+            for c in cells {
+                if (0..9).all(|k| found([2 * c[0] + k % 3, 2 * c[1] + k / 3]).drawn() < 0.0) {
+                    continue;
+                }
+                let quad = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|o| {
+                    let at = [c[0] + o[0], c[1] + o[1]];
+                    *vertex_of.entry(at).or_insert_with(|| {
+                        let mut normal = [0.0; 3];
+                        normal[axis] = if far { 1.0 } else { -1.0 };
+                        // The hollow's own walls (what the finer viewer finds nearest), except where
+                        // what is drawn here is water.
+                        let (own, near) = (material[corner(at)], found(at.map(|a| 2 * a)).material);
+                        lids.positions.push(place(at.map(|a| 2 * a)).map(|g| (g * voxel) as f32));
+                        lids.normals.push(normal);
+                        lids.materials.push(if own.is_solid() && near.is_solid() { near } else { own });
+                        lids.open.push(1.0);
+                        lids.positions.len() as u32 - 1
+                    })
+                });
+                // Counter-clockwise seen from outside the chunk.
+                let [a, b, c, d] = if far { quad } else { [quad[0], quad[3], quad[2], quad[1]] };
+                lids.indices.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+    }
+    // Shaded as the finer level shades the walls beside them.
+    if let Some(viewer) = shading
+        && !lids.positions.is_empty()
+    {
+        let (reach, weight) = shade_reach(key, viewer);
+        let n = lids.positions.len();
+        asked += shade(area, lids, &vec![1.0; n], &vec![0.0; n], origin, size, reach, weight)?;
+    }
+    Ok(asked)
 }
 
 /// The area asked at `points`, in batches it takes.

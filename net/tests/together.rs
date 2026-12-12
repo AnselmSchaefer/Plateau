@@ -200,8 +200,19 @@ fn two_drive_past_each_other_and_a_third_comes_late() {
     settle(&mut [&mut ann, &mut bea]);
     let at = |p: &Playing, id: u32| p.online.replica.world.find(id).unwrap().pos;
     let from = cars.iter().map(|id| at(&ann, *id)[0]).collect::<Vec<_>>();
+    // Until each is well past the other: how far they come in a given time is the machine's (90
+    // frames left them 2 cm short of it on CI, half a metre past it here).
+    let past = |p: &Playing, by: f32| {
+        let to = cars.iter().map(|id| at(p, *id)[0]).collect::<Vec<_>>();
+        to[0] > from[0] + 5.0 && to[1] < from[1] - 5.0 && to[0] > to[1] + by
+    };
     let mut cal = None;
-    for frame in 0..90 {
+    let until = Instant::now() + Duration::from_secs(30);
+    for frame in 0.. {
+        if cal.is_some() && past(&ann, 1.0) {
+            break;
+        }
+        assert!(Instant::now() < until, "not past each other in 30 s: {from:?} → {:?}", cars.iter().map(|id| at(&ann, *id)[0]).collect::<Vec<_>>());
         for (p, id) in [(&mut ann, cars[0]), (&mut bea, cars[1])] {
             if frame % 2 == 0 {
                 let inputs = Inputs { axes: vec![1.0, 0.0], ..Inputs::default() };
@@ -219,7 +230,7 @@ fn two_drive_past_each_other_and_a_third_comes_late() {
     settle(&mut [&mut ann, &mut bea, &mut cal]);
     let to = cars.iter().map(|id| at(&cal, *id)[0]).collect::<Vec<_>>();
     eprintln!("the cars went {from:?} → {to:?}; {:?}", [&ann, &bea, &cal].map(|p| p.online.replica.counts()));
-    assert!(to[0] > from[0] + 5.0 && to[1] < from[1] - 5.0 && from[0] < from[1] && to[0] > to[1], "past each other: {from:?} → {to:?}");
+    assert!(from[0] < from[1] && past(&cal, 0.0), "past each other: {from:?} → {to:?}");
     all_same(&server, &mut [&mut ann, &mut bea, &mut cal]);
     server.stop().unwrap();
 }

@@ -455,6 +455,76 @@ fn a_rough_wall_grazing_a_level_boundary_has_no_holes() {
     assert_eq!(open_rays, cleft_ys.len() * cleft_zs.len(), "the cleft was plugged by the collar");
 }
 
+/// A crack in a rock only the small see, and a room behind it: the tiny before it, whose eye every
+/// viewer sees in the open, sees the crack as far as the voxels are fine enough for it, then stone,
+/// never through the rock. The coarser levels have neither crack nor room, and drew nothing where
+/// the finer ended: the sky showed in the grotto of `pond-sketched` (played by hand, 2026-12-11).
+#[test]
+fn a_hollow_the_coarser_levels_do_not_have_is_closed_where_the_finer_end() {
+    use plateau_sdk::{Answer, Area, Borders, Description, Material, Point, View, cuboid, point};
+
+    const FRONT: f32 = 40.0;
+    struct CrackedRock;
+    impl Area for CrackedRock {
+        fn new(_: u64) -> Self {
+            CrackedRock
+        }
+        fn describe(&self) -> Description {
+            Description { name: "Cracked".into(), places: Vec::new(), borders: Borders::of_ground(|_, _| 0.5) }
+        }
+        fn sample(&self, p: Point, view: &View) -> Answer {
+            let rock = cuboid(p - point(32.0, 1.0, FRONT - 4.0), point(6.0, 3.0, 4.0));
+            let solid = rock.min(p.y - 0.5);
+            let crack = cuboid(p - point(32.0, 0.6, FRONT - 0.5), point(0.01, 0.1, 0.52));
+            let room = cuboid(p - point(32.0, 0.6, FRONT - 1.4), point(0.4, 0.1, 0.5));
+            let seen = view.sees(0.06);
+            let cracked = solid.max(-crack.min(room));
+            Answer::new(solid + (cracked - solid) * seen, Material::Stone)
+        }
+    }
+
+    let mut area = played::Native(Box::new(CrackedRock));
+    let tiny = SIZES[0].1;
+    let viewer = finest(tiny);
+    for out in [0.3, 0.1, 0.02] {
+        let eye = [32.0, 0.5 + 0.9 * tiny as f64, FRONT as f64 + out];
+        let open = rings::open(&mut area, eye, tiny).unwrap();
+        assert_eq!(open, COARSEST, "{out} m before the rock every viewer sees the eye in the open");
+        let keys = Rings::default().wanted_open(eye, tiny, open);
+        // The triangles of the rock and all about it, facing as they are drawn.
+        let mut tris = Vec::new();
+        for k in keys {
+            let (o, s) = (k.origin(), k.side());
+            if o[0] >= 33.0 || o[0] + s <= 31.0 || o[1] >= 1.0 || o[1] + s <= 0.4 || o[2] >= FRONT as f64 || o[2] + s <= FRONT as f64 - 2.5 {
+                continue;
+            }
+            if let Some(m) = chunk::make_for(&mut area, k, viewer).unwrap().mesh {
+                let at = |i: u32| [0, 1, 2].map(|a| o[a] + m.positions[i as usize][a] as f64);
+                tris.extend(m.indices.as_chunks::<3>().0.iter().map(|t| t.map(at)));
+            }
+        }
+        // Rays north through the crack, over its whole height.
+        let mut through = Vec::new();
+        for x in -6..=6 {
+            for y in 0..40 {
+                let aim = [32.0 + x as f64 * 0.0011, 0.503 + y as f64 * 0.0047, FRONT as f64];
+                let d = [0, 1, 2].map(|a| aim[a] - eye[a]);
+                // The triangles facing the eye that the ray meets: on the inner side of all edges.
+                let hit = tris.iter().any(|t| {
+                    let e = t.map(|p| [0, 1, 2].map(|a| p[a] - eye[a]));
+                    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                    let side = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| cross(a, b)[k] * d[k]).sum::<f64>();
+                    e.iter().any(|p| p[2] < 0.0) && side(e[0], e[1]) <= 1e-12 && side(e[1], e[2]) <= 1e-12 && side(e[2], e[0]) <= 1e-12
+                });
+                if !hit {
+                    through.push(aim);
+                }
+            }
+        }
+        assert!(through.is_empty(), "{out} m before the rock {} rays of 520 go through it: {:?}", through.len(), &through[..through.len().min(4)]);
+    }
+}
+
 #[test]
 fn every_level_a_viewer_sees_is_shaded_alike() {
     // The shading of a chunk's vertices was a share of each level's own viewer, asked from the

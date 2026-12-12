@@ -787,11 +787,15 @@ impl Forest {
 
     /// A fallen log across the pool.
     fn log(&self, p: Point, view: &View) -> Answer {
-        let seen = view.sees(0.7);
+        // Whole, and at least as thick as their voxels draw, for every viewer up to 20 m tall
+        // (voxels of a metre: a person's world to some 100 m off), then gone. Fading by growing
+        // thinner, it was about a voxel thick in voxels of 25 cm, and from 12 m off a twisted strand.
+        let seen = view.sees(4.0);
         if seen == 0.0 {
             return Answer::new(1000.0, Material::Wood);
         }
-        let d = capsule(p, LOG_A, LOG_B, LOG_R) + LOG_R * (1.0 - seen);
+        let r = view.drawn_at_least(LOG_R);
+        let d = capsule(p, LOG_A, LOG_B, r) + r * (1.0 - seen);
         if d > 0.2 {
             return Answer::new(d - 0.07, Material::Wood);
         }

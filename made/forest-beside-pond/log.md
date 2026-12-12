@@ -6,6 +6,9 @@ On 2026-11-28 its materials were layered by hand for "materials go down" (`deepe
 `area.rs`): grass, moss and leaf give way with depth to soil, stone and wood. The shapes are
 unchanged.
 
+On 2026-12-11 its log across the pool was mended by hand: it faded by growing thinner, and from
+12 m off was drawn as a twisted strand. It is now whole to some 100 m off.
+
 | Round | Asked | Took | Reckoned | Came |
 |---|---|---|---|---|
 | 1 | write | 575 s | $1.46 | breaks: distances never too long, surfaces have an inside |
