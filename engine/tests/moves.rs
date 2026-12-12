@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use plateau_engine::body::{Body, Intent};
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
 use plateau_engine::graph::{Node, Relation};
-use plateau_engine::live::{Action, ActionLog, Actor, Mover, Outcome, SculptTarget, World, replay};
+use plateau_engine::live::{Action, ActionLog, Actor, MOST_DRIVE_TICKS, Mover, Outcome, SETTLE_TICKS, SculptTarget, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::Tool;
 use plateau_engine::{Limits, Material, PlayerState, laws};
@@ -134,7 +134,15 @@ fn heights(world: &World, id: u32) -> (f32, f32) {
 }
 
 fn place(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32) -> u32 {
-    done(act(world, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() })).added[0]
+    let id = done(act(world, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() })).added[0];
+    // A body of parts settles as the clock runs, as the window's frames run it (`SETTLE_AT_ONCE`).
+    for _ in 0..SETTLE_TICKS.div_ceil(MOST_DRIVE_TICKS) {
+        if !world.vehicles_awake() {
+            break;
+        }
+        act(world, body, Action::Drive { ticks: MOST_DRIVE_TICKS });
+    }
+    id
 }
 
 fn laws_hold(world: &mut World) {

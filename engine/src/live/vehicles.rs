@@ -57,8 +57,14 @@ pub const PEN_MOST: f32 = 0.012;
 const NEAR: f32 = 0.01;
 /// The most of a body's points asked which way the surface they are in faces, each step.
 const MOST_NORMALS: usize = 32;
-/// How long a body placed or set down is let settle at once, in ticks (six seconds).
+/// How long a body placed or set down is let settle at once, in ticks (six seconds), if
+/// `SETTLE_AT_ONCE` lasts.
 pub const SETTLE_TICKS: u32 = 360;
+/// The most points a body placed or set down asks of the world as it is put there: what it has not
+/// settled by then, it settles as the clock runs (`Action::Drive`, within `DRIVE_BUDGET`), as what
+/// falls goes on later (`SETTLE_BUDGET`). Without it a vehicle placed among many things took a
+/// second, on every replica at once (four bots, 2026-12-12, `WORLD_PLAN.md`).
+pub const SETTLE_AT_ONCE: usize = DRIVE_BUDGET / 10;
 
 /// What a body's build was made for: its module, seed, params, scale, cuts, and carving (when it
 /// was promoted, its own edits' content hash, and the terrain's edit revision when promoted).
@@ -822,7 +828,7 @@ impl World {
                 self.players.insert(actor.id.to_string(), actor.body.clone());
                 let mut body = self.players.get(&p).cloned().expect("a player in the world");
                 let was = (body.feet, body.yaw);
-                let left = self.step_vehicle(id, n, Some(&mut Actor { id: &p, body: &mut body }), &mut spent, &mut summary);
+                let left = self.step_vehicle(id, n, Some(&mut Actor { id: &p, body: &mut body }), &mut spent, DRIVE_BUDGET, &mut summary);
                 if (body.feet, body.yaw) != was {
                     self.moved_bodies.insert(p.clone());
                 }
@@ -830,7 +836,7 @@ impl World {
                 self.bring_in(actor.id, actor.body);
                 left
             } else {
-                self.step_vehicle(id, n, Some(actor), &mut spent, &mut summary)
+                self.step_vehicle(id, n, Some(actor), &mut spent, DRIVE_BUDGET, &mut summary)
             };
             if let Some(v) = self.vehicles.get_mut(&id) {
                 v.owed = left.min(MOST_DRIVE_TICKS);
@@ -866,7 +872,7 @@ impl World {
 
     /// Steps the body `id` up to `n` ticks (fewer if it falls asleep, or the budget is spent): the
     /// ticks it did not step for want of budget. What it did goes into `summary`.
-    fn step_vehicle(&mut self, id: u32, n: u32, mut actor: Option<&mut Actor<'_>>, spent: &mut usize, summary: &mut Summary) -> u32 {
+    fn step_vehicle(&mut self, id: u32, n: u32, mut actor: Option<&mut Actor<'_>>, spent: &mut usize, budget: usize, summary: &mut Summary) -> u32 {
         let _span = tracing::info_span!("step_vehicle").entered();
         // Carved, it takes the terrain's carves into it along before it goes.
         if self.find(id).is_some_and(|pl| pl.is_promoted()) {
@@ -954,7 +960,7 @@ impl World {
         let mut tick_from = from;
         let (mut carried, mut left_behind) = (Vec::new(), Vec::new());
         while done < n {
-            if *spent >= DRIVE_BUDGET {
+            if *spent >= budget {
                 break;
             }
             for _ in 0..vehicle::STEPS_PER_TICK {
@@ -1056,11 +1062,11 @@ impl World {
         v.awake = true;
         v.still = 0;
         let mut summary = Summary::default();
-        let mut left = SETTLE_TICKS;
-        while left > 0 && self.vehicles.get(&id).is_some_and(|v| v.awake) {
-            let mut spent = 0usize;
+        let (mut left, mut spent) = (SETTLE_TICKS, 0usize);
+        // Awake still once the budget is spent: the clock's next drives step it on.
+        while left > 0 && spent < SETTLE_AT_ONCE && self.vehicles.get(&id).is_some_and(|v| v.awake) {
             let n = left.min(MOST_DRIVE_TICKS);
-            let undone = self.step_vehicle(id, n, None, &mut spent, &mut summary);
+            let undone = self.step_vehicle(id, n, None, &mut spent, SETTLE_AT_ONCE, &mut summary);
             left = left.saturating_sub(n - undone);
             if undone == n {
                 break;

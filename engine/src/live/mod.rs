@@ -79,7 +79,7 @@ pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, ver
 pub use falls::{FALL_LIMIT, MAX_ROUNDS, MOST_FALLS_OF_ONE, SETTLE_BUDGET};
 pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
 pub use seats::{ControlPlace, SeatPlace};
-pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, Vehicle};
+pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, SETTLE_AT_ONCE, SETTLE_TICKS, Vehicle};
 
 /// A scene element as a brush meets it alone (`World::element_brush`): where it stands, its exact
 /// solid, the edits its save records on it, and all that carves it now.

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use plateau_engine::body::Body;
 use plateau_engine::edit::{SavedTile, WorldSave};
-use plateau_engine::live::{Action, ActionLog, Actor, Driven, Moved, Outcome, World, replay};
+use plateau_engine::live::{Action, ActionLog, Actor, Driven, MOST_DRIVE_TICKS, Moved, Outcome, SETTLE_TICKS, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::rules::{Strengths};
 use plateau_engine::vehicle::Medium;
@@ -50,9 +50,22 @@ fn act(world: &mut World, who: &str, body: &mut Body, a: Action) -> Outcome {
 
 fn place_with(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32, scale: f32, params: Vec<f32>) -> u32 {
     let placed = act(world, LOCAL_PLAYER, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale, fitted: false, opening: None, seed: Some(5), params });
-    match placed {
+    let id = match placed {
         Outcome::Done(s) => s.added[0],
         other => panic!("place {module}: {other:?}"),
+    };
+    settle_on_the_clock(world, body);
+    id
+}
+
+/// What was placed or set down settles as the clock runs, as the window's frames run it: the
+/// world driven until nothing is awake, or for as long as a body is let settle (`SETTLE_TICKS`).
+fn settle_on_the_clock(world: &mut World, body: &mut Body) {
+    for _ in 0..SETTLE_TICKS.div_ceil(MOST_DRIVE_TICKS) {
+        if !world.vehicles_awake() {
+            break;
+        }
+        act(world, LOCAL_PLAYER, body, Action::Drive { ticks: MOST_DRIVE_TICKS });
     }
 }
 
@@ -292,7 +305,9 @@ fn fly(world: &mut World, body: &mut Body, id: u32, ticks: u32, cruise: f32, mut
 #[test]
 fn a_plane_flies_through_a_cloud_and_not_through_rock() {
     let mut world = open(garden());
-    let mut body = Body::standing(&mut world.combined(), [12.0, 5.0, 46.0], PERSON).unwrap();
+    // Beside its wingtip, not under its tail: a body settling as the clock runs rests on whoever
+    // stands under it.
+    let mut body = Body::standing(&mut world.combined(), [15.0, 5.0, 54.0], PERSON).unwrap();
     // The runway: the lawn north of the garden's south wall (its wings 12.8 m from tip to tip), west
     // to east; a cloud over its far end, and a pillar of stone, three times the size of the one
     // carried, in the way beyond it.

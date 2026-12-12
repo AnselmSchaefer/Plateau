@@ -3207,7 +3207,14 @@ build about one spot), and a vehicle placed settles in one frame. The graph, the
 hashes matter only at sizes these worlds do not have yet. What follows from it (not yet done):
 
 - **Placing settles a little a frame**: `settle_vehicle` within a budget, the rest at the next
-  ticks, as falls already are (`SETTLE_BUDGET`).
+  ticks, as falls already are (`SETTLE_BUDGET`). **Done 2026-12-12**: `SETTLE_AT_ONCE` (a tenth of
+  `DRIVE_BUDGET`, 24 000 points; a settle asked 50 000 to 75 000, and up to 400 000 when it never
+  slept in its 360 ticks), then awake for the clock's drives. Four bots again: the slowest frame
+  76 to 113 ms, where it was 0.4 to 2.1 s; a bot's own driving stepped again 0.3 s, where it was
+  2.3 s (a guessed place no longer settled 360 ticks each time). What stays is the stepping itself:
+  a third of each bot's time, on every replica. A body placed now settles before one's eyes, and
+  rests on whoever stands under it (the plane's test stood its player under the tail).
+  `machines.rs`'s movers recorded again.
 - **Asking fewer and cheaper distances**: a vehicle's points asked against what is near each, not
   every solid near all of them; the base area kept in bricks after all where bodies of parts go
   (J measured it for drawing only); one's own driving not stepped again when a line only walks.
