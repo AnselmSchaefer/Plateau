@@ -3218,6 +3218,14 @@ hashes matter only at sizes these worlds do not have yet. What follows from it (
 - **Asking fewer and cheaper distances**: a vehicle's points asked against what is near each, not
   every solid near all of them; the base area kept in bricks after all where bodies of parts go
   (J measured it for drawing only); one's own driving not stepped again when a line only walks.
+  **First part done 2026-12-12**: a body's step asks what is solid exactly only as far as an
+  answer is read (`far`: four times its way in the step, or twice its widest wheel, not its whole
+  span); beyond, every answer comes to the same, and `machines.rs`'s movers replay unchanged.
+  Measured by span inside `solid_distances`, four bots, 40 s: placed solids' exact distances
+  17.4 s → 2.9 s (the lookups and the search for what is near cost nothing: 41 and 12 ms), a
+  body's step 3.9 → 2.8 ms, applying lines 36.6 → 25.5 s. What is left is the terrain: the base
+  area's module asked at every point, every step (`dry_terrain`, 8.3 s, 70 µs a step's points),
+  which bricks would answer; and one's own driving stepped again, now 1 s.
 - **By tile** (R, "Later, at scale"): a replica steps only the bodies near its player. This is the
   one that holds at hundreds.
 3. **Guesses copied cheaply**: a guess's copy of the world shares what it did not change (maps

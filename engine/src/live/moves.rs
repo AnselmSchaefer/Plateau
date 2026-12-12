@@ -400,6 +400,7 @@ impl World {
     /// solid: a point in it is clear by what its answer says, at most `wet` (an answer in water
     /// says how far its surface is, not the floor's).
     fn dry_terrain_distances(&mut self, pts: &[[f32; 3]], size: f32, wet: f32) -> Option<(Vec<f32>, Vec<bool>)> {
+        let _span = tracing::info_span!("dry_terrain").entered();
         let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
         let mut out = Vec::new();
         crate::compose::Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
@@ -508,6 +509,7 @@ impl World {
                 }
             }
         }
+        let meshes = tracing::info_span!("placed_meshes").entered();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
             if skip(other) {
                 continue;
@@ -531,6 +533,8 @@ impl World {
                 }
             }
         }
+        drop(meshes);
+        let _areas = tracing::info_span!("area_solids").entered();
         for s in self.scene.area_solids_overlapping(qlo, qhi, &ex.objects) {
             let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
             for i in 0..n {

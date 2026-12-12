@@ -442,7 +442,15 @@ impl World {
             }
         }
         let speed = len(state.v) + len(state.w) * b.span;
-        let far = b.span.most(4.0 * speed * h);
+        // How far what is solid is asked exactly: as far as any answer is read. A point's room is
+        // read only up to the way it goes in `h` (no point goes faster than `speed` times the root
+        // of three: none is farther than that many spans from the middle), a ground part's
+        // distances only within its reach, what is touched or gone into only near nought; beyond
+        // `far` every answer comes to the same, so a log replays as it did. (Asked out to the body's
+        // whole span, a car among many things measured each of them exactly at every point: four
+        // bots' placed solids 17.4 s in 40 s, 2.9 s since; 2026-12-12.)
+        let reach = ground.iter().map(|&k| 2.0 * ctx.parts.parts[k].size[0] * b.scale).fold(2.0 * NEAR * b.span, f32::most);
+        let far = reach.most(4.0 * speed * h);
         let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, &ctx.ex, &ctx.bodies);
         let mut spent = pts.len();
         // Which way the surface faces where a point is in it, or touching it: the deepest first. A
