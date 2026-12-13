@@ -531,7 +531,10 @@ impl World {
             let tf = pl.transform();
             let inv = 1.0 / tf.scale.most(1e-4);
             for i in 0..n {
-                let limit = if best[i] > 0.0 { best[i].least(far) * inv } else { f32::INFINITY };
+                // A point already in something is asked only how deep it is in this, if it is in
+                // it: no nearer than nought, it changes nothing (and asked without a bound, every
+                // mesh about a wheel in the ground was searched whole, triangle by triangle).
+                let limit = if best[i] > 0.0 { best[i].least(far) * inv } else { 0.0 };
                 if let Some(a) = msdf.sample(tf.world_to_local_point(pts[i]), limit) {
                     let d = a.distance * tf.scale;
                     if d < best[i] {

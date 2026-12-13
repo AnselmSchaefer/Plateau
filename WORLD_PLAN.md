@@ -3252,6 +3252,26 @@ hashes matter only at sizes these worlds do not have yet. What follows from it (
   element's module is dearer than the area's), not the area alone. Next, in order of what it buys:
   by tile (below); the cars' points asked against what is near each point, not the batch's
   bounds; an element's module asked once a point for both answers.
+  **Against the laptop (2026-12-13)**: four bots here, the server on the Lenovo, 60 s. All four
+  agreed with it to the end (another CPU). The slowest frames were 0.6–0.7 s again, nearly all of it
+  placed meshes: the Lenovo's save keeps all that every session built. Each mesh ask cost 4.5 times
+  what it did in a fresh world.
+  **A crowded world, replayed** (two sessions of four bots, the second logged from the first's
+  save: 31 placed, among them 4 lakes and a river, 14 bodies of parts; 1,379 lines). All of the
+  following are exact: every line comes out as logged, and the movers replay unchanged.
+
+  | Step | Replayed |
+  |---|---|
+  | As it was | 52 s (`entry_distances` 28 s, `placed_meshes` 16 s) |
+  | A point already in something asks a mesh only how deep it is in it (it asked every mesh about it with no bound, triangle by triangle: 56% of mesh asks were such points, 99.9% of them outside the mesh's box) | 35.6 s (meshes 2.3 s) |
+  | Over an empty region (`Region::empty`, an element asked alone) what an element opens is not asked: it opens nothing there | 31.5 s |
+  | An element's module instance kept from one ask to the next (`ElementInstances`; made afresh, 14 µs an ask, 510 000 asks) | **16.6 s** (elements 6.1 s) |
+
+  The same was in falling (`falls.rs`, a mesh asked with no bound). An instance is kept by its
+  module too, not only its seed and params: an id is given again after a guess is put back.
+  What is left: the elements 6.1 s, the area 3.9 s, meshes 2.2 s, a body's own step 2.2 s.
+  Points against what is near each point would spare only 4% of the elements' points here (the
+  lakes' bounds hold the cars).
 - **By tile** (R, "Later, at scale"): a replica steps only the bodies near its player. This is the
   one that holds at hundreds.
 3. **Guesses copied cheaply**: a guess's copy of the world shares what it did not change (maps

@@ -58,6 +58,17 @@ fn run() -> Result<bool, String> {
         }
     }
     println!("{} lines in {} ms; {differ} came out other than logged", lines.len(), started.elapsed().as_millis());
+    // What it ended with: what a step asks among.
+    let composed = world.composed();
+    let mut by_module = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+    for pl in &world.placed {
+        by_module.entry(pl.module.as_str()).or_default().0 += 1;
+    }
+    for e in &composed.sdf_elements {
+        by_module.entry(e.placed.module.as_str()).or_default().1 += 1;
+    }
+    let all: Vec<String> = by_module.iter().map(|(m, (n, sdf))| format!("{} {n}{}", m.rsplit('/').next().unwrap_or(m).trim_end_matches(".wasm"), if *sdf > 0 { format!(" ({sdf} in the SDF layer)") } else { String::new() })).collect();
+    println!("{} placed: {}", world.placed.len(), all.join(", "));
     if let Some(report) = plateau_net::spans::report() {
         println!("{report}");
     }

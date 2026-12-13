@@ -1072,7 +1072,8 @@ impl World {
             let inv_scale = 1.0 / tf.scale.most(1e-4);
             for (i, &p) in pts.iter().enumerate() {
                 let lp = tf.world_to_local_point(p);
-                let limit = if best[i] > 0.0 { best[i] * inv_scale } else { f32::INFINITY };
+                // In something already: asked only how deep it is in this (`solid_distances_marked`).
+                let limit = if best[i] > 0.0 { best[i] * inv_scale } else { 0.0 };
                 if let Some(a) = msdf.sample(lp, limit) {
                     best[i] = best[i].least(a.distance * tf.scale);
                 }

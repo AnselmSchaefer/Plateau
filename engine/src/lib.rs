@@ -134,11 +134,20 @@ pub trait Region {
     fn opens(&mut self, _points: &[[f32; 3]], _size: f32, _out: &mut Vec<f32>) -> Result<bool> {
         Ok(false)
     }
+    /// Whether it says nothing anywhere: every answer a billion metres off and dry. What an element
+    /// opens in it opens nothing (`Composed` does not ask).
+    fn empty(&self) -> bool {
+        false
+    }
 }
 
 impl<R: Region + ?Sized> Region for &mut R {
     fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
         (**self).sample(points, size, out)
+    }
+
+    fn empty(&self) -> bool {
+        (**self).empty()
     }
 
     fn describe(&mut self) -> Result<Description> {

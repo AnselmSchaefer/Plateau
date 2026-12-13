@@ -51,6 +51,10 @@ impl Region for Nothing {
         Ok(())
     }
 
+    fn empty(&self) -> bool {
+        true
+    }
+
     fn describe(&mut self) -> Result<Description> {
         wasmtime::bail!("nothing to describe")
     }
@@ -142,7 +146,12 @@ impl World {
         // nearer than its meshes: those are asked alone.
         match met.filter(|_| matches!(entry.source, SdfSource::PromotedMesh(_)) && !entry.has_local_add) {
             Some(met) => Composed::new(Within(met), log).sample(pts, size, &mut out).ok()?,
-            None => Composed::new(Nothing, log).sample(pts, size, &mut out).ok()?,
+            None => {
+                let mut asked = Composed::with_instances(Nothing, log, std::mem::take(&mut self.alone_instances));
+                let done = asked.sample(pts, size, &mut out);
+                self.alone_instances = asked.into_instances();
+                done.ok()?
+            }
         }
         // What is not solid (a cloud, a landform's water) holds nothing up and stops nothing: a point
         // in it is as far from a solid as from its surface, at least.

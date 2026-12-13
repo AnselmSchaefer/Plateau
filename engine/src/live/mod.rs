@@ -320,6 +320,8 @@ pub struct World {
     cells: BTreeMap<u32, Vec<KeptCells>>,
     /// SDF elements asked alone (`entry_distances`), by id, with the edits' revision and the element.
     alone: BTreeMap<u32, (u64, PlacedElement, Arc<ComposedLog>)>,
+    /// Their modules' instances, kept from one ask to the next (made afresh, 14 µs an ask).
+    alone_instances: crate::compose::ElementInstances,
     /// Each promoted element's own edits as a log (`local_log`), with the solid it was baked on.
     local_logs: BTreeMap<u32, (Arc<MeshSdf>, Arc<EditLog>)>,
     /// What the areas scatter over their surfaces (`scatter`, phase Q): for the chunks to place.
@@ -507,6 +509,7 @@ impl World {
             pending: falls::Pending::default(),
             cells: BTreeMap::new(),
             alone: BTreeMap::new(),
+            alone_instances: Default::default(),
             local_logs: BTreeMap::new(),
             scatters,
             clock: 0,
@@ -1013,6 +1016,7 @@ impl World {
         let composed = self.composed_without(&[]);
         self.region.log = composed.clone();
         self.region.prune_instances();
+        self.alone_instances.keep_to(&composed);
         self.changes.composed.push((composed, inv));
         let carved: Vec<u32> = self.placed.iter().filter(|pl| pl.is_promoted() || self.runtime.is_carved(pl.id)).map(|pl| pl.id).collect();
         for id in carved {

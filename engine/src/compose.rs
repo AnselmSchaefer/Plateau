@@ -713,14 +713,35 @@ impl ComposedLog {
 pub struct Composed<R, L = Arc<ComposedLog>> {
     pub region: R,
     pub log: L,
-    /// Per-thread cache of instantiated SDF element Wasmtime modules keyed by `PlacedElement::id`.
-    /// Each SDF element's instance, with the seed and params it was made with.
-    instances: HashMap<u32, (u64, Vec<u32>, Wasm)>,
+    instances: ElementInstances,
+}
+
+/// Instances of the SDF elements' modules, by `PlacedElement::id`, each with the seed, params and
+/// module it was made of (an id is given again after a guess is put back, perhaps to another
+/// module): kept from one `Composed` to the next by who asks often (`Composed::with_instances`).
+#[derive(Default)]
+pub struct ElementInstances(HashMap<u32, (u64, Vec<u32>, Arc<Compiled>, Wasm)>);
+
+impl ElementInstances {
+    /// Only those of elements in `log`.
+    pub fn keep_to(&mut self, log: &ComposedLog) {
+        self.0.retain(|id, _| log.sdf_elements.iter().any(|e| e.placed.id == *id));
+    }
 }
 
 impl<R, L> Composed<R, L> {
     pub fn new(region: R, log: L) -> Composed<R, L> {
-        Composed { region, log, instances: HashMap::new() }
+        Composed::with_instances(region, log, ElementInstances::default())
+    }
+
+    /// `new`, with the instances an earlier one made (`into_instances`).
+    pub fn with_instances(region: R, log: L, instances: ElementInstances) -> Composed<R, L> {
+        Composed { region, log, instances }
+    }
+
+    /// The instances it made, for the next.
+    pub fn into_instances(self) -> ElementInstances {
+        self.instances
     }
 
     /// Evicts cached Wasmtime instances for elements that were removed from the current log.
@@ -728,8 +749,7 @@ impl<R, L> Composed<R, L> {
     where
         L: Borrow<ComposedLog>,
     {
-        let log = self.log.borrow();
-        self.instances.retain(|id, _| log.sdf_elements.iter().any(|e| e.placed.id == *id));
+        self.instances.keep_to(self.log.borrow());
     }
 }
 
@@ -799,6 +819,11 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         // what 20 did (`WORLD_PLAN.md`, phase J).
         let mut farthest: Option<(f32, f32)> = None;
         let mut work = 0u64;
+        // While the answers are still an empty region's, what an element opens opens nothing: over
+        // it, carving the opening leaves a billion metres, and the element's own answer is taken
+        // whatever it opens (an element asked alone, `World::entry_distances`: a lake's module
+        // asked once a point, not twice).
+        let mut bare = self.region.empty();
 
         for entry in &log.sdf_elements {
             let end = entry.placed.sdf_after_edits().min(log.edits.len());
@@ -808,12 +833,13 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                 in_edits += t.elapsed();
                 cursor = end;
                 farthest = None;
+                bare = false;
             }
 
             work += 1;
             // What opens (a lake's basin: `Region::opens`, phase S) may change a point inside the
             // ground as well as one outside it.
-            let opens = matches!(&entry.source, SdfSource::Wasm(c) if c.opens());
+            let opens = !bare && matches!(&entry.source, SdfSource::Wasm(c) if c.opens());
             let box_d = aabb_to_aabb_distance(blo, bhi, entry.world_lo, entry.world_hi);
             if box_d > 0.0 {
                 let (batch_max_d, batch_max_abs) = *farthest.get_or_insert_with(|| {
@@ -826,6 +852,7 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
             }
             // It may change the answers: what is farthest is found again after it.
             farthest = None;
+            bare = false;
             work += points.len() as u64;
 
             let tf = entry.placed.transform();
@@ -898,20 +925,20 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                     let id = entry.placed.id;
                     let seed = entry.placed.seed;
                     let bits = param_bits(&entry.placed.params);
-                    let need_new = self.instances.get(&id).is_none_or(|(s, b, _)| *s != seed || *b != bits);
+                    let need_new = self.instances.0.get(&id).is_none_or(|(s, b, c, _)| *s != seed || *b != bits || !Arc::ptr_eq(c, compiled));
                     if need_new {
                         let inst = compiled.instantiate_with(seed, &entry.placed.params)?;
-                        self.instances.insert(id, (seed, bits, inst));
+                        self.instances.0.insert(id, (seed, bits, compiled.clone(), inst));
                     }
                     let local_size = (size / scale).clamp(SMALLEST, crate::FARTHEST);
                     let res = {
-                        let (_, _, wasm) = self.instances.get_mut(&id).unwrap();
+                        let (_, _, _, wasm) = self.instances.0.get_mut(&id).unwrap();
                         wasm.sample(&local_pts, local_size, &mut elem_out).and_then(|()| if opens { wasm.opens(&local_pts, local_size, &mut opened) } else { Ok(false) })
                     };
                     let did_open = match res {
                         Ok(did) => did,
                         Err(e) => {
-                            self.instances.remove(&id);
+                            self.instances.0.remove(&id);
                             return Err(e);
                         }
                     };
