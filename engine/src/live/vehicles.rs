@@ -620,9 +620,9 @@ impl World {
             // it (`mass_at`), its contacts together stop in a step (each stops half its share's
             // speed).
             let share = |way: [f32; 3]| m.least(2.0 * TURN_HELD * Self::mass_at(ctx, state, c.point, way)) / touching;
-            let all = vehicle::wheel_push(c, axle, forward, v, stiff, damp, &share, h, drive, brake, rolls, gravity);
+            let all = vehicle::wheel_push(c, axle, forward, v, stiff, damp, share, h, drive, brake, rolls, gravity);
             if drive != 0.0 {
-                let held = vehicle::wheel_push(c, axle, forward, v, stiff, damp, &share, h, 0.0, brake, rolls, gravity);
+                let held = vehicle::wheel_push(c, axle, forward, v, stiff, damp, share, h, 0.0, brake, rolls, gravity);
                 out.push(state, c.point, held, By::Contact);
                 out.push(state, c.point, sub(all, held), By::Part);
             } else {
@@ -649,10 +649,10 @@ impl World {
             // Friction: what would stop it sliding (half its speed this step, and gravity along the
             // surface as much as this point bears the weight), within its grip.
             let gt = sub([0.0, -g, 0.0], scale(n, -g * n[1]));
-            let bears = press / (g * n[1]).abs().most(1e-3);
+            let bears = press / (g * n[1]).abs().most(1e-3 * g.least(1.0));
             let want = add(scale(sub(v, scale(n, vn)), 0.5 * share / h), scale(gt, bears));
             let t = len(want);
-            let fric = if t > 1e-6 { (mu * press).least(t) / t } else { 0.0 };
+            let fric = if t > 1e-18 { (mu * press).least(t) / t } else { 0.0 };
             out.push(state, pts[i], sub(scale(n, press), scale(want, fric)), By::Contact);
         }
         // What displaces water: held up as much as it displaces, slowed as it goes through it.
@@ -721,14 +721,14 @@ impl World {
     /// What a body in `state` turns by for a torque `x` (its inverse inertia, in the world).
     fn turns_by(ctx: &Ctx<'_>, state: &State, x: [f32; 3]) -> [f32; 3] {
         let l = quat_rotate(quat_conj(state.rot), x);
-        quat_rotate(state.rot, [0, 1, 2].map(|a| l[a] / ctx.inertia[a].most(1e-9)))
+        quat_rotate(state.rot, [0, 1, 2].map(|a| l[a] / ctx.inertia[a].most(1e-24)))
     }
 
     /// How heavy a body in `state` is at the world point `at` along `way` (a unit): what a push there
     /// that way moves, turning it as it goes. Never more than its mass.
     fn mass_at(ctx: &Ctx<'_>, state: &State, at: [f32; 3], way: [f32; 3]) -> f32 {
         let r = sub(at, state.com);
-        1.0 / (1.0 / ctx.mass + dot(way, cross(Self::turns_by(ctx, state, cross(r, way)), r))).most(1e-9)
+        1.0 / (1.0 / ctx.mass.most(1e-18) + dot(way, cross(Self::turns_by(ctx, state, cross(r, way)), r))).most(1e-18)
     }
 
     /// Takes away what a body in `state` moves into the surface facing `n` with, at the world point
@@ -740,9 +740,9 @@ impl World {
         }
         let r = sub(at, state.com);
         let rn = cross(r, n);
-        let k = 1.0 / ctx.mass + dot(n, cross(Self::turns_by(ctx, state, rn), r));
-        let j = -vn / k.most(1e-9);
-        state.v = add(state.v, scale(n, j / ctx.mass));
+        let k = 1.0 / ctx.mass.most(1e-18) + dot(n, cross(Self::turns_by(ctx, state, rn), r));
+        let j = -vn / k.most(1e-18);
+        state.v = add(state.v, scale(n, j / ctx.mass.most(1e-18)));
         state.w = add(state.w, Self::turns_by(ctx, state, scale(rn, j)));
         state.w = scale(state.w, 0.5);
     }
