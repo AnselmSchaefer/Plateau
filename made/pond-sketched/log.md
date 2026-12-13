@@ -6,6 +6,9 @@ On 2026-11-28 its materials were layered by hand for "materials go down" (`deepe
 `area.rs`): grass, moss and leaf give way with depth to soil, stone and wood. The shapes are
 unchanged.
 
+On 2026-12-12 the eggs in the heron's nest were mended by hand: they faded by shrinking and were all
+but gone from 12 m off. They are now whole to some 100 m off, as the forest's log and bushes are.
+
 | Round | Asked | Took | Reckoned | Came |
 |---|---|---|---|---|
 | 1 | write | 509 s | $1.12 | breaks: no traps |
