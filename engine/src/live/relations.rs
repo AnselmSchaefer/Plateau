@@ -431,7 +431,8 @@ impl World {
         let node = Node::Element(id);
         let gone: Vec<Relation> = self
             .graph
-            .relations()
+            .touching(&node)
+            .into_iter()
             .filter(|r| (r.to == node && crate::graph::Graph::rests_on_host(r.kind)) || (r.from == node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)))
             .collect();
         for r in gone {

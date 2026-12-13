@@ -926,9 +926,15 @@ impl<R: Region, L: Borrow<ComposedLog>> Composed<R, L> {
                         }
                         let local_p = tf.world_to_local_point(p);
                         // Tight upper bound: only care about triangles closer than `cur.distance`,
-                        // or any distance where the point is in a solid already (it may be deeper in
-                        // this one). Within this one, the mesh says how deep whatever the bound.
-                        let max_local = if cur.distance > 0.0 && !has_local_add { cur.distance * inv_scale } else { f32::INFINITY };
+                        // or interior depth when already in a solid (`0.0`: `MeshSdf::sample` still
+                        // finds exact depth when inside its AABB, while skipping every mesh outside).
+                        let max_local = if has_local_add {
+                            f32::INFINITY
+                        } else if cur.distance > 0.0 {
+                            cur.distance * inv_scale
+                        } else {
+                            0.0
+                        };
                         let ans_local = match mesh_sdf.sample(local_p, max_local) {
                             Some(a) => a,
                             None if has_local_add => Answer::new(1e4, cur.material),
@@ -1925,4 +1931,150 @@ pub(crate) fn sin_f32(x: f32) -> f32 {
 #[inline]
 pub(crate) fn cos_f32(x: f32) -> f32 {
     crate::math::cos(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{Edit, EditLog, Shape};
+    use crate::water::WaterLog;
+    use crate::{Limits, Material};
+
+    struct EmptyRegion;
+    impl Region for EmptyRegion {
+        fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
+            out.clear();
+            out.resize(points.len(), Answer::new(1e9, Material::Soil));
+            Ok(())
+        }
+        fn empty(&self) -> bool {
+            true
+        }
+        fn describe(&mut self) -> Result<Description> {
+            unreachable!()
+        }
+    }
+
+    struct FlatGround;
+    impl Region for FlatGround {
+        fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
+            out.clear();
+            out.extend(points.iter().map(|p| Answer::new(p[1], Material::Grass)));
+            Ok(())
+        }
+        fn describe(&mut self) -> Result<Description> {
+            unreachable!()
+        }
+    }
+
+    fn repo_root() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+    }
+
+    fn load_sdf_entry(id: u32, rel: &str, seed: u64, params: Vec<f32>, after_edits: usize) -> SdfElementEntry {
+        let mut catalog = ElementCatalog::new(repo_root(), Limits::default());
+        let elem = catalog.get_or_load(rel).unwrap();
+        let bounds = elem.sdf_bounds.expect("SDF element");
+        let placed = PlacedElement {
+            id,
+            module: rel.into(),
+            pos: [0.0, 0.0, 0.0],
+            yaw: 0.0,
+            rot: None,
+            scale: 1.0,
+            seed,
+            params,
+            after_edits,
+            clips: Vec::new(),
+            promoted: None,
+            local_edits: Vec::new(),
+            stamp_size: 1.7,
+            author: None,
+        };
+        SdfElementEntry::new(placed, elem.compiled.clone(), bounds)
+    }
+
+    #[test]
+    fn element_instances_reuse_invalidate_on_module_or_seed_and_evict() {
+        let lake = load_sdf_entry(1, "elements/modules/lake.wasm", 7, Vec::new(), 0);
+        let hill = load_sdf_entry(1, "elements/modules/hill.wasm", 7, Vec::new(), 0);
+        let lake_other_seed = load_sdf_entry(1, "elements/modules/lake.wasm", 99, Vec::new(), 0);
+        let pts = [[0.0, 0.0, 0.0], [0.5, -0.5, 0.5]];
+
+        let log_lake = Arc::new(ComposedLog::new_with_water(Arc::new(EditLog::new()), vec![lake.clone()], Arc::new(WaterLog::new()), 0));
+        let mut c = Composed::new(EmptyRegion, log_lake.clone());
+        let mut out_lake = Vec::new();
+        c.sample(&pts, 1.7, &mut out_lake).unwrap();
+        let mut instances = c.into_instances();
+        assert_eq!(instances.0.len(), 1);
+
+        // Same id reused for a *different* module (e.g. after rollback): `Arc::ptr_eq` must catch it.
+        let log_hill = Arc::new(ComposedLog::new_with_water(Arc::new(EditLog::new()), vec![hill.clone()], Arc::new(WaterLog::new()), 0));
+        let mut c2 = Composed::with_instances(EmptyRegion, log_hill.clone(), instances);
+        let mut out_hill = Vec::new();
+        c2.sample(&pts, 1.7, &mut out_hill).unwrap();
+        let mut fresh_hill = Vec::new();
+        Composed::new(EmptyRegion, log_hill).sample(&pts, 1.7, &mut fresh_hill).unwrap();
+        assert_eq!(out_hill, fresh_hill, "reused id with different module must not return stale module answers");
+        instances = c2.into_instances();
+
+        // Same id with different seed invalidates cached instance.
+        let log_seed = Arc::new(ComposedLog::new_with_water(Arc::new(EditLog::new()), vec![lake_other_seed], Arc::new(WaterLog::new()), 0));
+        let mut c3 = Composed::with_instances(EmptyRegion, log_seed.clone(), instances);
+        let mut out_seed = Vec::new();
+        c3.sample(&pts, 1.7, &mut out_seed).unwrap();
+        let mut fresh_seed = Vec::new();
+        Composed::new(EmptyRegion, log_seed).sample(&pts, 1.7, &mut fresh_seed).unwrap();
+        assert_eq!(out_seed, fresh_seed);
+        instances = c3.into_instances();
+
+        // `keep_to` evicts ids no longer in the log.
+        let empty_log = ComposedLog::new_with_water(Arc::new(EditLog::new()), Vec::new(), Arc::new(WaterLog::new()), 0);
+        instances.keep_to(&empty_log);
+        assert!(instances.0.is_empty());
+    }
+
+    #[test]
+    fn empty_region_skips_opens_identically_and_prior_edit_disables_bare() {
+        // A lake opens a basin (`opens() == true`). Over an empty region (`EmptyRegion`) with no
+        // prior edits, skipping `opens` matches evaluating over a non-empty-flagged `1e9` region.
+        struct OpaqueEmpty;
+        impl Region for OpaqueEmpty {
+            fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<Answer>) -> Result<()> {
+                out.clear();
+                out.resize(points.len(), Answer::new(1e9, Material::Soil));
+                Ok(())
+            }
+            fn describe(&mut self) -> Result<Description> {
+                unreachable!()
+            }
+        }
+        let lake = load_sdf_entry(1, "elements/modules/lake.wasm", 7, Vec::new(), 0);
+        let pts = [[0.0, 0.2, 0.0], [0.0, -0.5, 0.0], [2.0, -0.2, 0.0], [10.0, 0.0, 0.0]];
+        let log = Arc::new(ComposedLog::new_with_water(Arc::new(EditLog::new()), vec![lake], Arc::new(WaterLog::new()), 0));
+        let (mut bare_out, mut full_out) = (Vec::new(), Vec::new());
+        Composed::new(EmptyRegion, log.clone()).sample(&pts, 1.7, &mut bare_out).unwrap();
+        Composed::new(OpaqueEmpty, log).sample(&pts, 1.7, &mut full_out).unwrap();
+        assert_eq!(bare_out, full_out);
+
+        // When an edit precedes the lake (`after_edits = 1`), `bare` becomes false so the lake
+        // still carves its basin into the added ground.
+        let mound = Edit::add(Shape::Box { half: [6.0, 2.0, 6.0], round: 0.0 }, [0.0, -2.0, 0.0], 0.0, Material::Soil, 1.7);
+        let lake_after = load_sdf_entry(1, "elements/modules/lake.wasm", 7, Vec::new(), 1);
+        let edits = Arc::new(EditLog::from_edits(vec![mound]).unwrap());
+        let log_after = Arc::new(ComposedLog::new_with_water(edits, vec![lake_after], Arc::new(WaterLog::new()), 0));
+        let (mut carved_empty, mut carved_opaque) = (Vec::new(), Vec::new());
+        Composed::new(EmptyRegion, log_after.clone()).sample(&pts, 1.7, &mut carved_empty).unwrap();
+        Composed::new(OpaqueEmpty, log_after).sample(&pts, 1.7, &mut carved_opaque).unwrap();
+        assert_eq!(carved_empty, carved_opaque);
+        // The centre of the basin at y = -0.5 is now water (carved out of the solid mound), not soil.
+        assert_eq!(carved_empty[1].material, Material::Water, "lake opened basin in preceding edit: {:?}", carved_empty[1]);
+
+        // And over FlatGround (`empty() == false`), the basin is carved as usual.
+        let mut over_ground = Vec::new();
+        let lake0 = load_sdf_entry(1, "elements/modules/lake.wasm", 7, Vec::new(), 0);
+        let log_g = Arc::new(ComposedLog::new_with_water(Arc::new(EditLog::new()), vec![lake0], Arc::new(WaterLog::new()), 0));
+        Composed::new(FlatGround, log_g).sample(&pts, 1.7, &mut over_ground).unwrap();
+        assert_eq!(over_ground[1].material, Material::Water);
+    }
 }

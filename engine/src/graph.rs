@@ -258,6 +258,9 @@ pub struct KindName {
 }
 
 impl KindName {
+    /// The least possible `KindName` (lower bound for `BTreeSet` range scans of `Kind::Declared`).
+    const MIN: KindName = KindName { len: 0, bytes: [0; LONGEST_KIND] };
+
     /// `s` as a declared kind's name, if it is one.
     pub fn new(s: &str) -> Option<KindName> {
         let (ns, name) = s.split_once('/')?;
@@ -992,10 +995,15 @@ impl Graph {
         self.get(kind, from, to).expect("an index names only relations the graph keeps")
     }
 
+    /// The least `Kind` in `Ord` order (range-scan lower bound).
+    const FIRST: Kind = Kind::DerivedFrom;
+    /// The least `Node` in `Ord` order (range-scan lower bound).
+    const FIRST_NODE: Node = Node::Terrain;
+
     /// Relations of `kind`, in order.
     pub fn of_kind(&self, kind: Kind) -> impl Iterator<Item = Relation> + '_ {
         self.relations
-            .range((kind, Node::Terrain, Node::Terrain)..)
+            .range((kind, Self::FIRST_NODE, Self::FIRST_NODE)..)
             .take_while(move |((k, _, _), _)| read() && *k == kind)
             .map(|((kind, from, to), data)| Relation { kind: *kind, from: from.clone(), to: to.clone(), data: *data })
     }
@@ -1009,7 +1017,7 @@ impl Graph {
     /// Relations from `node`, of any kind, in order.
     pub fn out_of<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
         self.out
-            .range((node.clone(), Kind::DerivedFrom, Node::Terrain)..)
+            .range((node.clone(), Self::FIRST, Self::FIRST_NODE)..)
             .take_while(move |(from, _, _)| read() && from == node)
             .map(move |(from, kind, to)| self.kept(*kind, from, to))
     }
@@ -1017,7 +1025,7 @@ impl Graph {
     /// Relations to `node`, of any kind, in order.
     pub fn into_node<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = Relation> + 'a {
         self.into
-            .range((node.clone(), Kind::DerivedFrom, Node::Terrain)..)
+            .range((node.clone(), Self::FIRST, Self::FIRST_NODE)..)
             .take_while(move |(to, _, _)| read() && to == node)
             .map(move |(to, kind, from)| self.kept(*kind, from, to))
     }
@@ -1126,10 +1134,24 @@ impl Graph {
         self.declaration(kind).is_some_and(|d| d.moves_with)
     }
 
-    /// The declared relations `node` is an end of, in order.
+    /// The declared relations `node` is an end of, in order: reads only `Kind::Declared` entries
+    /// touching `node` (never scanning `RestsOn` or other engine relations on high-degree nodes
+    /// such as `Node::Terrain`).
     pub fn declared_of(&self, node: &Node) -> impl Iterator<Item = Relation> + use<> {
-        let mut of = self.touching(node);
-        of.retain(|r| matches!(r.kind, Kind::Declared(_)));
+        let start = (node.clone(), Kind::Declared(KindName::MIN), Self::FIRST_NODE);
+        let out_dec = self
+            .out
+            .range(start.clone()..)
+            .take_while(|(from, kind, _)| read() && from == node && matches!(kind, Kind::Declared(_)))
+            .map(|(from, kind, to)| self.kept(*kind, from, to));
+        let into_dec = self
+            .into
+            .range(start..)
+            .take_while(|(to, kind, _)| read() && to == node && matches!(kind, Kind::Declared(_)))
+            .filter(|(_, _, from)| from != node)
+            .map(|(to, kind, from)| self.kept(*kind, from, to));
+        let mut of: Vec<Relation> = out_dec.chain(into_dec).collect();
+        of.sort_by(|a, b| (a.kind, &a.from, &a.to).cmp(&(b.kind, &b.from, &b.to)));
         of.into_iter()
     }
 
@@ -1320,7 +1342,7 @@ impl Graph {
 
     /// What is attached to, or fills an opening in, `node`, in order.
     pub fn fixed_to(&self, node: &Node) -> Vec<Relation> {
-        self.into_node(node).filter(|r| matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect()
+        self.to_node(Kind::AttachedTo, node).chain(self.to_node(Kind::Fills, node)).collect()
     }
 
     /// What the terrain edit `edit` carved into.
@@ -1388,6 +1410,8 @@ mod tests {
             assert_eq!(g.out_of(n).collect::<Vec<_>>(), scan(&|r| r.from == *n), "out of {n}");
             assert_eq!(g.into_node(n).collect::<Vec<_>>(), scan(&|r| r.to == *n), "into {n}");
             assert_eq!(g.touching(n), scan(&|r| r.from == *n || r.to == *n), "touching {n}");
+            assert_eq!(g.declared_of(n).collect::<Vec<_>>(), scan(&|r| matches!(r.kind, Kind::Declared(_)) && (r.from == *n || r.to == *n)), "declared of {n}");
+            assert_eq!(g.fixed_to(n), scan(&|r| r.to == *n && matches!(r.kind, Kind::AttachedTo | Kind::Fills)), "fixed to {n}");
             for &k in &kinds {
                 assert_eq!(g.from_node(k, n).collect::<Vec<_>>(), scan(&|r| r.kind == k && r.from == *n), "{} from {n}", k.name());
                 assert_eq!(g.to_node(k, n).collect::<Vec<_>>(), scan(&|r| r.kind == k && r.to == *n), "{} to {n}", k.name());
@@ -1484,6 +1508,30 @@ mod tests {
         let back = Relation::new(Kind::Declared(rope), Node::Element(21), Node::Element(1));
         let (n, admitted) = reads(|| g.admits(&back));
         assert!(admitted.is_err() && n <= 60, "{n} read");
+        // `declared_of(&Node::Terrain)` reads only declared relations touching Terrain, never the
+        // 500 `RestsOn(_, Terrain)` edges.
+        let stake = KindName::new("test/stake").unwrap();
+        g.declare(Declaration {
+            name: stake,
+            from: Ends::ELEMENT,
+            to: Ends::TERRAIN,
+            cardinality: Cardinality::Many,
+            holds_up: false,
+            moves_with: false,
+            acyclic: false,
+            on_cut: OnCut::Ends,
+            on_remove: Lasting::Ends,
+            on_move: Lasting::Stays,
+            length: false,
+            values: 0,
+        })
+        .unwrap();
+        g.add(Relation::new(Kind::Declared(stake), Node::Element(1), Node::Terrain), &mut d);
+        let (n, dec) = reads(|| g.declared_of(&Node::Terrain).count());
+        assert_eq!((dec, n <= 4), (1, true), "{dec} declared, {n} read");
+        // `fixed_to(&Node::Terrain)` reads only AttachedTo/Fills, never the 500 RestsOn edges.
+        let (n, fixed_terrain) = reads(|| g.fixed_to(&Node::Terrain).len());
+        assert_eq!((fixed_terrain, n <= 2), (0, true), "{fixed_terrain} fixed, {n} read");
     }
 
     #[test]

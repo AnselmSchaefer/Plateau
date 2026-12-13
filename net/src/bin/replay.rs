@@ -45,6 +45,7 @@ fn run() -> Result<bool, String> {
     let save = WorldSave::load(&save).map_err(|e| format!("{}: {e:#}", save.display()))?;
     let lines = ActionLog::read(&log).map_err(|e| format!("{}: {e:#}", log.display()))?;
     let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, SIZES[1].1).map_err(|e| format!("{e:#}"))?;
+    world.runtime.leave_undrawn(true);
     let started = Instant::now();
     let mut differ = 0usize;
     for line in &lines {

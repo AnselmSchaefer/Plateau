@@ -573,7 +573,9 @@ impl World {
         for s in self.scene.area_solids_overlapping(qlo, qhi, &ex.objects) {
             let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
             for i in 0..n {
-                let limit = if best[i] > 0.0 { best[i].least(far) } else { far.most(1.0) * 4.0 };
+                // Already in something: ask only interior depth if inside this solid (`MeshSdf::sample`
+                // with `0.0` skips outside AABBs and still evaluates exact depth when inside).
+                let limit = if best[i] > 0.0 { best[i].least(far) } else { 0.0 };
                 if let Some(d) = self.scene.area_solid_distance(&s, pts[i], limit)
                     && d < best[i]
                 {
@@ -662,39 +664,51 @@ impl World {
 
     /// The elements riding `on`: resting on it, or on what rides it, and on nothing else, or tied to
     /// either by a declared kind that `moves_with` (phase O: a rope tethering a raft, loose or
-    /// afloat); nearest first.
+    /// afloat); nearest first (wave by wave, sorted by id within each wave).
     pub(super) fn riders_of(&self, on: Node) -> Vec<(u32, Node)> {
         let mut riding: Vec<(u32, Node)> = Vec::new();
-        let mut moving: BTreeSet<Node> = BTreeSet::from([on]);
-        let tethers: Vec<(u32, Node)> = self.graph.of_kinds(|k| self.graph.moves_with(k)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
-        loop {
-            let before = riding.len();
-            for pl in &self.placed {
-                if riding.iter().any(|(r, _)| *r == pl.id) {
-                    continue;
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut moving: BTreeSet<Node> = BTreeSet::from([on.clone()]);
+        let mut frontier: Vec<Node> = vec![on];
+        while !frontier.is_empty() {
+            let mut candidates: BTreeSet<u32> = BTreeSet::new();
+            for cur in &frontier {
+                for r in self.graph.into_node(cur) {
+                    if (r.kind == crate::graph::Kind::RestsOn || self.graph.moves_with(r.kind))
+                        && let Some(id) = r.from.element()
+                        && !seen.contains(&id)
+                    {
+                        candidates.insert(id);
+                    }
                 }
-                let footing = self.footing(pl.id);
+            }
+            let mut next_frontier = Vec::new();
+            for id in candidates {
+                let footing = self.footing(id);
                 if matches!(footing, Some(Footing::Loose | Footing::Floating))
-                    && let Some((_, to)) = tethers.iter().find(|(f, to)| *f == pl.id && moving.contains(to))
+                    && let Some(r) = self.graph.out_of(&Node::Element(id)).find(|r| self.graph.moves_with(r.kind) && moving.contains(&r.to))
                 {
-                    riding.push((pl.id, to.clone()));
+                    seen.insert(id);
+                    riding.push((id, r.to));
+                    next_frontier.push(Node::Element(id));
                     continue;
                 }
                 if footing != Some(Footing::Loose) {
                     continue;
                 }
-                let supports = self.graph.supports_of(pl.id);
+                let supports = self.graph.supports_of(id);
                 if !supports.is_empty() && supports.iter().all(|s| moving.contains(s)) {
-                    riding.push((pl.id, supports[0].clone()));
+                    seen.insert(id);
+                    riding.push((id, supports[0].clone()));
+                    next_frontier.push(Node::Element(id));
                 }
             }
-            if riding.len() == before {
-                return riding;
+            for n in &next_frontier {
+                moving.insert(n.clone());
             }
-            for (r, _) in &riding[before..] {
-                moving.insert(Node::Element(*r));
-            }
+            frontier = next_frontier;
         }
+        riding
     }
 
     /// Puts `what` at `pose` (where it is: what collides and is saved), shown there.
@@ -1250,5 +1264,71 @@ impl World {
             }
         }
         Some(worst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::body::Body;
+    use crate::edit::{SavedTile, WorldSave};
+    use crate::live::{Action, Actor, Outcome};
+    use crate::modules::ModuleCheck;
+    use crate::Limits;
+
+    fn garden_world() -> World {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let mut save = WorldSave::new("The garden", 7, Vec::new());
+        save.tiles = vec![SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 }];
+        World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap().0
+    }
+
+    #[test]
+    fn solid_distances_beyond_and_interior_mesh_limit_match_uncapped() {
+        let mut world = garden_world();
+        let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 46.0], 1.7).unwrap();
+        let ground = world.ground_height(36.0, 46.0).unwrap();
+        // Place a solid pillar on the lawn so we have points inside ground, inside the pillar,
+        // near the pillar, and far from both.
+        let pillar = match world.apply_settled(
+            Actor { id: "local", body: &mut body },
+            Action::Place {
+                module: "elements/modules/pillar.wasm".into(),
+                pos: [36.0, ground, 46.0],
+                yaw: 0.0,
+                rot: None,
+                scale: 1.0,
+                fitted: false,
+                opening: None,
+                seed: Some(7),
+                params: Vec::new(),
+            },
+        ) {
+            Outcome::Done(s) => s.added[0],
+            other => panic!("place pillar: {other:?}"),
+        };
+        let p = world.find(pillar).unwrap().pos;
+        let pts = vec![
+            [p[0], p[1] - 0.1, p[2]], // inside both ground and pillar base
+            [p[0], p[1] + 0.5, p[2]], // inside pillar
+            [p[0] + 0.6, p[1] + 0.5, p[2]], // near pillar
+            [p[0], p[1] + 4.0, p[2]], // far above both
+        ];
+        let beyond = 0.8f32;
+        let ex = Except::default();
+        let (uncapped, u_who, u_gave) = world.solid_distances_marked(&pts, 1.7, 5.0, 5.0, None, &ex, &[]);
+        let (capped, c_who, c_gave) = world.solid_distances_marked(&pts, 1.7, beyond, beyond, Some(beyond), &ex, &[]);
+        for i in 0..pts.len() {
+            if uncapped[i] < beyond {
+                assert!((capped[i] - uncapped[i]).abs() < 1e-5, "pt {i}: capped {} != uncapped {}", capped[i], uncapped[i]);
+                assert_eq!(c_who[i], u_who[i], "pt {i} who");
+                assert_eq!(c_gave[i], u_gave[i], "pt {i} gave");
+            } else {
+                assert_eq!(capped[i], beyond, "pt {i}: past beyond must be capped at {beyond}");
+            }
+        }
+        assert!(capped[0] < 0.0 && capped[1] < 0.0, "interior points remain negative: {capped:?}");
     }
 }

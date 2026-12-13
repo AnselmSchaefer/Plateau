@@ -101,8 +101,8 @@ impl World {
         }
         let held: Vec<String> = self
             .graph
-            .relations()
-            .filter(|r| r.from == Node::Element(id) && self.graph.holds_up(r.kind))
+            .out_of(&Node::Element(id))
+            .filter(|r| self.graph.holds_up(r.kind))
             .map(|r| {
                 let verb = match r.kind {
                     Kind::RestsOn => "rests on".to_string(),

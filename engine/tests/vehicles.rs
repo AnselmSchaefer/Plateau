@@ -768,3 +768,58 @@ fn a_jet_kart_is_pushed_by_its_jet_and_its_free_wheels_only_roll() {
     assert!(speed(&world, kart) < 0.1, "braked to a stop: {} m/s", speed(&world, kart));
     laws_hold(&mut world);
 }
+
+/// Placing a body of parts high above the lawn spends at most `SETTLE_AT_ONCE` during `Place`,
+/// leaving it awake to finish settling over subsequent `Action::Drive` ticks, and replays bit for bit.
+#[test]
+fn a_placed_vehicle_settles_within_budget_and_finishes_on_the_clock() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vehicles-bounded-settle");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("session.jsonl");
+    let _ = std::fs::remove_file(&log_path);
+    let mut world = open(garden());
+    let start = world.to_save();
+    world.set_log(Some(ActionLog::create(&log_path).unwrap()));
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 46.0], PERSON).unwrap();
+    let place_action = Action::Place {
+        module: "elements/modules/car.wasm".into(),
+        pos: [36.0, 3.0, 46.0],
+        yaw: 0.0,
+        rot: None,
+        scale: 1.0,
+        fitted: false,
+        opening: None,
+        seed: Some(5),
+        params: Vec::new(),
+    };
+    let placed = world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, place_action);
+    let car = match placed {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("place car: {other:?}"),
+    };
+    // Dropped from 3 m up, it cannot finish settling within `SETTLE_AT_ONCE`, so it stays awake.
+    assert!(world.vehicle(car).is_some_and(|v| v.awake), "car stayed awake after bounded initial settle");
+    for _ in 0..SETTLE_TICKS.div_ceil(MOST_DRIVE_TICKS) {
+        if !world.vehicles_awake() {
+            break;
+        }
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: MOST_DRIVE_TICKS });
+    }
+    assert!(!world.vehicles_awake(), "car finished settling on the clock");
+    assert!(above_ground(&mut world, car).abs() < 0.1, "rests on the lawn: {}", above_ground(&mut world, car));
+    let mut expected = world.to_save();
+    expected.seal(&repo()).unwrap();
+    let at = world.find(car).unwrap().transform();
+    world.set_log(None);
+
+    let mut replayed = open(start);
+    let lines = ActionLog::read(&log_path).unwrap();
+    replay(&mut replayed, &lines).expect("every logged outcome comes out the same");
+    let mut actual = replayed.to_save();
+    actual.seal(&repo()).unwrap();
+    assert_eq!(actual.to_text(), expected.to_text(), "bounded settle + clock drives replay bit for bit");
+    let again = replayed.find(car).unwrap().transform();
+    assert_eq!(again.pos.map(f32::to_bits), at.pos.map(f32::to_bits));
+    assert_eq!(again.rot.map(f32::to_bits), at.rot.map(f32::to_bits));
+    laws_hold(&mut world);
+}

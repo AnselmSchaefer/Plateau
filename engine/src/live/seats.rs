@@ -322,8 +322,7 @@ impl World {
     pub(super) fn aboard_kg(&self, id: u32, actor: Option<(&str, f32)>) -> f32 {
         let sitters: Vec<String> = self
             .graph
-            .relations()
-            .filter(|r| r.kind == Kind::SeatedIn && r.to == Node::Element(id))
+            .to_node(Kind::SeatedIn, &Node::Element(id))
             .filter_map(|r| match r.from {
                 Node::Player(p) => Some(p),
                 _ => None,
@@ -343,8 +342,7 @@ impl World {
     pub(super) fn aboard_at(&self, id: u32, actor: Option<(&str, f32)>) -> Vec<(f32, [f32; 3])> {
         let seats = self.runtime.affordances_of(id).map(|a| a.seats.clone()).unwrap_or_default();
         self.graph
-            .relations()
-            .filter(|r| r.kind == Kind::SeatedIn && r.to == Node::Element(id))
+            .to_node(Kind::SeatedIn, &Node::Element(id))
             .filter_map(|r| match (r.from, r.data) {
                 (Node::Player(p), Data::Seat(k)) => {
                     let kg = match actor {
