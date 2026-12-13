@@ -4947,6 +4947,7 @@ dependencies = [
  "plateau-engine",
  "serde",
  "serde_json",
+ "tracing",
  "tungstenite",
 ]
 

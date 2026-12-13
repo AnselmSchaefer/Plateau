@@ -101,8 +101,8 @@ impl World {
         }
         let held: Vec<String> = self
             .graph
-            .relations()
-            .filter(|r| r.from == Node::Element(id) && self.graph.holds_up(r.kind))
+            .out_of(&Node::Element(id))
+            .filter(|r| self.graph.holds_up(r.kind))
             .map(|r| {
                 let verb = match r.kind {
                     Kind::RestsOn => "rests on".to_string(),
@@ -177,7 +177,7 @@ impl World {
         }
         // Filled already: by whatever was fitted to an opening measured here (pointed at now, it may
         // be the door itself that is seen).
-        let fills: Vec<_> = self.graph.relations().filter(|r| r.kind == Kind::Fills).collect();
+        let fills: Vec<_> = self.graph.of_kind(Kind::Fills).collect();
         for r in fills {
             let Some(id) = r.from.clone().element() else { continue };
             let on_it = self.world_box(id).is_some_and(|(lo, hi)| to_box(site.target, lo, hi) <= size);

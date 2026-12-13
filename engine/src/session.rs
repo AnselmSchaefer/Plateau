@@ -737,6 +737,7 @@ impl Replica {
 
     /// Makes the change the `i`th submission waiting asks, if it may be guessed: what came of it.
     fn guess(&mut self, i: usize) -> Option<Outcome> {
+        let _span = tracing::info_span!("guess").entered();
         let Waiting { asked, .. } = &self.waiting[i];
         // One not guessed may change what those after it come to: they are guessed as if it were not
         // asked, and made again when its line comes.
@@ -798,6 +799,7 @@ impl Replica {
     /// already applied is passed over. Returns `Err(Diverged)` with `is_gap() == true` without
     /// mutating the world if `lines` skips over an unreceived sequence number.
     pub fn receive(&mut self, lines: &[Line]) -> std::result::Result<(), Diverged> {
+        let _span = tracing::info_span!("receive").entered();
         // Validate sequence contiguity before mutating world state so a transport gap leaves the
         // replica intact and ready to catch up via `Session::since`.
         let mut expected = self.seq;

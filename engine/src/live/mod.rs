@@ -79,7 +79,7 @@ pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, ver
 pub use falls::{FALL_LIMIT, MAX_ROUNDS, MOST_FALLS_OF_ONE, SETTLE_BUDGET};
 pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
 pub use seats::{ControlPlace, SeatPlace};
-pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, Vehicle};
+pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, SETTLE_AT_ONCE, SETTLE_TICKS, Vehicle};
 
 /// A scene element as a brush meets it alone (`World::element_brush`): where it stands, its exact
 /// solid, the edits its save records on it, and all that carves it now.
@@ -247,6 +247,7 @@ pub struct World {
     pub scene: SceneWorld,
     pub runtime: ElementRuntime,
     pub catalog: ElementCatalog,
+    /// The elements in the world, in order of id (`find` halves it).
     pub placed: Vec<PlacedElement>,
     pub edits: Arc<EditLog>,
     pub edit_authors: Arc<Vec<Option<String>>>,
@@ -319,6 +320,8 @@ pub struct World {
     cells: BTreeMap<u32, Vec<KeptCells>>,
     /// SDF elements asked alone (`entry_distances`), by id, with the edits' revision and the element.
     alone: BTreeMap<u32, (u64, PlacedElement, Arc<ComposedLog>)>,
+    /// Their modules' instances, kept from one ask to the next (made afresh, 14 µs an ask).
+    alone_instances: crate::compose::ElementInstances,
     /// Each promoted element's own edits as a log (`local_log`), with the solid it was baked on.
     local_logs: BTreeMap<u32, (Arc<MeshSdf>, Arc<EditLog>)>,
     /// What the areas scatter over their surfaces (`scatter`, phase Q): for the chunks to place.
@@ -506,6 +509,7 @@ impl World {
             pending: falls::Pending::default(),
             cells: BTreeMap::new(),
             alone: BTreeMap::new(),
+            alone_instances: Default::default(),
             local_logs: BTreeMap::new(),
             scatters,
             clock: 0,
@@ -874,12 +878,14 @@ impl World {
         Some((pl.transform(), sdf, pl.local_edits.clone(), carving))
     }
 
+    /// The element `id`, if it is in the world: found by halving, as `placed` is kept in order of id
+    /// (`spawn_layer_for`).
     pub fn find(&self, id: u32) -> Option<&PlacedElement> {
-        self.placed.iter().find(|e| e.id == id)
+        self.index_of(id).map(|i| &self.placed[i])
     }
 
-    fn index_of(&self, id: u32) -> Option<usize> {
-        self.placed.iter().position(|e| e.id == id)
+    pub(super) fn index_of(&self, id: u32) -> Option<usize> {
+        self.placed.binary_search_by_key(&id, |e| e.id).ok()
     }
 
     /// The name of the element `id` is, or `#id`.
@@ -1010,6 +1016,7 @@ impl World {
         let composed = self.composed_without(&[]);
         self.region.log = composed.clone();
         self.region.prune_instances();
+        self.alone_instances.keep_to(&composed);
         self.changes.composed.push((composed, inv));
         let carved: Vec<u32> = self.placed.iter().filter(|pl| pl.is_promoted() || self.runtime.is_carved(pl.id)).map(|pl| pl.id).collect();
         for id in carved {

@@ -22,6 +22,7 @@ pub mod client;
 pub mod files;
 pub mod server;
 pub mod shows;
+pub mod spans;
 pub mod talk;
 pub mod wander;
 

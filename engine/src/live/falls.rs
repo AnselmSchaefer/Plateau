@@ -257,43 +257,63 @@ impl World {
 
     /// The elements held up by what reaches the ground: SDF landforms, rooted, afloat or carried
     /// ones, and every loose one resting on or attached to the terrain or one of these.
+    ///
+    /// Spread up once from what stands of itself, along what holds what up (`Graph::into_node`):
+    /// each element and relation is read once, where asking every loose element again until none
+    /// changed took a round for each level of a stack.
     pub fn grounded(&self) -> BTreeSet<u32> {
         let mut grounded = BTreeSet::new();
-        let mut loose = Vec::new();
+        let mut loose = BTreeSet::new();
         for pl in &self.placed {
             match self.footing(pl.id) {
-                Some(Footing::Loose) => loose.push(pl.id),
+                Some(Footing::Loose) => {
+                    loose.insert(pl.id);
+                }
                 Some(_) => {
                     grounded.insert(pl.id);
                 }
                 None => {}
             }
         }
-        let holds: Vec<(u32, Node)> = self.graph.relations().filter(|r| self.graph.holds_up(r.kind)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
-        loop {
-            let before = grounded.len();
-            for &id in &loose {
-                if !grounded.contains(&id)
-                    && holds.iter().any(|(f, to)| *f == id && match to {
-                        // An area's object is held up by its area, as the terrain is.
-                        Node::Terrain | Node::Object(..) => true,
-                        Node::Element(x) => grounded.contains(x),
-                        _ => false,
-                    })
-                {
-                    grounded.insert(id);
-                }
-            }
-            if grounded.len() == before {
-                return grounded;
+        // An area's object is held up by its area, as the terrain is.
+        // A player's body stands of itself: what rests on it is held up while it is there (when it
+        // moves, what rests on it is shaken: `World::shake_off`).
+        let on_ground = self.graph.of_kinds(|k| self.graph.holds_up(k)).filter(|r| matches!(r.to, Node::Terrain | Node::Object(..) | Node::Player(_))).filter_map(|r| r.from.element());
+        let mut next: Vec<u32> = grounded.iter().copied().collect();
+        for id in on_ground {
+            if loose.contains(&id) && grounded.insert(id) {
+                next.push(id);
             }
         }
+        while let Some(under) = next.pop() {
+            for r in self.graph.into_node(&Node::Element(under)) {
+                if let Some(id) = r.from.element()
+                    && self.graph.holds_up(r.kind)
+                    && loose.contains(&id)
+                    && grounded.insert(id)
+                {
+                    next.push(id);
+                }
+            }
+        }
+        grounded
+    }
+
+    /// Notes that what rests on `player`'s body may have lost it: they moved, changed size, or left.
+    /// Whether anything did.
+    pub(super) fn shake_off(&mut self, player: &str) -> bool {
+        let on: Vec<u32> = self.graph.to_node(Kind::RestsOn, &Node::Player(player.to_string())).filter_map(|r| r.from.element()).collect();
+        for &d in &on {
+            self.pending.mend.insert(d);
+            self.pending.unsteady.insert(d);
+        }
+        !on.is_empty()
     }
 
     /// Notes that what rests on, hangs from, fills, or leans against the element `id` may have lost it.
     pub(super) fn shaken(&mut self, id: u32) {
         let node = Node::Element(id);
-        let deps: Vec<u32> = self.graph.relations().filter(|r| r.to == node && (Graph::rests_on_host(r.kind) || self.graph.holds_up(r.kind))).filter_map(|r| r.from.element()).collect();
+        let deps: Vec<u32> = self.graph.into_node(&node).filter(|r| Graph::rests_on_host(r.kind) || self.graph.holds_up(r.kind)).filter_map(|r| r.from.element()).collect();
         for d in deps {
             self.pending.mend.insert(d);
             self.pending.unsteady.insert(d);
@@ -526,6 +546,7 @@ impl World {
                     }
                 }
             }
+            Node::Player(p) => self.body_distances(pts, Some(p), far).0,
             Node::Object(o, i) => {
                 let lo = pts.iter().fold([f32::INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].least(p[a] - far)));
                 let hi = pts.iter().fold([f32::NEG_INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].most(p[a] + far)));
@@ -554,14 +575,18 @@ impl World {
     }
 
     /// Distances from `pts` to everything but the element `id` (and what is carried), at most
-    /// `far`: to the fields (the terrain without water, every other SDF element), signed, and to
-    /// every other scene element's solid meshes, unsigned. A field carved into says less than the
+    /// `far`: to the fields (the terrain without water, every other SDF element) and the players'
+    /// bodies, signed, and to every other scene element's solid meshes, unsigned. A field carved into says less than the
     /// distance near the carve's lip (never more), so whether a point is really there is asked
     /// again further on (`meets`).
     fn obstacle_distances(&mut self, id: u32, pts: &[[f32; 3]], size: f32, far: f32) -> (Vec<f32>, Vec<f32>) {
         let _span = tracing::info_span!("obstacle_distances").entered();
         self.settle_spent += pts.len();
         let mut field = self.node_distances(&Node::Terrain, pts, size, far);
+        // What falls onto someone stops on them, whatever their size (decided 2026-12-13).
+        for (f, b) in field.iter_mut().zip(self.body_distances(pts, None, far).0) {
+            *f = f.least(b);
+        }
         let mut meshes = vec![far; pts.len()];
         let (lo, hi) = bounds(pts);
         let (qlo, qhi) = (lo.map(|v| v - far), hi.map(|v| v + far));
@@ -892,11 +917,11 @@ impl World {
         let owner = self.owner_of(id).map(str::to_string);
         let uprooted = self.graph.contains(&Relation::uprooted(id));
         let node = Node::Element(id);
-        let hung: Vec<Relation> = self.graph.relations().filter(|r| r.from == node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect();
-        let deps: Vec<Relation> = self.graph.relations().filter(|r| r.to == node && Graph::rests_on_host(r.kind)).collect();
+        let hung: Vec<Relation> = self.graph.out_of(&node).filter(|r| matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect();
+        let deps: Vec<Relation> = self.graph.into_node(&node).filter(|r| Graph::rests_on_host(r.kind)).collect();
         // Its declared relations, carried to its pieces as each kind says (phase O).
         let declared = self.declared_of_element(id);
-        let prev_rels: Vec<Relation> = self.graph.relations().filter(|r| r.from == node || r.to == node).collect();
+        let prev_rels: Vec<Relation> = self.graph.touching(&node);
         let rest_id = self.alloc_id();
         let part_id = self.alloc_id();
         rest.id = rest_id;
@@ -956,7 +981,7 @@ impl World {
                     self.relate(Relation::attached_to(d, host));
                 }
                 (Kind::AttachedTo, _) => {
-                    if !self.graph.relations().any(|r| r.kind == Kind::Fills && r.from == dep.from) {
+                    if self.graph.from_node(Kind::Fills, &dep.from).next().is_none() {
                         self.relate(Relation::attached_to(d, Node::Element(rest_id)));
                     }
                 }
@@ -1019,7 +1044,7 @@ impl World {
     /// Puts the element back as `pl` says (where it is, its carving and cuts), its layer and SDF made
     /// again only if more than where it is changed; nothing settles on water.
     pub(super) fn restore_placed(&mut self, pl: PlacedElement) {
-        let Some(idx) = self.placed.iter().position(|e| e.id == pl.id) else { return };
+        let Some(idx) = self.index_of(pl.id) else { return };
         let cur = self.placed[idx].clone();
         if super::state::same_form(&cur, &pl) {
             let moved = cur.transform() != pl.transform();
@@ -1065,7 +1090,8 @@ impl World {
             let inv_scale = 1.0 / tf.scale.most(1e-4);
             for (i, &p) in pts.iter().enumerate() {
                 let lp = tf.world_to_local_point(p);
-                let limit = if best[i] > 0.0 { best[i] * inv_scale } else { f32::INFINITY };
+                // In something already: asked only how deep it is in this (`solid_distances_marked`).
+                let limit = if best[i] > 0.0 { best[i] * inv_scale } else { 0.0 };
                 if let Some(a) = msdf.sample(lp, limit) {
                     best[i] = best[i].least(a.distance * tf.scale);
                 }

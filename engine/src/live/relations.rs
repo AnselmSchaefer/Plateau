@@ -51,6 +51,10 @@ impl Region for Nothing {
         Ok(())
     }
 
+    fn empty(&self) -> bool {
+        true
+    }
+
     fn describe(&mut self) -> Result<Description> {
         wasmtime::bail!("nothing to describe")
     }
@@ -142,7 +146,12 @@ impl World {
         // nearer than its meshes: those are asked alone.
         match met.filter(|_| matches!(entry.source, SdfSource::PromotedMesh(_)) && !entry.has_local_add) {
             Some(met) => Composed::new(Within(met), log).sample(pts, size, &mut out).ok()?,
-            None => Composed::new(Nothing, log).sample(pts, size, &mut out).ok()?,
+            None => {
+                let mut asked = Composed::with_instances(Nothing, log, std::mem::take(&mut self.alone_instances));
+                let done = asked.sample(pts, size, &mut out);
+                self.alone_instances = asked.into_instances();
+                done.ok()?
+            }
         }
         // What is not solid (a cloud, a landform's water) holds nothing up and stops nothing: a point
         // in it is as far from a solid as from its surface, at least.
@@ -342,6 +351,25 @@ impl World {
             let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
             note(node, in_it(&within, &low), &mut touched);
         }
+        // The players' bodies, signed, as fields are: what falls onto someone rests on them, and
+        // what leans on someone from the side is held up by them too (when they move, it is
+        // shaken: `World::shake_off`).
+        let near_bodies: Vec<String> = self
+            .players
+            .iter()
+            .filter(|(_, b)| {
+                let (balls, r) = super::moves::InTheWay::of(b.feet, b.size).balls();
+                balls.iter().any(|c| (0..3).all(|a| c[a] + r + reach >= qlo[a] && c[a] - r - reach <= qhi[a]))
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in near_bodies {
+            let tol = (share * span).most(least);
+            let far = 4.0 * tol + depth;
+            let d = less(self.body_distances(pts, Some(&p), far).0);
+            let mask: Vec<bool> = d.iter().map(|&d| d <= tol && d >= -depth).collect();
+            note(Node::Player(p), mask, &mut touched);
+        }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
             if carried.contains(&entry.placed.id) {
                 continue;
@@ -403,7 +431,8 @@ impl World {
         let node = Node::Element(id);
         let gone: Vec<Relation> = self
             .graph
-            .relations()
+            .touching(&node)
+            .into_iter()
             .filter(|r| (r.to == node && crate::graph::Graph::rests_on_host(r.kind)) || (r.from == node && matches!(r.kind, Kind::AttachedTo | Kind::Fills)))
             .collect();
         for r in gone {
@@ -528,7 +557,7 @@ impl World {
     /// Whether the element `id` is held up by the graph: it rests on, or is attached to, something.
     pub fn is_held_up(&self, id: u32) -> bool {
         let node = Node::Element(id);
-        self.graph.relations().any(|r| r.from == node && self.graph.holds_up(r.kind))
+        self.graph.out_of(&node).any(|r| self.graph.holds_up(r.kind))
     }
 
     /// The graph of a save written without one (by hand, or by a test): each element owned by

@@ -7,6 +7,9 @@
 //! ```
 //!
 //! `--plot`: it holds a plot about where it comes in, as one who builds does.
+//!
+//! With `PLATEAU_SPANS` set it tells each frame slower than `spans::SLOW` as it happens, by what took
+//! its time, and as it leaves where all its time went, by the engine's spans (`plateau_net::spans`).
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -51,6 +54,7 @@ fn run() -> Result<(), String> {
     }
     let server = server.ok_or("which server? plateau-bot <server[:port]> --name <name>")?;
     let name = name.ok_or("--name: by which name?")?;
+    plateau_net::spans::start();
     let options = Options { password, ..Options::new(&server, &name)? };
     let mut online = Online::join(options, &mut |how| eprintln!("{how}"))?;
     online.replica.world.runtime.leave_undrawn(true);
@@ -82,6 +86,9 @@ fn run() -> Result<(), String> {
         }
         let _ = online.replica.take_changes();
         slowest = slowest.max(at.elapsed());
+        if let Some(slow) = plateau_net::spans::frame(at.elapsed()) {
+            eprintln!("{name}: {slow}");
+        }
         if told.elapsed() >= Duration::from_secs(10) {
             told = Instant::now();
             let c = online.replica.counts();
@@ -107,5 +114,8 @@ fn run() -> Result<(), String> {
     // What was said last is on its way.
     std::thread::sleep(Duration::from_millis(300));
     eprintln!("{name} has left, having agreed with the server to the end");
+    if let Some(spans) = plateau_net::spans::report() {
+        eprintln!("{name}'s time, by span:\n{spans}");
+    }
     Ok(())
 }

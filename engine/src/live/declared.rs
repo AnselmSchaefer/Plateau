@@ -127,7 +127,7 @@ impl World {
             return Outcome::Denied(why.to_string());
         }
         // Caps: an end's, and the world's (a relation of the same kind and ends is replaced).
-        let replaced = self.graph.relations().any(|r| r.kind == rel.kind && r.from == rel.from && r.to == rel.to);
+        let replaced = self.graph.get(rel.kind, &rel.from, &rel.to).is_some();
         if !replaced {
             if self.graph.declared_len() >= MOST_DECLARED {
                 return Outcome::Denied(format!("the world holds {MOST_DECLARED} declared relations, no more"));
@@ -152,7 +152,7 @@ impl World {
         let Some(kind @ Kind::Declared(_)) = Kind::from_name(kind) else {
             return Outcome::Denied(format!("`{kind}` is not a declared kind of relation: only the engine ends its own"));
         };
-        let Some(rel) = self.graph.relations().find(|r| r.kind == kind && r.from == *from && r.to == *to) else {
+        let Some(rel) = self.graph.get(kind, from, to) else {
             return Outcome::Unchanged(format!("{} {} {} not", self.node_name(from), kind.name(), self.node_name(to)));
         };
         for end in [from, to] {
@@ -195,7 +195,7 @@ impl World {
     #[allow(clippy::type_complexity)]
     pub(super) fn tie_of(&self, id: u32, to: &Node) -> Option<(f32, Option<[f32; 3]>, Option<[f32; 3]>)> {
         let from = Node::Element(id);
-        let mut ties = self.graph.relations().filter(|r| r.from == from && r.to == *to && self.graph.moves_with(r.kind));
+        let mut ties = self.graph.out_of(&from).filter(|r| r.to == *to && self.graph.moves_with(r.kind));
         let mut found = None;
         for r in ties.by_ref() {
             if !self.graph.declaration(r.kind).is_some_and(|d| d.length) {

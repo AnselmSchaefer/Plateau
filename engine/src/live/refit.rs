@@ -24,9 +24,9 @@ impl World {
         let (lo, hi) = edit.influence_bounds();
         let fills: Vec<(u32, Opening)> = self
             .graph
-            .relations()
-            .filter_map(|r| match (r.kind, r.from, r.data) {
-                (Kind::Fills, Node::Element(id), Data::Opening(o)) => Some((id, o)),
+            .of_kind(Kind::Fills)
+            .filter_map(|r| match (r.from, r.data) {
+                (Node::Element(id), Data::Opening(o)) => Some((id, o)),
                 _ => None,
             })
             .collect();

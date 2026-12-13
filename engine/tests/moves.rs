@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use plateau_engine::body::{Body, Intent};
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
 use plateau_engine::graph::{Node, Relation};
-use plateau_engine::live::{Action, ActionLog, Actor, Mover, Outcome, SculptTarget, World, replay};
+use plateau_engine::live::{Action, ActionLog, Actor, MOST_DRIVE_TICKS, Mover, Outcome, SETTLE_TICKS, SculptTarget, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::Tool;
 use plateau_engine::{Limits, Material, PlayerState, laws};
@@ -134,7 +134,15 @@ fn heights(world: &World, id: u32) -> (f32, f32) {
 }
 
 fn place(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f32) -> u32 {
-    done(act(world, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() })).added[0]
+    let id = done(act(world, body, Action::Place { module: module.into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() })).added[0];
+    // A body of parts settles as the clock runs, as the window's frames run it (`SETTLE_AT_ONCE`).
+    for _ in 0..SETTLE_TICKS.div_ceil(MOST_DRIVE_TICKS) {
+        if !world.vehicles_awake() {
+            break;
+        }
+        act(world, body, Action::Drive { ticks: MOST_DRIVE_TICKS });
+    }
+    id
 }
 
 fn laws_hold(world: &mut World) {
@@ -160,10 +168,14 @@ fn a_log_on_a_paddled_boat_goes_with_it_and_is_left_at_a_low_stone() {
     laws_hold(&mut world);
 
     // A bar of stone across the pond, a metre and a half east: above the boat's gunwale, below the
-    // log's top.
+    // log's top. Open in the middle, where the rower's head goes (who rides is stopped as what
+    // carries them is): the log's ends, a metre either side of the boat's middle, meet it.
     let bar_low = 0.5 * (boat_top.max(log_low) + log_top);
-    let bar = Edit::add(Shape::Box { half: [0.2, 0.4, 3.0], round: 0.0 }, [at[0] + 1.5, bar_low + 0.4, at[2]], 0.0, Material::Stone, PERSON);
-    done(act(&mut world, &mut body, Action::Sculpt { edit: bar, hit: bar.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }));
+    let bars = [-1.0f32, 1.0].map(|side| Edit::add(Shape::Box { half: [0.2, 0.4, 1.1], round: 0.0 }, [at[0] + 1.5, bar_low + 0.4, at[2] + side * 1.85], 0.0, Material::Stone, PERSON));
+    for bar in bars {
+        done(act(&mut world, &mut body, Action::Sculpt { edit: bar, hit: bar.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }));
+    }
+    let bar = bars[0];
     assert!(world.graph.contains(&Relation::rests_on(log, Node::Element(boat))));
 
     // Aboard, on the rower's thwart, rowed east: its oars push, the world's clock moves it (phase N).

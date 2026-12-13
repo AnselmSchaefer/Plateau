@@ -66,8 +66,14 @@ const MOST_NORMALS: usize = 32;
 /// for ever: a tiny car on the lawn's bumps, three wheels down and the fourth touching every other
 /// step, rocked so and crept and never slept (played by hand, 2026-12-12).
 const TURN_HELD: f32 = 0.75;
-/// How long a body placed or set down is let settle at once, in ticks (six seconds).
+/// How long a body placed or set down is let settle at once, in ticks (six seconds), if
+/// `SETTLE_AT_ONCE` lasts.
 pub const SETTLE_TICKS: u32 = 360;
+/// The most points a body placed or set down asks of the world as it is put there: what it has not
+/// settled by then, it settles as the clock runs (`Action::Drive`, within `DRIVE_BUDGET`), as what
+/// falls goes on later (`SETTLE_BUDGET`). Without it a vehicle placed among many things took a
+/// second, on every replica at once (four bots, 2026-12-12, `WORLD_PLAN.md`).
+pub const SETTLE_AT_ONCE: usize = DRIVE_BUDGET / 10;
 
 /// What a body's build was made for: its module, seed, params, scale, cuts, and carving (when it
 /// was promoted, its own edits' content hash, and the terrain's edit revision when promoted).
@@ -393,11 +399,11 @@ impl World {
         out.first().map_or(Medium::Air, |a| Medium::of(*a))
     }
 
-    /// The terrain's height at `(x, z)` (through water and cloud), looked for from 30 m above to 30 m
-    /// below nought.
+    /// The ground's height at `(x, z)` (the terrain and the SDF elements on it, through water and
+    /// cloud), looked for from 30 m above to 30 m below nought.
     pub fn ground_height(&mut self, x: f32, z: f32) -> Option<f32> {
-        let first = self.ground_below(&[[x, 30.0, z]], 60.0, 1.7)[0]?;
-        self.ground_below(&[[x, first + 1.0, z]], 1.2, 0.2)[0]
+        let first = self.ground_below(&[[x, 30.0, z]], 60.0, 1.7, &[])[0]?;
+        self.ground_below(&[[x, first + 1.0, z]], 1.2, 0.2, &[])[0]
     }
 
     /// Whether `id`, carrying `load` kg more, would sink where it is: in water, heavier than all it
@@ -448,8 +454,16 @@ impl World {
             }
         }
         let speed = len(state.v) + len(state.w) * b.span;
-        let far = b.span.most(4.0 * speed * h);
-        let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, &ctx.ex, &ctx.bodies);
+        // How far what is solid is asked exactly: as far as any answer is read. A point's room is
+        // read only up to the way it goes in `h` (no point goes faster than `speed` times the root
+        // of three: none is farther than that many spans from the middle), a ground part's
+        // distances only within its reach, what is touched or gone into only near nought; past
+        // `far` every answer is `far`, so what is there is no one's guess. (Asked out to the body's
+        // whole span, a car among many things measured each of them exactly at every point: four
+        // bots' placed solids 17.4 s in 40 s, 2.9 s since; 2026-12-12.)
+        let reach = ground.iter().map(|&k| 2.0 * ctx.parts.parts[k].size[0] * b.scale).fold(2.0 * NEAR * b.span, f32::most);
+        let far = reach.most(4.0 * speed * h);
+        let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, Some(far), &ctx.ex, &ctx.bodies);
         let mut spent = pts.len();
         // Which way the surface faces where a point is in it, or touching it: the deepest first. A
         // point in water (or cloud) touches nothing there: its answer is how far the water's surface
@@ -486,7 +500,9 @@ impl World {
         if !wet.is_empty() {
             let hubs: Vec<[f32; 3]> = wet.iter().map(|&k| tf.local_to_world_point(ctx.parts.parts[k].at)).collect();
             let most = wet.iter().map(|&k| 1.5 * ctx.parts.parts[k].size[0] * b.scale).fold(0.0f32, f32::most);
-            let below = self.ground_below(&hubs, most, size);
+            let mut skip = ctx.ex.elements.clone();
+            skip.extend(self.held_ids());
+            let below = self.ground_below(&hubs, most, size, &skip);
             spent += 8 * hubs.len();
             for (j, &k) in wet.iter().enumerate() {
                 let r = ctx.parts.parts[k].size[0] * b.scale;
@@ -781,7 +797,9 @@ impl World {
             let step = if round == 7 { left } else { left.least(safe.most(h / 8.0)) };
             let pushes = Self::pushes(ctx, state, &now, step);
             let next = vehicle::integrate(*state, &pushes, ctx.mass, ctx.inertia, step);
-            let (then, n) = self.query(ctx, &next, step);
+            // Asked as far as a whole step's way: what is answered here is read again as the room
+            // of the next round, or of the next step, up to `h` on.
+            let (then, n) = self.query(ctx, &next, h);
             spent += n;
             // The deepest point it would go too deep into something.
             let most = PEN_MOST * b.span;
@@ -851,7 +869,7 @@ impl World {
                 self.players.insert(actor.id.to_string(), actor.body.clone());
                 let mut body = self.players.get(&p).cloned().expect("a player in the world");
                 let was = (body.feet, body.yaw);
-                let left = self.step_vehicle(id, n, Some(&mut Actor { id: &p, body: &mut body }), &mut spent, &mut summary);
+                let left = self.step_vehicle(id, n, Some(&mut Actor { id: &p, body: &mut body }), &mut spent, DRIVE_BUDGET, &mut summary);
                 if (body.feet, body.yaw) != was {
                     self.moved_bodies.insert(p.clone());
                 }
@@ -859,7 +877,7 @@ impl World {
                 self.bring_in(actor.id, actor.body);
                 left
             } else {
-                self.step_vehicle(id, n, Some(actor), &mut spent, &mut summary)
+                self.step_vehicle(id, n, Some(actor), &mut spent, DRIVE_BUDGET, &mut summary)
             };
             if let Some(v) = self.vehicles.get_mut(&id) {
                 v.owed = left.min(MOST_DRIVE_TICKS);
@@ -895,7 +913,8 @@ impl World {
 
     /// Steps the body `id` up to `n` ticks (fewer if it falls asleep, or the budget is spent): the
     /// ticks it did not step for want of budget. What it did goes into `summary`.
-    fn step_vehicle(&mut self, id: u32, n: u32, mut actor: Option<&mut Actor<'_>>, spent: &mut usize, summary: &mut Summary) -> u32 {
+    fn step_vehicle(&mut self, id: u32, n: u32, mut actor: Option<&mut Actor<'_>>, spent: &mut usize, budget: usize, summary: &mut Summary) -> u32 {
+        let _span = tracing::info_span!("step_vehicle").entered();
         // Carved, it takes the terrain's carves into it along before it goes.
         if self.find(id).is_some_and(|pl| pl.is_promoted()) {
             self.take_carves(id);
@@ -926,7 +945,8 @@ impl World {
                 load.push((self.player_mass_kg(p, pb.size), from.world_to_local_point(middle)));
             }
         }
-        let b = Arc::new(empty.loaded(&load));
+        let sitters = self.sitters_points(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s)), from.scale);
+        let b = Arc::new(empty.loaded(&load).carrying(&sitters));
         let Some(mut state) = self.state_of(id, &b) else { return 0 };
         // What it left behind is in its way while it still rests on it, and no longer its cargo.
         let still_on: Vec<u32> = self.vehicles.get(&id).map_or_else(Vec::new, |v| v.dropped.iter().copied().collect());
@@ -982,7 +1002,7 @@ impl World {
         let mut tick_from = from;
         let (mut carried, mut left_behind) = (Vec::new(), Vec::new());
         while done < n {
-            if *spent >= DRIVE_BUDGET {
+            if *spent >= budget {
                 break;
             }
             let began = (state.com, state.rot);
@@ -1085,11 +1105,11 @@ impl World {
         v.awake = true;
         v.still = 0;
         let mut summary = Summary::default();
-        let mut left = SETTLE_TICKS;
-        while left > 0 && self.vehicles.get(&id).is_some_and(|v| v.awake) {
-            let mut spent = 0usize;
+        let (mut left, mut spent) = (SETTLE_TICKS, 0usize);
+        // Awake still once the budget is spent: the clock's next drives step it on.
+        while left > 0 && spent < SETTLE_AT_ONCE && self.vehicles.get(&id).is_some_and(|v| v.awake) {
             let n = left.min(MOST_DRIVE_TICKS);
-            let undone = self.step_vehicle(id, n, None, &mut spent, &mut summary);
+            let undone = self.step_vehicle(id, n, None, &mut spent, SETTLE_AT_ONCE, &mut summary);
             left = left.saturating_sub(n - undone);
             if undone == n {
                 break;

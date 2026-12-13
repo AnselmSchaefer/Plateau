@@ -221,6 +221,7 @@ impl World {
 
     /// The world as it is now, to be put back to (`restore`).
     pub fn state(&self) -> State {
+        let _span = tracing::info_span!("state").entered();
         State {
             edits: self.edits.clone(),
             edit_authors: self.edit_authors.clone(),

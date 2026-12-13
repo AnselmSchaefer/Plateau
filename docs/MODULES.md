@@ -42,7 +42,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `live::features` | Features laid on the ground (WORLD_PLAN.md, phase S): a lake and a river are elements that open what they are placed on (`Region::opens`) and fill it with water. | `compose`, `math` |
 | `live::history` | Undo and redo (`WORLD_PLAN.md`, phase E): what each change did, kept so it can be undone, across sculpting, promotion, placing, chopping and moving. | `compose`, `edit`, `graph` |
 | `live::log` | The action log (`WORLD_PLAN.md`, phase E): one JSON line an action, so a session can be read (by people, by the inspector of phase K) and replayed (`replay`) onto the save it began from. | `body`, `edit`, `graph`, `modules`, `physics` |
-| `live::moves` | One way things move (`WORLD_PLAN.md`, phase P): every solid that moves goes through `World::move_solid`, whoever asks: a script's `SetTransform` of a solid (an area's raft, an element's part), a boat paddled (`Steer`), and what rides on either. | `body`, `compose`, `graph`, `math`, `scene`, `water` |
+| `live::moves` | One way things move (`WORLD_PLAN.md`, phase P): every solid that moves goes through `World::move_solid`, whoever asks: a script's `SetTransform` of a solid (an area's raft, an element's part), a boat paddled (`Steer`), and what rides on either. | `body`, `compose`, `edit`, `graph`, `math`, `modules`, `scene` |
 | `live::near` | What is round about a site, from the world graph (`WORLD_PLAN.md`, phase F): what the site is in and who owns it, what that was cut from, the carves made there and the water let in through them, whether the opening is filled already, and the elements near by. | `edit`, `graph`, `laws`, `math`, `site` |
 | `live::objects` | Changes to placed objects (`WORLD_PLAN.md`, phase E): chopping, carrying, setting down, and piloting what floats. | `body`, `compose`, `cut`, `graph`, `math`, `physics`, `rules` |
 | `live::refit` | Fitting again (`WORLD_PLAN.md`, phase I): an element that fills an opening (`fills`, with where the opening was measured) is held to it again when a change reaches it. | `edit`, `fit`, `graph`, `scene`, `site` |
@@ -80,12 +80,14 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | Module | What it is | Uses |
 |---|---|---|
 | `bin::bot` | `plateau-bot`: a player no one plays, for machines without a screen. | engine::`live` |
+| `bin::replay` | `plateau-replay`: a session's log (a server's `--log`) applied again onto the save it began from, timed: how what a change costs is measured on the same play every time, where bots playing live differ from run to run and share the machine with the server. | engine::`edit`, engine::`live`, engine::`modules` |
 | `bin::server` | `plateau-server`: one world, for everyone who comes to it. | engine::`edit`, engine::`landscape`, engine::`modules`, engine::`physics`, engine::`rules` |
 | `client` | A player's side: coming in to a server, and a copy of its world kept as it is there (`Online`). | `files`, `shows`, `talk`, engine::`body`, engine::`live`, engine::`modules`, engine::`session` |
 | `files` | The files a world is made of, named by their hash: its areas' modules, those of everything placed in it and everything that may be, its landscape. | engine::`edit`, engine::`modules` |
 | `lib` | Plateau over a network (`WORLD_PLAN.md`, R5 and R6). |  |
 | `server` | The server: one world's session, on one thread (the hall), and whoever has come to play in it, each read and written by threads of their own. | `files`, `shows`, `talk`, engine::`character`, engine::`edit`, engine::`live`, engine::`modules`, engine::`session` |
 | `shows` | What players see and hear of each other beside the world itself (`WORLD_PLAN.md`, R6): the tool in hand, where a brush or a thing to be placed is aimed, how what is carried is held, and what they say. | engine::`edit`, engine::`physics` |
+| `spans` | Where a program's time goes, by the engine's tracing spans (`restore`, `support`, `hash`, …), for a program with no window to trace it (`plateau-bot`): set `PLATEAU_SPANS` and it says, as it ends, how often each span was entered and how long it took, its own time apart from the spans within it; and each frame slower than `SLOW` is told as it happens, by what took its time. |  |
 | `talk` | What a server and a client say to each other, and how it is written. | `files`, `shows`, engine::`modules`, engine::`session` |
 | `wander` | A player no one plays: walks about a world, builds in it, presses what is there, sits down at what can be driven and drives it. | `client`, `shows`, engine::`body`, engine::`compose`, engine::`edit`, engine::`live`, engine::`physics` |
 
