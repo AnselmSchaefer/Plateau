@@ -174,6 +174,13 @@ impl Build {
         }
         Build { mass: total, com, inertia, ..self.clone() }
     }
+
+    /// It with `riders` among the points it touches by (each in its own frame, unscaled): who
+    /// rides it goes where it goes, and is stopped where it is stopped.
+    pub fn carrying(mut self, riders: &[[f32; 3]]) -> Build {
+        self.points.extend_from_slice(riders);
+        self
+    }
 }
 
 /// Where the mass of `scene`'s solid meshes (all of them, if none is solid) is, in its own frame:
@@ -213,7 +220,8 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     let s3 = s * s * s;
     // Mass: the meshes about where theirs is, each part's own where it is.
     let mid = centre;
-    let mut total = mass.most(1e-3);
+    let mesh_mass = mass.most(1e-3 * s3);
+    let mut total = mesh_mass;
     let mut moment = mid.map(|c| c * total);
     for p in &parts.parts {
         let m = p.mass * s3;
@@ -224,9 +232,9 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     // Inertia: the meshes as a box, the parts as points, about `com`, in the world.
     let ext = [0, 1, 2].map(|a| ((hi[a] - lo[a]) * s).most(0.02 * s));
     let mut inertia = [
-        mass / 12.0 * (ext[1] * ext[1] + ext[2] * ext[2]),
-        mass / 12.0 * (ext[0] * ext[0] + ext[2] * ext[2]),
-        mass / 12.0 * (ext[0] * ext[0] + ext[1] * ext[1]),
+        mesh_mass / 12.0 * (ext[1] * ext[1] + ext[2] * ext[2]),
+        mesh_mass / 12.0 * (ext[0] * ext[0] + ext[2] * ext[2]),
+        mesh_mass / 12.0 * (ext[0] * ext[0] + ext[1] * ext[1]),
     ];
     let mut add_point = |at: [f32; 3], m: f32| {
         let r = [0, 1, 2].map(|a| (at[a] - com[a]) * s);
@@ -234,7 +242,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
         inertia[1] += m * (r[0] * r[0] + r[2] * r[2]);
         inertia[2] += m * (r[0] * r[0] + r[1] * r[1]);
     };
-    add_point(mid, mass);
+    add_point(mid, mesh_mass);
     for p in &parts.parts {
         add_point(p.at, p.mass * s3);
     }
@@ -324,7 +332,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     let span = ext[0].most(ext[1]).most(ext[2]);
     // What it shows to what it moves through, as its solid's volume does (a thin wing shows its
     // edge, not its face, and lifts and drags by itself: `wing_push`).
-    let frontal = 2.0 * math::pow((volume.most(0.0) * s3).most(1e-9), 2.0 / 3.0);
+    let frontal = 2.0 * math::pow((volume.most(0.0) * s3).most(1e-9 * s3), 2.0 / 3.0);
     Build { mass: total, com, inertia, points, cells, hulled, span, frontal, scale: s }
 }
 
@@ -491,7 +499,7 @@ pub fn cell_drag(cell: &Cell, axes: [[f32; 3]; 3], v: [f32; 3], medium: Medium, 
     if rho <= 0.0 || share <= 0.0 {
         return [0.0; 3];
     }
-    let area = math::pow(cell.volume.most(1e-12), 2.0 / 3.0);
+    let area = math::pow(cell.volume.most(1e-18), 2.0 / 3.0);
     let mut f = [0.0f32; 3];
     for (axis, drag) in axes.iter().zip(cell.drag) {
         let va = dot(v, *axis);
@@ -515,11 +523,11 @@ pub struct Contact {
 /// What a wheel or a leg touching the ground does: pressed into it as a spring (`stiff`, damped
 /// `damp`), it holds the body up; along it, it pushes (`drive`, newtons, signed along `forward`),
 /// brakes (`brake`, 0 to 1), rolls a little against itself, and holds against sliding sideways (a
-/// share of the body `share` kg stopped in a step `h`, and held against its share of gravity
+/// share of the body stopped in a step `h`, `share(way)` kg along each way, and held against its share of gravity
 /// `gravity` along the ground), all within its grip times how hard it is pressed. A leg does not
 /// roll: it holds along as across.
 #[allow(clippy::too_many_arguments)]
-pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], stiff: f32, damp: f32, share: f32, h: f32, drive: f32, brake: f32, rolls: bool, gravity: [f32; 3]) -> [f32; 3] {
+pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], stiff: f32, damp: f32, share: impl Fn([f32; 3]) -> f32, h: f32, drive: f32, brake: f32, rolls: bool, gravity: [f32; 3]) -> [f32; 3] {
     let vn = dot(v, c.normal);
     let press = (stiff * c.depth - damp * vn).most(0.0);
     if press <= 0.0 {
@@ -530,10 +538,10 @@ pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], s
     let mut roll = cross(axle, c.normal);
     let rl = len(roll);
     if rl < 1e-3 {
-        // On its side: it slides.
+        // On its side: it slides (half its share's speed, matching `pull` so `TURN_HELD` holds).
         let vt = sub(v, scale(c.normal, vn));
         let t = len(vt);
-        let f = if t > 1e-6 { most.least(t * share / h) / t } else { 0.0 };
+        let f = if t > 1e-12 { most.least(0.5 * t * share(scale(vt, 1.0 / t)) / h) / t } else { 0.0 };
         return add(scale(c.normal, press), scale(vt, -f));
     }
     roll = scale(roll, 1.0 / rl);
@@ -545,8 +553,8 @@ pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], s
     // its own, overshoots and rocks the body), and gravity pulling on it along the ground as much as
     // this contact bears its weight (as hard as it is pressed: a wheel brushing the bed of a pond
     // under a floating car holds next to nothing).
-    let bears = press / dot(gravity, c.normal).abs().most(1e-3);
-    let pull = |way: [f32; 3]| 0.5 * dot(v, way) * share / h + bears * dot(gravity, way);
+    let bears = press / dot(gravity, c.normal).abs().most(1e-3 * len(gravity).least(1.0));
+    let pull = |way: [f32; 3]| 0.5 * dot(v, way) * share(way) / h + bears * dot(gravity, way);
     let held = |way: [f32; 3], most: f32| {
         let p = pull(way);
         -p.signum() * p.abs().least(most)
@@ -579,33 +587,47 @@ pub fn wheel_push(c: &Contact, axle: [f32; 3], forward: [f32; 3], v: [f32; 3], s
 
 /// The power that reaches each part (watts), driven as `inputs` ask: each motor's power shared among
 /// the parts it drives that are asked to work; a part no motor drives, by `muscle` (whoever works
-/// the element; nought if no one does), shared among such parts asked to work. Scaled with the
-/// element (`scale³`, as its mass), a motor's.
+/// the element, watts in the world; nought if no one does), shared among such parts asked to work.
+/// In the element's own frame (`in_proportion`): a motor's power as it was made, whoever works it
+/// as strong as they are for its size (`scale⁵` less in its frame than in the world).
 pub fn power_to(parts: &Parts, inputs: &[PartInput], muscle: f32, scale: f32) -> Vec<f32> {
     let asked = |k: usize| inputs.iter().any(|i| i.part as usize == k && i.throttle != 0.0);
     let n = parts.parts.len();
     let mut out = vec![0.0f32; n];
-    let s3 = scale * scale * scale;
     for m in parts.parts.iter().filter(|m| m.kind == PartKind::Motor) {
         let driven: Vec<usize> = (0..n.min(32)).filter(|&k| m.drives >> k & 1 == 1 && asked(k)).collect();
         for &k in &driven {
-            out[k] += m.power * s3 / driven.len() as f32;
+            out[k] += m.power / driven.len() as f32;
         }
     }
     let by_hand: Vec<usize> = (0..n).filter(|&k| parts.parts[k].kind.is_driven() && parts.motors_of(k).next().is_none() && asked(k)).collect();
+    let own = muscle / (scale * scale * scale * scale * scale);
     for &k in &by_hand {
-        out[k] += muscle / by_hand.len() as f32;
+        out[k] += own / by_hand.len() as f32;
     }
     out
+}
+
+/// The rule book's strengths as a body `scale` times its size meets them: everything in proportion,
+/// as a player's body is (`body`): gravity and the wind `scale` times as strong, so a body moves
+/// through its own world as one its size made at a person's moves through ours. Its springs
+/// (`WHEEL_REST`, `REST_DEPTH`) then ring as fast at every size, and its steps (`STEPS_PER_TICK`)
+/// hold them at every size as at a person's; under the world's whole gravity, a body a hundredth
+/// the size rang ten times as fast, its steps overshot, and it threw itself over (played by hand,
+/// 2026-12-12: a tiny car placed on the sand came to rest upside down, a tiny rowboat in a tiny
+/// lake on its side, neither ever still). What its parts push is reckoned in its own frame (`live::vehicles`), then
+/// brought to the world's (`scale⁴`).
+pub fn in_proportion(strengths: Strengths, scale: f32) -> Strengths {
+    Strengths { gravity: strengths.gravity * scale, wind: strengths.wind.map(|w| w * scale), ..strengths }
 }
 
 /// One step `h` of a body of `mass` kg and `inertia` (about its own axes) under `pushes` (gravity in
 /// them): its velocity and spin first, then where it is (semi-implicit Euler), its turn kept a unit.
 pub fn integrate(state: State, pushes: &Pushes, mass: f32, inertia: [f32; 3], h: f32) -> State {
-    let v = add(state.v, scale(pushes.force, h / mass.most(1e-6)));
+    let v = add(state.v, scale(pushes.force, h / mass.most(1e-18)));
     // Turned into its own axes, divided by its inertia there, turned back.
     let local_t = quat_rotate(quat_conj(state.rot), pushes.torque);
-    let dw_local = [0, 1, 2].map(|a| local_t[a] / inertia[a].most(1e-9) * h);
+    let dw_local = [0, 1, 2].map(|a| local_t[a] / inertia[a].most(1e-24) * h);
     let mut w = add(state.w, quat_rotate(state.rot, dw_local));
     // A little spin is lost to what it turns in (bearings, the air close about it).
     w = scale(w, 1.0 / (1.0 + 0.3 * h));
@@ -698,10 +720,68 @@ mod tests {
     #[test]
     fn a_wheel_pushes_no_more_than_its_grip() {
         let c = Contact { depth: 0.01, normal: [0.0, 1.0, 0.0], point: [0.0; 3], grip: 0.5 };
-        let f = wheel_push(&c, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0; 3], 1e5, 0.0, 100.0, 0.01, 1e6, 0.0, true, [0.0, -9.81, 0.0]);
+        let f = wheel_push(&c, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0; 3], 1e5, 0.0, |_| 100.0, 0.01, 1e6, 0.0, true, [0.0, -9.81, 0.0]);
         let along = (f[0] * f[0] + f[2] * f[2]).sqrt();
         assert!((f[1] - 1000.0).abs() < 1e-2 && along <= 0.5 * f[1] + 1e-2, "{f:?}");
         let off = Contact { depth: -0.01, ..c };
-        assert_eq!(wheel_push(&off, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0; 3], 1e5, 0.0, 100.0, 0.01, 1e6, 0.0, true, [0.0, -9.81, 0.0]), [0.0; 3]);
+        assert_eq!(wheel_push(&off, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0; 3], 1e5, 0.0, |_| 100.0, 0.01, 1e6, 0.0, true, [0.0, -9.81, 0.0]), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_wheel_on_its_side_stops_half_its_share_not_all_of_it() {
+        // Axle parallel to the ground normal: the wheel slides on its side. Passing `share = 2 * 0.75 * m_eff`
+        // (as `live::vehicles` does to match `0.5 *` in `pull`), the sideways drag must not exceed `0.75 * m_eff * v / h`.
+        let c = Contact { depth: 0.05, normal: [0.0, 1.0, 0.0], point: [0.0; 3], grip: 10.0 };
+        let m_eff = 20.0f32;
+        let h = 0.01f32;
+        let v = [1.0, 0.0, 0.0];
+        let f = wheel_push(&c, [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], v, 1e6, 0.0, |_| 2.0 * 0.75 * m_eff, h, 0.0, 0.0, true, [0.0, -9.81, 0.0]);
+        let expected = -0.75 * m_eff * v[0] / h;
+        assert!((f[0] - expected).abs() < 1e-2, "sideways drag {} != expected {expected}", f[0]);
+    }
+
+    #[test]
+    fn build_and_integrate_stay_in_proportion_at_tiny_scale() {
+        // A light boat (~80 kg, ~0.12 m³ at person scale) built at s = 1.0 vs s = 0.01 must scale
+        // mass as s³, inertia as s⁵, frontal as s², and integrate identical relative trajectories.
+        let parts = Parts {
+            parts: vec![PartSpec {
+                kind: PartKind::Hull,
+                at: [0.0, 0.3, 0.0],
+                axis: [0.0, 0.0, -1.0],
+                size: [0.6, 0.3, 1.5],
+                mass: 0.0,
+                power: 0.0,
+                drives: 0,
+                steers: 0.0,
+                brakes: false,
+            }],
+        };
+        let solid = vec![[-0.5, 0.0, -1.0], [0.5, 0.0, -1.0], [-0.5, 0.5, 1.0], [0.5, 0.5, 1.0]];
+        let (lo, hi) = ([-0.5, 0.0, -1.0], [0.5, 0.5, 1.0]);
+        let s = 0.01f32;
+        let full = build(&parts, 1.0, &solid, [0.0, 0.25, 0.0], lo, hi, 0.12, 80.0, &|_| false);
+        let tiny = build(&parts, s, &solid, [0.0, 0.25, 0.0], lo, hi, 0.12, 80.0 * s * s * s, &|_| false);
+        let s2 = s * s;
+        let s3 = s2 * s;
+        let s4 = s2 * s2;
+        let s5 = s4 * s;
+        assert!((tiny.mass / (full.mass * s3) - 1.0).abs() < 1e-4, "mass {} vs {}", tiny.mass, full.mass * s3);
+        for a in 0..3 {
+            assert!((tiny.inertia[a] / (full.inertia[a] * s5) - 1.0).abs() < 1e-4, "inertia[{a}] {} vs {}", tiny.inertia[a], full.inertia[a] * s5);
+        }
+        assert!((tiny.frontal / (full.frontal * s2) - 1.0).abs() < 1e-4, "frontal {} vs {}", tiny.frontal, full.frontal * s2);
+        // Step both with scaled force (s⁴) and torque (s⁵): position scales as s, spin is invariant.
+        let s_full = State { com: [0.0, 1.0, 0.0], rot: [0.0, 0.0, 0.0, 1.0], v: [2.0, 0.0, 0.0], w: [0.0, 0.5, 0.0] };
+        let s_tiny = State { com: [0.0, s, 0.0], rot: [0.0, 0.0, 0.0, 1.0], v: [2.0 * s, 0.0, 0.0], w: [0.0, 0.5, 0.0] };
+        let p_full = Pushes { force: [100.0, -full.mass * 9.81, 0.0], torque: [0.0, 10.0, 5.0], parts: 0.0, medium: 0.0 };
+        let p_tiny = Pushes { force: p_full.force.map(|c| c * s4), torque: p_full.torque.map(|c| c * s5), parts: 0.0, medium: 0.0 };
+        let n_full = integrate(s_full, &p_full, full.mass, full.inertia, 1.0 / 240.0);
+        let n_tiny = integrate(s_tiny, &p_tiny, tiny.mass, tiny.inertia, 1.0 / 240.0);
+        for a in 0..3 {
+            assert!((n_tiny.com[a] - n_full.com[a] * s).abs() < 1e-6, "com[{a}]");
+            assert!((n_tiny.v[a] - n_full.v[a] * s).abs() < 1e-6, "v[{a}]");
+            assert!((n_tiny.w[a] - n_full.w[a]).abs() < 1e-4, "w[{a}]: {} vs {}", n_tiny.w[a], n_full.w[a]);
+        }
     }
 }

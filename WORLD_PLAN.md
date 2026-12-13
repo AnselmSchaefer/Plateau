@@ -2159,6 +2159,7 @@ Not done, and where it goes:
 
 - Falls are not yet stopped by players' bodies (a log dropped onto someone passes through them).
   This needs the same bodies in `solid_distances` for falls; for V, with stepping on a tiny.
+  **Done 2026-12-13** (below): what falls onto someone rests on them, whatever their size.
 - Lakes and piers are not yet asked by `blocks_route`. That is V's.
 - Scripts still see one `PlayerState` (row 3: done in R2, below), and a script's own state is
   still not logged (row 4).
@@ -3128,7 +3129,8 @@ checkpoints; Apache-2.0).
 - **Size is not the hard part**: a million relations are a few hundred megabytes in the engine's
   maps. What grows is asking (what rests on this, what did this player build, what may this
   player touch here). In the engine: indexes by tile, kind and owner, each action asking only about
-  what it touches (bounded cost), and later the graph split by tile as R's servers are.
+  what it touches (bounded cost), and later the graph split by tile as R's servers are. (Asked
+  again 2026-12-12, below: the indexes were not there yet.)
 - **Relate beside it, for asking**: fed from the log in its order (each `Logged` action's changes
   to the graph written as Cypher), read-only to everything else:
   - the inspector (K) queries it in Cypher instead of SQLite, in the browser through its WASM;
@@ -3141,7 +3143,168 @@ checkpoints; Apache-2.0).
   against the engine's own indexes. If it is fast and the same for the same log on two machines,
   whether it could hold more is asked again then.
 
-### Played 2026-12-05: three areas joined, flown and rowed
+### Decided 2026-12-12: the graph asks only about what an action touches; Relate asked again
+
+Asked again, with hundreds of players as the aim (R, "Later, at scale"), and the worry that a
+graph's questions grow faster than the graph.
+
+**What the graph cost** (as it stood at `6c1b577`): nothing in it is exponential. Every walk keeps
+what it has seen, so a node is visited once; only listing every path would blow up, and nothing
+does. But it had no index: a relation was found by `(kind, from)` alone, and some thirty places
+(`from_node` and `to_node` among them) went through every relation in the world to answer about
+one node. So the cost was the whole world's, at each question:
+
+| Where | Cost | Why |
+|---|---|---|
+| `to_node`, `declared_of`, and scans of `relations()` in `live/` | every relation, a question | no index by `to`, nor by node |
+| `World::grounded` (`live/falls.rs`) | loose elements × holding relations × rounds, over the whole world, at each settle | asked for everything, not for what lost its support; a stack in a bad order takes one round a level |
+| `Graph::admits`, an acyclic kind | nodes × relations | each step of the walk read every relation |
+| `World::restore` | the whole graph copied | `graph.clone()` for every guess of R3 |
+
+None of it is exponential; all of it grows with what was ever built anywhere, which bounded cost
+(J) forbids, and which servers by tile cannot have: a tile must answer about itself.
+
+**Relate again** (released by Neo4j Labs in November 2026, experimental, made first as memory for
+AI agents): **not in the engine, nor for its questions**. Its Cypher makes the one exponential
+question easy to ask (`-[:RESTS_ON*]->`, every path); "what rests on 7" through a planned query is
+far slower than an index read, every time things settle; the 2026-12-05 reasons stand (no order
+promised, not in the save's hash, one writer). And a copy of it for each guess costs no less. It
+stays where 2026-12-05 put it, fed from the log and read only: the inspector, the server's
+questions across worlds and players, a player's own questions. Its spike gains two conditions:
+every query bounded (paths of a fixed most length, a time limit), and SQLite's recursive queries
+measured beside it.
+
+**The work, in the engine** (each keeps the world bit for bit as it was: the same answers in the
+same order, so `engine/tests/machines.rs` needs no new record):
+
+1. **Indexes**: beside `(kind, from, to)`, the graph keeps `(from, kind, to)` and
+   `(to, kind, from)`, made by the same `add` and `remove`, and a count of declared relations. Each
+   question names its node and reads its range; the scans of `relations()` in `live/` go.
+   *Done when* no question about one node reads a relation that does not end on it (a test counts
+   what a question reads in a graph of 10 000 relations), and the tests and `machines.rs` pass
+   unchanged. **Done 2026-12-12**: `Graph::out_of`, `into_node`, `touching`, `of_kind`,
+   `of_kinds` and `get`; `from_node` and `to_node` read their range; `graph::tests` asks each
+   question of the indexes and of every relation in turn, and counts what it reads (a node's
+   support: at most 2 of 11 000; put back to a scan, 11 214). `World::find` halves `placed`, which
+   was kept in order of id already, instead of reading it through.
+2. **Support asked where it was lost**: `grounded` is asked only of what rests, through any number
+   of levels, on what changed, and stops at what still reaches the ground some other way. *Done
+   when* a settle in a world of 2 000 elements reads only the stack it shook, and a tall stack
+   placed top first settles in one pass. **Half done 2026-12-12**: `grounded` spreads up once from
+   what stands of itself (`into_node`), so it reads each element and relation once, in one pass
+   however tall the stack, and answers as the rounds did (`support.rs`,
+   `what_reaches_the_ground_is_found_as_it_was_round_by_round`). It still asks the whole world:
+   a settle moves every loose element nothing holds up, anywhere, and asking only the shaken
+   stack changes that, so it waits for a record of `machines.rs` made on purpose.
+
+**Measured after 1 and 2** (four bots, 40 s, a server on the same machine): the slowest frame
+still grows to about 2.1 s, in all four at once, as before. The graph was not what made them
+wait. Profiled (2026-12-12, `PLATEAU_SPANS=1 plateau-bot …`, `net/src/spans.rs`), one bot's 40 s:
+
+| Span | Time | |
+|---|---|---|
+| `step_vehicle` (all within it) | 11.5 s | 93% of what applying lines cost; 30 `solid_distances` a tick |
+| `solid_distances` (its own) | 10.7 s | 59 000 asked; 0.09 ms each early, 0.4 ms late |
+| `spawn_placed` | 3.2 s | a body of parts placed is stepped until it sleeps, at once: up to 1.1 s in one frame |
+| `guess` | 2.3 s | one's own driving stepped again after each line that put it back |
+| `state`, `restore`, `hash` | 25 ms | the copies and hashes of a guess: nothing yet |
+
+So what made every replica wait together is **bodies of parts stepped on every replica**: each
+vehicle anyone drives or places, wherever it is. A distance asked grows dearer as more is built
+where it drives (each placed solid's mesh field asked at every point near it; all four bots
+build about one spot), and a vehicle placed settles in one frame. The graph, the copies and the
+hashes matter only at sizes these worlds do not have yet. What follows from it (not yet done):
+
+- **Placing settles a little a frame**: `settle_vehicle` within a budget, the rest at the next
+  ticks, as falls already are (`SETTLE_BUDGET`). **Done 2026-12-12**: `SETTLE_AT_ONCE` (a tenth of
+  `DRIVE_BUDGET`, 24 000 points; a settle asked 50 000 to 75 000, and up to 400 000 when it never
+  slept in its 360 ticks), then awake for the clock's drives. Four bots again: the slowest frame
+  76 to 113 ms, where it was 0.4 to 2.1 s; a bot's own driving stepped again 0.3 s, where it was
+  2.3 s (a guessed place no longer settled 360 ticks each time). What stays is the stepping itself:
+  a third of each bot's time, on every replica. A body placed now settles before one's eyes, and
+  rests on whoever stands under it (the plane's test stood its player under the tail).
+  `machines.rs`'s movers recorded again.
+- **Asking fewer and cheaper distances**: a vehicle's points asked against what is near each, not
+  every solid near all of them; the base area kept in bricks after all where bodies of parts go
+  (J measured it for drawing only); one's own driving not stepped again when a line only walks.
+  **First part done 2026-12-12**: a body's step asks what is solid exactly only as far as an
+  answer is read (`far`: four times its way in the step, or twice its widest wheel, not its whole
+  span); beyond, every answer comes to the same, and `machines.rs`'s movers replay unchanged.
+  Measured by span inside `solid_distances`, four bots, 40 s: placed solids' exact distances
+  17.4 s → 2.9 s (the lookups and the search for what is near cost nothing: 41 and 12 ms), a
+  body's step 3.9 → 2.8 ms, applying lines 36.6 → 25.5 s. What is left is the terrain: the base
+  area's module asked at every point, every step (`dry_terrain`, 8.3 s, 70 µs a step's points),
+  which bricks would answer; and one's own driving stepped again, now 1 s.
+  **Bricks tried, not kept (2026-12-12).** A far-field cache: the area asked at the corners of a
+  grid of a sixteenth of the body's size, a point spared where its corner's distance less the way
+  to it is past `far`. A third of the points were spared, and no time: replaying one four-bot
+  session (`plateau-replay`, next) took 5.9 s with it and without it. It was also unsound. An
+  area promises only never to answer *longer* than the truth (`never_too_long`), and nothing about
+  how its answers change from point to point. So a corner shows the truth is far, not that the
+  area says so at the point. A spared point could read `far` on a replica that had cached the
+  corner, and nearer on one that had not (one joined later, or rolled back): two replicas, two
+  outcomes. A cache physics reads must give what asking gives, or be what physics always reads (a
+  field interpolated from bricks, the same on every replica whatever it has cached). The second
+  changes what a body feels: a wheel's contact is a gradient over a quarter of its radius, finer
+  than a brick's cell at a sixteenth of a car. It is a choice of its own, not taken here.
+  Kept from it: past `far` every answer is `far` (`solid_distances_marked`'s `beyond`), and a
+  step's answers are asked out to the whole step's way, as they are read again as the next round's
+  room (they were asked for the round's way and read for longer, so what was past `far` was
+  read: capping it alone changed the movers). Replays unchanged.
+  **Measured by replay, not by bots**: four bots and a server on one laptop share four cores, and a
+  run differs from the next by a third. `plateau-replay <save> <log>` applies a server's `--log`
+  onto the save it began from (copied before the server wrote over it), with `PLATEAU_SPANS`. The
+  session (3,235 lines, 40 s of four bots): 5.9 s, of which `step_vehicle` 5.3 s. Asking the river
+  one bot placed is 2.5 s (17,074 asks, 150 µs each: its module asked twice a point, for what it is
+  and what it opens; its bounds, 62 × 42 m, hold every car). The area is 1.4 s, placed meshes 0.6 s.
+  So what is solid where bodies go is dear because of what the SDF layer has *there* (an
+  element's module is dearer than the area's), not the area alone. Next, in order of what it buys:
+  by tile (below); the cars' points asked against what is near each point, not the batch's
+  bounds; an element's module asked once a point for both answers.
+  **Against the laptop (2026-12-13)**: four bots here, the server on the Lenovo, 60 s. All four
+  agreed with it to the end (another CPU). The slowest frames were 0.6–0.7 s again, nearly all of it
+  placed meshes: the Lenovo's save keeps all that every session built. Each mesh ask cost 4.5 times
+  what it did in a fresh world.
+  **A crowded world, replayed** (two sessions of four bots, the second logged from the first's
+  save: 31 placed, among them 4 lakes and a river, 14 bodies of parts; 1,379 lines). All of the
+  following are exact: every line comes out as logged, and the movers replay unchanged.
+
+  | Step | Replayed |
+  |---|---|
+  | As it was | 52 s (`entry_distances` 28 s, `placed_meshes` 16 s) |
+  | A point already in something asks a mesh only how deep it is in it (it asked every mesh about it with no bound, triangle by triangle: 56% of mesh asks were such points, 99.9% of them outside the mesh's box) | 35.6 s (meshes 2.3 s) |
+  | Over an empty region (`Region::empty`, an element asked alone) what an element opens is not asked: it opens nothing there | 31.5 s |
+  | An element's module instance kept from one ask to the next (`ElementInstances`; made afresh, 14 µs an ask, 510 000 asks) | **16.6 s** (elements 6.1 s) |
+
+  The same was in falling (`falls.rs`, a mesh asked with no bound). An instance is kept by its
+  module too, not only its seed and params: an id is given again after a guess is put back.
+  What is left: the elements 6.1 s, the area 3.9 s, meshes 2.2 s, a body's own step 2.2 s.
+  Points against what is near each point would spare only 4% of the elements' points here (the
+  lakes' bounds hold the cars).
+  **Against the laptop again** (the same four bots, 60 s, its save fuller still: twice the element
+  asks), all four agreeing to the end:
+
+  | | Before (`7db3660`) | After (`17b21c6`) |
+  |---|---|---|
+  | The slowest frame in play | 590–690 ms | 107–203 ms, once 407 ms |
+  | Frames over 250 ms, four bots | 17 | 7 (3 of them coming in: 125 steps caught up at once) |
+  | A body's step | 6.8 ms | 3.1 ms |
+  | A mesh ask / an element ask | 193 / 78 µs | 59 / 26 µs |
+  | Lines a bot got through | ~2,400 | ~3,800 |
+
+  What is slowest now is what the world has built: the lakes and rivers about the cars, 191 ms of
+  the 407. That grows with what is built where bodies go; by tile is what bounds it per player.
+- **By tile** (R, "Later, at scale"): a replica steps only the bodies near its player. This is the
+  one that holds at hundreds.
+3. **Guesses copied cheaply**: a guess's copy of the world shares what it did not change (maps
+   that share their unchanged parts, or the guess's own deltas undone). Not the graph alone:
+   `World::state` copies every placed element (each with its carves), the history and the rule
+   book too, and `State::hash`, which replicas compare every so many lines, writes and hashes the
+   whole save. *Done when* a guess in a world of 100 000 relations and 10 000 elements costs what
+   it changed, and a replica's hash is kept up as changes come (by tile) rather than made again.
+4. **By tile** (with R's servers): each tile's graph its own; a relation across a border (a bridge
+   on two tiles) kept on both sides and changed on both together.
+
 
 The pond with the forest east of it and the windmill (made 2026-11-23, rebuilt from git for it,
 not border-matched) north of it; the quadcopter flown over them, the rowboat rowed under the
@@ -3156,10 +3319,46 @@ windmill's bridge.
   (`body::clear_along`); an eye in stone backs the camera out along the look, else up
   (`body::inside_solid`, `body::way_out`): under the middle of the windmill's arch, 5.7 m back.
   Tests: `engine/tests/camera.rs`.
-- **Left: a rider goes through stone.** What a vehicle sweeps is its parts, not who rides it: the
-  boat passed under an arch too low for its rower. The rider's body should be swept with what
-  carries it (M's seats): the boat stops at the arch, or the rower ducks if their character can,
-  or is knocked out of the seat, as the end goal's "not fitting, being thrown out" says.
+- **A rider went through stone.** What a vehicle sweeps was its parts, not who rides it: the
+  boat passed under an arch too low for its rower. **Fixed 2026-12-13** (below): whoever sits in a
+  body of parts is among the points it touches by, so the boat stops at the arch. Ducking, if a
+  character can, or being knocked out of the seat ("not fitting, being thrown out") are not done.
+
+### Fixed 2026-12-13: what bodies of parts ask, who rides them, and falls onto players
+
+Three bugs left by R and N, each with a test.
+
+- **Vehicles see what an element opens** (`vehicles.rs`,
+  `a_car_sinks_into_a_lake_laid_on_the_lawn_and_a_rowboat_floats_on_it`). A body of parts asked
+  the area without its SDF elements (`dry_terrain_distances`), then each element alone
+  (`entry_distances`), and took the nearest. Nearest-of cannot open anything: the lawn under a
+  lake stayed where it was, and a car drove on grass that was gone, over the water. Now physics
+  asks one field, as walking and the eye do: `Composed::sample_marked` asks the area, the edits and
+  every SDF element in order, without the world's water, leaving out what the mover is and what is
+  carried, and says which element answered each point. So a lake's basin is opened in the ground, a
+  hill is blended into it, and a carve made after an element is carved into both. `ground_below` (a
+  wheel's floor in water) asks the same field. A lake's water gives way as an area's does: its
+  answer says how far the water's surface is, and the floor is found straight below.
+  Still nearest-of: falls (`obstacle_distances`) and what touches what (`touching`). A log falling
+  on a lake's cut bank rests on the bank as it was before the lake. Next, the same field there.
+- **Who rides is stopped with what carries them** (`a_rower_is_not_rowed_through_stone_too_low_for_them`).
+  Each sitter is nine points of the body's own, from the seat to the crown (`SITTING`, 0.6 of their
+  height), as wide as a body (`seats.rs`, `sitters_points`; `Build::carrying`). A stone bar between
+  the rowboat's gunwale and its rower's head lets the bow under it and stops the boat at the head
+  (before, the rower was rowed 3.2 m through it). `moves.rs`'s low stone, which the boat used to
+  carry its rower through, now leaves room for the head.
+- **What falls onto someone rests on them** (decided with the user: any size, a tiny too; `shared.rs`,
+  `a_log_dropped_onto_someone_rests_on_them_until_they_step_away`). Falls ask the players' bodies
+  as fields (`World::body_distances`: the balls a body collides as). `rests_on` may end on a player,
+  and anything touching a body from above or the side rests on it. A body stands of itself
+  (`grounded`). When a player's body is anywhere else than where the world last knew it (moved by
+  their window between lines, or by the action), or they change size or leave, what rests on them
+  is shaken (`World::shake_off`), and a walk line that shook something counts as done, so it
+  settles. Not done: a body moved by the world (standing on a mover, following a seat) does not
+  shake what rests on it; undoing the walk that shook something undoes the fall too.
+- `machines.rs` recorded again (crowd, movers, wilds): in the crowd a piece of cut pillar now
+  rests on bea beside it, the movers carry their sitters, and in the wilds the treetop ann cuts
+  toward her swings round her and lies on the ground beside her, not on its stump.
 
 ## Measures
 

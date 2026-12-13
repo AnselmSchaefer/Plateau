@@ -321,17 +321,27 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     let mut collar = expand_steps(&mut mesh, &mut slopes, &mut world_pos, &cell_of, &quads, &steps, origin, voxel as f32);
     let (asked, to_surface) = surface_materials(area, &mut mesh, &slopes, origin, size, voxel as f32)?;
     samples += asked;
+    let mut is_crease = vec![false; mesh.positions.len()];
     if making.shading {
         let (reach, weight) = shade_reach(key, making.shade.unwrap_or(key.asked));
-        samples += shade(area, &mut mesh, &slopes, &to_surface, origin, size, reach, weight)?;
+        let (asked_shade, creases) = shade(area, &mut mesh, &slopes, &to_surface, &collar, origin, size, voxel as f32, reach, weight)?;
+        samples += asked_shade;
+        is_crease = creases;
     }
     drop(shading);
     // Clip owned triangles cleanly to the chunk's exact world box `[0, side]^3` using f64 world
     // coordinates so neighbouring chunks of the same level share bit-identical boundary edges and
     // different LOD levels meet flush with zero gap and zero overlap.
-    clip_to_box(&mut mesh, &mut world_pos, &mut collar, origin, (CELLS as f64) * voxel, voxel as f32);
+    clip_to_box(&mut mesh, &mut world_pos, &mut slopes, &mut is_crease, &mut collar, origin, (CELLS as f64) * voxel, voxel as f32);
     if mesh.indices.is_empty() && collar.is_empty() && lids.indices.is_empty() {
         return Ok(Made { mesh: None, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() });
+    }
+    // Refine mixed-material boundaries down to half the viewer's finest voxel size so thin surface
+    // coats and patches (such as moss at the foot of a stone wall) stay smooth and keep the same
+    // silhouette, normals, and shading across LOD rings instead of jumping as the player approaches.
+    if !mesh.indices.is_empty() && key.level >= viewer {
+        let _span = tracing::info_span!("chunk_materials").entered();
+        samples += refine_material_boundaries(area, &mut mesh, &mut world_pos, &mut slopes, &mut is_crease, key, viewer, size, making.shading)?;
     }
     // What is scattered stands on the surface as it was found, before it is simplified or skirted.
     let scattered = match scatter {
@@ -538,9 +548,81 @@ fn sharpen(
         .map(|(c, local)| [0, 1, 2].map(|k| origin[k] + (c[k] as f64 - 1.0 + local[k] as f64) * v64))
         .collect();
 
+    let mut out = Vec::new();
+    let mut asked = 0usize;
+
+    // Project linear-cell vertices (`!non_linear[v]`) onto `d = 0` along their surface normal.
+    // On flat walls or slabs whose SDF has a slope change or conservative outer bound (e.g.
+    // `if coarse > 0.1 { coarse - 0.05 }`), all 4 cell edges share the same difference so `is_nl`
+    // stays false; naive linear interpolation shifts the entire flat wall outward by up to ~1.5 cm
+    // on coarse chunks. Most flat terrain vertices already satisfy `|d0| <= tol` and take 0 steps.
+    let lin_verts: Vec<usize> = non_linear.iter().enumerate().filter_map(|(v, &nl)| (!nl).then_some(v)).collect();
+    if !lin_verts.is_empty() {
+        let lin_tol = 0.002 * voxel;
+        let mut lin_pts: Vec<[f32; 3]> = lin_verts.iter().map(|&v| world_pos[v].map(|c| c as f32)).collect();
+        sample(area, &lin_pts, size, &mut out)?;
+        asked += lin_pts.len();
+
+        struct LinTrack {
+            v: usize,
+            local: [f32; 3],
+            t_prev: f32,
+            d_prev: f32,
+            t_cur: f32,
+        }
+        let mut active_lin: Vec<LinTrack> = Vec::new();
+        for (&v, a) in lin_verts.iter().zip(&out) {
+            let d0 = a.drawn();
+            if d0.abs() > lin_tol {
+                let slope = slopes[v].clamp(0.3, 1.0);
+                let dt = -(d0 / slope).clamp(-0.45 * voxel, 0.45 * voxel) / voxel;
+                active_lin.push(LinTrack { v, local: locals_init[v], t_prev: 0.0, d_prev: d0, t_cur: dt });
+            }
+        }
+        for iter in 0..3 {
+            if active_lin.is_empty() {
+                break;
+            }
+            lin_pts.clear();
+            for lt in &active_lin {
+                let c = cell_of[lt.v];
+                let n = mesh.normals[lt.v];
+                let loc = [0, 1, 2].map(|k| (lt.local[k] + n[k] * lt.t_cur).clamp(0.01, 0.99));
+                let w64 = [0, 1, 2].map(|k| origin[k] + (c[k] as f64 - 1.0 + loc[k] as f64) * v64);
+                world_pos[lt.v] = w64;
+                mesh.positions[lt.v] = [0, 1, 2].map(|k| (w64[k] - origin[k]) as f32);
+                lin_pts.push(w64.map(|c| c as f32));
+            }
+            if iter == 2 {
+                break;
+            }
+            sample(area, &lin_pts, size, &mut out)?;
+            asked += lin_pts.len();
+            let mut next_lin = Vec::new();
+            for (mut lt, a) in active_lin.into_iter().zip(&out) {
+                let d1 = a.drawn();
+                if d1.abs() <= lin_tol {
+                    continue;
+                }
+                let dd = lt.d_prev - d1;
+                let step = if dd.abs() > 1e-5 {
+                    let s = d1 * (lt.t_cur - lt.t_prev) / dd;
+                    s.clamp(-0.35, 0.35)
+                } else {
+                    -(d1 / slopes[lt.v].clamp(0.3, 1.0)).clamp(-0.35 * voxel, 0.35 * voxel) / voxel
+                };
+                lt.t_prev = lt.t_cur;
+                lt.d_prev = d1;
+                lt.t_cur = (lt.t_cur + step).clamp(-0.6, 0.6);
+                next_lin.push(lt);
+            }
+            active_lin = next_lin;
+        }
+    }
+
     let nl_verts: Vec<usize> = non_linear.iter().enumerate().filter_map(|(v, &nl)| nl.then_some(v)).collect();
     if nl_verts.is_empty() {
-        return Ok((0, world_pos, Vec::new()));
+        return Ok((asked, world_pos, Vec::new()));
     }
 
     // Step 1: deduplicate every crossed grid edge belonging to a non-linear cell and refine its
@@ -579,8 +661,6 @@ fn sharpen(
         }
     }
 
-    let mut out = Vec::new();
-    let mut asked = 0usize;
     let mut active: Vec<usize> = (0..edges.len()).collect();
     let mut next_active: Vec<usize> = Vec::with_capacity(edges.len());
     let mut probe: Vec<[f32; 3]> = Vec::with_capacity(edges.len());
@@ -691,6 +771,10 @@ fn sharpen(
         proj_hi: f32,
         n_mean: [f32; 3],
         hi_mask: u16,
+        /// For corner step cells (where two perpendicular faces meet a horizontal/vertical
+        /// overhang, so `all_parallel` is false), stores `(pos_lo, pos_hi, step_axis)` solved via
+        /// separate 2D QEFs on the recessed and protruding strata.
+        corner: Option<([f32; 3], [f32; 3], usize)>,
         lo: f32,
         hi: f32,
         d_lo: f32,
@@ -804,8 +888,121 @@ fn sharpen(
                         let proj_hi = proj_hi_sum / n_hi;
                         let q_lo = [0, 1, 2].map(|j| (p_lo[j] + n_mean[j] * (proj_mid - proj_lo)).clamp(0.01, 0.99));
                         let q_hi = [0, 1, 2].map(|j| (p_hi[j] + n_mean[j] * (proj_mid - proj_hi)).clamp(0.01, 0.99));
-                        step_cells.push(StepCell { idx, v, q_lo, q_hi, p_lo, p_hi, mass, proj_lo, proj_hi, n_mean, hi_mask, lo: 0.0, hi: 1.0, d_lo: 1.0, t: 0.5 });
+                        step_cells.push(StepCell { idx, v, q_lo, q_hi, p_lo, p_hi, mass, proj_lo, proj_hi, n_mean, hi_mask, corner: None, lo: 0.0, hi: 1.0, d_lo: 1.0, t: 0.5 });
                     }
+                }
+            } else if count >= 3 {
+                // Detect corner sub-cell step/overhang (e.g. a wall coping overhang turning a 90°
+                // wall corner or ending at a gate jamb): all crossings lie on walls perpendicular
+                // to a step axis `sa` (`|n[sa]| < 0.35`), split into two strata (`p[sa] < 0.5` vs
+                // `>= 0.5`) whose solved 2D QEF corners shift laterally across the overhang.
+                for sa in [1usize, 0, 2] {
+                    if !(0..count).all(|k| crossings_n[k][sa].abs() < 0.35) {
+                        continue;
+                    }
+                    let (mut c0, mut c1) = (0usize, 0usize);
+                    let (mut m0, mut m1) = ([0.0f32; 3], [0.0f32; 3]);
+                    for &p in crossings_p.iter().take(count) {
+                        if p[sa] < 0.5 {
+                            for j in 0..3 {
+                                m0[j] += p[j];
+                            }
+                            c0 += 1;
+                        } else {
+                            for j in 0..3 {
+                                m1[j] += p[j];
+                            }
+                            c1 += 1;
+                        }
+                    }
+                    if c0 < 2 || c1 < 2 {
+                        continue;
+                    }
+                    for j in 0..3 {
+                        m0[j] /= c0 as f32;
+                        m1[j] /= c1 as f32;
+                    }
+                    let solve_stratum = |is_hi: bool, m: [f32; 3]| -> [f32; 3] {
+                        let mut mat = [[0.0f32; 3]; 3];
+                        let mut rhs_v = [0.0f32; 3];
+                        for k in 0..count {
+                            if (crossings_p[k][sa] >= 0.5) != is_hi {
+                                continue;
+                            }
+                            let mut n = crossings_n[k];
+                            n[sa] = 0.0;
+                            let nl = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                            if nl < 1e-6 {
+                                continue;
+                            }
+                            n = n.map(|x| x / nl);
+                            let p = crossings_p[k];
+                            let rhs = n[0] * (p[0] - m[0]) + n[1] * (p[1] - m[1]) + n[2] * (p[2] - m[2]) + crossings_s[k];
+                            for r in 0..3 {
+                                rhs_v[r] += n[r] * rhs;
+                                for col in 0..3 {
+                                    mat[r][col] += n[r] * n[col];
+                                }
+                            }
+                        }
+                        let dx = solve_qef3(mat, rhs_v);
+                        [0, 1, 2].map(|j| if j == sa { m[j].clamp(0.01, 0.99) } else { (m[j] + dx[j]).clamp(0.01, 0.99) })
+                    };
+                    let pos0 = solve_stratum(false, m0);
+                    let pos1 = solve_stratum(true, m1);
+                    let mut delta = [0, 1, 2].map(|j| if j == sa { 0.0 } else { pos1[j] - pos0[j] });
+                    let sep = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+                    if sep <= 0.08 {
+                        continue;
+                    }
+                    let proj = delta[0] * n_mean[0] + delta[1] * n_mean[1] + delta[2] * n_mean[2];
+                    if proj.abs() <= 0.05 {
+                        continue;
+                    }
+                    let (hi_is_top, pos_lo, pos_hi) = if proj > 0.0 {
+                        (true, pos0, pos1)
+                    } else {
+                        delta = delta.map(|x| -x);
+                        (false, pos1, pos0)
+                    };
+                    let mut hi_mask = 0u16;
+                    for k in 0..count {
+                        if (crossings_p[k][sa] >= 0.5) == hi_is_top {
+                            hi_mask |= 1u16 << crossings_ei[k];
+                        }
+                    }
+                    // Shift probe point slightly inward along the component of `-n_mean` orthogonal
+                    // to `delta` so on a gate corner (where one face does not step) the probe sits
+                    // cleanly inside the wall solid rather than right on the non-stepping plane.
+                    let d_dir = delta.map(|x| x / sep);
+                    let mut n_flat = n_mean;
+                    n_flat[sa] = 0.0;
+                    let nd = n_flat[0] * d_dir[0] + n_flat[1] * d_dir[1] + n_flat[2] * d_dir[2];
+                    let n_perp = [0, 1, 2].map(|j| n_flat[j] - nd * d_dir[j]);
+                    let mid_uv = [0, 1, 2].map(|j| (0.5 * (pos_lo[j] + pos_hi[j]) - 0.08 * n_perp[j]).clamp(0.01, 0.99));
+                    let mut q_lo = mid_uv;
+                    let mut q_hi = mid_uv;
+                    q_lo[sa] = pos_lo[sa];
+                    q_hi[sa] = pos_hi[sa];
+                    step_cells.push(StepCell {
+                        idx,
+                        v,
+                        q_lo,
+                        q_hi,
+                        p_lo: pos_lo,
+                        p_hi: pos_hi,
+                        mass,
+                        proj_lo: 0.0,
+                        proj_hi: 0.0,
+                        n_mean,
+                        hi_mask,
+                        corner: Some((pos_lo, pos_hi, sa)),
+                        lo: 0.0,
+                        hi: 1.0,
+                        d_lo: 1.0,
+                        t: 0.5,
+                    });
+                    break;
                 }
             }
         }
@@ -860,6 +1057,85 @@ fn sharpen(
         }
     }
 
+    // Step 3a: evaluate exact `d` at each non-step QEF vertex and project any vertex that overshot
+    // the surface (e.g. QEF tangent-plane intersection outside a rounded corner on a coarse voxel)
+    // cleanly onto `d = 0` in up to 3 batched Newton/secant iterations. Vertices already on `d = 0`
+    // (such as exact 90° sharp corners) stay completely untouched, avoiding 6-point average pull-in.
+    {
+        let nl_tol = 0.002 * voxel;
+        let mut center_pts: Vec<[f32; 3]> = Vec::with_capacity(nl_verts.len());
+        let mut center_idx: Vec<usize> = Vec::with_capacity(nl_verts.len());
+        for (idx, &v) in nl_verts.iter().enumerate() {
+            if step_data_of[idx].is_some() {
+                continue;
+            }
+            let c = cell_of[v];
+            let local = locals[idx];
+            let w64 = [0, 1, 2].map(|k| origin[k] + (c[k] as f64 - 1.0 + local[k] as f64) * v64);
+            center_idx.push(idx);
+            center_pts.push(w64.map(|x| x as f32));
+        }
+        if !center_pts.is_empty() {
+            sample(area, &center_pts, size, &mut out)?;
+            asked += center_pts.len();
+            struct NlTrack {
+                idx: usize,
+                v: usize,
+                base: [f32; 3],
+                t_prev: f32,
+                d_prev: f32,
+                t_cur: f32,
+            }
+            let mut active_nl: Vec<NlTrack> = Vec::new();
+            for (&idx, a) in center_idx.iter().zip(&out) {
+                let d0 = a.drawn();
+                if d0.abs() > nl_tol {
+                    let v = nl_verts[idx];
+                    let slope = slopes[v].clamp(0.3, 1.0);
+                    let dt = -(d0 / slope).clamp(-0.45 * voxel, 0.45 * voxel) / voxel;
+                    active_nl.push(NlTrack { idx, v, base: locals[idx], t_prev: 0.0, d_prev: d0, t_cur: dt });
+                }
+            }
+            for iter in 0..3 {
+                if active_nl.is_empty() {
+                    break;
+                }
+                center_pts.clear();
+                for nt in &active_nl {
+                    let c = cell_of[nt.v];
+                    let n = mesh.normals[nt.v];
+                    let loc = [0, 1, 2].map(|k| (nt.base[k] + n[k] * nt.t_cur).clamp(0.01, 0.99));
+                    locals[nt.idx] = loc;
+                    let w64 = [0, 1, 2].map(|k| origin[k] + (c[k] as f64 - 1.0 + loc[k] as f64) * v64);
+                    center_pts.push(w64.map(|x| x as f32));
+                }
+                if iter == 2 {
+                    break;
+                }
+                sample(area, &center_pts, size, &mut out)?;
+                asked += center_pts.len();
+                let mut next_nl = Vec::new();
+                for (mut nt, a) in active_nl.into_iter().zip(&out) {
+                    let d1 = a.drawn();
+                    if d1.abs() <= nl_tol {
+                        continue;
+                    }
+                    let dd = nt.d_prev - d1;
+                    let step = if dd.abs() > 1e-5 {
+                        (d1 * (nt.t_cur - nt.t_prev) / dd).clamp(-0.4, 0.4)
+                    } else {
+                        -(d1 / slopes[nt.v].clamp(0.3, 1.0)).clamp(-0.4 * voxel, 0.4 * voxel) / voxel
+                    };
+                    nt.t_prev = nt.t_cur;
+                    nt.d_prev = d1;
+                    nt.t_cur = (nt.t_cur + step).clamp(-0.65, 0.65);
+                    next_nl.push(nt);
+                }
+                active_nl = next_nl;
+            }
+        }
+    }
+
     let mut vert_pts: Vec<[f32; 3]> = Vec::with_capacity(nl_verts.len() * 6);
     for (idx, &v) in nl_verts.iter().enumerate() {
         let c = cell_of[v];
@@ -873,9 +1149,9 @@ fn sharpen(
         }
     }
 
-    // Step 3: sample the true 6-point SDF gradient at each QEF vertex, snap residual distance to
-    // d=0, replace coarse trilinear normals with sharp analytic SDF normals, and record verified
-    // sub-cell steps for 2-vertex sharp step expansion (`expand_steps`).
+    // Step 3b: sample the true 6-point SDF gradient at each converged QEF vertex, replace coarse
+    // trilinear normals with sharp analytic SDF normals, and record verified sub-cell steps
+    // (straight walls and corners alike) for 2-vertex sharp step expansion (`expand_steps`).
     sample(area, &vert_pts, size, &mut out)?;
     asked += vert_pts.len();
     let mut step_expands: Vec<StepExpand> = Vec::new();
@@ -895,23 +1171,32 @@ fn sharpen(
             let n_tri = mesh.normals[v];
             let dot = n_true[0] * n_tri[0] + n_true[1] * n_tri[1] + n_true[2] * n_tri[2];
             let slope = (len / (2.0 * h)).clamp(0.3, 1.0);
-            let d_mid = (dxp + dxm + dyp + dym + dzp + dzm) / 6.0;
             if dot > -0.2 {
-                let c = cell_of[v];
-                let step = (d_mid / slope).clamp(-0.35 * voxel, 0.35 * voxel) / voxel;
-                let snapped_local = [0, 1, 2].map(|k| (locals[idx][k] - n_true[k] * step).clamp(0.01, 0.99));
-                let w64 = [0, 1, 2].map(|k| origin[k] + (c[k] as f64 - 1.0 + snapped_local[k] as f64) * v64);
-                world_pos[v] = w64;
-                mesh.positions[v] = [0, 1, 2].map(|k| (w64[k] - origin[k]) as f32);
                 slopes[v] = slope;
                 if let Some(sc) = step_data_of[idx].take() {
+                    let c = cell_of[v];
+                    let d_mid = (dxp + dxm + dyp + dym + dzp + dzm) / 6.0;
+                    let step = (d_mid / slope).clamp(-0.35 * voxel, 0.35 * voxel) / voxel;
+                    let snapped_local = [0, 1, 2].map(|k| (locals[idx][k] - n_true[k] * step).clamp(0.01, 0.99));
+                    let w64 = [0, 1, 2].map(|k| origin[k] + (c[k] as f64 - 1.0 + snapped_local[k] as f64) * v64);
+                    world_pos[v] = w64;
+                    mesh.positions[v] = [0, 1, 2].map(|k| (w64[k] - origin[k]) as f32);
                     let nm = sc.n_mean;
                     let parallel = (nm[0] * n_true[0] + nm[1] * n_true[1] + nm[2] * n_true[2]).abs();
                     let dir_ok = (sc.p_lo[0] - sc.p_hi[0]) * n_true[0] + (sc.p_lo[1] - sc.p_hi[1]) * n_true[1] + (sc.p_lo[2] - sc.p_hi[2]) * n_true[2] > 0.0;
                     if parallel < 0.65 && dir_ok {
-                        let q_proj = (snapped_local[0] - sc.mass[0]) * nm[0] + (snapped_local[1] - sc.mass[1]) * nm[1] + (snapped_local[2] - sc.mass[2]) * nm[2];
-                        let local_lo = [0, 1, 2].map(|k| (snapped_local[k] + nm[k] * (sc.proj_lo - q_proj)).clamp(0.01, 0.99));
-                        let local_hi = [0, 1, 2].map(|k| (snapped_local[k] + nm[k] * (sc.proj_hi - q_proj)).clamp(0.01, 0.99));
+                        let (local_lo, local_hi) = if let Some((pos_lo, pos_hi, sa)) = sc.corner {
+                            let mut lo = pos_lo;
+                            let mut hi = pos_hi;
+                            lo[sa] = snapped_local[sa];
+                            hi[sa] = snapped_local[sa];
+                            (lo, hi)
+                        } else {
+                            let q_proj = (snapped_local[0] - sc.mass[0]) * nm[0] + (snapped_local[1] - sc.mass[1]) * nm[1] + (snapped_local[2] - sc.mass[2]) * nm[2];
+                            let lo = [0, 1, 2].map(|k| (snapped_local[k] + nm[k] * (sc.proj_lo - q_proj)).clamp(0.01, 0.99));
+                            let hi = [0, 1, 2].map(|k| (snapped_local[k] + nm[k] * (sc.proj_hi - q_proj)).clamp(0.01, 0.99));
+                            (lo, hi)
+                        };
                         let sep2: f32 = (0..3).map(|k| (local_hi[k] - local_lo[k]).powi(2)).sum();
                         if sep2 > 0.06 * 0.06 {
                             mesh.normals[v] = nm;
@@ -998,13 +1283,10 @@ fn expand_steps(
             slopes.push(slope);
             id
         };
-        // Outer corner `v_hi` carries the 45° bevel normal `normalize(n_face + n_step)` so the
-        // coping fascia's bottom-to-top normal profile matches finer LODs (`-4`, `-3`) across
-        // level boundaries instead of doubling the bright vertical strip height on coarser levels.
-        let n_hi_raw = [0, 1, 2].map(|k| s.n_face[k] + s.n_step[k]);
-        let n_hi_len = (n_hi_raw[0] * n_hi_raw[0] + n_hi_raw[1] * n_hi_raw[1] + n_hi_raw[2] * n_hi_raw[2]).sqrt().most(1e-12);
-        let n_hi = n_hi_raw.map(|c| c / n_hi_len);
-        let v_hi = push_v(mesh, slopes, world_pos, w_hi, p_hi, n_hi);
+        // Outer corner `v_hi` keeps the crisp vertical face normal `s.n_face` so coarse wall
+        // copings (`-2`, `-1`) match the flat vertical fascia shading of finer LODs (`-4`, `-3`)
+        // instead of darkening the lower half of the coping into a rounded tube at level seams.
+        let v_hi = push_v(mesh, slopes, world_pos, w_hi, p_hi, s.n_face);
         let v_lo_s = push_v(mesh, slopes, world_pos, w_lo, p_lo, s.n_step);
         let v_hi_s = push_v(mesh, slopes, world_pos, w_hi, p_hi, s.n_step);
         split_of[v] = Some(SplitVerts { v_lo: v as u32, v_hi, v_lo_s, v_hi_s, hi_mask: s.hi_mask });
@@ -1184,7 +1466,17 @@ fn solve_qef3(mut a: [[f32; 3]; 3], b: [f32; 3]) -> [f32; 3] {
 /// neighbouring chunks of the same level share bit-identical boundary edges, and chunks of
 /// different levels meet flush on the exact boundary plane with zero gap and zero overlap.
 /// Compacts unused vertices while keeping `collar` indices valid.
-fn clip_to_box(mesh: &mut Mesh, world_pos: &mut Vec<[f64; 3]>, collar: &mut [u32], origin: [f64; 3], side: f64, voxel: f32) {
+#[allow(clippy::too_many_arguments)]
+fn clip_to_box(
+    mesh: &mut Mesh,
+    world_pos: &mut Vec<[f64; 3]>,
+    slopes: &mut Vec<f32>,
+    is_crease: &mut Vec<bool>,
+    collar: &mut [u32],
+    origin: [f64; 3],
+    side: f64,
+    voxel: f32,
+) {
     use std::collections::HashMap;
     let min_area2 = (1e-6 * voxel as f64 * voxel as f64).powi(2);
 
@@ -1200,14 +1492,18 @@ fn clip_to_box(mesh: &mut Mesh, world_pos: &mut Vec<[f64; 3]>, collar: &mut [u32
         norm: [f32; 3],
         mat: Material,
         open: f32,
+        slope: f32,
+        crease: bool,
     }
 
-    let get_v = |mesh: &Mesh, world_pos: &[[f64; 3]], id: u32| Vert {
+    let get_v = |mesh: &Mesh, world_pos: &[[f64; 3]], slopes: &[f32], is_crease: &[bool], id: u32| Vert {
         id,
         wpos: world_pos[id as usize],
         norm: mesh.normals[id as usize],
         mat: mesh.materials[id as usize],
         open: mesh.open[id as usize],
+        slope: slopes[id as usize],
+        crease: is_crease[id as usize],
     };
 
     let mut poly_a: Vec<Vert> = Vec::with_capacity(12);
@@ -1246,14 +1542,14 @@ fn clip_to_box(mesh: &mut Mesh, world_pos: &mut Vec<[f64; 3]>, collar: &mut [u32
         let tri = tris[next];
         next += 1;
         poly_a.clear();
-        poly_a.extend(tri.map(|v| get_v(mesh, world_pos, v)));
+        poly_a.extend(tri.map(|v| get_v(mesh, world_pos, slopes, is_crease, v)));
         // Fast accept: completely inside [origin, hi]^3.
         let inside = |v: &Vert| (0..3).all(|a| v.wpos[a] >= origin[a] && v.wpos[a] <= hi[a]);
         if let Some(&[a, c, d]) = tris.get(next)
             && a == tri[0]
             && c == tri[2]
         {
-            let last = get_v(mesh, world_pos, d);
+            let last = get_v(mesh, world_pos, slopes, is_crease, d);
             if !(poly_a.iter().all(inside) && inside(&last)) && flat([poly_a[0].wpos, poly_a[1].wpos, poly_a[2].wpos, last.wpos]) {
                 poly_a.push(last);
                 next += 1;
@@ -1299,19 +1595,23 @@ fn clip_to_box(mesh: &mut Mesh, world_pos: &mut Vec<[f64; 3]>, collar: &mut [u32
                     let nlen = (nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]).sqrt().most(1e-20);
                     let norm = nr.map(|c| c / nlen);
                     let open = p0.open + (p1.open - p0.open) * tf;
+                    let slope = p0.slope + (p1.slope - p0.slope) * tf;
+                    let crease = p0.crease && p1.crease;
                     let mat = if t < 0.5 { p0.mat } else { p1.mat };
                     let key = (wpos.map(f64::to_bits), norm.map(f32::to_bits), mat as u8);
                     let id = *weld.entry(key).or_insert_with(|| {
                         let id = mesh.positions.len() as u32;
                         let pos = [0, 1, 2].map(|k| (wpos[k] - origin[k]) as f32);
                         world_pos.push(wpos);
+                        slopes.push(slope);
+                        is_crease.push(crease);
                         mesh.positions.push(pos);
                         mesh.normals.push(norm);
                         mesh.materials.push(mat);
                         mesh.open.push(open);
                         id
                     });
-                    poly_b.push(Vert { id, wpos, norm, mat, open });
+                    poly_b.push(Vert { id, wpos, norm, mat, open, slope, crease });
                 }
             }
             // Remove consecutive duplicates created when a vertex lies on the clip plane.
@@ -1347,25 +1647,410 @@ fn clip_to_box(mesh: &mut Mesh, world_pos: &mut Vec<[f64; 3]>, collar: &mut [u32
     // Compact to vertices still referenced by either `clipped` or `collar`.
     let mut new_of = vec![u32::MAX; mesh.positions.len()];
     let mut out = Mesh::default();
-    let mut keep = |v: u32, out: &mut Mesh| -> u32 {
+    let mut out_wpos: Vec<[f64; 3]> = Vec::new();
+    let mut out_slopes: Vec<f32> = Vec::new();
+    let mut out_creases: Vec<bool> = Vec::new();
+    let mut keep = |v: u32, out: &mut Mesh, out_wpos: &mut Vec<[f64; 3]>, out_slopes: &mut Vec<f32>, out_creases: &mut Vec<bool>| -> u32 {
         if new_of[v as usize] == u32::MAX {
             new_of[v as usize] = out.positions.len() as u32;
             out.positions.push(mesh.positions[v as usize]);
             out.normals.push(mesh.normals[v as usize]);
             out.materials.push(mesh.materials[v as usize]);
             out.open.push(mesh.open[v as usize]);
+            out_wpos.push(world_pos[v as usize]);
+            out_slopes.push(slopes[v as usize]);
+            out_creases.push(is_crease[v as usize]);
         }
         new_of[v as usize]
     };
     out.indices.reserve(clipped.len());
     for v in clipped {
-        let k = keep(v, &mut out);
+        let k = keep(v, &mut out, &mut out_wpos, &mut out_slopes, &mut out_creases);
         out.indices.push(k);
     }
     for c in collar.iter_mut() {
-        *c = keep(*c, &mut out);
+        *c = keep(*c, &mut out, &mut out_wpos, &mut out_slopes, &mut out_creases);
     }
     *mesh = out;
+    *world_pos = out_wpos;
+    *slopes = out_slopes;
+    *is_crease = out_creases;
+}
+
+/// Refines mixed-material triangles down to half the viewer's finest voxel size using watertight,
+/// T-junction-free midpoint subdivision, sampling the true surface material, crease-free SDF
+/// normal, and ambient occlusion (`open`) at each new midpoint. Boundary edges split strictly when
+/// their two endpoints have different materials (using canonical `f64` world-position ordering), so
+/// neighbouring same-level chunks stay bit-identical with zero seams.
+#[allow(clippy::too_many_arguments)]
+fn refine_material_boundaries(
+    area: &mut dyn Region,
+    mesh: &mut Mesh,
+    world_pos: &mut Vec<[f64; 3]>,
+    slopes: &mut Vec<f32>,
+    is_crease: &mut Vec<bool>,
+    key: Key,
+    viewer: i32,
+    size: f32,
+    shading: bool,
+) -> Result<usize> {
+    use std::collections::HashMap;
+    let rounds = if key.level < viewer {
+        0
+    } else if key.level >= 0 {
+        (key.level - viewer + 1).min(1) as usize
+    } else {
+        (key.level - viewer + 1).min(3) as usize
+    };
+    if rounds == 0 || mesh.indices.is_empty() {
+        return Ok(0);
+    }
+
+    let origin = key.origin();
+    let voxel = key.voxel();
+    let side = CELLS as f64 * voxel;
+    let hi = [origin[0] + side, origin[1] + side, origin[2] + side];
+    let eps = 1e-4 * voxel;
+    // Never subdivide edges already finer than ~quarter of the viewer's finest voxel.
+    let target_voxel = (0.5 * 2f64.powi(viewer)).most(voxel * 0.125);
+    let min_len2 = (0.55 * target_voxel).powi(2);
+    let depth = MATERIAL_DEPTH.least(0.05 * voxel as f32);
+    let (shade_r, shade_w) = shade_reach(key, viewer);
+    const MAX_INTERIOR_VERTS: usize = 16_384;
+
+    let on_same_face = |p: [f64; 3], q: [f64; 3]| -> bool {
+        (0..3).any(|a| {
+            ((p[a] - origin[a]).abs() <= eps && (q[a] - origin[a]).abs() <= eps)
+                || ((p[a] - hi[a]).abs() <= eps && (q[a] - hi[a]).abs() <= eps)
+        })
+    };
+    let dist2 = |p: [f64; 3], q: [f64; 3]| -> f64 {
+        let (dx, dy, dz) = (p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+        dx * dx + dy * dy + dz * dz
+    };
+
+    let mut asked = 0usize;
+    let mut out = Vec::new();
+
+    for _round in 0..rounds {
+        use std::collections::HashSet;
+        let mut split_geom: HashSet<([u64; 3], [u64; 3])> = HashSet::new();
+        let allow_interior = mesh.positions.len() < MAX_INTERIOR_VERTS;
+        let gkey_of = |wp_u: [f64; 3], wp_v: [f64; 3]| {
+            let pu = wp_u.map(|c| if c == 0.0 { 0.0f64.to_bits() } else { c.to_bits() });
+            let pv = wp_v.map(|c| if c == 0.0 { 0.0f64.to_bits() } else { c.to_bits() });
+            if pu <= pv { (pu, pv) } else { (pv, pu) }
+        };
+
+        // Pass 1: choose geometric edges to split (keyed by exact f64 endpoint positions so both
+        // sides of any sharp StepExpand crease split together with zero T-junctions).
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = *tri;
+            let (ma, mb, mc) = (mesh.materials[a as usize], mesh.materials[b as usize], mesh.materials[c as usize]);
+            if ma == mb && mb == mc {
+                continue;
+            }
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let (wp_u, wp_v) = (world_pos[u as usize], world_pos[v as usize]);
+                if dist2(wp_u, wp_v) <= min_len2 {
+                    continue;
+                }
+                let boundary = on_same_face(wp_u, wp_v);
+                if boundary {
+                    if mesh.materials[u as usize] == mesh.materials[v as usize] {
+                        continue;
+                    }
+                } else if !allow_interior {
+                    continue;
+                }
+                split_geom.insert(gkey_of(wp_u, wp_v));
+            }
+        }
+
+        if split_geom.is_empty() {
+            break;
+        }
+
+        // Pass 2: create a midpoint vertex for every vertex-index edge matching a chosen geometric
+        // edge, keeping distinct crease normals separate while sharing exact f64 midpoint positions.
+        let mut edge_mid: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut new_edges: Vec<(u32, u32, f32)> = Vec::new();
+        let mut crease_norm_edges: Vec<(usize, f32)> = Vec::new();
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = *tri;
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let ekey = if u < v { (u, v) } else { (v, u) };
+                if edge_mid.contains_key(&ekey) {
+                    continue;
+                }
+                let (wp_u, wp_v) = (world_pos[ekey.0 as usize], world_pos[ekey.1 as usize]);
+                if !split_geom.contains(&gkey_of(wp_u, wp_v)) {
+                    continue;
+                }
+                let d2 = dist2(wp_u, wp_v);
+                // Canonical endpoint ordering by f64 world position so shared boundary midpoints
+                // are bit-identical across neighbouring same-level chunks.
+                let swap = (wp_u[0], wp_u[1], wp_u[2]) > (wp_v[0], wp_v[1], wp_v[2]);
+                let (i0, i1) = if swap { (ekey.1, ekey.0) } else { (ekey.0, ekey.1) };
+                let (w0, w1) = (world_pos[i0 as usize], world_pos[i1 as usize]);
+                let wmid = [0, 1, 2].map(|k| 0.5 * (w0[k] + w1[k]));
+                let pos = [0, 1, 2].map(|k| (wmid[k] - origin[k]) as f32);
+                let (n0, n1) = (mesh.normals[i0 as usize], mesh.normals[i1 as usize]);
+                let ndot = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
+                let nr = [n0[0] + n1[0], n0[1] + n1[1], n0[2] + n1[2]];
+                let nl = (nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]).sqrt();
+                let norm = if nl > 1e-6 { [nr[0] / nl, nr[1] / nl, nr[2] / nl] } else { n0 };
+                let open = 0.5 * (mesh.open[i0 as usize] + mesh.open[i1 as usize]);
+                let slope = 0.5 * (slopes[i0 as usize] + slopes[i1 as usize]);
+                let both_crease = is_crease[i0 as usize] && is_crease[i1 as usize];
+                let elen = d2.sqrt() as f32;
+                let id = mesh.positions.len() as u32;
+                world_pos.push(wmid);
+                slopes.push(slope);
+                is_crease.push(both_crease);
+                mesh.positions.push(pos);
+                mesh.normals.push(norm);
+                mesh.materials.push(mesh.materials[i0 as usize]);
+                mesh.open.push(open);
+                edge_mid.insert(ekey, id);
+                let edge_k = new_edges.len();
+                new_edges.push((i0, i1, elen));
+                if ndot < 0.96 {
+                    crease_norm_edges.push((edge_k, elen));
+                }
+            }
+        }
+
+        if new_edges.is_empty() {
+            break;
+        }
+
+        let first_new = mesh.positions.len() - new_edges.len();
+        let at: Vec<[f32; 3]> = (first_new..mesh.positions.len()).map(|i| world_pos[i].map(|c| c as f32)).collect();
+
+        // For midpoints on edges straddling a sharp corner/crease (`ndot < 0.96`), sample the
+        // true 6-point SDF gradient so flat wall/grass midpoints never inherit tilted corner
+        // normals before material and shading probes run.
+        if !crease_norm_edges.is_empty() {
+            let mut gpts = Vec::with_capacity(crease_norm_edges.len() * 6);
+            for &(k, elen) in &crease_norm_edges {
+                let p = at[k];
+                let h = (0.04 * elen).most(1e-4);
+                gpts.push([p[0] + h, p[1], p[2]]);
+                gpts.push([p[0] - h, p[1], p[2]]);
+                gpts.push([p[0], p[1] + h, p[2]]);
+                gpts.push([p[0], p[1] - h, p[2]]);
+                gpts.push([p[0], p[1], p[2] + h]);
+                gpts.push([p[0], p[1], p[2] - h]);
+            }
+            sample(area, &gpts, size, &mut out)?;
+            asked += gpts.len();
+            for (idx, &(k, elen)) in crease_norm_edges.iter().enumerate() {
+                let h = (0.04 * elen).most(1e-4);
+                let base = idx * 6;
+                let gx = out[base].drawn() - out[base + 1].drawn();
+                let gy = out[base + 2].drawn() - out[base + 3].drawn();
+                let gz = out[base + 4].drawn() - out[base + 5].drawn();
+                let glen = (gx * gx + gy * gy + gz * gz).sqrt();
+                if glen > 1e-6 * h {
+                    let vi = first_new + k;
+                    mesh.normals[vi] = [gx / glen, gy / glen, gz / glen];
+                    slopes[vi] = (glen / (2.0 * h)).clamp(0.3, 1.0);
+                }
+            }
+        }
+
+        // Batch-sample surface materials at every newly created midpoint vertex.
+        sample(area, &at, size, &mut out)?;
+        asked += at.len();
+
+        let d0: Vec<f32> = out.iter().map(|a| a.drawn()).collect();
+        let m0: Vec<Material> = out.iter().map(|a| a.material).collect();
+        let watery: Vec<bool> = new_edges
+            .iter()
+            .zip(&m0)
+            .map(|(&(i0, i1, _), &m)| m == Material::Water || mesh.materials[i0 as usize] == Material::Water || mesh.materials[i1 as usize] == Material::Water)
+            .collect();
+        let mut to_surf: Vec<f32> = d0
+            .iter()
+            .zip(&new_edges)
+            .map(|(&d, &(_, _, elen))| d.clamp(-0.5 * elen, 0.5 * elen))
+            .collect();
+        let below: Vec<[f32; 3]> = at
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let n = mesh.normals[first_new + k];
+                let t = to_surf[k] + depth;
+                [p[0] - n[0] * t, p[1] - n[1] * t, p[2] - n[2] * t]
+            })
+            .collect();
+        sample(area, &below, size, &mut out)?;
+        asked += below.len();
+
+        let mut retry_idx = Vec::new();
+        let mut retry_t = Vec::new();
+        let mut retry_pts = Vec::new();
+        for (k, a) in out.iter().enumerate() {
+            let vi = first_new + k;
+            let d1 = a.drawn();
+            let elen = new_edges[k].2;
+            let accepted = d1 <= 0.0 && (a.material.is_solid() || a.material == Material::Water && watery[k]);
+            if accepted {
+                mesh.materials[vi] = a.material;
+            }
+            if d1 > 0.0 || (elen >= 0.125 && d1 < -0.025 && a.material.is_solid()) {
+                let t1 = to_surf[k] + depth;
+                let dd = d0[k] - d1;
+                let lo_step = depth.least(0.4 * elen);
+                let t_zero = if dd.abs() > 1e-4 && (d0[k] >= 0.0) != (d1 >= 0.0) {
+                    (d0[k] * t1 / dd).clamp(-0.5 * elen, 0.5 * elen)
+                } else if d1 > 0.0 {
+                    (t1 + d1.clamp(lo_step, 0.4 * elen)).clamp(-0.5 * elen, 0.5 * elen)
+                } else {
+                    (t1 + d1.clamp(-0.4 * elen, -lo_step)).clamp(-0.5 * elen, 0.5 * elen)
+                };
+                let p = at[k];
+                let n = mesh.normals[vi];
+                retry_idx.push(k);
+                retry_t.push(t_zero);
+                retry_pts.push([p[0] - n[0] * (t_zero + depth), p[1] - n[1] * (t_zero + depth), p[2] - n[2] * (t_zero + depth)]);
+            }
+        }
+        if !retry_pts.is_empty() {
+            sample(area, &retry_pts, size, &mut out)?;
+            asked += retry_pts.len();
+            for ((&k, &t_zero), a) in retry_idx.iter().zip(&retry_t).zip(&out) {
+                let vi = first_new + k;
+                if a.drawn() <= 0.0 && (a.material.is_solid() || a.material == Material::Water && watery[k]) {
+                    mesh.materials[vi] = a.material;
+                    to_surf[k] = t_zero;
+                } else if d0[k] <= 0.0 && (m0[k].is_solid() || m0[k] == Material::Water && watery[k]) {
+                    mesh.materials[vi] = m0[k];
+                }
+            }
+        }
+
+        // Snap refined horizontal Water <-> Solid (e.g. lily pad rim & V-notch) midpoints onto the
+        // true `d = 0` height so water stays flat inside cutouts and thin floating leaves keep a
+        // crisp circular silhouette instead of tenting ramps across the rim. Only move strictly in
+        // Y (away from Y chunk faces and never on duplicated StepExpand crease edges) so neighbouring
+        // chunks stay bit-identical with zero seams.
+        let mut gkey_hits: HashMap<([u64; 3], [u64; 3]), u32> = HashMap::new();
+        for &(i0, i1, _) in &new_edges {
+            *gkey_hits.entry(gkey_of(world_pos[i0 as usize], world_pos[i1 as usize])).or_default() += 1;
+        }
+        for (k, &(i0, i1, elen)) in new_edges.iter().enumerate() {
+            if !watery[k] {
+                continue;
+            }
+            let vi = first_new + k;
+            let w = world_pos[vi];
+            if (w[1] - origin[1]).abs() <= eps || (w[1] - hi[1]).abs() <= eps {
+                continue;
+            }
+            if gkey_hits.get(&gkey_of(world_pos[i0 as usize], world_pos[i1 as usize])).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            if mesh.normals[vi][1] > 0.7 {
+                let dy = (-d0[k]).clamp(-0.35 * elen, 0.35 * elen) as f64;
+                if dy.abs() > 1e-4 {
+                    let ny = (w[1] + dy).clamp(origin[1] + eps, hi[1] - eps);
+                    world_pos[vi][1] = ny;
+                    mesh.positions[vi][1] = (ny - origin[1]) as f32;
+                    to_surf[k] = 0.0;
+                }
+            }
+        }
+
+        // Evaluate true ambient occlusion (`open`) at every non-crease solid midpoint so coarse
+        // wall-foot and crevice gradients match the finest ring instead of interpolating from
+        // neighbouring corners. Use solid-only `a.distance` so open water never darkens floating
+        // leaves or shorelines.
+        if shading {
+            let mut shade_idx = Vec::new();
+            let mut shade_pts = Vec::new();
+            for (k, &ts) in to_surf.iter().enumerate() {
+                let vi = first_new + k;
+                if !mesh.materials[vi].is_solid() {
+                    mesh.open[vi] = 1.0;
+                    continue;
+                }
+                if is_crease[vi] {
+                    continue;
+                }
+                let p = world_pos[vi].map(|c| c as f32);
+                let n = mesh.normals[vi];
+                let t = shade_r - ts;
+                shade_idx.push(vi);
+                shade_pts.push([p[0] + n[0] * t, p[1] + n[1] * t, p[2] + n[2] * t]);
+            }
+            if !shade_pts.is_empty() {
+                sample(area, &shade_pts, size, &mut out)?;
+                asked += shade_pts.len();
+                for (&vi, a) in shade_idx.iter().zip(&out) {
+                    let alone = shade_r * slopes[vi].clamp(0.3, 1.0);
+                    let open = 1.0 - shade_w * (alone - a.distance.most(0.0)).most(0.0) / alone;
+                    mesh.open[vi] = open.clamp(0.15, 1.0);
+                }
+            }
+        }
+
+        // Retriangulate every triangle cleanly (0, 1, 2, or 3 split edges) with zero T-junctions.
+        let prev_indices = std::mem::take(&mut mesh.indices);
+        let mut next_indices = Vec::with_capacity(prev_indices.len() + new_edges.len() * 6);
+        let mid_of = |u: u32, v: u32| -> Option<u32> {
+            let ekey = if u < v { (u, v) } else { (v, u) };
+            edge_mid.get(&ekey).copied()
+        };
+        for tri in prev_indices.as_chunks::<3>().0 {
+            let [a, b, c] = *tri;
+            let (mab, mbc, mca) = (mid_of(a, b), mid_of(b, c), mid_of(c, a));
+            match (mab, mbc, mca) {
+                (None, None, None) => {
+                    next_indices.extend_from_slice(&[a, b, c]);
+                }
+                (Some(ab), Some(bc), Some(ca)) => {
+                    next_indices.extend_from_slice(&[a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
+                }
+                (Some(ab), None, None) => {
+                    next_indices.extend_from_slice(&[a, ab, c, ab, b, c]);
+                }
+                (None, Some(bc), None) => {
+                    next_indices.extend_from_slice(&[b, bc, a, bc, c, a]);
+                }
+                (None, None, Some(ca)) => {
+                    next_indices.extend_from_slice(&[c, ca, b, ca, a, b]);
+                }
+                (Some(ab), None, Some(ca)) => {
+                    next_indices.extend_from_slice(&[a, ab, ca]);
+                    if dist2(world_pos[ab as usize], world_pos[c as usize]) <= dist2(world_pos[ca as usize], world_pos[b as usize]) {
+                        next_indices.extend_from_slice(&[ab, b, c, ab, c, ca]);
+                    } else {
+                        next_indices.extend_from_slice(&[ab, b, ca, b, c, ca]);
+                    }
+                }
+                (Some(ab), Some(bc), None) => {
+                    next_indices.extend_from_slice(&[b, bc, ab]);
+                    if dist2(world_pos[bc as usize], world_pos[a as usize]) <= dist2(world_pos[ab as usize], world_pos[c as usize]) {
+                        next_indices.extend_from_slice(&[bc, c, a, bc, a, ab]);
+                    } else {
+                        next_indices.extend_from_slice(&[bc, c, ab, c, a, ab]);
+                    }
+                }
+                (None, Some(bc), Some(ca)) => {
+                    next_indices.extend_from_slice(&[c, ca, bc]);
+                    if dist2(world_pos[ca as usize], world_pos[b as usize]) <= dist2(world_pos[bc as usize], world_pos[a as usize]) {
+                        next_indices.extend_from_slice(&[ca, a, b, ca, b, bc]);
+                    } else {
+                        next_indices.extend_from_slice(&[ca, a, bc, a, b, bc]);
+                    }
+                }
+            }
+        }
+        mesh.indices = next_indices;
+    }
+    Ok(asked)
 }
 
 /// A flat stretch is one whose faces turn from one another by no more than this (cos; about 2°).
@@ -1661,7 +2346,18 @@ pub(crate) fn drawn_within(key: Key, viewer: i32) -> f64 {
 /// by hand, 2026-11-29). The fine contact shading is the renderer's (screen-space ambient
 /// occlusion), the same at every level.
 #[allow(clippy::too_many_arguments)]
-fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f32], origin: [f64; 3], size: f32, reach: f32, weight: f32) -> Result<usize> {
+fn shade(
+    area: &mut dyn Region,
+    mesh: &mut Mesh,
+    slopes: &[f32],
+    to_surface: &[f32],
+    collar: &[u32],
+    origin: [f64; 3],
+    size: f32,
+    voxel: f32,
+    reach: f32,
+    weight: f32,
+) -> Result<(usize, Vec<bool>)> {
     let mut out = Vec::new();
     let points: Vec<[f32; 3]> = mesh
         .positions
@@ -1671,10 +2367,94 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f
         .map(|((p, n), t)| [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32 + n[a] * (reach - t)))
         .collect();
     sample(area, &points, size, &mut out)?;
+    let mut asked = points.len();
+    // Use solid-only `a.distance` (not `a.drawn()`) so open water never casts dark AO halos onto
+    // lily pads floating on it or onto the pond's shoreline.
     for ((open, a), slope) in mesh.open.iter_mut().zip(&out).zip(slopes) {
         let alone = reach * slope.clamp(0.3, 1.0);
-        *open -= weight * (alone - a.drawn()).most(0.0) / alone;
+        *open -= weight * (alone - a.distance.most(0.0)).most(0.0) / alone;
     }
+
+    // On sharp unsplit creases (e.g. a concave 90° wall-grass foot), the blended vertex normal
+    // points diagonally out at ~45° and the central-difference slope drops by ~cos(45°), causing a
+    // single diagonal probe to read `open ≈ 0.85` (bright stripe) right inside a dark crevice.
+    // For every crease vertex (any incident face normal diverging > 20° from the vertex normal),
+    // probe ALL distinct incident face normals and take `min(diagonal, max(face_opens))`: true
+    // deep concave corners (where every face is enclosed, like a wall-grass foot) drop smoothly
+    // to `1 - weight`, shallow overhangs (like a 10 cm coping lip) keep their true openness
+    // (~0.86), and convex corners stay 1.0.
+    let nverts = mesh.positions.len();
+    let mut is_crease = vec![false; nverts];
+    let mut face_dirs: Vec<(u8, [[f32; 3]; 4])> = vec![(0, [[0.0; 3]; 4]); nverts];
+    let min_area = 1e-4 * voxel * voxel;
+    for tris in [mesh.indices.as_chunks::<3>().0, collar.as_chunks::<3>().0] {
+        for tri in tris {
+            let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+            let [pa, pb, pc] = [mesh.positions[a], mesh.positions[b], mesh.positions[c]];
+            let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let w = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+            let cx = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            let len = (cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]).sqrt();
+            if len <= min_area {
+                continue;
+            }
+            let fnorm = [cx[0] / len, cx[1] / len, cx[2] / len];
+            for vi in [a, b, c] {
+                if !mesh.materials[vi].is_solid() {
+                    continue;
+                }
+                let n = mesh.normals[vi];
+                let dot_fn = fnorm[0] * n[0] + fnorm[1] * n[1] + fnorm[2] * n[2];
+                if dot_fn > 0.25 {
+                    if dot_fn < 0.94 {
+                        is_crease[vi] = true;
+                    }
+                    let entry = &mut face_dirs[vi];
+                    let cnt = entry.0 as usize;
+                    let dup = entry.1[..cnt].iter().any(|d| d[0] * fnorm[0] + d[1] * fnorm[1] + d[2] * fnorm[2] > 0.95);
+                    if !dup && cnt < 4 {
+                        entry.1[cnt] = fnorm;
+                        entry.0 += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut extra_meta: Vec<(usize, f32)> = Vec::new();
+    let mut extra_pts: Vec<[f32; 3]> = Vec::new();
+    for (vi, entry) in face_dirs.iter().enumerate() {
+        let cnt = entry.0 as usize;
+        if !is_crease[vi] || cnt == 0 {
+            continue;
+        }
+        let p = mesh.positions[vi];
+        let n = mesh.normals[vi];
+        let t = to_surface[vi];
+        let ps = [0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32 - n[a] * t);
+        for &fnorm in &entry.1[..cnt] {
+            let dot_fn = (fnorm[0] * n[0] + fnorm[1] * n[1] + fnorm[2] * n[2]).most(0.3);
+            let face_slope = (slopes[vi] / dot_fn).clamp(0.3, 1.0);
+            extra_meta.push((vi, face_slope));
+            extra_pts.push([ps[0] + fnorm[0] * reach, ps[1] + fnorm[1] * reach, ps[2] + fnorm[2] * reach]);
+        }
+    }
+    if !extra_pts.is_empty() {
+        sample(area, &extra_pts, size, &mut out)?;
+        asked += extra_pts.len();
+        let mut best_face = vec![f32::NEG_INFINITY; nverts];
+        for (&(vi, face_slope), a) in extra_meta.iter().zip(&out) {
+            let alone = reach * face_slope;
+            let cand = 1.0 - weight * (alone - a.distance.most(0.0)).most(0.0) / alone;
+            best_face[vi] = best_face[vi].most(cand);
+        }
+        for (vi, &bf) in best_face.iter().enumerate() {
+            if bf.is_finite() {
+                mesh.open[vi] = mesh.open[vi].least(bf);
+            }
+        }
+    }
+
     // Water is open to the sky, flat and glossy: what is near it (a bank, a lily pad, or where an
     // area's distance only bounds where pads could be) does not darken it. Shaded, the finer chunks
     // of a pond showed darker than the coarser ones beside them, in straight-edged patches (played
@@ -1682,7 +2462,7 @@ fn shade(area: &mut dyn Region, mesh: &mut Mesh, slopes: &[f32], to_surface: &[f
     for (open, m) in mesh.open.iter_mut().zip(&mesh.materials) {
         *open = if !m.is_solid() { 1.0 } else { open.clamp(0.15, 1.0) };
     }
-    Ok(points.len())
+    Ok((asked, is_crease))
 }
 
 /// Hangs a strip `depth` deep from every edge the mesh ends at, into the solid, facing away from
@@ -1931,7 +2711,8 @@ fn add_lids(area: &mut dyn Region, lids: &mut Mesh, key: Key, distance: &[f32], 
     {
         let (reach, weight) = shade_reach(key, viewer);
         let n = lids.positions.len();
-        asked += shade(area, lids, &vec![1.0; n], &vec![0.0; n], origin, size, reach, weight)?;
+        let (asked_lids, _) = shade(area, lids, &vec![1.0; n], &vec![0.0; n], &[], origin, size, key.voxel() as f32, reach, weight)?;
+        asked += asked_lids;
     }
     Ok(asked)
 }

@@ -14,6 +14,10 @@ path = "src/bin/server.rs"
 name = "plateau-bot"
 path = "src/bin/bot.rs"
 
+[[bin]]
+name = "plateau-replay"
+path = "src/bin/replay.rs"
+
 [dependencies]
 plateau-engine = { path = "../engine" }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -24,3 +28,4 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 getrandom = "0.4.3"
 # The server told to stop saves first.
 ctrlc = { version = "3.5.3", features = ["termination"] }
+tracing = "0.1.44"

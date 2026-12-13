@@ -114,7 +114,7 @@ impl World {
                 return Some(format!("{who} is paddling {}: it cannot be undone now", self.element_name(id)));
             }
             let me = Node::Element(id);
-            let other = self.graph.relations().find(|r| {
+            let other = self.graph.touching(&me).into_iter().find(|r| {
                 r.kind != Kind::OwnedBy
                     && ((r.from == me && matches!(&r.to, Node::Player(p) if *p != done.author)) || (r.to == me && matches!(&r.from, Node::Player(p) if *p != done.author)))
             });

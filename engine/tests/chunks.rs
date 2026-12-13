@@ -912,3 +912,329 @@ fn coarse_coping_step_geometry_has_no_normal_smear_or_boundary_dots() {
         assert!(saw_vertical_wall_top, "{key:?}: missing vertical wall top vertices at y≈2.38");
     }
 }
+
+/// Moss at the foot of the garden's east wall (`foot + 0.35 m` high) keeps its area and height
+/// across coarse LOD levels `-4` through `-1`: sub-voxel material-boundary refinement stops moss
+/// patches from collapsing by 45% at level `-2` and bloating at level `-1` as the player walks past.
+#[test]
+fn moss_at_wall_keeps_area_and_height_across_levels() {
+    let mut area = played::area("garden", SEED);
+    let person = finest(1.7);
+    let mut areas = Vec::new();
+    for level in -4..=-1 {
+        let side = 2f64.powi(level) * CELLS as f64;
+        let c0 = [53.4, -0.2, 24.0].map(|c: f64| (c / side).floor() as i32);
+        let c1 = [54.0, 0.8, 36.0].map(|c: f64| (c / side).floor() as i32);
+        let making = Making { shade: Some(person), skirts: false, simplify: true, ..Making::default() };
+        let mut moss_area = 0.0f64;
+        let mut moss_max_y = f64::NEG_INFINITY;
+        for x in c0[0]..=c1[0] {
+            for y in c0[1]..=c1[1] {
+                for z in c0[2]..=c1[2] {
+                    let k = Key::new(level, [x, y, z]);
+                    let Some(m) = chunk::make_with(&mut area, k, making).unwrap().mesh else { continue };
+                    let o = k.origin();
+                    for tri in m.indices.as_chunks::<3>().0 {
+                        let p = tri.map(|i| {
+                            let v = m.positions[i as usize];
+                            [o[0] + v[0] as f64, o[1] + v[1] as f64, o[2] + v[2] as f64]
+                        });
+                        let mid = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
+                        if !(53.5..53.85).contains(&mid[0]) || !(-0.1..0.65).contains(&mid[1]) || !(24.0..36.0).contains(&mid[2]) {
+                            continue;
+                        }
+                        let u = [0, 1, 2].map(|a| p[1][a] - p[0][a]);
+                        let w = [0, 1, 2].map(|a| p[2][a] - p[0][a]);
+                        let cx = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+                        let tri_area = 0.5 * (cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]).sqrt();
+                        if tri_area <= 1e-12 || cx[0] / (2.0 * tri_area) > -0.5 {
+                            continue;
+                        }
+                        let mc = tri.iter().filter(|&&i| m.materials[i as usize] == Material::Moss).count();
+                        if mc > 0 {
+                            moss_area += tri_area * (mc as f64 / 3.0);
+                            for &i in tri {
+                                if m.materials[i as usize] == Material::Moss {
+                                    moss_max_y = moss_max_y.max(o[1] + m.positions[i as usize][1] as f64);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(moss_max_y >= 0.27, "level {level}: moss height collapsed to {moss_max_y:.3} m");
+        areas.push((level, moss_area));
+    }
+    let ref_area = areas[0].1;
+    for &(level, a) in &areas[1..] {
+        let ratio = (a - ref_area).abs() / ref_area;
+        assert!(ratio <= 0.12, "level {level}: moss area {a:.3} m² diverges {:.1}% from level -4 ({ref_area:.3} m²)", ratio * 100.0);
+    }
+}
+
+/// Straight walls (linear cells) and rounded corners (non-linear QEF cells) converge onto the
+/// exact SDF zero-set across levels `-4` through `-1`: flat walls no longer shift 1.5 cm outward
+/// across slope discontinuities and rounded corners no longer bulge 5 cm outward on 50 cm voxels.
+#[test]
+fn flat_wall_and_rounded_corner_stay_on_surface_across_levels() {
+    let mut area = played::area("garden", SEED);
+    let person = finest(1.7);
+    for level in -4..=-1 {
+        let making = Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() };
+        // Straight east wall face at x = 53.70, y ~ 1.2, z ~ 30.0.
+        let k_wall = holding([53.7, 1.2, 30.0], level);
+        let m_wall = chunk::make_with(&mut area, k_wall, making).unwrap().mesh.expect("wall");
+        let o = k_wall.origin();
+        let wall_xs: Vec<f64> = m_wall
+            .positions
+            .iter()
+            .zip(&m_wall.normals)
+            .filter_map(|(p, n)| {
+                let (wx, wy, wz) = (o[0] + p[0] as f64, o[1] + p[1] as f64, o[2] + p[2] as f64);
+                ((53.5..53.9).contains(&wx) && (0.9..1.6).contains(&wy) && (29.4..30.6).contains(&wz) && n[0] < -0.5).then_some(wx)
+            })
+            .collect();
+        assert!(!wall_xs.is_empty(), "level {level}: no east wall vertices");
+        for wx in wall_xs {
+            assert!((wx - 53.70).abs() < 0.008, "level {level}: straight wall drifted to x = {wx:.4} (expected ~53.70)");
+        }
+
+        // Rounded outer wall corner around (54.0, y, 54.0), true radius 0.30 m -> (54.2121, 54.2121).
+        let k_corner = holding([54.2, 1.2, 54.2], level);
+        let m_corner = chunk::make_with(&mut area, k_corner, making).unwrap().mesh.expect("corner");
+        let oc = k_corner.origin();
+        let max_r = m_corner
+            .positions
+            .iter()
+            .filter_map(|p| {
+                let (wx, wy, wz) = (oc[0] + p[0] as f64, oc[1] + p[1] as f64, oc[2] + p[2] as f64);
+                ((54.0..54.7).contains(&wx) && (0.8..2.0).contains(&wy) && (54.0..54.7).contains(&wz))
+                    .then(|| ((wx - 54.0).powi(2) + (wz - 54.0).powi(2)).sqrt())
+            })
+            .fold(0.0f64, f64::max);
+        assert!((max_r - 0.30).abs() < 0.012, "level {level}: rounded outer corner bulged to r = {max_r:.4} (expected 0.300)");
+    }
+}
+
+/// Corner sub-cell step expansion preserves the 12 cm coping overhang and sharp underside normal
+/// right at the gate jamb corner (`x = 32.75, y = 2.38, z = 54.30 -> 54.42`) on coarse levels.
+#[test]
+fn coping_overhang_stays_crisp_at_gate_corner() {
+    let mut area = played::area("garden", SEED);
+    let person = finest(1.7);
+    let k = holding([32.8, 2.4, 54.3], -2);
+    let making = Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() };
+    let m = chunk::make_with(&mut area, k, making).unwrap().mesh.expect("gate coping corner");
+    let o = k.origin();
+    let mut saw_wall_corner = false;
+    let mut saw_lip_corner = false;
+    let mut saw_underside = false;
+    for (p, n) in m.positions.iter().zip(&m.normals) {
+        let (wx, wy, wz) = (o[0] + p[0] as f64, o[1] + p[1] as f64, o[2] + p[2] as f64);
+        if (32.70..32.80).contains(&wx) && (2.36..2.40).contains(&wy) {
+            if (54.28..54.32).contains(&wz) {
+                saw_wall_corner = true;
+            }
+            if (54.40..54.44).contains(&wz) {
+                saw_lip_corner = true;
+            }
+            if n[1] < -0.95 && wz >= 54.28 {
+                saw_underside = true;
+            }
+        }
+    }
+    assert!(saw_wall_corner, "gate coping corner lost recessed wall corner at z=54.30");
+    assert!(saw_lip_corner, "gate coping corner lost protruding lip corner at z=54.42");
+    assert!(saw_underside, "gate coping corner lost sharp underside normal at y=2.38");
+}
+
+/// Neighbouring coarse chunks with material-boundary refinement active (`shade: Some(person)`)
+/// still share bit-identical boundary edges with zero seams across their shared face.
+#[test]
+fn neighbouring_coarse_chunks_with_material_refinement_meet_without_a_seam() {
+    let person = finest(1.7);
+    let plain = Making { shade: Some(person), skirts: false, shading: false, ..Making::default() };
+    let mut checked = 0usize;
+    // Two adjacent level -2 and level -3 chunks straddling the mossy east wall at z = 32.0.
+    for level in [-3, -2] {
+        let side = 2f64.powi(level) * CELLS as f64;
+        let ix = (53.7 / side).floor() as i32;
+        let iy = (0.1 / side).floor() as i32;
+        let iz = (32.0 / side).floor() as i32 - 1;
+        let a_key = Key::new(level, [ix, iy, iz]);
+        let b_key = Key::new(level, [ix, iy, iz + 1]);
+        let (Some(a), _) = made(a_key, plain) else { panic!("missing {a_key:?}") };
+        let (Some(b), _) = made(b_key, plain) else { panic!("missing {b_key:?}") };
+        let (o, v) = (b_key.origin(), b_key.voxel());
+        let near = |e: &([i64; 3], [i64; 3])| {
+            [e.0, e.1].iter().all(|p| {
+                let (cx, cy, cz) = (p[0] as f64 * 1e-6, p[1] as f64 * 1e-6, p[2] as f64 * 1e-6);
+                (cz - o[2]).abs() < v * 0.1 && cx > o[0] + v && cx < o[0] + side - v && cy > o[1] + v && cy < o[1] + side - v
+            })
+        };
+        let (ea, eb): (Vec<_>, Vec<_>) = (open_edges(a_key, &a).into_iter().filter(near).collect(), open_edges(b_key, &b).into_iter().filter(near).collect());
+        let close = |p: [i64; 3], q: [i64; 3]| (0..3).all(|a| (p[a] - q[a]).abs() <= 4);
+        assert_eq!(ea.len(), eb.len(), "level {level}: refined boundary edge count mismatch ({} vs {})", ea.len(), eb.len());
+        for e in &ea {
+            assert!(
+                eb.iter().any(|f| (close(e.0, f.0) && close(e.1, f.1)) || (close(e.0, f.1) && close(e.1, f.0))),
+                "level {level}: refined chunk edge {e:?} has no match on neighbour"
+            );
+        }
+        checked += ea.len();
+    }
+    assert!(checked > 20, "expected >20 refined boundary edges, got {checked}");
+}
+
+/// At a concave 90° wall-grass foot, ambient occlusion (`open`) must be darkest right inside the
+/// crease (~0.35–0.42, NEVER an inverted bright stripe ~0.85) and brighten monotonically up the
+/// wall and out across the grass, with consistent values and axis-aligned normals across levels
+/// `-4..=-1`.
+#[test]
+fn wall_grass_foot_ao_is_monotonic_and_matches_across_levels() {
+    let mut area = played::area("garden", SEED);
+    let person = finest(1.7);
+    for level in [-4, -3, -2, -1] {
+        let key = holding([30.0, 0.2, 54.3], level);
+        let making = Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut area, key, making).unwrap().mesh.unwrap();
+        let o = key.origin();
+        let mut foot_open = Vec::new();
+        let mut mid_wall_open = Vec::new();
+        let mut mid_wall_nz = Vec::new();
+        let mut near_grass_open = Vec::new();
+        for i in 0..mesh.positions.len() {
+            let wx = o[0] + mesh.positions[i][0] as f64;
+            let wy = o[1] + mesh.positions[i][1] as f64;
+            let wz = o[2] + mesh.positions[i][2] as f64;
+            if !(29.6..30.4).contains(&wx) {
+                continue;
+            }
+            let n = mesh.normals[i];
+            if (-0.05..0.04).contains(&wy) && (54.28..54.32).contains(&wz) {
+                foot_open.push(mesh.open[i]);
+            }
+            if (0.06..0.22).contains(&wy) && (54.28..54.32).contains(&wz) {
+                mid_wall_open.push(mesh.open[i]);
+                mid_wall_nz.push(n[2]);
+            }
+            if (-0.05..0.05).contains(&wy) && (54.33..54.45).contains(&wz) && n[1] > 0.7 {
+                near_grass_open.push(mesh.open[i]);
+            }
+        }
+        assert!(!foot_open.is_empty(), "level {level}: missing foot crease vertices");
+        assert!(!mid_wall_open.is_empty(), "level {level}: missing mid-wall vertices");
+        let foot_max = foot_open.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mid_min = mid_wall_open.iter().copied().fold(f32::INFINITY, f32::min);
+        let min_nz = mid_wall_nz.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(foot_max <= 0.45, "level {level}: concave wall-grass foot inverted bright (open={foot_max:.3})");
+        assert!(mid_min >= foot_max - 0.03, "level {level}: wall AO not monotonic (foot={foot_max:.3}, mid={mid_min:.3})");
+        assert!(min_nz >= 0.98, "level {level}: refined mid-wall vertex has tilted normal (nz={min_nz:.3})");
+        if !near_grass_open.is_empty() {
+            let grass_max = near_grass_open.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            assert!(grass_max <= 0.65, "level {level}: grass near wall foot missing shade (open={grass_max:.3})");
+        }
+    }
+}
+
+/// Coarse wall coping fascia vertices (`expand_steps` `v_hi` at levels -2 and -1) must keep the
+/// vertical face normal (not a 45° downward bevel normal), and `level 0` walls must stay at exact
+/// architectural thickness inside the garden so no sudden cut zone appears along the wall's rim.
+#[test]
+fn coarse_coping_fascia_matches_vertical_normal_of_finer_levels() {
+    let mut area = played::area("garden", SEED);
+    let person = finest(1.7);
+    for level in [-2, -1] {
+        let key = holding([36.0, 2.5, 10.3], level);
+        let making = Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() };
+        let mesh = chunk::make_with(&mut area, key, making).unwrap().mesh.unwrap();
+        let o = key.origin();
+        let mut saw_fascia_bot = false;
+        for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+            let wx = o[0] + p[0] as f64;
+            let wy = o[1] + p[1] as f64;
+            let wz = o[2] + p[2] as f64;
+            if (34.5..37.5).contains(&wx) && (2.37..2.41).contains(&wy) && wz > 10.40 && n[2] > 0.5 {
+                saw_fascia_bot = true;
+                assert!(n[1].abs() < 0.1, "level {level}: coping fascia bottom smeared downward n={n:?}");
+                assert!(n[2] > 0.95, "level {level}: coping fascia bottom not vertical n={n:?}");
+            }
+        }
+        assert!(saw_fascia_bot, "level {level}: missing coping fascia bottom vertices");
+    }
+    // Level 0 north wall stays at exact architectural plane z=10.30 (no 45 cm widening cliff).
+    let key0 = holding([36.0, 1.5, 10.3], 0);
+    let mesh0 = chunk::make_with(&mut area, key0, Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() }).unwrap().mesh.unwrap();
+    let o0 = key0.origin();
+    let zs: Vec<f64> = mesh0
+        .positions
+        .iter()
+        .zip(&mesh0.normals)
+        .filter_map(|(p, n)| {
+            let (wx, wy, wz) = (o0[0] + p[0] as f64, o0[1] + p[1] as f64, o0[2] + p[2] as f64);
+            ((34.0..38.0).contains(&wx) && (0.8..2.2).contains(&wy) && (10.1..11.0).contains(&wz) && n[2] > 0.7).then_some(wz)
+        })
+        .collect();
+    assert!(!zs.is_empty(), "level 0 north wall missing");
+    let mean_z = zs.iter().sum::<f64>() / zs.len() as f64;
+    assert!((mean_z - 10.3).abs() < 0.03, "level 0 wall shifted from 10.30 to {mean_z:.4}");
+}
+
+/// Pond lily pads stay flat, circular, and consistent in area and height across levels `-4` and
+/// `-3` instead of shrinking into tall shaded domes at `-3`.
+#[test]
+fn lily_pads_stay_flat_circular_and_consistent_across_pond_levels() {
+    let mut area = played::area("garden", SEED);
+    let person = finest(1.7);
+    let mut areas = Vec::new();
+    for lvl in [-4, -3] {
+        let mut leaf_area = 0.0f64;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut min_open = f32::INFINITY;
+        let mut leaf_verts = 0usize;
+        let mut flat_top = 0usize;
+        let side = 2f64.powi(lvl) * CELLS as f64;
+        let ix0 = (16.0 / side).floor() as i32;
+        let ix1 = (28.0 / side).floor() as i32;
+        let iz0 = (30.0 / side).floor() as i32;
+        let iz1 = (42.0 / side).floor() as i32;
+        let iy = (-0.3 / side).floor() as i32;
+        for ix in ix0..=ix1 {
+            for iz in iz0..=iz1 {
+                let k = Key::new(lvl, [ix, iy, iz]);
+                let Some(m) = chunk::make_with(&mut area, k, Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() }).unwrap().mesh else { continue };
+                let o = k.origin();
+                for i in 0..m.positions.len() {
+                    if m.materials[i] == Material::Leaf {
+                        leaf_verts += 1;
+                        max_y = max_y.max(o[1] + m.positions[i][1] as f64);
+                        min_open = min_open.min(m.open[i]);
+                        if m.normals[i][1] > 0.85 {
+                            flat_top += 1;
+                        }
+                    }
+                }
+                for tri in m.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                    let lc = [a, b, c].iter().filter(|&&v| m.materials[v] == Material::Leaf).count();
+                    if lc > 0 {
+                        let [pa, pb, pc] = [m.positions[a], m.positions[b], m.positions[c]];
+                        let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+                        let w = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+                        let cx = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+                        let ar = 0.5 * ((cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]) as f64).sqrt();
+                        leaf_area += ar * (lc as f64 / 3.0);
+                    }
+                }
+            }
+        }
+        assert!(leaf_verts > 0, "level {lvl}: lily pads vanished");
+        assert!(max_y - (-0.3) <= 0.045, "level {lvl}: lily pads bloated into domes (height {:.4} m)", max_y - (-0.3));
+        assert!(flat_top * 2 >= leaf_verts, "level {lvl}: lily pads lost flat tops ({flat_top}/{leaf_verts})");
+        assert!(min_open >= 0.34, "level {lvl}: lily pads darkened by water or negative SDF (min_open={min_open:.3})");
+        areas.push(leaf_area);
+    }
+    // Level -4 and level -3 lily pad areas stay within 20% of each other (was 54% drop!).
+    assert!((areas[1] - areas[0]).abs() / areas[0] < 0.20, "lily pad area jumped between -4 and -3: {areas:?}");
+}

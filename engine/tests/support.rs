@@ -315,6 +315,85 @@ fn two_pieces_resting_only_on_each_other_are_not_held_up() {
     laws_hold(&mut world);
 }
 
+/// What `World::grounded` answered before it spread up once: every loose element asked again, round
+/// after round, until none changed.
+fn grounded_round_by_round(world: &World) -> std::collections::BTreeSet<u32> {
+    let mut grounded = std::collections::BTreeSet::new();
+    let mut loose = Vec::new();
+    for pl in &world.placed {
+        match world.footing(pl.id) {
+            Some(Footing::Loose) => loose.push(pl.id),
+            Some(_) => {
+                grounded.insert(pl.id);
+            }
+            None => {}
+        }
+    }
+    let holds: Vec<(u32, Node)> = world.graph.relations().filter(|r| world.graph.holds_up(r.kind)).filter_map(|r| r.from.element().map(|f| (f, r.to))).collect();
+    loop {
+        let before = grounded.len();
+        for &id in &loose {
+            if !grounded.contains(&id)
+                && holds.iter().any(|(f, to)| {
+                    *f == id
+                        && match to {
+                            // A player's body stands of itself (decided 2026-12-13).
+                            Node::Terrain | Node::Object(..) | Node::Player(_) => true,
+                            Node::Element(x) => grounded.contains(x),
+                            _ => false,
+                        }
+                })
+            {
+                grounded.insert(id);
+            }
+        }
+        if grounded.len() == before {
+            return grounded;
+        }
+    }
+}
+
+#[test]
+fn what_reaches_the_ground_is_found_as_it_was_round_by_round() {
+    let mut world = open(garden_save());
+    let mut body = person(&mut world);
+    let bridge = place(&mut world, &mut body, BRIDGE, SPAN, 0.0);
+    let standing = place(&mut world, &mut body, TREE, [LAWN[0] + 6.0, 0.0, LAWN[2] + 6.0], 0.0);
+    let tree = place(&mut world, &mut body, TREE, LAWN, 0.0);
+    let (_, trunk, _) = chop(&mut world, &mut body, tree);
+    lay_flat(&mut world, &mut body, trunk, LAWN[0] - 8.0, LAWN[2] - 4.0);
+    let middle = {
+        let pl = world.find(trunk).unwrap();
+        pl.transform().local_to_world_point(world.physics_of(trunk).unwrap().local_center)
+    };
+    let s = done(act(&mut world, &mut body, Action::Cut { id: trunk, hit: middle, dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) }));
+    let (a, b) = (s.added[0], s.added[1]);
+    assert_eq!(world.grounded(), grounded_round_by_round(&world), "as played");
+    let loose: Vec<u32> = world.placed.iter().map(|p| p.id).filter(|&id| world.footing(id) == Some(Footing::Loose)).collect();
+    assert!(loose.contains(&a) && loose.contains(&b), "{loose:?}");
+
+    // Written behind `apply`'s back, as the law's own test does: a stack whose top was written
+    // first, a ring of two, a ring held up from outside, and what rests on a rooted tree.
+    let rest_only_on = |world: &mut World, id: u32, on: Node| {
+        for was in world.graph.supports_of(id) {
+            world.unrelate(&Relation::rests_on(id, was));
+        }
+        world.relate(Relation::rests_on(id, on));
+    };
+    for (a_on, b_on) in [
+        (Node::Element(b), Node::Element(bridge)),
+        (Node::Element(b), Node::Element(a)),
+        (Node::Element(b), Node::Element(standing)),
+        (Node::Element(bridge), Node::Element(a)),
+        (Node::Element(9999), Node::Terrain),
+        (Node::Player("local".into()), Node::Element(a)),
+    ] {
+        rest_only_on(&mut world, a, a_on.clone());
+        rest_only_on(&mut world, b, b_on.clone());
+        assert_eq!(world.grounded(), grounded_round_by_round(&world), "{a} on {a_on}, {b} on {b_on}");
+    }
+}
+
 #[test]
 fn a_cascade_stops_at_its_limit_and_goes_on_with_the_next_action() {
     let mut world = open(garden_save());

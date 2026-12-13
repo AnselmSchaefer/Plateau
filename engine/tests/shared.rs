@@ -822,3 +822,39 @@ fn a_redo_that_cannot_be_finished_changes_nothing() {
         assert!(world.history.can_redo(ANN));
     }
 }
+
+/// What falls onto someone stops on them and rests there, whatever their size: ann drops a log
+/// over bea, and it lies on bea's head until bea steps away, then falls on to the lawn; the same
+/// with a log of a tiny's size over bea as a tiny. (R1 left falls passing through players; decided
+/// 2026-12-13.)
+#[test]
+fn a_log_dropped_onto_someone_rests_on_them_until_they_step_away() {
+    use plateau_engine::graph::Node;
+    use plateau_engine::live::Gaze;
+    const TINY: f32 = 0.017;
+    let mut world = open(garden());
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
+    for (size, x, scale) in [(PERSON, 44.0, 1.0), (TINY, 40.0, 0.01)] {
+        let mut bea = Body::standing(&mut world.combined(), [x as f64, 40.0, 46.0], size).unwrap();
+        act(&mut world, BEA, &mut bea, Action::Walk { velocity: [0.0; 3], on: None, gaze: Gaze::default() });
+        let (feet, head) = (bea.feet[1] as f32, bea.feet[1] as f32 + size);
+        let log = match place_scaled(&mut world, ANN, &mut ann, "elements/modules/log.wasm", [x, head + scale, 46.0], 0.0, scale) {
+            Outcome::Done(s) => s.added[0],
+            other => panic!("ann placing a log: {other:?}"),
+        };
+        let on = world.graph.supports_of(log);
+        assert_eq!(on, vec![Node::Player(BEA.into())], "the log rests on bea ({size} m), and on nothing else");
+        let y = world.find(log).unwrap().pos[1];
+        assert!(y > head - 0.25 * scale, "it lies on bea's head: at {y}, the head at {head}");
+        laws_hold(&mut world);
+
+        // Bea steps out from under it (as a window moves a body between lines), and it falls on.
+        bea = Body::standing(&mut world.combined(), [x as f64 + 4.0, 40.0, 46.0], size).unwrap();
+        done(&mut world, BEA, &mut bea, Action::Walk { velocity: [0.0; 3], on: None, gaze: Gaze::default() });
+        let on = world.graph.supports_of(log);
+        assert!(!on.contains(&Node::Player(BEA.into())) && !on.is_empty(), "it fell on to the lawn: it rests on {on:?}");
+        let y = world.find(log).unwrap().pos[1];
+        assert!(y < feet + 0.5 * size, "it lies on the lawn: at {y}, the lawn at {feet}");
+        laws_hold(&mut world);
+    }
+}
