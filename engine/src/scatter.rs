@@ -290,9 +290,10 @@ pub fn kinds_for(scatters: &Scatters, key: Key, log: Option<&ComposedLog>) -> Ve
     kinds
 }
 
-/// One kind's placed things over a chunk at `origin`, `side` metres, `k` steps down its tree.
+/// One kind's placed things over a chunk at `origin`, `side` metres, `k` steps down its tree, each
+/// paired with its finest-grid cell `(i, j)` so further thinning never re-samples the area.
 #[allow(clippy::too_many_arguments)]
-fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: f32, s: &Scatter, ground: &Ground<'_>, bare: &dyn Fn([f32; 3]) -> bool) -> Vec<Placed> {
+fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: f32, s: &Scatter, ground: &Ground<'_>, bare: &dyn Fn([f32; 3]) -> bool) -> Vec<((i64, i64), Placed)> {
     let mut out = Vec::new();
     let mut hits = Vec::with_capacity(4);
     let coarse = fine * 2f32.powi(k as i32);
@@ -328,7 +329,7 @@ fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: 
                 let (st, ct) = (math::sin(0.5 * tip), math::cos(0.5 * tip));
                 let q_tip = [math::cos(way) * st, 0.0, math::sin(way) * st, ct];
                 let scale = 1.0 + s.vary * (2.0 * unit(h, 5) - 1.0);
-                out.push(Placed { kind: n as u16, pos: [lx, hit.y, lz], rot: quat_mul(q_tip, q_yaw), scale, open: hit.open });
+                out.push(((i, j), Placed { kind: n as u16, pos: [lx, hit.y, lz], rot: quat_mul(q_tip, q_yaw), scale, open: hit.open }));
             }
         }
     }
@@ -340,19 +341,32 @@ fn place_kind(kind: &Kind, n: usize, k: u32, fine: f32, origin: [f32; 3], side: 
 /// terrain was carved (`carves`, the world's edits: a dug pit's floor is bare earth, whatever its
 /// material). Each `Placed::kind` is its place in `kinds`.
 pub fn place(area: &mut dyn Region, kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]) -> Result<Vec<Placed>> {
+    place_counted(area, kinds, key, viewer, mesh, carves).map(|(placed, _)| placed)
+}
+
+/// `place`, also returning how many points it asked `area`.
+pub(crate) fn place_counted(area: &mut dyn Region, kinds: &[Kind], key: Key, viewer: i32, mesh: &Mesh, carves: &[Edit]) -> Result<(Vec<Placed>, usize)> {
     let _span = tracing::info_span!("chunk_scatter").entered();
     let mut out = Vec::new();
+    let mut samples = 0usize;
     if kinds.is_empty() || mesh.indices.is_empty() {
-        return Ok(out);
+        return Ok((out, samples));
     }
-    let size = viewer_size(viewer);
+    let size = viewer_size(viewer).clamp(crate::SMALLEST, crate::FARTHEST);
     let origin = key.origin().map(|c| c as f32);
     let side = key.side() as f32;
+    let voxel = key.voxel() as f32;
     let ground = Ground::of(mesh, side);
     // The carves that reach the chunk; a point on what one carved (within a voxel of it) is bare.
     let carved: Vec<&Edit> = carves.iter().filter(|e| e.op == Op::Carve && e.affects_chunk(key, viewer)).collect();
-    let bare_within = key.voxel() as f32;
+    let bare_within = voxel;
     let bare = |p: [f32; 3]| carved.iter().any(|e| e.distance(p) <= bare_within);
+    // Start just above the surface found so nearby overhangs, trunks or boulders do not hijack the
+    // nearest surface; only points whose coarse triangle dipped underground are lifted out of it
+    // (at most `ASK_ABOVE * voxel`), so `deeper()` answers the surface material rather than soil.
+    let eps = (0.02 * size).most(0.005).least(0.25 * voxel);
+    let max_lift = ASK_ABOVE * voxel;
+    let mut answers = Vec::new();
     for (n, kind) in kinds.iter().enumerate() {
         let s = &*kind.scatter;
         if size < s.seen[0] || size > s.seen[1] {
@@ -367,28 +381,52 @@ pub fn place(area: &mut dyn Region, kinds: &[Kind], key: Key, viewer: i32, mesh:
         while ((side / (fine * 2f32.powi(k as i32))).ceil() as usize + 1).pow(2) > MOST_CELLS {
             k += 1;
         }
-        // More than the chunk may hold: thinned a step further down the tree (fewer, evenly
-        // spread, each where it was), never cut off at one side of the chunk.
-        let above = ASK_ABOVE * key.voxel() as f32;
-        let mut answers = Vec::new();
-        loop {
-            let mut placed = place_kind(kind, n, k, fine, origin, side, s, &ground, &bare);
-            // On what it grows on, as the area answers there for the viewer.
-            let at: Vec<[f32; 3]> = placed.iter().map(|p| [origin[0] + p.pos[0], origin[1] + p.pos[1] + above, origin[2] + p.pos[2]]).collect();
-            area.sample(&at, size, &mut answers)?;
-            let mut grows = answers.iter().map(|a| s.grows_on(a.material));
-            placed.retain(|_| grows.next().unwrap_or(false));
-            if out.len() + placed.len() <= MOST_A_CHUNK || k >= 24 {
-                out.extend(placed.into_iter().take(MOST_A_CHUNK - out.len()));
+        let mut placed = place_kind(kind, n, k, fine, origin, side, s, &ground, &bare);
+        if placed.is_empty() {
+            continue;
+        }
+        // On what it grows on, as the area answers there for the viewer (batched via `chunk::sample`).
+        let at: Vec<[f32; 3]> = placed.iter().map(|(_, p)| [origin[0] + p.pos[0], origin[1] + p.pos[1] + eps, origin[2] + p.pos[2]]).collect();
+        crate::chunk::sample(area, &at, size, &mut answers)?;
+        samples += at.len();
+        let mut lift = vec![eps; placed.len()];
+        for _ in 0..2 {
+            let under: Vec<usize> = (0..placed.len()).filter(|&i| answers[i].distance <= 0.0 && lift[i] < max_lift).collect();
+            if under.is_empty() {
                 break;
             }
-            k += 1;
+            let retry: Vec<[f32; 3]> = under
+                .iter()
+                .map(|&i| {
+                    let step = (-answers[i].distance * 1.5).most(0.1 * voxel) + eps;
+                    lift[i] = (lift[i] + step).least(max_lift);
+                    let p = &placed[i].1.pos;
+                    [origin[0] + p[0], origin[1] + p[1] + lift[i], origin[2] + p[2]]
+                })
+                .collect();
+            let mut re = Vec::new();
+            crate::chunk::sample(area, &retry, size, &mut re)?;
+            samples += retry.len();
+            for (j, &i) in under.iter().enumerate() {
+                answers[i] = re[j];
+            }
         }
+        let mut grows = answers.iter().map(|a| s.grows_on(a.material));
+        placed.retain(|_| grows.next().unwrap_or(false));
+        // More than the chunk may hold: thinned further down the quadtree from what was already
+        // sampled (a strict subset of the cells at `k`), never re-sampling the area and never cut
+        // off at one side of the chunk.
+        while out.len() + placed.len() > MOST_A_CHUNK && k < 24 {
+            k += 1;
+            let step = 1i64 << k;
+            placed.retain(|&((i, j), _)| chosen(kind.seed, i.div_euclid(step), j.div_euclid(step), k) == (i, j));
+        }
+        out.extend(placed.into_iter().map(|(_, p)| p).take(MOST_A_CHUNK - out.len()));
         if out.len() >= MOST_A_CHUNK {
-            return Ok(out);
+            return Ok((out, samples));
         }
     }
-    Ok(out)
+    Ok((out, samples))
 }
 
 #[cfg(test)]
@@ -455,5 +493,109 @@ mod tests {
         let least = *quarters.iter().min().unwrap() as f32;
         let most = *quarters.iter().max().unwrap() as f32;
         assert!(least > 0.6 * most, "quarters {quarters:?}");
+    }
+
+    #[test]
+    fn thinning_over_most_a_chunk_samples_once_in_batches_and_clamps_viewer_size() {
+        struct CountingLawn {
+            calls: usize,
+            points: usize,
+            max_batch: usize,
+        }
+        impl Region for CountingLawn {
+            fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<crate::Answer>) -> Result<()> {
+                assert!((crate::SMALLEST..=crate::FARTHEST).contains(&size), "unclamped size {size}");
+                self.calls += 1;
+                self.points += points.len();
+                self.max_batch = self.max_batch.max(points.len());
+                out.clear();
+                out.extend(points.iter().map(|p| crate::Answer::new(p[1] - 0.25, Material::Grass)));
+                Ok(())
+            }
+            fn describe(&mut self) -> Result<crate::Description> {
+                unreachable!()
+            }
+        }
+        let key = Key::new(-6, [0, 0, 0]);
+        let side = key.side() as f32;
+        let kinds = vec![Kind { scatter: Arc::new(blade()), lo: [-1e3; 2], hi: [1e3; 2], seed: 9, height: 0.01, not_in: None }];
+        let mesh = lawn(key, 0.5 * side);
+        let mut area = CountingLawn { calls: 0, points: 0, max_batch: 0 };
+        let (placed, counted) = place_counted(&mut area, &kinds, key, key.level, &mesh, &[]).unwrap();
+        assert!(!placed.is_empty() && placed.len() <= MOST_A_CHUNK);
+        assert_eq!(counted, area.points);
+        assert!(area.max_batch <= 4096, "batched to <= 4096, got {}", area.max_batch);
+        // Before thinning reused the initial sample, 10k cells + 2.5k re-sampled > 12.5k points;
+        // now each initial candidate is sampled at most once (all above surface).
+        assert!(area.points <= MOST_CELLS, "sampled {} points (expected <= {MOST_CELLS})", area.points);
+        // Coarse viewer whose `level_size(viewer) * SQRT_2 > FARTHEST` still clamps safely.
+        let mut wide = blade();
+        wide.seen = [0.001, 200.0];
+        let kinds_far = vec![Kind { scatter: Arc::new(wide), lo: [-1e3; 2], hi: [1e3; 2], seed: 9, height: 0.01, not_in: None }];
+        let far_key = Key::new(3, [0, 0, 0]);
+        let far_mesh = lawn(far_key, 0.5 * far_key.side() as f32);
+        let mut far_area = CountingLawn { calls: 0, points: 0, max_batch: 0 };
+        place_counted(&mut far_area, &kinds_far, far_key, 3, &far_mesh, &[]).unwrap();
+    }
+
+    #[test]
+    fn grass_under_an_overhang_and_beside_a_boulder_stays_on_coarse_chunks() {
+        // Flat grass at y = 0 (with Soil below y = -0.02, mimicking `deeper()`), a Leaf canopy at
+        // y = 0.65 over x in [4, 12], and a Stone wall/boulder at x = 16. On a coarse chunk
+        // (voxel = 1 m), blindly sampling at `y + 0.5 * voxel` hit the canopy/boulder instead of
+        // the grass; starting just above the surface and lifting only underground hits keeps grass.
+        struct UnderCanopy;
+        impl Region for UnderCanopy {
+            fn sample(&mut self, points: &[[f32; 3]], _size: f32, out: &mut Vec<crate::Answer>) -> Result<()> {
+                out.clear();
+                for &p in points {
+                    let ground_mat = if p[1] < -0.02 { Material::Soil } else { Material::Grass };
+                    let mut best = crate::Answer::new(p[1], ground_mat);
+                    // Canopy slab 0.65 m above ground over x in [4, 12], z in [4, 12].
+                    let cx = (p[0] - 8.0).abs() - 4.0;
+                    let cz = (p[2] - 8.0).abs() - 4.0;
+                    let cy = (p[1] - 0.85).abs() - 0.2;
+                    let canopy = cx.most(cy).most(cz);
+                    if canopy < best.distance {
+                        best = crate::Answer::new(canopy, Material::Leaf);
+                    }
+                    // Stone wall along x = 16.0 (face at x = 15.4), z in [2, 30], height 1.2 m.
+                    let wx = (p[0] - 16.0).abs() - 0.6;
+                    let wy = (p[1] - 0.6).abs() - 0.6;
+                    let wz = (p[2] - 16.0).abs() - 14.0;
+                    let wall = wx.most(wy).most(wz);
+                    if wall < best.distance {
+                        best = crate::Answer::new(wall, Material::Stone);
+                    }
+                    out.push(best);
+                }
+                Ok(())
+            }
+            fn describe(&mut self) -> Result<crate::Description> {
+                unreachable!()
+            }
+        }
+        let mut tussock = blade();
+        tussock.density = 16.0;
+        let kinds = vec![Kind { scatter: Arc::new(tussock), lo: [-1e3; 2], hi: [1e3; 2], seed: 3, height: 0.2, not_in: None }];
+        let key = Key::new(0, [0, 0, 0]);
+        // Test both exact surface height (y = 0.0) and a coarse mesh dipped into Soil (y = -0.15).
+        for mesh_y in [0.0f32, -0.15] {
+            let mesh = lawn(key, mesh_y.most(0.0));
+            let placed = if mesh_y < 0.0 {
+                // Shift chunk origin down by 1 m so local y = 31.85 corresponds to world y = -0.15.
+                let shifted_key = Key::new(0, [0, -1, 0]);
+                let shifted_mesh = lawn(shifted_key, shifted_key.side() as f32 + mesh_y);
+                place(&mut UnderCanopy, &kinds, shifted_key, -4, &shifted_mesh, &[]).unwrap()
+            } else {
+                place(&mut UnderCanopy, &kinds, key, -4, &mesh, &[]).unwrap()
+            };
+            let under_canopy = placed.iter().filter(|p| p.pos[0] > 4.5 && p.pos[0] < 11.5 && p.pos[2] > 4.5 && p.pos[2] < 11.5).count();
+            assert!(under_canopy > 0, "grass under canopy vanished at mesh_y={mesh_y}");
+            // Strip 0.1–0.4 m from the wall face at x = 15.4: closer to the wall than 0.5 m,
+            // so blindly lifting by `0.5 * voxel` returns Stone instead of Grass.
+            let beside_wall = placed.iter().filter(|p| p.pos[0] > 15.0 && p.pos[0] < 15.3 && p.pos[2] > 3.0 && p.pos[2] < 29.0).count();
+            assert!(beside_wall > 0, "grass beside wall vanished at mesh_y={mesh_y}");
+        }
     }
 }
