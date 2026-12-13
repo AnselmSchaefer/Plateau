@@ -80,6 +80,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | Module | What it is | Uses |
 |---|---|---|
 | `bin::bot` | `plateau-bot`: a player no one plays, for machines without a screen. | engine::`live` |
+| `bin::replay` | `plateau-replay`: a session's log (a server's `--log`) applied again onto the save it began from, timed: how what a change costs is measured on the same play every time, where bots playing live differ from run to run and share the machine with the server. | engine::`edit`, engine::`live`, engine::`modules` |
 | `bin::server` | `plateau-server`: one world, for everyone who comes to it. | engine::`edit`, engine::`landscape`, engine::`modules`, engine::`physics`, engine::`rules` |
 | `client` | A player's side: coming in to a server, and a copy of its world kept as it is there (`Online`). | `files`, `shows`, `talk`, engine::`body`, engine::`live`, engine::`modules`, engine::`session` |
 | `files` | The files a world is made of, named by their hash: its areas' modules, those of everything placed in it and everything that may be, its landscape. | engine::`edit`, engine::`modules` |

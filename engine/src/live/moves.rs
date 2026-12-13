@@ -462,18 +462,27 @@ impl World {
     /// `solid_distances`, a point in an area's water clear by at most `wet`.
     #[allow(clippy::too_many_arguments)]
     fn solid_distances_wet(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, bodies: &[InBody]) -> (Vec<f32>, Vec<Node>) {
-        let (d, what, _) = self.solid_distances_marked(pts, size, far, wet, ex, bodies);
+        let (d, what, _) = self.solid_distances_marked(pts, size, far, wet, None, ex, bodies);
         (d, what)
     }
 
     /// `solid_distances_wet`, and for each point whether what it is nearest is the terrain's water,
     /// cloud or leaves (`gives_way`): its distance then only says how far that surface is, not how
     /// far what is solid beyond it is.
+    ///
+    /// Given `beyond`, no answer is read past it: each answer past it is it, and what is no nearer
+    /// than it is not asked (an element whose bounds are no nearer than it to any point, a mesh no
+    /// nearer than it to a point).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn solid_distances_marked(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, ex: &Except, bodies: &[InBody]) -> (Vec<f32>, Vec<Node>, Vec<bool>) {
+    pub(crate) fn solid_distances_marked(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, beyond: Option<f32>, ex: &Except, bodies: &[InBody]) -> (Vec<f32>, Vec<Node>, Vec<bool>) {
         let _span = tracing::info_span!("solid_distances").entered();
         let n = pts.len();
         let (mut best, mut gave) = self.dry_terrain_distances(pts, size, wet).unwrap_or_else(|| (vec![far; n], vec![false; n]));
+        if let Some(beyond) = beyond {
+            for d in &mut best {
+                *d = d.least(beyond);
+            }
+        }
         let mut what = vec![Node::Terrain; n];
         if n == 0 {
             return (best, what, gave);

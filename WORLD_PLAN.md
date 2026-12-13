@@ -3226,6 +3226,32 @@ hashes matter only at sizes these worlds do not have yet. What follows from it (
   body's step 3.9 → 2.8 ms, applying lines 36.6 → 25.5 s. What is left is the terrain: the base
   area's module asked at every point, every step (`dry_terrain`, 8.3 s, 70 µs a step's points),
   which bricks would answer; and one's own driving stepped again, now 1 s.
+  **Bricks tried, not kept (2026-12-12).** A far-field cache: the area asked at the corners of a
+  grid of a sixteenth of the body's size, a point spared where its corner's distance less the way
+  to it is past `far`. A third of the points were spared, and no time: replaying one four-bot
+  session (`plateau-replay`, next) took 5.9 s with it and without it. It was also unsound. An
+  area promises only never to answer *longer* than the truth (`never_too_long`), and nothing about
+  how its answers change from point to point. So a corner shows the truth is far, not that the
+  area says so at the point. A spared point could read `far` on a replica that had cached the
+  corner, and nearer on one that had not (one joined later, or rolled back): two replicas, two
+  outcomes. A cache physics reads must give what asking gives, or be what physics always reads (a
+  field interpolated from bricks, the same on every replica whatever it has cached). The second
+  changes what a body feels: a wheel's contact is a gradient over a quarter of its radius, finer
+  than a brick's cell at a sixteenth of a car. It is a choice of its own, not taken here.
+  Kept from it: past `far` every answer is `far` (`solid_distances_marked`'s `beyond`), and a
+  step's answers are asked out to the whole step's way, as they are read again as the next round's
+  room (they were asked for the round's way and read for longer, so what was past `far` was
+  read: capping it alone changed the movers). Replays unchanged.
+  **Measured by replay, not by bots**: four bots and a server on one laptop share four cores, and a
+  run differs from the next by a third. `plateau-replay <save> <log>` applies a server's `--log`
+  onto the save it began from (copied before the server wrote over it), with `PLATEAU_SPANS`. The
+  session (3,235 lines, 40 s of four bots): 5.9 s, of which `step_vehicle` 5.3 s. Asking the river
+  one bot placed is 2.5 s (17,074 asks, 150 µs each: its module asked twice a point, for what it is
+  and what it opens; its bounds, 62 × 42 m, hold every car). The area is 1.4 s, placed meshes 0.6 s.
+  So what is solid where bodies go is dear because of what the SDF layer has *there* (an
+  element's module is dearer than the area's), not the area alone. Next, in order of what it buys:
+  by tile (below); the cars' points asked against what is near each point, not the batch's
+  bounds; an element's module asked once a point for both answers.
 - **By tile** (R, "Later, at scale"): a replica steps only the bodies near its player. This is the
   one that holds at hundreds.
 3. **Guesses copied cheaply**: a guess's copy of the world shares what it did not change (maps
