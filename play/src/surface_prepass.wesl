@@ -62,5 +62,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 @else
 @fragment
 fn fragment(in: VertexOutput) {
-    faded_out(in.position);
+    // Shadow pass: only the incoming / active level casts shadows during a cross-fade so the two
+    // overlapping levels never double-cast or self-shadow each other with Bayer shadow holes.
+    if surface.fade_mode.y < -0.5 {
+        discard;
+    }
 }

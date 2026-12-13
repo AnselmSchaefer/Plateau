@@ -571,14 +571,26 @@ impl Chunks {
                     for &k in &prev_shown {
                         if !self.shown.contains(&k) {
                             any_replaced = true;
-                            if matches!(self.known.get(&k), Some(Known::Shown { .. })) {
+                            if let Some(&Known::Shown { entity, .. }) = self.known.get(&k) {
+                                self.fading_in.remove(&k);
                                 self.fading_out.insert(k, 0.0);
+                                // Exclude outgoing fading chunks from the shadow pass on CPU
+                                // (Bevy skips fragment shaders in opaque shadow passes when
+                                // `MAY_DISCARD` is unset), so outgoing terrain can never cast
+                                // solid shadows onto incoming chunks during a cross-fade.
+                                commands.entity(entity).insert(bevy::light::NotShadowCaster);
                             }
                         }
                     }
-                    if any_replaced {
-                        for &k in &self.shown {
-                            if !prev_shown.contains(&k) && matches!(self.known.get(&k), Some(Known::Shown { .. })) {
+                    for &k in &self.shown {
+                        if !prev_shown.contains(&k)
+                            && let Some(&Known::Shown { entity, .. }) = self.known.get(&k)
+                        {
+                            if casts_shadow(k.level, self.shade) {
+                                commands.entity(entity).remove::<bevy::light::NotShadowCaster>();
+                            }
+                            if any_replaced {
+                                self.fading_out.remove(&k);
                                 self.fading_in.insert(k, 0.0);
                             }
                         }
@@ -875,13 +887,44 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
     let mut which: Vec<[f32; 2]> = mesh.materials.iter().map(|&m| [m as u8 as f32, voxel]).collect();
     let mut indices = mesh.indices;
 
-    // Auto-smooth sharp cross-material & hard creases (wall-ground feet, pebble bases, wood-grass
-    // junctions, sharp 90° corners): split a corner vertex to the triangle's face normal only when
-    // either (a) it sits on a cross-material crease (0.25 < dot < 0.78 and the face's non-crease
-    // vertices share a different solid material), or (b) the face diverges very sharply from the
-    // vertex normal (0.25 < dot < 0.58, > 55°). Keeps smooth rounded same-material bevels (like
-    // the stone coping curve) and curved bumps/hills 100% smooth while eliminating bright 45°
-    // corner highlights and grey-on-grass colour bleeding at wall feet and pebble bases.
+    // Auto-smooth sharp cross-material & hard geometric creases (wall-ground feet, pebble bases,
+    // wood-grass junctions, sharp 90° edges/corners like gate jambs and bench edges): first flag
+    // vertices shared by two faces meeting at > 70° (`dot < 0.35`, true geometric corners, leaving
+    // smooth curves and single-face coping fascia bevels untouched), then split a crease vertex to
+    // the triangle's face normal when (a) it sits on a cross-material crease, (b) the face diverges
+    // sharply from the vertex normal (`dot < 0.58`), or (c) it sits on a flagged sharp geometric
+    // crease and diverges by > 16° (`dot < 0.96`). Eliminates voxel-wide 45° shading smears along
+    // 90° edges across coarse LOD levels.
+    let mut first_fnorm: Vec<Option<[f32; 3]>> = vec![None; orig_verts];
+    let mut sharp_edge = vec![false; orig_verts];
+    for tri in indices.as_chunks::<3>().0 {
+        let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        let [pa, pb, pc] = [positions[a], positions[b], positions[c]];
+        let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let w = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let cx = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        let len = (cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]).sqrt();
+        if len <= 1e-12 {
+            continue;
+        }
+        let fn_ = [cx[0] / len, cx[1] / len, cx[2] / len];
+        // Ignore inward-facing chunk skirts whose geometric normal is perpendicular to their
+        // surface vertex normals (`dot <= 0.25`); otherwise every chunk-boundary vertex would be
+        // flagged as a hard 90° crease and notch smooth bevels (such as wall copings) at seams.
+        if [a, b, c].iter().any(|&vi| fn_[0] * normals[vi][0] + fn_[1] * normals[vi][1] + fn_[2] * normals[vi][2] <= 0.25) {
+            continue;
+        }
+        for vi in [a, b, c] {
+            if let Some(f0) = first_fnorm[vi] {
+                if f0[0] * fn_[0] + f0[1] * fn_[1] + f0[2] * fn_[2] < 0.35 {
+                    sharp_edge[vi] = true;
+                }
+            } else {
+                first_fnorm[vi] = Some(fn_);
+            }
+        }
+    }
+
     let mut split_cache: HashMap<(u32, [i8; 3], u8), u32> = HashMap::new();
     for tri in indices.as_chunks_mut::<3>().0 {
         let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
@@ -898,7 +941,11 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
             let n = normals[vi];
             fnorm[0] * n[0] + fnorm[1] * n[1] + fnorm[2] * n[2]
         });
-        let maybe_crease = dots.map(|d| d > 0.25 && d < 0.78);
+        let maybe_crease = [0, 1, 2].map(|k| {
+            let vi = [a, b, c][k];
+            let hi = if vi < orig_verts && sharp_edge[vi] { 0.96 } else { 0.78 };
+            dots[k] > 0.25 && dots[k] < hi
+        });
         if !maybe_crease[0] && !maybe_crease[1] && !maybe_crease[2] {
             continue;
         }
@@ -930,7 +977,7 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
             }
             let orig_mat = mesh.materials[vi];
             let cross_mat = face_mat.is_some_and(|fm| fm != orig_mat);
-            let hard_angle = dots[k] < 0.58;
+            let hard_angle = dots[k] < 0.58 || (sharp_edge[vi] && dots[k] < 0.96);
             if !cross_mat && !hard_angle {
                 continue;
             }
@@ -1037,4 +1084,76 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
     out.insert_attribute(Mesh::ATTRIBUTE_UV_1, which);
     out.insert_indices(Indices::U32(indices));
     (out, tris)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn sharp_ninety_degree_edge_splits_normals_while_smooth_bevel_stays_smooth() {
+        // Two perpendicular faces meeting along a shared 90° corner edge (v0, v1) whose vertex
+        // normal is tilted 30° from +Z (`[-0.51, 0, 0.86]`, like a coarse gate jamb).
+        let corner_n = [-0.51_f32, 0.0, 0.8602];
+        let sharp_mesh = chunk::Mesh {
+            positions: vec![
+                [0.0, 0.0, 0.0], // v0 corner bottom
+                [0.0, 1.0, 0.0], // v1 corner top
+                [1.0, 0.0, 0.0], // v2 +Z face
+                [1.0, 1.0, 0.0], // v3 +Z face
+                [0.0, 0.0, -1.0], // v4 -X face
+                [0.0, 1.0, -1.0], // v5 -X face
+            ],
+            normals: vec![corner_n, corner_n, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
+            materials: vec![Material::Stone; 6],
+            open: vec![1.0; 6],
+            indices: vec![
+                0, 2, 3, 0, 3, 1, // +Z face
+                0, 1, 5, 0, 5, 4, // -X face
+            ],
+        };
+        let (bevy_sharp, _) = to_bevy_with_scatter(sharp_mesh, &[], &[], 0.25);
+        let Some(VertexAttributeValues::Float32x3(norms)) = bevy_sharp.attribute(Mesh::ATTRIBUTE_NORMAL) else {
+            panic!("normals missing");
+        };
+        let Some(Indices::U32(idx)) = bevy_sharp.indices() else { panic!("indices missing") };
+        // Every vertex of the +Z triangles must now have +Z normal (no 30° corner smear).
+        for &i in &idx[0..6] {
+            assert!(norms[i as usize][2] > 0.99, "+Z face vertex still smeared: {:?}", norms[i as usize]);
+        }
+        // Every vertex of the -X triangles must now have -X normal.
+        for &i in &idx[6..12] {
+            assert!(norms[i as usize][0] < -0.99, "-X face vertex still smeared: {:?}", norms[i as usize]);
+        }
+
+        // Single-face vertical coping fascia with intentional 45° bottom bevel normal (`v_hi`)
+        // PLUS a perpendicular inward-facing chunk skirt sharing its boundary vertices must NOT
+        // be split: skirts must never flag chunk-boundary vertices as sharp creases.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let bevel_n = [0.0, -s, s];
+        let top_n = [0.0, s, s];
+        let fascia_mesh = chunk::Mesh {
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.2, 0.0],
+                [0.0, 0.2, 0.0],
+                [1.0, 0.0, -0.2], // skirt lowered along -Z from v1
+                [1.0, 0.2, -0.2], // skirt lowered along -Z from v2
+            ],
+            normals: vec![bevel_n, bevel_n, top_n, top_n, bevel_n, top_n],
+            materials: vec![Material::Stone; 6],
+            open: vec![1.0; 6],
+            indices: vec![
+                0, 1, 2, 0, 2, 3, // smooth beveled surface quad
+                1, 4, 5, 1, 5, 2, // 90° inward chunk skirt at x = 1
+            ],
+        };
+        let (bevy_fascia, _) = to_bevy_with_scatter(fascia_mesh, &[], &[], 0.25);
+        let Some(VertexAttributeValues::Float32x3(fnorms)) = bevy_fascia.attribute(Mesh::ATTRIBUTE_NORMAL) else {
+            panic!("normals missing");
+        };
+        assert_eq!(fnorms.len(), 6, "smooth single-face coping fascia with skirt must not be split");
+    }
 }
