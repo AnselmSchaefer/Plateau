@@ -276,7 +276,9 @@ impl World {
             }
         }
         // An area's object is held up by its area, as the terrain is.
-        let on_ground = self.graph.of_kinds(|k| self.graph.holds_up(k)).filter(|r| matches!(r.to, Node::Terrain | Node::Object(..))).filter_map(|r| r.from.element());
+        // A player's body stands of itself: what rests on it is held up while it is there (when it
+        // moves, what rests on it is shaken: `World::shake_off`).
+        let on_ground = self.graph.of_kinds(|k| self.graph.holds_up(k)).filter(|r| matches!(r.to, Node::Terrain | Node::Object(..) | Node::Player(_))).filter_map(|r| r.from.element());
         let mut next: Vec<u32> = grounded.iter().copied().collect();
         for id in on_ground {
             if loose.contains(&id) && grounded.insert(id) {
@@ -295,6 +297,17 @@ impl World {
             }
         }
         grounded
+    }
+
+    /// Notes that what rests on `player`'s body may have lost it: they moved, changed size, or left.
+    /// Whether anything did.
+    pub(super) fn shake_off(&mut self, player: &str) -> bool {
+        let on: Vec<u32> = self.graph.to_node(Kind::RestsOn, &Node::Player(player.to_string())).filter_map(|r| r.from.element()).collect();
+        for &d in &on {
+            self.pending.mend.insert(d);
+            self.pending.unsteady.insert(d);
+        }
+        !on.is_empty()
     }
 
     /// Notes that what rests on, hangs from, fills, or leans against the element `id` may have lost it.
@@ -533,6 +546,7 @@ impl World {
                     }
                 }
             }
+            Node::Player(p) => self.body_distances(pts, Some(p), far).0,
             Node::Object(o, i) => {
                 let lo = pts.iter().fold([f32::INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].least(p[a] - far)));
                 let hi = pts.iter().fold([f32::NEG_INFINITY; 3], |m, p| [0, 1, 2].map(|a| m[a].most(p[a] + far)));
@@ -561,14 +575,18 @@ impl World {
     }
 
     /// Distances from `pts` to everything but the element `id` (and what is carried), at most
-    /// `far`: to the fields (the terrain without water, every other SDF element), signed, and to
-    /// every other scene element's solid meshes, unsigned. A field carved into says less than the
+    /// `far`: to the fields (the terrain without water, every other SDF element) and the players'
+    /// bodies, signed, and to every other scene element's solid meshes, unsigned. A field carved into says less than the
     /// distance near the carve's lip (never more), so whether a point is really there is asked
     /// again further on (`meets`).
     fn obstacle_distances(&mut self, id: u32, pts: &[[f32; 3]], size: f32, far: f32) -> (Vec<f32>, Vec<f32>) {
         let _span = tracing::info_span!("obstacle_distances").entered();
         self.settle_spent += pts.len();
         let mut field = self.node_distances(&Node::Terrain, pts, size, far);
+        // What falls onto someone stops on them, whatever their size (decided 2026-12-13).
+        for (f, b) in field.iter_mut().zip(self.body_distances(pts, None, far).0) {
+            *f = f.least(b);
+        }
         let mut meshes = vec![far; pts.len()];
         let (lo, hi) = bounds(pts);
         let (qlo, qhi) = (lo.map(|v| v - far), hi.map(|v| v + far));

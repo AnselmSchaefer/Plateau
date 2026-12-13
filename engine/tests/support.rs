@@ -337,7 +337,8 @@ fn grounded_round_by_round(world: &World) -> std::collections::BTreeSet<u32> {
                 && holds.iter().any(|(f, to)| {
                     *f == id
                         && match to {
-                            Node::Terrain | Node::Object(..) => true,
+                            // A player's body stands of itself (decided 2026-12-13).
+                            Node::Terrain | Node::Object(..) | Node::Player(_) => true,
                             Node::Element(x) => grounded.contains(x),
                             _ => false,
                         }

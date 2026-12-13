@@ -168,10 +168,14 @@ fn a_log_on_a_paddled_boat_goes_with_it_and_is_left_at_a_low_stone() {
     laws_hold(&mut world);
 
     // A bar of stone across the pond, a metre and a half east: above the boat's gunwale, below the
-    // log's top.
+    // log's top. Open in the middle, where the rower's head goes (who rides is stopped as what
+    // carries them is): the log's ends, a metre either side of the boat's middle, meet it.
     let bar_low = 0.5 * (boat_top.max(log_low) + log_top);
-    let bar = Edit::add(Shape::Box { half: [0.2, 0.4, 3.0], round: 0.0 }, [at[0] + 1.5, bar_low + 0.4, at[2]], 0.0, Material::Stone, PERSON);
-    done(act(&mut world, &mut body, Action::Sculpt { edit: bar, hit: bar.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }));
+    let bars = [-1.0f32, 1.0].map(|side| Edit::add(Shape::Box { half: [0.2, 0.4, 1.1], round: 0.0 }, [at[0] + 1.5, bar_low + 0.4, at[2] + side * 1.85], 0.0, Material::Stone, PERSON));
+    for bar in bars {
+        done(act(&mut world, &mut body, Action::Sculpt { edit: bar, hit: bar.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }));
+    }
+    let bar = bars[0];
     assert!(world.graph.contains(&Relation::rests_on(log, Node::Element(boat))));
 
     // Aboard, on the rower's thwart, rowed east: its oars push, the world's clock moves it (phase N).

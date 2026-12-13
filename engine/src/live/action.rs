@@ -553,6 +553,9 @@ impl World {
         // A topple under way has ended by the time anything else is done, seen or not: so a world
         // replayed without frames between its actions is the world that was played.
         self.finish_all_falls(None);
+        // Where the world last knew the actor's body: moved since (by their window, or by this
+        // action), what rested on it is shaken.
+        let was = self.players.get(actor.id).map(|b| (b.feet, b.size));
         // The actor is in the world, with what the world did to their body since (R1). Settling
         // further is no one's doing.
         if self.within.is_none() && !matches!(action, Action::Settle) {
@@ -633,6 +636,16 @@ impl World {
                     _ => told,
                 });
             }
+        }
+        // What rested on the actor is shaken if they moved, changed size, or left: a walk that
+        // stepped out from under something has done something, which settles.
+        if !matches!(outcome, Outcome::Denied(_))
+            && !matches!(action, Action::Settle)
+            && (was.is_some_and(|w| w != (actor.body.feet, actor.body.size)) || matches!(action, Action::Depart))
+            && self.shake_off(&id)
+            && !outcome.is_done()
+        {
+            outcome = Outcome::Done(self.summary(String::new()));
         }
         // What it shook settles: what came apart, and what fell (undone with it).
         // A move, paddle stroke, or character swap settles only what it left or dropped.

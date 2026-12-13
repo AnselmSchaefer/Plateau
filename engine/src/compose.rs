@@ -764,8 +764,34 @@ pub fn element_work() -> u64 {
     ELEMENT_WORK.with(|c| c.get())
 }
 
-impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
-    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+/// Who answered a point of `Composed::sample_marked`: no element, the area or its edits.
+pub const NO_ELEMENT: u32 = u32::MAX;
+
+/// What `Composed::sample_marked` is asked beside the points: elements left out, whether the
+/// world's water is poured in, and who answered each point.
+pub struct Marked<'a> {
+    /// The elements not asked, as if they were not placed.
+    pub skip: &'a [u32],
+    /// Whether the world's hydrostatic water (`WaterLog`) is poured over what is solid.
+    pub water: bool,
+    /// For each point, the SDF element whose answer it is (nearest, or blended nearer), or
+    /// `NO_ELEMENT`; an opening cut into what was there leaves it whose it was.
+    pub who: Vec<u32>,
+}
+
+impl<R: Region, L: Borrow<ComposedLog>> Composed<R, L> {
+    /// `sample`, leaving out `marked.skip`, and the world's water unless `marked.water`; and who
+    /// answered each point into `marked.who`. What physics asks: what is solid, all of it as one
+    /// field, as walking and the eye see it (a lake's basin opened in the ground, a hill blended
+    /// into it), and what each point is nearest. Left out nothing and with water, the same as
+    /// `sample` to the bit.
+    pub fn sample_marked(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>, marked: &mut Marked) -> Result<()> {
+        marked.who.clear();
+        marked.who.resize(points.len(), NO_ELEMENT);
+        self.sample_in(points, size, out, marked.skip, marked.water, Some(&mut marked.who))
+    }
+
+    fn sample_in(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>, skip: &[u32], water: bool, mut who: Option<&mut Vec<u32>>) -> Result<()> {
         use crate::spent::{Part, add};
         let started = Instant::now();
         self.region.sample(points, size, out)?;
@@ -775,10 +801,15 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         if log.sdf_elements.is_empty() {
             let started = Instant::now();
             log.edits.apply_batch_range_baked(0, log.edits.len(), points, out, exact_within, &mut |_| true);
-            log.water.apply_batch(points, out);
+            if water {
+                log.water.apply_batch(points, out);
+            }
             add(Part::Edits, started);
             return Ok(());
         }
+        // Edits applied after an element answered a point: where they bring the surface nearer (an
+        // addition over it), the point is the edits' again.
+        let mut before: Vec<f32> = Vec::new();
         let started = Instant::now();
         let mut in_edits = std::time::Duration::ZERO;
         // A bake brick is used where no element placed among the baked edits could change what
@@ -829,13 +860,24 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
             let end = entry.placed.sdf_after_edits().min(log.edits.len());
             if cursor < end {
                 let t = Instant::now();
+                let marking = who.as_deref().is_some_and(|w| w.iter().any(|&e| e != NO_ELEMENT));
+                if marking {
+                    before.clear();
+                    before.extend(out.iter().map(|a| a.distance));
+                }
                 log.edits.apply_batch_range_baked(cursor, end, points, out, exact_within, &mut usable);
+                if marking && let Some(w) = who.as_deref_mut() {
+                    unmark_nearer(w, &before, out);
+                }
                 in_edits += t.elapsed();
                 cursor = end;
                 farthest = None;
                 bare = false;
             }
 
+            if skip.contains(&entry.placed.id) {
+                continue;
+            }
             work += 1;
             // What opens (a lake's basin: `Region::opens`, phase S) may change a point inside the
             // ground as well as one outside it.
@@ -903,6 +945,9 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                         let d_world = ans_local.distance * scale;
                         if d_world < out[idx].distance {
                             out[idx] = Answer { distance: d_world, material: ans_local.material, ..out[idx] };
+                            if let Some(w) = who.as_deref_mut() {
+                                w[idx] = entry.placed.id;
+                            }
                         }
                     }
                 }
@@ -960,6 +1005,9 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                             };
                             let water = min_f32(carved_water, water_of(ans_e, scale));
                             out[idx] = if d_world < carved { Answer { distance: d_world, material: ans_e.material, water } } else { Answer { distance: carved, material: cur.material, water } };
+                            if d_world < carved && let Some(w) = who.as_deref_mut() {
+                                w[idx] = id;
+                            }
                         }
                         continue;
                     }
@@ -969,6 +1017,9 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
                         let mat = if d_world < cur.distance { ans_e.material } else { cur.material };
                         let dist = if blend > 0.0 { smooth_union(cur.distance, d_world, blend) } else { min_f32(cur.distance, d_world) };
                         out[idx] = Answer { distance: dist, material: mat, water: min_f32(cur.water, water_of(ans_e, scale)) };
+                        if d_world < cur.distance && let Some(w) = who.as_deref_mut() {
+                            w[idx] = id;
+                        }
                     }
                 }
             }
@@ -977,14 +1028,39 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         ELEMENT_WORK.with(|c| c.set(c.get() + work));
         let t = Instant::now();
         if cursor < log.edits.len() {
+            let marking = who.as_deref().is_some_and(|w| w.iter().any(|&e| e != NO_ELEMENT));
+            if marking {
+                before.clear();
+                before.extend(out.iter().map(|a| a.distance));
+            }
             log.edits.apply_batch_range_baked(cursor, log.edits.len(), points, out, exact_within, &mut usable);
+            if marking && let Some(w) = who {
+                unmark_nearer(w, &before, out);
+            }
         }
-        log.water.apply_batch(points, out);
+        if water {
+            log.water.apply_batch(points, out);
+        }
         in_edits += t.elapsed();
         // What was not the edits was the elements.
         add(Part::Edits, Instant::now() - in_edits);
         add(Part::Elements, started + in_edits);
         Ok(())
+    }
+}
+
+/// Points whose surface edits brought nearer than `before` are the edits', no element's.
+fn unmark_nearer(who: &mut [u32], before: &[f32], out: &[Answer]) {
+    for ((w, &b), a) in who.iter_mut().zip(before).zip(out) {
+        if a.distance < b {
+            *w = NO_ELEMENT;
+        }
+    }
+}
+
+impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
+    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+        self.sample_in(points, size, out, &[], true, None)
     }
 
     fn describe(&mut self) -> Result<Description> {

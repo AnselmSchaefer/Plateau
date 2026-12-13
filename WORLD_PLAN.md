@@ -2159,6 +2159,7 @@ Not done, and where it goes:
 
 - Falls are not yet stopped by players' bodies (a log dropped onto someone passes through them).
   This needs the same bodies in `solid_distances` for falls; for V, with stepping on a tiny.
+  **Done 2026-12-13** (below): what falls onto someone rests on them, whatever their size.
 - Lakes and piers are not yet asked by `blocks_route`. That is V's.
 - Scripts still see one `PlayerState` (row 3: done in R2, below), and a script's own state is
   still not logged (row 4).
@@ -3310,10 +3311,46 @@ windmill's bridge.
   (`body::clear_along`); an eye in stone backs the camera out along the look, else up
   (`body::inside_solid`, `body::way_out`): under the middle of the windmill's arch, 5.7 m back.
   Tests: `engine/tests/camera.rs`.
-- **Left: a rider goes through stone.** What a vehicle sweeps is its parts, not who rides it: the
-  boat passed under an arch too low for its rower. The rider's body should be swept with what
-  carries it (M's seats): the boat stops at the arch, or the rower ducks if their character can,
-  or is knocked out of the seat, as the end goal's "not fitting, being thrown out" says.
+- **A rider went through stone.** What a vehicle sweeps was its parts, not who rides it: the
+  boat passed under an arch too low for its rower. **Fixed 2026-12-13** (below): whoever sits in a
+  body of parts is among the points it touches by, so the boat stops at the arch. Ducking, if a
+  character can, or being knocked out of the seat ("not fitting, being thrown out") are not done.
+
+### Fixed 2026-12-13: what bodies of parts ask, who rides them, and falls onto players
+
+Three bugs left by R and N, each with a test.
+
+- **Vehicles see what an element opens** (`vehicles.rs`,
+  `a_car_sinks_into_a_lake_laid_on_the_lawn_and_a_rowboat_floats_on_it`). A body of parts asked
+  the area without its SDF elements (`dry_terrain_distances`), then each element alone
+  (`entry_distances`), and took the nearest. Nearest-of cannot open anything: the lawn under a
+  lake stayed where it was, and a car drove on grass that was gone, over the water. Now physics
+  asks one field, as walking and the eye do: `Composed::sample_marked` asks the area, the edits and
+  every SDF element in order, without the world's water, leaving out what the mover is and what is
+  carried, and says which element answered each point. So a lake's basin is opened in the ground, a
+  hill is blended into it, and a carve made after an element is carved into both. `ground_below` (a
+  wheel's floor in water) asks the same field. A lake's water gives way as an area's does: its
+  answer says how far the water's surface is, and the floor is found straight below.
+  Still nearest-of: falls (`obstacle_distances`) and what touches what (`touching`). A log falling
+  on a lake's cut bank rests on the bank as it was before the lake. Next, the same field there.
+- **Who rides is stopped with what carries them** (`a_rower_is_not_rowed_through_stone_too_low_for_them`).
+  Each sitter is nine points of the body's own, from the seat to the crown (`SITTING`, 0.6 of their
+  height), as wide as a body (`seats.rs`, `sitters_points`; `Build::carrying`). A stone bar between
+  the rowboat's gunwale and its rower's head lets the bow under it and stops the boat at the head
+  (before, the rower was rowed 3.2 m through it). `moves.rs`'s low stone, which the boat used to
+  carry its rower through, now leaves room for the head.
+- **What falls onto someone rests on them** (decided with the user: any size, a tiny too; `shared.rs`,
+  `a_log_dropped_onto_someone_rests_on_them_until_they_step_away`). Falls ask the players' bodies
+  as fields (`World::body_distances`: the balls a body collides as). `rests_on` may end on a player,
+  and anything touching a body from above or the side rests on it. A body stands of itself
+  (`grounded`). When a player's body is anywhere else than where the world last knew it (moved by
+  their window between lines, or by the action), or they change size or leave, what rests on them
+  is shaken (`World::shake_off`), and a walk line that shook something counts as done, so it
+  settles. Not done: a body moved by the world (standing on a mover, following a seat) does not
+  shake what rests on it; undoing the walk that shook something undoes the fall too.
+- `machines.rs` recorded again (crowd, movers, wilds): in the crowd a piece of cut pillar now
+  rests on bea beside it, the movers carry their sitters, and in the wilds the treetop ann cuts
+  toward her swings round her and lies on the ground beside her, not on its stump.
 
 ## Measures
 

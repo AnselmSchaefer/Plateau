@@ -351,6 +351,25 @@ impl World {
             let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
             note(node, in_it(&within, &low), &mut touched);
         }
+        // The players' bodies, signed, as fields are: what falls onto someone rests on them, and
+        // what leans on someone from the side is held up by them too (when they move, it is
+        // shaken: `World::shake_off`).
+        let near_bodies: Vec<String> = self
+            .players
+            .iter()
+            .filter(|(_, b)| {
+                let (balls, r) = super::moves::InTheWay::of(b.feet, b.size).balls();
+                balls.iter().any(|c| (0..3).all(|a| c[a] + r + reach >= qlo[a] && c[a] - r - reach <= qhi[a]))
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in near_bodies {
+            let tol = (share * span).most(least);
+            let far = 4.0 * tol + depth;
+            let d = less(self.body_distances(pts, Some(&p), far).0);
+            let mask: Vec<bool> = d.iter().map(|&d| d <= tol && d >= -depth).collect();
+            note(Node::Player(p), mask, &mut touched);
+        }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
             if carried.contains(&entry.placed.id) {
                 continue;

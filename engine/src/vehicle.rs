@@ -174,6 +174,13 @@ impl Build {
         }
         Build { mass: total, com, inertia, ..self.clone() }
     }
+
+    /// It with `riders` among the points it touches by (each in its own frame, unscaled): who
+    /// rides it goes where it goes, and is stopped where it is stopped.
+    pub fn carrying(mut self, riders: &[[f32; 3]]) -> Build {
+        self.points.extend_from_slice(riders);
+        self
+    }
 }
 
 /// Where the mass of `scene`'s solid meshes (all of them, if none is solid) is, in its own frame:

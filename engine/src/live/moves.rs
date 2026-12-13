@@ -33,7 +33,7 @@ use crate::body::{Body, RADIUS, STEP};
 use crate::compose::{PlacementTransform, quat_conj, quat_mul, quat_normalize, quat_rotate};
 use crate::graph::{Node, Relation};
 use crate::scene::Applied;
-use crate::{Instance, LARGEST, PlayerState, Region, SMALLEST, math};
+use crate::{Instance, LARGEST, PlayerState, SMALLEST, math};
 
 /// How often the world runs its scripts, a second.
 pub const TICK_HZ: f32 = 60.0;
@@ -378,6 +378,26 @@ impl World {
         }
     }
 
+    /// Signed distances from `pts` to the players' bodies in the world (`only` one, if named), as a
+    /// body collides (`InTheWay::balls`): `far` where none is nearer, and whose is nearest.
+    pub(super) fn body_distances(&self, pts: &[[f32; 3]], only: Option<&str>, far: f32) -> (Vec<f32>, Vec<Option<String>>) {
+        let mut d = vec![far; pts.len()];
+        let mut whose = vec![None; pts.len()];
+        for (p, b) in self.players.iter().filter(|(p, _)| only.is_none_or(|o| o == p.as_str())) {
+            let (balls, r) = InTheWay::of(b.feet, b.size).balls();
+            for (i, &q) in pts.iter().enumerate() {
+                for c in &balls {
+                    let x = dist(q, *c) - r;
+                    if x < d[i] {
+                        d[i] = x;
+                        whose[i] = Some(p.clone());
+                    }
+                }
+            }
+        }
+        (d, whose)
+    }
+
     /// What a body `size` tall standing at `feet` stands on that moves: an area's object, or a
     /// placed element.
     pub fn standing_on(&self, feet: [f64; 3], size: f32) -> Option<Mover> {
@@ -395,21 +415,22 @@ impl World {
         self.solid_distances_wet(pts, size, far, far, ex, bodies)
     }
 
-    /// Distances from `pts` to the terrain (the areas and their sculpting, without the world's
-    /// water), where what gives way to a mover (`gives_way`: an area's own water, leaves) is no
-    /// solid: a point in it is clear by what its answer says, at most `wet` (an answer in water
-    /// says how far its surface is, not the floor's).
-    fn dry_terrain_distances(&mut self, pts: &[[f32; 3]], size: f32, wet: f32) -> Option<(Vec<f32>, Vec<bool>)> {
-        let _span = tracing::info_span!("dry_terrain").entered();
-        let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
+    /// What is solid at `pts`, as one field (the areas, their sculpting, and every SDF element but
+    /// `skip`, without the world's water): each point's answer, and the element it is, if any
+    /// (`compose::NO_ELEMENT` if none). An element is asked with what it was placed on: a lake's
+    /// basin is opened in the ground, a hill blended into it, as walking and the eye have them.
+    fn solid_field(&mut self, pts: &[[f32; 3]], size: f32, skip: &[u32]) -> Option<(Vec<crate::Answer>, Vec<u32>)> {
+        let _span = tracing::info_span!("solid_field").entered();
+        let mut marked = crate::compose::Marked { skip, water: false, who: Vec::new() };
         let mut out = Vec::new();
-        crate::compose::Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
-        Some((out.iter().map(|a| if gives_way(a.material) { a.distance.abs().least(wet) } else { a.distance }).collect(), out.iter().map(|a| gives_way(a.material)).collect()))
+        self.region.sample_marked(pts, size, &mut out, &mut marked).ok()?;
+        Some((out, marked.who))
     }
 
-    /// The terrain's surface straight below each of `pts` (the areas and their sculpting, through
-    /// water and cloud, and leaves), within `down` metres: its height, if it is there.
-    pub(crate) fn ground_below(&mut self, pts: &[[f32; 3]], down: f32, size: f32) -> Vec<Option<f32>> {
+    /// The ground's surface straight below each of `pts` (the areas, their sculpting and the SDF
+    /// elements but `skip`, through water and cloud, and leaves), within `down` metres: its height,
+    /// if it is there.
+    pub(crate) fn ground_below(&mut self, pts: &[[f32; 3]], down: f32, size: f32, skip: &[u32]) -> Vec<Option<f32>> {
         const STEPS: usize = 8;
         let mut probe = Vec::with_capacity(pts.len() * STEPS);
         for p in pts {
@@ -417,11 +438,9 @@ impl World {
                 probe.push([p[0], p[1] - down * k as f32 / (STEPS - 1) as f32, p[2]]);
             }
         }
-        let log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
-        let mut out = Vec::new();
-        if crate::compose::Composed::new(&mut self.region.region, log).sample(&probe, size, &mut out).is_err() {
+        let Some((out, _)) = self.solid_field(&probe, size, skip) else {
             return vec![None; pts.len()];
-        }
+        };
         let solid = |a: &crate::Answer| a.distance < 0.0 && !gives_way(a.material);
         // Each column's last point clear and first in the ground, then halved between them: an area's
         // distances may be shorter than the truth, so where it is is found, not read off them.
@@ -435,7 +454,6 @@ impl World {
                 Some((probe[i * STEPS + k - 1][1], probe[i * STEPS + k][1]))
             })
             .collect();
-        let mut log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
         for _ in 0..7 {
             let asked: Vec<usize> = (0..pts.len()).filter(|&i| brackets[i].is_some_and(|(a, b)| a > b)).collect();
             if asked.is_empty() {
@@ -445,16 +463,12 @@ impl World {
                 let (a, b) = brackets[i].unwrap_or_default();
                 [pts[i][0], 0.5 * (a + b), pts[i][2]]
             }).collect();
-            let mut ans = Vec::new();
-            if crate::compose::Composed::new(&mut self.region.region, log).sample(&mid, size, &mut ans).is_err() {
-                break;
-            }
+            let Some((ans, _)) = self.solid_field(&mid, size, skip) else { break };
             for (j, &i) in asked.iter().enumerate() {
                 if let Some((a, b)) = brackets[i] {
                     brackets[i] = Some(if solid(&ans[j]) { (a, mid[j][1]) } else { (mid[j][1], b) });
                 }
             }
-            log = crate::compose::ComposedLog::new_with_water(self.edits.clone(), Vec::new(), std::sync::Arc::new(crate::water::WaterLog::new()), 0);
         }
         brackets.iter().map(|b| b.map(|(a, b)| 0.5 * (a + b))).collect()
     }
@@ -477,15 +491,9 @@ impl World {
     pub(crate) fn solid_distances_marked(&mut self, pts: &[[f32; 3]], size: f32, far: f32, wet: f32, beyond: Option<f32>, ex: &Except, bodies: &[InBody]) -> (Vec<f32>, Vec<Node>, Vec<bool>) {
         let _span = tracing::info_span!("solid_distances").entered();
         let n = pts.len();
-        let (mut best, mut gave) = self.dry_terrain_distances(pts, size, wet).unwrap_or_else(|| (vec![far; n], vec![false; n]));
-        if let Some(beyond) = beyond {
-            for d in &mut best {
-                *d = d.least(beyond);
-            }
-        }
         let mut what = vec![Node::Terrain; n];
         if n == 0 {
-            return (best, what, gave);
+            return (Vec::new(), what, Vec::new());
         }
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for p in pts {
@@ -496,26 +504,41 @@ impl World {
         }
         let (qlo, qhi) = (lo.map(|v| v - far), hi.map(|v| v + far));
         let carried = self.held_ids();
+        let mut left_out: Vec<u32> = ex.elements.clone();
+        left_out.extend(carried.iter().copied());
         let skip = |id: u32| ex.elements.contains(&id) || carried.contains(&id);
-        for entry in self.sdf_entries_near(qlo, qhi, None) {
-            if skip(entry.placed.id) {
-                continue;
+        // The terrain and the SDF elements as one field. What gives way to a mover (water, an area's
+        // or a lake's; an area's leaves and cloud) is no solid: a point in it is clear by what its
+        // answer says, at most `wet` (an answer in water says how far its surface is, not the
+        // floor's: the floor is found straight below, `ground_below`). An element's cloud says how
+        // far its surface is.
+        let (mut best, mut gave) = match self.solid_field(pts, size, &left_out) {
+            Some((out, who)) => {
+                let mut gave = vec![false; n];
+                let best = (0..n)
+                    .map(|i| {
+                        let a = out[i];
+                        let element = who[i] != crate::compose::NO_ELEMENT;
+                        if element {
+                            what[i] = Node::Element(who[i]);
+                        }
+                        if gives_way(a.material) && (!element || a.material == crate::Material::Water) {
+                            gave[i] = true;
+                            a.distance.abs().least(wet)
+                        } else if !a.material.is_solid() {
+                            a.distance.abs()
+                        } else {
+                            a.distance
+                        }
+                    })
+                    .collect();
+                (best, gave)
             }
-            let near = |p: &[f32; 3]| {
-                let d = [0, 1, 2].map(|a| (entry.world_lo[a] - p[a]).most(p[a] - entry.world_hi[a]).most(0.0));
-                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - entry.world_blend
-            };
-            if pts.iter().zip(&best).all(|(p, &d)| near(p) >= d) {
-                continue;
-            }
-            if let Some(d) = self.entry_distances(&entry, pts, size, Some(&best)) {
-                for i in 0..n {
-                    if d[i] < best[i] {
-                        best[i] = d[i];
-                        what[i] = Node::Element(entry.placed.id);
-                        gave[i] = false;
-                    }
-                }
+            None => (vec![far; n], vec![false; n]),
+        };
+        if let Some(beyond) = beyond {
+            for d in &mut best {
+                *d = d.least(beyond);
             }
         }
         let meshes = tracing::info_span!("placed_meshes").entered();

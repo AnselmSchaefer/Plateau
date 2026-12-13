@@ -217,7 +217,7 @@ impl Kind {
         match self {
             Kind::DerivedFrom => matches!((from, to), (Node::Element(a), Node::Element(b)) if a != b),
             Kind::RestsOn => {
-                matches!((from, to), (Node::Element(a), Node::Terrain | Node::Element(_) | Node::Object(..)) if Node::Element(*a) != *to)
+                matches!((from, to), (Node::Element(a), Node::Terrain | Node::Element(_) | Node::Object(..) | Node::Player(_)) if Node::Element(*a) != *to)
             }
             Kind::AttachedTo | Kind::Fills => {
                 matches!((from, to), (Node::Element(a), Node::Terrain) | (Node::Element(a), Node::Element(_)) if Node::Element(*a) != *to)

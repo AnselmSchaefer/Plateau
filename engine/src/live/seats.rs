@@ -44,6 +44,9 @@ pub struct ControlPlace {
 /// The most a held-on sitter takes of a jolt, in metres a second per square root of its height in
 /// metres, with no grip; each unit of grip lets it hold on to five times more.
 const HOLDS: f32 = 1.2;
+/// How high a sitter's head reaches above their seat, as a share of their height (their eye at
+/// `body::SEATED_EYE`, and the crown of the head above it).
+const SITTING: f32 = 0.6;
 const GRIP_HOLDS: f32 = 5.0;
 
 /// How a body's yaw is reckoned from a way it faces across the ground.
@@ -68,6 +71,35 @@ impl World {
             facing: yaw_of(way),
             offer: SeatOffer { shortest: offer.shortest * s, tallest: offer.tallest * s, heaviest: offer.heaviest * s * s * s, ..offer },
         })
+    }
+
+    /// The outside of whoever sits in `id` (at scale `scale`), as points of its own frame
+    /// (unscaled): each sitter upright from their seat to the top of their head (`SITTING` of their
+    /// height), as wide as their body (`body::RADIUS`), the head's top and sides and the chest's
+    /// sides. A body of parts touches by them as by its own: an arch too low for its rower stops the
+    /// boat. `actor`, if they sit in it, is as tall as their body; others as the world keeps theirs.
+    pub(super) fn sitters_points(&self, id: u32, actor: Option<(&str, f32)>, scale: f32) -> Vec<[f32; 3]> {
+        let Some(seats) = self.runtime.affordances_of(id).map(|a| &a.seats) else { return Vec::new() };
+        let inv = 1.0 / scale.most(1e-6);
+        let mut out = Vec::new();
+        for r in self.graph.to_node(Kind::SeatedIn, &Node::Element(id)) {
+            let (Node::Player(p), Data::Seat(k)) = (&r.from, r.data) else { continue };
+            let Some(seat) = seats.get(k as usize) else { continue };
+            let size = match actor {
+                Some((a, size)) if a == p => size,
+                _ => self.players.get(p).map_or(crate::SIZES[1].1, |b| b.size),
+            };
+            let (h, w) = (size * inv, crate::body::RADIUS * size * inv);
+            let top = seat.at[1] + SITTING * h;
+            let (head, chest) = (top - w, seat.at[1] + 0.5 * (SITTING * h));
+            out.push([seat.at[0], top, seat.at[2]]);
+            for y in [head, chest] {
+                for (dx, dz) in [(w, 0.0), (-w, 0.0), (0.0, w), (0.0, -w)] {
+                    out.push([seat.at[0] + dx, y, seat.at[2] + dz]);
+                }
+            }
+        }
+        out
     }
 
     /// Control `control` of the element `id` as it is now.

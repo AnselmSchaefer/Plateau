@@ -387,11 +387,11 @@ impl World {
         out.first().map_or(Medium::Air, |a| Medium::of(*a))
     }
 
-    /// The terrain's height at `(x, z)` (through water and cloud), looked for from 30 m above to 30 m
-    /// below nought.
+    /// The ground's height at `(x, z)` (the terrain and the SDF elements on it, through water and
+    /// cloud), looked for from 30 m above to 30 m below nought.
     pub fn ground_height(&mut self, x: f32, z: f32) -> Option<f32> {
-        let first = self.ground_below(&[[x, 30.0, z]], 60.0, 1.7)[0]?;
-        self.ground_below(&[[x, first + 1.0, z]], 1.2, 0.2)[0]
+        let first = self.ground_below(&[[x, 30.0, z]], 60.0, 1.7, &[])[0]?;
+        self.ground_below(&[[x, first + 1.0, z]], 1.2, 0.2, &[])[0]
     }
 
     /// Whether `id`, carrying `load` kg more, would sink where it is: in water, heavier than all it
@@ -488,7 +488,9 @@ impl World {
         if !wet.is_empty() {
             let hubs: Vec<[f32; 3]> = wet.iter().map(|&k| tf.local_to_world_point(ctx.parts.parts[k].at)).collect();
             let most = wet.iter().map(|&k| 1.5 * ctx.parts.parts[k].size[0] * b.scale).fold(0.0f32, f32::most);
-            let below = self.ground_below(&hubs, most, size);
+            let mut skip = ctx.ex.elements.clone();
+            skip.extend(self.held_ids());
+            let below = self.ground_below(&hubs, most, size, &skip);
             spent += 8 * hubs.len();
             for (j, &k) in wet.iter().enumerate() {
                 let r = ctx.parts.parts[k].size[0] * b.scale;
@@ -914,7 +916,8 @@ impl World {
                 load.push((self.player_mass_kg(p, pb.size), from.world_to_local_point(middle)));
             }
         }
-        let b = Arc::new(empty.loaded(&load));
+        let sitters = self.sitters_points(id, who.as_ref().map(|(w, _, s)| (w.as_str(), *s)), from.scale);
+        let b = Arc::new(empty.loaded(&load).carrying(&sitters));
         let Some(mut state) = self.state_of(id, &b) else { return 0 };
         // What it left behind is in its way while it still rests on it, and no longer its cargo.
         let still_on: Vec<u32> = self.vehicles.get(&id).map_or_else(Vec::new, |v| v.dropped.iter().copied().collect());

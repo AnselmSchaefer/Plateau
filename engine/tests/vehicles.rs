@@ -11,12 +11,12 @@ use std::f32::consts::FRAC_PI_2;
 use std::path::PathBuf;
 
 use plateau_engine::body::Body;
-use plateau_engine::edit::{SavedTile, WorldSave};
+use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
 use plateau_engine::live::{Action, ActionLog, Actor, Driven, MOST_DRIVE_TICKS, Moved, Outcome, SETTLE_TICKS, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::rules::{Strengths};
 use plateau_engine::vehicle::Medium;
-use plateau_engine::{Inputs, Limits, PartKind, PartSpec, Parts, laws};
+use plateau_engine::{Inputs, Limits, Material, PartKind, PartSpec, Parts, laws};
 
 /// The one player of a world played alone.
 const LOCAL_PLAYER: &str = "local";
@@ -277,6 +277,66 @@ fn a_rowboat_rows_on_the_pond_but_cannot_drive_on_the_lawn() {
         }
         assert!(act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave).is_done());
     }
+    laws_hold(&mut world);
+}
+
+/// A lake laid on the lawn opens a basin in it (`elements/lake`): what drives and floats meets the
+/// basin's bed and banks, not the lawn that was there (bodies of parts once asked the ground without
+/// what an element opens in it, and drove over the water on grass that was gone).
+#[test]
+fn a_car_sinks_into_a_lake_laid_on_the_lawn_and_a_rowboat_floats_on_it() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [34.0, 5.0, 46.0], PERSON).unwrap();
+    let lawn = world.ground_height(42.0, 44.0).unwrap();
+    let lake = world.lake_at("elements/modules/lake.wasm", 42.0, 44.0, [6.0, 4.0], 1.6).expect("ground under the lake");
+    let level = match &lake {
+        Action::Place { pos, .. } => pos[1],
+        _ => unreachable!(),
+    };
+    assert!(act(&mut world, LOCAL_PLAYER, &mut body, lake).is_done());
+    let bed = world.ground_height(42.0, 44.0).unwrap();
+    assert!(bed < level - 1.4 && bed < lawn - 1.0, "the basin's bed, under its water: {bed} (water at {level}, the lawn was at {lawn})");
+
+    let car = place(&mut world, &mut body, "elements/modules/car.wasm", [44.5, level + 0.5, 44.0], 0.0);
+    let c = pos(&world, car);
+    assert!(c[1] < level - 0.8, "the car sank into the basin: {c:?}, the water at {level}, its bed at {bed}");
+    assert!(above_ground(&mut world, car).abs() < 0.08, "it rests on the bed: {} above it", above_ground(&mut world, car));
+    assert_eq!(world.medium_at([c[0], c[1] + 0.5, c[2]], 1.7), Medium::Water, "under water");
+
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [39.5, level, 44.0], 0.0);
+    let b = pos(&world, boat);
+    assert!((b[1] - level).abs() < 0.4, "the rowboat floats on the lake: {b:?}, the water at {level}");
+    sit(&mut world, &mut body, boat, 0);
+    let from = pos(&world, boat);
+    drive_for(&mut world, &mut body, boat, 180, |_, _| vec![1.0, 0.0], |_, _| {});
+    let to = pos(&world, boat);
+    assert!(((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt() > 0.8, "rowed on it: {from:?} → {to:?}");
+    assert!((to[1] - level).abs() < 0.4, "still afloat: {to:?}");
+    laws_hold(&mut world);
+}
+
+/// Who rides a body of parts goes where it goes, and is stopped where it is stopped: a bar of
+/// stone over the pond, high enough for the rowboat's hull and too low for its rower, lets the bow
+/// under it and stops the boat at the rower's head (the rower once passed through the stone).
+#[test]
+fn a_rower_is_not_rowed_through_stone_too_low_for_them() {
+    // The bar across the pond, east of the boat: its underside a metre above the boat's keel as it
+    // floats (its gunwales about 0.65 m), the rower's crown about 1.5 m.
+    let bar_x = POND[0] + 2.5;
+    let mut save = garden();
+    save.edits.push(Edit::add(Shape::Box { half: [0.2, 0.15, 2.5], round: 0.02 }, [bar_x, LEVEL + 1.0, POND[1]], 0.0, Material::Stone, PERSON));
+    let mut world = open(save);
+    let mut body = Body::standing(&mut world.combined(), [18.0, 40.0, 36.0], PERSON).unwrap();
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [POND[0], LEVEL, POND[1]], -FRAC_PI_2);
+    sit(&mut world, &mut body, boat, 0);
+    let mut furthest = f32::MIN;
+    drive_for(&mut world, &mut body, boat, 600, |_, _| vec![1.0, 0.0], |w, _| furthest = furthest.max(w.seat_place(boat, 0).unwrap().at[0]));
+    let face = bar_x - 0.2;
+    let reach = 0.15 * PERSON;
+    // Pressed into it no deeper than any point of a body pushed back by what it touches.
+    assert!(furthest + reach < face + 0.1, "the rower's head stopped at the stone: their seat came to x = {furthest}, its face at {face}");
+    let to = pos(&world, boat);
+    assert!(to[0] > POND[0] + 0.8, "the boat was rowed until the bow was under the bar: {to:?}");
     laws_hold(&mut world);
 }
 
