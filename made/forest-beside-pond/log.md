@@ -9,6 +9,9 @@ unchanged.
 On 2026-12-11 its log across the pool was mended by hand: it faded by growing thinner, and from
 12 m off was drawn as a twisted strand. It is now whole to some 100 m off.
 
+On 2026-12-12 its bushes and boulders were mended the same way: they faded by shrinking, were all
+but gone from 24 m off, and rose out of the ground as a person walked up to them.
+
 | Round | Asked | Took | Reckoned | Came |
 |---|---|---|---|---|
 | 1 | write | 575 s | $1.46 | breaks: distances never too long, surfaces have an inside |
