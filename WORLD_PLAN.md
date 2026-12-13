@@ -3272,6 +3272,19 @@ hashes matter only at sizes these worlds do not have yet. What follows from it (
   What is left: the elements 6.1 s, the area 3.9 s, meshes 2.2 s, a body's own step 2.2 s.
   Points against what is near each point would spare only 4% of the elements' points here (the
   lakes' bounds hold the cars).
+  **Against the laptop again** (the same four bots, 60 s, its save fuller still: twice the element
+  asks), all four agreeing to the end:
+
+  | | Before (`7db3660`) | After (`17b21c6`) |
+  |---|---|---|
+  | The slowest frame in play | 590–690 ms | 107–203 ms, once 407 ms |
+  | Frames over 250 ms, four bots | 17 | 7 (3 of them coming in: 125 steps caught up at once) |
+  | A body's step | 6.8 ms | 3.1 ms |
+  | A mesh ask / an element ask | 193 / 78 µs | 59 / 26 µs |
+  | Lines a bot got through | ~2,400 | ~3,800 |
+
+  What is slowest now is what the world has built: the lakes and rivers about the cars, 191 ms of
+  the 407. That grows with what is built where bodies go; by tile is what bounds it per player.
 - **By tile** (R, "Later, at scale"): a replica steps only the bodies near its player. This is the
   one that holds at hundreds.
 3. **Guesses copied cheaply**: a guess's copy of the world shares what it did not change (maps
