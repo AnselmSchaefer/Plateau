@@ -7,8 +7,8 @@ use bevy::render::render_resource::{AsBindGroup, Face, ShaderType};
 use bevy::shader::ShaderRef;
 use plateau_engine::Material as AreaMaterial;
 
-pub const FADE_STEPS: usize = 8;
-pub const FADE_SECONDS: f32 = 0.22;
+pub const FADE_STEPS: usize = 15;
+pub const FADE_SECONDS: f32 = 0.28;
 const GRAIN_PERIOD: f64 = 16.0;
 
 pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, SurfaceExt>;

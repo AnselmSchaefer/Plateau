@@ -75,7 +75,7 @@ const DRAWN_AS: f32 = 1.7;
 /// about before it is drawn about the eye again (`Player::recentre`).
 const RECENTRE: f64 = 64.0;
 /// How far ahead, in seconds, the chunks where the player is going are made.
-const AHEAD: f32 = 0.75;
+const AHEAD: f32 = 1.25;
 /// Seen from behind: camera pivot & arm length in person-scaled renderer units.
 const PIVOT: f32 = 0.35;
 const BEHIND: f32 = 3.4;
