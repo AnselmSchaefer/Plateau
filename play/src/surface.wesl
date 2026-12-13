@@ -196,14 +196,15 @@ fn fragment(
     var in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let orig_world_pos = pbr_input.world_position;
-    // A chunk of a cross-fade asks the sun's shadow one of its voxels nearer the sun
-    // (`ATTRIBUTE_UV_1`'s second: its voxel, in metres). Both levels cast shadows while they fade,
-    // and the one lies inside the other by up to the coarser one's voxel, a pebble's height for the
-    // tiny: in the other's shadow, stones and the grass about them went dark while one walked
-    // (played by hand, 2026-11-29). Restored before post-lighting so fog distance stays exact.
+    // While a chunk fades out (`mode < -0.5`), `NotShadowCaster` excludes it from the shadow map
+    // (`chunks.rs`) so only the incoming chunk casts shadows. Lift the outgoing mesh toward the
+    // sun: by `1.25 * voxel` on flat terrain (clearing 3-6 cm LOD ground-detail height differences
+    // so incoming bumps never cast dark stippled shadows onto outgoing grass), and capped to 4 cm
+    // on vertical walls (so shadows under overhangs like wall copings never flash off during a fade).
     @if(VERTEX_UVS_B) {
-        if abs(mode) > 0.5 && lights.n_directional_lights > 0u {
-            let lift = abs(in.uv_b.y) * surface.fade_mode.w;
+        if mode < -0.5 && lights.n_directional_lights > 0u {
+            let flat_w = smoothstep(0.3, 0.7, abs(in.world_normal.y));
+            let lift = mix(min(abs(in.uv_b.y), 0.04), abs(in.uv_b.y) * 1.25, flat_w) * surface.fade_mode.w;
             let to_sun = normalize(lights.directional_lights[0].direction_to_light);
             pbr_input.world_position = vec4<f32>(pbr_input.world_position.xyz + to_sun * lift, pbr_input.world_position.w);
         }

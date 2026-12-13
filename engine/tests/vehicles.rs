@@ -80,7 +80,9 @@ fn place(world: &mut World, body: &mut Body, module: &str, pos: [f32; 3], yaw: f
 /// Sits `body` in seat `seat` of `id`, from beside it.
 fn sit(world: &mut World, body: &mut Body, id: u32, seat: u32) {
     let at = world.seat_place(id, seat).unwrap().at;
-    *body = Body::standing(&mut world.combined(), [at[0] as f64, at[1] as f64 + 1.0, at[2] as f64 + 0.6], PERSON).unwrap();
+    let size = body.size;
+    let r = size / PERSON;
+    *body = Body::standing(&mut world.combined(), [at[0] as f64, at[1] as f64 + r as f64, at[2] as f64 + 0.6 * r as f64], size).unwrap();
     let o = act(world, LOCAL_PLAYER, body, Action::Sit { id, seat });
     assert!(o.is_done(), "sit: {o:?}");
 }
@@ -228,6 +230,89 @@ fn a_car_sinks_in_the_pond_where_an_amphibious_car_floats() {
         assert!(k < 119, "still moving: {:?} {:?}", world.vehicle(car), world.vehicle(amph));
         world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 16 });
     }
+    laws_hold(&mut world);
+}
+
+/// How far the body `id` is from upright: its up's height (1 upright, -1 upside down).
+fn upright(world: &World, id: u32) -> f32 {
+    world.find(id).unwrap().transform().local_to_world_dir([0.0, 1.0, 0.0])[1]
+}
+
+#[test]
+fn a_tiny_s_car_and_boat_come_to_rest_as_a_person_s_do() {
+    // Played by hand, 2026-12-12: placed at a tiny's size (a hundredth of a person's), a car came to
+    // rest upside down and a rowboat in a lake laid at that size on its side, neither ever still, and
+    // each frame stepped them both again. Under the world's whole gravity their springs rang ten
+    // times as fast as a person's car's, and the steps overshot; now everything is in proportion.
+    const TINY: f32 = 0.01;
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [29.0, 5.0, 46.0], 0.017).unwrap();
+    let at = |world: &mut World, x: f32, z: f32| [x, world.ground_height(x, z).unwrap(), z];
+    let lawn = at(&mut world, 30.3, 46.0);
+    let car = place_scaled(&mut world, &mut body, "elements/modules/car.wasm", lawn, 0.0, TINY);
+    let lake = world.lay_open("elements/modules/lake.wasm", 30.0, 46.4, 0.0, TINY, Vec::new()).expect("a lake laid");
+    let Outcome::Done(laid) = act(&mut world, LOCAL_PLAYER, &mut body, lake) else { panic!("the lake is laid") };
+    let level = world.find(laid.added[0]).unwrap().pos;
+    let boat = place_scaled(&mut world, &mut body, "elements/modules/boat.wasm", level, 0.0, TINY);
+    let shore = at(&mut world, 29.85, 46.4);
+    let beside = place_scaled(&mut world, &mut body, "elements/modules/car.wasm", shore, 0.0, TINY);
+    // Each comes to rest (the boat once it has glided to a stop, as a person's does).
+    for _ in 0..120 {
+        if !world.vehicles_awake() {
+            break;
+        }
+        world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Drive { ticks: 16 });
+    }
+    for (id, what) in [(car, "the car on the lawn"), (boat, "the boat on the lake"), (beside, "the car by the lake")] {
+        assert!(upright(&world, id) > 0.95, "{what} is upright: up {:.2}", upright(&world, id));
+        assert!(world.vehicle(id).is_some_and(|v| !v.awake), "{what} is still: {:?}", world.vehicle(id));
+    }
+    let b = pos(&world, boat);
+    assert_eq!(world.medium_at([b[0], level[1] - 0.002, b[2]], 0.017), Medium::Water, "the boat floats in the lake");
+    assert!(!world.vehicles_awake(), "nothing is left for each frame to step");
+    laws_hold(&mut world);
+}
+
+#[test]
+fn a_tiny_s_car_drives_boat_rows_and_copter_lifts_off() {
+    // At tiny scale (s = 0.01), `s³ = 1e-6`: an unscaled mass floor of `1e-3 kg` inflated light
+    // vehicles (boats, copters, cars) by 2x–10x while their parts still pushed at `s⁴`, grounding a
+    // tiny copter and sinking light hulls deeper than in proportion.
+    const TINY: f32 = 0.01;
+    const TINY_HEIGHT: f32 = 0.017;
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [29.0, 5.0, 46.0], TINY_HEIGHT).unwrap();
+    let at = |world: &mut World, x: f32, z: f32| [x, world.ground_height(x, z).unwrap(), z];
+
+    // 1. Tiny car drives forward on the lawn.
+    let lawn = at(&mut world, 30.3, 46.0);
+    let car = place_scaled(&mut world, &mut body, "elements/modules/car.wasm", lawn, 0.0, TINY);
+    sit(&mut world, &mut body, car, 0);
+    let from = pos(&world, car);
+    drive_for(&mut world, &mut body, car, 180, |_, _| vec![1.0, 0.0], |_, _| {});
+    let to = pos(&world, car);
+    let moved = ((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+    assert!(moved > 0.05 && upright(&world, car) > 0.9, "tiny car drove {moved:.3} m, upright {:.2}", upright(&world, car));
+    act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave);
+
+    // 2. Tiny rowboat rows on the garden's pond.
+    let boat = place_scaled(&mut world, &mut body, "elements/modules/boat.wasm", [POND[0], LEVEL, POND[1]], 0.0, TINY);
+    sit(&mut world, &mut body, boat, 0);
+    let b_from = pos(&world, boat);
+    drive_for(&mut world, &mut body, boat, 180, |_, _| vec![1.0, 0.0], |_, _| {});
+    let b_to = pos(&world, boat);
+    let rowed = ((b_to[0] - b_from[0]).powi(2) + (b_to[2] - b_from[2]).powi(2)).sqrt();
+    assert!(rowed > 0.01 && upright(&world, boat) > 0.9, "tiny boat rowed {rowed:.4} m, upright {:.2}", upright(&world, boat));
+    act(&mut world, LOCAL_PLAYER, &mut body, Action::Leave);
+
+    // 3. Tiny quadcopter lifts off cleanly under scaled gravity and uninflated mass.
+    let pad = at(&mut world, 30.8, 46.0);
+    let copter = place_scaled(&mut world, &mut body, "elements/modules/copter.wasm", pad, 0.0, TINY);
+    sit(&mut world, &mut body, copter, 0);
+    let c_from = pos(&world, copter);
+    fly_for(&mut world, &mut body, copter, 180, [1.0, 0.0, 0.0], |_| {});
+    let c_to = pos(&world, copter);
+    assert!(c_to[1] - c_from[1] > 0.02, "tiny copter lifted off: {:.4} → {:.4}", c_from[1], c_to[1]);
     laws_hold(&mut world);
 }
 

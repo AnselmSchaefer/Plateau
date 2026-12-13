@@ -162,9 +162,10 @@ impl Garden {
     /// moss at its foot.
     fn wall(&self, p: Point, view: &View) -> Answer {
         let q = p - MIDDLE;
-        // At coarse far voxels (1 m+), widen the 0.6 m stone wall to stay solid on grid corners
-        // while keeping finer levels (voxel <= 0.5 m) at exact architectural dimensions.
-        let thick = if view.voxel() >= 1.0 { view.drawn_at_least(THICK) } else { THICK };
+        // At coarse far voxels (2 m+), widen the 0.6 m stone wall to stay solid on grid corners
+        // while keeping finer levels (voxel <= 1.0 m, whose grid planes already hit the wall
+        // centerlines at 10 m and 54 m) at exact architectural dimensions.
+        let thick = if view.voxel() >= 2.0 { view.drawn_at_least(THICK) } else { THICK };
         let ring = abs(square(q.x, q.z, RING, RING)) - thick;
         let body = extrude(ring, p.y, (BOTTOM + TOP) * 0.5, (TOP - BOTTOM) * 0.5);
         let coping = extrude(abs(square(q.x, q.z, RING, RING)) - max(0.4, thick + 0.1), p.y, TOP + 0.075, 0.075) - 0.02;
@@ -240,9 +241,11 @@ impl Garden {
     }
 
     /// Lily pads afloat on the pond: rafts to the tiny, leaves to a person. Thin as a leaf to the
-    /// tiny, and as thick as a person's eye needs to see them.
+    /// tiny, and flat circular leaves at full radius through level -3 (`finest <= 0.25`, staying
+    /// <= 3 cm thin so coarser pond chunks never shrink pads into tall domes) before fading out
+    /// smoothly as `view.sees(0.4)`.
     fn pads(&self, p: Point, view: &View) -> Answer {
-        let seen = view.sees(0.4);
+        let seen = max(view.sees(0.4), between(0.27 - view.finest, 0.0, 0.02));
         let far = Answer::new(max(abs(p.y - LEVEL) - 0.1, (p - POND).flat_length() - 6.0), Material::Leaf);
         // None at all, or none near: the distance to where they could be, which is never too
         // long. Only well away from it, or rays would crawl along its edge.
@@ -252,7 +255,7 @@ impl Garden {
         if far.distance > 0.05 {
             return far;
         }
-        let half = max(0.004, view.finest * 0.12);
+        let half = max(0.004, min(0.015, view.finest * 0.08));
         let pads = scatter(p - POND, 1.6, self.seed ^ 0x11, |q, s| {
             let r = s.next(0.15, 0.3) * seen;
             if s.next(0.0, 1.0) > 0.55 {
