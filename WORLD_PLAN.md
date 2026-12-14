@@ -3228,6 +3228,43 @@ to `live::routes`.
 the window's frames, as the vehicles tour measured), and a tiny walking on the lawn is held back by
 stems and bends the blades it passes.
 
+### W, begun: a size made first, then shown (2026-12-14)
+
+The first of W's list, in the window (`play/`); measured by the size tour (`--size-tour <folder>`,
+`play/src/main.rs`): shrinking and growing at the garden's crack, in the meadow and south of the
+pond, each change's line in `tour.txt` saying how long it waited, how many chunks it made first,
+and in how many frames chunks were swapped from asking until the stop was measured, with a picture
+halfway through it.
+
+- **A chunk is kept for the viewer it is shaded for** (`chunks.rs`, `Slot`: its key and the
+  viewer's finest level). Before, a change of the viewer's finest level made every chunk kept stale
+  and made again, so a change from the person to the tiny, through ten levels, made the world again
+  ten times, each shown as it came. Now the two sizes' chunks are kept side by side, and when the
+  level changes those of the new viewer are shown in place of the others, all in one cross-fade.
+- **Gathered first**: a size asked for (`1`, `2`, `Q`, `E`) waits until every chunk of it about
+  where the eye will be is made (`Player::gathering`, `Chunks::gathered`), at most 2.5 s
+  (`GATHER_AT_MOST`; the rest then come as they are made). The HUD says "about to shrink to …".
+- **One set while it changes** (`Player::seen`, `held`): while the body changes, the chunks shown
+  are the smaller size's, about the eye where it was at that size when it began: shrinking, the
+  tiny's from the first frame; growing, the tiny's until the last, then the person's. (Following the
+  body, the tiny's chunks went with it as it was moved growing out of the crack, and were swapped
+  in fifteen frames.)
+- Measured (GTX 1650, on mains), before and after:
+
+  | Stop | Before: frames with swaps (chunks), while changing | After | Waited first |
+  |---|---|---|---|
+  | person shrinking at the crack | 14 (751), 5 | 1 (469), 1 | 1.7 s, 1296 chunks |
+  | tiny growing at the crack | 12 (378), 10 | 2 (198), 1 | none: kept |
+  | person shrinking in the meadow | 17 (599), 5 | 1 (375), 1 | 0.8 s, 1264 chunks |
+  | tiny growing in the meadow | 8 (334), 7 | 1 (129), 0 | none: kept |
+  | person shrinking south of the pond | 17 (676), 5 | 1 (442), 1 | 0.85 s, 1236 chunks |
+
+  Before, most of a shrink's swaps came after it ended: the tiny's world was still being made. The
+  crack's second frame after is three chunks, swapped with none made; not yet found.
+- Not yet: the wait itself (shrinking waits 0.8 to 1.7 s; keeping the other size's chunks made
+  while walking would end it, for twice the chunk work); the rest of W (morphing, the camera, grass
+  and small things the tiny meets, its physics).
+
 ### X. A catalog of what was made (two weeks; the shared catalog after R5)
 
 Added 2026-12-05. What an agent makes (an object, a base character, a tool, a surface material, a
