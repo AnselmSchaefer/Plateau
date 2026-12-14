@@ -56,6 +56,26 @@ pub struct TinyMark;
 const MARKED_BELOW: f32 = 0.25;
 /// within this many of the viewer's heights.
 const MARKED_WITHIN: f64 = 40.0;
+/// Within this many of one's heights of a tiny one is slowed (V: a tiny underfoot is seen before
+/// it stops one), down to `SLOWEST` of one's pace beside them.
+const SLOWED_WITHIN: f64 = 6.0;
+const SLOWEST: f32 = 0.3;
+
+/// How fast one goes beside the tinies near: one's pace's share, `1.0` with none near.
+pub fn pace_near_tiny(world: &crate::shared::Held, me: &Body) -> f32 {
+    let Some(shared) = world.shared() else { return 1.0 };
+    let within = SLOWED_WITHIN * f64::from(me.size);
+    let nearest = shared
+        .others()
+        .filter(|(_, b)| b.size < MARKED_BELOW * me.size)
+        .map(|(_, b)| (0..3).map(|k| (b.feet[k] - me.feet[k]).powi(2)).sum::<f64>().sqrt())
+        .fold(f64::INFINITY, f64::min);
+    if nearest >= within {
+        return 1.0;
+    }
+    SLOWEST + (1.0 - SLOWEST) * (nearest / within) as f32
+}
+
 /// How wide the ring is, in pixels.
 const MARK_WIDE: f32 = 22.0;
 

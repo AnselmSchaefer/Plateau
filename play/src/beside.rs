@@ -528,7 +528,7 @@ pub(crate) fn role_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<
 
 /// Who of `others` (by name, and where their eyes are) is looked at from `from` along `dir`, or else
 /// is nearest: as near as one is heard.
-fn looked_at<'a>(others: impl Iterator<Item = (&'a str, [f64; 3])>, from: [f64; 3], dir: [f32; 3]) -> Option<&'a str> {
+pub(crate) fn looked_at<'a>(others: impl Iterator<Item = (&'a str, [f64; 3])>, from: [f64; 3], dir: [f32; 3]) -> Option<&'a str> {
     let near = others.filter_map(|(who, at)| {
         let to = [0, 1, 2].map(|k| at[k] - from[k]);
         let far = to.iter().map(|c| c * c).sum::<f64>().sqrt();

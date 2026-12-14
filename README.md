@@ -80,7 +80,9 @@ cargo run --release -p plateau-net --bin plateau-bot -- potato --name pi
   Another's thing on your land is not taken away: `6` aimed at it gives notice, and ten minutes of
   play later `6` sends it back to them (`Shift+6` takes the notice back); `8` puts down what was sent
   back to you. `9` claims the wild tile you stand on, if it borders the world's land (four at most);
-  `Shift+9` gives it back. Nothing is placed in a river's channel or on a path, on anyone's land.
+  on your own tile, `9` makes whom you look at its owner with you; `Shift+9` gives up your share.
+  Nothing is placed in a river's channel or on a path, on anyone's land (boats and rafts are);
+  `6` aimed at something standing in one moves it to the bank, whoever's it is.
   `Enter` talks to those within 30 m. You see what the others aim and carry, in the colour of their shirt.
 - The world is kept in `target/saves/shared-garden.plateau` (`--save <file>` for another), every minute
   and as the server stops (Ctrl+C); started again, it goes on from there. A save of your own can be

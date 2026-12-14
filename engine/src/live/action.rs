@@ -201,6 +201,9 @@ pub enum Action {
     PutBack { id: u32, pos: [f32; 3], yaw: f32 },
     /// The tile `tile` made the player's, as it is (`land`).
     Claim { tile: [i32; 2] },
+    /// What stands in a route (a river's channel, a path, a road) moved to the nearest place
+    /// beside it, by anyone, locked or not (`routes`).
+    Clear { id: u32 },
     /// The player no longer owns `tile`; owned by no one, it is the wilderness again.
     Unclaim { tile: [i32; 2] },
     Undo,
@@ -248,6 +251,7 @@ impl Action {
             Action::Lock { .. } => "lock",
             Action::Notice { .. } => "notice",
             Action::SendBack { .. } => "send_back",
+            Action::Clear { .. } => "clear",
             Action::PutBack { .. } => "put_back",
             Action::Claim { .. } => "claim",
             Action::Unclaim { .. } => "unclaim",
@@ -292,7 +296,8 @@ impl Action {
             | Action::Work { id, .. }
             | Action::Lock { id, .. }
             | Action::Notice { id, .. }
-            | Action::SendBack { id } => to(id),
+            | Action::SendBack { id }
+            | Action::Clear { id } => to(id),
             Action::Relate { from, to: other, .. } | Action::Unrelate { from, to: other, .. } => {
                 node(from, to);
                 node(other, to);
@@ -658,6 +663,7 @@ impl World {
             Action::Lock { id, locked } => self.lock(actor, *id, *locked),
             Action::Notice { id, given } => self.give_notice(actor, *id, *given),
             Action::SendBack { id } => self.send_back(actor, *id),
+            Action::Clear { id } => self.clear_route(actor, *id),
             Action::PutBack { id, pos, yaw } => self.put_back(actor, *id, *pos, *yaw),
             Action::Claim { tile } => self.claim(actor, *tile),
             Action::Unclaim { tile } => self.unclaim(actor, *tile),
@@ -1047,7 +1053,7 @@ impl World {
             if let Err(denial) = self.check_rule(actor.id, &check) {
                 return Outcome::Denied(denial.reason);
             }
-            if let Some(why) = self.staked_off_thing(actor.id, id) {
+            if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.common_crossing(id)) {
                 return Outcome::Denied(why);
             }
             // A carve may bring down what rests on it; adding to it does not.
@@ -1281,7 +1287,7 @@ impl World {
         }
         // A plot held about it first, then whose it is (V: another's goes back after notice), then
         // what rests on it.
-        if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.anothers_kept(actor.id, id)).or_else(|| self.others_rest_on(actor.id, id)) {
+        if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.anothers_kept(actor.id, id)).or_else(|| self.others_rest_on(actor.id, id)).or_else(|| self.common_crossing(id)) {
             return Outcome::Denied(why);
         }
         self.shaken(id);
@@ -1408,10 +1414,25 @@ impl World {
             }
             reaches.push(reach);
         }
+        // What the author placed (or put back) and is taken back is kept aside for them, as a thing
+        // sent back is (V: another's thing is never destroyed).
+        let mut placed = Vec::new();
+        for &g in &group {
+            placements(&self.history.undo[g].action, &mut placed);
+        }
+        let kept: Vec<PlacedElement> = placed.into_iter().filter(|id| self.owner_of(*id) == Some(author.as_str())).filter_map(|id| self.find(id).cloned()).collect();
         let (undone, refused, said) = self.undo_group(group, body);
         for reach in reaches.iter().take(undone.len()) {
             self.trim_redo_reach(reach, None);
         }
+        let mut back = 0;
+        for pl in kept {
+            if self.find(pl.id).is_none() {
+                self.keep_returned(&author, pl);
+                back += 1;
+            }
+        }
+        let said = if back > 0 { format!("{said}; kept for {author} to put down again (8)") } else { said };
         refused.unwrap_or_else(|| Outcome::Done(self.summary(format!("took back {author}'s change: {said}"))))
     }
 
@@ -1737,5 +1758,15 @@ impl World {
                 said
             }
         })
+    }
+}
+
+/// The elements `action` brought into the world: placed, or put back.
+fn placements(action: &WorldAction, out: &mut Vec<u32>) {
+    match action {
+        WorldAction::PlaceElement(pl) => out.push(pl.id),
+        WorldAction::PutBack { pl, .. } => out.push(pl.id),
+        WorldAction::Many(all) => all.iter().for_each(|a| placements(a, out)),
+        _ => {}
     }
 }

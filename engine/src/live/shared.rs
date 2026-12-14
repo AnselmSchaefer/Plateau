@@ -31,7 +31,7 @@ impl Reach {
     }
 }
 
-fn corners_box(tf: crate::compose::PlacementTransform, lo: [f32; 3], hi: [f32; 3]) -> Box3 {
+pub(super) fn corners_box(tf: crate::compose::PlacementTransform, lo: [f32; 3], hi: [f32; 3]) -> Box3 {
     tf.world_bounds(crate::ElementBounds { lo, hi, blend: 0.0 })
 }
 
@@ -129,6 +129,9 @@ impl World {
             }
             if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == id && **p != caller) {
                 return Some(format!("{who} is paddling {}: it cannot be undone now", self.element_name(id)));
+            }
+            if let Some(why) = self.common_crossing(id) {
+                return Some(why);
             }
             let me = Node::Element(id);
             let other = self.graph.touching(&me).into_iter().find(|r| {
@@ -347,15 +350,6 @@ impl World {
     }
 }
 
-/// How many elements a player may have placed in the wilderness at once (R1; V makes it the rule
-/// book's, larger with play).
-pub const WILD_QUOTA: usize = 32;
-/// Headroom a river keeps clear over its water: a seated rower's, at a person's size.
-pub const ROWER_HEADROOM: f32 = 1.2;
-/// Height a path or road keeps clear over its surface: a person's head and a little more.
-pub const HEAD_HEIGHT: f32 = 2.0;
-/// Samples a side of an element's box when asking whether its solid enters a route.
-const ROUTE_SAMPLES: usize = 12;
 
 impl World {
     /// Whether the world is shared: more than one player is in it. Played alone, every tile no one
@@ -385,7 +379,7 @@ impl World {
     pub(super) fn wild_quota_refused(&self, player: &str, owner: Option<&str>) -> Option<String> {
         let who = owner.unwrap_or(player);
         let count = self.wild_count(who);
-        if count < WILD_QUOTA {
+        if count < self.rules.wild_quota(self.played(who)) as usize {
             return None;
         }
         Some(if who == player {
@@ -468,7 +462,7 @@ impl World {
 
     /// Why `player` may not set `pl` (already in the world, picked up from `from_pos`) down at
     /// `pl.pos`, if they may not: anywhere, it would stand in a route; in the wilderness, bringing
-    /// a landform or exceeding `WILD_QUOTA` when crossing into it from outside.
+    /// a landform or exceeding the wilderness quota when crossing into it from outside.
     pub(super) fn drop_refused(&mut self, player: &str, pl: &PlacedElement, from_pos: [f32; 3]) -> Option<String> {
         if self.in_wilderness(pl.pos) && !self.in_wilderness(from_pos) {
             if self.catalog.get(&pl.module).is_some_and(|c| c.is_sdf()) {
@@ -479,76 +473,6 @@ impl World {
             }
         }
         self.blocks_route(pl)
-    }
-
-    /// Why `pl` may not stand where it is, if it may not: a solid of it would enter a route's clear
-    /// volume (`WORLD_PLAN.md`, V, "Routes kept passable", on every tile and by its owner too): a
-    /// river's channel (its water's width, from its bed to `ROWER_HEADROOM` over its water), or a
-    /// path's or road's width to `HEAD_HEIGHT` over it. A bridge whose deck spans above the channel
-    /// passes; a tree in the river does not. (Piers between which a boat still passes are V's.)
-    pub(super) fn blocks_route(&mut self, pl: &PlacedElement) -> Option<String> {
-        self.atlas.land()?;
-        let sdf = self.catalog.mesh_sdf_of(pl).ok().flatten()?;
-        let b = sdf.bounds();
-        let tf = pl.transform();
-        let (lo, hi) = corners_box(tf, b.lo, b.hi);
-        let what = self.route_entered(lo, hi, &mut |p| sdf.sample(tf.world_to_local_point(p), 1e-3).is_some_and(|a| a.distance < 0.0))?;
-        Some(format!("it would stand in {what}: routes are kept passable"))
-    }
-
-    /// Why `edit` may not be made, if it may not: it adds ground (not water) into a route's clear
-    /// volume, as `blocks_route` asks of a thing (V: the owner of the land reshapes a river's banks,
-    /// never fills its channel).
-    pub(super) fn stroke_blocks_route(&self, edit: &crate::edit::Edit) -> Option<String> {
-        if edit.op != crate::edit::Op::Add || edit.material == Some(crate::Material::Water) {
-            return None;
-        }
-        self.atlas.land()?;
-        let (lo, hi) = edit.bounds();
-        let what = self.route_entered(lo, hi, &mut |p| edit.distance(p) < 0.0)?;
-        Some(format!("the ground would rise into {what}: routes are kept passable"))
-    }
-
-    /// The route whose clear volume `solid` enters within `lo..hi`, sampled `ROUTE_SAMPLES` a side.
-    fn route_entered(&self, lo: [f32; 3], hi: [f32; 3], solid: &mut dyn FnMut([f32; 3]) -> bool) -> Option<&'static str> {
-        let land = self.atlas.land()?.landscape.clone();
-        let mid = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[2] + hi[2])];
-        let round = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
-        // Each route near, and the clear volume it keeps.
-        let mut near: Vec<Clear<'_>> = Vec::new();
-        for c in &land.courses {
-            if crate::landscape::way_nearest(&c.points, mid[0], mid[1]).0 <= round + 0.5 * c.width {
-                near.push(Clear { points: &c.points, half: 0.5 * c.width, below: c.depth, above: ROWER_HEADROOM, what: "the river's channel" });
-            }
-        }
-        for w in &land.ways {
-            if crate::landscape::way_nearest(&w.points, mid[0], mid[1]).0 <= round + 0.5 * w.width {
-                let what = match w.kind {
-                    crate::landscape::WayKind::Path => "the path",
-                    crate::landscape::WayKind::Road => "the road",
-                };
-                near.push(Clear { points: &w.points, half: 0.5 * w.width, below: 0.0, above: HEAD_HEIGHT, what });
-            }
-        }
-        if near.is_empty() {
-            return None;
-        }
-        let n = ROUTE_SAMPLES;
-        for i in 0..=n {
-            for j in 0..=n {
-                for k in 0..=n {
-                    let t = [i, j, k].map(|v| v as f32 / n as f32);
-                    let p = [0, 1, 2].map(|a| lo[a] + (hi[a] - lo[a]) * t[a]);
-                    for r in &near {
-                        let (across, at) = crate::landscape::way_nearest(r.points, p[0], p[2]);
-                        if across <= r.half && p[1] >= at[2] - r.below && p[1] <= at[2] + r.above && solid(p) {
-                            return Some(r.what);
-                        }
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// `actor` in the world: joined if they were not; what the world did to their body since they
@@ -701,14 +625,4 @@ impl World {
         let bodies = self.others_in_way(&[player]).into_iter().map(|(_, b)| b.balls()).collect();
         AmongBodies { region: self.combined(), bodies }
     }
-}
-
-/// A route's clear volume: along its points, out to `half` its width either side, from `below` its
-/// level to `above` it; `what` it is, as a refusal names it.
-struct Clear<'a> {
-    points: &'a [[f32; 3]],
-    half: f32,
-    below: f32,
-    above: f32,
-    what: &'static str,
 }

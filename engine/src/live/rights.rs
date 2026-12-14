@@ -38,7 +38,14 @@ pub enum RuleChange {
     /// The tile's own mode for its owners and those given a role there (`WORLD_PLAN.md`, V: mode
     /// per tile), or the world's again (`None`). A plot has none of its own.
     Mode(#[serde(default, skip_serializing_if = "Option::is_none")] Option<WorldMode>),
+    /// `who` made an owner beside those there are (`WORLD_PLAN.md`, V: co-owning is a second owner,
+    /// not a grant), or an owner giving up their share (`may: false`, of themself alone: no owner
+    /// puts out another).
+    Owner { who: String, may: bool },
 }
+
+/// The most owners one land has.
+pub const MOST_OWNERS: usize = 16;
 
 impl World {
     /// Whether the element `id` is locked by its owner.
@@ -148,6 +155,39 @@ impl World {
                 Some(r) => format!("{name} is no role in {label} now ({} had it)", r.members.len()),
                 None => return Outcome::Unchanged(format!("{label} names no role {name}")),
             },
+            RuleChange::Owner { who, may: true } => {
+                if who.is_empty() || who == "-" || who.contains(',') || who.chars().any(char::is_whitespace) {
+                    return Outcome::Denied(format!("`{who}` is no player's name"));
+                }
+                if owners.iter().any(|o| o == who) {
+                    return Outcome::Unchanged(format!("{who} owns {label} already"));
+                }
+                if owners.len() >= MOST_OWNERS {
+                    return Outcome::Denied(format!("{label} has {MOST_OWNERS} owners already"));
+                }
+                let (list, roles) = self.owners_mut(land).expect("land just found");
+                list.push(who.clone());
+                // An owner has all a role gives: none is theirs as well.
+                for r in roles.values_mut() {
+                    r.members.remove(who);
+                }
+                format!("{who} owns {label} with you: they change its rule as you do")
+            }
+            RuleChange::Owner { who, may: false } => {
+                if who != actor.id {
+                    return if owners.iter().any(|o| o == who) {
+                        Outcome::Denied(format!("{who} owns {label} as you do: only they give up their share"))
+                    } else {
+                        Outcome::Unchanged(format!("{who} does not own {label}"))
+                    };
+                }
+                if owners.len() == 1 {
+                    return Outcome::Denied(format!("you are the only owner of {label}: give it back instead (Shift+9)"));
+                }
+                let (list, _) = self.owners_mut(land).expect("land just found");
+                list.retain(|o| o != who);
+                format!("you no longer own {label}; {} do", owners.iter().filter(|o| *o != who).cloned().collect::<Vec<_>>().join(" and "))
+            }
             RuleChange::Member { role, who, may } => {
                 if owners.iter().any(|o| o == who) {
                     return Outcome::Unchanged(format!("{who} owns {label}: no role gives them more"));
@@ -171,6 +211,13 @@ impl World {
         };
         self.dirty = true;
         Outcome::Done(self.summary(said))
+    }
+
+    fn owners_mut(&mut self, land: Land) -> Option<(&mut Vec<String>, &mut Roles)> {
+        match land {
+            Land::Tile(t) => self.rules.areas.iter_mut().find(|a| a.tile == t).map(|a| (&mut a.owners, &mut a.roles)),
+            Land::Plot(id) => self.rules.plots.iter_mut().find(|p| p.id == id).map(|p| (&mut p.owners, &mut p.roles)),
+        }
     }
 
     fn roles_mut(&mut self, land: Land) -> Option<&mut Roles> {

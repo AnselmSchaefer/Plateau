@@ -42,7 +42,7 @@ impl World {
         if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.staked_off_fall(actor.id, &original, dir)) {
             return Outcome::Denied(why);
         }
-        if let Some(why) = self.others_rest_on(actor.id, id) {
+        if let Some(why) = self.others_rest_on(actor.id, id).or_else(|| self.common_crossing(id)) {
             return Outcome::Denied(why);
         }
         if self.in_wilderness(original.pos)
@@ -141,7 +141,7 @@ impl World {
         if let Some(why) = self.staked_off_thing(actor.id, id) {
             return Outcome::Denied(why);
         }
-        if let Some(why) = self.others_rest_on(actor.id, id) {
+        if let Some(why) = self.others_rest_on(actor.id, id).or_else(|| self.common_crossing(id)) {
             return Outcome::Denied(why);
         }
         let Some(phys) = self.carry_physics(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
@@ -296,7 +296,7 @@ impl World {
         if let Some(why) = self.staked_off_thing(actor.id, id) {
             return Outcome::Denied(why);
         }
-        if let Some(why) = self.others_rest_on(actor.id, id) {
+        if let Some(why) = self.others_rest_on(actor.id, id).or_else(|| self.common_crossing(id)) {
             return Outcome::Denied(why);
         }
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied(format!("{name} cannot be shoved")) };
@@ -327,7 +327,25 @@ impl World {
             return Outcome::Unchanged(format!("{name} barely moves"));
         }
         let before = pl.transform();
+        // Shoved into a route, it goes back as it was (V: routes kept passable); one in a route
+        // already may be shoved about in it, or out.
+        let was_in_way = self.blocks_route(&pl).is_some();
+        let poses: Vec<(super::Mover, super::Pose)> = std::iter::once(id)
+            .chain(self.riders_of(crate::graph::Node::Element(id)).into_iter().map(|(r, _)| r))
+            .filter_map(|e| Some((super::Mover::Element(e), self.pose_of(super::Mover::Element(e))?)))
+            .collect();
+        let bodies = self.players.clone();
         let (moved, blocked) = self.slide(id, dir, far, None);
+        if !was_in_way
+            && !moved.is_empty()
+            && let Some(why) = self.find(id).cloned().and_then(|now| self.blocks_route(&now))
+        {
+            for (m, p) in poses.into_iter().rev() {
+                self.set_pose(m, p);
+            }
+            self.players = bodies;
+            return Outcome::Denied(format!("shoved that way, {name} {}", why.trim_start_matches("it ")));
+        }
         if moved.is_empty() {
             return Outcome::Denied(match blocked {
                 Some(n) => format!("{name} won't budge: it is up against {n}"),

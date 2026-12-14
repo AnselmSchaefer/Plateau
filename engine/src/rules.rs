@@ -118,7 +118,7 @@ impl RolePolicy {
 
     /// The wilderness (`WORLD_PLAN.md`, R1; V's tier A and placing): in a world shared by several
     /// players, a tile no one claimed lets everyone place elements (person-sized at most, within a
-    /// quota the world keeps: `live::WILD_QUOTA`), and pick up, put down, cut or take away their
+    /// quota the rule book keeps: `RuleBook::wild_quota`), and pick up, put down, cut or take away their
     /// own; nothing that changes the land (no sculpting, no water changed), nothing of others'.
     pub fn wilderness() -> RolePolicy {
         RolePolicy { sculpt_max: None, place_max: Some(Size::Person), water_max: None, cut_carry: CutCarryPolicy::OwnOnly }
@@ -597,8 +597,20 @@ pub struct RuleBook {
     /// sending another's thing back to them; `None` for `USUAL_NOTICE`. Saved as `notice-for
     /// <seconds>`.
     pub notice_for: Option<u32>,
+    /// How many things one player may have placed in the wilderness at once (R1); `None` for
+    /// `USUAL_WILD`. Saved as `wild <n>`.
+    pub wild: Option<u32>,
+    /// Every this many seconds a player has played (in the world, its clock running), they may
+    /// claim one tile more and place a quarter of `wild` more in the wilderness (`WORLD_PLAN.md`,
+    /// V: a quota larger with play); `None`: quotas do not grow. Saved as `grow <seconds>`.
+    pub grow: Option<u32>,
+    /// What claiming a tile costs in world mode, where material is counted: so many kilograms of a
+    /// material, from the claimer's pack. Saved as `claim-cost <material> <kg>`.
+    pub claim_cost: Option<(crate::Material, u32)>,
 }
 
+/// How many things one may have placed in the wilderness, if the rule book does not say.
+pub const USUAL_WILD: u32 = 32;
 /// How many tiles one may claim, if the rule book does not say.
 pub const USUAL_CLAIMS: u32 = 4;
 /// How long a notice runs, in seconds of the world's clock, if the rule book does not say: as long
@@ -611,7 +623,7 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none()
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none() && self.wild.is_none() && self.grow.is_none() && self.claim_cost.is_none()
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -901,6 +913,15 @@ impl RuleBook {
         if let Some(s) = self.notice_for {
             out.push_str(&format!("notice-for {s}\n"));
         }
+        if let Some(n) = self.wild {
+            out.push_str(&format!("wild {n}\n"));
+        }
+        if let Some(s) = self.grow {
+            out.push_str(&format!("grow {s}\n"));
+        }
+        if let Some((m, kg)) = self.claim_cost {
+            out.push_str(&format!("claim-cost {} {kg}\n", m.name()));
+        }
         for a in &self.areas {
             let owners = if a.owners.is_empty() { "-".into() } else { a.owners.join(",") };
             out.push_str(&format!(
@@ -933,15 +954,26 @@ impl RuleBook {
         }
     }
 
-    /// Reads a `claims <n>`, `lapse <seconds>` or `notice-for <seconds>` record into the rule book.
+    /// Reads a `claims <n>`, `lapse <seconds>`, `notice-for <seconds>`, `wild <n>`, `grow
+    /// <seconds>` or `claim-cost <material> <kg>` record into the rule book.
     pub fn parse_count_line(&mut self, line: &str, line_no: usize) -> Result<()> {
         let tok: Vec<&str> = line.split_whitespace().collect();
+        if let ["claim-cost", m, kg] = tok.as_slice() {
+            let Some(m) = crate::Material::ALL.iter().copied().find(|x| x.name() == *m) else { bail!("line {line_no}: no material `{m}`") };
+            let kg: u32 = kg.parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad `claim-cost`: {e}"))?;
+            if self.claim_cost.replace((m, kg)).is_some() {
+                bail!("line {line_no}: `claim-cost` written twice");
+            }
+            return Ok(());
+        }
         let [kw, n] = tok.as_slice() else { bail!("line {line_no}: expected `{} <n>`", tok.first().unwrap_or(&"")) };
         let n: u32 = n.parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad `{kw}`: {e}"))?;
         let slot = match *kw {
             "claims" => &mut self.claims,
             "lapse" => &mut self.lapse,
             "notice-for" => &mut self.notice_for,
+            "wild" => &mut self.wild,
+            "grow" => &mut self.grow,
             other => bail!("line {line_no}: unknown record `{other}`"),
         };
         if slot.replace(n).is_some() {
@@ -950,9 +982,21 @@ impl RuleBook {
         Ok(())
     }
 
-    /// How many tiles one player may claim.
-    pub fn claim_quota(&self) -> u32 {
-        self.claims.unwrap_or(USUAL_CLAIMS)
+    /// How many tiles one player may claim, having played `played` seconds.
+    pub fn claim_quota(&self, played: u64) -> u32 {
+        self.claims.unwrap_or(USUAL_CLAIMS).saturating_add(self.grown(played))
+    }
+
+    /// How many things one player may have placed in the wilderness, having played `played`
+    /// seconds.
+    pub fn wild_quota(&self, played: u64) -> u32 {
+        let base = self.wild.unwrap_or(USUAL_WILD);
+        base.saturating_add(self.grown(played).saturating_mul(base.div_ceil(4)))
+    }
+
+    /// How many times a quota has grown for one who played `played` seconds.
+    fn grown(&self, played: u64) -> u32 {
+        self.grow.filter(|g| *g > 0).map_or(0, |g| u32::try_from(played / u64::from(g)).unwrap_or(u32::MAX))
     }
 
     /// How long a notice runs, in seconds of the world's clock.

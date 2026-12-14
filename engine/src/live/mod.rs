@@ -33,6 +33,7 @@ mod falls;
 pub mod features;
 pub mod history;
 mod land;
+mod routes;
 pub mod log;
 pub mod moves;
 mod seats;
@@ -89,7 +90,8 @@ pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, SETTLE_AT_ONCE, SETTL
 /// solid, the edits its save records on it, and all that carves it now.
 pub(crate) type ElementBrush = (PlacementTransform, Arc<crate::mesh_sdf::MeshSdf>, Vec<Edit>, Vec<Edit>);
 pub use relations::Footing;
-pub use shared::{HEAD_HEIGHT, ROWER_HEADROOM, Reach, WILD_QUOTA};
+pub use routes::{HEAD_HEIGHT, ROWER_HEADROOM};
+pub use shared::Reach;
 
 /// Elements a carve promoted (id, edit index), their bounds, and their names.
 type Promoted = (Vec<(u32, usize)>, Vec<(PlacementTransform, ElementBounds)>, Vec<String>);
@@ -544,7 +546,7 @@ impl World {
         // Ids an element once had stay its own: an original a piece was cut from, the gone end of a
         // declared relation kept as history.
         world.next_id = world.next_id.max(world.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
-        world.keep_from_save(&save.notices, &save.returned, &save.lapses);
+        world.keep_from_save(&save.notices, &save.returned, &save.lapses, &save.played);
         for pl in save.elements {
             world.spawn_layer_for(pl)?;
         }
@@ -576,7 +578,7 @@ impl World {
         save.objects = self.moved_objects().into_iter().map(|(owner, id, p)| crate::edit::SavedObject { owner, id, pos: p.pos, rot: p.rot, scale: p.scale }).collect();
         save.characters = self.characters.iter().map(|(player, c)| c.saved(player)).collect();
         save.bodies = self.moving_bodies();
-        (save.notices, save.returned, save.lapses) = self.saved_keeping();
+        (save.notices, save.returned, save.lapses, save.played) = self.saved_keeping();
         save
     }
 
@@ -595,7 +597,7 @@ impl World {
     /// save leaves the world as it was. Returns how many edits and elements it holds.
     pub fn reload(&mut self, path: &Path) -> Result<(usize, usize)> {
         let saved = WorldSave::load(path)?;
-        let kept = (saved.notices.clone(), saved.returned.clone(), saved.lapses.clone());
+        let kept = (saved.notices.clone(), saved.returned.clone(), saved.lapses.clone(), saved.played.clone());
         for name in saved.named_modules() {
             saved.read_module(&name, &self.root, self.module_check)?;
         }
@@ -660,7 +662,7 @@ impl World {
             self.next_id = self.next_id.max(id + 1);
         }
         self.next_id = self.next_id.max(self.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
-        self.keep_from_save(&kept.0, &kept.1, &kept.2);
+        self.keep_from_save(&kept.0, &kept.1, &kept.2, &kept.3);
         self.commit(Invalidation::All);
         self.refresh_all_buoyancy();
         self.restore_bodies(&saved.bodies);

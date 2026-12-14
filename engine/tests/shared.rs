@@ -592,9 +592,9 @@ fn wilderness_quota_blocks_cut_and_cross_border_drop_and_depart_returns_disallow
     done(&mut world, ANN, &mut ann, Action::Join);
     done(&mut world, BEA, &mut bea, Action::Join);
 
-    // Fill ann's WILD_QUOTA in the wilderness (kept near `wild.dry`, strictly inside the unclaimed tile).
+    // Fill ann's wilderness quota in the wilderness (kept near `wild.dry`, strictly inside the unclaimed tile).
     let mut first_sapling = 0;
-    for k in 0..plateau_engine::live::WILD_QUOTA {
+    for k in 0..plateau_engine::rules::USUAL_WILD {
         let dx = -3.5 + (k % 8) as f32 * 1.0;
         let dz = -3.5 + (k / 8) as f32 * 1.0;
         let gy = stand(&mut world, x + dx, z + dz).feet[1] as f32;

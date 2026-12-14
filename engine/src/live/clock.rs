@@ -149,6 +149,7 @@ impl World {
         self.in_clock = false;
         self.lapse_stakes();
         self.lapse_tiles();
+        self.count_played(u64::from(ticks));
         self.history.undo.truncate(changes);
         if self.players.contains_key(&id) {
             self.players.insert(id, body);

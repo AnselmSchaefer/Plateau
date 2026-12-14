@@ -39,17 +39,21 @@ pub struct Keeping {
     /// the rule book says tiles lapse).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lapses: Vec<([i32; 2], u64)>,
+    /// Ticks of the world's clock each player has been in the world for (V: quotas grow with
+    /// play).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub played: BTreeMap<String, u64>,
 }
 
 impl Keeping {
     pub fn is_empty(&self) -> bool {
-        self.notices.is_empty() && self.returned.is_empty() && self.lapses.is_empty()
+        self.notices.is_empty() && self.returned.is_empty() && self.lapses.is_empty() && self.played.is_empty()
     }
 }
 
 /// What a save keeps of `Keeping`: notices, what was sent back (to whom), and lapses, by the time
 /// left.
-type SavedKeeping = (Vec<crate::edit::SavedNotice>, Vec<(String, PlacedElement)>, Vec<([i32; 2], f32)>);
+type SavedKeeping = (Vec<crate::edit::SavedNotice>, Vec<(String, PlacedElement)>, Vec<([i32; 2], f32)>, Vec<(String, f32)>);
 
 /// Ticks of the world's clock in `seconds`.
 fn ticks(seconds: f32) -> u64 {
@@ -80,6 +84,24 @@ impl World {
     /// What was sent back to `player`, kept aside for them.
     pub fn returned_to(&self, player: &str) -> &[PlacedElement] {
         self.keeping.returned.get(player).map_or(&[], Vec::as_slice)
+    }
+
+    /// Seconds `player` has played in the world, its clock running.
+    pub fn played(&self, player: &str) -> u64 {
+        self.keeping.played.get(player).map_or(0, |t| (*t as f32 / TICK_HZ) as u64)
+    }
+
+    /// Each player in the world has played `ticks` more of its clock: counted as the clock runs as
+    /// an action (`Action::Tick`, logged and replayed), not as a window runs its own.
+    pub(super) fn count_played(&mut self, ticks: u64) {
+        for p in self.players.keys() {
+            match self.keeping.played.get_mut(p) {
+                Some(t) => *t += ticks,
+                None => {
+                    self.keeping.played.insert(p.clone(), ticks);
+                }
+            }
+        }
     }
 
     /// The tiles `player` owns.
@@ -276,9 +298,18 @@ impl World {
         if !joined {
             return Outcome::Denied(format!("{label} borders no land made or claimed: the world grows joined"));
         }
-        let quota = self.rules.claim_quota();
+        let quota = self.rules.claim_quota(self.played(actor.id));
         if self.tiles_of(actor.id).len() as u32 >= quota {
-            return Outcome::Denied(format!("you own {quota} tiles, as many as one may: give one back first"));
+            let more = if self.rules.grow.is_some() { ", or play on: the quota grows with play" } else { "" };
+            return Outcome::Denied(format!("you own {quota} tiles, as many as one may: give one back first{more}"));
+        }
+        // What it costs, where material is counted (the world's mode: the tile is no one's yet).
+        if let Some((mat, kg)) = self.rules.claim_cost.filter(|_| self.counts_material()) {
+            let have = self.inventory(actor.id).get(mat);
+            if have < kg as f32 {
+                return Outcome::Denied(format!("claiming a tile costs {kg} kg of {}: you carry {have:.1} kg", mat.name()));
+            }
+            self.record_inventory(actor.id, mat, -(kg as f32));
         }
         self.rules.set_area(AreaPolicy::owned(tile, actor.id));
         self.keep_tile(tile);
@@ -355,11 +386,12 @@ impl World {
         let notices = self.keeping.notices.iter().map(|(&id, n)| crate::edit::SavedNotice { id, by: n.by.clone(), left: left(n.until) }).collect();
         let returned = self.keeping.returned.iter().flat_map(|(p, v)| v.iter().map(move |pl| (p.clone(), pl.clone()))).collect();
         let lapses = self.keeping.lapses.iter().map(|&(t, u)| (t, left(u))).collect();
-        (notices, returned, lapses)
+        let played = self.keeping.played.iter().map(|(p, &t)| (p.clone(), t as f32 / TICK_HZ)).collect();
+        (notices, returned, lapses, played)
     }
 
     /// What `save` kept of it, its times from the clock now.
-    pub(super) fn keep_from_save(&mut self, notices: &[crate::edit::SavedNotice], returned: &[(String, PlacedElement)], lapses: &[([i32; 2], f32)]) {
+    pub(super) fn keep_from_save(&mut self, notices: &[crate::edit::SavedNotice], returned: &[(String, PlacedElement)], lapses: &[([i32; 2], f32)], played: &[(String, f32)]) {
         let mut k = Keeping::default();
         for n in notices {
             k.notices.insert(n.id, Notice { by: n.by.clone(), until: self.clock + ticks(n.left) });
@@ -370,6 +402,7 @@ impl World {
         }
         k.lapses = lapses.iter().map(|&(t, left)| (t, self.clock + ticks(left))).collect();
         k.lapses.sort_unstable();
+        k.played = played.iter().map(|(p, s)| (p.clone(), ticks(*s))).collect();
         self.keeping = k;
     }
 }
