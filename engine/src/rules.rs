@@ -553,6 +553,21 @@ impl RuleBook {
         self.check_sparing(player, action, shared, None)
     }
 
+    /// Whether `plot` itself refuses sculpting by `player` at `player_size` (ignoring tile-level
+    /// policies or guards, so a UI showing protected reserves only highlights plots that actually
+    /// restrict `player`).
+    pub fn plot_refuses_sculpt(&self, player: &str, plot: &Plot, player_size: f32) -> bool {
+        if plot.owners.is_empty() || plot.owners.iter().any(|o| o == player) || plot.builders.iter().any(|b| b == player) {
+            return false;
+        }
+        let tile = tile_of_point(plot.lo);
+        if self.area_policy(tile).is_some_and(|a| a.owners.iter().any(|o| o == player)) {
+            return false;
+        }
+        let pol = plot.visitor_policy.unwrap_or_else(RolePolicy::read_only);
+        !size_allowed(pol.sculpt_max, player_size)
+    }
+
     /// `check_in`, for an edit that leaves the box `spare` (with its blend width) as it was
     /// (`Edit::spare`): a plot whose box grown by the blend is wholly in `spare` is not reached
     /// into, whoever's it is (`WORLD_PLAN.md`, V: a brush carves about a tiny's reserve).

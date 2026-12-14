@@ -3056,10 +3056,26 @@ V's done-when, in the engine first; tested by `engine/tests/together.rs`.
   format's version is not bumped (asked of the user).
 - Found with it: a plot's name is written as one word of the save's record, and a name with a
   space in it (`bea's reserve`) is not read back.
-- Left of V's done-when: the person seeing where the tiny is (a mark the same size at any
-  distance, `play/`); the reserve **shown** to whoever holds a tool; the tiny's owner undoing a
-  stray edit in their plot (from the log). Then the rest of V: tiers and named roles, locks, the
-  wilderness's routes kept, making a tile.
+- **The owner takes back what another made in their land** (`Action::TakeBack { at }`, `World::take_back`):
+  the latest change of another's whose reach holds `at`, with the changes of theirs it continued,
+  undone as its author's undo would (`World::undo_group`), where `at` is in land the taker owns and
+  the author does not (`World::own_land`: a plot of the rule book, the tile, or the plot the taker
+  holds). Refused if any of its reach lies outside that land, or for the reasons its author's undo
+  would be, but for the author being kept out of the land now (`undo_refused_by`). What is taken
+  back is no one's to redo. In the test, bea takes back ann's hole and pillar in her yard, not ann's
+  hole across its edge nor her log outside it; cal, the tile's owner, takes back the log; ann's own
+  undo then finds only the hole across the edge. `Shift+Z` in the window (with a tool or Ctrl),
+  aimed.
+- **The person sees where the tiny is** (`play/src/figure.rs`, `tiny_marks`): a ring in their
+  shirt's colour about each other player smaller than a quarter of the viewer, within forty of the
+  viewer's heights, the same size on the screen at any distance and seen through what stands
+  between (a person sees no tiny otherwise).
+- **Reserves shown to whoever holds a tool** (`play/src/beside.rs`, `reserves`): each plot of the
+  rule book where the player may not sculpt at their size is drawn as an orange box (edges and a
+  faint fill) while they hold the brush, place, or carry.
+- V's done-when is met; to be played in two windows (`MANUAL_CHECKS.md`). Left of V: tiers and
+  named roles, locks, the land's owner taking away others' things after notice, the wilderness's
+  routes kept, making a tile.
 
 ### W. Changing size, and the tiny's world (one and a half weeks)
 
