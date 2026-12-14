@@ -250,7 +250,9 @@ pub struct PlacedElement {
     pub author: Option<String>,
     /// What the element was given to fit, as `host.params` gives them (empty
     /// for none). For a site, `SiteContext::params`.
-    pub params: Vec<f32>,
+    pub params: Vec<f32>,    /// Whether its owner locked it (`WORLD_PLAN.md`, V): no one else moves, carries, cuts or takes
+    /// it away, on any tile. The pieces cut of it are locked as it was.
+    pub locked: bool,
 }
 
 impl PlacedElement {
@@ -1990,6 +1992,7 @@ mod tests {
             local_edits: Vec::new(),
             stamp_size: 1.7,
             author: None,
+            locked: false,
         };
         SdfElementEntry::new(placed, elem.compiled.clone(), bounds)
     }

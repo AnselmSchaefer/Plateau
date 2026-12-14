@@ -185,7 +185,7 @@ impl World {
                 return Outcome::Denied(denial.reason);
             }
         }
-        if let Some(plot) = self.rules.plots.iter().find(|p| !p.owners.is_empty() && !p.owners.iter().chain(&p.builders).any(|o| o == actor.id) && p.overlaps_box(b.0, b.1)) {
+        if let Some(plot) = self.rules.plots.iter().find(|p| !p.owners.is_empty() && !p.is_owner(actor.id) && !p.is_member(actor.id) && p.overlaps_box(b.0, b.1)) {
             return Outcome::Denied(format!("plot \"{}\" is someone else's", plot.name));
         }
         if let Some((holder, _)) = self.stakes().find(|(p, s)| *p != actor.id && s.is_met_by(&b)) {

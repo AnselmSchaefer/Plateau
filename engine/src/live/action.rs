@@ -184,6 +184,12 @@ pub enum Action {
     /// undoes a stray edit in their plot). Refused if it reaches beyond that land, or another has
     /// built on it since. Its author cannot redo it.
     TakeBack { at: [f32; 3] },
+    /// The rule of land the player owns changed (`WORLD_PLAN.md`, V's tier C, never granted): the
+    /// roles it names, whom it gives them, what everyone is given there (`rights`).
+    Rule { land: super::Land, change: super::RuleChange },
+    /// The player's own thing locked, or let be: locked, no one else moves, carries, cuts or takes it
+    /// away, on any tile.
+    Lock { id: u32, locked: bool },
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -225,6 +231,8 @@ impl Action {
             Action::Unstake { .. } => "unstake",
             Action::Welcome { .. } => "welcome",
             Action::TakeBack { .. } => "take_back",
+            Action::Rule { .. } => "rule",
+            Action::Lock { .. } => "lock",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
@@ -263,7 +271,8 @@ impl Action {
             | Action::Pilot { id: Some(id) }
             | Action::Shove { id, .. }
             | Action::Sit { id, .. }
-            | Action::Work { id, .. } => to(id),
+            | Action::Work { id, .. }
+            | Action::Lock { id, .. } => to(id),
             Action::Relate { from, to: other, .. } | Action::Unrelate { from, to: other, .. } => {
                 node(from, to);
                 node(other, to);
@@ -619,6 +628,8 @@ impl World {
             Action::Unstake { whose } => self.unstake(actor, whose.as_deref()),
             Action::Welcome { who, may } => self.welcome(actor, who, *may),
             Action::TakeBack { at } => self.take_back(actor, *at),
+            Action::Rule { land, change } => self.rule_land(actor, *land, change),
+            Action::Lock { id, locked } => self.lock(actor, *id, *locked),
             Action::Undo => self.undo(actor),
             Action::Redo => self.redo(actor),
             Action::Settle => match self.unsettled {
@@ -663,7 +674,10 @@ impl World {
             action,
             Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
         );
-        if outcome.is_done() && !matches!(action, Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Join) && (!moving || self.pending.any()) {
+        if outcome.is_done()
+            && !matches!(action, Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. } | Action::Join)
+            && (!moving || self.pending.any())
+        {
             let settled = self.settle_support();
             if let Outcome::Done(summary) = &mut outcome
                 && !(settled.added.is_empty() && settled.fell.is_empty())
@@ -691,7 +705,7 @@ impl World {
         }
         self.pending = Default::default();
         // What changed about a body of parts wakes it (phase N).
-        if outcome.is_done() && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. }) {
+        if outcome.is_done() && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. }) {
             self.wake_after(&action, &outcome, edits_before, water_before);
         }
         // Whoever sits in something is where its seat now is (it may have moved, or be gone): the
@@ -983,7 +997,7 @@ impl World {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} to sculpt")) };
         {
             let _span = info_span!("rules").entered();
-            let check = Rule::SculptElement { at: edit.center, player_size: actor.body.size, owner: self.owner_of(id), given: &self.given_of(id) };
+            let check = Rule::SculptElement { at: edit.center, player_size: actor.body.size, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) };
             if let Err(denial) = self.check_rule(actor.id, &check) {
                 return Outcome::Denied(denial.reason);
             }
@@ -1174,6 +1188,7 @@ impl World {
             local_edits: Vec::new(),
             author: Some(actor.id.to_string()),
             params: params.to_vec(),
+            locked: false,
         };
         // In the wilderness (R1): no landform, within a quota, and out of every route. Nowhere in
         // another's plot (R6).
@@ -1215,7 +1230,7 @@ impl World {
         if let Some(why) = self.in_use(id, actor.id) {
             return Outcome::Denied(why);
         }
-        if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
         if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.others_rest_on(actor.id, id)) {
@@ -1447,7 +1462,7 @@ impl World {
             WorldAction::CutElement { original, lower, upper } => {
                 self.remove_placed(upper.id);
                 self.remove_placed(lower.id);
-                if let Err(e) = self.spawn_placed(original, Some(&mut *body)) {
+                if let Err(e) = self.spawn_placed(*original, Some(&mut *body)) {
                     return Err(Refused::Denied(format!("undo failed: {e}")));
                 }
                 "undo chop".into()
@@ -1593,11 +1608,11 @@ impl World {
             WorldAction::CutElement { original, lower, upper } => {
                 self.remove_placed(original.id);
                 let pieces = [lower.id, upper.id];
-                if let Err(e) = self.spawn_placed(lower, Some(&mut *body)).and_then(|_| self.spawn_placed(upper, Some(&mut *body))) {
+                if let Err(e) = self.spawn_placed(*lower, Some(&mut *body)).and_then(|_| self.spawn_placed(*upper, Some(&mut *body))) {
                     for id in pieces {
                         self.remove_placed(id);
                     }
-                    let _ = self.spawn_placed(original, None);
+                    let _ = self.spawn_placed(*original, None);
                     return Err(Refused::Denied(format!("redo failed: {e}")));
                 }
                 "redo chop".into()

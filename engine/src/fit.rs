@@ -216,6 +216,7 @@ impl Rig {
             local_edits: Vec::new(),
             author: None,
             params: params.to_vec(),
+            locked: false,
         };
         rig.runtime.spawn_for_size(placed, element, &mut rig.world, size)?;
         Ok(rig)

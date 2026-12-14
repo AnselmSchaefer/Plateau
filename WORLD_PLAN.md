@@ -3074,8 +3074,46 @@ V's done-when, in the engine first; tested by `engine/tests/together.rs`.
   rule book where the player may not sculpt at their size is drawn as an orange box (edges and a
   faint fill) while they hold the brush, place, or carry.
 - V's done-when is met; to be played in two windows (`MANUAL_CHECKS.md`). Left of V: tiers and
-  named roles, locks, the land's owner taking away others' things after notice, the wilderness's
-  routes kept, making a tile.
+  named roles, locks (done below), the land's owner taking away others' things after notice, the
+  wilderness's routes kept, making a tile.
+
+### V: who may do what, set in play (2026-12-14)
+
+The tiers, named roles, the world's cap and locks; tested by `engine/tests/rights.rs`.
+
+- **The floor, everywhere** (tier A): `RolePolicy` loses `visit` and `interact`, and
+  `CutCarryPolicy` its `None`: no tile or plot walls anyone off, keeps them from working doors,
+  seats and controls, or from picking up, putting down, cutting and taking away their own things.
+  `RolePolicy::floor` (was `read_only`) is that alone; the rule book's `Visit` and `Interact` are
+  gone (never refused, so never asked).
+- **Named roles** (D): a tile's and a plot's `roles: name → (policy, members)` replace `builders`
+  and `builder_policy`. A player has what everyone is given there (`visitor_policy`) and what each
+  of their roles gives, joined (the larger of each: `RolePolicy::join`). Leave among another's
+  things (`has_leave`) is being given any role in their land. At most 16 roles, 256 players each.
+- **Changing the rule is the owner's alone** (C): `Action::Rule { land, change }` (`live::rights`),
+  `land` a tile or a plot, `change` what everyone is given (`Visitors`: a public tile is
+  `RolePolicy::builder`), a role named, given anew or taken away (`Role`), or a player given a role
+  or no longer (`Member`). Only an owner of that land may; a tile's owner does not rule a plot in it
+  (the plot's owner does). Not undone as a change of the world's: it is set again. In the window
+  (`play/src/beside.rs`): `7` gives whom one looks at the tile's `builder` role (naming it if it is
+  not) or takes it back; `Shift+7` opens the tile to everyone or closes it again.
+- **The world caps every tile**: the rule book's `cap` (saved as `cap <policy>`) is the most any
+  tile or plot gives anyone, its owners too; an owner is refused giving more.
+- **Locks**: `PlacedElement::locked`, set by its owner alone (`Action::Lock`, `6` in the window).
+  Locked, no one else grabs, carries, cuts, shoves, carves, takes away, paddles or works its
+  controls, on any tile, the land's owner neither; whom a granted kind joins to it may, as its owner
+  may (phase O). Its pieces, cut by its owner, are locked as it was. Seats are still the floor:
+  others sit in a locked boat, and do not row it.
+- **Save format `plateau-world 3`** (one contract: bumped, not read alongside): `policy <gx> <gz>
+  owners <list> visitor <policy> border <m> spawn <m>` and `plot <id> <name> lo … hi … owners
+  <list> visitor <policy|none>`, each followed by ` role <name> <policy> <members>` for each role; a
+  policy is `sculpt,place,water,cut` (sizes or `none`; `own` or `any`); `cap <policy>`; an element's
+  ` locked`. The kept saves (`engine/tests/corpus`, `inspect/showcase`, the oak door's) rewritten,
+  their builders given a `builder` role of what builders had.
+- Left of V: `WorldMode` per tile (the owner's to set, C); the land's owner taking away others'
+  things after notice (C, and the one thing above a lock); a course's clear volume above a lock;
+  courses kept passable on claimed land; making a tile (border, quota, lapse); co-owners added in
+  play.
 
 ### W. Changing size, and the tiny's world (one and a half weeks)
 

@@ -1443,10 +1443,12 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
     if len > 1e-12 { Ok([g[0] / len, g[1] / len, g[2] / len]) } else { Ok([0.0, 1.0, 0.0]) }
 }
 
-/// The save file format's version: 2 names each module with its bytes' hash (`modules`). It is
+/// The save file format's version: 2 named each module with its bytes' hash (`modules`); 3 gives
+/// tiles and plots named roles (`role`) where they had builders, the floor no tile takes away, the
+/// world's `cap`, and a thing's lock (` locked`). It is
 /// the only one read: a save of another version is refused (no players yet, so none is kept
 /// working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 2;
+pub const SAVE_VERSION: u32 = 3;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1504,7 +1506,7 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 2`.
+/// Reads and writes `plateau-world 3`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub area: String,
@@ -1634,6 +1636,9 @@ impl WorldSave {
                     s.push_str(&format!(" {p}"));
                 }
             }
+            if el.locked {
+                s.push_str(" locked");
+            }
             s.push('\n');
             for le in &el.local_edits {
                 write_sdf_record(&mut s, &format!("el-sdf {}", el.id), le, None);
@@ -1754,6 +1759,10 @@ impl WorldSave {
                 }
             } else if line.starts_with("grant ") {
                 rules.grants.insert(RuleBook::parse_grant_line(line, line_no + 1)?);
+            } else if line.starts_with("cap ") {
+                if rules.cap.replace(RuleBook::parse_cap_line(line, line_no + 1)?).is_some() {
+                    bail!("line {}: `cap` written twice", line_no + 1);
+                }
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
             } else if line.starts_with("caps ") {
@@ -2210,6 +2219,7 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
     let mut clips = Vec::new();
     let mut author = None;
     let mut params = Vec::new();
+    let mut locked = false;
     let mut idx = 17;
     while idx < tok.len() {
         match tok[idx] {
@@ -2231,6 +2241,10 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
                 let offset = pf(idx + 4)?;
                 clips.push(ClipPlane { normal, offset });
                 idx += 5;
+            }
+            "locked" => {
+                locked = true;
+                idx += 1;
             }
             "author" => {
                 let a = tok.get(idx + 1).ok_or_else(|| wasmtime::format_err!("line {line_no}: missing element author"))?;
@@ -2255,7 +2269,7 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
             other => bail!("line {line_no}: unknown element field `{other}`"),
         }
     }
-    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, local_edits: Vec::new(), author, params })
+    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, local_edits: Vec::new(), author, params, locked })
 }
 
 fn material_from_name(name: &str) -> Option<Material> {

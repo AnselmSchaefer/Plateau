@@ -37,9 +37,7 @@ fn garden() -> WorldSave {
     let mut save = WorldSave::new("The walled garden", 7, Vec::new());
     save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
     save.mode = WorldMode::Workshop;
-    let mut rights = AreaPolicy::owned([0, 0], NAMES[0]);
-    rights.builders = NAMES[1..].iter().map(|n| n.to_string()).collect();
-    save.rules.set_area(rights);
+    save.rules.set_area(AreaPolicy::owned([0, 0], NAMES[0]).with_role("builder", plateau_engine::rules::RolePolicy::builder(), &NAMES[1..]));
     save
 }
 

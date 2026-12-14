@@ -55,6 +55,7 @@ fn placed(id: u32, element: &CompiledElement, tf: PlacementTransform, size: f32)
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
+        locked: false,
     }
 }
 

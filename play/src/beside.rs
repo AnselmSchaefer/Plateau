@@ -20,7 +20,8 @@ use bevy::prelude::*;
 use plateau_engine::picture::COLOURS;
 use plateau_engine::{Region, Size, body};
 use plateau_engine::edit::{Op, Shape};
-use plateau_engine::live::{Action, MOST_STAKE, Stake, World, stake_at};
+use plateau_engine::live::{Action, Land, MOST_STAKE, RuleChange, Stake, World, stake_at};
+use plateau_engine::rules::{RolePolicy, tile_of_point};
 use plateau_engine::physics::Tool;
 use plateau_net::shows::{Doing, MOST_SAID, Showing, TALK_HEARD};
 
@@ -489,6 +490,40 @@ pub(crate) fn plot_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<
         }
     };
     ctx.apply(player, action);
+}
+
+/// The role `7` gives.
+const BUILDER: &str = "builder";
+
+/// `7`: the player looked at given building on the tile one stands on (its `builder` role, named
+/// if it is not), or no longer; `Shift+7`: the tile opened to everyone, or closed again (V: what
+/// others get, the owner says). The tile's owner's alone.
+pub(crate) fn role_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    if a.ctrl || !a.keys.just_pressed(KeyCode::Digit7) {
+        return;
+    }
+    let feet = player.body.feet.map(|c| c as f32);
+    let land = Land::Tile(tile_of_point(feet));
+    let world: &World = &ctx.world.0;
+    if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        let open = world.visitors_of(land) == Some(RolePolicy::builder());
+        let to = if open { RolePolicy::floor() } else { RolePolicy::builder() };
+        ctx.apply(player, Action::Rule { land, change: RuleChange::Visitors(to) });
+        return;
+    }
+    let Some(shared) = ctx.world.0.shared() else { return player.say("a role is given in a world shared with others: here all is yours") };
+    let looked = looked_at(shared.others().map(|(who, b)| (who.as_str(), b.eye())), a.pivot, a.dir).map(str::to_string);
+    let Some(who) = looked else { return player.say("no one is near to give building to (7)") };
+    let roles = ctx.world.0.roles_of(land);
+    let named = roles.is_some_and(|r| r.contains_key(BUILDER));
+    let has = roles.and_then(|r| r.get(BUILDER)).is_some_and(|r| r.members.contains(&who));
+    if !named {
+        let change = RuleChange::Role { name: BUILDER.into(), policy: Some(RolePolicy::builder()) };
+        if !ctx.apply(player, Action::Rule { land, change }).is_done() {
+            return;
+        }
+    }
+    ctx.apply(player, Action::Rule { land, change: RuleChange::Member { role: BUILDER.into(), who, may: !has } });
 }
 
 /// Who of `others` (by name, and where their eyes are) is looked at from `from` along `dir`, or else

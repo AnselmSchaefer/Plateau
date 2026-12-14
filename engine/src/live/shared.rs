@@ -276,7 +276,7 @@ impl World {
                     return Some(why);
                 }
                 let world = crate::cut::local_edit_to_world(edit, pl.transform());
-                self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id) })
+                self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id), locked: self.is_locked(*id) })
                     .err()
                     .map(|d| d.reason)
             }
@@ -291,7 +291,7 @@ impl World {
                 if let Some(why) = self.in_use(pl.id, author).or_else(|| self.others_rest_on(author, pl.id)) {
                     return Some(why);
                 }
-                self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id) })
+                self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id), locked: self.is_locked(pl.id) })
                     .err()
                     .map(|d| d.reason)
             }
@@ -300,7 +300,7 @@ impl World {
                 if let Some(why) = self.in_use(original.id, author).or_else(|| self.others_rest_on(author, original.id)) {
                     return Some(why);
                 }
-                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id) }) {
+                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id), locked: self.is_locked(original.id) }) {
                     return Some(d.reason);
                 }
                 if self.in_wilderness(original.pos) { self.wild_quota_refused(author, self.owner_of(original.id)) } else { None }
@@ -311,7 +311,7 @@ impl World {
                     return Some(why);
                 }
                 // Taken up, or shoved, where it was; and set down, if it was, where it went.
-                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: before.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }) {
+                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: before.pos, owner: self.owner_of(*id), given: &self.given_of(*id), locked: self.is_locked(*id) }) {
                     return Some(d.reason);
                 }
                 if !dropped {
@@ -423,12 +423,11 @@ impl World {
     }
 
     /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a
-    /// builder of a plot or a tile of theirs.
+    /// player given a role in a plot or a tile of theirs.
     pub(super) fn has_leave(&self, owner: &str, player: &str) -> bool {
-        let has = |list: &[String], who: &str| list.iter().any(|x| x == who);
         self.stake_of(owner).is_some_and(|s| s.guests.contains(player))
-            || self.rules.plots.iter().any(|plot| has(&plot.owners, owner) && (has(&plot.owners, player) || has(&plot.builders, player)))
-            || self.rules.areas.iter().any(|a| has(&a.owners, owner) && (has(&a.owners, player) || has(&a.builders, player)))
+            || self.rules.plots.iter().any(|plot| plot.is_owner(owner) && (plot.is_owner(player) || plot.is_member(player)))
+            || self.rules.areas.iter().any(|a| a.is_owner(owner) && (a.is_owner(player) || a.role_of(player) == crate::rules::Role::Member))
     }
 
     /// Why `player` may not change the element `id` now, if they may not: someone carries it, or

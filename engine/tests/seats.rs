@@ -11,7 +11,7 @@ use plateau_engine::edit::{SavedTile, WorldSave};
 use plateau_engine::graph::{Kind, Node, Relation};
 use plateau_engine::live::{Action, ActionLog, Actor, Outcome, World, replay};
 use plateau_engine::modules::ModuleCheck;
-use plateau_engine::rules::AreaPolicy;
+use plateau_engine::rules::{AreaPolicy, RolePolicy};
 use plateau_engine::{Inputs, Limits, SIZES, laws};
 
 /// The one player of a world played alone.
@@ -247,9 +247,7 @@ fn a_character_made_larger_stands_up_and_a_carried_seat_is_left() {
     let mut world = open(garden());
     // The garden is theirs, and the porter builds in it: so the porter may carry their bench (in
     // the wilderness, only one's own).
-    let mut rights = AreaPolicy::owned([0, 0], LOCAL_PLAYER);
-    rights.builders = vec!["porter".into()];
-    world.rules.set_area(rights);
+    world.rules.set_area(AreaPolicy::owned([0, 0], LOCAL_PLAYER).with_role("builder", RolePolicy::builder(), &["porter"]));
     let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], PERSON).unwrap();
     let bench = place(&mut world, &mut body, "elements/modules/bench.wasm", [32.0, 0.0, 42.6], 0.0);
     let seat = world.seat_place(bench, 0).unwrap();

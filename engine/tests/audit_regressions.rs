@@ -16,7 +16,7 @@ use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{BuoyancyState, Tool, WorldMode, compute_buoyancy, step_floating_move};
 use plateau_engine::pose::{Pose, turn};
-use plateau_engine::rules::{Action as RuleAction, Plot, RolePolicy, RuleBook};
+use plateau_engine::rules::{Action as RuleAction, Plot, RolePolicy, RuleBook, one_role};
 use plateau_engine::water::{WaterBasin, WaterBody, WaterLog};
 use plateau_engine::world::OpenWorld;
 use plateau_engine::{Answer, Borders, Description, Edge, Inputs, Instance, LARGEST, Limits, Material, MeshData, Place, Region, Scene, Size, Vertex, Wasm, laws};
@@ -208,13 +208,13 @@ fn water_log_recompute_preserves_masked_carves_and_save_preserves_water() {
     assert!(WorldSave::from_text(&dup_water).is_err(), "duplicate water ID should be rejected");
 
     // Reject duplicate element IDs.
-    let dup_el = "plateau-world 2\narea X\nseed 1\n\
+    let dup_el = "plateau-world 3\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         element 1 b.wasm seed 1 pos 1 0 0 yaw 0 scale 1 size 1.7 after 0\n";
     assert!(WorldSave::from_text(dup_el).is_err(), "duplicate element ID should be rejected");
 
     // Reject el-sdf with `only`.
-    let bad_el_sdf = "plateau-world 2\narea X\nseed 1\n\
+    let bad_el_sdf = "plateau-world 3\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         el-sdf 1 carve sphere 0 0 0 0.2 blend 0 mat none size 1.7 only wood\n";
     assert!(WorldSave::from_text(bad_el_sdf).is_err(), "el-sdf with `only` should be rejected");
@@ -279,9 +279,8 @@ fn overlapping_plots_grant_highest_privilege_regardless_of_order() {
         lo: [0.0, -5.0, 0.0],
         hi: [20.0, 20.0, 20.0],
         owners: vec!["alice".into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::read_only(),
-        visitor_policy: Some(RolePolicy::read_only()),
+        roles: Default::default(),
+        visitor_policy: Some(RolePolicy::floor()),
     };
     let builder_plot = Plot {
         id: 2,
@@ -289,9 +288,8 @@ fn overlapping_plots_grant_highest_privilege_regardless_of_order() {
         lo: [5.0, -5.0, 5.0],
         hi: [25.0, 20.0, 25.0],
         owners: Vec::new(),
-        builders: vec!["alice".into()],
-        builder_policy: RolePolicy::read_only(),
-        visitor_policy: Some(RolePolicy::read_only()),
+        roles: one_role("builder", RolePolicy::floor(), &["alice"]),
+        visitor_policy: Some(RolePolicy::floor()),
     };
     for plots in [vec![owner_plot.clone(), builder_plot.clone()], vec![builder_plot, owner_plot]] {
         let mut rb = RuleBook::new();

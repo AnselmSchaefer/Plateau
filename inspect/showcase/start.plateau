@@ -1,4 +1,4 @@
-plateau-world 2
+plateau-world 3
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7

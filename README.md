@@ -73,7 +73,10 @@ cargo run --release -p plateau-net --bin plateau-bot -- potato --name pi
 - `4` holds a plot about you, where no one else builds until ten minutes after you last did (`4` again
   in it: larger; `Shift+4`: let it go); `5` lets whom you look at build in it, or no longer. In land
   of your own (your plot, or a plot or tile you own), `Shift+Z` takes back what another last changed
-  where you aim. `Enter` talks to those within 30 m. You see what the others aim and carry, in the colour of their shirt.
+  where you aim. `6` locks a thing of yours, so no one else moves, carries or cuts it (`6` again
+  lets it be). On a tile you own, `7` gives whom you look at its `builder` role (they build there as
+  you do; `7` again takes it back), and `Shift+7` opens it to everyone, or closes it again.
+  `Enter` talks to those within 30 m. You see what the others aim and carry, in the colour of their shirt.
 - The world is kept in `target/saves/shared-garden.plateau` (`--save <file>` for another), every minute
   and as the server stops (Ctrl+C); started again, it goes on from there. A save of your own can be
   shared the same way: `plateau-server my-world.plateau`.

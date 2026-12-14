@@ -39,6 +39,7 @@ mod near;
 mod objects;
 mod refit;
 pub mod relations;
+mod rights;
 pub mod shared;
 pub mod stakes;
 pub mod state;
@@ -72,6 +73,7 @@ use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chun
 pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
 pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
+pub use rights::{Land, RuleChange};
 pub use stakes::{LEAST_STAKE, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
 pub use state::{Checkpoint, State};
 pub use history::{History, WorldAction};

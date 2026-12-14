@@ -411,6 +411,9 @@ impl World {
         if self.find(id).is_none() {
             return Outcome::Denied(format!("no element #{id} to work"));
         }
+        if let Some(why) = self.locked_off(actor.id, id) {
+            return Outcome::Denied(why);
+        }
         let name = self.element_name(id);
         let Some(place) = self.control_place(id, control) else { return Outcome::Denied(format!("{name} has no such control")) };
         let what = format!("{name}'s {}", place.offer.name);

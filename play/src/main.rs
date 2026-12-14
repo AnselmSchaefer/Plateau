@@ -705,7 +705,7 @@ fn setup(
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot\n\
-             shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  Shift+Z take back another's change in your land  /  Enter talk",
+             shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
         text(14.0),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
@@ -1327,6 +1327,21 @@ fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, 
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
 }
 
+/// `6`: what is aimed at, one's own, locked or let be (V): locked, no one else moves, carries or
+/// cuts it.
+fn lock_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    if a.ctrl || !a.keys.just_pressed(KeyCode::Digit6) || ctx.carry.is_carrying() {
+        return;
+    }
+    match aimed_element(ctx, a, a.reach * 10.0) {
+        Some((id, _)) => {
+            let locked = !ctx.world.0.is_locked(id);
+            ctx.apply(player, live::Action::Lock { id, locked });
+        }
+        None => player.say("aim at a thing of yours to lock it, or let it be (6)"),
+    }
+}
+
 /// `3`: ties what is aimed at to what is aimed at next (or to the ground), by a kind of relation
 /// their modules declare (phase O: a rope to a boat, a crank to a lantern), fixed where each was
 /// aimed at; aimed at nothing, lets go. `Shift+3`: unties the first declared relation of what is
@@ -1813,6 +1828,8 @@ fn look_and_ask(
     chop_input(&mut ctx, &mut player, &asking);
     tie_input(&mut ctx, &mut player, &asking);
     beside::plot_input(&mut ctx, &mut player, &asking);
+    beside::role_input(&mut ctx, &mut player, &asking);
+    lock_input(&mut ctx, &mut player, &asking);
     shove_input(&mut ctx, &mut player, &asking);
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);

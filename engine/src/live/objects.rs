@@ -33,7 +33,7 @@ impl World {
             return Outcome::Denied("Workshop tool (all) is only available in workshop mode — switch to Saw or Pickaxe".into());
         }
         let Some(original) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to chop (K)".into()) };
-        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
         if let Some(why) = self.in_use(id, actor.id) {
@@ -119,7 +119,7 @@ impl World {
             self.pending.pushed.insert(upper_id, ([fx, fz], None));
         }
         let upper = self.find(upper_id).cloned().unwrap_or(upper);
-        self.history.push(WorldAction::CutElement { original, lower, upper });
+        self.history.push(WorldAction::CutElement { original: Box::new(original), lower: Box::new(lower), upper: Box::new(upper) });
         let mut summary = self.summary(format!("chopped {name} — press G to carry"));
         summary.added = vec![lower_id, upper_id];
         summary.removed = vec![id];
@@ -135,7 +135,7 @@ impl World {
             return Outcome::Denied(format!("{} is being carried by someone else", self.element_name(id)));
         }
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to grab (G)".into()) };
-        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
         if let Some(why) = self.staked_off_thing(actor.id, id) {
@@ -220,6 +220,9 @@ impl World {
                 if self.piloting.iter().any(|(p, &b)| b == id && p != player) {
                     return Outcome::Denied(format!("someone else paddles {}", self.element_name(id)));
                 }
+                if let Some(why) = self.locked_off(player, id) {
+                    return Outcome::Denied(why);
+                }
                 self.piloting.insert(player.to_string(), id);
                 let name = self.element_name(id);
                 Outcome::Done(self.summary(format!("paddling {name} — W/S row, A/D steer, F/Space dismount")))
@@ -287,7 +290,7 @@ impl World {
             Some(super::relations::Footing::Floating) => return Outcome::Denied(format!("{name} is afloat: paddle it")),
             Some(super::relations::Footing::Held) | None => return Outcome::Denied(format!("{name} cannot be shoved")),
         }
-        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
+        if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
         if let Some(why) = self.staked_off_thing(actor.id, id) {
@@ -385,11 +388,9 @@ impl World {
         (moved, blocked)
     }
 
-    /// Whether the player may use (`F`) what is at `at`.
-    pub(super) fn may_interact(&self, actor: &Actor<'_>, at: [f32; 3]) -> Outcome {
-        match self.check_rule(actor.id, &Rule::Interact { at }) {
-            Ok(()) => Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() }),
-            Err(denial) => Outcome::Denied(denial.reason),
-        }
+    /// Whether the player may use (`F`) what is at `at`: anyone may, anywhere (V's tier A, the
+    /// floor).
+    pub(super) fn may_interact(&self, _actor: &Actor<'_>, _at: [f32; 3]) -> Outcome {
+        Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() })
     }
 }

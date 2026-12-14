@@ -10,7 +10,7 @@ use plateau_engine::graph::Node;
 use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World, stake_at};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
-use plateau_engine::rules::{AreaPolicy, Plot, RolePolicy};
+use plateau_engine::rules::{AreaPolicy, Plot, RolePolicy, one_role};
 use plateau_engine::{Limits, Material, Region, laws};
 
 const PERSON: f32 = 1.7;
@@ -122,8 +122,7 @@ fn what_a_tiny_s_house_rests_on_is_moved_only_with_their_leave() {
         lo: [50.0, -1.0, 50.0],
         hi: [51.0, 1.0, 51.0],
         owners: vec![BEA.into()],
-        builders: vec![CAL.into()],
-        builder_policy: RolePolicy::builder(),
+        roles: one_role("builder", RolePolicy::builder(), &[CAL]),
         visitor_policy: None,
     });
     assert!(act(&mut world, CAL, &mut cal, Action::Grab { id: spare_plinth }).is_done(), "cal has leave as builder of bea's plot");
@@ -175,8 +174,7 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
         lo,
         hi,
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::tiny_visitor()),
     });
     // Bea places a tiny scene house inside her reserve: ann's spade beside the reserve must neither
@@ -238,8 +236,7 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
         lo: [39.2, lawn - 0.1, 50.0],
         hi: [39.4, lawn + 0.1, 50.2],
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::tiny_visitor()),
     });
     refused(&mut world, ANN, &mut ann, dig([39.7, lawn, 50.1]), "plot");
@@ -262,8 +259,7 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
         lo: [40.0, lawn - 2.0, 48.0],
         hi: [44.0, lawn + 2.0, 52.0],
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::tiny_visitor()),
     });
     let mut a1 = Body::standing(&mut w_spared.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
@@ -299,8 +295,7 @@ fn a_plot_s_owner_takes_back_what_another_made_in_it() {
         lo: [40.0, lawn - 2.0, 48.0],
         hi: [44.0, lawn + 4.0, 52.0],
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::full()),
     });
     let dig = |at: [f32; 3]| Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.4 }, at, 0.05, None, PERSON), hit: at, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
@@ -364,8 +359,7 @@ fn take_back_respects_dependencies_redo_stakes_and_locks() {
         lo: [40.0, lawn - 2.0, 48.0],
         hi: [45.0, lawn + 4.0, 53.0],
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::full()),
     });
 
@@ -446,8 +440,7 @@ fn take_back_respects_dependencies_redo_stakes_and_locks() {
         lo: [46.0, lawn - 2.0, 48.0],
         hi: [49.0, lawn + 4.0, 51.0],
         owners: vec![BEA.into(), ANN.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::full()),
     });
     let shared_p = done(&mut world, ANN, &mut ann, place(PILLAR, [47.5, lawn + 0.05, 49.5], 0.15))[0];
@@ -458,15 +451,14 @@ fn take_back_respects_dependencies_redo_stakes_and_locks() {
     // 7. `RuleBook::plot_refuses_sculpt` ignores tile-level denials (read-only tile) and checks
     // only the plot's own restriction.
     let mut rules = plateau_engine::rules::RuleBook::default();
-    rules.set_area(AreaPolicy { visitor_policy: RolePolicy::read_only(), ..AreaPolicy::owned([0, 0], CAL) });
+    rules.set_area(AreaPolicy { visitor_policy: RolePolicy::floor(), ..AreaPolicy::owned([0, 0], CAL) });
     let public_plot = Plot {
         id: 10,
         name: "public-park".into(),
         lo: [10.0, -1.0, 10.0],
         hi: [14.0, 2.0, 14.0],
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::full()),
     };
     let reserve_plot = Plot {
@@ -475,8 +467,7 @@ fn take_back_respects_dependencies_redo_stakes_and_locks() {
         lo: [20.0, -1.0, 20.0],
         hi: [20.2, 0.2, 20.2],
         owners: vec![BEA.into()],
-        builders: vec!["dan".into()],
-        builder_policy: RolePolicy::builder(),
+        roles: one_role("builder", RolePolicy::builder(), &["dan"]),
         visitor_policy: Some(RolePolicy::tiny_visitor()),
     };
     assert!(!rules.plot_refuses_sculpt(ANN, &public_plot, PERSON), "public plot on read-only tile is not a reserve");

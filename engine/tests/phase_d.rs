@@ -57,6 +57,7 @@ fn tree_at(id: u32, module: &str) -> PlacedElement {
         local_edits: Vec::new(),
         author: Some("local".into()),
         params: Vec::new(),
+        locked: false,
     }
 }
 
@@ -83,7 +84,7 @@ fn a_sealed_save_names_its_modules_relative_to_the_root_with_their_hashes() {
     assert_eq!(save.recorded_hash(GARDEN), Some(garden_hash.as_str()));
 
     let text = save.to_text();
-    assert!(text.starts_with("plateau-world 2\n"), "{text}");
+    assert!(text.starts_with("plateau-world 3\n"), "{text}");
     assert!(text.contains(&format!("module {GARDEN} sha256 {garden_hash}\n")), "{text}");
     assert!(!text.contains(&root.to_string_lossy().into_owned()), "no absolute paths left: {text}");
     let again = WorldSave::from_text(&text).unwrap();
@@ -151,15 +152,15 @@ fn a_save_carried_elsewhere_still_opens() {
 }
 
 #[test]
-fn only_version_two_saves_load_and_an_unsealed_one_is_sealed_when_written() {
-    let v2 = "plateau-world 2
+fn only_version_three_saves_load_and_an_unsealed_one_is_sealed_when_written() {
+    let v3 = "plateau-world 3
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
 \
               sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7
 ";
-    let save = WorldSave::from_text(v2).unwrap();
+    let save = WorldSave::from_text(v3).unwrap();
     assert!(save.modules.is_empty(), "nothing recorded: taken as it is");
     let open = OpenWorld::open(save.clone(), &repo_root(), None, PERSON, Limits::default()).unwrap();
     assert!(open.changed_modules.is_empty());
@@ -167,23 +168,23 @@ tile 0 0 areas/modules/garden.wasm seed 7
     let mut again = save;
     again.seal(&repo_root()).unwrap();
     let text = again.to_text();
-    assert!(text.starts_with("plateau-world 2
+    assert!(text.starts_with("plateau-world 3
 "));
     assert!(text.contains(&format!("module {GARDEN} sha256 ")));
 
     // Hashes written well.
     let hash = "0".repeat(64);
-    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 {hash}
+    assert!(WorldSave::from_text(&format!("{v3}module {GARDEN} sha256 {hash}
 ")).is_ok());
-    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 XYZ
+    assert!(WorldSave::from_text(&format!("{v3}module {GARDEN} sha256 XYZ
 ")).is_err());
-    assert!(WorldSave::from_text(&format!("{v2}module {GARDEN} sha256 {hash}
+    assert!(WorldSave::from_text(&format!("{v3}module {GARDEN} sha256 {hash}
 module {GARDEN} sha256 {hash}
 ")).is_err());
     // Any other version is refused, saying which it reads.
-    for v in [1, 3] {
-        let e = WorldSave::from_text(&v2.replace("plateau-world 2", &format!("plateau-world {v}"))).expect_err("another version");
-        assert!(format!("{e:#}").contains("reads only `plateau-world 2`"), "{e:#}");
+    for v in [2, 4] {
+        let e = WorldSave::from_text(&v3.replace("plateau-world 3", &format!("plateau-world {v}"))).expect_err("another version");
+        assert!(format!("{e:#}").contains("reads only `plateau-world 3`"), "{e:#}");
     }
 }
 

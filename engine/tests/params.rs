@@ -119,6 +119,7 @@ fn door(params: Vec<f32>) -> PlacedElement {
         local_edits: Vec::new(),
         author: Some("local".into()),
         params,
+        locked: false,
     }
 }
 
