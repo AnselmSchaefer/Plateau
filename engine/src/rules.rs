@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use wasmtime::bail;
 
 use crate::character::CapabilityCaps;
+use crate::physics::WorldMode;
 use crate::{Result, START, Size, WIDTH};
 
 /// What a player is on a tile or a plot: one of its owners, one given a role there by them, or a
@@ -339,18 +340,22 @@ pub struct AreaPolicy {
     pub border_guard: f32,
     /// Non-owners cannot sculpt terrain within this radius of the tile's spawn point `(32, 60)`.
     pub spawn_guard: f32,
+    /// The mode its owners set it to, for themselves and the players they give roles
+    /// (`WORLD_PLAN.md`, V: mode per tile); everyone else, and anything that reaches beyond it, is
+    /// in the world's. `None`: the world's for all.
+    pub mode: Option<WorldMode>,
 }
 
 impl AreaPolicy {
     /// Open unclaimed policy (default for single-player worlds).
     pub fn open(tile: [i32; 2]) -> AreaPolicy {
-        AreaPolicy { tile, owners: Vec::new(), roles: Roles::new(), visitor_policy: RolePolicy::full(), border_guard: 0.0, spawn_guard: 0.0 }
+        AreaPolicy { tile, owners: Vec::new(), roles: Roles::new(), visitor_policy: RolePolicy::full(), border_guard: 0.0, spawn_guard: 0.0, mode: None }
     }
 
     /// Standard owned tile: full rights for `owner`, the floor for everyone else, with `2.0 m`
     /// border guard and `3.0 m` spawn guard.
     pub fn owned(tile: [i32; 2], owner: impl Into<String>) -> AreaPolicy {
-        AreaPolicy { tile, owners: vec![owner.into()], roles: Roles::new(), visitor_policy: RolePolicy::floor(), border_guard: 2.0, spawn_guard: 3.0 }
+        AreaPolicy { tile, owners: vec![owner.into()], roles: Roles::new(), visitor_policy: RolePolicy::floor(), border_guard: 2.0, spawn_guard: 3.0, mode: None }
     }
 
     /// `self` with `role` given to `members`, what it gives `policy`.
@@ -375,6 +380,12 @@ impl AreaPolicy {
         } else {
             Role::Visitor
         }
+    }
+
+    /// The mode it is in for `player`: its own, if its owners set one and `player` is one of them
+    /// or given a role; else `None` (the world's).
+    pub fn mode_for(&self, player: &str) -> Option<WorldMode> {
+        self.mode.filter(|_| self.is_claimed() && self.role_of(player) != Role::Visitor)
     }
 
     /// What it gives `player`, if they are not an owner (of a tile no one claimed, everyone is).
@@ -576,7 +587,23 @@ pub struct RuleBook {
     /// The most any tile or plot gives anyone, its owners too (`WORLD_PLAN.md`, V: the world caps
     /// every tile); `None` for no cap. Saved as `cap <policy>`.
     pub cap: Option<RolePolicy>,
+    /// How many tiles one player may claim (`WORLD_PLAN.md`, V: making a tile); `None` for
+    /// `USUAL_CLAIMS`. Saved as `claims <n>`.
+    pub claims: Option<u32>,
+    /// How long, in seconds of the world's clock, a claimed tile its owners and role holders do not
+    /// build on goes back to the wilderness; `None`: never. Saved as `lapse <seconds>`.
+    pub lapse: Option<u32>,
+    /// How long, in seconds of the world's clock, a land's owner waits after giving notice before
+    /// sending another's thing back to them; `None` for `USUAL_NOTICE`. Saved as `notice-for
+    /// <seconds>`.
+    pub notice_for: Option<u32>,
 }
+
+/// How many tiles one may claim, if the rule book does not say.
+pub const USUAL_CLAIMS: u32 = 4;
+/// How long a notice runs, in seconds of the world's clock, if the rule book does not say: as long
+/// as a held plot (`live::STAKED_FOR`).
+pub const USUAL_NOTICE: u32 = 600;
 
 impl RuleBook {
     pub fn new() -> RuleBook {
@@ -584,7 +611,7 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none()
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none()
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -865,6 +892,15 @@ impl RuleBook {
         if let Some(cap) = self.cap {
             out.push_str(&format!("cap {}\n", cap.encode()));
         }
+        if let Some(n) = self.claims {
+            out.push_str(&format!("claims {n}\n"));
+        }
+        if let Some(s) = self.lapse {
+            out.push_str(&format!("lapse {s}\n"));
+        }
+        if let Some(s) = self.notice_for {
+            out.push_str(&format!("notice-for {s}\n"));
+        }
         for a in &self.areas {
             let owners = if a.owners.is_empty() { "-".into() } else { a.owners.join(",") };
             out.push_str(&format!(
@@ -876,6 +912,9 @@ impl RuleBook {
                 a.border_guard,
                 a.spawn_guard
             ));
+            if let Some(mode) = a.mode {
+                out.push_str(&format!(" mode {}", mode.name()));
+            }
             write_roles(&a.roles, out);
             out.push('\n');
         }
@@ -892,6 +931,33 @@ impl RuleBook {
             write_roles(&p.roles, out);
             out.push('\n');
         }
+    }
+
+    /// Reads a `claims <n>`, `lapse <seconds>` or `notice-for <seconds>` record into the rule book.
+    pub fn parse_count_line(&mut self, line: &str, line_no: usize) -> Result<()> {
+        let tok: Vec<&str> = line.split_whitespace().collect();
+        let [kw, n] = tok.as_slice() else { bail!("line {line_no}: expected `{} <n>`", tok.first().unwrap_or(&"")) };
+        let n: u32 = n.parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad `{kw}`: {e}"))?;
+        let slot = match *kw {
+            "claims" => &mut self.claims,
+            "lapse" => &mut self.lapse,
+            "notice-for" => &mut self.notice_for,
+            other => bail!("line {line_no}: unknown record `{other}`"),
+        };
+        if slot.replace(n).is_some() {
+            bail!("line {line_no}: `{kw}` written twice");
+        }
+        Ok(())
+    }
+
+    /// How many tiles one player may claim.
+    pub fn claim_quota(&self) -> u32 {
+        self.claims.unwrap_or(USUAL_CLAIMS)
+    }
+
+    /// How long a notice runs, in seconds of the world's clock.
+    pub fn notice_seconds(&self) -> u32 {
+        self.notice_for.unwrap_or(USUAL_NOTICE)
     }
 
     /// Reads a `cap <policy>` record.
@@ -920,8 +986,12 @@ impl RuleBook {
         let border_guard: f32 = tok[8].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad border_guard: {e}"))?;
         expect(9, "spawn")?;
         let spawn_guard: f32 = tok[10].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad spawn_guard: {e}"))?;
-        let roles = parse_roles(&tok[11..], line_no)?;
-        let policy = AreaPolicy { tile: [gx, gz], owners, roles, visitor_policy, border_guard, spawn_guard };
+        let (mode, rest) = match tok.get(11..13) {
+            Some(["mode", m]) => (Some(WorldMode::from_name(m).ok_or_else(|| wasmtime::format_err!("line {line_no}: no mode `{m}`"))?), &tok[13..]),
+            _ => (None, &tok[11..]),
+        };
+        let roles = parse_roles(rest, line_no)?;
+        let policy = AreaPolicy { tile: [gx, gz], owners, roles, visitor_policy, border_guard, spawn_guard, mode };
         policy.validate()?;
         Ok(policy)
     }

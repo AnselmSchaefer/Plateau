@@ -93,6 +93,19 @@ Two windows, one tiny and one a person, in a shared world (`README.md`).
       pressing `7` on your tile, is refused ("only its owners").
 - [ ] **Locks** (`6`): aim at a log of yours, `6`: locked. The other grabs it (`G`), chops it (`K`),
       shoves it (`X`): each refused, saying you locked it. `6` again: they carry it.
+- [ ] **A tile's mode** (`U`, on a tile you own, in a world in world mode): the HUD says "workshop
+      on this tile" and the tool becomes the workshop's; you dig with it. Stepping off the tile, the
+      tool goes back to the world's. The other, with no role there, digs with world tools only;
+      given the builder role (`7`), as you do. `Shift+U`: the world's mode, not the tile's.
+- [ ] **Notice** (`6`, `8`): the other places a log on your tile (opened with `Shift+7`). `X` on it
+      is refused ("give notice"); `6`: notice given; the other's HUD says when you send it back; `6`
+      again tells you the minutes left. Ten minutes on, `6`: it is gone, and the other's HUD says
+      something was sent back; their `8` puts it down before them, where placing is allowed.
+- [ ] **Claiming** (`9`): in a world with a landscape, walk off the world's tiles onto wild land
+      beside them, `9`: yours (the HUD's tile line); a tile two away from any land: refused
+      ("borders no land"). `Shift+9`: the wilderness again.
+- [ ] **Routes on owned land**: on a tile you own that a river crosses, placing a tree in the
+      channel is refused, and so is adding ground into it; carving there is not.
 - [ ] **The mark over a tiny**: as the person, a ring in the tiny's shirt colour where the tiny
       is, the same size on the screen near and 30 m off, seen through what stands between; none
       over another person, and none for the tiny looking at the person.

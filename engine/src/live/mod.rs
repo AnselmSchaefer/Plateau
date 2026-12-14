@@ -32,6 +32,7 @@ mod declared;
 mod falls;
 pub mod features;
 pub mod history;
+mod land;
 pub mod log;
 pub mod moves;
 mod seats;
@@ -73,6 +74,7 @@ use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chun
 pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
 pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
+pub use land::{Keeping, Notice};
 pub use rights::{Land, RuleChange};
 pub use stakes::{LEAST_STAKE, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
 pub use state::{Checkpoint, State};
@@ -364,6 +366,8 @@ pub struct World {
     gazes: BTreeMap<String, Gaze>,
     /// The plots players hold while they build (`stakes`, R6), by whose they are.
     stakes: BTreeMap<String, Stake>,
+    /// Notices on others' things, what was sent back to whom, when claimed tiles lapse (`land`).
+    keeping: land::Keeping,
     /// What came of the actions applied as part of one other (`clock::together`), while it is.
     within: Option<Vec<Outcome>>,
     /// True while `Action::Tick` (`clock::run_clock`) is executing: internal actions do not wipe
@@ -529,6 +533,7 @@ impl World {
             carried: BTreeMap::new(),
             gazes: BTreeMap::new(),
             stakes: BTreeMap::new(),
+            keeping: land::Keeping::default(),
             within: None,
             in_clock: false,
             loaded_hashes,
@@ -539,6 +544,7 @@ impl World {
         // Ids an element once had stay its own: an original a piece was cut from, the gone end of a
         // declared relation kept as history.
         world.next_id = world.next_id.max(world.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
+        world.keep_from_save(&save.notices, &save.returned, &save.lapses);
         for pl in save.elements {
             world.spawn_layer_for(pl)?;
         }
@@ -570,6 +576,7 @@ impl World {
         save.objects = self.moved_objects().into_iter().map(|(owner, id, p)| crate::edit::SavedObject { owner, id, pos: p.pos, rot: p.rot, scale: p.scale }).collect();
         save.characters = self.characters.iter().map(|(player, c)| c.saved(player)).collect();
         save.bodies = self.moving_bodies();
+        (save.notices, save.returned, save.lapses) = self.saved_keeping();
         save
     }
 
@@ -588,6 +595,7 @@ impl World {
     /// save leaves the world as it was. Returns how many edits and elements it holds.
     pub fn reload(&mut self, path: &Path) -> Result<(usize, usize)> {
         let saved = WorldSave::load(path)?;
+        let kept = (saved.notices.clone(), saved.returned.clone(), saved.lapses.clone());
         for name in saved.named_modules() {
             saved.read_module(&name, &self.root, self.module_check)?;
         }
@@ -652,6 +660,7 @@ impl World {
             self.next_id = self.next_id.max(id + 1);
         }
         self.next_id = self.next_id.max(self.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
+        self.keep_from_save(&kept.0, &kept.1, &kept.2);
         self.commit(Invalidation::All);
         self.refresh_all_buoyancy();
         self.restore_bodies(&saved.bodies);
@@ -744,7 +753,35 @@ impl World {
 
     /// Whether material is counted: in `world` mode, where the rule book's `economy` is on.
     pub fn counts_material(&self) -> bool {
-        self.mode == WorldMode::World && self.rules.economy
+        self.counts_material_in(self.mode)
+    }
+
+    /// Whether material is counted in `mode`.
+    pub fn counts_material_in(&self, mode: WorldMode) -> bool {
+        mode == WorldMode::World && self.rules.economy
+    }
+
+    /// The mode `player` builds in between `lo` and `hi` (`WORLD_PLAN.md`, V: mode per tile): the
+    /// tile's own if its owners set one, `player` is one of them or given a role there, and it all
+    /// lies in that tile; else the world's.
+    pub fn mode_at(&self, player: &str, lo: [f32; 3], hi: [f32; 3]) -> WorldMode {
+        let tile = crate::rules::tile_of_point(lo);
+        if tile != crate::rules::tile_of_point(hi) {
+            return self.mode;
+        }
+        self.rules.area_policy(tile).and_then(|a| a.mode_for(player)).unwrap_or(self.mode)
+    }
+
+    /// The mode `player` builds in at `at`.
+    pub fn mode_where(&self, player: &str, at: [f32; 3]) -> WorldMode {
+        self.mode_at(player, at, at)
+    }
+
+    /// `tool` if `player` may use it at `at`, else the mode's there (stepping onto a tile in another
+    /// mode).
+    pub fn tool_where(&self, player: &str, at: [f32; 3], tool: Tool) -> Tool {
+        let mode = self.mode_where(player, at);
+        if mode.tools().contains(&tool) { tool } else { mode.default_tool() }
     }
 
     /// Extra carried pack mass counted toward carry limits & speed (`0.0` unless material is counted).
@@ -794,9 +831,10 @@ impl World {
         self.mode.default_tool()
     }
 
-    /// Next tool to cycle to for the world's current mode (so `play` never inspects `Tool` variants).
-    pub fn next_tool(&self, cur: Tool) -> Tool {
-        let tools = self.mode.tools();
+    /// Next tool to cycle to for the mode `player` builds in at `at` (so `play` never inspects `Tool`
+    /// variants).
+    pub fn next_tool(&self, player: &str, at: [f32; 3], cur: Tool) -> Tool {
+        let tools = self.mode_where(player, at).tools();
         let i = tools.iter().position(|&t| t == cur).map_or(0, |p| (p + 1) % tools.len());
         tools[i]
     }

@@ -89,7 +89,8 @@ fn what_a_tiny_s_house_rests_on_is_moved_only_with_their_leave() {
     refused(&mut world, ANN, &mut ann, Action::Shove { id: log, way: [1.0, 0.0] }, BEA);
     refused(&mut world, ANN, &mut ann, Action::Remove { id: log }, BEA);
     refused(&mut world, CAL, &mut cal, Action::Remove { id: log }, ANN);
-    refused(&mut world, CAL, &mut cal, Action::Remove { id: plinth }, BEA);
+    // Ann's plinth is hers: cal does not take it away, bea's house on it or not (V: notice).
+    refused(&mut world, CAL, &mut cal, Action::Remove { id: plinth }, "ann's");
     // Carving the log (directly or via a terrain brush) is refused; adding to it is allowed.
     let carve_el = Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.15 }, at, 0.02, None, PERSON), hit: at, tool: Tool::All, target: SculptTarget::Element(log) };
     refused(&mut world, ANN, &mut ann, carve_el, BEA);
@@ -129,7 +130,6 @@ fn what_a_tiny_s_house_rests_on_is_moved_only_with_their_leave() {
     done(&mut world, CAL, &mut cal, Action::Return);
     world.rules.plots.retain(|p| p.id != 9);
     done(&mut world, BEA, &mut bea, Action::Remove { id: on_spare });
-    refused(&mut world, CAL, &mut cal, Action::Remove { id: plinth }, BEA);
 
     // Bea holds a plot a step off (none is held about another's things) and lets ann build in it:
     // then ann may.
@@ -137,7 +137,6 @@ fn what_a_tiny_s_house_rests_on_is_moved_only_with_their_leave() {
     let stake = stake_at(&bea, None);
     done(&mut world, BEA, &mut bea, stake);
     done(&mut world, BEA, &mut bea, Action::Welcome { who: ANN.into(), may: true });
-    refused(&mut world, CAL, &mut cal, Action::Remove { id: plinth }, BEA);
     let took = act(&mut world, ANN, &mut ann, Action::Grab { id: log });
     assert!(took.is_done(), "with bea's leave, ann takes up the log: {took:?}");
     laws_hold(&mut world);

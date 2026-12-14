@@ -512,7 +512,8 @@ fn a_walker_on_what_another_drives_goes_with_it() {
 fn what_a_refused_guess_took_away_comes_back_as_it_was() {
     let mut net = Net::new(open(garden()), 2, 1);
     let [ann, bea, cal] = [0, 1, 2].map(|i| net.join(NAMES[i], 36.0 + 2.0 * i as f32, 50.0));
-    net.act(ann, place(LANTERN, [38.0, 0.0, 48.0], 0.0));
+    // Bea's: only its owner takes it away (V).
+    net.act(bea, place(LANTERN, [38.0, 0.0, 48.0], 0.0));
     net.quiet();
     let id = net.session.world().placed[0].id;
     let gaze = Gaze { look: [0.0, 0.0, -1.0], aim: [38.0, 1.0, 48.0], hit: (id, 1), using: true };

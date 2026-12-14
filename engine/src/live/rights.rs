@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::World;
 use super::action::{Actor, Outcome};
+use crate::physics::WorldMode;
 use crate::rules::{MOST_MEMBERS, MOST_ROLES, NamedRole, RolePolicy, Roles, is_role_name};
 
 /// The land an owner rules: a tile, or a plot of the rule book's.
@@ -34,6 +35,9 @@ pub enum RuleChange {
     },
     /// `who` given the role `role`, or no longer.
     Member { role: String, who: String, may: bool },
+    /// The tile's own mode for its owners and those given a role there (`WORLD_PLAN.md`, V: mode
+    /// per tile), or the world's again (`None`). A plot has none of its own.
+    Mode(#[serde(default, skip_serializing_if = "Option::is_none")] Option<WorldMode>),
 }
 
 impl World {
@@ -102,6 +106,18 @@ impl World {
             return Outcome::Denied("the world gives no one so much: its rule book caps every tile".into());
         }
         let said = match change {
+            RuleChange::Mode(mode) => {
+                let Land::Tile(t) = land else { return Outcome::Denied(format!("{label} has no mode of its own: its tile's holds")) };
+                let area = self.rules.areas.iter_mut().find(|a| a.tile == t).expect("land just found");
+                if area.mode == *mode {
+                    return Outcome::Unchanged(format!("{label} is so already"));
+                }
+                area.mode = *mode;
+                match mode {
+                    Some(m) => format!("{label} is in {} mode for you and those you give roles", m.name()),
+                    None => format!("{label} is in the world's mode ({})", self.mode.name()),
+                }
+            }
             RuleChange::Visitors(policy) => {
                 if self.visitors_of(land) == Some(*policy) {
                     return Outcome::Unchanged(format!("everyone has that in {label} already"));

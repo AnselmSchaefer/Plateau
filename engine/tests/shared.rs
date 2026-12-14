@@ -509,20 +509,23 @@ fn redo_invalidates_conflicting_redo_stacks_and_rechecks_wilderness_rules() {
     assert!(!world.history.can_redo(BEA), "conflicting redo entry of another player must be invalidated on redo");
     laws_hold(&mut world);
 
-    // 2. Wilderness re-check on redo: placing in a river channel alone, undoing, then redoing once shared is refused.
+    // 2. Wilderness re-check on redo: placing a landform alone, undoing, then redoing once shared is
+    // refused. (A river's channel is kept clear alone too: V, routes on every tile.)
     let wild = wilderness();
     let mut world = open(wild.save.clone());
     let [x, y, z] = wild.dry;
     let mut ann = Body::standing(&mut world.combined(), [x as f64, y as f64 + 20.0, z as f64], PERSON).unwrap();
     let mut bea = Body::standing(&mut world.combined(), [(x + 3.0) as f64, y as f64 + 20.0, z as f64], PERSON).unwrap();
     let [rx, rz, level] = wild.river;
-    // Alone (not wilderness), placing in the river succeeds; undo puts it on ann's redo stack.
-    let _ = placed(&mut world, ANN, &mut ann, TREE, [rx, level - 0.3, rz], 0.0);
+    let why = denied(place_scaled(&mut world, ANN, &mut ann, TREE, [rx, level - 0.3, rz], 0.0, 1.0));
+    assert!(why.contains("river's channel"), "{why}");
+    // Alone (not wilderness), placing a hill succeeds; undo puts it on ann's redo stack.
+    let _ = placed(&mut world, ANN, &mut ann, "elements/modules/hill.wasm", [x + 2.0, y, z + 2.0], 0.0);
     done(&mut world, ANN, &mut ann, Action::Undo);
     // Bea joins -> tile becomes wilderness -> redo is refused and kept on redo stack.
     done(&mut world, BEA, &mut bea, Action::Join);
     let why = denied(act(&mut world, ANN, &mut ann, Action::Redo));
-    assert!(why.contains("river's channel"), "{why}");
+    assert!(why.contains("landform"), "{why}");
     assert!(world.history.can_redo(ANN), "denied redo stays on the player's redo stack");
     std::fs::remove_file(&wild.path).ok();
 }

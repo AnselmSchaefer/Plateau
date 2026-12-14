@@ -190,6 +190,19 @@ pub enum Action {
     /// The player's own thing locked, or let be: locked, no one else moves, carries, cuts or takes it
     /// away, on any tile.
     Lock { id: u32, locked: bool },
+    /// Notice given on another's thing on land the player owns, or taken back (`given: false`):
+    /// once it runs out (the rule book's `notice-for`, ten minutes of the world's clock if it does
+    /// not say), the player may send it back (`land`).
+    Notice { id: u32, given: bool },
+    /// Another's thing on the player's land, its notice run out, sent back to its owner: taken away
+    /// and kept aside for them, never destroyed.
+    SendBack { id: u32 },
+    /// What was sent back to the player put down again at `pos`, turned `yaw`.
+    PutBack { id: u32, pos: [f32; 3], yaw: f32 },
+    /// The tile `tile` made the player's, as it is (`land`).
+    Claim { tile: [i32; 2] },
+    /// The player no longer owns `tile`; owned by no one, it is the wilderness again.
+    Unclaim { tile: [i32; 2] },
     Undo,
     Redo,
     /// What an earlier action left unsettled (out of settling's budget) settles further: undone and
@@ -233,6 +246,11 @@ impl Action {
             Action::TakeBack { .. } => "take_back",
             Action::Rule { .. } => "rule",
             Action::Lock { .. } => "lock",
+            Action::Notice { .. } => "notice",
+            Action::SendBack { .. } => "send_back",
+            Action::PutBack { .. } => "put_back",
+            Action::Claim { .. } => "claim",
+            Action::Unclaim { .. } => "unclaim",
             Action::Undo => "undo",
             Action::Redo => "redo",
             Action::Settle => "settle",
@@ -272,7 +290,9 @@ impl Action {
             | Action::Shove { id, .. }
             | Action::Sit { id, .. }
             | Action::Work { id, .. }
-            | Action::Lock { id, .. } => to(id),
+            | Action::Lock { id, .. }
+            | Action::Notice { id, .. }
+            | Action::SendBack { id } => to(id),
             Action::Relate { from, to: other, .. } | Action::Unrelate { from, to: other, .. } => {
                 node(from, to);
                 node(other, to);
@@ -319,6 +339,7 @@ impl Action {
             Action::Press { gaze } => gaze.is_finite(),
             Action::Stake { at, half } => f3(at) && half.is_finite(),
             Action::TakeBack { at } => f3(at),
+            Action::PutBack { pos, yaw, .. } => f3(pos) && yaw.is_finite(),
             _ => true,
         }
     }
@@ -413,6 +434,11 @@ impl Action {
             Action::Stake { at, half } => {
                 fix3(at);
                 fix(half);
+            }
+            Action::TakeBack { at } => fix3(at),
+            Action::PutBack { pos, yaw, .. } => {
+                fix3(pos);
+                fix(yaw);
             }
             _ => {}
         }
@@ -630,6 +656,11 @@ impl World {
             Action::TakeBack { at } => self.take_back(actor, *at),
             Action::Rule { land, change } => self.rule_land(actor, *land, change),
             Action::Lock { id, locked } => self.lock(actor, *id, *locked),
+            Action::Notice { id, given } => self.give_notice(actor, *id, *given),
+            Action::SendBack { id } => self.send_back(actor, *id),
+            Action::PutBack { id, pos, yaw } => self.put_back(actor, *id, *pos, *yaw),
+            Action::Claim { tile } => self.claim(actor, *tile),
+            Action::Unclaim { tile } => self.unclaim(actor, *tile),
             Action::Undo => self.undo(actor),
             Action::Redo => self.redo(actor),
             Action::Settle => match self.unsettled {
@@ -675,7 +706,10 @@ impl World {
             Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
         );
         if outcome.is_done()
-            && !matches!(action, Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. } | Action::Join)
+            && !matches!(
+                action,
+                Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
+            )
             && (!moving || self.pending.any())
         {
             let settled = self.settle_support();
@@ -705,7 +739,9 @@ impl World {
         }
         self.pending = Default::default();
         // What changed about a body of parts wakes it (phase N).
-        if outcome.is_done() && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. }) {
+        if outcome.is_done()
+            && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
+        {
             self.wake_after(&action, &outcome, edits_before, water_before);
         }
         // Whoever sits in something is where its seat now is (it may have moved, or be gone): the
@@ -746,6 +782,7 @@ impl World {
             if !self.in_clock {
                 self.after_new_change();
                 self.keep_stakes(&id, feet);
+                self.keep_land(&id, feet.map(|c| c as f32));
             }
         }
         if let Outcome::Done(summary) = &mut outcome {
@@ -828,8 +865,11 @@ impl World {
         if let Err(e) = edit.validate() {
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
-        // Mode rules (`WORLD_PLAN.md`, phase H).
-        if self.mode == WorldMode::World {
+        // Mode rules (`WORLD_PLAN.md`, phase H), in the mode where the stroke is (V: a tile's own,
+        // for its owners and those they give roles, if the stroke stays in it).
+        let (lo, hi) = edit.influence_bounds();
+        let mode = self.mode_at(actor.id, lo, hi);
+        if mode == WorldMode::World {
             if tool == Tool::All {
                 return Outcome::Denied("Workshop tool (all) is only available in workshop mode — switch to Saw, Pickaxe, or Shovel".into());
             }
@@ -841,8 +881,14 @@ impl World {
         // can verify it again under the rules it was made by. Any spared box is computed by the
         // engine below, never taken from the caller.
         edit.tool = tool;
-        edit.mode = self.mode;
+        edit.mode = mode;
         edit.spare = None;
+        // A course stays passable on every tile, by its owner too (V).
+        if matches!(target, SculptTarget::Terrain { .. })
+            && let Some(why) = self.stroke_blocks_route(&edit)
+        {
+            return Outcome::Denied(why);
+        }
         // A stroke on the ground that reaches from outside into one plot where it may not be made
         // carves about it (`WORLD_PLAN.md`, V: a person's brush beside a tiny's reserve).
         if matches!(target, SculptTarget::Terrain { .. })
@@ -905,7 +951,7 @@ impl World {
                     Err(e) => return Outcome::Denied(format!("tool check failed: {e}")),
                 }
                 // What an element yields is what it is carved to now, not only what was recorded.
-                if self.counts_material()
+                if self.counts_material_in(mode)
                     && let Some((tf, sdf, _, carving)) = &brush
                 {
                     match carve_yield_kg(&stroke, &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }) {
@@ -914,7 +960,7 @@ impl World {
                     }
                 }
             }
-            Op::Add if self.mode == WorldMode::World => {
+            Op::Add if mode == WorldMode::World => {
                 let _span = info_span!("tool").entered();
                 let mat = edit.material.unwrap_or(Material::Soil);
                 if let Err(reason) = tool.can_add(mat) {
@@ -952,7 +998,7 @@ impl World {
             (SculptTarget::Element(id), None) => self.unsculptable(id),
         };
         if let Outcome::Done(summary) = &mut outcome {
-            if self.counts_material() {
+            if self.counts_material_in(mode) {
                 for m in Material::ALL {
                     let kg = carve_yield[m as usize];
                     if edit.op == Op::Carve && kg > 0.0 {
@@ -1192,7 +1238,7 @@ impl World {
         };
         // In the wilderness (R1): no landform, within a quota, and out of every route. Nowhere in
         // another's plot (R6).
-        if let Some(why) = self.wild_place_refused(actor.id, &pl).or_else(|| self.staked_off_at(actor.id, &pl)) {
+        if let Some(why) = self.place_refused(actor.id, &pl).or_else(|| self.staked_off_at(actor.id, &pl)) {
             self.next_id = id;
             return Outcome::Denied(why);
         }
@@ -1233,7 +1279,9 @@ impl World {
         if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
-        if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.others_rest_on(actor.id, id)) {
+        // A plot held about it first, then whose it is (V: another's goes back after notice), then
+        // what rests on it.
+        if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.anothers_kept(actor.id, id)).or_else(|| self.others_rest_on(actor.id, id)) {
             return Outcome::Denied(why);
         }
         self.shaken(id);
@@ -1459,6 +1507,22 @@ impl World {
                 }
                 format!("restored element ({} elements)", self.placed.len())
             }
+            WorldAction::SendBack { pl, to } => {
+                let Some(kept) = self.take_returned(&to, pl.id) else {
+                    return Err(Refused::Unchanged(format!("{to} has put it down again")));
+                };
+                if let Err(e) = self.spawn_placed(kept.clone(), Some(&mut *body)) {
+                    self.keep_returned(&to, kept);
+                    return Err(Refused::Denied(format!("undo failed: {e}")));
+                }
+                "undo sending back".into()
+            }
+            WorldAction::PutBack { pl, from } => {
+                if let Some(was) = self.remove_placed(pl.id) {
+                    self.keep_returned(&from, was);
+                }
+                "undo putting back".into()
+            }
             WorldAction::CutElement { original, lower, upper } => {
                 self.remove_placed(upper.id);
                 self.remove_placed(lower.id);
@@ -1604,6 +1668,22 @@ impl World {
             WorldAction::RemoveElement(pl) => {
                 self.remove_placed(pl.id);
                 format!("redo remove ({} elements)", self.placed.len())
+            }
+            WorldAction::SendBack { pl, to } => {
+                if let Some(was) = self.remove_placed(pl.id) {
+                    self.keep_returned(&to, was);
+                }
+                "redo sending back".into()
+            }
+            WorldAction::PutBack { pl, from } => {
+                let Some(kept) = self.take_returned(&from, pl.id) else {
+                    return Err(Refused::Unchanged("it is no longer kept aside".into()));
+                };
+                if let Err(e) = self.spawn_placed(*pl, Some(&mut *body)) {
+                    self.keep_returned(&from, kept);
+                    return Err(Refused::Denied(format!("redo failed: {e}")));
+                }
+                "redo putting back".into()
             }
             WorldAction::CutElement { original, lower, upper } => {
                 self.remove_placed(original.id);
