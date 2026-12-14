@@ -5,6 +5,8 @@
 //! - **`4`**: hold a plot about oneself; in one's own plot, a larger one; **`Shift+4`**: let it go, or
 //!   end the plot one stands in on one's own land
 //! - **`5`**: let who is looked at (or is nearest) build in one's plot, or no longer
+//! - holding a tool, the plots one may not sculpt in at one's size (a tiny's reserve) are drawn as
+//!   boxes
 //! - **`Enter`**: say something: typed, `Enter` says it, `Esc` does not. Meanwhile no other key does
 //!   anything.
 
@@ -15,8 +17,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use plateau_engine::Region;
-use plateau_engine::body;
+use plateau_engine::picture::COLOURS;
+use plateau_engine::rules::Action as Rule;
+use plateau_engine::{Region, Size, body};
 use plateau_engine::edit::{Op, Shape};
 use plateau_engine::live::{Action, MOST_STAKE, Stake, World, stake_at};
 use plateau_engine::physics::Tool;
@@ -110,12 +113,14 @@ struct Plot {
 pub struct Beside {
     hands: BTreeMap<String, Hands>,
     plots: BTreeMap<String, Plot>,
+    /// The reserves drawn, by the rule book's plot id: the box, as drawn, and what draws it.
+    reserves: BTreeMap<u32, (Box3, Entity)>,
     surface: Handle<SurfaceMaterial>,
 }
 
 impl Beside {
     pub fn new(surface: Handle<SurfaceMaterial>) -> Beside {
-        Beside { hands: BTreeMap::new(), plots: BTreeMap::new(), surface }
+        Beside { hands: BTreeMap::new(), plots: BTreeMap::new(), reserves: BTreeMap::new(), surface }
     }
 }
 
@@ -286,6 +291,102 @@ pub fn plots(mut commands: Commands, mut world: NonSendMut<Live>, player: Res<Pl
 
 #[derive(Component)]
 pub struct Rope;
+
+// ---- Reserves ----
+
+/// A box's least and greatest corners.
+type Box3 = ([f32; 3], [f32; 3]);
+
+#[derive(Component)]
+pub struct Reserve;
+
+/// The plots of the rule book where the player may not sculpt at their size (a tiny's reserve, to a
+/// person), drawn as boxes while they hold a tool (`WORLD_PLAN.md`, V): what is too small to see
+/// is seen before a brush reaches it. A brush from outside carves about one (`Edit::spare`).
+#[allow(clippy::too_many_arguments)]
+pub fn reserves(
+    mut commands: Commands,
+    world: NonSend<Live>,
+    player: Res<Player>,
+    sculpt: Res<Sculpt>,
+    place: Res<PlaceMode>,
+    carry: Res<CarryState>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut beside: ResMut<Beside>,
+    mut drawn: Query<(&mut Transform, &mut Visibility), With<Reserve>>,
+) {
+    let world: &World = &world.0;
+    let size = player.body.size;
+    let (me, shared) = (sculpt.player_id.as_str(), world.shared());
+    let kept: BTreeMap<u32, Box3> = world
+        .rules
+        .plots
+        .iter()
+        .filter(|p| {
+            let c = [0, 1, 2].map(|k| 0.5 * (p.lo[k] + p.hi[k]));
+            world.rules.check_in(me, &Rule::Sculpt { lo: c, hi: c, player_size: size, is_water: false }, shared).is_err()
+        })
+        .map(|p| (p.id, (p.lo, p.hi)))
+        .collect();
+    beside.reserves.retain(|id, (b, e)| {
+        let stays = kept.get(id) == Some(b);
+        if !stays {
+            commands.entity(*e).despawn();
+        }
+        stays
+    });
+    let held = sculpt.active || place.active || carry.is_carrying();
+    for (id, b) in kept {
+        let middle = [0, 1, 2].map(|k| f64::from(0.5 * (b.0[k] + b.1[k])));
+        let placed = Transform { translation: drawn_at(&player, middle), scale: Vec3::splat(DRAWN_AS / size), ..default() };
+        let seen = if held { Visibility::Visible } else { Visibility::Hidden };
+        match beside.reserves.get(&id) {
+            Some((_, e)) => {
+                if let Ok((mut t, mut v)) = drawn.get_mut(*e) {
+                    *t = placed;
+                    v.set_if_neq(seen);
+                }
+            }
+            None => {
+                let [r, g, bl] = COLOURS[Size::Tiny as usize].map(|c| c as f32 / 255.0);
+                let edge = materials.add(StandardMaterial { base_color: Color::srgb(r, g, bl), emissive: LinearRgba::rgb(r * 0.8, g * 0.8, bl * 0.8), unlit: true, ..default() });
+                let fill = materials.add(StandardMaterial {
+                    base_color: Color::srgba(r, g, bl, 0.18),
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    double_sided: true,
+                    cull_mode: None,
+                    ..default()
+                });
+                let half = Vec3::from_array([0, 1, 2].map(|k| 0.5 * (b.1[k] - b.0[k])));
+                let e = commands
+                    .spawn((Reserve, placed, seen))
+                    .with_children(|r| {
+                        r.spawn((Mesh3d(meshes.add(edges_of(half))), MeshMaterial3d(edge), bevy::light::NotShadowCaster));
+                        r.spawn((Mesh3d(meshes.add(Cuboid::from_size(2.0 * half))), MeshMaterial3d(fill), bevy::light::NotShadowCaster));
+                    })
+                    .id();
+                beside.reserves.insert(id, (b, e));
+            }
+        }
+    }
+}
+
+/// The twelve edges of a box of half-size `half` about its middle, as bars.
+fn edges_of(half: Vec3) -> Mesh {
+    let thick = 0.025 * half.min_element();
+    let mut bars = Bars::default();
+    let corner = |i: u32| Vec3::new(if i & 1 == 0 { -half.x } else { half.x }, if i & 2 == 0 { -half.y } else { half.y }, if i & 4 == 0 { -half.z } else { half.z });
+    for i in 0..8u32 {
+        for bit in [1, 2, 4] {
+            if i & bit == 0 {
+                bars.add(corner(i), corner(i | bit), thick);
+            }
+        }
+    }
+    bars.mesh()
+}
 
 /// Posts about `stake`, each on the ground there is, and a rope from each to the next: in metres about
 /// its middle.

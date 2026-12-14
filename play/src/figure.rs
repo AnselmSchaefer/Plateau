@@ -47,6 +47,18 @@ pub struct Figure;
 #[derive(Component)]
 pub struct NameTag;
 
+/// A ring about another player much smaller than the viewer (a tiny, to a person), the same size on
+/// the screen at any distance, so they are seen where they are (`WORLD_PLAN.md`, V).
+#[derive(Component)]
+pub struct TinyMark;
+
+/// Another is marked who is smaller than this much of the viewer's size,
+const MARKED_BELOW: f32 = 0.25;
+/// within this many of the viewer's heights.
+const MARKED_WITHIN: f64 = 40.0;
+/// How wide the ring is, in pixels.
+const MARK_WIDE: f32 = 22.0;
+
 /// Custom procedural character mesh (`plateau:character@0.2.0`) shown in place of `Figure` when
 /// the player adopts a character via `Action::Become`. Its mesh parts hang from `CustomJoint`
 /// child entities, turned every frame exactly like the built-in figure's `Joint`s.
@@ -481,6 +493,7 @@ pub fn animate(
                 figures.made += 1;
                 let mut f = figures.parts.figure(&mut commands, Of(figures.made), &materials.add(shirt_of(Some(who))));
                 f.entities.push(name_tag(&mut commands, f.of));
+                f.entities.push(tiny_mark(&mut commands, f.of, colour_of(who)));
                 f
             });
             let active = world.0.active_character(who);
@@ -552,6 +565,48 @@ pub fn names(
         };
         if text.0 != says {
             text.0 = says;
+        }
+    }
+}
+
+fn tiny_mark(commands: &mut Commands, of: Of, colour: Color) -> Entity {
+    let ring = Node {
+        position_type: PositionType::Absolute,
+        width: px(MARK_WIDE),
+        height: px(MARK_WIDE),
+        border: UiRect::all(px(3.0)),
+        border_radius: BorderRadius::MAX,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..default()
+    };
+    let dot = Node { width: px(4.0), height: px(4.0), border_radius: BorderRadius::MAX, ..default() };
+    commands
+        .spawn((TinyMark, of, ring, BorderColor::all(colour), UiTransform::from_translation(Val2::percent(-50.0, -50.0)), Visibility::Hidden, children![(dot, BackgroundColor(colour))]))
+        .id()
+}
+
+/// A ring about each other player much smaller than the viewer, near enough to matter: where their
+/// head is drawn, whatever lies between (a person cannot see the tiny otherwise).
+pub fn tiny_marks(
+    figures: Res<Figures>,
+    world: NonSend<Live>,
+    player: Res<Player>,
+    camera: Query<(&Camera, &Transform), With<Camera3d>>,
+    mut marks: Query<(&Of, &mut Node, &mut Visibility), With<TinyMark>>,
+) {
+    let Some(shared) = world.0.shared() else { return };
+    let Ok((camera, eye)) = camera.single() else { return };
+    let me = &player.body;
+    for (of, mut node, mut visibility) in &mut marks {
+        let Some((who, f)) = figures.others.iter().find(|(_, f)| f.of == *of) else { continue };
+        let Some((_, b)) = shared.others().find(|(w, _)| *w == who) else { continue };
+        let far = (0..3).map(|k| (b.feet[k] - me.feet[k]).powi(2)).sum::<f64>().sqrt();
+        let marked = b.size < MARKED_BELOW * me.size && far < MARKED_WITHIN * f64::from(me.size);
+        let at = marked.then(|| camera.world_to_viewport(&GlobalTransform::from(*eye), f.head).ok()).flatten();
+        visibility.set_if_neq(if at.is_some() { Visibility::Visible } else { Visibility::Hidden });
+        if let Some(at) = at {
+            (node.left, node.top) = (px(at.x), px(at.y));
         }
     }
 }

@@ -101,6 +101,12 @@ impl World {
     /// another's later change rests on it or relates to it, someone carries what it made, another
     /// paddles it, or another is in it or tied to it now.
     pub(super) fn undo_refused(&mut self, at: usize) -> Option<String> {
+        self.undo_refused_by(at, false)
+    }
+
+    /// As `undo_refused`; `owner`: an owner of the land takes it back (`take_back`), so the author
+    /// being kept out of that land now does not refuse it.
+    pub(super) fn undo_refused_by(&mut self, at: usize, owner: bool) -> Option<String> {
         let done = self.history.undo[at].clone();
         let reach = self.reach_of(&done);
         for &id in &reach.elements {
@@ -123,7 +129,7 @@ impl World {
                 return Some(format!("{who} is in or tied to {}: it cannot be undone now", self.element_name(id)));
             }
         }
-        if let Some(why) = self.staked_off_action(&done.author, &done.action, false) {
+        if !owner && let Some(why) = self.staked_off_action(&done.author, &done.action, false) {
             return Some(why);
         }
         for j in at + 1..self.history.undo.len() {
@@ -158,6 +164,29 @@ impl World {
                 reach.boxes.iter().find_map(|b| self.staked_off(who, b))
             }
         }
+    }
+
+    /// The land at `at` that `player` owns and `author` does not: a plot of the rule book, the
+    /// tile, or the plot `player` holds (R6). What another made in it is the owner's to take back.
+    pub(super) fn own_land(&self, player: &str, author: &str, at: [f32; 3]) -> Vec<Box3> {
+        let (p, a) = (player.to_string(), author.to_string());
+        let mut out = Vec::new();
+        for plot in &self.rules.plots {
+            if plot.contains_point(at) && plot.owners.contains(&p) && !plot.owners.contains(&a) {
+                out.push((plot.lo, plot.hi));
+            }
+        }
+        let tile = crate::rules::tile_of_point(at);
+        if self.rules.areas.iter().any(|t| t.tile == tile && t.owners.contains(&p) && !t.owners.contains(&a)) {
+            let w = crate::WIDTH;
+            out.push(([tile[0] as f32 * w, f32::MIN, tile[1] as f32 * w], [(tile[0] + 1) as f32 * w, f32::MAX, (tile[1] + 1) as f32 * w]));
+        }
+        if let Some(s) = self.stake_of(player)
+            && s.contains(at)
+        {
+            out.push((s.lo, s.hi));
+        }
+        out
     }
 
     /// The change just made (the last in `history.undo`) is its author's: what they undid is no

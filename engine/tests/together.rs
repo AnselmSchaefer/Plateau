@@ -279,3 +279,65 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
     let open_kg: f32 = Material::ALL.iter().map(|&m| w_open.inventory(ANN).get(m)).sum();
     assert!(spared_kg > 0.0 && spared_kg < open_kg * 0.75, "spared yield {spared_kg} kg should be well below unspared {open_kg} kg");
 }
+
+/// Bea's yard (her plot in cal's garden, where anyone may build): what ann made in it, bea takes
+/// back, and ann cannot redo it; a hole ann dug across its edge, and the log ann laid outside, are
+/// not bea's to take back; the log, in cal's tile, is cal's.
+#[test]
+fn a_plot_s_owner_takes_back_what_another_made_in_it() {
+    let mut world = garden();
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 48.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [41.0, 40.0, 51.0], TINY).unwrap();
+    let mut cal = Body::standing(&mut world.combined(), [36.0, 40.0, 46.0], PERSON).unwrap();
+    for (who, body) in [(ANN, &mut ann), (BEA, &mut bea), (CAL, &mut cal)] {
+        done(&mut world, who, body, Action::Join);
+    }
+    let lawn = Body::standing(&mut world.combined(), [42.0, 40.0, 50.0], PERSON).unwrap().feet[1] as f32;
+    world.rules.set_plot(Plot {
+        id: 1,
+        name: "bea-yard".into(),
+        lo: [40.0, lawn - 2.0, 48.0],
+        hi: [44.0, lawn + 4.0, 52.0],
+        owners: vec![BEA.into()],
+        builders: Vec::new(),
+        builder_policy: RolePolicy::builder(),
+        visitor_policy: Some(RolePolicy::full()),
+    });
+    let dig = |at: [f32; 3]| Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.4 }, at, 0.05, None, PERSON), hit: at, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
+    let take_back = |at: [f32; 3]| Action::TakeBack { at };
+    let (hole, across, outside) = ([42.0, lawn, 50.0], [40.1, lawn, 49.0], [36.0, lawn + 0.3, 50.0]);
+    let below = |p: [f32; 3]| [p[0], lawn - 0.2, p[2]];
+
+    done(&mut world, ANN, &mut ann, dig(hole));
+    let pillar = done(&mut world, ANN, &mut ann, place(PILLAR, [43.0, lawn + 0.05, 51.0], 0.2))[0];
+    done(&mut world, ANN, &mut ann, dig(across));
+    let log = done(&mut world, ANN, &mut ann, place(LOG, outside, 1.0))[0];
+    assert!(ground_at(&mut world, &[below(hole)])[0] > 0.0, "ann dug the hole");
+    laws_hold(&mut world);
+
+    refused(&mut world, BEA, &mut bea, take_back(across), "beyond your land");
+    refused(&mut world, BEA, &mut bea, take_back(outside), "not your land");
+    assert!(matches!(act(&mut world, ANN, &mut ann, take_back(hole)), Outcome::Unchanged(_)), "ann's own are hers to undo, not take back");
+    // The hole was not ann's latest: what she made after it does not meet it.
+    done(&mut world, BEA, &mut bea, take_back(hole));
+    assert!(ground_at(&mut world, &[below(hole)])[0] < 0.0, "the lawn is whole again");
+    let at = world.find(pillar).unwrap().pos;
+    done(&mut world, BEA, &mut bea, take_back(at));
+    assert!(world.find(pillar).is_none(), "the pillar is taken back");
+    match act(&mut world, BEA, &mut bea, take_back(hole)) {
+        Outcome::Unchanged(_) => {}
+        other => panic!("nothing more of ann's is there: {other:?}"),
+    }
+    laws_hold(&mut world);
+
+    let at = world.find(log).unwrap().pos;
+    done(&mut world, CAL, &mut cal, take_back(at));
+    assert!(world.find(log).is_none(), "cal takes back the log in his tile");
+    // Ann's own undo finds only the hole across the edge; what was taken back is no one's to redo.
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert!(ground_at(&mut world, &[below(across)])[0] < 0.0, "ann undid the hole across the edge");
+    assert!(!act(&mut world, ANN, &mut ann, Action::Undo).is_done(), "nothing of ann's is left to undo");
+    assert!(world.find(pillar).is_none() && world.find(log).is_none());
+    assert!(ground_at(&mut world, &[below(hole)])[0] < 0.0);
+    laws_hold(&mut world);
+}

@@ -1111,7 +1111,7 @@ fn whatever(net: &mut Net, i: usize) -> Option<Action> {
     let me = NAMES[i];
     let dice = &mut net.dice;
     let (x, z) = (dice.between(36.0, 48.0), dice.between(43.0, 51.0));
-    let (what, pick, yaw, y, r) = (dice.roll(23), dice.roll(1 << 20) as usize, dice.between(0.0, 6.2), dice.between(-0.3, 0.9), dice.between(0.3, 0.8));
+    let (what, pick, yaw, y, r) = (dice.roll(24), dice.roll(1 << 20) as usize, dice.between(0.0, 6.2), dice.between(-0.3, 0.9), dice.between(0.3, 0.8));
     let world = &mut net.clients[i].replica.world;
     let any = |w: &World| (!w.placed.is_empty()).then(|| w.placed[pick % w.placed.len()].id);
     if world.held_by(me).is_some() && what < 9 {
@@ -1141,6 +1141,7 @@ fn whatever(net: &mut Net, i: usize) -> Option<Action> {
         19 => Action::Stake { at: [x, 0.0, z], half: 2.0 + r },
         20 => Action::Unstake { whose: (pick % 3 == 0).then(|| NAMES[pick % 2].to_string()) },
         21 => Action::Welcome { who: NAMES[pick % 3].into(), may: pick % 2 == 0 },
+        22 => Action::TakeBack { at: [x, y, z] },
         _ => {
             let id = any(world)?;
             Action::Press { gaze: Gaze { look: [0.0, 0.0, -1.0], aim: world.find(id)?.pos, hit: (id, 1), using: true } }
