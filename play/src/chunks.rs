@@ -1075,7 +1075,9 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
                 normals.push(quat_rotate(p.rot, v.normal));
                 let [cr, cg, cb] = colour(v.material);
                 let t = v.tint.map(|c| c as f32 / 255.0);
-                colours.push([cr * p.open * t[0], cg * p.open * t[1], cb * p.open * t[2], 1.0]);
+                // Its height above its foot, below nought, for a body near it to bow it by
+                // (`surface.wesl`, `bent`); the ground's vertices have 1.
+                colours.push([cr * p.open * t[0], cg * p.open * t[1], cb * p.open * t[2], -r[1].max(0.0)]);
                 uvs.push(properties(v.material));
                 which.push([v.material as u8 as f32, if sides.leaf[i] { foliage_voxel } else { voxel }]);
             }

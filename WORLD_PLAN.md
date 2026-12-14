@@ -3228,7 +3228,7 @@ to `live::routes`.
 the window's frames, as the vehicles tour measured), and a tiny walking on the lawn is held back by
 stems and bends the blades it passes.
 
-### W, begun: a size made first, then shown (2026-12-14)
+### W, begun: a size made first, then shown; blades bowed (2026-12-14)
 
 The first of W's list, in the window (`play/`); measured by the size tour (`--size-tour <folder>`,
 `play/src/main.rs`): shrinking and growing at the garden's crack, in the meadow and south of the
@@ -3261,9 +3261,23 @@ halfway through it.
 
   Before, most of a shrink's swaps came after it ended: the tiny's world was still being made. The
   crack's second frame after is three chunks, swapped with none made; not yet found.
+- **Blades bow away from bodies** (`surface.wesl`, `surface_prepass.wesl`, `bent`): the surface
+  material has its own vertex stages now (Bevy's, without morphs and skins). A scattered thing's
+  vertex carries its height above its foot as its colour's alpha, below nought (`chunks.rs`; the
+  ground's is 1, and the material is opaque, so nothing else reads it); within the body's width
+  (`body::RADIUS`) of a body's feet it is tipped about its foot by 1.3 radians, less out to two and
+  a half widths, and only where its foot is about the body's feet. The bodies are the viewer's own
+  and the three nearest others' (`Materials::sync_pushers`, `surface::PUSHERS`). The prepass bows
+  them alike: SSAO asks for a depth prepass, and where the two differed the blade was cut out of the
+  depth and the sky showed through it (found trying a wider reach in one of the two). The tiny
+  touches few blades on the meadow (they stand a centimetre or two apart, and none within 1.2 cm of
+  where the tour stands it); with the reach made four times wider to see it, the blades about it
+  lean away and their shadows with them. The size tour's last two stops: the tiny standing and
+  walking there, seen from behind with `--behind`.
 - Not yet: the wait itself (shrinking waits 0.8 to 1.7 s; keeping the other size's chunks made
-  while walking would end it, for twice the chunk work); the rest of W (morphing, the camera, grass
-  and small things the tiny meets, its physics).
+  while walking would end it, for twice the chunk work); the rest of W: morphing, the camera, stems
+  solid to the tiny (the engine's, so replays and other machines agree), small things in three
+  dimensions, the tiny's physics.
 
 ### X. A catalog of what was made (two weeks; the shared catalog after R5)
 

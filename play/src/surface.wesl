@@ -1,5 +1,7 @@
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_functions,
+    view_transformations::position_world_to_clip,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
@@ -12,10 +14,76 @@ struct SurfaceParams {
     fade_mode: vec4<f32>,
     // xyz = world-locked offset in renderer units (eye * scale mod period), w = period
     eye_mod: vec4<f32>,
+    // The bodies that bow blades (`bent`): xyz = feet, w = height, in renderer units.
+    pushers: array<vec4<f32>, 4>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> surface: SurfaceParams;
+
+// A scattered blade's point `p` (renderer units), `h` above the blade's foot, bowed away from each
+// body near it (`surface.pushers`: feet, and height; none where the height is nought): tipped about
+// its foot by up to 1.3 radians, wholly within the body's width (`body::RADIUS`) and less out to two and a
+// half of it, and only where its foot is about the body's feet. Bodies push only what grows about their own feet: a tiny
+// among the person's blades bows the stems it passes, and a person on the tiny's lawn the lawn.
+fn bent(p: vec3<f32>, h: f32) -> vec3<f32> {
+    var q = p;
+    for (var i = 0u; i < 4u; i++) {
+        let b = surface.pushers[i];
+        let tall = b.w;
+        if tall <= 0.0 {
+            continue;
+        }
+        if abs(p.y - h - b.y) > 0.5 * tall {
+            continue;
+        }
+        let d = p.xz - b.xz;
+        let far = length(d);
+        let wide = 0.15 * tall;
+        let near = 1.0 - smoothstep(wide, 2.5 * wide, far);
+        if near <= 0.0 {
+            continue;
+        }
+        let way = select(vec2<f32>(1.0, 0.0), d / max(far, 1e-6), far > 1e-6);
+        let tip = 1.3 * near;
+        let out = h * sin(tip);
+        q = vec3<f32>(q.x + way.x * out, q.y - h * (1.0 - cos(tip)), q.z + way.y * out);
+    }
+    return q;
+}
+
+// Bevy's own vertex stage (`bevy_pbr`'s `mesh.wesl`, without morphs and skins, which the surface
+// is never drawn with), but that a scattered blade's vertex, which carries its height above its
+// foot in metres as its colour's alpha below nought (`chunks.rs`), is bowed away from the bodies
+// near it (phase W). Every other vertex's alpha is 1.
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+@if(VERTEX_COLORS) {
+    out.color = vertex.color;
+    if vertex.color.a < 0.0 {
+        out.world_position = vec4<f32>(bent(out.world_position.xyz, -vertex.color.a * surface.fade_mode.w), 1.0);
+        out.color.a = 1.0;
+    }
+}
+    out.position = position_world_to_clip(out.world_position.xyz);
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
+@if(VERTEX_TANGENTS)
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
+    return out;
+}
 
 fn bayer4(xy: vec2<f32>) -> f32 {
     let p = vec2<u32>(floor(xy)) & vec2<u32>(3u);

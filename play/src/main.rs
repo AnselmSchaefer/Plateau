@@ -2318,6 +2318,15 @@ fn draw(
     if let Some(g) = player.gathering {
         ahead.push((player.eye_at(g.to), g.to));
     }
+    // The bodies that bow the blades about their feet (phase W): one's own, and the nearest others'.
+    let mut pushers = vec![(player.body.feet, player.body.size)];
+    if let Some(shared) = world.0.shared() {
+        let me = player.body.feet;
+        let away = |f: &[f64; 3]| (0..3).map(|a| (f[a] - me[a]).powi(2)).sum::<f64>();
+        let mut others: Vec<([f64; 3], f32)> = shared.others().map(|(_, b)| (b.feet, b.size)).collect();
+        others.sort_by(|a, b| away(&a.0).total_cmp(&away(&b.0)));
+        pushers.extend(others.into_iter().take(surface::PUSHERS - 1));
+    }
     let started = Instant::now();
     // Each part of a frame's chunk work its own span (`plateau inspect spans chunks`).
     let frame = bevy::log::info_span!("chunks", ahead = ahead.len()).entered();
@@ -2352,6 +2361,7 @@ fn draw(
     let scale = (DRAWN_AS / size) as f64;
     let origin = player.origin;
     chunks.materials.sync_eye(&mut surface_materials, origin, scale);
+    chunks.materials.sync_pushers(&mut surface_materials, &pushers, origin, scale);
     {
         let _span = bevy::log::info_span!("chunks_update").entered();
         chunks.update(seen, origin, look_dir, seen_size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
@@ -2862,6 +2872,7 @@ impl Tour {
     /// The size tour (`--size-tour`, phase W): shrinking and growing at the garden's crack, in the
     /// meadow and by the pond, each from where the other size stands. Each size change says how
     /// long its chunks were made for before it began, and in how many frames chunks were swapped.
+    /// Then the tiny in the meadow, standing and walking, the blades about it bowed.
     fn sizes(folder: PathBuf) -> Tour {
         use std::f32::consts::{FRAC_PI_2, PI};
         let [tiny, person] = sizes();
@@ -2884,6 +2895,10 @@ impl Tour {
             stop("person-shrinking-in-the-meadow", person, [56.0, 56.0], 1.2, -0.35, tiny),
             stop("tiny-growing-in-the-meadow", tiny, [56.0, 56.0], 1.2, -0.12, person),
             stop("person-shrinking-south-of-the-pond", person, [22.0, 26.5], PI, -0.3, tiny),
+            // The tiny among the meadow's blades, standing and walking: those about its feet bow
+            // away from it (seen from behind, `--behind`).
+            Stop { then: None, ..stop("tiny-standing-in-the-meadow", tiny, [56.0, 56.0], 1.2, -0.25, tiny) },
+            Stop { then: None, walk: Some((3.0, false)), ..stop("tiny-walking-in-the-meadow", tiny, [56.0, 56.0], 1.2, -0.25, tiny) },
         ];
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
     }
