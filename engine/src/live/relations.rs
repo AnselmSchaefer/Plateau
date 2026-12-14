@@ -7,7 +7,7 @@
 //! water or elements), one SDF element (a landform, or a promoted scene element with its own
 //! carving), or one scene element's solid meshes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use crate::math::Exact;
 
@@ -168,6 +168,31 @@ impl World {
         Some(out.iter().map(|a| a.distance).collect())
     }
 
+    /// Distances from `pts` to what is solid, as one field, as walking, the eye and vehicles have
+    /// it (`solid_field`): the areas, their sculpting and every SDF element in order (a lake's basin
+    /// opened in the ground, a hill blended into it), but `skip` and what is carried, without water;
+    /// and which element answered each point (`compose::NO_ELEMENT`: the terrain). What is not solid
+    /// (a cloud) holds nothing up and stops nothing: a point in it is as far as its surface, at least.
+    pub(super) fn field_distances(&mut self, pts: &[[f32; 3]], size: f32, skip: &[u32]) -> Option<(Vec<f32>, Vec<u32>)> {
+        let mut left_out = skip.to_vec();
+        left_out.extend(self.held_ids());
+        let (out, who) = self.solid_field(pts, size, &left_out)?;
+        Some((out.iter().map(|a| if a.material.is_solid() { a.distance } else { a.distance.abs() }).collect(), who))
+    }
+
+    /// Distances from `pts` to the terrain as the world has it: the areas, their sculpting, and what
+    /// is opened in them (a lake's basin, its banks), without the other SDF elements.
+    pub(super) fn terrain_field(&mut self, pts: &[[f32; 3]], size: f32) -> Option<Vec<f32>> {
+        if !self.region.log.sdf_elements.iter().any(|e| matches!(&e.source, SdfSource::Wasm(c) if c.opens())) {
+            let log = ComposedLog::new_with_water(self.edits.clone(), Vec::new(), Arc::new(WaterLog::new()), 0);
+            let mut out = Vec::new();
+            Composed::new(&mut self.region.region, log).sample(pts, size, &mut out).ok()?;
+            return Some(out.iter().map(|a| if a.material.is_solid() { a.distance } else { a.distance.abs() }).collect());
+        }
+        let others: Vec<u32> = self.region.log.sdf_elements.iter().filter(|e| !matches!(&e.source, SdfSource::Wasm(c) if c.opens())).map(|e| e.placed.id).collect();
+        self.field_distances(pts, size, &others).map(|(d, _)| d)
+    }
+
     /// The SDF elements (landforms and promoted ones) whose bounds come within `lo..hi`, but `except`.
     pub(super) fn sdf_entries_near(&self, lo: [f32; 3], hi: [f32; 3], except: Option<u32>) -> Vec<SdfElementEntry> {
         self.region.log.sdf_elements.iter().filter(|e| Some(e.placed.id) != except && overlaps(e.world_lo, e.world_hi, lo, hi)).cloned().collect()
@@ -302,15 +327,16 @@ impl World {
             }
         };
 
-        // The terrain: the areas and the sculpting, without water or placed elements.
+        // The terrain as the world has it: the areas, the sculpting, and what elements open in them
+        // (a lake's basin), without water. Each support is asked alone, not as one field: in one,
+        // whichever is nearest hides the others (a piece on the lawn beside another touches both).
         let tol = (share * span).most(least);
-        let edits = self.edits.clone();
-        if let Some(d) = self.terrain_distances(edits.clone(), pts, size) {
-            let d = less(d);
+        let terrain_d = self.terrain_field(pts, size).map(less);
+        if let Some(d) = &terrain_d {
             // Those within reach are asked again, let down.
             let within: Vec<usize> = (0..pts.len()).filter(|&i| d[i] <= tol && d[i] >= -depth).collect();
             if !within.is_empty()
-                && let Some(low) = self.terrain_distances(edits, &lowered(&within, tol), size)
+                && let Some(low) = self.terrain_field(&lowered(&within, tol), size)
             {
                 note(Node::Terrain, in_it(&within, &low), &mut touched);
             }
@@ -371,7 +397,8 @@ impl World {
             note(Node::Player(p), mask, &mut touched);
         }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
-            if carried.contains(&entry.placed.id) {
+            // What opens is the terrain's, asked with it.
+            if carried.contains(&entry.placed.id) || matches!(&entry.source, SdfSource::Wasm(c) if c.opens()) {
                 continue;
             }
             let ext = (0..3).map(|a| entry.world_hi[a] - entry.world_lo[a]).fold(0.0f32, f32::most);
@@ -399,6 +426,57 @@ impl World {
             let shallow = vec![tol; within.len()];
             if let Some(low) = self.entry_distances(&entry, &lowered(&within, tol), size, Some(&shallow)) {
                 note(Node::Element(entry.placed.id), in_it(&within, &low), &mut touched);
+            }
+        }
+        // What only the whole field has: where a hill is blended into the lawn, the crease between
+        // them is filled, which neither alone has, and falls stop on it (`obstacle_distances`). A
+        // point no support above touched, but the field does, touches whichever answers it there;
+        // one buried in it however deep too (a hill laid over a bench holds it: it cannot fall).
+        // When no non-opening SDF element is within blend reach of `pts`, the whole field equals
+        // `terrain_field` already sampled above, so we only need to check buried points (`d < -depth`).
+        let rest: Vec<usize> = (0..pts.len()).filter(|&i| !touched[i]).collect();
+        if !rest.is_empty() {
+            let max_r = radii.map_or(0.0, |r| r.iter().copied().fold(0.0f32, f32::most));
+            let has_nearby_sdf = self.region.log.sdf_elements.iter().any(|e| {
+                e.placed.id != id
+                    && !carried.contains(&e.placed.id)
+                    && !matches!(&e.source, SdfSource::Wasm(c) if c.opens())
+                    && {
+                        let pad = tol + max_r + e.world_blend;
+                        e.world_hi[0] + pad >= lo[0]
+                            && e.world_lo[0] - pad <= hi[0]
+                            && e.world_hi[2] + pad >= lo[2]
+                            && e.world_lo[2] - pad <= hi[2]
+                            && e.world_hi[1] + pad + tol + max_r >= lo[1]
+                            && e.world_lo[1] - pad <= hi[1]
+                    }
+            });
+            if has_nearby_sdf {
+                let asked: Vec<[f32; 3]> = rest.iter().map(|&i| pts[i]).collect();
+                if let Some((d, _)) = self.field_distances(&asked, size, &[id]) {
+                    let within: Vec<usize> = rest.iter().zip(&d).filter(|&(&i, &d)| d - radii.map_or(0.0, |r| r[i]) <= tol).map(|(&i, _)| i).collect();
+                    if !within.is_empty()
+                        && let Some((low, who)) = self.field_distances(&lowered(&within, tol), size, &[id])
+                    {
+                        let mut by: BTreeMap<Node, Vec<bool>> = BTreeMap::new();
+                        for (k, &i) in within.iter().enumerate() {
+                            if low[k] <= 0.0 {
+                                let node = if who[k] == crate::compose::NO_ELEMENT { Node::Terrain } else { Node::Element(who[k]) };
+                                by.entry(node).or_insert_with(|| vec![false; pts.len()])[i] = true;
+                            }
+                        }
+                        for (node, mask) in by {
+                            note(node, mask, &mut touched);
+                        }
+                    }
+                }
+            } else if let Some(d) = &terrain_d {
+                let within: Vec<usize> = rest.into_iter().filter(|&i| d[i] < -depth).collect();
+                if !within.is_empty()
+                    && let Some(low) = self.terrain_field(&lowered(&within, tol), size)
+                {
+                    note(Node::Terrain, in_it(&within, &low), &mut touched);
+                }
             }
         }
         (found.into_iter().collect(), touched)
@@ -531,6 +609,9 @@ impl World {
         }
         let (lo, hi) = edit.influence_bounds();
         for entry in self.sdf_entries_near(lo, hi, None) {
+            if edit.spare.is_some_and(|sp| sp.holds_grown(entry.world_lo, entry.world_hi, edit.blend)) {
+                continue;
+            }
             if self.entry_distances(&entry, &[edit.center], size, None).is_some_and(|d| d[0] < reach) {
                 found.insert(Node::Element(entry.placed.id));
             }

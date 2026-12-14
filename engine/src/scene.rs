@@ -53,6 +53,9 @@ struct MeshBounds {
     /// Triangles as `(a, b, c, material)`, reordered in BVH leaf order.
     tris: Vec<SceneTri>,
     bvh: Vec<BvhNode>,
+    /// Whether all of it gives way to a solid moving through it (`Material::gives_way`: a lily pad of
+    /// leaf the raft glides over), as the same in an area's `sample` does.
+    gives_way: bool,
 }
 
 impl MeshBounds {
@@ -83,7 +86,8 @@ impl MeshBounds {
             bvh.push(BvhNode { lo, hi, first: 0, count: 0 });
             build_bvh(&mut tris, &mut bvh, 0, 0, n);
         }
-        MeshBounds { lo, hi, tris, bvh }
+        let gives_way = !tris.is_empty() && tris.iter().all(|t| t.3.gives_way());
+        MeshBounds { lo, hi, tris, bvh, gives_way }
     }
 
     /// Returns nearest `(local_dist, material)` strictly less than `best_local`, pruned by BVH.
@@ -600,6 +604,13 @@ impl SceneWorld {
             }
         }
         out
+    }
+
+    /// Whether all of the area's solid `s` gives way to a solid moving through it (a lily pad of
+    /// leaf): a move passes through it, as through the same in an area's `sample`; a body stands on
+    /// it and what falls rests on it.
+    pub fn area_solid_gives_way(&self, s: &AreaSolid) -> bool {
+        self.bounds.get(&s.owner).and_then(|v| v.get(s.instance.mesh as usize)).is_some_and(|b| b.gives_way)
     }
 
     /// Signed distance from `p` to the area's solid `s`, if nearer than `far` (or inside it).

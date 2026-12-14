@@ -2,7 +2,7 @@ plateau-world 2
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
-module areas/modules/garden.wasm sha256 9c545276121fd8dbbd73cf985922e85ff87436b493794e9bf6192ad5f763b343
+module areas/modules/garden.wasm sha256 ff828de7a98fa0de7edf8771bbd05fd30772904553dfddbd1620f8b5f6d4e96b
 module elements/modules/cart.wasm sha256 1e63880d01f57fc481aab135051d37b733a9bd40475a4f459c487091f8383e09
 module elements/modules/lantern.wasm sha256 fc035783c2761bfdf125ec3800bd45569699bea5dae9635a44b6a1cd1f00936e
 module elements/modules/log.wasm sha256 0799c6cf323f27583c6a3fc63f14432d69fa20e3b47b873d6210d7c0dc94ddd8

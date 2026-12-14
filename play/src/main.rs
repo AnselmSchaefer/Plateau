@@ -2522,6 +2522,15 @@ impl Tour {
             Stop { name: "tiny-at-the-crack".into(), size: tiny, at: [53.62, 30.0], yaw: -FRAC_PI_2, pitch: 0.05, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
             Stop { name: "tiny-in-the-cave".into(), size: tiny, at: [54.0, 30.25], yaw: 0.35, pitch: 0.0, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
             Stop { name: "tiny-on-the-pond".into(), size: tiny, at: [24.37, 36.82], yaw: 0.6, pitch: -0.08, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            // Before the crack, the wall 19 and 21 cm off: two rings of the tiny's chunks draw it,
+            // and drew its moss and mortar straight from the one and rugged from the other (played
+            // 2026-12-13).
+            Stop { name: "tiny-before-the-crack-21-cm-off".into(), size: tiny, at: [53.49, 29.985], yaw: -FRAC_PI_2, pitch: -0.1, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "tiny-before-the-crack-19-cm-off".into(), size: tiny, at: [53.512, 29.989], yaw: -FRAC_PI_2, pitch: -0.1, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            // The pond's lily pads from its south shore, 6 to 16 m off, and from 15 m further: they
+            // were drawn smaller the further they were, and gone from about 12 m (played 2026-12-13).
+            Stop { name: "person-south-of-the-pond".into(), size: person, at: [22.0, 26.5], yaw: std::f32::consts::PI, pitch: -0.3, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
+            Stop { name: "person-far-south-of-the-pond".into(), size: person, at: [22.0, 15.0], yaw: std::f32::consts::PI, pitch: -0.15, then: None, walk: None, character: None, sideways: false, seat: None, from: None },
             // The meadow of `pond-sketched` (the lawn outside the garden's wall): the tiny among
             // the blades it scatters, standing and walking (`WORLD_PLAN.md`, phase Q).
             Stop { name: "tiny-in-the-meadow".into(), size: tiny, at: [56.0, 56.0], yaw: 1.2, pitch: -0.12, then: None, walk: None, character: None, sideways: false, seat: None, from: None },

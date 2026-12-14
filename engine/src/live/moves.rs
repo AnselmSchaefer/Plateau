@@ -260,11 +260,9 @@ fn within_band(rest: &Instance, ask: &Instance, span: f32) -> bool {
     across <= BAND_ACROSS * span && d[1].abs() <= BAND_UP * span && turn <= BAND_TURN && ask.scale == rest.scale && ask.mesh == rest.mesh
 }
 
-/// What gives way to a solid moving through it, rather than stopping it: water, cloud and mist, and
-/// leaves (a lily pad the raft glides over, a hedge's outer leaves), which bend aside. A body still
-/// stands on leaves, as the tiny stands on a lily pad.
+/// What gives way to a solid moving through it, rather than stopping it (`Material::gives_way`).
 pub fn gives_way(m: crate::Material) -> bool {
-    matches!(m, crate::Material::Water | crate::Material::Leaf | crate::Material::Cloud | crate::Material::Mist)
+    m.gives_way()
 }
 
 fn nlerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
@@ -419,7 +417,7 @@ impl World {
     /// `skip`, without the world's water): each point's answer, and the element it is, if any
     /// (`compose::NO_ELEMENT` if none). An element is asked with what it was placed on: a lake's
     /// basin is opened in the ground, a hill blended into it, as walking and the eye have them.
-    fn solid_field(&mut self, pts: &[[f32; 3]], size: f32, skip: &[u32]) -> Option<(Vec<crate::Answer>, Vec<u32>)> {
+    pub(super) fn solid_field(&mut self, pts: &[[f32; 3]], size: f32, skip: &[u32]) -> Option<(Vec<crate::Answer>, Vec<u32>)> {
         let _span = tracing::info_span!("solid_field").entered();
         let mut marked = crate::compose::Marked { skip, water: false, who: Vec::new() };
         let mut out = Vec::new();
@@ -570,7 +568,8 @@ impl World {
         }
         drop(meshes);
         let _areas = tracing::info_span!("area_solids").entered();
-        for s in self.scene.area_solids_overlapping(qlo, qhi, &ex.objects) {
+        // An area's solid all of what gives way (a lily pad) is passed through, as its terrain's.
+        for s in self.scene.area_solids_overlapping(qlo, qhi, &ex.objects).into_iter().filter(|s| !self.scene.area_solid_gives_way(s)) {
             let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
             for i in 0..n {
                 // Already in something: ask only interior depth if inside this solid (`MeshSdf::sample`

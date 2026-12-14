@@ -1292,3 +1292,33 @@ fn a_piece_that_asks_more_than_the_budget_comes_to_rest() {
         panic!("{e}");
     }
 }
+
+/// What falls meets what is solid as one field, as walking and vehicles do, and laying an element
+/// that opens the ground shakes what stood there: a log and a stone pillar on the lawn, a lake laid
+/// under them, and the log floats on its water and the pillar sinks to its bed. (Falls asked the
+/// ground without what an element opens in it, so both stayed on grass that was gone; and laying
+/// the lake did not ask them: `WORLD_PLAN.md`, "Fixed 2026-12-13" and "Left of S".)
+#[test]
+fn what_stood_where_a_lake_is_laid_floats_or_sinks_into_it() {
+    let mut world = open(garden_save());
+    let mut body = Body::standing(&mut world.combined(), [34.0, 5.0, 46.0], PERSON).unwrap();
+    let lawn = world.ground_height(42.0, 44.0).unwrap();
+    let log = place(&mut world, &mut body, "elements/modules/log.wasm", [41.0, lawn + 0.5, 44.0], 0.0);
+    let pillar = place(&mut world, &mut body, PILLAR, [44.0, lawn, 44.0], 0.0);
+    let tree = place(&mut world, &mut body, TREE, [42.0, lawn, 44.0], 0.0);
+    assert_eq!(world.footing(log), Some(Footing::Loose), "the log lies on the lawn");
+    assert_eq!(world.footing(tree), Some(Footing::Rooted), "the tree is rooted in the lawn");
+    let lake = world.lake_at("elements/modules/lake.wasm", 42.0, 44.0, [6.0, 4.0], 1.6).expect("ground under the lake");
+    let level = match &lake {
+        Action::Place { pos, .. } => pos[1],
+        _ => unreachable!(),
+    };
+    done(act(&mut world, &mut body, lake));
+    let bed = world.ground_height(44.0, 44.0).unwrap();
+    let y = world.find(log).unwrap().pos[1];
+    assert_eq!(world.footing(log), Some(Footing::Floating), "the log floats on the lake (at {y}, the water at {level}, the lawn was at {lawn}); it rests on {:?}", world.graph.supports_of(log));
+    let p = world.find(pillar).unwrap().pos[1];
+    assert!(p < bed + 0.5, "the pillar sank to the lake's bed: its foot at {p}, the bed at {bed}, the water at {level}, the lawn was at {lawn}");
+    assert_ne!(world.footing(tree), Some(Footing::Rooted), "the lake opened under the tree and uprooted it");
+    laws_hold(&mut world);
+}

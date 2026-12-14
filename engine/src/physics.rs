@@ -476,20 +476,26 @@ fn sample_with_unpromoted(p: [f32; 3], mut sdf: Answer, near: &[NearSolid]) -> A
     sdf
 }
 
-/// The cell centres of a `5×5×5` grid over `edit`'s bounds that lie inside its shape (its centre
-/// alone if none do), and what they answer in `target`.
-fn brush_cells(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<(Vec<[f32; 3]>, Vec<Answer>)> {
+/// The cell centres of a `5×5×5` grid over `edit`'s bounds that lie inside its shape (less any
+/// box it spares; its centre alone if none do), what they answer in `target`, and how many cells
+/// lie inside its full unspared shape (so a spared edit's per-cell volume is not inflated).
+fn brush_cells(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<(Vec<[f32; 3]>, Vec<Answer>, usize)> {
     let half = edit.shape.half_extents();
     let mut pts = Vec::with_capacity(BRUSH_GRID * BRUSH_GRID * BRUSH_GRID);
+    let mut shape_cells = 0usize;
     for iz in 0..BRUSH_GRID {
         let uz = -1.0 + (2.0 * iz as f32 + 1.0) / BRUSH_GRID as f32;
         for iy in 0..BRUSH_GRID {
             let uy = -1.0 + (2.0 * iy as f32 + 1.0) / BRUSH_GRID as f32;
             for ix in 0..BRUSH_GRID {
                 let ux = -1.0 + (2.0 * ix as f32 + 1.0) / BRUSH_GRID as f32;
-                let p = [edit.center[0] + ux * half[0], edit.center[1] + uy * half[1], edit.center[2] + uz * half[2]];
-                if edit.distance(p) <= 0.0 {
-                    pts.push(p);
+                let q = [ux * half[0], uy * half[1], uz * half[2]];
+                if edit.shape.distance(q) <= 0.0 {
+                    shape_cells += 1;
+                    let p = [edit.center[0] + q[0], edit.center[1] + q[1], edit.center[2] + q[2]];
+                    if edit.spare.is_none_or(|sp| -sp.distance(p) <= 0.0) {
+                        pts.push(p);
+                    }
                 }
             }
         }
@@ -497,17 +503,18 @@ fn brush_cells(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<(Vec<[f32; 3
     if pts.is_empty() {
         pts.push(edit.center);
     }
+    let total = shape_cells.max(pts.len());
     let mut out = Vec::new();
     target.sample(&pts, edit.stamp_size, &mut out)?;
-    Ok((pts, out))
+    Ok((pts, out, total))
 }
 
 /// Evaluates the brush grid of `edit` against `target`: `(first_disallowed_material,
 /// solid_cell_count, yield_kg_per_material)`. Only cells inside a solid count (signed distance
 /// `<= 0`, not water), so carving air beside a solid neither yields nor is refused.
 fn probe_carve_volume(tool: Tool, edit: &Edit, target: &mut BrushTarget<'_>) -> Result<(Option<Material>, usize, [f32; Material::ALL.len()])> {
-    let (pts, out) = brush_cells(edit, target)?;
-    let per_cell_vol = edit.shape.volume_m3() * target.volume_scale() / pts.len() as f32;
+    let (_pts, out, total) = brush_cells(edit, target)?;
+    let per_cell_vol = edit.shape.volume_m3() * target.volume_scale() / total as f32;
     let mut blocked: Option<Material> = None;
     let mut solid_count = 0usize;
     let mut yield_kg = [0.0f32; Material::ALL.len()];
@@ -610,8 +617,8 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
     if may_mask && matches!(target, BrushTarget::World { near, .. } if near.is_empty()) {
         let only = tool.may_carve();
         let masked = Edit { only: Some(only), ..edit };
-        let (pts, out) = brush_cells(&masked, target)?;
-        let per_cell_vol = masked.shape.volume_m3() * target.volume_scale() / pts.len() as f32;
+        let (_pts, out, total) = brush_cells(&masked, target)?;
+        let per_cell_vol = masked.shape.volume_m3() * target.volume_scale() / total as f32;
         let mut yield_kg = [0.0f32; Material::ALL.len()];
         for ans in out.iter().filter(|a| a.distance <= 0.0 && a.material.is_solid() && only.has(a.material)) {
             yield_kg[ans.material as usize] += per_cell_vol * material_props(ans.material).density_kg_m3;
@@ -650,7 +657,7 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
 /// another material that the add takes over (`Edit::apply`: where the add is nearer than what is
 /// there) — counts `shape.volume_m3() / cells × density_kg_m3`. Solid already of `mat` is free.
 pub fn estimate_add_mass_kg(edit: &Edit, mat: Material, target: &mut BrushTarget<'_>) -> Result<f32> {
-    let (pts, out) = brush_cells(edit, target)?;
+    let (pts, out, total) = brush_cells(edit, target)?;
     let mut changed = 0usize;
     for (&p, ans) in pts.iter().zip(&out) {
         let occupied = ans.distance <= 0.0 && ans.material.is_solid();
@@ -659,7 +666,7 @@ pub fn estimate_add_mass_kg(edit: &Edit, mat: Material, target: &mut BrushTarget
             changed += 1;
         }
     }
-    let vol = edit.shape.volume_m3() * target.volume_scale() * (changed as f32 / pts.len() as f32);
+    let vol = edit.shape.volume_m3() * target.volume_scale() * (changed as f32 / total as f32);
     Ok(vol * material_props(mat).density_kg_m3)
 }
 

@@ -8,7 +8,7 @@
 //! that does not touch it may still be refused, never one that does let through.
 
 use crate::compose::PlacedElement;
-use crate::graph::{Kind, Node};
+use crate::graph::{Graph, Kind, Node};
 
 use super::World;
 use super::history::{Done, WorldAction};
@@ -123,7 +123,7 @@ impl World {
                 return Some(format!("{who} is in or tied to {}: it cannot be undone now", self.element_name(id)));
             }
         }
-        if let Some(why) = reach.boxes.iter().find_map(|b| self.staked_off(&done.author, b)) {
+        if let Some(why) = self.staked_off_action(&done.author, &done.action, false) {
             return Some(why);
         }
         for j in at + 1..self.history.undo.len() {
@@ -136,6 +136,28 @@ impl World {
             }
         }
         None
+    }
+
+    /// Why `who` may not undo or redo `action` because of another's held plot, respecting any
+    /// `Edit::spare` carried by an `SdfEdit`. With `skip_settled`, `Fell` and `Refit` are passed
+    /// over (for redo, where the originating action already owns its box).
+    pub(super) fn staked_off_action(&mut self, who: &str, action: &WorldAction, skip_settled: bool) -> Option<String> {
+        if self.stakes.is_empty() {
+            return None;
+        }
+        match action {
+            WorldAction::SdfEdit { edit, .. } => {
+                self.staked_off_sparing(who, &edit.influence_bounds(), edit.spare.as_ref().map(|sp| (sp, edit.blend)))
+            }
+            WorldAction::Many(all) => all.iter().find_map(|a| self.staked_off_action(who, a, skip_settled)),
+            WorldAction::Fell { .. } | WorldAction::Refit { .. } if skip_settled => None,
+            WorldAction::Become { .. } | WorldAction::Related => None,
+            other => {
+                let mut reach = Reach::default();
+                self.reach_into(other, &mut reach);
+                reach.boxes.iter().find_map(|b| self.staked_off(who, b))
+            }
+        }
     }
 
     /// The change just made (the last in `history.undo`) is its author's: what they undid is no
@@ -175,23 +197,33 @@ impl World {
     /// settled) is not in the world yet: what it came of is asked, once.
     pub(super) fn redo_refused(&mut self, author: &str, size: f32, action: &WorldAction) -> Option<String> {
         use crate::rules::Action as Rule;
-        if !self.stakes.is_empty() && !matches!(action, WorldAction::Many(_) | WorldAction::Fell { .. } | WorldAction::Refit { .. }) {
-            let mut reach = Reach::default();
-            self.reach_into(action, &mut reach);
-            if let Some(why) = reach.boxes.iter().find_map(|b| self.staked_off(author, b)) {
-                return Some(why);
-            }
+        if !matches!(action, WorldAction::Many(_))
+            && let Some(why) = self.staked_off_action(author, action, true)
+        {
+            return Some(why);
         }
         match action {
-            WorldAction::SdfEdit { edit, .. } => {
+            WorldAction::SdfEdit { edit, promoted_ids, .. } => {
                 let (lo, hi) = edit.influence_bounds();
-                self.check_rule(author, &Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) })
-                    .err()
-                    .map(|d| d.reason)
+                let spare = edit.spare.as_ref().map(|sp| (sp, edit.blend));
+                if let Err(d) = self.rules.check_sparing(author, &Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) }, self.shared(), spare) {
+                    return Some(d.reason);
+                }
+                if edit.op == crate::edit::Op::Carve
+                    && let Some(why) = promoted_ids.iter().find_map(|&(id, _)| self.others_rest_on(author, id))
+                {
+                    return Some(why);
+                }
+                None
             }
             WorldAction::ElementSdfEdit { id, edit, .. } => {
                 let pl = self.find(*id)?.clone();
                 if let Some(why) = self.in_use(*id, author) {
+                    return Some(why);
+                }
+                if edit.op == crate::edit::Op::Carve
+                    && let Some(why) = self.others_rest_on(author, *id)
+                {
                     return Some(why);
                 }
                 let world = crate::cut::local_edit_to_world(edit, pl.transform());
@@ -207,7 +239,7 @@ impl World {
             }
             WorldAction::RemoveElement(pl) => {
                 self.find(pl.id)?;
-                if let Some(why) = self.in_use(pl.id, author) {
+                if let Some(why) = self.in_use(pl.id, author).or_else(|| self.others_rest_on(author, pl.id)) {
                     return Some(why);
                 }
                 self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id) })
@@ -216,7 +248,7 @@ impl World {
             }
             WorldAction::CutElement { original, .. } => {
                 self.find(original.id)?;
-                if let Some(why) = self.in_use(original.id, author) {
+                if let Some(why) = self.in_use(original.id, author).or_else(|| self.others_rest_on(author, original.id)) {
                     return Some(why);
                 }
                 if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id) }) {
@@ -226,7 +258,7 @@ impl World {
             }
             WorldAction::RelocateElement { id, before, after, dropped } => {
                 let mut pl = self.find(*id)?.clone();
-                if let Some(why) = self.in_use(*id, author) {
+                if let Some(why) = self.in_use(*id, author).or_else(|| self.others_rest_on(author, *id)) {
                     return Some(why);
                 }
                 // Taken up, or shoved, where it was; and set down, if it was, where it went.
@@ -301,6 +333,53 @@ impl World {
         } else {
             format!("{who} has placed {count} things in the wilderness, as many as one may: one must be taken up first")
         })
+    }
+
+    /// Why `player` may not carry, cut, shove or take away the element `id`, if they may not:
+    /// another's things rest on it or hang from it, through any number of others, and that one has
+    /// not given them leave (`WORLD_PLAN.md`, V: a person does not carry off the log a tiny's house
+    /// rests on). Leave is being let into their plot (`Action::Welcome`), or building where they
+    /// own the land (a role the rule book gives).
+    pub(super) fn others_rest_on(&self, player: &str, id: u32) -> Option<String> {
+        /// The most things asked above one: a deeper stack is refused rather than letting another's
+        /// work past the cap be moved out from under them.
+        const MOST: usize = 256;
+        let mut seen = std::collections::BTreeSet::from([id]);
+        let mut next = vec![id];
+        while let Some(at) = next.pop() {
+            let above: Vec<u32> = self
+                .graph
+                .into_node(&Node::Element(at))
+                .filter(|r| Graph::rests_on_host(r.kind) || self.graph.holds_up(r.kind))
+                .filter_map(|r| r.from.element())
+                .collect();
+            for e in above {
+                if !seen.insert(e) {
+                    continue;
+                }
+                if let Some(owner) = self.owner_of(e).filter(|o| *o != player)
+                    && !self.has_leave(owner, player)
+                {
+                    let (whose, what) = (owner.to_string(), self.element_name(e));
+                    let on = if at == id { "it" } else { "what rests on it" };
+                    return Some(format!("{whose}'s {what} rests on {on}: it is moved only with {whose}'s leave"));
+                }
+                if seen.len() >= MOST {
+                    return Some("too many things rest on it to check safely".into());
+                }
+                next.push(e);
+            }
+        }
+        None
+    }
+
+    /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a
+    /// builder of a plot or a tile of theirs.
+    pub(super) fn has_leave(&self, owner: &str, player: &str) -> bool {
+        let has = |list: &[String], who: &str| list.iter().any(|x| x == who);
+        self.stake_of(owner).is_some_and(|s| s.guests.contains(player))
+            || self.rules.plots.iter().any(|plot| has(&plot.owners, owner) && (has(&plot.owners, player) || has(&plot.builders, player)))
+            || self.rules.areas.iter().any(|a| has(&a.owners, owner) && (has(&a.owners, player) || has(&a.builders, player)))
     }
 
     /// Why `player` may not change the element `id` now, if they may not: someone carries it, or

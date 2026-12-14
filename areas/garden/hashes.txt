@@ -3,5 +3,5 @@
 # `PLATEAU_KEEP=1 cargo test -p plateau-engine --test laws`, when the world is changed on purpose.
 -11 2048 29 3840 773b69be9432637e
 -4 16 0 30 2d6afa203efcee7c
--11 3456 -3 1929 dc7bd6ea9386b0f2
--4 27 -1 15 ced3a19929d78958
+-11 3456 -3 1929 f57cd3feaf9a04df
+-4 27 -1 15 31411471fa2199e0

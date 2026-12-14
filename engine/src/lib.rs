@@ -302,6 +302,13 @@ impl Material {
     pub fn is_solid(self) -> bool {
         !matches!(self, Material::Water | Material::Cloud | Material::Mist)
     }
+
+    /// Whether it gives way to a solid moving through it, rather than stopping it: water, cloud and
+    /// mist, and leaves (a lily pad the raft glides over, a hedge's outer leaves), which bend aside.
+    /// A body still stands on leaves, as the tiny stands on a lily pad, and what falls rests on them.
+    pub fn gives_way(self) -> bool {
+        matches!(self, Material::Water | Material::Leaf | Material::Cloud | Material::Mist)
+    }
 }
 
 /// What is at a point: how far to the nearest surface (negative inside) and its material, and how

@@ -126,8 +126,6 @@ fn two_huts_side_by_side_and_neither_spoils_the_others() {
         Action::Grab { id: anns_log },
         Action::Cut { id: anns_log, hit: world.find(anns_log).unwrap().pos, dir, tool: Tool::All, material: Some(Material::Wood) },
         Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.2 }, on_the_lantern, 0.02, None, PERSON), hit: on_the_lantern, tool: Tool::All, target: SculptTarget::Element(anns_lantern) },
-        // Dug from outside, it would reach in.
-        dig([41.4, hut[1], 48.0], 0.6),
     ] {
         kept_out(&mut world, BEA, &mut over, action, ANN);
     }
@@ -135,6 +133,16 @@ fn two_huts_side_by_side_and_neither_spoils_the_others() {
     let mut cal = stands(&mut world, 41.5, 44.0);
     kept_out(&mut world, CAL, &mut cal, dig(hut, 0.5), ANN);
     assert_eq!((world.edits.len(), &world.placed), (hash, &before), "nothing of it happened");
+    // Dug from outside, reaching in, it is dug about her plot (V: a brush carves about what it may
+    // not reach into): nothing in it is changed, and bea can undo and redo her own spared dig.
+    let plot = world.stake_of(ANN).cloned().expect("ann's plot");
+    done(&mut world, BEA, &mut over, dig([41.4, hut[1], 48.0], 0.6));
+    let spare = world.to_save().edits.last().and_then(|e| e.spare).expect("the stroke spares ann's plot");
+    assert!(spare.holds(plot.lo, plot.hi), "{spare:?} holds {plot:?}");
+    done(&mut world, BEA, &mut over, Action::Undo);
+    assert_eq!(world.edits.len(), hash, "bea undoes her spared dig beside ann's plot");
+    done(&mut world, BEA, &mut over, Action::Redo);
+    assert_eq!(world.edits.len(), hash + 1, "bea redoes her spared dig beside ann's plot");
     // She walks in, and may press what is there.
     let at = over.feet.map(|c| c as f32);
     assert!(act(&mut world, BEA, &mut over, Action::Interact { at }).is_done());

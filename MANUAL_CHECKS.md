@@ -1,0 +1,124 @@
+# Checks by hand
+
+What tests and tours cannot settle: what a person at the keys has to try, see or feel. Each item
+says where in `WORLD_PLAN.md` it comes from. Tick it when it is seen; write what was seen beside it
+when it was not as said, and take it into the plan.
+
+Written 2026-12-14. How to play together: `README.md`, "Playing together at home".
+
+## R5. Over a network
+
+*Done when* (R): two windows on two machines build in one world, drive past each other, and a third
+joins late and sees the same. Tried so far by tests over real connections and by two windows on
+**one** machine.
+
+- [ ] **Two machines**, each with a window (the old PC and the laptop); the server on either or a
+      third. Both at the same commit (a server and a window that differ say so).
+- [ ] **Both build** in one world. The server started with `--public <name>`, or no one may dig
+      (land no one owns is wilderness while two play).
+- [ ] **Drive past each other**: both in vehicles, close. Neither goes through the other; each sees
+      the other's car move evenly, not in jumps.
+- [ ] **A third joins late**, after building has happened (a `plateau-bot` counts). They see what was
+      dug, placed and fell before they came.
+- [ ] **No copy came apart**: no window ended with *"this copy of the world came apart from the
+      server's"*. That message is the hash check failing; silence means every copy stayed the same
+      to the bit.
+- [ ] **The delay, felt** (R3 and R5 left it to be judged by hand): `F` and driving answer after a
+      round trip (the network's, and up to 50 ms until the next line). Write down whether steering
+      felt late. If it does, R3's "Steering with a round trip's delay" (the control's script run
+      ahead on the client) is the fix; it is not built.
+- [ ] **The server stopped and started again** (Ctrl+C) across the two machines: everyone comes back
+      and goes on where they were.
+- [ ] **Stops for everyone**: the checkpoint for who comes late (about 0.2 s) and the save every
+      minute halt the server while they are made. Were they noticed?
+- [ ] *Optional*: a `--password` set on the server; a window without it, or with the wrong one, is
+      kept out.
+
+## R6. Building side by side
+
+*Done when* (R): two players each building a hut a few metres apart cannot spoil each other's
+without leave, and see each other work. Tried so far by tests and by bots; **not yet** by two people
+at two machines.
+
+Plots (`4`):
+
+- [ ] Each holds a plot with `4`. The other tries, inside it, each of: **dig, place, fell, flood,
+      take away**. All five are refused, not only digging.
+- [ ] The **land's owner** (the `--public` name) is refused too in another's plot, and may end it.
+- [ ] `4` again inside one's own plot makes it larger; `Shift+4` lets it go.
+- [ ] `5`, looking at the other, lets them build in one's plot; `5` again no longer.
+- [ ] A tree felled **towards** another's plot is kept out of it.
+- [ ] A plot **lapses ten minutes** after its holder (or whoever was let in) last built there.
+- [ ] One plot each: a second is not given, nor one over another's plot or about another's things.
+
+Seen at work:
+
+- [ ] The other's brush, what they are about to place, what they carry and where it would go, each
+      in their shirt's colour.
+- [ ] Over their head, what they are at.
+
+Heard:
+
+- [ ] `Enter` talks: heard within 30 m, over the head and in the corner; **not** heard beyond 30 m.
+- [ ] What a script says to one player (a door, a lantern) is heard by others within 8 m of them.
+
+Known and left (R6, "Left"); not failures if met:
+
+- Something that falls into a plot because its support elsewhere was taken, or is pushed in by a
+  vehicle, is not kept out.
+- A vehicle standing in someone's plot may be driven off (locks are V's).
+- No one is told they were let into a plot, but by the line the window shows as they come near.
+- ä is shown as "ae", other scripts as `?`.
+
+## V, begun 2026-12-14: the tiny and the person together
+
+Two windows, one tiny and one a person, in a shared world (`README.md`).
+
+- [ ] The tiny places something small on a log the person placed; the person tries `G` (carry),
+      `K` (chop) and taking it away: each is refused, naming the tiny. The tiny holds a plot (`4`)
+      a step off and lets the person in (`5`): now the person carries the log, and the tiny's thing
+      falls.
+- [ ] In a world whose rule book gives the tiny a reserve (a plot where others sculpt only at a
+      tiny's size), the person digs beside it: the hole stops at the reserve's edge, square, and
+      nothing inside changes. Dug into it, refused.
+- [ ] Falls after the lake fix (2026-12-14): a log and a stone on the lawn, a lake laid under them:
+      the log floats, the stone sinks to the bed. A log let fall where a hill meets the lawn rests
+      in the crease.
+
+## Mended 2026-12-13, to be looked at in the window
+
+- [ ] **Lily pads from afar** (Y, "Left of Y"): from the pond's south shore and from 15 m further
+      (tour stops `person-south-of-the-pond`, `person-far-south-of-the-pond`), the pads are flat on
+      the water at every distance, not shrinking, not gone from 12 m.
+- [ ] The **raft glides over the pads**; the tiny **stands on a pad**; a log dropped on one rests on it.
+- [ ] **The tiny's moss** before the garden's crack (stops `tiny-before-the-crack-21-cm-off`,
+      `-19-cm-off`): walking towards the wall, the moss's edges along the mortar stay the same, not
+      ragged on one side of a ring and ruled straight on the other.
+- [ ] **A car on a lake laid on the lawn** sinks; a rowboat floats on it (fixed headless).
+- [ ] **A rower under a low arch**: the boat stops at the rower's head, not the bow (the windmill's
+      bridge, or any arch lower than a seated person).
+- [ ] **Something dropped on a player** rests on them, a tiny too, and falls when they step away.
+
+## Played only headless or by a tour, never at the keys
+
+Older phases whose new things were driven by tests or tours, and not yet tried by a person:
+
+- [ ] **M, seats and controls** (2026-12-03): sit on the bench; row the two-seat rowboat by its oars;
+      push the cart by its handle; as a tiny, be refused a person's seat and told why; sitting, be
+      made larger and stand up.
+- [ ] **N, physics from parts** (2026-12-03): a car of parts on the lawn cannot climb the wall nor
+      fly; a boat cannot drive; the plane flies through a cloud, not through rock; the amphibious car
+      drives in and swims.
+- [ ] **N and O, finished** (2026-12-04): the sled, the strider, the quadcopter and the jet kart,
+      each at the keys (the vehicles tour drove them, as keys would, but no hand did).
+- [ ] **O, relations players define** (2026-12-04): `3` ties a rope to the raft and it moves with;
+      cutting the rope ends it; `Shift+3` unties; a crank powers the lantern.
+- [ ] **Q, detail at the viewer's size** (2026-11-29): the tiny among the meadow's blades sees them
+      at full height in every ring.
+
+## Measured on mains, not on battery
+
+The GTX 1650 is held to 20 W on battery, and every frame rate there is about a third of what it is.
+
+- [ ] **The tiny holds 90 frames a second** on `pond-sketched` (Measures, "Frame rate, tiny"), on
+      mains. Q's frame rate was never measured on mains.

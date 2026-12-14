@@ -16,6 +16,7 @@ use super::action::{Action, Actor, Outcome};
 use super::shared::Box3;
 use super::{TICK_HZ, World};
 use crate::compose::PlacedElement;
+use crate::edit::{Edit, Spare};
 use crate::math::Exact;
 use crate::rules::{Action as Rule, tile_of_point};
 
@@ -83,8 +84,48 @@ impl World {
 
     /// Why `who` may change nothing within `b`, if they may not: it is in another's plot.
     pub(super) fn staked_off(&self, who: &str, b: &Box3) -> Option<String> {
-        let (holder, _) = self.stakes().find(|(p, s)| *p != who && !s.guests.contains(who) && s.is_met_by(b))?;
+        self.staked_off_sparing(who, b, None)
+    }
+
+    /// `staked_off`, for an edit that leaves the box `spare` (with its blend width) as it was: a
+    /// plot whose box grown by the blend is wholly in `spare` is not reached into.
+    pub(super) fn staked_off_sparing(&self, who: &str, b: &Box3, spare: Option<(&Spare, f32)>) -> Option<String> {
+        let (holder, _) = self.stakes().find(|(p, s)| *p != who && !s.guests.contains(who) && s.is_met_by(b) && !spare.is_some_and(|(sp, g)| sp.holds_grown(s.lo, s.hi, g)))?;
         Some(format!("{holder} is building there: it is their plot, ask them to let you"))
+    }
+
+    /// Why `who` may not sculpt the ground with `edit` at their `size`, if they may not: the rule
+    /// book, or another's plot, about what it reaches less what it spares.
+    pub(super) fn terrain_refused(&self, who: &str, size: f32, edit: &Edit) -> Option<String> {
+        let (lo, hi) = edit.influence_bounds();
+        let spare = edit.spare.as_ref().map(|sp| (sp, edit.blend));
+        let check = Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) };
+        if let Err(d) = self.rules.check_sparing(who, &check, self.shared(), spare) {
+            return Some(d.reason);
+        }
+        self.staked_off_sparing(who, &(lo, hi), spare)
+    }
+
+    /// The box `edit` must leave as it was for `who` to make it, if one would do: the one plot (of
+    /// the rule book's, or another's held) it reaches into from outside where they may not, grown
+    /// by its blend so its fillet stays out too. `None` if it may be made as it is, or not even so
+    /// (its middle in the plot, or more than one plot in the way).
+    pub(super) fn spare_needed(&self, who: &str, size: f32, edit: &Edit) -> Option<Spare> {
+        if edit.spare.is_some() || self.terrain_refused(who, size, edit).is_none() {
+            return None;
+        }
+        let (lo, hi) = edit.influence_bounds();
+        let mut boxes: Vec<Box3> = self.rules.plots.iter().filter(|p| p.overlaps_box(lo, hi)).map(|p| (p.lo, p.hi)).collect();
+        boxes.extend(self.stakes().filter(|(p, s)| *p != who && s.is_met_by(&(lo, hi))).map(|(_, s)| (s.lo, s.hi)));
+        let g = edit.blend;
+        boxes.into_iter().find_map(|(blo, bhi)| {
+            let sp = Spare { lo: blo.map(|v| v - g), hi: bhi.map(|v| v + g) };
+            if sp.contains(edit.center) {
+                return None;
+            }
+            let spared = Edit { spare: Some(sp), ..*edit };
+            self.terrain_refused(who, size, &spared).is_none().then_some(sp)
+        })
     }
 
     /// The same of `pl` where it stands (or would).

@@ -1084,7 +1084,10 @@ impl World {
             let (blo, bhi) = tf.world_bounds(bounds);
             for e in &self.edits.edits()[pl.sdf_after_edits().min(self.edits.len())..] {
                 let (lo, hi) = e.influence_bounds();
-                if e.op == Op::Carve && (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a]) {
+                if e.op == Op::Carve
+                    && (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a])
+                    && !e.spare.is_some_and(|sp| sp.holds_grown(blo, bhi, e.blend))
+                {
                     edits.push(world_edit_to_local(e, tf));
                 }
             }
@@ -1276,6 +1279,13 @@ impl World {
         } + edit.blend
             + 1e-3;
         for id in candidates {
+            // An element wholly inside the box this stroke spares is not touched by it, and must
+            // not be promoted into voxels (`WORLD_PLAN.md`, V: a brush beside a tiny's reserve).
+            if let Some(sp) = edit.spare
+                && self.world_box(id).is_some_and(|(blo, bhi)| sp.holds_grown(blo, bhi, edit.blend))
+            {
+                continue;
+            }
             // A floating boat, or a body of parts, is not turned to voxels by sculpting beside it.
             if (self.floating.contains_key(&id) || self.is_vehicle(id)) && aimed != Some(id) {
                 continue;
