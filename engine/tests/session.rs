@@ -1141,7 +1141,14 @@ fn whatever(net: &mut Net, i: usize) -> Option<Action> {
         19 => Action::Stake { at: [x, 0.0, z], half: 2.0 + r },
         20 => Action::Unstake { whose: (pick % 3 == 0).then(|| NAMES[pick % 2].to_string()) },
         21 => Action::Welcome { who: NAMES[pick % 3].into(), may: pick % 2 == 0 },
-        22 => Action::TakeBack { at: [x, y, z] },
+        22 => {
+            let at = if pick % 2 == 0 {
+                any(world).and_then(|id| world.find(id)).map_or([x, y, z], |pl| pl.pos)
+            } else {
+                [x, y, z]
+            };
+            Action::TakeBack { at }
+        }
         _ => {
             let id = any(world)?;
             Action::Press { gaze: Gaze { look: [0.0, 0.0, -1.0], aim: world.find(id)?.pos, hit: (id, 1), using: true } }

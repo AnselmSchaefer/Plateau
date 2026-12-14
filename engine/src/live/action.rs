@@ -1279,7 +1279,9 @@ impl World {
     }
 
     /// Takes back the latest change of another's that reached `at`, in land `actor` owns there
-    /// (`World::own_land`), with the changes of theirs it continued: none of it is anyone's to redo.
+    /// (`World::own_land`), with the changes of theirs it continued (both earlier and later in the
+    /// same `continues` chain): none of it is anyone's to redo, and dependent redo entries are
+    /// trimmed.
     fn take_back(&mut self, actor: &mut Actor<'_>, at: [f32; 3]) -> Outcome {
         let player = actor.id.to_string();
         let body = &mut *actor.body;
@@ -1287,40 +1289,66 @@ impl World {
         let mut found = None;
         for g in (0..self.history.undo.len()).rev() {
             let done = self.history.undo[g].clone();
-            if done.author.is_empty() || done.author == player {
+            if done.author.is_empty() || done.author == player || matches!(done.action, WorldAction::Become { .. } | WorldAction::Related) {
                 continue;
             }
-            if self.reach_of(&done).boxes.iter().any(|b| (0..3).all(|k| at[k] >= b.0[k] && at[k] <= b.1[k])) {
-                found = Some(g);
+            let reach = self.reach_of(&done);
+            if reach.boxes.iter().any(|b| (0..3).all(|k| at[k] >= b.0[k] && at[k] <= b.1[k])) {
+                found = Some((g, reach));
                 break;
             }
         }
-        let Some(last) = found else { return Outcome::Unchanged("nothing another made here to take back".into()) };
-        let author = self.history.undo[last].author.clone();
+        let Some((matched, matched_reach)) = found else { return Outcome::Unchanged("nothing another made here to take back".into()) };
+        let author = self.history.undo[matched].author.clone();
         let land = self.own_land(&player, &author, at);
         if land.is_empty() {
             return Outcome::Denied(format!("this is not your land: {author}'s change here is theirs to undo"));
         }
-        let mut group = vec![last];
-        while let Some(&g) = group.last()
-            && self.history.undo[g].continues
-        {
-            match self.history.undo[..g].iter().rposition(|d| d.author == author) {
-                Some(i) => group.push(i),
+        // Collect the full `continues` chain of `author` containing `matched` (both forward
+        // continuations and earlier entries it continued), ordered latest-first for `undo_group`.
+        let mut group = vec![matched];
+        for j in matched + 1..self.history.undo.len() {
+            if self.history.undo[j].author == author {
+                if self.history.undo[j].continues {
+                    group.push(j);
+                } else {
+                    break;
+                }
+            }
+        }
+        let mut cur = matched;
+        while self.history.undo[cur].continues {
+            match self.history.undo[..cur].iter().rposition(|d| d.author == author) {
+                Some(i) => {
+                    group.push(i);
+                    cur = i;
+                }
                 None => break,
             }
         }
+        group.sort_unstable_by(|a, b| b.cmp(a));
+        let mut reaches = Vec::with_capacity(group.len());
+        let inside = |b: &Box3| land.iter().any(|l| (0..3).all(|k| b.0[k] >= l.0[k] && b.1[k] <= l.1[k]));
+        let mut matched_reach = Some(matched_reach);
         for &g in &group {
-            let done = self.history.undo[g].clone();
-            let inside = |b: &Box3| land.iter().any(|l| (0..3).all(|k| b.0[k] >= l.0[k] && b.1[k] <= l.1[k]));
-            if !self.reach_of(&done).boxes.iter().all(inside) {
+            let reach = if g == matched {
+                matched_reach.take().unwrap()
+            } else {
+                let done = self.history.undo[g].clone();
+                self.reach_of(&done)
+            };
+            if !reach.boxes.iter().all(inside) {
                 return Outcome::Denied(format!("{author}'s change reaches beyond your land: it is theirs to undo"));
             }
-            if let Some(why) = self.undo_refused_by(g, true) {
+            if let Some(why) = self.undo_refused_by(g, &player, &group, Some(&reach)) {
                 return Outcome::Denied(why);
             }
+            reaches.push(reach);
         }
-        let (_, refused, said) = self.undo_group(group, body);
+        let (undone, refused, said) = self.undo_group(group, body);
+        for reach in reaches.iter().take(undone.len()) {
+            self.trim_redo_reach(reach, None);
+        }
         refused.unwrap_or_else(|| Outcome::Done(self.summary(format!("took back {author}'s change: {said}"))))
     }
 

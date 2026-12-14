@@ -341,3 +341,148 @@ fn a_plot_s_owner_takes_back_what_another_made_in_it() {
     assert!(ground_at(&mut world, &[below(hole)])[0] < 0.0);
     laws_hold(&mut world);
 }
+
+/// `TakeBack` enforces out-of-order dependencies (including same-author later changes), trims
+/// dependent redo entries (including the author's), respects active locks and stakes, refuses
+/// co-owned plots and non-finite coordinates, and `RuleBook::plot_refuses_sculpt` ignores
+/// tile-level denials when deciding which plots to highlight as reserves.
+#[test]
+fn take_back_respects_dependencies_redo_stakes_and_locks() {
+    assert!(!Action::TakeBack { at: [f32::NAN, 0.0, 0.0] }.is_finite());
+
+    let mut world = garden();
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 48.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [41.0, 40.0, 51.0], PERSON).unwrap();
+    let mut cal = Body::standing(&mut world.combined(), [36.0, 40.0, 46.0], PERSON).unwrap();
+    for (who, body) in [(ANN, &mut ann), (BEA, &mut bea), (CAL, &mut cal)] {
+        done(&mut world, who, body, Action::Join);
+    }
+    let lawn = Body::standing(&mut world.combined(), [42.0, 40.0, 50.0], PERSON).unwrap().feet[1] as f32;
+    world.rules.set_plot(Plot {
+        id: 1,
+        name: "bea-yard".into(),
+        lo: [40.0, lawn - 2.0, 48.0],
+        hi: [45.0, lawn + 4.0, 53.0],
+        owners: vec![BEA.into()],
+        builders: Vec::new(),
+        builder_policy: RolePolicy::builder(),
+        visitor_policy: Some(RolePolicy::full()),
+    });
+
+    // 1. Same-author later dependent stack: ann stacks p2 on p1. Bea cannot take back p1 out from
+    // under ann's own p2; she must take back p2 first, then p1.
+    let p1 = done(&mut world, ANN, &mut ann, place(PILLAR, [42.0, lawn + 0.05, 50.0], 0.2))[0];
+    let p1_top = world.find(p1).unwrap().pos[1] + 0.65;
+    let p2 = done(&mut world, ANN, &mut ann, place(PILLAR, [42.0, p1_top, 50.0], 0.1))[0];
+    assert!(world.graph.supports_of(p2).contains(&Node::Element(p1)));
+    let p1_at = world.find(p1).unwrap().pos;
+    let p2_at = world.find(p2).unwrap().pos;
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: p1_at }, "built on it since");
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: p2_at });
+    assert!(world.find(p2).is_none());
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: p1_at });
+    assert!(world.find(p1).is_none());
+    laws_hold(&mut world);
+
+    // 2. Same-author multiple ElementSdfEdits: bea cannot take back the earlier carve before the
+    // later carve on the same log.
+    let log = done(&mut world, ANN, &mut ann, place(LOG, [42.5, lawn + 0.3, 50.5], 0.5))[0];
+    let log_pos = world.find(log).unwrap().pos;
+    let left = [log_pos[0] - 0.3, log_pos[1], log_pos[2]];
+    let right = [log_pos[0] + 0.3, log_pos[1], log_pos[2]];
+    let carve = |at: [f32; 3]| Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.08 }, at, 0.01, None, PERSON), hit: at, tool: Tool::All, target: SculptTarget::Element(log) };
+    done(&mut world, ANN, &mut ann, carve(left));
+    done(&mut world, ANN, &mut ann, carve(right));
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: left }, "built on it since");
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: right });
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: left });
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: log_pos });
+    assert!(world.find(log).is_none());
+    laws_hold(&mut world);
+
+    // 3. Redo trimming: ann stacks b2 on b1, undoes b2 (onto ann's redo stack), bea takes back b1;
+    // ann's redo must be trimmed so b2 cannot respawn with a dangling RestsOn(b1).
+    let b1 = done(&mut world, ANN, &mut ann, place(PILLAR, [43.0, lawn + 0.05, 50.0], 0.2))[0];
+    let b1_top = world.find(b1).unwrap().pos[1] + 0.65;
+    let b2 = done(&mut world, ANN, &mut ann, place(PILLAR, [43.0, b1_top, 50.0], 0.1))[0];
+    assert!(world.graph.supports_of(b2).contains(&Node::Element(b1)));
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert!(world.find(b2).is_none());
+    let b1_at = world.find(b1).unwrap().pos;
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: b1_at });
+    assert!(world.find(b1).is_none());
+    assert!(matches!(act(&mut world, ANN, &mut ann, Action::Redo), Outcome::Unchanged(_)), "ann's dependent redo was trimmed");
+    assert!(world.find(b2).is_none());
+    laws_hold(&mut world);
+
+    // 4. Active carry lock: while ann carries an item she placed, bea cannot take it back, and the
+    // denial names ann (not "you").
+    let held_p = done(&mut world, ANN, &mut ann, place(PILLAR, [41.5, lawn + 0.05, 49.5], 0.1))[0];
+    let held_at = world.find(held_p).unwrap().pos;
+    done(&mut world, ANN, &mut ann, Action::Grab { id: held_p });
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: held_at }, "ann is carrying");
+    done(&mut world, ANN, &mut ann, Action::Return);
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: held_at });
+    assert!(world.find(held_p).is_none());
+    laws_hold(&mut world);
+
+    // 5. Held stake: bea stakes a spot outside her rule-book plot and welcomes ann; cal (tile
+    // owner) cannot take back inside bea's active stake, while bea can.
+    bea = Body::standing(&mut world.combined(), [32.0, 40.0, 48.0], PERSON).unwrap();
+    let stake = stake_at(&bea, None);
+    done(&mut world, BEA, &mut bea, stake);
+    done(&mut world, BEA, &mut bea, Action::Welcome { who: ANN.into(), may: true });
+    let staked_p = done(&mut world, ANN, &mut ann, place(PILLAR, [32.0, lawn + 0.05, 48.0], 0.15))[0];
+    let staked_at = world.find(staked_p).unwrap().pos;
+    refused(&mut world, CAL, &mut cal, Action::TakeBack { at: staked_at }, BEA);
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: staked_at });
+    assert!(world.find(staked_p).is_none());
+    laws_hold(&mut world);
+
+    // 6. Co-owned plot: bea cannot take back ann's change when ann also owns the plot.
+    world.rules.set_plot(Plot {
+        id: 2,
+        name: "shared-yard".into(),
+        lo: [46.0, lawn - 2.0, 48.0],
+        hi: [49.0, lawn + 4.0, 51.0],
+        owners: vec![BEA.into(), ANN.into()],
+        builders: Vec::new(),
+        builder_policy: RolePolicy::builder(),
+        visitor_policy: Some(RolePolicy::full()),
+    });
+    let shared_p = done(&mut world, ANN, &mut ann, place(PILLAR, [47.5, lawn + 0.05, 49.5], 0.15))[0];
+    let shared_at = world.find(shared_p).unwrap().pos;
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: shared_at }, "not your land");
+    laws_hold(&mut world);
+
+    // 7. `RuleBook::plot_refuses_sculpt` ignores tile-level denials (read-only tile) and checks
+    // only the plot's own restriction.
+    let mut rules = plateau_engine::rules::RuleBook::default();
+    rules.set_area(AreaPolicy { visitor_policy: RolePolicy::read_only(), ..AreaPolicy::owned([0, 0], CAL) });
+    let public_plot = Plot {
+        id: 10,
+        name: "public-park".into(),
+        lo: [10.0, -1.0, 10.0],
+        hi: [14.0, 2.0, 14.0],
+        owners: vec![BEA.into()],
+        builders: Vec::new(),
+        builder_policy: RolePolicy::builder(),
+        visitor_policy: Some(RolePolicy::full()),
+    };
+    let reserve_plot = Plot {
+        id: 11,
+        name: "tiny-reserve".into(),
+        lo: [20.0, -1.0, 20.0],
+        hi: [20.2, 0.2, 20.2],
+        owners: vec![BEA.into()],
+        builders: vec!["dan".into()],
+        builder_policy: RolePolicy::builder(),
+        visitor_policy: Some(RolePolicy::tiny_visitor()),
+    };
+    assert!(!rules.plot_refuses_sculpt(ANN, &public_plot, PERSON), "public plot on read-only tile is not a reserve");
+    assert!(rules.plot_refuses_sculpt(ANN, &reserve_plot, PERSON), "person is refused in tiny reserve");
+    assert!(!rules.plot_refuses_sculpt(ANN, &reserve_plot, TINY), "tiny is allowed in tiny reserve");
+    assert!(!rules.plot_refuses_sculpt(BEA, &reserve_plot, PERSON), "plot owner is allowed");
+    assert!(!rules.plot_refuses_sculpt("dan", &reserve_plot, PERSON), "plot builder is allowed");
+    assert!(!rules.plot_refuses_sculpt(CAL, &reserve_plot, PERSON), "area owner is allowed");
+}

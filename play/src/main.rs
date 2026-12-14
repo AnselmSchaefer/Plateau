@@ -1507,10 +1507,19 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyZ) && shift {
         // Shift: take back another's latest change where one aims, in land of one's own (V).
-        ctx.cancel_carry(player, false);
-        let at = aimed_element(ctx, a, a.reach * 10.0).map(|(_, at)| at).or_else(|| ctx.sculpt.aim.map(|(hit, _)| hit.map(|c| c as f32)));
+        let at = aimed_element(ctx, a, a.reach * 10.0)
+            .map(|(_, at)| at)
+            .or_else(|| ctx.sculpt.aim.map(|(hit, _)| hit.map(|c| c as f32)))
+            .or_else(|| ctx.place.aim.map(|(hit, _)| hit.map(|c| c as f32)))
+            .or_else(|| {
+                let mut combined = ctx.world.0.combined();
+                body::look(&mut combined, a.pivot, a.dir, a.psize, a.reach * 10.0).ok().flatten().map(|h| h.map(|c| c as f32))
+            });
         match at {
-            Some(at) => _ = ctx.apply(player, live::Action::TakeBack { at }),
+            Some(at) => {
+                ctx.cancel_carry(player, false);
+                _ = ctx.apply(player, live::Action::TakeBack { at });
+            }
             None => player.say("aim at what another made in your land to take it back (Shift+Z)"),
         }
     } else if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyZ) {
