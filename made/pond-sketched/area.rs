@@ -2,7 +2,7 @@
 //! north-west corner, and a heron's nest on a dead snag to the north-east; the heron itself stands
 //! in the shallows.
 //!
-//! - **The tiny** cross by the lily pads to a shelf of stone at the mossy rock's foot, where a
+//! - **The tiny** cross by the lily pads (scene instances, flat on the water at every distance) to a shelf of stone at the mossy rock's foot, where a
 //!   crack under a mossy arch leads into a grotto with a still pool.
 //! - **A person** follows the path to the beach, wades among the reeds, and shelters in the hollow
 //!   willow.
@@ -136,6 +136,9 @@ const MESH_REED_0: u32 = 0;
 const MESH_RAFT: u32 = 3;
 const MESH_DRAGONFLY: u32 = 4;
 
+/// How thick a lily pad is: a raft to the tiny, a leaf to a person.
+const PAD_THICK: f32 = 0.005;
+
 const RAFT_A: Point = point(33.2, LEVEL + 0.04, 41.6);
 const RAFT_B: Point = point(36.8, LEVEL + 0.04, 30.8);
 
@@ -204,7 +207,7 @@ impl Area for Pond {
         let solid = self.hollow(solid, p, view);
         let solid = solid.or(self.nest(p, view)).or(self.willow(p, view)).or(self.trees(p, view)).or(self.log(p, view));
         let solid = deepen(solid.or(self.bushes(p, view, &lie)).or(self.heron(p, view)));
-        solid.or(self.lilies(p, view, lie.raw)).with_water(max(p.y - LEVEL, lie.raw - 3.0))
+        solid.with_water(max(p.y - LEVEL, lie.raw - 3.0))
     }
 
     fn scene(&self) -> Scene {
@@ -233,6 +236,9 @@ impl Area for Pond {
         let m_grotto_lantern = s.add_mesh(build_grotto_lantern());
         // 9: Area-specific static details (heron legs/beak/crest, nest rim sticks, grotto stalagmites/mushrooms).
         let m_details = s.add_mesh(self.build_static_details());
+        // 10, 11: A lily pad a metre in radius, and its veins (each pad scales them to its own).
+        let m_pad = s.add_mesh(build_lily_pad(PAD_THICK));
+        let m_veins = s.add_mesh(build_lily_veins(PAD_THICK));
 
         // Dynamic swaying reed clumps along the pond shore (`id = 1..=24`).
         for (i, &(pos, yaw, variant)) in self.clump_spots.iter().enumerate() {
@@ -252,6 +258,17 @@ impl Area for Pond {
         s.spawn(ID_GROTTO_LANTERN, m_grotto_lantern, grotto_lantern_pos, Quat::IDENTITY, point(1.0, 1.0, 1.0), false);
         // Grotto lantern starts warmly lit so the tiny cavern glows right away.
         s.light(LIGHT_GROTTO, grotto_lantern_pos + point(0.0, 0.045, 0.0), [1.0, 0.85, 0.55], 32.0, 0.95);
+
+        // The lily pads, flat on the water: solid, so the tiny cross them to the rock's shelf, and
+        // drawn whole at every distance. Answered in `sample`, they were drawn smaller the coarser
+        // they were drawn, and were all but gone from about 12 m off: a pad no thicker than a leaf
+        // cannot be drawn whole in coarse voxels (`WORLD_PLAN.md`, left of Y). Leaves give way to
+        // the raft gliding over them; a body stands on them.
+        for k in self.pads.iter() {
+            let (at, turn, size) = (point(k.x, LEVEL, k.z), Quat::from_y(atan2(k.s, k.c)), point(k.r, 1.0, k.r));
+            s.place(m_pad, at, turn, size, true);
+            s.place(m_veins, at, turn, size, false);
+        }
 
         // Static instanced lotus flowers on flowering lily pads.
         for (i, k) in self.pads.iter().enumerate() {
@@ -536,6 +553,41 @@ fn build_reed_clump(seed: u64, variant: u32) -> MeshData {
             ];
             m.ribbon(&blade, Material::Grass);
         }
+    }
+    m.build()
+}
+
+/// A lily pad a metre in radius (each scaled to its own across the water), `thick` thick from the
+/// water up: a disc with a notch from near its middle to its rim, along +x.
+fn build_lily_pad(thick: f32) -> MeshData {
+    const RIM: usize = 36;
+    const NOTCH: f32 = 0.16;
+    let mut outline = vec![(0.15, 0.0)];
+    for k in 0..=RIM {
+        let a = NOTCH + (TAU - 2.0 * NOTCH) * k as f32 / RIM as f32;
+        outline.push((cos(a), sin(a)));
+    }
+    let mut m = MeshBuilder::new();
+    m.tint(205, 225, 200);
+    m.extrude(&outline, 0.0, thick, Material::Leaf);
+    m.build()
+}
+
+/// The veins of a lily pad of `build_lily_pad(thick)`, a little above it: thirteen lighter strips
+/// from near its middle out toward its rim, for the tiny. Not solid: what they lie on is.
+fn build_lily_veins(thick: f32) -> MeshData {
+    let mut m = MeshBuilder::new();
+    let y = thick + 0.0003;
+    let up = point(0.0, 1.0, 0.0);
+    for k in 0..13 {
+        let a = 0.16 + (TAU - 0.32) * (k as f32 + 0.5) / 13.0;
+        let (c, s) = (cos(a), sin(a));
+        let (from, to) = (point(c * 0.08, y, s * 0.08), point(c * 0.92, y, s * 0.92));
+        let across = point(-s, 0.0, c);
+        let (w0, w1) = (0.01, 0.003);
+        // Wound to face up (+y).
+        let v = [from + across * w0, from - across * w0, to - across * w1, to + across * w1].map(|p| m.vertex(p, up, Material::Leaf));
+        m.tri(v[0], v[2], v[1]).tri(v[0], v[3], v[2]);
     }
     m.build()
 }
@@ -1374,48 +1426,6 @@ impl Pond {
         let d = (d + detail(p, view, 0.2, 0.05, self.seed ^ 0xe5)) * 0.75;
         let moss = noise(p / 0.4, self.seed ^ 0xe7) + 0.4 * noise(p / 0.15, self.seed ^ 0xe9) > 0.25 && p.y > LEVEL + 0.3;
         Answer::new(d, if moss { Material::Moss } else { Material::Wood })
-    }
-
-    /// The lily pads afloat on the pond, some in flower.
-    fn lilies(&self, p: Point, view: &View, raw: f32) -> Answer {
-        let far = max(abs(p.y - LEVEL) - 0.35, raw);
-        if far > 0.5 {
-            return Answer::new(far, Material::Leaf);
-        }
-        // Thin enough for the tiny to step up on; as thick as larger eyes need.
-        let half = max(0.0025, view.finest * 0.12);
-        let veined = view.sees(0.004);
-        let mut best = Answer::new(1000.0, Material::Leaf);
-        for k in self.pads.iter() {
-            let seen = view.sees(2.0 * k.r);
-            if seen == 0.0 {
-                continue;
-            }
-            let q = point(p.x - k.x, p.y - LEVEL, p.z - k.z);
-            let r = k.r * seen;
-            if q.flat_length() - r - 0.002 >= best.distance {
-                continue;
-            }
-            let mut d = cylinder(q, r, half);
-            if d < 0.4 {
-                // A notch, from near the middle to the rim.
-                let (x, z) = (k.c * q.x + k.s * q.z, k.c * q.z - k.s * q.x);
-                d = cut(d, (abs(z) - 0.18 * (x - 0.15 * r)) * 0.97);
-                if veined > 0.0 {
-                    if d < 0.02 {
-                        let out = q.flat_length();
-                        let t = atan2(z, x) * (13.0 / TAU) + 0.5;
-                        let off = abs(t - (t + 0.5).floor()) * (TAU / 13.0) * out;
-                        let vein = 0.0012 * veined * clamp(1.0 - off / 0.005, 0.0, 1.0) * between(out, 0.05, 0.1);
-                        d = (d - vein) * 0.85;
-                    } else {
-                        d -= 0.0012 * veined;
-                    }
-                }
-            }
-            best = best.or(Answer::new(d, Material::Leaf));
-        }
-        best
     }
 }
 

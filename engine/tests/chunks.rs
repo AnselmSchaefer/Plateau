@@ -1181,60 +1181,34 @@ fn coarse_coping_fascia_matches_vertical_normal_of_finer_levels() {
     assert!((mean_z - 10.3).abs() < 0.03, "level 0 wall shifted from 10.30 to {mean_z:.4}");
 }
 
-/// Pond lily pads stay flat, circular, and consistent in area and height across levels `-4` and
-/// `-3` instead of shrinking into tall shaded domes at `-3`.
+/// The garden's lily pads are scene instances, solid and flat on the water, drawn whole at every
+/// distance; no chunk of the pond draws them. Answered in `sample`, they were drawn smaller the
+/// coarser they were drawn, and were gone from about 12 m off (`WORLD_PLAN.md`, left of Y).
 #[test]
-fn lily_pads_stay_flat_circular_and_consistent_across_pond_levels() {
+fn lily_pads_are_flat_on_the_water_at_every_distance() {
     let mut area = played::area("garden", SEED);
-    let person = finest(1.7);
-    let mut areas = Vec::new();
-    for lvl in [-4, -3] {
-        let mut leaf_area = 0.0f64;
-        let mut max_y = f64::NEG_INFINITY;
-        let mut min_open = f32::INFINITY;
-        let mut leaf_verts = 0usize;
-        let mut flat_top = 0usize;
+    let scene = area.scene().unwrap();
+    let leaf = |mesh: u32| scene.meshes[mesh as usize].vertices.iter().all(|v| v.material == Material::Leaf);
+    let pads: Vec<_> = scene.instances.iter().filter(|i| i.solid && leaf(i.mesh)).collect();
+    assert!(pads.len() >= 10, "{} lily pads on the pond", pads.len());
+    for pad in &pads {
+        let m = &scene.meshes[pad.mesh as usize];
+        let (lo, hi) = m.vertices.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v.pos[1]), hi.max(v.pos[1])));
+        assert!(lo == 0.0 && hi <= 0.01 && pad.scale[1] == 1.0, "a pad {lo}..{hi} m thick, scaled {:?}", pad.scale);
+        assert!(pad.pos[1] == -0.3, "a pad floats at {} on water at -0.3", pad.pos[1]);
+        let r = pad.scale[0];
+        assert!((0.15..=0.3).contains(&r) && pad.scale[2] == r, "a pad {r} m in radius");
+        assert!((pad.pos[0] - 22.0).hypot(pad.pos[2] - 36.0) + r <= 5.5, "a pad at {:?} reaches the shore", pad.pos);
+    }
+    for lvl in [-4, -3, -2, -1, 0] {
         let side = 2f64.powi(lvl) * CELLS as f64;
-        let ix0 = (16.0 / side).floor() as i32;
-        let ix1 = (28.0 / side).floor() as i32;
-        let iz0 = (30.0 / side).floor() as i32;
-        let iz1 = (42.0 / side).floor() as i32;
         let iy = (-0.3 / side).floor() as i32;
-        for ix in ix0..=ix1 {
-            for iz in iz0..=iz1 {
+        for ix in (16.0 / side).floor() as i32..=(28.0 / side).floor() as i32 {
+            for iz in (30.0 / side).floor() as i32..=(42.0 / side).floor() as i32 {
                 let k = Key::new(lvl, [ix, iy, iz]);
-                let Some(m) = chunk::make_with(&mut area, k, Making { shade: Some(person), skirts: false, simplify: false, ..Making::default() }).unwrap().mesh else { continue };
-                let o = k.origin();
-                for i in 0..m.positions.len() {
-                    if m.materials[i] == Material::Leaf {
-                        leaf_verts += 1;
-                        max_y = max_y.max(o[1] + m.positions[i][1] as f64);
-                        min_open = min_open.min(m.open[i]);
-                        if m.normals[i][1] > 0.85 {
-                            flat_top += 1;
-                        }
-                    }
-                }
-                for tri in m.indices.as_chunks::<3>().0 {
-                    let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-                    let lc = [a, b, c].iter().filter(|&&v| m.materials[v] == Material::Leaf).count();
-                    if lc > 0 {
-                        let [pa, pb, pc] = [m.positions[a], m.positions[b], m.positions[c]];
-                        let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-                        let w = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-                        let cx = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
-                        let ar = 0.5 * ((cx[0] * cx[0] + cx[1] * cx[1] + cx[2] * cx[2]) as f64).sqrt();
-                        leaf_area += ar * (lc as f64 / 3.0);
-                    }
-                }
+                let Some(m) = chunk::make(&mut area, k).unwrap().mesh else { continue };
+                assert!(!m.materials.contains(&Material::Leaf), "the pond's chunk {k:?} draws leaves");
             }
         }
-        assert!(leaf_verts > 0, "level {lvl}: lily pads vanished");
-        assert!(max_y - (-0.3) <= 0.045, "level {lvl}: lily pads bloated into domes (height {:.4} m)", max_y - (-0.3));
-        assert!(flat_top * 2 >= leaf_verts, "level {lvl}: lily pads lost flat tops ({flat_top}/{leaf_verts})");
-        assert!(min_open >= 0.34, "level {lvl}: lily pads darkened by water or negative SDF (min_open={min_open:.3})");
-        areas.push(leaf_area);
     }
-    // Level -4 and level -3 lily pad areas stay within 20% of each other (was 54% drop!).
-    assert!((areas[1] - areas[0]).abs() / areas[0] < 0.20, "lily pad area jumped between -4 and -3: {areas:?}");
 }

@@ -42,6 +42,9 @@ impl World {
         if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.staked_off_fall(actor.id, &original, dir)) {
             return Outcome::Denied(why);
         }
+        if let Some(why) = self.others_rest_on(actor.id, id) {
+            return Outcome::Denied(why);
+        }
         if self.in_wilderness(original.pos)
             && let Some(why) = self.wild_quota_refused(actor.id, self.owner_of(id))
         {
@@ -136,6 +139,9 @@ impl World {
             return Outcome::Denied(denial.reason);
         }
         if let Some(why) = self.staked_off_thing(actor.id, id) {
+            return Outcome::Denied(why);
+        }
+        if let Some(why) = self.others_rest_on(actor.id, id) {
             return Outcome::Denied(why);
         }
         let Some(phys) = self.carry_physics(id) else { return Outcome::Denied("rooted in terrain — sculpt with B".into()) };
@@ -285,6 +291,9 @@ impl World {
             return Outcome::Denied(denial.reason);
         }
         if let Some(why) = self.staked_off_thing(actor.id, id) {
+            return Outcome::Denied(why);
+        }
+        if let Some(why) = self.others_rest_on(actor.id, id) {
             return Outcome::Denied(why);
         }
         let Some(phys) = self.physics_of(id) else { return Outcome::Denied(format!("{name} cannot be shoved")) };

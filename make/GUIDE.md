@@ -180,6 +180,13 @@ below, all of it from twice that. **Give a detail only where it is seen, and fad
 garden's pebbles, mortar, moss tufts, wood grain: `detail(...)` does this for roughness). So a
 person sees stone blocks, the tiny their cracks and grains.
 
+**Give roughness as octaves, not as one steep bump.** Each ring of chunks further off is asked for
+a viewer twice as tall, so it leaves out what `sees` fades for that viewer. Roughness from
+`detail(p, view, widest, steep, seed)` loses only its smallest octave a ring, and looks the same as
+the viewer walks; a single bump as tall as it is wide (tufts 4 mm tall every 5 mm, faded by
+`sees(0.006)`) is drawn by one ring and gone in the next, and its edges go from ragged to ruled
+straight at once. The garden's moss is a 2 mm cushion and `detail(p, view, 0.04, 0.1, ..)`.
+
 **What only the tiny should find, hide from the others by `sees`**: the garden's crack and cave are
 cut out only where `view.sees(0.06)` is more than nought, faded in by it. For a person the wall is
 solid. What a smaller viewer sees must be the larger one's world with more in it: never moved, never
@@ -233,7 +240,11 @@ heights of viewer it is for (`seen_from`, `seen_to`: a blade of grass is a fores
 only turf texture to a person, so give each size what it would see), and how much each is tipped (`lean`),
 varied (`vary`), and swayed (`sway`); at most 8 kinds. A solid repeated thing someone stands on (a
 stepping stone, a lily pad the tiny crosses) is not scattered: answer it in `sample`, or make it a
-scene instance. The law "rings agree" finds thin detail left in `sample`.
+scene instance. Make it a scene instance when it is flat and thinner than a far voxel (a lily pad
+on the water): in `sample` it is drawn smaller the coarser it is drawn, and a voxel thick it would
+stand out of the water as a slab. Both ponds place a notched disc mesh, solid, scaled to each pad;
+leaves give way to a raft moving through them, and bear whoever stands on them. The law "rings
+agree" finds thin detail left in `sample`.
 
 ## Procedural scene (`scene()`) and runtime physics verbs (`tick()`, `interact()`)
 

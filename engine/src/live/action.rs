@@ -817,6 +817,13 @@ impl World {
         // can verify it again under the rules it was made by.
         edit.tool = tool;
         edit.mode = self.mode;
+        // A stroke on the ground that reaches from outside into one plot where it may not be made
+        // carves about it (`WORLD_PLAN.md`, V: a person's brush beside a tiny's reserve).
+        if matches!(target, SculptTarget::Terrain { .. })
+            && let Some(sp) = self.spare_needed(actor.id, actor.body.size, &edit)
+        {
+            edit.spare = Some(sp);
+        }
 
         // What the stroke is checked against: only what it changes. A stroke on an element carves
         // that element alone (in its own frame), so the ground under it neither yields nor refuses.
@@ -971,6 +978,12 @@ impl World {
             if let Some(why) = self.staked_off_thing(actor.id, id) {
                 return Outcome::Denied(why);
             }
+            // A carve may bring down what rests on it; adding to it does not.
+            if edit.op == Op::Carve
+                && let Some(why) = self.others_rest_on(actor.id, id)
+            {
+                return Outcome::Denied(why);
+            }
         }
         let edit_idx = self.edits.len();
         let tf = pl.transform();
@@ -1008,11 +1021,7 @@ impl World {
         let (lo, hi) = edit.influence_bounds();
         {
             let _span = info_span!("rules").entered();
-            let check = Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(Material::Water) };
-            if let Err(denial) = self.check_rule(actor.id, &check) {
-                return Outcome::Denied(denial.reason);
-            }
-            if let Some(why) = self.staked_off(actor.id, &(lo, hi)) {
+            if let Some(why) = self.terrain_refused(actor.id, size, &edit) {
                 return Outcome::Denied(why);
             }
         }
@@ -1162,6 +1171,7 @@ impl World {
                     self.relate(Relation::attached_to(id, host));
                 }
                 self.settle_relations(id);
+                self.shaken_by_opening(id);
                 let floating = self.floating.contains_key(&id);
                 self.history.push(WorldAction::PlaceElement(pl));
                 let said = if fitted {
@@ -1190,7 +1200,7 @@ impl World {
         if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id) }) {
             return Outcome::Denied(denial.reason);
         }
-        if let Some(why) = self.staked_off_thing(actor.id, id) {
+        if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.others_rest_on(actor.id, id)) {
             return Outcome::Denied(why);
         }
         self.shaken(id);

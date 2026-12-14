@@ -9,6 +9,10 @@ unchanged.
 On 2026-12-12 the eggs in the heron's nest were mended by hand: they faded by shrinking and were all
 but gone from 12 m off. They are now whole to some 100 m off, as the forest's log and bushes are.
 
+On 2026-12-13 the lily pads were mended by hand: answered in `sample`, they were drawn smaller the
+coarser they were drawn, and were all but gone from 12 m off. They are now scene instances (a
+notched disc and its veins, scaled to each pad), solid and flat on the water at every distance.
+
 | Round | Asked | Took | Reckoned | Came |
 |---|---|---|---|---|
 | 1 | write | 509 s | $1.12 | breaks: no traps |

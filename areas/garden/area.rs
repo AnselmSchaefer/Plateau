@@ -4,7 +4,8 @@
 //!
 //! Each size has its own garden:
 //! - **The tiny** find a crack at the foot of the east wall, by a patch of moss, a little over a
-//!   centimetre wide: it leads into a cave inside the wall. Lily pads are rafts; pebbles are
+//!   centimetre wide: it leads into a cave inside the wall. Lily pads are rafts (scene instances,
+//!   flat on the water at every distance); pebbles are
 //!   boulders; the mortar between the stones is a ravine, the grain of the bench's wood ridges.
 //! - **A person** walks in at the gate, around the pond, and under the tall bench, whose seat is
 //!   4.5 m up. The crack is too small to see; the moss shows where it is.
@@ -15,6 +16,16 @@ struct Garden {
     seed: u32,
     /// The ground's height at the crack, where the cave's floor is.
     floor: f32,
+    /// The lily pads afloat on the pond (`pads`).
+    pads: Vec<Pad>,
+}
+
+/// A lily pad: where it floats, how wide (its radius) and which way its notch points.
+struct Pad {
+    x: f32,
+    z: f32,
+    r: f32,
+    turn: f32,
 }
 
 /// The wall runs round a square about the middle, its middle line `RING` from it each way.
@@ -35,6 +46,8 @@ const LEVEL: f32 = -0.3;
 /// The water's edge reaches no further than this from the pond's middle: the shore is nearer,
 /// where the ground rises above the level.
 const POND_REACH: f32 = 7.7;
+/// How thick a lily pad is: a raft to the tiny, a leaf to a person.
+const PAD_THICK: f32 = 0.008;
 
 const BENCH: Point = point(40.0, 0.0, 18.0);
 const SEAT: f32 = 4.5;
@@ -42,7 +55,7 @@ const SEAT: f32 = 4.5;
 impl Area for Garden {
     fn new(seed: u64) -> Garden {
         let seed = (seed ^ (seed >> 32)) as u32;
-        let mut garden = Garden { seed, floor: 0.0 };
+        let mut garden = Garden { seed, floor: 0.0, pads: pads(seed) };
         garden.floor = garden.height(53.9, CRACK_Z);
         garden
     }
@@ -58,7 +71,24 @@ impl Area for Garden {
     fn sample(&self, p: Point, view: &View) -> Answer {
         let solid = self.ground(p, view).or(self.wall(p, view));
         let solid = self.cave(solid, p, view);
-        solid.or(self.bench(p, view)).or(self.pads(p, view)).with_water(self.water(p))
+        solid.or(self.bench(p, view)).with_water(self.water(p))
+    }
+
+    /// The lily pads, flat on the water: solid, so the tiny cross them as rafts, and drawn whole at
+    /// every distance. In `sample` they were drawn smaller the coarser they were drawn, and a pad no
+    /// thicker than a leaf cannot be drawn whole in voxels of a quarter of a metre: they were gone
+    /// from about 12 m off (`WORLD_PLAN.md`, left of Y). Leaves give way to a raft or a boat moving
+    /// through them; a body stands on them.
+    fn scene(&self) -> Scene {
+        let mut s = SceneBuilder::new();
+        let pad = s.add_mesh(lily_pad(PAD_THICK));
+        let veins = s.add_mesh(lily_veins(PAD_THICK));
+        for k in &self.pads {
+            let (at, turn, size) = (point(k.x, LEVEL, k.z), Quat::from_y(k.turn), point(k.r, 1.0, k.r));
+            s.place(pad, at, turn, size, true);
+            s.place(veins, at, turn, size, false);
+        }
+        s.build()
     }
 
     /// What the lawn scatters (WORLD_PLAN.md, phase Q): to the tiny, tufts of blades a forest about
@@ -94,6 +124,66 @@ fn blades(seed: u32) -> MeshData {
             ],
             Material::Grass,
         );
+    }
+    m.build()
+}
+
+/// The lily pads on the pond, one in about every other cell of 1.6 m, each 30 to 60 cm across, all
+/// well inside the shore.
+fn pads(seed: u32) -> Vec<Pad> {
+    let seed = seed ^ 0x11;
+    let mut pads = Vec::new();
+    for j in -4..4 {
+        for i in -4..4 {
+            let mut s = Seeds::of(seed as u64, hash(i, 0, j, seed) as usize);
+            let (x, z) = ((i as f32 + s.next(0.2, 0.8)) * 1.6, (j as f32 + s.next(0.2, 0.8)) * 1.6);
+            let r = s.next(0.15, 0.3);
+            let kept = s.next(0.0, 1.0) <= 0.55;
+            let turn = s.next(0.0, TAU);
+            if kept && (x * x + z * z).sqrt() + r <= 5.5 {
+                pads.push(Pad { x: POND.x + x, z: POND.z + z, r, turn });
+            }
+        }
+    }
+    pads
+}
+
+/// A lily pad a metre in radius (each scaled to its own across the water), `thick` thick from the
+/// water up: a disc with a notch from near its middle to its rim, along +x.
+pub fn lily_pad(thick: f32) -> MeshData {
+    let mut m = MeshBuilder::new();
+    m.tint(205, 225, 200);
+    m.extrude(&pad_outline(), 0.0, thick, Material::Leaf);
+    m.build()
+}
+
+/// A lily pad's outline, counter-clockwise from +x toward +z: the notch's point, then the rim.
+fn pad_outline() -> Vec<(f32, f32)> {
+    const RIM: usize = 30;
+    const NOTCH: f32 = 0.2;
+    let mut outline = vec![(0.12, 0.0)];
+    for k in 0..=RIM {
+        let a = NOTCH + (TAU - 2.0 * NOTCH) * k as f32 / RIM as f32;
+        outline.push((cos(a), sin(a)));
+    }
+    outline
+}
+
+/// The veins of a lily pad of `lily_pad(thick)`, a little above it: lighter strips from near its
+/// middle out toward its rim, for the tiny. Not solid: what they lie on is.
+pub fn lily_veins(thick: f32) -> MeshData {
+    let mut m = MeshBuilder::new();
+    let y = thick + 0.0003;
+    let up = point(0.0, 1.0, 0.0);
+    for k in 0..11 {
+        let a = 0.2 + (TAU - 0.4) * (k as f32 + 0.5) / 11.0;
+        let (c, s) = (cos(a), sin(a));
+        let (from, to) = (point(c * 0.1, y, s * 0.1), point(c * 0.9, y, s * 0.9));
+        let across = point(-s, 0.0, c);
+        let (w0, w1) = (0.012, 0.003);
+        // Wound to face up (+y).
+        let v = [from + across * w0, from - across * w0, to - across * w1, to + across * w1].map(|p| m.vertex(p, up, Material::Leaf));
+        m.tri(v[0], v[2], v[1]).tri(v[0], v[3], v[2]);
     }
     m.build()
 }
@@ -201,11 +291,15 @@ impl Garden {
         if moss > 0.0 {
             // Moss is a thin skin over the stone wall: 3 cm deep it gives way to the stone core.
             let mat = strata(-wall.distance, &[(Material::Moss, 0.03), (Material::Stone, 0.0)]);
-            // A forest of tufts to the tiny.
+            // A cushion 2 mm thick over the stone for everyone, and a forest of tufts to the tiny:
+            // rough from 4 cm across down to the finest the viewer sees, each octave a tenth as tall
+            // as it is wide, so each ring of chunks further off leaves out only its smallest one.
+            // As one octave of tufts 4 mm tall, faded in by `sees(0.006)`, the ring 19 cm from the
+            // tiny drew them and the next none: the moss's edges along the mortar were ragged on the
+            // one side and ruled straight on the other (played 2026-12-13).
             // They rise and fall as steeply as a distance grows: the distance halved where they are.
-            let seen = view.sees(0.006) * moss;
-            let tufts = seen * 0.004 * (0.6 + 0.4 * noise(p / 0.005, self.seed ^ 0x2b));
-            wall = Answer::new((wall.distance - tufts) * (1.0 - 0.5 * seen), mat);
+            let tufts = moss * (0.002 + detail(p, view, 0.04, 0.1, self.seed ^ 0x2b));
+            wall = Answer::new((wall.distance - tufts) * (1.0 - 0.5 * moss * view.sees(0.04)), mat);
         }
         wall
     }
@@ -238,36 +332,6 @@ impl Garden {
     /// The pond's water: still, up to its level, wherever the ground is below it.
     fn water(&self, p: Point) -> f32 {
         max(p.y - LEVEL, (p - POND).flat_length() - POND_REACH)
-    }
-
-    /// Lily pads afloat on the pond: rafts to the tiny, leaves to a person. Thin as a leaf to the
-    /// tiny, and flat circular leaves at full radius through level -3 (`finest <= 0.25`, staying
-    /// <= 3 cm thin so coarser pond chunks never shrink pads into tall domes) before fading out
-    /// smoothly as `view.sees(0.4)`.
-    fn pads(&self, p: Point, view: &View) -> Answer {
-        let seen = max(view.sees(0.4), between(0.27 - view.finest, 0.0, 0.02));
-        let far = Answer::new(max(abs(p.y - LEVEL) - 0.1, (p - POND).flat_length() - 6.0), Material::Leaf);
-        // None at all, or none near: the distance to where they could be, which is never too
-        // long. Only well away from it, or rays would crawl along its edge.
-        if seen == 0.0 {
-            return Answer::new(1000.0, Material::Leaf);
-        }
-        if far.distance > 0.05 {
-            return far;
-        }
-        let half = max(0.004, min(0.015, view.finest * 0.08));
-        let pads = scatter(p - POND, 1.6, self.seed ^ 0x11, |q, s| {
-            let r = s.next(0.15, 0.3) * seen;
-            if s.next(0.0, 1.0) > 0.55 {
-                return 1.0;
-            }
-            // A notch cut into each, as lily pads have.
-            let pad = cylinder(q - point(0.0, LEVEL + half, 0.0), r, half);
-            let notch = cuboid((q - point(0.0, LEVEL, 0.0)).turned(s.next(0.0, TAU)) - point(r * 0.5, 0.0, 0.0), point(r * 0.5, 0.1, 0.02 * seen));
-            cut(pad, notch)
-        });
-        // Only pads that lie on the water, well inside the shore.
-        Answer::new(max(pads, (p - POND).flat_length() - 5.5), Material::Leaf)
     }
 
     /// The tall bench: a seat of four planks 4.5 m up on four legs, a backrest behind; the grain

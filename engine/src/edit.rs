@@ -216,15 +216,46 @@ pub struct Edit {
     /// in its `EditLog`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Mask>,
+    /// A box it leaves as it was (`WORLD_PLAN.md`, V: a person's brush carves about a tiny's
+    /// reserve, not into it): its shape is its own less the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spare: Option<Spare>,
+}
+
+/// A box an edit leaves as it was (`Edit::spare`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Spare {
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+}
+
+impl Spare {
+    /// Exact signed distance from `p` to the box (negative inside).
+    pub fn distance(&self, p: [f32; 3]) -> f32 {
+        let q: [f32; 3] = std::array::from_fn(|a| abs_f32(p[a] - 0.5 * (self.lo[a] + self.hi[a])) - 0.5 * (self.hi[a] - self.lo[a]));
+        let out: [f32; 3] = q.map(|v| max_f32(v, 0.0));
+        let outside = (out[0] * out[0] + out[1] * out[1] + out[2] * out[2]).sqrt();
+        outside + min_f32(max_f32(q[0], max_f32(q[1], q[2])), 0.0)
+    }
+
+    /// Whether `p` is in it.
+    pub fn contains(&self, p: [f32; 3]) -> bool {
+        (0..3).all(|a| p[a] >= self.lo[a] && p[a] <= self.hi[a])
+    }
+
+    /// Whether the box `lo..hi` is wholly in it.
+    pub fn holds(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.contains(lo) && self.contains(hi)
+    }
 }
 
 impl Edit {
     pub fn add(shape: Shape, center: [f32; 3], blend: f32, material: Material, stamp_size: f32) -> Edit {
-        Edit { op: Op::Add, shape, center, blend, material: Some(material), stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None }
+        Edit { op: Op::Add, shape, center, blend, material: Some(material), stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None, spare: None }
     }
 
     pub fn carve(shape: Shape, center: [f32; 3], blend: f32, material: Option<Material>, stamp_size: f32) -> Edit {
-        Edit { op: Op::Carve, shape, center, blend, material, stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None }
+        Edit { op: Op::Carve, shape, center, blend, material, stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None, spare: None }
     }
 
     pub fn with_tool(mut self, tool: Tool) -> Edit {
@@ -248,6 +279,11 @@ impl Edit {
         }
         if self.op == Op::Add && self.material.is_none() {
             bail!("add edit requires a material");
+        }
+        if let Some(sp) = self.spare
+            && !(sp.lo.iter().chain(&sp.hi).all(|c| c.is_finite()) && (0..3).all(|a| sp.lo[a] <= sp.hi[a]))
+        {
+            bail!("an edit spares a box that is none: {sp:?}");
         }
         Ok(())
     }
@@ -274,9 +310,14 @@ impl Edit {
         crate::math::bounds_affect_chunk(elo, ehi, key, viewer)
     }
 
-    /// Exact Euclidean signed distance from `p` to this edit's shape.
+    /// Signed distance from `p` to this edit's shape, less the box it spares: exact without one, and
+    /// never too long with one (an intersection's).
     pub fn distance(&self, p: [f32; 3]) -> f32 {
-        self.shape.distance([p[0] - self.center[0], p[1] - self.center[1], p[2] - self.center[2]])
+        let d = self.shape.distance([p[0] - self.center[0], p[1] - self.center[1], p[2] - self.center[2]]);
+        match self.spare {
+            Some(sp) => max_f32(d, -sp.distance(p)),
+            None => d,
+        }
     }
 
     /// Applies this edit to an existing SDF `Answer` at point `p`, deterministically.
@@ -1955,6 +1996,10 @@ fn write_sdf_record(s: &mut String, prefix: &str, e: &Edit, author: Option<&str>
         Some(m) => format!("{tool} only {}", m.names()),
         None => tool,
     };
+    let tool = match e.spare {
+        Some(Spare { lo, hi }) => format!("{tool} spare {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]),
+        None => tool,
+    };
     let auth = author.map_or_else(String::new, |a| format!(" author {a}"));
     match e.shape {
         Shape::Sphere { radius } => {
@@ -2072,6 +2117,7 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
     let mut mode: Option<WorldMode> = None;
     let mut author: Option<String> = None;
     let mut only: Option<Mask> = None;
+    let mut spare: Option<Spare> = None;
     let mut idx = tail + 6;
     while idx < tok.len() {
         match tok[idx] {
@@ -2099,6 +2145,14 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
                 only = Some(Mask::from_names(names).ok_or_else(|| wasmtime::format_err!("line {line_no}: unknown material in `only {names}`"))?);
                 idx += 2;
             }
+            "spare" => {
+                if spare.is_some() {
+                    bail!("line {line_no}: duplicate `spare` in sdf record");
+                }
+                let v = (1..=6).map(|k| pf(idx + k)).collect::<Result<Vec<f32>>>()?;
+                spare = Some(Spare { lo: [v[0], v[1], v[2]], hi: [v[3], v[4], v[5]] });
+                idx += 7;
+            }
             "author" => {
                 if author.is_some() {
                     bail!("line {line_no}: duplicate `author` in sdf record");
@@ -2110,7 +2164,7 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
             other => bail!("line {line_no}: trailing token `{other}` in sdf record"),
         }
     }
-    Ok((Edit { op, shape, center, blend, material, stamp_size, tool: tool.unwrap_or(Tool::All), mode: mode.unwrap_or_default(), only }, author))
+    Ok((Edit { op, shape, center, blend, material, stamp_size, tool: tool.unwrap_or(Tool::All), mode: mode.unwrap_or_default(), only, spare }, author))
 }
 
 fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {

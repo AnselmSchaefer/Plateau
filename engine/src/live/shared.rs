@@ -8,7 +8,7 @@
 //! that does not touch it may still be refused, never one that does let through.
 
 use crate::compose::PlacedElement;
-use crate::graph::{Kind, Node};
+use crate::graph::{Graph, Kind, Node};
 
 use super::World;
 use super::history::{Done, WorldAction};
@@ -185,7 +185,8 @@ impl World {
         match action {
             WorldAction::SdfEdit { edit, .. } => {
                 let (lo, hi) = edit.influence_bounds();
-                self.check_rule(author, &Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) })
+                self.rules
+                    .check_sparing(author, &Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) }, self.shared(), edit.spare.as_ref())
                     .err()
                     .map(|d| d.reason)
             }
@@ -301,6 +302,50 @@ impl World {
         } else {
             format!("{who} has placed {count} things in the wilderness, as many as one may: one must be taken up first")
         })
+    }
+
+    /// Why `player` may not carry, cut, shove or take away the element `id`, if they may not:
+    /// another's things rest on it or hang from it, through any number of others, and that one has
+    /// not given them leave (`WORLD_PLAN.md`, V: a person does not carry off the log a tiny's house
+    /// rests on). Leave is being let into their plot (`Action::Welcome`), or building where they
+    /// own the land (a role the rule book gives).
+    pub(super) fn others_rest_on(&self, player: &str, id: u32) -> Option<String> {
+        /// The most things asked above one: a stack taller is refused at its top, which is enough.
+        const MOST: usize = 256;
+        let mut seen = std::collections::BTreeSet::from([id]);
+        let mut next = vec![id];
+        while let Some(at) = next.pop() {
+            let above: Vec<u32> = self
+                .graph
+                .into_node(&Node::Element(at))
+                .filter(|r| Graph::rests_on_host(r.kind) || self.graph.holds_up(r.kind))
+                .filter_map(|r| r.from.element())
+                .collect();
+            for e in above {
+                if seen.len() >= MOST || !seen.insert(e) {
+                    continue;
+                }
+                if let Some(owner) = self.owner_of(e).filter(|o| *o != player)
+                    && !self.has_leave(owner, player)
+                {
+                    let (whose, what) = (owner.to_string(), self.element_name(e));
+                    let on = if at == id { "it" } else { "what rests on it" };
+                    return Some(format!("{whose}'s {what} rests on {on}: it is moved only with {whose}'s leave"));
+                }
+                next.push(e);
+            }
+        }
+        None
+    }
+
+    /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a
+    /// builder of a plot or a tile of theirs.
+    pub(super) fn has_leave(&self, owner: &str, player: &str) -> bool {
+        let p = player.to_string();
+        let o = owner.to_string();
+        self.stake_of(owner).is_some_and(|s| s.guests.contains(player))
+            || self.rules.plots.iter().any(|plot| plot.owners.contains(&o) && (plot.owners.contains(&p) || plot.builders.contains(&p)))
+            || self.rules.areas.iter().any(|a| a.owners.contains(&o) && (a.owners.contains(&p) || a.builders.contains(&p)))
     }
 
     /// Why `player` may not change the element `id` now, if they may not: someone carries it, or

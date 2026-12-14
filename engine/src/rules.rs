@@ -550,6 +550,13 @@ impl RuleBook {
     /// protecting claimed plots from outsiders. In a world `shared` by several players a tile no
     /// one claimed is the wilderness (`RolePolicy::wilderness`); played alone, it is its player's.
     pub fn check_in(&self, player: &str, action: &Action<'_>, shared: bool) -> std::result::Result<(), Denial> {
+        self.check_sparing(player, action, shared, None)
+    }
+
+    /// `check_in`, for an edit that leaves the box `spare` as it was (`Edit::spare`): a plot wholly
+    /// in it is not reached into, whoever's it is (`WORLD_PLAN.md`, V: a brush carves about a
+    /// tiny's reserve).
+    pub fn check_sparing(&self, player: &str, action: &Action<'_>, shared: bool, spare: Option<&crate::edit::Spare>) -> std::result::Result<(), Denial> {
         let (lo, hi) = action.bounds();
         let own = action.as_owner(player, &self.grants);
 
@@ -561,7 +568,7 @@ impl RuleBook {
         //      owner/builder, enforce that plot's visitor_policy (if set) or deny destructive edits.
         let mut granted_by_plot: Option<(Role, RolePolicy)> = None;
         for plot in &self.plots {
-            if !plot.overlaps_box(lo, hi) {
+            if !plot.overlaps_box(lo, hi) || spare.is_some_and(|sp| sp.holds(plot.lo, plot.hi)) {
                 continue;
             }
             let is_plot_owner = plot.owners.iter().any(|o| o == player);

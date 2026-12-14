@@ -2535,6 +2535,24 @@ Left of Y:
   a metre. So they become `Scene` things, flat at every distance, with the `Scene` layer by
   distance above. The smaller things that still shrink (pebbles, tufts, paving lines, a few
   millimetres to two centimetres) are finer than any far voxel, and are left.
+  *Done* (2026-12-13): `ab65582` had kept the garden's whole through level −3, so from there they
+  went at once rather than shrinking (played: "the pond plants disappear in the distance"). Both
+  ponds' pads are now solid `Scene` instances, a notched disc scaled to each pad (and their veins,
+  not solid), placed where `sample` drew them; solid, as a whole tile's (tier 2 in
+  `play/src/scene.rs`), they are drawn at every distance. An area's solid whose mesh is all of what
+  gives way (`Material::gives_way`: leaf, water, cloud, mist) is passed through by a move
+  (`SceneWorld::area_solid_gives_way`), so the pond's raft glides over them as before; a body stands
+  on them and what falls rests on them, as on the leaves of `sample`. The tour stops
+  `person-south-of-the-pond` and `person-far-south-of-the-pond`.
+  Found with it: a fall out of budget part way through a tip or a drop took the stop for meeting
+  something, and slid or slipped off a snag as well, asking its whole body twice more past the
+  budget (the carved bridge's session, 22,986 points in one action); it now goes on later.
+- **The tiny's moss straight a ring off** (played 2026-12-13, mended): the garden wall's moss
+  tufts, one octave 4 mm tall faded by `sees(0.006)`, were drawn by the ring 9 to 19 cm from the
+  tiny and by none further off, so the moss's edges along the mortar were ragged on one side of
+  that ring and ruled straight on the other. Now a 2 mm cushion and roughness in octaves
+  (`detail`), of which each ring further off leaves out only the smallest (`make/GUIDE.md`). The
+  tour stops `tiny-before-the-crack-21-cm-off` and `-19-cm-off`.
 - *What is seen past the last tile*: done with T (2026-12-05): wilderness about the made tiles,
   and the landscape drawn kilometres out, with the sea.
 
@@ -2606,7 +2624,9 @@ Left of S:
 - **Water flows nowhere**: a river stands, sloping, as laid. A current (the water says which way
   and how fast, `vehicle::Medium` with a velocity) later.
 - **What stood on the ground**: placing or removing an element that opens does not shake what is
-  supported there (an element on a lake's site does not fall in).
+  supported there (an element on a lake's site does not fall in). *Placing, done 2026-12-14*
+  (below "Fixed 2026-12-14"); removing one, and placing a landform that adds (a hill laid over a
+  bench buries it), not yet.
 - **Laying a river in play**: play lays any element that opens with `lay_open` (its rim's level,
   the catalog's params), so a lake gets its default bank of 4 m and a river its default bend; no
   way yet to draw a course. `lay_open` does not measure a bank.
@@ -3007,6 +3027,40 @@ is, walks into them and is stopped, cannot carve into the tiny's reserve (their 
 about it), cannot carry the log the tiny's house rests on, and the tiny's owner undoes a stray edit
 in their plot.
 
+### V, begun: keeping the tiny's work safe (2026-12-14)
+
+V's done-when, in the engine first; tested by `engine/tests/together.rs`.
+
+- **What another's things rest on is moved only with their leave** (`World::others_rest_on`):
+  grabbing, cutting, shoving or taking away an element, or carving into it, is refused while
+  something of another player's rests on it or hangs from it, through any number of things
+  between (up the support graph, at most 256 asked). Leave is being let into their plot (R6's `5`)
+  or building where they own a plot or a tile (`World::has_leave`). One's own things are one's own:
+  bea takes away her attic though it rests on her house. In the test, ann cannot carry, cut or take
+  away her own log while bea's tiny house stands on it, nor cal, the land's owner; let into bea's
+  plot, ann carries it off. Not yet: the land's owner taking it away after notice (C).
+- **A brush carves about a reserve** (`Edit::spare`, `World::spare_needed`): a stroke on the
+  ground that would be refused only because it reaches, from outside, into one plot where its
+  maker may not sculpt (the rule book's, or one another holds) is made less that plot, grown by
+  its blend: its shape is its own and the box's outside (`max(brush, -box)`). The box is part of
+  the edit, saved as ` spare x y z x y z` in its record, so a save and a replay make the same
+  hole. Refused still: a stroke whose middle is in the plot, or that reaches into two. R6 changes
+  with it: a dig from outside reaching into another's held plot was refused, and is now dug about
+  it (`stakes.rs`, `two_huts_side_by_side_and_neither_spoils_the_others`). In the test,
+  ann's spade (a person's) dug beside bea's reserve: inside it, ground stays ground and air air, and
+  wherever the nearest surface was in it, the field is the same to the bit; saved and opened
+  again, the same.
+- `machines.rs`'s crowd recorded again: 17 of its grabs, cuts and removals are now refused for
+  want of leave. `docs/MODULES.md` made again.
+- The save's sdf record gains `spare`, optional; saves without it read as before, so the save
+  format's version is not bumped (asked of the user).
+- Found with it: a plot's name is written as one word of the save's record, and a name with a
+  space in it (`bea's reserve`) is not read back.
+- Left of V's done-when: the person seeing where the tiny is (a mark the same size at any
+  distance, `play/`); the reserve **shown** to whoever holds a tool; the tiny's owner undoing a
+  stray edit in their plot (from the log). Then the rest of V: tiers and named roles, locks, the
+  wilderness's routes kept, making a tile.
+
 ### W. Changing size, and the tiny's world (one and a half weeks)
 
 - **Made first, then shown**: when a size change is asked, every chunk of the size it goes to is
@@ -3341,6 +3395,7 @@ Three bugs left by R and N, each with a test.
   answer says how far the water's surface is, and the floor is found straight below.
   Still nearest-of: falls (`obstacle_distances`) and what touches what (`touching`). A log falling
   on a lake's cut bank rests on the bank as it was before the lake. Next, the same field there.
+  *Done 2026-12-14*, below.
 - **Who rides is stopped with what carries them** (`a_rower_is_not_rowed_through_stone_too_low_for_them`).
   Each sitter is nine points of the body's own, from the seat to the crown (`SITTING`, 0.6 of their
   height), as wide as a body (`seats.rs`, `sitters_points`; `Build::carrying`). A stone bar between
@@ -3359,6 +3414,43 @@ Three bugs left by R and N, each with a test.
 - `machines.rs` recorded again (crowd, movers, wilds): in the crowd a piece of cut pillar now
   rests on bea beside it, the movers carry their sitters, and in the wilds the treetop ann cuts
   toward her swings round her and lies on the ground beside her, not on its stump.
+
+
+### Fixed 2026-12-14: falls meet one field; laying a lake shakes what stood there
+
+Left by "Fixed 2026-12-13": falls and contacts still asked the ground without what an element
+opens in it, and each element alone. Test: `support.rs`,
+`what_stood_where_a_lake_is_laid_floats_or_sinks_into_it` (a log and a stone pillar on the lawn, a
+lake laid under them: the log floats on its water, the pillar sinks to its bed; before, both stayed
+on grass that was gone).
+
+- **Falls ask one field** (`obstacle_distances`): the areas, the edits and every SDF element as
+  one (`World::field_distances`, through `solid_field`, as vehicles ask), not the terrain and each
+  element alone and the nearest taken. A lake's basin is opened in the lawn, and the crease where
+  a hill is blended into it is filled. A root's hold and a support's anchor ask the terrain as the
+  world has it, with what is opened in it (`terrain_field`).
+- **Contacts ask each support alone, then the field** (`touching`). In one field whichever is
+  nearest hides the others: a cut piece on the lawn beside its other half touched only the half
+  (tried first; it changed the crowd from line 117 on). So the terrain (with what is opened in it)
+  and each SDF element are asked alone, as before; then a point none of them touched is asked of
+  the whole field, and touches whichever answers it there: the blended crease a fall now stops
+  on (a lantern's root came to rest in it and rested on nothing), or a landform it is buried in.
+- **Laying an element that opens shakes what stood there** (`World::shaken_by_opening`): every
+  loose element in its bounds rests on what it now touches and falls if nothing holds it; every
+  rooted one is asked whether its roots still hold.
+- **What was carved rests on what it now touches** (found by the laws on the crowd's recording): a
+  carve into an element mended what rested on it, never what it rested on, so half a felled log
+  carved away from its other half still rested on it.
+- `machines.rs`'s crowd recorded again (the movers and the wilds replay unchanged). Replayed with
+  `laws::world_graph` every 16 lines: the crowd breaks a law at 3 checks (at `HEAD` 6), each once
+  and gone by the next: something loose left to settle by the next line. (Recorded again with V's
+  leave, below: 2, the one at line 48 that `HEAD` has too, and a log left resting on cal whom the
+  world moved, as "Fixed 2026-12-13" left.) The movers break one at
+  13 (`HEAD` 10): a boat and the amphibious car 7 to 10 cm into each other, and the quadcopter
+  8 cm into the terrain; vehicles, not falls, and as recorded before this change.
+- Not done: removing an element that opens (what stood in a lake's basin is left inside the ground
+  given back); placing a landform that adds over what stands there (a hill laid over a bench buries
+  it, which now rests on the hill); `host_at` and `carved_by_edit` still ask nearest-of.
 
 ## Measures
 

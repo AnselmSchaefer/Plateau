@@ -336,6 +336,33 @@ impl World {
         }
     }
 
+    /// Notes what placing the SDF element `id` that opens what it is placed on (a lake's basin) may
+    /// have shaken: every loose element within its bounds rests on what it now touches, and every
+    /// rooted one is asked whether its roots still hold.
+    pub(super) fn shaken_by_opening(&mut self, id: u32) {
+        let Some(pl) = self.find(id) else { return };
+        let opens = self.catalog.get(&pl.module).is_some_and(|c| c.is_sdf() && c.compiled.opens());
+        let Some((lo, hi)) = self.world_box(id).filter(|_| opens) else { return };
+        let ids: Vec<u32> = self.placed.iter().map(|p| p.id).filter(|&other| other != id).collect();
+        for other in ids {
+            let Some((olo, ohi)) = self.world_box(other) else { continue };
+            let margin = self.physics_of(other).map_or(0.0, |p| 0.05 * p.world_span);
+            if !(0..3).all(|a| ohi[a] + margin >= lo[a] && olo[a] - margin <= hi[a]) {
+                continue;
+            }
+            match self.footing(other) {
+                Some(Footing::Loose) => {
+                    self.pending.mend.insert(other);
+                    self.pending.unsteady.insert(other);
+                }
+                Some(Footing::Rooted) => {
+                    self.pending.roots.insert(other);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Notes what a terrain stroke `edit` may have shaken: the elements it carved into, if it is
     /// large enough to part them, and every loose element round it.
     pub(super) fn shaken_by_edit(&mut self, edit: &Edit, carved: &[Node]) {
@@ -532,10 +559,7 @@ impl World {
     fn node_distances(&mut self, node: &Node, pts: &[[f32; 3]], size: f32, far: f32) -> Vec<f32> {
         let _span = tracing::info_span!("node_distances").entered();
         match node {
-            Node::Terrain => {
-                let edits = self.edits.clone();
-                self.terrain_distances(edits, pts, size).unwrap_or_else(|| vec![far; pts.len()])
-            }
+            Node::Terrain => self.terrain_field(pts, size).unwrap_or_else(|| vec![far; pts.len()]),
             Node::Element(x) => {
                 if let Some(entry) = self.region.log.sdf_elements.iter().find(|e| e.placed.id == *x).cloned() {
                     self.entry_distances(&entry, pts, size, Some(&vec![far; pts.len()])).unwrap_or_else(|| vec![far; pts.len()])
@@ -575,14 +599,15 @@ impl World {
     }
 
     /// Distances from `pts` to everything but the element `id` (and what is carried), at most
-    /// `far`: to the fields (the terrain without water, every other SDF element) and the players'
-    /// bodies, signed, and to every other scene element's solid meshes, unsigned. A field carved into says less than the
-    /// distance near the carve's lip (never more), so whether a point is really there is asked
-    /// again further on (`meets`).
+    /// `far`: to the field (the terrain and every other SDF element as one, without water, as
+    /// walking and vehicles have it: a lake's basin opened in the lawn) and the players' bodies,
+    /// signed, and to every other scene element's solid meshes, unsigned. A field carved into says
+    /// less than the distance near the carve's lip (never more), so whether a point is really there
+    /// is asked again further on (`meets`).
     fn obstacle_distances(&mut self, id: u32, pts: &[[f32; 3]], size: f32, far: f32) -> (Vec<f32>, Vec<f32>) {
         let _span = tracing::info_span!("obstacle_distances").entered();
         self.settle_spent += pts.len();
-        let mut field = self.node_distances(&Node::Terrain, pts, size, far);
+        let mut field = self.field_distances(pts, size, &[id]).map_or_else(|| vec![far; pts.len()], |(d, _)| d);
         // What falls onto someone stops on them, whatever their size (decided 2026-12-13).
         for (f, b) in field.iter_mut().zip(self.body_distances(pts, None, far).0) {
             *f = f.least(b);
@@ -608,27 +633,6 @@ impl World {
                 let limit = if field[i] > 0.0 { field[i] } else { far };
                 if let Some(d) = self.scene.area_solid_distance(&s, *p, limit) {
                     field[i] = field[i].least(d);
-                }
-            }
-        }
-        for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
-            if carried.contains(&entry.placed.id) {
-                continue;
-            }
-            // An element's field is never nearer than its bounds: where those are no nearer than
-            // what each point has already met, it changes nothing, and is not asked (a pile of
-            // carved pieces was asked whole at every step a piece tipped, played by hand 2026-11-28).
-            // Nor are the points among them it is no nearer to.
-            let off: Vec<f32> = pts.iter().map(|&p| box_distance(p, entry.world_lo, entry.world_hi)).collect();
-            if off.iter().zip(&field).all(|(o, &d)| o - entry.world_blend >= d) {
-                continue;
-            }
-            let near: Vec<usize> = (0..pts.len()).filter(|&i| off[i] == 0.0 || off[i] - entry.world_blend < field[i]).collect();
-            let asked: Vec<[f32; 3]> = near.iter().map(|&i| pts[i]).collect();
-            let met: Vec<f32> = near.iter().map(|&i| field[i]).collect();
-            if let Some(e) = self.entry_distances(&entry, &asked, size, Some(&met)) {
-                for (&i, b) in near.iter().zip(e) {
-                    field[i] = field[i].least(b);
                 }
             }
         }
@@ -1391,6 +1395,11 @@ impl World {
             if stand.is_empty() {
                 let dy = self.drop_distance(id, &pts, &radii, span, size);
                 if dy <= 1e-5 {
+                    // Out of budget, it did not drop for want of asking, not for being snagged: it
+                    // goes on later.
+                    if self.settle_spent >= SETTLE_BUDGET {
+                        break;
+                    }
                     if let Some(delta) = self.slide_off_snag(id, &pts, &radii, span, size) {
                         tf.pos = [tf.pos[0] + delta[0], tf.pos[1] + delta[1], tf.pos[2] + delta[2]];
                         continue;
@@ -1412,6 +1421,13 @@ impl World {
             let Some((u, k)) = tip else { break };
             let (next, angle) = self.tip(id, &local, &radii, tf, stand[k], u, span, size);
             if angle < 0.5 * MIN_TIP_STEP {
+                // Out of budget, it did not turn for want of asking, not for meeting a face: it goes
+                // on later. (Taken for meeting one, it slid as well, two more askings of its whole
+                // body past the budget: 22,986 points in one action of the carved bridge's session,
+                // 2026-12-13.)
+                if self.settle_spent >= SETTLE_BUDGET {
+                    break;
+                }
                 // Its mass over the edge, but stopped as it starts to turn (leaning on the face
                 // below the edge, as a log hung over a wall's top): it slides off the way it
                 // overhangs, if nothing is in its way, and drops.
@@ -1479,7 +1495,8 @@ impl World {
                     changed = true;
                 }
             }
-            for id in &pending.mend {
+            // What was carved rests on what it now touches too, not only what rests on it.
+            for id in pending.mend.iter().chain(&pending.reshaped) {
                 if self.find(*id).is_some() && self.footing(*id) == Some(Footing::Loose) {
                     self.settle_relations(*id);
                 }
@@ -1644,10 +1661,4 @@ impl World {
             self.commit(Invalidation::Some { edits: Vec::new(), bounds: stale, water: None });
         }
     }
-}
-
-/// How far `p` is from the box `lo..hi` (0 within it).
-fn box_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
-    let d = [0, 1, 2].map(|a| (lo[a] - p[a]).most(p[a] - hi[a]).most(0.0));
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }

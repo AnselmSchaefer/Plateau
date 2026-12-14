@@ -350,6 +350,7 @@ fn multi_area_scene_world_isolation_and_cross_border_sculpting() {
         tool: plateau_engine::Tool::All,
         mode: plateau_engine::WorldMode::Workshop,
         only: None,
+        spare: None,
     })
     .unwrap();
     let mut composed = Composed::new(atlas, Arc::new(ComposedLog::with_edits(Arc::new(log))));
@@ -432,6 +433,7 @@ fn dry_border_keeps_water_dry_so_smooth_carves_match_drawn() {
         tool: plateau_engine::Tool::All,
         mode: plateau_engine::WorldMode::Workshop,
         only: None,
+        spare: None,
     })
     .unwrap();
     let mut composed = Composed::new(atlas, Arc::new(ComposedLog::with_edits(Arc::new(log))));
