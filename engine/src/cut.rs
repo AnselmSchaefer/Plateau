@@ -396,6 +396,24 @@ pub fn check_cut_with_tool(
     Ok(())
 }
 
+fn transform_spare(sp: crate::edit::Spare, f: impl Fn([f32; 3]) -> [f32; 3]) -> crate::edit::Spare {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for mask in 0..8usize {
+        let corner = [
+            if mask & 1 == 0 { sp.lo[0] } else { sp.hi[0] },
+            if mask & 2 == 0 { sp.lo[1] } else { sp.hi[1] },
+            if mask & 4 == 0 { sp.lo[2] } else { sp.hi[2] },
+        ];
+        let c = f(corner);
+        for a in 0..3 {
+            lo[a] = min_f32(lo[a], c[a]);
+            hi[a] = max_f32(hi[a], c[a]);
+        }
+    }
+    crate::edit::Spare { lo, hi }
+}
+
 /// Converts a world-space SDF `Edit` into an element's local coordinate frame so carved tunnels
 /// and notches travel and rotate with the element when it is chopped, toppled, or carried.
 pub fn world_edit_to_local(edit: &Edit, tf: PlacementTransform) -> Edit {
@@ -408,14 +426,16 @@ pub fn world_edit_to_local(edit: &Edit, tf: PlacementTransform) -> Edit {
             Shape::Cylinder { radius: radius * inv, half_height: half_height * inv, round: round * inv }
         }
     };
-    Edit { shape, center, blend: edit.blend * inv, stamp_size: edit.stamp_size * inv, ..*edit }
+    let spare = edit.spare.map(|sp| transform_spare(sp, |p| tf.world_to_local_point(p)));
+    Edit { shape, center, blend: edit.blend * inv, stamp_size: edit.stamp_size * inv, spare, ..*edit }
 }
 
 /// Converts an element-local `Edit` back to world space under `tf` (inverse of `world_edit_to_local`).
 pub fn local_edit_to_world(edit: &Edit, tf: PlacementTransform) -> Edit {
     let s = max_f32(tf.scale, 1e-5);
     let center = tf.local_to_world_point(edit.center);
-    Edit { shape: edit.shape.scaled(s), center, blend: edit.blend * s, stamp_size: edit.stamp_size * s, ..*edit }
+    let spare = edit.spare.map(|sp| transform_spare(sp, |p| tf.local_to_world_point(p)));
+    Edit { shape: edit.shape.scaled(s), center, blend: edit.blend * s, stamp_size: edit.stamp_size * s, spare, ..*edit }
 }
 
 /// Chooses a clean element-local cut plane perpendicular to the object's longest structural axis

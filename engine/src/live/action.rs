@@ -814,9 +814,11 @@ impl World {
             }
         }
         // Record the tool that made this edit, and the mode it was made in, so saves and replays
-        // can verify it again under the rules it was made by.
+        // can verify it again under the rules it was made by. Any spared box is computed by the
+        // engine below, never taken from the caller.
         edit.tool = tool;
         edit.mode = self.mode;
+        edit.spare = None;
         // A stroke on the ground that reaches from outside into one plot where it may not be made
         // carves about it (`WORLD_PLAN.md`, V: a person's brush beside a tiny's reserve).
         if matches!(target, SculptTarget::Terrain { .. })
@@ -1051,6 +1053,12 @@ impl World {
         let (promoted_ids, promo_bounds, promo_names) =
             if edit.op == Op::Carve { self.promote_overlapping_scene_elements(&edit, aimed, edit_idx) } else { (Vec::new(), Vec::new(), Vec::new()) };
         let carved = self.carved_by_edit(&edit, &promoted_ids.iter().map(|&(id, _)| id).collect::<Vec<_>>());
+        if let Some(why) = carved.iter().filter_map(|n| match n { crate::graph::Node::Element(id) => Some(*id), _ => None }).find_map(|id| self.others_rest_on(actor.id, id)) {
+            self.water = water_before;
+            let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
+            self.set_elements_promoted(&demote);
+            return Outcome::Denied(why);
+        }
         let mut next = (*self.edits).clone();
         let mask = match edit.only {
             Some(_) => match self.bake_mask(&edit) {

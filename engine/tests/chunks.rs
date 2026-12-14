@@ -1182,8 +1182,9 @@ fn coarse_coping_fascia_matches_vertical_normal_of_finer_levels() {
 }
 
 /// The garden's lily pads are scene instances, solid and flat on the water, drawn whole at every
-/// distance; no chunk of the pond draws them. Answered in `sample`, they were drawn smaller the
-/// coarser they were drawn, and were gone from about 12 m off (`WORLD_PLAN.md`, left of Y).
+/// distance; `sample` draws none, a tiny stands on them, and moving solids pass through them
+/// (`Material::gives_way`). Answered in `sample`, they were drawn smaller the coarser they were
+/// drawn, and were gone from about 12 m off (`WORLD_PLAN.md`, left of Y).
 #[test]
 fn lily_pads_are_flat_on_the_water_at_every_distance() {
     let mut area = played::area("garden", SEED);
@@ -1200,15 +1201,22 @@ fn lily_pads_are_flat_on_the_water_at_every_distance() {
         assert!((0.15..=0.3).contains(&r) && pad.scale[2] == r, "a pad {r} m in radius");
         assert!((pad.pos[0] - 22.0).hypot(pad.pos[2] - 36.0) + r <= 5.5, "a pad at {:?} reaches the shore", pad.pos);
     }
-    for lvl in [-4, -3, -2, -1, 0] {
-        let side = 2f64.powi(lvl) * CELLS as f64;
-        let iy = (-0.3 / side).floor() as i32;
-        for ix in (16.0 / side).floor() as i32..=(28.0 / side).floor() as i32 {
-            for iz in (30.0 / side).floor() as i32..=(42.0 / side).floor() as i32 {
-                let k = Key::new(lvl, [ix, iy, iz]);
-                let Some(m) = chunk::make(&mut area, k).unwrap().mesh else { continue };
-                assert!(!m.materials.contains(&Material::Leaf), "the pond's chunk {k:?} draws leaves");
-            }
-        }
+    // `sample` answers no leaves over the pond at either scale (pads live in `scene`, not voxels).
+    let pts: Vec<[f32; 3]> = (-10..=10)
+        .flat_map(|ix| (-10..=10).map(move |iz| [22.0 + ix as f32 * 0.5, -0.296, 36.0 + iz as f32 * 0.5]))
+        .collect();
+    let mut out = Vec::new();
+    for size in [SIZES[0].1, SIZES[1].1] {
+        area.sample(&pts, size, &mut out).unwrap();
+        assert!(!out.iter().any(|a| a.material == Material::Leaf), "pond sample at size {size} answered Leaf");
     }
+    // A tiny stands on a non-uniformly-scaled pad, and every pad gives way to a moving solid.
+    let sw = plateau_engine::scene::SceneWorld::from_scene(&scene);
+    let solids = sw.area_solids_overlapping([16.0, -0.4, 30.0], [28.0, -0.2, 42.0], &[]);
+    assert_eq!(solids.len(), pads.len(), "every pad is registered as an area solid");
+    assert!(solids.iter().all(|s| sw.area_solid_gives_way(s)), "lily pads give way to a raft moving through them");
+    let pad = pads[0];
+    let mut combined = plateau_engine::scene::Combined { region: &mut area, world: &sw };
+    let tiny = plateau_engine::body::Body::standing(&mut combined, [pad.pos[0] as f64, 0.0, pad.pos[2] as f64], SIZES[0].1).unwrap();
+    assert!((tiny.feet[1] - (-0.3 + 0.008)).abs() < 0.003, "tiny stands on pad at {}, expected ~-0.292", tiny.feet[1]);
 }

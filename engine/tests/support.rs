@@ -1305,7 +1305,9 @@ fn what_stood_where_a_lake_is_laid_floats_or_sinks_into_it() {
     let lawn = world.ground_height(42.0, 44.0).unwrap();
     let log = place(&mut world, &mut body, "elements/modules/log.wasm", [41.0, lawn + 0.5, 44.0], 0.0);
     let pillar = place(&mut world, &mut body, PILLAR, [44.0, lawn, 44.0], 0.0);
+    let tree = place(&mut world, &mut body, TREE, [42.0, lawn, 44.0], 0.0);
     assert_eq!(world.footing(log), Some(Footing::Loose), "the log lies on the lawn");
+    assert_eq!(world.footing(tree), Some(Footing::Rooted), "the tree is rooted in the lawn");
     let lake = world.lake_at("elements/modules/lake.wasm", 42.0, 44.0, [6.0, 4.0], 1.6).expect("ground under the lake");
     let level = match &lake {
         Action::Place { pos, .. } => pos[1],
@@ -1317,5 +1319,6 @@ fn what_stood_where_a_lake_is_laid_floats_or_sinks_into_it() {
     assert_eq!(world.footing(log), Some(Footing::Floating), "the log floats on the lake (at {y}, the water at {level}, the lawn was at {lawn}); it rests on {:?}", world.graph.supports_of(log));
     let p = world.find(pillar).unwrap().pos[1];
     assert!(p < bed + 0.5, "the pillar sank to the lake's bed: its foot at {p}, the bed at {bed}, the water at {level}, the lawn was at {lawn}");
+    assert_ne!(world.footing(tree), Some(Footing::Rooted), "the lake opened under the tree and uprooted it");
     laws_hold(&mut world);
 }

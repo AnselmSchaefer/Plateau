@@ -259,6 +259,23 @@ fn undo_and_validation() {
     assert!(log.push(Edit::add(Shape::Sphere { radius: f32::NAN }, [0.0; 3], 0.0, Material::Soil, 1.7)).is_err());
     assert!(log.push(Edit { op: Op::Add, shape: Shape::Sphere { radius: 1.0 }, center: [0.0; 3], blend: 0.0, material: None, stamp_size: 1.7, tool: plateau_engine::Tool::All, mode: plateau_engine::WorldMode::Workshop, only: None, spare: None }).is_err());
     assert!(log.push(Edit::carve(Shape::Sphere { radius: 1.0 }, [0.0; 3], -0.1, None, 1.7)).is_err());
+    // Invalid `spare` boxes rejected (inverted, NaN, Inf); valid huge finite box stays finite, and boundary is exact.
+    use plateau_engine::edit::Spare;
+    let with_spare = |sp: Spare| Edit { spare: Some(sp), ..Edit::carve(Shape::Sphere { radius: 1.0 }, [0.0; 3], 0.05, None, 1.7) };
+    assert!(log.push(with_spare(Spare { lo: [1.0, 0.0, 0.0], hi: [0.0, 1.0, 1.0] })).is_err());
+    assert!(log.push(with_spare(Spare { lo: [f32::NAN, 0.0, 0.0], hi: [1.0; 3] })).is_err());
+    assert!(log.push(with_spare(Spare { lo: [0.0; 3], hi: [f32::INFINITY, 1.0, 1.0] })).is_err());
+    let huge = Spare { lo: [-1e38; 3], hi: [1e38; 3] };
+    assert!(with_spare(huge).validate().is_ok());
+    assert!(huge.distance([0.0; 3]).is_finite(), "huge finite spare must not overflow to NaN");
+    let tiny_box = Spare { lo: [40.0, 0.0, 50.0], hi: [40.2, 0.2, 50.2] };
+    assert_eq!(tiny_box.distance([40.0, 0.1, 50.1]), 0.0);
+    assert!(tiny_box.holds_grown([40.05, 0.05, 50.05], [40.15, 0.15, 50.15], 0.05));
+    assert!(!tiny_box.holds_grown([40.0, 0.0, 50.0], [40.2, 0.2, 50.2], 0.05));
+    // Malformed `spare` records rejected on parse (duplicate or truncated).
+    let header = WorldSave::new("The walled garden", 7, Vec::new()).to_text();
+    assert!(WorldSave::from_text(&format!("{header}sdf carve sphere 0 0 0 1 blend 0 mat none size 1.7 spare 0 0 0 1 1\n")).is_err());
+    assert!(WorldSave::from_text(&format!("{header}sdf carve sphere 0 0 0 1 blend 0 mat none size 1.7 spare 0 0 0 1 1 1 spare 0 0 0 1 1 1\n")).is_err());
     assert_eq!(log.revision(), 0);
 
     let pts = points_near([32.0, 0.0, 50.0], 4.0, 500, 5);

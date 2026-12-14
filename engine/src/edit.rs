@@ -232,7 +232,7 @@ pub struct Spare {
 impl Spare {
     /// Exact signed distance from `p` to the box (negative inside).
     pub fn distance(&self, p: [f32; 3]) -> f32 {
-        let q: [f32; 3] = std::array::from_fn(|a| abs_f32(p[a] - 0.5 * (self.lo[a] + self.hi[a])) - 0.5 * (self.hi[a] - self.lo[a]));
+        let q: [f32; 3] = std::array::from_fn(|a| max_f32(self.lo[a] - p[a], p[a] - self.hi[a]));
         let out: [f32; 3] = q.map(|v| max_f32(v, 0.0));
         let outside = (out[0] * out[0] + out[1] * out[1] + out[2] * out[2]).sqrt();
         outside + min_f32(max_f32(q[0], max_f32(q[1], q[2])), 0.0)
@@ -246,6 +246,12 @@ impl Spare {
     /// Whether the box `lo..hi` is wholly in it.
     pub fn holds(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
         self.contains(lo) && self.contains(hi)
+    }
+
+    /// Whether the box `lo..hi`, grown by `pad` on each side (for a blended edit's fillet), is
+    /// wholly in it.
+    pub fn holds_grown(&self, lo: [f32; 3], hi: [f32; 3], pad: f32) -> bool {
+        (0..3).all(|a| self.lo[a] <= lo[a] - pad && self.hi[a] >= hi[a] + pad)
     }
 }
 

@@ -431,7 +431,10 @@ impl World {
             let (blo, bhi) = tf.world_bounds(bounds);
             for e in &self.edits.edits()[pl.sdf_after_edits().min(self.edits.len())..] {
                 let (lo, hi) = e.influence_bounds();
-                if e.op == Op::Carve && (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a]) {
+                if e.op == Op::Carve
+                    && (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a])
+                    && !e.spare.is_some_and(|sp| sp.holds_grown(blo, bhi, e.blend))
+                {
                     carves.push(local_edit_to_world(&world_edit_to_local(e, tf), own));
                 }
             }
@@ -1037,7 +1040,10 @@ impl World {
         let tf = pl.transform();
         for e in &self.edits.edits()[pl.sdf_after_edits().min(self.edits.len())..] {
             let (lo, hi) = e.influence_bounds();
-            if e.op == Op::Carve && (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a]) {
+            if e.op == Op::Carve
+                && (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a])
+                && !e.spare.is_some_and(|sp| sp.holds_grown(blo, bhi, e.blend))
+            {
                 out.local_edits.push(world_edit_to_local(e, tf));
             }
         }

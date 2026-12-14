@@ -87,10 +87,10 @@ impl World {
         self.staked_off_sparing(who, b, None)
     }
 
-    /// `staked_off`, for an edit that leaves the box `spare` as it was: a plot wholly in it is not
-    /// reached into.
-    pub(super) fn staked_off_sparing(&self, who: &str, b: &Box3, spare: Option<&Spare>) -> Option<String> {
-        let (holder, _) = self.stakes().find(|(p, s)| *p != who && !s.guests.contains(who) && s.is_met_by(b) && !spare.is_some_and(|sp| sp.holds(s.lo, s.hi)))?;
+    /// `staked_off`, for an edit that leaves the box `spare` (with its blend width) as it was: a
+    /// plot whose box grown by the blend is wholly in `spare` is not reached into.
+    pub(super) fn staked_off_sparing(&self, who: &str, b: &Box3, spare: Option<(&Spare, f32)>) -> Option<String> {
+        let (holder, _) = self.stakes().find(|(p, s)| *p != who && !s.guests.contains(who) && s.is_met_by(b) && !spare.is_some_and(|(sp, g)| sp.holds_grown(s.lo, s.hi, g)))?;
         Some(format!("{holder} is building there: it is their plot, ask them to let you"))
     }
 
@@ -98,11 +98,12 @@ impl World {
     /// book, or another's plot, about what it reaches less what it spares.
     pub(super) fn terrain_refused(&self, who: &str, size: f32, edit: &Edit) -> Option<String> {
         let (lo, hi) = edit.influence_bounds();
+        let spare = edit.spare.as_ref().map(|sp| (sp, edit.blend));
         let check = Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) };
-        if let Err(d) = self.rules.check_sparing(who, &check, self.shared(), edit.spare.as_ref()) {
+        if let Err(d) = self.rules.check_sparing(who, &check, self.shared(), spare) {
             return Some(d.reason);
         }
-        self.staked_off_sparing(who, &(lo, hi), edit.spare.as_ref())
+        self.staked_off_sparing(who, &(lo, hi), spare)
     }
 
     /// The box `edit` must leave as it was for `who` to make it, if one would do: the one plot (of
