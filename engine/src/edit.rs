@@ -1541,6 +1541,21 @@ pub struct WorldSave {
     pub characters: Vec<SavedCharacter>,
     /// Bodies of parts that were moving when saved (`body` records, phase N).
     pub bodies: Vec<SavedBody>,
+    /// Notices a land's owner gave on another's thing (`notice <id> <by> <seconds left>`, V).
+    pub notices: Vec<SavedNotice>,
+    /// What was sent back to each player, kept aside for them (`returned <player> element …`, V).
+    pub returned: Vec<(String, PlacedElement)>,
+    /// How long each claimed tile has before it goes back to the wilderness (`lapse-left <gx> <gz>
+    /// <seconds>`, V).
+    pub lapses: Vec<([i32; 2], f32)>,
+}
+
+/// A land's owner's notice on another's thing, with the seconds of the world's clock it has left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedNotice {
+    pub id: u32,
+    pub by: String,
+    pub left: f32,
 }
 
 impl WorldSave {
@@ -1563,6 +1578,9 @@ impl WorldSave {
             objects: Vec::new(),
             characters: Vec::new(),
             bodies: Vec::new(),
+            notices: Vec::new(),
+            returned: Vec::new(),
+            lapses: Vec::new(),
         }
     }
 
@@ -1585,6 +1603,9 @@ impl WorldSave {
             objects: Vec::new(),
             characters: Vec::new(),
             bodies: Vec::new(),
+            notices: Vec::new(),
+            returned: Vec::new(),
+            lapses: Vec::new(),
         }
     }
 
@@ -1613,36 +1634,16 @@ impl WorldSave {
             write_sdf_record(&mut s, "sdf", e, author);
         }
         for el in &self.elements {
-            let [px, py, pz] = el.pos;
-            s.push_str(&format!(
-                "element {} {} seed {} pos {} {} {} yaw {} scale {} size {} after {}",
-                el.id, el.module, el.seed, px, py, pz, el.yaw, el.scale, el.stamp_size, el.after_edits
-            ));
-            if let Some([qx, qy, qz, qw]) = el.rot {
-                s.push_str(&format!(" rot {qx} {qy} {qz} {qw}"));
-            }
-            if let Some(p) = el.promoted {
-                s.push_str(&format!(" promoted {p}"));
-            }
-            for c in &el.clips {
-                s.push_str(&format!(" clip {} {} {} {}", c.normal[0], c.normal[1], c.normal[2], c.offset));
-            }
-            if let Some(author) = &el.author {
-                s.push_str(&format!(" author {author}"));
-            }
-            if !el.params.is_empty() {
-                s.push_str(&format!(" params {}", el.params.len()));
-                for p in &el.params {
-                    s.push_str(&format!(" {p}"));
-                }
-            }
-            if el.locked {
-                s.push_str(" locked");
-            }
-            s.push('\n');
-            for le in &el.local_edits {
-                write_sdf_record(&mut s, &format!("el-sdf {}", el.id), le, None);
-            }
+            write_element_record(&mut s, "", el);
+        }
+        for (player, el) in &self.returned {
+            write_element_record(&mut s, &format!("returned {player} "), el);
+        }
+        for n in &self.notices {
+            s.push_str(&format!("notice {} {} {}\n", n.id, n.by, n.left));
+        }
+        for (t, left) in &self.lapses {
+            s.push_str(&format!("lapse-left {} {} {left}\n", t[0], t[1]));
         }
         for d in &self.kinds {
             s.push_str(&d.to_record());
@@ -1708,6 +1709,9 @@ impl WorldSave {
         let mut objects: Vec<SavedObject> = Vec::new();
         let mut bodies: Vec<SavedBody> = Vec::new();
         let mut characters: Vec<SavedCharacter> = Vec::new();
+        let mut notices: Vec<SavedNotice> = Vec::new();
+        let mut returned: Vec<(String, PlacedElement)> = Vec::new();
+        let mut lapses: Vec<([i32; 2], f32)> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1763,6 +1767,8 @@ impl WorldSave {
                 if rules.cap.replace(RuleBook::parse_cap_line(line, line_no + 1)?).is_some() {
                     bail!("line {}: `cap` written twice", line_no + 1);
                 }
+            } else if line.starts_with("claims ") || line.starts_with("lapse ") || line.starts_with("notice-for ") {
+                rules.parse_count_line(line, line_no + 1)?;
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
             } else if line.starts_with("caps ") {
@@ -1791,6 +1797,31 @@ impl WorldSave {
                 }
                 edits.push(edit);
                 edit_authors.push(author);
+            } else if let Some(rest) = line.strip_prefix("returned ") {
+                let (player, el) = rest.split_once(' ').ok_or_else(|| wasmtime::format_err!("line {}: expected `returned <player> element …`", line_no + 1))?;
+                let el = parse_element_line(el.trim(), line_no + 1)?;
+                el.validate()?;
+                if elements.iter().chain(returned.iter().map(|(_, e)| e)).any(|e| e.id == el.id) {
+                    bail!("line {}: element {} recorded twice", line_no + 1, el.id);
+                }
+                returned.push((player.to_string(), el));
+            } else if line.starts_with("notice ") {
+                let tok: Vec<&str> = line.split_whitespace().collect();
+                let [_, id, by, left] = tok.as_slice() else { bail!("line {}: expected `notice <id> <by> <seconds left>`", line_no + 1) };
+                let id: u32 = id.parse().map_err(|e| wasmtime::format_err!("line {}: bad notice id: {e}", line_no + 1))?;
+                let left: f32 = left.parse().map_err(|e| wasmtime::format_err!("line {}: bad notice time: {e}", line_no + 1))?;
+                if !left.is_finite() || left < 0.0 || notices.iter().any(|n: &SavedNotice| n.id == id) {
+                    bail!("line {}: a notice is given once, with a time left", line_no + 1);
+                }
+                notices.push(SavedNotice { id, by: by.to_string(), left });
+            } else if line.starts_with("lapse-left ") {
+                let tok: Vec<&str> = line.split_whitespace().collect();
+                let parsed = match tok.as_slice() {
+                    [_, gx, gz, left] => gx.parse::<i32>().ok().zip(gz.parse::<i32>().ok()).zip(left.parse::<f32>().ok().filter(|l| l.is_finite() && *l >= 0.0)),
+                    _ => None,
+                };
+                let Some(((gx, gz), left)) = parsed else { bail!("line {}: expected `lapse-left <gx> <gz> <seconds>`", line_no + 1) };
+                lapses.push(([gx, gz], left));
             } else if line.starts_with("element ") {
                 let el = parse_element_line(line, line_no + 1)?;
                 el.validate()?;
@@ -1810,6 +1841,7 @@ impl WorldSave {
                 }
                 let target = elements
                     .iter_mut()
+                    .chain(returned.iter_mut().map(|(_, e)| e))
                     .find(|e| e.id == id)
                     .ok_or_else(|| wasmtime::format_err!("line {}: el-sdf references unknown element {id}", line_no + 1))?;
                 target.local_edits.push(edit);
@@ -1875,7 +1907,10 @@ impl WorldSave {
         modules.sort();
         crate::graph::Graph::from_save(kinds.iter().copied(), relations.iter().cloned())?;
         rules.check_grants(&kinds)?;
-        Ok(WorldSave { area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies })
+        if let Some(n) = notices.iter().find(|n| !elements.iter().any(|e| e.id == n.id)) {
+            bail!("a notice is given on element {}, not in the save", n.id);
+        }
+        Ok(WorldSave { area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).
@@ -1894,6 +1929,41 @@ impl WorldSave {
     pub fn load(path: &Path) -> Result<WorldSave> {
         let text = std::fs::read_to_string(path)?;
         WorldSave::from_text(&text)
+    }
+}
+
+/// An `element` record (and its `el-sdf` records), after `prefix` (`returned <player> ` for one
+/// kept aside).
+fn write_element_record(s: &mut String, prefix: &str, el: &PlacedElement) {
+    let [px, py, pz] = el.pos;
+    s.push_str(&format!(
+        "{prefix}element {} {} seed {} pos {} {} {} yaw {} scale {} size {} after {}",
+        el.id, el.module, el.seed, px, py, pz, el.yaw, el.scale, el.stamp_size, el.after_edits
+    ));
+    if let Some([qx, qy, qz, qw]) = el.rot {
+        s.push_str(&format!(" rot {qx} {qy} {qz} {qw}"));
+    }
+    if let Some(p) = el.promoted {
+        s.push_str(&format!(" promoted {p}"));
+    }
+    for c in &el.clips {
+        s.push_str(&format!(" clip {} {} {} {}", c.normal[0], c.normal[1], c.normal[2], c.offset));
+    }
+    if let Some(author) = &el.author {
+        s.push_str(&format!(" author {author}"));
+    }
+    if !el.params.is_empty() {
+        s.push_str(&format!(" params {}", el.params.len()));
+        for p in &el.params {
+            s.push_str(&format!(" {p}"));
+        }
+    }
+    if el.locked {
+        s.push_str(" locked");
+    }
+    s.push('\n');
+    for le in &el.local_edits {
+        write_sdf_record(s, &format!("el-sdf {}", el.id), le, None);
     }
 }
 

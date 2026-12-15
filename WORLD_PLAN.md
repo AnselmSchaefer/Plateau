@@ -3113,7 +3113,51 @@ The tiers, named roles, the world's cap and locks; tested by `engine/tests/right
 - Left of V: `WorldMode` per tile (the owner's to set, C); the land's owner taking away others'
   things after notice (C, and the one thing above a lock); a course's clear volume above a lock;
   courses kept passable on claimed land; making a tile (border, quota, lapse); co-owners added in
-  play.
+  play. The first, second, fourth and fifth are done in the next section.
+
+### V: the land's owner, notice, and making a tile (2026-12-14)
+
+Mode per tile, sending another's thing back after notice, courses passable everywhere, and claiming
+wilderness; tested by `engine/tests/land.rs`.
+
+- **Mode per tile**: `AreaPolicy::mode` (`None`: the world's), set by its owner alone
+  (`RuleChange::Mode`, on a tile, not a plot). It holds for its owners and whom they give a role
+  there (`AreaPolicy::mode_for`), and only for what lies wholly in that tile (`World::mode_at`): a
+  stroke across its edge, and a visitor, build as the world does. A stroke records the mode it was
+  made in (`Edit::mode`), so its replay does not depend on the rule. In the window `U` sets the
+  tile's mode where one stands on a tile of one's own, else the world's (`Shift+U` always the
+  world's); the tool follows the mode where one stands (`World::tool_where`), and the HUD says
+  "on this tile" when it is not the world's. Saved as ` mode <name>` in the tile's `policy` record.
+- **Notice, then sent back** (C): no one takes away another's thing outright (`Remove` is refused,
+  the land's owner too, unless a granted kind joins them to it). The land's owner (a tile's, or a
+  plot's) gives notice on it (`Action::Notice`, `6` aimed at it; `Shift+6` takes it back); it runs
+  **10 minutes of the world's clock** (decided 2026-12-14; the rule book's `notice-for <s>` sets
+  another), and runs only while the world is played. Once run out, `Action::SendBack` (`6` again)
+  takes it away as it was and keeps it aside for its owner (`World::returned_to`), never destroyed;
+  not while it is carried, paddled, sat in, or another's thing rests on it, nor once it is no longer
+  on the actor's land. Its owner puts it down again (`Action::PutBack`, `8`) where placing it would
+  be allowed; both are undone and redone as any change. Notices on one's things, one's own notices
+  and what was sent back are shown in the HUD. This is the one thing above a lock.
+- **Courses passable everywhere**: a river's channel, a path's and a road's clear volume are kept
+  on every tile, owned or not, played alone or not: nothing is placed, dropped or left in them, and
+  no stroke adds ground into them (`stroke_blocks_route`; water and carving may). Landforms (SDF
+  elements) placed into a course are not yet checked.
+- **Making a tile** (decided 2026-12-14: claimed as it stands): `Action::Claim { tile }` (`9`, on
+  the tile one stands on) makes one of the world's tiles, or wild land within its landscape, the
+  actor's as it is: no one's yet, joined to land made or claimed (four sides), within their quota
+  (`claims <n>`, 4 unless set). What others placed on it stays theirs; its new owner sends it back
+  after notice. `Action::Unclaim` (`Shift+9`) gives it back; with no owner left it is the wilderness
+  again, its roles and mode with it. Where the rule book sets `lapse <s>`, a claimed tile not built
+  on (a change made standing on it, by an owner or role holder) for that long goes back to the
+  wilderness; off unless set. Giving a claimed tile an area module is left for later (it changes
+  the atlas while played).
+- **Kept**: notices, what was sent back and when each tile lapses are part of the world's state
+  (`live::Keeping`, R3's `State`) and of its save, by the time left: `notice <id> <by> <left>`,
+  `returned <player> element …`, `lapse-left <gx> <gz> <left>`. Still `plateau-world 3` (not yet
+  merged when these were added).
+- Left of V: a course's clear volume above a lock; landforms placed into a course; water changes and
+  shoves into courses; claiming in world mode costing something; co-owners added in play; giving a
+  claimed tile an area module.
 
 ### W. Changing size, and the tiny's world (one and a half weeks)
 

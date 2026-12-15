@@ -29,10 +29,10 @@ impl World {
     /// check (`falls`): what stood upright is pushed over along `dir` and falls where it falls, onto
     /// whatever is there; each comes to rest on what it touches.
     pub(super) fn cut(&mut self, actor: &mut Actor<'_>, id: u32, hit: [f32; 3], dir: [f32; 3], tool: Tool, material: Option<Material>) -> Outcome {
-        if self.mode == WorldMode::World && tool == Tool::All {
+        let Some(original) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to chop (K)".into()) };
+        if self.mode_at(actor.id, original.pos, original.pos) == WorldMode::World && tool == Tool::All {
             return Outcome::Denied("Workshop tool (all) is only available in workshop mode — switch to Saw or Pickaxe".into());
         }
-        let Some(original) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to chop (K)".into()) };
         if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
@@ -175,7 +175,7 @@ impl World {
         // nowhere in another's plot (R6).
         if let Some(mut pl) = self.find(held.id).cloned() {
             pl.set_transform(tf);
-            if let Some(why) = self.wild_drop_refused(actor.id, &pl, held.from.pos).or_else(|| self.staked_off_at(actor.id, &pl)) {
+            if let Some(why) = self.drop_refused(actor.id, &pl, held.from.pos).or_else(|| self.staked_off_at(actor.id, &pl)) {
                 return Outcome::Denied(why);
             }
         }

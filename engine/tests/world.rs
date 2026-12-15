@@ -140,10 +140,12 @@ fn the_rule_book_and_the_tool_refuse_through_apply() {
     assert!(matches!(act(&mut world, &mut body, Action::Sculpt { edit: hill, hit: LAWN, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }), Outcome::Denied(_)));
     assert!(matches!(act(&mut world, &mut body, Action::Place { module: TREE.into(), pos: LAWN, yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: None, params: Vec::new() }), Outcome::Denied(_)));
     assert_eq!((world.edits.len(), world.placed.len()), (edits, 1));
-    // The floor (V): what is one's own one takes away anywhere; the land's owner may too.
+    // The floor (V): what is one's own one takes away anywhere; the land's owner does not take it
+    // away outright, but gives notice and sends it back after (`engine/tests/land.rs`).
     assert!(act(&mut world, &mut body, Action::Remove { id: tree }).is_done());
     assert!(act(&mut world, &mut body, Action::Undo).is_done());
-    assert!(world.apply(Actor { id: "owner", body: &mut body }, Action::Remove { id: tree }).is_done());
+    let owners = world.apply(Actor { id: "owner", body: &mut body }, Action::Remove { id: tree });
+    assert!(matches!(&owners, Outcome::Denied(why) if why.contains("give notice")), "{owners:?}");
 }
 
 #[test]

@@ -1328,18 +1328,55 @@ fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, 
 }
 
 /// `6`: what is aimed at, one's own, locked or let be (V): locked, no one else moves, carries or
-/// cuts it.
+/// cuts it. Another's thing on one's land: notice given on it, and once that has run out it is sent
+/// back to them (`Shift+6` takes the notice back).
 fn lock_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if a.ctrl || !a.keys.just_pressed(KeyCode::Digit6) || ctx.carry.is_carrying() {
         return;
     }
-    match aimed_element(ctx, a, a.reach * 10.0) {
-        Some((id, _)) => {
-            let locked = !ctx.world.0.is_locked(id);
-            ctx.apply(player, live::Action::Lock { id, locked });
+    let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else {
+        return player.say("aim at a thing of yours to lock it or let it be, or at another's on your land to give notice (6)");
+    };
+    let world = &ctx.world.0;
+    let me = ctx.sculpt.player_id.as_str();
+    let shift = a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let action = match (world.owner_of(id), world.notice_on(id)) {
+        (Some(o), _) if o == me => live::Action::Lock { id, locked: !world.is_locked(id) },
+        (_, Some(n)) if n.by == me && shift => live::Action::Notice { id, given: false },
+        (_, Some(n)) if n.by == me && world.notice_left(n) > 0.0 => {
+            let left = (world.notice_left(n) / 60.0).ceil();
+            return player.say(format!("notice runs {left:.0} min more, then 6 sends it back (Shift+6 takes the notice back)"));
         }
-        None => player.say("aim at a thing of yours to lock it, or let it be (6)"),
+        (_, Some(n)) if n.by == me => live::Action::SendBack { id },
+        _ => live::Action::Notice { id, given: true },
+    };
+    ctx.apply(player, action);
+}
+
+/// `8`: the first of what was sent back to one put down again where one aims to place (or before
+/// one's feet).
+fn put_back_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    if a.ctrl || !a.keys.just_pressed(KeyCode::Digit8) || ctx.carry.is_carrying() {
+        return;
     }
+    let me = ctx.sculpt.player_id.clone();
+    let Some(first) = ctx.world.0.returned_to(&me).first() else { return player.say("nothing was sent back to you (8 puts it down again)") };
+    let id = first.id;
+    let feet = player.body.feet.map(|c| c as f32);
+    let (s, c) = player.body.yaw.sin_cos();
+    let ahead = 1.5 * player.body.size;
+    let pos = ctx.place.aim.map_or([feet[0] - s * ahead, feet[1], feet[2] - c * ahead], |(p, _)| p.map(|c| c as f32));
+    ctx.apply(player, live::Action::PutBack { id, pos, yaw: player.body.yaw });
+}
+
+/// `9`: the tile one stands on claimed as it stands (V: making a tile); `Shift+9`: given back.
+fn claim_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    if a.ctrl || !a.keys.just_pressed(KeyCode::Digit9) {
+        return;
+    }
+    let tile = plateau_engine::rules::tile_of_point(player.body.feet.map(|c| c as f32));
+    let action = if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) { live::Action::Unclaim { tile } } else { live::Action::Claim { tile } };
+    ctx.apply(player, action);
 }
 
 /// `3`: ties what is aimed at to what is aimed at next (or to the ground), by a kind of relation
@@ -1631,16 +1668,32 @@ fn look_and_ask(
     let held = |k: KeyCode| keys.pressed(k) as i32 as f32;
     let dt = time.delta_secs().min(0.1);
 
-    // Cycle active material-aware tool (`N`) and toggle world/workshop mode (`U`). `C` is sitting.
+    // Cycle active material-aware tool (`N`) and toggle world/workshop mode (`U`): the mode of the
+    // tile one stands on, if one owns it (V: mode per tile), else the world's (`Shift+U` always the
+    // world's). `C` is sitting.
+    let feet = player.body.feet.map(|c| c as f32);
     if !ctrl && keys.just_pressed(KeyCode::KeyN) {
-        ctx.sculpt.tool = ctx.world.0.next_tool(ctx.sculpt.tool);
+        ctx.sculpt.tool = ctx.world.0.next_tool(&ctx.sculpt.player_id, feet, ctx.sculpt.tool);
         player.say(format!("tool: {}", ctx.sculpt.tool.name()));
     }
     if !ctrl && keys.just_pressed(KeyCode::KeyU) {
-        let next_mode = ctx.world.0.mode.toggle();
-        if ctx.apply(&mut player, live::Action::SetMode { mode: next_mode }).is_done() {
-            ctx.sculpt.tool = ctx.world.0.default_tool();
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let tile = plateau_engine::rules::tile_of_point(feet);
+        let me = ctx.sculpt.player_id.clone();
+        let world = &ctx.world.0;
+        if !shift && world.rules.area_policy(tile).is_some_and(|a| a.is_owner(&me)) {
+            let next = world.mode_where(&me, feet).toggle();
+            let to = (next != world.mode).then_some(next);
+            ctx.apply(&mut player, live::Action::Rule { land: live::Land::Tile(tile), change: live::RuleChange::Mode(to) });
+        } else {
+            let next_mode = world.mode.toggle();
+            ctx.apply(&mut player, live::Action::SetMode { mode: next_mode });
         }
+    }
+    let tool = ctx.world.0.tool_where(&ctx.sculpt.player_id, feet, ctx.sculpt.tool);
+    if tool != ctx.sculpt.tool {
+        ctx.sculpt.tool = tool;
+        player.say(format!("{} mode here — tool: {}", ctx.world.0.mode_where(&ctx.sculpt.player_id, feet).name(), tool.name()));
     }
 
     // Seats and controls (phase M): what the player sits in, and what they work: the control of the
@@ -1830,6 +1883,8 @@ fn look_and_ask(
     beside::plot_input(&mut ctx, &mut player, &asking);
     beside::role_input(&mut ctx, &mut player, &asking);
     lock_input(&mut ctx, &mut player, &asking);
+    put_back_input(&mut ctx, &mut player, &asking);
+    claim_input(&mut ctx, &mut player, &asking);
     shove_input(&mut ctx, &mut player, &asking);
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);
@@ -2347,6 +2402,7 @@ fn hud(
     };
     let c = chunks.counts;
     let feet = b.seat.map_or(b.feet, |s| s.at);
+    let here = world.mode_where(&sculpt.player_id, feet.map(|c| c as f32));
     let holes = if c.holes > 0 { format!(", {} not yet stood in for", c.holes) } else { String::new() };
     let mods_note = if !world.edits.is_empty() || !world.placed.is_empty() || world.dirty {
         format!("  /  {} edits, {} elements{}", world.edits.len(), world.placed.len(), if world.dirty { "*" } else { "" })
@@ -2368,8 +2424,9 @@ fn hud(
         None => size_name(b.size),
     };
     let mut s = format!(
-        "{size_label}  /  {doing}  /  mode: {} (U)  /  tool: {} (N){tile_note}{mods_note}\n{fps:.0} frames a second  /  {} chunks shown, {} being made{holes}, {} ahead  /  {}k triangles ({}k scene)\nat {:.3}, {:.3}, {:.3}",
-        world.mode.name(),
+        "{size_label}  /  {doing}  /  mode: {}{} (U)  /  tool: {} (N){tile_note}{mods_note}\n{fps:.0} frames a second  /  {} chunks shown, {} being made{holes}, {} ahead  /  {}k triangles ({}k scene)\nat {:.3}, {:.3}, {:.3}",
+        here.name(),
+        if here == world.mode { "" } else { " on this tile" },
         sculpt.tool.short_name(),
         c.shown,
         c.waiting,
@@ -2384,8 +2441,22 @@ fn hud(
         s += &format!("\n{}", shared.standing());
         s += &beside::plots_near(world, &sculpt.player_id, feet);
     }
+    // Land (V): notices on one's things, given by one, and what was sent back to one.
+    let me = sculpt.player_id.as_str();
+    for (id, by, left) in world.notices_to(me) {
+        s += &format!("\nNOTICE: {by} sends your {} back in {:.0} min unless you take it away", world.element_name(id), (left / 60.0).ceil());
+    }
+    for (id, n) in world.notices_given(me) {
+        let left = world.notice_left(n);
+        let when = if left > 0.0 { format!("{:.0} min more", (left / 60.0).ceil()) } else { "run out: 6 sends it back".into() };
+        s += &format!("\nyour notice on {}'s {}: {when}", world.owner_of(id).unwrap_or("no one"), world.element_name(id));
+    }
+    let back = world.returned_to(me).len();
+    if back > 0 {
+        s += &format!("\nSENT BACK to you: {back} thing{} (8 puts it down again)", if back == 1 { "" } else { "s" });
+    }
     let inv = world.inventory(&sculpt.player_id);
-    if world.counts_material() && !inv.is_empty() {
+    if world.counts_material_in(here) && !inv.is_empty() {
         let pace = (world.carry_speed_factor(&sculpt.player_id, b.size) * 100.0).round() as i32;
         s += &format!("\nPACK: {} (pace {pace}%) — {}", format_mass(inv.total_mass_kg()), inv.summary());
     }
@@ -2412,7 +2483,7 @@ fn hud(
             ""
         };
         let mat = sculpt.material();
-        let stock = if world.mode == WorldMode::World {
+        let stock = if here == WorldMode::World {
             format!(" [have {}]", format_mass(inv.get(mat)))
         } else {
             String::new()

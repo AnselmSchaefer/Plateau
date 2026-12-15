@@ -29,6 +29,11 @@ pub enum WorldAction {
     RemoveElement(PlacedElement),
     /// An element chopped into a lower and an upper piece.
     CutElement { original: Box<PlacedElement>, lower: Box<PlacedElement>, upper: Box<PlacedElement> },
+    /// Another's thing on the author's land sent back to its owner `to` after notice (V), kept aside
+    /// for them as it was.
+    SendBack { pl: Box<PlacedElement>, to: String },
+    /// What was sent back to `from` put down again by them, as it now stands.
+    PutBack { pl: Box<PlacedElement>, from: String },
     /// An element moved: carried and set down (`dropped`), or shoved.
     RelocateElement { id: u32, before: PlacementTransform, after: PlacementTransform, dropped: bool },
     /// An element fallen (phase G): as it was, and as it came to rest (with the terrain's carves
@@ -70,6 +75,7 @@ impl WorldAction {
             }
             WorldAction::ElementSdfEdit { newly_promoted, .. } => *newly_promoted = newly_promoted.map(to),
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => element(pl, to),
+            WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => element(pl, to),
             WorldAction::CutElement { original, lower, upper } => {
                 for pl in [original, lower, upper] {
                     element(pl, to);
@@ -112,6 +118,7 @@ impl WorldAction {
             WorldAction::SdfEdit { promoted_ids, .. } => out.extend(promoted_ids.iter().map(|&(id, _)| id)),
             WorldAction::ElementSdfEdit { id, .. } | WorldAction::RelocateElement { id, .. } => out.push(*id),
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => out.push(pl.id),
+            WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => out.push(pl.id),
             WorldAction::CutElement { original, lower, upper } => out.extend([original.id, lower.id, upper.id]),
             WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => out.extend([before.id, after.id]),
             WorldAction::Many(all) => {
@@ -168,6 +175,7 @@ impl Done {
                 }
                 WorldAction::ElementSdfEdit { newly_promoted, .. } => *newly_promoted = newly_promoted.map(shift),
                 WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => shift_promoted(pl, shift),
+                WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => shift_promoted(pl, shift),
                 WorldAction::CutElement { original, lower, upper } => {
                     for pl in [original, lower, upper] {
                         shift_promoted(pl, shift);
