@@ -21,7 +21,13 @@ pub struct SurfaceParams {
     pub fade_mode: Vec4,
     /// xyz = world-locked offset in renderer units (`origin * scale mod period`), w = period.
     pub eye_mod: Vec4,
+    /// The bodies that bow scattered blades near their feet (`surface.wesl`, `bent`): xyz = feet,
+    /// w = height, in renderer units; a height of nought is none (phase W).
+    pub pushers: [Vec4; PUSHERS],
 }
+
+/// How many bodies bow blades at once: the viewer's own and the nearest others'.
+pub const PUSHERS: usize = 4;
 
 #[derive(Asset, AsBindGroup, Reflect, Clone, Debug, Default)]
 pub struct SurfaceExt {
@@ -30,8 +36,16 @@ pub struct SurfaceExt {
 }
 
 impl MaterialExtension for SurfaceExt {
+    fn vertex_shader() -> ShaderRef {
+        ShaderRef::Path("embedded://plateau_play/surface.wesl".into())
+    }
+
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Path("embedded://plateau_play/surface.wesl".into())
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        ShaderRef::Path("embedded://plateau_play/surface_prepass.wesl".into())
     }
 
     // The prepass and shadows drop the cross-fade's pixels too (`surface_prepass.wesl`).
@@ -51,6 +65,7 @@ pub struct Materials {
     pub fade_out: [Handle<SurfaceMaterial>; FADE_STEPS],
     last_eye_mod: Vec4,
     last_scale: f32,
+    last_pushers: [Vec4; PUSHERS],
 }
 
 impl Materials {
@@ -69,6 +84,7 @@ impl Materials {
                     params: SurfaceParams {
                         fade_mode: Vec4::new(threshold, mode, 0.0, 0.0),
                         eye_mod: Vec4::new(0.0, 0.0, 0.0, GRAIN_PERIOD as f32),
+                        pushers: [Vec4::ZERO; PUSHERS],
                     },
                 },
             })
@@ -84,6 +100,7 @@ impl Materials {
             fade_out,
             last_eye_mod: Vec4::splat(f32::NAN),
             last_scale: f32::NAN,
+            last_pushers: [Vec4::ZERO; PUSHERS],
         }
     }
 
@@ -100,6 +117,25 @@ impl Materials {
             if let Some(mut mat) = assets.get_mut(handle) {
                 mat.extension.params.eye_mod = eye_mod;
                 mat.extension.params.fade_mode.w = s;
+            }
+        }
+    }
+
+    /// The bodies that bow blades, each its feet and height in metres, drawn about `origin` at
+    /// `scale` (the nearest `PUSHERS` of them; the rest left out).
+    pub fn sync_pushers(&mut self, assets: &mut Assets<SurfaceMaterial>, bodies: &[([f64; 3], f32)], origin: [f64; 3], scale: f64) {
+        let mut pushers = [Vec4::ZERO; PUSHERS];
+        for (p, &(feet, tall)) in pushers.iter_mut().zip(bodies) {
+            let at = |a: usize| ((feet[a] - origin[a]) * scale) as f32;
+            *p = Vec4::new(at(0), at(1), at(2), tall * scale as f32);
+        }
+        if pushers == self.last_pushers {
+            return;
+        }
+        self.last_pushers = pushers;
+        for handle in [&self.opaque, &self.mirrored].into_iter().chain(&self.fade_in).chain(&self.fade_out) {
+            if let Some(mut mat) = assets.get_mut(handle) {
+                mat.extension.params.pushers = pushers;
             }
         }
     }

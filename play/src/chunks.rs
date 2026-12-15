@@ -43,6 +43,15 @@ struct BuiltChunk {
     spent: Spent,
 }
 
+/// A chunk as made for one viewer: where it is, and the finest level of the viewer it is shaded
+/// for (`chunk::make_scattered`). The two sizes a size change goes between keep their own, so the
+/// chunks of the size gone to are made beside those shown, and shown at once (phase W).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Slot {
+    key: Key,
+    shade: i32,
+}
+
 enum Known {
     Empty {
         wanted: u64,
@@ -71,12 +80,9 @@ impl Known {
 }
 
 struct Jobs {
-    todo: Vec<Key>,
-    making: HashMap<Key, u64>,
+    todo: Vec<Slot>,
+    making: HashMap<Slot, u64>,
     composed: Arc<ComposedLog>,
-    /// The finest level of the viewer the chunks are shaded and scattered for
-    /// (`chunk::make_scattered`).
-    shade: i32,
     stop: bool,
 }
 
@@ -86,9 +92,8 @@ struct Queue {
 }
 
 struct Done {
-    key: Key,
+    key: Slot,
     revision: u64,
-    shade: i32,
     made: Result<BuiltChunk, String>,
     took: Duration,
 }
@@ -107,39 +112,44 @@ pub struct Counts {
     pub total: Duration,
     /// Where the chunks made spent their time (`plateau_engine::spent`).
     pub spent: Spent,
+    /// Chunks that came to be drawn in another's place, or whose mesh was made again while drawn,
+    /// since the counts were cleared (`Chunks::clear_made`): what a size change is to keep to
+    /// one swap of the whole (phase W).
+    pub swapped: usize,
 }
 
 #[derive(Resource)]
 pub struct Chunks {
     queue: Arc<Queue>,
     done: Mutex<Receiver<Done>>,
-    known: HashMap<Key, Known>,
+    known: HashMap<Slot, Known>,
     /// Cached chunks invalidated by SDF edits/elements that need rebuilding to at least `min_revision`.
     /// Their old mesh stays visible until the rebuilt mesh arrives, preventing flicker.
-    stale: HashMap<Key, u64>,
+    stale: HashMap<Slot, u64>,
     /// Completed rebuilds for invalidated chunks held until every visible chunk of the same
     /// edit/undo is ready, so `Shown -> Empty` despawns and `Empty -> Shown` spawns commit
     /// atomically in the same frame (preventing 1-frame rectangular sky holes).
-    pending_stale: HashMap<Key, Done>,
+    pending_stale: HashMap<Slot, Done>,
     stale_wait_frames: u32,
     /// How often each chunk that could not be made has been tried (`MOST_TRIES`).
-    failed: HashMap<Key, u32>,
+    failed: HashMap<Slot, u32>,
     composed_rev: u64,
     rings: rings::Rings,
-    /// The finest level of the viewer every chunk is shaded for: when it changes (the viewer grew
-    /// or shrank), the chunks are made again for it, each shown as it was until then.
+    /// The finest level of the viewer the chunks shown are shaded for. When it changes (the viewer
+    /// grew or shrank) those of the new viewer are shown in place of the others, which are kept
+    /// (made for that viewer ahead, `update`'s `ahead`, they are all there at once: phase W).
     shade: i32,
-    wanted_order: Vec<Key>,
-    wanted: HashSet<Key>,
-    later: HashSet<Key>,
-    shown: HashSet<Key>,
+    wanted_order: Vec<Slot>,
+    wanted: HashSet<Slot>,
+    later: HashSet<Slot>,
+    shown: HashSet<Slot>,
     /// Keys currently marked `Visibility::Visible` on the GPU, so `place()` is O(visible) instead
     /// of scanning all `MOST_KEPT` cached chunks every frame.
-    active_shown: HashSet<Key>,
+    active_shown: HashSet<Slot>,
     /// Keys whose material was non-opaque last frame so they get reset to `opaque` once done fading.
-    non_opaque: HashSet<Key>,
-    fading_in: HashMap<Key, f32>,
-    fading_out: HashMap<Key, f32>,
+    non_opaque: HashSet<Slot>,
+    fading_in: HashMap<Slot, f32>,
+    fading_out: HashMap<Slot, f32>,
     /// Cached state for skipping redundant `chunks_choose` / `chunks_show` / `chunks_place` work.
     last_open: i32,
     last_finest: i32,
@@ -170,7 +180,7 @@ impl Chunks {
 impl Chunks {
     pub fn new(atlas: Arc<CompiledAtlas>, composed: Arc<ComposedLog>, materials: Materials, scatters: Arc<Scatters>) -> Chunks {
         let queue = Arc::new(Queue {
-            jobs: Mutex::new(Jobs { todo: Vec::new(), making: HashMap::new(), composed: drawn(&composed), shade: rings::COARSEST, stop: false }),
+            jobs: Mutex::new(Jobs { todo: Vec::new(), making: HashMap::new(), composed: drawn(&composed), stop: false }),
             more: Condvar::new(),
         });
         let (tell, done) = channel();
@@ -229,19 +239,18 @@ impl Chunks {
     /// overwrite or leave permanent holes).
     pub fn set_composed(&mut self, composed: Arc<ComposedLog>, inv: &Invalidation) {
         let rev = composed.revision();
-        let shade = self.shade;
         self.composed_rev = rev;
-        let in_flight: Vec<Key> = {
+        let in_flight: Vec<Slot> = {
             let mut jobs = self.queue.jobs.lock().unwrap();
             jobs.composed = drawn(&composed);
             jobs.making
                 .iter()
-                .filter(|&(&k, &r)| r < rev && inv.affects(k, shade))
+                .filter(|&(&k, &r)| r < rev && inv.affects(k.key, k.shade))
                 .map(|(&k, _)| k)
                 .collect()
         };
         for (&key, known) in &self.known {
-            if known.revision() < rev && inv.affects(key, shade) {
+            if known.revision() < rev && inv.affects(key.key, key.shade) {
                 self.stale.insert(key, rev);
             }
         }
@@ -249,7 +258,7 @@ impl Chunks {
             self.stale.insert(key, rev);
         }
         self.pending_stale.retain(|&key, done| {
-            if done.revision < rev && inv.affects(key, shade) {
+            if done.revision < rev && inv.affects(key.key, key.shade) {
                 self.stale.insert(key, rev);
                 false
             } else {
@@ -280,11 +289,9 @@ impl Chunks {
         self.frame += 1;
         let shade = rings::finest(size);
         if shade != self.shade {
+            // The chunks of the new viewer are shown in place of the others, all at once where
+            // they were made ahead; the others are kept, to be shown again when it changes back.
             self.shade = shade;
-            self.queue.jobs.lock().unwrap().shade = shade;
-            for &key in self.known.keys() {
-                self.stale.insert(key, self.composed_rev);
-            }
             self.choose_dirty = true;
             self.show_dirty = true;
             self.place_dirty = true;
@@ -338,8 +345,9 @@ impl Chunks {
                 keys.clear();
                 keys.extend(scored.into_iter().map(|(_, k)| k));
             };
-            let mut wanted = self.rings.wanted_open(eye, size, open);
-            order(&mut wanted, eye);
+            let mut keys = self.rings.wanted_open(eye, size, open);
+            order(&mut keys, eye);
+            let wanted: Vec<Slot> = keys.into_iter().map(|key| Slot { key, shade }).collect();
             let blocks_changed = *self.rings.blocks() != blocks_before || shade != self.last_finest || open != self.last_open || self.choose_dirty;
             if blocks_changed {
                 self.wanted = wanted.iter().copied().collect();
@@ -349,9 +357,10 @@ impl Chunks {
 
             let mut later_vec = Vec::new();
             for &(e, s, o) in ahead {
-                let mut keys: Vec<Key> = self.rings.clone().wanted_open(e, s, o).into_iter().filter(|k| !self.wanted.contains(k)).collect();
+                let shade = rings::finest(s);
+                let mut keys: Vec<Key> = self.rings.clone().wanted_open(e, s, o).into_iter().filter(|&key| !self.wanted.contains(&Slot { key, shade })).collect();
                 order(&mut keys, e);
-                later_vec.extend(keys);
+                later_vec.extend(keys.into_iter().map(|key| Slot { key, shade }));
             }
             self.later = later_vec.iter().copied().collect();
 
@@ -359,7 +368,7 @@ impl Chunks {
                 let mut jobs = self.queue.jobs.lock().unwrap();
                 let making = &jobs.making;
                 let mut seen = HashSet::new();
-                let needs = |k: &Key| -> bool {
+                let needs = |k: &Slot| -> bool {
                     if let Some(&need_rev) = self.stale.get(k) {
                         making.get(k).is_none_or(|&r| r < need_rev)
                     } else if self.pending_stale.contains_key(k) {
@@ -368,7 +377,7 @@ impl Chunks {
                         !self.known.contains_key(k) && !making.contains_key(k)
                     }
                 };
-                let mut todo: Vec<Key> = Vec::new();
+                let mut todo: Vec<Slot> = Vec::new();
                 for k in &self.wanted_order {
                     if self.stale.contains_key(k) && needs(k) && seen.insert(*k) {
                         todo.push(*k);
@@ -394,7 +403,7 @@ impl Chunks {
 
         let taking = info_span!("chunks_take").entered();
         let mut fresh = HashSet::new();
-        let mut spawned_this_frame: Vec<(Key, Entity)> = Vec::new();
+        let mut spawned_this_frame: Vec<(Slot, Entity)> = Vec::new();
         let mut made: Vec<Done> = Vec::new();
         {
             let rx = self.done.lock().unwrap();
@@ -427,14 +436,6 @@ impl Chunks {
             }
 
             if self.known.get(&done.key).is_some_and(|k| k.revision() > done.revision) {
-                continue;
-            }
-            if done.shade != self.shade {
-                self.stale.insert(done.key, self.composed_rev);
-                self.choose_dirty = true;
-                if !self.known.contains_key(&done.key) {
-                    ready_to_apply.push(done);
-                }
                 continue;
             }
             let was_stale = if let Some(&need) = self.stale.get(&done.key) {
@@ -470,7 +471,8 @@ impl Chunks {
         let any_applied = !ready_to_apply.is_empty();
         for done in ready_to_apply {
             let was_known = self.known.contains_key(&done.key);
-            let far_no_shadow = !casts_shadow(done.key.level, self.shade);
+            let far_no_shadow = !casts_shadow(done.key.key.level, done.key.shade);
+            let drawn_now = self.shown.contains(&done.key);
             match done.made {
                 Ok(BuiltChunk { mesh: Some((bevy_mesh, triangles)), .. }) => {
                     let handle = meshes.add(bevy_mesh);
@@ -483,11 +485,12 @@ impl Chunks {
                             ec.remove::<bevy::light::NotShadowCaster>();
                         }
                         self.kept_triangles = self.kept_triangles.saturating_sub(*cur_tris) + triangles;
+                        self.counts.swapped += drawn_now as usize;
                         *cur_tris = triangles;
                         *wanted = self.frame;
                         *revision = done.revision;
                     } else {
-                        let o = done.key.origin();
+                        let o = done.key.key.origin();
                         let tf = Transform {
                             translation: Vec3::new(
                                 ((o[0] - origin[0]) * scale) as f32,
@@ -505,6 +508,7 @@ impl Chunks {
                         if !was_known {
                             fresh.insert(done.key);
                         } else {
+                            self.counts.swapped += drawn_now as usize;
                             spawned_this_frame.push((done.key, entity));
                         }
                         self.kept_triangles += triangles;
@@ -516,6 +520,7 @@ impl Chunks {
                         self.kept_triangles = self.kept_triangles.saturating_sub(old_tris);
                         commands.entity(old_entity).despawn();
                         self.active_shown.remove(&done.key);
+                        self.counts.swapped += drawn_now as usize;
                     }
                 }
                 Err(why) => {
@@ -557,9 +562,13 @@ impl Chunks {
             let showing = info_span!("chunks_show").entered();
             if need_show {
                 let prev_shown = std::mem::take(&mut self.shown);
-                let (shown, h) = self.rings.shown(&self.wanted_order, &|k| self.known.contains_key(&k) && !fresh.contains(&k));
+                let keys: Vec<Key> = self.wanted_order.iter().map(|s| s.key).collect();
+                let (shown, h) = self.rings.shown(&keys, &|key| {
+                    let slot = Slot { key, shade };
+                    self.known.contains_key(&slot) && !fresh.contains(&slot)
+                });
                 holes = h;
-                self.shown = shown.into_iter().collect();
+                self.shown = shown.into_iter().map(|key| Slot { key, shade }).collect();
                 for (key, entity) in spawned_this_frame {
                     if self.shown.contains(&key) {
                         commands.entity(entity).insert(Visibility::Visible);
@@ -586,12 +595,13 @@ impl Chunks {
                         if !prev_shown.contains(&k)
                             && let Some(&Known::Shown { entity, .. }) = self.known.get(&k)
                         {
-                            if casts_shadow(k.level, self.shade) {
+                            if casts_shadow(k.key.level, k.shade) {
                                 commands.entity(entity).remove::<bevy::light::NotShadowCaster>();
                             }
                             if any_replaced {
                                 self.fading_out.remove(&k);
                                 self.fading_in.insert(k, 0.0);
+                                self.counts.swapped += 1;
                             }
                         }
                     }
@@ -617,7 +627,7 @@ impl Chunks {
             // First free GPU triangle slabs by evicting only off-screen `Shown` chunks (oldest first),
             // leaving zero-GPU-cost `Empty` air/solid cache entries untouched.
             if self.kept_triangles > MOST_KEPT_TRIANGLES {
-                let mut old_shown: Vec<(u64, Key)> = self
+                let mut old_shown: Vec<(u64, Slot)> = self
                     .known
                     .iter()
                     .filter_map(|(k, known)| {
@@ -650,7 +660,7 @@ impl Chunks {
                 }
             }
             if self.known.len() > MOST_KEPT {
-                let mut old: Vec<(u64, Key)> = self
+                let mut old: Vec<(u64, Slot)> = self
                     .known
                     .iter()
                     .filter(|(k, _)| !self.wanted.contains(k) && !self.shown.contains(k) && !self.fading_out.contains_key(k) && !self.later.contains(k))
@@ -673,7 +683,8 @@ impl Chunks {
                 }
             }
             let c = self.counts;
-            let mut counts = Counts { made: c.made, slowest: c.slowest, total: c.total, longest: c.longest, spent: c.spent, holes, ..Counts::default() };
+            let mut counts =
+                Counts { made: c.made, slowest: c.slowest, total: c.total, longest: c.longest, spent: c.spent, swapped: c.swapped, holes, ..Counts::default() };
             for key in &self.wanted {
                 match self.known.get_mut(key) {
                     Some(Known::Shown { wanted, .. }) if !self.stale.contains_key(key) => {
@@ -706,9 +717,16 @@ impl Chunks {
         }
     }
 
+    /// Whether every chunk asked for ahead (`update`'s `ahead`) is made as it now is: before a size
+    /// change begins, those of the size it goes to (phase W).
+    pub fn gathered(&self) -> bool {
+        self.later.iter().all(|k| self.known.contains_key(k) && !self.stale.contains_key(k))
+    }
+
     pub fn clear_made(&mut self) {
         (self.counts.made, self.counts.slowest, self.counts.total, self.counts.longest) = (0, Duration::ZERO, Duration::ZERO, Duration::ZERO);
         self.counts.spent = Spent::default();
+        self.counts.swapped = 0;
     }
 
     pub fn place<F: bevy::ecs::query::QueryFilter>(
@@ -726,7 +744,7 @@ impl Chunks {
         self.place_dirty = !self.fading_in.is_empty() || !self.fading_out.is_empty();
 
         // Hide any chunk that was visible last frame and is no longer in `shown` or `fading_out`.
-        let mut to_hide: Vec<Key> = Vec::new();
+        let mut to_hide: Vec<Slot> = Vec::new();
         for &key in &self.active_shown {
             if !self.shown.contains(&key) && !self.fading_out.contains_key(&key) {
                 to_hide.push(key);
@@ -743,7 +761,7 @@ impl Chunks {
         }
 
         let s32 = Vec3::splat(scale as f32);
-        let mut next_non_opaque: HashSet<Key> = HashSet::with_capacity(self.fading_in.len() + self.fading_out.len());
+        let mut next_non_opaque: HashSet<Slot> = HashSet::with_capacity(self.fading_in.len() + self.fading_out.len());
         for &key in self.shown.iter().chain(self.fading_out.keys()) {
             let Some(&Known::Shown { entity, .. }) = self.known.get(&key) else { continue };
             let newly_visible = self.active_shown.insert(key);
@@ -758,7 +776,7 @@ impl Chunks {
                 let Ok((mut transform, mut visibility, material)) = transforms.get_mut(entity) else { continue };
                 visibility.set_if_neq(Visibility::Visible);
                 if moved || newly_visible {
-                    let o = key.origin();
+                    let o = key.key.origin();
                     transform.translation = Vec3::new(((o[0] - eye[0]) * scale) as f32, ((o[1] - eye[1]) * scale) as f32, ((o[2] - eye[2]) * scale) as f32);
                     transform.scale = s32;
                 }
@@ -808,7 +826,7 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
     lower_priority();
     let mut composed: Option<Composed<Atlas<Wasm>, Arc<ComposedLog>>> = None;
     loop {
-        let (key, log, shade) = {
+        let (key, log) = {
             let mut jobs = queue.jobs.lock().unwrap();
             loop {
                 if jobs.stop {
@@ -817,14 +835,14 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
                 if let Some(key) = jobs.todo.pop() {
                     let log = jobs.composed.clone();
                     jobs.making.insert(key, log.revision());
-                    break (key, log, jobs.shade);
+                    break (key, log);
                 }
                 jobs = queue.more.wait(jobs).unwrap();
             }
         };
         let revision = log.revision();
         let started = Instant::now();
-        let voxel = key.voxel() as f32;
+        let voxel = key.key.voxel() as f32;
         let made = match composed.as_mut() {
             Some(c) => {
                 if c.log.revision() != revision {
@@ -837,7 +855,7 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
         }
         .and_then(|c| {
             let log = c.log.clone();
-            chunk::make_scattered(c, key, shade, scatters, Some(&log))
+            chunk::make_scattered(c, key.key, key.shade, scatters, Some(&log))
         })
         .map(|made| {
             // Build a single backface-culled Bevy mesh off-thread: solid terrain stays single-sided,
@@ -849,7 +867,7 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
         if made.is_err() {
             composed = None;
         }
-        if tell.send(Done { key, revision, shade, made: made.map_err(|e| format!("{e:#}")), took: started.elapsed() }).is_err() {
+        if tell.send(Done { key, revision, made: made.map_err(|e| format!("{e:#}")), took: started.elapsed() }).is_err() {
             return;
         }
     }
@@ -1057,7 +1075,9 @@ fn to_bevy_with_scatter(mesh: chunk::Mesh, placed: &[Placed], kinds: &[Kind], vo
                 normals.push(quat_rotate(p.rot, v.normal));
                 let [cr, cg, cb] = colour(v.material);
                 let t = v.tint.map(|c| c as f32 / 255.0);
-                colours.push([cr * p.open * t[0], cg * p.open * t[1], cb * p.open * t[2], 1.0]);
+                // Its height above its foot, below nought, for a body near it to bow it by
+                // (`surface.wesl`, `bent`); the ground's vertices have 1.
+                colours.push([cr * p.open * t[0], cg * p.open * t[1], cb * p.open * t[2], -r[1].max(0.0)]);
                 uvs.push(properties(v.material));
                 which.push([v.material as u8 as f32, if sides.leaf[i] { foliage_voxel } else { voxel }]);
             }

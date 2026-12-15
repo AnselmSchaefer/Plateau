@@ -3,7 +3,7 @@
 //! live multi-scale SDF sculpting (`B`), composable standalone `.wasm` element placement (`P`),
 //! and physical chopping (`K`) & carrying (`G`).
 //!
-//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--landscape file.landscape [--wild area.wasm]] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]] [--far-tour folder] [--land-tour folder]`;
+//! `cargo run --release -p plateau-play [-- area.wasm] [--north|--east|--south|--west area.wasm] [--tile gx,gz:area.wasm ...] [--landscape file.landscape [--wild area.wasm]] [--seed N] [--save file.plateau [--accept-changed-modules]] [--log actions.jsonl] [--trace trace.json] [--element elem.wasm ...] [--tour folder [--behind]] [--vehicles-tour folder [--behind]] [--far-tour folder] [--land-tour folder] [--size-tour folder]`;
 //! the walled garden (`areas/modules/garden.wasm`) unless another module is given, or the areas the
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
@@ -76,6 +76,9 @@ const DRAWN_AS: f32 = 1.7;
 const RECENTRE: f64 = 64.0;
 /// How far ahead, in seconds, the chunks where the player is going are made.
 const AHEAD: f32 = 1.25;
+/// How long a size asked for waits at most for its chunks to be made before it begins (phase W):
+/// the rest are made while it changes, and swapped in as they come.
+const GATHER_AT_MOST: Duration = Duration::from_millis(2500);
 /// Seen from behind: camera pivot & arm length in person-scaled renderer units.
 const PIVOT: f32 = 0.35;
 const BEHIND: f32 = 3.4;
@@ -106,6 +109,7 @@ struct CliArgs {
     far_tour: bool,
     land_tour: bool,
     vehicles_tour: bool,
+    size_tour: bool,
     module_check: ModuleCheck,
     mode_arg: Option<WorldMode>,
     log_arg: Option<PathBuf>,
@@ -128,7 +132,7 @@ impl CliArgs {
             (self.mode_arg.is_some(), "--mode: U changes it, for everyone"),
             (!self.extra_elements.is_empty() || !self.extra_characters.is_empty(), "--element or --character: what may be placed is the server's"),
             (self.log_arg.is_some() || self.replay_arg.is_some(), "--log or --replay: plateau-server --log keeps one"),
-            (self.vehicles_tour || self.seats_tour || self.land_tour || self.far_tour || self.characters_tour, "a tour but --tour"),
+            (self.vehicles_tour || self.seats_tour || self.land_tour || self.far_tour || self.characters_tour || self.size_tour, "a tour but --tour"),
         ];
         asked.into_iter().find_map(|(is, what)| is.then_some(what))
     }
@@ -152,6 +156,7 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
         far_tour: false,
         land_tour: false,
         vehicles_tour: false,
+        size_tour: false,
         module_check: ModuleCheck::Strict,
         mode_arg: None,
         log_arg: None,
@@ -193,6 +198,10 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
                 cli.tour = Some(PathBuf::from(need(&mut args, "--far-tour takes a folder")?));
                 cli.far_tour = true;
                 cli.behind = true;
+            }
+            "--size-tour" => {
+                cli.tour = Some(PathBuf::from(need(&mut args, "--size-tour takes a folder")?));
+                cli.size_tour = true;
             }
             "--characters-tour" => {
                 cli.tour = Some(PathBuf::from(need(&mut args, "--characters-tour takes a folder")?));
@@ -350,6 +359,7 @@ fn main() {
         far_tour,
         land_tour,
         vehicles_tour,
+        size_tour,
         log_arg,
         replay_arg,
         replay_until,
@@ -466,6 +476,8 @@ fn main() {
             origin: [0.0; 3],
             origin_scale: 0.0,
             riding: None,
+            gathering: None,
+            held: None,
         })
         .insert_non_send(Live(world))
         .add_systems(Startup, setup)
@@ -490,6 +502,8 @@ fn main() {
                 Tour::land(folder, toured_land.as_ref().expect("--land-tour needs --landscape"), first_break, &extra_tiles.iter().map(|t| t.0).collect::<Vec<_>>())
             } else if characters_tour {
                 Tour::characters(folder, &char_modules)
+            } else if size_tour {
+                Tour::sizes(folder)
             } else {
                 Tour::new(folder)
             };
@@ -577,6 +591,18 @@ struct Player {
     /// What the world's clock moves that the body goes with, as it is drawn moved (`riding`): the
     /// body is drawn, and seen from, where that puts it.
     riding: Option<scene::Shift>,
+    /// A size asked for and not yet begun: every chunk of it is made first, so it is shown at once
+    /// and not level by level as the body passes through the sizes between (phase W).
+    gathering: Option<Gathering>,
+    /// While the body changes size, the size the chunks are shown for and the eye they are about,
+    /// as they were when it began (`seen`).
+    held: Option<(f32, [f64; 3])>,
+}
+
+#[derive(Clone, Copy)]
+struct Gathering {
+    to: f32,
+    since: Instant,
 }
 
 impl Player {
@@ -606,6 +632,34 @@ impl Player {
         let eye = self.eye.unwrap_or(self.body.eye());
         let s = self.origin_scale;
         Vec3::new(((eye[0] - self.origin[0]) * s) as f32, ((eye[1] - self.origin[1]) * s) as f32, ((eye[2] - self.origin[2]) * s) as f32)
+    }
+
+    /// Where the eye is when the body is `size` tall, where it stands (or sits) now.
+    fn eye_at(&self, size: f32) -> [f64; 3] {
+        let (eye, feet) = (self.body.eye(), self.body.seat.map_or(self.body.feet, |s| s.at));
+        let k = (size / self.body.size) as f64;
+        [0, 1, 2].map(|a| feet[a] + (eye[a] - feet[a]) * k)
+    }
+
+    /// The size the chunks are made and shown for, and the eye they are about (phase W): while the
+    /// body grows or shrinks, the smaller of the two sizes it goes between, whose chunks were made
+    /// before it began, so one set is shown throughout and the other faded to once, where the
+    /// smaller begins or ends; the eye where it was at that size when it began. (Following the
+    /// body, the tiny's chunks went with it as it was moved growing out of the crack, and were
+    /// swapped in fifteen frames.)
+    fn seen(&self) -> (f32, [f64; 3]) {
+        match (self.body.change, self.held) {
+            (Some(_), Some(held)) => held,
+            _ => (self.body.size, self.eye.unwrap_or(self.body.eye())),
+        }
+    }
+
+    /// Begins growing or shrinking to `to`, the chunks held as they are shown (`seen`).
+    fn begin_change(&mut self, to: f32) {
+        let s = self.body.size.min(to);
+        // Growing, the chunks shown until now, about the eye they are shown about.
+        self.held = Some(if s == self.body.size { (s, self.eye.unwrap_or(self.body.eye())) } else { (s, self.eye_at(s)) });
+        self.body.grow_to(to);
     }
 
     fn looking(&self) -> Vec3 {
@@ -1906,7 +1960,7 @@ fn look_and_ask(
     shove_input(&mut ctx, &mut player, &asking);
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);
-    let size = player.body.change.map_or(player.body.size, |c| c.to);
+    let size = player.gathering.map(|g| g.to).or(player.body.change.map(|c| c.to)).unwrap_or(player.body.size);
     let [tiny, person] = sizes();
     let to = if keys.just_pressed(KeyCode::Digit1) {
         Some(tiny)
@@ -2002,14 +2056,17 @@ fn character_input(ctx: &mut EditCtx<'_>, player: &mut Player) {
     }
 }
 
+/// Asks to grow or shrink to `to`, keeping in view the point looked at. It begins once the chunks
+/// of that size are made (`draw`, `GATHER_AT_MOST`).
 fn change_size(player: &mut Player, area: &mut dyn Region, to: f32) {
-    if to == player.body.size {
+    if to == player.body.size && player.body.change.is_none() {
+        player.gathering = None;
         return;
     }
     let (eye, size) = (player.body.eye(), player.body.size);
     let way = player.looking();
     player.focus = body::look(area, eye, way.to_array(), size, size * 300.0).expect("the area asked");
-    player.body.grow_to(to);
+    player.gathering = Some(Gathering { to, since: Instant::now() });
 }
 
 fn apply_side_effects(player: &mut Player, applied: &Applied) {
@@ -2124,7 +2181,7 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
                     player.pitch = (d[1].atan2(across) as f32).clamp(-1.55, 1.55);
                 }
             }
-        } else {
+        } else if player.gathering.is_none() {
             player.focus = None;
         }
     }
@@ -2219,7 +2276,7 @@ fn draw(
     mut surface_materials: ResMut<Assets<SurfaceMaterial>>,
     mut chunks: ResMut<Chunks>,
     mut visuals: ResMut<SceneVisuals>,
-    player: Res<Player>,
+    mut player: ResMut<Player>,
     mut world: NonSendMut<Live>,
     mut open_cache: Local<OpenCache>,
     mut transforms: Placed,
@@ -2249,11 +2306,26 @@ fn draw(
     let eye = player.eye.unwrap_or(player.body.eye());
     let look_vec = player.looking();
     let look_dir = [look_vec.x as f64, look_vec.y as f64, look_vec.z as f64];
+    // The chunks are about `seen`, which is the body's eye and size but while it changes size.
+    let (seen_size, seen) = player.seen();
     let v = player.body.velocity;
-    let there = [0, 1, 2].map(|a| eye[a] + (v[a] * AHEAD) as f64);
-    let mut ahead = vec![(there, size)];
+    let there = [0, 1, 2].map(|a| seen[a] + (v[a] * AHEAD) as f64);
+    let mut ahead = vec![(there, seen_size)];
+    // The size gone to, made before it begins and kept made until it is shown.
     if let Some(change) = player.body.change {
-        ahead.extend([(eye, change.to), (there, change.to)]);
+        ahead.push((player.eye_at(change.to), change.to));
+    }
+    if let Some(g) = player.gathering {
+        ahead.push((player.eye_at(g.to), g.to));
+    }
+    // The bodies that bow the blades about their feet (phase W): one's own, and the nearest others'.
+    let mut pushers = vec![(player.body.feet, player.body.size)];
+    if let Some(shared) = world.0.shared() {
+        let me = player.body.feet;
+        let away = |f: &[f64; 3]| (0..3).map(|a| (f[a] - me[a]).powi(2)).sum::<f64>();
+        let mut others: Vec<([f64; 3], f32)> = shared.others().map(|(_, b)| (b.feet, b.size)).collect();
+        others.sort_by(|a, b| away(&a.0).total_cmp(&away(&b.0)));
+        pushers.extend(others.into_iter().take(surface::PUSHERS - 1));
     }
     let started = Instant::now();
     // Each part of a frame's chunk work its own span (`plateau inspect spans chunks`).
@@ -2261,15 +2333,15 @@ fn draw(
     let world: &mut World = &mut world.0;
     let opening = bevy::log::info_span!("rings_open").entered();
     let rev = world.composed().revision();
-    let move_thresh = (0.05 * size as f64).max(1e-4);
+    let move_thresh = (0.05 * seen_size as f64).max(1e-4);
     let eye_moved = !open_cache.valid
         || open_cache.rev != rev
-        || (open_cache.size - size).abs() > 1e-5
-        || (0..3).any(|a| (eye[a] - open_cache.eye[a]).abs() > move_thresh);
+        || (open_cache.size - seen_size).abs() > 1e-5
+        || (0..3).any(|a| (seen[a] - open_cache.eye[a]).abs() > move_thresh);
     let here = if eye_moved {
-        let h = rings::open(&mut world.region, eye, size).expect("the area asked");
-        open_cache.eye = eye;
-        open_cache.size = size;
+        let h = rings::open(&mut world.region, seen, seen_size).expect("the area asked");
+        open_cache.eye = seen;
+        open_cache.size = seen_size;
         open_cache.rev = rev;
         open_cache.open = h;
         open_cache.valid = true;
@@ -2280,7 +2352,7 @@ fn draw(
     let ahead: Vec<_> = ahead
         .into_iter()
         .map(|(e, s)| {
-            let close = (s - size).abs() <= 1e-5 && (0..3).all(|a| (e[a] - eye[a]).abs() <= 0.15 * size as f64);
+            let close = (s - seen_size).abs() <= 1e-5 && (0..3).all(|a| (e[a] - seen[a]).abs() <= 0.15 * seen_size as f64);
             let o = if close { here } else { rings::open(&mut world.region, e, s).expect("the area asked") };
             (e, s, o)
         })
@@ -2289,9 +2361,17 @@ fn draw(
     let scale = (DRAWN_AS / size) as f64;
     let origin = player.origin;
     chunks.materials.sync_eye(&mut surface_materials, origin, scale);
+    chunks.materials.sync_pushers(&mut surface_materials, &pushers, origin, scale);
     {
         let _span = bevy::log::info_span!("chunks_update").entered();
-        chunks.update(eye, origin, look_dir, size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
+        chunks.update(seen, origin, look_dir, seen_size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
+    }
+    // A size asked for begins once its chunks are made, or have been waited for long enough.
+    if let Some(g) = player.gathering
+        && (chunks.gathered() || g.since.elapsed() >= GATHER_AT_MOST)
+    {
+        player.gathering = None;
+        player.begin_change(g.to);
     }
     {
         let _span = bevy::log::info_span!("chunks_place").entered();
@@ -2410,6 +2490,8 @@ fn hud(
         format!("holding {}'s {control}{keys}", world.element_name(id))
     } else if b.seat.is_some() {
         "sitting".to_string()
+    } else if let Some(g) = player.gathering {
+        format!("about to {} to {}", if g.to > b.size { "grow" } else { "shrink" }, size_name(g.to))
     } else if let Some(c) = b.change {
         format!("{} to {}", if c.to > c.from { "growing" } else { "shrinking" }, size_name(c.to))
     } else {
@@ -2625,10 +2707,69 @@ struct Tour {
     written: String,
     /// The element the seats tour's stop sat in or took hold of.
     working: Option<u32>,
+    /// What the stop's size change did, if it changes size (`then`).
+    watch: Option<Watch>,
+}
+
+/// What a size change at a stop did (phase W): when it was asked, began and ended; how many chunks
+/// were made before it began; and the frames in which chunks were swapped, from when it was asked
+/// until the stop is measured, and of them those while it changed.
+struct Watch {
+    asked: Instant,
+    began: Option<(Instant, usize)>,
+    ended: Option<Instant>,
+    swapped: usize,
+    frames: usize,
+    while_changing: usize,
+    midway: bool,
+}
+
+impl Watch {
+    /// Taken up each frame of the stop.
+    fn frame(&mut self, player: &Player, chunks: &Chunks, name: &str, folder: &Path, commands: &mut Commands) {
+        let changing = player.body.change.is_some();
+        if changing && self.began.is_none() {
+            self.began = Some((Instant::now(), chunks.counts.made));
+        }
+        if !changing && self.began.is_some() && self.ended.is_none() {
+            self.ended = Some(Instant::now());
+        }
+        let now = chunks.counts.swapped;
+        if now > self.swapped {
+            self.frames += 1;
+            self.while_changing += changing as usize;
+            self.swapped = now;
+        }
+        // A picture halfway through it, to see what is shown while it changes.
+        if let Some((began, _)) = self.began
+            && changing
+            && !self.midway
+            && began.elapsed().as_secs_f32() >= 0.5 * body::CHANGE_SECONDS
+        {
+            self.midway = true;
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(folder.join(format!("{name}-midway.png"))));
+        }
+    }
+
+    fn said(&self, to: f32) -> String {
+        let Some((began, made)) = self.began else { return format!("; never began to change to {}", size_name(to)) };
+        let changed = self.ended.map_or_else(|| "not yet done".to_string(), |e| format!("changed in {:.2} s", (e - began).as_secs_f32()));
+        format!(
+            "; asked to be {}: began after {:.2} s, {made} chunks made first, {changed}; chunks swapped in {} frames ({} chunks), {} of them while it changed",
+            size_name(to),
+            (began - self.asked).as_secs_f32(),
+            self.frames,
+            self.swapped,
+            self.while_changing,
+        )
+    }
 }
 
 enum Phase {
     Arrive,
+    /// Waiting for the chunks where the stop stands to be made, before it changes size to the
+    /// size given.
+    Settle(Instant, f32),
     Wait(Instant),
     Measure { arrived: Instant, settled: Instant, made: usize, took: (Duration, Duration, plateau_engine::spent::Spent), frames: Vec<f32>, holey: usize, most: usize },
     Shot(usize),
@@ -2663,7 +2804,7 @@ impl Tour {
             Stop { name: "person-running-in-at-the-gate".into(), size: person, at: START, yaw: 0.0, pitch: -0.1, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
             Stop { name: "tiny-running-along-the-wall".into(), size: tiny, at: [53.62, 30.12], yaw: 0.0, pitch: -0.05, then: None, walk: Some((4.0, true)), character: None, sideways: false, seat: None, from: None },
         ];
-        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
     }
 
     /// The seats tour (`--seats-tour`, phase M): sitting on a bench, rowing the boat on the garden's
@@ -2688,7 +2829,7 @@ impl Tour {
             stop("rowing-the-boat", [22.0, 36.0], 0.6, Some((2.5, false)), SeatStop::Boat),
             stop("pushing-the-cart", [36.0, 48.0], 0.5, Some((2.5, false)), SeatStop::Cart),
         ];
-        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
     }
 
     /// The far tour (`--far-tour`, phase Y), on the pond with the forest east of it and the
@@ -2725,7 +2866,41 @@ impl Tour {
             Stop { walk: Some((4.0, false)), seat: Some(SeatStop::Boat), ..stop("rowing-in-the-windmill-brook", person, [23.24, -18.26], 0.0, -0.6) },
             Stop { seat: Some(SeatStop::Boat), ..stop("sitting-under-the-windmill-arch", person, [31.03, -20.42], 0.0, -0.1) },
         ];
-        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
+    }
+
+    /// The size tour (`--size-tour`, phase W): shrinking and growing at the garden's crack, in the
+    /// meadow and by the pond, each from where the other size stands. Each size change says how
+    /// long its chunks were made for before it began, and in how many frames chunks were swapped.
+    /// Then the tiny in the meadow, standing and walking, the blades about it bowed.
+    fn sizes(folder: PathBuf) -> Tour {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let [tiny, person] = sizes();
+        let stop = |name: &'static str, size: f32, at: [f64; 2], yaw: f32, pitch: f32, then: f32| Stop {
+            name: name.into(),
+            size,
+            at,
+            yaw,
+            pitch,
+            then: Some(then),
+            walk: None,
+            character: None,
+            sideways: false,
+            seat: None,
+            from: None,
+        };
+        let stops = vec![
+            stop("person-shrinking-at-the-crack", person, [53.4, 30.0], -FRAC_PI_2, -1.38, tiny),
+            stop("tiny-growing-at-the-crack", tiny, [53.62, 30.0], -FRAC_PI_2, 0.05, person),
+            stop("person-shrinking-in-the-meadow", person, [56.0, 56.0], 1.2, -0.35, tiny),
+            stop("tiny-growing-in-the-meadow", tiny, [56.0, 56.0], 1.2, -0.12, person),
+            stop("person-shrinking-south-of-the-pond", person, [22.0, 26.5], PI, -0.3, tiny),
+            // The tiny among the meadow's blades, standing and walking: those about its feet bow
+            // away from it (seen from behind, `--behind`).
+            Stop { then: None, ..stop("tiny-standing-in-the-meadow", tiny, [56.0, 56.0], 1.2, -0.25, tiny) },
+            Stop { then: None, walk: Some((3.0, false)), ..stop("tiny-walking-in-the-meadow", tiny, [56.0, 56.0], 1.2, -0.25, tiny) },
+        ];
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
     }
 
     /// The land tour (`--land-tour`, phase T; with `--landscape`): from the garden north over the
@@ -2901,7 +3076,7 @@ impl Tour {
             }
         }
         stops.push(stop("person-on-the-peak-looking-south", person, peak.0, std::f32::consts::PI, -0.2));
-        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
     }
 
     /// The characters tour (`--characters-tour`): yourself, then each character module, standing,
@@ -2916,7 +3091,7 @@ impl Tour {
                 stops.push(Stop { name: format!("{name}-{what}").into(), size: sizes()[1], at: [30.0, 44.0], yaw: 0.0, pitch: -0.25, then: None, walk, character: Some(module.clone()), sideways: true, seat: None, from: None });
             }
         }
-        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None }
+        Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
     }
 }
 
@@ -2934,6 +3109,9 @@ fn go_on_tour(
 ) {
     let tour = &mut *tour;
     let me = sculpt.player_id.as_str();
+    if let (Some(watch), Some(stop)) = (tour.watch.as_mut(), tour.stops.get(tour.next)) {
+        watch.frame(&player, &chunks, &stop.name, &tour.folder, &mut commands);
+    }
     match &mut tour.phase {
         Phase::Arrive => {
             let Some(stop) = tour.stops.get(tour.next) else {
@@ -3002,17 +3180,29 @@ fn go_on_tour(
                     tour.working = Some(id);
                 }
             }
-            let mut combined = world.0.combined();
-            (player.body, player.pitch, player.eye, player.focus, player.intent) = (body, stop.pitch, None, None, Intent::default());
-            if let Some(to) = stop.then {
-                change_size(&mut player, &mut combined, to);
-            }
+            (player.body, player.pitch, player.eye, player.focus, player.intent, player.gathering) = (body, stop.pitch, None, None, Intent::default(), None);
             chunks.clear_made();
+            tour.watch = None;
+            if let Some(to) = stop.then {
+                // Asked once the chunks where it stands are made, as a player would ask it.
+                tour.phase = Phase::Settle(Instant::now(), to);
+                return;
+            }
             tour.phase = Phase::Wait(Instant::now());
+        }
+        Phase::Settle(arrived, to) => {
+            if chunks.counts.waiting == 0 && arrived.elapsed() > Duration::from_millis(500) || arrived.elapsed() > Duration::from_secs(60) {
+                let to = *to;
+                let mut combined = world.0.combined();
+                change_size(&mut player, &mut combined, to);
+                chunks.clear_made();
+                tour.watch = Some(Watch { asked: Instant::now(), began: None, ended: None, swapped: 0, frames: 0, while_changing: 0, midway: false });
+                tour.phase = Phase::Wait(Instant::now());
+            }
         }
         Phase::Wait(arrived) => {
             let waited = arrived.elapsed();
-            let still = player.body.change.is_none();
+            let still = player.body.change.is_none() && player.gathering.is_none();
             if still && chunks.counts.waiting == 0 && waited > Duration::from_millis(200) || waited > Duration::from_secs(60) {
                 let c = chunks.counts;
                 tour.phase =
@@ -3060,9 +3250,13 @@ fn go_on_tour(
             let calls = drawn.iter().filter(|v| v.get()).count();
             let each = |d: Duration| d.as_secs_f32() * 1000.0 / (*made).max(1) as f32;
             let spent = took.2;
+            let changed = match (&tour.watch, stop.then) {
+                (Some(watch), Some(to)) => watch.said(to),
+                _ => String::new(),
+            };
             tour.written += &format!(
                 "{}: {:.0} frames a second (worst frame {:.1} ms); {} chunks shown, {}k triangles, {calls} meshes drawn; {made} chunks made in {:.2} s, \
-                 {:.1} ms each (asking the area {:.1}, edits {:.1}, elements {:.1}, meshing {:.1}), the slowest {:.0} ms{walked}\n",
+                 {:.1} ms each (asking the area {:.1}, edits {:.1}, elements {:.1}, meshing {:.1}), the slowest {:.0} ms{walked}{changed}\n",
                 stop.name,
                 1.0 / mean,
                 frames[frames.len() - 1] * 1000.0,

@@ -83,8 +83,9 @@ Two windows, one tiny and one a person, in a shared world (`README.md`).
       nothing inside changes. Dug into it, refused.
 - [ ] **Taking back** (`Shift+Z` with a tool, or `Ctrl+Shift+Z`): the tiny holds a plot (`4`) and
       lets the person in (`5`); the person digs a hole in it and places something there. The tiny
-      aims at the hole and takes it back: the ground is whole. Aimed at what was placed: it is gone. The
-      person's `Z` does not bring either back. A hole the person digs across the plot's edge is
+      aims at the hole and takes it back: the ground is whole. Aimed at what was placed: it is gone
+      from there, and the person's HUD says something was sent back to them; their `8` puts it down
+      again before them. The person's `Z` does not bring either back. A hole the person digs across the plot's edge is
       refused to the tiny ("reaches beyond your land"); the land's owner (`--public ann`: ann)
       takes back anything there.
 - [ ] **Roles** (`7`, on a tile you own: `--public` off, the world's tiles given an owner): looking at
@@ -112,6 +113,40 @@ Two windows, one tiny and one a person, in a shared world (`README.md`).
       the bank.
 - [ ] **Co-owner** (`9` on your tile, looking at the other): they are told they own it with you,
       and `U`, `7` and `Shift+7` work for them; their `Shift+9` gives up their share.
+- [ ] **Notice, the rest of it**: the HUD of whoever gave notice says "your notice on bea's Log: 10
+      min more", and "run out: 6 sends it back" once it has. `Shift+6` on it takes the notice back:
+      both HUD lines go. Given again, then the server stopped and started again (Ctrl+C) after a few
+      minutes: the notice is still there with the minutes it had left, not ten again. `X` on
+      another's thing off your land: "only they take it away". In `--public ann`, ann's `X` on
+      bea's log is refused too ("give notice").
+- [ ] **Putting back where one may not**: with something sent back to you, stand at a river's edge
+      and aim into the channel, `8`: refused ("river's channel"); aimed at dry ground, put down. In
+      another's closed tile, refused as placing there is.
+- [ ] **Claiming, the limits**: claim four tiles joined to each other (`9` on each); the fifth is
+      refused ("as many as one may"). A tile the other owns: refused, naming them. Walk to the
+      landscape's edge and `9` beyond it: "beyond the world". The server stopped and started again:
+      the tiles are still yours.
+- [ ] **A tile's mode, kept**: set your tile to workshop (`U`), stop and start the server: the HUD
+      still says "workshop on this tile" there. With the workshop's tool (`N` to "all"), step off
+      it: "world mode here", and the tool is the world's. `U` again on it: "the world's mode".
+- [ ] **Lapse** (a save whose rule book says `lapse 120`): claim a tile and walk away without
+      building: two minutes on, it is the wilderness again (`Shift+7` there: "no one owns"). Claim
+      another and place something on it, standing on it, every minute: it stays yours.
+- [ ] **Quotas grown by play, and a claim's cost** (a save with `claims 1`, `grow 120`, and in world
+      mode `economy on` and `claim-cost stone 10`): a second claim is refused ("the quota grows with
+      play"); two minutes played on the server later, it is made. With no stone in your pack, a
+      claim is refused ("costs 10 kg of stone"); having dug 10 kg of stone on a public tile, it is
+      made and the pack is 10 kg lighter.
+- [ ] **A path is kept as a river is**: on a tile you own that a path crosses, placing a log on the
+      path is refused ("the path"); beside it, placed.
+- [ ] **A crossing in the wilderness** (two players on land no one claimed, by a river): lay a
+      bridge across it (`P`, the bridge made larger with the wheel till it reaches both banks). The
+      other walks over it. You: `X`, `G`, `K` on it and `Z` after placing it are each refused
+      ("everyone's crossing"). The same bridge on your own tile you take up again.
+- [ ] **Clearing what is locked**: a save with a stone pillar of the other's, locked, standing in a
+      river (as before routes were kept; a log would float, and a floating thing is in no one's
+      way): your `6` on it moves it to the bank, still theirs and locked. `6` on a thing in no
+      route locks it or gives notice as before.
 - [ ] **Slowed near a tiny**: as a person, walk towards the tiny: within about ten metres you slow,
       and `Shift` no longer runs; walking away, full pace again.
 - [ ] **The mark over a tiny**: as the person, a ring in the tiny's shirt colour where the tiny
