@@ -90,7 +90,7 @@ impl World {
             return Err(why);
         }
         let Some(pl) = self.find(*id) else { return Ok(()) };
-        self.check_rule(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }).map_err(|d| d.reason)
+        self.check_rule(actor, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(*id), given: &self.given_of(*id), locked: self.is_locked(*id) }).map_err(|d| d.reason)
     }
 
     fn node_name(&self, node: &Node) -> String {

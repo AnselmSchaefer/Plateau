@@ -101,33 +101,53 @@ impl World {
     /// another's later change rests on it or relates to it, someone carries what it made, another
     /// paddles it, or another is in it or tied to it now.
     pub(super) fn undo_refused(&mut self, at: usize) -> Option<String> {
+        let author = self.history.undo[at].author.clone();
+        self.undo_refused_by(at, &author, &[], None)
+    }
+
+    /// As `undo_refused`, with `caller` (who asks to undo it: its author in `undo`, or an owner of
+    /// the land in `take_back`) and `group` (indices in `history.undo` being undone together).
+    /// When `caller` is not the author, later entries of the author's own outside `group` also
+    /// refuse it, and active player locks and stakes are checked against `caller`.
+    pub(super) fn undo_refused_by(&mut self, at: usize, caller: &str, group: &[usize], known_reach: Option<&Reach>) -> Option<String> {
         let done = self.history.undo[at].clone();
-        let reach = self.reach_of(&done);
+        let computed;
+        let reach = match known_reach {
+            Some(r) => r,
+            None => {
+                computed = self.reach_of(&done);
+                &computed
+            }
+        };
         for &id in &reach.elements {
             if let Some((who, _)) = self.held.iter().find(|(_, h)| h.id == id) {
-                if *who == done.author {
+                if *who == caller {
                     return Some(format!("you are carrying {}: set it down before undoing", self.element_name(id)));
                 }
                 return Some(format!("{who} is carrying {}: it cannot be undone now", self.element_name(id)));
             }
-            if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == id && **p != done.author) {
+            if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == id && **p != caller) {
                 return Some(format!("{who} is paddling {}: it cannot be undone now", self.element_name(id)));
             }
             let me = Node::Element(id);
             let other = self.graph.touching(&me).into_iter().find(|r| {
                 r.kind != Kind::OwnedBy
-                    && ((r.from == me && matches!(&r.to, Node::Player(p) if *p != done.author)) || (r.to == me && matches!(&r.from, Node::Player(p) if *p != done.author)))
+                    && ((r.from == me && matches!(&r.to, Node::Player(p) if *p != caller)) || (r.to == me && matches!(&r.from, Node::Player(p) if *p != caller)))
             });
             if let Some(r) = other {
                 let who = if r.from == me { r.to } else { r.from };
                 return Some(format!("{who} is in or tied to {}: it cannot be undone now", self.element_name(id)));
             }
         }
-        if let Some(why) = self.staked_off_action(&done.author, &done.action, false) {
+        if let Some(why) = self.staked_off_action(caller, &done.action, false) {
             return Some(why);
         }
+        let taking_back = caller != done.author;
         for j in at + 1..self.history.undo.len() {
-            if self.history.undo[j].author == done.author {
+            if group.contains(&j) {
+                continue;
+            }
+            if !taking_back && self.history.undo[j].author == done.author {
                 continue;
             }
             let later = self.history.undo[j].clone();
@@ -160,6 +180,29 @@ impl World {
         }
     }
 
+    /// The land at `at` that `player` owns and `author` does not: a plot of the rule book, the
+    /// tile, or the plot `player` holds (R6). What another made in it is the owner's to take back.
+    pub(super) fn own_land(&self, player: &str, author: &str, at: [f32; 3]) -> Vec<Box3> {
+        let has = |list: &[String], who: &str| list.iter().any(|x| x == who);
+        let mut out = Vec::new();
+        for plot in &self.rules.plots {
+            if plot.contains_point(at) && has(&plot.owners, player) && !has(&plot.owners, author) {
+                out.push((plot.lo, plot.hi));
+            }
+        }
+        let tile = crate::rules::tile_of_point(at);
+        if self.rules.areas.iter().any(|t| t.tile == tile && has(&t.owners, player) && !has(&t.owners, author)) {
+            let w = crate::WIDTH;
+            out.push(([tile[0] as f32 * w, f32::MIN, tile[1] as f32 * w], [(tile[0] + 1) as f32 * w, f32::MAX, (tile[1] + 1) as f32 * w]));
+        }
+        if let Some(s) = self.stake_of(player)
+            && s.contains(at)
+        {
+            out.push((s.lo, s.hi));
+        }
+        out
+    }
+
     /// The change just made (the last in `history.undo`) is its author's: what they undid is no
     /// longer theirs to redo, and what others undid that it meets is no longer theirs.
     pub(super) fn after_new_change(&mut self) {
@@ -172,8 +215,14 @@ impl World {
     /// and after a redo, so two players cannot redo conflicting changes on top of each other).
     pub(super) fn trim_others_redo(&mut self, done: &Done) {
         let reach = self.reach_of(done);
-        let others: Vec<String> = self.history.redo.keys().filter(|p| **p != done.author).cloned().collect();
-        for p in others {
+        self.trim_redo_reach(&reach, Some(&done.author));
+    }
+
+    /// Trims every player's redo stack (except `skip_player`, if given) of any entry meeting
+    /// `reach` and everything made after it.
+    pub(super) fn trim_redo_reach(&mut self, reach: &Reach, skip_player: Option<&str>) {
+        let players: Vec<String> = self.history.redo.keys().filter(|p| skip_player != Some(p.as_str())).cloned().collect();
+        for p in players {
             let stack = self.history.redo.get(&p).cloned().unwrap_or_default();
             let mut last_met = None;
             for (i, d) in stack.iter().enumerate() {
@@ -227,7 +276,7 @@ impl World {
                     return Some(why);
                 }
                 let world = crate::cut::local_edit_to_world(edit, pl.transform());
-                self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id) })
+                self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id), locked: self.is_locked(*id) })
                     .err()
                     .map(|d| d.reason)
             }
@@ -242,7 +291,7 @@ impl World {
                 if let Some(why) = self.in_use(pl.id, author).or_else(|| self.others_rest_on(author, pl.id)) {
                     return Some(why);
                 }
-                self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id) })
+                self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id), locked: self.is_locked(pl.id) })
                     .err()
                     .map(|d| d.reason)
             }
@@ -251,7 +300,7 @@ impl World {
                 if let Some(why) = self.in_use(original.id, author).or_else(|| self.others_rest_on(author, original.id)) {
                     return Some(why);
                 }
-                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id) }) {
+                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id), locked: self.is_locked(original.id) }) {
                     return Some(d.reason);
                 }
                 if self.in_wilderness(original.pos) { self.wild_quota_refused(author, self.owner_of(original.id)) } else { None }
@@ -262,7 +311,7 @@ impl World {
                     return Some(why);
                 }
                 // Taken up, or shoved, where it was; and set down, if it was, where it went.
-                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: before.pos, owner: self.owner_of(*id), given: &self.given_of(*id) }) {
+                if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: before.pos, owner: self.owner_of(*id), given: &self.given_of(*id), locked: self.is_locked(*id) }) {
                     return Some(d.reason);
                 }
                 if !dropped {
@@ -374,12 +423,11 @@ impl World {
     }
 
     /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a
-    /// builder of a plot or a tile of theirs.
+    /// player given a role in a plot or a tile of theirs.
     pub(super) fn has_leave(&self, owner: &str, player: &str) -> bool {
-        let has = |list: &[String], who: &str| list.iter().any(|x| x == who);
         self.stake_of(owner).is_some_and(|s| s.guests.contains(player))
-            || self.rules.plots.iter().any(|plot| has(&plot.owners, owner) && (has(&plot.owners, player) || has(&plot.builders, player)))
-            || self.rules.areas.iter().any(|a| has(&a.owners, owner) && (has(&a.owners, player) || has(&a.builders, player)))
+            || self.rules.plots.iter().any(|plot| plot.is_owner(owner) && (plot.is_owner(player) || plot.is_member(player)))
+            || self.rules.areas.iter().any(|a| a.is_owner(owner) && (a.is_owner(player) || a.role_of(player) == crate::rules::Role::Member))
     }
 
     /// Why `player` may not change the element `id` now, if they may not: someone carries it, or

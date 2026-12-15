@@ -11,7 +11,7 @@ use std::sync::Arc;
 use plateau_engine::body::{Body, Intent};
 use plateau_engine::compose::{Composed, ComposedLog, PlacedElement};
 use plateau_engine::edit::{Edit, EditLog, SavedTile, Shape, WorldSave};
-use plateau_engine::rules::{Action, AreaPolicy, CutCarryPolicy, Plot, Role, RolePolicy, RuleBook};
+use plateau_engine::rules::{Action, AreaPolicy, CutCarryPolicy, Plot, Role, RolePolicy, RuleBook, one_role};
 use plateau_engine::water::{WaterBasin, WaterBody, WaterLog};
 use plateau_engine::{Material, Region, SIZES, Size, chunk, laws};
 
@@ -40,22 +40,21 @@ fn rulebook_enforces_roles_scale_caps_guards_plots_and_object_ownership() {
     // 2. Claim tile [0, 0] for owner "alice", trusted builder "bob", tiny-friendly visitors,
     //    with 2.0m border_guard and 4.0m spawn_guard around (32, 60).
     let mut p0 = AreaPolicy::owned([0, 0], "alice");
-    p0.builders.push("bob".into());
-    p0.builder_policy = RolePolicy::builder();
+    p0 = p0.with_role("builder", RolePolicy::builder(), &["bob"]);
     p0.visitor_policy = RolePolicy::tiny_visitor();
     p0.border_guard = 2.0;
     p0.spawn_guard = 4.0;
     rules.set_area(p0);
 
-    // Claim neighbor tile [1, 0] (x in [64, 128)) as read-only for visitors, owned by "carol".
+    // Claim neighbor tile [1, 0] (x in [64, 128)) as the floor alone for visitors, owned by "carol".
     let mut p1 = AreaPolicy::owned([1, 0], "carol");
-    p1.visitor_policy = RolePolicy::read_only();
+    p1.visitor_policy = RolePolicy::floor();
     rules.set_area(p1);
 
     // Role lookups
     let a0 = rules.area_policy([0, 0]).unwrap();
     assert_eq!(a0.role_of("alice"), Role::Owner);
-    assert_eq!(a0.role_of("bob"), Role::Builder);
+    assert_eq!(a0.role_of("bob"), Role::Member);
     assert_eq!(a0.role_of("eve"), Role::Visitor);
 
     // Owner "alice" can sculpt at Person scale even right at the spawn and border of her own tile.
@@ -103,7 +102,7 @@ fn rulebook_enforces_roles_scale_caps_guards_plots_and_object_ownership() {
             .is_err()
     );
 
-    // Cross-border edit AABB touching tile [1, 0] (carol's read-only tile) is denied even for alice!
+    // Cross-border edit AABB touching tile [1, 0] (carol's floor-only tile) is denied even for alice!
     assert!(
         rules
             .check(
@@ -148,34 +147,33 @@ fn rulebook_enforces_roles_scale_caps_guards_plots_and_object_ownership() {
     // CutCarryPolicy::OwnOnly: visitor "eve" can cut/carry/remove her own object, NOT alice's!
     assert!(
         rules
-            .check("eve", &Action::CutOrCarry { at: [20.0, 0.0, 20.0], owner: Some("eve"), given: &[] })
+            .check("eve", &Action::CutOrCarry { at: [20.0, 0.0, 20.0], owner: Some("eve"), given: &[], locked: false })
             .is_ok()
     );
     assert!(
         rules
-            .check("eve", &Action::CutOrCarry { at: [20.0, 0.0, 20.0], owner: Some("alice"), given: &[] })
+            .check("eve", &Action::CutOrCarry { at: [20.0, 0.0, 20.0], owner: Some("alice"), given: &[], locked: false })
             .is_err()
     );
     assert!(
         rules
-            .check("eve", &Action::RemoveElement { at: [20.0, 0.0, 20.0], owner: Some("alice"), given: &[] })
+            .check("eve", &Action::RemoveElement { at: [20.0, 0.0, 20.0], owner: Some("alice"), given: &[], locked: false })
             .is_err()
     );
 
-    // 3. Sub-volume Plot: "carol" leases a tiny hobbit-cavity plot inside her read-only tile [1, 0] to "eve"!
+    // 3. Sub-volume Plot: "carol" leases a tiny hobbit-cavity plot inside her floor-only tile [1, 0] to "eve"!
     rules.set_plot(Plot {
         id: 1,
         name: "hobbit-hollow".into(),
         lo: [80.0, 0.0, 30.0],
         hi: [82.0, 2.0, 32.0],
         owners: vec!["eve".into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
-        visitor_policy: Some(RolePolicy::read_only()),
+        roles: Default::default(),
+        visitor_policy: Some(RolePolicy::floor()),
     });
 
     // "eve" can sculpt and place freely INSIDE her leased plot (even at person scale),
-    // but is still blocked outside the plot in carol's read-only tile!
+    // but is still blocked outside the plot in carol's floor-only tile!
     assert!(
         rules
             .check(
@@ -196,10 +194,10 @@ fn rulebook_enforces_roles_scale_caps_guards_plots_and_object_ownership() {
                 &Action::Sculpt { lo: [81.5, 0.2, 31.5], hi: [83.0, 1.2, 33.0], player_size: SIZES[1].1, is_water: false },
             )
             .is_err(),
-        "sculpt spilling outside leased plot into read-only tile must be denied"
+        "sculpt spilling outside leased plot into floor-only tile must be denied"
     );
 
-    // Outsider "dan" cannot edit inside eve's plot (plot's visitor_policy = read_only).
+    // Outsider "dan" cannot edit inside eve's plot (plot's visitor_policy = the floor).
     assert!(
         rules
             .check(
@@ -335,7 +333,7 @@ fn pond_expansion_fills_carved_channel_supports_tiny_and_person_physics_and_resp
 #[test]
 fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
     // 1. A save of only edits and elements parses cleanly with default empty tiles/rules/water.
-    let bare = "plateau-world 2\narea The walled garden\nseed 7\n\
+    let bare = "plateau-world 3\narea The walled garden\nseed 7\n\
                   sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
                   element 1 elements/modules/tree.wasm seed 7 pos 32 0 48 yaw 0.5 scale 1 size 1.7 after 1\n";
     let parsed_bare = WorldSave::from_text(bare).unwrap();
@@ -352,8 +350,7 @@ fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
     let mut rules = RuleBook::new();
     let mut pol = AreaPolicy::owned([0, 0], "alice");
     pol.owners.push("bob".into());
-    pol.builders = vec!["carol".into()];
-    pol.builder_policy = RolePolicy::builder();
+    pol = pol.with_role("builder", RolePolicy::builder(), &["carol"]).with_role("friend", RolePolicy::tiny_visitor(), &["carol", "dan"]);
     pol.visitor_policy = RolePolicy::tiny_visitor();
     pol.border_guard = 2.0;
     pol.spawn_guard = 4.5;
@@ -364,9 +361,8 @@ fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
         lo: [10.0, 0.0, 12.0],
         hi: [12.5, 2.5, 14.5],
         owners: vec!["eve".into()],
-        builders: vec!["dan".into()],
-        builder_policy: RolePolicy::tiny_visitor(),
-        visitor_policy: Some(RolePolicy::read_only()),
+        roles: one_role("builder", RolePolicy::tiny_visitor(), &["dan"]),
+        visitor_policy: Some(RolePolicy::floor()),
     });
 
     let water_body = WaterBody {
@@ -399,6 +395,7 @@ fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
         local_edits: Vec::new(),
         author: Some("eve".into()),
         params: Vec::new(),
+        locked: false,
     }];
 
     let mut save = WorldSave::with_elements("The walled garden", 7, edits, elements);
@@ -436,21 +433,21 @@ fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
 
 #[test]
 fn role_policy_encode_decode_round_trips() {
-    for p in [RolePolicy::full(), RolePolicy::builder(), RolePolicy::tiny_visitor(), RolePolicy::read_only()] {
+    for p in [RolePolicy::full(), RolePolicy::builder(), RolePolicy::tiny_visitor(), RolePolicy::floor(), RolePolicy::wilderness()] {
         let enc = p.encode();
         let dec = RolePolicy::decode(&enc).unwrap();
         assert_eq!(p, dec);
     }
     let custom = RolePolicy {
-        visit: true,
-        interact: false,
         sculpt_max: Some(Size::Person),
         place_max: Some(Size::Tiny),
         water_max: Some(Size::Person),
         cut_carry: CutCarryPolicy::OwnOnly,
     };
     assert_eq!(RolePolicy::decode(&custom.encode()).unwrap(), custom);
-    assert!(RolePolicy::decode("1,1,giant,giant,giant,any").is_err(), "there is no giant");
+    assert!(RolePolicy::decode("giant,giant,giant,any").is_err(), "there is no giant");
+    assert!(RolePolicy::decode("1,1,person,person,person,any").is_err(), "the floor is no one's to give: no visit, no interact");
+    assert!(RolePolicy::decode("none,none,none,none").is_err(), "no one is kept from their own things");
 }
 
 #[test]

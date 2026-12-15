@@ -2,7 +2,7 @@
 //!
 //! A save's edits, water and placed elements are only meaningful against the very modules they were
 //! made on: an area rebuilt with a changed `sample` gives the same carves a different hill to cut.
-//! So a save (`plateau-world 2`) names each module it uses by a path relative to the world's root
+//! So a save (`plateau-world 3`) names each module it uses by a path relative to the world's root
 //! (the folder its modules are looked for under, as `OpenWorld::open` and `ElementCatalog` have it)
 //! and by the SHA-256 of the module's bytes:
 //!

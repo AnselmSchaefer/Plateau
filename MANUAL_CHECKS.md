@@ -81,6 +81,24 @@ Two windows, one tiny and one a person, in a shared world (`README.md`).
 - [ ] In a world whose rule book gives the tiny a reserve (a plot where others sculpt only at a
       tiny's size), the person digs beside it: the hole stops at the reserve's edge, square, and
       nothing inside changes. Dug into it, refused.
+- [ ] **Taking back** (`Shift+Z` with a tool, or `Ctrl+Shift+Z`): the tiny holds a plot (`4`) and
+      lets the person in (`5`); the person digs a hole in it and places something there. The tiny
+      aims at the hole and takes it back: the ground is whole. Aimed at what was placed: it is gone. The
+      person's `Z` does not bring either back. A hole the person digs across the plot's edge is
+      refused to the tiny ("reaches beyond your land"); the land's owner (`--public ann`: ann)
+      takes back anything there.
+- [ ] **Roles** (`7`, on a tile you own: `--public` off, the world's tiles given an owner): looking at
+      the other player, `7`: they are told they are builder, and they place and dig as you do; `7`
+      again: refused again. `Shift+7`: anyone places; again: no one but you and builders. The other,
+      pressing `7` on your tile, is refused ("only its owners").
+- [ ] **Locks** (`6`): aim at a log of yours, `6`: locked. The other grabs it (`G`), chops it (`K`),
+      shoves it (`X`): each refused, saying you locked it. `6` again: they carry it.
+- [ ] **The mark over a tiny**: as the person, a ring in the tiny's shirt colour where the tiny
+      is, the same size on the screen near and 30 m off, seen through what stands between; none
+      over another person, and none for the tiny looking at the person.
+- [ ] **Reserves shown**: holding the brush (`B`) or placing (`P`), the person sees the tiny's
+      reserve as an orange box (edges and a faint fill), at its place, of its size; without a tool
+      it is hidden. The tiny, who may sculpt there, sees no box.
 - [ ] Falls after the lake fix (2026-12-14): a log and a stone on the lawn, a lake laid under them:
       the log floats, the stone sinks to the bed. A log let fall where a hill meets the lawn rests
       in the crease.

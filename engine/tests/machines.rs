@@ -56,9 +56,7 @@ fn element(name: &str) -> String {
 fn garden() -> WorldSave {
     let mut save = WorldSave::new("The walled garden", 7, Vec::new());
     save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
-    let mut rights = AreaPolicy::owned([0, 0], "ann");
-    rights.builders = vec!["bea".into(), "cal".into()];
-    save.rules.set_area(rights);
+    save.rules.set_area(AreaPolicy::owned([0, 0], "ann").with_role("builder", plateau_engine::rules::RolePolicy::builder(), &["bea", "cal"]));
     save
 }
 
@@ -371,6 +369,7 @@ fn the_wilds_come_to_the_same_on_every_machine() {
             local_edits: Vec::new(),
             author: None,
             params: Vec::new(),
+            locked: false,
         };
         let mut start = WorldSave::with_elements("Wild ground by a river", 7, Vec::new(), vec![tree(1, ground(14.0, 14.0)), tree(2, ground(18.0, 16.0))]);
         start.tiles = vec![SavedTile { at: tile, module: "areas/modules/ground.wasm".into(), seed: 7 }];
@@ -378,9 +377,7 @@ fn the_wilds_come_to_the_same_on_every_machine() {
         std::fs::create_dir_all(repo().join("landscapes")).unwrap();
         std::fs::write(repo().join("landscapes/machines.landscape"), land.encode()).unwrap();
         start.mode = WorldMode::World;
-        let mut rights = AreaPolicy::owned(tile, NAMES[0]);
-        rights.builders = NAMES[1..].iter().map(|n| n.to_string()).collect();
-        start.rules.set_area(rights);
+        start.rules.set_area(AreaPolicy::owned(tile, NAMES[0]).with_role("builder", plateau_engine::rules::RolePolicy::builder(), &NAMES[1..]));
         let up = |p: [f32; 3]| [p[0], p[1] + 10.0, p[2]];
         let mut rec = Rec::new(&start, log, [up(ground(12.0, 12.0)), up(ground(20.0, 12.0)), up(ground(16.0, 20.0))]);
         rec.done(0, Action::Become { module: "characters/modules/strong-person.wasm".into(), params: Vec::new(), seed: None });

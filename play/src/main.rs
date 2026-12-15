@@ -473,7 +473,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::sayings).chain(), figure::names, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
@@ -705,7 +705,7 @@ fn setup(
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot\n\
-             shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  Enter talk",
+             shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
         text(14.0),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
@@ -1327,6 +1327,21 @@ fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, 
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
 }
 
+/// `6`: what is aimed at, one's own, locked or let be (V): locked, no one else moves, carries or
+/// cuts it.
+fn lock_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    if a.ctrl || !a.keys.just_pressed(KeyCode::Digit6) || ctx.carry.is_carrying() {
+        return;
+    }
+    match aimed_element(ctx, a, a.reach * 10.0) {
+        Some((id, _)) => {
+            let locked = !ctx.world.0.is_locked(id);
+            ctx.apply(player, live::Action::Lock { id, locked });
+        }
+        None => player.say("aim at a thing of yours to lock it, or let it be (6)"),
+    }
+}
+
 /// `3`: ties what is aimed at to what is aimed at next (or to the ground), by a kind of relation
 /// their modules declare (phase O: a rope to a boat, a crank to a lantern), fixed where each was
 /// aimed at; aimed at nothing, lets go. `Shift+3`: unties the first declared relation of what is
@@ -1504,7 +1519,25 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 /// Undo and redo; saving and loading the world.
 fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, ctrl, tool_active, .. } = *a;
-    if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyZ) {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyZ) && shift {
+        // Shift: take back another's latest change where one aims, in land of one's own (V).
+        let at = aimed_element(ctx, a, a.reach * 10.0)
+            .map(|(_, at)| at)
+            .or_else(|| ctx.sculpt.aim.map(|(hit, _)| hit.map(|c| c as f32)))
+            .or_else(|| ctx.place.aim.map(|(hit, _)| hit.map(|c| c as f32)))
+            .or_else(|| {
+                let mut combined = ctx.world.0.combined();
+                body::look(&mut combined, a.pivot, a.dir, a.psize, a.reach * 10.0).ok().flatten().map(|h| h.map(|c| c as f32))
+            });
+        match at {
+            Some(at) => {
+                ctx.cancel_carry(player, false);
+                _ = ctx.apply(player, live::Action::TakeBack { at });
+            }
+            None => player.say("aim at what another made in your land to take it back (Shift+Z)"),
+        }
+    } else if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyZ) {
         ctx.cancel_carry(player, false);
         ctx.apply(player, live::Action::Undo);
     }
@@ -1795,6 +1828,8 @@ fn look_and_ask(
     chop_input(&mut ctx, &mut player, &asking);
     tie_input(&mut ctx, &mut player, &asking);
     beside::plot_input(&mut ctx, &mut player, &asking);
+    beside::role_input(&mut ctx, &mut player, &asking);
+    lock_input(&mut ctx, &mut player, &asking);
     shove_input(&mut ctx, &mut player, &asking);
     carry_input(&mut ctx, &mut player, &asking);
     history_input(&mut ctx, &mut player, &asking);

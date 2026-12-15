@@ -10,7 +10,7 @@ use plateau_engine::graph::Node;
 use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World, stake_at};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
-use plateau_engine::rules::{AreaPolicy, Plot, RolePolicy};
+use plateau_engine::rules::{AreaPolicy, Plot, RolePolicy, one_role};
 use plateau_engine::{Limits, Material, Region, laws};
 
 const PERSON: f32 = 1.7;
@@ -122,8 +122,7 @@ fn what_a_tiny_s_house_rests_on_is_moved_only_with_their_leave() {
         lo: [50.0, -1.0, 50.0],
         hi: [51.0, 1.0, 51.0],
         owners: vec![BEA.into()],
-        builders: vec![CAL.into()],
-        builder_policy: RolePolicy::builder(),
+        roles: one_role("builder", RolePolicy::builder(), &[CAL]),
         visitor_policy: None,
     });
     assert!(act(&mut world, CAL, &mut cal, Action::Grab { id: spare_plinth }).is_done(), "cal has leave as builder of bea's plot");
@@ -175,8 +174,7 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
         lo,
         hi,
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::tiny_visitor()),
     });
     // Bea places a tiny scene house inside her reserve: ann's spade beside the reserve must neither
@@ -238,8 +236,7 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
         lo: [39.2, lawn - 0.1, 50.0],
         hi: [39.4, lawn + 0.1, 50.2],
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::tiny_visitor()),
     });
     refused(&mut world, ANN, &mut ann, dig([39.7, lawn, 50.1]), "plot");
@@ -262,8 +259,7 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
         lo: [40.0, lawn - 2.0, 48.0],
         hi: [44.0, lawn + 2.0, 52.0],
         owners: vec![BEA.into()],
-        builders: Vec::new(),
-        builder_policy: RolePolicy::builder(),
+        roles: Default::default(),
         visitor_policy: Some(RolePolicy::tiny_visitor()),
     });
     let mut a1 = Body::standing(&mut w_spared.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
@@ -278,4 +274,206 @@ fn a_person_s_spade_beside_a_tiny_s_reserve_digs_about_it() {
     done(&mut w_open, ANN, &mut a2, dig_w);
     let open_kg: f32 = Material::ALL.iter().map(|&m| w_open.inventory(ANN).get(m)).sum();
     assert!(spared_kg > 0.0 && spared_kg < open_kg * 0.75, "spared yield {spared_kg} kg should be well below unspared {open_kg} kg");
+}
+
+/// Bea's yard (her plot in cal's garden, where anyone may build): what ann made in it, bea takes
+/// back, and ann cannot redo it; a hole ann dug across its edge, and the log ann laid outside, are
+/// not bea's to take back; the log, in cal's tile, is cal's.
+#[test]
+fn a_plot_s_owner_takes_back_what_another_made_in_it() {
+    let mut world = garden();
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 48.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [41.0, 40.0, 51.0], TINY).unwrap();
+    let mut cal = Body::standing(&mut world.combined(), [36.0, 40.0, 46.0], PERSON).unwrap();
+    for (who, body) in [(ANN, &mut ann), (BEA, &mut bea), (CAL, &mut cal)] {
+        done(&mut world, who, body, Action::Join);
+    }
+    let lawn = Body::standing(&mut world.combined(), [42.0, 40.0, 50.0], PERSON).unwrap().feet[1] as f32;
+    world.rules.set_plot(Plot {
+        id: 1,
+        name: "bea-yard".into(),
+        lo: [40.0, lawn - 2.0, 48.0],
+        hi: [44.0, lawn + 4.0, 52.0],
+        owners: vec![BEA.into()],
+        roles: Default::default(),
+        visitor_policy: Some(RolePolicy::full()),
+    });
+    let dig = |at: [f32; 3]| Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.4 }, at, 0.05, None, PERSON), hit: at, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
+    let take_back = |at: [f32; 3]| Action::TakeBack { at };
+    let (hole, across, outside) = ([42.0, lawn, 50.0], [40.1, lawn, 49.0], [36.0, lawn + 0.3, 50.0]);
+    let below = |p: [f32; 3]| [p[0], lawn - 0.2, p[2]];
+
+    done(&mut world, ANN, &mut ann, dig(hole));
+    let pillar = done(&mut world, ANN, &mut ann, place(PILLAR, [43.0, lawn + 0.05, 51.0], 0.2))[0];
+    done(&mut world, ANN, &mut ann, dig(across));
+    let log = done(&mut world, ANN, &mut ann, place(LOG, outside, 1.0))[0];
+    assert!(ground_at(&mut world, &[below(hole)])[0] > 0.0, "ann dug the hole");
+    laws_hold(&mut world);
+
+    refused(&mut world, BEA, &mut bea, take_back(across), "beyond your land");
+    refused(&mut world, BEA, &mut bea, take_back(outside), "not your land");
+    assert!(matches!(act(&mut world, ANN, &mut ann, take_back(hole)), Outcome::Unchanged(_)), "ann's own are hers to undo, not take back");
+    // The hole was not ann's latest: what she made after it does not meet it.
+    done(&mut world, BEA, &mut bea, take_back(hole));
+    assert!(ground_at(&mut world, &[below(hole)])[0] < 0.0, "the lawn is whole again");
+    let at = world.find(pillar).unwrap().pos;
+    done(&mut world, BEA, &mut bea, take_back(at));
+    assert!(world.find(pillar).is_none(), "the pillar is taken back");
+    match act(&mut world, BEA, &mut bea, take_back(hole)) {
+        Outcome::Unchanged(_) => {}
+        other => panic!("nothing more of ann's is there: {other:?}"),
+    }
+    laws_hold(&mut world);
+
+    let at = world.find(log).unwrap().pos;
+    done(&mut world, CAL, &mut cal, take_back(at));
+    assert!(world.find(log).is_none(), "cal takes back the log in his tile");
+    // Ann's own undo finds only the hole across the edge; what was taken back is no one's to redo.
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert!(ground_at(&mut world, &[below(across)])[0] < 0.0, "ann undid the hole across the edge");
+    assert!(!act(&mut world, ANN, &mut ann, Action::Undo).is_done(), "nothing of ann's is left to undo");
+    assert!(world.find(pillar).is_none() && world.find(log).is_none());
+    assert!(ground_at(&mut world, &[below(hole)])[0] < 0.0);
+    laws_hold(&mut world);
+}
+
+/// `TakeBack` enforces out-of-order dependencies (including same-author later changes), trims
+/// dependent redo entries (including the author's), respects active locks and stakes, refuses
+/// co-owned plots and non-finite coordinates, and `RuleBook::plot_refuses_sculpt` ignores
+/// tile-level denials when deciding which plots to highlight as reserves.
+#[test]
+fn take_back_respects_dependencies_redo_stakes_and_locks() {
+    assert!(!Action::TakeBack { at: [f32::NAN, 0.0, 0.0] }.is_finite());
+
+    let mut world = garden();
+    let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 48.0], PERSON).unwrap();
+    let mut bea = Body::standing(&mut world.combined(), [41.0, 40.0, 51.0], PERSON).unwrap();
+    let mut cal = Body::standing(&mut world.combined(), [36.0, 40.0, 46.0], PERSON).unwrap();
+    for (who, body) in [(ANN, &mut ann), (BEA, &mut bea), (CAL, &mut cal)] {
+        done(&mut world, who, body, Action::Join);
+    }
+    let lawn = Body::standing(&mut world.combined(), [42.0, 40.0, 50.0], PERSON).unwrap().feet[1] as f32;
+    world.rules.set_plot(Plot {
+        id: 1,
+        name: "bea-yard".into(),
+        lo: [40.0, lawn - 2.0, 48.0],
+        hi: [45.0, lawn + 4.0, 53.0],
+        owners: vec![BEA.into()],
+        roles: Default::default(),
+        visitor_policy: Some(RolePolicy::full()),
+    });
+
+    // 1. Same-author later dependent stack: ann stacks p2 on p1. Bea cannot take back p1 out from
+    // under ann's own p2; she must take back p2 first, then p1.
+    let p1 = done(&mut world, ANN, &mut ann, place(PILLAR, [42.0, lawn + 0.05, 50.0], 0.2))[0];
+    let p1_top = world.find(p1).unwrap().pos[1] + 0.65;
+    let p2 = done(&mut world, ANN, &mut ann, place(PILLAR, [42.0, p1_top, 50.0], 0.1))[0];
+    assert!(world.graph.supports_of(p2).contains(&Node::Element(p1)));
+    let p1_at = world.find(p1).unwrap().pos;
+    let p2_at = world.find(p2).unwrap().pos;
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: p1_at }, "built on it since");
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: p2_at });
+    assert!(world.find(p2).is_none());
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: p1_at });
+    assert!(world.find(p1).is_none());
+    laws_hold(&mut world);
+
+    // 2. Same-author multiple ElementSdfEdits: bea cannot take back the earlier carve before the
+    // later carve on the same log.
+    let log = done(&mut world, ANN, &mut ann, place(LOG, [42.5, lawn + 0.3, 50.5], 0.5))[0];
+    let log_pos = world.find(log).unwrap().pos;
+    let left = [log_pos[0] - 0.3, log_pos[1], log_pos[2]];
+    let right = [log_pos[0] + 0.3, log_pos[1], log_pos[2]];
+    let carve = |at: [f32; 3]| Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.08 }, at, 0.01, None, PERSON), hit: at, tool: Tool::All, target: SculptTarget::Element(log) };
+    done(&mut world, ANN, &mut ann, carve(left));
+    done(&mut world, ANN, &mut ann, carve(right));
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: left }, "built on it since");
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: right });
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: left });
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: log_pos });
+    assert!(world.find(log).is_none());
+    laws_hold(&mut world);
+
+    // 3. Redo trimming: ann stacks b2 on b1, undoes b2 (onto ann's redo stack), bea takes back b1;
+    // ann's redo must be trimmed so b2 cannot respawn with a dangling RestsOn(b1).
+    let b1 = done(&mut world, ANN, &mut ann, place(PILLAR, [43.0, lawn + 0.05, 50.0], 0.2))[0];
+    let b1_top = world.find(b1).unwrap().pos[1] + 0.65;
+    let b2 = done(&mut world, ANN, &mut ann, place(PILLAR, [43.0, b1_top, 50.0], 0.1))[0];
+    assert!(world.graph.supports_of(b2).contains(&Node::Element(b1)));
+    done(&mut world, ANN, &mut ann, Action::Undo);
+    assert!(world.find(b2).is_none());
+    let b1_at = world.find(b1).unwrap().pos;
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: b1_at });
+    assert!(world.find(b1).is_none());
+    assert!(matches!(act(&mut world, ANN, &mut ann, Action::Redo), Outcome::Unchanged(_)), "ann's dependent redo was trimmed");
+    assert!(world.find(b2).is_none());
+    laws_hold(&mut world);
+
+    // 4. Active carry lock: while ann carries an item she placed, bea cannot take it back, and the
+    // denial names ann (not "you").
+    let held_p = done(&mut world, ANN, &mut ann, place(PILLAR, [41.5, lawn + 0.05, 49.5], 0.1))[0];
+    let held_at = world.find(held_p).unwrap().pos;
+    done(&mut world, ANN, &mut ann, Action::Grab { id: held_p });
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: held_at }, "ann is carrying");
+    done(&mut world, ANN, &mut ann, Action::Return);
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: held_at });
+    assert!(world.find(held_p).is_none());
+    laws_hold(&mut world);
+
+    // 5. Held stake: bea stakes a spot outside her rule-book plot and welcomes ann; cal (tile
+    // owner) cannot take back inside bea's active stake, while bea can.
+    bea = Body::standing(&mut world.combined(), [32.0, 40.0, 48.0], PERSON).unwrap();
+    let stake = stake_at(&bea, None);
+    done(&mut world, BEA, &mut bea, stake);
+    done(&mut world, BEA, &mut bea, Action::Welcome { who: ANN.into(), may: true });
+    let staked_p = done(&mut world, ANN, &mut ann, place(PILLAR, [32.0, lawn + 0.05, 48.0], 0.15))[0];
+    let staked_at = world.find(staked_p).unwrap().pos;
+    refused(&mut world, CAL, &mut cal, Action::TakeBack { at: staked_at }, BEA);
+    done(&mut world, BEA, &mut bea, Action::TakeBack { at: staked_at });
+    assert!(world.find(staked_p).is_none());
+    laws_hold(&mut world);
+
+    // 6. Co-owned plot: bea cannot take back ann's change when ann also owns the plot.
+    world.rules.set_plot(Plot {
+        id: 2,
+        name: "shared-yard".into(),
+        lo: [46.0, lawn - 2.0, 48.0],
+        hi: [49.0, lawn + 4.0, 51.0],
+        owners: vec![BEA.into(), ANN.into()],
+        roles: Default::default(),
+        visitor_policy: Some(RolePolicy::full()),
+    });
+    let shared_p = done(&mut world, ANN, &mut ann, place(PILLAR, [47.5, lawn + 0.05, 49.5], 0.15))[0];
+    let shared_at = world.find(shared_p).unwrap().pos;
+    refused(&mut world, BEA, &mut bea, Action::TakeBack { at: shared_at }, "not your land");
+    laws_hold(&mut world);
+
+    // 7. `RuleBook::plot_refuses_sculpt` ignores tile-level denials (read-only tile) and checks
+    // only the plot's own restriction.
+    let mut rules = plateau_engine::rules::RuleBook::default();
+    rules.set_area(AreaPolicy { visitor_policy: RolePolicy::floor(), ..AreaPolicy::owned([0, 0], CAL) });
+    let public_plot = Plot {
+        id: 10,
+        name: "public-park".into(),
+        lo: [10.0, -1.0, 10.0],
+        hi: [14.0, 2.0, 14.0],
+        owners: vec![BEA.into()],
+        roles: Default::default(),
+        visitor_policy: Some(RolePolicy::full()),
+    };
+    let reserve_plot = Plot {
+        id: 11,
+        name: "tiny-reserve".into(),
+        lo: [20.0, -1.0, 20.0],
+        hi: [20.2, 0.2, 20.2],
+        owners: vec![BEA.into()],
+        roles: one_role("builder", RolePolicy::builder(), &["dan"]),
+        visitor_policy: Some(RolePolicy::tiny_visitor()),
+    };
+    assert!(!rules.plot_refuses_sculpt(ANN, &public_plot, PERSON), "public plot on read-only tile is not a reserve");
+    assert!(rules.plot_refuses_sculpt(ANN, &reserve_plot, PERSON), "person is refused in tiny reserve");
+    assert!(!rules.plot_refuses_sculpt(ANN, &reserve_plot, TINY), "tiny is allowed in tiny reserve");
+    assert!(!rules.plot_refuses_sculpt(BEA, &reserve_plot, PERSON), "plot owner is allowed");
+    assert!(!rules.plot_refuses_sculpt("dan", &reserve_plot, PERSON), "plot builder is allowed");
+    assert!(!rules.plot_refuses_sculpt(CAL, &reserve_plot, PERSON), "area owner is allowed");
 }

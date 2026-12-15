@@ -998,7 +998,7 @@ impl World {
                 }
             }
         }
-        self.history.push(WorldAction::CutElement { original, lower: rest, upper: part });
+        self.history.push(WorldAction::CutElement { original: Box::new(original), lower: Box::new(rest), upper: Box::new(part) });
         settled.added.extend([rest_id, part_id]);
         settled.removed.push(id);
         Some((rest_id, part_id))

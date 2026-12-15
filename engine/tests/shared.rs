@@ -104,9 +104,7 @@ fn garden() -> WorldSave {
     let mut save = WorldSave::new("The walled garden", 7, Vec::new());
     save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
     save.mode = WorldMode::Workshop;
-    let mut rights = AreaPolicy::owned([0, 0], ANN);
-    rights.builders = vec![BEA.into()];
-    save.rules.set_area(rights);
+    save.rules.set_area(AreaPolicy::owned([0, 0], ANN).with_role("builder", plateau_engine::rules::RolePolicy::builder(), &[BEA]));
     save
 }
 
@@ -282,6 +280,7 @@ fn wilderness() -> Wild {
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
+        locked: false,
     };
     let mut save = WorldSave::with_elements("Wild ground by a river", 7, Vec::new(), vec![wild_tree]);
     save.tiles = vec![SavedTile { at: tile, module: "areas/modules/ground.wasm".into(), seed: 7 }];
@@ -467,7 +466,7 @@ fn a_door_opens_for_whichever_of_two_players_walks_up() {
 #[test]
 fn undoing_a_middle_edit_keeps_other_players_redo_graph_relations() {
     let mut start = garden();
-    start.rules.areas[0].builders.push("carl".into());
+    start.rules.areas[0].roles.get_mut("builder").expect("named").members.insert("carl".into());
     let mut world = open(start);
     let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
     let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
@@ -717,8 +716,8 @@ fn whose_window_runs_the_clock_rides_anothers_cart_too() {
 #[test]
 fn a_shove_is_redone_by_the_rule_it_was_made_by() {
     let mut save = garden();
-    save.rules.areas[0].builder_policy.place_max = Some(plateau_engine::Size::Tiny);
-    save.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::Any;
+    save.rules.areas[0].roles.get_mut("builder").expect("named").policy.place_max = Some(plateau_engine::Size::Tiny);
+    save.rules.areas[0].roles.get_mut("builder").expect("named").policy.cut_carry = plateau_engine::rules::CutCarryPolicy::Any;
     let mut world = open(save);
     let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
     let log = placed(&mut world, ANN, &mut ann, "elements/modules/log.wasm", [32.0, 0.0, 42.6], 0.0);
@@ -731,10 +730,10 @@ fn a_shove_is_redone_by_the_rule_it_was_made_by() {
     assert_eq!(world.find(log).unwrap().pos, went);
     // No longer allowed to move what is ann's, bea may not redo it either.
     done(&mut world, BEA, &mut bea, Action::Undo);
-    world.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::OwnOnly;
+    world.rules.areas[0].roles.get_mut("builder").expect("named").policy.cut_carry = plateau_engine::rules::CutCarryPolicy::OwnOnly;
     denied(act(&mut world, BEA, &mut bea, Action::Redo));
     // Nor while another carries it.
-    world.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::Any;
+    world.rules.areas[0].roles.get_mut("builder").expect("named").policy.cut_carry = plateau_engine::rules::CutCarryPolicy::Any;
     ann = Body::standing(&mut world.combined(), [32.0, 5.0, 41.0], PERSON).unwrap();
     done(&mut world, ANN, &mut ann, Action::Grab { id: log });
     assert!(denied(act(&mut world, BEA, &mut bea, Action::Redo)).contains("carried"));
@@ -744,7 +743,7 @@ fn a_shove_is_redone_by_the_rule_it_was_made_by() {
 #[test]
 fn a_cut_whose_piece_split_again_is_redone() {
     let mut save = garden();
-    save.rules.areas[0].builder_policy.cut_carry = plateau_engine::rules::CutCarryPolicy::OwnOnly;
+    save.rules.areas[0].roles.get_mut("builder").expect("named").policy.cut_carry = plateau_engine::rules::CutCarryPolicy::OwnOnly;
     let mut world = open(save);
     let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
     let tree = placed(&mut world, BEA, &mut bea, TREE, [38.0, 0.0, 44.0], 0.0);

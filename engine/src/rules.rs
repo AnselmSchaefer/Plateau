@@ -2,29 +2,36 @@
 //!
 //! Enforced strictly by the engine / authoritative server (never trusted to `.wasm` modules).
 //! Permissions operate across four dimensions:
-//! - **Principals**: area `owners`, `builders`, `visitors`, plus each object's owner (the world
-//!   graph's `owned_by`, `graph`).
+//! - **Principals**: a tile's or a plot's `owners`, the players given each of its named `roles`,
+//!   everyone else (its visitors), plus each object's owner (the world graph's `owned_by`, `graph`)
+//!   and whether they locked it.
+//! - **Tiers** (`WORLD_PLAN.md`, V): the floor everyone has everywhere and is never asked (walk,
+//!   ride, use, handle one's own things); building, as a role or the visitors' policy gives it; and
+//!   what only an owner does (change the rule: `live::Action::Rule`). The world's `cap` bounds all.
 //! - **Spatial scopes**: 64 m tile policies (`AreaPolicy`), optional claimed sub-volumes (`Plot`,
 //!   e.g. a tiny home plot inside a shared forest), and protected `border_guard` / `spawn_guard`
 //!   buffers for non-owners.
 //! - **Scale caps**: orthogonal `sculpt_max`, `place_max`, and `water_max` (`None` or `Some(Size)`),
 //!   allowing e.g. tiny-only building inside a shared area while blocking person-scale terraforming.
-//! - **Object ownership**: `CutCarryPolicy::{None, OwnOnly, Any}` so visitors can relocate or cut
+//! - **Object ownership**: `CutCarryPolicy::{OwnOnly, Any}` so visitors can relocate or cut
 //!   their own placed objects without griefing others'.
 
 use std::collections::{BTreeMap, BTreeSet};
 use crate::math::Exact;
+
+use serde::{Deserialize, Serialize};
 
 use wasmtime::bail;
 
 use crate::character::CapabilityCaps;
 use crate::{Result, START, Size, WIDTH};
 
-/// Effective role a player holds on an area tile or plot.
+/// What a player is on a tile or a plot: one of its owners, one given a role there by them, or a
+/// visitor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     Owner,
-    Builder,
+    Member,
     Visitor,
 }
 
@@ -32,16 +39,16 @@ impl Role {
     pub fn name(self) -> &'static str {
         match self {
             Role::Owner => "owner",
-            Role::Builder => "builder",
+            Role::Member => "member",
             Role::Visitor => "visitor",
         }
     }
 }
 
-/// Who may chop (`K`), grab/carry (`G`), or remove placed procedural objects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// Whose placed things one may chop (`K`), grab and carry (`G`), or take away: one's own (the
+/// floor, everywhere), or anyone's; the lesser first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CutCarryPolicy {
-    None,
     OwnOnly,
     Any,
 }
@@ -49,7 +56,6 @@ pub enum CutCarryPolicy {
 impl CutCarryPolicy {
     pub fn name(self) -> &'static str {
         match self {
-            CutCarryPolicy::None => "none",
             CutCarryPolicy::OwnOnly => "own",
             CutCarryPolicy::Any => "any",
         }
@@ -57,7 +63,6 @@ impl CutCarryPolicy {
 
     pub fn from_name(s: &str) -> Option<CutCarryPolicy> {
         match s {
-            "none" => Some(CutCarryPolicy::None),
             "own" => Some(CutCarryPolicy::OwnOnly),
             "any" => Some(CutCarryPolicy::Any),
             _ => None,
@@ -65,11 +70,13 @@ impl CutCarryPolicy {
     }
 }
 
-/// Capabilities granted to a role (builder or visitor) on an area tile or plot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a role gives on a tile or a plot, above the floor everyone has everywhere (`WORLD_PLAN.md`,
+/// V's tier A: walk, fly, swim, drive and ride; work doors, seats and controls; pick up and put down
+/// one's own things). No tile gives less: none is walled off, and what is used is not refused. What
+/// a role adds is building (tier B): placing, sculpting and changing water, each up to a size, and
+/// cutting and carrying as `cut_carry` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolePolicy {
-    pub visit: bool,
-    pub interact: bool,
     /// Maximum player size allowed to sculpt/carve terrain (`None` = forbidden).
     pub sculpt_max: Option<Size>,
     /// Maximum player size allowed to place standalone `.wasm` elements (`None` = forbidden).
@@ -80,98 +87,84 @@ pub struct RolePolicy {
     pub cut_carry: CutCarryPolicy,
 }
 
+/// The more of two sizes a role may build at (`None`, none at all, the least).
+fn larger(a: Option<Size>, b: Option<Size>) -> Option<Size> {
+    a.max(b)
+}
+
+/// The less of two (`None` the least).
+fn smaller(a: Option<Size>, b: Option<Size>) -> Option<Size> {
+    a.min(b)
+}
+
 impl RolePolicy {
     /// Full permissions at every scale (owners & unclaimed single-player areas).
     pub fn full() -> RolePolicy {
-        RolePolicy {
-            visit: true,
-            interact: true,
-            sculpt_max: Some(Size::Person),
-            place_max: Some(Size::Person),
-            water_max: Some(Size::Person),
-            cut_carry: CutCarryPolicy::Any,
-        }
+        RolePolicy { sculpt_max: Some(Size::Person), place_max: Some(Size::Person), water_max: Some(Size::Person), cut_carry: CutCarryPolicy::Any }
     }
 
-    /// Standard trusted-builder permissions (up to person scale).
+    /// Building (V's tier B): place, sculpt and change water up to a person's size, cut and carry
+    /// others' things. A **public** tile gives it to everyone (its `visitor_policy`).
     pub fn builder() -> RolePolicy {
-        RolePolicy {
-            visit: true,
-            interact: true,
-            sculpt_max: Some(Size::Person),
-            place_max: Some(Size::Person),
-            water_max: Some(Size::Person),
-            cut_carry: CutCarryPolicy::Any,
-        }
+        RolePolicy::full()
     }
 
     /// Tiny-friendly community visitor policy: visitors may carve/furnish tiny homes and carry
     /// their own placed items without altering person-scale landmarks or water.
     pub fn tiny_visitor() -> RolePolicy {
-        RolePolicy {
-            visit: true,
-            interact: true,
-            sculpt_max: Some(Size::Tiny),
-            place_max: Some(Size::Tiny),
-            water_max: None,
-            cut_carry: CutCarryPolicy::OwnOnly,
-        }
+        RolePolicy { sculpt_max: Some(Size::Tiny), place_max: Some(Size::Tiny), water_max: None, cut_carry: CutCarryPolicy::OwnOnly }
     }
 
     /// The wilderness (`WORLD_PLAN.md`, R1; V's tier A and placing): in a world shared by several
-    /// players, a tile no one claimed lets everyone walk, fly, swim, drive and ride, work doors,
-    /// seats and controls, place elements (person-sized at most, within a quota the world keeps:
-    /// `live::WILD_QUOTA`), and pick up, put down, cut or take away their own; nothing that changes
-    /// the land (no sculpting, no water changed), nothing of others'.
+    /// players, a tile no one claimed lets everyone place elements (person-sized at most, within a
+    /// quota the world keeps: `live::WILD_QUOTA`), and pick up, put down, cut or take away their
+    /// own; nothing that changes the land (no sculpting, no water changed), nothing of others'.
     pub fn wilderness() -> RolePolicy {
+        RolePolicy { sculpt_max: None, place_max: Some(Size::Person), water_max: None, cut_carry: CutCarryPolicy::OwnOnly }
+    }
+
+    /// The floor alone (V's tier A): nothing that changes the land, nothing of others'; what is
+    /// one's own one still picks up and puts down, cuts and takes away.
+    pub fn floor() -> RolePolicy {
+        RolePolicy { sculpt_max: None, place_max: None, water_max: None, cut_carry: CutCarryPolicy::OwnOnly }
+    }
+
+    /// What either gives: the larger of each (a player with two roles has what both give).
+    pub fn join(self, other: RolePolicy) -> RolePolicy {
         RolePolicy {
-            visit: true,
-            interact: true,
-            sculpt_max: None,
-            place_max: Some(Size::Person),
-            water_max: None,
-            cut_carry: CutCarryPolicy::OwnOnly,
+            sculpt_max: larger(self.sculpt_max, other.sculpt_max),
+            place_max: larger(self.place_max, other.place_max),
+            water_max: larger(self.water_max, other.water_max),
+            cut_carry: self.cut_carry.max(other.cut_carry),
         }
     }
 
-    /// Read-only visitor: can walk and interact with doors/lanterns, but cannot alter the area.
-    pub fn read_only() -> RolePolicy {
+    /// What both give: the smaller of each (a tile's grant under the world's cap).
+    pub fn meet(self, other: RolePolicy) -> RolePolicy {
         RolePolicy {
-            visit: true,
-            interact: true,
-            sculpt_max: None,
-            place_max: None,
-            water_max: None,
-            cut_carry: CutCarryPolicy::None,
+            sculpt_max: smaller(self.sculpt_max, other.sculpt_max),
+            place_max: smaller(self.place_max, other.place_max),
+            water_max: smaller(self.water_max, other.water_max),
+            cut_carry: self.cut_carry.min(other.cut_carry),
         }
     }
 
-    /// Encodes as compact key/value string for `WorldSave` (`visit/interact/sculpt/place/water/cut`).
+    /// Whether it gives nothing `cap` does not.
+    pub fn within(self, cap: RolePolicy) -> bool {
+        self.meet(cap) == self
+    }
+
+    /// Encodes as compact key/value string for `WorldSave` (`sculpt,place,water,cut`).
     pub fn encode(&self) -> String {
         let sz = |o: Option<Size>| o.map_or("none", Size::name);
-        format!(
-            "{},{},{},{},{},{}",
-            self.visit as u8,
-            self.interact as u8,
-            sz(self.sculpt_max),
-            sz(self.place_max),
-            sz(self.water_max),
-            self.cut_carry.name()
-        )
+        format!("{},{},{},{}", sz(self.sculpt_max), sz(self.place_max), sz(self.water_max), self.cut_carry.name())
     }
 
     pub fn decode(s: &str) -> Result<RolePolicy> {
         let parts: Vec<&str> = s.split(',').collect();
-        if parts.len() != 6 {
-            bail!("expected 6 comma-separated RolePolicy fields, got `{s}`");
+        if parts.len() != 4 {
+            bail!("expected 4 comma-separated RolePolicy fields (sculpt,place,water,cut), got `{s}`");
         }
-        let pb = |i: usize| -> Result<bool> {
-            match parts[i] {
-                "0" => Ok(false),
-                "1" => Ok(true),
-                other => bail!("invalid bool `{other}` in RolePolicy"),
-            }
-        };
         let ps = |i: usize| -> Result<Option<Size>> {
             match parts[i] {
                 "none" => Ok(None),
@@ -180,20 +173,91 @@ impl RolePolicy {
                 other => bail!("invalid size `{other}` in RolePolicy"),
             }
         };
-        let cut_carry = CutCarryPolicy::from_name(parts[5]).ok_or_else(|| wasmtime::format_err!("invalid cut_carry `{}`", parts[5]))?;
-        Ok(RolePolicy {
-            visit: pb(0)?,
-            interact: pb(1)?,
-            sculpt_max: ps(2)?,
-            place_max: ps(3)?,
-            water_max: ps(4)?,
-            cut_carry,
-        })
+        let cut_carry = CutCarryPolicy::from_name(parts[3]).ok_or_else(|| wasmtime::format_err!("invalid cut_carry `{}`", parts[3]))?;
+        Ok(RolePolicy { sculpt_max: ps(0)?, place_max: ps(1)?, water_max: ps(2)?, cut_carry })
     }
 }
 
+/// The most roles a tile or a plot names.
+pub const MOST_ROLES: usize = 16;
+/// The most players one role is given to.
+pub const MOST_MEMBERS: usize = 256;
+/// The longest a role's name is, in characters.
+const LONGEST_ROLE_NAME: usize = 32;
+
+/// A role an owner names on their tile or plot (`WORLD_PLAN.md`, V's "what others get, the owner
+/// says"): what it gives, and to whom.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedRole {
+    pub policy: RolePolicy,
+    pub members: BTreeSet<String>,
+}
+
+/// The roles of a tile or a plot, by name.
+pub type Roles = BTreeMap<String, NamedRole>;
+
+/// One role, `name`, given to `members`, what it gives `policy`.
+pub fn one_role(name: &str, policy: RolePolicy, members: &[&str]) -> Roles {
+    Roles::from([(name.to_string(), NamedRole { policy, members: members.iter().map(|m| m.to_string()).collect() })])
+}
+
+/// Whether `name` may name a role: one word of letters, digits, `-` and `_`, at most 32 long.
+pub fn is_role_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= LONGEST_ROLE_NAME && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Whether `player` is given any of `roles`.
+fn is_member(roles: &Roles, player: &str) -> bool {
+    roles.values().any(|r| r.members.contains(player))
+}
+
+/// What `visitor` and each of `roles` given to `player` give together.
+fn given(roles: &Roles, visitor: RolePolicy, player: &str) -> RolePolicy {
+    roles.values().filter(|r| r.members.contains(player)).fold(visitor, |p, r| p.join(r.policy))
+}
+
+fn validate_roles(roles: &Roles, label: &str) -> Result<()> {
+    if roles.len() > MOST_ROLES {
+        bail!("{label} names {} roles, and {MOST_ROLES} at most", roles.len());
+    }
+    for (name, role) in roles {
+        if !is_role_name(name) {
+            bail!("invalid role name `{name}` in {label}");
+        }
+        if role.members.len() > MOST_MEMBERS {
+            bail!("role `{name}` in {label} is given to {} players, and {MOST_MEMBERS} at most", role.members.len());
+        }
+        validate_principals(role.members.iter(), &format!("role `{name}` of {label}"))?;
+    }
+    Ok(())
+}
+
+/// ` role <name> <policy> <members>` for each, as the save writes them.
+fn write_roles(roles: &Roles, out: &mut String) {
+    for (name, r) in roles {
+        let members = if r.members.is_empty() { "-".to_string() } else { r.members.iter().cloned().collect::<Vec<_>>().join(",") };
+        out.push_str(&format!(" role {name} {} {members}", r.policy.encode()));
+    }
+}
+
+/// The roles written from `tok[from..]`, each ` role <name> <policy> <members>`.
+fn parse_roles(tok: &[&str], line_no: usize) -> Result<Roles> {
+    let mut roles = Roles::new();
+    for chunk in tok.chunks(4) {
+        let [kw, name, policy, members] = chunk else { bail!("line {line_no}: a role is `role <name> <policy> <members>`") };
+        if *kw != "role" {
+            bail!("line {line_no}: expected `role`, got `{kw}`");
+        }
+        let role = NamedRole { policy: RolePolicy::decode(policy)?, members: parse_list(members).into_iter().collect() };
+        if roles.insert(name.to_string(), role).is_some() {
+            bail!("line {line_no}: role `{name}` written twice");
+        }
+    }
+    Ok(roles)
+}
+
 /// A claimed 3D sub-volume inside the world (e.g. one tree trunk cavity leased to a tiny builder
-/// inside a shared forest tile).
+/// inside a shared forest tile). Its owners rule it as a tile's rule the tile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plot {
     pub id: u32,
@@ -201,8 +265,9 @@ pub struct Plot {
     pub lo: [f32; 3],
     pub hi: [f32; 3],
     pub owners: Vec<String>,
-    pub builders: Vec<String>,
-    pub builder_policy: RolePolicy,
+    /// The roles its owners name, and whom they give each.
+    pub roles: Roles,
+    /// What it gives everyone else; `None` for the floor alone.
     pub visitor_policy: Option<RolePolicy>,
 }
 
@@ -219,6 +284,26 @@ impl Plot {
         (0..3).all(|a| hi[a] >= self.lo[a] && lo[a] <= self.hi[a])
     }
 
+    pub fn is_owner(&self, player: &str) -> bool {
+        self.owners.iter().any(|o| o == player)
+    }
+
+    /// Whether `player` is given one of its roles.
+    pub fn is_member(&self, player: &str) -> bool {
+        is_member(&self.roles, player)
+    }
+
+    /// What it gives `player`, if they are not an owner: what it gives everyone, and their roles.
+    pub fn policy_of(&self, player: &str) -> Option<RolePolicy> {
+        (!self.is_owner(player)).then(|| given(&self.roles, self.visitor_policy.unwrap_or_else(RolePolicy::floor), player))
+    }
+
+    /// `self` with `role` given to `members`, what it gives `policy`.
+    pub fn with_role(mut self, role: &str, policy: RolePolicy, members: &[&str]) -> Plot {
+        self.roles.extend(one_role(role, policy, members));
+        self
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.id == 0 {
             bail!("plot id must be >= 1");
@@ -231,23 +316,24 @@ impl Plot {
                 bail!("plot `{}` has invalid bounds lo={:?} hi={:?}", self.name, self.lo, self.hi);
             }
         }
-        validate_principals(&self.owners, "plot owners")?;
-        validate_principals(&self.builders, "plot builders")?;
-        Ok(())
+        validate_principals(self.owners.iter(), "plot owners")?;
+        validate_roles(&self.roles, &format!("plot `{}`", self.name))
     }
 }
 
 /// Ownership and permission rules for one 64 m × 64 m tile `[gx, gz]`.
 ///
 /// When `owners` is empty, the tile is treated as **unclaimed / open** (full permissions for local
-/// single-player play and community sandboxes). Once at least one owner is listed, non-owners are
-/// governed strictly by `builder_policy` / `visitor_policy`, `border_guard`, and `spawn_guard`.
+/// single-player play and community sandboxes). Once at least one owner is listed, everyone else
+/// has what `visitor_policy` gives and the roles they are given (`roles`), kept out of
+/// `border_guard` and `spawn_guard`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AreaPolicy {
     pub tile: [i32; 2],
     pub owners: Vec<String>,
-    pub builders: Vec<String>,
-    pub builder_policy: RolePolicy,
+    /// The roles its owners name, and whom they give each (`WORLD_PLAN.md`, V: "friend", "builder").
+    pub roles: Roles,
+    /// What it gives everyone (the floor at least; `RolePolicy::builder` for a public tile).
     pub visitor_policy: RolePolicy,
     /// Non-owners cannot sculpt terrain within this many metres of any tile edge (`0.0` disables).
     pub border_guard: f32,
@@ -258,48 +344,47 @@ pub struct AreaPolicy {
 impl AreaPolicy {
     /// Open unclaimed policy (default for single-player worlds).
     pub fn open(tile: [i32; 2]) -> AreaPolicy {
-        AreaPolicy {
-            tile,
-            owners: Vec::new(),
-            builders: Vec::new(),
-            builder_policy: RolePolicy::full(),
-            visitor_policy: RolePolicy::full(),
-            border_guard: 0.0,
-            spawn_guard: 0.0,
-        }
+        AreaPolicy { tile, owners: Vec::new(), roles: Roles::new(), visitor_policy: RolePolicy::full(), border_guard: 0.0, spawn_guard: 0.0 }
     }
 
-    /// Standard owned tile: full rights for `owner`, `builder()` for builders, `read_only()` for
-    /// visitors, with `2.0 m` border guard and `3.0 m` spawn guard.
+    /// Standard owned tile: full rights for `owner`, the floor for everyone else, with `2.0 m`
+    /// border guard and `3.0 m` spawn guard.
     pub fn owned(tile: [i32; 2], owner: impl Into<String>) -> AreaPolicy {
-        AreaPolicy {
-            tile,
-            owners: vec![owner.into()],
-            builders: Vec::new(),
-            builder_policy: RolePolicy::builder(),
-            visitor_policy: RolePolicy::read_only(),
-            border_guard: 2.0,
-            spawn_guard: 3.0,
-        }
+        AreaPolicy { tile, owners: vec![owner.into()], roles: Roles::new(), visitor_policy: RolePolicy::floor(), border_guard: 2.0, spawn_guard: 3.0 }
+    }
+
+    /// `self` with `role` given to `members`, what it gives `policy`.
+    pub fn with_role(mut self, role: &str, policy: RolePolicy, members: &[&str]) -> AreaPolicy {
+        self.roles.extend(one_role(role, policy, members));
+        self
     }
 
     pub fn is_claimed(&self) -> bool {
         !self.owners.is_empty()
     }
 
+    pub fn is_owner(&self, player: &str) -> bool {
+        self.owners.iter().any(|o| o == player)
+    }
+
     pub fn role_of(&self, player: &str) -> Role {
-        if !self.is_claimed() || self.owners.iter().any(|o| o == player) {
+        if !self.is_claimed() || self.is_owner(player) {
             Role::Owner
-        } else if self.builders.iter().any(|b| b == player) {
-            Role::Builder
+        } else if is_member(&self.roles, player) {
+            Role::Member
         } else {
             Role::Visitor
         }
     }
 
+    /// What it gives `player`, if they are not an owner (of a tile no one claimed, everyone is).
+    pub fn policy_of(&self, player: &str) -> Option<RolePolicy> {
+        (self.role_of(player) != Role::Owner).then(|| given(&self.roles, self.visitor_policy, player))
+    }
+
     pub fn validate(&self) -> Result<()> {
-        validate_principals(&self.owners, "area owners")?;
-        validate_principals(&self.builders, "area builders")?;
+        validate_principals(self.owners.iter(), "area owners")?;
+        validate_roles(&self.roles, &format!("area ({}, {})", self.tile[0], self.tile[1]))?;
         if !self.border_guard.is_finite() || self.border_guard < 0.0 || self.border_guard > WIDTH * 0.5 {
             bail!("invalid border_guard {}", self.border_guard);
         }
@@ -310,19 +395,19 @@ impl AreaPolicy {
     }
 }
 
-/// One player action validated against the `RuleBook`.
+/// One player action validated against the `RuleBook`. What the floor gives everyone everywhere
+/// (walking, working doors, seats and controls) is never asked.
 #[derive(Clone, Debug)]
 pub enum Action<'a> {
-    Visit { at: [f32; 3] },
-    Interact { at: [f32; 3] },
     Sculpt { lo: [f32; 3], hi: [f32; 3], player_size: f32, is_water: bool },
     PlaceElement { at: [f32; 3], player_size: f32 },
     /// `owner`: who owns the element (the world graph's `owned_by`); `given`: the relations of
     /// declared kinds joining it to a player (`Given`), which the rule book's `grants` may count
-    /// as owning.
-    RemoveElement { at: [f32; 3], owner: Option<&'a str>, given: &'a [Given] },
-    CutOrCarry { at: [f32; 3], owner: Option<&'a str>, given: &'a [Given] },
-    SculptElement { at: [f32; 3], player_size: f32, owner: Option<&'a str>, given: &'a [Given] },
+    /// as owning; `locked`: whether its owner locked it (`WORLD_PLAN.md`, V: then no one else moves,
+    /// carries, cuts or takes it away, on any tile).
+    RemoveElement { at: [f32; 3], owner: Option<&'a str>, given: &'a [Given], locked: bool },
+    CutOrCarry { at: [f32; 3], owner: Option<&'a str>, given: &'a [Given], locked: bool },
+    SculptElement { at: [f32; 3], player_size: f32, owner: Option<&'a str>, given: &'a [Given], locked: bool },
     ModifyWater { lo: [f32; 3], hi: [f32; 3], player_size: f32 },
 }
 
@@ -342,11 +427,22 @@ impl Action<'_> {
         }
     }
 
+    /// Why no one but its owner may do it, if no one may: the element is locked.
+    fn locked_off(&self, player: &str, grants: &BTreeSet<String>) -> Option<String> {
+        match *self {
+            Action::RemoveElement { owner, locked: true, .. } | Action::CutOrCarry { owner, locked: true, .. } | Action::SculptElement { owner, locked: true, .. }
+                if !self.as_owner(player, grants) =>
+            {
+                let whose = owner.unwrap_or("its owner");
+                Some(format!("{whose} has locked it: no one else moves, carries or cuts it"))
+            }
+            _ => None,
+        }
+    }
+
     fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         match *self {
-            Action::Visit { at }
-            | Action::Interact { at }
-            | Action::PlaceElement { at, .. }
+            Action::PlaceElement { at, .. }
             | Action::RemoveElement { at, .. }
             | Action::CutOrCarry { at, .. }
             | Action::SculptElement { at, .. } => (at, at),
@@ -477,6 +573,9 @@ pub struct RuleBook {
     /// relations as it asks `owned_by`). Saved as `grant <kind>`; each must be declared, with a
     /// character at one end and an element at the other.
     pub grants: BTreeSet<String>,
+    /// The most any tile or plot gives anyone, its owners too (`WORLD_PLAN.md`, V: the world caps
+    /// every tile); `None` for no cap. Saved as `cap <policy>`.
+    pub cap: Option<RolePolicy>,
 }
 
 impl RuleBook {
@@ -485,7 +584,7 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty()
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none()
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -553,31 +652,52 @@ impl RuleBook {
         self.check_sparing(player, action, shared, None)
     }
 
+    /// Whether `plot` itself refuses sculpting by `player` at `player_size` (ignoring tile-level
+    /// policies or guards, so a UI showing protected reserves only highlights plots that actually
+    /// restrict `player`).
+    pub fn plot_refuses_sculpt(&self, player: &str, plot: &Plot, player_size: f32) -> bool {
+        if plot.owners.is_empty() || self.area_policy(tile_of_point(plot.lo)).is_some_and(|a| a.is_owner(player)) {
+            return false;
+        }
+        plot.policy_of(player).is_some_and(|pol| !size_allowed(self.capped(pol).sculpt_max, player_size))
+    }
+
+    /// `policy` under the world's cap.
+    fn capped(&self, policy: RolePolicy) -> RolePolicy {
+        self.cap.map_or(policy, |cap| policy.meet(cap))
+    }
+
     /// `check_in`, for an edit that leaves the box `spare` (with its blend width) as it was
     /// (`Edit::spare`): a plot whose box grown by the blend is wholly in `spare` is not reached
     /// into, whoever's it is (`WORLD_PLAN.md`, V: a brush carves about a tiny's reserve).
     pub fn check_sparing(&self, player: &str, action: &Action<'_>, shared: bool, spare: Option<(&crate::edit::Spare, f32)>) -> std::result::Result<(), Denial> {
         let (lo, hi) = action.bounds();
         let own = action.as_owner(player, &self.grants);
+        if let Some(reason) = action.locked_off(player, &self.grants) {
+            return Err(Denial { tile: tile_of_point(lo), reason });
+        }
+        // What the world allows no one, the owner of the land neither.
+        if let Some(cap) = self.cap {
+            check_policy(tile_of_point(lo), own, &cap, action, "this world")?;
+        }
 
         // 1. Check any overlapping plots first:
-        //    - If the action lies entirely inside a plot where `player` is an owner/builder,
-        //      grant that plot's role (allowing a tiny builder to furnish their own cavity plot
-        //      inside someone else's forest!).
-        //    - If the action overlaps a plot owned by someone else where `player` is NOT an
-        //      owner/builder, enforce that plot's visitor_policy (if set) or deny destructive edits.
+        //    - If the action lies entirely inside a plot where `player` is an owner or given a
+        //      role, grant what the plot gives them (allowing a tiny builder to furnish their own
+        //      cavity plot inside someone else's forest!).
+        //    - If the action overlaps a plot owned by someone else where `player` is neither,
+        //      enforce what it gives everyone (the floor, unless it says more).
         let mut granted_by_plot: Option<(Role, RolePolicy)> = None;
         for plot in &self.plots {
             if !plot.overlaps_box(lo, hi) || spare.is_some_and(|(sp, g)| sp.holds_grown(plot.lo, plot.hi, g)) {
                 continue;
             }
-            let is_plot_owner = plot.owners.iter().any(|o| o == player);
-            let is_plot_builder = plot.builders.iter().any(|b| b == player);
-            if plot.contains_box(lo, hi) && (is_plot_owner || is_plot_builder) {
-                let candidate = if is_plot_owner {
-                    (Role::Owner, RolePolicy::full())
-                } else {
-                    (Role::Builder, plot.builder_policy)
+            let is_plot_owner = plot.is_owner(player);
+            let is_plot_member = plot.is_member(player);
+            if plot.contains_box(lo, hi) && (is_plot_owner || is_plot_member) {
+                let candidate = match plot.policy_of(player) {
+                    None => (Role::Owner, RolePolicy::full()),
+                    Some(pol) => (Role::Member, pol),
                 };
                 if granted_by_plot.is_none_or(|(prev, _)| candidate.0 == Role::Owner && prev != Role::Owner) {
                     granted_by_plot = Some(candidate);
@@ -585,13 +705,13 @@ impl RuleBook {
                 continue;
             }
             // Action touches a plot owned by someone else.
-            if !plot.owners.is_empty() && !is_plot_owner && !is_plot_builder {
+            if !plot.owners.is_empty() && !is_plot_owner && !is_plot_member {
                 let tile = tile_of_point(lo);
                 // Area owners still hold authority over plots inside their own area, unless only
                 // plot visitors are restricted.
-                let is_area_owner = self.area_policy(tile).is_some_and(|a| a.owners.iter().any(|o| o == player));
+                let is_area_owner = self.area_policy(tile).is_some_and(|a| a.is_owner(player));
                 if !is_area_owner {
-                    let pol = plot.visitor_policy.unwrap_or_else(RolePolicy::read_only);
+                    let pol = plot.visitor_policy.unwrap_or_else(RolePolicy::floor);
                     check_policy(tile, own, &pol, action, &format!("plot \"{}\"", plot.name))?;
                 }
             }
@@ -621,15 +741,7 @@ impl RuleBook {
                     }
                     continue;
                 };
-                let role = area.role_of(player);
-                if role == Role::Owner {
-                    continue;
-                }
-                let pol = match role {
-                    Role::Owner => RolePolicy::full(),
-                    Role::Builder => area.builder_policy,
-                    Role::Visitor => area.visitor_policy,
-                };
+                let Some(pol) = area.policy_of(player) else { continue };
                 let label = format!("area ({}, {})", tile[0], tile[1]);
                 check_policy(tile, own, &pol, action, &label)?;
 
@@ -750,20 +862,22 @@ impl RuleBook {
                 out.push('\n');
             }
         }
+        if let Some(cap) = self.cap {
+            out.push_str(&format!("cap {}\n", cap.encode()));
+        }
         for a in &self.areas {
             let owners = if a.owners.is_empty() { "-".into() } else { a.owners.join(",") };
-            let builders = if a.builders.is_empty() { "-".into() } else { a.builders.join(",") };
             out.push_str(&format!(
-                "policy {} {} owners {} builders {} builder {} visitor {} border {} spawn {}\n",
+                "policy {} {} owners {} visitor {} border {} spawn {}",
                 a.tile[0],
                 a.tile[1],
                 owners,
-                builders,
-                a.builder_policy.encode(),
                 a.visitor_policy.encode(),
                 a.border_guard,
                 a.spawn_guard
             ));
+            write_roles(&a.roles, out);
+            out.push('\n');
         }
         for (&tile, caps) in &self.caps {
             if let Some(line) = caps.format_record(tile) {
@@ -773,30 +887,25 @@ impl RuleBook {
         }
         for p in &self.plots {
             let owners = if p.owners.is_empty() { "-".into() } else { p.owners.join(",") };
-            let builders = if p.builders.is_empty() { "-".into() } else { p.builders.join(",") };
             let vis = p.visitor_policy.map_or_else(|| "none".into(), |v| v.encode());
-            out.push_str(&format!(
-                "plot {} {} lo {} {} {} hi {} {} {} owners {} builders {} builder {} visitor {}\n",
-                p.id,
-                p.name,
-                p.lo[0],
-                p.lo[1],
-                p.lo[2],
-                p.hi[0],
-                p.hi[1],
-                p.hi[2],
-                owners,
-                builders,
-                p.builder_policy.encode(),
-                vis
-            ));
+            out.push_str(&format!("plot {} {} lo {} {} {} hi {} {} {} owners {} visitor {}", p.id, p.name, p.lo[0], p.lo[1], p.lo[2], p.hi[0], p.hi[1], p.hi[2], owners, vis));
+            write_roles(&p.roles, out);
+            out.push('\n');
+        }
+    }
+
+    /// Reads a `cap <policy>` record.
+    pub fn parse_cap_line(line: &str, line_no: usize) -> Result<RolePolicy> {
+        match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["cap", policy] => RolePolicy::decode(policy),
+            _ => bail!("line {line_no}: expected `cap <sculpt,place,water,cut>`"),
         }
     }
 
     pub fn parse_policy_line(line: &str, line_no: usize) -> Result<AreaPolicy> {
         let tok: Vec<&str> = line.split_whitespace().collect();
-        if tok.len() != 15 {
-            bail!("line {line_no}: expected 15 tokens in policy record, got {}", tok.len());
+        if tok.len() < 11 {
+            bail!("line {line_no}: expected at least 11 tokens in policy record, got {}", tok.len());
         }
         let expect = |i: usize, kw: &str| -> Result<()> {
             if tok[i] == kw { Ok(()) } else { bail!("line {line_no}: expected `{kw}`, got `{}`", tok[i]) }
@@ -805,25 +914,22 @@ impl RuleBook {
         let gz: i32 = tok[2].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad policy gz: {e}"))?;
         expect(3, "owners")?;
         let owners = parse_list(tok[4]);
-        expect(5, "builders")?;
-        let builders = parse_list(tok[6]);
-        expect(7, "builder")?;
-        let builder_policy = RolePolicy::decode(tok[8])?;
-        expect(9, "visitor")?;
-        let visitor_policy = RolePolicy::decode(tok[10])?;
-        expect(11, "border")?;
-        let border_guard: f32 = tok[12].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad border_guard: {e}"))?;
-        expect(13, "spawn")?;
-        let spawn_guard: f32 = tok[14].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad spawn_guard: {e}"))?;
-        let policy = AreaPolicy { tile: [gx, gz], owners, builders, builder_policy, visitor_policy, border_guard, spawn_guard };
+        expect(5, "visitor")?;
+        let visitor_policy = RolePolicy::decode(tok[6])?;
+        expect(7, "border")?;
+        let border_guard: f32 = tok[8].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad border_guard: {e}"))?;
+        expect(9, "spawn")?;
+        let spawn_guard: f32 = tok[10].parse().map_err(|e| wasmtime::format_err!("line {line_no}: bad spawn_guard: {e}"))?;
+        let roles = parse_roles(&tok[11..], line_no)?;
+        let policy = AreaPolicy { tile: [gx, gz], owners, roles, visitor_policy, border_guard, spawn_guard };
         policy.validate()?;
         Ok(policy)
     }
 
     pub fn parse_plot_line(line: &str, line_no: usize) -> Result<Plot> {
         let tok: Vec<&str> = line.split_whitespace().collect();
-        if tok.len() != 19 {
-            bail!("line {line_no}: expected 19 tokens in plot record, got {}", tok.len());
+        if tok.len() < 15 {
+            bail!("line {line_no}: expected at least 15 tokens in plot record, got {}", tok.len());
         }
         let expect = |i: usize, kw: &str| -> Result<()> {
             if tok[i] == kw { Ok(()) } else { bail!("line {line_no}: expected `{kw}`, got `{}`", tok[i]) }
@@ -837,13 +943,10 @@ impl RuleBook {
         let hi = [pf(8)?, pf(9)?, pf(10)?];
         expect(11, "owners")?;
         let owners = parse_list(tok[12]);
-        expect(13, "builders")?;
-        let builders = parse_list(tok[14]);
-        expect(15, "builder")?;
-        let builder_policy = RolePolicy::decode(tok[16])?;
-        expect(17, "visitor")?;
-        let visitor_policy = if tok[18] == "none" { None } else { Some(RolePolicy::decode(tok[18])?) };
-        let plot = Plot { id, name, lo, hi, owners, builders, builder_policy, visitor_policy };
+        expect(13, "visitor")?;
+        let visitor_policy = if tok[14] == "none" { None } else { Some(RolePolicy::decode(tok[14])?) };
+        let roles = parse_roles(&tok[15..], line_no)?;
+        let plot = Plot { id, name, lo, hi, owners, roles, visitor_policy };
         plot.validate()?;
         Ok(plot)
     }
@@ -864,16 +967,6 @@ fn size_allowed(max: Option<Size>, player_size: f32) -> bool {
 fn check_policy(tile: [i32; 2], own: bool, pol: &RolePolicy, action: &Action<'_>, scope: &str) -> std::result::Result<(), Denial> {
     let deny = |reason: String| Err(Denial { tile, reason });
     match *action {
-        Action::Visit { .. } => {
-            if !pol.visit {
-                return deny(format!("entry into {scope} is not allowed"));
-            }
-        }
-        Action::Interact { .. } => {
-            if !pol.interact {
-                return deny(format!("interacting in {scope} is not allowed"));
-            }
-        }
         Action::Sculpt { player_size, is_water, .. } => {
             let cap = if is_water { pol.water_max } else { pol.sculpt_max };
             if !size_allowed(cap, player_size) {
@@ -899,17 +992,11 @@ fn check_policy(tile: [i32; 2], own: bool, pol: &RolePolicy, action: &Action<'_>
                 };
             }
         }
-        Action::RemoveElement { .. } | Action::CutOrCarry { .. } => match pol.cut_carry {
-            CutCarryPolicy::Any => {}
-            CutCarryPolicy::OwnOnly => {
-                if !own {
-                    return deny(format!("in {scope} you can only modify objects you own"));
-                }
+        Action::RemoveElement { .. } | Action::CutOrCarry { .. } => {
+            if pol.cut_carry == CutCarryPolicy::OwnOnly && !own {
+                return deny(format!("in {scope} you can only modify objects you own"));
             }
-            CutCarryPolicy::None => {
-                return deny(format!("chopping, carrying, or removing objects in {scope} is not allowed"));
-            }
-        },
+        }
         Action::SculptElement { player_size, .. } => {
             if !size_allowed(pol.sculpt_max, player_size) {
                 return match pol.sculpt_max {
@@ -920,15 +1007,12 @@ fn check_policy(tile: [i32; 2], own: bool, pol: &RolePolicy, action: &Action<'_>
             if pol.cut_carry == CutCarryPolicy::OwnOnly && !own {
                 return deny(format!("in {scope} you can only sculpt objects you own"));
             }
-            if pol.cut_carry == CutCarryPolicy::None {
-                return deny(format!("modifying objects in {scope} is not allowed"));
-            }
         }
     }
     Ok(())
 }
 
-fn validate_principals(list: &[String], label: &str) -> Result<()> {
+fn validate_principals<'a>(list: impl IntoIterator<Item = &'a String>, label: &str) -> Result<()> {
     for id in list {
         if id.is_empty() || id == "-" || id.contains(',') || id.chars().any(char::is_whitespace) {
             bail!("invalid player id `{id}` in {label}");

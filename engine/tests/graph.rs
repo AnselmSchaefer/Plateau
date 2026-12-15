@@ -15,7 +15,7 @@ use plateau_engine::laws;
 use plateau_engine::live::{Action, ActionLog, Actor, Footing, Outcome, SculptTarget, Summary, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::Tool;
-use plateau_engine::rules::{AreaPolicy, CutCarryPolicy};
+use plateau_engine::rules::{AreaPolicy, CutCarryPolicy, RolePolicy};
 use plateau_engine::{Limits, Material};
 
 const PERSON: f32 = 1.7;
@@ -248,8 +248,7 @@ fn a_log_laid_on_a_bridge_over_water_stays_on_the_bridge() {
 #[test]
 fn ownership_survives_a_chop_by_another_player() {
     let mut world = open(garden_save());
-    let mut policy = AreaPolicy::owned([0, 0], "alice");
-    policy.builders = vec!["bob".into()];
+    let mut policy = AreaPolicy::owned([0, 0], "alice").with_role("builder", RolePolicy::builder(), &["bob"]);
     world.rules.set_area(policy.clone());
     let mut body = person(&mut world);
     let tree = place(&mut world, "alice", &mut body, TREE, LAWN);
@@ -262,7 +261,7 @@ fn ownership_survives_a_chop_by_another_player() {
     assert!(world.graph.relations().all(|r| r.to != Node::Player("bob".into())), "nothing is Bob's");
 
     // Where builders may move only what they own, Bob cannot carry the trunk off; Alice can.
-    policy.builder_policy.cut_carry = CutCarryPolicy::OwnOnly;
+    policy.roles.get_mut("builder").expect("named").policy.cut_carry = CutCarryPolicy::OwnOnly;
     world.rules.set_area(policy);
     let denied = act_as(&mut world, "bob", &mut body, Action::Grab { id: trunk });
     assert!(matches!(&denied, Outcome::Denied(r) if r.contains("you own")), "{denied:?}");
@@ -341,7 +340,7 @@ fn a_save_naming_what_is_not_there_is_refused() {
     save.relations = vec![Relation::rests_on(4, Node::Terrain)];
     let e = WorldSave::from_text(&save.to_text()).expect_err("no element 4");
     assert!(format!("{e:#}").contains("#4"), "{e:#}");
-    let twice = "plateau-world 2\nseed 1\nelement 1 m seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @a\nrel owned_by 1 @a\n";
+    let twice = "plateau-world 3\nseed 1\nelement 1 m seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @a\nrel owned_by 1 @a\n";
     assert!(WorldSave::from_text(twice).is_err());
 }
 
