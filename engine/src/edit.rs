@@ -1548,6 +1548,9 @@ pub struct WorldSave {
     /// How long each claimed tile has before it goes back to the wilderness (`lapse-left <gx> <gz>
     /// <seconds>`, V).
     pub lapses: Vec<([i32; 2], f32)>,
+    /// How long each player has played in the world, its clock running (`played <player>
+    /// <seconds>`, V: quotas grow with play).
+    pub played: Vec<(String, f32)>,
 }
 
 /// A land's owner's notice on another's thing, with the seconds of the world's clock it has left.
@@ -1581,6 +1584,7 @@ impl WorldSave {
             notices: Vec::new(),
             returned: Vec::new(),
             lapses: Vec::new(),
+            played: Vec::new(),
         }
     }
 
@@ -1606,6 +1610,7 @@ impl WorldSave {
             notices: Vec::new(),
             returned: Vec::new(),
             lapses: Vec::new(),
+            played: Vec::new(),
         }
     }
 
@@ -1644,6 +1649,9 @@ impl WorldSave {
         }
         for (t, left) in &self.lapses {
             s.push_str(&format!("lapse-left {} {} {left}\n", t[0], t[1]));
+        }
+        for (player, seconds) in &self.played {
+            s.push_str(&format!("played {player} {seconds}\n"));
         }
         for d in &self.kinds {
             s.push_str(&d.to_record());
@@ -1712,6 +1720,7 @@ impl WorldSave {
         let mut notices: Vec<SavedNotice> = Vec::new();
         let mut returned: Vec<(String, PlacedElement)> = Vec::new();
         let mut lapses: Vec<([i32; 2], f32)> = Vec::new();
+        let mut played: Vec<(String, f32)> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1767,7 +1776,7 @@ impl WorldSave {
                 if rules.cap.replace(RuleBook::parse_cap_line(line, line_no + 1)?).is_some() {
                     bail!("line {}: `cap` written twice", line_no + 1);
                 }
-            } else if line.starts_with("claims ") || line.starts_with("lapse ") || line.starts_with("notice-for ") {
+            } else if line.starts_with("claims ") || line.starts_with("lapse ") || line.starts_with("notice-for ") || line.starts_with("wild ") || line.starts_with("grow ") || line.starts_with("claim-cost ") {
                 rules.parse_count_line(line, line_no + 1)?;
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
@@ -1822,6 +1831,17 @@ impl WorldSave {
                 };
                 let Some(((gx, gz), left)) = parsed else { bail!("line {}: expected `lapse-left <gx> <gz> <seconds>`", line_no + 1) };
                 lapses.push(([gx, gz], left));
+            } else if line.starts_with("played ") {
+                let tok: Vec<&str> = line.split_whitespace().collect();
+                let parsed = match tok.as_slice() {
+                    [_, who, seconds] => seconds.parse::<f32>().ok().filter(|s| s.is_finite() && *s >= 0.0).map(|s| (who.to_string(), s)),
+                    _ => None,
+                };
+                let Some((who, seconds)) = parsed else { bail!("line {}: expected `played <player> <seconds>`", line_no + 1) };
+                if played.iter().any(|(p, _)| *p == who) {
+                    bail!("line {}: `played {who}` written twice", line_no + 1);
+                }
+                played.push((who, seconds));
             } else if line.starts_with("element ") {
                 let el = parse_element_line(line, line_no + 1)?;
                 el.validate()?;
@@ -1910,7 +1930,7 @@ impl WorldSave {
         if let Some(n) = notices.iter().find(|n| !elements.iter().any(|e| e.id == n.id)) {
             bail!("a notice is given on element {}, not in the save", n.id);
         }
-        Ok(WorldSave { area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses })
+        Ok(WorldSave { area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

@@ -106,6 +106,14 @@ Two windows, one tiny and one a person, in a shared world (`README.md`).
       ("borders no land"). `Shift+9`: the wilderness again.
 - [ ] **Routes on owned land**: on a tile you own that a river crosses, placing a tree in the
       channel is refused, and so is adding ground into it; carving there is not.
+- [ ] **Craft and clearing**: on that tile, a boat (`boat`) and a log placed on the river are
+      placed; a hill is refused. A strong character shoving a log from the bank into the river is
+      refused and the log stays. `6` aimed at a tree standing in a river (an old save) moves it to
+      the bank.
+- [ ] **Co-owner** (`9` on your tile, looking at the other): they are told they own it with you,
+      and `U`, `7` and `Shift+7` work for them; their `Shift+9` gives up their share.
+- [ ] **Slowed near a tiny**: as a person, walk towards the tiny: within about ten metres you slow,
+      and `Shift` no longer runs; walking away, full pace again.
 - [ ] **The mark over a tiny**: as the person, a ring in the tiny's shirt colour where the tiny
       is, the same size on the screen near and 30 m off, seen through what stands between; none
       over another person, and none for the tiny looking at the person.

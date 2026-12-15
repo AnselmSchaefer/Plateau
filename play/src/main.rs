@@ -1329,7 +1329,7 @@ fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, 
 
 /// `6`: what is aimed at, one's own, locked or let be (V): locked, no one else moves, carries or
 /// cuts it. Another's thing on one's land: notice given on it, and once that has run out it is sent
-/// back to them (`Shift+6` takes the notice back).
+/// back to them (`Shift+6` takes the notice back). What stands in a route anyone moves aside.
 fn lock_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if a.ctrl || !a.keys.just_pressed(KeyCode::Digit6) || ctx.carry.is_carrying() {
         return;
@@ -1337,6 +1337,11 @@ fn lock_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else {
         return player.say("aim at a thing of yours to lock it or let it be, or at another's on your land to give notice (6)");
     };
+    // What stands in a river's channel or on a path anyone moves aside, locked or not (V).
+    if ctx.world.0.in_routes_way(id) {
+        ctx.apply(player, live::Action::Clear { id });
+        return;
+    }
     let world = &ctx.world.0;
     let me = ctx.sculpt.player_id.as_str();
     let shift = a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -1369,14 +1374,25 @@ fn put_back_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     ctx.apply(player, live::Action::PutBack { id, pos, yaw: player.body.yaw });
 }
 
-/// `9`: the tile one stands on claimed as it stands (V: making a tile); `Shift+9`: given back.
+/// `9`: the tile one stands on claimed as it stands (V: making a tile), or, one's own, whom one
+/// looks at made its owner beside one; `Shift+9`: one's share given back.
 fn claim_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if a.ctrl || !a.keys.just_pressed(KeyCode::Digit9) {
         return;
     }
     let tile = plateau_engine::rules::tile_of_point(player.body.feet.map(|c| c as f32));
-    let action = if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) { live::Action::Unclaim { tile } } else { live::Action::Claim { tile } };
-    ctx.apply(player, action);
+    if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        ctx.apply(player, live::Action::Unclaim { tile });
+        return;
+    }
+    // On a tile of one's own, whom one looks at made an owner beside one.
+    let me = ctx.sculpt.player_id.clone();
+    let mine = ctx.world.0.rules.area_policy(tile).is_some_and(|t| t.is_owner(&me));
+    let looked = ctx.world.0.shared().and_then(|s| beside::looked_at(s.others().map(|(who, b)| (who.as_str(), b.eye())), a.pivot, a.dir).map(str::to_string));
+    match (mine, looked) {
+        (true, Some(who)) => ctx.apply(player, live::Action::Rule { land: live::Land::Tile(tile), change: live::RuleChange::Owner { who, may: true } }),
+        _ => ctx.apply(player, live::Action::Claim { tile }),
+    };
 }
 
 /// `3`: ties what is aimed at to what is aimed at next (or to the ground), by a kind of relation
@@ -1748,15 +1764,17 @@ fn look_and_ask(
     if let Some(item) = &mut ctx.carry.held {
         item.speed_factor = carry_speed;
     }
+    // Near a tiny, a person goes slowly and does not run (V).
+    let tiny_pace = figure::pace_near_tiny(&ctx.world.0, &player.body);
     // Sitting in an element's seat, or holding a handle, W A S D work it, not the legs.
     let held_fast = ctx.world.0.seat_of(&me).is_some() || ctx.live.working.is_some();
     player.intent = if held_fast {
         Intent::default()
     } else {
         Intent {
-            forward: if ctrl { 0.0 } else { (held(KeyCode::KeyW) - held(KeyCode::KeyS)) * carry_speed },
-            right: (held(KeyCode::KeyD) - held(KeyCode::KeyA)) * carry_speed,
-            run: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+            forward: if ctrl { 0.0 } else { (held(KeyCode::KeyW) - held(KeyCode::KeyS)) * carry_speed * tiny_pace },
+            right: (held(KeyCode::KeyD) - held(KeyCode::KeyA)) * carry_speed * tiny_pace,
+            run: (keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)) && tiny_pace >= 1.0,
             jump: keys.pressed(KeyCode::Space),
         }
     };

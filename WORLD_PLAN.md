@@ -2999,9 +2999,8 @@ down, replayed from its log.
     of every claimed tile it touches; the world's rule book may narrow it (to its owner alone).
   - **What it costs**: the courses added kept in the save (a new save format, under "One
     contract" a bump and nothing kept), and the wild tiles along a canal made again.
-- **Still open** (decide in V, before R5 lets strangers meet): whether placed trees grow; and
-  whether claiming a tile is making it, or raw wilderness can be claimed as it is and changed
-  later.
+- **Decided in V** (2026-12-14): raw wilderness is claimed as it is and changed later; placed
+  trees do not grow, for now.
 - **Seeing each other**: a tiny is 1.7 cm; a person is shown a mark where one is, the same size on
   the screen whatever the distance (as `flags.rs` draws flags). A tiny sees a person as a giant:
   characters are drawn in more detail the smaller the viewer (skin, shoes, laces near to).
@@ -3157,7 +3156,56 @@ wilderness; tested by `engine/tests/land.rs`.
   merged when these were added).
 - Left of V: a course's clear volume above a lock; landforms placed into a course; water changes and
   shoves into courses; claiming in world mode costing something; co-owners added in play; giving a
-  claimed tile an area module.
+  claimed tile an area module. All but the last are done in the next section.
+
+### V finished: routes above locks, crossings, co-owners, quotas grown by play (2026-12-14)
+
+The rest of V's list; tested by `engine/tests/land.rs` (ten tests in all). The route rules moved
+to `live::routes`.
+
+- **Landforms are asked as things are**: a landform placed (an SDF element: a hill) is sampled
+  alone, as it would stand, at the points of its box in a route's clear volume; ground of its own
+  there (not its water) refuses it, on every tile.
+- **Craft are not in a river's way**: a thing that moves as a body (parts), is worked from aboard
+  (controls), or floats (not rooted, of a material lighter than water) is placed, dropped and left
+  in a river's channel: a boat, a raft, a log. A tree, a stone pillar, a hill are refused there.
+- **Shoves**: a shove that would leave a thing in a route's clear volume puts it, and what rides
+  it, back where they were and is refused; one in a route already may be shoved about, or out.
+- **Water changes**: water only fills (a carve joined to water fills to its level; water is never
+  drained), so no water change puts dry ground or a solid in a route: nothing to refuse.
+- **Above a lock** (`Action::Clear`, `6` aimed at it): what stands in a route all the same (it
+  fell there, was there before, was carried by water) anyone moves to the nearest place beside it
+  where it stands in none: out from the route's middle, either side, on the ground there. Locked
+  or not, anyone's; refused while carried, paddled or sat in. Not a change of anyone's to undo.
+- **A crossing in the wilderness is everyone's** (`World::common_crossing`): a thing whose box
+  reaches past a river's channel on both banks and above its water, standing in the wilderness, is
+  not taken up, cut, shoved, carved, taken away or undone by anyone, its placer too; it counts
+  against its placer's quota still. On claimed land a crossing is the land's, as anything there:
+  its owner may replace it.
+- **Taking back keeps** (`Shift+Z`): what another placed in one's land, taken back, is kept aside
+  for them (`returned_to`), as a thing sent back is, and put down again with `8`. Only a placement
+  is kept; an edit taken back is undone.
+- **Co-owners** (`RuleChange::Owner { who, may }`, `9` looking at someone on a tile of one's own):
+  an owner makes another an owner beside them (at most 16; one made owner holds no role there as
+  well). No owner puts out another: each gives up their own share (`Shift+9`), and the last owner
+  gives the land back instead.
+- **Quotas grow with play**: the rule book's `wild <n>` (things in the wilderness, 32 unless set;
+  was `WILD_QUOTA`) and `claims <n>` grow by a quarter of `wild` and one tile for each `grow
+  <seconds>` a player has played (in the world while its clock runs as an action, `Action::Tick`,
+  as a shared world's does: a window's own frames are not logged, so they do not count); off unless
+  set. Time played is kept in `State` and the save (`played <player> <seconds>`). `machines.rs`
+  recorded again: its logs are the same line for line, its state hashes now hold time played
+  (with the count switched off, the old hashes held).
+- **A claim may cost** (`claim-cost <material> <kg>`): in world mode, where material is counted,
+  claiming takes that much from the claimer's pack, and is refused without it.
+- **A person is slowed near a tiny** (`play/src/figure.rs`, `pace_near_tiny`): within six of their
+  heights of a player smaller than a quarter of them, a person goes at down to 0.3 of their pace
+  and does not run (a window's own: the session refuses no one for going slower).
+- **Decided**: placed trees do not grow (not now; a parameter grown by the clock later, I). Raw
+  wilderness is claimed as it is (above).
+- Not in V: a tiny seeing a person in more detail (characters drawn finer the smaller the viewer:
+  rendering, W); giving a claimed tile an area module (it changes the atlas while played: with
+  canals, after V); piers between which a boat passes (a bridge is placed as a craft today).
 
 ### W. Changing size, and the tiny's world (one and a half weeks)
 
