@@ -60,6 +60,9 @@ X catalog: objects, base characters, tools, surface materials ─► the gallery
 
 Reviewed 2026-12-04 and 2026-12-05 (see there):
 Y seeing far ─► S ground and features ─► T landscape, joins and edge
+
+A demo (added 2026-12-15, after T and V):
+Z an island to claim: the island's shape, forests, a map of who owns what
 ```
 
 Decided 2026-12-05: what Y left that only areas can mend (trunks thinner than a far voxel lost,
@@ -3363,6 +3366,39 @@ asking `plateau make` for "a wooden door for a round opening" offers the oak doo
 instead of a new run; and an agent makes a new material (ice: slippery, light) and a new tool (a
 small chisel that carves only stone, at the tiny's size), both enter the catalog, are used in a
 world, and its log replays bit for bit.
+
+### Z. An island to claim: a demo (one to one and a half weeks; after T and V)
+
+Added 2026-12-15, asked for as a demo: players come to a predefined island surrounded by sea, with
+rivers, lakes and forests on it, and claim it tile by tile (64 × 64 m, V's `9`). Most of it is
+there: T's landscape (rivers, lakes, ways, bridges, the sea, drawn kilometres out), wilderness made
+of `areas/ground` on it, and V's claiming (joined to land made or claimed, a quota, kept across
+restarts, lapse, cost, roles, modes, co-owners). Played today on the mainland (README, the
+garden on `landscapes/seed-1-reach-64.landscape` with `--landscape`). Three things are missing:
+
+- **An island.** The landscape has one shape (`landscape::shape`: mountains north, a coast south).
+  A second, chosen when it is made (`plateau landscape --shape island`): land rising out of the sea
+  on every side, a peak or ridge inland, its rivers running out to every shore, the first tiles on
+  a plain near the middle. The shape is kept in the landscape's file and its hash, so its format
+  goes up a version (`plateau-landscape 5`) and the kept landscapes and saves that name one are made
+  again (one contract). One island made and kept in `landscapes/` for the demo, so it always starts
+  the same.
+- **Forests.** Wilderness is grass and daisies only; trees are elements (`elements/tree`), placed one
+  by one. The landscape gains woods as cover (by height, wetness and distance from water and ways,
+  thinned at the edges), and a wild tile's trees are chosen from it and the world's seed, so two
+  servers with one seed grow the same forest. Trees are cuttable, carriable things (the Scene layer,
+  AGENTS.md), but hundreds to a tile cannot each be an element in the graph: a forest's trees are
+  drawn from the landscape until one is touched (cut, carried, built against), and only then made a
+  placed element, as a tile is kept only once it is changed. A tile claimed keeps its trees.
+- **A map of who owns what.** Today a tile's owner is read only standing on it (the HUD). A map
+  (`M`): the landscape from above (as `Landscape::picture`), the tiles made, claimed (each owner's
+  shirt colour) and wild, where the players are, and which tiles one may claim from here (joined,
+  within the quota).
+
+**Done when** two players come to the island from its shore, walk through a forest to a river,
+each claim tiles joined to the first (the map showing them in their colours), one cuts a tree on
+their tile and builds with it, and after the server is stopped and started again the claims, the
+cut tree and the untouched forest are as they were.
 
 ### Decided 2026-12-05: the graph with many players, and Relate
 
