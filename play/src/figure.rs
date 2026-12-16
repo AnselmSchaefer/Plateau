@@ -1,12 +1,13 @@
 //! The player, seen: a figure of a person drawn where the body is, walking, running, jumping,
 //! falling, sitting and standing as the body does, and turning to face the way it goes.
 //!
-//! It is made once, a person's 1.7 m tall, and never scaled: the world is drawn scaled so the
-//! player is always that tall (`DRAWN_AS`), so the same figure works at every size.
-//! Its parts hang from joints (chest, neck, shoulders, elbows, hips, knees, ankles), each turned
-//! every frame as `plateau_engine::pose` says from the body's motion alone: how fast it goes across
-//! the ground against its own walking and running paces, whether it is on the ground, whether it
-//! sits. A made character is drawn in its place from its own parts, turned by the same pose, each
+//! It is a person made in Blender (`play/figure/`: a 17-year-old in a t-shirt, jeans and sneakers),
+//! 1.72 m to the top of his hair, and never scaled: the world is drawn scaled so the player is always
+//! that tall (`DRAWN_AS`), so the same figure works at every size. His skin hangs from a skeleton
+//! whose chest, neck, shoulders, elbows, hips, knees and ankles are turned every frame as
+//! `plateau_engine::pose` says from the body's motion alone: how fast it goes across the ground
+//! against its own walking and running paces, whether it is on the ground, whether it sits. In a
+//! shared world his t-shirt is the player's colour, so each is told apart. A made character is drawn in its place from its own parts, turned by the same pose, each
 //! vertex the colour of its tint (as `plateau_engine::look` draws its sheet).
 //!
 //! In a shared world (`shared`) every other player is drawn the same way, as tall as they are to this
@@ -16,8 +17,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::world_serialization::WorldInstanceReady;
 use plateau_engine::MeshData;
 use plateau_engine::character::{BodySpec, Joint as CharJoint};
 use plateau_engine::pose::{self, Build, Motion, Moving, Pose};
@@ -81,12 +84,12 @@ const MARK_WIDE: f32 = 22.0;
 
 /// Custom procedural character mesh (`plateau:character@0.2.0`) shown in place of `Figure` when
 /// the player adopts a character via `Action::Become`. Its mesh parts hang from `CustomJoint`
-/// child entities, turned every frame exactly like the built-in figure's `Joint`s.
+/// child entities, turned every frame by the same pose as the figure's `Bone`s.
 #[derive(Component)]
 pub struct CustomFigure;
 
 /// One joint of a custom character's articulated mesh: an entity whose rotation is driven every
-/// frame from the same pose as the built-in figure's joints.
+/// frame from the same pose as the figure's bones.
 #[derive(Component, Clone, Copy)]
 pub struct CustomJoint(pub CharJoint);
 
@@ -103,47 +106,54 @@ struct CustomCharacterMesh {
     build: Option<Build>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Side {
-    Left,
-    Right,
+/// The figure as made in Blender (`play/figure/make_figure.py`), its textures inside it.
+const FIGURE: &str = "embedded://plateau_play/figure.glb";
+
+/// The engine's joint a bone of the figure's skeleton (MPFB's game-engine rig) is turned as, its
+/// `_l` side the figure's left (limb 0).
+fn joint_of(bone: &str) -> Option<CharJoint> {
+    let (name, limb) = match bone.rsplit_once('_') {
+        Some((name, "l")) => (name, Some(0)),
+        Some((name, "r")) => (name, Some(1)),
+        _ => (bone, None),
+    };
+    Some(match (name, limb) {
+        ("spine_01", None) => CharJoint::Chest,
+        ("neck_01", None) => CharJoint::Neck,
+        ("upperarm", Some(i)) => CharJoint::Shoulder(i),
+        ("lowerarm", Some(i)) => CharJoint::Elbow(i),
+        ("thigh", Some(i)) => CharJoint::Hip(i),
+        ("calf", Some(i)) => CharJoint::Knee(i),
+        ("foot", Some(i)) => CharJoint::Ankle(i),
+        _ => return None,
+    })
 }
 
-impl Side {
-    /// Which way is outward along x for this side, the figure facing -z (its right is +x).
-    fn x(self) -> f32 {
-        if self == Side::Left { -1.0 } else { 1.0 }
-    }
-
-    fn limb(self) -> u32 {
-        if self == Side::Left { 0 } else { 1 }
-    }
-}
-
-/// A joint of the built-in figure, turned every frame as the engine's joint of the same name.
+/// A bone of the figure turned every frame as the engine's joint of the same name.
+///
+/// The pose's turns are about the figure's own axes, for a figure whose joints rest unturned; a
+/// bone rests turned (`rest`, from its parent) inside parents that are turned (`about`: all of them
+/// together, from the figure's root). Turned by `q` about the figure's axes, the bone is then
+/// `about⁻¹ · q · about · rest` from its parent.
 #[derive(Component, Clone, Copy)]
-pub enum Joint {
-    Chest,
-    Neck,
-    Shoulder(Side),
-    Elbow(Side),
-    Hip(Side),
-    Knee(Side),
-    Ankle(Side),
+pub struct Bone {
+    joint: CharJoint,
+    about: Quat,
+    rest: Quat,
 }
 
-impl Joint {
-    fn engine(self) -> CharJoint {
-        match self {
-            Joint::Chest => CharJoint::Chest,
-            Joint::Neck => CharJoint::Neck,
-            Joint::Shoulder(s) => CharJoint::Shoulder(s.limb()),
-            Joint::Elbow(s) => CharJoint::Elbow(s.limb()),
-            Joint::Hip(s) => CharJoint::Hip(s.limb()),
-            Joint::Knee(s) => CharJoint::Knee(s.limb()),
-            Joint::Ankle(s) => CharJoint::Ankle(s.limb()),
-        }
+impl Bone {
+    fn turned(&self, q: Quat) -> Quat {
+        self.about.inverse() * q * self.about * self.rest
     }
+}
+
+/// The figure's scene, put in a figure's root: whose it is, and the colour of its t-shirt (as made
+/// when `None`).
+#[derive(Component, Clone, Copy)]
+struct Dressed {
+    of: Of,
+    shirt: Option<Color>,
 }
 
 /// How the figure is moving (the engine's `Motion`, eased frame to frame) and which way it faces.
@@ -160,23 +170,7 @@ struct Gait {
 /// What every figure is made of.
 struct Parts {
     look: Handle<StandardMaterial>,
-    trousers: Handle<StandardMaterial>,
-    skin: Handle<StandardMaterial>,
-    hair: Handle<StandardMaterial>,
-    shoes: Handle<StandardMaterial>,
-    dark: Handle<StandardMaterial>,
-    torso: Handle<Mesh>,
-    pelvis: Handle<Mesh>,
-    head: Handle<Mesh>,
-    cap: Handle<Mesh>,
-    eye: Handle<Mesh>,
-    nose: Handle<Mesh>,
-    upper_arm: Handle<Mesh>,
-    forearm: Handle<Mesh>,
-    hand: Handle<Mesh>,
-    thigh: Handle<Mesh>,
-    shin: Handle<Mesh>,
-    foot: Handle<Mesh>,
+    figure: Handle<WorldAsset>,
 }
 
 /// A figure: its entities, how it moves, and the character it is of.
@@ -204,10 +198,9 @@ pub struct Figures {
 }
 
 /// What the figures are made of, and the player's own (`me`: as the others in a shared world see them).
-pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, me: Option<&str>) {
-    let parts = Parts::new(meshes, materials);
-    let shirt = materials.add(shirt_of(me));
-    let own = parts.figure(commands, OWN, &shirt);
+pub fn spawn(commands: &mut Commands, assets: &AssetServer, materials: &mut Assets<StandardMaterial>, me: Option<&str>) {
+    let parts = Parts::new(assets, materials);
+    let own = parts.figure(commands, OWN, shirt_of(me));
     commands.insert_resource(Figures { parts, own, others: BTreeMap::new(), trails: Trails::default(), made: 0 });
 }
 
@@ -219,84 +212,70 @@ impl Figures {
 }
 
 impl Parts {
-    fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Parts {
+    fn new(assets: &AssetServer, materials: &mut Assets<StandardMaterial>) -> Parts {
         // A made character is drawn with it: its vertices' colours, lit, seen from both sides (a cape or an
         // ear may be a single sheet).
         let look = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.82, double_sided: true, cull_mode: None, ..default() });
-        let mut paint = |r: f32, g: f32, b: f32, rough: f32| {
-            materials.add(StandardMaterial { base_color: Color::srgb(r, g, b), perceptual_roughness: rough, ..default() })
-        };
-        let trousers = paint(0.20, 0.26, 0.40, 0.9);
-        let skin = paint(0.88, 0.69, 0.55, 0.6);
-        let hair = paint(0.24, 0.15, 0.09, 0.9);
-        let shoes = paint(0.22, 0.16, 0.11, 0.7);
-        let dark = paint(0.05, 0.05, 0.06, 0.3);
-        let mut shape = |m: Mesh| meshes.add(m);
-        let torso = shape(Capsule3d::new(0.16, 0.30).into());
-        let pelvis = shape(Cuboid::new(0.34, 0.18, 0.21).into());
-        let head = shape(Sphere::new(0.115).into());
-        let cap = shape(Sphere::new(0.123).into());
-        let eye = shape(Sphere::new(0.017).into());
-        let nose = shape(Sphere::new(0.022).into());
-        let upper_arm = shape(Capsule3d::new(0.056, 0.20).into());
-        let forearm = shape(Capsule3d::new(0.048, 0.18).into());
-        let hand = shape(Sphere::new(0.054).into());
-        let thigh = shape(Capsule3d::new(0.078, 0.28).into());
-        let shin = shape(Capsule3d::new(0.064, 0.27).into());
-        let foot = shape(Cuboid::new(0.11, 0.07, 0.25).into());
-        Parts { look, trousers, skin, hair, shoes, dark, torso, pelvis, head, cap, eye, nose, upper_arm, forearm, hand, thigh, shin, foot }
+        let figure = assets.load(GltfAssetLabel::Scene(0).from_asset(FIGURE));
+        Parts { look, figure }
     }
 
-    /// A figure made, in a shirt of its own, standing at the origin, hidden until placed.
-    fn figure(&self, commands: &mut Commands, of: Of, shirt: &Handle<StandardMaterial>) -> Figured {
-        let Parts { trousers, skin, hair, shoes, dark, torso, pelvis, head, cap, eye, nose, upper_arm, forearm, hand, thigh, shin, foot, .. } = self;
+    /// A figure made, in a t-shirt of its own colour, standing at the origin, hidden until placed.
+    fn figure(&self, commands: &mut Commands, of: Of, shirt: Option<Color>) -> Figured {
         // No mesh of its own: a made character's parts are its children, drawn with this.
         let custom = commands.spawn((CustomFigure, of, Transform::default(), Visibility::Hidden)).id();
-        let part = |mesh: &Handle<Mesh>, material: &Handle<StandardMaterial>, at: Vec3| (Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::from_translation(at));
-
-        let mut root = commands.spawn((Figure, of, Transform::default(), Visibility::Hidden));
-        root.with_children(|root| {
-            // The hips, 0.95 up: everything hangs from them.
-            root.spawn((Transform::from_xyz(0.0, 0.95, 0.0), Visibility::Inherited)).with_children(|hips| {
-                hips.spawn(part(pelvis, trousers, Vec3::new(0.0, -0.01, 0.0)));
-                hips.spawn((Joint::Chest, of, Transform::from_xyz(0.0, 0.02, 0.0), Visibility::Inherited)).with_children(|chest| {
-                    chest.spawn((Mesh3d(torso.clone()), MeshMaterial3d(shirt.clone()), Transform::from_xyz(0.0, 0.27, 0.0).with_scale(Vec3::new(1.15, 1.0, 0.75))));
-                    chest.spawn((Joint::Neck, of, Transform::from_xyz(0.0, 0.53, 0.0), Visibility::Inherited)).with_children(|neck| {
-                        neck.spawn(part(head, skin, Vec3::new(0.0, 0.10, 0.0)));
-                        // Hair over the top and back; the face is to -z.
-                        neck.spawn((Mesh3d(cap.clone()), MeshMaterial3d(hair.clone()), Transform::from_xyz(0.0, 0.13, 0.02).with_scale(Vec3::new(1.0, 0.86, 1.0))));
-                        for side in [Side::Left, Side::Right] {
-                            neck.spawn(part(eye, dark, Vec3::new(0.042 * side.x(), 0.115, -0.103)));
-                        }
-                        neck.spawn(part(nose, skin, Vec3::new(0.0, 0.085, -0.115)));
-                    });
-                    for side in [Side::Left, Side::Right] {
-                        chest.spawn((Joint::Shoulder(side), of, Transform::from_xyz(0.235 * side.x(), 0.43, 0.0), Visibility::Inherited)).with_children(|shoulder| {
-                            shoulder.spawn(part(upper_arm, shirt, Vec3::new(0.0, -0.14, 0.0)));
-                            shoulder.spawn((Joint::Elbow(side), of, Transform::from_xyz(0.0, -0.29, 0.0), Visibility::Inherited)).with_children(|elbow| {
-                                elbow.spawn(part(forearm, skin, Vec3::new(0.0, -0.13, 0.0)));
-                                elbow.spawn(part(hand, skin, Vec3::new(0.0, -0.27, 0.0)));
-                            });
-                        });
-                    }
-                });
-                // Hip 0.91 up, knee 0.48, ankle 0.08 (`gait::Leg::PERSON`): the foot turns at the
-                // ankle, so it lies flat on the ground while planted.
-                for side in [Side::Left, Side::Right] {
-                    hips.spawn((Joint::Hip(side), of, Transform::from_xyz(0.1 * side.x(), -0.04, 0.0), Visibility::Inherited)).with_children(|hip| {
-                        hip.spawn(part(thigh, trousers, Vec3::new(0.0, -0.21, 0.0)));
-                        hip.spawn((Joint::Knee(side), of, Transform::from_xyz(0.0, -0.43, 0.0), Visibility::Inherited)).with_children(|knee| {
-                            knee.spawn(part(shin, trousers, Vec3::new(0.0, -0.19, 0.0)));
-                            knee.spawn((Joint::Ankle(side), of, Transform::from_xyz(0.0, -0.40, 0.0), Visibility::Inherited)).with_children(|ankle| {
-                                ankle.spawn(part(foot, shoes, Vec3::new(0.0, -0.045, -0.04)));
-                            });
-                        });
-                    });
-                }
-            });
-        });
-        let root = root.id();
+        let root = commands.spawn((Figure, of, Transform::default(), Visibility::Hidden)).id();
+        // Made facing +z (glTF's front), turned to face -z as the figure does.
+        commands
+            .spawn((WorldAssetRoot(self.figure.clone()), Dressed { of, shirt }, Transform::from_rotation(Quat::from_rotation_y(PI)), Visibility::Inherited, ChildOf(root)))
+            .observe(dress);
         Figured { of, entities: vec![root, custom], custom, gait: Gait::default(), mesh: CustomCharacterMesh::default(), head: Vec3::ZERO, arms: (Vec3::ZERO, Quat::IDENTITY, DRAWN_AS) }
+    }
+}
+
+/// A figure's scene, once spawned: each bone the pose turns told how it rests, its t-shirt dyed,
+/// and its hair, brows and lashes cut out where they are clear (made blended, they would be sorted
+/// against each other, and cast no shadow).
+#[allow(clippy::type_complexity)]
+fn dress(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    dressed: Query<(&Dressed, &Transform)>,
+    children: Query<&Children>,
+    nodes: Query<(Option<&Name>, &Transform, Option<&GltfMaterialName>, Option<&MeshMaterial3d<StandardMaterial>>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok((&Dressed { of, shirt }, turned)) = dressed.get(ready.entity) else { return };
+    let mut dyed = None;
+    // Down from the scene's root, each node's parents' turns all together.
+    let mut stack: Vec<(Entity, Quat)> = children.get(ready.entity).map(|c| c.iter().map(|e| (e, turned.rotation)).collect()).unwrap_or_default();
+    while let Some((e, about)) = stack.pop() {
+        let Ok((name, t, material_name, material)) = nodes.get(e) else { continue };
+        if let Some(joint) = name.and_then(|n| joint_of(n.as_str())) {
+            commands.entity(e).insert((Bone { joint, about, rest: t.rotation }, of));
+        }
+        if let (Some(material_name), Some(material)) = (material_name, material) {
+            match material_name.0.as_str() {
+                "shirt" => {
+                    if let Some(colour) = shirt {
+                        let dye = dyed.get_or_insert_with(|| {
+                            let made = materials.get(&material.0).cloned().unwrap_or_default();
+                            materials.add(StandardMaterial { base_color: colour, ..made })
+                        });
+                        commands.entity(e).insert(MeshMaterial3d(dye.clone()));
+                    }
+                }
+                "hair" | "brows" | "lashes" => {
+                    if let Some(mut m) = materials.get_mut(&material.0).filter(|m| !matches!(m.alpha_mode, AlphaMode::Mask(_))) {
+                        m.alpha_mode = AlphaMode::Mask(0.5);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Ok(c) = children.get(e) {
+            stack.extend(c.iter().map(|c| (c, about * t.rotation)));
+        }
     }
 }
 
@@ -434,10 +413,10 @@ pub fn colour_of(who: &str) -> Color {
     Color::hsl((n % 12) as f32 * 30.0, 0.55, 0.45)
 }
 
-/// A player's shirt: in a shared world of their name's colour, so it is the same in every window.
-fn shirt_of(who: Option<&str>) -> StandardMaterial {
-    let base_color = who.map_or(Color::srgb(0.78, 0.34, 0.20), colour_of);
-    StandardMaterial { base_color, perceptual_roughness: 0.8, ..default() }
+/// A player's t-shirt: in a shared world of their name's colour, so it is the same in every window;
+/// alone, as it was made.
+fn shirt_of(who: Option<&str>) -> Option<Color> {
+    who.map(colour_of)
 }
 
 /// Another player's name, to be placed by `names`.
@@ -475,12 +454,11 @@ pub fn animate(
     world: NonSend<Live>,
     visuals: Res<SceneVisuals>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     mut figures: ResMut<Figures>,
-    mut figure: Query<Root, (With<Figure>, Without<Joint>, Without<CustomFigure>)>,
-    mut custom: Query<Root, (With<CustomFigure>, Without<Figure>, Without<Joint>)>,
-    mut joints: Query<(&Joint, &Of, &mut Transform), (Without<Figure>, Without<CustomFigure>)>,
-    mut custom_joints: Query<(&CustomJoint, &Of, &mut Transform), (Without<Figure>, Without<CustomFigure>, Without<Joint>)>,
+    mut figure: Query<Root, (With<Figure>, Without<Bone>, Without<CustomFigure>)>,
+    mut custom: Query<Root, (With<CustomFigure>, Without<Figure>, Without<Bone>)>,
+    mut bones: Query<(&Bone, &Of, &mut Transform), (Without<Figure>, Without<CustomFigure>)>,
+    mut custom_joints: Query<(&CustomJoint, &Of, &mut Transform), (Without<Figure>, Without<CustomFigure>, Without<Bone>)>,
 ) {
     let dt = time.delta_secs().min(0.1);
     let figures = &mut *figures;
@@ -511,7 +489,7 @@ pub fn animate(
         for (who, b) in shared.others() {
             let f = figures.others.entry(who.clone()).or_insert_with(|| {
                 figures.made += 1;
-                let mut f = figures.parts.figure(&mut commands, Of(figures.made), &materials.add(shirt_of(Some(who))));
+                let mut f = figures.parts.figure(&mut commands, Of(figures.made), shirt_of(Some(who)));
                 f.entities.push(name_tag(&mut commands, f.of));
                 f.entities.push(tiny_mark(&mut commands, f.of, colour_of(who)));
                 f
@@ -543,9 +521,9 @@ pub fn animate(
         visibility.set_if_neq(if *shown && made.is_some() { Visibility::Visible } else { Visibility::Hidden });
         *t = Transform { translation: s.at, rotation: s.rotation, scale: Vec3::splat(s.size * DRAWN_AS / made.unwrap_or(DRAWN_AS).max(1e-4)) };
     }
-    for (joint, of, mut t) in &mut joints {
+    for (bone, of, mut t) in &mut bones {
         if let Some((s, ..)) = all.get(of) {
-            t.rotation = quat(pose::turn(joint.engine(), &s.pose));
+            t.rotation = bone.turned(quat(pose::turn(bone.joint, &s.pose)));
         }
     }
     // A made character's joints turn by the same pose, so its legs and hands move for real.

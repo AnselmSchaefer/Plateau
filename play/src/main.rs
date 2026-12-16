@@ -442,6 +442,7 @@ fn main() {
     );
     embedded_asset!(app, "play/src", "surface.wesl");
     embedded_asset!(app, "play/src", "surface_prepass.wesl");
+    embedded_asset!(app, "play/src", "figure.glb");
     app.add_plugins(FrameTimeDiagnosticsPlugin::default())
         .add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
         .insert_resource(ClearColor(SKY))
@@ -694,6 +695,7 @@ fn look(yaw: f32, pitch: f32) -> Quat {
 
 fn setup(
     mut commands: Commands,
+    assets: Res<AssetServer>,
     mut area: ResMut<Area>,
     mut world: NonSendMut<Live>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -718,7 +720,7 @@ fn setup(
         far::spawn(&mut commands, &mut meshes, &mut materials, surface_opaque.clone(), &land.landscape);
     }
     commands.insert_resource(Chunks::new(area.atlas.clone(), composed, surface, world.scatters.clone()));
-    figure::spawn(&mut commands, &mut meshes, &mut materials, me.as_deref());
+    figure::spawn(&mut commands, &assets, &mut materials, me.as_deref());
     flags::spawn(&mut commands, &mut meshes, &mut materials, &area.flags);
     joins::spawn(&mut commands, &mut meshes, &mut materials, &world.broken_joins);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
