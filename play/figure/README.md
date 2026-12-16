@@ -3,9 +3,10 @@
 `play/src/figure.glb` is the person the player is seen as (`play/src/figure.rs`): a 17-year-old with
 short dark hair, in a white t-shirt, jeans and blue sneakers, 1.72 m to the top of his hair. He was
 made in Blender with [MPFB](https://extensions.blender.org/add-ons/mpfb/) (MakeHuman for Blender) from
-MakeHuman's CC0 system assets, and rigged with MPFB's game-engine skeleton. The game turns seven of
-its bones as `plateau_engine::pose` says (`spine_01` the chest, `neck_01`, and each side's `upperarm`,
-`lowerarm`, `thigh`, `calf` and `foot`), so he walks, runs, jumps and sits as the body does. The
+MakeHuman's CC0 system assets, and rigged with MPFB's game-engine skeleton. The game turns
+the chest, neck, upper and lower arms, hands, fingers, thighs, calves, feet and toes from the pose
+in `plateau_engine::pose`. The built-in figure samples the ground under each shoe in third person.
+The heel follows the foot bone, and the sole flexes around the ball during push-off. The
 t-shirt is its own material (`shirt`), dyed the player's colour in a shared world.
 
 ## Making him again

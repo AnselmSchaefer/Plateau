@@ -4,8 +4,8 @@
 //! It is a person made in Blender (`play/figure/`: a 17-year-old in a t-shirt, jeans and sneakers),
 //! 1.72 m to the top of his hair, and never scaled: the world is drawn scaled so the player is always
 //! that tall (`DRAWN_AS`), so the same figure works at every size. His skin hangs from a skeleton
-//! whose chest, neck, shoulders, elbows, hips, knees and ankles are turned every frame as
-//! `plateau_engine::pose` says from the body's motion alone: how fast it goes across the ground
+//! whose chest, neck, arms, wrists, legs, ankles and toes are turned every frame as
+//! `plateau_engine::pose` says from the ground and the body's motion: how fast it goes
 //! against its own walking and running paces, whether it is on the ground, whether it sits. In a
 //! shared world his t-shirt is the player's colour, so each is told apart. A made character is drawn in its place from its own parts, turned by the same pose, each
 //! vertex the colour of its tint (as `plateau_engine::look` draws its sheet).
@@ -109,15 +109,63 @@ struct CustomCharacterMesh {
 /// The figure as made in Blender (`play/figure/make_figure.py`), its textures inside it.
 const FIGURE: &str = "embedded://plateau_play/figure.glb";
 
+/// The skinned rig also articulates fingers, wrists and toes beyond the character module's contract.
+#[derive(Clone, Copy)]
+enum RigJoint {
+    Body(CharJoint),
+    Wrist(usize),
+    Finger(f32),
+    Toe(usize),
+}
+
+impl RigJoint {
+    fn rotation(self, pose: &Pose, leg_roll: [f32; 2]) -> Quat {
+        match self {
+            Self::Wrist(i) => Quat::from_rotation_x(pose.wrist[i]),
+            Self::Finger(side) => Quat::from_rotation_z(side * pose.curl),
+            Self::Toe(i) => Quat::from_rotation_x(pose.toe[i]),
+            Self::Body(joint) => {
+                // In the .glb the thigh already points 0.090 rad forward and the
+                // calf 0.075 back. IK starts straight. Undo the rest bend down the
+                // chain, keeping the sole angle and a little give when standing.
+                let offset = match joint {
+                    CharJoint::Hip(_) => -0.090,
+                    CharJoint::Knee(_) => 0.165,
+                    CharJoint::Ankle(_) => -0.075,
+                    _ => 0.0,
+                };
+                let bend = joint.limb_index().map_or(0.0, |i| (-pose.knee[i as usize] / 0.25).clamp(0.0, 1.0));
+                let rotation = Quat::from_rotation_x(offset * bend) * quat(pose::turn(joint, pose));
+                match joint {
+                    CharJoint::Hip(i) => Quat::from_rotation_z(leg_roll[i as usize]) * rotation,
+                    CharJoint::Ankle(i) => {
+                        // Undo the hip roll in the pitched shin's frame. The sole
+                        // keeps its own heel-to-toe and terrain angles.
+                        let i = i as usize;
+                        let shin = Quat::from_rotation_x(pose.hip[i] + pose.knee[i] + 0.075 * bend);
+                        shin.inverse() * Quat::from_rotation_z(-leg_roll[i]) * shin * rotation
+                    }
+                    _ => rotation,
+                }
+            }
+        }
+    }
+}
+
 /// The engine's joint a bone of the figure's skeleton (MPFB's game-engine rig) is turned as, its
 /// `_l` side the figure's left (limb 0).
-fn joint_of(bone: &str) -> Option<CharJoint> {
+fn joint_of(bone: &str) -> Option<RigJoint> {
     let (name, limb) = match bone.rsplit_once('_') {
         Some((name, "l")) => (name, Some(0)),
         Some((name, "r")) => (name, Some(1)),
         _ => (bone, None),
     };
-    Some(match (name, limb) {
+    Some(RigJoint::Body(match (name, limb) {
+        ("hand", Some(i)) => return Some(RigJoint::Wrist(i as usize)),
+        (name, Some(i)) if matches!(name.split_once('_'), Some(("index" | "middle" | "ring" | "pinky", "01" | "02" | "03"))) => {
+            return Some(RigJoint::Finger(if i == 0 { 1.0 } else { -1.0 }));
+        }
+        ("ball", Some(i)) => return Some(RigJoint::Toe(i as usize)),
         ("spine_01", None) => CharJoint::Chest,
         ("neck_01", None) => CharJoint::Neck,
         ("upperarm", Some(i)) => CharJoint::Shoulder(i),
@@ -126,7 +174,7 @@ fn joint_of(bone: &str) -> Option<CharJoint> {
         ("calf", Some(i)) => CharJoint::Knee(i),
         ("foot", Some(i)) => CharJoint::Ankle(i),
         _ => return None,
-    })
+    }))
 }
 
 /// A bone of the figure turned every frame as the engine's joint of the same name.
@@ -137,7 +185,7 @@ fn joint_of(bone: &str) -> Option<CharJoint> {
 /// `about⁻¹ · q · about · rest` from its parent.
 #[derive(Component, Clone, Copy)]
 pub struct Bone {
-    joint: CharJoint,
+    joint: RigJoint,
     about: Quat,
     rest: Quat,
 }
@@ -296,11 +344,11 @@ struct Stands {
     /// How tall it is against the player whose window it is.
     size: f32,
     pose: Pose,
+    leg_roll: [f32; 2],
 }
 
 /// What a figure is drawn from.
 struct Seen<'a> {
-    world: &'a World,
     who: &'a str,
     body: &'a Body,
     /// Where its feet are drawn, and its seat if it sits.
@@ -310,12 +358,12 @@ struct Seen<'a> {
     riding: Option<Shift>,
 }
 
+static PERSON: std::sync::LazyLock<Build> = std::sync::LazyLock::new(Build::person);
+
 impl Figured {
-    /// Poses the figure of who is `seen`, `dt` after it last was, in the window of `player`.
-    fn stands(&mut self, seen: &Seen, player: &Player, dt: f32) -> Stands {
-        let Seen { world, who, body: b, feet: drawn, seat, riding } = *seen;
-        let person = Build::person();
-        let build = self.mesh.build.as_ref().unwrap_or(&person);
+    fn advance(&mut self, world: &World, seen: &Seen, dt: f32) {
+        let Seen { who, body: b, feet: drawn, .. } = *seen;
+        let build = self.mesh.build.as_ref().unwrap_or(&PERSON);
         let h = b.size;
         let sitting = b.seat.is_some();
         let g = &mut self.gait;
@@ -339,6 +387,10 @@ impl Figured {
         let ease = |rate: f32| 1.0 - (-rate * dt).exp();
         let speed = across / h;
         let jumped = g.placed.is_none_or(|p| (0..3).map(|a| (p[a] - drawn[a]).powi(2)).sum::<f64>().sqrt() > 0.5 * h as f64);
+        if jumped || sitting || self.mesh.build.is_some() {
+            g.motion.ground = default();
+        }
+        let previous = g.facing;
         if jumped && speed == 0.0 {
             g.facing = b.yaw;
         }
@@ -356,7 +408,17 @@ impl Figured {
             let heading = (-b.velocity[0]).atan2(-b.velocity[2]);
             g.facing += turn(g.facing, heading) * ease(12.0);
         }
-        let pose: Pose = pose::pose(build, &g.motion);
+        let rate = if jumped || sitting || dt <= 0.0 { 0.0 } else { turn(previous, g.facing) / dt };
+        g.motion.turning += (rate.clamp(-4.0, 4.0) - g.motion.turning) * ease(8.0);
+    }
+
+    /// Pose the figure after finding the ground under this frame's stride.
+    fn stands(&mut self, world: &World, seen: &Seen, player: &Player) -> Stands {
+        let Seen { body: b, seat, riding, .. } = *seen;
+        let h = b.size;
+        let g = &self.gait;
+        let build = self.mesh.build.as_ref().unwrap_or(&PERSON);
+        let pose = pose::pose(build, &g.motion);
 
         // Where: the body's feet (or the seat) from where the world is drawn about, in the renderer's
         // units, the player's own figure always a person's height.
@@ -372,11 +434,14 @@ impl Figured {
             let leaning = riding.map_or(leaning, |s| s.rotation(leaning));
             if leaning.is_finite() { leaning } else { Quat::IDENTITY }
         });
-        let at = at + leaning * (Vec3::Y * pose.lift * DRAWN_AS * size);
+        // The sneaker soles extend 18 mm below the exported rig's origin.
+        let sole = if self.mesh.build.is_none() { 0.018 * (1.0 - g.motion.sitting) } else { 0.0 };
+        let at = at + leaning * (Vec3::Y * (pose.lift * DRAWN_AS + sole) * size);
         self.head = at + leaning * (Vec3::Y * DRAWN_AS * size * 1.12);
         let (turned, tall) = (leaning * Quat::from_rotation_y(g.facing), DRAWN_AS * size);
         self.arms = (at + turned * (Vec3::new(0.0, 0.62, -0.36) * tall), turned, tall);
-        Stands { at, rotation: turned * quat(pose::turn(CharJoint::Root, &pose)), size, pose }
+        let leg_roll = if self.mesh.build.is_none() { g.motion.person_leg_roll(&pose) } else { [0.0; 2] };
+        Stands { at, rotation: turned * quat(pose::turn(CharJoint::Root, &pose)), size, pose, leg_roll }
     }
 
     /// The made character's parts, built again whenever who it is of becomes another (or is held to
@@ -451,7 +516,7 @@ pub fn animate(
     time: Res<Time>,
     player: Res<Player>,
     sculpt: Res<Sculpt>,
-    world: NonSend<Live>,
+    mut world: NonSendMut<Live>,
     visuals: Res<SceneVisuals>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut figures: ResMut<Figures>,
@@ -469,12 +534,23 @@ pub fn animate(
     let me = sculpt.player_id.as_str();
     let active = world.0.active_character(me);
     figures.own.rebuild(&mut commands, &mut meshes, &look, active);
+    let made = active.map(|a| a.spec.body.height);
     let b = &player.body;
     // Going with what the world's clock moves, drawn where it is drawn (`scene::Motion`).
     let drawn = |p: [f64; 3]| player.riding.map_or(p, |s| s.point(p));
-    let own = Seen { world: &world.0, who: me, body: b, feet: drawn(b.feet), seat: drawn(b.seat.map_or(b.feet, |s| s.at)), riding: player.riding };
-    let stands = figures.own.stands(&own, &player, dt);
-    all.insert(OWN, (stands, player.third && player.back > 0.6, active.map(|a| a.spec.body.height)));
+    let feet = drawn(b.feet);
+    let seat = drawn(b.seat.map_or(b.feet, |s| s.at));
+    let shown = player.third && player.back > 0.6;
+    let own = Seen { who: me, body: b, feet, seat, riding: player.riding };
+    figures.own.advance(&world.0, &own, dt);
+    if shown && made.is_none() && b.on.is_some() && b.seat.is_none() {
+        let g = &mut figures.own.gait;
+        g.motion.follow_ground(&mut world.0.combined(), b, g.facing, dt);
+    } else if !shown {
+        figures.own.gait.motion.ground = default();
+    }
+    let stands = figures.own.stands(&world.0, &own, &player);
+    all.insert(OWN, (stands, shown, made));
 
     if let Some(shared) = world.0.shared() {
         let here = |who: &str| who != me && world.0.players.contains_key(who);
@@ -506,7 +582,9 @@ pub fn animate(
                 }
                 None => figures.trails.drawn(who, at, b.size, time.elapsed_secs_f64()),
             };
-            let stands = f.stands(&Seen { world: &world.0, who, body: b, feet: at, seat: at, riding }, &player, dt);
+            let seen = Seen { who, body: b, feet: at, seat: at, riding };
+            f.advance(&world.0, &seen, dt);
+            let stands = f.stands(&world.0, &seen, &player);
             all.insert(f.of, (stands, true, active.map(|a| a.spec.body.height)));
         }
     }
@@ -523,7 +601,7 @@ pub fn animate(
     }
     for (bone, of, mut t) in &mut bones {
         if let Some((s, ..)) = all.get(of) {
-            t.rotation = bone.turned(quat(pose::turn(bone.joint, &s.pose)));
+            t.rotation = bone.turned(bone.joint.rotation(&s.pose, s.leg_roll));
         }
     }
     // A made character's joints turn by the same pose, so its legs and hands move for real.
@@ -645,5 +723,29 @@ fn rebuild_custom_parts(commands: &mut Commands, root: Entity, of: Of, meshes: &
         }
         let Some(mesh) = character_mesh(&local) else { continue };
         commands.spawn((CustomPart, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material.clone()), Transform::default(), Visibility::Inherited, ChildOf(base)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bringing_the_legs_in_keeps_the_soles_on_their_ground_planes() {
+        for k in 0..60 {
+            for r in [0.0, 0.5, 1.0] {
+                let motion = Motion::going(TAU * k as f32 / 60.0, r);
+                let mut pose = pose::pose(&PERSON, &motion);
+                pose.bank = [0.12, -0.07, 0.0, 0.0];
+                let roll = motion.person_leg_roll(&pose);
+                for i in [0, 1] {
+                    let foot = |angles| {
+                        let turn = |joint| RigJoint::Body(joint).rotation(&pose, angles);
+                        turn(CharJoint::Hip(i)) * turn(CharJoint::Knee(i)) * turn(CharJoint::Ankle(i))
+                    };
+                    assert!(foot(roll).abs_diff_eq(foot([0.0; 2]), 1e-5));
+                }
+            }
+        }
     }
 }

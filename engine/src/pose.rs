@@ -21,6 +21,8 @@
 use std::f32::consts::{PI, TAU};
 use crate::math::Exact;
 
+use crate::Region;
+use crate::body::Body;
 use crate::character::{BodySpec, Joint};
 use crate::gait::{self, Leg, MOST_LEGS};
 use crate::math;
@@ -63,11 +65,38 @@ impl Build {
     }
 }
 
+/// Ground at the built-in person's two shoes. Filtering each local plane lets the
+/// downhill ankle follow its changing height without lag, even at a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ground {
+    soles: [Sole; 2],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Sole {
+    level: f32,
+    grade: f32,
+    cross: f32,
+}
+
+impl Ground {
+    fn grade(self) -> f32 {
+        0.5 * (self.soles[0].grade + self.soles[1].grade)
+    }
+
+    fn cross(self) -> f32 {
+        0.5 * (self.soles[0].cross + self.soles[1].cross)
+    }
+}
+
 /// How a body is moving, eased from frame to frame so nothing snaps (`Motion::advance`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
     /// Through the stride: a whole turn is two steps.
     pub phase: f32,
+    pub ground: Ground,
+    /// Eased yaw rate (radians per second, positive turning left).
+    pub turning: f32,
     /// How much it walks (0 to 1), how much of that is running, how much it is in the air, how
     /// much it sits.
     pub moving: f32,
@@ -99,6 +128,89 @@ pub struct Moving {
 }
 
 impl Motion {
+    fn stride(&self, leg: f32) -> gait::Stride {
+        let mut st = gait::stride(leg, self.running);
+        // Shorten the step on slopes, changing cadence by the same amount.
+        let scale = 1.0 - 0.35 * self.ground.grade().abs();
+        st.reach *= scale;
+        st.cycle *= scale;
+        st.shift = 0.42 * leg * self.ground.grade();
+        st
+    }
+
+    /// How far each ankle comes in from its standing position, in heights. Keep the
+    /// planted track narrow and let the passing shoe clear the other ankle.
+    fn person_inset(&self) -> [f32; 2] {
+        let duty = gait::stride(Leg::PERSON.hip, self.running).duty;
+        let weight = self.moving * (1.0 - self.air) * (1.0 - self.sitting);
+        // Widen a little for balance on steep ground, where knees bend further.
+        let grade = self.ground.grade();
+        let track = 0.041 + 0.011 * self.running - 0.043 * grade * grade;
+        [0.0, PI].map(|offset| {
+            let (planted, u) = gait::stance(self.phase + offset, duty);
+            let pass = if planted { 0.0 } else { math::sin(PI * u) };
+            weight * (track - (0.012 + 0.005 * self.running) * pass * pass)
+        })
+    }
+
+    /// Tilt the built-in person's legs inward about the hips. Account for knee
+    /// flexion so the stance ankle holds its lateral position as the hips rise.
+    pub fn person_leg_roll(&self, pose: &Pose) -> [f32; 2] {
+        let leg = Leg::PERSON;
+        let inset = self.person_inset();
+        [0, 1].map(|i| {
+            let (_, down) = gait::leg_foot(pose.hip[i], pose.knee[i], leg.thigh, leg.shin);
+            let roll = math::atan2(inset[i], down.most(0.55 * leg.hip));
+            if i == 0 { roll } else { -roll }
+        })
+    }
+
+    /// Fit a plane to each shoe at its current stride position, in the facing frame.
+    /// This is visual only, so a failed cast simply eases back to level ground.
+    pub fn follow_ground(&mut self, area: &mut dyn Region, body: &Body, facing: f32, dt: f32) {
+        let st = self.stride(Leg::PERSON.hip);
+        let (s, c) = (math::sin(facing), math::cos(facing));
+        let fwd = [0, 1].map(|i| gait::step(&Leg::PERSON, self.phase + i as f32 * PI, st, self.moving).0);
+        let inset = self.person_inset();
+        // Heel, ball and outer edge. All distances in heights, including at tiny scale.
+        let offsets = std::array::from_fn(|k| {
+            let i = k / 3;
+            let side = if i == 0 { -1.0 } else { 1.0 };
+            let (right, ahead) = match k % 3 {
+                0 => (0.075, -0.035),
+                1 => (0.075, 0.075),
+                _ => (0.13, 0.02),
+            };
+            let (x, z) = (side * (right - inset[i]), fwd[i] + ahead);
+            [c * x - s * z, -s * x - c * z]
+        });
+        let hits = body.footholds(area, offsets).unwrap_or([None; 6]);
+        let ease = 1.0 - math::exp2(-24.0 * dt * std::f32::consts::LOG2_E);
+        for (i, sole) in self.ground.soles.iter_mut().enumerate() {
+            let [heel, ball, edge] = [0, 1, 2].map(|j| hits[3 * i + j]);
+            let mut target = Sole::default();
+            if let (Some(a), Some(b)) = (heel, ball) {
+                let mid = 0.5 * (a + b);
+                // Across a step, support the sole on the high side instead of
+                // treating the riser as a slope or turning the ankle into a wall.
+                if (b - a).abs() < 0.095 {
+                    target.grade = ((b - a) / 0.11).clamp(-0.65, 0.65);
+                    target.level = mid - target.grade * (fwd[i] + 0.02);
+                    if let Some(e) = edge.filter(|e| (e - mid).abs() < 0.045) {
+                        target.cross = ((e - mid) / if i == 0 { -0.055 } else { 0.055 }).clamp(-0.4, 0.4);
+                    }
+                } else {
+                    target.level = a.most(b);
+                }
+            } else if let Some(y) = heel.or(ball) {
+                target.level = y;
+            }
+            sole.level += (target.level - sole.level) * ease;
+            sole.grade += (target.grade - sole.grade) * ease;
+            sole.cross += (target.cross - sole.cross) * ease;
+        }
+    }
+
     /// The motion `dt` seconds on, as `body` moved: walking and running against its own paces, the
     /// stride turned as far as the body went over the ground.
     pub fn advance(&mut self, build: &Build, body: Moving, dt: f32) {
@@ -114,9 +226,9 @@ impl Motion {
         self.up = body.up > 0.0;
         self.time += dt;
         if body.on_ground {
-            let st = gait::stride(build.shortest_leg(), self.running);
+            let st = self.stride(build.shortest_leg());
             let heights = body.across / body.height.most(1e-6);
-            self.phase = (self.phase + TAU * dt * heights / gait::travel(st, self.moving)).rem_euclid(TAU);
+            self.phase = (self.phase + TAU * dt * heights / gait::travel(st, self.moving.most(target))).rem_euclid(TAU);
         }
     }
 
@@ -142,10 +254,18 @@ pub struct Pose {
     /// Each arm: swung forward (x) and out (z) at the shoulder, bent at the elbow (x).
     pub shoulder: [[f32; 2]; LIMBS],
     pub elbow: [f32; LIMBS],
+    /// Inward sweep of the forearm (y) and wrist follow-through (x) on a skinned hand.
+    pub inward: [f32; LIMBS],
+    pub wrist: [f32; LIMBS],
+    /// Extra finger curl as the hands close loosely for a run.
+    pub curl: f32,
     /// Each leg at the hip, knee and ankle (x).
     pub hip: [f32; LIMBS],
     pub knee: [f32; LIMBS],
     pub ankle: [f32; LIMBS],
+    /// Across a slope (z), and bend at the ball (x) for a boot with articulated toes.
+    pub bank: [f32; LIMBS],
+    pub toe: [f32; LIMBS],
     /// The tail: raised (x), swung to the side (y).
     pub tail: [f32; 2],
 }
@@ -163,6 +283,11 @@ impl Pose {
             neck: m2(self.neck, o.neck),
             shoulder: [0, 1, 2, 3].map(|i| m2(self.shoulder[i], o.shoulder[i])),
             elbow: m4(self.elbow, o.elbow),
+            inward: m4(self.inward, o.inward),
+            wrist: m4(self.wrist, o.wrist),
+            curl: m(self.curl, o.curl),
+            bank: m4(self.bank, o.bank),
+            toe: m4(self.toe, o.toe),
             hip: m4(self.hip, o.hip),
             knee: m4(self.knee, o.knee),
             ankle: m4(self.ankle, o.ankle),
@@ -174,7 +299,7 @@ impl Pose {
 /// The pose of a body built as `build`, moving as `motion` says.
 pub fn pose(build: &Build, motion: &Motion) -> Pose {
     let (m, r) = (motion.moving.clamp(0.0, 1.0), motion.running.clamp(0.0, 1.0));
-    let st = gait::stride(build.shortest_leg(), r);
+    let st = motion.stride(build.shortest_leg());
     let phase = motion.phase;
     let legs = &build.legs[..build.legs.len().min(LIMBS)];
     let n_legs = legs.len();
@@ -182,12 +307,26 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
     let quad = build.quadruped();
 
     // Walking: the legs as the gait plants them, the upper body answering them.
-    let walk = gait::walk(legs, phase, st, m);
+    let ground = motion.ground;
+    let mut heights = [0.0; LIMBS];
+    for (i, sole) in ground.soles.iter().enumerate().take(n_legs) {
+        let fwd = gait::step(&legs[i], phase + i as f32 * PI, st, m).0;
+        heights[i] = (sole.level + sole.grade * fwd).clamp(-0.14, 0.16);
+    }
+    let floor = 0.5 * (ground.soles[0].level + ground.soles[1].level);
+    let walk = gait::walk_on(legs, phase, st, m, heights, floor.clamp(-0.10, 0.0));
     let mut walking = Pose { lift: walk.dip, hip: walk.hip, knee: walk.knee, ..Pose::default() };
     for i in 0..n_legs {
         let (planted, u) = gait::stance(phase + gait::limb_offset(i, n_legs, r), st.duty);
-        // Flat on the ground while planted: against the turns above it, then rolled heel to toe.
-        walking.ankle[i] = -(walk.hip[i] + walk.knee[i]) + gait::foot_roll(planted, u, m, r);
+        let (roll, toe) = gait::foot_roll(planted, u, m, st);
+        let sole = ground.soles.get(i).copied().unwrap_or_default();
+        // The stride can stop at any phase. Both shoes settle onto their planes.
+        let swing = if planted { 0.0 } else { math::sin(PI * u) };
+        let contact = 1.0 - m * swing * swing;
+        walking.ankle[i] = -(walk.hip[i] + walk.knee[i]) + roll + contact * math::atan2(sole.grade, 1.0);
+        walking.bank[i] = contact * math::atan2(sole.cross, 1.0);
+        // Bend at the ball as the heel rises, then uncurl in flight.
+        walking.toe[i] = (toe - roll).most(0.0) * contact;
     }
     // How far forward the left leg is (1 as it lands, -1 as it leaves), and how planted it is.
     let left = gait::swing(phase + gait::limb_offset(0, n_legs.max(2), r), st.duty);
@@ -199,20 +338,31 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
         walking.tail = [0.25 + 0.15 * r * m + 0.04 * m * math::sin(2.0 * phase), (0.35 - 0.15 * r) * m * math::sin(phase)];
     } else {
         // Leaning into the walk, more into a run; turning against the hips; over the planted foot.
-        let lean = -(0.04 * m + 0.09 * r * m);
-        walking.chest = [lean + breath, (0.025 * (1.0 - r) * m) * left_planted, (0.07 + 0.07 * r) * m * left];
+        let lean = -(0.027 + 0.073 * r) * m - ground.grade() * (0.12 + 0.27 * m);
+        let balance = (0.027 - 0.012 * r) * m * left_planted - 0.22 * ground.cross()
+            + motion.turning * m * (0.017 + 0.033 * r);
+        let twist = (0.075 + 0.04 * r) * m * math::cos(phase - 0.18);
+        walking.chest = [lean + breath, balance, twist];
         // The head looks where it goes: level, and turned back against the chest.
         walking.neck = [-0.7 * lean + 0.02 * m * math::sin(2.0 * phase), -0.8 * walking.chest[2]];
         walking.tail = [0.2, 0.25 * m * math::sin(phase)];
     }
-    let arm = (0.22 + 0.33 * r) * m;
+    walking.curl = (0.07 + 0.27 * r) * m;
     for i in 0..build.arms.min(LIMBS) {
-        // Each arm against the leg on its side, in step with that foot, a little further forward
-        // than back; bent more as it swings forward, and bent near square running.
-        let leg = gait::swing(phase + gait::limb_offset(i, n_legs.max(2), r), st.duty);
-        let out = if i % 2 == 0 { -1.0 } else { 1.0 };
-        walking.shoulder[i] = [-leg * arm + 0.04 * m, out * (0.05 + 0.04 * r * m)];
-        walking.elbow[i] = 0.2 + (0.12 + 0.2 * (-leg).most(0.0)) * m * (1.0 - r) + 1.2 * r * m;
+        // The arms form a pendulum pair even when stance is much shorter than swing.
+        // Shoulder, elbow and wrist reverse in sequence. The elbow trails the torso
+        // on the backswing and the hand comes closer to the midline on the way up.
+        let a = phase + gait::limb_offset(i, n_legs.max(2), r) - 0.12;
+        let forward = -math::cos(a);
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let swing = (0.30 + 0.27 * r) * forward - 0.105 - 0.155 * r;
+        // Make room for the rising knee as the chest leans into a climb.
+        let climb = ground.grade().most(0.0);
+        let out = 0.025 + m * (0.002 + 0.070 * r - 0.034 * forward + 0.12 * ground.cross().abs() + 0.16 * climb);
+        walking.shoulder[i] = [swing * m, side * out];
+        walking.elbow[i] = 0.16 + m * (0.16 + 0.93 * r - (0.12 + 0.09 * r) * math::cos(a - 0.65));
+        walking.inward[i] = side * (0.14 + m * (0.05 + 0.045 * r + 0.12 * forward - 0.10 * climb));
+        walking.wrist[i] = -0.07 - m * (0.09 * math::sin(a - 0.32) + 0.05 * r);
     }
     if n_legs == 0 {
         // No legs: it hops and waddles as a whole.
@@ -285,8 +435,11 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
         for i in 0..build.arms.min(LIMBS) {
             let out = if i % 2 == 0 { -1.0 } else { 1.0 };
             pose.shoulder[i] = [pose.shoulder[i][0] + (0.95 - pose.shoulder[i][0]) * hold, pose.shoulder[i][1] + (out * 0.08 - pose.shoulder[i][1]) * hold];
+            pose.inward[i] *= 1.0 - hold;
+            pose.wrist[i] *= 1.0 - hold;
             pose.elbow[i] += (0.45 - pose.elbow[i]) * hold;
         }
+        pose.curl *= 1.0 - hold;
         pose.chest[0] -= 0.12 * hold * m;
         pose.chest[2] *= 1.0 - hold;
     }
@@ -319,10 +472,10 @@ pub fn turn(joint: Joint, pose: &Pose) -> [f32; 4] {
             Some(&[x, z]) => quat_mul(about(Z, z), about(X, x)),
             None => ID,
         },
-        Joint::Elbow(i) => pose.elbow.get(i as usize).map_or(ID, |&a| about(X, a)),
+        Joint::Elbow(i) => pose.elbow.get(i as usize).map_or(ID, |&a| quat_mul(about(Y, pose.inward[i as usize]), about(X, a))),
         Joint::Hip(i) => pose.hip.get(i as usize).map_or(ID, |&a| about(X, a)),
         Joint::Knee(i) => pose.knee.get(i as usize).map_or(ID, |&a| about(X, a)),
-        Joint::Ankle(i) => pose.ankle.get(i as usize).map_or(ID, |&a| about(X, a)),
+        Joint::Ankle(i) => pose.ankle.get(i as usize).map_or(ID, |&a| quat_mul(about(X, a), about(Z, pose.bank[i as usize]))),
         Joint::Tail => quat_mul(about(Y, pose.tail[1]), about(X, pose.tail[0])),
     }
 }

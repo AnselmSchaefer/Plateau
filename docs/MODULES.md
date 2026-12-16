@@ -62,7 +62,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `pace` | Where a player says they are, held to how they can go (`WORLD_PLAN.md`, R5). | `body`, `math`, `wasm` |
 | `physics` | Material physics table, tool-material interaction capabilities, and Archimedes buoyancy for floating & navigable procedural `Scene` objects (Phase B; AGENTS.md §1.3 & §2). | `chunk`, `compose`, `cut`, `edit`, `math`, `mesh_sdf` |
 | `picture` | Pictures of an area, ray-marched on the CPU from its own answers, headless (POC_PLAN.md, "Pictures", step 4): the same on any machine, in tests, and for Claude to be shown. | `atlas`, `body`, `math`, `reach` |
-| `pose` | How a figure holds itself from moment to moment: the turn of each of its joints as it stands, walks, runs, jumps, falls and sits (`WORLD_PLAN.md`, phase L). | `character`, `compose`, `gait`, `math` |
+| `pose` | How a figure holds itself from moment to moment: the turn of each of its joints as it stands, walks, runs, jumps, falls and sits (`WORLD_PLAN.md`, phase L). | `body`, `character`, `compose`, `gait`, `math` |
 | `reach` | Where each size can go (POC_PLAN.md, step 3): the places a body of each size can stand, and the ways between them, searched from the area's start. | `body`, `chunk`, `math` |
 | `rings` | Which chunks a viewer sees (POC_PLAN.md, step 2): the finest about them, coarser further off; and, while some are still being made, which to show instead. | `chunk`, `math` |
 | `rules` | Multi-scale ownership & permission Rule Book (Phase A). | `character`, `edit`, `graph`, `math`, `physics` |

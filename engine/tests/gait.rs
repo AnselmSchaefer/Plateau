@@ -267,3 +267,217 @@ mod pose {
         }
     }
 }
+
+#[test]
+fn the_heel_and_toe_match_ground_velocity_on_both_sides_of_contact() {
+    use plateau_engine::gait::{foot_roll, stance};
+    let leg = Leg::PERSON;
+    for r in [0.0, 0.5, 1.0] {
+        let st = stride(leg.hip, r);
+        for at in [0.0, st.duty] {
+            // Track the point touching the floor. At push-off the ankle itself
+            // keeps moving up and forward as the shoe turns about the toe.
+            let contact = |t: f32| {
+                let (f, y, _) = step(&leg, TAU * t, st, 1.0);
+                let (planted, u) = stance(TAU * t, st.duty);
+                let (pitch, toe) = foot_roll(planted, u, 1.0, st);
+                let (pivot, tip) = if at == 0.0 { (-0.065, 0.0) } else { (0.145, 0.09) };
+                let forward = pivot * pitch.cos() + 0.09 * pitch.sin() + tip * toe.cos();
+                let up = pivot * pitch.sin() + 0.09 * (1.0 - pitch.cos()) + tip * toe.sin();
+                (f + leg.hip * forward, y + leg.hip * up)
+            };
+            let (f, y) = contact(at);
+            assert!(y.abs() < 1e-5);
+            for d in [0.0001, -0.0001] {
+                let (next, up) = contact(at + d);
+                assert!(((next - f) / d + st.cycle).abs() < 0.025, "horizontal snap at {at}, run {r}");
+                assert!(((up - y) / d).abs() < 0.025, "vertical snap at {at}, run {r}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_walking_knee_yields_once_then_bends_through_push_off() {
+    let legs = [Leg::PERSON; 2];
+    let st = stride(legs[0].hip, 0.0);
+    for i in 0..2 {
+        let flex = |k: usize| {
+            let phase = TAU * (k as f32 / 200.0 + 0.5 * i as f32);
+            -walk(&legs, phase, st, 1.0).knee[i].to_degrees()
+        };
+        // A little give at heel strike, then a soft knee as the hip passes over it.
+        assert!((5.0..16.0).contains(&flex(0)));
+        assert!((15.0..24.0).contains(&flex(18)));
+        assert!((6.0..15.0).contains(&flex(70)));
+        for k in 21..68 {
+            assert!(flex(k + 1) <= flex(k) + 0.05, "second dip at {k}");
+        }
+        // The trailing knee used to straighten again just before lift-off.
+        for k in 90..138 {
+            assert!(flex(k + 1) >= flex(k) - 0.05, "knee reversed at {k}");
+        }
+    }
+}
+
+mod terrain {
+    use plateau_engine::body::Body;
+    use plateau_engine::gait::{Leg, leg_foot};
+    use plateau_engine::pose::{Build, Motion, pose};
+    use plateau_engine::{Answer, Description, Material, Region, Result};
+    use std::f32::consts::{FRAC_PI_2, TAU};
+
+    struct Hill {
+        grade: f32,
+        cross: f32,
+    }
+
+    impl Region for Hill {
+        fn describe(&mut self) -> Result<Description> {
+            unreachable!()
+        }
+
+        fn sample(&mut self, points: &[[f32; 3]], _: f32, out: &mut Vec<Answer>) -> Result<()> {
+            let length = (1.0 + self.grade * self.grade + self.cross * self.cross).sqrt();
+            out.clear();
+            out.extend(points.iter().map(|&[x, y, z]| Answer::new((y + z * self.grade - x * self.cross) / length, Material::Stone)));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn each_leg_reaches_its_own_ground_at_every_size_and_heading() {
+        let build = Build::person();
+        for h in [1.7, 0.017] {
+            let mut hill = Hill { grade: 0.3, cross: 0.2 };
+            let b = Body::standing(&mut hill, [0.0, h as f64, 0.0], h).unwrap();
+            for (yaw, grade, cross) in [(0.0, 0.3, 0.2), (FRAC_PI_2, -0.2, 0.3)] {
+                // Stopped with one foot halfway through what was a swing.
+                let mut m = Motion { phase: TAU * 0.8, ..Motion::default() };
+                for _ in 0..30 {
+                    m.follow_ground(&mut hill, &b, yaw, 1.0 / 60.0);
+                }
+                let p = pose(&build, &m);
+                let leg = Leg::PERSON;
+                for (i, x) in [(0, -0.075), (1, 0.075)] {
+                    let (_, drop) = leg_foot(p.hip[i], p.knee[i], leg.thigh, leg.shin);
+                    let height = b.feet[1] as f32 / h + leg.hip + p.lift - drop;
+                    assert!((height - cross * x).abs() < 0.003);
+                    assert!(((p.hip[i] + p.knee[i] + p.ankle[i]).tan() - grade).abs() < 0.025);
+                    assert!((p.bank[i].tan() - cross).abs() < 0.04);
+                }
+                assert!(p.chest[0] * grade < 0.0 && p.chest[1] * cross < 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn one_shoe_can_stand_a_step_below_the_other_without_tilting() {
+        struct Step;
+        impl Region for Step {
+            fn describe(&mut self) -> Result<Description> {
+                unreachable!()
+            }
+
+            fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+                out.clear();
+                out.extend(points.iter().map(|&[x, y, _]| {
+                    let floor = if x < 0.0 { -0.08 * size } else { 0.0 };
+                    Answer::new(y - floor, Material::Stone)
+                }));
+                Ok(())
+            }
+        }
+
+        let b = Body::of_size(1.7);
+        let mut m = Motion::default();
+        for _ in 0..30 {
+            m.follow_ground(&mut Step, &b, 0.0, 1.0 / 60.0);
+        }
+        let p = pose(&Build::person(), &m);
+        let leg = Leg::PERSON;
+        for (i, floor) in [(0, -0.08), (1, 0.0)] {
+            let (_, drop) = leg_foot(p.hip[i], p.knee[i], leg.thigh, leg.shin);
+            assert!((leg.hip + p.lift - drop - floor).abs() < 0.002);
+            assert!((p.hip[i] + p.knee[i] + p.ankle[i]).abs() < 0.001);
+        }
+        assert!(p.knee[1] < p.knee[0]);
+    }
+
+    #[test]
+    fn the_hips_do_not_plunge_as_a_foot_passes_on_a_grade() {
+        let build = Build::person();
+        for grade in [-0.35_f32, 0.0, 0.35] {
+            let mut hill = Hill { grade, cross: 0.0 };
+            let mut b = Body::of_size(1.7);
+            b.feet[1] = (0.09 * b.size * grade.abs()) as f64;
+            for r in [0.0, 1.0] {
+                let mut m = Motion::going(0.0, r);
+                let mut low = f32::INFINITY;
+                let mut high = f32::NEG_INFINITY;
+                for k in -30..100 {
+                    m.phase = TAU * k as f32 / 100.0;
+                    m.follow_ground(&mut hill, &b, 0.0, 0.01);
+                    if k >= 0 {
+                        let lift = pose(&build, &m).lift;
+                        low = low.min(lift);
+                        high = high.max(lift);
+                    }
+                }
+                assert!(high - low < 0.045, "grade {grade}, running {r}: {low}..{high}");
+            }
+        }
+    }
+}
+
+#[test]
+fn hands_follow_through_and_release_the_swing_for_a_handle() {
+    use plateau_engine::pose::{Build, Motion, pose};
+    let build = Build::person();
+    for r in [0.0, 1.0] {
+        let mut m = Motion::going(0.12, r);
+        let back = pose(&build, &m);
+        m.phase += TAU * 0.25;
+        let passing = pose(&build, &m);
+        m.phase += TAU * 0.25;
+        let front = pose(&build, &m);
+        assert!(back.shoulder[0][0] < passing.shoulder[0][0] && passing.shoulder[0][0] < front.shoulder[0][0]);
+        assert!(front.elbow[0] > back.elbow[0] + 0.15);
+        assert!(passing.wrist[0] < front.wrist[0].min(back.wrist[0]));
+        assert!(front.inward[0] < 0.0 && front.inward[1] > 0.0);
+        m.holding = 1.0;
+        let held = pose(&build, &m);
+        assert_eq!((held.wrist[0], held.inward[0], held.curl), (0.0, 0.0, 0.0));
+    }
+}
+
+#[test]
+fn the_person_narrows_their_steps_without_changing_their_standing_pose() {
+    use plateau_engine::pose::{Build, Motion, pose};
+    let build = Build::person();
+    let leg = Leg::PERSON;
+    for k in 0..100 {
+        let phase = TAU * k as f32 / 100.0;
+        for m in [
+            Motion { phase, ..Motion::default() },
+            Motion { air: 1.0, ..Motion::going(phase, 1.0) },
+            Motion { sitting: 1.0, ..Motion::going(phase, 0.0) },
+        ] {
+            assert_eq!(m.person_leg_roll(&pose(&build, &m)), [0.0; 2]);
+        }
+        for (r, half_width) in [(0.0, 0.034), (1.0, 0.023)] {
+            let m = Motion::going(phase, r);
+            let p = pose(&build, &m);
+            for (i, roll) in m.person_leg_roll(&p).into_iter().enumerate() {
+                let (_, down) = leg_foot(p.hip[i], p.knee[i], leg.thigh, leg.shin);
+                let side = if i == 0 { -1.0 } else { 1.0 };
+                let width = 0.075 + side * down * roll.sin();
+                assert!(width >= half_width - 0.001 && width < 0.06);
+                let st = stride(leg.hip, r);
+                if plateau_engine::gait::stance(phase + limb_offset(i, 2, r), st.duty).0 {
+                    assert!((width - half_width).abs() < 0.001);
+                }
+            }
+        }
+    }
+}

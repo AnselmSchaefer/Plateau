@@ -641,6 +641,24 @@ impl Body {
         Ok(best)
     }
 
+    /// Heights of nearby footholds relative to the feet, in body heights. Use the same
+    /// batched casts, water rules and material sink as walking. Ignore walls and drops.
+    pub(crate) fn footholds<const N: usize>(&self, area: &mut dyn Region, offsets: [[f32; 2]; N]) -> Result<[Option<f32>; N]> {
+        let h = self.size as f64;
+        let [x, y, z] = self.feet;
+        let top = STEP as f64 * h;
+        let rays = offsets.map(|[dx, dz]| Ray {
+            from: [x + dx as f64 * h, y + top, z + dz as f64 * h],
+            along: DOWN,
+            length: 2.0 * top,
+        });
+        let hits = self.cast(area, &rays)?;
+        Ok(std::array::from_fn(|i| match hits[i] {
+            Hit::At(t, m) => Some(((top - t) as f32 - sinks(m, self.size)) / self.size),
+            _ => None,
+        }))
+    }
+
     /// The rays, together: each stepped as far as the area says is clear (through water it does
     /// not float on, a twentieth of the body at a time, since there the answers say nothing of the
     /// floor), and brought back to the surface by halving if it stepped into a solid.

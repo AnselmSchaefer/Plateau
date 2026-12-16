@@ -186,6 +186,29 @@ bpy.context.view_layer.objects.active = rig
 bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
 print("TOP", top())
 
+# Keep the sole with the foot and flex only the forefoot around the ball.
+# MPFB's automatic weights let the calf pull the heel through the ground.
+def shoe_weights(up, forward):
+    def ease(t):
+        t = min(1.0, max(0.0, t))
+        return t * t * (3.0 - 2.0 * t)
+
+    calf = ease((up - 0.06) / 0.11)
+    ball = (1.0 - calf) * ease((forward - 0.09) / 0.08)
+    return (calf, (1.0 - calf) - ball, ball)
+
+
+shoes = by_name["body.shoes06"]
+shoes.vertex_groups.clear()
+for side in ("l", "r"):
+    groups = [shoes.vertex_groups.new(name=f"{bone}_{side}") for bone in ("calf", "foot", "ball")]
+    for v in shoes.data.vertices:
+        x, y, z = shoes.matrix_world @ v.co
+        if (x > 0) == (side == "l"):
+            for group, weight in zip(groups, shoe_weights(z, -y)):
+                if weight > 0:
+                    group.add([v.index], weight, "REPLACE")
+
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, "figure.blend"))
 bpy.ops.export_scene.gltf(
     filepath=os.path.join(out, "figure.glb"), export_format="GLB", export_apply=True, export_skins=True,
