@@ -609,7 +609,9 @@ impl Spatial {
         out.clear();
         for (&level, grid) in &self.levels[kind] {
             let c = SPATIAL_BASE * 2f32.powi(level);
-            let span: i64 = (0..3).map(|a| ((hi[a] / c).floor() as i64 - (lo[a] / c).floor() as i64 + 1).max(0)).product();
+            // Saturating: a box about answers far off (an empty region's `1e9`) spans more cells than an
+            // `i64` counts, and is scanned as one that spans more than the grid holds.
+            let span = (0..3).fold(1i64, |n, a| n.saturating_mul(((hi[a] / c).floor() as i64).saturating_sub((lo[a] / c).floor() as i64).saturating_add(1).max(0)));
             if span > grid.len() as i64 {
                 for (cell, v) in grid {
                     let (clo, chi) = (cell.map(|x| x as f32 * c), cell.map(|x| (x + 1) as f32 * c));

@@ -2903,6 +2903,29 @@ give material parameters and small procedural images (bounded, like meshes), nev
 water), and a person picks up a lantern by its handle, the fingers about it, carries it and sets it
 down, replayed from its log.
 
+### U, begun: the person made in Blender, a walk like a person's (2026-12-16)
+
+U's "Characters" item, for the built-in figure; the made characters are drawn as before.
+
+- **A skinned person** (`play/src/figure.glb`, `play/src/figure.rs`): made in Blender with MPFB
+  from MakeHuman's CC0 assets (`play/figure/make_figure.py`, how in `play/figure/README.md`),
+  1.72 m, in place of the figure of capsules and spheres. Its skeleton's chest, neck, shoulders,
+  elbows, wrists, fingers, hips, knees, ankles and toes are turned by the engine's `Pose`, about
+  the figure's own axes whatever each bone's rest (`figure::Bone`). The t-shirt is its own
+  material, dyed the player's colour in a shared world.
+- **A walk and a run** (`engine/src/gait.rs`, `pose.rs`): the stance foot lands nearer under the
+  body and rolls from heel to ball; the swinging foot draws its heel up early and comes through low;
+  the knee yields once and bends through push-off; the hips bob 4 cm; the arms swing less, the
+  stance narrows in motion. `engine/tests/gait.rs` holds each (planted feet keep pace with the
+  ground at every speed, heel and toe match its velocity on both sides of contact, no foot below
+  it).
+- **Each foot fits the ground** (`Body::footholds`, `pose::Ground`, `Pose::follow_ground`): the
+  ground under each shoe is cast for as walking casts it, and the pose leans and bends to it on
+  slopes and steps. It is the look alone: nothing of it is in the world's state, its log or its
+  hashes, so `machines.rs` is not recorded again.
+- Not yet: the hand that grabs (grips in `Affordances`, fingers closed on the element's solid,
+  what is held moving with the hand); made characters skinned; the materials and light of U.
+
 ### V. Who owns what; the tiny and the person together (two weeks; after R1, the server part after R5)
 
 - **Making a tile**: whoever makes a new tile owns it; it must border tiles already made (the
