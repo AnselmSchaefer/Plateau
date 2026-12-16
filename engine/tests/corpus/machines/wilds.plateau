@@ -1,9 +1,9 @@
-plateau-world 3
+plateau-world 4
 area Wild ground by a river
 seed 7
 mode world
 tile 3 -12 areas/modules/ground.wasm seed 7
-landscape landscapes/machines.landscape sha256 8971c435051c221ac70f6b77aaedbd479c38350da10757bbcdb9c1f180ddb95d seed 7 reach 16 wild areas/modules/ground.wasm
+landscape landscapes/machines.landscape sha256 71cd166ad72dd3c3a82f6ee3b8a71293d902f6e1d7eab9e5f39d5d8ae5223fd6 seed 7 reach 16 shape mainland wild areas/modules/ground.wasm
 module areas/modules/ground.wasm sha256 e009b5bb4b80bae69189a68924940245e2bf2d6a8b80e6c81c5f4fdea0939841
 module elements/modules/tree.wasm sha256 a886a7dbbc2caa379f28e9547e17b86e508c162051ec394e6e575fc8971b0599
 policy 3 -12 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal

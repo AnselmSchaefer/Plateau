@@ -419,13 +419,13 @@ fn with_a_neighbour_claude_gets_its_border_and_is_held_to_borders_match() {
 
 #[test]
 fn an_area_made_as_a_tile_of_a_landscape_is_told_it_and_held_to_meet_it() {
-    use plateau_engine::landscape::{Landscape, Spec};
+    use plateau_engine::landscape::{Landscape, Shape as LandShape, Spec};
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let dir = root.join("target/plateau-make-tests/on-land");
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let path = root.join("target/plateau-make-tests/small.landscape");
-    std::fs::write(&path, Landscape::make(Spec { seed: 7, reach: 16 }).encode()).unwrap();
+    std::fs::write(&path, Landscape::make(Spec { seed: 7, reach: 16, shape: LandShape::Mainland }).encode()).unwrap();
     let on = OnLand::load(&path, [0, 0]).unwrap();
     // Round 1: a brook that runs off the tile's east edge, where the landscape has no river. Round
     // 2: the landscape's own ground, which meets it.

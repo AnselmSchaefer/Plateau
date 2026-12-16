@@ -10,7 +10,7 @@ use plateau_engine::compose::PlacementTransform;
 use plateau_engine::cut::ObjectPhysics;
 use plateau_engine::edit::{Edit, EditLog, Edited, Mask, MaskField, SavedLandscape, SavedObject, Shape, WorldSave};
 use plateau_engine::graph::{Data, GraphDelta, Kind, Node, Relation};
-use plateau_engine::landscape::{Landscape, Spec};
+use plateau_engine::landscape::{Landscape, Shape as LandShape, Spec};
 use plateau_engine::live::history::{Done, History, WorldAction};
 use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World};
 use plateau_engine::modules::ModuleCheck;
@@ -208,13 +208,13 @@ fn water_log_recompute_preserves_masked_carves_and_save_preserves_water() {
     assert!(WorldSave::from_text(&dup_water).is_err(), "duplicate water ID should be rejected");
 
     // Reject duplicate element IDs.
-    let dup_el = "plateau-world 3\narea X\nseed 1\n\
+    let dup_el = "plateau-world 4\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         element 1 b.wasm seed 1 pos 1 0 0 yaw 0 scale 1 size 1.7 after 0\n";
     assert!(WorldSave::from_text(dup_el).is_err(), "duplicate element ID should be rejected");
 
     // Reject el-sdf with `only`.
-    let bad_el_sdf = "plateau-world 3\narea X\nseed 1\n\
+    let bad_el_sdf = "plateau-world 4\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         el-sdf 1 carve sphere 0 0 0 0.2 blend 0 mat none size 1.7 only wood\n";
     assert!(WorldSave::from_text(bad_el_sdf).is_err(), "el-sdf with `only` should be rejected");
@@ -334,12 +334,16 @@ fn capability_caps_deny_climb_checks_grip_and_pose_turn_bounds_limbs() {
 
 #[test]
 fn landscape_decode_rejects_invalid_headers_and_counts() {
-    let valid = Landscape::make(plateau_engine::landscape::Spec { seed: 1, reach: 4 }).encode();
+    let valid = Landscape::make(Spec { seed: 1, reach: 4, shape: LandShape::Mainland }).encode();
     assert!(Landscape::decode(&valid).is_ok());
 
-    // Header: b"plateau-landscape 4\n"(20) + seed u64(8) + reach i32(4) + sea f32(4)
+    // Header: b"plateau-landscape 5\n"(20) + seed u64(8) + reach i32(4) + shape u8(1) + sea f32(4)
     let reach_off = 20 + 8;
-    let sea_off = reach_off + 4;
+    let shape_off = reach_off + 4;
+    let sea_off = shape_off + 1;
+    let mut bad_shape = valid.clone();
+    bad_shape[shape_off] = 2;
+    assert!(Landscape::decode(&bad_shape).is_err(), "shape=2 must be rejected");
     let mut bad_reach = valid.clone();
     bad_reach[reach_off..reach_off + 4].copy_from_slice(&0i32.to_le_bytes());
     assert!(Landscape::decode(&bad_reach).is_err(), "reach=0 must be rejected");
@@ -455,7 +459,7 @@ fn history_join_last_preserves_metadata_and_world_validation_and_reload() {
     let tmp_save = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("audit-reload-{}.plateau", std::process::id()));
     // The tiles stay those that are open, and so does the landscape they lie on, whatever the save says.
     let mut elsewhere = save.clone();
-    elsewhere.landscape = Some(SavedLandscape { path: "landscapes/another.landscape".into(), sha256: "0".repeat(64), spec: Spec { seed: 1, reach: 16 }, wild: "areas/modules/ground.wasm".into() });
+    elsewhere.landscape = Some(SavedLandscape { path: "landscapes/another.landscape".into(), sha256: "0".repeat(64), spec: Spec { seed: 1, reach: 16, shape: LandShape::Mainland }, wild: "areas/modules/ground.wasm".into() });
     elsewhere.save(&tmp_save).unwrap();
     world.reload(&tmp_save).unwrap();
     assert!(world.landscape.is_none(), "the world open lies on no landscape");

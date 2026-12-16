@@ -42,10 +42,10 @@ plan is `WORLD_PLAN.md`.
   by ground all round its region, a dam raised where it spills), paths and roads from the garden
   (routed by least cost, the ground brought to them; a road over a river on a stone bridge, its
   deck the SDF layer's like the road it carries, the river's banks left their own under it), made
-  once from a seed
+  once from a seed and a shape (a mainland, or an island with the sea all round: `landscape::Shape`)
   (`landscape::Landscape::make`, `plateau landscape`) and saved as hashed data beside the save
-  (`landscape <path> sha256 <hex> seed <n> reach <r> wild <module>`, made again from its seed if
-  the file is missing). A tile is given its part of it, the control points about its square and
+  (`landscape <path> sha256 <hex> seed <n> reach <r> shape <name> wild <module>`, made again from
+  its seed and shape if the file is missing). A tile is given its part of it, the control points about its square and
   the courses, lakes and ways near it, as pure data (the host's `landscape`; `plateau_sdk::Land`):
   the same spline is read in the SDK and the engine, so two tiles meet without being told each
   other's borders. Every tile no one made is **wilderness**: `areas/ground` made on the landscape
@@ -276,7 +276,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 3`: mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (` locked` if their owner locked them), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), and how long each has played (`played`) | `edit::WorldSave`, `modules` |
+| World save | `plateau-world 4`: mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (` locked` if their owner locked them), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), and how long each has played (`played`) | `edit::WorldSave`, `modules` |
 | Declared kind | A kind of relation a module (`rope/tether`) or the rule book (`world/...`) declares: properties the engine keeps (ends, cardinality, holds up, moves with, acyclic, on cut, on removal, on move, numbers), never code | `graph::Declaration`, `live::declared` |
 | World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |

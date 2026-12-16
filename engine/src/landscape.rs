@@ -89,7 +89,7 @@ const DAM_ABOVE: f32 = 1.0;
 /// outermost points and the dam on them (`plateau_sdk::land::LAKE_EDGE`, the same).
 pub const LAKE_EDGE: f32 = 0.9;
 /// What the file begins with (version 3: its ways).
-const MAGIC: &[u8] = b"plateau-landscape 4\n";
+const MAGIC: &[u8] = b"plateau-landscape 5\n";
 /// How wide a path and a road are, and how far out from their edges the ground about them is
 /// brought back to its own (`plateau_sdk::land`'s, the same).
 pub const PATH_WIDTH: f32 = 1.6;
@@ -156,12 +156,42 @@ pub const ABUTMENT: f32 = 3.0;
 pub const PARAPET_THICK: f32 = 0.3;
 pub const PARAPET_HIGH: f32 = 0.6;
 
-/// What a landscape is made from: a seed, and how many tiles it reaches from the middle tile's
-/// corner each way (`reach` 8 is a kilometre across; 64 is eight).
+/// What a landscape is made from: a seed, how many tiles it reaches from the middle tile's corner
+/// each way (`reach` 8 is a kilometre across; 64 is eight), and its shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spec {
     pub seed: u64,
     pub reach: i32,
+    pub shape: Shape,
+}
+
+/// The large shape a landscape is made in (`plateau landscape --shape`), kept in its file and so
+/// in its hash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    /// Mountains to the north, the coast to the south, the land running on to the landscape's edges.
+    #[default]
+    Mainland,
+    /// Land rising out of the sea on every side (WORLD_PLAN.md, Z): a plain about the middle, a peak
+    /// off it, rivers running out to every shore, and the sea all round, out past the edges.
+    Island,
+}
+
+impl Shape {
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Mainland => "mainland",
+            Shape::Island => "island",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Shape> {
+        match name {
+            "mainland" => Some(Shape::Mainland),
+            "island" => Some(Shape::Island),
+            _ => None,
+        }
+    }
 }
 
 /// What kind of line a course is (`course-kind`).
@@ -647,6 +677,10 @@ impl Landscape {
         let mut out = MAGIC.to_vec();
         out.extend(self.spec.seed.to_le_bytes());
         out.extend(self.spec.reach.to_le_bytes());
+        out.push(match self.spec.shape {
+            Shape::Mainland => 0,
+            Shape::Island => 1,
+        });
         out.extend(self.sea.to_le_bytes());
         out.extend((self.across as u32).to_le_bytes());
         out.extend(self.first.to_le_bytes());
@@ -702,13 +736,18 @@ impl Landscape {
     pub fn decode(bytes: &[u8]) -> Result<Landscape> {
         let mut r = Reader { bytes, at: 0 };
         if r.take(MAGIC.len())? != MAGIC {
-            return Err(format_err!("not a landscape of this engine (it does not begin `plateau-landscape 4`: one made before its bridges is made again from its seed)"));
+            return Err(format_err!("not a landscape of this engine (it does not begin `plateau-landscape 5`: one made before its shape is made again from its seed)"));
         }
         let seed = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
         let reach = r.u32()? as i32;
         if !(1..=1024).contains(&reach) {
             return Err(format_err!("a landscape of reach {reach}"));
         }
+        let shape = match r.take(1)?[0] {
+            0 => Shape::Mainland,
+            1 => Shape::Island,
+            other => return Err(format_err!("a landscape of shape {other}")),
+        };
         let sea = r.finite()?;
         let across = r.u32()? as usize;
         let first = r.finite()?;
@@ -794,7 +833,7 @@ impl Landscape {
         }
         let lake_of = lake_owners(across, &lakes)?;
         let bridges = bridges(&ways, &courses);
-        Ok(Landscape { spec: Spec { seed, reach }, sea, across, first, heights, courses, lakes, lake_of, ways, bridges })
+        Ok(Landscape { spec: Spec { seed, reach, shape }, sea, across, first, heights, courses, lakes, lake_of, ways, bridges })
     }
 
     /// Read from `path`, refused unless its hash is `hash`.
@@ -894,7 +933,7 @@ impl Landscape {
         let mut heights = Vec::with_capacity(across * across);
         for j in 0..across {
             for i in 0..across {
-                heights.push(shape(first + i as f32 * SPACING, first + j as f32 * SPACING, seed));
+                heights.push(relief(spec.shape, first + i as f32 * SPACING, first + j as f32 * SPACING, seed));
             }
         }
         let mut grid = Grid { across, heights, sea };
@@ -1065,7 +1104,22 @@ impl Landscape {
         let up = self.heights[hub] + ROAD_UP;
         let side = |f: &dyn Fn(usize, usize) -> bool| -> Vec<bool> { (0..total).map(|k| passable[k] && f(k % n, k / n)).collect() };
         let mountains: Vec<bool> = (0..total).map(|k| passable[k] && self.heights[k] >= up).collect();
-        let ends = [coast, mountains, side(&|i, _| i == n - 2), side(&|i, _| i == 1), side(&|_, j| j == n - 2)];
+        // An island's roads go up toward its peak and out to its shore four ways (its edges are
+        // sea); the mainland's to the coast, up toward the mountains and out to its other edges.
+        let ends: Vec<Vec<bool>> = match self.spec.shape {
+            Shape::Mainland => vec![coast, mountains, side(&|i, _| i == n - 2), side(&|i, _| i == 1), side(&|_, j| j == n - 2)],
+            Shape::Island => {
+                let (hi, hj) = (hub % n, hub / n);
+                let shore = |f: &dyn Fn(isize, isize) -> bool| -> Vec<bool> { (0..total).map(|k| coast[k] && f((k % n) as isize - hi as isize, (k / n) as isize - hj as isize)).collect() };
+                vec![
+                    shore(&|di, dj| dj > di.abs()),
+                    mountains,
+                    shore(&|di, dj| di > dj.abs()),
+                    shore(&|di, dj| -dj > di.abs()),
+                    shore(&|di, dj| -di > dj.abs()),
+                ]
+            }
+        };
         for target in &ends {
             let sources: Vec<usize> = std::iter::once(hub).chain((0..total).filter(|&k| on_way[k])).collect();
             if let Some(cells) = self.route(&sources, target, WayKind::Road, &passable, &river, &beside, &on_way, &wander) {
@@ -1419,11 +1473,57 @@ const ERODE_ROUNDS: usize = 24;
 /// How fast running water wears the ground (per round, a metre of area's root).
 const ERODE_RATE: f32 = 0.0012;
 
-/// The relief before it is worn: a low rise about the middle, held near nought where the first
+/// The relief before it is worn, of its shape.
+fn relief(shape: Shape, x: f32, z: f32, seed: u32) -> f32 {
+    match shape {
+        Shape::Mainland => mainland(x, z, seed),
+        Shape::Island => island(x, z, seed),
+    }
+}
+
+/// How far the island's shore is from the middle, about (its coast wanders a third in and out, in
+/// headlands and bays, and coves among them).
+const ISLAND_SHORE: f32 = 1500.0;
+
+/// An island's relief before it is worn: the same low rise and plain about the middle as the
+/// mainland's (the first tiles are made there), the land falling gently outward from it to every
+/// shore, hills about, a peak with sharp worn ridges off the middle (which way, by the seed), the
+/// coast wandering about `ISLAND_SHORE` from the middle, and the sea floor falling away past it.
+fn island(x: f32, z: f32, seed: u32) -> f32 {
+    // Eight ways the peak may lie, as numbers (no trigonometry at run time, as `noise2`).
+    #[allow(clippy::approx_constant)]
+    const WAYS: [(f32, f32); 8] = [
+        (1.0, 0.0), (0.707_107, 0.707_107), (0.0, 1.0), (-0.707_107, 0.707_107),
+        (-1.0, 0.0), (-0.707_107, -0.707_107), (0.0, -1.0), (0.707_107, -0.707_107),
+    ];
+    let d = (x * x + z * z).sqrt();
+    let near = smoothstep(120.0, 900.0, d);
+    let rise = 6.0 * (1.0 - smoothstep(100.0, 800.0, d)) - 6.0;
+    let plain = (1.2 + 6.0 * near) * fbm(x / 380.0, z / 380.0, 5, seed ^ 0x11);
+    // How far out it is, its shore at one: the coast wandering in and out with the noise.
+    let out = d / (ISLAND_SHORE * (1.0 + 0.25 * fbm(x / 1300.0, z / 1300.0, 4, seed ^ 0x88) + 0.1 * fbm(x / 320.0, z / 320.0, 3, seed ^ 0xbb)));
+    let inland = 1.0 - smoothstep(0.6, 0.98, out);
+    let fall = -12.0 * smoothstep(0.25, 1.0, out);
+    let hills = smoothstep(350.0, 1000.0, d) * 22.0 * fbm(x / 600.0 + 3.1, z / 600.0, 5, seed ^ 0x22);
+    // The peak: about 650 m off the middle, its foot about 650 m about it.
+    let (wx, wz) = WAYS[(hash2(0, 0, seed ^ 0x99) >> 29) as usize];
+    let (px, pz) = (x - 650.0 * wx, z - 650.0 * wz);
+    let from_peak = (px * px + pz * pz).sqrt() * (1.0 + 0.3 * fbm(x / 500.0, z / 500.0, 3, seed ^ 0xaa));
+    let massif = 1.0 - smoothstep(0.0, 650.0, from_peak);
+    let (rx, rz) = (x / 450.0 + 0.6 * fbm(x / 900.0, z / 900.0, 3, seed ^ 0x66), z / 450.0 + 0.6 * fbm(x / 900.0 + 7.0, z / 900.0, 3, seed ^ 0x77));
+    let peak = massif * massif * (60.0 + 260.0 * ridged(rx, rz, 7, seed ^ 0x44));
+    let land = rise + plain + fall + (hills + peak) * inland;
+    // Past the shore the sea floor, falling away from a shelf just under the sea.
+    let shore = smoothstep(0.9, 1.08, out);
+    let floor = SEA - 6.0 - 60.0 * smoothstep(1.0, 1.8, out);
+    land * (1.0 - shore) + floor * shore
+}
+
+/// The mainland's relief before it is worn: a low rise about the middle, held near nought where the first
 /// tiles are made (so rivers run off it, not through it), the land falling gently to the south,
 /// rolling hills about it, a range of mountains to the north from about two kilometres off, and
 /// the coast past about two kilometres south.
-fn shape(x: f32, z: f32, seed: u32) -> f32 {
+fn mainland(x: f32, z: f32, seed: u32) -> f32 {
     let d = (x * x + z * z).sqrt();
     let near = smoothstep(120.0, 900.0, d);
     let rise = 6.0 * (1.0 - smoothstep(100.0, 800.0, d)) - 6.0;

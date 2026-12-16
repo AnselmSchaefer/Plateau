@@ -3178,7 +3178,7 @@ wilderness; tested by `engine/tests/land.rs`.
   the atlas while played).
 - **Kept**: notices, what was sent back and when each tile lapses are part of the world's state
   (`live::Keeping`, R3's `State`) and of its save, by the time left: `notice <id> <by> <left>`,
-  `returned <player> element …`, `lapse-left <gx> <gz> <left>`. Still `plateau-world 3` (not yet
+  `returned <player> element …`, `lapse-left <gx> <gz> <left>`. Still `plateau-world 4` (not yet
   merged when these were added).
 - Left of V: a course's clear volume above a lock; landforms placed into a course; water changes and
   shoves into courses; claiming in world mode costing something; co-owners added in play; giving a
@@ -3422,6 +3422,100 @@ garden on `landscapes/seed-1-reach-64.landscape` with `--landscape`). Three thin
 each claim tiles joined to the first (the map showing them in their colours), one cuts a tree on
 their tile and builds with it, and after the server is stopped and started again the claims, the
 cut tree and the untouched forest are as they were.
+
+### Z, begun: the island (2026-12-16)
+
+- **A landscape's shape** (`landscape::Shape`, `Spec::shape`): `mainland` as before, or `island`
+  (`plateau landscape --shape island`). The island (`landscape::island`): the mainland's low rise
+  and plain about the middle, where the first tiles are made; the land falling gently outward to
+  every shore; hills; a peak with worn ridges about 650 m off the middle (which way, by the seed);
+  a coast about 1.5 km out, wandering in headlands, bays and coves; the sea floor falling away past
+  it, and the sea out past the landscape's edges. Its rivers run off the peak and the plain to
+  every shore. Its roads go from the middle toward the peak and to the shore four ways (its edges
+  are sea, where the mainland's ran to them).
+- **The demo's island**: seed 1, reach 32 (4 km square): 3 km across, up to 239 m, 20 rivers,
+  11 lakes, 5 roads and 6 paths, 2 bridges (`landscapes/island-seed-1-reach-32.png`). Made again
+  from its spec whenever it is missing, so it always starts the same.
+- **One contract**: the shape is in the landscape's file and its hash (`plateau-landscape 5`, a
+  byte after `reach`) and in a save's `landscape` record (` shape <name>` before ` wild`), so the
+  save format is `plateau-world 4`: every kept save rewritten, `machines.rs` recorded again (its
+  logs the same line for line; its state hashes hold the save's text, and so its version), the
+  landscapes it keeps by hash now with their shape, the island among them.
+- Not yet: playing on it in the window and on a server; forests; the map.
+
+### Z reviewed (2026-12-16): tiles, free sculpting, and a tiny's home in a person's wall
+
+Asked with Z: are the building blocks and the 64 m tiles used well, is free digging and sculpting
+a good idea in a shared world, and how does a tiny make a home in a wall a person built?
+
+**What a 64 m tile does today** (five jobs at once):
+
+1. the extent of one area module (`areas/garden`, or `areas/ground` on the landscape);
+2. what is claimed and owned (V: `Claim`, quotas, lapse, roles, mode);
+3. where joins are judged (`meets_the_landscape`, the border guard);
+4. what is made and let go (`atlas::Wild`, chunks);
+5. later, what a server holds (R, "at scale": servers by tiles).
+
+Jobs 2 to 5 fit it well: 64 m is a person's unit (a garden, a farmstead), and claims, joins and
+servers keep cost per tile. Job 1 no longer does: on the island every tile is `areas/ground` on
+the landscape, and "giving a claimed tile an area module" is still open because it changes the
+atlas while played. **Decision proposed: a tile has no module of its own in a shared world.** A
+tile is the landscape, the ground made on it, and the owned things laid on it (features, elements,
+edits). Hand-made area modules (the garden) stay for curated places, set by the world's owner, not
+claimed. For the tiny, a 64 m tile is 6.4 km of its own size: the tiny's unit is the plot, not the
+tile.
+
+**What free sculpting costs in a shared world**:
+
+- **It is the one verb V barely governs.** Everything V built (locks, notice and sending back,
+  what rests on what, routes, crossings, quotas, keeping) is about things with an owner and a box.
+  A stroke is anonymous: it can only be undone or taken back, not locked, moved, resized, lent or
+  sent back.
+- **Its cost follows history.** Every stroke stays in the edit log, every client replays it, and a
+  tiny's strokes are a hundred times finer than a person's (bricks at 2 cm). That breaks "cost
+  follows what an action touches" (J) and "hundreds of players" (R).
+- **The scales fight.** One person-sized stroke is a million tiny-sized volumes; `Edit::spare`,
+  masked carves, reserves shown, and leave asked up the support graph exist only to fence it in.
+- **It marks the land.** Scars and blobs show far (Y draws far); a tile's edge is guarded but its
+  look is not.
+
+**Proposed: the land is shaped by pieces, not strokes** (world mode):
+
+- **Features are the verbs**: parametric elements that add or open (S's hill, lake and river
+  already; with them a terrace, a cutting, an embankment, a cave, a cellar, a tunnel, a ditch, a
+  burrow). Each is one record with an owner and a box, so V's rules hold for it as they hold for
+  anything; it is placed, resized by its parameters, locked, lent, sent back, and taken away to
+  the bit (S showed a lake removed leaves the ground the same to the bit). Its cost is its box.
+- **The brush stays, bounded**: free in workshop mode on one's own tile, as now; in world mode only
+  inside one's own feature or plot (to finish the inside of one's burrow), within a stroke budget
+  per plot. The wilderness stays "add, never take away".
+- **Digging still yields material** (H's economy): a feature that opens pays out its volume, one
+  that adds takes it.
+
+**A tiny's home in a person's wall**:
+
+1. **The person builds the wall**: a placed element, an SDF piece (a dry-stone wall, an earth bank)
+   thick enough to live in (40 cm is 24 of the tiny's heights).
+2. **The wall's owner offers lodgings**: a plot held by the element, in its own frame, so it moves
+   with the wall; given to a named tiny (a role) or to any tiny (`RolePolicy::tiny_visitor`).
+   Optionally the wall is made with **nooks**: places on its face offered for a door, as seats and
+   grips are offered (`Affordances`), so the person chooses where tinies may live.
+3. **The tiny places a burrow**: an element that opens (a mouth, a passage, one to three rooms, by
+   its parameters), fitted to the wall's face as the hobbit door fits an opening; the round door
+   then fits the burrow's mouth. The engine holds it to its host: it opens only the wall's solid,
+   stays inside the lodging, and leaves a shell of the wall on every side (it never breaks through
+   the far face or the top).
+4. **The tiny furnishes it** with tiny elements, and may shape the inside with a tiny brush,
+   clipped to the burrow.
+5. **The rules already there hold**: the wall is not carried, cut or shoved while the tiny's home
+   rests in it, without their leave (`World::others_rest_on`); its owner gives notice, and the
+   burrow goes back to the tiny's pack, the wall whole again; carried with leave, the home goes
+   with it.
+
+New in the engine for it: a plot held by an element (in its frame); the inset rule (an opening
+that opens only its host, with a shell); a burrow element; nooks offered (optional). To check
+first: an opening applied to a Scene element (not an SDF one) needs it applied in the element's
+own frame, as `el-sdf` strokes are.
 
 ### Decided 2026-12-05: the graph with many players, and Relate
 

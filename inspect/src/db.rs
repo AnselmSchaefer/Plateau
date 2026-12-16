@@ -217,7 +217,7 @@ mod tests {
         let db_path = dir.join("start-only.db");
         std::fs::write(
             &start,
-            "plateau-world 3\narea Test\nseed 1\nelement 7 elements/modules/tree.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
+            "plateau-world 4\narea Test\nseed 1\nelement 7 elements/modules/tree.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
         )
         .unwrap();
         let inputs = Inputs { start: Some(start), ..Inputs::default() };

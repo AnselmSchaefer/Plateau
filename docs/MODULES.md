@@ -134,6 +134,6 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `history` | What the action log (`plateau-log 2`) says happened to each object, in words: placed, carved, cut, cut from, carried, laid down, fell, refused, undone, redone, rode, left behind. | `save` |
 | `main` | `plateau-inspect`, Plateau's inspector (`WORLD_PLAN.md`, phase K): how the SDK, the engine, `play` and `make` work together, and why the world is as it is. | `codemap`, `db`, `query`, `serve` |
 | `query` | What the inspector is asked, from its store: an object's history (`why`), an action's path through the engine (`trace`), what a module owns and who uses it (`owns`), the world's graph at any line of the log, and the code map. | `db`, `history` |
-| `save` | A world save (`plateau-world 3`) as the inspector reads it: its area, the elements in it, its edits counted, and the relations of its graph. |  |
+| `save` | A world save (`plateau-world 4`) as the inspector reads it: its area, the elements in it, its edits counted, and the relations of its graph. |  |
 | `serve` | `plateau-inspect serve`: the views (`page.html`) and what they ask (`/api/…`, JSON), on `127.0.0.1` alone. | `db`, `query`, engine::`edit` |
 | `trace` | A Chrome trace of the engine's spans (`play --trace`, or the showcase's), as the inspector reads it: each span, what it is inside (by time, on its thread), and the line of the action log it belongs to. |  |

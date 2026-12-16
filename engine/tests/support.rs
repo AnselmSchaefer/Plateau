@@ -855,9 +855,9 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    dropped (`LARGEST` 34 → 3.4 m, `garden.wasm` rebuilt without its giant place). The log's
     //    made again 2026-12-06 (R1): `plateau-log 2` keeps the world's clock on each line; the
     //    save, the SDF and the chunks the same, and the log replayed onto that same save. The save's
-    //    made again 2026-12-14 (V): `plateau-world 3` heads it; the log, the SDF and the chunks the
+    //    made again 2026-12-14 (V): `plateau-world 4` heads it; the log, the SDF and the chunks the
     //    same.
-    const KEPT_SAVE_SHA: &str = "5f732b80d8c136f2e4c96ffe5061b97f5fea1ba24e6495a7eb3b6606eb799dfa";
+    const KEPT_SAVE_SHA: &str = "30b0a0607fff6bd40182ee02efcb0ab88c5b1b0542f67792e7d0161fe3fa7244";
     const KEPT_LOG_SHA: &str = "c8675407d17a2a97ea3e98c97e43f91dd2126ae341e752ac076163b736fd5ea8";
     const KEPT_SDF: [u64; 8] = [
         0xa4ec_3407_8b19_e715,

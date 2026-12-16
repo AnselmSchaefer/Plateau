@@ -1450,7 +1450,7 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// world's `cap`, and a thing's lock (` locked`). It is
 /// the only one read: a save of another version is refused (no players yet, so none is kept
 /// working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 3;
+pub const SAVE_VERSION: u32 = 4;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1481,7 +1481,7 @@ pub struct SavedTile {
 }
 
 /// The landscape a world lies on (`WORLD_PLAN.md`, phase T): `landscape <path> sha256 <hex> seed
-/// <n> reach <tiles> wild <module>`: the file it was made into (`plateau landscape`), checked
+/// <n> reach <tiles> shape <name> wild <module>`: the file it was made into (`plateau landscape`), checked
 /// against its hash when the world is opened (and made again from its seed and reach if it is not
 /// there), and the module every tile no one has made is (wilderness, `areas/ground`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1508,7 +1508,7 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 3`.
+/// Reads and writes `plateau-world 4`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub area: String,
@@ -1629,7 +1629,7 @@ impl WorldSave {
             s.push_str(&format!("tile {} {} {} seed {}\n", t.at[0], t.at[1], t.module, t.seed));
         }
         if let Some(l) = &self.landscape {
-            s.push_str(&format!("landscape {} sha256 {} seed {} reach {} wild {}\n", l.path, l.sha256, l.spec.seed, l.spec.reach, l.wild));
+            s.push_str(&format!("landscape {} sha256 {} seed {} reach {} shape {} wild {}\n", l.path, l.sha256, l.spec.seed, l.spec.reach, l.spec.shape.name(), l.wild));
         }
         write_module_records(&self.modules, &mut s);
         self.rules.write_records(&mut s);
@@ -1745,14 +1745,16 @@ impl WorldSave {
                 tiles.push(parse_tile_line(line, line_no + 1)?);
             } else if line.starts_with("landscape ") {
                 let tok: Vec<&str> = line.split_whitespace().collect();
-                let spec = (tok.len() == 10).then(|| Some(crate::landscape::Spec { seed: tok[5].parse().ok()?, reach: tok[7].parse().ok()? })).flatten();
-                let Some(spec) = spec.filter(|_| tok[2] == "sha256" && tok[4] == "seed" && tok[6] == "reach" && tok[8] == "wild" && tok[3].len() == 64 && tok[3].bytes().all(|b| b.is_ascii_hexdigit())) else {
-                    bail!("line {}: expected `landscape <path> sha256 <hex> seed <n> reach <tiles> wild <module>`, got `{line}`", line_no + 1);
+                let spec = (tok.len() == 12)
+                    .then(|| Some(crate::landscape::Spec { seed: tok[5].parse().ok()?, reach: tok[7].parse().ok()?, shape: crate::landscape::Shape::from_name(tok[9])? }))
+                    .flatten();
+                let Some(spec) = spec.filter(|_| tok[2] == "sha256" && tok[4] == "seed" && tok[6] == "reach" && tok[8] == "shape" && tok[10] == "wild" && tok[3].len() == 64 && tok[3].bytes().all(|b| b.is_ascii_hexdigit())) else {
+                    bail!("line {}: expected `landscape <path> sha256 <hex> seed <n> reach <tiles> shape <mainland|island> wild <module>`, got `{line}`", line_no + 1);
                 };
                 if landscape.is_some() {
                     bail!("line {}: a second landscape", line_no + 1);
                 }
-                landscape = Some(SavedLandscape { path: tok[1].to_string(), sha256: tok[3].to_string(), spec, wild: tok[9].to_string() });
+                landscape = Some(SavedLandscape { path: tok[1].to_string(), sha256: tok[3].to_string(), spec, wild: tok[11].to_string() });
             } else if line.starts_with("module ") {
                 let m = parse_module_line(line, line_no + 1)?;
                 if modules.iter().any(|o| o.path == m.path) {

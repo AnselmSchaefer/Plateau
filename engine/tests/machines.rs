@@ -21,7 +21,7 @@ use plateau_engine::body::{Body, Intent};
 use plateau_engine::compose::{PlacedElement, euler_quat};
 use plateau_engine::cut::placement_pos_for_aim;
 use plateau_engine::edit::{Edit, SavedLandscape, SavedTile, Shape, WorldSave};
-use plateau_engine::landscape::{Landscape, Spec};
+use plateau_engine::landscape::{Landscape, Shape as LandShape, Spec};
 use plateau_engine::live::{Action, ActionLog, Gaze, LoggedPlayer, Outcome, SculptTarget, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
@@ -334,7 +334,7 @@ fn what_moves_comes_to_the_same_on_every_machine() {
 }
 
 /// The landscape the wilds lie on, kept by its seed.
-const LAND: Spec = Spec { seed: 7, reach: 16 };
+const LAND: Spec = Spec { seed: 7, reach: 16, shape: LandShape::Mainland };
 
 
 /// A landscape, its river and wild ground, a character, the tools' rules, and water let in.
@@ -409,11 +409,13 @@ fn the_wilds_come_to_the_same_on_every_machine() {
     });
 }
 
-/// A landscape is made of its seed alike everywhere: kept by its hash in every save that names it.
+/// A landscape is made of its seed and shape alike everywhere: kept by its hash in every save that
+/// names it. The island is Z's demo's.
 #[test]
 fn a_landscape_is_made_the_same_on_every_machine() {
-    let of = |spec: Spec| format!("seed {} reach {} {}\n", spec.seed, spec.reach, Landscape::make(spec).hash());
-    let now: String = [LAND, Spec { seed: 1, reach: 8 }, Spec { seed: 99, reach: 24 }].map(of).concat();
+    let of = |spec: Spec| format!("seed {} reach {} {} {}\n", spec.seed, spec.reach, spec.shape.name(), Landscape::make(spec).hash());
+    let island = Spec { seed: 1, reach: 32, shape: LandShape::Island };
+    let now: String = [LAND, Spec { seed: 1, reach: 8, shape: LandShape::Mainland }, Spec { seed: 99, reach: 24, shape: LandShape::Mainland }, island].map(of).concat();
     let path = kept("landscapes.hashes");
     if std::env::var_os("PLATEAU_KEEP").is_some() {
         std::fs::create_dir_all(kept("")).unwrap();

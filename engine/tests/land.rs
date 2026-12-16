@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use plateau_engine::body::Body;
 use plateau_engine::compose::PlacedElement;
 use plateau_engine::edit::{Edit, SavedLandscape, SavedTile, Shape, WorldSave};
-use plateau_engine::landscape::{Landscape, Spec, way_nearest};
+use plateau_engine::landscape::{Landscape, Shape as LandShape, Spec, way_nearest};
 use plateau_engine::live::{Action, Actor, Land, Outcome, RuleChange, SculptTarget, TICK_HZ, World};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
@@ -231,7 +231,7 @@ fn wild(name: &str) -> Wild {
 
 /// As `wild`, by a river as wide as `widths`.
 fn wild_by(name: &str, widths: std::ops::Range<f32>) -> Wild {
-    let land = Landscape::make(Spec { seed: 7, reach: 16 });
+    let land = Landscape::make(Spec { seed: 7, reach: 16, shape: LandShape::Mainland });
     let inside = |x: f32, z: f32, margin: f32| (margin..64.0 - margin).contains(&x.rem_euclid(64.0)) && (margin..64.0 - margin).contains(&z.rem_euclid(64.0));
     let tile_of = |x: f32, z: f32| [(x / 64.0).floor() as i32, (z / 64.0).floor() as i32];
     let (river, width, along) = land

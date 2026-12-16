@@ -14,7 +14,7 @@
 //!   and held to the laws (including `made/NAME/sketch.png` or `--sketch` if present, and the
 //!   landscape it was made on, or one given); if it keeps every law, its module and pictures are
 //!   made again.
-//! - `plateau landscape [--seed N] [--reach TILES]`: a landscape made from its seed, written with
+//! - `plateau landscape [--seed N] [--reach TILES] [--shape mainland|island]`: a landscape made from its seed and shape, written with
 //!   its picture under `landscapes/`, its hash printed.
 //! - `plateau make-element "<words>" [--name NAME]`: Claude makes a standalone element of the words,
 //!   into `made/elements/NAME/`. With a site (below), it is made for that site: told its measures,
@@ -284,13 +284,20 @@ fn inspect(repo: &Path, args: &[String]) -> Result<(), String> {
 /// `--out` says (by default `landscapes/seed-N-reach-R.landscape`), its hash printed (what a save
 /// names it by), and a map of it beside it (`.png`).
 fn landscape(repo: &Path, args: &[String]) -> Result<(), String> {
-    use plateau_engine::landscape::{Landscape, Spec};
+    use plateau_engine::landscape::{Landscape, Shape, Spec};
     let seed: u64 = flag(args, "--seed").map(|s| s.parse().map_err(|e| format!("--seed: {e}"))).transpose()?.unwrap_or(1);
     let reach: i32 = flag(args, "--reach").map(|s| s.parse().map_err(|e| format!("--reach: {e}"))).transpose()?.unwrap_or(64);
+    let shape = flag(args, "--shape").map(|s| Shape::from_name(&s).ok_or_else(|| format!("--shape {s}: mainland or island"))).transpose()?.unwrap_or_default();
     let pixels: usize = flag(args, "--picture").map(|s| s.parse().map_err(|e| format!("--picture: {e}"))).transpose()?.unwrap_or(1024);
-    let out = flag(args, "--out").map(PathBuf::from).unwrap_or_else(|| repo.join(format!("landscapes/seed-{seed}-reach-{reach}.landscape")));
+    let out = flag(args, "--out").map(PathBuf::from).unwrap_or_else(|| {
+        let named = match shape {
+            Shape::Mainland => format!("seed-{seed}-reach-{reach}"),
+            other => format!("{}-seed-{seed}-reach-{reach}", other.name()),
+        };
+        repo.join(format!("landscapes/{named}.landscape"))
+    });
     let started = std::time::Instant::now();
-    let land = Landscape::make(Spec { seed, reach });
+    let land = Landscape::make(Spec { seed, reach, shape });
     let made = started.elapsed().as_secs_f32();
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -331,7 +338,7 @@ fn usage() -> ! {
          plateau check-character NAME\n\
          plateau look-character NAME|MODULE.wasm [--out SHEET.png] [--cell PIXELS]\n\
          plateau measure SITE [--out FILE.site]\n\
-         plateau landscape [--seed N] [--reach TILES] [--out FILE.landscape] [--picture PIXELS]\n\
+         plateau landscape [--seed N] [--reach TILES] [--shape mainland|island] [--out FILE.landscape] [--picture PIXELS]\n\
          plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
          SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|METRES]"
     );

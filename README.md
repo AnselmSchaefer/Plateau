@@ -48,6 +48,10 @@ cargo test --workspace --exclude plateau-play
 cargo run --release -p plateau-play -- made/pond-sketched/area.wasm
 cargo run --release -p plateau-play -- made/pond-sketched/area.wasm --east made/forest-beside-pond/area.wasm
 
+# The island (WORLD_PLAN.md, Z): made once from its seed, then walked from its middle
+cargo run --release -p plateau-make --bin plateau -- landscape --seed 1 --reach 32 --shape island
+cargo run --release -p plateau-play -- areas/modules/ground.wasm --landscape landscapes/island-seed-1-reach-32.landscape
+
 # Generate or verify areas and standalone elements with Claude
 cargo run --release -p plateau-make --bin plateau -- make "<words>" [--sketch sketches/pond.png] [--beside west:pond-sketched]
 cargo run --release -p plateau-make --bin plateau -- check-pair pond-sketched east forest-beside-pond

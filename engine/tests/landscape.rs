@@ -3,11 +3,11 @@
 //! is what the engine reads (`Landscape::height`), and two tiles side by side read the same along
 //! their shared edge.
 
-use plateau_engine::landscape::{Landscape, Spec, WayKind, Window};
+use plateau_engine::landscape::{Landscape, Shape, Spec, WayKind, Window};
 
 /// A small landscape: two kilometres across, made quickly in a test.
 fn small() -> Landscape {
-    Landscape::make(Spec { seed: 7, reach: 16 })
+    Landscape::make(Spec { seed: 7, reach: 16, shape: Shape::Mainland })
 }
 
 /// What the SDK makes of a window, as an area is given it.
@@ -56,11 +56,11 @@ fn a_landscape_is_made_the_same_and_read_back_to_its_hash() {
     assert_eq!(a.hash(), b.hash(), "made twice from one seed, the same");
     // And the same as ever: a landscape kept is named by its hash, and one made otherwise from its
     // seed is another, whose tiles no longer meet (found 2026-12: a constant's last digit).
-    assert_eq!(a.hash(), "8971c435051c221ac70f6b77aaedbd479c38350da10757bbcdb9c1f180ddb95d");
+    assert_eq!(a.hash(), "71cd166ad72dd3c3a82f6ee3b8a71293d902f6e1d7eab9e5f39d5d8ae5223fd6");
     let read = Landscape::decode(&a.encode()).unwrap();
     assert_eq!(read, a);
     assert_eq!(read.hash(), a.hash());
-    let other = Landscape::make(Spec { seed: 8, reach: 16 });
+    let other = Landscape::make(Spec { seed: 8, reach: 16, shape: Shape::Mainland });
     assert_ne!(other.hash(), a.hash(), "another seed, another landscape");
     let mut bytes = a.encode();
     bytes.truncate(bytes.len() - 3);
@@ -133,7 +133,7 @@ fn ground() -> Compiled {
 
 /// A landscape reaching its mountains and its coast: five kilometres across.
 fn wide() -> Landscape {
-    Landscape::make(Spec { seed: 7, reach: 40 })
+    Landscape::make(Spec { seed: 7, reach: 40, shape: Shape::Mainland })
 }
 
 /// The ground's tile at `at` on `land`.
@@ -477,7 +477,7 @@ fn a_river_in_a_lake_is_at_its_level_and_comes_into_it_from_no_lower() {
     // A river from a shallow hollow upstream (no lake) came into a lake below its level and ran
     // through it and out over its dam so: a step of water where it came in and where it left
     // (on seed 1, in five lakes, as much as 29 cm). Now the lake is lowered to the river's level.
-    let land = Landscape::make(Spec { seed: 1, reach: 24 });
+    let land = Landscape::make(Spec { seed: 1, reach: 24, shape: Shape::Mainland });
     let (mut in_lakes, mut into) = (0, 0);
     for c in &land.courses {
         let inside: Vec<Option<f32>> = c.points.iter().map(|p| land.lake_at(p[0], p[1]).filter(|l| l.2 > 0.9).map(|l| l.1)).collect();
@@ -612,7 +612,7 @@ fn a_way_crosses_tiles_at_its_height_and_of_its_stuff_and_the_tiles_meet_it() {
 /// A small landscape whose road crosses its river on a tile's edge (seed 24's, two kilometres
 /// across: at (-616, 128.3), 0.3 m south of z = 128), the deck and the water under it on the edge.
 fn bridged() -> Landscape {
-    Landscape::make(Spec { seed: 24, reach: 16 })
+    Landscape::make(Spec { seed: 24, reach: 16, shape: Shape::Mainland })
 }
 
 #[test]
@@ -914,3 +914,50 @@ fn a_tile_made_before_the_landscape_is_blended_and_where_its_joins_break_is_post
     std::fs::remove_file(&path).ok();
 }
 
+
+/// Z's island (`WORLD_PLAN.md`): land rising out of the sea on every side, the first tiles on dry
+/// plain in the middle, a peak off it, rivers running out to every shore and roads to the shore
+/// four ways; its shape kept in its bytes, so one made as a mainland from its seed is another.
+#[test]
+fn an_island_has_the_sea_all_round_and_rivers_to_every_shore() {
+    let land = Landscape::make(Spec { seed: 1, reach: 32, shape: Shape::Island });
+    let read = Landscape::decode(&land.encode()).unwrap();
+    assert_eq!(read.spec.shape, Shape::Island);
+    assert_eq!(read.hash(), land.hash());
+    assert_ne!(Landscape::make(Spec { shape: Shape::Mainland, ..land.spec }).hash(), land.hash());
+
+    // The sea all round: every point along the landscape's edge, and a little in, is under it.
+    let (lo, hi) = land.extent();
+    for k in 0..=64 {
+        let t = lo + (hi - lo) * k as f32 / 64.0;
+        for (x, z) in [(t, lo + 100.0), (t, hi - 100.0), (lo + 100.0, t), (hi - 100.0, t)] {
+            assert!(land.height(x, z) < land.sea - 5.0, "the sea at ({x}, {z}): {} m", land.height(x, z));
+        }
+    }
+    // The middle tile, where the first tiles are made, dry and gentle.
+    for (x, z) in [(0.0, 0.0), (64.0, 0.0), (0.0, 64.0), (64.0, 64.0), (32.0, 32.0)] {
+        let h = land.height(x, z);
+        assert!(h > land.sea + 10.0 && h < land.sea + 40.0, "the middle at ({x}, {z}): {h} m");
+    }
+    // A peak well above the plain.
+    assert!(land.heights().iter().any(|&h| h > land.sea + 150.0), "no peak");
+    // Rivers running into the sea on every side: each quarter has a river whose last point is at
+    // the sea, out past half the island.
+    let mut sides = [false; 4];
+    for c in &land.courses {
+        let &[x, z, level] = c.points.last().unwrap();
+        if level <= land.sea + 0.5 && (x * x + z * z).sqrt() > 700.0 {
+            let side = if z.abs() > x.abs() { if z > 0.0 { 0 } else { 1 } } else if x > 0.0 { 2 } else { 3 };
+            sides[side] = true;
+        }
+    }
+    assert_eq!(sides, [true; 4], "rivers to the shore south, north, east, west");
+    // Roads from the middle to the shore, more than one way.
+    let shores = land
+        .ways
+        .iter()
+        .filter(|w| w.kind == WayKind::Road)
+        .filter_map(|w| [w.points.first(), w.points.last()].into_iter().flatten().find(|p| land.height(p[0], p[1]) < land.sea + 3.0))
+        .count();
+    assert!(shores >= 2, "{shores} roads reach the shore");
+}

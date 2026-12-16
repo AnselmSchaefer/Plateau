@@ -241,8 +241,8 @@ struct Wild {
 fn wilderness() -> Wild {
     use plateau_engine::compose::PlacedElement;
     use plateau_engine::edit::SavedLandscape;
-    use plateau_engine::landscape::{Landscape, Spec, way_nearest};
-    let land = Landscape::make(Spec { seed: 7, reach: 16 });
+    use plateau_engine::landscape::{Landscape, Shape as LandShape, Spec, way_nearest};
+    let land = Landscape::make(Spec { seed: 7, reach: 16, shape: LandShape::Mainland });
     let inside = |x: f32, z: f32, margin: f32| (margin..64.0 - margin).contains(&x.rem_euclid(64.0)) && (margin..64.0 - margin).contains(&z.rem_euclid(64.0));
     let tile_of = |x: f32, z: f32| [(x / 64.0).floor() as i32, (z / 64.0).floor() as i32];
     let river = land
