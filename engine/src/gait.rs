@@ -28,8 +28,21 @@ pub const MOST_LEGS: usize = 4;
 /// rather than come ever quicker as a body starts or stops.
 pub const SHORTEST_STEP: f32 = 0.2;
 
-/// How high a swinging foot lifts, as a share of the hip's height.
-const CLEAR: f32 = 0.2;
+/// How high a swinging foot lifts at most (its heel drawn up early in the swing, low again as it
+/// comes through to land), as a share of the hip's height.
+const CLEAR: f32 = 0.14;
+/// Where a foot turns over as it pushes off, from its ankle, as shares of the hip's height: the
+/// ball of the foot forward of the ankle, and the ankle above the ground (a person's 0.13 m and
+/// 0.075 m on a hip 0.83 m up).
+const BALL: f32 = 0.157;
+const ANKLE: f32 = 0.09;
+/// Of where a stance foot goes under the body, the share forward of the hip: a foot lands nearer
+/// under the body than it leaves behind it, pushing off.
+const FRONT: f32 = 0.4;
+/// How much shorter than straight a stance leg is held (a share of its length), so it is never
+/// locked: a little walking, and much more in the middle of a running stance, where it gives.
+const SOFT: f32 = 0.008;
+const GIVE: f32 = 0.05;
 /// The shortest hip height a rig is taken to have, and the farthest its leg may lean at rest
 /// (radians). A rig outside these is held to them, so every turn stays finite.
 const SHORTEST_LEG: f32 = 0.02;
@@ -54,8 +67,8 @@ pub struct Stride {
 /// person strides), and a running foot is on the ground for less of each stride.
 pub fn stride(leg: f32, running: f32) -> Stride {
     let r = running.clamp(0.0, 1.0);
-    let cycle = (0.9 + 0.8 * r) * (leg.most(SHORTEST_LEG) / PERSON_LEG);
-    let duty = 0.55 - 0.2 * r;
+    let cycle = (0.82 + 0.88 * r) * (leg.most(SHORTEST_LEG) / PERSON_LEG);
+    let duty = 0.6 - 0.27 * r;
     // The stance foot covers exactly what the body covers while it is on the ground, so it does
     // not slide: duty * cycle = 2 * reach.
     let reach = 0.5 * duty * cycle;
@@ -113,6 +126,34 @@ pub fn foot(phase: f32, duty: f32, reach: f32, clear: f32) -> (f32, f32) {
         let u = (p - duty) / (1.0 - duty);
         (-reach + 2.0 * reach * u, clear * math::sin(PI * u))
     }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How a foot rolls as it goes through its stride (radians, toes up positive), `moving` as it walks:
+/// it lands on its heel, toes up, lies flat through the middle of its stance, rolls over the ball
+/// of the foot as it pushes off (its heel rising), and swings through with its toes coming up again
+/// to land.
+pub fn foot_roll(planted: bool, u: f32, moving: f32, running: f32) -> f32 {
+    let heel = (0.25 - 0.1 * running) * moving;
+    let toes = (0.85 + 0.25 * running) * moving;
+    if planted {
+        heel * (1.0 - u / 0.2).most(0.0) - toes * smooth((u - 0.55) / 0.45)
+    } else {
+        -toes + (toes + heel) * smooth(u / 0.7)
+    }
+}
+
+/// How far a planted foot's ankle is raised and carried forward (heights) as it rolls over the ball
+/// of the foot, its toes turned down by `toes` radians: the foot stays where it is on the ground
+/// and turns about its ball.
+pub fn heel_rise(leg: &Leg, toes: f32) -> (f32, f32) {
+    let (b, a) = (BALL * leg.hip, ANKLE * leg.hip);
+    let (s, c) = (math::sin(toes.most(0.0)), math::cos(toes.most(0.0)));
+    (b * s - a * (1.0 - c), b * (1.0 - c) + a * s)
 }
 
 /// Two-bone leg inverse kinematics in the sagittal plane. `fwd` is the foot's forward offset from
@@ -203,23 +244,52 @@ pub struct Walk {
     pub dip: f32,
 }
 
+/// Where the end of leg `leg` is at `phase` of `stride` (forward of the hip, and above the ground,
+/// in heights), `moving` from 0 to 1, and how much shorter than straight it is held there.
+///
+/// A planted foot keeps pace with the ground (`foot`), landing `FRONT` of the way forward of the
+/// hip; as it pushes off it rolls over its ball, its ankle raised and carried forward
+/// (`heel_rise`). A swinging foot is drawn up at the heel early, low again as it comes through,
+/// and eased from where it left to where it lands.
+pub fn step(leg: &Leg, phase: f32, stride: Stride, moving: f32) -> (f32, f32, f32) {
+    let m = moving.clamp(0.0, 1.0);
+    let r = stride.running;
+    let reach = stride.reach * m;
+    let (planted, u) = stance(phase, stride.duty);
+    let rise = |u: f32| heel_rise(leg, -foot_roll(true, u, m, r));
+    let (lift_end, ahead_end) = rise(1.0);
+    let front = FRONT * (2.0 * reach - ahead_end);
+    let rest = leg.rest() * (1.0 - m);
+    if planted {
+        let (ground, _) = foot(phase, stride.duty, reach, 0.0);
+        let (lift, ahead) = rise(u);
+        let soft = (SOFT + GIVE * r * math::sin(PI * u)) * m;
+        (rest + ground - reach + front + ahead, lift, soft)
+    } else {
+        let rear = front - 2.0 * reach + ahead_end;
+        let clear = CLEAR * (1.0 + 1.5 * r) * leg.hip * m;
+        // Up early (`6.75 u (1 - u)²` is 1 a third of the way), down to land.
+        let bump = 6.75 * u * (1.0 - u) * (1.0 - u);
+        let lift = lift_end * (1.0 - smooth(u / 0.5)) + clear * bump;
+        (rest + rear + (front - rear) * smooth(u), lift, SOFT * m)
+    }
+}
+
 /// The first `MOST_LEGS` of `legs` at `phase` of `stride`, `moving` from 0 (standing, as at rest)
 /// to 1 (at walking pace or faster). The hip sinks only as far as the farthest-reaching leg needs,
-/// so every planted foot is on the ground. A leg without a knee swings stiff.
+/// so every planted foot is on the ground (its heel as far up as it has risen). A leg without a
+/// knee swings stiff.
 pub fn walk(legs: &[Leg], phase: f32, stride: Stride, moving: f32) -> Walk {
     let legs = &legs[..legs.len().min(MOST_LEGS)];
-    let m = moving.clamp(0.0, 1.0);
     let mut out = Walk::default();
     let mut feet = [(0.0_f32, 0.0_f32); MOST_LEGS];
     for (i, leg) in legs.iter().enumerate() {
-        // A running foot is drawn up higher as it swings through.
-        let clear = CLEAR * (1.0 + 1.2 * stride.running) * leg.hip * m;
-        let (stepped, lift) = foot(phase + limb_offset(i, legs.len(), stride.running), stride.duty, stride.reach * m, clear);
-        // From where the foot rests when standing to under the hip as it walks.
+        let (fwd, lift, soft) = step(leg, phase + limb_offset(i, legs.len(), stride.running), stride, moving);
         let most = 0.95 * leg.length();
-        let fwd = (leg.rest() * (1.0 - m) + stepped).clamp(-most, most);
+        let fwd = fwd.clamp(-most, most);
         feet[i] = (fwd, lift);
-        out.dip = out.dip.least((leg.length() * leg.length() - fwd * fwd).most(0.0).sqrt() - leg.hip);
+        let length = leg.length() * (1.0 - soft);
+        out.dip = out.dip.least((length * length - fwd * fwd).most(0.0).sqrt() + lift - leg.hip);
     }
     for (i, leg) in legs.iter().enumerate() {
         let (fwd, lift) = feet[i];

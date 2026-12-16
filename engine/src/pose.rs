@@ -5,7 +5,7 @@
 //!
 //! - **The legs** move as `gait` says: planted feet stay on the ground and keep pace with it, the
 //!   hips sink as far as the farthest-reaching leg needs, and each foot is kept flat on the ground
-//!   while planted (`ankle`), landing on its heel and pushing off from its toes.
+//!   while planted (`ankle`), landing on its heel and rolling over its ball to push off.
 //! - **The upper body** answers the legs: the chest turns against the hips and leans over the
 //!   planted foot, the head stays level, the arms swing against the legs on their side, bent more
 //!   as the body runs, and the chest leans into a run.
@@ -171,24 +171,6 @@ impl Pose {
     }
 }
 
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// How a planted foot rolls as it goes through its stride (radians, toes up positive), `moving`
-/// as it walks: it lands on its heel, toes up, lies flat through the middle of its stance, pushes
-/// off from its toes as it leaves, and swings through with them coming up again to land.
-fn foot_roll(planted: bool, u: f32, moving: f32, running: f32) -> f32 {
-    let heel = (0.22 - 0.1 * running) * moving;
-    let toes = (0.5 + 0.2 * running) * moving;
-    if planted {
-        heel * (1.0 - u / 0.2).most(0.0) - toes * smooth((u - 0.6) / 0.4)
-    } else {
-        -toes + (toes + heel) * smooth(u / 0.8)
-    }
-}
-
 /// The pose of a body built as `build`, moving as `motion` says.
 pub fn pose(build: &Build, motion: &Motion) -> Pose {
     let (m, r) = (motion.moving.clamp(0.0, 1.0), motion.running.clamp(0.0, 1.0));
@@ -205,7 +187,7 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
     for i in 0..n_legs {
         let (planted, u) = gait::stance(phase + gait::limb_offset(i, n_legs, r), st.duty);
         // Flat on the ground while planted: against the turns above it, then rolled heel to toe.
-        walking.ankle[i] = -(walk.hip[i] + walk.knee[i]) + foot_roll(planted, u, m, r);
+        walking.ankle[i] = -(walk.hip[i] + walk.knee[i]) + gait::foot_roll(planted, u, m, r);
     }
     // How far forward the left leg is (1 as it lands, -1 as it leaves), and how planted it is.
     let left = gait::swing(phase + gait::limb_offset(0, n_legs.max(2), r), st.duty);
@@ -217,20 +199,20 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
         walking.tail = [0.25 + 0.15 * r * m + 0.04 * m * math::sin(2.0 * phase), (0.35 - 0.15 * r) * m * math::sin(phase)];
     } else {
         // Leaning into the walk, more into a run; turning against the hips; over the planted foot.
-        let lean = -(0.05 * m + 0.22 * r * m);
-        walking.chest = [lean + breath, (0.035 * (1.0 - r) * m) * left_planted, (0.10 + 0.06 * r) * m * left];
+        let lean = -(0.04 * m + 0.09 * r * m);
+        walking.chest = [lean + breath, (0.025 * (1.0 - r) * m) * left_planted, (0.07 + 0.07 * r) * m * left];
         // The head looks where it goes: level, and turned back against the chest.
         walking.neck = [-0.7 * lean + 0.02 * m * math::sin(2.0 * phase), -0.8 * walking.chest[2]];
         walking.tail = [0.2, 0.25 * m * math::sin(phase)];
     }
-    let arm = (0.38 + 0.4 * r) * m;
+    let arm = (0.22 + 0.33 * r) * m;
     for i in 0..build.arms.min(LIMBS) {
-        // Each arm against the leg on its side, in step with that foot; bent more as it swings
-        // forward, and well bent running.
+        // Each arm against the leg on its side, in step with that foot, a little further forward
+        // than back; bent more as it swings forward, and bent near square running.
         let leg = gait::swing(phase + gait::limb_offset(i, n_legs.max(2), r), st.duty);
         let out = if i % 2 == 0 { -1.0 } else { 1.0 };
-        walking.shoulder[i] = [-leg * arm, out * (0.07 + 0.05 * r * m)];
-        walking.elbow[i] = 0.2 + (0.25 + 0.2 * (-leg).most(0.0)) * m * (1.0 - r) + 1.35 * r * m;
+        walking.shoulder[i] = [-leg * arm + 0.04 * m, out * (0.05 + 0.04 * r * m)];
+        walking.elbow[i] = 0.2 + (0.12 + 0.2 * (-leg).most(0.0)) * m * (1.0 - r) + 1.2 * r * m;
     }
     if n_legs == 0 {
         // No legs: it hops and waddles as a whole.

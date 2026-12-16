@@ -3,7 +3,7 @@
 //! no stride asks a leg to reach past its length, arms swing in step with the feet, and a body
 //! standing still stands as its rig was built.
 
-use plateau_engine::gait::{Leg, PERSON_LEG, SHORTEST_STEP, foot, leg_foot, leg_ik, limb_offset, stride, swing, travel, walk};
+use plateau_engine::gait::{Leg, PERSON_LEG, SHORTEST_STEP, foot, leg_foot, leg_ik, limb_offset, step, stride, swing, travel, walk};
 use std::f32::consts::TAU;
 
 #[test]
@@ -131,8 +131,10 @@ fn planted_feet_stay_on_the_ground_and_no_foot_goes_below_it() {
                     let phase = TAU * k as f32 / 200.0;
                     for (i, &(_, height)) in feet(&legs, phase, running, moving).iter().enumerate() {
                         let planted = (phase + limb_offset(i, legs.len(), running)).rem_euclid(TAU) / TAU < st.duty;
+                        // A planted foot's ankle is as far up as its heel has risen, pushing off.
+                        let (_, rise, _) = step(&legs[i], phase + limb_offset(i, legs.len(), running), st, moving);
                         assert!(height > -2e-3, "foot {i} below the ground at {phase}: {height}");
-                        assert!(!planted || height < 2e-3, "planted foot {i} off the ground at {phase}: {height}");
+                        assert!(!planted || (height - rise).abs() < 2e-3, "planted foot {i} off the ground at {phase}: {height} (its heel up {rise})");
                     }
                 }
             }
