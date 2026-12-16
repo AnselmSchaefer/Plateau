@@ -1,5 +1,8 @@
 # Plateau: a plan for a world that holds together
 
+> Continue with [ISLAND_PLAN.md](ISLAND_PLAN.md) for Smart Elements, the AI Workshop
+> and the Gallery. This document keeps the earlier design decisions and implementation record.
+
 `POC_PLAN.md` answered whether Claude can make areas worth visiting at every size, and phases A–C
 (2026-11-25) added rules, water, tools, buoyancy, and site-fitted elements. Each was built as its
 own showcase. This plan joins them into one model, so that changing the world, physics consequences,

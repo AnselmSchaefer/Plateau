@@ -1,0 +1,753 @@
+# Plateau — The island of Smart Elements
+
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · 2026-12-16 · Proposed implementation plan**
+
+A player finds a strange tree on the island, climbs it, takes a cutting and follows its
+Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
+can support a tiny house. They try it through several seasons in the Workshop, publish
+it and go away. Another player can plant it in a different world, without the author,
+the AI service or Blender being present.
+
+**That round trip is the product.** The island gives creations a place to meet, change
+and acquire a history. Prioritise a working round trip over filling the island with
+scenery or adding more brush shapes.
+
+## Release map
+
+| Playable result | Required milestones | Proof |
+|---|---|---|
+| A living object | I0 baseline → I1 state and time → I2 growth → I3 descendants | Cut a growing oak twice, reload, and see only viable roots resprout. |
+| A creator can reuse it | I4 local Gallery and Workshop | Generate a willow and play with two versions offline. |
+| A creator can refine what already exists | I0 capability design → I4 selective upgrades → I5 tool use | Teach an existing character to hold a shovel, then add digging and wear to that shovel in separate revisions. |
+| Two players can share it | I5 interactions and I7 shared Gallery, both after I4 | Two independently authored objects work together in a recorded session. |
+| An artist can supply the shape | I6 after I4, optional | The same lifecycle runs on imported geometry without Blender installed. |
+| A populated, editable island | I8 forest and I9 construction projects | Bound the work of a forest and protect an occupied home during excavation. |
+
+[Design specification](#design-specification) · [Implementation order and acceptance tests](#implementation-order-and-acceptance-tests) · [Test and release discipline](#test-and-release-discipline) · [Shared demonstration](#the-demonstration-that-closes-the-first-shared-release)
+
+## How to use this plan
+
+[CONCEPT.md](CONCEPT.md) explains why the two sizes share one physical world.
+[WORLD_PLAN.md](WORLD_PLAN.md) remains the engineering record for D–Z. Keep its phase
+names in existing code and tests. Use the numbered milestones below for new work.
+[ARCHITECTURE.md](ARCHITECTURE.md), [AGENTS.md](AGENTS.md) and the code describe the
+current implementation. Everything below the baseline is a design or acceptance
+criterion until demonstrated. Mark a milestone complete with the change, test names,
+recording or save, and observations from play. Record surprises and revise the next
+milestone here.
+
+- Bring X's local catalog and reuse into the first playable release. The Gallery is
+  how players find, try, inspect, adapt and publish creations.
+- Keep Z's seed 1 island, 64 m claims and wilderness. Add a small working grove before
+  mass forests. The ownership map, broader ecology and visual polish can follow.
+- Keep the physical, ownership and networking work from E–W. The brush restrictions
+  discussed under “Z reviewed” remain a proposal. Preserve digging at either size.
+- The next demonstration runs in `plateau-play` and the headless engine against the
+  same modules. A drawing tool can illustrate an idea. Acceptance requires a real
+  object in a saved, replayable world.
+
+## Baseline on the island branch
+
+| Already available | Starting point and gap |
+|---|---|
+| A prompt can become checked Rust and a standalone WASM element. Areas also accept a sketch. Elements have parameters, fitting, scenes, tick, interaction, controls, parts and declared relations. | [Element guide](make/ELEMENT_GUIDE.md), [builder and judge](make/src/lib.rs), [SDK](sdk/src/lib.rs). The judge smoke-tests behaviour. It needs repeatable multi-step scenarios and evidence for Gallery claims. |
+| A procedural [oak](elements/tree/element.rs) has a solid trunk, foliage, wind and a response to touch. | The oak has no durable age, growth rule or authored behaviour for its descendants. Keep it as a control alongside the new fixture. |
+| [Saw cuts](engine/src/live/objects.rs) and [loss of support](engine/src/live/falls.rs) already produce new IDs, ownership and ancestry. | [Composition](engine/src/compose.rs) clips or masks the original. Plane-clipped placements lose their affordances and mechanical parts. Both split paths need the same way to assign new behaviour to surviving material. |
+| [Characters](engine/src/character.rs) have strength, reach and climbing grip. [Carrying](engine/src/live/objects.rs) checks load. [Tools](engine/src/physics.rs) include a shovel mode. | A usable hand, a grip on a particular item and the action that item enables still need a shared contract. Camera choice must never grant an ability. |
+| [World saves](engine/src/edit.rs), [live state and checkpoints](engine/src/live/state.rs), [the clock](engine/src/live/clock.rs) and [sessions](engine/src/session.rs) have different jobs. | A join checkpoint includes guest memory. An ordinary save lacks a durable lifecycle record. Solo logs and session ticks also record different things. All paths must agree on the next event after restoration. |
+| The [placement palette](play/src/place.rs) discovers files. Saves check module hashes. | Resolve by immutable content across machines. Add search, in-world inspection, safe trials, remix provenance and server admission. |
+| Ground, water, terrain edits, fitted elements, claims and roles already work together. | Exercise them on the [seed 1 island](#normal-gates-and-island-launch). A growing branch, newly detached root or autonomous machine must respect the same boundaries as a player's action. |
+
+## Design specification
+
+### 1. One creation, many lives
+
+A **Smart Element** is an independently placeable program that describes its geometry,
+physical parts, capabilities and responses to the world. One executable is one
+self-contained `.wasm`. The program may describe several **forms**, each with its own
+behaviour. Form names belong to the author. Adding a willow, fungus, door or walking
+machine must require no new engine enum.
+
+| Identity | Kept by | Meaning |
+|---|---|---|
+| Definition | Gallery | SHA-256 of exact module bytes, contract, available forms, parameter schema and declarations. A remix is a new definition when the bytes change. |
+| Placement | World | Stable ID, definition hash, seed, parameters, transform, size, owner, locks, relationships and local modifications. Two oaks from the same package live independently. |
+| Current life | World, on that placement | Form, bounded authored state, geometry revision, named anchors, last simulation tick and pending work. A sapling keeps its ID when it becomes mature. |
+| Descendant | World | A detached piece or offspring has its own ID and state. Preserve its origin, geometry and inherited rights. A log cut in the world does not automatically become a public Gallery entry. |
+
+The original Gallery definition stays pristine. Inspecting a cut log should show
+both “from this oak” and “made from this Gallery version”. Placing another copy starts
+from its chosen seed and initial parameters. Sharing a particular lived-in object or
+assembly, with other players' attachments, needs separate consent and is deferred.
+
+### 2. Author the response, let the world decide the outcome
+
+| The module supplies | The engine owns |
+|---|---|
+| Meshes, materials, solid parts, optional Blender-derived shapes, grips and attachment sites | Bounds, collision, reach, support, mass and what can be carried at each size |
+| Root anchors and resistance, breakable joints, a proposed form for a fragment | Contact with soil, strength and tools, the actual split, inherited rights and settling |
+| Combustibility, moisture, response to heat, a charred appearance | Available fuel, heat exposure, transfer between objects, limits on spread and damage permissions |
+| Growth rule, desired dimensions, times to wake, proposal to produce a seed | Simulation time, available resources, space, collision with occupants, quotas and child IDs |
+| Controls and requests to move, relate or transfer work | The one movement path, common physical units, allowed relationships and enforcement through `World::apply` |
+
+Keep the engine vocabulary small. A tree can offer a grip that a character made by
+another author can use. A cart can carry the resulting timber by contact and weight.
+A motor and a mill can exchange work through a shared connection. Extend the vocabulary
+when two independent creations need the same physical interaction. Keep species,
+growth curves, recipes, appearance and exceptional behaviour in the modules.
+
+Players who never use AI can still climb, build, carve, operate, carry and combine
+everything. The game should show an available action and explain a refusal in terms
+of reach, weight, tool, ownership, required support or another concrete condition.
+
+#### Evolving existing characters and objects
+
+Start with as little detail as the creator needs. A plain character can explore,
+and a shovel can begin as scenery. Later, ask the Workshop to “give this character
+a working hand” or “let me dig with this shovel”. Keep the existing design and
+show which properties, parts, actions and tests the change adds, replaces or
+removes. Allow changes to passive properties, ongoing behaviour and deliberate
+actions independently. A creator need not anticipate every future use.
+
+Let a creator refine just one part. A first shovel may have a single durability
+value. A later one can track the handle and blade separately. Give each new
+part a stable ID, define how it inherits prior wear and keep the original grip
+ID attached to the handle. Show the mapping before applying it. Adding detail
+must never silently repair damage, restore a missing part or break a valid hold.
+
+Use the same matching rules for independently authored characters and items.
+The character offers a named hand with a pose, reach and load limit. The item
+offers a compatible grip, its local frame and the hands it requires. The world
+records which hand holds which existing placement. An action can then require
+that relationship, particular surviving parts and a valid target. Resolve these
+requirements by capability and stable part ID, never by model name or appearance.
+
+| Independent revision | What changes for the player |
+|---|---|
+| Plain character and decorative shovel | No hand use in either camera view. Existing general carry and Workshop controls remain separate from equipping an item. |
+| Add one usable hand to the character | The character can hold compatible items. The decorative shovel still lacks a grip. |
+| Add a handle grip to the shovel | The character can pick it up, carry it and put it down. Holding it alone grants no digging action. A character without a usable hand cannot equip it. |
+| Give the blade a dig action | While held, a stroke at the blade requests one bounded native terrain edit. Check reach, soil, effort and plot rights. Refuse digging into stone or a protected plot. |
+| Add blade wear and a replaceable head | Preserve the handle and grip. Initialise wear once. A missing head disables digging while the handle remains carryable. Repair restores digging. The character needs no revision. |
+
+Derive the available actions again when equipment, parts or permissions change.
+Check them at use time, including in first person. Dropping the shovel removes
+its dig action immediately. General carrying cannot satisfy a hand requirement.
+
+Use the same approach for an inert oak that later gains growth, then moisture
+sensitivity and finally different responses on individual branches. Keep earlier
+behaviour as a regression test unless the creator explicitly changes it. Optional
+detail adds work only where used. A decorative shovel needs no recurring tick.
+
+**How a revision takes effect.** Use parameters for changes the definition already
+supports. For new logic, remix permitted source or an editable base template into
+one checked WASM per revised character or element. Provide a template for the
+plain player. Keep the parent hash and a reviewable change list. Publishing leaves
+existing players, placements and other worlds pinned to their chosen versions.
+An owner may preview and apply a revision to a selected character or placement.
+
+Trial the change on a copy. Map old state, parts, anchors and pending work by
+stable ID, supply defaults for additions and account for removed data. Preserve
+identity, ownership, edits, resources and valid links. Recheck body fit, occupied
+hands, permissions and world limits. If removing a hand would strand a held item,
+ask the player to put it down first. Refuse an unmappable change without mutation.
+Commit an approved change as one replayable action with the target ID, expected
+old hash, new hash and validated state transition. Keep both versions for undo
+and replay. A character upgrade cannot give its owner new world privileges.
+
+### 3. Proposed contract and execution model
+
+Extend [region.wit](sdk/wit/region.wit), the SDK's `Element` trait and macro, the
+generated bindings, [load checks](engine/src/check.rs) and [Wasmtime bridge](engine/src/wasm.rs)
+together. These are illustrative interfaces. Agree on the wire types and failure
+cases in I0 before changing the contract.
+
+Review the separate [character interface](sdk/wit-character/character.wit) alongside
+the element interface. Keep character capabilities bounded data. Define shared
+units, stable identifiers and checked requirements for offers and actions. New
+combinations of existing verbs should need only new definitions. A genuinely new
+physical operation requires an engine rule and tests before modules can request it.
+
+```text
+describe_forms()                       -> forms, parameters, capabilities, observation needs
+initial(seed, params, form)            -> durable state, wake request
+describe_body(form, state, geometry)   -> scene, physical parts, anchors, offers
+respond(form, state, event, context)   -> proposed state, effects, wake request
+partition(form, state, fragments)      -> one proposed form and state per surviving fragment
+```
+
+- Use defaults for inert elements in the current SDK. Keep existing scene, control,
+  interaction and animation hooks. Give each authoritative change one route. A
+  button press or a clock step cannot apply an effect through two callbacks.
+- Declare stable, module-local IDs for forms, parts and anchors. Separate geometry
+  inputs from behavioural state. Rust helpers encode and decode a small versioned
+  state record in canonical byte order. Reject unknown forms, bad lengths, invalid
+  values and inconsistent references before committing. Never persist pointers,
+  renderer handles or a Wasmtime heap as the long-term object format.
+- Evaluate lifecycle calls from explicit inputs in a clean or equivalently reset
+  guest. A failed call cannot leave hidden mutable state that affects its next answer.
+  A warm instance, a recreated one and one restored on another machine must agree.
+  Keep cosmetic animation separate from facts that affect play.
+- Supply a bounded, read-only snapshot in the element's local frame. Initial events
+  cover use, wake, cut, separation, attach, detach, immersion and loss of support.
+  Add impact and heat with their physical systems. Give the guest only the facts
+  needed for that event. A request to sense nearby water or light cannot enumerate
+  the world or read another module's private state.
+- Start with simulation time, ground contact, water exposure and nearby occupied
+  space. Specify units, sample sites, order and missing values. Add season, sunlight,
+  soil moisture, temperature and compatible neighbours as independently testable
+  inputs. A module that requires an unavailable input must explain that at placement.
+- Keep effects narrow. Reuse existing commands where they apply. Add a request to
+  change form, revise a body, schedule a wake or produce a child of a declared form.
+  A scene instance ID controls part of one drawing. Creating a world object requires
+  a checked world action with a new identity, permissions and costs.
+
+**Commit rule.** From an ordered action, capture the facts, call the guest, validate
+the entire proposed change, stage affected bodies and graph edges, then commit state,
+resources, geometry, schedules and history together. Run support and falling through
+the existing bounded settling path. A rejected proposal leaves the previous object
+usable. Report the reason and debit only execution budgets. Failed growth or
+reproduction must never consume the player's materials. A mandatory physical break
+can fall back to ordinary inert fragments if the guest cannot classify them. Never
+let a guest trap cancel gravity or duplicate a parent.
+
+### 4. The growing oak as the first specification by example
+
+A creator asks for a tree that starts as an acorn, grows when watered, can be climbed
+and cut, and resprouts only while living roots remain. A second creator wants a tree
+that stays the size they planted it. Both choices belong in the Gallery.
+
+| Event | Required result |
+|---|---|
+| Plant and wait | Age, moisture and energy progress on world time. The author chooses the curve, maximum height and stages. A dry seed waits. A static variety requests no growth updates. |
+| Sapling becomes an oak | Rebuild at meaningful growth thresholds. Recompute the solid trunk, branch supports, mass, grips and bounds. A tiny and a person see the same object and can reach different places. |
+| Prune, climb or build on it | Removed branches stay missing. A house moves with its surviving branch anchor if the move is legal. A blocked move stalls that growth step. A lost anchor runs the graph's detach and support rules. |
+| Cut below the crown | Retire the parent. The root-bearing piece remains grounded where supported. The crown-bearing trunk falls, can be cut again and can be carried if light enough. A detached branch loses grips belonging to the missing trunk. |
+| Cut the stump from its roots | Only the detached wood is free to float. Try the roots with a tiny, a person and a stronger character. Pulling succeeds only when force overcomes remaining anchorage and permissions allow it. |
+| Hollow the stump or log | A tiny can excavate a 2 cm cavity. The cavity survives transport, save, reload and subsequent permitted changes. A player or home inside must be protected during movement and growth. |
+| Apply heat or immerse | Wet and dry wood react differently. Burning consumes available material. Ash or charcoal is limited by the input. In water, shape, displacement and material determine buoyancy. |
+| Reproduce or die | A mature oak can spend resources to drop a viable acorn. It can become an independent sapling where allowed. A dead tree ceases growing. Detached timber cannot also spend the parent's growth reserve. |
+
+**How to split.** Use the actual cut plane or connected-component mask. Compute the
+surviving material, local bounds, anchor membership and support of each fragment in
+a stable order. Ask the module to classify those fragments. Never infer “roots” from
+the lower half of a rotated log. Keep the source shape at separation, seed, clips,
+masks and local carves so the result fits the break exactly. A response can change
+behaviour and add permitted detail. It cannot replace a sliver with a full log.
+Give the engine a ledger for mass and resources. A split can distribute only
+what survived, including recorded waste. Growth and reproduction require a
+bounded source such as water, nutrients and an allowance for photosynthesis.
+Keep the first source model simple and measurable in the wet and dry plots.
+Resolve ties at the cut deterministically, transfer only valid connections and
+revalidate every grip, seat and part against its survivor.
+Repeated cuts work on the remaining piece.
+
+**How to grow.** The first version uses discrete body revisions. Rebuild only the
+changed placement. Test the occupied volume swept between revisions, including
+attached riders and structures. Reuse the movement, rights, route, reserve and
+support checks. Invalidate the union of old and new bounds for collision, reach,
+carving, rendering and caches. Reject stale asynchronous mesh results by revision.
+Start by freezing growth of a modified region whose cuts or attachments cannot be
+preserved. Allow unaffected regions to keep growing once their stable anchors and
+edit mapping have tests. A blocked oak may try later. It cannot heal a player's
+tunnel or grow through a neighbour's wall.
+
+### 5. Time, persistence and scale
+
+Use the engine's integer simulation tick (currently 60 Hz). No guest reads a real
+clock. The Workshop can advance the same clock quickly. A running server continues
+while a player is away. For the first release a stopped world pauses. Wall-clock
+catch-up would require an explicit, recorded policy.
+
+| Work | When to run it |
+|---|---|
+| Continuous | Active controls, moving mechanisms and other genuinely continuous behaviour, within the existing per-tick budgets |
+| Scheduled | Germination, growth or decay at a specific future tick. A tree may ask to wake in six game hours. |
+| Event-driven | Cut, immersion, use, attachment, impact or an environmental threshold crossing. Wake only subscribed objects. |
+| Presentation | Wind in leaves, distant detail and interpolation. Camera position and frame rate cannot change the simulation. |
+
+Keep a queue ordered by due tick, stable ID and event sequence. Process world actions
+in session order. Sample context at a specified point in the tick. Order concurrent
+requests for the same space or resource, rechecking after each commit. Child events
+wait until at least the next tick. Persist pending work, cancellation generations,
+deferred work order and any fairness cursor. Bound event fan-out and retries per
+object, owner and world. Collapse equivalent notifications only when their semantics
+permit it. A sleeping object should require neither per-frame polling nor a resident
+WASM instance.
+
+For distant trees, compute elapsed growth analytically only when the author can
+demonstrate equality with stepped updates over the same recorded inputs. Otherwise
+process scheduled events normally. Do not fast-forward a drought as six wet months.
+Keep untouched forest placements reproducible from landscape seed, position and
+definition hash. Give each a stable identity. Materialise its record before any
+persistent interaction or autonomous change. Persist removals so felled trees cannot
+reappear when a tile reloads.
+
+Persist the world clock and the facts needed for the next event in ordinary saves,
+live snapshots, checkpoints and hashes. Restore clocks before scheduling. Include
+pending resources, ancestry, edits, anchors and durable state. Keep cache contents
+out of hashes. Use one transition function for solo and sessions. Record the ordered
+cause and verify its effects on replay. Replaying a tick must never also apply its
+outputs a second time. Replicas wait for authority on lifecycle changes. Undo a cut
+and its consequences together when permitted. Refuse an undo that would erase
+another player's subsequent work. Undo never rewinds the whole island clock.
+
+### 6. Workshop, Blender and the Gallery
+
+**Find or make.** Inspect an object under the cursor or describe one in the
+Workshop. Search the local Gallery by name, tags, capability, size, site and license.
+Offer an existing item with parameters, a permitted remix or a new creation. A
+parameter change such as initial age or maximum height should need no model call.
+A different growth rule may warrant new code. Keep the creator in control of which
+route to take.
+
+**Agree on observable behaviour.** Turn the request into a short brief with examples,
+parameters, expected transformations and tests before generating Rust. For “a willow
+that grows near water”, plant two copies with the same seed in wet and dry plots.
+Advance equal time, measure the growth difference, cut both and check which fragments
+can regrow. Show unsupported requests explicitly. AI cannot add a new law of physics
+by describing one in a manifest.
+
+**Build and try.** Extend `plateau make-element` and `plateau check-element`. Supply
+the SDK guide, selected site facts, permitted source and test failures. Build with
+the pinned toolchain in an isolated work directory with only approved inputs,
+bounded resources and no network or credentials. Keep generation separate from
+compilation and execution. Do not execute generated host scripts or arbitrary
+build hooks. Limit repair rounds and expose the last diagnostics. Failed drafts
+stay private. A passing draft opens in a disposable world with time controls,
+both player sizes, water, obstacles, tools and an event inspector. The creator
+can edit, retry or discard it before placing or publishing.
+
+**Optional Blender input.** Start with a data-only export of a model via GLB.
+Normalise units, axes, transforms and winding. Map named parts, pivots, solids,
+decoration and anchor markers into SDK mesh data. Let the creator confirm what
+AI inferred. Check material mapping, scale, counts, finite values and collision
+before embedding the validated data in the same WASM build. Reject unsupported
+features with a specific explanation. Begin with static meshes and discrete growth
+stages. Investigate rigs and morphs later. Keep editable source as optional
+authoring material. Never execute Blender scripts from a Gallery upload. A player
+needs only the checked module to use it.
+
+**Publish a version.** Keep `catalog/<sha256>/` with the executable, manifest,
+pictures at both sizes, short replayable trial and check report. Record the author,
+license, parent hash, allowed reuse, contract, compiler and SDK revision, parameter
+ranges and units, forms, sizes, bounds, materials, capabilities and measured costs.
+Keep source for reproducible builds and authorised remixing. Make prompt history
+private by default. Label author descriptions separately from properties observed
+in versioned tests. A publisher cannot grant a capability by editing a tag.
+
+**Use it again.** Rebuild the local search index from the entries. Resolve saves by
+hash even if the original folder was renamed. Keep metadata revisions separate
+from executable identity. Check the bytes on every load. A missing version names
+the exact entry needed. Never silently substitute the latest version. A migration
+is an explicit operation on a copy with a preview of changed states, anchors, cuts
+and dependants. Preserve the old world if it fails.
+
+**Share it.** A server checks the exact artifact and runs its own tests before
+administrator approval. World rules still decide who can place or operate it and
+where. Keep private trials on the maker's own permitted land. Transfer missing
+approved bytes by hash before applying a placement or joining a world that needs
+them. Test offline use from cache. Delisting ends discovery and new placements
+while retaining pinned versions for existing worlds. Quarantine an unsafe version
+with an explicit load refusal and recovery path. Show attribution and permitted
+remix actions from any descendant.
+
+### 7. The island and native construction
+
+Keep two geometry owners. Terrain, water and carvable landforms use `Region::sample`,
+`Edited<R>`, indexed, scale-stamped SDF edits and targeted chunk invalidation.
+Discrete trees, tools, machines, buildings and portable pieces start in procedural
+`Scene` geometry. Solids collide through `Combined`. Retain the existing promotion
+path for carving a particular object in its own frame. Rendering, `Body::step` and
+`reach` must observe the same result. Placing an element never rebuilds the base area.
+
+| Scale of change | Player experience and checks |
+|---|---|
+| Local work | Dig, carve, build, cut, carry or place immediately, subject to the active mode, tools, mass, inventory and permissions. A tiny can still dig a tiny passage. |
+| Construction | Fit, attach and assemble reusable pieces. Use native point, line and outline tools where helpful. Record one understandable operation and its consequences. |
+| Landscape engineering | Preview a large tunnel or diverted channel. Estimate affected volume, materials, water, supports, routes, plots, tiny reserves and work. Show affected owners and blockers before a decision. |
+
+Classify impact by the full affected volume, consequences and accumulated work,
+including repeated small actions. A narrow cut can remove a critical support.
+Recheck at commit and at each bounded stage of a long project. Reserve costs,
+record progress, support stopping safely and account for completed excavation.
+A project crossing someone else's land waits for the required rights. An invented
+excavator submits the same requests and pays the same costs as a person. Workshop
+mode may accelerate a trial within its permitted area. Terrain editing never needs AI.
+
+### 8. Limits and failure behaviour
+
+Retain a single sandboxed module with zero host capabilities. No filesystem,
+network, host clock, threads or ambient randomness. Supply only versioned data.
+Keep `wasmparser` checks, Wasmtime fuel and memory caps, checked ABI reads and
+finite, bounded scene and command outputs. Validate every runtime revision and
+descendant as strictly as initial creation. Keep Bevy in `play/`. Guests use
+`plateau_sdk` math and noise. Engine computations use `math`, `least` and `most`.
+
+I0 should measure the following **provisional** additional limits against the oak and
+a second unrelated module before freezing them. Keep them in engine constants,
+with tests at the limit and one beyond it.
+
+| Resource | First trial limit | On exhaustion |
+|---|---|---|
+| Authored durable state | 4 KiB per live placement | Refuse the new state before allocation or mutation |
+| Forms and anchors | 32 forms per definition, 64 active anchors per placement | Refuse an invalid declaration or revision |
+| Observation results | 16 local samples or neighbours per callback | Stable truncation with an explicit incomplete flag |
+| Scheduled work | One replaceable wake per placement, minimum delay one tick | Coalesce wake requests, reject invalid deadlines |
+| Voluntary offspring | At most 4 per response, subject to tighter world, plot and owner limits | Refuse excess before spending resources. Physical fragments have separate split budgets. |
+
+Meter work done on behalf of guests as well as guest instructions. Include sensing,
+new geometry, graph updates, retries and child creation. Set measured global and
+per-owner ceilings for callbacks, state bytes, queued events, birth rate, descendants,
+live bodies and rebuilds per tick. No unbounded queue or chain of same-tick calls.
+Use deterministic work counts for simulation decisions. Use elapsed time for
+profiling only. Expose denied actions and exhausted budgets in the inspector.
+
+## Implementation order and acceptance tests
+
+All milestones below are open. I0–I4 deliver the first local creation loop. I5–I7
+prove that independent creations can live together and be shared. I8–I9 address
+island scale and major landscape interventions. Each milestone includes negative
+tests, replay and a demonstration before closing it.
+
+### I0 · World foundation review and contract design
+
+Close out the parts of [WORLD_PLAN.md](WORLD_PLAN.md) that affect Smart Elements.
+Keep the current contract and saves for the baseline. Produce executable regression
+cases for today's behaviour and design fixtures for the proposed changes.
+
+**Record the physical baseline (F–I, N, O and R).**
+
+- [ ] Record seed 1 with a person and a tiny. Place the existing oak, cut twice,
+  carry a piece, float it, carve a 2 cm cavity, undo, redo, save, reopen and
+  replay. Cut a [bench](elements/bench/element.rs) as a second control and record
+  what happens to its two seats. Keep input versions and baseline expectations.
+- [ ] Add permanent [world graph checks](engine/src/laws.rs) alongside the
+  [machine replays](engine/tests/machines.rs). Compare hashes at every recorded
+  checkpoint and check physical consistency after settling. Track the known
+  boat/car overlap and quadcopter penetration with isolated reproductions.
+  Fail on new violations. Resolve shared collision faults before I2 and any
+  vehicle-specific remainder in I5.
+- [ ] Reproduce a [refit](engine/src/live/refit.rs) erasing a local carve, a hill
+  burying a bench and a removed lake restoring ground around an occupant. Specify
+  the I2 rule for refits, growth and native edits. Check the composed surface,
+  swept space, attachments and neighbouring claims. Preserve work and occupants
+  or refuse the whole change. Include indirect falls across a boundary.
+- [ ] Compare a saw cut with separation through a carved mask. Specify which
+  declared parts, anchors and actions survive on each connected piece. Record
+  mass, displacement, resources, ownership and locks before and after each split.
+  I3 must account for hollowed material and prevent duplicate capabilities that
+  depend on a single surviving part.
+
+**Design the contracts for change (L, U and X).**
+
+- [ ] Write the new wire records and canonical state examples as design fixtures.
+  Walk a growing tree and a non-tree example, a lamp that consumes stored energy,
+  through the same transitions. Specify units, indices, failure codes, budgets,
+  simulation time, durable state, wake order and cold restart behaviour.
+- [ ] Model the [character and shovel revisions](#evolving-existing-characters-and-objects)
+  as independent fixtures. Specify hand and grip matching, hold, release, use,
+  breakage and repair. Distinguish an authored revision from a state change
+  during play. Include a plain player, an inert prop and an unchanged second copy.
+- [ ] Define how the world resolves a tool's allowed materials, action size,
+  rate and cost, plus material density, friction and hardness. Keep the physical
+  bases and bounds in the engine. Pin creator-defined values by hash for replay.
+  Show how the shovel requests an existing SDF edit without gaining unrestricted
+  access to terrain or requiring AI during play.
+- [ ] Specify selected upgrades, defaults, state conversion, rollback and
+  refusal. Walk through adding wear to an already held shovel, removing a busy
+  hand and upgrading a carved oak with a home attached. Preserve the old version
+  for other users. Document which changes require a new engine operation.
+- [ ] Measure callback fuel, geometry sizes, saved bytes and current tick cost.
+  Inventory every reader of placement and character data, including histories,
+  returned objects, inspector, checkpoints and network messages. Review element,
+  character and save version changes together.
+
+**Exit tests.** Existing recordings replay unchanged. Each known physical failure
+has a named reproduction and a milestone for its fix. From saved data alone a
+reviewer can predict the oak's and lamp's next events and explain which character
+can hold or use each shovel version. Every missing behaviour has a failing or
+pending test. Review these examples before changing either WASM interface.
+
+### I1 · Durable lives, events and a deterministic scheduler
+
+Depends on I0. Work in `sdk/`, `engine/src/{check,wasm,compose,edit}.rs`,
+`engine/src/live/{action,moves,clock,state,log,history}.rs` and `session.rs`.
+
+- [ ] Land the agreed contract, codecs, SDK defaults, state validation and save
+  replacement. Wrap the new guest entry points in the transaction described above.
+- [ ] Add wake scheduling, event subscriptions, limited observation snapshots,
+  activation and eviction. First implement the lamp and a seed that changes state
+  without changing its body. Expose the next wake and last refusal in the inspector.
+- [ ] Route authoritative events through the same ordered transitions in local play,
+  logs and sessions. Include persistent data in hashes and checkpoint restoration.
+
+**Exit tests.** Save one tick before germination. Restart, join late, evict and
+recreate the guest, and replay with different frame grouping. Each run produces one
+germination and the same durable state. Switch the lamp off and prove it spends no
+energy while asleep. A rejected or trapped response cannot leak a mutation. Duplicate
+notifications, a removed parent with a queued wake and a wake storm stay bounded.
+
+### I2 · Physical growth and stable attachments
+
+Depends on I1. Add a carried `elements/growing-oak/` fixture and extend composition,
+scene collision, movement, graph updates, carving and `play/` presentation.
+
+- [ ] Plant two seeds in a controlled wet and dry site. Add time, water and
+  occupancy inputs, a reproducible growth curve and discrete solid revisions.
+  Keep a third mature tree static through parameters.
+- [ ] Offer climbable anchors. Attach a platform, rope and tiny dwelling. Exercise
+  both a legal move and growth blocked by a body, locked structure or reserve.
+- [ ] Preserve pruning and local edits, rebuild affected objects only and expose
+  age, moisture, stage, blocking reason and next wake during Workshop trials.
+- [ ] Close I0's refit, terrain occupancy and shared collision cases. Verify
+  reach, support and permissions after settling, including across plot edges.
+
+**Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
+the visible trunk with reach and collision from both sizes. Save halfway and compare
+the final scene, anchors and state with uninterrupted growth. A blocked revision
+leaves no invisible collision, lost attachment, buried player or filled cavity.
+
+### I3 · Independent descendants
+
+Depends on I2. Implement one partition operation for `live/objects.rs` and
+`live/falls.rs`. Integrate `cut`, `support`, `live/declared`, graph, physics,
+water, carrying, ownership and history.
+
+- [ ] Exercise the complete trunk, branch, stump and root sequence. Reassign
+  capabilities using retained anchors. Handle repeated cuts and an unanticipated
+  split through a promoted object's local edit mask.
+- [ ] Preserve rigid shape, cuts, resource totals and ancestry. Apply owner,
+  lock, quota and connection rules to each result. Validate fallback fragments.
+- [ ] Teach the growing oak to resprout only from its viable rooted portion.
+  Prove the same protocol works for the lamp, whose detached casing cannot use
+  the energy retained by its power source.
+
+**Exit tests.** Cut high, low, sideways and through a branch. Saw a carried log
+again after setting it down. Verify support, carrying at both sizes, flotation,
+pulling and resprouting. Reject a duplicated energy reserve and invalid child
+grip. Undo and redo the split, disconnect during settling and replay after reload.
+The children never restore the entire tree or share mutable state.
+
+### I4 · Local Gallery and AI Workshop
+
+Depends on I1–I3 for release. Begin indexing existing modules during I1. Extend
+`make/`, `engine/src/modules.rs`, `play/src/place.rs` and in-world inspection.
+
+- [ ] Import the current oak, fitted door and a character as search fixtures.
+  Resolve executable bytes by hash. Implement inspect, search, preview, configure,
+  place, remix and private publication. Rebuild the index without losing entries.
+- [ ] Let the creator refine a character or an existing object in the Workshop.
+  Show the proposed changes, run inherited and new tests, preview a selected
+  upgrade and commit or cancel it. Upgrade one carved static oak to a growing
+  variant while a second stays static. Verify both after undo, redo and reload.
+- [ ] Implement the brief, scenario runner, build, judge, bounded repair and trial
+  flow. Update [the authoring guide](make/ELEMENT_GUIDE.md). Keep a scripted
+  writer for CI, following [the existing tests](make/tests/make.rs).
+- [ ] Run a real AI authoring trial for a water-loving willow and an independently
+  prompted non-growing variant. Retain the prompts with permission, sources,
+  validation reports, repair count, elapsed time, cost and reproducible artifacts.
+
+**Exit tests.** A matching request reuses an entry without a model call. A changed
+rule produces a traceable remix. Run a deliberately broken draft through correction
+and a permanently failing draft through the retry limit. Rename source folders,
+clear the index and reopen a saved grove offline. Publish a new revision and show
+that previously placed trees still use the old hash. Complete the local loop without
+hand-editing generated Rust or adding engine knowledge of willow trees.
+
+### I5 · An ecosystem of independently authored objects
+
+Depends on I3 and I4. Use the Workshop for authoring trials. Introduce observations and physical
+interactions in small increments, each with a working producer and consumer.
+
+- [ ] Have different creators extend the plain character and decorative shovel
+  through the I0 sequence. Implement hand attachment, tool and material data,
+  and validated use. Show the held item in first and third person. Repeat with
+  a different compatible tool without changing the character.
+- [ ] Close any vehicle-specific overlap cases from I0.
+- [ ] Add heat exposure, material consumption, extinguishing and damage policy.
+  Then add environmental inputs needed for seasonal growth, decay and pollination.
+  Define the source, units, sampling frequency and replay data for each.
+- [ ] Add limited reproduction within the same module. Validate a birth against
+  the parent's resources, target site, owner, population cap and rule book. Make
+  natural reproduction opt-in in shared worlds. Recheck on ownership changes.
+- [ ] Have different creators make a tree, cart and processing machine using only
+  the shared documentation. First move a log on the cart. Then demonstrate a
+  waterwheel driving the machine to turn timber into smaller useful pieces.
+
+**Exit tests.** Upgrade a held, worn shovel to separate handle and blade wear.
+The same hand keeps its grip through reload. Remove the blade and verify that
+carrying still works and digging stops. Replace it and dig once. Compare the
+terrain edit and wear with replay. A dry and a submerged log react differently to the same exposure.
+A tile boundary stops unauthorised damage and births. Two seeds competing for one
+site produce the same winner on every replica. Process an unusual log without
+checking its module name. Disconnect power and show the machine stops. Account
+for consumed and produced material, including waste.
+
+### I6 · Optional Blender workflow
+
+Depends on I2 and I4. Independent of I5 and optional for public reuse.
+
+- [ ] Build the data-only importer in the authoring tools. Provide an example
+  with named trunk, crown, roots and grips, a mapping preview and size report.
+- [ ] Generate behaviour from the same brief for procedural and imported versions.
+  Make a headless trial and compare capabilities and physical results.
+
+**Exit tests.** Both versions can be climbed, cut and placed from the Gallery on a
+machine without Blender. Verify correct units and orientation after conversion.
+Reject a missing anchor, duplicate part ID, oversized mesh, bad index or unsupported
+animation without publishing a partial entry. Reimporting unchanged canonical input
+with the same pinned tools produces the same module hash.
+
+### I7 · Shared Gallery and a second player
+
+Depends on I4. Require I5 for the full ecological demonstration. Build on
+`plateau-net`, the existing sequencer and the rights tests. Keep discovery,
+artifact transfer and approval separate from simulation messages.
+
+- [ ] Add submission, server-side checks, moderation, per-world policies, bounded
+  transfer and caching. Verify the executable independently of the search index.
+- [ ] Exercise simultaneous interactions, late joins, disconnection, replay,
+  permission changes, updates and delisting on a real server.
+- [ ] Race a tool upgrade against a pickup. Reject stale or unauthorised changes.
+  A late joiner must see the same holder, definition hashes, wear and actions.
+- [ ] Run the two-player demonstration below with fresh client caches and retain
+  the session log, checkpoints, hashes and journal of player-visible outcomes.
+
+**Exit tests.** An approved willow works on a second machine without generation.
+Wrong bytes, a missing artifact, a disallowed entry or an incompatible contract
+produce clear failures before mutation. Two players trying to cut the same tree
+cannot collect it twice. A late joiner sees the same pieces, schedule and occupants.
+A world pinned to an earlier approved definition still opens after an update.
+
+### I8 · A forest that fits the island
+
+Depends on I2 and I3 for initial measurements, I5 and I7 for release.
+
+- [ ] Compare 1, 1,000 and 100,000 potential trees at fixed seed and input trace.
+  Measure empty island, dormant forest, clustered wakes, concurrent cuts and
+  reproduction at quota. Separate simulation costs from camera and rendering costs.
+- [ ] Share compiled modules and meshes where possible. Add a spatial index and
+  deterministic promotion of wild trees. Resolve collisions and support even
+  before first touch. Carry stable identities through claims and streaming.
+- [ ] Add Z's map of claims, showing permitted building, protected areas and
+  proposed project footprints. Inspect a tree to find its Gallery entry.
+
+**Exit tests.** A dormant stand makes zero idle lifecycle calls. Changing camera,
+viewer size or tile load order never changes its simulation hash. One cut creates
+records only for touched objects and related work. Claim, leave, restart and return
+without duplicate trees. Record peak memory, resident guests, work per tick, p50
+and p95 tick time, save size, join bytes and time. Set the reference machine and
+numeric ceilings from I0 before optimising. Require bounded queues, fair progress
+and sustained 60 simulation ticks per second on the agreed active workload.
+Use [budget tests](engine/tests/budgets.rs) for deterministic work limits.
+
+### I9 · Large construction projects
+
+Depends on I3 and I7. Can proceed independently of full forest population.
+
+- [ ] Use existing SDF features and indexed edits for a tunnel preview crossing
+  several tiles. Split work into bounded regions under one project ID. Give
+  players and machines the same preview, authority checks and progress record.
+- [ ] Add impact accounting, resource reservations, pause, cancellation and safe
+  resumption. Distinguish undoable work from later changes owned by others.
+
+**Exit tests.** A tiny digs a 2 cm cave, then a person proposes a tunnel across
+the same hillside. A protected home and a change of permission after preview both
+block the conflicting work. Confirm an authorised alternative, restart mid-project
+and compare charges, terrain, water, reach and support with uninterrupted work.
+Repeat with a player-authored machine. No extra privileges follow from automation.
+
+## Test and release discipline
+
+### Automated evidence
+
+Keep test data and expected outcomes beside the relevant crate. The new suite names
+in this table are proposed. Use real compiled WASM for integration checks. Keep
+the AI writer scripted in CI and the live generation trial a separately recorded
+acceptance exercise.
+
+| Proposed suite | Coverage and comparison |
+|---|---|
+| `engine/tests/smart.rs` | Table-driven form, event, state and revision cases. Multiple seeds, min/default/max parameters, both sizes and a size change mid-interaction. Compare durable data and the next response after restoration. |
+| `engine/tests/redefinitions.rs` | Pair characters with and without a usable hand with each shovel revision. Test both sizes, one edit per valid stroke, no edit on denial, retained wear, broken parts, busy hands, stale upgrades, untouched copies and replay after reload. |
+| `engine/tests/descendants.rs` | Plane and mask splits, resource conservation, ancestry, retained anchors, permissions, fallback, occupied objects and undo. Cross-check existing support, graph, relations, tools and rights tests. |
+| `engine/tests/schedules.rs` | Same-tick ordering, cancellation, long sleeps, clock boundaries, owner fairness, quota exhaustion and cold versus warm guests. Compare a stepped reference run to any accelerated path. |
+| `engine/tests/smart_limits.rs` | Invalid declarations, non-finite output, unsupported imports, bad or oversized state, traps, fuel exhaustion, excess births and repeated failures. Verify atomicity and that unrelated objects progress. |
+| `make/tests/gallery.rs` | Reuse, parameter adjustment, generation, repair, rejected claims, explicit remix permissions, clean rebuild, index recovery, exact hash lookup and optional Blender conversion. |
+| `net/tests/gallery.rs` | Empty caches, missing or rejected bytes, two clients, concurrent edits, late join, reconnect, rollback and restart. Compare session hashes at the same sequence number. |
+| Existing `engine/tests/machines.rs` | Keep a short lifecycle recording with a growth conflict, a split, a new owner, a pending wake and a restart. Compare outcomes, state hashes and affected chunk hashes across CI machines and builds. |
+
+Report the first differing tick, event, owner, placement ID, form, definition hash
+and expected versus actual outcome. Check conservation against an engine ledger.
+A matching screenshot alone cannot establish that an object is still usable.
+
+### Contract and save changes
+
+At handoff the engine accepts `plateau:region@0.12.0`, `plateau:character@0.2.0`
+and `plateau-world 4`. This document leaves all three unchanged. While the single-contract rule applies, replace
+a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
+bindings, host decoding, save readers and writers, tools, fixtures and documentation
+as applicable. Reject an old version with a rebuild message. No compatibility shim.
+
+1. Run `./areas/build.sh`, `./elements/build.sh` and `./characters/build.sh`.
+2. Run `plateau check <name>`, `plateau check-element <name>` and
+   `plateau check-character <name>` for every corresponding creation in `made/`.
+   Rewrite all kept saves. Review the rebuilt bytes and every changed reference.
+3. Replay the affected cases and inspect differences before re-pinning any hashes.
+   For changed engine computations run
+   `PLATEAU_KEEP=1 cargo test --release -p plateau-engine --test machines`,
+   inspect the diff and rerun without the flag. Keep the cross-machine checks in
+   [machines.yml](.github/workflows/machines.yml), including the NaN and chunk laws.
+4. Regenerate the module map when it changes with
+   `PLATEAU_KEEP=1 cargo test -p plateau-engine --test docs`. Run the normal gates
+   below and record the results against the milestone.
+
+**Before I4 accepts permanent Gallery entries**, demonstrate the policy for running
+pinned artifacts across future releases. Preserve a matching checked engine and
+contract for a pinned world or prove an equivalent supported execution path.
+Keep the single live contract per engine. A content hash alone cannot make old
+bytes executable. Keep entries experimental until an older fixture opens, plays
+and saves again without reinterpreting it under a new contract.
+
+### Normal gates and island launch
+
+Run the focused crate tests on each change. Run the full gates at milestone close.
+The following commands exist today.
+
+```bash
+cargo test --workspace --exclude plateau-play
+cargo test --release -p plateau-play
+cargo test --release -p plateau-engine --test machines
+cargo test --release -p plateau-net --test together
+cargo run --release -p plateau-make --bin plateau -- landscape --seed 1 --reach 32 --shape island
+cargo run --release -p plateau-play -- areas/modules/ground.wasm \
+  --landscape landscapes/island-seed-1-reach-32.landscape
+```
+
+### The demonstration that closes the first shared release
+
+Use the actual Workshop, Gallery, game window and server. Retain the checked module,
+seed, parameters, initial save, action log, final save and a short capture at each
+size. Record which steps needed help from a developer.
+
+1. A player asks for a willow that grows near water, can be climbed and resprouts
+   only from living roots. Inspect the proposed tests, generate it and try a dry
+   plot and a wet one. Change initial age without regenerating.
+2. Publish the checked definition. Another player discovers it from the first tree,
+   places a copy on their claim and attaches a tiny platform. Accelerate a trial
+   in the Workshop and observe a legal growth step and a blocked one.
+3. Climb down, clear occupied attachments safely, cut the tree and divide the
+   fallen trunk. Move one log by cart, float one and set another across a gap.
+   Walk across it as a tiny. Hollow the stump and verify the opening survives
+   reloading. Separate the roots and try to extract them at different strengths.
+4. Let a viable rooted piece regrow and an independent acorn germinate. Save before
+   a scheduled change. Restart the server and join late. Both clients agree on
+   the next growth step, each descendant's capabilities and who owns it.
+5. Remix the willow into a non-growing variety. Place both versions together.
+   Disconnect the authoring service and reopen the island using cached modules.
+   Confirm that the original still grows and the variant stays the same size.
+
+**Start with I0.** Keep the physical recordings, oak and lamp transitions and
+the character and shovel revision sequence. Use them to review the contracts
+before adding callbacks or changing the save format.
