@@ -379,3 +379,24 @@ impl Element for MyElement {
 
 element!(MyElement);
 ```
+
+## Durable state and wakes (I1)
+
+See [the acorn](../elements/seed/element.rs) for a complete state-only element.
+Return `Some(self)` from `Element::lifecycle` and implement `life::Lifecycle`.
+The first declared form is the starting form. Give each form and parameter a
+unique nonzero ID within its kind. Missing trailing parameters take their
+declared defaults. The world supplies the same values when rebuilding the scene.
+
+Each callback starts in a fresh guest. Keep the facts needed for the next event
+in at most 4096 bytes. Check the version, exact length and values in
+`validate_life`. For one integer, use `counter` and `read_counter`. Use
+`now.tick` for time at 60 ticks per second. A wake is an absolute tick strictly
+after this one. Return `None` to sleep indefinitely. Reload validates the record
+and restores the deadline without calling `initial`.
+
+At this stage a placed life can change only its form and bytes. Use a fixed
+`scene`, no probes or subscriptions, zero spend, no commands or births and
+`revise_body: false`. The world discards the guest after building that scene.
+For ordinary interactive elements using `tick`, `interact` or `control`, leave
+`lifecycle` at its default.

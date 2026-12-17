@@ -1,8 +1,8 @@
-plateau-world 4
+plateau-world 5
 area Oak by the sea
 seed 1
 mode world
 tile 21 10 areas/modules/ground.wasm seed 1
 landscape landscapes/island-seed-1-reach-32.landscape sha256 21a577462c0536eb64291c24d486b91e92c7261bbf9f41946f43693a15e0108c seed 1 reach 32 shape island wild areas/modules/ground.wasm
-module areas/modules/ground.wasm sha256 e009b5bb4b80bae69189a68924940245e2bf2d6a8b80e6c81c5f4fdea0939841
+module areas/modules/ground.wasm sha256 058b9bed5be71407de2629cdf86293f9d16c74bc185e1db6ed9e74764d0fe05a
 policy 21 10 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea

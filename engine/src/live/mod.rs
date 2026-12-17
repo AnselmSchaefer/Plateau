@@ -33,6 +33,7 @@ mod falls;
 pub mod features;
 pub mod history;
 mod land;
+pub mod lives;
 mod routes;
 pub mod log;
 pub mod moves;
@@ -334,6 +335,7 @@ pub struct World {
     pub scatters: Arc<crate::scatter::Scatters>,
     /// The world's clock for its scripts (`moves`): ticks run, and time owed to the next.
     pub clock: u64,
+    lives: lives::Lives,
     clock_owed: f32,
     /// Elements whose scripts did not run last tick, their owner's having spent what one player's
     /// may (`FUEL_PER_PLAYER_TICK`): the first to run the next, in this order.
@@ -475,6 +477,7 @@ impl World {
         let water = Arc::new(WaterLog::from_bodies(save.water.clone())?);
         let next_id = save.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1;
         let graph = Graph::from_save(save.kinds.iter().copied(), save.relations.iter().cloned())?;
+        let lives = lives::Lives::check_save(&save, &mut catalog)?;
         let mut world = World {
             atlas,
             region: Composed::new(live, Arc::new(ComposedLog::empty())),
@@ -523,7 +526,8 @@ impl World {
             alone_instances: Default::default(),
             local_logs: BTreeMap::new(),
             scatters,
-            clock: 0,
+            clock: save.clock,
+            lives,
             clock_owed: 0.0,
             scripts_waiting: Vec::new(),
             objects: BTreeMap::new(),
@@ -549,6 +553,11 @@ impl World {
         // Ids an element once had stay its own: an original a piece was cut from, the gone end of a
         // declared relation kept as history.
         world.next_id = world.next_id.max(world.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
+        for (_, pl) in &save.returned {
+            if let Some(record) = world.lives.remove(pl.id) {
+                world.history.dormant.insert(pl.id, record);
+            }
+        }
         world.keep_from_save(&save.notices, &save.returned, &save.lapses, &save.played);
         for pl in save.elements {
             world.spawn_layer_for(pl)?;
@@ -568,6 +577,8 @@ impl World {
     /// The world as it would be saved now.
     pub fn to_save(&self) -> WorldSave {
         let mut save = WorldSave::with_elements(self.area_name.clone(), self.seed, self.edits.edits().to_vec(), self.placed.clone());
+        save.clock = self.clock;
+        save.lives = self.lives.clone();
         save.mode = self.mode;
         save.tiles = self.tiles.clone();
         save.landscape = self.landscape.clone();
@@ -582,6 +593,11 @@ impl World {
         save.characters = self.characters.iter().map(|(player, c)| c.saved(player)).collect();
         save.bodies = self.moving_bodies();
         (save.notices, save.returned, save.lapses, save.played) = self.saved_keeping();
+        for (_, pl) in &save.returned {
+            if let Some(record) = self.history.dormant.get(&pl.id) {
+                save.lives.records.insert(pl.id, record.clone());
+            }
+        }
         save
     }
 
@@ -606,6 +622,9 @@ impl World {
             let read = saved.read_module(&name, &self.root, self.module_check)?;
             checked.insert(name, crate::modules::sha256_hex(&read.bytes));
         }
+        let mut catalog = ElementCatalog::new(&self.root, self.catalog.limits());
+        catalog.expect_hashes(&saved.modules, self.module_check);
+        let lives = lives::Lives::check_save(&saved, &mut catalog)?;
         // Returned elements have no live layer to ask for a module hash.
         for (_, pl) in &saved.returned {
             self.loaded_hashes.insert(relative_to_root(&pl.module, &self.root), checked[&pl.module].clone());
@@ -620,7 +639,8 @@ impl World {
         self.cells.clear();
         self.alone.clear();
         self.local_logs.clear();
-        self.clock = 0;
+        self.clock = saved.clock;
+        self.lives = lives;
         self.clock_owed = 0.0;
         self.float_time = 0.0;
         self.pending = falls::Pending::default();
@@ -631,7 +651,7 @@ impl World {
         self.gone_edit = None;
         self.inv_journal.clear();
         self.modules = saved.modules.clone();
-        self.catalog.expect_hashes(&saved.modules, self.module_check);
+        self.catalog = catalog;
         self.char_catalog.expect_hashes(&saved.modules, self.module_check);
         self.characters.clear();
         for sc in &saved.characters {
@@ -671,6 +691,11 @@ impl World {
             self.next_id = self.next_id.max(id + 1);
         }
         self.next_id = self.next_id.max(self.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
+        for (_, pl) in &kept.1 {
+            if let Some(record) = self.lives.remove(pl.id) {
+                self.history.dormant.insert(pl.id, record);
+            }
+        }
         self.keep_from_save(&kept.0, &kept.1, &kept.2, &kept.3);
         self.commit(Invalidation::All);
         self.refresh_all_buoyancy();
@@ -1184,9 +1209,14 @@ impl World {
 
     /// Places `pl` (its id already allocated): spawned, in the SDF if it is an SDF element or
     /// promoted, settled on water if it floats; `body`, if given, lifted out of it. Its name.
-    pub fn spawn_placed(&mut self, pl: PlacedElement, body: Option<&mut Body>) -> Result<String> {
+    pub fn spawn_placed(&mut self, mut pl: PlacedElement, body: Option<&mut Body>) -> Result<String> {
         let _span = info_span!("spawn_placed", id = pl.id).entered();
+        let record = self.start_life(&mut pl)?;
         let compiled = self.spawn_layer_for(pl.clone())?;
+        if let Some(record) = record {
+            self.history.dormant.remove(&pl.id);
+            self.lives.commit(pl.id, record);
+        }
         self.dirty = true;
         let sdf_bounds = compiled.sdf_bounds_for(&pl.params).or_else(|| if pl.is_promoted() { self.sdf_bounds_of(&pl) } else { None });
         let max_lift = if let Some(bounds) = sdf_bounds {
@@ -1214,6 +1244,9 @@ impl World {
         // Gone, no one sits in it or works it (phase M).
         self.unseat_from(id);
         let removed = self.placed.remove(idx);
+        if let Some(record) = self.lives.remove(id) {
+            self.history.dormant.insert(id, record);
+        }
         let sdf_bounds = self.sdf_bounds_of(&removed);
         self.runtime.remove(id, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });

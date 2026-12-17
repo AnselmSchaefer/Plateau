@@ -5,6 +5,8 @@
 //! `plateau:region` (`sdk/wit/region.wit`, the one version the engine gives: `check::HOST`),
 //! checking every pointer, length and number the area gives back.
 
+pub mod life;
+
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
 
@@ -171,6 +173,7 @@ impl Compiled {
             _ => None,
         };
         Ok(Wasm {
+            instance,
             realloc: instance.get_typed_func(&mut store, "cabi_realloc").context("the area's cabi_realloc")?,
             sample: instance.get_typed_func(&mut store, "sample").context("the area's sample")?,
             post_sample: instance.get_typed_func(&mut store, "cabi_post_sample").context("the area's cabi_post_sample")?,
@@ -393,6 +396,7 @@ type Tick = TypedFunc<(f32, f32, u32, u32), u32>;
 /// An area's module, made and running. After an error (a trap, fuel run out, an answer the engine
 /// cannot read) it is not to be asked again: its memory may be anything.
 pub struct Wasm {
+    instance: wasmtime::Instance,
     store: Store<Ctx>,
     memory: Memory,
     realloc: TypedFunc<(u32, u32, u32, u32), u32>,

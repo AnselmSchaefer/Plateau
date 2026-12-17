@@ -97,6 +97,13 @@ pub fn why_text(v: &Value) -> String {
         o["module"].as_str().unwrap_or("?"),
         if o["alive"].as_i64() == Some(1) {
             let mut bits = vec!["in the world".to_string()];
+            if let Some(form) = o["form"].as_i64() {
+                bits.push(format!("form {form}"));
+                bits.push(o["next_wake"].as_str().map_or_else(|| "asleep".into(), |t| format!("next wake at tick {t}")));
+                if let Some(reason) = o["refusal"].as_str() {
+                    bits.push(format!("last refusal {reason}"));
+                }
+            }
             if o["promoted"].as_i64() == Some(1) {
                 bits.push("promoted".into());
             }

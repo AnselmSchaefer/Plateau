@@ -334,6 +334,7 @@ impl PlacedElement {
 
 /// A compiled, sandbox-verified standalone element module with cached metadata & preview scene.
 pub struct CompiledElement {
+    pub definition: crate::wasm::life::Definition,
     pub module: String,
     pub sha256: String,
     pub name: String,
@@ -377,7 +378,8 @@ impl CompiledElement {
         probe.parts()?;
         // The kinds of relation it declares, named after it (phase O).
         let kinds = probe.declares(&namespace_of(&module))?;
-        Ok(Arc::new(CompiledElement { module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
+        let definition = compiled.definition()?;
+        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
     }
 
     /// Its bounds in the SDF layer for a placement given `params`: an element with params may grow
@@ -488,6 +490,10 @@ impl ElementCatalog {
 
     pub fn cached_mesh_sdf(&self, module: &str, seed: u64, params: &[f32], clips: &[ClipPlane]) -> Option<&Arc<MeshSdf>> {
         self.promoted_sdfs.get(&promoted_key(module, seed, params, clips)).and_then(Option::as_ref)
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.limits
     }
 
     pub fn root(&self) -> &Path {
@@ -1116,7 +1122,9 @@ struct LiveElement {
     /// drawn finer near them (`carved::Carver::carve_seen`).
     seen: Option<([f64; 3], f32)>,
     physics: ObjectPhysics,
-    wasm: Wasm,
+    // State-only lives are evicted after building the scene. Their events
+    // cannot also run through a second, stateful tick or interaction hook.
+    wasm: Option<Wasm>,
     /// Which of the instances made in this runtime `wasm` is (`ElementRuntime::script_of`).
     script: u64,
     /// What it offers a character (`Region::affordances`, phase M), in its own frame: nothing once
@@ -1403,8 +1411,8 @@ impl ElementRuntime {
 
     /// What the element `id`'s module answers `host.relations` with from now on (phase O).
     pub fn see_relations(&mut self, id: u32, relations: Vec<crate::Related>) {
-        if let Some(l) = self.live.iter_mut().find(|l| l.placed.id == id) {
-            l.wasm.see_relations(relations);
+        if let Some(wasm) = self.live.iter_mut().find(|l| l.placed.id == id).and_then(|l| l.wasm.as_mut()) {
+            wasm.see_relations(relations);
         }
     }
 
@@ -1438,7 +1446,7 @@ impl ElementRuntime {
         let l = self.live.iter_mut().find(|l| l.placed.id == id && !l.held).ok_or_else(|| wasmtime::format_err!("element {id} is not here to work"))?;
         let tf = l.placed.transform();
         let local_ps = tf.world_to_local_player(worker, 0);
-        let cmds = l.wasm.control(inputs, time, &local_ps)?;
+        let cmds = l.wasm.as_mut().ok_or_else(|| wasmtime::format_err!("this element has no control script"))?.control(inputs, time, &local_ps)?;
         Ok(world.apply_for(id, &cmds, Some(tf)))
     }
 
@@ -1511,6 +1519,7 @@ impl ElementRuntime {
         let level = self.view.map_or(0, |(eye, size)| level_for(&placed, &physics, eye, size, None));
         self.scripts += 1;
         let script = self.scripts;
+        let wasm = compiled.definition.forms.is_empty().then_some(wasm);
         let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, script, affordances, parts, held: false, solid_proxy };
         Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile, self.view);
         let world_scene = transform_scene(&l.drawn_scene, tf);
@@ -1522,8 +1531,8 @@ impl ElementRuntime {
     fn take_live(&mut self, id: u32) -> Option<Scene> {
         let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
         let l = self.live.remove(i);
-        if let Some(kept) = &mut self.kept {
-            kept.insert(l.script, l.wasm);
+        if let (Some(kept), Some(wasm)) = (&mut self.kept, l.wasm) {
+            kept.insert(l.script, wasm);
         }
         Some(l.drawn_scene)
     }
@@ -1553,7 +1562,7 @@ impl ElementRuntime {
     /// Which of the instances made here runs the element `id`'s script.
     pub fn script_of(&self, id: u32) -> Option<u64> {
         let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
-        Some(self.live[i].script)
+        self.live[i].wasm.as_ref().map(|_| self.live[i].script)
     }
 
     /// Gives the element `id`, put back, the script it had (`script_of`), if it was kept. Whether it
@@ -1566,7 +1575,7 @@ impl ElementRuntime {
         }
         let Some(kept) = self.kept.as_mut() else { return false };
         let Some(wasm) = kept.remove(&script) else { return false };
-        l.wasm = wasm;
+        l.wasm = Some(wasm);
         l.script = script;
         true
     }
@@ -1574,21 +1583,24 @@ impl ElementRuntime {
     /// What each scripted element's module keeps between calls (`Wasm::memory`), by id, in order.
     /// Stateless elements (no `tick`, `interact`, or `control`) are omitted.
     pub fn script_memories(&self) -> Vec<(u32, crate::wasm::ScriptMemory)> {
-        self.live.iter().filter(|l| l.wasm.has_script()).map(|l| (l.placed.id, l.wasm.memory())).collect()
+        self.live.iter().filter_map(|l| {
+            let wasm = l.wasm.as_ref()?;
+            wasm.has_script().then(|| (l.placed.id, wasm.memory()))
+        }).collect()
     }
 
     /// The elements' scripts going on from `kept` (`script_memories` of another runtime).
     pub fn set_script_memories(&mut self, kept: &[(u32, crate::wasm::ScriptMemory)]) -> Result<()> {
         for (id, memory) in kept {
             let i = self.live.binary_search_by_key(id, |l| l.placed.id).map_err(|_| wasmtime::format_err!("there is no element {id} to give its script"))?;
-            self.live[i].wasm.set_memory(memory)?;
+            self.live[i].wasm.as_mut().ok_or_else(|| wasmtime::format_err!("element {id} has no script"))?.set_memory(memory)?;
         }
         Ok(())
     }
 
     /// Placed element ids whose scripts have stopped (`Wasm::is_stopped`), in order.
     pub fn stopped_scripts(&self) -> Vec<u32> {
-        self.live.iter().filter(|l| l.wasm.is_stopped()).map(|l| l.placed.id).collect()
+        self.live.iter().filter(|l| l.wasm.as_ref().is_some_and(Wasm::is_stopped)).map(|l| l.placed.id).collect()
     }
 
     /// Draws the element `id`'s promoted solid as `carving` carves it (`None`: as its module made
@@ -1779,7 +1791,8 @@ impl ElementRuntime {
         let rest = (0..self.live.len()).filter(|i| !ahead.contains(i));
         for i in first.iter().copied().chain(rest) {
             let l = &mut self.live[i];
-            if l.held || !l.wasm.ticks() {
+            let Some(wasm) = &mut l.wasm else { continue };
+            if l.held || !wasm.ticks() {
                 continue;
             }
             let whose = owner(l.placed.id);
@@ -1789,7 +1802,7 @@ impl ElementRuntime {
             }
             let tf = l.placed.transform();
             let near = crate::nearest(players, l.placed.pos, false, l.placed.id, |p, target| tf.world_to_local_player(p, target));
-            match l.wasm.tick(dt, time, &near) {
+            match wasm.tick(dt, time, &near) {
                 Ok(cmds) if !cmds.is_empty() => {
                     results.push(world.apply_for(l.placed.id, &cmds, Some(tf)));
                 }
@@ -1797,7 +1810,7 @@ impl ElementRuntime {
                 Err(e) => eprintln!("element {} ({}) tick error: {e}", l.placed.id, l.placed.module),
             }
             if let Some(p) = whose {
-                *spent.entry(p).or_default() += l.wasm.spent() + FUEL_TO_ASK;
+                *spent.entry(p).or_default() += wasm.spent() + FUEL_TO_ASK;
             }
         }
         results
@@ -1816,7 +1829,8 @@ impl ElementRuntime {
             let tf = l.placed.transform();
             let near = crate::nearest_with(players, l.placed.pos, false, l.placed.id, Some(who), |p, target| tf.world_to_local_player(p, target));
             let me = tf.world_to_local_player(&player, seen.target_in(l.placed.id));
-            match l.wasm.interact(time, &me, &near) {
+            let Some(wasm) = &mut l.wasm else { return false };
+            match wasm.interact(time, &me, &near) {
                 Ok(cmds) if !cmds.is_empty() => {
                     results.push(world.apply_for(l.placed.id, &cmds, Some(tf)));
                     true

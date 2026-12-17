@@ -2086,7 +2086,7 @@ fn apply_side_effects(player: &mut Player, applied: &Applied) {
 }
 
 /// The runtime plugins (all base area tiles + placed elements) ticked and the body moved on in steps.
-fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>) {
+fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>, replay: Option<Res<replay::Replay>>) {
     hang::at("elements and walking (step)");
     let held = &mut world.0;
     if let Some(shared) = held.shared_mut() {
@@ -2146,7 +2146,8 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
     } else {
         // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the
         // world, carrying the body if it stands on it (`live::moves`).
-        if dt > 0.0 {
+        // A replay advances the clock from its log, even during long render frames.
+        if dt > 0.0 && !replay.as_deref().is_some_and(replay::Replay::drives_clock) {
             for eff in world.tick(dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
                 apply_side_effects(&mut player, &eff);
             }

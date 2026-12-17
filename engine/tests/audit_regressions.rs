@@ -208,13 +208,13 @@ fn water_log_recompute_preserves_masked_carves_and_save_preserves_water() {
     assert!(WorldSave::from_text(&dup_water).is_err(), "duplicate water ID should be rejected");
 
     // Reject duplicate element IDs.
-    let dup_el = "plateau-world 4\narea X\nseed 1\n\
+    let dup_el = "plateau-world 5\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         element 1 b.wasm seed 1 pos 1 0 0 yaw 0 scale 1 size 1.7 after 0\n";
     assert!(WorldSave::from_text(dup_el).is_err(), "duplicate element ID should be rejected");
 
     // Reject el-sdf with `only`.
-    let bad_el_sdf = "plateau-world 4\narea X\nseed 1\n\
+    let bad_el_sdf = "plateau-world 5\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         el-sdf 1 carve sphere 0 0 0 0.2 blend 0 mat none size 1.7 only wood\n";
     assert!(WorldSave::from_text(bad_el_sdf).is_err(), "el-sdf with `only` should be rejected");

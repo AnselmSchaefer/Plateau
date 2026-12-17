@@ -1040,7 +1040,15 @@ impl World {
         let players = self.seen(actor.id, ps, (hit_owner, hit_id));
         let shown_before = self.changes.layers.len();
         let mut ran = Ran::default();
+        let clock = self.clock;
         self.run_scripts(ticks, &players, &mut ran);
+        // Solo logs already carry the ordinary scripts' effects. Record only the
+        // passage of time here, including a final frame with no other actions.
+        if ticks > 0 && self.log.is_some() {
+            let said = (actor.body.feet, actor.body.size, actor.body.yaw);
+            let outcome = super::Outcome::Done(self.summary(""));
+            self.write_log(actor.id, said, clock, &super::Action::Advance { ticks }, &outcome, self.composed().revision());
+        }
         let effects = self.after_scripts(actor, ran);
         // What the clock moved is drawn between its last two ticks (`LayerChange::Moved`).
         if ticks > 0 {
@@ -1060,7 +1068,7 @@ impl World {
         self.show_relations();
         let tick = 1.0 / TICK_HZ;
         for _ in 0..ticks {
-            self.clock += 1;
+            self.advance_lives();
             ran.ticks += 1;
             let time = self.clock as f32 / TICK_HZ;
             let mut ticked = self.region.region.tick_all(tick, time, players, &mut self.scene);

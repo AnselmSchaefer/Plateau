@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.12.0;
+package plateau:region@0.13.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -473,6 +473,72 @@ interface types {
         hi: point,
         blend: f32,
     }
+
+    /// Durable element state and events (I1). Time is in 1/60 s ticks.
+    enum failure {
+        unknown-form, bad-state, bad-reference, unavailable, bad-deadline,
+        exhausted, occupied, forbidden, over-budget, trapped,
+    }
+    enum fact { supported, wet, occupied }
+    record probe { id: u16, at: point, need: fact, required: bool }
+    record subscriptions { use-item: bool, immersion: bool, support: bool, attach: bool, detach: bool }
+    record form {
+        id: u16,
+        name: string,
+        events: subscriptions,
+        probes: list<probe>,
+    }
+    record parameter { id: u16, name: string, low: f32, high: f32, initial: f32 }
+    record definition { forms: list<form>, parameters: list<parameter> }
+    record life { form-id: u16, state: list<u8> }
+    record definition-input { seed: u64, params: list<f32> }
+    record anchor { id: u16, at: point, part-id: option<u16> }
+    record body {
+        shape: scene,
+        parts: list<part>,
+        part-ids: list<u16>,
+        anchors: list<anchor>,
+        offers: affordances,
+        seat-anchors: list<u16>,
+        control-anchors: list<u16>,
+    }
+
+    variant cause {
+        wake,
+        use-item(u16),
+        immersion(bool),
+        support(bool),
+        attach(u16),
+        detach(u16),
+    }
+    record observation { probe-id: u16, value: option<bool> }
+    record context {
+        tick: u64,
+        last-commit: u64,
+        revision: u32,
+        stock: u64,
+        samples: list<observation>,
+        incomplete: bool,
+    }
+    record start { value: life, wake-at: option<u64> }
+    record birth { form-id: u16, at: point, stock: u64 }
+    record proposal {
+        next: start,
+        spend: u64,
+        revise-body: bool,
+        commands: list<command>,
+        births: list<birth>,
+    }
+
+    enum separation { plane, mask }
+    record fragment {
+        index: u16,
+        anchors: list<u16>,
+        parts: list<u16>,
+        mass-kg: f32,
+        supported: bool,
+    }
+    record survivor { index: u16, next: start, stock: u64 }
 }
 
 /// What an area may ask of the engine. Each import is a capability given on purpose.
@@ -567,4 +633,15 @@ world region {
     /// within its bounds, at the same points and sizes as `sample`. Whether it opens anything must
     /// not depend on its params. An area's is not asked.
     export opens: func(points: list<point>, size: f32) -> option<list<f32>>;
+
+    use types.{definition, definition-input, life, context, start, failure, body, cause, proposal, separation, fragment, survivor};
+
+    /// An empty form list opts out. Calls run in fresh instances. Validate a saved
+    /// record without initializing it or replaying the event that produced it.
+    export describe-forms: func() -> definition;
+    export initial: func(input: definition-input, form-id: u16, now: context) -> result<start, failure>;
+    export validate-life: func(input: definition-input, current: life) -> result<_, failure>;
+    export describe-body: func(input: definition-input, current: life, revision: u32) -> result<body, failure>;
+    export respond: func(input: definition-input, current: life, event: cause, now: context) -> result<proposal, failure>;
+    export partition: func(input: definition-input, current: life, cut: separation, pieces: list<fragment>, now: context) -> result<list<survivor>, failure>;
 }

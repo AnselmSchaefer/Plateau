@@ -1,5 +1,5 @@
-//! `--replay <log>.jsonl`: plays a session's action log again in the window, one action every
-//! `EVERY` seconds (a held stroke's pace), from where and as whom each was done, so what a player
+//! `--replay <log>.jsonl`: plays an action log again in the window, one action every
+//! `EVERY` seconds (clock lines use their own duration), from where and as whom each was done, so what a player
 //! saw (chunks remade, carved elements drawn, settling) is seen again at its pace. Slow frames are
 //! printed with the action they followed; the worst is printed at the end, and the window closes,
 //! unless `--replay-until N` is given: then it stops after action `N` and the window is played on
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use plateau_engine::body::Body;
-use plateau_engine::live::{Action, Actor, Logged};
+use plateau_engine::live::{Action, Actor, Logged, TICK_HZ};
 
 use crate::chunks::Chunks;
 use crate::{Live, Player};
@@ -33,12 +33,25 @@ pub struct Replay {
 }
 
 impl Replay {
+    /// Includes the initial pause and the wait for the last chunks to be drawn.
+    /// Only handing back control with `--replay-until` resumes the frame clock.
+    pub fn drives_clock(&self) -> bool {
+        self.next != usize::MAX
+    }
+
     pub fn new(log: Vec<Logged>, until: Option<u64>) -> Replay {
         let log = match until {
             Some(n) => log.into_iter().take_while(|l| l.seq <= n).collect(),
             None => log,
         };
         Replay { log, next: 0, wait: 2.0, last: None, worst: (Duration::ZERO, 0), slow: 0, done_at: None, until }
+    }
+}
+
+fn delay(action: &Action) -> f32 {
+    match action {
+        Action::Advance { ticks } | Action::Tick { ticks } => *ticks as f32 / TICK_HZ,
+        _ => EVERY,
     }
 }
 
@@ -56,7 +69,7 @@ fn follow(body: &mut Body, line: &Logged) {
 
 pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut world: NonSendMut<Live>, chunks: Res<Chunks>, time: Res<Time>, mut exit: MessageWriter<AppExit>) {
     // Played to its end, the window left to play by hand.
-    if replay.next == usize::MAX {
+    if !replay.drives_clock() {
         return;
     }
     let now = Instant::now();
@@ -89,11 +102,11 @@ pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut wo
     if replay.wait > 0.0 {
         return;
     }
-    replay.wait = EVERY;
     let Some(line) = replay.log.get(replay.next).cloned() else {
         replay.done_at = Some(now);
         return;
     };
+    replay.wait = delay(&line.action);
     replay.next += 1;
     let player = &mut *player;
     follow(&mut player.body, &line);
@@ -103,6 +116,17 @@ pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut wo
     if took > SLOW {
         eprintln!("action {} took {:.0} ms: {:?}", line.seq, took.as_secs_f32() * 1000.0, outcome.said());
     }
+}
+
+#[test]
+fn clock_lines_take_their_recorded_time_and_hand_back_the_clock_after_replay() {
+    let mut replay = Replay::new(vec![], Some(0));
+    assert!(replay.drives_clock());
+    assert_eq!(delay(&Action::Advance { ticks: 2 }), 2.0 / TICK_HZ);
+    assert_eq!(delay(&Action::Tick { ticks: 1 }), 1.0 / TICK_HZ);
+    assert_eq!(delay(&Action::Undo), EVERY);
+    replay.next = usize::MAX;
+    assert!(!replay.drives_clock());
 }
 
 #[test]

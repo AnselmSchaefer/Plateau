@@ -1,5 +1,4 @@
-//! I0 review fixtures. This small, stepped reference for two authors' examples
-//! has no guest, scene or physics. I1 must replay the same cases with real WASM.
+//! I0 reference model and the corresponding I1 sandboxed lamp transitions.
 use serde::{Deserialize, Serialize};
 use wit_parser::{Resolve, WorldItem};
 
@@ -356,4 +355,29 @@ fn restarting_does_not_grant_another_growth_retry() {
     }
     assert_eq!(again.lives[0], *parked);
     assert_eq!(again.lives[1].stock, 120);
+}
+
+mod guest;
+
+#[test]
+fn the_sandboxed_lamp_matches_every_charge_and_switch_in_the_trace() {
+    use plateau_engine::{Limits, compose::CompiledElement, wasm::life::Event};
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lamp");
+    guest::build_element(&root, "lamp", include_str!("corpus/smart/lamp.rs"));
+    let bytes = std::fs::read(root.join("elements/modules/lamp.wasm")).unwrap();
+    let lamp = CompiledElement::load("lamp", &bytes, Limits::default()).unwrap();
+    let initial = lamp.initial(1, &[], 2, 0, 300).unwrap();
+    let off = lamp.respond(1, &[], &initial, 60, Event::Use(1)).unwrap();
+    assert_eq!((off.form, off.stock, off.wake_at), (1, 240, None));
+    assert!(lamp.respond(1, &[], &off, 60, Event::Wake).is_err());
+    let mut life = initial;
+    for step in serde_json::from_str::<Vec<Step>>(TRACE).unwrap() {
+        let Some(expected) = step.delivered.iter().find(|r| r.id == 20) else { continue };
+        let cause = if step.press == Some(20) { Event::Use(1) } else { Event::Wake };
+        life = lamp.respond(1, &[], &life, step.tick, cause).unwrap();
+        assert_eq!((life.form, &life.state, life.stock, life.last, life.wake_at),
+            (expected.form, &expected.state, expected.stock, expected.last, expected.wake.map(|w| w.0)), "tick {}", step.tick);
+    }
+    let error = lamp.respond(1, &[], &life, 600, Event::Use(1)).unwrap_err();
+    assert!(error.to_string().contains("exhausted"), "{error}");
 }

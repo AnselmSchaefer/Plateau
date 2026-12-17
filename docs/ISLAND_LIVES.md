@@ -14,9 +14,13 @@ Run `cargo test --locked --release -p plateau-engine --test smart`. The WIT
 parser checks the draft against the carried region types. Two small Rust
 functions stand in for authored rules and host validation. The tests scan two
 rows each tick, use a recorded occupancy result and compare exact state bytes.
-I1 still needs real sandboxed modules, a bounded queue and ordinary save,
-checkpoint and session replay. I2 must supply physical growth checks. This
-exercise changes neither SDK interface nor the live save format.
+
+I1 now tests the lamp's energy rule in a compiled guest against this trace.
+The [live seed](../elements/seed/element.rs) exercises the bounded queue,
+[ordinary save](../engine/tests/corpus/smart/seed-59.plateau), checkpoints
+and session replay in [schedules](../engine/tests/schedules.rs). Its form
+changes at tick 60 while its shell stays the same size. I2 will check the
+physical growth proposed here.
 
 ## Read the snapshot
 

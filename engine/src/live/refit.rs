@@ -64,7 +64,7 @@ impl World {
             // Made for its site's params, it is made again for the site as it is now, where it is
             // now: whole, as it was made (what a stroke carved off it went with the old opening).
             let mut after = before.clone();
-            if !before.params.is_empty() && before.clips.is_empty() {
+            if element.definition.forms.is_empty() && !before.params.is_empty() && before.clips.is_empty() {
                 after.params = site.params();
                 after.set_transform(site.frame);
                 after.promoted = None;

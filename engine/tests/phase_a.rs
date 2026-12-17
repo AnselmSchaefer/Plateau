@@ -333,7 +333,7 @@ fn pond_expansion_fills_carved_channel_supports_tiny_and_person_physics_and_resp
 #[test]
 fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
     // 1. A save of only edits and elements parses cleanly with default empty tiles/rules/water.
-    let bare = "plateau-world 4\narea The walled garden\nseed 7\n\
+    let bare = "plateau-world 5\narea The walled garden\nseed 7\n\
                   sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
                   element 1 elements/modules/tree.wasm seed 7 pos 32 0 48 yaw 0.5 scale 1 size 1.7 after 1\n";
     let parsed_bare = WorldSave::from_text(bare).unwrap();

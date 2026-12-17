@@ -1,8 +1,8 @@
 //! The world's clock and its players as a session orders them (`WORLD_PLAN.md`, R3): the actions by
 //! which every replica of a shared world runs its scripts itself, alike.
 //!
-//! Alone, a window runs the clock by its own frames (`World::tick`), and the log keeps what the
-//! scripts asked, not that they ran. In a session no one's frames may say when a script runs:
+//! Alone, a window logs each frame's clock and durable wakes (`Action::Advance`),
+//! then the ordinary scripts' effects. In a session the authority orders the scripts:
 //! - `Action::Tick`: the clock run so many ticks, as the session says. The scripts run, told of
 //!   every player as the world has them; what they ask of solids and ties is done, the bodies of
 //!   parts are stepped, what is tied to a player is drawn after them. One line, however much it did.

@@ -14,7 +14,7 @@ pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 /// Where an area's imports come from: the world's `host`, as the interface is now. There is one
 /// interface: a module built for any other is refused, and is built again from its source (no
 /// players yet, so nothing made is kept working by a shim: AGENTS.md, "One contract").
-pub const HOST: &str = "plateau:region/host@0.12.0";
+pub const HOST: &str = "plateau:region/host@0.13.0";
 
 type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 
@@ -31,7 +31,7 @@ const EXPORTS: [Signature; 5] = [
 ];
 /// Exports an area or element may leave out: the engine asks only what is there (an area made by
 /// the SDK gives them all; one written by hand, in the tests, may give only what it must).
-const OPTIONAL_EXPORTS: [Signature; 19] = [
+const OPTIONAL_EXPORTS: [Signature; 30] = [
     ("opens", &[I32, I32, F32], &[I32]),
     ("cabi_post_opens", &[I32], &[]),
     ("declares", &[], &[I32]),
@@ -51,6 +51,17 @@ const OPTIONAL_EXPORTS: [Signature; 19] = [
     ("interact", &[I32], &[I32]),
     ("cabi_post_interact", &[I32], &[]),
     ("element-bounds", &[], &[I32]),
+    ("describe-forms", &[], &[I32]),
+    ("cabi_post_describe-forms", &[I32], &[]),
+    ("initial", &[I64, I32, I32, I32, I64, I64, I32, I64, I32, I32, I32], &[I32]),
+    ("cabi_post_initial", &[I32], &[]),
+    ("validate-life", &[I64, I32, I32, I32, I32, I32], &[I32]),
+    ("describe-body", &[I64, I32, I32, I32, I32, I32, I32], &[I32]),
+    ("cabi_post_describe-body", &[I32], &[]),
+    ("respond", &[I64, I32, I32, I32, I32, I32, I32, I32, I64, I64, I32, I64, I32, I32, I32], &[I32]),
+    ("cabi_post_respond", &[I32], &[]),
+    ("partition", &[I64, I32, I32, I32, I32, I32, I32, I32, I32, I64, I64, I32, I64, I32, I32, I32], &[I32]),
+    ("cabi_post_partition", &[I32], &[]),
 ];
 
 /// The WebAssembly an area may use, for good: WebAssembly 2.0 without SIMD, what every engine runs
@@ -153,6 +164,16 @@ pub fn check(module: &[u8]) -> Result<(), Vec<String>> {
                 }
             }
             _ => {}
+        }
+    }
+    // A handwritten inert area may omit the lifecycle entirely. A partial set
+    // must not get as far as a first wake before revealing a missing callback.
+    let lifecycle = ["describe-forms", "cabi_post_describe-forms", "initial", "cabi_post_initial", "validate-life", "respond", "cabi_post_respond"];
+    if lifecycle.iter().any(|name| exported.iter().any(|e| e == name)) {
+        for name in lifecycle {
+            if !exported.iter().any(|e| e == name) {
+                why.push(format!("incomplete lifecycle: missing {name}"));
+            }
         }
     }
     for o in older {

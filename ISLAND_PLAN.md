@@ -59,7 +59,7 @@ milestone here.
 | A procedural [oak](elements/tree/element.rs) has a solid trunk, foliage, wind and a response to touch. | The oak has no durable age, growth rule or authored behaviour for its descendants. Keep it as a control alongside the new fixture. |
 | [Saw cuts](engine/src/live/objects.rs) and [loss of support](engine/src/live/falls.rs) already produce new IDs, ownership and ancestry. | [Composition](engine/src/compose.rs) clips or masks the original. Plane-clipped placements lose their affordances and mechanical parts. Both split paths need the same way to assign new behaviour to surviving material. |
 | [Characters](engine/src/character.rs) have strength, reach and climbing grip. [Carrying](engine/src/live/objects.rs) checks load. [Tools](engine/src/physics.rs) include a shovel mode. | A usable hand, a grip on a particular item and the action that item enables still need a shared contract. Camera choice must never grant an ability. |
-| [World saves](engine/src/edit.rs), [live state and checkpoints](engine/src/live/state.rs), [the clock](engine/src/live/clock.rs) and [sessions](engine/src/session.rs) have different jobs. | A join checkpoint includes guest memory. An ordinary save lacks a durable lifecycle record. Solo logs and session ticks also record different things. All paths must agree on the next event after restoration. |
+| [World saves](engine/src/edit.rs), [live state and checkpoints](engine/src/live/state.rs), [the clock](engine/src/live/clock.rs) and [sessions](engine/src/session.rs) preserve the seed's next wake. | Extend that agreement to player events, resource debits and physical changes. Ordinary scripts still use guest memory in join checkpoints. |
 | The [placement palette](play/src/place.rs) discovers files. Saves check module hashes. | Resolve by immutable content across machines. Add search, in-world inspection, safe trials, remix provenance and server admission. |
 | Ground, water, terrain edits, fitted elements, claims and roles already work together. | Exercise them on the [seed 1 island](#normal-gates-and-island-launch). A growing branch, newly detached root or autonomous machine must respect the same boundaries as a player's action. |
 
@@ -636,17 +636,49 @@ examples before changing either WASM interface.
 Depends on I0. Work in `sdk/`, `engine/src/{check,wasm,compose,edit}.rs`,
 `engine/src/live/{action,moves,clock,state,log,history}.rs` and `session.rs`.
 
-- [ ] Land the agreed contract, codecs, SDK defaults, state validation and save
-  replacement. Wrap the new guest entry points in the transaction described above.
-- [ ] Add wake scheduling, event subscriptions, limited observation snapshots,
-  activation and eviction. First implement the lamp and a seed that changes state
-  without changing its body. Expose the next wake and last refusal in the inspector.
-- [ ] Route authoritative events through the same ordered transitions in local play,
-  logs and sessions. Include persistent data in hashes and checkpoint restoration.
+**I1 in progress, 2026-12-17.** The first live element is the
+[sleeping acorn](elements/seed/element.rs). Open the [tick 59 save](engine/tests/corpus/smart/seed-59.plateau)
+and advance one tick. Placement 1 changes from dormant to germinated, keeps its
+shell and goes to sleep. Its guest is discarded after every call. The [lamp
+fixture](engine/tests/corpus/smart/lamp.rs) runs the I0 energy and switch trace in
+Wasmtime with a test balance. A player cannot yet place and switch this lamp.
+
+- [x] Replace the region contract and save format. Add inert SDK defaults, checked
+  form and parameter declarations, versioned counter helpers, bounded authored
+  state, and clean calls for initialization, validation and state-only responses.
+  The extra `validate-life` export checks a saved record without starting it again.
+- [x] Run state-only wakes from the solo and session clocks, keep their order and
+  cancellation in saves, hashes, checkpoints and undo. Show form, next wake and
+  last refusal in the save inspector. See [schedules](engine/tests/schedules.rs),
+  [lamp trace](engine/tests/smart.rs) and [failure cases](engine/tests/smart_limits.rs).
+- [ ] Extend the transaction to checked effects. Wire the lamp's placement balance,
+  use anchor, switch and light into the world. Check the debit independently of
+  authored bytes. Connect the body and partition exports as I2 and I3 introduce
+  their physical checks. Refuse unsupported effects in the meantime.
+- [ ] Add per-owner scheduling and measure the global limit (currently 16 wakes per
+  tick). Add subscriptions, limited observations and explicit reactivation after
+  two refused wakes. Keep deferred wakes in order across a restart.
+- [ ] Extend the common transition path to player and environmental events in
+  local play, logs and sessions. Check the press-on-deadline case with two clients.
 - [ ] Persist project IDs, blueprint hashes, site bindings, approved scope,
   step progress, reservations and costs. Track assembly membership, component
   IDs and graph connections. Restart between steps and retry the last operation.
   Verify no duplicate placement, excavation, debit or reward.
+
+**Local checks for the seed.** The session test starts at tick 59. Ann receives
+the tick twice, Bea joins through the older checkpoint and its subsequent lines,
+and Cal opens a fresh checkpoint. All three match the server's hash at tick 60
+with one germination and no pending wake. Solo replay records elapsed ticks even
+on otherwise idle frames. During window replay the log owns the clock until
+control returns to the player.
+
+All carried modules rebuilt. All seven creations in `made/` and the seed passed
+their checks. The 14 kept saves use version 5 and all 27 module references match.
+The SDK, inspector and focused engine suites passed, including rejection of
+malformed declarations and failed responses. The workspace compiled with tests
+enabled. All 24 player tests and seven network tests passed in release mode.
+All seven machine tests passed again after recording. Only the per-line world
+hashes changed in those recordings. Cross-machine confirmation remains with CI.
 
 **Exit tests.** Save one tick before germination. Restart, join late, evict and
 recreate the guest, and replay with different frame grouping. Each run produces one
@@ -873,8 +905,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-At handoff the engine accepts `plateau:region@0.12.0`, `plateau:character@0.2.0`
-and `plateau-world 4`. This document leaves all three unchanged. While the single-contract rule applies, replace
+I1 uses `plateau:region@0.13.0`, `plateau:character@0.2.0` and `plateau-world 5`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.
