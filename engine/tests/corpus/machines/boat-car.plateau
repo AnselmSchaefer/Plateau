@@ -1,0 +1,13 @@
+plateau-world 4
+area The walled garden
+seed 7
+tile 0 0 areas/modules/garden.wasm seed 7
+module areas/modules/garden.wasm sha256 ff828de7a98fa0de7edf8771bbd05fd30772904553dfddbd1620f8b5f6d4e96b
+module elements/modules/amphibian.wasm sha256 28e4faf58c06f40dbd142afe2f48be61f823f870c950c7663a378a7583e08026
+module elements/modules/boat.wasm sha256 7f02bc3aeccd1bf536758456982f303304aceeed8e02ecb2d2bfacf204f465c1
+strengths 0 0 gravity 9.81 wind 2.5 0 1 grip 1 lift 1
+policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal
+element 1 elements/modules/boat.wasm seed 5 pos 26.808342 -0.4547428 35.883865 yaw -1.5707964 scale 1 size 1.7 after 0 rot 0.006053357 -0.7062192 -0.004528709 0.7079529 author bea
+element 4 elements/modules/amphibian.wasm seed 5 pos 29.990017 -0.19081298 35.960773 yaw 1.5708191 scale 1 size 1.7 after 0 rot -0.05441533 0.6914808 0.06695098 0.71722436 author ann
+body 1 vel -0.01334558 0.0019361158 0.009267093 spin 0.005906263 0.0041812947 0.009298981
+body 4 vel -0.11370614 -0.11022662 0.09060634 spin 0.021026917 -0.15185525 0.06756487

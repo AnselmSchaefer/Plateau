@@ -1,0 +1,10 @@
+plateau-world 4
+area The walled garden
+seed 7
+tile 0 0 areas/modules/garden.wasm seed 7
+module areas/modules/garden.wasm sha256 ff828de7a98fa0de7edf8771bbd05fd30772904553dfddbd1620f8b5f6d4e96b
+module elements/modules/copter.wasm sha256 031e26afae44503998ea680d0012432acc982136c85b9d6738280ae2943ca659
+strengths 0 0 gravity 9.81 wind 2.5 0 1 grip 1 lift 1
+policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal
+element 6 elements/modules/copter.wasm seed 5 pos 44.037937 3.2860548 54.112038 yaw 0 scale 1 size 1.7 after 0 rot -0.6357136 0.21825749 0.6989407 0.24436443 author cal
+body 6 vel -0.051720295 -0.22649974 0.07978744 spin 0.1872308 -0.032022018 0.09847469

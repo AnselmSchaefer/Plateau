@@ -1324,3 +1324,137 @@ fn what_stood_where_a_lake_is_laid_floats_or_sinks_into_it() {
     assert_ne!(world.footing(tree), Some(Footing::Rooted), "the lake opened under the tree and uprooted it");
     laws_hold(&mut world);
 }
+
+/// I0 regression. I2 must check existing solids against the proposed landform.
+#[test]
+fn placing_a_hill_currently_buries_a_bench() {
+    let mut world = open(garden_save());
+    let mut body = person(&mut world);
+    let id = place(&mut world, &mut body, "elements/modules/bench.wasm", LAWN, 0.0);
+    // The middle plank, measured against the ground alone to exclude the bench itself.
+    let plank = |world: &World| world.find(id).unwrap().transform().local_to_world_point([0.0, 0.435, 0.0]).map(f64::from);
+    let before = plank(&world);
+    assert!(!body::inside_solid(&mut world.region, before, TINY).unwrap());
+    assert!(world.scene.distance_to_solids_of(id, before.map(|v| v as f32), 0.03).is_some());
+    place(&mut world, &mut body, "elements/modules/hill.wasm", LAWN, 0.0);
+    world.finish_all_falls(None);
+    let after = plank(&world);
+    assert!(body::inside_solid(&mut world.region, after, TINY).unwrap());
+    assert!(world.seat_place(id, 0).is_some());
+}
+
+/// I0 regression. I2 must protect other players too, including a tiny in the basin.
+#[test]
+fn removing_a_lake_currently_restores_ground_around_a_tiny() {
+    let mut world = open(garden_save());
+    let mut owner = person(&mut world);
+    let lake = world.lake_at("elements/modules/lake.wasm", 42.0, 44.0, [6.0, 4.0], 1.6).unwrap();
+    let id = done(act(&mut world, &mut owner, lake)).added[0];
+    let bed = world.ground_height(42.0, 44.0).unwrap();
+    let mut tiny = Body::of_size(TINY);
+    tiny.feet = [42.0, bed as f64 + 0.1, 44.0];
+    done(world.apply_settled(Actor { id: "tiny", body: &mut tiny }, Action::Join));
+    let eye = world.body_of("tiny").unwrap().eye();
+    assert!(!body::inside_solid(&mut world.combined(), eye, TINY).unwrap());
+    done(act(&mut world, &mut owner, Action::Remove { id }));
+    let eye = world.body_of("tiny").unwrap().eye();
+    assert!(body::inside_solid(&mut world.combined(), eye, TINY).unwrap());
+}
+
+/// I0 regression. A directed cut checks its sweep against a neighbour's plot.
+/// The same fall caused indirectly by a notch currently crosses that boundary.
+#[test]
+fn a_notched_tree_currently_falls_into_a_neighbours_plot() {
+    use plateau_engine::rules::{AreaPolicy, RolePolicy};
+    let mut save = garden_save();
+    save.rules.set_area(AreaPolicy::owned([0, 0], "local").with_role("builder", RolePolicy::builder(), &["neighbour"]));
+    let mut world = open(save);
+    let mut body = person(&mut world);
+    let tree = place(&mut world, &mut body, TREE, LAWN, 0.0);
+    let mut neighbour = Body::standing(&mut world.combined(), [44.5, 5.0, 50.0], PERSON).unwrap();
+    let stake = plateau_engine::live::stake_at(&neighbour, None);
+    done(world.apply_settled(Actor { id: "neighbour", body: &mut neighbour }, stake));
+    let cut = Action::Cut { id: tree, hit: [38.0, 1.0, 50.0], dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) };
+    assert!(matches!(act(&mut world, &mut body, cut), Outcome::Denied(why) if why.contains("neighbour")));
+
+    let s = notch(&mut world, &mut body, tree, 0.8);
+    assert_eq!(s.fell, vec![s.added[1]]);
+    world.finish_all_falls(None);
+    let stake = world.stake_of("neighbour").unwrap();
+    let at = world.find(s.added[1]).unwrap().transform().local_to_world_point([0.0, 3.5, 0.0]);
+    assert!(stake.contains(at), "trunk at {at:?}, plot {stake:?}");
+    assert!(body::inside_solid(&mut world.combined(), at.map(f64::from), TINY).unwrap());
+}
+
+/// I0 control for I3. Check what wood survives beneath each original seat against
+/// what the piece offers, and what the engine charges for carrying and buoyancy.
+#[test]
+fn the_same_bench_parted_by_a_saw_and_by_a_mask() {
+    use plateau_engine::physics::{WorldMode, effective_displacement_m3};
+
+    for mask in [false, true] {
+        let mut save = garden_save();
+        save.mode = WorldMode::World;
+        save.rules.economy = true;
+        let mut world = open(save);
+        let mut body = person(&mut world);
+        let bench = place(&mut world, &mut body, "elements/modules/bench.wasm", LAWN, 0.0);
+        done(act(&mut world, &mut body, Action::Lock { id: bench, locked: true }));
+        let tf = world.find(bench).unwrap().transform();
+        let seats = world.runtime.affordances_of(bench).unwrap().seats.clone();
+        assert_eq!(seats.len(), 2);
+
+        // Mass (kg), effective displacement (m³), offered seats, surviving seat anchors.
+        // Sample the clipped solid with this piece's edits, excluding all neighbours.
+        let measure = |world: &World, id| {
+            assert_eq!(world.owner_of(id), Some("local"));
+            assert!(world.is_locked(id));
+            assert!(world.runtime.parts_of(id).is_none());
+            let offers = world.runtime.affordances_of(id).unwrap();
+            assert!(offers.controls.is_empty());
+            let pl = world.find(id).unwrap();
+            let sdf = MeshSdf::from_solid_scene(world.runtime.local_scene_of(id).unwrap()).unwrap();
+            let anchors = [0, 1].map(|i| {
+                let [x, y, z] = seats[i].at;
+                let p = [x, y - 0.025, z];
+                let wood = sdf.sample(p, 2.0).unwrap();
+                pl.local_edits.iter().fold(wood, |a, e| e.apply(p, a)).distance < 0.0
+            });
+            let phys = world.physics_of(id).unwrap();
+            let displacement = effective_displacement_m3(&phys, pl.transform().rot, pl.scale);
+            (phys.world_mass_kg, displacement, offers.seats.len(), anchors)
+        };
+        let whole = measure(&world, bench);
+        assert_eq!(whole, (33.358013, 0.055596724, 2, [true, true]));
+        assert!(world.inventory("local").is_empty());
+        if mask {
+            // Leave a short middle section between two trenches. The rest then
+            // breaks again, separating the back from the two ends of the seat.
+            for x in [-0.22, 0.22] {
+                let centre = tf.local_to_world_point([x, 0.435, 0.0]);
+                let edit = Edit::carve(Shape::Box { half: [0.05, 0.09, 0.26], round: 0.0 }, centre, 0.0, None, PERSON);
+                done(act(&mut world, &mut body, Action::Sculpt { edit, hit: centre, tool: Tool::Saw, target: SculptTarget::Element(bench) }));
+            }
+            assert_eq!(world.placed.len(), 3);
+            assert_eq!(world.graph.parent_of(3), Some((bench, Data::Split)));
+            for id in [4, 5] {
+                assert!(matches!(world.graph.parent_of(id), Some((2, Data::Cut(_)))));
+            }
+            // Today the middle gets the whole bench's mass and both seats.
+            assert_eq!(measure(&world, 3), (whole.0, whole.1, 2, [false, false]));
+            assert_eq!(measure(&world, 4), (24.428951, 0.040714923, 0, [true, true]));
+            assert_eq!(measure(&world, 5), (8.929067, 0.014881778, 0, [false, false]));
+            assert_eq!(world.inventory("local").get(Material::Wood), 1.3478402);
+            assert_eq!(world.inventory_mass_kg("local"), 1.3478402);
+        } else {
+            let hit = tf.local_to_world_point([0.0, 0.435, 0.0]);
+            let cut = Action::Cut { id: bench, hit, dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) };
+            let pieces = done(act(&mut world, &mut body, cut)).added;
+            assert_eq!(pieces.len(), 2);
+            assert_eq!(measure(&world, pieces[0]), (16.679022, 0.027798366, 0, [true, false]));
+            assert_eq!(measure(&world, pieces[1]), (16.67902, 0.02779837, 0, [false, true]));
+            assert!(world.inventory("local").is_empty());
+        }
+        laws_hold(&mut world);
+    }
+}
