@@ -336,6 +336,7 @@ pub struct World {
     /// The world's clock for its scripts (`moves`): ticks run, and time owed to the next.
     pub clock: u64,
     lives: lives::Lives,
+    wakes: lives::WakeQueue,
     clock_owed: f32,
     /// Elements whose scripts did not run last tick, their owner's having spent what one player's
     /// may (`FUEL_PER_PLAYER_TICK`): the first to run the next, in this order.
@@ -528,6 +529,7 @@ impl World {
             scatters,
             clock: save.clock,
             lives,
+            wakes: lives::WakeQueue::default(),
             clock_owed: 0.0,
             scripts_waiting: Vec::new(),
             objects: BTreeMap::new(),
@@ -554,7 +556,7 @@ impl World {
         // declared relation kept as history.
         world.next_id = world.next_id.max(world.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
         for (_, pl) in &save.returned {
-            if let Some(record) = world.lives.remove(pl.id) {
+            if let Some(record) = world.lives.records.remove(&pl.id) {
                 world.history.dormant.insert(pl.id, record);
             }
         }
@@ -568,6 +570,7 @@ impl World {
         if save.relations.is_empty() {
             world.derive_graph();
         }
+        world.rebuild_wakes();
         world.journal = GraphDelta::default();
         world.changes.said.clear();
         world.dirty = false;
@@ -692,7 +695,7 @@ impl World {
         }
         self.next_id = self.next_id.max(self.graph.relations().flat_map(|r| [r.from.element(), r.to.element()]).flatten().max().map_or(0, |m| m + 1));
         for (_, pl) in &kept.1 {
-            if let Some(record) = self.lives.remove(pl.id) {
+            if let Some(record) = self.lives.records.remove(&pl.id) {
                 self.history.dormant.insert(pl.id, record);
             }
         }
@@ -703,6 +706,7 @@ impl World {
         if saved.relations.is_empty() {
             self.derive_graph();
         }
+        self.rebuild_wakes();
         self.journal = GraphDelta::default();
         self.dirty = false;
         Ok((edit_count, self.placed.len()))
@@ -1245,7 +1249,8 @@ impl World {
         // Gone, no one sits in it or works it (phase M).
         self.unseat_from(id);
         let removed = self.placed.remove(idx);
-        if let Some(record) = self.lives.remove(id) {
+        self.wakes.remove(id);
+        if let Some(record) = self.lives.records.remove(&id) {
             self.history.dormant.insert(id, record);
         }
         let sdf_bounds = self.sdf_bounds_of(&removed);

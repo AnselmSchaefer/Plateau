@@ -18,6 +18,13 @@ use crate::graph::{GraphDelta, Kind, Node, Opening, Relation};
 use crate::water::{WaterBasin, WaterLog};
 use crate::{Answer, Description, LARGEST, Region, Result, SMALLEST, Scene};
 
+fn ownership_of(rel: &Relation) -> Option<u32> {
+    match (rel.kind, &rel.from) {
+        (Kind::OwnedBy, Node::Element(id)) => Some(*id),
+        _ => None,
+    }
+}
+
 /// The most points of an element asked about when finding what it rests on.
 const CONTACT_POINTS: usize = 512;
 /// A contact is within this share of the smaller object's size.
@@ -221,12 +228,19 @@ impl World {
 
     /// Adds `rel` to the graph, noted in this action's delta.
     pub fn relate(&mut self, rel: Relation) {
+        let owner_change = ownership_of(&rel);
         self.graph.add(rel, &mut self.journal);
+        if let Some(id) = owner_change {
+            self.requeue(id);
+        }
     }
 
     /// Takes `rel` from the graph, noted in this action's delta.
     pub fn unrelate(&mut self, rel: &Relation) {
         self.graph.remove(rel, &mut self.journal);
+        if let Some(id) = ownership_of(rel) {
+            self.requeue(id);
+        }
     }
 
     /// Undoes (or, with `again`, redoes) a change's graph delta, noted in this action's delta.
@@ -235,6 +249,9 @@ impl World {
             self.graph.redo(delta, &mut self.journal);
         } else {
             self.graph.undo(delta, &mut self.journal);
+        }
+        for id in delta.added.iter().chain(&delta.removed).filter_map(ownership_of) {
+            self.requeue(id);
         }
     }
 

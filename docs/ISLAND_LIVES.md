@@ -140,7 +140,10 @@ for execution only. The reference trace needs two callbacks, one revision and
 one probe at its busiest tick. These are fixture counts. Measure real fuel and
 host work before setting per-owner and global limits.
 
-The trace has no deferred work. I1 needs separate records for budget deferral,
-fairness order and retry counts if more than one retry is allowed. Establish
-how an empty running server advances time before adopting offline growth.
-Today's session clock stops when no players are present.
+The trace has no deferred work. I1 allows eight scheduled wakes per owner and
+sixteen across the world per tick. Unowned placements share one allowance.
+Failed calls count toward both limits. A deferred wake keeps its original
+deadline, sequence and generation, so a save needs no separate fairness cursor.
+The ownership graph determines which allowance applies when work resumes.
+Removing the placement cancels its wake. Moving it to another owner preserves
+the key. Today's session clock stops when no players are present.

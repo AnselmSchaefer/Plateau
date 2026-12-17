@@ -469,6 +469,7 @@ impl World {
         }
         self.clock = live.clock;
         self.lives.clone_from(&state.lives);
+        self.rebuild_wakes();
         for &id in state.lives.records.keys() {
             self.show_life(id);
         }

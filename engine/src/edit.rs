@@ -1972,7 +1972,7 @@ impl WorldSave {
             bail!("missing lifecycle clock");
         }
         let clock = clock.unwrap_or(0);
-        lives.restore(clock, &elements, &returned)?;
+        lives.validate(clock, &elements, &returned)?;
         Ok(WorldSave { clock, lives, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
     }
 

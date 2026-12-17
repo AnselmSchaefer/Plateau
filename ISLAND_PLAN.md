@@ -667,9 +667,12 @@ cargo run --release -p plateau-play -- --save target/saves/try-lamp.plateau
   from the committed form. Show the balance and last commit in the inspector.
 - [ ] Connect the body and partition exports as I2 and I3 introduce their
   physical checks. Refuse unsupported effects in the meantime.
-- [ ] Add per-owner scheduling and measure the global limit (currently 16 wakes per
-  tick). Add subscriptions, limited observations and explicit reactivation after
-  two refused wakes. Keep deferred wakes in order across a restart.
+- [x] Limit scheduled wakes to eight per owner and sixteen per tick worldwide.
+  Count failed calls. Keep deferred work in order across a restart, rollback,
+  late join and ownership change. Measure the seed and lamp at the global limit.
+- [ ] Add environmental subscriptions, limited observations and explicit
+  reactivation after two refused wakes. Measure fuel and host work for these
+  new events before setting their budgets.
 - [x] Use the same switch transition for solo play, logged presses and sessions.
   Check a press and duplicate delivery on two clients at a deferred wake's deadline.
 - [ ] Extend this path to environmental events. Give presses priority over
@@ -693,6 +696,18 @@ a move and removal followed by undo. The two replicas agree when the first 16
 wakes fill the tick and a press cancels the last wake. A second guest accepts
 its own unpaid burn, changed light ID, excess brightness and missing deadline.
 The host refuses all four. An interactive playthrough is still pending.
+
+**Local checks for scheduling.** A full scan of 40 placements with more owners
+than slots gave the same order as the indexed queue. A neighbour progressed
+while another owner's calls trapped. In 51 release runs on this machine,
+16 seed wakes took 1.37 ms at the median and 1.57 ms at the 95th percentile.
+For 16 lamp wakes the corresponding times were 1.40 ms and 1.60 ms. These
+measure one `Advance` at tick 60, excluding setup, rollback, ordinary scripts
+and drawing. The scheduler uses counts for every decision. Reproduce with
+
+```bash
+cargo test --locked --release -p plateau-engine --test schedules measure_scheduled_work -- --ignored --nocapture --test-threads=1
+```
 
 All carried modules rebuilt. All seven creations in `made/`, the seed and the lamp
 passed their checks. The 15 kept saves use version 5 and all 29 module references match.
@@ -990,6 +1005,6 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I1.** Keep the lamp and seed on fixed bodies while testing
-per-owner scheduling and press ordering at a tick boundary. Extend the
+**Next in I1.** Keep the lamp and seed on fixed bodies while implementing
+press priority at a tick boundary and reactivation after repeated refusals. Extend the
 observation protocol and add durable construction progress before closing I1.

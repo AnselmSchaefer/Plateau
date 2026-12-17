@@ -1,7 +1,9 @@
 //! I1. The host checks deadlines, balances and effects independently of guest bytes.
 use plateau_engine::body::Body;
 use plateau_engine::edit::{SavedTile, WorldSave};
-use plateau_engine::live::{Action, ActionLog, Actor, Gaze, Outcome, World, lives::WAKES_PER_TICK, replay};
+use plateau_engine::graph::Relation;
+use plateau_engine::live::lives::{WAKES_PER_OWNER, WAKES_PER_TICK};
+use plateau_engine::live::{Action, ActionLog, Actor, Gaze, Outcome, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::session::{Joining, Replica, Session};
 use plateau_engine::{Limits, PlayerState};
@@ -30,6 +32,10 @@ fn plant(world: &mut World, body: &mut Body, params: Vec<f32>) -> u32 {
 }
 
 fn place(world: &mut World, body: &mut Body, name: &str, params: Vec<f32>) -> u32 {
+    place_as(world, body, "ann", name, params)
+}
+
+fn place_as(world: &mut World, body: &mut Body, owner: &str, name: &str, params: Vec<f32>) -> u32 {
     let id = world.next_id;
     let action = Action::Place {
         module: format!("elements/modules/{name}.wasm"),
@@ -42,7 +48,7 @@ fn place(world: &mut World, body: &mut Body, name: &str, params: Vec<f32>) -> u3
         seed: Some(u64::from(id)),
         params,
     };
-    let outcome = world.apply_settled(Actor { id: "ann", body }, action);
+    let outcome = world.apply_settled(Actor { id: owner, body }, action);
     assert!(outcome.is_done(), "{outcome:?}");
     id
 }
@@ -154,7 +160,9 @@ fn joining_before_or_after_the_wake_and_redelivering_the_tick_agree() {
 fn a_full_tick_defers_in_id_order_and_removal_cancels_the_wake() {
     let mut w = open(garden());
     let mut body = Body::of_size(0.017);
-    let ids: Vec<_> = (0..WAKES_PER_TICK + 2).map(|_| plant(&mut w, &mut body, vec![1.0])).collect();
+    let ids: Vec<_> = (0..WAKES_PER_TICK + 2)
+        .map(|i| place_as(&mut w, &mut body, ["ann", "bea", "cal"][i % 3], "seed", vec![1.0]))
+        .collect();
     assert!(w.apply_settled(Actor { id: "ann", body: &mut body }, Action::Remove { id: ids[0] }).is_done());
     frames(&mut w, &mut body, 1, 1);
     assert!(w.life(ids[0]).is_none());
@@ -314,8 +322,8 @@ fn a_press_can_replace_a_due_wake_and_retransmission_cannot_bill_two_clients_twi
     // sequenced here must settle that interval exactly once and cancel it.
     let mut world = open(garden());
     let mut body = Body::of_size(1.7);
-    for _ in 0..WAKES_PER_TICK {
-        plant(&mut world, &mut body, vec![60.0]);
+    for i in 0..WAKES_PER_TICK {
+        place_as(&mut world, &mut body, ["bea", "cal"][i % 2], "seed", vec![60.0]);
     }
     let id = place(&mut world, &mut body, "lamp", vec![]);
     let at = world.find(id).unwrap().pos;
@@ -361,4 +369,125 @@ fn an_unlit_lamp_stays_dark_when_moved_removed_and_put_back() {
     assert!(w.apply_settled(Actor { id: "ann", body: &mut body }, Action::Undo).is_done());
     check_light(&w, 1, false, 210, None);
     check_light(&w, second, true, 300, Some(150));
+}
+
+#[test]
+fn one_owners_backlog_cannot_block_a_neighbour_or_lose_priority_on_restart() {
+    let mut w = open(garden());
+    let mut body = Body::of_size(1.7);
+    // Lower ID but later deadline than all of Ann's other seeds.
+    let newer = plant(&mut w, &mut body, vec![2.0]);
+    let old: Vec<_> = (0..2 * WAKES_PER_OWNER).map(|_| plant(&mut w, &mut body, vec![1.0])).collect();
+    let neighbour = place_as(&mut w, &mut body, "bea", "seed", vec![1.0]);
+    let deferred = w.life(old[WAKES_PER_OWNER]).unwrap().clone();
+    frames(&mut w, &mut body, 1, 1);
+    assert_eq!(w.life(neighbour).unwrap().value.last, 1);
+    assert_eq!(w.life(old[WAKES_PER_OWNER]), Some(&deferred));
+    for (i, &id) in old.iter().enumerate() {
+        assert_eq!(w.life(id).unwrap().value.last, u64::from(i < WAKES_PER_OWNER));
+    }
+
+    let before = w.state();
+    let mut cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap());
+    let mut joined = w.checkpoint().unwrap().open(repo(), Limits::default()).unwrap();
+    frames(&mut w, &mut body, 2, 2);
+    w.restore(&before).unwrap();
+    for world in [&mut w, &mut cold, &mut joined] {
+        frames(world, &mut body, 1, 1);
+        assert_eq!(world.life(newer).unwrap().value.wake_at, Some(2));
+        for &id in &old[WAKES_PER_OWNER..] {
+            assert_eq!(world.life(id).unwrap().value.last, 2);
+        }
+        frames(world, &mut body, 1, 1);
+        assert_eq!(world.life(newer).unwrap().value.last, 3);
+    }
+    assert_eq!(w.hash(), joined.hash());
+    assert_eq!(w.to_save().to_text(), cold.to_save().to_text());
+}
+
+#[test]
+fn a_transfer_moves_the_original_wake_to_the_new_owners_allowance() {
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    for _ in 0..WAKES_PER_OWNER {
+        plant(&mut world, &mut body, vec![1.0]);
+    }
+    let id = plant(&mut world, &mut body, vec![1.0]);
+    let record = world.life(id).cloned();
+    world.unrelate(&Relation::owned_by(id, "ann"));
+    world.relate(Relation::owned_by(id, "bea"));
+    assert_eq!(world.life(id), record.as_ref());
+    let mut cold = open(WorldSave::from_text(&world.to_save().to_text()).unwrap());
+    for w in [&mut world, &mut cold] {
+        frames(w, &mut body, 1, 1);
+        assert_eq!(w.life(id).unwrap().value.last, 1);
+    }
+    assert_eq!(world.to_save().to_text(), cold.to_save().to_text());
+}
+
+#[test]
+#[ignore = "local timing of scheduled WASM work, independent of simulation decisions"]
+fn measure_scheduled_work() {
+    use std::time::Instant;
+
+    for name in ["seed", "lamp"] {
+        let mut world = open(garden());
+        let mut body = Body::of_size(1.7);
+        for i in 0..WAKES_PER_TICK {
+            place_as(&mut world, &mut body, ["ann", "bea"][i % 2], name, vec![]);
+        }
+        frames(&mut world, &mut body, 59, 4);
+        let before = world.state();
+        let mut times = Vec::new();
+        for _ in 0..51 {
+            world.restore(&before).unwrap();
+            let start = Instant::now();
+            let outcome = world.apply(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 1 });
+            times.push(start.elapsed());
+            assert!(outcome.is_done());
+            for id in 1..=WAKES_PER_TICK as u32 {
+                assert_eq!(world.life(id).unwrap().value.last, 60);
+            }
+        }
+        times.sort();
+        println!("{name}: {WAKES_PER_TICK} wakes, median {:?}, p95 {:?}", times[25], times[48]);
+    }
+}
+
+#[test]
+fn more_owners_than_slots_and_unowned_objects_follow_the_same_order_as_a_full_scan() {
+    use std::collections::BTreeMap;
+
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    let mut waiting = Vec::new();
+    for i in 0..(2 * WAKES_PER_TICK + WAKES_PER_OWNER) {
+        let owner = format!("p{i}");
+        let due = if i < WAKES_PER_OWNER + 1 { 1 } else { 1 + (i % 2) as u64 };
+        let id = place_as(&mut world, &mut body, &owner, "seed", vec![due as f32]);
+        if i < WAKES_PER_OWNER + 1 {
+            world.unrelate(&Relation::owned_by(id, &owner));
+        }
+        waiting.push((due, id, world.owner_of(id).map(str::to_owned)));
+    }
+    waiting.sort();
+    for tick in 1..=4 {
+        let mut counts = BTreeMap::new();
+        let mut served = 0;
+        frames(&mut world, &mut body, 1, 1);
+        waiting.retain(|(due, id, owner)| {
+            let count = counts.entry(owner.clone()).or_insert(0);
+            let record = world.life(*id).unwrap();
+            if *due <= tick && served < WAKES_PER_TICK && *count < WAKES_PER_OWNER {
+                served += 1;
+                *count += 1;
+                assert_eq!(record.value.last, tick, "placement {id}");
+                false
+            } else {
+                assert_eq!(record.value.wake_at, Some(*due), "placement {id}");
+                true
+            }
+        });
+    }
+    assert!(waiting.is_empty());
 }

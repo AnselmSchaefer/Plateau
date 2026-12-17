@@ -154,7 +154,10 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 - **Durable lives** (`live::lives`, `wasm::life`, I1). An element opts in by declaring
   forms. The host gives it a fresh guest for each event and checks the new record
   before replacing the old one. The world keeps one wake per placement in order of
-  deadline, placement ID and sequence. Solo logs record `Advance` before ordinary
+  deadline, placement ID and sequence. The queue indexes the earliest wake for
+  each owner. At most eight per owner and sixteen total run each tick. A deferred
+  wake keeps its key, even across a transfer or restart. The graph and saved
+  records suffice to rebuild the queue. Solo logs record `Advance` before ordinary
   script effects. Session logs use `Tick`. Both advance the same queue one tick at a time.
   A switched light uses the same transition for a wake and a player press. The
   engine checks the switch in the live scene and validates the debit, deadline

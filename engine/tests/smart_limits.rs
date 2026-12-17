@@ -104,7 +104,7 @@ fn the_state_limit_is_inclusive_and_out_of_bounds_bytes_are_refused() {
 fn a_trap_retries_once_then_parks_without_blocking_a_neighbour() {
     use plateau_engine::body::Body;
     use plateau_engine::edit::{SavedTile, WorldSave};
-    use plateau_engine::live::{Action, Actor, World, lives::Refusal};
+    use plateau_engine::live::{Action, Actor, World, lives::{Refusal, WAKES_PER_OWNER}};
     use plateau_engine::modules::ModuleCheck;
 
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("retry");
@@ -121,7 +121,10 @@ fn a_trap_retries_once_then_parks_without_blocking_a_neighbour() {
     let open = |save| World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap().0;
     let mut world = open(save);
     let mut body = Body::of_size(1.7);
-    for name in ["bad.wasm", "good.wasm"] {
+    // Every trap spends one of Ann's slots. Her next wake waits, but Bea's runs.
+    let waiting = WAKES_PER_OWNER as u32 + 1;
+    for id in 1..=waiting + 1 {
+        let (owner, name) = if id <= waiting { ("ann", "bad.wasm") } else { ("bea", "good.wasm") };
         let place = Action::Place {
             module: name.into(),
             pos: [20.0, 0.0, 24.0],
@@ -133,11 +136,13 @@ fn a_trap_retries_once_then_parks_without_blocking_a_neighbour() {
             seed: None,
             params: vec![],
         };
-        let outcome = world.apply_settled(Actor { id: "ann", body: &mut body }, place);
+        let outcome = world.apply_settled(Actor { id: owner, body: &mut body }, place);
         assert!(outcome.is_done(), "{outcome:?}");
     }
     world.apply(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 1 });
-    assert_eq!(world.life(2).unwrap().value.last, 1);
+    assert_eq!(world.life(waiting + 1).unwrap().value.last, 1);
+    assert_eq!(world.life(waiting).unwrap().refusal, None);
+    assert_eq!(world.life(waiting).unwrap().value.wake_at, Some(1));
     let failed = world.life(1).unwrap();
     assert_eq!(failed.refusal, Some(Refusal::Failed));
     assert_eq!(failed.value.last, 0);
@@ -146,6 +151,8 @@ fn a_trap_retries_once_then_parks_without_blocking_a_neighbour() {
     for _ in 0..15 {
         cold.apply(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 4 });
     }
+    // The test guest succeeds only at tick 2.
+    assert_eq!(cold.life(waiting).unwrap().value.last, 2);
     let parked = cold.life(1).unwrap();
     assert_eq!(parked.value.last, 0);
     assert_eq!(parked.value.wake_at, None);

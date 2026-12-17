@@ -1,6 +1,7 @@
 //! Durable element events and fixed-body switches. Keep one queue key per sleeping placement.
 //! The queue is an index, rebuilt from the records on a cold open.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
@@ -13,6 +14,66 @@ use crate::wasm::life::{Event, Life, MOST_STATE, SwitchedLight};
 
 /// A delayed wake keeps its original key, ahead of any newer work.
 pub const WAKES_PER_TICK: usize = 16;
+/// No single owner can take more than half the scheduled calls, even on failure.
+/// Placements with no owner share a single allowance.
+pub const WAKES_PER_OWNER: usize = WAKES_PER_TICK / 2;
+
+type Wake = (u64, u32, u64);
+type Owner = Option<Arc<str>>;
+
+/// Derived from the durable records and the ownership graph. Only one head
+/// per owner competes for the next tick, even with a large overdue backlog.
+#[derive(Default)]
+pub(super) struct WakeQueue {
+    pending: BTreeMap<Owner, BTreeSet<Wake>>,
+    heads: BTreeMap<Wake, Owner>,
+    assigned: BTreeMap<u32, (Wake, Owner)>,
+}
+
+impl WakeQueue {
+    pub(super) fn remove(&mut self, id: u32) {
+        let Some((key, owner)) = self.assigned.remove(&id) else { return };
+        let queue = self.pending.get_mut(&owner).expect("a queued wake has an owner bucket");
+        queue.remove(&key);
+        if self.heads.remove(&key).is_some() {
+            if let Some(&next) = queue.first() {
+                self.heads.insert(next, owner);
+            } else {
+                self.pending.remove(&owner);
+            }
+        }
+    }
+
+    fn insert(&mut self, key: Wake, owner: Option<&str>) {
+        let owner = owner.map(Arc::from);
+        let queue = self.pending.entry(owner.clone()).or_default();
+        let old = queue.first().copied();
+        queue.insert(key);
+        if queue.first() == Some(&key) {
+            if let Some(first) = old {
+                self.heads.remove(&first);
+            }
+            self.heads.insert(key, owner.clone());
+        }
+        self.assigned.insert(key.1, (key, owner));
+    }
+
+    fn due(&self, clock: u64) -> Vec<Wake> {
+        // Later owners cannot win a slot: each earlier head already qualifies.
+        // Look at most WAKES_PER_TICK * WAKES_PER_OWNER keys, without polling
+        // sleeping placements or walking past an entire throttled queue.
+        let mut batch = Vec::new();
+        for (&(tick, _, _), owner) in self.heads.iter().take(WAKES_PER_TICK) {
+            if tick > clock {
+                break;
+            }
+            batch.extend(self.pending[owner].iter().take(WAKES_PER_OWNER).copied().take_while(|key| key.0 <= clock));
+        }
+        batch.sort_unstable();
+        batch.truncate(WAKES_PER_TICK);
+        batch
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +91,7 @@ pub enum Refusal {
 }
 
 impl Record {
-    fn key(&self, id: u32) -> Option<(u64, u32, u64)> {
+    fn key(&self, id: u32) -> Option<Wake> {
         Some((self.value.wake_at?, id, self.sequence?))
     }
 }
@@ -39,7 +100,6 @@ impl Record {
 pub struct Lives {
     pub(crate) next: u64,
     pub(crate) records: BTreeMap<u32, Record>,
-    due: BTreeSet<(u64, u32, u64)>,
 }
 
 impl Default for Lives {
@@ -47,7 +107,6 @@ impl Default for Lives {
         Self {
             next: 1,
             records: BTreeMap::new(),
-            due: BTreeSet::new(),
         }
     }
 }
@@ -57,7 +116,7 @@ impl Lives {
         self.records.get(&id)
     }
 
-    pub(crate) fn restore(&mut self, clock: u64, elements: &[PlacedElement], returned: &[(String, PlacedElement)]) -> Result<()> {
+    pub(crate) fn validate(&self, clock: u64, elements: &[PlacedElement], returned: &[(String, PlacedElement)]) -> Result<()> {
         // Leave headroom for timers expressed relative to this tick.
         if self.next == 0 || clock > i64::MAX as u64 {
             bail!("invalid lifecycle clock or sequence");
@@ -65,7 +124,6 @@ impl Lives {
         let ids: BTreeSet<_> = elements.iter().map(|pl| pl.id).collect();
         let away: BTreeSet<_> = returned.iter().map(|(_, pl)| pl.id).collect();
         let mut sequences = BTreeSet::new();
-        self.due.clear();
         for (&id, r) in &self.records {
             let v = &r.value;
             if id == 0
@@ -79,21 +137,18 @@ impl Lives {
             {
                 bail!("invalid lifecycle record for #{id}");
             }
-            if let Some(key) = r.key(id) {
-                if key.2 == 0 || key.2 >= self.next || !sequences.insert(key.2) {
-                    bail!("invalid wake sequence for #{id}");
-                }
-                if ids.contains(&id) {
-                    self.due.insert(key);
-                }
+            if let Some(seq) = r.sequence
+                && (seq == 0 || seq >= self.next || !sequences.insert(seq))
+            {
+                bail!("invalid wake sequence for #{id}");
             }
         }
         Ok(())
     }
 
     pub(super) fn check_save(save: &WorldSave, catalog: &mut ElementCatalog) -> Result<Self> {
-        let mut lives = save.lives.clone();
-        lives.restore(save.clock, &save.elements, &save.returned)?;
+        let lives = &save.lives;
+        lives.validate(save.clock, &save.elements, &save.returned)?;
         let fragments: BTreeSet<_> = save
             .relations
             .iter()
@@ -119,7 +174,7 @@ impl Lives {
             }
             el.validate_life(pl.seed, &pl.params, &r.value)?;
         }
-        Ok(lives)
+        Ok(lives.clone())
     }
 
     fn stage(&self, value: Life, generation: u64, refusal: Option<Refusal>) -> Result<Record> {
@@ -134,26 +189,26 @@ impl Lives {
             refusal,
         })
     }
-
-    pub(super) fn remove(&mut self, id: u32) -> Option<Record> {
-        let record = self.records.remove(&id)?;
-        if let Some(key) = record.key(id) {
-            self.due.remove(&key);
-        }
-        Some(record)
-    }
-
-    pub(super) fn commit(&mut self, id: u32, record: Record) {
-        self.remove(id);
-        if let Some(key) = record.key(id) {
-            self.due.insert(key);
-            self.next += 1;
-        }
-        self.records.insert(id, record);
-    }
 }
 
 impl World {
+    /// An owner change moves the wake without resetting its deadline or sequence.
+    pub(super) fn requeue(&mut self, id: u32) {
+        self.wakes.remove(id);
+        if let Some(key) = self.lives.get(id).and_then(|r| r.key(id)) {
+            self.wakes.insert(key, self.graph.owner_of(id));
+        }
+    }
+
+    pub(super) fn rebuild_wakes(&mut self) {
+        self.wakes = WakeQueue::default();
+        for (&id, record) in &self.lives.records {
+            if let Some(key) = record.key(id) {
+                self.wakes.insert(key, self.graph.owner_of(id));
+            }
+        }
+    }
+
     pub fn life(&self, id: u32) -> Option<&Record> {
         self.lives.get(id)
     }
@@ -196,7 +251,11 @@ impl World {
     }
 
     pub(super) fn commit_life(&mut self, id: u32, record: Record) {
-        self.lives.commit(id, record);
+        if record.sequence.is_some() {
+            self.lives.next += 1;
+        }
+        self.lives.records.insert(id, record);
+        self.requeue(id);
         self.show_life(id);
         self.dirty = true;
     }
@@ -247,11 +306,7 @@ impl World {
         if !self.lives.records.is_empty() {
             self.dirty = true;
         }
-        for _ in 0..WAKES_PER_TICK {
-            let Some(&(due, id, _)) = self.lives.due.first() else { break };
-            if due > self.clock {
-                break;
-            }
+        for (_, id, _) in self.wakes.due(self.clock) {
             let old = &self.lives.records[&id];
             let record = self.transition(id, Event::Wake).unwrap_or_else(|error| {
                 tracing::warn!(id, tick = self.clock, %error, "wake refused");
