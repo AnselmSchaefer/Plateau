@@ -1,0 +1,13 @@
+{
+  "preserve": {
+    "stairs":{"lo":[-800,-600,150],"hi":[800,0,1350]},
+    "tiny_home":{"lo":[1900,-200,-3800],"hi":[2400,600,-3100]}
+  },
+  "steps": [
+    {"id":"stairs","after":null,"work":"Reuse","ticks":0,"timber":0,"stone":0},
+    {"id":"passage","after":"stairs","work":{"Dig":{"lo":[-600,0,-2100],"hi":[600,2200,100]}},"ticks":360,"timber":0,"stone":0},
+    {"id":"front","after":"passage","work":{"Dig":{"lo":[-1600,0,-3550],"hi":[1600,2200,-2000]}},"ticks":600,"timber":0,"stone":0},
+    {"id":"back","after":"front","work":{"Dig":{"lo":[-1600,0,-5000],"hi":[1600,2200,-3450]}},"ticks":600,"timber":0,"stone":0}
+  ],
+  "include":["85732609f1506eee222c1673e887e1c108acd14c9731684db062c6196d16297f"]
+}

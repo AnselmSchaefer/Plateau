@@ -375,7 +375,7 @@ pub struct World {
     /// True while `Action::Tick` (`clock::run_clock`) is executing: internal actions do not wipe
     /// any player's redo stack and script ties resolve `@` to the nearest player.
     in_clock: bool,
-    /// SHA-256 digests of area/wilderness modules loaded in memory (`World::open`), used by
+    /// SHA-256 digests of checked modules, including those awaiting return, used by
     /// `World::checkpoint` so sealing never reads potentially modified files from disk.
     loaded_hashes: BTreeMap<String, String>,
 }
@@ -420,9 +420,12 @@ impl World {
                 loaded_hashes.insert(wild, crate::modules::sha256_hex(&read.bytes));
             }
         }
-        for name in save.elements.iter().map(|e| e.module.clone()) {
-            if save.read_module(&name, root, check)?.changed && !changed_modules.contains(&name) {
-                changed_modules.push(name);
+        let names = save.all_elements().map(|pl| &pl.module).collect::<std::collections::BTreeSet<_>>();
+        for name in names {
+            let read = save.read_module(name, root, check)?;
+            loaded_hashes.insert(relative_to_root(name, root), crate::modules::sha256_hex(&read.bytes));
+            if read.changed && !changed_modules.contains(name) {
+                changed_modules.push(name.clone());
             }
         }
         let atlas = Arc::new(land_of(&save, CompiledAtlas::new(specs)?, root, limits, check)?);
@@ -585,8 +588,8 @@ impl World {
     /// Settles anything falling and writes the world to `path`, sealed against the root.
     pub fn save(&mut self, path: &Path) -> Result<()> {
         self.finish_all_falls(None);
-        let mut save = self.to_save();
-        save.save_sealed(path, &self.root)?;
+        let save = self.sealed_save()?;
+        save.save(path)?;
         self.modules = save.modules;
         self.dirty = false;
         Ok(())
@@ -598,8 +601,14 @@ impl World {
     pub fn reload(&mut self, path: &Path) -> Result<(usize, usize)> {
         let saved = WorldSave::load(path)?;
         let kept = (saved.notices.clone(), saved.returned.clone(), saved.lapses.clone(), saved.played.clone());
+        let mut checked = BTreeMap::new();
         for name in saved.named_modules() {
-            saved.read_module(&name, &self.root, self.module_check)?;
+            let read = saved.read_module(&name, &self.root, self.module_check)?;
+            checked.insert(name, crate::modules::sha256_hex(&read.bytes));
+        }
+        // Returned elements have no live layer to ask for a module hash.
+        for (_, pl) in &saved.returned {
+            self.loaded_hashes.insert(relative_to_root(&pl.module, &self.root), checked[&pl.module].clone());
         }
         self.held.clear();
         self.falling.clear();

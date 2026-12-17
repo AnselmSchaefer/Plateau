@@ -315,14 +315,13 @@ impl World {
         out
     }
 
-    /// The world for another process to go on from (`Checkpoint::open`).
-    pub fn checkpoint(&self) -> Result<Checkpoint> {
-        let _span = tracing::info_span!("checkpoint").entered();
+    /// Ordinary saves and checkpoints must name the same module bytes.
+    pub(super) fn sealed_save(&self) -> Result<WorldSave> {
         let mut save = self.to_save();
         // Seal using the hashes of the modules actually loaded in memory rather than re-reading
         // disk (which could stall on I/O or pick up files rebuilt mid-session).
         let mut known = self.loaded_hashes.clone();
-        for pl in &self.placed {
+        for pl in save.all_elements() {
             let rel = crate::modules::relative_to_root(&pl.module, &self.root);
             if let Some(h) = self.catalog.sha256_of(&pl.module).or_else(|| self.catalog.sha256_of(&rel)) {
                 known.insert(rel, h.to_string());
@@ -334,8 +333,14 @@ impl World {
             known.insert(rel, h.to_string());
         }
         save.seal_with(&self.root, &known)?;
+        Ok(save)
+    }
+
+    /// The world for another process to go on from (`Checkpoint::open`).
+    pub fn checkpoint(&self) -> Result<Checkpoint> {
+        let _span = tracing::info_span!("checkpoint").entered();
         Ok(Checkpoint {
-            save: save.to_text(),
+            save: self.sealed_save()?.to_text(),
             viewer_size: self.viewer_size,
             history: self.history.clone(),
             live: self.live_state(),

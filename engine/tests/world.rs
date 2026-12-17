@@ -369,3 +369,22 @@ fn the_worlds_kept_open_on_the_modules_carried() {
         World::open(save, None, &repo_root(), Limits::default(), ModuleCheck::Strict, TINY).unwrap();
     }
 }
+
+#[test]
+fn the_first_named_stroke_after_anonymous_edits_keeps_its_author_through_redo_and_restart() {
+    let mut save = garden_save();
+    save.edits.push(Edit::add(Shape::Sphere { radius: 1.0 }, LAWN, 0.0, Material::Soil, PERSON));
+    let mut world = open(save);
+    let mut body = person(&mut world);
+    let edit = Edit::carve(Shape::Sphere { radius: 0.2 }, LAWN, 0.0, None, PERSON);
+    let action = Action::Sculpt { edit, hit: LAWN, tool: Tool::Shovel, target: SculptTarget::Terrain { aimed: None } };
+    assert!(act(&mut world, &mut body, action).is_done());
+    let after = world.to_save();
+    assert_eq!(after.edit_authors, [None, Some("local".into())]);
+    assert!(act(&mut world, &mut body, Action::Undo).is_done());
+    assert_eq!(world.edits.len(), 1);
+    assert!(act(&mut world, &mut body, Action::Redo).is_done());
+    let again = WorldSave::from_text(&world.to_save().to_text()).unwrap();
+    assert_eq!(again.edit_authors, after.edit_authors);
+    assert_eq!(again.edits, after.edits);
+}

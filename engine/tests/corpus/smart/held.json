@@ -1,0 +1,13 @@
+{
+  "player":"ann", "character":"2dfe5064e094194ba12fff68a765483587c4c6f2ddf41394571d4f9f2c62b17d",
+  "hold":{"hand":7,"item":31,"grip":4},
+  "tick":60, "effort":9, "spares":1,
+  "items":[
+    {"id":31,"owner":"ann","definition":"48e3d617a29065b208adadda0598b3c89c6a1698fed0cdcf3808c36d14f49f99",
+     "blade":"ab3f52a770ec8542009531e56c095008f09bd295cd072d6bfbfc89e89f455f84",
+     "scale":1.0,"head":true,"damage":null,"ready":90},
+    {"id":32,"owner":"bea","definition":"48e3d617a29065b208adadda0598b3c89c6a1698fed0cdcf3808c36d14f49f99",
+     "blade":"ab3f52a770ec8542009531e56c095008f09bd295cd072d6bfbfc89e89f455f84",
+     "scale":1.0,"head":true,"damage":null,"ready":0}
+  ]
+}

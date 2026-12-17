@@ -1,0 +1,7 @@
+{
+  "project":12,
+  "members":{"post":1,"door":2},
+  "replaceable":"door",
+  "requires":["fills","attached_to"],
+  "recover_timber":5, "recover_stone":2, "waste_timber":1
+}

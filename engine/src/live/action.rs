@@ -1162,7 +1162,7 @@ impl World {
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
         self.edits = Arc::new(next);
-        Arc::make_mut(&mut self.edit_authors).push(Some(actor.id.to_string()));
+        self.record_edit_author(actor.id);
         self.dirty = true;
         self.history.push(WorldAction::SdfEdit { edit, index: edit_idx, promoted_ids: promoted_ids.clone(), mask });
         for what in carved.iter().cloned() {
@@ -1301,6 +1301,14 @@ impl World {
             }
             None => Outcome::Denied(format!("no element #{id} to remove")),
         }
+    }
+
+    /// The save can omit trailing anonymous authors. Fill their slots before
+    /// crediting the terrain edit just appended, including on redo.
+    fn record_edit_author(&mut self, author: &str) {
+        let authors = Arc::make_mut(&mut self.edit_authors);
+        authors.resize(self.edits.len() - 1, None);
+        authors.push(Some(author.to_string()));
     }
 
     /// Water made again from the base areas and the edits, after an edit that may have flooded
@@ -1653,7 +1661,7 @@ impl World {
                     return Err(Refused::Denied(format!("redo failed: {e}")));
                 }
                 self.edits = Arc::new(next);
-                Arc::make_mut(&mut self.edit_authors).push(Some(author.to_string()));
+                self.record_edit_author(author);
                 self.dirty = true;
                 let water = if edit.op == Op::Carve { self.rebuild_water() } else { None };
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });

@@ -1564,6 +1564,12 @@ pub struct SavedNotice {
 }
 
 impl WorldSave {
+    /// Every element that still belongs to this world, including those waiting
+    /// for their owners to put them back. Both need their original module.
+    pub(crate) fn all_elements(&self) -> impl Iterator<Item = &PlacedElement> {
+        self.elements.iter().chain(self.returned.iter().map(|(_, pl)| pl))
+    }
+
     pub fn new(area: impl Into<String>, seed: u64, edits: Vec<Edit>) -> WorldSave {
         WorldSave {
             area: area.into(),

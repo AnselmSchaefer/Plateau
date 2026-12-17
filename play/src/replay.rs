@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use plateau_engine::live::{Actor, Logged};
+use plateau_engine::body::Body;
+use plateau_engine::live::{Action, Actor, Logged};
 
 use crate::chunks::Chunks;
 use crate::{Live, Player};
@@ -39,6 +40,18 @@ impl Replay {
         };
         Replay { log, next: 0, wait: 2.0, last: None, worst: (Duration::ZERO, 0), slow: 0, done_at: None, until }
     }
+}
+
+// Clock and settling lines have no new viewpoint. In a session log the
+// clock's placeholder feet can be kilometres from the last player.
+fn follow(body: &mut Body, line: &Logged) {
+    if matches!(line.action, Action::Tick { .. } | Action::Settle) {
+        return;
+    }
+    body.feet = line.player.feet;
+    body.size = line.player.size;
+    body.yaw = line.player.yaw;
+    body.velocity = [0.0; 3];
 }
 
 pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut world: NonSendMut<Live>, chunks: Res<Chunks>, time: Res<Time>, mut exit: MessageWriter<AppExit>) {
@@ -83,15 +96,26 @@ pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut wo
     };
     replay.next += 1;
     let player = &mut *player;
-    player.body.feet = line.player.feet;
-    player.body.size = line.player.size;
-    player.body.yaw = line.player.yaw;
-    player.body.velocity = [0.0; 3];
-    let action = line.action.clone();
+    follow(&mut player.body, &line);
     let started = Instant::now();
-    let outcome = world.0.apply(Actor { id: &line.player.id, body: &mut player.body }, action);
+    let outcome = world.0.apply(Actor { id: &line.player.id, body: &mut player.body }, line.action);
     let took = started.elapsed();
     if took > SLOW {
         eprintln!("action {} took {:.0} ms: {:?}", line.seq, took.as_secs_f32() * 1000.0, outcome.said());
     }
+}
+
+#[test]
+fn the_island_clock_leaves_the_view_at_the_cut_bench() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/corpus/machines/island.jsonl");
+    let log = plateau_engine::live::ActionLog::read(&path).unwrap();
+    let mut body = Body::of_size(1.7);
+    for line in &log {
+        follow(&mut body, line);
+        if line.seq == 15 {
+            assert_eq!(body.size, 0.017);
+        }
+    }
+    let bench = &log[19].player;
+    assert_eq!((body.feet, body.size, body.yaw), (bench.feet, bench.size, bench.yaw));
 }

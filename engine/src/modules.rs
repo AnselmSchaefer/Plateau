@@ -127,13 +127,13 @@ fn lexical(p: &Path) -> PathBuf {
 }
 
 impl WorldSave {
-    /// The modules the save's tiles, placed elements, and characters name, each once, in order.
+    /// The modules of tiles, placed or returned elements, characters and wilderness, each once, in order.
     pub fn named_modules(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .tiles
             .iter()
             .map(|t| t.module.clone())
-            .chain(self.elements.iter().map(|e| e.module.clone()))
+            .chain(self.all_elements().map(|e| e.module.clone()))
             .chain(self.characters.iter().map(|c| c.module.clone()))
             .chain(self.landscape.iter().map(|l| l.wild.clone()))
             .collect();
@@ -164,7 +164,7 @@ impl WorldSave {
         for t in &mut self.tiles {
             t.module = relative_to_root(&t.module, root);
         }
-        for e in &mut self.elements {
+        for e in self.elements.iter_mut().chain(self.returned.iter_mut().map(|(_, pl)| pl)) {
             e.module = relative_to_root(&e.module, root);
         }
         for c in &mut self.characters {

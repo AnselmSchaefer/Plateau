@@ -254,3 +254,35 @@ fn the_engine_does_its_own_transcendental_maths() {
     }
     assert!(found.is_empty(), "use plateau_engine::math instead:\n{}", found.join("\n"));
 }
+
+#[test]
+fn a_returned_element_keeps_its_module_even_when_none_are_placed() {
+    use plateau_engine::live::World;
+
+    let root = world_root("returned");
+    let mut save = played_save(&root);
+    let mut tree = save.elements.pop().unwrap();
+    tree.module = root.join(TREE).to_string_lossy().into_owned();
+    save.returned.push(("local".into(), tree));
+    let path = root.join("returned.plateau");
+    save.save_sealed(&path, &root).unwrap();
+    assert_eq!(save.returned[0].1.module, TREE);
+    assert_eq!(save.named_modules(), [GARDEN, TREE]);
+    let pin = sha256_hex(&std::fs::read(root.join(TREE)).unwrap());
+    assert_eq!(save.recorded_hash(TREE), Some(pin.as_str()));
+
+    let open = || World::open(WorldSave::load(&path).unwrap(), None, &root, Limits::default(), ModuleCheck::Strict, PERSON);
+    let (mut world, _) = open().unwrap();
+    assert!(world.placed.is_empty());
+    assert_eq!(world.returned_to("local")[0].id, 1);
+    world.checkpoint().unwrap().open(&root, Limits::default()).unwrap();
+
+    // The guest is dormant. A rebuild on disk cannot silently revise it.
+    rebuilt(&root.join(TREE));
+    world.save(&path).unwrap();
+    assert_eq!(WorldSave::load(&path).unwrap().recorded_hash(TREE), Some(pin.as_str()));
+    assert!(format!("{:#}", open().err().unwrap()).contains(TREE));
+    assert!(format!("{:#}", world.reload(&path).unwrap_err()).contains(TREE));
+    let checkpoint = world.checkpoint().unwrap();
+    assert!(format!("{:#}", checkpoint.open(&root, Limits::default()).err().unwrap()).contains(TREE));
+}
