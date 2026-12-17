@@ -314,12 +314,12 @@ impl crate::compose::CompiledElement {
 impl Wasm {
     fn call_life<P: wasmtime::WasmParams>(&mut self, name: &str, args: P) -> Result<u32> {
         let f = self.instance.get_typed_func::<P, u32>(&mut self.store, name)?;
-        Ok(f.call(&mut self.store, args)?)
+        f.call(&mut self.store, args)
     }
 
     fn finish_life(&mut self, name: &str, ret: u32) -> Result<()> {
         let post = self.instance.get_typed_func::<u32, ()>(&mut self.store, &format!("cabi_post_{name}"))?;
-        Ok(post.call(&mut self.store, ret)?)
+        post.call(&mut self.store, ret)
     }
 
     fn life_params(&mut self, params: &[f32]) -> Result<(u32, u32)> {

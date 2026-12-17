@@ -19,6 +19,7 @@ pub trait Lifecycle {
     }
 }
 
+#[expect(clippy::derivable_impls, reason = "wit-bindgen generates Subscriptions without Default")]
 impl Default for Subscriptions {
     fn default() -> Self {
         Self { use_item: false, immersion: false, support: false, attach: false, detach: false }
