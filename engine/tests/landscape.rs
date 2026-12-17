@@ -961,3 +961,17 @@ fn an_island_has_the_sea_all_round_and_rivers_to_every_shore() {
         .count();
     assert!(shores >= 2, "{shores} roads reach the shore");
 }
+
+/// I0, first candidate for the oak recording. The island's own ground fails
+/// admission at this shore. Revisit the join check before populating I8.
+#[test]
+fn the_seed_one_shore_currently_fails_its_own_join_check() {
+    let land = Landscape::make(Spec { seed: 1, reach: 32, shape: Shape::Island });
+    let at = [19, 12];
+    let mut area = ground().instantiate_in(land.spec.seed, &tile_params(at), Some(Arc::new(land.window(at)))).unwrap();
+    let breaks = laws::joins_broken(&mut area, &land, at).unwrap();
+    let shore = breaks.iter().any(|b| {
+        b.why.contains("no river or sea") && b.places.iter().any(|&[x, y, z]| x == 1279.0 && z == 768.0 && (y - land.sea).abs() < 0.001)
+    });
+    assert!(shore, "{breaks:?}");
+}

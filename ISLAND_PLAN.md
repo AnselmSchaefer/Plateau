@@ -418,26 +418,38 @@ cases for today's behaviour and design fixtures for the proposed changes.
 
 **Record the physical baseline (F–I, N, O and R).**
 
-- [ ] Record seed 1 with a person and a tiny. Place the existing oak, cut twice,
+- [x] Record seed 1 with a person and a tiny. Place the existing oak, cut twice,
   carry a piece, float it, carve a 2 cm cavity, undo, redo, save, reopen and
   replay. Cut a [bench](elements/bench/element.rs) as a second control and record
   what happens to its two seats. Keep input versions and baseline expectations.
-- [ ] Add permanent [world graph checks](engine/src/laws.rs) alongside the
+- [x] Add permanent [world graph checks](engine/src/laws.rs) alongside the
   [machine replays](engine/tests/machines.rs). Compare hashes at every recorded
   checkpoint and check physical consistency after settling. Track the known
   boat/car overlap and quadcopter penetration with isolated reproductions.
-  Fail on new violations. Resolve shared collision faults before I2 and any
-  vehicle-specific remainder in I5.
-- [ ] Reproduce a [refit](engine/src/live/refit.rs) erasing a local carve, a hill
+  Fail on new violations.
+- [x] Reproduce a [refit](engine/src/live/refit.rs) erasing a local carve, a hill
   burying a bench and a removed lake restoring ground around an occupant. Specify
-  the I2 rule for refits, growth and native edits. Check the composed surface,
-  swept space, attachments and neighbouring claims. Preserve work and occupants
-  or refuse the whole change. Include indirect falls across a boundary.
-- [ ] Compare a saw cut with separation through a carved mask. Specify which
+  the I2 rule for refits, growth and native edits, including indirect falls
+  across a boundary.
+- [x] Compare a saw cut with separation through a carved mask. Specify which
   declared parts, anchors and actions survive on each connected piece. Record
   mass, displacement, resources, ownership and locks before and after each split.
   I3 must account for hollowed material and prevent duplicate capabilities that
   depend on a single surviving part.
+
+[Physical baseline, 2026-12-17](docs/ISLAND_BASELINE.md) ·
+[Seed 1 recording](engine/tests/machines/island.rs) ·
+[Final save](engine/tests/corpus/machines/island-final.plateau)
+
+The headless tests reproduce today's failures. Resolve shared collision faults
+before I2 and any vehicle-specific remainder in I5. I2 must check the composed
+surface, swept space, attachments and neighbouring claims. Preserve work and
+occupants or refuse the whole change.
+
+The same bench lost both seats after sawing and offered both on a
+detached middle piece after carving. That piece also kept the whole bench's
+mass. Check every future form against the material that actually survived.
+Next in I0, write the oak and lamp wire examples below.
 
 **Design the contracts for change (L, U and X).**
 

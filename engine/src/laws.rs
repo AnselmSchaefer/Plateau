@@ -2099,33 +2099,44 @@ pub fn moved_by_parts(world: &crate::live::World, driven: &[crate::live::Driven]
 /// Phase N: nothing enters a solid. Every body of parts rests no further into anything solid than
 /// `live::MOVE_TOLERANCE` of its size (its wheels pressed into the ground as far as they hold it).
 pub fn bodies_clear(world: &mut crate::live::World) -> Verdict {
-    use crate::live::Mover;
-    for id in world.runtime.with_parts() {
-        if !world.is_vehicle(id) {
-            continue;
-        }
-        let what = Mover::Element(id);
-        let span = world.span_of(what);
-        if let Some((into, of)) = world.depth_in_solids(what)
-            && into > crate::live::MOVE_TOLERANCE * span
-        {
-            let of = of.map_or("something".to_string(), |n| n.to_string());
-            let at_ = world.find(id).map_or([0.0; 3], |p| p.pos);
-            return Err(format!("{} (#{id}) is at {}, {} into {of}", world.element_name(id), at(at_, 1.7), length(into)));
-        }
+    let first = body_penetrations(world).next();
+    if let Some((id, into, of)) = first {
+        let of = of.map_or("something".to_string(), |n| n.to_string());
+        let at_ = world.find(id).map_or([0.0; 3], |p| p.pos);
+        return Err(format!("{} (#{id}) is at {}, {} into {of}", world.element_name(id), at(at_, 1.7), length(into)));
     }
     Ok(())
 }
 
+/// Each vehicle breaking `bodies_clear`, how far in metres, and into what. A recording
+/// with one known collision must still report a second one at the same instant.
+pub fn body_penetrations(world: &mut crate::live::World) -> impl Iterator<Item = (u32, f32, Option<crate::graph::Node>)> + '_ {
+    use crate::live::Mover;
+    world.runtime.with_parts().into_iter().filter_map(|id| {
+        if !world.is_vehicle(id) {
+            return None;
+        }
+        let what = Mover::Element(id);
+        let span = world.span_of(what);
+        let (into, of) = world.depth_in_solids(what)?;
+        (into > crate::live::MOVE_TOLERANCE * span).then_some((id, into, of))
+    })
+}
+
 /// Every law of the world graph, the first broken said.
 pub fn world_graph(world: &mut crate::live::World) -> Result<Verdict> {
+    Ok(graph_and_contacts(world)?.and_then(|_| bodies_clear(world)))
+}
+
+/// All the graph laws apart from vehicle clearance, which can be checked separately
+/// with `body_penetrations` to identify every collision.
+pub fn graph_and_contacts(world: &mut crate::live::World) -> Result<Verdict> {
     let verdict =
         relations_are_whole(world)
             .and_then(|_| rests_are_contacts(world))
             .and_then(|_| none_unsupported(world))
             .and_then(|_| cuts_are_derived(world))
             .and_then(|_| objects_clear(world))
-            .and_then(|_| bodies_clear(world))
             .and_then(|_| characters_within_caps(world))
             .and_then(|_| seats_hold(world))
             .and_then(|_| declared_relations_hold(world));

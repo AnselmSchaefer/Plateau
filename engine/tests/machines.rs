@@ -30,12 +30,13 @@ use plateau_engine::session::{Session, Submission};
 use plateau_engine::{Inputs, Limits, Material, Region, chunk, points_near};
 
 const PERSON: f32 = 1.7;
-/// Lines between two hashes kept.
+/// Lines between two hashes kept for the long sessions. The island keeps every line.
 const EVERY: usize = 16;
 
 const CROWD: &str = "crowd";
 const MOVERS: &str = "movers";
 const WILDS: &str = "wilds";
+const ISLAND: &str = "island";
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -82,14 +83,59 @@ fn played(name: &str, start: WorldSave, log: &Path, about: [f32; 3]) -> String {
     let lines = ActionLog::read(log).unwrap();
     let mut world = open(start);
     let mut out = String::new();
-    for part in lines.chunks(EVERY) {
-        if let Err(e) = replay(&mut world, part) {
+    let mut due = false;
+    for (i, line) in lines.iter().enumerate() {
+        if let Err(e) = replay(&mut world, std::slice::from_ref(line)) {
             panic!("{name}: this machine ({}, {}) comes to something else: {e}", std::env::consts::ARCH, std::env::consts::OS);
         }
-        writeln!(out, "line {} {:016x}", part.last().unwrap().seq, world.hash()).unwrap();
+        if name == ISLAND {
+            island::check(&mut world, line.seq);
+        }
+        if name == ISLAND || (i + 1) % EVERY == 0 || i + 1 == lines.len() {
+            writeln!(out, "line {} {:016x}", line.seq, world.hash()).unwrap();
+            due = true;
+        }
+        // A checkpoint can fall between two Settle lines. Keep its hash there, and
+        // ask the physical laws at the first settled line, without adding any actions.
+        if due && !world.unsettled() {
+            check_graph(name, line.seq, &mut world);
+            due = false;
+        }
+    }
+    assert!(!due, "{name} ended with settling still to do");
+    if name == ISLAND {
+        island::reopen(&mut world);
     }
     besides(&mut world, about, &mut out);
     out
+}
+
+/// I0: the two vehicle faults in the original movers session, in metres. Pin the
+/// direction too: at first the boat enters the car, later the car enters the boat.
+fn check_graph(name: &str, seq: u64, world: &mut World) {
+    use plateau_engine::{graph::Node, laws};
+    let before = world.hash();
+    if let Err(why) = laws::graph_and_contacts(world).unwrap() {
+        panic!("{name} line {seq}: {why}");
+    }
+    let expected = match (name, seq) {
+        (MOVERS, 320) => Some((1, 0.06959641, Some(Node::Element(4)))),
+        (MOVERS, 352) => Some((1, 0.07159042, Some(Node::Element(4)))),
+        (MOVERS, 624) => Some((4, 0.087947845, Some(Node::Element(1)))),
+        (MOVERS, 640) => Some((4, 0.103680015, Some(Node::Element(1)))),
+        (MOVERS, 656) => Some((4, 0.074364126, Some(Node::Element(1)))),
+        (MOVERS, 880) => Some((6, 0.07947185, Some(Node::Terrain))),
+        (MOVERS, 896) => Some((6, 0.07487973, Some(Node::Terrain))),
+        (MOVERS, 912) => Some((6, 0.08057041, Some(Node::Terrain))),
+        (MOVERS, 928) => Some((6, 0.07599567, Some(Node::Terrain))),
+        (MOVERS, 944) => Some((6, 0.07942693, Some(Node::Terrain))),
+        (MOVERS, 960) => Some((6, 0.0803176, Some(Node::Terrain))),
+        (MOVERS, 976) => Some((6, 0.08005563, Some(Node::Terrain))),
+        (MOVERS, 985) => Some((6, 0.07969779, Some(Node::Terrain))),
+        _ => None,
+    };
+    assert_eq!(laws::body_penetrations(world).collect::<Vec<_>>(), expected.as_slice(), "{name} line {seq}: vehicle, depth, obstacle");
+    assert_eq!(world.hash(), before, "{name} line {seq}: checking the graph changed the replay");
 }
 
 /// What no log holds: how bodies of each size walk about `about`, and what is drawn there.
@@ -414,7 +460,7 @@ fn the_wilds_come_to_the_same_on_every_machine() {
 #[test]
 fn a_landscape_is_made_the_same_on_every_machine() {
     let of = |spec: Spec| format!("seed {} reach {} {} {}\n", spec.seed, spec.reach, spec.shape.name(), Landscape::make(spec).hash());
-    let island = Spec { seed: 1, reach: 32, shape: LandShape::Island };
+    let island = island::SPEC;
     let now: String = [LAND, Spec { seed: 1, reach: 8, shape: LandShape::Mainland }, Spec { seed: 99, reach: 24, shape: LandShape::Mainland }, island].map(of).concat();
     let path = kept("landscapes.hashes");
     if std::env::var_os("PLATEAU_KEEP").is_some() {
@@ -422,4 +468,21 @@ fn a_landscape_is_made_the_same_on_every_machine() {
         std::fs::write(&path, &now).unwrap();
     }
     assert_eq!(now, std::fs::read_to_string(path).unwrap());
+}
+
+#[path = "machines/island.rs"]
+mod island;
+
+// Minimal saves from movers lines 320 and 880. Keep only the bodies in contact.
+// I2 and I5 must make the recorded approaches stop short of these poses.
+#[test]
+fn the_rowboat_overlaps_the_amphibious_car() {
+    let mut world = open(WorldSave::load(&kept("boat-car.plateau")).unwrap());
+    check_graph(MOVERS, 320, &mut world);
+}
+
+#[test]
+fn the_quadcopter_penetrates_terrain() {
+    let mut world = open(WorldSave::load(&kept("copter.plateau")).unwrap());
+    check_graph(MOVERS, 880, &mut world);
 }

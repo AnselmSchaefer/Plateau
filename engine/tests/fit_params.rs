@@ -257,6 +257,42 @@ mod in_the_world {
         assert_eq!(reopened.find(id).unwrap().params, now.params);
     }
 
+    /// I0 regression. I2 must preserve the hole or refuse the widening atomically.
+    #[test]
+    fn widening_a_doorway_currently_erases_a_local_carve() {
+        let mut world = open();
+        let mut body = Body::standing(&mut world.combined(), [36.0, 40.0, 54.0], PERSON).unwrap();
+        let mut doorway = vec![block(1.0, PERSON)];
+        doorway.extend(square(1.2, 2.2, PERSON));
+        sculpt(&mut world, &mut body, &doorway);
+        let before = site(&mut world, [32.3, 1.6, 53.0]);
+        let id = place_fitted(&mut world, &mut body, &before);
+        let centre = |world: &World| world.find(id).unwrap().transform().local_to_world_point([0.0, 1.0, 0.0]);
+        let solid = |world: &mut World| {
+            let tf = world.find(id).unwrap().transform();
+            let from = tf.local_to_world_point([0.0, 1.0, 0.15]).map(f64::from);
+            let dir = tf.local_to_world_dir([0.0, 0.0, -1.0]);
+            body::look(&mut world.combined(), from, dir, TINY, 0.30).unwrap().is_some()
+        };
+        assert!(solid(&mut world));
+        let edit = Edit::carve(Shape::Sphere { radius: 0.09 }, centre(&world), 0.0, None, TINY);
+        let hole = Action::Sculpt { edit, hit: edit.center, tool: Tool::Saw, target: SculptTarget::Element(id) };
+        done(world.apply_settled(Actor { id: "local", body: &mut body }, hole));
+        let carved = world.find(id).unwrap().clone();
+        assert_eq!(carved.local_edits.len(), 1);
+        assert!(!solid(&mut world));
+
+        let wider = Edit::carve(Shape::Box { half: [0.8, 1.2, 0.5], round: 0.05 }, [32.0, 1.2, 48.9], 0.0, None, PERSON);
+        sculpt(&mut world, &mut body, &[wider]);
+        let after = world.find(id).unwrap();
+        assert!(after.params[site::P_WIDTH] > carved.params[site::P_WIDTH]);
+        assert!(after.local_edits.is_empty());
+        assert!(solid(&mut world));
+        done(world.apply_settled(Actor { id: "local", body: &mut body }, Action::Undo));
+        assert_eq!(world.find(id), Some(&carved));
+        assert!(!solid(&mut world));
+    }
+
     #[test]
     fn a_door_fitted_by_scale_alone_is_told_of_when_its_opening_outgrows_it() {
         let mut world = open();
