@@ -66,6 +66,8 @@ pub struct State {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Live {
     clock: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tick_open: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scripts_waiting: Vec<u32>,
     next_id: u32,
@@ -206,6 +208,7 @@ impl World {
         };
         Live {
             clock: self.clock,
+            tick_open: self.tick_open,
             scripts_waiting: self.scripts_waiting.clone(),
             next_id: self.next_id,
             held: self.held.clone(),
@@ -468,6 +471,7 @@ impl World {
             v.forget_carved_build();
         }
         self.clock = live.clock;
+        self.tick_open = live.tick_open;
         self.lives.clone_from(&state.lives);
         self.rebuild_wakes();
         for &id in state.lives.records.keys() {

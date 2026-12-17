@@ -156,6 +156,9 @@ pub enum Action {
     /// The world's clock run `ticks` ticks for everyone in it (R3): the scripts run, and what they
     /// ask is done (`clock`). A session's to ask, never a player's.
     Tick { ticks: u32 },
+    /// Open the first tick of a clock batch for ordered input. The following
+    /// Tick or Advance includes this tick and runs its wakes after the input.
+    BeginTick,
     /// A solo frame's clock and durable wakes. Ordinary script effects follow as separate lines.
     Advance { ticks: u32 },
     /// The player is where their line says, as their window walked them (R3): going as fast as
@@ -243,6 +246,7 @@ impl Action {
             Action::Join => "join",
             Action::Depart => "depart",
             Action::Tick { .. } => "tick",
+            Action::BeginTick => "begin_tick",
             Action::Advance { .. } => "advance",
             Action::Walk { .. } => "walk",
             Action::Press { .. } => "press",
@@ -267,7 +271,7 @@ impl Action {
     /// Whether it is the world's own, asked by whoever runs its clock (a window playing alone, a
     /// session): never by a player of a session.
     pub fn is_the_clocks(&self) -> bool {
-        matches!(self, Action::Tick { .. } | Action::Advance { .. } | Action::Drive { .. } | Action::Move { .. } | Action::Draw | Action::Settle)
+        matches!(self, Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Drive { .. } | Action::Move { .. } | Action::Draw | Action::Settle)
     }
 
     /// Whether a client may make it at once and take it back (`session`): it runs no script, whose
@@ -561,6 +565,17 @@ impl World {
             }
             return outcome;
         }
+        if matches!(action, Action::BeginTick) {
+            if self.tick_open {
+                return Outcome::Denied("a tick is already open".into());
+            }
+            let before = self.clock;
+            self.begin_tick();
+            let outcome = Outcome::Done(self.summary(""));
+            let said = (actor.body.feet, actor.body.size, actor.body.yaw);
+            self.write_log(actor.id, said, before, &action, &outcome, self.composed().revision());
+            return outcome;
+        }
         if let Action::Advance { ticks } = action {
             if !(1..=super::MOST_TICKS).contains(&ticks) {
                 return Outcome::Denied("invalid clock step".into());
@@ -666,7 +681,7 @@ impl World {
             Action::Join => Outcome::Done(self.summary(format!("{} is in the world", actor.id))),
             Action::Depart => self.depart(actor),
             Action::Walk { velocity, on, gaze } => self.walk(actor, *velocity, *on, *gaze),
-            Action::Tick { .. } | Action::Advance { .. } | Action::Press { .. } => Outcome::Denied("it is no part of another action".into()),
+            Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Press { .. } => Outcome::Denied("it is no part of another action".into()),
             Action::Stake { at, half } => self.stake(actor, *at, *half),
             Action::Unstake { whose } => self.unstake(actor, whose.as_deref()),
             Action::Welcome { who, may } => self.welcome(actor, who, *may),

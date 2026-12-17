@@ -589,7 +589,7 @@ fn a_session_keeps_its_clock_and_answers_once() {
     let ann = net.join(NAMES[0], 38.0, 50.0);
     net.quiet();
     assert!(net.session.tick(2).is_some());
-    for a in [Action::Tick { ticks: 4 }, Action::Drive { ticks: 4 }, Action::Move { moves: Vec::new() }, Action::Draw, Action::Settle] {
+    for a in [Action::BeginTick, Action::Tick { ticks: 4 }, Action::Drive { ticks: 4 }, Action::Move { moves: Vec::new() }, Action::Draw, Action::Settle] {
         let name = a.name();
         net.act(ann, a);
         let tag = net.tag(ann);

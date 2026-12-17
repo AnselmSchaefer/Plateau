@@ -131,6 +131,39 @@ fn all_same(server: &Server, all: &mut [&mut Playing]) {
     }
 }
 
+/// A press is the first action in the world. The server clock is stopped
+/// until it arrives, so network latency cannot move it off the deadline.
+#[test]
+fn a_switch_press_on_the_first_server_tick_precedes_its_wake() {
+    use plateau_engine::Limits;
+    use plateau_engine::live::{Actor, World};
+    use plateau_engine::modules::ModuleCheck;
+
+    let dir = scratch("switch");
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.2, 0.0, 49.0];
+    let press = Action::Press { gaze: Gaze { hit: (1, 1), using: true, ..Gaze::default() } };
+    let saved = WorldSave::load(&repo().join("engine/tests/corpus/smart/lamp-off.plateau")).unwrap();
+    let (mut world, _) = World::open(saved, None, &repo(), Limits::default(), ModuleCheck::Strict, body.size).unwrap();
+    assert!(world.apply(Actor { id: "ann", body: &mut body }, press.clone()).is_done());
+    while world.clock < 149 {
+        let ticks = (149 - world.clock).min(4) as u32;
+        assert!(world.apply(Actor { id: "ann", body: &mut body }, Action::Advance { ticks }).is_done());
+    }
+    let before = world.life(1).unwrap();
+    assert_eq!(before.value.wake_at, Some(150));
+    let server = Server::start(server::Options { save: world.to_save(), ..options(&dir) }).unwrap();
+    let mut online = Online::join(who(server.at, &dir, "ann"), &mut |_| {}).unwrap();
+    online.act(&mut body, press);
+    let mut ann = Playing { online, body, home: [27.2, 49.0], wanderer: Wanderer::new(1, false) };
+    settle(&mut [&mut ann]);
+    all_same(&server, &mut [&mut ann]);
+    let lamp = ann.online.replica.world.life(1).unwrap();
+    assert_eq!(lamp.generation, before.generation + 1);
+    assert_eq!((lamp.value.last, lamp.value.stock, lamp.value.wake_at), (150, 150, None));
+    server.stop().unwrap();
+}
+
 /// The plan's "done when", in one process but over real sockets: two build and drive in one world, a
 /// third comes late and sees the same; stopped and started again, the world is still there.
 #[test]

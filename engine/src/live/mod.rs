@@ -335,6 +335,8 @@ pub struct World {
     pub scatters: Arc<crate::scatter::Scatters>,
     /// The world's clock for its scripts (`moves`): ticks run, and time owed to the next.
     pub clock: u64,
+    /// Between BeginTick and the first scheduler pass of Tick or Advance.
+    pub(crate) tick_open: bool,
     lives: lives::Lives,
     wakes: lives::WakeQueue,
     clock_owed: f32,
@@ -528,6 +530,7 @@ impl World {
             local_logs: BTreeMap::new(),
             scatters,
             clock: save.clock,
+            tick_open: false,
             lives,
             wakes: lives::WakeQueue::default(),
             clock_owed: 0.0,
@@ -606,6 +609,9 @@ impl World {
 
     /// Settles anything falling and writes the world to `path`, sealed against the root.
     pub fn save(&mut self, path: &Path) -> Result<()> {
+        if self.tick_open {
+            wasmtime::bail!("finish the current tick before saving");
+        }
         self.finish_all_falls(None);
         let save = self.sealed_save()?;
         save.save(path)?;
@@ -643,6 +649,7 @@ impl World {
         self.alone.clear();
         self.local_logs.clear();
         self.clock = saved.clock;
+        self.tick_open = false;
         self.lives = lives;
         self.clock_owed = 0.0;
         self.float_time = 0.0;

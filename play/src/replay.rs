@@ -50,6 +50,7 @@ impl Replay {
 
 fn delay(action: &Action) -> f32 {
     match action {
+        Action::BeginTick => 0.0,
         Action::Advance { ticks } | Action::Tick { ticks } => *ticks as f32 / TICK_HZ,
         _ => EVERY,
     }
@@ -58,7 +59,7 @@ fn delay(action: &Action) -> f32 {
 // Clock and settling lines have no new viewpoint. In a session log the
 // clock's placeholder feet can be kilometres from the last player.
 fn follow(body: &mut Body, line: &Logged) {
-    if matches!(line.action, Action::Tick { .. } | Action::Settle) {
+    if matches!(line.action, Action::BeginTick | Action::Tick { .. } | Action::Settle) {
         return;
     }
     body.feet = line.player.feet;
@@ -122,6 +123,7 @@ pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut wo
 fn clock_lines_take_their_recorded_time_and_hand_back_the_clock_after_replay() {
     let mut replay = Replay::new(vec![], Some(0));
     assert!(replay.drives_clock());
+    assert_eq!(delay(&Action::BeginTick), 0.0);
     assert_eq!(delay(&Action::Advance { ticks: 2 }), 2.0 / TICK_HZ);
     assert_eq!(delay(&Action::Tick { ticks: 1 }), 1.0 / TICK_HZ);
     assert_eq!(delay(&Action::Undo), EVERY);

@@ -1024,6 +1024,12 @@ impl World {
     /// says, aiming at `(hit_owner, hit_id)`, the others as their bodies stand; what they ask of
     /// solids is shown or moved (`Action::Move`, as `actor`). What else they did, for the window.
     pub fn tick(&mut self, dt: f32, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
+        self.tick_with_presses(dt, actor, ps, (hit_owner, hit_id), &mut Vec::new())
+    }
+
+    /// Consume switch presses on the first simulation tick of the frame.
+    /// Sub-tick frames leave the original targets in the window's input buffer.
+    pub fn tick_with_presses(&mut self, dt: f32, actor: Actor<'_>, ps: &PlayerState, hit: (u32, u32), presses: &mut Vec<super::Gaze>) -> Vec<Applied> {
         let _span = tracing::info_span!("tick").entered();
         // The actor, if in the world (joined by an action, which the log keeps), with what it did to
         // their body since (R1).
@@ -1037,9 +1043,19 @@ impl World {
             self.clock_owed -= tick;
             ticks += 1;
         }
-        let players = self.seen(actor.id, ps, (hit_owner, hit_id));
-        let shown_before = self.changes.layers.len();
         let mut ran = Ran::default();
+        if ticks > 0 && !presses.is_empty() {
+            if !self.tick_open {
+                self.apply(Actor { id: actor.id, body: actor.body }, super::Action::BeginTick);
+            }
+            for gaze in presses.drain(..) {
+                if self.has_switch(gaze.hit.0) {
+                    ran.effects.push(self.use_switch(Actor { id: actor.id, body: actor.body }, gaze));
+                }
+            }
+        }
+        let players = self.seen(actor.id, ps, hit);
+        let shown_before = self.changes.layers.len();
         let clock = self.clock;
         self.run_scripts(ticks, &players, &mut ran);
         // Solo logs already carry the ordinary scripts' effects. Record only the
@@ -1136,14 +1152,18 @@ impl World {
         (self.clock_owed * TICK_HZ).clamp(0.0, 1.0)
     }
 
+    fn use_switch(&mut self, actor: Actor<'_>, gaze: super::Gaze) -> Applied {
+        let outcome = self.apply(actor, super::Action::Press { gaze });
+        Applied { owner: gaze.hit.0, said: outcome.said().map(str::to_owned), ..Applied::default() }
+    }
+
     /// `F` pressed on `(hit_owner, hit_id)`: the scripts' own answer; what they ask of solids is
     /// shown or moved, as `tick`'s is.
     pub fn interact(&mut self, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
         if self.has_switch(hit_owner) {
             // Solo uses the same logged press as a session, including refusals.
             let gaze = super::Gaze { look: ps.look, aim: ps.aim, hit: (hit_owner, hit_id), using: ps.holding_use };
-            let outcome = self.apply(actor, super::Action::Press { gaze });
-            return vec![Applied { owner: hit_owner, said: outcome.said().map(str::to_owned), ..Applied::default() }];
+            return vec![self.use_switch(actor, gaze)];
         }
         let time = self.clock as f32 / TICK_HZ;
         // Every player near is told of, the one who pressed first (R2).

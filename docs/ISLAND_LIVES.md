@@ -103,6 +103,17 @@ state, the same definition input and only the stated context.
 
 ### Order and recovery
 
+For a switch press, the solo window and the server open the first simulation
+tick in their next batch with `BeginTick`. The clock advances once. Each
+`Press` runs in order at that time, then `Advance` (solo) or `Tick` (session)
+selects the wakes and finishes the batch. Its tick count includes the open
+tick. A refused press leaves the old wake eligible. With no switch input,
+the clock line still runs the entire batch on its own.
+
+The open tick is part of replica hashes, rollback and checkpoints, so a client
+can receive the lines in separate packets. The engine allows ordinary saves
+only between ticks. A later press cannot change a completed wake.
+
 1. Advance one simulation tick. Apply player actions in session order before
    scheduled work. A press on a deadline can therefore cancel the old wake.
    Process ticks individually even if a frame contains several.

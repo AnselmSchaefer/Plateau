@@ -3,6 +3,7 @@
 //!
 //! Alone, a window logs each frame's clock and durable wakes (`Action::Advance`),
 //! then the ordinary scripts' effects. In a session the authority orders the scripts:
+//! - `Action::BeginTick`: advance the clock before the first switch press in a batch.
 //! - `Action::Tick`: the clock run so many ticks, as the session says. The scripts run, told of
 //!   every player as the world has them; what they ask of solids and ties is done, the bodies of
 //!   parts are stepped, what is tied to a player is drawn after them. One line, however much it did.
@@ -126,7 +127,13 @@ impl World {
             return Outcome::Denied(format!("the clock runs 1 to {MOST_TICKS} ticks at a time"));
         }
         // Something is always asked as someone, who what it moves may carry: the first of them.
-        let Some((id, body)) = self.players.first_key_value() else { return Outcome::Unchanged("no one is in the world".into()) };
+        let Some((id, body)) = self.players.first_key_value() else {
+            // The last player could have departed during the input phase.
+            if self.tick_open {
+                self.advance_lives();
+            }
+            return Outcome::Unchanged("no one is in the world".into());
+        };
         let (id, mut body) = (id.clone(), body.clone());
         self.finish_all_falls(None);
         let before: BTreeMap<String, ([f64; 3], f32)> = self.players.iter().map(|(p, b)| (p.clone(), (b.feet, b.yaw))).collect();

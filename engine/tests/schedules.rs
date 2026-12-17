@@ -316,6 +316,134 @@ fn the_switch_must_exist_and_be_within_the_actual_characters_reach() {
     }
 }
 
+fn lamp_before_deadline() -> (World, Body, u32) {
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.2, 0.0, 49.0];
+    let id = place(&mut world, &mut body, "lamp", vec![]);
+    frames(&mut world, &mut body, 59, 4);
+    (world, body, id)
+}
+
+fn check_cancelled(world: &World, id: u32) {
+    check_light(world, id, false, 240, None);
+    let lamp = world.life(id).unwrap();
+    // A wake followed by a press would look identical but advance both counters.
+    assert_eq!((lamp.generation, lamp.value.last, lamp.sequence), (2, 60, None));
+    assert!(world.to_save().to_text().contains(&format!("clock {} 2\n", world.clock)));
+}
+
+#[test]
+fn the_only_due_wake_loses_to_a_press_on_its_tick() {
+    let (world, mut body, id) = lamp_before_deadline();
+    let mut session = Session::new(world);
+    session.hash_every = 1;
+    let mut ann = Replica::join("ann", &session.join("ann").unwrap(), repo(), Limits::default()).unwrap();
+    let mut bea = Replica::join("bea", &session.join("bea").unwrap(), repo(), Limits::default()).unwrap();
+    let asked = ann.act(&mut body, press(id, 1)).0;
+    session.tick_with_inputs(1, |submit| {
+        assert!(submit(asked.clone()).is_some());
+        assert!(submit(asked).is_none());
+    }).unwrap();
+    let lines = session.since(0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.action.name()).collect::<Vec<_>>(), ["begin_tick", "press", "tick"]);
+    assert_eq!(session.world().clock, 60);
+    check_cancelled(session.world(), id);
+
+    // A packet boundary can fall between any two lines, even inside the tick.
+    ann.receive(&lines[..1]).unwrap();
+    let mut mid = ann.world.checkpoint().unwrap().open(repo(), Limits::default()).unwrap();
+    assert_eq!(mid.hash(), ann.world.hash());
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lamp-boundary.plateau");
+    assert!(mid.save(&path).unwrap_err().to_string().contains("finish the current tick"));
+    let snapshot = mid.state();
+    for line in &lines[1..] {
+        assert_eq!(mid.apply_as(&line.player, line.action.clone()), line.outcome);
+    }
+    assert_eq!(mid.hash(), session.world().hash());
+    mid.save(&path).unwrap();
+    check_cancelled(&open(WorldSave::load(&path).unwrap()), id);
+    mid.restore(&snapshot).unwrap();
+    assert_eq!(mid.hash(), ann.world.hash());
+    for replica in [&mut ann, &mut bea] {
+        replica.receive(&lines).unwrap();
+        replica.receive(&lines).unwrap();
+        check_cancelled(&replica.world, id);
+        assert_eq!(replica.world.hash(), session.world().hash());
+    }
+}
+
+#[test]
+fn a_solo_press_keeps_its_target_and_precedes_the_first_wake_in_a_grouped_frame_and_replay() {
+    let (mut world, mut body, id) = lamp_before_deadline();
+    let mut replayed = world.checkpoint().unwrap().open(repo(), Limits::default()).unwrap();
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lamp-deadline.jsonl");
+    world.set_log(Some(ActionLog::create(&path).unwrap()));
+    let Action::Press { gaze } = press(id, 1) else { unreachable!() };
+    let mut inputs = vec![gaze];
+    let ps = state_of(&body);
+    world.tick_with_presses(0.5 / 60.0, Actor { id: "ann", body: &mut body }, &ps, gaze.hit, &mut inputs);
+    assert_eq!(inputs, [gaze]);
+    assert_eq!(world.clock, 59);
+    let effects = world.tick_with_presses(3.5 / 60.0, Actor { id: "ann", body: &mut body }, &ps, (0, 0), &mut inputs);
+    assert!(inputs.is_empty());
+    assert!(effects[0].said.as_deref().unwrap().contains("240 mJ"));
+    assert_eq!(world.clock, 63);
+    check_cancelled(&world, id);
+    world.set_log(None);
+    replay(&mut replayed, &ActionLog::read(&path).unwrap()).unwrap();
+    check_cancelled(&replayed, id);
+    let mut expected = world.to_save();
+    expected.seal(repo()).unwrap();
+    assert_eq!(replayed.to_save().to_text(), expected.to_text());
+}
+
+#[test]
+fn a_refused_press_leaves_the_wake_due_and_two_valid_presses_run_in_order() {
+    for anchors in [&[2][..], &[1, 1][..]] {
+        let (world, mut body, id) = lamp_before_deadline();
+        let mut session = Session::new(world);
+        let mut ann = Replica::join("ann", &session.join("ann").unwrap(), repo(), Limits::default()).unwrap();
+        session.tick_with_inputs(3, |submit| {
+            for &anchor in anchors {
+                submit(ann.act(&mut body, press(id, anchor)).0).unwrap();
+            }
+        }).unwrap();
+        let lines = session.since(0).unwrap();
+        assert_eq!(lines.len(), anchors.len() + 2);
+        if anchors.len() == 1 {
+            assert!(matches!(lines[1].outcome, Outcome::Denied(_)));
+        } else {
+            assert!(lines[1].outcome.said().unwrap().contains("off"));
+            assert!(lines[2].outcome.said().unwrap().contains("on"));
+        }
+        let world = session.world();
+        assert_eq!(world.clock, 62);
+        check_light(world, id, true, 240, Some(120));
+        let lamp = world.life(id).unwrap();
+        assert_eq!((lamp.generation, lamp.value.last, lamp.sequence), (1 + anchors.len() as u64, 60, Some(2)));
+        ann.receive(&lines).unwrap();
+        assert_eq!(ann.world.hash(), world.hash());
+    }
+}
+
+#[test]
+fn a_cancelled_wake_leaves_the_owners_last_slot_for_another_placement() {
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.2, 0.0, 49.0];
+    let id = place(&mut world, &mut body, "lamp", vec![]);
+    let seeds: Vec<_> = (0..WAKES_PER_OWNER).map(|_| plant(&mut world, &mut body, vec![60.0])).collect();
+    frames(&mut world, &mut body, 59, 4);
+    let Action::Press { gaze } = press(id, 1) else { unreachable!() };
+    let ps = state_of(&body);
+    world.tick_with_presses(1.0 / 60.0, Actor { id: "ann", body: &mut body }, &ps, gaze.hit, &mut vec![gaze]);
+    check_light(&world, id, false, 240, None);
+    for seed in seeds {
+        assert_eq!(world.life(seed).unwrap().value.last, 60);
+    }
+}
+
 #[test]
 fn a_press_can_replace_a_due_wake_and_retransmission_cannot_bill_two_clients_twice() {
     // The global limit leaves the last wake due at the boundary. A press

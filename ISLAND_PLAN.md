@@ -675,9 +675,10 @@ cargo run --release -p plateau-play -- --save target/saves/try-lamp.plateau
   new events before setting their budgets.
 - [x] Use the same switch transition for solo play, logged presses and sessions.
   Check a press and duplicate delivery on two clients at a deferred wake's deadline.
-- [ ] Extend this path to environmental events. Give presses priority over
-  scheduled work at the same tick even when there is room in the wake budget.
-  Currently the session processes each line in order and a completed wake stands.
+- [x] Give switch presses priority over scheduled work at the same tick, even
+  when the lamp is the only placement due. Check cancellation, refusal and
+  multiple presses in order across grouped frames, replay and two replicas.
+- [ ] Extend the ordered input path to environmental events.
 - [ ] Persist project IDs, blueprint hashes, site bindings, approved scope,
   step progress, reservations and costs. Track assembly membership, component
   IDs and graph connections. Restart between steps and retry the last operation.
@@ -693,7 +694,9 @@ control returns to the player.
 **Local checks for the lamp.** The world test runs to exhaustion after a
 restart, a checkpoint join and solo replay. The lamp keeps its balance through
 a move and removal followed by undo. The two replicas agree when the first 16
-wakes fill the tick and a press cancels the last wake. A second guest accepts
+wakes fill the tick and a press cancels the last wake. With only the lamp due,
+a press at tick 60 leaves 240 mJ, generation 2 and no wake. A refused press
+leaves the wake to run. A second guest accepts
 its own unpaid burn, changed light ID, excess brightness and missing deadline.
 The host refuses all four. An interactive playthrough is still pending.
 
@@ -1006,5 +1009,5 @@ size. Record which steps needed help from a developer.
    Confirm that the original still grows and the variant stays the same size.
 
 **Next in I1.** Keep the lamp and seed on fixed bodies while implementing
-press priority at a tick boundary and reactivation after repeated refusals. Extend the
-observation protocol and add durable construction progress before closing I1.
+reactivation after repeated refusals. Extend the observation protocol and
+add durable construction progress before closing I1.

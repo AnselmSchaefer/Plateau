@@ -238,7 +238,8 @@ impl World {
         self.catalog.get(&self.find(id)?.module)?.definition.switch
     }
 
-    pub(super) fn has_switch(&self, id: u32) -> bool {
+    /// Whether a press on this placement belongs to the lifecycle input phase.
+    pub fn has_switch(&self, id: u32) -> bool {
         self.life(id).is_some() && self.switch(id).is_some()
     }
 
@@ -301,11 +302,21 @@ impl World {
         }
     }
 
-    pub(super) fn advance_lives(&mut self) {
+    pub(super) fn begin_tick(&mut self) {
+        self.tick_open = true;
         self.clock = self.clock.saturating_add(1);
         if !self.lives.records.is_empty() {
             self.dirty = true;
         }
+    }
+
+    pub(super) fn advance_lives(&mut self) {
+        if !self.tick_open {
+            self.begin_tick();
+        }
+        self.tick_open = false;
+        // A successful press has already replaced or cancelled its old key.
+        // Select only now, so a cancelled wake spends no slot in either budget.
         for (_, id, _) in self.wakes.due(self.clock) {
             let old = &self.lives.records[&id];
             let record = self.transition(id, Event::Wake).unwrap_or_else(|error| {
