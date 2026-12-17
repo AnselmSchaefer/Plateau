@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · 2026-12-16 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-17 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -8,9 +8,13 @@ can support a tiny house. They try it through several seasons in the Workshop, p
 it and go away. Another player can plant it in a different world, without the author,
 the AI service or Blender being present.
 
-**That round trip is the product.** The island gives creations a place to meet, change
-and acquire a history. Prioritise a working round trip over filling the island with
-scenery or adding more brush shapes.
+A second player builds a wooden staircase by hand. They ask AI to design a house
+inside the hill around it, delegate the excavation, fit a door themselves and later
+dig a secret room with a shovel. They save the design for someone else's hillside.
+
+**Players decide how much to delegate, even halfway through a build.** Prove both
+the growing oak and the [Hobbit house](#the-hobbit-house) in a playable world
+before calling the architecture complete.
 
 ## Release map
 
@@ -18,6 +22,7 @@ scenery or adding more brush shapes.
 |---|---|---|
 | A living object | I0 baseline → I1 state and time → I2 growth → I3 descendants | Cut a growing oak twice, reload, and see only viable roots resprout. |
 | A creator can reuse it | I4 local Gallery and Workshop | Generate a willow and play with two versions offline. |
+| A player can take over any build | I0 blueprint design → I1–I3 components → I4 local construction → I5 tools | Build around a handmade staircase, delegate excavation, then extend the house by shovel. |
 | A creator can refine what already exists | I0 capability design → I4 selective upgrades → I5 tool use | Teach an existing character to hold a shovel, then add digging and wear to that shovel in separate revisions. |
 | Two players can share it | I5 interactions and I7 shared Gallery, both after I4 | Two independently authored objects work together in a recorded session. |
 | An artist can supply the shape | I6 after I4, optional | The same lifecycle runs on imported geometry without Blender installed. |
@@ -79,6 +84,8 @@ The original Gallery definition stays pristine. Inspecting a cut log should show
 both “from this oak” and “made from this Gallery version”. Placing another copy starts
 from its chosen seed and initial parameters. Sharing a particular lived-in object or
 assembly, with other players' attachments, needs separate consent and is deferred.
+Players can share a [blueprint](#blueprints-and-assemblies) of the design without
+transferring the original possessions or their history.
 
 ### 2. Author the response, let the world decide the outcome
 
@@ -328,13 +335,27 @@ stages. Investigate rigs and morphs later. Keep editable source as optional
 authoring material. Never execute Blender scripts from a Gallery upload. A player
 needs only the checked module to use it.
 
-**Publish a version.** Keep `catalog/<sha256>/` with the executable, manifest,
+**Publish a version.** Keep `catalog/<sha256>/` with the module or blueprint, manifest,
 pictures at both sizes, short replayable trial and check report. Record the author,
 license, parent hash, allowed reuse, contract, compiler and SDK revision, parameter
 ranges and units, forms, sizes, bounds, materials, capabilities and measured costs.
 Keep source for reproducible builds and authorised remixing. Make prompt history
 private by default. Label author descriptions separately from properties observed
 in versioned tests. A publisher cannot grant a capability by editing a tag.
+
+**Capture a build.** Select the pieces and excavation boundaries, choose an origin
+and preview exactly what will be shared. Turn a handmade staircase, a carved room
+or a working machine into a blueprint without AI. Offer to parameterise it for
+another slope or character size. Export only authorised design data. Replace
+references to the original site with named requirements. Exclude occupants,
+inventory, private state, ownership and unrelated edits. If two edits cannot be
+separated safely, ask the player to narrow the selection or redraw the volume.
+
+Index materials, tools, characters, Smart Elements, assemblies and terrain designs
+in the Gallery. Store reusable assembly and terrain designs as blueprints. Offer
+behaviour extensions such as wear or regrowth as permitted revisions compiled
+into the target's checked WASM. Show dependencies, reuse rights and required work
+before placement.
 
 **Use it again.** Rebuild the local search index from the entries. Resolve saves by
 hash even if the original folder was renamed. Keep metadata revisions separate
@@ -375,9 +396,84 @@ A project crossing someone else's land waits for the required rights. An invente
 excavator submits the same requests and pays the same costs as a person. Workshop
 mode may accelerate a trial within its permitted area. Terrain editing never needs AI.
 
+#### Blueprints and assemblies
+
+| Concept | What it records | Example |
+|---|---|---|
+| Smart Element | One sandboxed WASM definition with its own shape, capabilities and responses | A door that opens or a working engine |
+| Blueprint | Immutable, declarative instructions for making something, with site requirements and material estimates | Excavate a room, frame the opening and fit the door |
+| Project | One use of a blueprint at a site, with an owner, approved scope, progress and costs | The room is dug and the door still needs timber |
+| Assembly | A group of actual placements with stable IDs, physical connections and optional coordinating behaviour | The frame, hinges and door can be repaired separately |
+
+A blueprint has a local origin, dimensions and parameters, named anchors, volumes
+to preserve and ordered steps with prerequisites. A step names its target, required
+inputs and observable completion condition. It may add or remove a volume, reuse
+an existing piece, place a new one, fit it or connect parts. Pin definitions and
+nested blueprints by hash. Reject cycles, missing dependencies and excessive
+expanded depth, step count, volume or cost before starting. A blueprint contains
+no executable code. An assembly can use a checked Smart Element as its controller.
+
+A car can start as one Smart Element or be assembled from a chassis, engine,
+steering, seats and wheels. A later revision can turn the engine into a removable
+placement. Map its state, mass and connections once and retire the original
+internal part in the same transaction. Removing it disables drive. Replacing it
+with a compatible engine restores drive without rebuilding the car. Grouping
+pieces grants no ownership or physical attachment by itself.
+
+#### From design to work
+
+1. **Survey and preview.** Players can sketch a design, reuse one or ask AI to
+   adapt it using permitted site measurements. Show a transparent overlay of
+   cuts, additions, supports and protected spaces, with material quantities,
+   work estimates and conflicts. Let the player change dimensions or materials
+   and approve only selected stages. A preview has no world effects.
+2. **Choose who does each step.** Work freehand, follow the overlay, delegate
+   selected steps or approve the entire build. The engine can complete approved
+   work without further manual strokes where world rules allow. Pause between
+   operations, take over by hand, revise the remaining plan or hand it back.
+   Recognise a hand-built step by its result, including support and fit.
+3. **Use one physical path.** Resolve approved steps into bounded native
+   [world actions](engine/src/live/action.rs) through `World::apply`. A shovel
+   stroke and a planned excavation both subtract from the composed SDF. Carve
+   a portable object in its local frame. AI may specify complex volumes. The
+   engine applies edits and regenerates affected meshes. Never overwrite the
+   existing mesh or regenerate the base area to complete a plan.
+4. **Recheck and record.** Validate reach, tools, support, occupants, rights
+   and resources at execution. Commit each operation with its cost and progress
+   exactly once. Record resolved operations for deterministic replay without AI.
+   If a player changes the site, remeasure remaining work, preserve completed
+   steps and require renewed approval for changed impact or cost. Pause on
+   conflicts. Cancellation releases unused reservations and leaves completed
+   work in place. Apply normal undo rules to any requested reversal.
+
+World rules set the price of execution. In a **creative** world a player may
+authorise instant construction with supplied materials. In a **survival** world
+the same plan needs real wood, stone, tools, time and labour. Players can use
+timber from a felled oak, salvage a beam or put an excavator to work. Count
+an existing beam once. Charge only for new work and account for spoil, recovered
+material and waste. Neither mode bypasses protected land or occupant checks.
+Switching between a shovel and a machine changes throughput and cost. It never
+requires an AI call.
+
+#### The Hobbit house
+
+Ask for three rooms in an existing hillside, with a round wooden door, fireplace,
+chimney and windows facing the lake. Keep the handmade staircase and a nearby
+tiny dwelling. Have the Workshop propose excavation volumes, stone foundations,
+timber supports and floors, fitted openings, furniture and a bill of materials.
+Sequence temporary supports wherever digging first would cause a collapse.
+
+**Acceptance demonstration.** On seed 1, delegate the entrance and two rooms,
+dig part of the third by hand, then resume automatic work. Fit the door manually.
+Disconnect AI, reload, widen the bedroom with a shovel and add a secret passage.
+Walk through at both sizes. Verify collision, reach, supports, retained edits,
+material totals and the neighbours' safety. Capture the finished design and fit
+it to a second hill. Require a fresh survey and new identities. The original
+home, its owners and contents stay where they were.
+
 ### 8. Limits and failure behaviour
 
-Retain a single sandboxed module with zero host capabilities. No filesystem,
+Retain one sandboxed module per executable definition with zero host capabilities. No filesystem,
 network, host clock, threads or ambient randomness. Supply only versioned data.
 Keep `wasmparser` checks, Wasmtime fuel and memory caps, checked ABI reads and
 finite, bounded scene and command outputs. Validate every runtime revision and
@@ -405,16 +501,16 @@ profiling only. Expose denied actions and exhausted budgets in the inspector.
 
 ## Implementation order and acceptance tests
 
-All milestones below are open. I0–I4 deliver the first local creation loop. I5–I7
+I0 records the baseline and design examples. I1–I4 deliver the first local creation loop. I5–I7
 prove that independent creations can live together and be shared. I8–I9 address
 island scale and major landscape interventions. Each milestone includes negative
 tests, replay and a demonstration before closing it.
 
 ### I0 · World foundation review and contract design
 
-Close out the parts of [WORLD_PLAN.md](WORLD_PLAN.md) that affect Smart Elements.
-Keep the current contract and saves for the baseline. Produce executable regression
-cases for today's behaviour and design fixtures for the proposed changes.
+**I0 review complete, 2026-12-17.** The baseline keeps the current contracts
+and saves. The tests below reproduce the relevant [world behaviours](WORLD_PLAN.md)
+and exercise proposed changes in reference models. I1 starts the live implementation.
 
 **Record the physical baseline (F–I, N, O and R).**
 
@@ -450,7 +546,9 @@ The same bench lost both seats after sawing and offered both on a
 detached middle piece after carving. That piece also kept the whole bench's
 mass. Check every future form against the material that actually survived.
 The [oak and lamp examples](docs/ISLAND_LIVES.md) now cover the first contract
-review. Next in I0, model the character and shovel revisions independently.
+review. The [character and shovel review](docs/ISLAND_TOOLS.md) follows one
+held copy through an upgrade, breakage and repair. The [house review](docs/ISLAND_HOUSE.md)
+checks a restart during excavation and replacement of a fitted door.
 
 **Design the contracts for change (L, U and X).**
 
@@ -458,29 +556,80 @@ review. Next in I0, model the character and shovel revisions independently.
   Walk a growing tree and a non-tree example, a lamp that consumes stored energy,
   through the same transitions. Specify units, indices, failure codes, budgets,
   simulation time, durable state, wake order and cold restart behaviour.
-- [ ] Model the [character and shovel revisions](#evolving-existing-characters-and-objects)
+- [x] Model the [character and shovel revisions](#evolving-existing-characters-and-objects)
   as independent fixtures. Specify hand and grip matching, hold, release, use,
   breakage and repair. Distinguish an authored revision from a state change
   during play. Include a plain player, an inert prop and an unchanged second copy.
-- [ ] Define how the world resolves a tool's allowed materials, action size,
+- [x] Define how the world resolves a tool's allowed materials, action size,
   rate and cost, plus material density, friction and hardness. Keep the physical
   bases and bounds in the engine. Pin creator-defined values by hash for replay.
   Show how the shovel requests an existing SDF edit without gaining unrestricted
   access to terrain or requiring AI during play.
-- [ ] Specify selected upgrades, defaults, state conversion, rollback and
+- [x] Specify selected upgrades, defaults, state conversion, rollback and
   refusal. Walk through adding wear to an already held shovel, removing a busy
   hand and upgrading a carved oak with a home attached. Preserve the old version
   for other users. Document which changes require a new engine operation.
-- [ ] Measure callback fuel, geometry sizes, saved bytes and current tick cost.
+
+[Equipment snapshot at tick 60](engine/tests/corpus/smart/held.json) ·
+[Executable examples](engine/tests/redefinitions.rs) ·
+[Limits and migration rules](docs/ISLAND_TOOLS.md)
+
+The reference model passes all 20 character, shovel and size combinations.
+It uses native garden strokes and the saved island stump. Equipment, the
+home attachment and upgrades remain test fixtures. The existing machine
+recordings replay unchanged.
+
+**Review construction and budgets.**
+
+- [x] Before changing the WASM contracts, write a canonical house blueprint,
+  a partially completed project and an assembly with one replaceable part.
+  Map each step to native actions, prerequisites, completion checks, material
+  quantities, labour and salvage. Set limits on expanded nested designs.
+  Compare manual, guided, mixed and automatic builds under both world policies.
+- [x] Measure callback fuel, geometry sizes, saved bytes and current tick cost.
   Inventory every reader of placement and character data, including histories,
   returned objects, inspector, checkpoints and network messages. Review element,
   character and save version changes together.
 
+[Half-dug house](docs/ISLAND_HOUSE.md) ·
+[Project 12](engine/tests/corpus/house/partial.json) ·
+[Sealed save](engine/tests/corpus/house/partial.plateau) ·
+[Construction tests](engine/tests/construction.rs) ·
+[Costs and reader review](docs/ISLAND_REVIEW.md) ·
+[Measurement program](engine/examples/island_costs.rs)
+
+All four scripted routes finish with the same save within each policy. Dig
+the back half next. Keep the stone steps and the tiny home's reserved space.
+Survival still needs 900 labour ticks, six timber and seven stone, including
+five stone reserved for the post. Project data lives beside the save until I1.
+The seed 1 house with real tools, occupants and hauling remains an I5 test.
+
+Two character changes account for 1,343,122 bytes of undo history in a
+1,368,989-byte checkpoint. Measure compact history before adding upgrade
+records. The review also fixed attribution after anonymous edits and kept
+returned modules pinned. Neither fix changes a contract or the save format.
+
+**Window replay, 2026-12-17.** The [26 island actions and five house actions](docs/ISLAND_BASELINE.md#window-replay)
+ran in the release player. Clock lines had moved the camera to the origin.
+After the [viewer fix](play/src/replay.rs) the last view stayed beside the
+split bench. The green door appeared above all three treads. The pack still
+held 38.7 tonnes of excavated soil. Cover hauling and storage in I5.
+
+**Local checks.** All 69 non-player workspace targets completed across resumed
+runs (550 passed, four ignored). The release player passed 23 tests. The
+release machine and network suites passed seven each. A parallel debug
+driving test exceeded its 30-second limit under load. Both network runs
+passed serially with the original limit. The machine recordings were
+regenerated and replayed without a diff. The regenerated seed 1 landscape
+matched the recorded SHA-256. Cross-machine confirmation remains with CI.
+
 **Exit tests.** Existing recordings replay unchanged. Each known physical failure
 has a named reproduction and a milestone for its fix. From saved data alone a
 reviewer can predict the oak's and lamp's next events and explain which character
-can hold or use each shovel version. Every missing behaviour has a failing or
-pending test. Review these examples before changing either WASM interface.
+can hold or use each shovel version. Given a half-dug room and a handmade
+staircase, identify the next legal step, what must be preserved and what remains
+to pay. Every missing behaviour has a failing or pending test. Review these
+examples before changing either WASM interface.
 
 ### I1 · Durable lives, events and a deterministic scheduler
 
@@ -494,6 +643,10 @@ Depends on I0. Work in `sdk/`, `engine/src/{check,wasm,compose,edit}.rs`,
   without changing its body. Expose the next wake and last refusal in the inspector.
 - [ ] Route authoritative events through the same ordered transitions in local play,
   logs and sessions. Include persistent data in hashes and checkpoint restoration.
+- [ ] Persist project IDs, blueprint hashes, site bindings, approved scope,
+  step progress, reservations and costs. Track assembly membership, component
+  IDs and graph connections. Restart between steps and retry the last operation.
+  Verify no duplicate placement, excavation, debit or reward.
 
 **Exit tests.** Save one tick before germination. Restart, join late, evict and
 recreate the guest, and replay with different frame grouping. Each run produces one
@@ -515,6 +668,9 @@ scene collision, movement, graph updates, carving and `play/` presentation.
   age, moisture, stage, blocking reason and next wake during Workshop trials.
 - [ ] Close I0's refit, terrain occupancy and shared collision cases. Verify
   reach, support and permissions after settling, including across plot edges.
+- [ ] Execute a small fixed room plan through native actions. Preserve a
+  pre-existing staircase, fit a door and extend the room by hand. Block a
+  conflicting cut near a tiny dwelling before it can remove support.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
@@ -535,6 +691,9 @@ water, carrying, ownership and history.
 - [ ] Teach the growing oak to resprout only from its viable rooted portion.
   Prove the same protocol works for the lamp, whose detached casing cannot use
   the energy retained by its power source.
+- [ ] Build a support from felled timber. Dismantle, recover and reuse it.
+  Distinguish releasing a joint from breaking a part. Check support, rights,
+  remaining material and connections after replacement, undo and replay.
 
 **Exit tests.** Cut high, low, sideways and through a branch. Saw a carried log
 again after setting it down. Verify support, carrying at both sizes, flotation,
@@ -560,6 +719,10 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
 - [ ] Run a real AI authoring trial for a water-loving willow and an independently
   prompted non-growing variant. Retain the prompts with permission, sources,
   validation reports, repair count, elapsed time, cost and reproducible artifacts.
+- [ ] Capture a handmade staircase as a blueprint. Ask AI to design the
+  hillside house around it. Implement site preview, cost estimates, guided
+  building, partial delegation and full local execution. Pause, finish a step
+  by hand and resume offline. Compare a second build using the saved blueprint.
 
 **Exit tests.** A matching request reuses an entry without a model call. A changed
 rule produces a traceable remix. Run a deliberately broken draft through correction
@@ -578,6 +741,12 @@ interactions in small increments, each with a working producer and consumer.
   and validated use. Show the held item in first and third person. Repeat with
   a different compatible tool without changing the character.
 - [ ] Close any vehicle-specific overlap cases from I0.
+- [ ] Refine a car into an assembly with a removable engine. Test drive,
+  detachment and compatible replacement. Check that the old engine's mass
+  and fuel appear exactly once and that an incompatible swap leaves it intact.
+- [ ] Run the [Hobbit house demonstration](#the-hobbit-house) with the actual
+  shovel and a player-made machine. Compare creative and survival costs.
+  Exhaust the timber supply, replenish it and finish without redoing work.
 - [ ] Add heat exposure, material consumption, extinguishing and damage policy.
   Then add environmental inputs needed for seasonal growth, decay and pollination.
   Define the source, units, sampling frequency and replay data for each.
@@ -624,6 +793,9 @@ artifact transfer and approval separate from simulation messages.
   permission changes, updates and delisting on a real server.
 - [ ] Race a tool upgrade against a pickup. Reject stale or unauthorised changes.
   A late joiner must see the same holder, definition hashes, wear and actions.
+- [ ] Share a nested blueprint with a second player. Check admission of every
+  dependency. Have one player finish a beam while another delegates the same
+  step. Verify one beam, one charge and identical progress after reconnect.
 - [ ] Run the two-player demonstration below with fresh client caches and retain
   the session log, checkpoints, hashes and journal of player-visible outcomes.
 
@@ -657,13 +829,15 @@ Use [budget tests](engine/tests/budgets.rs) for deterministic work limits.
 
 ### I9 · Large construction projects
 
-Depends on I3 and I7. Can proceed independently of full forest population.
+Depends on I5's local construction demonstration and I7. Can proceed
+independently of full forest population.
 
 - [ ] Use existing SDF features and indexed edits for a tunnel preview crossing
   several tiles. Split work into bounded regions under one project ID. Give
   players and machines the same preview, authority checks and progress record.
-- [ ] Add impact accounting, resource reservations, pause, cancellation and safe
-  resumption. Distinguish undoable work from later changes owned by others.
+- [ ] Extend the house project's impact checks, reservations, pause, cancellation
+  and resumption across tile boundaries. Distinguish undoable work from later
+  changes owned by others. Bound cumulative work across nested blueprints.
 
 **Exit tests.** A tiny digs a 2 cm cave, then a person proposes a tunnel across
 the same hillside. A protected home and a change of permission after preview both
@@ -685,6 +859,8 @@ acceptance exercise.
 | `engine/tests/smart.rs` | Table-driven form, event, state and revision cases. Multiple seeds, min/default/max parameters, both sizes and a size change mid-interaction. Compare durable data and the next response after restoration. |
 | `engine/tests/redefinitions.rs` | Pair characters with and without a usable hand with each shovel revision. Test both sizes, one edit per valid stroke, no edit on denial, retained wear, broken parts, busy hands, stale upgrades, untouched copies and replay after reload. |
 | `engine/tests/descendants.rs` | Plane and mask splits, resource conservation, ancestry, retained anchors, permissions, fallback, occupied objects and undo. Cross-check existing support, graph, relations, tools and rights tests. |
+| `engine/tests/construction.rs` | Compare manual, guided, delegated and mixed builds against the same room, support and access requirements. Replay each trace to its own exact hashes. Verify single charges, salvage, changed sites, partial work, cancellation, occupied cavities, component swaps and offline restart. |
+| `make/tests/blueprints.rs` | Capture permitted handmade work, preview without mutation, fit to another site and resolve nested hashes offline. Reject cycles, oversized expansion, missing dependencies and unauthorised content. |
 | `engine/tests/schedules.rs` | Same-tick ordering, cancellation, long sleeps, clock boundaries, owner fairness, quota exhaustion and cold versus warm guests. Compare a stepped reference run to any accelerated path. |
 | `engine/tests/smart_limits.rs` | Invalid declarations, non-finite output, unsupported imports, bad or oversized state, traps, fuel exhaustion, excess births and repeated failures. Verify atomicity and that unrelated objects progress. |
 | `make/tests/gallery.rs` | Reuse, parameter adjustment, generation, repair, rejected claims, explicit remix permissions, clean rebuild, index recovery, exact hash lookup and optional Blender conversion. |
@@ -761,6 +937,7 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Start with I0.** Keep the physical recordings, oak and lamp transitions and
-the character and shovel revision sequence. Use them to review the contracts
-before adding callbacks or changing the save format.
+**Next in I1.** Use the [version decision](docs/ISLAND_REVIEW.md#version-decision)
+and the I0 fixtures to land the durable state contract, validation and save
+migration together. Keep the first lamp and seed on fixed bodies while proving
+restart, wake order and replay.

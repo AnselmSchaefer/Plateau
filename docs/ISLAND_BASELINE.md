@@ -3,7 +3,8 @@
 [Island plan](../ISLAND_PLAN.md#i0--world-foundation-review-and-contract-design)
 
 These headless tests run the carried WASM in the engine. They record behaviour
-before the Smart Element contracts change. The window demonstration is still open.
+before the Smart Element contracts change. The [window replay](#window-replay)
+checks the same actions in the player.
 A passing reproduction means the failure is still present. Replace its expectation
 when fixing it and review the first differing action before keeping new hashes.
 
@@ -47,6 +48,46 @@ At (1279, 768) the ground reported sea at −24 m where the landscape expected
 dry land. [`the_seed_one_shore_currently_fails_its_own_join_check`](../engine/tests/landscape.rs)
 reproduces the rejection. Investigate the shore tolerances before I8 populates
 the island.
+
+## Window replay
+
+Build the release player and generate the [seed 1 landscape](../ISLAND_PLAN.md#normal-gates-and-island-launch).
+From the repository root, use temporary saves so the player cannot overwrite
+the recordings. The player starts on tile (0, 0), so supply ground there
+as well as at the recorded claim (21, 10). The house starts with the soil
+bank and staircase, just before the first carve.
+
+```sh
+work=$(mktemp -d)
+cp engine/tests/corpus/machines/island.plateau "$work/island.plateau"
+target/release/plateau-play areas/modules/ground.wasm \
+  --tile 21,10:areas/modules/ground.wasm \
+  --landscape landscapes/island-seed-1-reach-32.landscape \
+  --save "$work/island.plateau" --player ann \
+  --replay engine/tests/corpus/machines/island.jsonl
+
+sed '/^sdf carve/,$d' engine/tests/corpus/house/partial.plateau > "$work/house.plateau"
+target/release/plateau-play --save "$work/house.plateau" --player ann \
+  --replay engine/tests/corpus/house/by-hand.jsonl
+```
+
+The island run showed the felled crown beside the stump on the shore. In
+the first run the view jumped back to (0, 0) as the clock advanced. The
+clock has no player and the logged coordinates are placeholders. The
+[viewer](../play/src/replay.rs) now follows player actions and keeps the
+view through clock and settling lines. The regression
+`the_island_clock_leaves_the_view_at_the_cut_bench` uses the full recording.
+After the fix, the view stayed beside the cut bench at (1348, 661) on
+tile (21, 10) through the last two ticks. The HUD counted five elements.
+
+The [house](ISLAND_HOUSE.md) finished with the green door above three stone
+steps. The HUD counted seven terrain edits and two elements. It also showed
+38.7 tonnes of spoil in the pack. I5 needs to address hauling that much soil.
+
+These are scripted playbacks using a single local camera. The player runs
+frames between actions and streams terrain as the viewpoint changes. Some
+chunks were still arriving during the cuts. Use the headless tests for
+per-action outcomes, the tiny cavity, exact hashes and graph consistency.
 
 ## Checkpoints and vehicle contacts
 

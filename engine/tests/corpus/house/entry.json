@@ -1,0 +1,6 @@
+{
+  "steps": [
+    {"id":"post","after":"back","work":{"Place":{"at":[-1200,0,-4100],"module":"pillar","sha256":"f7b90bbd018d0d405c0e5ff363e50b895ef9c70a7787c2eef3539f00693ef235"}},"ticks":180,"timber":0,"stone":5},
+    {"id":"door","after":"post","work":{"Fit":{"from":[300,1600,3700],"module":"hobbit-door","sha256":"8e47f4f6d12027f000ee464909cb922981db8cdf459731275fbd4812579f2c97"}},"ticks":120,"timber":6,"stone":2}
+  ]
+}

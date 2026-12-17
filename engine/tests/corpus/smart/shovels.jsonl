@@ -1,0 +1,5 @@
+{"grip":null,"dig":null,"wear":"None"}
+{"grip":{"id":4,"part":1,"diameter_mm":32,"hands":1},"dig":null,"wear":"None"}
+{"grip":{"id":4,"part":1,"diameter_mm":32,"hands":1},"dig":{"grip":4,"part":2,"length_mm":1000,"radius_mm":100,"interval":30,"cost":3},"wear":"None"}
+{"grip":{"id":4,"part":1,"diameter_mm":32,"hands":1},"dig":{"grip":4,"part":2,"length_mm":1000,"radius_mm":100,"interval":30,"cost":3},"wear":"Whole"}
+{"grip":{"id":4,"part":1,"diameter_mm":32,"hands":1},"dig":{"grip":4,"part":2,"length_mm":1000,"radius_mm":100,"interval":30,"cost":3},"wear":"Parts"}
