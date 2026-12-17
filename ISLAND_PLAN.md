@@ -639,9 +639,19 @@ Depends on I0. Work in `sdk/`, `engine/src/{check,wasm,compose,edit}.rs`,
 **I1 in progress, 2026-12-17.** The first live element is the
 [sleeping acorn](elements/seed/element.rs). Open the [tick 59 save](engine/tests/corpus/smart/seed-59.plateau)
 and advance one tick. Placement 1 changes from dormant to germinated, keeps its
-shell and goes to sleep. Its guest is discarded after every call. The [lamp
-fixture](engine/tests/corpus/smart/lamp.rs) runs the I0 energy and switch trace in
-Wasmtime with a test balance. A player cannot yet place and switch this lamp.
+shell and goes to sleep. Its guest is discarded after every call.
+
+The [brass work lamp](elements/lamp/element.rs) starts with 300 mJ. The
+[tick 90 save](engine/tests/corpus/smart/lamp-off.plateau) keeps it switched
+off with 210 mJ left. In the garden, face the red switch at (27.2, 0.11, 48.14)
+from the positive Z side and press F. It should light for 210 ticks. To try
+this without overwriting the recording, run
+
+```bash
+mkdir -p target/saves
+cp engine/tests/corpus/smart/lamp-off.plateau target/saves/try-lamp.plateau
+cargo run --release -p plateau-play -- --save target/saves/try-lamp.plateau
+```
 
 - [x] Replace the region contract and save format. Add inert SDK defaults, checked
   form and parameter declarations, versioned counter helpers, bounded authored
@@ -651,15 +661,20 @@ Wasmtime with a test balance. A player cannot yet place and switch this lamp.
   cancellation in saves, hashes, checkpoints and undo. Show form, next wake and
   last refusal in the save inspector. See [schedules](engine/tests/schedules.rs),
   [lamp trace](engine/tests/smart.rs) and [failure cases](engine/tests/smart_limits.rs).
-- [ ] Extend the transaction to checked effects. Wire the lamp's placement balance,
-  use anchor, switch and light into the world. Check the debit independently of
-  authored bytes. Connect the body and partition exports as I2 and I3 introduce
-  their physical checks. Refuse unsupported effects in the meantime.
+- [x] Connect the lamp's placement balance, use anchor and light to the world.
+  Check reach and obstruction using the actual switch. Check the debit,
+  deadline and light command independently of authored bytes. Restore the light
+  from the committed form. Show the balance and last commit in the inspector.
+- [ ] Connect the body and partition exports as I2 and I3 introduce their
+  physical checks. Refuse unsupported effects in the meantime.
 - [ ] Add per-owner scheduling and measure the global limit (currently 16 wakes per
   tick). Add subscriptions, limited observations and explicit reactivation after
   two refused wakes. Keep deferred wakes in order across a restart.
-- [ ] Extend the common transition path to player and environmental events in
-  local play, logs and sessions. Check the press-on-deadline case with two clients.
+- [x] Use the same switch transition for solo play, logged presses and sessions.
+  Check a press and duplicate delivery on two clients at a deferred wake's deadline.
+- [ ] Extend this path to environmental events. Give presses priority over
+  scheduled work at the same tick even when there is room in the wake budget.
+  Currently the session processes each line in order and a completed wake stands.
 - [ ] Persist project IDs, blueprint hashes, site bindings, approved scope,
   step progress, reservations and costs. Track assembly membership, component
   IDs and graph connections. Restart between steps and retry the last operation.
@@ -672,8 +687,15 @@ with one germination and no pending wake. Solo replay records elapsed ticks even
 on otherwise idle frames. During window replay the log owns the clock until
 control returns to the player.
 
-All carried modules rebuilt. All seven creations in `made/` and the seed passed
-their checks. The 14 kept saves use version 5 and all 27 module references match.
+**Local checks for the lamp.** The world test runs to exhaustion after a
+restart, a checkpoint join and solo replay. The lamp keeps its balance through
+a move and removal followed by undo. The two replicas agree when the first 16
+wakes fill the tick and a press cancels the last wake. A second guest accepts
+its own unpaid burn, changed light ID, excess brightness and missing deadline.
+The host refuses all four. An interactive playthrough is still pending.
+
+All carried modules rebuilt. All seven creations in `made/`, the seed and the lamp
+passed their checks. The 15 kept saves use version 5 and all 29 module references match.
 The SDK, inspector and focused engine suites passed, including rejection of
 malformed declarations and failed responses. The workspace compiled with tests
 enabled. All 24 player tests and seven network tests passed in release mode.
@@ -968,7 +990,6 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I1.** Use the [version decision](docs/ISLAND_REVIEW.md#version-decision)
-and the I0 fixtures to land the durable state contract, validation and save
-migration together. Keep the first lamp and seed on fixed bodies while proving
-restart, wake order and replay.
+**Next in I1.** Keep the lamp and seed on fixed bodies while testing
+per-owner scheduling and press ordering at a tick boundary. Extend the
+observation protocol and add durable construction progress before closing I1.

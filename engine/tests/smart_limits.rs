@@ -151,3 +151,21 @@ fn a_trap_retries_once_then_parks_without_blocking_a_neighbour() {
     assert_eq!(parked.value.wake_at, None);
     assert_eq!(parked.refusal, Some(Refusal::Failed));
 }
+
+mod guest;
+
+#[test]
+fn the_host_checks_spend_light_and_deadline_even_when_the_guest_accepts_everything() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad-light");
+    guest::build_element(&dir, "bad-light", include_str!("corpus/smart/bad-light.rs"));
+    let bytes = std::fs::read(dir.join("elements/modules/bad-light.wasm")).unwrap();
+    let el = CompiledElement::load("fixture", &bytes, Limits::default()).unwrap();
+    let original = el.initial(1, &[], 7, 0, 300).unwrap();
+    for (tick, reason) in [(60, "debit"), (61, "light command"), (62, "light command"), (63, "deadline")] {
+        let err = el.respond(1, &[], &original, tick, Event::Wake).unwrap_err();
+        assert!(err.to_string().contains(reason), "{tick}: {err}");
+    }
+    assert_eq!(original.stock, 300);
+    let valid = el.respond(1, &[], &original, 64, Event::Wake).unwrap();
+    assert_eq!((valid.stock, valid.wake_at), (236, Some(124)));
+}

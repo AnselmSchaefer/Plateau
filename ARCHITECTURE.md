@@ -156,7 +156,9 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   before replacing the old one. The world keeps one wake per placement in order of
   deadline, placement ID and sequence. Solo logs record `Advance` before ordinary
   script effects. Session logs use `Tick`. Both advance the same queue one tick at a time.
-  The first implementation accepts state-only wakes. See [ISLAND_PLAN.md](ISLAND_PLAN.md).
+  A switched light uses the same transition for a wake and a player press. The
+  engine checks the switch in the live scene and validates the debit, deadline
+  and local light before committing. See [ISLAND_PLAN.md](ISLAND_PLAN.md).
 - **Bodies of parts** (`live::vehicles`, with the arithmetic in `vehicle`; phase N): an element
   that says what it is made of (`Region::parts`: wheels, hulls, paddles, propellers, wings, rotors,
   sails, legs, jets, motors) is a rigid body the world steps at its clock (`Action::Drive { ticks }`,

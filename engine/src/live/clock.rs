@@ -98,6 +98,10 @@ impl World {
         self.bring_in(actor.id, actor.body);
         self.gazes.insert(actor.id.to_string(), gaze);
         let at = actor.body.feet.map(|c| c as f32);
+        if self.has_switch(gaze.hit.0) {
+            let may = self.may_interact(actor, at);
+            return if may.is_done() { self.press_switch(actor, gaze.hit) } else { may };
+        }
         let (outcome, rest) = self.together(|world| {
             let may = world.apply(Actor { id: actor.id, body: &mut *actor.body }, Action::Interact { at });
             if may.is_done() {

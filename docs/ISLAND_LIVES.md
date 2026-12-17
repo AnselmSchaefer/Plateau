@@ -15,7 +15,10 @@ parser checks the draft against the carried region types. Two small Rust
 functions stand in for authored rules and host validation. The tests scan two
 rows each tick, use a recorded occupancy result and compare exact state bytes.
 
-I1 now tests the lamp's energy rule in a compiled guest against this trace.
+I1 now runs [the lamp](../elements/lamp/element.rs) in a compiled guest
+against this trace. The [saved lamp](../engine/tests/corpus/smart/lamp-off.plateau)
+is off at tick 90 with 210 mJ left. The engine independently checks its
+debit and the light's ID, position, colour, power and radius.
 The [live seed](../elements/seed/element.rs) exercises the bounded queue,
 [ordinary save](../engine/tests/corpus/smart/seed-59.plateau), checkpoints
 and session replay in [schedules](../engine/tests/schedules.rs). Its form

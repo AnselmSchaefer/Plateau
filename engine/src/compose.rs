@@ -378,7 +378,8 @@ impl CompiledElement {
         probe.parts()?;
         // The kinds of relation it declares, named after it (phase O).
         let kinds = probe.declares(&namespace_of(&module))?;
-        let definition = compiled.definition()?;
+        let mut definition = compiled.definition()?;
+        definition.bind_switch(&preview_scene)?;
         Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
     }
 
@@ -1495,7 +1496,12 @@ impl ElementRuntime {
     ) -> Result<Scene> {
         placed.validate()?;
         let mut wasm = compiled.compiled.instantiate_with(placed.seed, &placed.params)?;
-        let raw_scene = wasm.scene()?;
+        let mut raw_scene = wasm.scene()?;
+        if let Some(switch) = compiled.definition.switch {
+            switch.check_scene(&raw_scene)?;
+            // Only a committed life can power a light. Fragments stay dark.
+            raw_scene.lights.clear();
+        }
         let affordances = if placed.clips.is_empty() { wasm.affordances()? } else { crate::Affordances::default() };
         let parts = if placed.clips.is_empty() { wasm.parts()? } else { crate::Parts::default() };
         let clipped = clip_scene(&raw_scene, &placed.clips);
@@ -1556,6 +1562,22 @@ impl ElementRuntime {
     pub fn let_go_scripts(&mut self, wanted: &dyn Fn(u64) -> bool) {
         if let Some(kept) = &mut self.kept {
             kept.retain(|s, _| wanted(*s));
+        }
+    }
+
+    /// Keep the local layer in sync so carrying or rebuilding it cannot turn a
+    /// discharged light back on. The live world applies the same command now.
+    pub(crate) fn set_life_light(&mut self, id: u32, light: crate::Light, world: &mut SceneWorld) {
+        let Ok(i) = self.live.binary_search_by_key(&id, |l| l.placed.id) else { return };
+        let l = &mut self.live[i];
+        for scene in [&mut l.local_scene, &mut l.drawn_scene] {
+            scene.lights.clear();
+            if light.intensity > 0.0 {
+                scene.lights.push(light);
+            }
+        }
+        if !l.held {
+            world.apply_for(id, &[crate::Command::SetLight(light)], Some(l.placed.transform()));
         }
     }
 

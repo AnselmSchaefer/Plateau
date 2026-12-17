@@ -469,6 +469,9 @@ impl World {
         }
         self.clock = live.clock;
         self.lives.clone_from(&state.lives);
+        for &id in state.lives.records.keys() {
+            self.show_life(id);
+        }
         self.scripts_waiting.clone_from(&live.scripts_waiting);
         self.next_id = live.next_id;
         self.piloting.clone_from(&live.piloting);

@@ -1,7 +1,7 @@
-//! I1. Only the compiled seed knows what the three bytes mean.
+//! I1. The host checks deadlines, balances and effects independently of guest bytes.
 use plateau_engine::body::Body;
 use plateau_engine::edit::{SavedTile, WorldSave};
-use plateau_engine::live::{Action, ActionLog, Actor, World, lives::WAKES_PER_TICK, replay};
+use plateau_engine::live::{Action, ActionLog, Actor, Gaze, Outcome, World, lives::WAKES_PER_TICK, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::session::{Joining, Replica, Session};
 use plateau_engine::{Limits, PlayerState};
@@ -26,9 +26,13 @@ fn open(save: WorldSave) -> World {
 }
 
 fn plant(world: &mut World, body: &mut Body, params: Vec<f32>) -> u32 {
+    place(world, body, "seed", params)
+}
+
+fn place(world: &mut World, body: &mut Body, name: &str, params: Vec<f32>) -> u32 {
     let id = world.next_id;
     let action = Action::Place {
-        module: "elements/modules/seed.wasm".into(),
+        module: format!("elements/modules/{name}.wasm"),
         pos: [27.0 + id as f32 * 0.2, 0.0, 48.0],
         yaw: 0.0,
         rot: None,
@@ -43,9 +47,9 @@ fn plant(world: &mut World, body: &mut Body, params: Vec<f32>) -> u32 {
     id
 }
 
-fn frames(world: &mut World, body: &mut Body, count: u32, group: u32) {
+fn state_of(body: &Body) -> PlayerState {
     let feet = body.feet.map(|x| x as f32);
-    let ps = PlayerState {
+    PlayerState {
         feet,
         eye: feet,
         look: [0.0, 0.0, -1.0],
@@ -56,7 +60,11 @@ fn frames(world: &mut World, body: &mut Body, count: u32, group: u32) {
         target: 0,
         aim: feet,
         spin: [0.0; 3],
-    };
+    }
+}
+
+fn frames(world: &mut World, body: &mut Body, count: u32, group: u32) {
+    let ps = state_of(body);
     for i in (0..count).step_by(group as usize) {
         world.tick((count - i).min(group) as f32 / 60.0, Actor { id: "ann", body }, &ps, 0, 0);
     }
@@ -199,4 +207,158 @@ fn removing_and_undoing_a_germinated_seed_never_replants_it() {
         assert_eq!(world.life(id).unwrap().value, committed);
     }
     assert_eq!(w.hash(), joined.hash());
+}
+
+fn press(id: u32, anchor: u32) -> Action {
+    Action::Press {
+        gaze: Gaze { look: [0.0, -0.8, -0.6], aim: [27.2, 0.1, 48.14], hit: (id, anchor), using: true },
+    }
+}
+
+fn check_light(world: &World, id: u32, on: bool, charge: u64, due: Option<u64>) {
+    let life = &world.life(id).unwrap().value;
+    assert_eq!((life.form, life.stock, life.wake_at), (if on { 2 } else { 1 }, charge, due));
+    assert_eq!(world.scene.lights.contains_key(&(id, 1)), on);
+    assert_eq!(world.runtime.local_scene_of(id).unwrap().lights.len(), usize::from(on));
+    if on {
+        let local = world.runtime.local_scene_of(id).unwrap().lights[0];
+        assert_eq!(world.scene.lights[&(id, 1)], world.find(id).unwrap().transform().transform_light(local));
+    }
+}
+
+#[test]
+fn the_work_lamp_sleeps_without_spending_and_its_last_charge_is_final() {
+    let mut w = open(garden());
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.2, 0.0, 49.0];
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lamp.jsonl");
+    w.set_log(Some(ActionLog::create(&path).unwrap()));
+    let id = place(&mut w, &mut body, "lamp", vec![]);
+    check_light(&w, id, true, 300, Some(60));
+    frames(&mut w, &mut body, 90, 4);
+    check_light(&w, id, true, 240, Some(120));
+    let before = w.state();
+    let ps = state_of(&body);
+    let answer = w.interact(Actor { id: "ann", body: &mut body }, &ps, id, 1);
+    assert!(answer[0].said.as_deref().unwrap().contains("210 mJ"), "{answer:?}");
+    check_light(&w, id, false, 210, None);
+    let off = w.state();
+    let mut saved = w.to_save();
+    saved.seal(repo()).unwrap();
+    let example = include_str!("corpus/smart/lamp-off.plateau");
+    assert_eq!(saved.to_text(), example);
+    let mut cold = open(WorldSave::from_text(example).unwrap());
+    check_light(&cold, id, false, 210, None);
+    let mut joined = w.checkpoint().unwrap().open(repo(), Limits::default()).unwrap();
+    assert_eq!(w.hash(), joined.hash());
+    for world in [&mut w, &mut cold, &mut joined] {
+        frames(world, &mut body, 60, 3);
+        check_light(world, id, false, 210, None);
+        let outcome = world.apply(Actor { id: "ann", body: &mut body }, press(id, 1));
+        assert!(outcome.is_done(), "{outcome:?}");
+        check_light(world, id, true, 210, Some(210));
+        frames(world, &mut body, 180, 4);
+        check_light(world, id, true, 30, Some(360));
+        frames(world, &mut body, 30, 1);
+        check_light(world, id, false, 0, None);
+        let empty = world.life(id).unwrap().clone();
+        let outcome = world.apply(Actor { id: "ann", body: &mut body }, press(id, 1));
+        assert!(matches!(outcome, Outcome::Denied(ref why) if why.contains("exhausted")), "{outcome:?}");
+        assert_eq!(world.life(id), Some(&empty));
+    }
+    w.set_log(None);
+    assert_eq!(w.hash(), joined.hash());
+    let mut replayed = open(garden());
+    replay(&mut replayed, &ActionLog::read(&path).unwrap()).unwrap();
+    assert_eq!(w.to_save().to_text(), replayed.to_save().to_text());
+    check_light(&replayed, id, false, 0, None);
+    w.restore(&before).unwrap();
+    check_light(&w, id, true, 240, Some(120));
+    w.restore(&off).unwrap();
+    check_light(&w, id, false, 210, None);
+}
+
+#[test]
+fn the_switch_must_exist_and_be_within_the_actual_characters_reach() {
+    let mut w = open(garden());
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.2, 0.0, 49.0];
+    let id = place(&mut w, &mut body, "lamp", vec![]);
+    let unchanged = w.life(id).cloned();
+    let wrong = w.apply(Actor { id: "ann", body: &mut body }, press(id, 2));
+    assert!(matches!(wrong, Outcome::Denied(_)));
+    body.feet[2] += 12.0;
+    let far = w.apply(Actor { id: "ann", body: &mut body }, press(id, 1));
+    assert!(matches!(far, Outcome::Denied(ref why) if why.contains("reach")));
+    // From behind the lamp the solid shade blocks the switch.
+    body.feet[2] = 47.7;
+    let blocked = w.apply(Actor { id: "ann", body: &mut body }, press(id, 1));
+    assert!(matches!(blocked, Outcome::Denied(ref why) if why.contains("obstructed")), "{blocked:?}");
+    assert_eq!(w.life(id), unchanged.as_ref());
+    check_light(&w, id, true, 300, Some(60));
+    let save = w.to_save().to_text();
+    for (from, to) in [("\"stock\":300", "\"stock\":301"), ("\"wake_at\":60", "\"wake_at\":61")] {
+        let corrupted = save.replace(from, to);
+        assert_ne!(corrupted, save);
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad-light.plateau");
+        std::fs::write(&path, corrupted).unwrap();
+        assert!(w.reload(&path).is_err());
+        assert_eq!(w.to_save().to_text(), save);
+        check_light(&w, id, true, 300, Some(60));
+    }
+}
+
+#[test]
+fn a_press_can_replace_a_due_wake_and_retransmission_cannot_bill_two_clients_twice() {
+    // The global limit leaves the last wake due at the boundary. A press
+    // sequenced here must settle that interval exactly once and cancel it.
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    for _ in 0..WAKES_PER_TICK {
+        plant(&mut world, &mut body, vec![60.0]);
+    }
+    let id = place(&mut world, &mut body, "lamp", vec![]);
+    let at = world.find(id).unwrap().pos;
+    body.feet = [at[0] as f64, 0.0, at[2] as f64 + 1.0];
+    frames(&mut world, &mut body, 59, 4);
+    let mut session = Session::new(world);
+    session.hash_every = 1;
+    let mut ann = Replica::join("ann", &session.join("ann").unwrap(), repo(), Limits::default()).unwrap();
+    let mut bea = Replica::join("bea", &session.join("bea").unwrap(), repo(), Limits::default()).unwrap();
+    session.submit(ann.act(&mut body, Action::Join).0).unwrap();
+    session.tick(1).unwrap();
+    let due = session.since(0).unwrap();
+    ann.receive(&due).unwrap();
+    bea.receive(&due).unwrap();
+    check_light(session.world(), id, true, 300, Some(60));
+    let asked = ann.act(&mut body, press(id, 1)).0;
+    session.submit(asked.clone()).unwrap();
+    assert!(session.submit(asked).is_none());
+    check_light(session.world(), id, false, 240, None);
+    assert_eq!(session.world().life(id).unwrap().generation, 2);
+    session.tick(1).unwrap();
+    let all = session.since(0).unwrap();
+    for replica in [&mut ann, &mut bea] {
+        replica.receive(&all).unwrap();
+        replica.receive(&all).unwrap();
+        check_light(&replica.world, id, false, 240, None);
+        assert_eq!(replica.world.hash(), session.world().hash());
+    }
+}
+
+#[test]
+fn an_unlit_lamp_stays_dark_when_moved_removed_and_put_back() {
+    let mut w = open(WorldSave::from_text(include_str!("corpus/smart/lamp-off.plateau")).unwrap());
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.2, 0.0, 49.0];
+    let mut tf = w.find(1).unwrap().transform();
+    tf.pos[0] += 1.0;
+    assert!(w.relocate_placed(1, tf, None));
+    check_light(&w, 1, false, 210, None);
+    let second = place(&mut w, &mut body, "lamp", vec![]);
+    check_light(&w, second, true, 300, Some(150));
+    assert!(w.apply_settled(Actor { id: "ann", body: &mut body }, Action::Remove { id: 1 }).is_done());
+    assert!(w.apply_settled(Actor { id: "ann", body: &mut body }, Action::Undo).is_done());
+    check_light(&w, 1, false, 210, None);
+    check_light(&w, second, true, 300, Some(150));
 }

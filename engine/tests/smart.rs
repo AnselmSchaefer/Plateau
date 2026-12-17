@@ -357,15 +357,11 @@ fn restarting_does_not_grant_another_growth_retry() {
     assert_eq!(again.lives[1].stock, 120);
 }
 
-mod guest;
-
 #[test]
 fn the_sandboxed_lamp_matches_every_charge_and_switch_in_the_trace() {
     use plateau_engine::{Limits, compose::CompiledElement, wasm::life::Event};
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lamp");
-    guest::build_element(&root, "lamp", include_str!("corpus/smart/lamp.rs"));
-    let bytes = std::fs::read(root.join("elements/modules/lamp.wasm")).unwrap();
-    let lamp = CompiledElement::load("lamp", &bytes, Limits::default()).unwrap();
+    let bytes = include_bytes!("../../elements/modules/lamp.wasm");
+    let lamp = CompiledElement::load("lamp", bytes, Limits::default()).unwrap();
     let initial = lamp.initial(1, &[], 2, 0, 300).unwrap();
     let off = lamp.respond(1, &[], &initial, 60, Event::Use(1)).unwrap();
     assert_eq!((off.form, off.stock, off.wake_at), (1, 240, None));

@@ -1202,6 +1202,7 @@ impl World {
         let at = self.placed.partition_point(|e| e.id < pl.id);
         let id = pl.id;
         self.placed.insert(at, pl);
+        self.show_life(id);
         // Made again, it is told the relations it is in.
         self.show_relations_to(id);
         Ok(compiled)
@@ -1215,7 +1216,7 @@ impl World {
         let compiled = self.spawn_layer_for(pl.clone())?;
         if let Some(record) = record {
             self.history.dormant.remove(&pl.id);
-            self.lives.commit(pl.id, record);
+            self.commit_life(pl.id, record);
         }
         self.dirty = true;
         let sdf_bounds = compiled.sdf_bounds_for(&pl.params).or_else(|| if pl.is_promoted() { self.sdf_bounds_of(&pl) } else { None });

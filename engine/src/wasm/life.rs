@@ -1,7 +1,7 @@
 //! Canonical ABI for durable element events. A guest is discarded after one call,
 //! including on success. No script memory, allocator or mutable globals survive.
 use super::{Bytes, Compiled, FUEL_PER_TICK, MOST_PARAMS, Wasm};
-use crate::Result;
+use crate::{Command, Light, Result, Scene};
 use wasmtime::{bail, format_err};
 
 pub const MOST_STATE: usize = 4096;
@@ -25,9 +25,86 @@ struct Parameter {
 pub struct Definition {
     pub forms: Vec<Form>,
     parameters: Vec<Parameter>,
+    pub(crate) switch: Option<SwitchedLight>,
+}
+
+/// I1's fixed-body use binding. The light and the switch share a local ID.
+/// The first form emits the declared light, the second is dark.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SwitchedLight {
+    pub light: Light,
+    pub lit: u16,
+}
+
+impl SwitchedLight {
+    pub const CAPACITY: u64 = 300;
+
+    pub fn output(self, lit: bool) -> Light {
+        Light {
+            intensity: if lit { self.light.intensity } else { 0.0 },
+            ..self.light
+        }
+    }
+
+    pub fn check_scene(self, scene: &Scene) -> Result<()> {
+        let mut anchors = scene.instances.iter().filter(|i| i.id == self.light.id);
+        if scene.lights.as_slice() != [self.light]
+            || !anchors
+                .next()
+                .is_some_and(|i| !i.solid && scene.meshes.get(i.mesh as usize).is_some_and(|mesh| !mesh.indices.is_empty()))
+            || anchors.next().is_some()
+        {
+            bail!("expected a fixed light and a matching switch instance");
+        }
+        Ok(())
+    }
+
+    pub fn check_balance(self, life: &Life, retrying: bool) -> Result<()> {
+        let lit = life.form == self.lit;
+        if life.stock > Self::CAPACITY || (lit && life.stock == 0) {
+            bail!("invalid light balance");
+        }
+        let due = if lit {
+            Some(
+                life.last
+                    .checked_add(life.stock.min(60))
+                    .ok_or_else(|| format_err!("light deadline overflow"))?,
+            )
+        } else {
+            None
+        };
+        if (!retrying && life.wake_at != due) || (retrying && !lit) {
+            bail!("invalid light deadline");
+        }
+        Ok(())
+    }
 }
 
 impl Definition {
+    pub(crate) fn bind_switch(&mut self, scene: &Scene) -> Result<()> {
+        if !self.forms.iter().any(|f| f.use_item) {
+            return Ok(());
+        }
+        let [light] = scene.lights.as_slice() else {
+            bail!("use-item needs one fixed light")
+        };
+        if self.forms.len() != 2
+            || !self.forms.iter().all(|f| f.use_item)
+            || light.id == 0
+            || light.id > u16::MAX as u32
+            || light.intensity <= 0.0
+        {
+            bail!("invalid switched light declaration");
+        }
+        let switch = SwitchedLight {
+            light: *light,
+            lit: self.forms[0].id,
+        };
+        switch.check_scene(scene)?;
+        self.switch = Some(switch);
+        Ok(())
+    }
+
     /// Complete a placement's inputs before either drawing it or running its events.
     pub fn parameters(&self, given: &[f32]) -> Result<Vec<f32>> {
         super::check_params(given)?;
@@ -140,6 +217,12 @@ impl crate::compose::CompiledElement {
         let life = guest.read_start(ret, tick, stock)?;
         guest.finish_life("initial", ret)?;
         self.validate_life(seed, &params, &life)?;
+        if let Some(switch) = self.definition.switch {
+            if life.form != switch.lit || stock != SwitchedLight::CAPACITY {
+                bail!("invalid initial light");
+            }
+            switch.check_balance(&life, false)?;
+        }
         Ok(life)
     }
 
@@ -156,7 +239,7 @@ impl crate::compose::CompiledElement {
         Bytes(guest.memory.data(&guest.store)).success(ret, 1)
     }
 
-    /// State-only transaction. Do not expose a partial result if an effect is
+    /// Do not expose a partial result if an effect is
     /// unsupported, the debit fails or a second, clean guest rejects the bytes.
     pub fn respond(&self, seed: u64, params: &[f32], life: &Life, tick: u64, event: Event) -> Result<Life> {
         self.validate_life(seed, params, life)?;
@@ -195,11 +278,33 @@ impl crate::compose::CompiledElement {
         let d = Bytes(guest.memory.data(&guest.store));
         d.success(ret, 8)?;
         d.slice(ret, 1, 72)?;
-        if d.flag(ret + 48)? || d.u32(ret + 56)? != 0 || d.u32(ret + 64)? != 0 {
+        let switch = self.definition.switch;
+        if d.flag(ret + 48)? || d.u32(ret + 56)? != u32::from(switch.is_some()) || d.u32(ret + 64)? != 0 {
             bail!("unavailable lifecycle effect");
         }
         let stock = life.stock.checked_sub(d.long(ret + 40)?).ok_or_else(|| format_err!("exhausted"))?;
         let next = guest.read_start(ret, tick, stock)?;
+        if let Some(switch) = switch {
+            // A guest cannot extend the burn time, light another instance or
+            // leave a different appearance after a cold open.
+            let lit = life.form == switch.lit;
+            let pressed = matches!(event, Event::Use(_));
+            let cost = if lit { (tick - life.last).min(life.stock) } else { 0 };
+            let on = (lit ^ pressed) && stock > 0;
+            if matches!(event, Event::Use(id) if u32::from(id) != switch.light.id)
+                || life.stock == 0
+                || life.stock > SwitchedLight::CAPACITY
+                || life.stock - stock != cost
+                || (next.form == switch.lit) != on
+            {
+                bail!("invalid switch or debit");
+            }
+            switch.check_balance(&next, false)?;
+            let commands = super::read_commands(Bytes(guest.memory.data(&guest.store)), ret + 52)?;
+            if !matches!(commands.as_slice(), [Command::SetLight(l)] if *l == switch.output(on)) {
+                bail!("light command disagrees with the committed form");
+            }
+        }
         guest.finish_life("respond", ret)?;
         self.validate_life(seed, &params, &next)?;
         Ok(next)

@@ -103,6 +103,9 @@ pub fn why_text(v: &Value) -> String {
                 if let Some(reason) = o["refusal"].as_str() {
                     bits.push(format!("last refusal {reason}"));
                 }
+                if let (Some(stock), Some(last)) = (o["stock"].as_str(), o["last_commit"].as_str()) {
+                    bits.push(format!("balance {stock} at tick {last}"));
+                }
             }
             if o["promoted"].as_i64() == Some(1) {
                 bits.push("promoted".into());

@@ -1,15 +1,15 @@
-//! Durable, state-only element events. Keep one queue key per sleeping placement.
+//! Durable element events and fixed-body switches. Keep one queue key per sleeping placement.
 //! The queue is an index, rebuilt from the records on a cold open.
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
 
-use super::World;
+use super::{Actor, Outcome, World};
 use crate::Result;
 use crate::compose::{ElementCatalog, PlacedElement};
 use crate::edit::WorldSave;
-use crate::wasm::life::{Event, Life, MOST_STATE};
+use crate::wasm::life::{Event, Life, MOST_STATE, SwitchedLight};
 
 /// A delayed wake keeps its original key, ahead of any newer work.
 pub const WAKES_PER_TICK: usize = 16;
@@ -109,7 +109,12 @@ impl Lives {
                 continue;
             }
             let r = lives.get(pl.id).ok_or_else(|| format_err!("missing life on #{}", pl.id))?;
-            if r.value.stock != 0 || el.definition.parameters(&pl.params)? != pl.params || el.definition.forms.iter().any(|f| f.use_item) {
+            if let Some(switch) = el.definition.switch {
+                switch.check_balance(&r.value, r.refusal.is_some())?;
+            } else if r.value.stock != 0 {
+                bail!("unexpected balance on #{}", pl.id);
+            }
+            if el.definition.parameters(&pl.params)? != pl.params {
                 bail!("invalid lifecycle inputs on #{}", pl.id);
             }
             el.validate_life(pl.seed, &pl.params, &r.value)?;
@@ -156,9 +161,6 @@ impl World {
     pub(super) fn start_life(&mut self, pl: &mut PlacedElement) -> Result<Option<Record>> {
         let el = self.catalog.get_or_load(&pl.module)?;
         let Some(form) = el.definition.forms.first() else { return Ok(None) };
-        if el.definition.forms.iter().any(|f| f.use_item) {
-            bail!("use-item needs a checked anchor before placement");
-        }
         if let Some(previous) = self.history.dormant.get(&pl.id) {
             pl.params = el.definition.parameters(&pl.params)?;
             el.validate_life(pl.seed, &pl.params, &previous.value)?;
@@ -172,8 +174,72 @@ impl World {
             return Ok(None);
         }
         pl.params = el.definition.parameters(&pl.params)?;
-        let value = el.initial(pl.seed, &pl.params, form.id, self.clock, 0)?;
+        let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
+        let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock)?;
         self.lives.stage(value, 1, None).map(Some)
+    }
+
+    fn switch(&self, id: u32) -> Option<SwitchedLight> {
+        self.catalog.get(&self.find(id)?.module)?.definition.switch
+    }
+
+    pub(super) fn has_switch(&self, id: u32) -> bool {
+        self.life(id).is_some() && self.switch(id).is_some()
+    }
+
+    pub(super) fn show_life(&mut self, id: u32) {
+        let Some(record) = self.life(id) else { return };
+        let Some(switch) = self.switch(id) else { return };
+        // A failed callback cannot keep an unpaid light burning indefinitely.
+        let light = switch.output(record.refusal.is_none() && record.value.form == switch.lit);
+        self.runtime.set_life_light(id, light, &mut self.scene);
+    }
+
+    pub(super) fn commit_life(&mut self, id: u32, record: Record) {
+        self.lives.commit(id, record);
+        self.show_life(id);
+        self.dirty = true;
+    }
+
+    fn transition(&self, id: u32, event: Event) -> Result<Record> {
+        let old = self.life(id).ok_or_else(|| format_err!("missing life"))?;
+        let pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?;
+        let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
+        let generation = old.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
+        let next = el.respond(pl.seed, &pl.params, &old.value, self.clock, event)?;
+        self.lives.stage(next, generation, None)
+    }
+
+    /// The client identifies a switch. Use the actual instance in the world
+    /// for reach and occlusion, never a position supplied with the press.
+    pub(super) fn press_switch(&mut self, actor: &Actor<'_>, hit: (u32, u32)) -> Outcome {
+        let (id, anchor) = hit;
+        let Some(switch) = self.switch(id) else {
+            return Outcome::Denied("no switch".into());
+        };
+        let Some(instance) = self.scene.dynamic.get(&hit).filter(|i| i.visible && anchor == switch.light.id) else {
+            return Outcome::Denied("aim at the switch".into());
+        };
+        let eye = actor.body.eye();
+        let delta = [0, 1, 2].map(|a| (instance.world_lo[a] + instance.world_hi[a]) * 0.5 - eye[a] as f32);
+        let distance = crate::math::dot3(delta, delta).sqrt();
+        if !(distance > 0.0 && distance <= actor.body.reach_distance()) {
+            return Outcome::Denied("switch out of reach".into());
+        }
+        let dir = delta.map(|v| v / distance);
+        if !matches!(crate::body::look(&mut self.combined(), eye, dir, actor.body.size, distance), Ok(None)) {
+            return Outcome::Denied("switch obstructed".into());
+        }
+        match self.transition(id, Event::Use(anchor as u16)) {
+            Err(error) => Outcome::Denied(error.to_string()),
+            Ok(record) => {
+                let on = record.value.form == switch.lit;
+                let stock = record.value.stock;
+                self.commit_life(id, record);
+                let state = if on { "on" } else { "off" };
+                Outcome::Done(self.summary(format!("{} {state}, {stock} mJ left", self.element_name(id))))
+            }
+        }
     }
 
     pub(super) fn advance_lives(&mut self) {
@@ -187,14 +253,7 @@ impl World {
                 break;
             }
             let old = &self.lives.records[&id];
-            let stage = || -> Result<Record> {
-                let pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?;
-                let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
-                let generation = old.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
-                let next = el.respond(pl.seed, &pl.params, &old.value, self.clock, Event::Wake)?;
-                self.lives.stage(next, generation, None)
-            };
-            let record = stage().unwrap_or_else(|error| {
+            let record = self.transition(id, Event::Wake).unwrap_or_else(|error| {
                 tracing::warn!(id, tick = self.clock, %error, "wake refused");
                 // One retry. Never change committed bytes, stock or last on failure.
                 let mut value = old.value.clone();
@@ -209,7 +268,7 @@ impl World {
                     .stage(value, old.generation.saturating_add(1), Some(refusal))
                     .expect("retry has a sequence or is parked")
             });
-            self.lives.commit(id, record);
+            self.commit_life(id, record);
         }
     }
 }

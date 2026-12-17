@@ -1139,6 +1139,12 @@ impl World {
     /// `F` pressed on `(hit_owner, hit_id)`: the scripts' own answer; what they ask of solids is
     /// shown or moved, as `tick`'s is.
     pub fn interact(&mut self, actor: Actor<'_>, ps: &PlayerState, hit_owner: u32, hit_id: u32) -> Vec<Applied> {
+        if self.has_switch(hit_owner) {
+            // Solo uses the same logged press as a session, including refusals.
+            let gaze = super::Gaze { look: ps.look, aim: ps.aim, hit: (hit_owner, hit_id), using: ps.holding_use };
+            let outcome = self.apply(actor, super::Action::Press { gaze });
+            return vec![Applied { owner: hit_owner, said: outcome.said().map(str::to_owned), ..Applied::default() }];
+        }
         let time = self.clock as f32 / TICK_HZ;
         // Every player near is told of, the one who pressed first (R2).
         let players = self.seen(actor.id, ps, (hit_owner, hit_id));
