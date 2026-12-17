@@ -589,7 +589,7 @@ fn a_session_keeps_its_clock_and_answers_once() {
     let ann = net.join(NAMES[0], 38.0, 50.0);
     net.quiet();
     assert!(net.session.tick(2).is_some());
-    for a in [Action::Tick { ticks: 4 }, Action::Drive { ticks: 4 }, Action::Move { moves: Vec::new() }, Action::Draw, Action::Settle] {
+    for a in [Action::BeginTick, Action::Tick { ticks: 4 }, Action::Drive { ticks: 4 }, Action::Move { moves: Vec::new() }, Action::Draw, Action::Settle] {
         let name = a.name();
         net.act(ann, a);
         let tag = net.tag(ann);
@@ -898,20 +898,8 @@ fn rollback_and_depart_keep_body_position_accurate() {
     net.all_same();
 }
 
-/// `elements/<name>.rs`'s text built as `elements/build.sh` does, for what no carried element does.
-fn build_element(dir: &Path, name: &str, src: &str) {
-    let modules = dir.join("elements/modules");
-    std::fs::create_dir_all(&modules).unwrap();
-    let (rs, rlib) = (dir.join(format!("{name}.rs")), dir.join("libplateau_sdk.rlib"));
-    std::fs::write(&rs, src).unwrap();
-    let fixed = ["--edition", "2024", "--target", "wasm32-unknown-unknown", "-O", "-C", "codegen-units=1", "-C", "panic=abort", "-C", "strip=debuginfo"];
-    let rustc = |more: &[&str], from: &Path, to: &Path| {
-        assert!(std::process::Command::new("rustc").args(fixed).args(more).arg(from).arg("-o").arg(to).status().unwrap().success());
-    };
-    rustc(&["--crate-type", "rlib", "--crate-name", "plateau_sdk"], &repo().join("sdk/src/lib.rs"), &rlib);
-    let sdk = format!("plateau_sdk={}", rlib.display());
-    rustc(&["--crate-type", "cdylib", "--crate-name", "area", "-C", "link-arg=--max-memory=67108864", "--extern", &sdk], &rs, &modules.join(format!("{name}.wasm")));
-}
+mod guest;
+use guest::build_element;
 
 /// What a script ties on the clock is asked as its element's owner, who stays where they are, and to
 /// whoever is nearest; and it takes from no one what they might redo.

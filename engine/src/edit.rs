@@ -1450,7 +1450,7 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// world's `cap`, and a thing's lock (` locked`). It is
 /// the only one read: a save of another version is refused (no players yet, so none is kept
 /// working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 4;
+pub const SAVE_VERSION: u32 = 5;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1508,9 +1508,11 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 4`.
+/// Reads and writes `plateau-world 5`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
+    pub clock: u64,
+    pub lives: crate::live::lives::Lives,
     pub area: String,
     pub seed: u64,
     /// Play vs workshop mode (`mode world`; `Workshop` when omitted).
@@ -1572,6 +1574,8 @@ impl WorldSave {
 
     pub fn new(area: impl Into<String>, seed: u64, edits: Vec<Edit>) -> WorldSave {
         WorldSave {
+            clock: 0,
+            lives: Default::default(),
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1598,6 +1602,8 @@ impl WorldSave {
 
     pub fn with_elements(area: impl Into<String>, seed: u64, edits: Vec<Edit>, elements: Vec<PlacedElement>) -> WorldSave {
         WorldSave {
+            clock: 0,
+            lives: Default::default(),
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1628,6 +1634,12 @@ impl WorldSave {
         s.push_str(&format!("plateau-world {SAVE_VERSION}\n"));
         s.push_str(&format!("area {}\n", self.area.replace(['\n', '\r'], " ")));
         s.push_str(&format!("seed {}\n", self.seed));
+        if self.clock != 0 || !self.lives.records.is_empty() || self.lives.next != 1 {
+            s.push_str(&format!("clock {} {}\n", self.clock, self.lives.next));
+            for (id, record) in &self.lives.records {
+                s.push_str(&format!("life {id} {}\n", serde_json::to_string(record).expect("integer life record")));
+            }
+        }
         if self.mode == WorldMode::World {
             s.push_str("mode world\n");
         }
@@ -1707,6 +1719,8 @@ impl WorldSave {
     /// Parses and validates a world save file.
     pub fn from_text(text: &str) -> Result<WorldSave> {
         let mut version = None;
+        let mut clock = None;
+        let mut lives = crate::live::lives::Lives::default();
         let mut area = String::new();
         let mut seed = None;
         let mut mode = WorldMode::Workshop;
@@ -1744,6 +1758,20 @@ impl WorldSave {
                 area = rest.trim().to_string();
             } else if let Some(rest) = line.strip_prefix("seed ") {
                 seed = Some(rest.trim().parse::<u64>().map_err(|e| wasmtime::format_err!("line {}: invalid seed: {e}", line_no + 1))?);
+            } else if let Some(rest) = line.strip_prefix("clock ") {
+                let Some((tick, sequence)) = rest.split_once(' ') else { bail!("invalid clock record") };
+                if clock.is_some() {
+                    bail!("duplicate clock record");
+                }
+                clock = Some(tick.parse::<u64>()?);
+                lives.next = sequence.parse()?;
+            } else if let Some(rest) = line.strip_prefix("life ") {
+                let Some((id, json)) = rest.split_once(' ') else { bail!("invalid life record") };
+                // Even a full state written as decimal bytes fits. Limit the
+                // input before asking serde to allocate a vector.
+                if json.len() > 4 * crate::wasm::life::MOST_STATE + 512 || lives.records.insert(id.parse()?, serde_json::from_str(json)?).is_some() {
+                    bail!("oversized or duplicate life record");
+                }
             } else if let Some(rest) = line.strip_prefix("mode ") {
                 mode = WorldMode::from_name(rest.trim())
                     .ok_or_else(|| wasmtime::format_err!("line {}: unknown mode `{}`", line_no + 1, rest.trim()))?;
@@ -1940,7 +1968,12 @@ impl WorldSave {
         if let Some(n) = notices.iter().find(|n| !elements.iter().any(|e| e.id == n.id)) {
             bail!("a notice is given on element {}, not in the save", n.id);
         }
-        Ok(WorldSave { area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
+        if clock.is_none() && !lives.records.is_empty() {
+            bail!("missing lifecycle clock");
+        }
+        let clock = clock.unwrap_or(0);
+        lives.validate(clock, &elements, &returned)?;
+        Ok(WorldSave { clock, lives, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

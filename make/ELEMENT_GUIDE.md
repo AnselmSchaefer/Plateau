@@ -379,3 +379,40 @@ impl Element for MyElement {
 
 element!(MyElement);
 ```
+
+## Durable state and wakes (I1)
+
+See [the acorn](../elements/seed/element.rs) for a complete state-only element.
+Return `Some(self)` from `Element::lifecycle` and implement `life::Lifecycle`.
+The first declared form is the starting form. Give each form and parameter a
+unique nonzero ID within its kind. Missing trailing parameters take their
+declared defaults. The world supplies the same values when rebuilding the scene.
+
+Each callback starts in a fresh guest. Keep the facts needed for the next event
+in at most 4096 bytes. Check the version, exact length and values in
+`validate_life`. For one integer, use `counter` and `read_counter`. Use
+`now.tick` for time at 60 ticks per second. A wake is an absolute tick strictly
+after this one. Return `None` to sleep indefinitely. Reload validates the record
+and restores the deadline without calling `initial`.
+
+For state-only wakes use a fixed `scene`, no subscriptions, zero spend and no
+commands. The world discards the guest after building the scene. Both this
+path and the switched light below require empty probes, no births and
+`revise_body: false`. For ordinary scripts using `tick`, `interact` or
+`control`, leave `lifecycle` at its default.
+
+### A switch with a finite charge
+
+The [brass work lamp](../elements/lamp/element.rs) demonstrates the first
+checked effect. Declare two forms, lit first and dark second. Both subscribe
+to `use_item`. Give the scene one fixed light and a visible non-solid switch
+instance with the same nonzero ID in the u16 range. The engine uses the
+switch's world bounds to check reach and line of sight.
+
+A new placement receives 300 mJ. While lit, spend one mJ per tick since
+`now.last_commit`, capped at `now.stock`. Schedule the next wake after
+the smaller of 60 ticks and the remaining charge. An off light sleeps and
+spends nothing. Every accepted event returns a single `SetLight` matching
+the declared light, with intensity zero when dark. The host checks the
+balance, deadline, form and command together. A failed wake suppresses
+the light while the host retries or parks the record.

@@ -140,6 +140,9 @@ impl ActionLog {
 /// each comes out as it did: an error names the first that does not.
 pub fn replay(world: &mut World, log: &[Logged]) -> Result<()> {
     for line in log {
+        if line.clock > i64::MAX as u64 || (!world.lives.records.is_empty() && line.clock != world.clock) {
+            bail!("replaying action {}: expected tick {}, logged {}", line.seq, world.clock, line.clock);
+        }
         world.clock = line.clock;
         let outcome = world.apply_as(&line.player, line.action.clone());
         if outcome != line.outcome {

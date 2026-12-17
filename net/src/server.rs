@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use plateau_engine::character::CharacterCatalog;
 use plateau_engine::edit::WorldSave;
-use plateau_engine::live::{ActionLog, MOST_TICKS, TICK_HZ, World};
+use plateau_engine::live::{Action, ActionLog, MOST_TICKS, TICK_HZ, World};
 use plateau_engine::modules::{ModuleCheck, relative_to_root, sha256_hex};
 use plateau_engine::session::{Session, Submission};
 use plateau_engine::{ElementCatalog, Limits, Region, SIZES};
@@ -346,6 +346,12 @@ fn shown_to(players: &BTreeMap<String, Player>, name: &str) -> Message {
     written(&Told::Shown(players.iter().filter(|(n, _)| *n != name).map(|(n, p)| (n.clone(), p.showing.clone())).collect()))
 }
 
+// Keep a switch press and anything behind it in the player's existing bounded
+// queue. Guessed placement IDs are resolved only when the session submits them.
+fn waits_for_tick(session: &Session, asked: &Submission) -> bool {
+    matches!(asked.action, Action::Press { gaze } if !asked.named.is_empty() || session.world().has_switch(gaze.hit.0))
+}
+
 struct Hall {
     options: Options,
     session: Session,
@@ -464,11 +470,23 @@ impl Hall {
                 p.time = (p.time + dt * SHARE).min(MOST_SAVED);
                 p.words = (p.words + dt * SAID_A_SECOND).min(SAID_AT_ONCE);
             }
-            self.serve();
             owed = (owed + dt).min(MOST_BEHIND);
             if owed >= tick {
                 owed -= tick;
-                self.session.tick(TICKS);
+                self.session.tick_with_inputs(TICKS, |submit| {
+                    Self::serve(&mut self.players, &mut self.next, |queue| {
+                        submit(queue.pop_front()?);
+                        Some(())
+                    });
+                });
+            } else {
+                Self::serve(&mut self.players, &mut self.next, |queue| {
+                    if waits_for_tick(&self.session, queue.front()?) {
+                        return None;
+                    }
+                    self.session.submit(queue.pop_front()?);
+                    Some(())
+                });
             }
             self.let_go();
             self.tell();
@@ -636,7 +654,7 @@ impl Hall {
             return 1.0;
         }
         let mut until = (tick - owed).max(0.0);
-        for p in self.players.values().filter(|p| !p.queue.is_empty()) {
+        for p in self.players.values().filter(|p| p.queue.front().is_some_and(|s| !waits_for_tick(&self.session, s))) {
             let asks = if p.asks >= 1.0 { 0.0 } else { (1.0 - p.asks) / ASKED_A_SECOND + 1e-4 };
             let time = if p.time > 0.0 { 0.0 } else { (1e-4 - p.time) / SHARE + 1e-4 };
             until = until.min(asks.max(time));
@@ -645,25 +663,26 @@ impl Hall {
     }
 
     /// Takes what players ask, each in turn, for as long as a sitting.
-    fn serve(&mut self) {
+    fn serve(players: &mut BTreeMap<String, Player>, next: &mut usize, mut take: impl FnMut(&mut VecDeque<Submission>) -> Option<()>) {
         let began = Instant::now();
-        let names: Vec<String> = self.players.keys().cloned().collect();
-        self.next = if names.is_empty() { 0 } else { (self.next + 1) % names.len() };
+        let names: Vec<String> = players.keys().cloned().collect();
+        *next = if names.is_empty() { 0 } else { (*next + 1) % names.len() };
         loop {
             let mut any = false;
             for k in 0..names.len() {
-                let Some(p) = self.players.get_mut(&names[(self.next + k) % names.len()]) else { continue };
+                let Some(p) = players.get_mut(&names[(*next + k) % names.len()]) else { continue };
                 if p.asks < 1.0 || p.time <= 0.0 {
                     continue;
                 }
-                let Some(asked) = p.queue.pop_front() else { continue };
-                any = true;
                 let at = Instant::now();
-                self.session.submit(asked);
+                if take(&mut p.queue).is_none() {
+                    continue;
+                }
+                any = true;
                 p.asks -= 1.0;
                 p.time -= at.elapsed().as_secs_f32();
                 if began.elapsed() > SITTING {
-                    self.next = (self.next + k) % names.len();
+                    *next = (*next + k) % names.len();
                     return;
                 }
             }

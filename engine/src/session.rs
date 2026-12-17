@@ -287,7 +287,11 @@ impl Session {
     /// What it leaves falling settles in the lines after it (up to `MOST_SETTLE_LINES`). `None` if
     /// the player id is invalid, the submission is from an old epoch, was answered before (sent
     /// again), or skips ahead of the next expected tag.
-    pub fn submit(&mut self, mut asked: Submission) -> Option<u64> {
+    pub fn submit(&mut self, asked: Submission) -> Option<u64> {
+        self.submit_input(asked, false)
+    }
+
+    fn submit_input(&mut self, mut asked: Submission, at_tick: bool) -> Option<u64> {
         let who = asked.player.id.clone();
         if !valid_player_id(&who) || asked.tag == 0 {
             return None;
@@ -305,6 +309,9 @@ impl Session {
             asked.action.sanitize_non_finite();
         } else {
             self.hold(&mut asked.player);
+            if at_tick && !self.world.tick_open && matches!(asked.action, Action::Press { gaze } if self.world.has_switch(gaze.hit.0)) {
+                self.issue(0, None, no_one(), Action::BeginTick, None);
+            }
         }
         let (epoch, tag) = (asked.epoch, asked.tag);
         let entry = self.answered.entry(who.clone()).or_insert_with(|| Answered { epoch, last: 0, made: Made::default() });
@@ -328,11 +335,21 @@ impl Session {
         }
     }
 
+    /// Serve inputs in order on the first tick of this batch. The first
+    /// switch press opens the tick, subsequent presses share its timestamp.
+    /// Keep the usual submission checks, replies and individual line hashes.
+    pub fn tick_with_inputs(&mut self, ticks: u32, inputs: impl FnOnce(&mut dyn FnMut(Submission) -> Option<u64>)) -> Option<u64> {
+        if (1..=crate::live::MOST_TICKS).contains(&ticks) {
+            inputs(&mut |asked| self.submit_input(asked, true));
+        }
+        self.tick(ticks)
+    }
+
     /// Runs the world's clock `ticks` ticks, for everyone: the line's number, if anyone is in the
     /// world (time stands still for no one). Any falls left unsettled after `Tick` settle as lines
     /// of the session's own so they do not attach to the next player's action.
     pub fn tick(&mut self, ticks: u32) -> Option<u64> {
-        if self.world.players.is_empty() {
+        if self.world.players.is_empty() && !self.world.tick_open {
             return None;
         }
         let seq = self.issue(0, None, no_one(), Action::Tick { ticks }, None);

@@ -37,6 +37,7 @@ pub mod character;
 pub mod character_bindings;
 pub mod land;
 pub mod mesh;
+pub mod life;
 #[doc(hidden)]
 pub mod rt;
 
@@ -84,6 +85,11 @@ impl Now {
 /// An area: made once when it is loaded, with its seed, then asked what is where, what procedural
 /// meshes/instances it builds (`scene`), and how it behaves at runtime (`tick`, `interact`).
 pub trait Area: 'static {
+    /// Opt in to durable events by returning `Some(self)` and implementing `life::Lifecycle`.
+    fn lifecycle(&self) -> Option<&dyn life::Lifecycle> {
+        None
+    }
+
     fn new(seed: u64) -> Self;
     /// What the area is: its name, its places, its borders. Asked once.
     fn describe(&self) -> Description;
@@ -187,6 +193,11 @@ impl ElementBounds {
 ///   from `sdf_bounds()` and implement `sample()` in local coordinates (optionally also adding
 ///   procedural `Scene` details).
 pub trait Element: 'static {
+    /// Opt in to durable events by returning `Some(self)` and implementing `life::Lifecycle`.
+    fn lifecycle(&self) -> Option<&dyn life::Lifecycle> {
+        None
+    }
+
     fn new(seed: u64) -> Self;
     fn name(&self) -> &str;
     fn sdf_bounds(&self) -> Option<ElementBounds> {
@@ -526,6 +537,9 @@ macro_rules! element {
         pub struct __PlateauElementArea($ty);
 
         impl $crate::Area for __PlateauElementArea {
+            fn lifecycle(&self) -> ::core::option::Option<&dyn $crate::life::Lifecycle> {
+                <$ty as $crate::Element>::lifecycle(&self.0)
+            }
             fn new(seed: u64) -> Self {
                 __PlateauElementArea(<$ty as $crate::Element>::new(seed))
             }
@@ -614,9 +628,37 @@ macro_rules! area {
                 })
             }
 
+            use $crate::life as life_api;
             struct Exports;
 
             impl $crate::bindings::Guest for Exports {
+                fn describe_forms() -> life_api::Definition {
+                    with(|a| $crate::Area::lifecycle(a).map_or_else(
+                        || life_api::Definition { forms: vec![], parameters: vec![] },
+                        |life| life.describe_forms(),
+                    ))
+                }
+
+                fn initial(input: life_api::DefinitionInput, form: u16, now: life_api::Context) -> ::core::result::Result<life_api::Start, life_api::Failure> {
+                    with(|a| $crate::Area::lifecycle(a).ok_or(life_api::Failure::Unavailable)?.initial(input, form, now))
+                }
+
+                fn validate_life(input: life_api::DefinitionInput, current: life_api::Life) -> ::core::result::Result<(), life_api::Failure> {
+                    with(|a| $crate::Area::lifecycle(a).ok_or(life_api::Failure::Unavailable)?.validate_life(input, current))
+                }
+
+                fn describe_body(input: life_api::DefinitionInput, current: life_api::Life, revision: u32) -> ::core::result::Result<life_api::Body, life_api::Failure> {
+                    with(|a| $crate::Area::lifecycle(a).ok_or(life_api::Failure::Unavailable)?.describe_body(input, current, revision))
+                }
+
+                fn respond(input: life_api::DefinitionInput, current: life_api::Life, event: life_api::Cause, now: life_api::Context) -> ::core::result::Result<life_api::Proposal, life_api::Failure> {
+                    with(|a| $crate::Area::lifecycle(a).ok_or(life_api::Failure::Unavailable)?.respond(input, current, event, now))
+                }
+
+                fn partition(input: life_api::DefinitionInput, current: life_api::Life, cut: life_api::Separation, pieces: ::std::vec::Vec<life_api::Fragment>, now: life_api::Context) -> ::core::result::Result<::std::vec::Vec<life_api::Survivor>, life_api::Failure> {
+                    with(|a| $crate::Area::lifecycle(a).ok_or(life_api::Failure::Unavailable)?.partition(input, current, cut, pieces, now))
+                }
+
                 fn sample(points: ::std::vec::Vec<$crate::Point>, size: f32) -> ::std::vec::Vec<$crate::Answer> {
                     with(|a| $crate::sample_all(a, &points, size))
                 }

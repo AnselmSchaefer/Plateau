@@ -1,9 +1,9 @@
-plateau-world 4
+plateau-world 5
 area The walled garden
 seed 7
 mode world
 tile 0 0 areas/modules/garden.wasm seed 7
-module areas/modules/garden.wasm sha256 ff828de7a98fa0de7edf8771bbd05fd30772904553dfddbd1620f8b5f6d4e96b
+module areas/modules/garden.wasm sha256 08117481adb6c6ae037fa6fbf34bbade422a2750d3f47689cbfa5419237f738a
 economy on
 policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3
 sdf add box 32 1.5 46 3 2.5 3 round 0.1 blend 0 mat soil size 1.7 tool all

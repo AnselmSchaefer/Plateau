@@ -205,6 +205,9 @@ impl Done {
 /// change, however much was played.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
+    /// Removed lives stay dormant while they can be undone or put back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) dormant: BTreeMap<u32, super::lives::Record>,
     pub undo: Vec<Arc<Done>>,
     pub redo: BTreeMap<String, Vec<Arc<Done>>>,
     /// Changes pushed, ever: so `World::apply` knows whether the action it applied pushed one, to

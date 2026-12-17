@@ -460,7 +460,7 @@ fn main() {
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
         .insert_resource(beside::Talk::default())
-        .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, holding_use: false, working: None, worked_axes: Vec::new() })
+        .insert_resource(LiveScene { elapsed: 0.0, interact_pressed: false, switch_presses: Vec::new(), holding_use: false, working: None, worked_axes: Vec::new() })
         .insert_resource(Player {
             body,
             pitch: -0.15,
@@ -555,6 +555,7 @@ struct Area {
 struct LiveScene {
     elapsed: f32,
     interact_pressed: bool,
+    switch_presses: Vec<Gaze>,
     holding_use: bool,
     /// A control taken hold of standing (`F` at a handcart's handle; phase M): worked with W A S D
     /// until let go (`F`, `Space`) or out of reach.
@@ -2086,7 +2087,7 @@ fn apply_side_effects(player: &mut Player, applied: &Applied) {
 }
 
 /// The runtime plugins (all base area tiles + placed elements) ticked and the body moved on in steps.
-fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>) {
+fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>, replay: Option<Res<replay::Replay>>) {
     hang::at("elements and walking (step)");
     let held = &mut world.0;
     if let Some(shared) = held.shared_mut() {
@@ -2144,10 +2145,20 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
             shared.press(&mut player.body, gaze);
         }
     } else {
+        let replaying = replay.as_deref().is_some_and(replay::Replay::drives_clock);
+        if live.interact_pressed && world.has_switch(hit_owner) {
+            live.interact_pressed = false;
+            if !replaying {
+                live.switch_presses.push(gaze);
+            }
+        }
         // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the
         // world, carrying the body if it stands on it (`live::moves`).
-        if dt > 0.0 {
-            for eff in world.tick(dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, hit_owner, hit_id) {
+        // A replay advances the clock from its log, even during long render frames.
+        if dt > 0.0 && !replaying {
+            for eff in world.tick_with_presses(
+                dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, gaze.hit, &mut live.switch_presses,
+            ) {
                 apply_side_effects(&mut player, &eff);
             }
         }

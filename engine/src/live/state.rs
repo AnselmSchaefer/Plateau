@@ -45,6 +45,7 @@ use crate::{Instance, Limits, Result};
 /// A world as it is between two actions: what it would save, and what only its players know.
 #[derive(Clone)]
 pub struct State {
+    lives: super::lives::Lives,
     edits: Arc<EditLog>,
     edit_authors: Arc<Vec<Option<String>>>,
     placed: Vec<PlacedElement>,
@@ -65,6 +66,8 @@ pub struct State {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Live {
     clock: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tick_open: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scripts_waiting: Vec<u32>,
     next_id: u32,
@@ -125,7 +128,11 @@ impl Checkpoint {
                 c.tile = Some(tile);
             }
         }
+        if world.clock != self.live.clock {
+            wasmtime::bail!("checkpoint and save clocks differ");
+        }
         let state = State {
+            lives: world.lives.clone(),
             // As opened: its masks and bricks made again from the same strokes.
             edits: world.edits.clone(),
             edit_authors: Arc::new(save.edit_authors),
@@ -201,6 +208,7 @@ impl World {
         };
         Live {
             clock: self.clock,
+            tick_open: self.tick_open,
             scripts_waiting: self.scripts_waiting.clone(),
             next_id: self.next_id,
             held: self.held.clone(),
@@ -226,6 +234,7 @@ impl World {
     pub fn state(&self) -> State {
         let _span = tracing::info_span!("state").entered();
         State {
+            lives: self.lives.clone(),
             edits: self.edits.clone(),
             edit_authors: self.edit_authors.clone(),
             placed: self.placed.clone(),
@@ -262,6 +271,9 @@ impl World {
         }
         let live = self.live_state();
         serde_json::to_writer(&mut h, &live).expect("what a world knows is written as JSON");
+        if !self.history.dormant.is_empty() {
+            serde_json::to_writer(&mut h, &self.history.dormant).expect("dormant lives");
+        }
         for d in &self.history.undo {
             serde_json::to_writer(&mut h, &(None::<&String>, &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))
                 .expect("what a world knows is written as JSON");
@@ -459,6 +471,12 @@ impl World {
             v.forget_carved_build();
         }
         self.clock = live.clock;
+        self.tick_open = live.tick_open;
+        self.lives.clone_from(&state.lives);
+        self.rebuild_wakes();
+        for &id in state.lives.records.keys() {
+            self.show_life(id);
+        }
         self.scripts_waiting.clone_from(&live.scripts_waiting);
         self.next_id = live.next_id;
         self.piloting.clone_from(&live.piloting);

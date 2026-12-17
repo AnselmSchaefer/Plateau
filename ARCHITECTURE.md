@@ -151,6 +151,17 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   of a solid within its band about where it rests is only shown (`LiveInstance::shown`), beyond it
   it is an `Action::Move`, logged, so a ride replays without the script. A moved area object's place
   is saved (`object` records).
+- **Durable lives** (`live::lives`, `wasm::life`, I1). An element opts in by declaring
+  forms. The host gives it a fresh guest for each event and checks the new record
+  before replacing the old one. The world keeps one wake per placement in order of
+  deadline, placement ID and sequence. The queue indexes the earliest wake for
+  each owner. At most eight per owner and sixteen total run each tick. A deferred
+  wake keeps its key, even across a transfer or restart. The graph and saved
+  records suffice to rebuild the queue. Solo logs record `Advance` before ordinary
+  script effects. Session logs use `Tick`. Both advance the same queue one tick at a time.
+  A switched light uses the same transition for a wake and a player press. The
+  engine checks the switch in the live scene and validates the debit, deadline
+  and local light before committing. See [ISLAND_PLAN.md](ISLAND_PLAN.md).
 - **Bodies of parts** (`live::vehicles`, with the arithmetic in `vehicle`; phase N): an element
   that says what it is made of (`Region::parts`: wheels, hulls, paddles, propellers, wings, rotors,
   sails, legs, jets, motors) is a rigid body the world steps at its clock (`Action::Drive { ticks }`,
@@ -276,7 +287,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 4`: mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (` locked` if their owner locked them), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), and how long each has played (`played`) | `edit::WorldSave`, `modules` |
+| World save | `plateau-world 5`: clock and wake sequence (`clock`), durable element records (`life`), mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (` locked` if their owner locked them), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), and how long each has played (`played`) | `edit::WorldSave`, `modules` |
 | Declared kind | A kind of relation a module (`rope/tether`) or the rule book (`world/...`) declares: properties the engine keeps (ends, cardinality, holds up, moves with, acyclic, on cut, on removal, on move, numbers), never code | `graph::Declaration`, `live::declared` |
 | World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |

@@ -14,9 +14,16 @@ Run `cargo test --locked --release -p plateau-engine --test smart`. The WIT
 parser checks the draft against the carried region types. Two small Rust
 functions stand in for authored rules and host validation. The tests scan two
 rows each tick, use a recorded occupancy result and compare exact state bytes.
-I1 still needs real sandboxed modules, a bounded queue and ordinary save,
-checkpoint and session replay. I2 must supply physical growth checks. This
-exercise changes neither SDK interface nor the live save format.
+
+I1 now runs [the lamp](../elements/lamp/element.rs) in a compiled guest
+against this trace. The [saved lamp](../engine/tests/corpus/smart/lamp-off.plateau)
+is off at tick 90 with 210 mJ left. The engine independently checks its
+debit and the light's ID, position, colour, power and radius.
+The [live seed](../elements/seed/element.rs) exercises the bounded queue,
+[ordinary save](../engine/tests/corpus/smart/seed-59.plateau), checkpoints
+and session replay in [schedules](../engine/tests/schedules.rs). Its form
+changes at tick 60 while its shell stays the same size. I2 will check the
+physical growth proposed here.
 
 ## Read the snapshot
 
@@ -96,6 +103,17 @@ state, the same definition input and only the stated context.
 
 ### Order and recovery
 
+For a switch press, the solo window and the server open the first simulation
+tick in their next batch with `BeginTick`. The clock advances once. Each
+`Press` runs in order at that time, then `Advance` (solo) or `Tick` (session)
+selects the wakes and finishes the batch. Its tick count includes the open
+tick. A refused press leaves the old wake eligible. With no switch input,
+the clock line still runs the entire batch on its own.
+
+The open tick is part of replica hashes, rollback and checkpoints, so a client
+can receive the lines in separate packets. The engine allows ordinary saves
+only between ticks. A later press cannot change a completed wake.
+
 1. Advance one simulation tick. Apply player actions in session order before
    scheduled work. A press on a deadline can therefore cancel the old wake.
    Process ticks individually even if a frame contains several.
@@ -133,7 +151,10 @@ for execution only. The reference trace needs two callbacks, one revision and
 one probe at its busiest tick. These are fixture counts. Measure real fuel and
 host work before setting per-owner and global limits.
 
-The trace has no deferred work. I1 needs separate records for budget deferral,
-fairness order and retry counts if more than one retry is allowed. Establish
-how an empty running server advances time before adopting offline growth.
-Today's session clock stops when no players are present.
+The trace has no deferred work. I1 allows eight scheduled wakes per owner and
+sixteen across the world per tick. Unowned placements share one allowance.
+Failed calls count toward both limits. A deferred wake keeps its original
+deadline, sequence and generation, so a save needs no separate fairness cursor.
+The ownership graph determines which allowance applies when work resumes.
+Removing the placement cancels its wake. Moving it to another owner preserves
+the key. Today's session clock stops when no players are present.
