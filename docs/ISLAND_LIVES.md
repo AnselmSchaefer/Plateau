@@ -1,0 +1,139 @@
+# I0 review · An oak and a lamp on the same clock
+
+At tick 59 both placements have work due at 60. The lamp asked first. The oak
+runs first because its placement ID is lower. The oak becomes a sapling, then
+the lamp pays for one second of light. Reopening the world at 59 must give the
+same result even if the lamp loads first.
+
+[Draft WIT](../engine/tests/corpus/smart/lifecycle.wit) ·
+[Tick 59 snapshot](../engine/tests/corpus/smart/restart.json) ·
+[Inputs and expected records](../engine/tests/corpus/smart/transitions.json) ·
+[Reference tests](../engine/tests/smart.rs)
+
+Run `cargo test --locked --release -p plateau-engine --test smart`. The WIT
+parser checks the draft against the carried region types. Two small Rust
+functions stand in for authored rules and host validation. The tests scan two
+rows each tick, use a recorded occupancy result and compare exact state bytes.
+I1 still needs real sandboxed modules, a bounded queue and ordinary save,
+checkpoint and session replay. I2 must supply physical growth checks. This
+exercise changes neither SDK interface nor the live save format.
+
+## Read the snapshot
+
+The JSON is an annotated example of the durable fields. The labels `oak` and
+`lamp` identify the example rules below. A real record joins its placement by
+ID to the exact module hash, seed, parameters, owner, transform, edits and
+graph. These examples use seed 1 and empty parameters. The world supplies one
+wet root site and an initially clear growing space.
+
+| Field | Proposed meaning |
+|---|---|
+| `tick`, `last` | Unsigned 64-bit counts of 1/60 s. End of the last completed world tick and last successful response respectively. A stopped clock accumulates no debt. |
+| `id`, `form` | Nonzero world placement ID (u32) and definition-local form ID (u16). Changing form preserves the placement. |
+| `state` | WIT byte list in decimal. These schemas have exactly three bytes, version 1 followed by an unsigned little-endian 16-bit value. Reject trailing data, unknown versions and inconsistent values. |
+| `stock` | Engine-owned u64 balance. Placement provides two growth credits or 300 mJ. The unit and allowed costs belong to the checked definition and world policy. No conversion between these examples. |
+| `revision` | u32 geometry revision starting at zero. Increment only when a validated replacement body commits. A light change leaves it alone. |
+| `generation`, `wake` | u64 cancellation generation and either null or a pair of u64 values, due tick and insertion sequence. Each replacement or cancellation advances the generation. Queue entries carry that generation. |
+| `next_sequence` | Next unused positive world sequence, persisted even when the queue is empty. Never reuse a cancelled sequence. |
+| `refusal` | Null on success or the host's last reason for refusing scheduled work. A denied player action can report its reason to the caller without touching the placement. |
+
+### Two definitions
+
+**Oak.** Forms 1, 2 and 3 mean seed, sapling and mature tree. State stores
+height in local millimetres, respectively 0, 250 and 3000. The final bytes
+are `[1,184,11]`. Probe 1 measures wetness at the root, local (0, 0, 0).
+A dry wake leaves the body and stock alone and asks again in 60 ticks. A wet
+wake requests one stage, one body revision and a debit of one credit. The
+world checks the swept space including attachments. A blocked change spends
+nothing. At maturity the oak sleeps.
+
+**Lamp.** Forms 1 and 2 mean off and lit. State stores the total mJ already
+burned. While lit, charge one mJ per elapsed tick, capped by the remaining
+balance. A wake or press settles the interval since `last` exactly once.
+A press toggles the switch at anchor 1. An empty lamp cannot turn on. A lit
+lamp asks to wake after the lesser of 60 ticks and its remaining mJ at this
+rate. An off lamp has no wake. Light 1 is on only in form 2. Derive its initial
+appearance from the form on reload. During play use the existing light command
+for a change. Never charge for reconstructing the appearance.
+
+| Tick | Ordered input and result |
+|---|---|
+| 0–59 | Schedule lamp #20 with sequence 1 and oak #10 with sequence 2. Both sleep until tick 60. Save at 59. |
+| 60 | Wet seed germinates. Its next wake gets sequence 3. Lamp burns 60 mJ and gets sequence 4. Both are due at 120. |
+| 90 | Press #20. Burn another 30 mJ, switch off with 210 left and cancel sequence 4. |
+| 120 | Space is occupied. Only #10 wakes. The host refuses growth and schedules one retry at 180. The oak keeps its last commit at 60 and its remaining credit. |
+| 150 | Press #20. Turn on with the same 210 mJ and set `last` to 150. |
+| 180 | Space clears. The oak spends its last credit, reaches revision 2 and sleeps. |
+| 210, 270, 330 | The lamp burns 60 mJ each time. With 30 left it asks for a shorter interval. |
+| 360–600 | Burn the last 30 mJ. Both sleep with zero balance. Another press is refused. |
+
+## Wire rules for review
+
+Use the WIT declaration order and canonical ABI for calls. Only the small
+authored record uses the byte encoding above. No ABI pointers or guest heap
+bytes go into the durable record. Run each authoritative call with clean guest
+state, the same definition input and only the stated context.
+
+- Parameter, form, probe, anchor and part IDs are nonzero u16 values unique within their
+  kind and stable across revisions. Send finite parameter values in declaration
+  order, filling defaults first and checking bounds. Preserve the region's zero-based indices
+  for mesh, seat, control and drive references. Parallel ID and anchor lists
+  match their target lists in length and order. Reject missing references.
+- Positions are local metres at scale 1, +Y up, forward −Z. Rotation, light,
+  material, part and command units follow the current region contract. A probe
+  gives a boolean or missing value. Sample by increasing probe ID. Truncate
+  optional results with `incomplete` set. Missing required inputs refuse the
+  operation. Unknown wetness cannot be treated as dry.
+- Check every proposal against the current world, including permissions,
+  body and graph changes and the actual cost of effects. The host computes
+  debits independently. Authored bytes cannot mint resources. Subtract spend
+  and all child allocations together with checked arithmetic.
+- For a mandatory break the engine supplies connected pieces in stable order
+  with zero-based indices, surviving anchors and parts, mass in kg and support.
+  Require one result per index and no duplicated anchors or resources. Missing
+  or invalid classifications fall back to inert pieces with engine-owned shape
+  and rights. See the [bench counterexample](ISLAND_BASELINE.md#i3--assign-each-surviving-part-once).
+
+### Order and recovery
+
+1. Advance one simulation tick. Apply player actions in session order before
+   scheduled work. A press on a deadline can therefore cancel the old wake.
+   Process ticks individually even if a frame contains several.
+2. Select by (due tick, placement ID, insertion sequence). Drop entries whose
+   placement disappeared or generation changed. Take the local snapshot just
+   before each call, after all earlier commits. A child or replacement deadline
+   must be at least one tick in the future.
+3. Validate and stage the full response. Commit state, stock, body, graph and
+   wake together. For the occupied oak, discard the proposal, record the
+   refusal and replace the consumed wake once at tick + 60. A second consecutive
+   refusal parks the oak until a new explicit activation. A trap cannot run again
+   in the same tick.
+4. Save at a tick boundary. Restore the clock, sequence counter and validated
+   lives before rebuilding queue entries. Do not call `initial` on restore.
+   Replay ordered causes once. State snapshots used for comparison are never
+   additional input events.
+
+### Failure codes and provisional budgets
+
+The enum order in the draft assigns the following zero-based discriminants.
+
+| Code | Meaning |
+|---|---|
+| 0–2 | `unknown-form`, `bad-state`, `bad-reference` reject invalid records or IDs. |
+| 3–5 | `unavailable` means missing input, `bad-deadline` means invalid time or sequence, `exhausted` means insufficient stock. |
+| 6–7 | `occupied` and `forbidden` distinguish physical conflicts from missing rights. |
+| 8–9 | `over-budget` rejects excess work or output. `trapped` discards a failed guest call. |
+
+Trial ceilings are 4096 authored bytes per placement, 32 forms per definition,
+64 active anchors, 16 observations, one pending wake and four voluntary births
+per response. Bound lengths before allocation. Keep the existing Wasmtime memory,
+scene, command and impulse limits. Start by charging `respond` to the current
+runtime fuel budget and body building to the scene budget. Charge failed calls
+for execution only. The reference trace needs two callbacks, one revision and
+one probe at its busiest tick. These are fixture counts. Measure real fuel and
+host work before setting per-owner and global limits.
+
+The trace has no deferred work. I1 needs separate records for budget deferral,
+fairness order and retry counts if more than one retry is allowed. Establish
+how an empty running server advances time before adopting offline growth.
+Today's session clock stops when no players are present.

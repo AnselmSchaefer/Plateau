@@ -1,0 +1,81 @@
+// I0 review fixture. Shares region types without importing host functions.
+package plateau:life-draft@0.0.0;
+
+interface lifecycle {
+    use plateau:region/types@0.12.0.{point, scene, part, affordances, command};
+
+    enum failure {
+        unknown-form, bad-state, bad-reference, unavailable, bad-deadline,
+        exhausted, occupied, forbidden, over-budget, trapped,
+    }
+    enum fact { supported, wet, occupied }
+    record probe { id: u16, at: point, need: fact, required: bool }
+    flags subscriptions { use-item, immersion, support, attach, detach }
+    record form {
+        id: u16,
+        name: string,
+        events: subscriptions,
+        probes: list<probe>,
+    }
+    record parameter { id: u16, name: string, low: f32, high: f32, initial: f32 }
+    record definition { forms: list<form>, parameters: list<parameter> }
+    record life { form-id: u16, state: list<u8> }
+    record definition-input { seed: u64, params: list<f32> }
+    record anchor { id: u16, at: point, part-id: option<u16> }
+    record body {
+        shape: scene,
+        parts: list<part>,
+        part-ids: list<u16>,
+        anchors: list<anchor>,
+        offers: affordances,
+        seat-anchors: list<u16>,
+        control-anchors: list<u16>,
+    }
+
+    variant cause {
+        wake,
+        use-item(u16),
+        immersion(bool),
+        support(bool),
+        attach(u16),
+        detach(u16),
+    }
+    record observation { probe-id: u16, value: option<bool> }
+    record context {
+        tick: u64,
+        last-commit: u64,
+        revision: u32,
+        stock: u64,
+        samples: list<observation>,
+        incomplete: bool,
+    }
+    record start { value: life, wake-at: option<u64> }
+    record birth { form-id: u16, at: point, stock: u64 }
+    record proposal {
+        next: start,
+        spend: u64,
+        revise-body: bool,
+        commands: list<command>,
+        births: list<birth>,
+    }
+
+    enum separation { plane, mask }
+    record fragment {
+        index: u16,
+        anchors: list<u16>,
+        parts: list<u16>,
+        mass-kg: f32,
+        supported: bool,
+    }
+    record survivor { index: u16, next: start, stock: u64 }
+
+    describe-forms: func() -> definition;
+    initial: func(input: definition-input, form-id: u16, now: context) -> result<start, failure>;
+    describe-body: func(input: definition-input, current: life, revision: u32) -> result<body, failure>;
+    respond: func(input: definition-input, current: life, event: cause, now: context) -> result<proposal, failure>;
+    partition: func(input: definition-input, current: life, cut: separation, pieces: list<fragment>, now: context) -> result<list<survivor>, failure>;
+}
+
+world review {
+    export lifecycle;
+}

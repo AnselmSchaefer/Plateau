@@ -449,11 +449,12 @@ occupants or refuse the whole change.
 The same bench lost both seats after sawing and offered both on a
 detached middle piece after carving. That piece also kept the whole bench's
 mass. Check every future form against the material that actually survived.
-Next in I0, write the oak and lamp wire examples below.
+The [oak and lamp examples](docs/ISLAND_LIVES.md) now cover the first contract
+review. Next in I0, model the character and shovel revisions independently.
 
 **Design the contracts for change (L, U and X).**
 
-- [ ] Write the new wire records and canonical state examples as design fixtures.
+- [x] Write the new wire records and canonical state examples as design fixtures.
   Walk a growing tree and a non-tree example, a lamp that consumes stored energy,
   through the same transitions. Specify units, indices, failure codes, budgets,
   simulation time, durable state, wake order and cold restart behaviour.

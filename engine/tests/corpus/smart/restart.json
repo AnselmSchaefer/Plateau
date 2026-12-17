@@ -1,0 +1,10 @@
+{
+  "tick": 59,
+  "wet": true,
+  "occupied": false,
+  "next_sequence": 3,
+  "lives": [
+    {"id": 10, "example": "oak", "form": 1, "state": [1,0,0], "stock": 2, "revision": 0, "last": 0, "generation": 1, "wake": [60,2], "refusal": null},
+    {"id": 20, "example": "lamp", "form": 2, "state": [1,0,0], "stock": 300, "revision": 0, "last": 0, "generation": 1, "wake": [60,1], "refusal": null}
+  ]
+}
