@@ -1,0 +1,58 @@
+[
+  {
+    "tick": 60,
+    "delivered": [
+      {"id": 10, "example": "oak", "form": 2, "state": [1,250,0], "stock": 1, "revision": 1, "last": 60, "generation": 2, "wake": [120,3], "refusal": null},
+      {"id": 20, "example": "lamp", "form": 2, "state": [1,60,0], "stock": 240, "revision": 0, "last": 60, "generation": 2, "wake": [120,4], "refusal": null}
+    ]
+  },
+  {
+    "tick": 90, "press": 20,
+    "delivered": [
+      {"id": 20, "example": "lamp", "form": 1, "state": [1,90,0], "stock": 210, "revision": 0, "last": 90, "generation": 3, "wake": null, "refusal": null}
+    ]
+  },
+  {
+    "tick": 120, "occupied": true,
+    "delivered": [
+      {"id": 10, "example": "oak", "form": 2, "state": [1,250,0], "stock": 1, "revision": 1, "last": 60, "generation": 3, "wake": [180,5], "refusal": "occupied"}
+    ]
+  },
+  {
+    "tick": 150, "press": 20,
+    "delivered": [
+      {"id": 20, "example": "lamp", "form": 2, "state": [1,90,0], "stock": 210, "revision": 0, "last": 150, "generation": 4, "wake": [210,6], "refusal": null}
+    ]
+  },
+  {
+    "tick": 180, "occupied": false,
+    "delivered": [
+      {"id": 10, "example": "oak", "form": 3, "state": [1,184,11], "stock": 0, "revision": 2, "last": 180, "generation": 4, "wake": null, "refusal": null}
+    ]
+  },
+  {
+    "tick": 210,
+    "delivered": [
+      {"id": 20, "example": "lamp", "form": 2, "state": [1,150,0], "stock": 150, "revision": 0, "last": 210, "generation": 5, "wake": [270,7], "refusal": null}
+    ]
+  },
+  {
+    "tick": 270,
+    "delivered": [
+      {"id": 20, "example": "lamp", "form": 2, "state": [1,210,0], "stock": 90, "revision": 0, "last": 270, "generation": 6, "wake": [330,8], "refusal": null}
+    ]
+  },
+  {
+    "tick": 330,
+    "delivered": [
+      {"id": 20, "example": "lamp", "form": 2, "state": [1,14,1], "stock": 30, "revision": 0, "last": 330, "generation": 7, "wake": [360,9], "refusal": null}
+    ]
+  },
+  {
+    "tick": 360,
+    "delivered": [
+      {"id": 20, "example": "lamp", "form": 1, "state": [1,44,1], "stock": 0, "revision": 0, "last": 360, "generation": 8, "wake": null, "refusal": null}
+    ]
+  },
+  {"tick": 600, "delivered": []}
+]
