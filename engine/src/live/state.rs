@@ -46,6 +46,7 @@ use crate::{Instance, Limits, Result};
 #[derive(Clone)]
 pub struct State {
     lives: super::lives::Lives,
+    projects: super::projects::Projects,
     edits: Arc<EditLog>,
     edit_authors: Arc<Vec<Option<String>>>,
     placed: Vec<PlacedElement>,
@@ -133,6 +134,7 @@ impl Checkpoint {
         }
         let state = State {
             lives: world.lives.clone(),
+            projects: world.projects.clone(),
             // As opened: its masks and bricks made again from the same strokes.
             edits: world.edits.clone(),
             edit_authors: Arc::new(save.edit_authors),
@@ -235,6 +237,7 @@ impl World {
         let _span = tracing::info_span!("state").entered();
         State {
             lives: self.lives.clone(),
+            projects: self.projects.clone(),
             edits: self.edits.clone(),
             edit_authors: self.edit_authors.clone(),
             placed: self.placed.clone(),
@@ -277,11 +280,17 @@ impl World {
         for d in &self.history.undo {
             serde_json::to_writer(&mut h, &(None::<&String>, &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))
                 .expect("what a world knows is written as JSON");
+            if let Some(change) = &d.project {
+                serde_json::to_writer(&mut h, change).expect("project undo");
+            }
         }
         for (p, s) in &self.history.redo {
             for d in s {
                 serde_json::to_writer(&mut h, &(Some(p), &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))
                     .expect("what a world knows is written as JSON");
+                if let Some(change) = &d.project {
+                    serde_json::to_writer(&mut h, change).expect("project redo");
+                }
             }
         }
         let out = h.0.finalize();
@@ -473,7 +482,10 @@ impl World {
         self.clock = live.clock;
         self.tick_open = live.tick_open;
         self.lives.clone_from(&state.lives);
-        self.rebuild_wakes();
+        self.projects.clone_from(&state.projects);
+        // Rebuilding the field below restores the snapshot. Its pending
+        // checks already describe exactly what needs to be sampled.
+        self.wakes = super::lives::WakeQueue::default();
         for &id in state.lives.records.keys() {
             self.show_life(id);
         }
@@ -496,6 +508,7 @@ impl World {
         if reground || !bounds.is_empty() {
             self.commit(Invalidation::Some { edits: inv_edits, bounds, water });
         }
+        self.rebuild_wakes();
         Ok(())
     }
 

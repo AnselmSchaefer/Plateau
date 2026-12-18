@@ -8,6 +8,7 @@
 //! - `plateau-inspect load [--db FILE] [--code codemap.json] [--dir FOLDER] [--start S.plateau]
 //!   [--end E.plateau] [--log L.jsonl] [--trace T.json]`: the store made again from these (`--dir`:
 //!   a folder's `start.plateau`, `end.plateau`, `session.jsonl`, `trace.json`, as `inspect/showcase/`).
+//! - `plateau-inspect project <id>` shows the latest saved progress, costs and component IDs.
 //! - `plateau-inspect why <id>`: an object's history, from its originals on, each step by its line.
 //! - `plateau-inspect trace <seq>`: an action's path: the stages it passed through, in order, with
 //!   where each is in the code, what followed it, and what it changed.
@@ -18,7 +19,7 @@
 //! - `plateau-inspect rides`: who and what rode on what (phase P), each ride as one history.
 //! - `plateau-inspect serve [--port N]`: the views, at `http://127.0.0.1:N/` (7878).
 //!
-//! `--json` gives `why`, `trace`, `owns` and `spans` as data. The store is `target/inspect/inspect.db`
+//! `--json` gives `project`, `why`, `trace`, `owns` and `spans` as data. The store is `target/inspect/inspect.db`
 //! unless `--db` says otherwise. `plateau inspect …` runs this.
 
 mod codemap;
@@ -113,6 +114,10 @@ fn run(args: &Args) -> Result<String, String> {
             inputs.log = args.one("log").or(inputs.log);
             inputs.trace = args.one("trace").or(inputs.trace);
             db::load(&args.db(), &inputs)
+        }
+        Some("project") => {
+            let id: u32 = args.word(1, "a project id")?.parse().map_err(|_| "a project id is a number")?;
+            Ok(print(query::project(&db::open(&args.db())?, id)?, query::project_text))
         }
         Some("why") => {
             let id: i64 = args.word(1, "an object's id")?.trim_start_matches('#').parse().map_err(|_| "an id is a number".to_string())?;

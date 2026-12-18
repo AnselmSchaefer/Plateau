@@ -702,18 +702,19 @@ impl Wasm {
         }
         Ok(())
     }
-}
 
-impl Region for Wasm {
-    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
-        let count = points.len();
+    fn sample_budget(&mut self, count: usize, size: f32, subject: &str) -> Result<()> {
         if count > MOST_POINTS {
             return Err(format_err!("{count} points asked at once, more than the {MOST_POINTS} a batch may have"));
         }
         if !(SMALLEST..=FARTHEST).contains(&size) {
-            return Err(format_err!("an area is asked for viewers {SMALLEST} to {FARTHEST} m tall, not {size}"));
+            return Err(format_err!("{subject} is asked for viewers {SMALLEST} to {FARTHEST} m tall, not {size}"));
         }
-        self.fuel(|per| FUEL_PER_CALL + per * count as u64)?;
+        self.fuel(|per| FUEL_PER_CALL + per * count as u64)
+    }
+
+    fn sample_batch(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+        let count = points.len();
         let at = self.write_points(points)?;
         let ret = self.sample.call(&mut self.store, (at, count as u32, size))?;
         // `list<answer>`: a pointer and a length at `ret`; 12 bytes an answer, its distance, its
@@ -736,18 +737,11 @@ impl Region for Wasm {
         Ok(())
     }
 
-    fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
+    fn open_batch(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
         let Some((call, post)) = self.opens.clone() else {
             return Ok(false);
         };
         let count = points.len();
-        if count > MOST_POINTS {
-            return Err(format_err!("{count} points asked at once, more than the {MOST_POINTS} a batch may have"));
-        }
-        if !(SMALLEST..=FARTHEST).contains(&size) {
-            return Err(format_err!("an element is asked for viewers {SMALLEST} to {FARTHEST} m tall, not {size}"));
-        }
-        self.fuel(|per| FUEL_PER_CALL + per * count as u64)?;
         let at = self.write_points(points)?;
         let ret = call.call(&mut self.store, (at, count as u32, size))?;
         // `option<list<f32>>`: its tag (1 byte, 3 unused), then a pointer and a length.
@@ -767,6 +761,25 @@ impl Region for Wasm {
         };
         post.call(&mut self.store, ret)?;
         Ok(opened)
+    }
+}
+
+impl Region for Wasm {
+    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
+        self.sample_budget(points.len(), size, "an area")?;
+        let result = self.sample_batch(points, size, out);
+        self.record_batch(points.len());
+        result
+    }
+
+    fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
+        if self.opens.is_none() {
+            return Ok(false);
+        }
+        self.sample_budget(points.len(), size, "an element")?;
+        let result = self.open_batch(points, size, out);
+        self.record_batch(points.len());
+        result
     }
 
     fn describe(&mut self) -> Result<Description> {

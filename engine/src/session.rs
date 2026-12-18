@@ -161,7 +161,7 @@ impl Made {
 }
 
 /// Whether `id` is a valid player identifier.
-fn valid_player_id(id: &str) -> bool {
+pub(crate) fn valid_player_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= LONGEST_ID && !id.chars().any(char::is_whitespace)
 }
 
@@ -423,7 +423,7 @@ impl Session {
         if !asked.action.is_finite() {
             return Some("the action carries a number that is not finite".into());
         }
-        if let Action::Place { module, .. } | Action::Become { module, .. } = &asked.action {
+        if let Some(module) = asked.action.module_path() {
             if !safe_module_path(module) {
                 return Some("the module path must lie under the world root".into());
             }
@@ -767,7 +767,7 @@ impl Replica {
         let find = |n: &Named| waiting.iter().find(|w| w.asked.tag == n.tag).and_then(|w| w.made.get(n.nth)).copied().or_else(|| made.find(n));
         let refused = if !action.is_finite() {
             Some(Outcome::Denied("the action carries a number that is not finite".into()))
-        } else if matches!(&action, Action::Place { module, .. } | Action::Become { module, .. } if !safe_module_path(module)) {
+        } else if action.module_path().is_some_and(|module| !safe_module_path(module)) {
             Some(Outcome::Denied("the module path must lie under the world root".into()))
         } else {
             name_truly(&mut action, &named, find).err().map(Outcome::Denied)
@@ -940,7 +940,10 @@ impl Replica {
     /// guess asked about: most lines are, and none of them has anything made again. Whether it was.
     fn walks_under(&mut self, line: &Line, mine: bool) -> bool {
         let Some(first) = self.guesses.front() else { return false };
-        let walk = matches!(line.action, Action::Walk { .. }) && !line.unasked && !mine;
+        // State::walked patches only the walker. A step that removed a
+        // support or settled a fall must update the confirmed graph too,
+        // otherwise the next rollback resurrects the old support.
+        let walk = matches!(line.action, Action::Walk { .. }) && matches!(line.outcome, Outcome::Unchanged(_)) && !line.unasked && !mine;
         // A shove is stopped by whoever stands in its way.
         if !walk || self.guesses.iter().any(|g| matches!(g.action, Action::Shove { .. })) {
             return false;

@@ -948,6 +948,32 @@ fn what_the_clock_ties_moves_no_one_and_keeps_what_may_be_redone() {
     net.all_same();
 }
 
+/// A walk can change support. If a local prediction is rolled back, that
+/// must not bring back the edge removed by the other player's step.
+#[test]
+fn walking_out_from_under_a_log_survives_another_players_rollback() {
+    use plateau_engine::graph::Node;
+    let mut net = Net::new(open(garden()), 31, 1);
+    let ann = net.join("ann", 41.0, 51.0);
+    let cal = net.join("cal", 45.0, 50.0);
+    net.quiet();
+    net.act(ann, place(LOG, [44.4579, 0.0, 49.3168], 2.7007198));
+    net.quiet();
+    let on_cal = |w: &World| w.graph.supports_of(1).contains(&Node::Player("cal".into()));
+    assert!(on_cal(net.session.world()));
+    // Keep Ann's own walk in flight while Cal steps away. A hash on Cal's
+    // line makes Ann restore the last confirmed state before predicting again.
+    net.session.hash_every = 1;
+    net.walk(ann, Gaze::default());
+    net.clients[cal].body.feet[0] += 3.0;
+    net.walk(cal, Gaze::default());
+    let (_, asked) = net.clients[cal].up.pop_front().unwrap();
+    net.session.submit(asked).unwrap();
+    assert!(!on_cal(net.session.world()));
+    net.quiet();
+    net.all_same();
+}
+
 /// However many steps of one's walking are unanswered, the next change is still seen at once.
 #[test]
 fn a_change_after_much_walking_is_seen_at_once() {

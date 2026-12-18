@@ -6,12 +6,26 @@ use wasmtime::{bail, format_err};
 
 pub const MOST_STATE: usize = 4096;
 const MOST_FORMS: usize = 32;
+pub const MOST_OBSERVATIONS: usize = 16;
+const MOST_PROBES: usize = 32;
+/// Bound both the authored offset and its reach after placement scaling.
+pub(crate) const PROBE_RADIUS: f32 = 4.0;
+
+#[derive(Debug)]
+pub(crate) struct Probe {
+    pub id: u16,
+    pub at: [f32; 3],
+    pub required: bool,
+}
 
 #[derive(Debug)]
 pub struct Form {
     pub id: u16,
     pub name: String,
     pub use_item: bool,
+    pub immersion: bool,
+    pub(crate) probes: Vec<Probe>,
+    truncated: bool,
 }
 
 #[derive(Debug)]
@@ -34,6 +48,7 @@ pub struct Definition {
 pub(crate) struct SwitchedLight {
     pub light: Light,
     pub lit: u16,
+    dark_immersion: bool,
 }
 
 impl SwitchedLight {
@@ -73,7 +88,7 @@ impl SwitchedLight {
         } else {
             None
         };
-        if (!retrying && life.wake_at != due) || (retrying && !lit) {
+        if (!retrying && life.wake_at != due) || (retrying && !lit && !self.dark_immersion) {
             bail!("invalid light deadline");
         }
         Ok(())
@@ -99,6 +114,7 @@ impl Definition {
         let switch = SwitchedLight {
             light: *light,
             lit: self.forms[0].id,
+            dark_immersion: self.forms[1].immersion,
         };
         switch.check_scene(scene)?;
         self.switch = Some(switch);
@@ -127,7 +143,7 @@ impl Definition {
             .collect()
     }
 
-    fn form(&self, id: u16) -> Result<&Form> {
+    pub(crate) fn form(&self, id: u16) -> Result<&Form> {
         self.forms.iter().find(|f| f.id == id).ok_or_else(|| format_err!("unknown-form {id}"))
     }
 }
@@ -146,6 +162,7 @@ pub struct Life {
 pub enum Event {
     Wake,
     Use(u16),
+    Immersion(bool),
 }
 
 impl Compiled {
@@ -172,15 +189,57 @@ impl Compiled {
             if name.trim().is_empty() || definition.forms.iter().any(|f| f.id == id) {
                 bail!("invalid lifecycle form {id}");
             }
-            // Until the world can supply each observation and event, refuse the
-            // declaration rather than silently treating missing input as false.
-            if d.slice(at + 13, 4, 1)? != [0; 4] || d.u32(at + 24)? != 0 {
-                bail!("unavailable lifecycle observation or subscription");
+            let immersion = d.flag(at + 13)?;
+            if d.slice(at + 14, 3, 1)? != [0; 3] {
+                bail!("unavailable lifecycle subscription");
             }
+            let (base, count) = (d.u32(at + 20)?, d.u32(at + 24)? as usize);
+            if count > MOST_PROBES {
+                bail!("too many lifecycle probes");
+            }
+            d.slice(base, count, 20)?;
+            let mut probes = Vec::with_capacity(count);
+            for j in 0..count as u32 {
+                let ptr = base + j * 20;
+                let id = d.id(ptr)?;
+                let at = [d.f32(ptr + 4)?, d.f32(ptr + 8)?, d.f32(ptr + 12)?];
+                if !at.iter().all(|v| v.is_finite()) || crate::math::dot3(at, at) > PROBE_RADIUS * PROBE_RADIUS {
+                    bail!("probe {id} outside local radius");
+                }
+                if d.slice(ptr + 16, 1, 1)?[0] != 1 {
+                    bail!("unavailable probe {id}: only wet is supported");
+                }
+                probes.push(Probe { id, at, required: d.flag(ptr + 17)? });
+            }
+            probes.sort_unstable_by_key(|p| p.id);
+            if probes.windows(2).any(|w| w[0].id == w[1].id) {
+                bail!("duplicate probe id on form {id}");
+            }
+            // Reserve room for every required reading, then the lowest optional
+            // IDs. Validate even the declarations that will be truncated.
+            let required = probes.iter().filter(|p| p.required).count();
+            // The boolean event refers to one unambiguous point. A missing
+            // reading can never stand in for leaving the water.
+            if immersion && (count != 1 || required != 1) {
+                bail!("immersion needs one required wet probe on form {id}");
+            }
+            let Some(mut left) = MOST_OBSERVATIONS.checked_sub(required) else {
+                bail!("too many required probes on form {id}");
+            };
+            probes.retain(|p| {
+                if p.required || left == 0 {
+                    return p.required;
+                }
+                left -= 1;
+                true
+            });
             definition.forms.push(Form {
                 id,
                 name,
                 use_item: d.flag(at + 12)?,
+                immersion,
+                truncated: probes.len() < count,
+                probes,
             });
         }
         let mut ids = std::collections::BTreeSet::new();
@@ -208,12 +267,13 @@ impl Compiled {
 
 impl crate::compose::CompiledElement {
     /// Stage a new life. The caller supplies the host balance, never the guest.
-    pub fn initial(&self, seed: u64, params: &[f32], form: u16, tick: u64, stock: u64) -> Result<Life> {
-        self.definition.form(form)?;
+    pub fn initial(&self, seed: u64, params: &[f32], form: u16, tick: u64, stock: u64, samples: &[Option<bool>]) -> Result<Life> {
+        let declaration = self.definition.form(form)?;
         let params = self.definition.parameters(params)?;
         let mut guest = self.compiled.instantiate_with(seed, &params)?;
         let (p, n) = guest.life_params(&params)?;
-        let ret = guest.call_life("initial", (seed, p, n, u32::from(form), tick, tick, 0u32, stock, 2u32, 0u32, 0u32))?;
+        let (ptr, len, incomplete) = guest.observations(declaration, samples)?;
+        let ret = guest.call_life("initial", (seed, p, n, u32::from(form), tick, tick, 0u32, stock, ptr, len, incomplete))?;
         let life = guest.read_start(ret, tick, stock)?;
         guest.finish_life("initial", ret)?;
         self.validate_life(seed, &params, &life)?;
@@ -241,11 +301,12 @@ impl crate::compose::CompiledElement {
 
     /// Do not expose a partial result if an effect is
     /// unsupported, the debit fails or a second, clean guest rejects the bytes.
-    pub fn respond(&self, seed: u64, params: &[f32], life: &Life, tick: u64, event: Event) -> Result<Life> {
+    pub fn respond(&self, seed: u64, params: &[f32], life: &Life, tick: u64, event: Event, samples: &[Option<bool>]) -> Result<Life> {
         self.validate_life(seed, params, life)?;
         let (cause, arg) = match event {
             Event::Wake if life.wake_at.is_some_and(|t| t <= tick) => (0u32, 0u32),
             Event::Use(id) if id != 0 && self.definition.form(life.form)?.use_item => (1, u32::from(id)),
+            Event::Immersion(wet) if self.definition.form(life.form)?.immersion && samples == [Some(wet)] => (2, u32::from(wet)),
             _ => bail!("unexpected lifecycle event"),
         };
         if tick < life.last {
@@ -255,6 +316,7 @@ impl crate::compose::CompiledElement {
         let mut guest = self.compiled.instantiate_with(seed, &params)?;
         let (p, n) = guest.life_params(&params)?;
         let s = guest.life_bytes(&life.state, 1)?;
+        let (ptr, len, incomplete) = guest.observations(self.definition.form(life.form)?, samples)?;
         let ret = guest.call_life(
             "respond",
             (
@@ -270,9 +332,9 @@ impl crate::compose::CompiledElement {
                 life.last,
                 0u32,
                 life.stock,
-                2u32,
-                0u32,
-                0u32,
+                ptr,
+                len,
+                incomplete,
             ),
         )?;
         let d = Bytes(guest.memory.data(&guest.store));
@@ -292,7 +354,7 @@ impl crate::compose::CompiledElement {
             let cost = if lit { (tick - life.last).min(life.stock) } else { 0 };
             let on = (lit ^ pressed) && stock > 0;
             if matches!(event, Event::Use(id) if u32::from(id) != switch.light.id)
-                || life.stock == 0
+                || (life.stock == 0 && (pressed || !switch.dark_immersion))
                 || life.stock > SwitchedLight::CAPACITY
                 || life.stock - stock != cost
                 || (next.form == switch.lit) != on
@@ -311,21 +373,91 @@ impl crate::compose::CompiledElement {
     }
 }
 
+/// Per-thread diagnostics for a measured interval. Includes both validation
+/// calls, guest allocation and cleanup, and the actual area/element queries
+/// (a point on a seam may be queried more than once). Never simulation input.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub lifecycle_fuel: u64,
+    pub sample_fuel: u64,
+    pub sample_points: u64,
+}
+
+thread_local! {
+    static WORK: std::cell::Cell<Option<Work>> = const { std::cell::Cell::new(None) };
+}
+
+/// Count only the calls made on this thread while `run` is executing.
+pub fn measure<T>(run: impl FnOnce() -> T) -> (T, Work) {
+    struct Reset(Option<Work>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WORK.set(self.0);
+        }
+    }
+    let _reset = Reset(WORK.replace(Some(Work::default())));
+    (run(), WORK.get().unwrap())
+}
+
 impl Wasm {
+    pub(super) fn record_batch(&self, count: usize) {
+        if let Some(mut work) = WORK.get() {
+            work.sample_points += count as u64;
+            if let Some(per) = self.fuel_per_sample {
+                let budget = super::FUEL_PER_CALL + per * count as u64;
+                work.sample_fuel += budget.saturating_sub(self.store.get_fuel().unwrap_or(0));
+            }
+            WORK.set(Some(work));
+        }
+    }
+
+    fn record_life(&self, budget: u64) {
+        if let Some(mut work) = WORK.get() && self.fuel_per_sample.is_some() {
+            work.lifecycle_fuel += budget.saturating_sub(self.store.get_fuel().unwrap_or(0));
+            WORK.set(Some(work));
+        }
+    }
+
     fn call_life<P: wasmtime::WasmParams>(&mut self, name: &str, args: P) -> Result<u32> {
         let f = self.instance.get_typed_func::<P, u32>(&mut self.store, name)?;
-        f.call(&mut self.store, args)
+        let result = f.call(&mut self.store, args);
+        self.record_life(if name == "describe-forms" { super::FUEL_PER_CALL } else { FUEL_PER_TICK });
+        result
     }
 
     fn finish_life(&mut self, name: &str, ret: u32) -> Result<()> {
         let post = self.instance.get_typed_func::<u32, ()>(&mut self.store, &format!("cabi_post_{name}"))?;
-        post.call(&mut self.store, ret)
+        let before = WORK.get().map(|_| self.store.get_fuel().unwrap_or(0));
+        let result = post.call(&mut self.store, ret);
+        if let Some(before) = before {
+            self.record_life(before);
+        }
+        result
     }
 
     fn life_params(&mut self, params: &[f32]) -> Result<(u32, u32)> {
         self.fuel(|_| FUEL_PER_TICK)?;
         let bytes: Vec<_> = params.iter().flat_map(|x| x.to_le_bytes()).collect();
         Ok((self.life_bytes(&bytes, 4)?, params.len() as u32))
+    }
+
+    /// Canonical list<observation>: u16 id, option tag, bool payload.
+    fn observations(&mut self, form: &Form, samples: &[Option<bool>]) -> Result<(u32, u32, u32)> {
+        if samples.len() != form.probes.len() {
+            bail!("wrong number of observations");
+        }
+        let mut bytes = [0; MOST_OBSERVATIONS * 4];
+        let mut incomplete = form.truncated;
+        for ((probe, sample), row) in form.probes.iter().zip(samples).zip(bytes.as_chunks_mut::<4>().0) {
+            row[..2].copy_from_slice(&probe.id.to_le_bytes());
+            match sample {
+                Some(wet) => row[2..].copy_from_slice(&[1, u8::from(*wet)]),
+                None if probe.required => bail!("required water probe {} unavailable", probe.id),
+                None => incomplete = true,
+            }
+        }
+        let ptr = self.life_bytes(&bytes[..samples.len() * 4], 2)?;
+        Ok((ptr, samples.len() as u32, u32::from(incomplete)))
     }
 
     fn life_bytes(&mut self, bytes: &[u8], align: u32) -> Result<u32> {

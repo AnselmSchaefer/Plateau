@@ -22,7 +22,8 @@ CREATE TABLE concepts (word TEXT PRIMARY KEY, meaning TEXT);
 CREATE TABLE concept_places (word TEXT, place TEXT, module TEXT, item TEXT);
 CREATE TABLE span_sites (name TEXT, module TEXT, file TEXT, line INTEGER);
 CREATE TABLE saves (role TEXT PRIMARY KEY, path TEXT, version TEXT, area TEXT, seed INTEGER, edits INTEGER, elements INTEGER);
-CREATE TABLE objects (id INTEGER PRIMARY KEY, module TEXT, seed INTEGER, alive INTEGER, x REAL, y REAL, z REAL, promoted INTEGER, clips INTEGER, own_edits INTEGER, author TEXT, form INTEGER, next_wake TEXT, refusal TEXT, stock TEXT, last_commit TEXT);
+CREATE TABLE projects (role TEXT, id INTEGER, record TEXT, PRIMARY KEY (role, id));
+CREATE TABLE objects (id INTEGER PRIMARY KEY, module TEXT, seed INTEGER, alive INTEGER, x REAL, y REAL, z REAL, promoted INTEGER, clips INTEGER, own_edits INTEGER, author TEXT, form INTEGER, next_wake TEXT, refusal TEXT, stock TEXT, last_commit TEXT, immersed INTEGER, check_at TEXT);
 CREATE TABLE relations (role TEXT, kind TEXT, from_node TEXT, to_node TEXT, data TEXT);
 CREATE TABLE actions (seq INTEGER PRIMARY KEY, player TEXT, size REAL, x REAL, y REAL, z REAL, name TEXT, fields TEXT, outcome TEXT, summary TEXT, said TEXT, rev_before INTEGER, rev_after INTEGER);
 CREATE TABLE graph_changes (seq INTEGER, op TEXT, kind TEXT, from_node TEXT, to_node TEXT, data TEXT);
@@ -88,6 +89,9 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
         if let Some(path) = path {
             let s = save::Save::parse(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
             sql(tx.execute("INSERT INTO saves VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![role, path.display().to_string(), s.version, s.area, s.seed as i64, s.edits as i64, s.elements.len() as i64]))?;
+            for (id, project) in &s.projects {
+                sql(tx.execute("INSERT INTO projects VALUES (?1, ?2, ?3)", params![role, id, project.to_string()]))?;
+            }
             for r in &s.relations {
                 sql(tx.execute("INSERT INTO relations VALUES (?1, ?2, ?3, ?4, ?5)", params![role, r.kind, r.from, r.to, r.data]))?;
             }
@@ -98,10 +102,12 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
                 let wake = life.and_then(|r| r["value"]["wake_at"].as_u64()).map(|tick| tick.to_string());
                 let stock = life.and_then(|r| r["value"]["stock"].as_u64()).map(|n| n.to_string());
                 let last = life.and_then(|r| r["value"]["last"].as_u64()).map(|tick| tick.to_string());
+                let immersed = life.and_then(|r| r["immersion"]["wet"].as_bool());
+                let check = life.and_then(|r| r["immersion"]["check_at"].as_u64()).map(|tick| tick.to_string());
                 let refusal = life.and_then(|r| r["refusal"].as_str());
                 sql(tx.execute(
-                    "INSERT INTO objects VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) ON CONFLICT(id) DO UPDATE SET alive = excluded.alive, x = excluded.x, y = excluded.y, z = excluded.z, promoted = excluded.promoted, clips = excluded.clips, own_edits = excluded.own_edits, form = excluded.form, next_wake = excluded.next_wake, refusal = excluded.refusal, stock = excluded.stock, last_commit = excluded.last_commit",
-                    params![e.id, e.module, e.seed as i64, alive, e.pos[0], e.pos[1], e.pos[2], e.promoted as i64, e.clips as i64, e.own_edits as i64, e.author, form, wake, refusal, stock, last],
+                    "INSERT INTO objects VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18) ON CONFLICT(id) DO UPDATE SET alive = excluded.alive, x = excluded.x, y = excluded.y, z = excluded.z, promoted = excluded.promoted, clips = excluded.clips, own_edits = excluded.own_edits, form = excluded.form, next_wake = excluded.next_wake, refusal = excluded.refusal, stock = excluded.stock, last_commit = excluded.last_commit, immersed = excluded.immersed, check_at = excluded.check_at",
+                    params![e.id, e.module, e.seed as i64, alive, e.pos[0], e.pos[1], e.pos[2], e.promoted as i64, e.clips as i64, e.own_edits as i64, e.author, form, wake, refusal, stock, last, immersed, check],
                 ))?;
             }
             said.push(format!("the {role} save ({}: {} elements, {} edits, {} relations)", s.area, s.elements.len(), s.edits, s.relations.len()));
@@ -129,7 +135,7 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
         for e in &events {
             sql(tx.execute("INSERT INTO events (object, seq, what, detail) VALUES (?1, ?2, ?3, ?4)", params![e.object, e.seq as i64, e.what, e.detail]))?;
             // An object the log made and no save holds (an original that was cut): known, gone.
-            let module = lines.iter().find(|l| l.seq == e.seq).and_then(|l| l.fields["module"].as_str()).unwrap_or_default().to_string();
+            let module = lines.iter().find(|l| l.seq == e.seq).and_then(|l| l.operation().1["module"].as_str()).unwrap_or_default().to_string();
             sql(tx.execute("INSERT OR IGNORE INTO objects (id, module, alive) VALUES (?1, ?2, 0)", params![e.object, module]))?;
         }
         // Without the save it ended in, what is in the world is what the log left there.
@@ -216,6 +222,36 @@ mod tests {
     }
 
     #[test]
+    fn read_a_project_from_the_save_and_follow_its_placements_in_the_log() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/corpus/house");
+        let path = std::env::temp_dir().join(format!("plateau-inspect-project-{}.db", std::process::id()));
+        let inputs = Inputs { start: Some(dir.join("partial.plateau")), log: Some(dir.join("project.jsonl")), ..Inputs::default() };
+        load(&path, &inputs).unwrap();
+        let db = open(&path).unwrap();
+        let p = crate::query::project(&db, 12).unwrap();
+        let text = crate::query::project_text(&p);
+        assert!(text.contains("3/6 steps complete") && text.contains("next step back") && text.contains("5 stone reserved"), "{text}");
+        let door = crate::query::why_text(&crate::query::why(&db, 2).unwrap());
+        assert!(door.contains("hobbit-door.wasm") && door.contains("project #12, step door"), "{door}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_water_check_is_distinct_from_the_wake_it_can_cancel() {
+        let dir = std::env::temp_dir().join(format!("plateau-inspect-wick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dump = include_str!("../../engine/tests/corpus/smart/wick-59.plateau");
+        let start = dir.join("start.plateau");
+        std::fs::write(&start, dump.replace("\"check_at\":null", "\"check_at\":60")).unwrap();
+        let db_path = dir.join("wick.db");
+        load(&db_path, &Inputs { start: Some(start), ..Inputs::default() }).unwrap();
+        let conn = open(&db_path).unwrap();
+        let text = crate::query::why_text(&crate::query::why(&conn, 2).unwrap());
+        assert!(text.contains("next wake at tick 60, last reading wet, water check due at tick 60"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn load_with_start_save_only_marks_start_elements_alive() {
         let dir = std::env::temp_dir().join(format!("plateau-inspect-db-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -223,7 +259,7 @@ mod tests {
         let db_path = dir.join("start-only.db");
         std::fs::write(
             &start,
-            "plateau-world 5\narea Test\nseed 1\nlife 7 {\"value\":{\"form\":1,\"wake_at\":120,\"stock\":210,\"last\":90},\"refusal\":\"Failed\"}\nelement 7 elements/modules/seed.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
+            "plateau-world 7\narea Test\nseed 1\nlife 7 {\"value\":{\"form\":1,\"wake_at\":120,\"stock\":210,\"last\":90},\"refusal\":\"Failed\"}\nelement 7 elements/modules/seed.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
         )
         .unwrap();
         let inputs = Inputs { start: Some(start), ..Inputs::default() };
@@ -233,6 +269,9 @@ mod tests {
         assert_eq!(alive, 1, "start-only save elements must have alive = 1");
         let text = crate::query::why_text(&crate::query::why(&conn, 7).unwrap());
         assert!(text.contains("form 1, next wake at tick 120, last refusal Failed, balance 210 at tick 90"), "{text}");
+        conn.execute("UPDATE objects SET next_wake = NULL WHERE id = 7", []).unwrap();
+        let text = crate::query::why_text(&crate::query::why(&conn, 7).unwrap());
+        assert!(text.contains("stopped until the owner retries"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

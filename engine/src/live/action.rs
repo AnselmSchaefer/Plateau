@@ -52,6 +52,10 @@ pub enum SculptTarget {
 /// A change asked of the world.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Action {
+    /// Bind an immutable preview to the actor and site.
+    StartProject { plan: Arc<super::projects::Plan> },
+    /// A survey (no action), one terrain carve or one placement.
+    BuildStep { project: u32, step: String, delegated: bool, action: Option<Box<Action>> },
     /// One brush stamp, `edit` in world space, made at `hit` (where the tool meets the surface)
     /// with `tool`.
     Sculpt { edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget },
@@ -161,6 +165,8 @@ pub enum Action {
     BeginTick,
     /// A solo frame's clock and durable wakes. Ordinary script effects follow as separate lines.
     Advance { ticks: u32 },
+    /// The owner asks for one more scheduled attempt on this parked generation.
+    Reactivate { id: u32, generation: u64 },
     /// The player is where their line says, as their window walked them (R3): going as fast as
     /// `velocity`, standing on `on`, looking at what `gaze` says. Nothing else of theirs changes.
     Walk {
@@ -219,8 +225,22 @@ pub enum Action {
 }
 
 impl Action {
+    /// Sessions apply their module allowlist to project placements too.
+    pub(crate) fn module_path(&self) -> Option<&str> {
+        let action = match self {
+            Self::BuildStep { action, .. } => action.as_deref()?,
+            _ => self,
+        };
+        match action {
+            Self::Place { module, .. } | Self::Become { module, .. } => Some(module),
+            _ => None,
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
+            Action::StartProject { .. } => "start_project",
+            Action::BuildStep { .. } => "build_step",
             Action::Sculpt { .. } => "sculpt",
             Action::Place { .. } => "place",
             Action::Remove { .. } => "remove",
@@ -248,6 +268,7 @@ impl Action {
             Action::Tick { .. } => "tick",
             Action::BeginTick => "begin_tick",
             Action::Advance { .. } => "advance",
+            Action::Reactivate { .. } => "reactivate",
             Action::Walk { .. } => "walk",
             Action::Press { .. } => "press",
             Action::Stake { .. } => "stake",
@@ -301,6 +322,7 @@ impl Action {
             | Action::Shove { id, .. }
             | Action::Sit { id, .. }
             | Action::Work { id, .. }
+            | Action::Reactivate { id, .. }
             | Action::Lock { id, .. }
             | Action::Notice { id, .. }
             | Action::SendBack { id }
@@ -327,6 +349,7 @@ impl Action {
             shape && f3(&e.center) && e.blend.is_finite() && e.stamp_size.is_finite()
         };
         match self {
+            Action::BuildStep { action: Some(a), .. } => a.is_finite(),
             Action::Sculpt { edit, hit, .. } => edit_ok(edit) && f3(hit),
             Action::Place { pos, yaw, rot, scale, opening, params, .. } => {
                 f3(pos)
@@ -366,6 +389,7 @@ impl Action {
         };
         let fix3 = |v: &mut [f32; 3]| v.iter_mut().for_each(fix);
         match self {
+            Action::BuildStep { action: Some(a), .. } => a.sanitize_non_finite(),
             Action::Sculpt { edit, hit, .. } => {
                 match &mut edit.shape {
                     crate::edit::Shape::Sphere { radius } => fix(radius),
@@ -521,9 +545,8 @@ impl Summary {
     }
 }
 
-/// Why a change could not be undone or redone.
-enum Refused {
-    /// There was nothing to undo or redo.
+/// A refused operation or an idempotent retry.
+pub(super) enum Refused {
     Unchanged(String),
     Denied(String),
 }
@@ -653,8 +676,25 @@ impl World {
         self.inv_journal.clear();
         self.pending = Default::default();
         let pushed = self.history.pushed;
-        let mut outcome = match &action {
-            Action::Sculpt { edit, hit, tool, target } => self.sculpt(actor, *edit, *hit, *tool, *target),
+        // Run the resolved action through the ordinary dispatch, refit,
+        // support and history paths. The log retains the whole request.
+        let request = action;
+        let prepared = self.prepare_project(actor, &request);
+        let action = match (&request, &prepared) {
+            (Action::BuildStep { action: Some(native), .. }, Ok(_)) => native.as_ref(),
+            _ => &request,
+        };
+        let planned_carve = matches!(request, Action::BuildStep { .. });
+        let mut outcome = match action {
+            Action::StartProject { .. } | Action::BuildStep { .. } => match &prepared {
+                Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
+                Err(Refused::Denied(why)) => Outcome::Denied(why.clone()),
+                Ok(_) => {
+                    self.history.push(WorldAction::Related);
+                    Outcome::Done(self.summary("project recorded"))
+                }
+            },
+            Action::Sculpt { edit, hit, tool, target } => self.sculpt(actor, *edit, *hit, *tool, *target, planned_carve),
             Action::Place { module, pos, yaw, rot, scale, fitted, opening, seed, params } => {
                 self.place(actor, module, *pos, *yaw, *rot, *scale, *fitted, *opening, *seed, params)
             }
@@ -687,6 +727,7 @@ impl World {
             Action::Welcome { who, may } => self.welcome(actor, who, *may),
             Action::TakeBack { at } => self.take_back(actor, *at),
             Action::Rule { land, change } => self.rule_land(actor, *land, change),
+            Action::Reactivate { id, generation } => self.reactivate(actor, *id, *generation),
             Action::Lock { id, locked } => self.lock(actor, *id, *locked),
             Action::Notice { id, given } => self.give_notice(actor, *id, *given),
             Action::SendBack { id } => self.send_back(actor, *id),
@@ -700,6 +741,16 @@ impl World {
                 Some(_) => Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), ..Summary::default() }),
                 None => Outcome::Unchanged("nothing to settle".into()),
             },
+        };
+        // Capture the placement before settling can add unrelated pieces.
+        let project_change = if let (Ok(Some(mut change)), Outcome::Done(summary)) = (prepared, &outcome) {
+            if let super::projects::Change::Step { component, .. } = &mut change && matches!(action, Action::Place { .. }) {
+                *component = Some(summary.added[0]);
+            }
+            self.change_project(&change, true);
+            Some(change)
+        } else {
+            None
         };
         // Undone or redone, what was left unsettled is left as it is (it went with what was undone,
         // or is settled as it was when redone).
@@ -741,7 +792,7 @@ impl World {
         if outcome.is_done()
             && !matches!(
                 action,
-                Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
+                Action::StartProject { .. } | Action::BuildStep { .. } | Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
             )
             && (!moving || self.pending.any())
         {
@@ -773,9 +824,9 @@ impl World {
         self.pending = Default::default();
         // What changed about a body of parts wakes it (phase N).
         if outcome.is_done()
-            && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
+            && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
         {
-            self.wake_after(&action, &outcome, edits_before, water_before);
+            self.wake_after(action, &outcome, edits_before, water_before);
         }
         // Whoever sits in something is where its seat now is (it may have moved, or be gone): the
         // actor, and every other player.
@@ -800,6 +851,7 @@ impl World {
             && let Some(done) = self.history.undo.last_mut()
         {
             let done = Arc::make_mut(done);
+            done.project = project_change;
             done.graph = delta.clone();
             done.inventory = inv_delta.clone();
         }
@@ -826,7 +878,7 @@ impl World {
         // rests against again and again is not logged each time.
         let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. } | Action::Draw) && !outcome.is_done();
         if !unlogged && self.within.is_none() {
-            self.write_log(&id, (feet, size, yaw), clock, &action, &outcome, before);
+            self.write_log(&id, (feet, size, yaw), clock, &request, &outcome, before);
         }
         outcome
     }
@@ -894,7 +946,7 @@ impl World {
         }
     }
 
-    fn sculpt(&mut self, actor: &mut Actor<'_>, mut edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget) -> Outcome {
+    fn sculpt(&mut self, actor: &mut Actor<'_>, mut edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget, planned: bool) -> Outcome {
         if let Err(e) = edit.validate() {
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
@@ -927,6 +979,9 @@ impl World {
         if matches!(target, SculptTarget::Terrain { .. })
             && let Some(sp) = self.spare_needed(actor.id, actor.body.size, &edit)
         {
+            if planned {
+                return Outcome::Denied("project cut would leave a protected volume".into());
+            }
             edit.spare = Some(sp);
         }
 
@@ -966,6 +1021,11 @@ impl World {
                 let check = check_carve_brush(tool, stroke, stroke_hit, &mut recorded_target(&mut self.region, &brush, &near), may_mask);
                 match check {
                     Ok(BrushCheck::Ok { yield_kg }) => carve_yield = yield_kg,
+                    // A reduced stroke is useful by hand, but cannot earn a
+                    // receipt for the entire approved excavation.
+                    Ok(BrushCheck::Shrunk { .. } | BrushCheck::Masked { .. }) if planned => {
+                        return Outcome::Denied("tool cannot complete the project cut".into());
+                    }
                     Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
                         stroke = shrunk;
                         carve_yield = yield_kg;
@@ -1494,6 +1554,9 @@ impl World {
                     break;
                 }
             };
+            if let Some(change) = &done.project {
+                self.change_project(change, false);
+            }
             self.revert_graph(&done.graph, false);
             self.revert_inventory(&done.inventory, false);
             // A stroke taken out from among others: the graph names those after it one place down.
@@ -1623,6 +1686,10 @@ impl World {
         let body = &mut *actor.body;
         self.finish_all_falls(Some(&mut *body));
         let Some(mut done) = self.history.redo_of(&author).pop() else { return Outcome::Unchanged("nothing to redo".into()) };
+        if done.project.as_ref().is_some_and(|change| !self.project_matches(change, true)) {
+            self.history.redo_of(&author).push(done);
+            return Outcome::Denied("project has changed".into());
+        }
         if let Some(why) = self.redo_refused(&author, body.size, &done.action) {
             self.history.redo_of(&author).push(done);
             return Outcome::Denied(why);
@@ -1641,6 +1708,9 @@ impl World {
                 return Outcome::Denied(why);
             }
         };
+        if let Some(change) = &done.project {
+            self.change_project(change, true);
+        }
         self.revert_graph(&done.graph, true);
         self.revert_inventory(&done.inventory, true);
         self.trim_others_redo(&done);

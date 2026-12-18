@@ -1,0 +1,6 @@
+{"log":"plateau-log 2"}
+{"seq":1,"player":{"id":"ann","feet":[22.0,-0.3,42.0],"size":1.7,"yaw":0.0},"action":{"Grab":{"id":2}},"outcome":{"Done":{"edits":0,"elements":2,"said":"carrying Cotton wick (6 kg) — H flat, R/T turn, Wheel tilt, LMB/G place"}},"clock":59,"revision":[1,1]}
+{"seq":2,"player":{"id":"ann","feet":[22.0,-0.3,42.0],"size":1.7,"yaw":0.0},"action":{"Drop":{"pos":[22.0,0.0,44.0],"rot":[0.0,0.0,0.0,1.0]}},"outcome":{"Done":{"edits":0,"elements":2,"fell":[2],"said":"placed Cotton wick down; Cotton wick fell"}},"clock":59,"revision":[1,1]}
+{"seq":3,"player":{"id":"ann","feet":[27.2,0.0,49.0],"size":1.7,"yaw":0.0},"action":"BeginTick","outcome":{"Done":{"edits":0,"elements":2,"said":""}},"clock":59,"revision":[1,1]}
+{"seq":4,"player":{"id":"ann","feet":[27.2,0.0,49.0],"size":1.7,"yaw":0.0},"action":{"Press":{"gaze":{"look":[0.0,-0.8,-0.6],"aim":[27.2,0.1,48.14],"hit":[1,1],"using":true}}},"outcome":{"Done":{"edits":0,"elements":2,"said":"Brass work lamp off, 240 mJ left"}},"clock":60,"revision":[1,1]}
+{"seq":5,"player":{"id":"ann","feet":[27.2,0.0,49.0],"size":1.7,"yaw":0.0},"action":{"Advance":{"ticks":4}},"outcome":{"Done":{"edits":0,"elements":2,"said":""}},"clock":60,"revision":[1,1]}

@@ -1,4 +1,4 @@
-# I0 review · Finishing a half-dug house
+# Finishing a half-dug house
 
 Ann can dig the **back half of the room** next. The passage and front half
 are already clear. Keep the three stone steps and the neighbour's reserved
@@ -6,18 +6,43 @@ space intact. The remaining work costs 900 labour ticks, six timber units and
 seven stone units. Five of those stone units are already reserved for the post.
 Ann can delegate the excavation and post. She has kept the door for herself.
 
-[Project 12](../engine/tests/corpus/house/partial.json) ·
-[Matching world save](../engine/tests/corpus/house/partial.plateau) ·
+[Original I0 bill](../engine/tests/corpus/house/partial.json) ·
+[Project 12 and its world](../engine/tests/corpus/house/partial.plateau) ·
 [House](../engine/tests/corpus/house/house.json) ·
 [Entry](../engine/tests/corpus/house/entry.json) ·
 [Assembly](../engine/tests/corpus/house/assembly.json) ·
-[Resolved actions](../engine/tests/corpus/house/by-hand.jsonl)
+[Manual actions](../engine/tests/corpus/house/by-hand.jsonl) ·
+[Project actions and retries](../engine/tests/corpus/house/project.jsonl)
 
 Run `cargo test --locked --release -p plateau-engine --test construction`.
 The [reference build](../engine/tests/construction.rs) uses a controlled
 soil bank in the carried garden, seed 7. It exercises one room, one passage
 and a fitted door. The larger three-room demonstration on island seed 1
 remains in [the plan](../ISLAND_PLAN.md#the-hobbit-house).
+
+## Resume from the save
+
+The [ordinary save](../engine/tests/corpus/house/partial.plateau) holds the
+project and all three receipts. It needs no separate progress file. To inspect
+it and replay the remaining six log lines, run from the repository root
+
+```bash
+mkdir -p target/house
+house=engine/tests/corpus/house
+sed -n '1p;7,$p' "$house/project.jsonl" > target/house/resume.jsonl
+cargo run --locked -p plateau-inspect -- load --db target/house/view.db \
+  --start "$house/partial.plateau" --log target/house/resume.jsonl
+cargo run --locked -p plateau-inspect -- project 12 --db target/house/view.db
+cargo run --locked -p plateau-inspect -- why 2 --db target/house/view.db
+cargo run --locked -p plateau-net --bin plateau-replay -- \
+  "$house/partial.plateau" target/house/resume.jsonl --root .
+```
+
+`project 12` reads the latest supplied save. It shows the back half next
+and 960 ticks spent. The approved back and post hold 780 ticks and five
+stone. The door is manual and needs another 120 ticks, six timber and two
+stone. `why 2` follows the door in the log. Each of the three operations
+is followed by a retry. The test reopens the world before each retry.
 
 ## Site and work
 
@@ -60,8 +85,10 @@ needs a different cut.
 
 ## Who does the work?
 
-The test compares byte-identical final saves across four routes **within
-each policy**. The manual inputs are a scripted recording, generated from
+The test compares the physical world and inventory after every step with
+the independent I0 reference. All four routes give identical final geometry,
+connections and bills within each policy. The project keeps the actual
+scope approved on each route. The manual inputs are a scripted recording, generated from
 the same physical operations and kept separately for offline replay. These
 are engine trials without a Workshop interface or a human play session.
 
@@ -81,10 +108,29 @@ policies use the same engine permissions and support checks. Removing a
 tread stops the survey. Revoking Ann's build rights after excavation blocks
 the post on every route and preserves the reservation, stock and progress.
 
-Project progress, approvals, reservations, material units and labour are
-test data beside the ordinary save. They are separate from physical mass
-and the running world clock. I1 needs one durable transaction per project
-and step, including its resolved action and cost. I2 must check actual
+## What the engine commits
+
+[`StartProject` and `BuildStep`](../engine/src/live/projects.rs) run through
+`World::apply`. The owner approves a linear sequence bound to a blueprint
+hash, millimetre origin, builder size and mode. Each native action has a
+SHA-256 digest of its resolved fields. A placement also pins the module bytes.
+The save holds the digests. The caller supplies the corresponding resolved
+actions, which the log retains in full for offline replay. The approval
+check covers a delegated step. The owner can do an approved step by hand.
+Neither route can change its operation or spend another step's reservation.
+
+Only a successful operation appends a receipt. A reduced or masked stroke
+cannot complete a planned cut. Spending is the sum of completed steps.
+Holds are the costs of outstanding delegated steps. Both follow undo, redo,
+replica rollback, late join and reload. The same receipt prevents another
+placement, debit or soil credit. A placement receipt names the new component
+ID, which remains reserved if the component is later removed. Ask
+`World::project_member` for the live ID and the ordinary graph for its joints.
+
+The current trial allows 64 projects, each with up to 32 ordered steps and
+a 16 KiB save record. The survey and blueprint expansion are still scripted.
+Design units and labour are project accounting. They cannot be exchanged
+for inventory and do not advance the simulation clock. I2 must check actual
 clearance, supporting contacts, reach, occupants and indirect effects.
 I4 must recognise equivalent freehand results without relying on the
 recording, pause on changed impact, and release unused reservations on
@@ -92,7 +138,9 @@ cancellation. I5 needs physical material and salvage accounting.
 
 ## Dismantle and refit
 
-Grouping grants no physical support or ownership. The door is replaceable
+The following salvage and replacement exercise remains an I0 reference
+calculation. Repeating a completed placement in the live project leaves it
+completed, even after removal. Grouping grants no physical support or ownership. The door is replaceable
 as a complete fitted element. Remove it with `Action::Remove` and check its
 graph edges are gone. Recover five timber and two stone, with one timber
 lost to waste. Repeating the removal yields nothing. Refitting pauses one
@@ -121,8 +169,8 @@ Appending a named stroke then credited the first old stamp. Restarting halfway
 changed which edit carried Ann's name. [Recording authors](../engine/src/live/action.rs)
 now fills the omitted positions before appending, including on redo.
 [The focused regression](../engine/tests/world.rs) and the mixed build both
-check attribution. The ordinary save format stays at version 4.
+check attribution. Version 7 keeps project progress in the same save as those edits.
 
 To deliberately re-record just this fixture after reviewing a change, run
 `PLATEAU_KEEP=1 cargo test --release -p plateau-engine --test construction the_half_dug_room`.
-Review both files and rerun the whole suite without the flag.
+Review `partial.plateau` and `project.jsonl`, then rerun the suite without the flag. The independent manual recording stays fixed.

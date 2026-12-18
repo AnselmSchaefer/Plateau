@@ -395,11 +395,57 @@ in at most 4096 bytes. Check the version, exact length and values in
 after this one. Return `None` to sleep indefinitely. Reload validates the record
 and restores the deadline without calling `initial`.
 
-For state-only wakes use a fixed `scene`, no subscriptions, zero spend and no
+For timer-only behaviour use a fixed `scene`, no subscriptions, zero spend and no
 commands. The world discards the guest after building the scene. Both this
-path and the switched light below require empty probes, no births and
+path and the switched light below require no births and
 `revise_body: false`. For ordinary scripts using `tick`, `interact` or
 `control`, leave `lifecycle` at its default.
+
+If a wake traps or the world refuses the proposal, the host keeps the last
+committed state and tries again after 60 ticks. A second failure stops the
+timer. The placement owner can aim at it and press `0` for one more attempt.
+The retry checks for a pending immersion change before delivering an
+ordinary `Cause::Wake`. Use `now.tick - now.last_commit`
+to account for the full interval, including delays.
+
+### Reading water
+
+The [water gauge](../elements/water-gauge/element.rs) stores a bit for each
+submerged mark. Aim at it and press `Shift+I` to read its form (`dry`, `wet`
+or `incomplete`) and the tick of the reading. Its next wake takes a fresh
+reading even if someone moved the gauge or changed the ground.
+
+Declare `Probe { id, at, need: Fact::Wet, required }` in each form that
+needs a reading. Use unique nonzero IDs per form and local coordinates in
+metres. Keep each offset within 4 m of the origin both before and after
+placement scaling. The host samples the first form for `initial` and the
+current form for `respond`. A probe alone schedules no events.
+
+Each form can declare up to 32 probes. The host keeps all required probes
+(at most 16), then the lowest optional IDs up to 16 readings in total.
+`now.samples` arrives in increasing ID order. Match by ID. A point inside
+water gives `Some(true)`, a dry point gives `Some(false)` and an unavailable
+optional point gives `None`. Check `now.incomplete` for missing or omitted
+readings. An unavailable required point refuses placement or the current
+event. Only wetness is available so far.
+
+### Responding when water reaches a point
+
+The [cotton wick](../elements/wick/element.rs) sleeps until its tip gets wet.
+It then asks for a wake 60 ticks later. Drying on or before that deadline
+cancels the soak. A fully soaked wick sleeps until its tip dries.
+
+Set `events.immersion` on each interested form. Give that form exactly one
+required `Fact::Wet` probe. Handle `Cause::Immersion(true)` on entry and
+`Cause::Immersion(false)` on exit. The boolean matches `now.samples[0]`.
+Use `initial` to decide what to do when placed in water. Subscribing to a new
+point establishes a baseline without firing an extra event.
+
+Return the complete next state and deadline. An immersion event takes the
+place of a simultaneous wake. To keep an earlier timer, remember its deadline
+in your state and request it again if it is still in the future. Multiple
+changes before the check produce one comparison with the latest water level.
+A brief dip that ends before the check can therefore go unobserved.
 
 ### A switch with a finite charge
 

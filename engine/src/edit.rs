@@ -1447,10 +1447,11 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 
 /// The save file format's version: 2 named each module with its bytes' hash (`modules`); 3 gives
 /// tiles and plots named roles (`role`) where they had builders, the floor no tile takes away, the
-/// world's `cap`, and a thing's lock (` locked`). It is
+/// world's `cap`, and a thing's lock (` locked`). Version 6 added pending immersion checks.
+/// Version 7 adds construction projects. It is
 /// the only one read: a save of another version is refused (no players yet, so none is kept
 /// working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 5;
+pub const SAVE_VERSION: u32 = 7;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1508,11 +1509,12 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 5`.
+/// Reads and writes `plateau-world 7`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
     pub lives: crate::live::lives::Lives,
+    pub projects: crate::live::projects::Projects,
     pub area: String,
     pub seed: u64,
     /// Play vs workshop mode (`mode world`; `Workshop` when omitted).
@@ -1576,6 +1578,7 @@ impl WorldSave {
         WorldSave {
             clock: 0,
             lives: Default::default(),
+            projects: Default::default(),
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1604,6 +1607,7 @@ impl WorldSave {
         WorldSave {
             clock: 0,
             lives: Default::default(),
+            projects: Default::default(),
             area: area.into(),
             seed,
             mode: WorldMode::Workshop,
@@ -1634,6 +1638,7 @@ impl WorldSave {
         s.push_str(&format!("plateau-world {SAVE_VERSION}\n"));
         s.push_str(&format!("area {}\n", self.area.replace(['\n', '\r'], " ")));
         s.push_str(&format!("seed {}\n", self.seed));
+        self.projects.write(&mut s);
         if self.clock != 0 || !self.lives.records.is_empty() || self.lives.next != 1 {
             s.push_str(&format!("clock {} {}\n", self.clock, self.lives.next));
             for (id, record) in &self.lives.records {
@@ -1721,6 +1726,7 @@ impl WorldSave {
         let mut version = None;
         let mut clock = None;
         let mut lives = crate::live::lives::Lives::default();
+        let mut projects = crate::live::projects::Projects::default();
         let mut area = String::new();
         let mut seed = None;
         let mut mode = WorldMode::Workshop;
@@ -1758,6 +1764,8 @@ impl WorldSave {
                 area = rest.trim().to_string();
             } else if let Some(rest) = line.strip_prefix("seed ") {
                 seed = Some(rest.trim().parse::<u64>().map_err(|e| wasmtime::format_err!("line {}: invalid seed: {e}", line_no + 1))?);
+            } else if let Some(rest) = line.strip_prefix("project ") {
+                projects.read(rest)?;
             } else if let Some(rest) = line.strip_prefix("clock ") {
                 let Some((tick, sequence)) = rest.split_once(' ') else { bail!("invalid clock record") };
                 if clock.is_some() {
@@ -1973,7 +1981,8 @@ impl WorldSave {
         }
         let clock = clock.unwrap_or(0);
         lives.validate(clock, &elements, &returned)?;
-        Ok(WorldSave { clock, lives, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
+        projects.validate_components()?;
+        Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

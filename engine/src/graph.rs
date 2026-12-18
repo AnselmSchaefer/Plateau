@@ -21,7 +21,7 @@
 //!
 //! The graph changes only by `World::apply`: each change is a `GraphDelta` (relations added and
 //! removed), reported in the action's `Summary` and kept with its undo, which reverts it. Saved as
-//! `rel <kind> <from> <to> [data]` lines in `plateau-world 5`, where `3` is element 3, `terrain`
+//! `rel <kind> <from> <to> [data]` lines in `plateau-world 7`, where `3` is element 3, `terrain`
 //! the terrain, `@name` a player, `edit:4` the terrain's fifth edit, `water:2` water body 2, and
 //! `obj:0:100` the object 100 of the first area's own scene (the pond's raft).
 

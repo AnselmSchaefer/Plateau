@@ -6,11 +6,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
 
-use super::{Actor, Outcome, World};
+use super::{Actor, Invalidation, Outcome, World};
 use crate::Result;
-use crate::compose::{ElementCatalog, PlacedElement};
+use crate::compose::{Composed, ElementCatalog, Marked, PlacedElement};
 use crate::edit::WorldSave;
-use crate::wasm::life::{Event, Life, MOST_STATE, SwitchedLight};
+use crate::wasm::life::{Event, Form, Life, MOST_STATE, PROBE_RADIUS, SwitchedLight};
 
 /// A delayed wake keeps its original key, ahead of any newer work.
 pub const WAKES_PER_TICK: usize = 16;
@@ -28,10 +28,39 @@ pub(super) struct WakeQueue {
     pending: BTreeMap<Owner, BTreeSet<Wake>>,
     heads: BTreeMap<Wake, Owner>,
     assigned: BTreeMap<u32, (Wake, Owner)>,
+    /// Only clean, subscribed sites. A dirty site already has one queue
+    /// entry and needs no more invalidations until that check runs.
+    sites: BTreeMap<u32, [f32; 3]>,
+    cells: BTreeSet<([i32; 3], u32)>,
 }
 
 impl WakeQueue {
+    fn cell(at: [f32; 3]) -> [i32; 3] {
+        at.map(|v| v.floor() as i32)
+    }
+
+    fn watch(&mut self, id: u32, at: [f32; 3]) {
+        self.sites.insert(id, at);
+        self.cells.insert((Self::cell(at), id));
+    }
+
+    fn touched(&self, (lo, hi): ([f32; 3], [f32; 3]), ids: &mut BTreeSet<u32>) {
+        if (0..3).any(|i| lo[i] > hi[i]) {
+            return;
+        }
+        // Range over occupied cells, even for an edit spanning kilometres.
+        for &(_, id) in self.cells.range((Self::cell(lo), 0)..=(Self::cell(hi), u32::MAX)) {
+            let p = self.sites[&id];
+            if (0..3).all(|i| lo[i] <= p[i] && p[i] <= hi[i]) {
+                ids.insert(id);
+            }
+        }
+    }
+
     pub(super) fn remove(&mut self, id: u32) {
+        if let Some(at) = self.sites.remove(&id) {
+            self.cells.remove(&(Self::cell(at), id));
+        }
         let Some((key, owner)) = self.assigned.remove(&id) else { return };
         let queue = self.pending.get_mut(&owner).expect("a queued wake has an owner bucket");
         queue.remove(&key);
@@ -82,6 +111,16 @@ pub struct Record {
     pub generation: u64,
     pub sequence: Option<u64>,
     pub refusal: Option<Refusal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub immersion: Option<Immersion>,
+}
+
+/// Last delivered level and the first tick that needs a fresh comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Immersion {
+    pub wet: bool,
+    pub check_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +131,9 @@ pub enum Refusal {
 
 impl Record {
     fn key(&self, id: u32) -> Option<Wake> {
-        Some((self.value.wake_at?, id, self.sequence?))
+        let check = self.immersion.and_then(|i| i.check_at);
+        let due = self.value.wake_at.into_iter().chain(check).min()?;
+        Some((due, id, self.sequence.unwrap_or(0)))
     }
 }
 
@@ -134,6 +175,9 @@ impl Lives {
                 || v.last > clock
                 || v.wake_at.is_some_and(|at| at <= v.last)
                 || v.wake_at.is_some() != r.sequence.is_some()
+                || r.immersion.and_then(|i| i.check_at).is_some_and(|at| {
+                    at == 0 || at > clock + 1 || r.refusal.is_some()
+                })
             {
                 bail!("invalid lifecycle record for #{id}");
             }
@@ -164,6 +208,9 @@ impl Lives {
                 continue;
             }
             let r = lives.get(pl.id).ok_or_else(|| format_err!("missing life on #{}", pl.id))?;
+            if el.definition.form(r.value.form)?.immersion != r.immersion.is_some() {
+                bail!("invalid immersion subscription on #{}", pl.id);
+            }
             if let Some(switch) = el.definition.switch {
                 switch.check_balance(&r.value, r.refusal.is_some())?;
             } else if r.value.stock != 0 {
@@ -177,7 +224,7 @@ impl Lives {
         Ok(lives.clone())
     }
 
-    fn stage(&self, value: Life, generation: u64, refusal: Option<Refusal>) -> Result<Record> {
+    fn stage(&self, value: Life, generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
         let sequence = value.wake_at.map(|_| self.next);
         if sequence == Some(u64::MAX) {
             bail!("wake sequence exhausted");
@@ -187,6 +234,7 @@ impl Lives {
             generation,
             sequence,
             refusal,
+            immersion,
         })
     }
 }
@@ -195,22 +243,119 @@ impl World {
     /// An owner change moves the wake without resetting its deadline or sequence.
     pub(super) fn requeue(&mut self, id: u32) {
         self.wakes.remove(id);
-        if let Some(key) = self.lives.get(id).and_then(|r| r.key(id)) {
+        let Some(record) = self.lives.get(id) else { return };
+        if let Some(key) = record.key(id) {
             self.wakes.insert(key, self.graph.owner_of(id));
+        }
+        if record.refusal.is_none() && record.immersion.is_some_and(|i| i.check_at.is_none())
+            && let Some(pl) = self.find(id)
+            && let Some(el) = self.catalog.get(&pl.module)
+            && let Ok(form) = el.definition.form(record.value.form)
+        {
+            self.wakes.watch(id, pl.transform().local_to_world_point(form.probes[0].at));
         }
     }
 
     pub(super) fn rebuild_wakes(&mut self) {
         self.wakes = WakeQueue::default();
-        for (&id, record) in &self.lives.records {
-            if let Some(key) = record.key(id) {
-                self.wakes.insert(key, self.graph.owner_of(id));
+        for id in self.lives.records.keys().copied().collect::<Vec<_>>() {
+            self.requeue(id);
+        }
+    }
+
+    pub(super) fn check_immersion(&mut self, id: u32) {
+        if !self.wakes.sites.contains_key(&id) {
+            return;
+        }
+        let at = if self.tick_open { self.clock } else { self.clock + 1 };
+        let record = self.lives.records.get_mut(&id).expect("indexed life");
+        record.immersion.as_mut().expect("indexed subscription").check_at = Some(at);
+        self.requeue(id);
+        self.dirty = true;
+    }
+
+    pub(super) fn water_changed(&mut self, inv: &Invalidation) {
+        if self.wakes.sites.is_empty() {
+            return;
+        }
+        let mut ids = BTreeSet::new();
+        match inv {
+            Invalidation::All => ids.extend(self.wakes.sites.keys().copied()),
+            Invalidation::Some { edits, bounds, water } => {
+                for edit in edits {
+                    self.wakes.touched(edit.influence_bounds(), &mut ids);
+                }
+                for &(tf, b) in bounds {
+                    self.wakes.touched(tf.world_influence_bounds(b), &mut ids);
+                }
+                if let Some(b) = water {
+                    self.wakes.touched(*b, &mut ids);
+                }
             }
+        }
+        for id in ids {
+            self.check_immersion(id);
         }
     }
 
     pub fn life(&self, id: u32) -> Option<&Record> {
         self.lives.get(id)
+    }
+
+    /// Sample once in ID order, at the placement's scale and logical pose.
+    /// The edited water field excludes the sensing element itself. An atlas
+    /// with no wilderness normally extrapolates beyond its edge for rendering,
+    /// but those points cannot supply an observation.
+    fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<bool>>> {
+        if form.probes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tf = pl.transform();
+        let mut samples = vec![None; form.probes.len()];
+        let mut points = Vec::new();
+        let mut slots = Vec::new();
+        for (i, probe) in form.probes.iter().enumerate() {
+            let offset = probe.at.map(|v| v * tf.scale);
+            if crate::math::dot3(offset, offset) > PROBE_RADIUS * PROBE_RADIUS {
+                bail!("water probe {} exceeds world radius", probe.id);
+            }
+            let point = tf.local_to_world_point(probe.at);
+            if !point.iter().all(|v| v.is_finite()) {
+                bail!("invalid world probe position");
+            }
+            if self.atlas.land().is_none() && self.region.region.tile_index_at(point[0].into(), point[2].into()).is_none() {
+                continue;
+            }
+            points.push(point);
+            slots.push(i);
+        }
+        if !points.is_empty() {
+            let atlas = self.atlas.for_probes(&self.region.region, &points)?;
+            let mut field = Composed::new(atlas, self.composed());
+            let mut marked = Marked { skip: &[pl.id], water: true, who: Vec::new() };
+            let mut answers = Vec::new();
+            field.sample_marked(&points, pl.stamp_size.clamp(crate::SMALLEST, crate::LARGEST), &mut answers, &mut marked)?;
+            for (slot, a) in slots.into_iter().zip(answers) {
+                if a.distance.is_finite() && a.water.is_finite() {
+                    samples[slot] = Some(a.material == crate::Material::Water && a.distance < 0.0);
+                }
+            }
+        }
+        Ok(samples)
+    }
+
+    /// A newly subscribed site starts at its actual level. Reuse the
+    /// callback's sample when its new form watches the same point.
+    fn baseline(&self, pl: &PlacedElement, form: &Form, samples: &[Option<bool>], next: &Form) -> Result<Option<Immersion>> {
+        if !next.immersion {
+            return Ok(None);
+        }
+        let wet = if form.immersion && form.probes[0].at == next.probes[0].at {
+            samples[0]
+        } else {
+            self.observations(pl, next)?[0]
+        };
+        Ok(Some(Immersion { wet: wet.ok_or_else(|| format_err!("immersion probe unavailable"))?, check_at: None }))
     }
 
     pub(super) fn start_life(&mut self, pl: &mut PlacedElement) -> Result<Option<Record>> {
@@ -222,7 +367,12 @@ impl World {
             // The old queue entry was removed. Give its replacement a fresh
             // sequence, even if it is overdue by the time the object returns.
             let generation = previous.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
-            return self.lives.stage(previous.value.clone(), generation, previous.refusal).map(Some);
+            let mut site = previous.immersion;
+            if let Some(i) = &mut site && previous.refusal.is_none() {
+                // The field may have changed while this object was gone.
+                i.check_at = Some(self.clock + 1);
+            }
+            return self.lives.stage(previous.value.clone(), generation, previous.refusal, site).map(Some);
         }
         // A split cannot reproduce the parent's initial state on every fragment.
         if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
@@ -230,8 +380,10 @@ impl World {
         }
         pl.params = el.definition.parameters(&pl.params)?;
         let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
-        let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock)?;
-        self.lives.stage(value, 1, None).map(Some)
+        let samples = self.observations(pl, form)?;
+        let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
+        let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
+        self.lives.stage(value, 1, None, site).map(Some)
     }
 
     fn switch(&self, id: u32) -> Option<SwitchedLight> {
@@ -261,13 +413,77 @@ impl World {
         self.dirty = true;
     }
 
-    fn transition(&self, id: u32, event: Event) -> Result<Record> {
+    /// Queue the owner's request without running a guest on the input path.
+    /// Keep the refusal until a successful commit. A light stays suppressed
+    /// and another failure parks immediately, without a new automatic retry.
+    pub(super) fn reactivate(&mut self, actor: &Actor<'_>, id: u32, generation: u64) -> Outcome {
+        let Some(old) = self.life(id).filter(|_| self.find(id).is_some()) else {
+            return Outcome::Denied(format!("no live element #{id} here"));
+        };
+        if self.owner_of(id) != Some(actor.id) {
+            return Outcome::Denied("only the owner can retry a failed wake".into());
+        }
+        if old.generation != generation {
+            return Outcome::Denied("the element has changed since that request".into());
+        }
+        if let Some(at) = old.value.wake_at {
+            return Outcome::Denied(format!("a wake is already scheduled for tick {at}"));
+        }
+        match old.refusal {
+            None => return Outcome::Denied("the element is asleep with no failed wake".into()),
+            Some(Refusal::OverBudget) => return Outcome::Denied("wake counters exhausted".into()),
+            Some(Refusal::Failed) => {}
+        }
+        // Leave a generation for the result of the attempt as well.
+        if generation >= u64::MAX - 1 {
+            return Outcome::Denied("generation exhausted".into());
+        }
+        let Some(at) = self.clock.checked_add(1) else {
+            return Outcome::Denied("clock exhausted".into());
+        };
+        let mut value = old.value.clone();
+        value.wake_at = Some(at);
+        let record = match self.lives.stage(value, generation + 1, old.refusal, old.immersion) {
+            Ok(record) => record,
+            Err(error) => return Outcome::Denied(error.to_string()),
+        };
+        self.commit_life(id, record);
+        Outcome::Done(self.summary(format!("{} queued for retry at tick {at}", self.element_name(id))))
+    }
+
+    /// A scheduled slot compares the latest level before delivering a
+    /// deadline. An edge replaces the old wake in the same commit. A check
+    /// that finds no edge and no deadline runs no lifecycle guest.
+    fn transition(&self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
         let old = self.life(id).ok_or_else(|| format_err!("missing life"))?;
         let pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?;
         let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
+        let form = el.definition.form(old.value.form)?;
+        let samples = self.observations(pl, form)?;
+        let event = if let Some(anchor) = pressed {
+            Event::Use(anchor)
+        } else if let Some(site) = old.immersion {
+            let wet = samples[0].ok_or_else(|| format_err!("immersion probe unavailable"))?;
+            if wet != site.wet {
+                Event::Immersion(wet)
+            } else if old.value.wake_at.is_some_and(|at| at <= self.clock) {
+                Event::Wake
+            } else {
+                return Ok(None);
+            }
+        } else {
+            Event::Wake
+        };
         let generation = old.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
-        let next = el.respond(pl.seed, &pl.params, &old.value, self.clock, event)?;
-        self.lives.stage(next, generation, None)
+        let next = el.respond(pl.seed, &pl.params, &old.value, self.clock, event, &samples)?;
+        let after = el.definition.form(next.form)?;
+        let site = if pressed.is_some() && old.refusal.is_none() && form.immersion && after.immersion && form.probes[0].at == after.probes[0].at {
+            // A press on a subscribed switch does not consume its pending edge.
+            old.immersion
+        } else {
+            self.baseline(pl, form, &samples, after)?
+        };
+        self.lives.stage(next, generation, None, site).map(Some)
     }
 
     /// The client identifies a switch. Use the actual instance in the world
@@ -290,9 +506,10 @@ impl World {
         if !matches!(crate::body::look(&mut self.combined(), eye, dir, actor.body.size, distance), Ok(None)) {
             return Outcome::Denied("switch obstructed".into());
         }
-        match self.transition(id, Event::Use(anchor as u16)) {
+        match self.transition(id, Some(anchor as u16)) {
             Err(error) => Outcome::Denied(error.to_string()),
-            Ok(record) => {
+            Ok(None) => unreachable!("a press always calls the guest"),
+            Ok(Some(record)) => {
                 let on = record.value.form == switch.lit;
                 let stock = record.value.stock;
                 self.commit_life(id, record);
@@ -317,23 +534,48 @@ impl World {
         self.tick_open = false;
         // A successful press has already replaced or cancelled its old key.
         // Select only now, so a cancelled wake spends no slot in either budget.
-        for (_, id, _) in self.wakes.due(self.clock) {
-            let old = &self.lives.records[&id];
-            let record = self.transition(id, Event::Wake).unwrap_or_else(|error| {
-                tracing::warn!(id, tick = self.clock, %error, "wake refused");
-                // One retry. Never change committed bytes, stock or last on failure.
-                let mut value = old.value.clone();
-                let exhausted = old.generation == u64::MAX || self.lives.next == u64::MAX;
-                value.wake_at = if old.refusal.is_none() && !exhausted {
-                    self.clock.checked_add(60)
-                } else {
-                    None
-                };
-                let refusal = if exhausted { Refusal::OverBudget } else { Refusal::Failed };
-                self.lives
-                    .stage(value, old.generation.saturating_add(1), Some(refusal))
-                    .expect("retry has a sequence or is parked")
-            });
+        let mut batch = self.wakes.due(self.clock);
+        // Select by age first to prevent starvation. Within the admitted
+        // batch check changed sites before ordinary timers, in queue order.
+        batch.sort_by_key(|&(_, id, _)| self.lives.records[&id].immersion.and_then(|i| i.check_at).is_none());
+        for (_, id, _) in batch {
+            let record = match self.transition(id, None) {
+                Ok(Some(record)) => record,
+                Ok(None) => {
+                    let record = self.lives.records.get_mut(&id).expect("queued life");
+                    record.immersion.as_mut().expect("checked site").check_at = None;
+                    self.requeue(id);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(id, tick = self.clock, %error, "wake refused");
+                    // One retry. Preserve the last delivered level, bytes,
+                    // stock and commit tick. Resample on the retry.
+                    let old = &self.lives.records[&id];
+                    let mut value = old.value.clone();
+                    let exhausted = old.generation == u64::MAX || self.lives.next == u64::MAX;
+                    value.wake_at = if old.refusal.is_none() && !exhausted {
+                        self.clock.checked_add(60)
+                    } else {
+                        None
+                    };
+                    let refusal = if exhausted { Refusal::OverBudget } else { Refusal::Failed };
+                    let site = old.immersion.map(|i| Immersion { check_at: None, ..i });
+                    self.lives
+                        .stage(value, old.generation.saturating_add(1), Some(refusal), site)
+                        .expect("retry has a sequence or is parked")
+                }
+            };
+            if record.refusal == Some(Refusal::Failed) && record.sequence.is_none()
+                && let Some(owner) = self.owner_of(id)
+            {
+                self.changes.told.push(super::Told {
+                    player: owner.to_owned(),
+                    owner: id,
+                    impulse: [0.0; 3],
+                    said: Some(format!("{} stopped after a failed wake. Aim at it and press 0 to retry.", self.element_name(id))),
+                });
+            }
             self.commit_life(id, record);
         }
     }

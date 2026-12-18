@@ -48,6 +48,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `live::moves` | One way things move (`WORLD_PLAN.md`, phase P): every solid that moves goes through `World::move_solid`, whoever asks: a script's `SetTransform` of a solid (an area's raft, an element's part), a boat paddled (`Steer`), and what rides on either. | `body`, `compose`, `edit`, `graph`, `math`, `modules`, `scene` |
 | `live::near` | What is round about a site, from the world graph (`WORLD_PLAN.md`, phase F): what the site is in and who owns it, what that was cut from, the carves made there and the water let in through them, whether the opening is filled already, and the elements near by. | `edit`, `graph`, `laws`, `math`, `site` |
 | `live::objects` | Changes to placed objects (`WORLD_PLAN.md`, phase E): chopping, carrying, setting down, and piloting what floats. | `body`, `compose`, `cut`, `graph`, `math`, `physics`, `rules` |
+| `live::projects` | Construction projects. | `edit`, `modules`, `physics`, `scene`, `session` |
 | `live::refit` | Fitting again (`WORLD_PLAN.md`, phase I): an element that fills an opening (`fills`, with where the opening was measured) is held to it again when a change reaches it. | `edit`, `fit`, `graph`, `scene`, `site` |
 | `live::relations` | How the live world keeps its graph (`WORLD_PLAN.md`, phase F): what an element rests on, found from real contacts; what an opening is in; what a carve cut and what water came in through it; whether an element needs holding up at all; and every relation written through the journal, so the action that wrote it reports it and its undo reverts it. | `compose`, `edit`, `graph`, `math`, `rules`, `water` |
 | `live::rights` | Who may do what, as players set it in play (`WORLD_PLAN.md`, V): an owner's rule over their land (tier C, theirs alone: the roles they name and whom they give them, what everyone else is given), and a thing's lock (its owner's: then no one else moves, carries, cuts or takes it away, on any tile). | `physics`, `rules` |
@@ -77,7 +78,7 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `support` | What still holds together, and what holds it up (`WORLD_PLAN.md`, phase G): the arithmetic of support, apart from the world that asks it (`live::falls`). | `cut`, `edit`, `math` |
 | `vehicle` | Physics from parts (`WORLD_PLAN.md`, phase N): the arithmetic of a body made of parts, apart from the world that steps it (`live::vehicles`). | `compose`, `math`, `physics`, `rules`, `scene` |
 | `wasm` | An area's module in wasmtime, with the limits the engine keeps (POC_PLAN.md, "Running areas"): fuel for each batch, a memory limit, no SIMD and no threads, NaNs left as the machine makes them (the law `laws::nans_unseen` stands in for making them one). | `check`, `graph`, `landscape` |
-| `wasm::life` | Canonical ABI for durable element events. | `compose` |
+| `wasm::life` | Canonical ABI for durable element events. | `compose`, `math` |
 | `water` | Engine-managed hydrostatic water bodies & dynamic pond expansion (Phase A). | `chunk`, `edit`, `math` |
 | `world` | A saved world opened without a window (Phase C): its areas, sculpting, water and placed elements, made again from the save as the player has them, for measuring sites in it (`site`), judging what is made for them (`fit`), and picturing both (`picture`). | `atlas`, `compose`, `edit`, `live`, `modules`, `scene`, `water` |
 
@@ -137,6 +138,6 @@ Made from the code by `engine/tests/docs.rs`, never by hand: each crate's module
 | `history` | What the action log (`plateau-log 2`) says happened to each object, in words: placed, carved, cut, cut from, carried, laid down, fell, refused, undone, redone, rode, left behind. | `save` |
 | `main` | `plateau-inspect`, Plateau's inspector (`WORLD_PLAN.md`, phase K): how the SDK, the engine, `play` and `make` work together, and why the world is as it is. | `codemap`, `db`, `query`, `serve` |
 | `query` | What the inspector is asked, from its store: an object's history (`why`), an action's path through the engine (`trace`), what a module owns and who uses it (`owns`), the world's graph at any line of the log, and the code map. | `db`, `history` |
-| `save` | A world save (`plateau-world 5`) as the inspector reads it: its area, the elements in it, its edits counted, and the relations of its graph. |  |
+| `save` | A world save (`plateau-world 7`) as the inspector reads it: its area, the elements in it, its edits counted, and the relations of its graph. |  |
 | `serve` | `plateau-inspect serve`: the views (`page.html`) and what they ask (`/api/…`, JSON), on `127.0.0.1` alone. | `db`, `query`, engine::`edit` |
 | `trace` | A Chrome trace of the engine's spans (`play --trace`, or the showcase's), as the inspector reads it: each span, what it is inside (by time, on its thread), and the line of the action log it belongs to. |  |
