@@ -99,9 +99,20 @@ pub fn why_text(v: &Value) -> String {
             let mut bits = vec!["in the world".to_string()];
             if let Some(form) = o["form"].as_i64() {
                 bits.push(format!("form {form}"));
-                bits.push(o["next_wake"].as_str().map_or_else(|| "asleep".into(), |t| format!("next wake at tick {t}")));
+                bits.push(match (o["next_wake"].as_str(), o["refusal"].as_str()) {
+                    (Some(t), _) => format!("next wake at tick {t}"),
+                    (None, Some("Failed")) => "stopped until the owner retries".into(),
+                    (None, Some(_)) => "stopped".into(),
+                    (None, None) => "asleep".into(),
+                });
                 if let Some(reason) = o["refusal"].as_str() {
                     bits.push(format!("last refusal {reason}"));
+                }
+                if let Some(wet) = o["immersed"].as_i64() {
+                    bits.push(format!("last reading {}", if wet == 1 { "wet" } else { "dry" }));
+                    if let Some(tick) = o["check_at"].as_str() {
+                        bits.push(format!("water check due at tick {tick}"));
+                    }
                 }
                 if let (Some(stock), Some(last)) = (o["stock"].as_str(), o["last_commit"].as_str()) {
                     bits.push(format!("balance {stock} at tick {last}"));
@@ -441,4 +452,38 @@ pub fn index(conn: &Connection) -> Result<Value> {
         "saves": rows(conn, "SELECT * FROM saves", &[])?,
         "meta": rows(conn, "SELECT * FROM meta", &[])?,
     }))
+}
+
+/// Only report a saved snapshot. Log lines alone cannot establish
+/// whether a later undo or an incomplete session changed the bill.
+pub fn project(conn: &Connection, id: u32) -> Result<Value> {
+    let query = "SELECT record FROM projects WHERE id = ?1 AND role = (SELECT role FROM saves ORDER BY role = 'end' DESC LIMIT 1)";
+    let record = rows(conn, query, &[&id])?.pop().ok_or(format!("no project #{id} in the latest save"))?;
+    serde_json::from_str(record["record"].as_str().ok_or("invalid project")?).map_err(|e| e.to_string())
+}
+
+pub fn project_text(p: &Value) -> String {
+    let plan = &p["plan"];
+    let steps = plan["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    let done = p["completed"].as_array().map_or(&[][..], Vec::as_slice);
+    let name = |i: usize| steps[i]["name"].as_str().unwrap_or("?");
+    let mut text = format!("Project #{} by {} · {}/{} steps complete", plan["id"], p["owner"].as_str().unwrap_or("?"), done.len(), steps.len());
+    if done.len() < steps.len() {
+        text.push_str(&format!(", next step {}", name(done.len())));
+    }
+    let mut spent = [0u64; 3];
+    let mut held = [0u64; 3];
+    for (i, step) in steps.iter().enumerate() {
+        if let Some(id) = done.get(i).and_then(Value::as_u64) {
+            text.push_str(&format!("\n{} is component #{id}", name(i)));
+        }
+        if p["mode"] == "World" && (i < done.len() || step["delegated"] == true) {
+            let total = if i < done.len() { &mut spent } else { &mut held };
+            for (sum, key) in total.iter_mut().zip(["ticks", "timber", "stone"]) {
+                *sum = sum.saturating_add(step["cost"][key].as_u64().unwrap_or(0));
+            }
+        }
+    }
+    text.push_str(&format!("\n{} ticks, {} timber and {} stone spent\n{} ticks, {} timber and {} stone reserved", spent[0], spent[1], spent[2], held[0], held[1], held[2]));
+    text
 }

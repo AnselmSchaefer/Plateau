@@ -27,6 +27,21 @@ pub struct Line {
     pub revision: [u64; 2],
 }
 
+impl Line {
+    pub fn operation(&self) -> (&str, &Value) {
+        if self.name == "buildstep" {
+            let native = &self.fields["action"];
+            if let Some(place) = native.get("Place") {
+                return ("place", place);
+            }
+            if let Some(sculpt) = native.get("Sculpt") {
+                return ("sculpt", sculpt);
+            }
+        }
+        (&self.name, &self.fields)
+    }
+}
+
 /// A relation an action added (`+`) or took away (`-`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -284,7 +299,7 @@ pub fn events(lines: &[Line]) -> Vec<Event> {
     for l in lines {
         let s = &l.summary;
         let done = l.outcome == "done";
-        let f = &l.fields;
+        let (operation, f) = l.operation();
         let target = f["id"].as_u64().map(|x| x as u32);
         if !done {
             let aimed = target.or_else(|| f["target"]["Element"].as_u64().map(|x| x as u32)).or_else(|| (l.name == "drop").then(|| held.get(&l.player).copied()).flatten());
@@ -297,10 +312,19 @@ pub fn events(lines: &[Line]) -> Vec<Event> {
         let removed = ids(&s["removed"]);
         let promoted = ids(&s["promoted"]);
         let fell = ids(&s["fell"]);
-        match l.name.as_str() {
+        match operation {
+            "reactivate" => {
+                if let Some(id) = target {
+                    push(id, l.seq, "retry queued", l.said.clone());
+                }
+            }
             "place" => {
                 for &id in &added {
-                    push(id, l.seq, "placed", format!("{} at {} by {}", f["module"].as_str().unwrap_or("?"), point(&f["pos"]), who(l.size)));
+                    let project = match (l.fields["project"].as_u64(), l.fields["step"].as_str()) {
+                        (Some(p), Some(step)) => format!(" for project #{p}, step {step}"),
+                        _ => String::new(),
+                    };
+                    push(id, l.seq, "placed", format!("{} at {} by {}{project}", f["module"].as_str().unwrap_or("?"), point(&f["pos"]), who(l.size)));
                 }
             }
             "sculpt" => {

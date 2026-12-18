@@ -112,6 +112,9 @@ impl World {
     /// refuse it, and active player locks and stakes are checked against `caller`.
     pub(super) fn undo_refused_by(&mut self, at: usize, caller: &str, group: &[usize], known_reach: Option<&Reach>) -> Option<String> {
         let done = self.history.undo[at].clone();
+        if done.project.as_ref().is_some_and(|change| !self.project_matches(change, false)) {
+            return Some("a later project step depends on it".into());
+        }
         let computed;
         let reach = match known_reach {
             Some(r) => r,

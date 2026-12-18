@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-17 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-18 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -601,7 +601,7 @@ recordings replay unchanged.
 All four scripted routes finish with the same save within each policy. Dig
 the back half next. Keep the stone steps and the tiny home's reserved space.
 Survival still needs 900 labour ticks, six timber and seven stone, including
-five stone reserved for the post. Project data lives beside the save until I1.
+five stone reserved for the post. The I0 bill now serves as the reference for the saved project.
 The seed 1 house with real tools, occupants and hauling remains an I5 test.
 
 Two character changes account for 1,343,122 bytes of undo history in a
@@ -636,7 +636,7 @@ examples before changing either WASM interface.
 Depends on I0. Work in `sdk/`, `engine/src/{check,wasm,compose,edit}.rs`,
 `engine/src/live/{action,moves,clock,state,log,history}.rs` and `session.rs`.
 
-**I1 in progress, 2026-12-17.** The first live element is the
+**I1 local verification, 2026-12-18.** The first live element is the
 [sleeping acorn](elements/seed/element.rs). Open the [tick 59 save](engine/tests/corpus/smart/seed-59.plateau)
 and advance one tick. Placement 1 changes from dormant to germinated, keeps its
 shell and goes to sleep. Its guest is discarded after every call.
@@ -651,6 +651,18 @@ this without overwriting the recording, run
 mkdir -p target/saves
 cp engine/tests/corpus/smart/lamp-off.plateau target/saves/try-lamp.plateau
 cargo run --release -p plateau-play -- --save target/saves/try-lamp.plateau
+```
+
+The [garden gauges save](engine/tests/corpus/smart/garden-gauges.plateau)
+opens one tick before both gauges read again. From the south bank of the
+pond, look for the striped staffs at (22, 41) and (22, 44) in X and Z.
+Aim at each and press `Shift+I`. The first stands in water up to the eighth
+mark. The second stands on dry ground.
+
+```bash
+mkdir -p target/saves
+cp engine/tests/corpus/smart/garden-gauges.plateau target/saves/try-gauges.plateau
+cargo run --release -p plateau-play -- --save target/saves/try-gauges.plateau
 ```
 
 - [x] Replace the region contract and save format. Add inert SDK defaults, checked
@@ -670,19 +682,39 @@ cargo run --release -p plateau-play -- --save target/saves/try-lamp.plateau
 - [x] Limit scheduled wakes to eight per owner and sixteen per tick worldwide.
   Count failed calls. Keep deferred work in order across a restart, rollback,
   late join and ownership change. Measure the seed and lamp at the global limit.
-- [ ] Add environmental subscriptions, limited observations and explicit
-  reactivation after two refused wakes. Measure fuel and host work for these
-  new events before setting their budgets.
+- [x] Let the owner retry a stopped element after two refused wakes. Aim at it
+  and press `0` to queue one more attempt. Check stale and duplicate requests,
+  save, replay, the owner limit and a late join in [smart_limits](engine/tests/smart_limits.rs).
+- [x] Deliver bounded local water readings at placement and on wakes and uses.
+  Check wet, dry and unavailable points and measure fuel and sample counts.
+  See the [water gauge](elements/water-gauge/element.rs) and
+  [observation tests](engine/tests/observations.rs).
+- [x] Subscribe fixed bodies to immersion at one required water probe. Index
+  sleeping sites, coalesce changes and measure detection and delivery under
+  the existing wake limits. See the [cotton wick](elements/wick/element.rs).
 - [x] Use the same switch transition for solo play, logged presses and sessions.
   Check a press and duplicate delivery on two clients at a deferred wake's deadline.
 - [x] Give switch presses priority over scheduled work at the same tick, even
   when the lamp is the only placement due. Check cancellation, refusal and
   multiple presses in order across grouped frames, replay and two replicas.
-- [ ] Extend the ordered input path to environmental events.
-- [ ] Persist project IDs, blueprint hashes, site bindings, approved scope,
+- [x] Order immersion events after player input and before ordinary wakes
+  within each admitted batch. Check simultaneous deadlines and duplicate
+  packets in [schedules](engine/tests/schedules.rs).
+- [x] Persist project IDs, blueprint hashes, site bindings, approved scope,
   step progress, reservations and costs. Track assembly membership, component
   IDs and graph connections. Restart between steps and retry the last operation.
   Verify no duplicate placement, excavation, debit or reward.
+
+**Local checks for construction.** The [half-dug house](engine/tests/corpus/house/partial.plateau)
+keeps project 12, its approved steps and its bill. The [recorded inputs](engine/tests/corpus/house/project.jsonl)
+finish the back room, place the post and fit the door. Reopening before each
+retry kept seven terrain edits, two placements and exactly the soil credit
+of the manual build. All four routes matched the reference after every step
+in both modes. A late join, duplicate delivery, rollback, undo and redo kept
+the same receipts and graph links. The [house guide](docs/ISLAND_HOUSE.md)
+shows how to inspect and replay the remaining work. Survey and design
+expansion still use fixtures. Labour ticks and materials are design units
+until the physical work in I5.
 
 **Local checks for the seed.** The session test starts at tick 59. Ann receives
 the tick twice, Bea joins through the older checkpoint and its subsequent lines,
@@ -700,25 +732,97 @@ leaves the wake to run. A second guest accepts
 its own unpaid burn, changed light ID, excess brightness and missing deadline.
 The host refuses all four. An interactive playthrough is still pending.
 
+**Local checks for reactivation.** Nine lamps belonging to Ann failed twice.
+Ann requested retries in reverse ID order. Reloading before the wakes kept
+all nine dark. Lamps 1–8 lit at tick 122 with 178 mJ each. Lamp 9 followed
+at tick 123 with 177 mJ. The replay matched the final world hash. A separate
+session checked duplicate delivery and a join between the request and its
+wake. A guest that trapped again stayed stopped. Reproduce the saves and log
+under `target/tmp/reactivate` with
+
+```bash
+cargo test --locked -p plateau-engine --test smart_limits reactivation_shares
+cargo run --locked -p plateau-net --bin plateau-replay -- \
+  target/tmp/reactivate/parked.plateau target/tmp/reactivate/retry.jsonl --root target/tmp/reactivate
+```
+
+**Local checks for water.** Aim at a gauge and press `Shift+I` to see its
+last committed form and next wake. Each of its 16 marks has a probe. Moving
+a doubled, rotated gauge into a narrow column and filling the second mark
+with stone left marks 1 and 3 wet at tick 60. A restart at 59 with a tiny
+viewer, grouped frames and a replica receiving the tick twice agreed.
+Removing a placed lake dried the gauge on its next wake. Beyond a finite
+atlas the gauge reported `incomplete` until a new tile supplied dry land.
+Required readings outside the atlas refused placement or triggered a retry.
+The [authoring guide](make/ELEMENT_GUIDE.md#reading-water) lists the trial
+limits. The gauge uses the existing region interface.
+
+**Local checks for immersion.** The [tick 59 save](engine/tests/corpus/smart/wick-59.plateau)
+starts one tick before a wet wick would soak through and a lamp would spend
+energy. The [recorded inputs](engine/tests/corpus/smart/wick-dry.jsonl) move
+the wick onto the bank and switch the lamp off at tick 60. The wick dries
+with zero completed soaks. The lamp keeps 240 mJ. Neither has a timer left.
+Grouped solo frames, replay and a replica receiving the same tick twice agree.
+Aim at the wick and press `Shift+I` to see the last reading and pending check.
+
+```bash
+cargo run --locked -p plateau-net --bin plateau-replay -- \
+  engine/tests/corpus/smart/wick-59.plateau engine/tests/corpus/smart/wick-dry.jsonl --root .
+```
+
+Flooding 19 wicks admitted eight each for Ann and Bea on the first tick.
+Ann's two remaining wicks and Cal's one followed on the next tick, even
+after a restart. The next 58 ticks sampled no points. In 51 release runs
+with 16 wicks, detecting the changed basin and marking sites took 6.71 µs
+at the median and 14.26 µs at the 95th percentile, with no guest calls.
+Delivery took 2.01 ms and 2.28 ms respectively for 16 samples, 49,568
+lifecycle fuel and 309,856 sampling fuel. Reproduce with
+
+```bash
+cargo test --locked --release -p plateau-engine --test schedules measure_immersion_work -- --ignored --nocapture --test-threads=1
+```
+
+**A rollback found in multiplayer.** A player stepped out from under a
+gauge. A second player's client updated the walker's position in its
+rollback snapshot but kept the old support link. A later rollback brought
+the link back and the next step disagreed with the server. Only unchanged
+walks now use that shortcut. The [session regression](engine/tests/session.rs)
+reproduces the same problem with a log and forces a rollback on that step.
+
 **Local checks for scheduling.** A full scan of 40 placements with more owners
 than slots gave the same order as the indexed queue. A neighbour progressed
 while another owner's calls trapped. In 51 release runs on this machine,
-16 seed wakes took 1.37 ms at the median and 1.57 ms at the 95th percentile.
-For 16 lamp wakes the corresponding times were 1.40 ms and 1.60 ms. These
-measure one `Advance` at tick 60, excluding setup, rollback, ordinary scripts
-and drawing. The scheduler uses counts for every decision. Reproduce with
+each group of 16 wakes in the garden used identical fuel and sample counts.
+
+| Element | Median | 95th percentile | Lifecycle fuel | Sampling fuel | Points sent to guests |
+|---|---:|---:|---:|---:|---:|
+| Seed | 1.28 ms | 1.54 ms | 52,656 | 0 | 0 |
+| Lamp | 1.34 ms | 1.51 ms | 52,608 | 0 | 0 |
+| Water gauge | 2.03 ms | 2.42 ms | 68,288 | 1,224,256 | 256 |
+
+These measure one `Advance` at tick 60, excluding setup, rollback, ordinary
+scripts and drawing. Seams and overlapping SDF elements can require more
+queries per point. The scheduler uses counts for every decision. Reproduce with
 
 ```bash
 cargo test --locked --release -p plateau-engine --test schedules measure_scheduled_work -- --ignored --nocapture --test-threads=1
 ```
 
-All carried modules rebuilt. All seven creations in `made/`, the seed and the lamp
-passed their checks. The 15 kept saves use version 5 and all 29 module references match.
-The SDK, inspector and focused engine suites passed, including rejection of
-malformed declarations and failed responses. The workspace compiled with tests
-enabled. All 24 player tests and seven network tests passed in release mode.
-All seven machine tests passed again after recording. Only the per-line world
-hashes changed in those recordings. Cross-machine confirmation remains with CI.
+All carried modules rebuilt. All seven creations in `made/`, the seed, lamp,
+gauge and wick passed their checks. The 17 kept saves use version 7 and all
+34 module references match. All 17 opened under strict module checks.
+Version 7 replaces version 6 and stores construction projects alongside the
+water readings and pending comparisons.
+
+The workspace run excluding the player passed 600 tests with six ignored.
+Release runs passed all 26 player tests, eight network integration tests,
+11 construction tests, 27 support tests and seven machine tests. Clippy
+passed for the engine, player, network and inspector with warnings denied.
+The rebuilt seed 1 landscape and its preview matched their original SHA-256
+hashes. After replay, the save version changed the world hashes in four
+machine recordings and the support save digest. The action logs, terrain
+samples and chunk hashes stayed the same.
+Cross-machine confirmation remains with CI. Interactive checks are still pending.
 
 **Exit tests.** Save one tick before germination. Restart, join late, evict and
 recreate the guest, and replay with different frame grouping. Each run produces one
@@ -945,7 +1049,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I1 uses `plateau:region@0.13.0`, `plateau:character@0.2.0` and `plateau-world 5`. While the single-contract rule applies, replace
+I1 uses `plateau:region@0.13.0`, `plateau:character@0.2.0` and `plateau-world 7`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.
@@ -1008,6 +1112,7 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I1.** Keep the lamp and seed on fixed bodies while implementing
-reactivation after repeated refusals. Extend the observation protocol and
-add durable construction progress before closing I1.
+**Next in I2.** Start with a growing oak in a controlled wet and dry site.
+Measure occupancy before committing a solid revision. Compare collision,
+reach and visible geometry at both sizes. Keep body and partition effects
+unavailable until their physical checks are in place.

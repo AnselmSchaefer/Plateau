@@ -558,7 +558,7 @@ fn a_transfer_moves_the_original_wake_to_the_new_owners_allowance() {
 fn measure_scheduled_work() {
     use std::time::Instant;
 
-    for name in ["seed", "lamp"] {
+    for name in ["seed", "lamp", "water-gauge"] {
         let mut world = open(garden());
         let mut body = Body::of_size(1.7);
         for i in 0..WAKES_PER_TICK {
@@ -567,18 +567,23 @@ fn measure_scheduled_work() {
         frames(&mut world, &mut body, 59, 4);
         let before = world.state();
         let mut times = Vec::new();
+        let mut counts = None;
         for _ in 0..51 {
             world.restore(&before).unwrap();
             let start = Instant::now();
-            let outcome = world.apply(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 1 });
+            let (outcome, work) = plateau_engine::wasm::life::measure(|| {
+                world.apply(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 1 })
+            });
             times.push(start.elapsed());
+            assert_eq!(work.sample_points, if name == "water-gauge" { 16 * WAKES_PER_TICK as u64 } else { 0 });
+            assert_eq!(*counts.get_or_insert(work), work);
             assert!(outcome.is_done());
             for id in 1..=WAKES_PER_TICK as u32 {
                 assert_eq!(world.life(id).unwrap().value.last, 60);
             }
         }
         times.sort();
-        println!("{name}: {WAKES_PER_TICK} wakes, median {:?}, p95 {:?}", times[25], times[48]);
+        println!("{name}: {WAKES_PER_TICK} wakes, median {:?}, p95 {:?}, {:?}", times[25], times[48], counts.unwrap());
     }
 }
 
@@ -618,4 +623,152 @@ fn more_owners_than_slots_and_unowned_objects_follow_the_same_order_as_a_full_sc
         });
     }
     assert!(waiting.is_empty());
+}
+
+#[test]
+fn the_switch_and_drying_wick_cancel_both_deadlines_in_solo_replay_and_a_session() {
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.2, 0.0, 49.0];
+    let lamp = place(&mut world, &mut body, "lamp", vec![]);
+    let wick = world.next_id;
+    let wet = Action::Place {
+        module: "elements/modules/wick.wasm".into(),
+        pos: [22.0, -0.61, 41.0], yaw: 0.0, rot: None, scale: 1.0,
+        fitted: false, opening: None, seed: Some(1), params: vec![],
+    };
+    assert!(world.apply_settled(Actor { id: "ann", body: &mut body }, wet).is_done());
+    frames(&mut world, &mut body, 59, 4);
+    assert_eq!(world.life(wick).unwrap().value.wake_at, Some(60));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("wick-59.plateau");
+    let log = dir.join("wick-dry.jsonl");
+    world.save(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), include_str!("corpus/smart/wick-59.plateau"));
+    let mut replayed = open(WorldSave::load(&path).unwrap());
+    world.set_log(Some(ActionLog::create(&log).unwrap()));
+    body.feet = [22.0, -0.3, 42.0];
+    for action in [Action::Grab { id: wick }, Action::Drop { pos: [22.0, 0.0, 44.0], rot: [0.0, 0.0, 0.0, 1.0] }] {
+        let out = world.apply_settled(Actor { id: "ann", body: &mut body }, action);
+        assert!(out.is_done(), "{out:?}");
+    }
+    assert_eq!(world.life(wick).unwrap().immersion.unwrap().check_at, Some(60));
+    let mut session = Session::new(world.checkpoint().unwrap().open(repo(), Limits::default()).unwrap());
+    session.hash_every = 1;
+    let mut ann = Replica::join("ann", &session.join("ann").unwrap(), repo(), Limits::default()).unwrap();
+    body.feet = [27.2, 0.0, 49.0];
+    let asked = ann.act(&mut body, press(lamp, 1)).0;
+    session.tick_with_inputs(1, |submit| { submit(asked); }).unwrap();
+    let lines = session.since(0).unwrap();
+    ann.receive(&lines[..2]).unwrap();
+    assert_eq!(ann.world.life(wick).unwrap().value.form, 2);
+    check_light(&ann.world, lamp, false, 240, None);
+    ann.receive(&lines).unwrap();
+    ann.receive(&lines).unwrap();
+    assert_eq!(ann.world.hash(), session.world().hash());
+
+    let Action::Press { gaze } = press(lamp, 1) else { unreachable!() };
+    let ps = state_of(&body);
+    world.tick_with_presses(4.0 / 60.0, Actor { id: "ann", body: &mut body }, &ps, gaze.hit, &mut vec![gaze]);
+    world.set_log(None);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), include_str!("corpus/smart/wick-dry.jsonl"));
+    replay(&mut replayed, &ActionLog::read(&log).unwrap()).unwrap();
+    assert_eq!(world.to_save().to_text(), replayed.to_save().to_text());
+    for w in [&world, &replayed, session.world()] {
+        check_light(w, lamp, false, 240, None);
+        let r = w.life(wick).unwrap();
+        assert_eq!((r.value.form, r.value.last, r.value.wake_at, r.generation), (1, 60, None, 2));
+        assert_eq!(r.value.state, [1, 0, 0]);
+        assert_eq!(r, ann.world.life(wick).unwrap());
+    }
+}
+
+fn wicks_on_lawn(owners: &[&str]) -> (World, Body) {
+    let mut world = open(garden());
+    let mut body = Body::of_size(1.7);
+    body.feet = [27.0, 0.0, 49.0];
+    for owner in owners {
+        place_as(&mut world, &mut body, owner, "wick", vec![]);
+    }
+    // A wick settling from its placement pose compares once.
+    frames(&mut world, &mut body, 4, 4);
+    (world, body)
+}
+
+fn flood_lawn(world: &mut World) {
+    use plateau_engine::edit::Shape;
+    use plateau_engine::live::Invalidation;
+    use plateau_engine::water::{WaterBasin, WaterBody, WaterLog};
+    let center = [30.0, 0.1, 48.0];
+    let basin = WaterBasin { center, shape: Shape::Box { half: [3.0, 0.5, 0.3], round: 0.0 }, pad: 0.0 };
+    let water = WaterLog::from_bodies(vec![WaterBody {
+        id: 1, level: 0.5, seed_point: center, basins: vec![basin], author: None,
+    }]).unwrap();
+    let bounds = world.water.diff_bounds(&water);
+    world.water = std::sync::Arc::new(water);
+    world.commit(Invalidation::Some { edits: vec![], bounds: vec![], water: bounds });
+}
+
+#[test]
+fn a_flood_shares_the_wake_limits_and_keeps_deferred_checks_in_order() {
+    use plateau_engine::wasm::life::measure;
+    let mut owners = vec!["ann"; 10];
+    owners.extend(["bea"; 8]);
+    owners.push("cal");
+    let (mut world, mut body) = wicks_on_lawn(&owners);
+    flood_lawn(&mut world);
+    let at = world.clock + 1;
+    let (_, first) = measure(|| frames(&mut world, &mut body, 1, 1));
+    assert_eq!(first.sample_points, 16);
+    for id in 1..=19 {
+        let record = world.life(id).unwrap();
+        let deferred = matches!(id, 9 | 10 | 19);
+        assert_eq!(record.immersion.unwrap().check_at, deferred.then_some(at));
+        assert_eq!(record.value.form, if deferred { 1 } else { 2 });
+    }
+    let mut cold = open(world.to_save());
+    for w in [&mut world, &mut cold] {
+        let (_, second) = measure(|| frames(w, &mut body, 1, 1));
+        assert_eq!(second.sample_points, 3);
+        for id in 1..=19 {
+            let committed = at + u64::from(matches!(id, 9 | 10 | 19));
+            let record = w.life(id).unwrap();
+            assert_eq!((record.generation, record.value.last, record.value.wake_at), (2, committed, Some(committed + 60)));
+        }
+        let (_, idle) = measure(|| frames(w, &mut body, 58, 4));
+        assert_eq!(idle.sample_points, 0);
+    }
+    assert_eq!(world.to_save().to_text(), cold.to_save().to_text());
+}
+
+#[test]
+#[ignore = "local timing of water invalidation and delivery"]
+fn measure_immersion_work() {
+    use plateau_engine::wasm::life::measure;
+    use std::time::Instant;
+    let (mut world, mut body) = wicks_on_lawn(&["ann", "bea"].repeat(8));
+    let before = world.state();
+    let mut detection = Vec::new();
+    let mut delivery = Vec::new();
+    let mut counts = None;
+    for _ in 0..51 {
+        world.restore(&before).unwrap();
+        let start = Instant::now();
+        let (_, detect) = measure(|| flood_lawn(&mut world));
+        detection.push(start.elapsed());
+        let start = Instant::now();
+        let (_, deliver) = measure(|| frames(&mut world, &mut body, 1, 1));
+        delivery.push(start.elapsed());
+        assert_eq!(detect, Default::default());
+        assert_eq!(deliver.sample_points, 16);
+        assert_eq!(*counts.get_or_insert(deliver), deliver);
+        for id in 1..=16 {
+            assert_eq!(world.life(id).unwrap().value.form, 2);
+        }
+    }
+    for (name, mut times) in [("flood and invalidate", detection), ("deliver", delivery)] {
+        times.sort();
+        println!("{name}: median {:?}, p95 {:?}", times[25], times[48]);
+    }
+    println!("16 edges: {:?}", counts.unwrap());
 }

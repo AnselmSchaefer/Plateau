@@ -1056,6 +1056,9 @@ impl World {
     pub(super) fn restore_placed(&mut self, pl: PlacedElement) {
         let Some(idx) = self.index_of(pl.id) else { return };
         let cur = self.placed[idx].clone();
+        if cur.transform() != pl.transform() {
+            self.check_immersion(pl.id);
+        }
         if super::state::same_form(&cur, &pl) {
             let moved = cur.transform() != pl.transform();
             let at = self.sdf_bounds_of(&cur).filter(|_| moved).map(|b| vec![(cur.transform(), b), (pl.transform(), b)]);

@@ -34,6 +34,7 @@ pub mod features;
 pub mod history;
 mod land;
 pub mod lives;
+pub mod projects;
 mod routes;
 pub mod log;
 pub mod moves;
@@ -338,6 +339,7 @@ pub struct World {
     /// Between BeginTick and the first scheduler pass of Tick or Advance.
     pub(crate) tick_open: bool,
     lives: lives::Lives,
+    projects: projects::Projects,
     wakes: lives::WakeQueue,
     clock_owed: f32,
     /// Elements whose scripts did not run last tick, their owner's having spent what one player's
@@ -478,7 +480,7 @@ impl World {
         // A carve that takes only some materials is given its field again, made as it was.
         let edits = Arc::new(EditLog::from_edits_baking(save.edits.clone(), 0, &mut |before, e| MaskField::bake(&mut Edited::new(&mut live, before), e))?);
         let water = Arc::new(WaterLog::from_bodies(save.water.clone())?);
-        let next_id = save.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        let next_id = (save.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1).max(save.projects.next_id());
         let graph = Graph::from_save(save.kinds.iter().copied(), save.relations.iter().cloned())?;
         let lives = lives::Lives::check_save(&save, &mut catalog)?;
         let mut world = World {
@@ -532,6 +534,7 @@ impl World {
             clock: save.clock,
             tick_open: false,
             lives,
+            projects: save.projects.clone(),
             wakes: lives::WakeQueue::default(),
             clock_owed: 0.0,
             scripts_waiting: Vec::new(),
@@ -585,6 +588,7 @@ impl World {
         let mut save = WorldSave::with_elements(self.area_name.clone(), self.seed, self.edits.edits().to_vec(), self.placed.clone());
         save.clock = self.clock;
         save.lives = self.lives.clone();
+        save.projects = self.projects.clone();
         save.mode = self.mode;
         save.tiles = self.tiles.clone();
         save.landscape = self.landscape.clone();
@@ -650,7 +654,9 @@ impl World {
         self.local_logs.clear();
         self.clock = saved.clock;
         self.tick_open = false;
+        self.wakes = lives::WakeQueue::default();
         self.lives = lives;
+        self.projects = saved.projects.clone();
         self.clock_owed = 0.0;
         self.float_time = 0.0;
         self.pending = falls::Pending::default();
@@ -693,7 +699,7 @@ impl World {
         self.placed.clear();
         self.history = History::default();
         self.unsettled = None;
-        self.next_id = 1;
+        self.next_id = self.projects.next_id();
         let edit_count = self.edits.len();
         for pl in saved.elements {
             let id = pl.id;
@@ -1100,6 +1106,7 @@ impl World {
     pub fn commit(&mut self, inv: Invalidation) {
         let _span = info_span!("commit").entered();
         let inv = self.bake_edits(inv);
+        self.water_changed(&inv);
         let composed = self.composed_without(&[]);
         self.region.log = composed.clone();
         self.region.prune_instances();
@@ -1286,6 +1293,9 @@ impl World {
         let old_tf = self.placed[pos].transform();
         let old_bounds = self.sdf_bounds_of(&self.placed[pos]);
         self.placed[pos].set_transform(tf);
+        if old_tf != tf {
+            self.check_immersion(id);
+        }
         self.shown.remove(&id);
         let scale = self.placed[pos].scale;
         let mid_fall = self.falling.iter().any(|f| f.id == id);
@@ -1308,6 +1318,9 @@ impl World {
         let Some(pos) = self.index_of(id) else { return false };
         let old_tf = self.placed[pos].transform();
         self.placed[pos].set_transform(tf);
+        if old_tf != tf {
+            self.check_immersion(id);
+        }
         self.shown.remove(&id);
         if self.runtime.relocate_fast(id, tf, &mut self.scene) {
             self.changes.layers.push(LayerChange::Moved { owner: id, from: old_tf, to: tf, ticked: false });
@@ -1449,6 +1462,7 @@ impl World {
         let scale = self.find(id).map_or(1.0, |pl| pl.scale);
         if let Some(pos) = self.index_of(id) {
             self.placed[pos].set_transform(tf);
+            self.check_immersion(id);
         }
         let _ = self.runtime.relocate(id, tf, &mut self.scene);
         if let Some(scene) = self.runtime.set_held(id, false, &mut self.scene) {

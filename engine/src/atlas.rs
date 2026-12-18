@@ -503,12 +503,34 @@ impl CompiledAtlas {
     /// lies (`tile_params`) and, on a landscape, given its part of it; its wilderness made when
     /// first asked about.
     pub fn instantiate(&self) -> Result<Atlas<Wasm>> {
-        let mut live = Vec::with_capacity(self.tiles.len());
-        for t in &self.tiles {
+        self.instantiate_tiles(self.tiles.iter())
+    }
+
+    /// A clean sampling atlas for a local observation batch. Include the
+    /// neighbours that can contribute across seams, even at a four-way join.
+    /// Use the live grid only as an index, never its script memories.
+    pub(crate) fn for_probes(&self, live: &Atlas<Wasm>, points: &[[f32; 3]]) -> Result<Atlas<Wasm>> {
+        let mut indices = std::collections::BTreeSet::new();
+        for &[x, _, z] in points {
+            for dx in [-SEAM_HALF, 0.0, SEAM_HALF] {
+                for dz in [-SEAM_HALF, 0.0, SEAM_HALF] {
+                    if let Some(i) = live.tile_index_at(f64::from(x + dx), f64::from(z + dz)) {
+                        indices.insert(i);
+                    }
+                }
+            }
+        }
+        self.instantiate_tiles(indices.into_iter().map(|i| &self.tiles[i]))
+    }
+
+    fn instantiate_tiles<'a>(&self, tiles: impl Iterator<Item = &'a TileSpec>) -> Result<Atlas<Wasm>> {
+        let mut live = Vec::new();
+        for t in tiles {
             let window = self.land.as_ref().map(|l| Arc::new(l.landscape.window(t.at)));
             live.push((t.at, t.compiled.instantiate_in(t.seed, &tile_params(t.at), window)?));
         }
-        let atlas = Atlas::new(live)?;
+        // A probe batch may lie entirely in wilderness.
+        let atlas = Atlas::from_tiles(live, self.land.is_some())?;
         Ok(match &self.land {
             Some(l) => {
                 let l = l.clone();
@@ -658,7 +680,11 @@ impl<R> Atlas<R> {
 
     /// Creates an atlas from `(grid_coord, region)` pairs.
     pub fn new(tiles: Vec<([i32; 2], R)>) -> Result<Atlas<R>> {
-        if tiles.is_empty() {
+        Self::from_tiles(tiles, false)
+    }
+
+    fn from_tiles(tiles: Vec<([i32; 2], R)>, wild: bool) -> Result<Atlas<R>> {
+        if tiles.is_empty() && !wild {
             bail!("atlas must contain at least one area tile");
         }
         let mut grid = HashMap::with_capacity(tiles.len());

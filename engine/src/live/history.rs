@@ -135,6 +135,8 @@ impl WorldAction {
 /// inventories.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Done {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<super::projects::Change>,
     pub action: WorldAction,
     pub graph: GraphDelta,
     /// Signed material mass deltas `(player_id, material, delta_kg)` applied by this action.
@@ -220,7 +222,7 @@ impl History {
     /// action is done (`World::apply`), and what of others' undoing it overlaps is no longer
     /// redone then.
     pub fn push(&mut self, action: WorldAction) {
-        self.undo.push(Arc::new(Done { action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new() }));
+        self.undo.push(Arc::new(Done { project: None, action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new() }));
         self.pushed += 1;
     }
 
@@ -247,7 +249,7 @@ impl History {
             graph.extend(d.graph);
             inventory.extend(d.inventory);
         }
-        self.undo.push(Arc::new(Done { action: WorldAction::Many(actions), graph, inventory, continues, author }));
+        self.undo.push(Arc::new(Done { project: None, action: WorldAction::Many(actions), graph, inventory, continues, author }));
     }
 
     /// Where `player`'s last change is among every player's.

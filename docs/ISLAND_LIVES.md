@@ -25,6 +25,11 @@ and session replay in [schedules](../engine/tests/schedules.rs). Its form
 changes at tick 60 while its shell stays the same size. I2 will check the
 physical growth proposed here.
 
+The [water gauge](../elements/water-gauge/element.rs) reads the edited world
+at placement and every 60 ticks. [Observation tests](../engine/tests/observations.rs)
+exercise movement, a removable lake, a blocked mark, tile boundaries, guest
+isolation and a cold restart. See the [authoring limits](../make/ELEMENT_GUIDE.md#reading-water).
+
 ## Read the snapshot
 
 The JSON is an annotated example of the durable fields. The labels `oak` and
@@ -101,6 +106,41 @@ state, the same definition input and only the stated context.
   or invalid classifications fall back to inert pieces with engine-owned shape
   and rights. See the [bench counterexample](ISLAND_BASELINE.md#i3--assign-each-surviving-part-once).
 
+### What a wet reading means
+
+The host transforms the current form's local points by the placement's
+logical pose and scale. The sampling size comes from the placement's saved
+stamp size, clamped to the player size range. The viewer can change size
+without changing a reading. Clean guests sample the nearby tiles and their
+seams, terrain edits, other SDF elements and hydrostatic water. The sensing
+element itself is excluded. A point is wet when the resulting material is
+water and the signed distance is strictly negative.
+
+A point outside a finite atlas or a non-finite answer is unavailable.
+Wilderness can supply readings beyond made tiles. A trap or malformed batch
+fails the event. The guest decides which facts to keep in its state. Opening
+a save validates that state and restores the deadline without sampling again.
+
+### Immersion subscriptions
+
+The [wick](../elements/wick/element.rs) watches one required wet probe. The
+host keeps its last delivered reading and the earliest pending check tick in
+the saved life record. A spatial index of subscribed points is rebuilt
+from those records and the placements. Terrain edits, SDF bounds and changed
+water basins mark nearby points. Moving a subscribed placement marks its own
+point. A pending point leaves the index until it has been checked.
+
+The check compares the final level with the last delivered one. A dip and
+return between checks produces no callback. A failed check preserves the
+previous reading and uses the ordinary retry policy. On retry the host takes
+a fresh reading. An unavailable reading never counts as drying.
+
+The [tick 59 save](../engine/tests/corpus/smart/wick-59.plateau) and
+[recorded actions](../engine/tests/corpus/smart/wick-dry.jsonl) cover a
+wick and lamp due together. The player moves the wick to dry ground, then
+switches the lamp off at tick 60. The wick dries with zero completed soaks.
+The lamp keeps 240 mJ. Neither placement has a timer left.
+
 ### Order and recovery
 
 For a switch press, the solo window and the server open the first simulation
@@ -117,7 +157,12 @@ only between ticks. A later press cannot change a completed wake.
 1. Advance one simulation tick. Apply player actions in session order before
    scheduled work. A press on a deadline can therefore cancel the old wake.
    Process ticks individually even if a frame contains several.
-2. Select by (due tick, placement ID, insertion sequence). Drop entries whose
+2. Select by (due tick, placement ID, insertion sequence). Each placement
+   competes once at the earlier of its check and wake. Within the selected
+   batch, process pending water checks first, preserving queue order within
+   each group. A changed reading delivers one immersion event in place of
+   the wake. An unchanged reading allows a due wake through using the same
+   sample. With no wake due, it leaves the generation unchanged. Drop entries whose
    placement disappeared or generation changed. Take the local snapshot just
    before each call, after all earlier commits. A child or replacement deadline
    must be at least one tick in the future.
@@ -130,6 +175,21 @@ only between ticks. A later press cannot change a completed wake.
    lives before rebuilding queue entries. Do not call `initial` on restore.
    Replay ordered causes once. State snapshots used for comparison are never
    additional input events.
+
+### Retrying a failed wake
+
+When the second wake fails, the owner can aim at the placement and press `0`.
+The logged `Reactivate` action names the placement and the generation the owner
+saw. The world checks ownership, that generation and the absence of a pending
+wake. Only a record stopped by a failed wake qualifies. An exhausted counter,
+a healthy sleeping seed and a switched-off lamp cannot be restarted this way.
+
+The action queues one wake for the next tick with a fresh sequence and
+generation. The usual owner and world limits apply. The last refusal stays
+on the record until a successful response, so a failed lamp stays dark even
+if the world reopens before its turn. A success settles elapsed time from
+the last commit. Another failure stops the element immediately. The old
+request can never schedule an attempt on this new generation.
 
 ### Failure codes and provisional budgets
 
@@ -153,7 +213,7 @@ host work before setting per-owner and global limits.
 
 The trace has no deferred work. I1 allows eight scheduled wakes per owner and
 sixteen across the world per tick. Unowned placements share one allowance.
-Failed calls count toward both limits. A deferred wake keeps its original
+Water checks and failed calls count toward both limits. A deferred wake keeps its original
 deadline, sequence and generation, so a save needs no separate fairness cursor.
 The ownership graph determines which allowance applies when work resumes.
 Removing the placement cancels its wake. Moving it to another owner preserves

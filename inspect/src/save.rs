@@ -1,4 +1,4 @@
-//! A world save (`plateau-world 5`) as the inspector reads it: its area, the elements in it,
+//! A world save (`plateau-world 7`) as the inspector reads it: its area, the elements in it,
 //! its edits counted, and the relations of its graph. Read from the text alone, as the engine
 //! writes it (`edit::WorldSave::to_text`), so nothing of the engine is linked.
 
@@ -36,6 +36,7 @@ pub struct Save {
     pub edits: usize,
     pub elements: BTreeMap<u32, Element>,
     pub lives: BTreeMap<u32, serde_json::Value>,
+    pub projects: BTreeMap<u32, serde_json::Value>,
     pub relations: Vec<Rel>,
 }
 
@@ -80,8 +81,8 @@ impl Save {
     pub fn parse(text: &str) -> Result<Save, String> {
         let mut lines = text.lines();
         let version = lines.next().unwrap_or_default().trim().to_string();
-        if !version.starts_with("plateau-world ") {
-            return Err(format!("not a world save: `{version}`"));
+        if version != "plateau-world 7" {
+            return Err(format!("expected `plateau-world 7`, got `{version}`"));
         }
         let mut save = Save { version, ..Save::default() };
         for line in lines {
@@ -90,6 +91,14 @@ impl Save {
                 Some("area") => save.area = line["area".len()..].trim().to_string(),
                 Some("seed") => save.seed = words.get(1).and_then(|s| s.parse().ok()).unwrap_or_default(),
                 Some("sdf") => save.edits += 1,
+                Some("project") => {
+                    let json = line.trim().strip_prefix("project ").ok_or("invalid project")?;
+                    let record: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+                    let id = record["plan"]["id"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("invalid project id")?;
+                    if save.projects.insert(id, record).is_some() {
+                        return Err("duplicate project".into());
+                    }
+                }
                 Some("life") => {
                     let Some((id, json)) = line.trim().strip_prefix("life ").and_then(|s| s.split_once(' ')) else {
                         return Err("invalid life record".into());
@@ -158,7 +167,7 @@ mod tests {
 
     #[test]
     fn a_save_is_read_for_its_elements_and_relations() {
-        let text = "plateau-world 5\narea The walled garden\nseed 7\nsdf add sphere 42 -0.4 50 1.2 blend 0.3 mat soil size 1.7\n\
+        let text = "plateau-world 7\narea The walled garden\nseed 7\nsdf add sphere 42 -0.4 50 1.2 blend 0.3 mat soil size 1.7\n\
             element 3 elements/modules/tree.wasm seed 218 pos 29.7 -0.1 43.3 yaw 0 scale 1 size 1.7 after 0 promoted 2 clip 0 1 0 0.9 author local\n\
             el-sdf 3 carve sphere 0 0.3 0 0.02 blend 0.007 mat none size 0.017 tool saw\n\
             rel derived_from 3 1 clip 0 1 0 0.9\nrel owned_by 3 @local\nrel carved_into edit:1 terrain\n";
@@ -180,7 +189,7 @@ mod tests {
     #[test]
     fn parse_element_advances_past_author_matching_keyword() {
         // An author named "clip" must not be misinterpreted as a clip plane record.
-        let text = "plateau-world 5\narea Test\nseed 1\nelement 4 elements/modules/tree.wasm seed 9 pos 1 2 3 yaw 0 scale 1 size 1.7 after 0 author clip\n";
+        let text = "plateau-world 7\narea Test\nseed 1\nelement 4 elements/modules/tree.wasm seed 9 pos 1 2 3 yaw 0 scale 1 size 1.7 after 0 author clip\n";
         let save = Save::parse(text).unwrap();
         let e = &save.elements[&4];
         assert_eq!(e.author.as_deref(), Some("clip"));

@@ -1,5 +1,4 @@
-//! I0 reference build. The survey, approvals and bills are fixtures. The cuts,
-//! fitting, ownership, support graph and ordinary saves use the live engine.
+//! I1 project records and native operations, checked against the I0 reference build.
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -8,7 +7,7 @@ use plateau_engine::compose::CompiledElement;
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave, surface_normal};
 use plateau_engine::fit::fit_to_site;
 use plateau_engine::graph::{Node, Opening, Relation};
-use plateau_engine::live::{Action, ActionLog, Actor, Outcome, SculptTarget, World, replay};
+use plateau_engine::live::{Action, ActionLog, Actor, Outcome, SculptTarget, World, projects, replay};
 use plateau_engine::modules::{ModuleCheck, sha256_hex};
 use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::rules::AreaPolicy;
@@ -371,46 +370,184 @@ fn recorded_action(id: &str) -> Option<Action> {
     Some(log[index].action.clone())
 }
 
-#[test]
-fn the_half_dug_room_and_the_resolved_actions_replay_offline() {
-    let mut world = hill(WorldMode::World);
-    let path = corpus("by-hand.jsonl");
-    let half = corpus("partial.plateau");
-    let mut project = partial();
-    let plan = preview(&project.blueprint, &library()).unwrap();
-    if std::env::var_os("PLATEAU_KEEP").is_some() {
-        let mut trial = hill(WorldMode::World);
-        let recording = path.with_extension("tmp");
-        trial.set_log(Some(ActionLog::create(&recording).unwrap()));
-        for step in &plan.steps {
-            if let Some(action) = project.action(&mut trial, step) {
-                apply(&mut trial, &project.owner, action).unwrap();
-            }
-            if step.id == "front" {
-                trial.to_save().save_sealed(&half, root()).unwrap();
-            }
+const MIXED: &[&str] = &["passage", "front", "back", "post"];
+
+fn proposal(approved: &[&str]) -> projects::Plan {
+    let p = partial();
+    let plan = preview(&p.blueprint, &library()).unwrap();
+    let steps = plan.steps.iter().map(|s| {
+        let hash = match &s.work {
+            Work::Place { sha256, .. } | Work::Fit { sha256, .. } => Some(sha256.as_str()),
+            _ => None,
+        };
+        let work = recorded_action(&s.id).map_or(projects::Work::Survey, |a| projects::Work::resolved(&a, hash).unwrap());
+        projects::Step {
+            name: s.id.clone(),
+            delegated: approved.contains(&s.id.as_str()),
+            cost: projects::Cost { ticks: s.ticks, timber: s.timber, stone: s.stone },
+            work,
         }
-        trial.set_log(None);
-        std::fs::rename(recording, &path).unwrap();
+    }).collect();
+    projects::Plan {
+        id: p.id, blueprint: p.blueprint, origin: p.origin, size_mm: 1700,
+        timber: p.timber, stone: p.stone, steps,
     }
-    let log = ActionLog::read(&path).unwrap();
-    assert_eq!(log.len(), 5);
-    replay(&mut world, &log[..2]).unwrap();
+}
+
+fn begin(plan: projects::Plan) -> Action {
+    Action::StartProject { plan: plan.into() }
+}
+
+fn build(name: &str, delegated: bool) -> Action {
+    Action::BuildStep { project: 12, step: name.into(), delegated, action: recorded_action(name).map(Box::new) }
+}
+
+fn ask(world: &mut World, who: &str, action: Action) -> Outcome {
+    let mut body = Body::of_size(PERSON);
+    body.feet = [32.0, 0.0, 51.0];
+    world.apply_settled(Actor { id: who, body: &mut body }, action)
+}
+
+fn retry(world: &mut World, action: Action) {
+    let before = (world.to_save(), world.next_id);
+    let out = ask(world, "ann", action);
+    assert!(matches!(out, Outcome::Unchanged(_)), "{out:?}");
+    assert_eq!((world.to_save(), world.next_id), before);
+}
+
+fn sealed(world: &World) -> String {
     let mut saved = world.to_save();
     saved.seal(root()).unwrap();
-    assert_eq!(saved.to_text(), std::fs::read_to_string(&half).unwrap());
+    saved.to_text()
+}
+
+fn check_half(world: &World) {
+    // The I0 bill is an independent expectation. The running project is
+    // read only from the ordinary save.
+    let p = world.project(12).unwrap();
+    let expected = partial();
+    assert_eq!(p.owner, expected.owner);
+    assert_eq!(p.plan.blueprint, sha256_hex(HOUSE));
+    assert_eq!(p.plan.origin, expected.origin);
+    assert_eq!(p.plan.steps.iter().filter(|s| s.delegated).map(|s| &s.name).collect::<Vec<_>>(), expected.approved.iter().collect::<Vec<_>>());
+    assert_eq!(p.plan.steps[..p.completed()].iter().map(|s| &s.name).collect::<Vec<_>>(), expected.completed.iter().collect::<Vec<_>>());
+    assert_eq!(p.next_step().unwrap().name, "back");
+    assert_eq!(p.spent(), projects::Cost { ticks: expected.spent_ticks, timber: 0, stone: 0 });
+    assert_eq!((p.reserved().timber, p.reserved().stone), (expected.reserved_timber, expected.reserved_stone));
+    assert_eq!((p.plan.timber, p.plan.stone), (expected.timber, expected.stone));
+    assert_eq!(world.inventory("ann").get(Material::Soil), 23407.934);
+}
+
+fn check_finished(world: &World) {
+    let p = world.project(12).unwrap();
+    assert!(p.next_step().is_none());
+    assert_eq!(p.reserved(), projects::Cost::default());
+    let charged = projects::Cost { ticks: 1860, timber: 6, stone: 7 };
+    assert_eq!(p.spent(), if world.mode == WorldMode::World { charged } else { projects::Cost::default() });
+    assert_eq!(world.edits.len(), 7);
+    assert_eq!(world.placed.len(), 2);
+    assert_eq!(world.project_member(12, "post"), Some(1));
+    assert_eq!(world.project_member(12, "door"), Some(2));
+    assert!(world.is_held_up(1));
+    for kind in [plateau_engine::graph::Kind::Fills, plateau_engine::graph::Kind::AttachedTo] {
+        assert!(world.graph.get(kind, &Node::Element(2), &Node::Terrain).is_some());
+    }
+}
+
+#[test]
+fn the_half_dug_room_and_the_resolved_actions_replay_offline() {
+    let half = corpus("partial.plateau");
+    let path = corpus("project.jsonl");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let recording = dir.join("project.jsonl");
+    let mut trial = hill(WorldMode::World);
+    trial.set_log(Some(ActionLog::create(&recording).unwrap()));
+    let start = begin(proposal(MIXED));
+    apply(&mut trial, "ann", start.clone()).unwrap();
+    retry(&mut trial, start);
+    for name in ["stairs", "passage", "front"] {
+        apply(&mut trial, "ann", build(name, name != "stairs")).unwrap();
+    }
+    check_half(&trial);
+    let saved = sealed(&trial);
+    for name in ["back", "post", "door"] {
+        let step = build(name, name == "post");
+        apply(&mut trial, "ann", step.clone()).unwrap();
+        retry(&mut trial, step);
+    }
+    trial.set_log(None);
+    check_finished(&trial);
+    let log = ActionLog::read(&recording).unwrap();
+    let mut replayed = hill(WorldMode::World);
+    replay(&mut replayed, &log[..5]).unwrap();
+    assert_eq!(sealed(&replayed), saved);
+    replay(&mut replayed, &log[5..]).unwrap();
+    assert_eq!(replayed.hash(), trial.hash());
+
+    // Compare the physical results and actual soil credit to the earlier
+    // independent by-hand log before recording any new expectation.
+    let mut manual = hill(WorldMode::World);
+    replay(&mut manual, &ActionLog::read(&corpus("by-hand.jsonl")).unwrap()).unwrap();
+    let mut physical = trial.to_save();
+    physical.projects = Default::default();
+    assert_eq!(physical, manual.to_save());
+    if std::env::var_os("PLATEAU_KEEP").is_some() {
+        std::fs::write(&half, &saved).unwrap();
+        std::fs::copy(&recording, &path).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&half).unwrap(), saved);
+    assert_eq!(std::fs::read(&recording).unwrap(), std::fs::read(&path).unwrap());
+
     let mut cold = open(WorldSave::load(&half).unwrap());
-    let back = &plan.steps[project.completed.len()];
-    assert_eq!(back.id, "back");
-    project.finish(&mut cold, back, Route::Manual).unwrap();
-    project.finish(&mut cold, &plan.steps[4], Route::Delegated).unwrap();
-    project.finish(&mut cold, &plan.steps[5], Route::Guided).unwrap();
-    replay(&mut world, &log[2..]).unwrap();
-    let mut expected = world.to_save();
-    expected.seal(root()).unwrap();
-    let mut actual = cold.to_save();
-    actual.seal(root()).unwrap();
-    assert_eq!(actual.to_text(), expected.to_text());
+    check_half(&cold);
+    retry(&mut cold, build("front", true));
+    let (pairs, rest) = log[5..].as_chunks::<2>();
+    assert!(rest.is_empty());
+    for pair in pairs {
+        replay(&mut cold, &pair[..1]).unwrap();
+        let before = sealed(&cold);
+        cold = open(WorldSave::from_text(&before).unwrap());
+        replay(&mut cold, &pair[1..]).unwrap();
+        assert_eq!(sealed(&cold), before);
+    }
+    check_finished(&cold);
+    assert_eq!(sealed(&cold), sealed(&trial));
+    cold.reload(&half).unwrap();
+    check_half(&cold);
+    assert_eq!(sealed(&cold), saved);
+}
+
+#[test]
+fn the_ledger_follows_undo_redo_and_rollback_and_never_reuses_a_missing_member() {
+    let mut w = open(WorldSave::load(&corpus("partial.plateau")).unwrap());
+    let state = w.state();
+    let before = w.hash();
+    for name in ["back", "post", "door"] {
+        let old = sealed(&w);
+        let step = build(name, false);
+        apply(&mut w, "ann", step.clone()).unwrap();
+        let after = sealed(&w);
+        apply(&mut w, "ann", Action::Undo).unwrap();
+        assert_eq!(sealed(&w), old);
+        apply(&mut w, "ann", Action::Redo).unwrap();
+        assert_eq!(sealed(&w), after);
+        retry(&mut w, step);
+    }
+    check_finished(&w);
+    let mut joined = w.checkpoint().unwrap().open(root(), Limits::default()).unwrap();
+    assert_eq!(joined.hash(), w.hash());
+    apply(&mut joined, "ann", Action::Undo).unwrap();
+    assert_eq!(joined.project(12).unwrap().next_step().unwrap().name, "door");
+    apply(&mut w, "ann", Action::Remove { id: 2 }).unwrap();
+    let mut cold = open(WorldSave::from_text(&sealed(&w)).unwrap());
+    retry(&mut cold, build("door", false));
+    assert_eq!(apply(&mut cold, "ann", recorded_action("door").unwrap()).unwrap(), [3]);
+    assert_eq!(cold.project_member(12, "door"), None);
+    assert_eq!(cold.project_member(12, "post"), Some(1));
+    w.restore(&state).unwrap();
+    assert_eq!(w.hash(), before);
+    check_half(&w);
 }
 
 #[test]
@@ -428,21 +565,36 @@ fn the_same_house_by_hand_with_guidance_by_delegation_and_across_a_restart() {
         ] {
             let mut world = hill(mode);
             let mut p = start(mode, approved);
+            let mut live = hill(mode);
+            apply(&mut live, "ann", begin(proposal(approved))).unwrap();
             for (step, route) in plan.steps.iter().zip(routes) {
                 p.finish(&mut world, step, route).unwrap();
+                stairs(&mut live).unwrap();
+                let action = if route == Delegated { p.action(&mut live, step) } else { recorded_action(&step.id) };
+                let request = Action::BuildStep { project: 12, step: step.id.clone(), delegated: route == Delegated, action: action.map(Box::new) };
+                apply(&mut live, "ann", request).unwrap();
+                let ledger = live.project(12).unwrap();
+                let spent = ledger.spent();
+                assert_eq!((ledger.plan.timber - spent.timber, ledger.plan.stone - spent.stone, spent.ticks), (p.timber, p.stone, p.spent_ticks));
+                assert_eq!((ledger.reserved().stone, ledger.reserved().timber), (p.reserved_stone, p.reserved_timber));
+                let mut actual = live.to_save();
+                actual.projects = Default::default();
+                assert_eq!(actual, world.to_save());
                 if step.id == "front" && routes[1] != routes[3] {
                     if mode == WorldMode::World {
                         assert_eq!(p, partial());
                     }
                     let text = world.to_save().to_text();
                     world = open(WorldSave::from_text(&text).unwrap());
-                    p = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+                    live = open(WorldSave::from_text(&live.to_save().to_text()).unwrap());
+                    retry(&mut live, build("front", true));
                     let before = (world.to_save(), p.clone());
                     p.finish(&mut world, step, route).unwrap();
                     assert_eq!(p.finish(&mut world, &plan.steps[5], Manual), Err("prerequisite"));
                     assert_eq!((world.to_save(), p.clone()), before);
                 }
             }
+            check_finished(&live);
             stairs(&mut world).unwrap();
             assert_eq!(world.edits.len(), 7);
             assert_eq!((p.reserved_stone, p.reserved_timber), (0, 0));
@@ -596,4 +748,130 @@ fn expanded_costs_dependencies_and_protected_volumes_are_checked_before_work() {
     assert_eq!(check(&lib), Ok(()));
     lib.get_mut(&key).unwrap().steps[1].work = Work::Dig(Volume { lo: [0; 3], hi: [4000, 4000, 2001] });
     assert_eq!(check(&lib), Err("volume"));
+}
+
+#[test]
+fn the_owner_can_only_advance_the_exact_next_operation_and_only_on_permitted_land() {
+    let mut w = open(WorldSave::load(&corpus("partial.plateau")).unwrap());
+    let refused = |w: &mut World, who, request| {
+        let before = (w.to_save(), w.next_id);
+        let out = ask(w, who, request);
+        assert!(matches!(out, Outcome::Denied(_)), "{out:?}");
+        assert_eq!((w.to_save(), w.next_id), before);
+    };
+    refused(&mut w, "bea", build("back", true));
+    refused(&mut w, "ann", build("post", true));
+    refused(&mut w, "ann", begin(proposal(&[])));
+    for action in [None, recorded_action("passage"), Some(Action::Undo), Some(build("back", true))] {
+        refused(&mut w, "ann", Action::BuildStep { project: 12, step: "back".into(), delegated: true, action: action.map(Box::new) });
+    }
+    apply(&mut w, "ann", build("back", true)).unwrap();
+    w.rules.set_area(AreaPolicy::owned([0, 0], "bea"));
+    refused(&mut w, "ann", build("post", true));
+    assert_eq!(w.project(12).unwrap().reserved().stone, 5);
+    w.rules.set_area(AreaPolicy::owned([0, 0], "ann"));
+    apply(&mut w, "ann", build("post", true)).unwrap();
+    refused(&mut w, "ann", build("door", true));
+    apply(&mut w, "ann", build("door", false)).unwrap();
+    check_finished(&w);
+}
+
+#[test]
+fn reject_bad_plans_and_corrupt_receipts_before_resuming() {
+    let mut w = hill(WorldMode::World);
+    for change in 0..6 {
+        let mut plan = proposal(MIXED);
+        match change {
+            0 => plan.blueprint.clear(),
+            1 => plan.id = 0,
+            2 => plan.steps[2].name = "stairs".into(),
+            3 => plan.stone = 4,
+            4 => plan.steps[3].cost.ticks = u32::MAX,
+            _ => plan.steps = vec![plan.steps[0].clone(); 33],
+        }
+        let before = w.to_save();
+        assert!(matches!(ask(&mut w, "ann", begin(plan)), Outcome::Denied(_)));
+        assert_eq!(w.to_save(), before);
+    }
+    let text = std::fs::read_to_string(corpus("partial.plateau")).unwrap();
+    let line = text.lines().find(|line| line.starts_with("project ")).unwrap();
+    assert!(WorldSave::from_text(&format!("{text}{line}\n")).is_err());
+    for receipts in ["[1,null,null]", "[null,null,null,null,null]", "[null,null,null,null,1,1]", "[null,null,null,null,1,2,null]"] {
+        let bad = text.replace("[null,null,null]", receipts);
+        assert_ne!(bad, text);
+        assert!(WorldSave::from_text(&bad).is_err());
+    }
+    let mut poor = proposal(MIXED);
+    poor.timber = 5;
+    apply(&mut w, "ann", begin(poor)).unwrap();
+    for step in ["stairs", "passage", "front", "back", "post"] {
+        apply(&mut w, "ann", build(step, false)).unwrap();
+    }
+    let before = w.to_save();
+    let out = ask(&mut w, "ann", build("door", false));
+    assert_eq!(out.said(), Some("insufficient unreserved project supplies"));
+    assert_eq!(w.to_save(), before);
+}
+
+#[test]
+fn replicas_replay_project_receipts_and_the_session_checks_the_wrapped_module() {
+    use plateau_engine::session::{Replica, Session};
+    let mut session = Session::new(open(WorldSave::load(&corpus("partial.plateau")).unwrap()));
+    session.hash_every = 1;
+    let mut ann = Replica::join("ann", &session.join("ann").unwrap(), root(), Limits::default()).unwrap();
+    let mut body = Body::of_size(PERSON);
+    body.feet = [32.0, 0.0, 51.0];
+    for (name, allow) in [("back", true), ("post", false), ("post", true), ("post", true), ("door", true)] {
+        session.modules = (!allow).then(Default::default);
+        let at = session.seq();
+        let request = ann.act(&mut body, build(name, name != "door")).0;
+        session.submit(request.clone()).unwrap();
+        assert!(session.submit(request).is_none());
+        let lines = session.since(at).unwrap();
+        assert_eq!(lines[0].unasked, !allow);
+        ann.receive(&lines).unwrap();
+        ann.receive(&lines).unwrap();
+        assert_eq!(ann.world.hash(), session.world().hash());
+    }
+    check_finished(session.world());
+    let bea = Replica::join("bea", &session.join("bea").unwrap(), root(), Limits::default()).unwrap();
+    assert_eq!(bea.world.hash(), session.world().hash());
+}
+
+#[test]
+fn a_partial_shovel_stroke_cannot_earn_a_full_excavation_receipt() {
+    // At the garden lawn a deep shovel reaches stone. An ordinary hand
+    // stroke takes the soil alone. The planned excavation must remain pending.
+    let mut world = hill(WorldMode::World);
+    let hit = [38.0, 0.0, 50.0];
+    let edit = Edit::carve(Shape::Sphere { radius: 1.2 }, hit, 0.2, None, PERSON);
+    let dig = Action::Sculpt { edit, hit, tool: Tool::Shovel, target: SculptTarget::Terrain { aimed: None } };
+    let mut plan = proposal(MIXED);
+    plan.steps[1].work = projects::Work::resolved(&dig, None).unwrap();
+    apply(&mut world, "ann", begin(plan)).unwrap();
+    apply(&mut world, "ann", build("stairs", false)).unwrap();
+    let before = world.to_save();
+    let request = Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(dig.clone())) };
+    let outcome = ask(&mut world, "ann", request);
+    assert_eq!(outcome.said(), Some("tool cannot complete the project cut"));
+    assert_eq!(world.to_save(), before);
+    apply(&mut world, "ann", dig).unwrap();
+    assert_eq!(world.edits.edits().last().unwrap().only, Some(Tool::Shovel.may_carve()));
+    assert_eq!(world.project(12).unwrap().next_step().unwrap().name, "passage");
+}
+
+#[test]
+fn a_rebuilt_module_cannot_silently_replace_a_project_dependency() {
+    let mut w = hill(WorldMode::World);
+    let mut plan = proposal(MIXED);
+    let projects::Work::Place { module_sha256, .. } = &mut plan.steps[4].work else { unreachable!() };
+    *module_sha256 = "0".repeat(64);
+    apply(&mut w, "ann", begin(plan)).unwrap();
+    for step in ["stairs", "passage", "front", "back"] {
+        apply(&mut w, "ann", build(step, false)).unwrap();
+    }
+    let before = w.to_save();
+    let out = ask(&mut w, "ann", build("post", true));
+    assert_eq!(out.said(), Some("project module changed"));
+    assert_eq!(w.to_save(), before);
 }

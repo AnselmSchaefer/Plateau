@@ -35,7 +35,7 @@ impl Lifecycle for BadLight {
         let mut spend = now.tick;
         let mut wake_at = Some(now.tick + 60);
         match now.tick {
-            60 => spend = 0,
+            60 | 120 | 121 => spend = 0,
             61 => bulb.id = 2,
             62 => bulb.intensity = 20.0,
             63 => wake_at = None,

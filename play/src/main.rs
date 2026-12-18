@@ -760,7 +760,7 @@ fn setup(
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() }, Hud));
     let help = (
         Text::new(
-            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site\n\
+            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  0 retry a failed wake\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
@@ -1020,10 +1020,36 @@ struct Asking<'a> {
     tool_active: bool,
 }
 
-/// `I`: measures the site or opening at the crosshair, writing a `.site` file and the world beside it.
+/// Read the committed form without waking the element or interpreting its private state.
+fn element_reading(world: &World, id: u32) -> Option<String> {
+    let record = world.life(id)?;
+    let element = world.catalog.get(&world.find(id)?.module)?;
+    let form = element.definition.forms.iter().find(|f| f.id == record.value.form)?;
+    let next = match (record.refusal, record.value.wake_at) {
+        (Some(_), Some(t)) => format!("retry at {t}"),
+        (Some(_), None) => "stopped".into(),
+        (None, Some(t)) => format!("next wake at {t}"),
+        (None, None) if record.immersion.is_some() => "watching water".into(),
+        (None, None) => "asleep".into(),
+    };
+    let mut reading = format!("{} - {} at tick {}, {next}", element.name, form.name, record.value.last);
+    if let Some(site) = record.immersion {
+        reading.push_str(if site.wet { ", last reading wet" } else { ", last reading dry" });
+        if let Some(at) = site.check_at {
+            reading.push_str(&format!(", water check at {at}"));
+        }
+    }
+    Some(reading)
+}
+
+/// `I` measures a site and saves it. `Shift+I` only reads the element at the crosshair.
 fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, ctrl, pivot, dir, psize, .. } = *a;
     if !ctrl && keys.just_pressed(KeyCode::KeyI) {
+        if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            let reading = aimed_element(ctx, a, a.reach * 10.0).and_then(|(id, _)| element_reading(&ctx.world.0, id));
+            return player.say(reading.as_deref().unwrap_or("aim at an element with a saved state (Shift+I)"));
+        }
         ctx.world.0.finish_all_falls(None);
         let reach = a.reach * 45.0;
         let measured = {
@@ -1382,6 +1408,20 @@ fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, 
     let piv32 = a.pivot.map(|c| c as f32);
     let (id, t) = raycast_placed_hit(ctx, a.pivot, a.dir, reach, true)?;
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
+}
+
+/// `0`: ask for a retry of the failed wake on the placement in view.
+fn retry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
+    if a.ctrl || !a.keys.just_pressed(KeyCode::Digit0) || ctx.carry.is_carrying() {
+        return;
+    }
+    let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else {
+        return player.say("aim at an element you own to retry a failed wake (0)");
+    };
+    let Some(record) = ctx.world.0.life(id) else {
+        return player.say("this element has no scheduled behaviour");
+    };
+    ctx.apply(player, live::Action::Reactivate { id, generation: record.generation });
 }
 
 /// `6`: what is aimed at, one's own, locked or let be (V): locked, no one else moves, carries or
@@ -1957,6 +1997,7 @@ fn look_and_ask(
     tie_input(&mut ctx, &mut player, &asking);
     beside::plot_input(&mut ctx, &mut player, &asking);
     beside::role_input(&mut ctx, &mut player, &asking);
+    retry_input(&mut ctx, &mut player, &asking);
     lock_input(&mut ctx, &mut player, &asking);
     put_back_input(&mut ctx, &mut player, &asking);
     claim_input(&mut ctx, &mut player, &asking);
@@ -3338,6 +3379,33 @@ mod tests {
             let err = parse(args).unwrap_err();
             assert!(err.contains(why), "{args:?}: {err}");
         }
+    }
+
+    #[test]
+    fn reading_an_element_leaves_its_pending_wake_alone() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let save = WorldSave::load(&root.join("engine/tests/corpus/smart/garden-gauges.plateau")).unwrap();
+        let (world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+        let before = world.hash();
+        assert_eq!(element_reading(&world, 1).as_deref(), Some("Water gauge - wet at tick 60, next wake at 120"));
+        assert_eq!(element_reading(&world, 2).as_deref(), Some("Water gauge - dry at tick 60, next wake at 120"));
+        assert_eq!(element_reading(&world, 3), None);
+        assert_eq!(world.hash(), before);
+    }
+
+    #[test]
+    fn a_water_check_and_wake_are_both_visible_until_the_wick_dries() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let corpus = root.join("engine/tests/corpus/smart");
+        let save = WorldSave::load(&corpus.join("wick-59.plateau")).unwrap();
+        let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+        let log = ActionLog::read(&corpus.join("wick-dry.jsonl")).unwrap();
+        live::replay(&mut world, &log[..2]).unwrap();
+        let before = world.hash();
+        assert_eq!(element_reading(&world, 2).as_deref(), Some("Cotton wick - wet at tick 0, next wake at 60, last reading wet, water check at 60"));
+        assert_eq!(world.hash(), before);
+        live::replay(&mut world, &log[2..]).unwrap();
+        assert_eq!(element_reading(&world, 2).as_deref(), Some("Cotton wick - dry at tick 60, watching water, last reading dry"));
     }
 
     #[test]

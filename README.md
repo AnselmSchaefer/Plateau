@@ -8,6 +8,8 @@ physical objects across scales, and walk seamlessly from one area to the next.
 
 - `CONCEPT.md`: the idea, the engine and the programs, the laws, and what it does not solve.
 - `POC_PLAN.md`: the proof of concept, Steps 0–10.
+- [Island plan](ISLAND_PLAN.md) and [half-dug house trial](docs/ISLAND_HOUSE.md).
+  Inspect a saved construction project and replay its remaining steps offline.
 - `POC_FINDINGS.md`: Step 10 summary — answers to the two PoC questions, full numbers, and next-stage architecture.
 - `AGENTS.md`: core architectural invariants (Hybrid Layer Ownership, strict WASM sandboxing, bit-exact determinism).
 - `docs/architecture.html` / `docs/architecture.png`: system architecture overview.
@@ -28,6 +30,12 @@ physical objects across scales, and walk seamlessly from one area to the next.
 - `play/`: Bevy desktop client — multi-area walking at three sizes (`1`/`2`/`3`, `Q`/`E`), live
   multi-scale SDF sculpting (`B`), element placement (`P`), chopping (`K`), carrying & rotating
   (`G`, `H`, `R`/`T`, wheel), undo/redo (`Z`/`Y`), and save/reload (`Ctrl+S`/`Ctrl+L`).
+  Aim at a living element and press `Shift+I` to read its last committed form and next wake.
+  For elements watching water, it also shows the last reading and any pending check.
+  The [water gauge](elements/water-gauge/element.rs) checks its marks once a second in simulation time.
+  The [cotton wick](elements/wick/element.rs) reacts when its tip gets wet or dries.
+  Leave it in water for one second to soak it through.
+  If an element you own stops after two failed wakes, aim at it and press `0` to retry once.
 - `net/`: playing together — `plateau-server` (one world for everyone who comes in), the window's side
   of it (`plateau-play --connect`), and `plateau-bot` (a player no one plays).
 - `areas/`: carried hand-written areas (`areas/garden/area.rs`, built via `areas/build.sh`).

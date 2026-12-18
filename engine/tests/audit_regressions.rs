@@ -208,13 +208,13 @@ fn water_log_recompute_preserves_masked_carves_and_save_preserves_water() {
     assert!(WorldSave::from_text(&dup_water).is_err(), "duplicate water ID should be rejected");
 
     // Reject duplicate element IDs.
-    let dup_el = "plateau-world 5\narea X\nseed 1\n\
+    let dup_el = "plateau-world 7\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         element 1 b.wasm seed 1 pos 1 0 0 yaw 0 scale 1 size 1.7 after 0\n";
     assert!(WorldSave::from_text(dup_el).is_err(), "duplicate element ID should be rejected");
 
     // Reject el-sdf with `only`.
-    let bad_el_sdf = "plateau-world 5\narea X\nseed 1\n\
+    let bad_el_sdf = "plateau-world 7\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         el-sdf 1 carve sphere 0 0 0 0.2 blend 0 mat none size 1.7 only wood\n";
     assert!(WorldSave::from_text(bad_el_sdf).is_err(), "el-sdf with `only` should be rejected");
@@ -398,8 +398,8 @@ fn history_join_last_preserves_metadata_and_world_validation_and_reload() {
     g1.added.push(Relation { kind: Kind::OwnedBy, from: Node::Element(1), to: Node::Player("alice".into()), data: Data::None });
     let mut g2 = GraphDelta::default();
     g2.added.push(Relation { kind: Kind::RestsOn, from: Node::Element(1), to: Node::Terrain, data: Data::None });
-    h.undo.push(Done { action: WorldAction::Related, graph: g1, inventory: vec![("alice".into(), Material::Wood, 2.0)], continues: true, author: "alice".into() }.into());
-    h.undo.push(Done { action: WorldAction::Related, graph: g2, inventory: vec![("alice".into(), Material::Stone, 1.0)], continues: false, author: "alice".into() }.into());
+    h.undo.push(Done { project: None, action: WorldAction::Related, graph: g1, inventory: vec![("alice".into(), Material::Wood, 2.0)], continues: true, author: "alice".into() }.into());
+    h.undo.push(Done { project: None, action: WorldAction::Related, graph: g2, inventory: vec![("alice".into(), Material::Stone, 1.0)], continues: false, author: "alice".into() }.into());
     h.join_last(2);
     assert_eq!(h.undo.len(), 1);
     let joined = &h.undo[0];
