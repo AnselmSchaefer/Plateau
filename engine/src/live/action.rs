@@ -603,8 +603,13 @@ impl World {
             if !(1..=super::MOST_TICKS).contains(&ticks) {
                 return Outcome::Denied("invalid clock step".into());
             }
+            // The solo window samples the current actor pose before waking
+            // elements. Replay gets that same pose from the clock line.
+            if self.players.contains_key(actor.id) {
+                self.bring_in(actor.id, actor.body);
+            }
             for _ in 0..ticks {
-                self.advance_lives();
+                self.advance_lives(Some(&actor));
             }
             return Outcome::Done(self.summary(""));
         }
@@ -1540,7 +1545,17 @@ impl World {
         let mut undone = Vec::new();
         let mut refused = None;
         for g in group {
-            let done = self.history.undo.remove(g);
+            let mut done = self.history.undo.remove(g);
+            // Growth is clock work, so undoing a mount does not lower its
+            // support. Redo must place the rider where it was removed.
+            if let WorldAction::PlaceElement(pl) = &done.action
+                && let Some(now) = self.find(pl.id)
+                && now.pos != pl.pos
+                && self.graph.supports_of(pl.id).into_iter().filter_map(|n| n.element()).any(|id| self.life(id).is_some())
+                && let WorldAction::PlaceElement(saved) = &mut Arc::make_mut(&mut done).action
+            {
+                saved.pos = now.pos;
+            }
             self.gone_edit = None;
             said = match self.undo_one(done.action.clone(), body) {
                 Ok(said) => said,

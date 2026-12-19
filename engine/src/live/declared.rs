@@ -170,7 +170,8 @@ impl World {
     /// What tying `from` (aimed at where `from_hit` is) to `to` (at `to_hit`) would ask, as a window
     /// asks it: the first kind declared by `from`'s module, then by `to`'s, then by the rule book,
     /// that may join them as they are now; anchored on each end that is an element where it was
-    /// aimed at, in its own frame; its numbers nought. None if no declared kind may.
+    /// aimed at, in its own frame. For a rigid mount, identify the contact
+    /// by its stable ID instead of saving the two arbitrary aiming points.
     pub fn tie(&self, from: &Node, from_hit: [f32; 3], to: &Node, to_hit: [f32; 3]) -> Option<super::Action> {
         let namespace = |n: &Node| n.clone().element().and_then(|id| self.find(id)).map(|pl| crate::compose::namespace_of(&pl.module));
         let local = |n: &Node, hit: [f32; 3]| n.clone().element().and_then(|id| self.find(id)).map(|pl| pl.transform().world_to_local_point(hit));
@@ -178,7 +179,22 @@ impl World {
         let (from_at, to_at) = (local(from, from_hit), local(to, to_hit));
         for ns in order {
             for d in self.graph.kinds().filter(|d| d.name.namespace() == ns) {
-                let values = vec![0.0; d.values as usize];
+                let (values, from_at, to_at) = if d.mounts_at_anchor() {
+                    let (Node::Element(child), Node::Element(host)) = (from, to) else { continue };
+                    let pl = self.find(*child)?;
+                    if !self.catalog.get(&pl.module)?.kinds.contains(d) || !self.graph.contains(&Relation::rests_on(*child, to.clone())) {
+                        continue;
+                    }
+                    let anchors = self.body_anchors(*host).ok()?;
+                    let mut keys = anchors.iter().filter(|(_, at)| **at == pl.pos);
+                    let Some((&key, _)) = keys.next() else { continue };
+                    if keys.next().is_some() {
+                        continue;
+                    }
+                    (vec![key as f32], None, None)
+                } else {
+                    (vec![0.0; d.values as usize], from_at, to_at)
+                };
                 let data = Values::new(&values, from_at, to_at).ok()?.data();
                 let rel = Relation { kind: Kind::Declared(d.name), from: from.clone(), to: to.clone(), data };
                 if !self.graph.contains(&rel) && rel.validate().is_ok() && self.graph.admits(&rel).is_ok() {

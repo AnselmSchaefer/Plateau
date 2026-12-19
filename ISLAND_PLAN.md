@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-18 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-19 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -835,11 +835,14 @@ notifications, a removed parent with a queued wake and a wake storm stay bounded
 Depends on I1. Add a carried `elements/growing-oak/` fixture and extend composition,
 scene collision, movement, graph updates, carving and `play/` presentation.
 
-- [ ] Plant two seeds in a controlled wet and dry site. Add time, water and
+- [x] Plant two seeds in a controlled wet and dry site. Add time, water and
   occupancy inputs, a reproducible growth curve and discrete solid revisions.
   Keep a third mature tree static through parameters.
-- [ ] Offer climbable anchors. Attach a platform, rope and tiny dwelling. Exercise
-  both a legal move and growth blocked by a body, locked structure or reserve.
+- [x] Give the oak a stable branch anchor. Move one attached platform with it.
+  Block the step for a rider, a locked deck, a stone midway through the lift
+  or a reserve that only the moving attachment would enter.
+- [ ] Offer climbable anchors. Attach a rope and tiny dwelling. Exercise
+  both a legal move and a blocked one with the whole assembly.
 - [ ] Preserve pruning and local edits, rebuild affected objects only and expose
   age, moisture, stage, blocking reason and next wake during Workshop trials.
 - [ ] Close I0's refit, terrain occupancy and shared collision cases. Verify
@@ -847,6 +850,49 @@ scene collision, movement, graph updates, carving and `play/` presentation.
 - [ ] Execute a small fixed room plan through native actions. Preserve a
   pre-existing staircase, fit a door and extend the room by hand. Block a
   conflicting cut near a tiny dwelling before it can remove support.
+
+**First controlled trial, 2026-12-19.** The [growing oak](elements/growing-oak/element.rs)
+uses the existing lifecycle interface. At the [tick 60 save](engine/tests/corpus/smart/growing-oak-60.plateau),
+one wet seed has a 25 cm shoot. It reaches 3 m at tick 120. The dry
+seed keeps asking for water, while the mature control never wakes.
+[Growth tests](engine/tests/growth.rs) compare the scene, mass, rays and
+standing height at both sizes. They exercise single and grouped ticks,
+restart, solo replay, rollback, undo, redo and a late join.
+
+**Branch trial.** The [platform](elements/branch-platform/element.rs) rests on
+anchor 7. Its declared tie carries that ID across saves. In the
+[tick 119 recording](engine/tests/corpus/machines/grove.plateau) a tiny
+stands on the deck. The tick 120 wake leaves the oak, support and deck
+where they were. After the tiny [walks away](engine/tests/corpus/machines/grove.jsonl),
+the tick 180 retry raises the deck 93.75 cm. The old bough remains as a step.
+The [machine test](engine/tests/machines.rs) also records walks, terrain samples
+and chunks. In the window, use [the fitting and tying controls](make/ELEMENT_GUIDE.md#supporting-one-platform)
+to attach another deck.
+
+The [growth tests](engine/tests/growth.rs) also check a tiny off the author's
+probe, a locked neighbour and a plot boundary. A stone midway through the
+lift misses both endpoints and the new wood. It blocks the deck and oak
+together. A longer deck sweeps a reserve beyond the crown. The same deck
+can rise on unrestricted land, and the short deck clears the reserve.
+A local cut in either the sapling or the deck survives refusal and restart.
+Undo and redo after growth put the platform back on the higher tip.
+
+Replay the blocked step and retry with
+
+```bash
+cargo run --locked -p plateau-net --bin plateau-replay -- \
+  engine/tests/corpus/machines/grove.plateau engine/tests/corpus/machines/grove.jsonl --root .
+```
+
+The [body check](engine/src/live/growth.rs) accepts additive material on a
+rooted placement and one same-owner rigid attachment. Conservative bounds
+can block a clear gap between branches. Carved bodies keep their edits and
+wait. Metered growth, climbing and multiple attachments remain pending.
+
+All 13 growth tests and eight machine tests passed locally in release.
+The replay matched all 18 lines. Both elements passed `check-element`,
+the 27 play tests passed and engine Clippy passed with warnings denied.
+Interactive play and confirmation on other machines remain pending.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
@@ -1112,7 +1158,7 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I2.** Start with a growing oak in a controlled wet and dry site.
-Measure occupancy before committing a solid revision. Compare collision,
-reach and visible geometry at both sizes. Keep body and partition effects
-unavailable until their physical checks are in place.
+**Next in I2.** Exercise a rope and a tiny dwelling on the oak. Check
+consent across owners and a safe way to climb. Keep local cuts intact
+when a surviving support moves.
+Partition remains unavailable until I3.

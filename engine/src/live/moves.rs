@@ -1057,7 +1057,7 @@ impl World {
         let players = self.seen(actor.id, ps, hit);
         let shown_before = self.changes.layers.len();
         let clock = self.clock;
-        self.run_scripts(ticks, &players, &mut ran);
+        self.run_scripts(ticks, &players, &mut ran, Some(&actor));
         // Solo logs already carry the ordinary scripts' effects. Record only the
         // passage of time here, including a final frame with no other actions.
         if ticks > 0 && self.log.is_some() {
@@ -1079,12 +1079,12 @@ impl World {
 
     /// The scripts run for `ticks` ticks of the clock, told of `players`: what they did and asked,
     /// into `ran`.
-    pub(super) fn run_scripts(&mut self, ticks: u32, players: &[crate::Seen], ran: &mut Ran) {
+    pub(super) fn run_scripts(&mut self, ticks: u32, players: &[crate::Seen], ran: &mut Ran, solo: Option<&Actor<'_>>) {
         // The scripts see the relations they are in as they now are (phase O).
         self.show_relations();
         let tick = 1.0 / TICK_HZ;
         for _ in 0..ticks {
-            self.advance_lives();
+            self.advance_lives(solo);
             ran.ticks += 1;
             let time = self.clock as f32 / TICK_HZ;
             let mut ticked = self.region.region.tick_all(tick, time, players, &mut self.scene);

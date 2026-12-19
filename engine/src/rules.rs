@@ -412,6 +412,8 @@ impl AreaPolicy {
 pub enum Action<'a> {
     Sculpt { lo: [f32; 3], hi: [f32; 3], player_size: f32, is_water: bool },
     PlaceElement { at: [f32; 3], player_size: f32 },
+    /// A solid revision needs placement rights throughout its footprint.
+    GrowElement { lo: [f32; 3], hi: [f32; 3], player_size: f32 },
     /// `owner`: who owns the element (the world graph's `owned_by`); `given`: the relations of
     /// declared kinds joining it to a player (`Given`), which the rule book's `grants` may count
     /// as owning; `locked`: whether its owner locked it (`WORLD_PLAN.md`, V: then no one else moves,
@@ -457,7 +459,7 @@ impl Action<'_> {
             | Action::RemoveElement { at, .. }
             | Action::CutOrCarry { at, .. }
             | Action::SculptElement { at, .. } => (at, at),
-            Action::Sculpt { lo, hi, .. } | Action::ModifyWater { lo, hi, .. } => (lo, hi),
+            Action::Sculpt { lo, hi, .. } | Action::ModifyWater { lo, hi, .. } | Action::GrowElement { lo, hi, .. } => (lo, hi),
         }
     }
 }
@@ -1098,7 +1100,7 @@ fn check_policy(tile: [i32; 2], own: bool, pol: &RolePolicy, action: &Action<'_>
                 };
             }
         }
-        Action::PlaceElement { player_size, .. } => {
+        Action::PlaceElement { player_size, .. } | Action::GrowElement { player_size, .. } => {
             if !size_allowed(pol.place_max, player_size) {
                 return match pol.place_max {
                     None => deny(format!("placing elements in {scope} is not allowed")),

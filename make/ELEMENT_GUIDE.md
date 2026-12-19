@@ -384,7 +384,7 @@ element!(MyElement);
 
 See [the acorn](../elements/seed/element.rs) for a complete state-only element.
 Return `Some(self)` from `Element::lifecycle` and implement `life::Lifecycle`.
-The first declared form is the starting form. Give each form and parameter a
+The first declared form is the default starting form. Give each form and parameter a
 unique nonzero ID within its kind. Missing trailing parameters take their
 declared defaults. The world supplies the same values when rebuilding the scene.
 
@@ -418,7 +418,7 @@ reading even if someone moved the gauge or changed the ground.
 Declare `Probe { id, at, need: Fact::Wet, required }` in each form that
 needs a reading. Use unique nonzero IDs per form and local coordinates in
 metres. Keep each offset within 4 m of the origin both before and after
-placement scaling. The host samples the first form for `initial` and the
+placement scaling. The host samples the starting form for `initial` and the
 current form for `respond`. A probe alone schedules no events.
 
 Each form can declare up to 32 probes. The host keeps all required probes
@@ -427,7 +427,81 @@ Each form can declare up to 32 probes. The host keeps all required probes
 water gives `Some(true)`, a dry point gives `Some(false)` and an unavailable
 optional point gives `None`. Check `now.incomplete` for missing or omitted
 readings. An unavailable required point refuses placement or the current
-event. Only wetness is available so far.
+event. A form can also request `Fact::Occupied` at a point under the same
+limits. It sees solid terrain, area solids, other placements and players.
+Scene and player bounds are conservative, so a clear point can flag as
+occupied near an irregular shape. An immersion subscription still requires
+one wet probe alone.
+
+### Growing a rooted element (I2 trial)
+
+The [growing oak](../elements/growing-oak/element.rs) has three forms. Try
+the [garden at tick 60](../engine/tests/corpus/smart/growing-oak-60.plateau).
+The sapling at (20, 0.07, 24) has one wet second left to grow. The acorn
+three metres east needs water. The mature oak six metres east has no timer.
+Aim at each with `Shift+I` to read its stage and next wake.
+
+For this trial, declare a first parameter named exactly `body revision`,
+with default and low 0 and high one less than the number of forms. The
+integer is the form's position in declaration order. Form IDs remain
+author-defined. The oak starts at 0 by default, or at 2 for a static
+mature tree. The host passes the selected form to `initial` and its index
+in `now.revision`. Only wakes can advance these bodies.
+
+On a growth step, request the next form and set `revise_body` to true.
+The host validates the next state with the incremented parameter and calls
+`describe_body` in a fresh guest. Return exactly the shape that `scene`
+builds for that seed and parameter. Only the anchor list may also be populated.
+Keep every previous solid instance and its mesh unchanged, in order, and
+append at least one new solid. Decorative foliage can change freely.
+Use static instances, no lights, switches, parts, offers, commands or
+births. The trial permits 24,576 indices across instances, a 4 m solid
+span and 2,048 terrain probes per revision.
+
+The host checks the full solid bounds even when the guest's own point
+is clear. It tests the added solids against the edited ground, checks
+placement rights, routes and stakes, and refuses growth on carved,
+carried or locked objects, during unsettled work or where materials
+are metered. A refusal keeps the old shape, parameters and state. The
+ordinary wake retry policy applies.
+
+#### Supporting one platform
+
+A staged body can offer up to 64 anchors. Give each a unique, nonzero
+`u16` ID, a local point on solid geometry and `part_id: None`. Keep the
+same ID when the support moves. The oak's anchor 7 sits on a flat tip
+18.75 cm above its base as a sapling and 1.125 m up at maturity. The
+lower tip survives as a step.
+
+The [branch platform](../elements/branch-platform/element.rs) has its origin
+on the underside of its middle bearer. Its optional first parameter extends
+a pair of approach planks by up to 1 m each. This keeps the deck balanced
+while testing a plot edge beyond the crown. It declares its mount this way.
+
+```rust
+RelationKind::new("mount", ends::ELEMENT, ends::ELEMENT)
+    .cardinality(Cardinality::OnePerFrom).acyclic().holds_up().moves_with().values(1)
+```
+
+The properties select this behaviour. Keep the defaults for cutting,
+removing and moving. The single number is the support's stable ID.
+The two optional hit points stay empty. The platform must also physically
+rest on the support. A loose object placed there without a tie blocks growth.
+
+To try the controls at leisure, aim at the mature control in the garden.
+Read its anchor with `Shift+I`. In `P` mode select **Branch platform** with
+`Tab`, aim at the oak and press `O`. Check the snapped preview and click
+to place. Press `3` on the deck, then `3` on the oak. Use `Shift+3` on
+the deck to untie it. To see the growth step, replay the
+[occupied branch recording](../ISLAND_PLAN.md#i2--physical-growth-and-stable-attachments).
+
+For this trial the rider must be a static, loose scene with the same owner,
+no cuts or local edits, and no other attachments. The host checks a box
+enclosing the entire translation against retained wood, terrain, other
+solids, players, claims, routes and stakes. The new wood must clear the
+destination. A missing anchor, a change of orientation, a blocked path or
+an uncertain clearance stalls the step. The deck stays on the old wood
+until a wake can commit the full move.
 
 ### Responding when water reaches a point
 

@@ -830,51 +830,9 @@ impl Region for Wasm {
         };
         self.fuel(|_| FUEL_TO_DESCRIBE)?;
         let ret = call_scene.call(&mut self.store, ())?;
-        let d = Bytes(self.memory.data(&self.store));
-        let (meshes_ptr, meshes_len) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
-        let (inst_ptr, inst_len) = (d.u32(ret + 8)?, d.u32(ret + 12)? as usize);
-        let (lights_ptr, lights_len) = (d.u32(ret + 16)?, d.u32(ret + 20)? as usize);
-        if meshes_len > MOST_MESHES {
-            return Err(format_err!("the area gave {meshes_len} meshes, more than the {MOST_MESHES} it may"));
-        }
-        if inst_len > MOST_INSTANCES {
-            return Err(format_err!("the area gave {inst_len} instances, more than the {MOST_INSTANCES} it may"));
-        }
-        if lights_len > MOST_LIGHTS {
-            return Err(format_err!("the area gave {lights_len} lights, more than the {MOST_LIGHTS} it may"));
-        }
-
-        let mut total_verts = 0usize;
-        let mut total_indices = 0usize;
-        let mut meshes = Vec::with_capacity(meshes_len);
-        for m in 0..meshes_len as u32 {
-            let mesh = read_mesh(&d, meshes_ptr + m * 16)?;
-            total_verts = total_verts.saturating_add(mesh.vertices.len());
-            total_indices = total_indices.saturating_add(mesh.indices.len());
-            if total_verts > MOST_VERTICES {
-                return Err(format_err!("the area's meshes exceed {MOST_VERTICES} total vertices"));
-            }
-            if total_indices > MOST_INDICES {
-                return Err(format_err!("the area's mesh indices are invalid or exceed {MOST_INDICES}"));
-            }
-            meshes.push(mesh);
-        }
-
-        let raw_inst = d.slice(inst_ptr, inst_len, 52)?;
-        let mut instances = Vec::with_capacity(inst_len);
-        for b in raw_inst.as_chunks::<52>().0 {
-            let inst = read_instance(b, meshes_len)?;
-            instances.push(inst);
-        }
-
-        let raw_lights = d.slice(lights_ptr, lights_len, 36)?;
-        let mut lights = Vec::with_capacity(lights_len);
-        for b in raw_lights.as_chunks::<36>().0 {
-            lights.push(read_light(b)?);
-        }
-
+        let scene = read_scene(Bytes(self.memory.data(&self.store)), ret)?;
         post_scene.call(&mut self.store, ret)?;
-        Ok(Scene { meshes, instances, lights })
+        Ok(scene)
     }
 
     fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
@@ -1110,6 +1068,55 @@ impl Region for Wasm {
         post.call(&mut self.store, ret)?;
         Ok(out)
     }
+}
+
+/// The same checked scene layout for scene() and a proposed lifecycle body.
+fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
+    d.slice(ret, 1, 24)?;
+    let (meshes_ptr, meshes_len) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
+    let (inst_ptr, inst_len) = (d.u32(ret + 8)?, d.u32(ret + 12)? as usize);
+    let (lights_ptr, lights_len) = (d.u32(ret + 16)?, d.u32(ret + 20)? as usize);
+    if meshes_len > MOST_MESHES {
+        return Err(format_err!("the area gave {meshes_len} meshes, more than the {MOST_MESHES} it may"));
+    }
+    if inst_len > MOST_INSTANCES {
+        return Err(format_err!("the area gave {inst_len} instances, more than the {MOST_INSTANCES} it may"));
+    }
+    if lights_len > MOST_LIGHTS {
+        return Err(format_err!("the area gave {lights_len} lights, more than the {MOST_LIGHTS} it may"));
+    }
+
+    let mut total_verts = 0usize;
+    let mut total_indices = 0usize;
+    let mut meshes = Vec::with_capacity(meshes_len);
+    d.slice(meshes_ptr, meshes_len, 16)?;
+    for m in 0..meshes_len as u32 {
+        let mesh = read_mesh(&d, meshes_ptr + m * 16)?;
+        total_verts = total_verts.saturating_add(mesh.vertices.len());
+        total_indices = total_indices.saturating_add(mesh.indices.len());
+        if total_verts > MOST_VERTICES {
+            return Err(format_err!("the area's meshes exceed {MOST_VERTICES} total vertices"));
+        }
+        if total_indices > MOST_INDICES {
+            return Err(format_err!("the area's mesh indices are invalid or exceed {MOST_INDICES}"));
+        }
+        meshes.push(mesh);
+    }
+
+    let raw_inst = d.slice(inst_ptr, inst_len, 52)?;
+    let mut instances = Vec::with_capacity(inst_len);
+    for b in raw_inst.as_chunks::<52>().0 {
+        let inst = read_instance(b, meshes_len)?;
+        instances.push(inst);
+    }
+
+    let raw_lights = d.slice(lights_ptr, lights_len, 36)?;
+    let mut lights = Vec::with_capacity(lights_len);
+    for b in raw_lights.as_chunks::<36>().0 {
+        lights.push(read_light(b)?);
+    }
+
+    Ok(Scene { meshes, instances, lights })
 }
 
 /// A `mesh-data` at `base`: its vertices (28 bytes each) and indices, every one checked.

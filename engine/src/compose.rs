@@ -1451,6 +1451,26 @@ impl ElementRuntime {
         Ok(world.apply_for(id, &cmds, Some(tf)))
     }
 
+    /// Logical bounds for occupancy checks, including solids hidden by a
+    /// drawing proxy. A promoted object's edited bounds live in the SDF log.
+    pub(crate) fn solid_bounds_except(&self, id: u32, rider: Option<u32>) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + '_ {
+        self.live.iter().filter(move |l| l.placed.id != id && Some(l.placed.id) != rider && !l.held && !l.placed.is_promoted() && l.physics.solid_triangles > 0)
+            .map(|l| l.placed.transform().world_bounds(ElementBounds { lo: l.physics.local_lo, hi: l.physics.local_hi, blend: 0.0 }))
+    }
+
+    /// Replace an uncarved, stationary lifecycle layer after all checks pass.
+    /// No guest calls or other fallible work on the commit path.
+    pub(crate) fn grow(&mut self, pl: &PlacedElement, shape: Scene, physics: ObjectPhysics, world: &mut SceneWorld) -> Scene {
+        let live = self.live.iter_mut().find(|l| l.placed.id == pl.id).expect("checked live body");
+        let tf = pl.transform();
+        world.add_layer(pl.id, &shape, Some(tf));
+        live.placed = pl.clone();
+        live.physics = physics;
+        live.drawn_scene = shape.clone();
+        live.local_scene = shape;
+        transform_scene(&live.drawn_scene, tf)
+    }
+
     /// Returns the element-local (already clipped) `Scene` of a live placed element, useful for
     /// rendering in-hand carry previews and drop ghosts.
     pub fn local_scene_of(&self, id: u32) -> Option<&Scene> {

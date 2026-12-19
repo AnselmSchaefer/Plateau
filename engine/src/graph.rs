@@ -433,6 +433,14 @@ impl<'de> Deserialize<'de> for KindName {
 }
 
 impl Declaration {
+    /// A rigid, single-support tie that can carry a stable body anchor ID
+    /// when its declaring element sits on a growing placement.
+    pub fn mounts_at_anchor(&self) -> bool {
+        self.from == Ends::ELEMENT && self.to == Ends::ELEMENT && self.cardinality == Cardinality::OnePerFrom
+            && self.holds_up && self.moves_with && self.acyclic && !self.length && self.values == 1
+            && self.on_cut == OnCut::Ends && self.on_move == Lasting::Ends && self.on_remove == Lasting::Ends
+    }
+
     /// Whether its properties make sense together.
     pub fn check(&self) -> Result<()> {
         let n = self.name;

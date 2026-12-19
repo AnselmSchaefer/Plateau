@@ -130,7 +130,7 @@ impl World {
         let Some((id, body)) = self.players.first_key_value() else {
             // The last player could have departed during the input phase.
             if self.tick_open {
-                self.advance_lives();
+                self.advance_lives(None);
             }
             return Outcome::Unchanged("no one is in the world".into());
         };
@@ -144,7 +144,7 @@ impl World {
         self.in_clock = true;
         let ((), done) = self.together(|world| {
             let mut ran = Ran::default();
-            world.run_scripts(ticks, &seen, &mut ran);
+            world.run_scripts(ticks, &seen, &mut ran, None);
             let mut effects = world.after_scripts(Actor { id: &id, body: &mut body }, ran);
             let near = |owner: u32| world.nearest_player(owner);
             effects.retain(|a| a.impulse != [0.0; 3] || a.said.is_some());

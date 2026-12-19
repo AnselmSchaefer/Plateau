@@ -3,7 +3,7 @@
 //! Toggle Place Element mode with `P`:
 //! - **Left-click**: place selected element at aimed surface (or snapped cavity fit), scaled to current player size
 //! - **Right-click** or **`X`**: remove aimed placed element
-//! - **`O`**: auto-fit / snap selected element to the aimed carved opening (or its authored `element.site`)
+//! - **`O`**: auto-fit / snap selected element to the aimed branch anchor or carved opening (or its authored `element.site`)
 //! - **`Tab`**: cycle element palette (`elements/modules/*.wasm`, `made/elements/*/element.wasm`, `--element`)
 //! - **`R` / `T`**: rotate placement yaw (-15° / +15°)
 //! - **Mouse wheel** or **`[` / `]`**: fine-adjust placement scale relative to player size
@@ -39,6 +39,21 @@ pub struct FittedSnap {
     pub opening: Option<Opening>,
     /// What it is given to fit it (`host.params`): the site's, if it makes itself for them.
     pub params: Vec<f32>,
+}
+
+/// Take the nearest stable support on the aimed body. The ghost and the
+/// placement use exactly the same world point, including after a reload.
+pub fn anchor_snap(world: &World, host: u32, hit: [f32; 3], module: &str, yaw: f32, scale: f32) -> Option<FittedSnap> {
+    let anchors = world.body_anchors(host).ok()?;
+    let distance = |p: &[f32; 3]| Vec3::from_array(*p).distance_squared(Vec3::from_array(hit));
+    let (&id, &at) = anchors.iter().min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))?;
+    Some(FittedSnap {
+        module: module.to_string(),
+        transform: PlacementTransform::new(at, yaw, scale),
+        summary: format!("anchor #{id} on {}", world.element_name(host)),
+        opening: None,
+        params: Vec::new(),
+    })
 }
 
 #[derive(Resource)]

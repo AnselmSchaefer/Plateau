@@ -1039,6 +1039,16 @@ fn element_reading(world: &World, id: u32) -> Option<String> {
             reading.push_str(&format!(", water check at {at}"));
         }
     }
+    if let Ok(anchors) = world.body_anchors(id) {
+        match anchors.len() {
+            0 => {}
+            1 => {
+                let (&key, at) = anchors.first_key_value()?;
+                reading.push_str(&format!(", anchor #{key} at y = {}", length(at[1])));
+            }
+            n => reading.push_str(&format!(", {n} anchors")),
+        }
+    }
     Some(reading)
 }
 
@@ -1255,6 +1265,15 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         if !ctrl && keys.just_pressed(KeyCode::KeyO)
             && let Some(elem) = ctx.place.current().cloned()
         {
+            if elem.kinds.iter().any(|d| d.mounts_at_anchor()) {
+                ctx.place.fitted = aimed_element(ctx, a, reach).and_then(|(id, hit)| {
+                    place::anchor_snap(&ctx.world.0, id, hit, &elem.module, ctx.place.yaw, ctx.place.placement_scale(psize))
+                });
+                return match &ctx.place.fitted {
+                    Some(snap) => player.say(format!("{} — click to place, then press 3 on the deck and 3 on its support", snap.summary)),
+                    None => player.say("aim at an intact element with an anchor (O)"),
+                };
+            }
             let cavity_attempt = aim_hit.map(|(h, n)| {
                 let probe = SiteProbe {
                     target: [h[0] as f32, h[1] as f32, h[2] as f32],
@@ -1365,7 +1384,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 // lowest the ground is about it, wherever it was aimed.
                 let laid = (!was_fitted && elem.compiled.opens()).then(|| ctx.world.0.lay_open(&elem.module, at[0], at[2], yaw, scale, params.clone())).flatten();
                 let place = laid.unwrap_or(live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params });
-                if ctx.apply(player, place).is_done() && was_fitted {
+                if ctx.apply(player, place).is_done() && (was_fitted || elem.kinds.iter().any(|d| d.mounts_at_anchor())) {
                     ctx.place.fitted = None;
                 }
             }
@@ -3390,6 +3409,19 @@ mod tests {
         assert_eq!(element_reading(&world, 1).as_deref(), Some("Water gauge - wet at tick 60, next wake at 120"));
         assert_eq!(element_reading(&world, 2).as_deref(), Some("Water gauge - dry at tick 60, next wake at 120"));
         assert_eq!(element_reading(&world, 3), None);
+        assert_eq!(world.hash(), before);
+    }
+
+    #[test]
+    fn inspecting_and_snapping_to_a_branch_leave_the_world_unchanged() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let save = WorldSave::load(&root.join("engine/tests/corpus/smart/growing-oak-60.plateau")).unwrap();
+        let (world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+        let before = world.hash();
+        let snap = |id| place::anchor_snap(&world, id, [20.31, 0.26, 24.0], "elements/modules/branch-platform.wasm", 0.0, 1.0);
+        assert!(element_reading(&world, 1).unwrap().contains("anchor #7"));
+        assert_eq!(snap(1).unwrap().transform.pos, [20.3125, 0.07 + 0.1875, 24.0]);
+        assert!(snap(2).is_none());
         assert_eq!(world.hash(), before);
     }
 
