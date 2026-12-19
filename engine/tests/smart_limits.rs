@@ -322,6 +322,9 @@ fn immersion_needs_one_required_wet_site_and_a_matching_cause() {
     let load = |decl: &str| CompiledElement::load("fixture", &with_declaration(decl, "nop"), Limits::default());
     assert!(load(&(probes(1) + watch)).is_err());
     assert!(load(&(probes(2) + watch + required)).is_err());
+    let occupied = "(i32.store8 (i32.const 4112) (i32.const 2))";
+    assert!(load(&(probes(1) + required + occupied)).is_ok());
+    assert!(load(&(probes(1) + required + occupied + watch)).is_err());
     assert!(load(&(probes(1) + required + "(i32.store8 (i32.const 269) (i32.const 2))")).is_err());
     for (decl, subscribed) in [(probes(1) + required + watch, true), (probes(1) + required, false)] {
         let el = load(&decl).unwrap();
@@ -378,7 +381,7 @@ fn validate_even_omitted_probes_and_reserve_slots_for_required_readings() {
         "(i32.store (i32.const 4116) (i32.const 15))",
         "(f32.store (i32.const 4120) (f32.const nan))",
         "(f32.store (i32.const 4120) (f32.const 4.001))",
-        "(i32.store8 (i32.const 4132) (i32.const 2))",
+        "(i32.store8 (i32.const 4132) (i32.const 3))",
         "(i32.store8 (i32.const 4133) (i32.const 2))",
     ] {
         assert!(load(&(probes(17) + bad), "nop").is_err(), "{bad}");

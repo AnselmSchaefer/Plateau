@@ -486,3 +486,45 @@ fn the_quadcopter_penetrates_terrain() {
     let mut world = open(WorldSave::load(&kept("copter.plateau")).unwrap());
     check_graph(MOVERS, 880, &mut world);
 }
+
+/// I2. Open one tick before the trunk grows. The tiny steps out after
+/// the first attempt, leaving the same sapling to grow on the retry.
+#[test]
+fn the_occupied_sapling_on_every_machine() {
+    holds("grove", [20.0, 0.07, 24.0], |log| {
+        let mut world = open(WorldSave::from_text(include_str!("corpus/smart/growing-oak-60.plateau")).unwrap());
+        let mut body = Body::of_size(PERSON);
+        body.feet = [20.0, 0.0, 26.0];
+        for _ in 0..59 {
+            world.apply(plateau_engine::live::Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 1 });
+        }
+        let branch = world.body_anchors(1).unwrap()[&7];
+        let place = place("branch-platform", branch, 0.0);
+        let out = world.apply_settled(plateau_engine::live::Actor { id: "ann", body: &mut body }, place);
+        assert!(out.is_done(), "{out:?}");
+        use plateau_engine::graph::Node;
+        let tie = world.tie(&Node::Element(4), branch, &Node::Element(1), branch).unwrap();
+        let out = world.apply_settled(plateau_engine::live::Actor { id: "ann", body: &mut body }, tie);
+        assert!(out.is_done(), "{out:?}");
+        let mut start = world.to_save();
+        start.seal(&repo()).unwrap();
+        let mut rec = Rec::new(&start, log, [[22.0, 2.0, 24.0]; 3]);
+        rec.bodies[0] = Body::of_size(0.017);
+        rec.bodies[0].feet = [branch[0].into(), (branch[1] + 0.014).into(), branch[2].into()];
+        rec.act(0, Action::Join);
+        rec.tick(1);
+        let blocked = rec.world().life(1).unwrap();
+        assert_eq!((blocked.value.form, blocked.value.wake_at), (2, Some(180)));
+        assert!(blocked.refusal.is_some());
+        assert_eq!(rec.world().find(4).unwrap().pos, branch);
+        rec.stand(0, [22.0, 0.0, 24.0]);
+        rec.tick(15);
+        let grown = rec.world().life(1).unwrap();
+        assert_eq!((grown.value.form, grown.value.last, grown.value.wake_at), (3, 180, None));
+        let next = rec.world().body_anchors(1).unwrap()[&7];
+        assert!(next[1] > branch[1]);
+        assert_eq!(rec.world().find(4).unwrap().pos, next);
+        rec.finish();
+        start
+    });
+}

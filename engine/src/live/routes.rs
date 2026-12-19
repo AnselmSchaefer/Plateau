@@ -138,7 +138,7 @@ impl World {
     }
 
     /// The points of `lo..hi`, `ROUTE_SAMPLES` a side, within a route's clear volume, and which.
-    fn route_points(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<([f32; 3], &'static str)> {
+    pub(super) fn route_points(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<([f32; 3], &'static str)> {
         let near = self.clear_near(lo, hi);
         let mut out = Vec::new();
         if near.is_empty() {

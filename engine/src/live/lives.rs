@@ -337,7 +337,12 @@ impl World {
             field.sample_marked(&points, pl.stamp_size.clamp(crate::SMALLEST, crate::LARGEST), &mut answers, &mut marked)?;
             for (slot, a) in slots.into_iter().zip(answers) {
                 if a.distance.is_finite() && a.water.is_finite() {
-                    samples[slot] = Some(a.material == crate::Material::Water && a.distance < 0.0);
+                    samples[slot] = Some(if form.probes[slot].occupied {
+                        let p = tf.local_to_world_point(form.probes[slot].at);
+                        (a.material.is_solid() && a.distance <= 0.0) || self.occupied(pl.id, p, p)
+                    } else {
+                        a.material == crate::Material::Water && a.distance < 0.0
+                    });
                 }
             }
         }
@@ -363,6 +368,10 @@ impl World {
         let Some(form) = el.definition.forms.first() else { return Ok(None) };
         if let Some(previous) = self.history.dormant.get(&pl.id) {
             pl.params = el.definition.parameters(&pl.params)?;
+            // Redo of the original planting restores the dormant body, too.
+            if el.definition.staged {
+                pl.params[0] = el.definition.revision(previous.value.form)? as f32;
+            }
             el.validate_life(pl.seed, &pl.params, &previous.value)?;
             // The old queue entry was removed. Give its replacement a fresh
             // sequence, even if it is overdue by the time the object returns.
@@ -380,6 +389,7 @@ impl World {
         }
         pl.params = el.definition.parameters(&pl.params)?;
         let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
+        let form = if el.definition.staged { &el.definition.forms[pl.params[0] as usize] } else { form };
         let samples = self.observations(pl, form)?;
         let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
         let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
@@ -454,7 +464,7 @@ impl World {
     /// A scheduled slot compares the latest level before delivering a
     /// deadline. An edge replaces the old wake in the same commit. A check
     /// that finds no edge and no deadline runs no lifecycle guest.
-    fn transition(&self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
+    fn transition(&mut self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
         let old = self.life(id).ok_or_else(|| format_err!("missing life"))?;
         let pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?;
         let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
@@ -483,7 +493,13 @@ impl World {
         } else {
             self.baseline(pl, form, &samples, after)?
         };
-        self.lives.stage(next, generation, None, site).map(Some)
+        let record = self.lives.stage(next, generation, None, site)?;
+        // Last fallible operation. The immutable inputs, queue slot and state have
+        // all passed validation before replacing the one affected layer.
+        if el.definition.staged && record.value.form != old.value.form {
+            self.grow_body(id, &record.value)?;
+        }
+        Ok(Some(record))
     }
 
     /// The client identifies a switch. Use the actual instance in the world
@@ -527,7 +543,7 @@ impl World {
         }
     }
 
-    pub(super) fn advance_lives(&mut self) {
+    pub(super) fn advance_lives(&mut self, solo: Option<&Actor<'_>>) {
         if !self.tick_open {
             self.begin_tick();
         }
@@ -535,6 +551,16 @@ impl World {
         // A successful press has already replaced or cancelled its old key.
         // Select only now, so a cancelled wake spends no slot in either budget.
         let mut batch = self.wakes.due(self.clock);
+        if batch.is_empty() {
+            return;
+        }
+        // On a cold solo open the window may be walking before its first
+        // logged world action. Include that body for this batch only, also
+        // on replay, without manufacturing a persistent Join.
+        let visiting = solo.filter(|actor| !self.players.contains_key(actor.id));
+        if let Some(actor) = visiting {
+            self.players.insert(actor.id.to_owned(), actor.body.clone());
+        }
         // Select by age first to prevent starvation. Within the admitted
         // batch check changed sites before ordinary timers, in queue order.
         batch.sort_by_key(|&(_, id, _)| self.lives.records[&id].immersion.and_then(|i| i.check_at).is_none());
@@ -577,6 +603,9 @@ impl World {
                 });
             }
             self.commit_life(id, record);
+        }
+        if let Some(actor) = visiting {
+            self.players.remove(actor.id);
         }
     }
 }
