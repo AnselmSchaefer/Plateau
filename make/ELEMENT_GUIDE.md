@@ -537,7 +537,8 @@ anything that stays behind. A member carved in its own frame keeps its
 notches and windows as it rises. One a terrain stroke carved still waits,
 as does one with a terrain carve in its path: such a carve stays where it
 was dug. The tied rider must still touch its anchor, measured on its
-carved solid: a notch under the seat stalls the step. Another player's house on the
+carved solid, and in solid material: a notch under the seat stalls the
+step. Each carved member must still touch what it rests on, or the step waits. Another player's house on the
 deck stalls the step until it is taken away: growth never moves what its
 owner does not own. For each member the host checks a box enclosing its
 entire translation against retained wood, terrain, other solids, players,

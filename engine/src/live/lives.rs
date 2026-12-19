@@ -338,7 +338,20 @@ impl World {
         // As `bring_in`: a body the world has moved since keeps where the world put it.
         let swapped = solo.filter(|(who, _)| !self.moved_bodies.contains(*who))
             .map(|(who, body)| (who, self.players.insert(who.to_owned(), body.clone())));
-        let reading = self.read_life(id);
+        let mut reading = self.read_life(id);
+        // As `transition` asks after planning: whether carved riders still touch their supports.
+        let due = |r: &Reading| match r.next {
+            Next::Wake(at) | Next::Retry(at) => Some(at),
+            Next::Stopped => Some(self.clock + 1),
+            Next::Watching | Next::Asleep => None,
+        };
+        if let Some(r) = &mut reading
+            && let Some(Ok(_)) = &r.then
+            && let Some(Ok(Some((_, Some(growth))))) = due(r).map(|at| self.propose(id, None, Some(at)))
+            && let Err(e) = self.carved_members_rest(&growth)
+        {
+            r.then = Some(Err(format!("{e:#}")));
+        }
         match swapped {
             Some((who, Some(kept))) => drop(self.players.insert(who.to_owned(), kept)),
             Some((who, None)) => drop(self.players.remove(who)),
@@ -543,6 +556,7 @@ impl World {
     fn transition(&mut self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
         let Some((record, growth)) = self.propose(id, pressed, None)? else { return Ok(None) };
         if let Some(growth) = growth {
+            self.carved_members_rest(&growth)?;
             self.commit_growth(growth);
         }
         Ok(Some(record))

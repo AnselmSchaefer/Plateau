@@ -1172,7 +1172,7 @@ impl World {
             self.commit(Invalidation::edit(edit));
         }
         self.history.push(WorldAction::ElementSdfEdit { id, edit: local_edit, newly_promoted });
-        if edit.op == Op::Carve && self.worth_asking(id, edit.shape.radius()) {
+        if edit.op == Op::Carve && self.worth_asking(id, edit.shape.radius() + edit.blend) {
             self.pending.reshaped.insert(id);
             self.shaken(id);
         }

@@ -505,19 +505,21 @@ fn carve_deck(w: &mut World, edit: plateau_engine::edit::Edit) {
     use plateau_engine::live::SculptTarget;
     use plateau_engine::physics::Tool;
     let [x, y, z] = w.find(2).unwrap().pos;
-    let mut tiny = Body::of_size(0.017);
-    tiny.feet = [x as f64 + 0.07, y.into(), z.into()];
+    // On the deck, between the house and the rope.
+    let mut tiny = Body::standing(&mut w.combined(), [f64::from(x) + 0.02, f64::from(y) + 0.05, z.into()], 0.017).unwrap();
+    assert_eq!(tiny.on, Some(Material::Wood));
     let hit = edit.center;
     let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Element(2) });
     assert!(out.is_done(), "{out:?}");
     stand_back(w);
 }
 
-/// Ann back where `apply` keeps her, out of the crown's way.
+/// Ann walks back to where `apply` keeps her, out of the crown's way: what
+/// rested on her where she stood is shaken.
 fn stand_back(w: &mut World) {
     let mut ann = Body::of_size(1.7);
     ann.feet = [20.0, 0.0, 26.0];
-    w.players.insert("ann".into(), ann);
+    w.apply_settled(Actor { id: "ann", body: &mut ann }, Action::Walk { velocity: [0.0; 3], on: Some(Material::Grass), gaze: Default::default() });
 }
 
 /// The world's surface about a notch at `at`, seen by `size`: air in its
@@ -1141,4 +1143,104 @@ fn reading_counts_the_solo_window_s_body_as_the_scheduler_does() {
     assert_eq!(w.hash(), before);
     w.tick(4.0 / 60.0, Actor { id: "ann", body: &mut tiny }, &ps, 0, 0);
     assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
+}
+
+/// Carve `edit` into placement `id` as a tiny standing on the deck at `at` along X from its seat.
+fn carve_from_deck(w: &mut World, id: u32, at: f32, edit: plateau_engine::edit::Edit) -> plateau_engine::live::Outcome {
+    use plateau_engine::live::SculptTarget;
+    use plateau_engine::physics::Tool;
+    let [x, y, z] = w.find(2).unwrap().pos;
+    let mut tiny = Body::standing(&mut w.combined(), [f64::from(x + at), f64::from(y) + 0.05, z.into()], 0.017).unwrap();
+    assert_eq!(tiny.on, Some(Material::Wood));
+    let hit = edit.center;
+    let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Element(id) });
+    stand_back(w);
+    out
+}
+
+#[test]
+fn undoing_a_notch_that_tipped_the_rope_puts_it_back_on_the_raised_deck() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::graph::Node;
+    let mut w = assembly(garden(), "ann");
+    let rope = w.find(3).unwrap().clone();
+    let [x, y, z] = w.find(2).unwrap().pos;
+    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [x + 0.045, y + 0.014, z], 0.0, None, 0.017));
+    // The notch shook the deck: the rope settled again, tipped, still on it.
+    let tipped = w.find(3).unwrap().clone();
+    assert!(tipped.rot.is_some() && tipped.pos != rope.pos, "{tipped:?}");
+    assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
+    advance(&mut w, 60, 4);
+    stage(&mut w, 2);
+    let lift = 1.125 - 0.1875;
+    assert!((w.find(3).unwrap().pos[1] - tipped.pos[1] - lift).abs() < 1e-5);
+    // Undone, the notch takes the tip with it: the rope hangs as it did,
+    // where the deck now is, and touches it.
+    apply(&mut w, Action::Undo);
+    assert!(w.find(2).unwrap().local_edits.is_empty());
+    let back = w.find(3).unwrap().clone();
+    assert_eq!((back.pos[0], back.pos[2], back.rot), (rope.pos[0], rope.pos[2], rope.rot));
+    assert!((back.pos[1] - rope.pos[1] - lift).abs() < 1e-5, "{back:?}");
+    assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
+    assert!(w.contacts_at(3, back.transform()).contains(&Node::Element(2)));
+    apply(&mut w, Action::Redo);
+    assert_eq!(w.find(3).unwrap().pos, [tipped.pos[0], tipped.pos[1] + lift, tipped.pos[2]]);
+}
+
+#[test]
+fn a_rope_whose_hook_is_carved_away_is_not_lifted() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::graph::Node;
+    let hook = |w: &World| {
+        let [x, y, z] = w.find(3).unwrap().pos;
+        [x, y + ROPE + 0.002, z]
+    };
+    // One blended stroke reaches past its 2 mm sphere and through the hook:
+    // asked about as it is made, the rope comes off the deck and falls.
+    let mut w = assembly(garden(), "ann");
+    let [x, y, z] = hook(&w);
+    assert!(carve_from_deck(&mut w, 3, 0.035, Edit::carve(Shape::Sphere { radius: 0.002 }, [x - 0.005, y, z], 0.018, None, 0.017)).is_done());
+    assert!(!w.graph.supports_of(3).contains(&Node::Element(2)));
+    let fallen = w.find(3).unwrap().pos;
+    assert!(fallen[1] < Y + 0.05, "{fallen:?}");
+    // It lies on the grass in the crown's way.
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("growth space occupied".into())));
+    advance(&mut w, 60, 4);
+    assert_eq!(w.find(3).unwrap().pos, fallen);
+
+    // Three small strokes, each too small to be asked about, take the hook.
+    // The graph still says the rope rests on the deck. It no longer touches
+    // it, and the step waits rather than lift a rope through the air.
+    let mut w = assembly(garden(), "ann");
+    let [x, y, z] = hook(&w);
+    for dx in [0.002, 0.006, 0.010] {
+        assert!(carve_from_deck(&mut w, 3, 0.035, Edit::carve(Shape::Sphere { radius: 0.002 }, [x - dx, y, z], 0.0, None, 0.017)).is_done());
+    }
+    let rope = w.find(3).unwrap().clone();
+    assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
+    assert!(!w.contacts_at(3, rope.transform()).contains(&Node::Element(2)));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("a carved rider no longer touches 2".into())));
+    let old = w.to_save();
+    w.take_changes();
+    advance(&mut w, 60, 4);
+    stalled(&mut w, &old);
+}
+
+#[test]
+fn water_at_the_seat_holds_no_deck() {
+    use plateau_engine::edit::Edit;
+    let mut w = platform(garden(), Some(7.0));
+    let seat = w.find(2).unwrap().pos;
+    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [seat[0] + 0.001, seat[1], seat[2]], 0.0, None, 0.017));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider is not seated at the anchor".into())));
+    // Water put back where the wood was is no seat. Its underside a micrometre
+    // above the anchor touches it, and reaches no lower than the deck did.
+    let water = Shape::Box { half: [0.002, 0.001, 0.002], round: 0.0 };
+    carve_deck(&mut w, Edit::add(water, [seat[0] + 0.001, seat[1] + 0.001 + 1e-6, seat[2]], 0.0, Material::Water, 0.017));
+    assert_eq!(w.find(2).unwrap().local_edits.len(), 2);
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider is not seated at the anchor".into())));
+    let old = w.to_save();
+    advance(&mut w, 60, 4);
+    assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
+    assert_eq!(w.to_save().elements, old.elements);
 }

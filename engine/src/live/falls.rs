@@ -367,7 +367,7 @@ impl World {
     /// large enough to part them, and every loose element round it.
     pub(super) fn shaken_by_edit(&mut self, edit: &Edit, carved: &[Node]) {
         for id in carved.iter().filter_map(|n| n.clone().element()) {
-            if self.worth_asking(id, edit.shape.radius()) {
+            if self.worth_asking(id, edit.shape.radius() + edit.blend) {
                 self.pending.reshaped.insert(id);
                 self.shaken(id);
             }
@@ -391,7 +391,8 @@ impl World {
         }
     }
 
-    /// Whether a carve of radius `radius` (in the world) could part the element `id`: at least half a
+    /// Whether a carve reaching `radius` (in the world: its shape's, and its blend, which cuts
+    /// that much further) could part the element `id`: at least half a
     /// cell of its grid. (A tiny's strokes into an oak are asked about with the next larger change.)
     pub(super) fn worth_asking(&self, id: u32, radius: f32) -> bool {
         self.physics_of(id).is_some_and(|p| radius >= 0.5 * p.world_span / CELLS as f32)

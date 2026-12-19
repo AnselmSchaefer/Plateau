@@ -1056,6 +1056,28 @@ recordings replayed unchanged and the 17 network tests passed. Engine Clippy
 passed with warnings denied. No module, contract or save format changed.
 Interactive play and other machines remain unconfirmed.
 
+Review fixes, 2026-12-19. A review of the carved riders found three faults,
+each now covered by a test that fails without its fix. A notch in the deck
+tipped the rope, still hooked on. After the lift, undoing the notch put the
+rope back 93.75 cm below the deck it was recorded on, because history was
+lifted only where it named a member's current place. Growth now replays the
+supports back through the undo stack. Each recorded place lifts if the rope
+rested on the tied rider at its seat then, or on something that did
+(`undoing_a_notch_that_tipped_the_rope_puts_it_back_on_the_raised_deck`).
+A 2 mm carve with an 18 mm blend went through the rope's hook without
+asking whether the rope still hung there. The graph kept it on the deck,
+and growth lifted it through the air. The check now counts the blend. Three
+plain 2 mm strokes, each still too small to be asked about, do the same, so
+growth now also requires each carved member to touch what it is recorded
+as resting on: *a carved rider no longer touches 2*
+(`a_rope_whose_hook_is_carved_away_is_not_lifted`). Water added where the
+deck's seat was carved away counted as a seat. The seat must now be solid
+(`water_at_the_seat_holds_no_deck`). Redo entries are still lifted only
+where they name a member's current place. All 33 growth tests pass. The
+engine's 56 release targets passed 566 tests with six ignored, the machine
+recordings replayed unchanged and the 17 network tests passed. Engine Clippy
+passed with warnings denied.
+
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
 the final scene, anchors and state with uninterrupted growth. A blocked revision

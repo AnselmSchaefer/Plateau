@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::graph::{Kind, Node, Relation};
 use crate::math::{Exact, dot3};
 use crate::wasm::life::{Anchors, Life};
+use super::history::When;
 use std::collections::{BTreeMap, BTreeSet};
 use crate::{Region, Result, Scene};
 use wasmtime::{bail, format_err};
@@ -143,11 +144,83 @@ impl World {
     }
 
     /// Growth is clock work and is never undone. What history would put
-    /// back where a lifted member stood goes where it now stands, and so
-    /// does what history puts back on it, however far down that chain:
-    /// a house undone or taken away before the lift returns on the raised
-    /// deck, not in the air below it.
-    fn lift_history(&mut self, mut lifted: BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+    /// back where it stood on the lifted assembly goes where that place now
+    /// is, and so does what history puts back on it, however far down that
+    /// chain: a house undone or taken away before the lift returns on the
+    /// raised deck, not in the air below it, and a rope that tipped on the
+    /// deck before the lift tips back on the raised deck.
+    fn lift_history(&mut self, host: u32, lifted: BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+        self.lift_undone(host, &lifted);
+        self.lift_redone(lifted);
+    }
+
+    /// Walk back through what each change undone would undo, the supports
+    /// replayed with it: a place an element stood at is lifted if, then, it
+    /// rested on the host's anchor where a tied rider sits now, or on
+    /// something that so rested.
+    fn lift_undone(&mut self, host: u32, lifted: &BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+        type Poses = BTreeMap<u32, Option<[f32; 3]>>;
+        type Supports = BTreeMap<u32, BTreeSet<u32>>;
+        let mut tracked: BTreeSet<u32> = lifted.keys().copied().collect();
+        for done in &self.history.undo {
+            tracked.extend(done.action.elements());
+            tracked.extend(done.graph.added.iter().chain(&done.graph.removed).filter_map(|r| r.from.clone().element()));
+        }
+        let mut pose: Poses = tracked.iter().map(|&id| (id, lifted.get(&id).map(|l| l.0).or_else(|| self.find(id).map(|p| p.pos)))).collect();
+        let mut on: Supports = tracked.iter().map(|&id| (id, self.graph.supports_of(id).into_iter().filter_map(Node::element).collect())).collect();
+        // What the lift moves, by how much, of what stood as `pose` on `on` says.
+        let moved = |pose: &Poses, on: &Supports| {
+            let mut by: BTreeMap<u32, [f32; 3]> = lifted.iter()
+                .filter(|(id, (from, _))| pose.get(id) == Some(&Some(*from)) && on.get(id).is_some_and(|s| s.contains(&host)))
+                .map(|(&id, &(_, d))| (id, d)).collect();
+            loop {
+                let more: Vec<(u32, [f32; 3])> = on.iter()
+                    .filter(|(id, _)| !by.contains_key(id) && pose.get(id).is_some_and(Option::is_some))
+                    .filter_map(|(&id, s)| s.iter().find_map(|t| by.get(t)).map(|&d| (id, d)))
+                    .collect();
+                if more.is_empty() {
+                    return by;
+                }
+                by.extend(more);
+            }
+        };
+        for done in self.history.undo.iter_mut().rev() {
+            let after = moved(&pose, &on);
+            let mut earlier = pose.clone();
+            let mut seen = BTreeSet::new();
+            let mut probe = done.action.clone();
+            probe.visit_poses(&mut |id, at, when| {
+                if seen.insert(id) {
+                    earlier.insert(id, (when == When::Before).then_some(*at));
+                }
+            });
+            for r in done.graph.added.iter().filter(|r| r.kind == Kind::RestsOn) {
+                if let (Node::Element(a), Node::Element(b)) = (&r.from, &r.to) {
+                    on.entry(*a).or_default().remove(b);
+                }
+            }
+            for r in done.graph.removed.iter().filter(|r| r.kind == Kind::RestsOn) {
+                if let (Node::Element(a), Node::Element(b)) = (&r.from, &r.to) {
+                    on.entry(*a).or_default().insert(*b);
+                }
+            }
+            let before = moved(&earlier, &on);
+            let mut wanted = false;
+            probe.visit_poses(&mut |id, _, when| wanted |= if when == When::Before { before.contains_key(&id) } else { after.contains_key(&id) });
+            if wanted {
+                Arc::make_mut(done).action.visit_poses(&mut |id, at, when| {
+                    if let Some(d) = if when == When::Before { before.get(&id) } else { after.get(&id) } {
+                        *at = [0, 1, 2].map(|i| at[i] + d[i]);
+                    }
+                });
+            }
+            pose = earlier;
+        }
+    }
+
+    /// What a player's redo would put back where a lifted member stands
+    /// goes where it now stands, and so does what it would put back on one.
+    fn lift_redone(&mut self, mut lifted: BTreeMap<u32, ([f32; 3], [f32; 3])>) {
         let history = &mut self.history;
         let all = || history.undo.iter().chain(history.redo.values().flatten());
         loop {
@@ -170,10 +243,9 @@ impl World {
                 lifted.entry(x).or_insert(lift);
             }
         }
-        let history = &mut self.history;
-        for done in history.undo.iter_mut().chain(history.redo.values_mut().flatten()) {
+        for done in self.history.redo.values_mut().flatten() {
             if done.action.elements().iter().any(|id| lifted.contains_key(id)) {
-                std::sync::Arc::make_mut(done).action.lift(&lifted);
+                Arc::make_mut(done).action.lift(&lifted);
             }
         }
     }
@@ -195,7 +267,25 @@ impl World {
         for e in &pl.local_edits {
             a = e.apply(p, a);
         }
-        Ok(a.distance * tf.scale <= NEAR)
+        Ok(a.distance * tf.scale <= NEAR && a.material.is_solid())
+    }
+
+    /// A carved member's support is the record of a contact its carving may
+    /// have taken away since: a small stroke is not asked about until a
+    /// larger change. Before the lift, each must still touch what the graph
+    /// says it rests on. Needs the world's contact caches, so it is checked
+    /// on the planned revision rather than while planning it.
+    pub(super) fn carved_members_rest(&mut self, growth: &Growth) -> Result<()> {
+        for &(m, _) in &growth.moves {
+            let Some(pl) = self.find(m).filter(|pl| pl.is_promoted()) else { continue };
+            let tf = pl.transform();
+            let supports: Vec<Node> = self.graph.supports_of(m).into_iter().filter(|n| matches!(n, Node::Element(_))).collect();
+            let touched = self.contacts_at(m, tf);
+            if let Some(Node::Element(s)) = supports.iter().find(|n| !touched.contains(n)) {
+                bail!("a carved rider no longer touches {s}");
+            }
+        }
+        Ok(())
     }
 
     /// Whether a terrain carve since `pl` was first carved reaches `within`.
@@ -352,7 +442,7 @@ impl World {
             lifted.insert(m, (from, [0, 1, 2].map(|i| to[i] - from[i])));
             self.set_pose(Mover::Element(m), pose);
         }
-        self.lift_history(lifted);
+        self.lift_history(id, lifted);
         let (sdf, old) = solid;
         self.catalog.keep_mesh_sdf(&pl, sdf);
         let carving = self.carving_of(&pl);

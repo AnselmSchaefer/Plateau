@@ -58,6 +58,13 @@ pub enum WorldAction {
     Related,
 }
 
+/// Whether a pose an action names is where the element stood before it, or stands after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Before,
+    After,
+}
+
 impl WorldAction {
     /// Every place in the edit log it names (an edit's, or where an element begins to be carved)
     /// renumbered by `to`.
@@ -112,31 +119,37 @@ impl WorldAction {
     /// Every place it names an element `id` standing at `lifted[id].0`, moved
     /// on by `lifted[id].1` (growth lifted it, or what it rested on).
     pub fn lift(&mut self, lifted: &BTreeMap<u32, ([f32; 3], [f32; 3])>) {
-        fn at(id: u32, pos: &mut [f32; 3], lifted: &BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+        self.visit_poses(&mut |id, pos, _| {
             if let Some((from, by)) = lifted.get(&id)
                 && pos == from
             {
                 *pos = [0, 1, 2].map(|i| pos[i] + by[i]);
             }
-        }
+        });
+    }
+
+    /// Every place it names an element standing, in order, and whether the
+    /// element stood there before the change or stands there after it.
+    pub fn visit_poses(&mut self, f: &mut dyn FnMut(u32, &mut [f32; 3], When)) {
         match self {
-            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => at(pl.id, &mut pl.pos, lifted),
-            WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => at(pl.id, &mut pl.pos, lifted),
+            WorldAction::PlaceElement(pl) => f(pl.id, &mut pl.pos, When::After),
+            WorldAction::RemoveElement(pl) => f(pl.id, &mut pl.pos, When::Before),
+            WorldAction::SendBack { pl, .. } => f(pl.id, &mut pl.pos, When::Before),
+            WorldAction::PutBack { pl, .. } => f(pl.id, &mut pl.pos, When::After),
             WorldAction::CutElement { original, lower, upper } => {
-                for pl in [original, lower, upper] {
-                    at(pl.id, &mut pl.pos, lifted);
-                }
+                f(original.id, &mut original.pos, When::Before);
+                f(lower.id, &mut lower.pos, When::After);
+                f(upper.id, &mut upper.pos, When::After);
             }
             WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
-                for pl in [before, after] {
-                    at(pl.id, &mut pl.pos, lifted);
-                }
+                f(before.id, &mut before.pos, When::Before);
+                f(after.id, &mut after.pos, When::After);
             }
             WorldAction::RelocateElement { id, before, after, .. } => {
-                at(*id, &mut before.pos, lifted);
-                at(*id, &mut after.pos, lifted);
+                f(*id, &mut before.pos, When::Before);
+                f(*id, &mut after.pos, When::After);
             }
-            WorldAction::Many(all) => all.iter_mut().for_each(|a| a.lift(lifted)),
+            WorldAction::Many(all) => all.iter_mut().for_each(|a| a.visit_poses(f)),
             WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
         }
     }
