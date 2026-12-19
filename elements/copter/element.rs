@@ -140,6 +140,7 @@ impl Element for Copter {
         Affordances {
             seats: vec![Seat::new("seat", point(0.0, 0.67, 0.0), 0.0, 1.0, 2.2, 140.0)],
             controls: vec![Control::from_seat("stick", 0, point(0.0, 0.9, -0.35), 1.0, 2.2, &["lift", "turn", "pitch"], &[])],
+            climbs: Vec::new(),
         }
     }
 

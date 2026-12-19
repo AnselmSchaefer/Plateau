@@ -343,6 +343,10 @@ pub struct SceneWorld {
     /// The exact solids of the areas' solid meshes, by `(owner, mesh)`, in each mesh's own frame:
     /// what a move, a fall or a contact meets of an area's objects (signed, unlike `bounds`).
     area_sdfs: HashMap<(u32, u32), std::sync::Arc<MeshSdf>>,
+    /// The holds each placed owner offers to climb by (ISLAND_PLAN.md, I2), in its own frame:
+    /// placed where its layer is (`placed_at`), so they go with it, and none while it has none
+    /// (carried, taken away).
+    holds: BTreeMap<u32, Vec<crate::ClimbOffer>>,
 }
 
 /// What scripts and moves have made of the layers' dynamic instances and lights since the layers were
@@ -407,6 +411,32 @@ pub struct Applied {
 }
 
 impl SceneWorld {
+    /// What `owner` offers to climb by from now on, in its own frame (`holds`).
+    pub fn set_holds(&mut self, owner: u32, climbs: &[crate::ClimbOffer]) {
+        if climbs.is_empty() {
+            self.holds.remove(&owner);
+        } else {
+            self.holds.insert(owner, climbs.to_vec());
+        }
+    }
+
+    /// The holds whose run, widened by its reach, meets the box from `lo` to `hi`, in the world,
+    /// in order of their owners and then as each offers them.
+    pub fn holds_near(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<crate::Hold> {
+        let mut out = Vec::new();
+        for (owner, climbs) in &self.holds {
+            let Some(tf) = self.placed_at.get(owner) else { continue };
+            for c in climbs {
+                let (low, high) = (tf.local_to_world_point(c.low), tf.local_to_world_point(c.high));
+                let reach = c.reach * tf.scale;
+                if (0..3).all(|i| low[i].least(high[i]) - reach <= hi[i] && low[i].most(high[i]) + reach >= lo[i]) {
+                    out.push(crate::Hold { low, high, reach, shortest: c.shortest * tf.scale, tallest: c.tallest * tf.scale });
+                }
+            }
+        }
+        out
+    }
+
     pub fn from_scene(scene: &Scene) -> SceneWorld {
         let mut world = SceneWorld::default();
         world.add_layer(BASE_OWNER, scene, None);
@@ -1159,6 +1189,10 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         self.region.element_bounds()
+    }
+
+    fn holds(&mut self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<crate::Hold>> {
+        Ok(self.world.holds_near(lo, hi))
     }
 
     fn scatter(&mut self) -> Result<Vec<crate::Scatter>> {

@@ -2,6 +2,6 @@ plateau-world 7
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
-module areas/modules/garden.wasm sha256 08117481adb6c6ae037fa6fbf34bbade422a2750d3f47689cbfa5419237f738a
+module areas/modules/garden.wasm sha256 07db90cbf1446a1f4e4561a6cc1c1a7ab1926dfb0846da70c958fcd338c60822
 strengths 0 0 gravity 9.81 wind 2.5 0 1 grip 1 lift 1
 policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal

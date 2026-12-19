@@ -1453,17 +1453,19 @@ impl ElementRuntime {
 
     /// Logical bounds for occupancy checks, including solids hidden by a
     /// drawing proxy. A promoted object's edited bounds live in the SDF log.
-    pub(crate) fn solid_bounds_except(&self, id: u32, rider: Option<u32>) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + '_ {
-        self.live.iter().filter(move |l| l.placed.id != id && Some(l.placed.id) != rider && !l.held && !l.placed.is_promoted() && l.physics.solid_triangles > 0)
+    pub(crate) fn solid_bounds_except<'a>(&'a self, id: u32, riders: &'a [u32]) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + 'a {
+        self.live.iter().filter(move |l| l.placed.id != id && !riders.contains(&l.placed.id) && !l.held && !l.placed.is_promoted() && l.physics.solid_triangles > 0)
             .map(|l| l.placed.transform().world_bounds(ElementBounds { lo: l.physics.local_lo, hi: l.physics.local_hi, blend: 0.0 }))
     }
 
-    /// Replace an uncarved, stationary lifecycle layer after all checks pass.
-    /// No guest calls or other fallible work on the commit path.
-    pub(crate) fn grow(&mut self, pl: &PlacedElement, shape: Scene, physics: ObjectPhysics, world: &mut SceneWorld) -> Scene {
+    /// Replace an uncarved, stationary lifecycle layer and the holds it offers
+    /// after all checks pass. No guest calls or other fallible work on the commit path.
+    pub(crate) fn grow(&mut self, pl: &PlacedElement, shape: Scene, climbs: Vec<crate::ClimbOffer>, physics: ObjectPhysics, world: &mut SceneWorld) -> Scene {
         let live = self.live.iter_mut().find(|l| l.placed.id == pl.id).expect("checked live body");
         let tf = pl.transform();
         world.add_layer(pl.id, &shape, Some(tf));
+        world.set_holds(pl.id, &climbs);
+        live.affordances = crate::Affordances { climbs, ..Default::default() };
         live.placed = pl.clone();
         live.physics = physics;
         live.drawn_scene = shape.clone();
@@ -1536,6 +1538,7 @@ impl ElementRuntime {
         let skip_solid = placed.is_promoted() && !solid_proxy;
         let tf = placed.transform();
         world.add_layer_filtered(placed.id, &local_scene, Some(tf), skip_solid);
+        world.set_holds(placed.id, &affordances.climbs);
         // Spawned again as it was (an undo, a reload), it shows what it drew until made again.
         let prev = self.take_live(placed.id);
         let meanwhile = match self.meanwhile.remove(&placed.id) {
@@ -1791,6 +1794,7 @@ impl ElementRuntime {
         let placed = self.get(id)?.clone();
         self.take_live(id);
         world.remove_layer(id);
+        world.set_holds(id, &[]);
         if let Some(w) = &mut self.worker {
             w.forget(id);
         }
@@ -1802,6 +1806,7 @@ impl ElementRuntime {
         self.meanwhile.clear();
         for l in self.live.drain(..) {
             world.remove_layer(l.placed.id);
+            world.set_holds(l.placed.id, &[]);
             if let Some(w) = &mut self.worker {
                 w.forget(l.placed.id);
             }

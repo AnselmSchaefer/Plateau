@@ -474,3 +474,272 @@ fn the_far_end_of_a_plank_sweeps_a_reserve_outside_the_entire_oak() {
         }
     }
 }
+
+const ROPE: f32 = 0.195;
+
+/// The sapling, its tied deck, a rope hooked over the deck's east end and a
+/// house on its west half: placements 1 to 4, all Ann's unless `house_by`.
+fn assembly(save: WorldSave, house_by: &str) -> World {
+    let mut w = platform(save, Some(7.0));
+    let deck = w.find(2).unwrap().pos;
+    let top = deck[1] + 0.014;
+    for (module, pos, params, by) in [
+        ("hanging-rope", [deck[0] + 0.059, top - ROPE, deck[2]], vec![ROPE], "ann"),
+        ("tiny-house", [deck[0] - 0.03, top, deck[2]], vec![], house_by),
+    ] {
+        let mut body = Body::of_size(1.7);
+        body.feet = [20.0, 0.0, 26.0];
+        let out = w.apply_settled(Actor { id: by, body: &mut body }, Action::Place {
+            module: format!("elements/modules/{module}.wasm"), pos, yaw: 0.0, rot: None, scale: 1.0,
+            fitted: false, opening: None, seed: Some(3), params,
+        });
+        assert!(out.is_done(), "{module}: {out:?}");
+    }
+    use plateau_engine::graph::Node;
+    for id in [3, 4] {
+        assert_eq!(w.graph.supports_of(id), [Node::Element(2)], "{id}");
+        assert!(w.is_held_up(id));
+    }
+    w.take_changes();
+    w
+}
+
+/// Where each of the deck, rope and house is, and the rope's hold.
+fn places(w: &World) -> Vec<[f32; 3]> {
+    let mut at: Vec<[f32; 3]> = (2..=4).map(|id| w.find(id).unwrap().pos).collect();
+    let holds = w.scene.holds_near([20.36, 0.0, 23.99], [20.38, 2.0, 24.01]);
+    let [rope] = holds.as_slice() else { panic!("{holds:?}") };
+    at.extend([rope.low, rope.high]);
+    at
+}
+
+fn climb(w: &mut World, size: f32, from: [f64; 3], forward: f32, seconds: f32) -> Body {
+    use plateau_engine::body::Intent;
+    let mut body = Body::standing(&mut w.combined(), from, size).unwrap();
+    body.yaw = std::f32::consts::FRAC_PI_2;
+    for _ in 0..(seconds * 60.0) as usize {
+        body.step(&mut w.combined(), Intent { forward, ..Intent::default() }, 1.0 / 60.0).unwrap();
+    }
+    body
+}
+
+#[test]
+fn a_tiny_climbs_the_rope_onto_the_deck_and_a_person_finds_no_hold() {
+    let mut w = assembly(garden(), "ann");
+    let deck = w.find(2).unwrap().pos;
+    let top = deck[1] + 0.014;
+    let tiny = climb(&mut w, 0.017, [20.379, 0.2, 24.0], 1.0, 25.0);
+    assert_eq!(tiny.on, Some(Material::Wood), "{tiny:?}");
+    assert!((tiny.feet[1] as f32 - top).abs() < 0.002, "{tiny:?} on a deck at {top}");
+    // Walked on west across the deck until the house's east wall stopped it.
+    assert!(((tiny.feet[0] as f32) - (deck[0] - 0.01 + tiny.radius())).abs() < 0.0005, "{tiny:?}");
+    // Without the rope's hold the same tiny stays on the ground.
+    let mut bare = assembly(garden(), "ann");
+    apply(&mut bare, Action::Remove { id: 3 });
+    let stuck = climb(&mut bare, 0.017, [20.379, 0.2, 24.0], 1.0, 25.0);
+    assert!((stuck.feet[1] as f32) < Y + 0.01, "{stuck:?}");
+    // The rope is not made for a person.
+    let person = Body::standing(&mut w.combined(), [20.39, 0.5, 24.0], 1.7).unwrap();
+    assert!(!person.holding(&mut w.combined()).unwrap());
+    let mut low = Body::of_size(0.017);
+    low.feet = [20.376, (top - 0.1).into(), 24.0];
+    assert!(low.holding(&mut w.combined()).unwrap());
+}
+
+#[test]
+fn letting_go_halfway_up_the_rope_slides_down_at_walking_pace() {
+    use plateau_engine::body::Intent;
+    let mut w = assembly(garden(), "ann");
+    let mut tiny = Body::of_size(0.017);
+    tiny.feet = [20.376, 0.2, 24.0];
+    let mut fastest = 0.0f32;
+    for _ in 0..600 {
+        tiny.step(&mut w.combined(), Intent::default(), 1.0 / 60.0).unwrap();
+        fastest = fastest.max(-tiny.velocity[1]);
+    }
+    assert!(fastest <= tiny.walk_speed() + 1e-6, "{fastest}");
+    assert!(fastest > 0.5 * tiny.walk_speed(), "{fastest}");
+    assert!(tiny.on.is_some() && (tiny.feet[1] as f32) < Y + 0.01, "{tiny:?}");
+}
+
+#[test]
+fn the_deck_rope_and_house_rise_together_across_a_restart() {
+    let mut w = assembly(garden(), "ann");
+    let before = places(&w);
+    let relations = w.to_save().relations;
+    advance(&mut w, 59, 4);
+    let mut cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap(), 0.017);
+    let state = w.state();
+    let lift = 1.125 - 0.1875;
+    for world in [&mut w, &mut cold] {
+        world.take_changes();
+        advance(world, 1, 1);
+        stage(world, 2);
+        on_tip(world, 1.125);
+        let after = places(world);
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!((a[0], a[2]), (b[0], b[2]));
+            assert!((b[1] - a[1] - lift).abs() < 1e-5, "{a:?} to {b:?}");
+        }
+        assert_eq!(world.to_save().relations, relations);
+        assert!(matches!(world.take_changes().layers.as_slice(), [
+            LayerChange::Moved { owner: 2, .. }, LayerChange::Moved { owner: 3, .. }, LayerChange::Moved { owner: 4, .. },
+            LayerChange::Spawn { owner: 1, .. }
+        ]));
+        for id in [3, 4] {
+            assert!(world.is_held_up(id));
+        }
+    }
+    assert_eq!(w.to_save(), cold.to_save());
+    let lifted = places(&w);
+    assert_eq!(places(&open(w.to_save(), 1.7)), lifted);
+    // The clock is not undone, but the house put back goes where the deck now is.
+    apply(&mut w, Action::Undo);
+    assert!(w.find(4).is_none());
+    apply(&mut w, Action::Redo);
+    assert_eq!(places(&w), lifted);
+    assert!(w.is_held_up(4));
+    w.restore(&state).unwrap();
+    assert_eq!(places(&w), before);
+    use plateau_engine::session::{Replica, Session};
+    let mut session = Session::new(w);
+    let joined = session.join("ann").unwrap();
+    let mut replica = Replica::join("ann", &joined, root(), Limits::default()).unwrap();
+    session.tick(1).unwrap();
+    replica.receive(&session.since(joined.seq).unwrap()).unwrap();
+    assert_eq!(replica.world.hash(), session.world().hash());
+    assert_eq!(places(&replica.world), lifted);
+    let late = session.world().checkpoint().unwrap().open(root(), Limits::default()).unwrap();
+    assert_eq!(places(&late), lifted);
+}
+
+fn stalled(w: &mut World, old: &WorldSave) {
+    let r = w.life(1).unwrap();
+    assert_eq!((r.value.form, r.refusal), (2, Some(Refusal::Failed)), "{r:?}");
+    assert_eq!(w.to_save().elements, old.elements);
+    assert_eq!(w.to_save().relations, old.relations);
+    assert!(w.take_changes().layers.is_empty());
+    on_tip(w, 0.1875);
+}
+
+#[test]
+fn a_stone_in_the_ropes_way_or_a_tiny_on_it_stalls_the_whole_assembly() {
+    use plateau_engine::edit::Edit;
+    // Under the deck's new place, east of its end: only the rope sweeps it.
+    let mut save = garden();
+    save.edits.push(Edit::add(Shape::Sphere { radius: 0.0025 }, [20.373, 0.6, 24.0], 0.0, Material::Stone, 1.7));
+    let mut w = assembly(save.clone(), "ann");
+    let old = w.to_save();
+    advance(&mut w, 60, 4);
+    stalled(&mut w, &old);
+    // Without the rope the same stone leaves room for the deck and house.
+    let mut w = assembly(save, "ann");
+    apply(&mut w, Action::Remove { id: 3 });
+    advance(&mut w, 60, 4);
+    stage(&mut w, 2);
+    on_tip(&mut w, 1.125);
+
+    let mut w = assembly(garden(), "ann");
+    let old = w.to_save();
+    let mut tiny = Body::of_size(0.017);
+    tiny.feet = [20.376, 0.15, 24.0];
+    assert!(tiny.holding(&mut w.combined()).unwrap());
+    w.players.insert("bea".into(), tiny);
+    advance(&mut w, 60, 4);
+    stalled(&mut w, &old);
+    w.players.remove("bea");
+    advance(&mut w, 60, 4);
+    stage(&mut w, 2);
+    on_tip(&mut w, 1.125);
+}
+
+#[test]
+fn another_owners_house_on_the_deck_stalls_growth_until_it_is_taken_away() {
+    let mut w = assembly(garden(), "bea");
+    assert_eq!(w.owner_of(4), Some("bea"));
+    let old = w.to_save();
+    advance(&mut w, 60, 4);
+    stalled(&mut w, &old);
+    let mut body = Body::of_size(1.7);
+    body.feet = [20.0, 0.0, 26.0];
+    assert!(w.apply_settled(Actor { id: "bea", body: &mut body }, Action::Remove { id: 4 }).is_done());
+    advance(&mut w, 60, 4);
+    stage(&mut w, 2);
+    on_tip(&mut w, 1.125);
+    let rope = old.elements.iter().find(|e| e.id == 3).unwrap().pos[1];
+    assert!((w.find(3).unwrap().pos[1] - rope - 0.9375).abs() < 1e-5);
+}
+
+#[test]
+fn the_trunk_offers_the_tiny_a_hold_that_rises_with_its_fork() {
+    let mut w = open(garden(), 1.7);
+    apply(&mut w, plant(20.0, vec![]));
+    assert!(w.scene.holds_near([19.0, 0.0, 23.0], [21.0, 4.0, 25.0]).is_empty());
+    advance(&mut w, 60, 4);
+    let trunk = |w: &World| {
+        let holds = w.scene.holds_near([19.0, 0.0, 23.0], [21.0, 4.0, 25.0]);
+        let [hold] = holds.as_slice() else { panic!("{holds:?}") };
+        // The trunk's ends are no place to mount a deck: inside wood where
+        // the root and bough overlap it. Only the tip is offered.
+        assert_eq!(w.body_anchors(1).unwrap().keys().copied().collect::<Vec<_>>(), [7]);
+        *hold
+    };
+    let sapling = trunk(&w);
+    assert_eq!(sapling.low, [20.0, Y + 0.04, 24.0]);
+    assert!((sapling.high[1] - Y - 0.1515).abs() < 1e-6);
+    let tiny = climb(&mut w, 0.017, [20.03, 0.3, 24.0], 1.0, 6.0);
+    assert!((tiny.feet[1] as f32) > Y + 0.1, "{tiny:?}");
+    assert!(!Body::standing(&mut w.combined(), [20.2, 0.5, 24.0], 1.7).unwrap().holding(&mut w.combined()).unwrap());
+    let state = w.state();
+    advance(&mut w, 60, 4);
+    stage(&mut w, 2);
+    let oak = trunk(&w);
+    assert_eq!(oak.low, sapling.low);
+    assert!((oak.high[1] - Y - 1.008).abs() < 1e-6);
+    assert_eq!(trunk(&open(w.to_save(), 0.017)), oak);
+    w.restore(&state).unwrap();
+    assert_eq!(trunk(&w), sapling);
+}
+
+#[test]
+fn a_house_taken_away_before_the_lift_comes_back_on_the_raised_deck() {
+    use plateau_engine::graph::Node;
+    let lift = 1.125 - 0.1875;
+    // Its placement undone, or the house removed, then the oak grows and the
+    // house is put back: on the deck where it now is, not in the air below.
+    for removed in [false, true] {
+        let mut w = assembly(garden(), "ann");
+        let house = w.find(4).unwrap().pos;
+        apply(&mut w, if removed { Action::Remove { id: 4 } } else { Action::Undo });
+        assert!(w.find(4).is_none());
+        advance(&mut w, 60, 4);
+        stage(&mut w, 2);
+        apply(&mut w, if removed { Action::Undo } else { Action::Redo });
+        let pl = w.find(4).unwrap().clone();
+        assert_eq!((pl.pos[0], pl.pos[2]), (house[0], house[2]));
+        assert!((pl.pos[1] - house[1] - lift).abs() < 1e-5, "removed {removed}: {:?} from {house:?}", pl.pos);
+        assert_eq!(w.graph.supports_of(4), [Node::Element(2)]);
+        assert!(w.contacts_at(4, pl.transform()).contains(&Node::Element(2)));
+        // Undone again and redone, it stays on the raised deck.
+        apply(&mut w, Action::Undo);
+        apply(&mut w, Action::Redo);
+        assert_eq!(w.find(4).unwrap().pos, pl.pos);
+    }
+}
+
+#[test]
+fn the_rope_lends_no_grip_to_a_stone_wall_beside_it() {
+    use plateau_engine::edit::Edit;
+    // A stone wall west of the rope's south side, clear of the rope.
+    let mut save = garden();
+    save.edits.push(Edit::add(Shape::Box { half: [0.004, 0.08, 0.012], round: 0.0 }, [20.362, 0.12, 24.018], 0.0, Material::Stone, 1.7));
+    let mut w = assembly(save, "ann");
+    let from = [20.374, 0.2, 24.012];
+    let start = Body::standing(&mut w.combined(), from, 0.017).unwrap();
+    assert!(start.holding(&mut w.combined()).unwrap());
+    // Pressed west into the stone with the rope at its side: no climb.
+    let tiny = climb(&mut w, 0.017, from, 1.0, 7.0);
+    assert!((tiny.feet[1] as f32) < Y + 0.01, "{tiny:?}");
+    assert!(tiny.holding(&mut w.combined()).unwrap(), "{tiny:?}");
+    assert!((tiny.feet[0] as f32) < 20.371, "{tiny:?} never reached the wall");
+}

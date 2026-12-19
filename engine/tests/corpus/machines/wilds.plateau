@@ -4,8 +4,8 @@ seed 7
 mode world
 tile 3 -12 areas/modules/ground.wasm seed 7
 landscape landscapes/machines.landscape sha256 71cd166ad72dd3c3a82f6ee3b8a71293d902f6e1d7eab9e5f39d5d8ae5223fd6 seed 7 reach 16 shape mainland wild areas/modules/ground.wasm
-module areas/modules/ground.wasm sha256 058b9bed5be71407de2629cdf86293f9d16c74bc185e1db6ed9e74764d0fe05a
-module elements/modules/tree.wasm sha256 37e9b11202e3b5e6716f87bc9c2a4af1409faa2581eb3b3c1f6eaa66546b7885
+module areas/modules/ground.wasm sha256 c9be037c17f54ca3646d5ab31d7ec573f16d20fbfcb5db1e9fe3ad77ef4bc292
+module elements/modules/tree.wasm sha256 d98afe5eff7835b823730b2ec505e3d5404b57dd8f57db1c8a22bcf95fa3456e
 policy 3 -12 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal
 element 1 elements/modules/tree.wasm seed 4 pos 206 -3.8050995 -754 yaw 1 scale 0.7 size 1.7 after 0
 element 2 elements/modules/tree.wasm seed 5 pos 210 -3.961803 -752 yaw 2 scale 0.9 size 1.7 after 0

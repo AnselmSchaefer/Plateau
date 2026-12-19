@@ -841,7 +841,7 @@ scene collision, movement, graph updates, carving and `play/` presentation.
 - [x] Give the oak a stable branch anchor. Move one attached platform with it.
   Block the step for a rider, a locked deck, a stone midway through the lift
   or a reserve that only the moving attachment would enter.
-- [ ] Offer climbable anchors. Attach a rope and tiny dwelling. Exercise
+- [x] Offer climbable anchors. Attach a rope and tiny dwelling. Exercise
   both a legal move and a blocked one with the whole assembly.
 - [ ] Preserve pruning and local edits, rebuild affected objects only and expose
   age, moisture, stage, blocking reason and next wake during Workshop trials.
@@ -866,7 +866,7 @@ stands on the deck. The tick 120 wake leaves the oak, support and deck
 where they were. After the tiny [walks away](engine/tests/corpus/machines/grove.jsonl),
 the tick 180 retry raises the deck 93.75 cm. The old bough remains as a step.
 The [machine test](engine/tests/machines.rs) also records walks, terrain samples
-and chunks. In the window, use [the fitting and tying controls](make/ELEMENT_GUIDE.md#supporting-one-platform)
+and chunks. In the window, use [the fitting and tying controls](make/ELEMENT_GUIDE.md#supporting-a-platform-and-what-rides-it)
 to attach another deck.
 
 The [growth tests](engine/tests/growth.rs) also check a tiny off the author's
@@ -893,6 +893,61 @@ All 13 growth tests and eight machine tests passed locally in release.
 The replay matched all 18 lines. Both elements passed `check-element`,
 the 27 play tests passed and engine Clippy passed with warnings denied.
 Interactive play and confirmation on other machines remain pending.
+
+**Rope and house trial, 2026-12-19.** `plateau:region@0.14.0` adds a
+`climb` offer: a straight hold between two points for bodies of given
+heights. A body within reach climbs it at walking pace while it presses
+toward it, whatever its own grip, and slides down no faster than it
+walks. A staged body names each hold's two anchors, and neither is a
+place to mount anything. The oak offers its
+trunk to the tiny from anchor 1, the root's top cap, to anchor 2, where
+the bough leaves the trunk. Anchor 2 rises from 15 cm to 1 m with growth.
+The [hanging rope](elements/hanging-rope/element.rs) hooks over the deck's
+east end. The [tiny house](elements/tiny-house/element.rs) stands on its
+west half. A tiny climbs the rope from the grass, steps onto the deck and
+walks to the house's wall. A person beside the rope finds no hold.
+
+Growth now lifts the tied rider and everything riding it as one
+assembly. It checks each member's sweep and moves all or none. At the
+tick 120 wake the deck, rope and house rise 93.75 cm together. A stone
+that only the rope would sweep stalls the oak and the whole assembly.
+Without the rope the same stone lets it grow. A tiny holding the rope
+also stalls it until they let go. Bea's house on Ann's deck stalls growth
+until Bea takes it away: growth moves only what the oak's owner owns.
+Undo and redo put the house back on the raised deck, whether its
+placement was undone, or it was removed, before or after the lift.
+The [grove recording](engine/tests/corpus/machines/grove.plateau) now
+carries the rope and house, and its replay checks both rise.
+
+Surprises. Anchors must lie on the mesh surface, because the check is
+unsigned. Tube cap centres give exact points. A rope that ends within 5 %
+of its length above the ground also rests on the terrain and stays behind.
+Clock steps are not undone, so growth now moves the positions history
+keeps: those of each lifted member, and those of anything absent that
+history would put back on one, however far down the chain.
+
+Review fixes, 2026-12-19. A review of this trial found four faults, each
+now covered by a test that fails without its fix. A house whose
+placement was undone, or which was removed, before the lift came back
+93.75 cm below the raised deck, still listed as resting on it: growth
+now moves the positions history keeps. Assemblies tied at different
+anchors were not checked against each other, because every moving
+member was left out of the occupancy check: their sweeps may no longer
+meet. A rope gave full grip against any wall near it, so a tiny climbed
+stone beside the rope: a hold now helps only a body pressing toward it.
+The trunk's two hold anchors were also offered as places to snap a deck,
+inside the wood: the ends of holds are no longer mount points, so the
+oak offers only anchor 7.
+
+Results. 21 growth tests, 11 construction tests and 27 play tests pass.
+The whole workspace run, play included, passed 651 tests in 74 targets.
+The grove replay matched its log on all 18 lines. Every carried module was
+rebuilt. Each area, element and character in `made/` passed its check
+again. Kept saves, the house fixtures and machine hashes were recorded
+again. Clippy passed with warnings denied. The forest's west seam
+pictures changed when they were made again, but a build of the previous
+commit draws the same pictures, so the change was already there.
+Interactive play and other machines remain unconfirmed.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
@@ -1095,7 +1150,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I1 uses `plateau:region@0.13.0`, `plateau:character@0.2.0` and `plateau-world 7`. While the single-contract rule applies, replace
+I2 uses `plateau:region@0.14.0`, `plateau:character@0.2.0` and `plateau-world 7`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.
@@ -1158,7 +1213,8 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I2.** Exercise a rope and a tiny dwelling on the oak. Check
-consent across owners and a safe way to climb. Keep local cuts intact
-when a surviving support moves.
+**Next in I2.** Keep local cuts intact when a surviving support moves:
+a carved deck, rope or house still stalls growth. Let an owner consent to
+another player's attachment instead of requiring one owner. Try the rope
+and trunk holds in the window at both sizes.
 Partition remains unavailable until I3.

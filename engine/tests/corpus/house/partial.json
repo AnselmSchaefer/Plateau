@@ -1,5 +1,5 @@
 {
-  "id":12, "owner":"ann", "blueprint":"562569238a7776157fc334239c32661c9a682b88562f141fc0b308affba804d0",
+  "id":12, "owner":"ann", "blueprint":"974e10cf796d46fb6e09c156354298e7ea95cf325fdaf24bde18be6b51adb2d7",
   "origin":[32000,600,49000], "approved":["passage","front","back","post"],
   "completed":["stairs","passage","front"], "spent_ticks":960,
   "timber":6, "stone":7, "reserved_timber":0, "reserved_stone":5,

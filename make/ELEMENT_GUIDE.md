@@ -186,6 +186,7 @@ fn affordances(&self) -> Affordances {
         // Worked from seat 0 (or `Control::standing(name, at, reach, shortest, tallest, ..)` for a
         // handle), with named axes (-1 to 1, at most 4) and buttons (at most 8).
         controls: vec![Control::from_seat("oars", 0, point(0.0, 0.6, -0.25), 1.0, 2.4, &["row", "steer"], &[])],
+        climbs: Vec::new(),
     }
 }
 
@@ -201,6 +202,27 @@ fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<C
 
 At most 8 seats and 8 controls; every number finite and in range; a control's seat one you offer.
 A piece cut from an element offers nothing (half a bench is no bench).
+
+### Holds to climb by (`plateau:region@0.14.0` on)
+
+A rope, a ladder or a trunk can offer a hold: a straight run from a low point up to a high one,
+in your element's metres, for characters of the heights you name. A body whose axis comes within
+`reach` of the run climbs it at its walking pace while it presses toward the run and against
+something solid, whatever its own grip. The hold lends no grip to a wall beside it: a tiny pressed
+into stone with the rope at its side climbs no higher than its own grip lets it. While it holds on
+it slides down no faster than it walks. The hold goes wherever the element
+goes and is gone while it is carried or once it is cut apart.
+
+```rust
+// name, low end, high end, reach (m), shortest and tallest (m, at least 0.0085).
+climbs: vec![Climb::new("rope", point(0.0, 0.004, 0.0), point(0.0, 0.195, 0.0), 0.01, 0.0085, 0.1)],
+```
+
+The high end must be above the low end, the run at most 16 m long, the reach above 0 and at most
+1 m, and at most 8 climbs an element. Make the solid you climb reach the place you climb to: the
+[hanging rope](../elements/hanging-rope/element.rs) ends level with the deck it hooks over, so a
+tiny at the top steps across onto it. Size it for the bodies it can bear: that rope is for the
+tiny only, and a person standing beside it finds no hold.
 
 ## What moves it: parts (optional; vehicles, boats, aircraft)
 
@@ -454,8 +476,11 @@ The host validates the next state with the incremented parameter and calls
 builds for that seed and parameter. Only the anchor list may also be populated.
 Keep every previous solid instance and its mesh unchanged, in order, and
 append at least one new solid. Decorative foliage can change freely.
-Use static instances, no lights, switches, parts, offers, commands or
-births. The trial permits 24,576 indices across instances, a 4 m solid
+Use static instances, no lights, switches, parts, seats, controls, commands
+or births. Holds to climb by are allowed: give each one's two anchors in
+`climb_anchors`, in the same order as `offers.climbs`, with its low and
+high ends exactly at those anchors, and offer the same holds from
+`affordances` for the same parameters. The trial permits 24,576 indices across instances, a 4 m solid
 span and 2,048 terrain probes per revision.
 
 The host checks the full solid bounds even when the guest's own point
@@ -465,13 +490,18 @@ carried or locked objects, during unsettled work or where materials
 are metered. A refusal keeps the old shape, parameters and state. The
 ordinary wake retry policy applies.
 
-#### Supporting one platform
+#### Supporting a platform and what rides it
 
 A staged body can offer up to 64 anchors. Give each a unique, nonzero
-`u16` ID, a local point on solid geometry and `part_id: None`. Keep the
+`u16` ID, a local point on the surface of its solid geometry (a vertex
+such as a tube's cap centre is exact) and `part_id: None`. Keep the
 same ID when the support moves. The oak's anchor 7 sits on a flat tip
 18.75 cm above its base as a sapling and 1.125 m up at maturity. The
-lower tip survives as a step.
+lower tip survives as a step. Anchor 1 is the root's top cap and
+anchor 2 the bough's first cap, where it leaves the trunk: the trunk
+is a hold for the tiny between them, which rises with the fork. An
+anchor that ends a hold is no place to mount anything, so the oak
+offers only anchor 7 to snap or tie a deck to.
 
 The [branch platform](../elements/branch-platform/element.rs) has its origin
 on the underside of its middle bearer. Its optional first parameter extends
@@ -495,13 +525,27 @@ to place. Press `3` on the deck, then `3` on the oak. Use `Shift+3` on
 the deck to untie it. To see the growth step, replay the
 [occupied branch recording](../ISLAND_PLAN.md#i2--physical-growth-and-stable-attachments).
 
-For this trial the rider must be a static, loose scene with the same owner,
-no cuts or local edits, and no other attachments. The host checks a box
-enclosing the entire translation against retained wood, terrain, other
-solids, players, claims, routes and stakes. The new wood must clear the
-destination. A missing anchor, a change of orientation, a blocked path or
-an uncertain clearance stalls the step. The deck stays on the old wood
-until a wake can commit the full move.
+The tied rider and everything riding it make one assembly, which moves
+by the anchor's translation as a whole: what rests on the deck alone, or
+on what rests on it, and what is tied to it by a kind that moves with it.
+The [hanging rope](../elements/hanging-rope/element.rs) hooks over the
+deck's east end and the [tiny house](../elements/tiny-house/element.rs)
+stands on its west half. Every member must be a static, loose scene owned
+by the oak's owner, with no cuts or local edits, no seats or controls, and
+no relation to anything that stays behind. Another player's house on the
+deck stalls the step until it is taken away: growth never moves what its
+owner does not own. For each member the host checks a box enclosing its
+entire translation against retained wood, terrain, other solids, players,
+claims, routes and stakes, and the new wood must clear its destination.
+A tiny on the rope or on the deck stalls the step, as does a stone in the
+rope's path that misses the deck. A missing anchor, a change of
+orientation, a blocked path or an uncertain clearance also stalls it. The
+assembly stays on the old wood until a wake can commit the full move.
+Assemblies tied at different anchors move by different amounts, so no
+member's box may meet another assembly's on the way. Growth is clock
+work and is not undone: a member put back by undo or redo, or something
+taken off the deck before the lift and put back after it, returns on the
+deck where it now is.
 
 ### Responding when water reaches a point
 

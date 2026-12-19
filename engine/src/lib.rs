@@ -119,6 +119,11 @@ pub trait Region {
     fn affordances(&mut self) -> Result<Affordances> {
         Ok(Affordances::default())
     }
+    /// The holds offered to climb by (`Hold`, ISLAND_PLAN.md I2) that may come within reach of a
+    /// body in the box from `lo` to `hi`, in the world: what a body asks as it moves.
+    fn holds(&mut self, _lo: [f32; 3], _hi: [f32; 3]) -> Result<Vec<Hold>> {
+        Ok(Vec::new())
+    }
     /// One of its controls worked by `worker` (their `velocity` and `spin` what it does) at the
     /// world's `time`: what it does about it.
     fn control(&mut self, _inputs: &Inputs, _time: f32, _worker: &PlayerState) -> Result<Vec<Command>> {
@@ -174,6 +179,9 @@ impl<R: Region + ?Sized> Region for &mut R {
         (**self).scatter()
     }
 
+    fn holds(&mut self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<Hold>> {
+        (**self).holds(lo, hi)
+    }
     fn affordances(&mut self) -> Result<Affordances> {
         (**self).affordances()
     }
@@ -220,6 +228,9 @@ impl<R: Region + ?Sized> Region for Box<R> {
         (**self).scatter()
     }
 
+    fn holds(&mut self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<Hold>> {
+        (**self).holds(lo, hi)
+    }
     fn affordances(&mut self) -> Result<Affordances> {
         (**self).affordances()
     }
@@ -783,28 +794,60 @@ pub struct ControlOffer {
     pub buttons: Vec<String>,
 }
 
-/// What an element offers a character (phase M).
+/// A hold a character climbs by (ISLAND_PLAN.md, I2), in its element's own frame: a straight run
+/// from `low` to `high`, taken within `reach` of it by bodies `shortest` to `tallest` tall (metres
+/// at scale 1), whatever their own grip (`body`, `Body::step`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClimbOffer {
+    pub name: String,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub reach: f32,
+    pub shortest: f32,
+    pub tallest: f32,
+}
+
+/// A hold offered to climb by, in the world (`ClimbOffer` where its element is): its run, how near
+/// a body's axis must come to it, and the heights of the bodies it is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub reach: f32,
+    pub shortest: f32,
+    pub tallest: f32,
+}
+
+/// What an element offers a character (phase M; climbs, ISLAND_PLAN.md I2).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Affordances {
     pub seats: Vec<SeatOffer>,
     pub controls: Vec<ControlOffer>,
+    pub climbs: Vec<ClimbOffer>,
 }
 
 impl Affordances {
     /// The most seats and controls an element may offer, and axes and buttons a control may have.
     pub const MOST_SEATS: usize = 8;
     pub const MOST_CONTROLS: usize = 8;
+    pub const MOST_CLIMBS: usize = 8;
     pub const MOST_AXES: usize = 4;
     pub const MOST_BUTTONS: usize = 8;
     /// The longest name a seat, control, axis or button may have (bytes).
     pub const LONGEST: usize = 64;
 
     pub fn is_empty(&self) -> bool {
+        self.seats.is_empty() && self.controls.is_empty() && self.climbs.is_empty()
+    }
+
+    /// Whether it offers nothing but holds to climb by: what moves with its element as a solid
+    /// does, carrying no one (no seat to be sat in, no control being worked).
+    pub fn only_climbs(&self) -> bool {
         self.seats.is_empty() && self.controls.is_empty()
     }
 
     /// Checked on load, as every output of a module is: within the caps, every number finite and in
-    /// range, every name given, every control's seat one it has.
+    /// range, every name given, every control's seat one it has, every climb rising.
     pub fn check(&self) -> Result<()> {
         let name = |what: &str, n: &str| -> Result<()> {
             if n.is_empty() || n.len() > Self::LONGEST {
@@ -836,6 +879,18 @@ impl Affordances {
             }
             for n in c.axes.iter().chain(&c.buttons) {
                 name("control's axis or button", n)?;
+            }
+        }
+        if self.climbs.len() > Self::MOST_CLIMBS {
+            wasmtime::bail!("an element offers {} climbs, at most {}", self.climbs.len(), Self::MOST_CLIMBS);
+        }
+        for c in &self.climbs {
+            name("climb", &c.name)?;
+            let length = (0..3).map(|i| (c.high[i] - c.low[i]) * (c.high[i] - c.low[i])).sum::<f32>().sqrt();
+            if !within(c.low) || !within(c.high) || c.high[1] <= c.low[1] || length > 16.0
+                || !(c.reach.is_finite() && c.reach > 0.0 && c.reach <= 1.0) || !heights(c.shortest, c.tallest)
+            {
+                wasmtime::bail!("climb `{}` is out of range: from {:?} up to {:?}, reach {}, for {} to {} m", c.name, c.low, c.high, c.reach, c.shortest, c.tallest);
             }
         }
         Ok(())

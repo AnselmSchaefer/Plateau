@@ -488,7 +488,8 @@ fn the_quadcopter_penetrates_terrain() {
 }
 
 /// I2. Open one tick before the trunk grows. The tiny steps out after
-/// the first attempt, leaving the same sapling to grow on the retry.
+/// the first attempt, leaving the same sapling to grow on the retry. A
+/// rope hooked over the deck and a house on it rise with the deck.
 #[test]
 fn the_occupied_sapling_on_every_machine() {
     holds("grove", [20.0, 0.07, 24.0], |log| {
@@ -506,6 +507,15 @@ fn the_occupied_sapling_on_every_machine() {
         let tie = world.tie(&Node::Element(4), branch, &Node::Element(1), branch).unwrap();
         let out = world.apply_settled(plateau_engine::live::Actor { id: "ann", body: &mut body }, tie);
         assert!(out.is_done(), "{out:?}");
+        let top = branch[1] + 0.014;
+        for action in [
+            place_with("hanging-rope", [branch[0] + 0.059, top - 0.195, branch[2]], 0.0, 1.0, vec![0.195]),
+            place_with("tiny-house", [branch[0] - 0.03, top, branch[2]], 0.0, 1.0, Vec::new()),
+        ] {
+            let out = world.apply_settled(plateau_engine::live::Actor { id: "ann", body: &mut body }, action);
+            assert!(out.is_done(), "{out:?}");
+        }
+        let riders = [5, 6].map(|id| world.find(id).unwrap().pos);
         let mut start = world.to_save();
         start.seal(&repo()).unwrap();
         let mut rec = Rec::new(&start, log, [[22.0, 2.0, 24.0]; 3]);
@@ -524,6 +534,11 @@ fn the_occupied_sapling_on_every_machine() {
         let next = rec.world().body_anchors(1).unwrap()[&7];
         assert!(next[1] > branch[1]);
         assert_eq!(rec.world().find(4).unwrap().pos, next);
+        for (id, was) in [5, 6].into_iter().zip(riders) {
+            let now = rec.world().find(id).unwrap().pos;
+            assert_eq!((now[0], now[2]), (was[0], was[2]));
+            assert!((now[1] - was[1] - (next[1] - branch[1])).abs() < 1e-5, "{id}: {was:?} to {now:?}");
+        }
         rec.finish();
         start
     });

@@ -121,7 +121,7 @@ impl Element for Cart {
     }
 
     fn affordances(&self) -> Affordances {
-        Affordances { seats: Vec::new(), controls: vec![Control::standing("handle", point(0.0, HANDLE.1, HANDLE.0), 0.45, 1.2, 2.4, &["push", "turn"], &[])] }
+        Affordances { seats: Vec::new(), controls: vec![Control::standing("handle", point(0.0, HANDLE.1, HANDLE.0), 0.45, 1.2, 2.4, &["push", "turn"], &[])], climbs: Vec::new() }
     }
 
     fn parts(&self) -> Vec<Part> {

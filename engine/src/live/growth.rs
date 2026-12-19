@@ -1,5 +1,6 @@
-//! Rooted scenes add solids in place. One unmodified rider may follow a
-//! named support after its complete translation has been checked.
+//! Rooted scenes add solids in place. What is tied at a named support, and
+//! everything riding it, follows that support as one assembly after the
+//! complete translation of every member has been checked.
 use super::{Footing, LayerChange, World};
 use super::moves::{Mover, Pose};
 use super::shared::{Box3, corners_box};
@@ -8,6 +9,7 @@ use crate::cut::ObjectPhysics;
 use crate::graph::{Kind, Node, Relation};
 use crate::math::{Exact, dot3};
 use crate::wasm::life::{Anchors, Life};
+use std::collections::{BTreeMap, BTreeSet};
 use crate::{Region, Result, Scene};
 use wasmtime::{bail, format_err};
 
@@ -15,23 +17,23 @@ impl World {
     /// Conservative scene and player occupancy. Use logical placement bounds,
     /// independent of the window's carving proxy and fall animation.
     pub(super) fn occupied(&self, id: u32, lo: [f32; 3], hi: [f32; 3]) -> bool {
-        self.occupied_except(id, None, lo, hi)
+        self.occupied_except(id, &[], lo, hi)
     }
 
-    fn occupied_except(&self, id: u32, rider: Option<u32>, lo: [f32; 3], hi: [f32; 3]) -> bool {
+    fn occupied_except(&self, id: u32, riders: &[u32], lo: [f32; 3], hi: [f32; 3]) -> bool {
         let overlaps = |(a, b): Box3| (0..3).all(|k| a[k] <= hi[k] && b[k] >= lo[k]);
         self.players.values().any(|body| {
             let [x, y, z] = body.feet.map(|p| p as f32);
             let r = body.radius();
             overlaps(([x - r, y, z - r], [x + r, y + body.size, z + r]))
         }) || !self.scene.area_solids_overlapping(lo, hi, &[]).is_empty()
-            || self.runtime.solid_bounds_except(id, rider).any(overlaps)
+            || self.runtime.solid_bounds_except(id, riders).any(overlaps)
             || self.region.log.sdf_elements.iter().any(|entry| {
-                entry.placed.id != id && entry.placed.is_promoted() && overlaps((entry.world_lo, entry.world_hi))
+                entry.placed.id != id && !riders.contains(&entry.placed.id) && entry.placed.is_promoted() && overlaps((entry.world_lo, entry.world_hi))
             })
     }
 
-    /// Stable IDs and world points of an uncut staged body. Reconstruct them
+    /// Stable IDs and world points of an uncut staged body's mount points (the ends of its holds are none). Reconstruct them
     /// from the saved form, state and seed, never a renderer or a cached guest.
     pub fn body_anchors(&self, id: u32) -> Result<std::collections::BTreeMap<u16, [f32; 3]>> {
         let pl = self.find(id).ok_or_else(|| format_err!("missing body"))?;
@@ -40,47 +42,115 @@ impl World {
             bail!("no intact staged body");
         }
         let life = self.life(id).ok_or_else(|| format_err!("missing life"))?;
-        let (shape, anchors) = el.proposed_body(pl.seed, &pl.params, &life.value)?;
-        if self.runtime.local_scene_of(id) != Some(&shape) {
+        let body = el.proposed_body(pl.seed, &pl.params, &life.value)?;
+        if self.runtime.local_scene_of(id) != Some(&body.scene) {
             bail!("anchor scene disagrees with placement");
         }
-        world_anchors(pl, &shape, anchors)
+        world_anchors(pl, &body.scene, body.anchors, &body.ends)
     }
 
-    /// A rigid supporting relation declared by its rider may carry one
-    /// stable anchor ID. Mere contact never consents to moving a placement.
-    fn mount(&self, id: u32) -> Result<Option<(u32, u16)>> {
+    /// Each rigid supporting relation declared by its rider carries one
+    /// stable anchor ID. That rider and everything riding it (resting on it
+    /// alone, or tied to it by a kind that moves with it) make one assembly.
+    /// Mere contact never consents to moving a placement, and growth moves
+    /// only what its own owner owns. Every physical relation of the host and
+    /// of each member must stay within what moves, or the step waits.
+    fn assemblies(&self, id: u32) -> Result<Vec<Assembly>> {
         let host = Node::Element(id);
         let edges = self.graph.touching(&host);
-        let Some(tie) = edges.iter().find(|r| matches!(r.kind, Kind::Declared(_))) else {
-            if edges.iter().any(|r| r.kind != Kind::OwnedBy) {
+        let ties: Vec<&Relation> = edges.iter().filter(|r| matches!(r.kind, Kind::Declared(_))).collect();
+        let owner = self.owner_of(id);
+        let mut out = Vec::new();
+        let mut moving = BTreeSet::new();
+        for tie in &ties {
+            let Node::Element(child) = tie.from else { bail!("missing rider") };
+            if child == id || tie.to != host {
                 bail!("unsupported attachment");
             }
-            return Ok(None);
+            let rider = self.find(child).ok_or_else(|| format_err!("missing rider"))?;
+            let el = self.catalog.get(&rider.module).ok_or_else(|| format_err!("missing definition"))?;
+            let d = self.graph.declaration(tie.kind).ok_or_else(|| format_err!("missing declaration"))?;
+            let data = tie.data.declared();
+            let &[value] = data.values() else { bail!("missing anchor ID") };
+            let key = value as u16;
+            if !el.kinds.contains(d) || !d.mounts_at_anchor() || data.from_at.is_some() || data.to_at.is_some()
+                || key == 0 || value != key as f32 || !self.graph.contains(&Relation::rests_on(child, host.clone()))
+            {
+                bail!("unsupported or protected rider");
+            }
+            let mut members = vec![child];
+            members.extend(self.riders_of(Node::Element(child)).into_iter().map(|(m, _)| m));
+            for &m in &members {
+                if m == id || !moving.insert(m) {
+                    bail!("an attachment rides two anchors");
+                }
+            }
+            out.push(Assembly { key, members });
+        }
+        let mounted = |a: &u32| out.iter().any(|x| x.members[0] == *a);
+        let inside = |r: &Relation| match (&r.from, &r.to) {
+            _ if r.kind == Kind::OwnedBy || ties.contains(&r) => true,
+            (Node::Element(a), Node::Element(b)) if *b == id => r.kind == Kind::RestsOn && mounted(a),
+            (Node::Element(a), Node::Element(b)) => {
+                moving.contains(a) && moving.contains(b) && (r.kind == Kind::RestsOn || self.graph.moves_with(r.kind))
+            }
+            _ => false,
         };
-        let Node::Element(child) = tie.from else { bail!("missing rider") };
-        let rests = Relation::rests_on(child, host.clone());
-        let other = |r: &Relation| r.kind != Kind::OwnedBy && r != tie && r != &rests;
-        if child == id || tie.to != host || !edges.contains(&rests) || edges.iter().any(other)
-            || self.graph.touching(&tie.from).iter().any(other)
-        {
-            bail!("growth needs one freely supported rider");
+        if !edges.iter().all(inside) {
+            bail!("unsupported attachment");
         }
-        let rider = self.find(child).ok_or_else(|| format_err!("missing rider"))?;
-        let el = self.catalog.get(&rider.module).ok_or_else(|| format_err!("missing definition"))?;
-        let d = self.graph.declaration(tie.kind).ok_or_else(|| format_err!("missing declaration"))?;
-        let data = tie.data.declared();
-        let &[value] = data.values() else { bail!("missing anchor ID") };
-        let key = value as u16;
-        if !el.kinds.contains(d) || !d.mounts_at_anchor() || data.from_at.is_some() || data.to_at.is_some()
-            || key == 0 || value != key as f32 || self.owner_of(child) != self.owner_of(id)
-            || self.footing(child) != Some(Footing::Loose) || rider.locked || modified(rider) || self.life(child).is_some()
-            || self.runtime.parts_of(child).is_some() || self.runtime.affordances_of(child).is_none_or(|a| !a.is_empty())
-            || self.runtime.local_scene_of(child).is_none_or(|s| !s.lights.is_empty() || s.instances.iter().any(|i| i.id != 0))
-        {
-            bail!("unsupported or protected rider");
+        for &m in &moving {
+            let pl = self.find(m).ok_or_else(|| format_err!("missing rider"))?;
+            if !self.graph.touching(&Node::Element(m)).iter().all(inside) {
+                bail!("an attachment is joined to something that stays");
+            }
+            if self.owner_of(m) != owner {
+                bail!("growth would move another owner's placement");
+            }
+            if self.footing(m) != Some(Footing::Loose) || pl.locked || modified(pl) || self.life(m).is_some()
+                || self.runtime.parts_of(m).is_some() || self.runtime.affordances_of(m).is_none_or(|a| !a.only_climbs())
+                || self.runtime.local_scene_of(m).is_none_or(|s| !s.lights.is_empty() || s.instances.iter().any(|i| i.id != 0))
+            {
+                bail!("unsupported or protected rider");
+            }
         }
-        Ok(Some((child, key)))
+        Ok(out)
+    }
+
+    /// Growth is clock work and is never undone. What history would put
+    /// back where a lifted member stood goes where it now stands, and so
+    /// does what history puts back on it, however far down that chain:
+    /// a house undone or taken away before the lift returns on the raised
+    /// deck, not in the air below it.
+    fn lift_history(&mut self, mut lifted: BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+        let history = &mut self.history;
+        let all = || history.undo.iter().chain(history.redo.values().flatten());
+        loop {
+            let mut more = Vec::new();
+            for done in all() {
+                for r in done.graph.added.iter().chain(&done.graph.removed) {
+                    let (Node::Element(x), Node::Element(m)) = (&r.from, &r.to) else { continue };
+                    if r.kind != Kind::RestsOn || lifted.contains_key(x) || self.placed.iter().any(|p| p.id == *x) {
+                        continue;
+                    }
+                    if let (Some(&(_, by)), Some(at)) = (lifted.get(m), done.action.placed_at(*x)) {
+                        more.push((*x, (at, by)));
+                    }
+                }
+            }
+            if more.is_empty() {
+                break;
+            }
+            for (x, lift) in more {
+                lifted.entry(x).or_insert(lift);
+            }
+        }
+        let history = &mut self.history;
+        for done in history.undo.iter_mut().chain(history.redo.values_mut().flatten()) {
+            if done.action.elements().iter().any(|id| lifted.contains_key(id)) {
+                std::sync::Arc::make_mut(done).action.lift(&lifted);
+            }
+        }
     }
 
     fn growth_rights(&self, pl: &PlacedElement, (lo, hi): Box3) -> Result<()> {
@@ -93,60 +163,74 @@ impl World {
         Ok(())
     }
 
-    /// Translate the whole rider clear of the retained wood before adding
+    /// Translate a whole assembly clear of the retained wood before adding
     /// new solids underneath it. No partial move or change of orientation.
-    fn plan_lift(&self, host: u32, child: u32, key: u16, anchors: &Anchors, solids: &Solids) -> Result<(Pose, Box3)> {
-        let pl = self.find(child).expect("checked rider");
-        let p = self.physics_of(child).ok_or_else(|| format_err!("missing rider physics"))?;
-        let &at = anchors.get(&key).ok_or_else(|| format_err!("lost anchor"))?;
-        if self.body_anchors(host)?.get(&key) != Some(&pl.pos) || !(0.0..=4.0).contains(&p.world_span)
-            || self.scene.distance_to_solids_of(child, pl.pos, 0.00001).is_none()
-        {
+    /// Each member's sweep is checked against the old and new wood, terrain,
+    /// other solids, players, claims, routes and stakes.
+    fn plan_lift(&self, host: u32, lift: &Assembly, moving: &[u32], anchors: &Anchors, solids: &Solids) -> Result<Vec<(u32, Pose, Box3)>> {
+        let child = lift.members[0];
+        let seat = self.find(child).expect("checked rider").pos;
+        let &at = anchors.get(&lift.key).ok_or_else(|| format_err!("lost anchor"))?;
+        if self.body_anchors(host)?.get(&lift.key) != Some(&seat) || self.scene.distance_to_solids_of(child, seat, 0.00001).is_none() {
             bail!("rider is not seated at the anchor");
         }
-        let from = pl.transform();
-        let mut to = from;
-        to.pos = at;
-        // set_pose normalizes a quaternion and may convert it back to yaw.
-        // Never check one orientation and install a slightly different one.
-        let pose = Pose::of_transform(to);
-        let mut moved = pl.clone();
-        moved.set_transform(pose.transform());
-        if moved.transform() != to {
-            bail!("lift would change the rider's orientation");
+        let delta = [0, 1, 2].map(|i| at[i] - seat[i]);
+        let mut plan = Vec::new();
+        for &m in &lift.members {
+            let pl = self.find(m).expect("checked member");
+            let p = self.physics_of(m).ok_or_else(|| format_err!("missing rider physics"))?;
+            if !(0.0..=4.0).contains(&p.world_span) {
+                bail!("rider too large");
+            }
+            let from = pl.transform();
+            let mut to = from;
+            to.pos = if m == child { at } else { [0, 1, 2].map(|i| from.pos[i] + delta[i]) };
+            // set_pose normalizes a quaternion and may convert it back to yaw.
+            // Never check one orientation and install a slightly different one.
+            let pose = Pose::of_transform(to);
+            let mut moved = pl.clone();
+            moved.set_transform(pose.transform());
+            if moved.transform() != to {
+                bail!("lift would change the rider's orientation");
+            }
+            let (lo, hi) = corners_box(from, p.local_lo, p.local_hi);
+            let end = corners_box(to, p.local_lo, p.local_hi);
+            let sweep = ([0, 1, 2].map(|i| lo[i].least(end.0[i])), [0, 1, 2].map(|i| hi[i].most(end.1[i])));
+            if (m == child && (lo[1] != seat[1] || end.0[1] != at[1]))
+                || (0..3).any(|i| !sweep.0[i].is_finite() || !sweep.1[i].is_finite() || sweep.1[i] - sweep.0[i] > 4.0)
+                || solids.kept.iter().any(|b| penetrates(*b, sweep)) || solids.added.iter().any(|b| penetrates(*b, end))
+                || self.occupied_except(host, moving, sweep.0, sweep.1) || !self.route_points(sweep.0, sweep.1).is_empty()
+            {
+                bail!("blocked anchor motion");
+            }
+            self.growth_rights(pl, sweep)?;
+            plan.push((m, pose, sweep));
         }
-        let (lo, hi) = corners_box(from, p.local_lo, p.local_hi);
-        let end = corners_box(to, p.local_lo, p.local_hi);
-        let sweep = ([0, 1, 2].map(|i| lo[i].least(end.0[i])), [0, 1, 2].map(|i| hi[i].most(end.1[i])));
-        if lo[1] != pl.pos[1] || end.0[1] != at[1] || (0..3).any(|i| !sweep.0[i].is_finite() || !sweep.1[i].is_finite() || sweep.1[i] - sweep.0[i] > 4.0)
-            || solids.kept.iter().any(|b| penetrates(*b, sweep)) || solids.added.iter().any(|b| penetrates(*b, end))
-            || self.occupied_except(host, Some(child), sweep.0, sweep.1) || !self.route_points(sweep.0, sweep.1).is_empty()
-        {
-            bail!("blocked anchor motion");
-        }
-        self.growth_rights(pl, sweep)?;
-        Ok((pose, sweep))
+        Ok(plan)
     }
 
     pub(super) fn grow_body(&mut self, id: u32, next: &Life) -> Result<()> {
         let index = self.index_of(id).ok_or_else(|| format_err!("missing placement"))?;
         let mut pl = self.placed[index].clone();
         if self.footing(id) != Some(Footing::Rooted) || pl.locked || modified(&pl) || self.unsettled()
-            || self.runtime.parts_of(id).is_some() || self.runtime.affordances_of(id).is_none_or(|a| !a.is_empty())
+            || self.runtime.parts_of(id).is_some() || self.runtime.affordances_of(id).is_none_or(|a| !a.only_climbs())
         {
             bail!("growth needs an unmodified rooted body");
         }
-        let mount = self.mount(id)?;
+        let lifts = self.assemblies(id)?;
+        let moving: Vec<u32> = lifts.iter().flat_map(|a| a.members.iter().copied()).collect();
         let el = self.catalog.get(&pl.module).expect("live definition");
         pl.params[0] = el.definition.revision(next.form)? as f32;
-        let (shape, anchors) = el.proposed_body(pl.seed, &pl.params, next)?;
+        let body = el.proposed_body(pl.seed, &pl.params, next)?;
         let mut guest = el.compiled.instantiate_with(pl.seed, &pl.params)?;
-        if shape != guest.scene()? || !guest.affordances()?.is_empty() || !guest.parts()?.is_empty() || !shape.lights.is_empty() {
-            bail!("proposed body must reproduce the standalone scene without other effects");
+        let offers = crate::Affordances { climbs: body.climbs.clone(), ..Default::default() };
+        if body.scene != guest.scene()? || guest.affordances()? != offers || !guest.parts()?.is_empty() || !body.scene.lights.is_empty() {
+            bail!("proposed body must reproduce the standalone scene and offers without other effects");
         }
+        let shape = body.scene;
         let old = self.runtime.local_scene_of(id).expect("live scene");
         let mut solids = added_solids(old, &shape, &pl)?;
-        let anchors = world_anchors(&pl, &shape, anchors)?;
+        let anchors = world_anchors(&pl, &shape, body.anchors, &body.ends)?;
         let physics = ObjectPhysics::compute(&shape, pl.scale);
         let (lo, hi) = corners_box(pl.transform(), physics.local_lo, physics.local_hi);
         if !physics.rooted || !physics.world_mass_kg.is_finite() || !(0.0..=4.0).contains(&physics.world_span)
@@ -155,21 +239,29 @@ impl World {
             bail!("growth outside the local trial volume");
         }
         self.growth_rights(&pl, (lo, hi))?;
-        if self.blocks_route(&pl).is_some() || self.occupied_except(id, mount.map(|m| m.0), lo, hi) {
+        if self.blocks_route(&pl).is_some() || self.occupied_except(id, &moving, lo, hi) {
             bail!("growth space occupied");
         }
-        let movement = if let Some((child, key)) = mount {
-            let (pose, sweep) = self.plan_lift(id, child, key, &anchors, &solids)?;
-            solids.added.push(sweep);
-            Some((child, pose))
-        } else {
-            None
-        };
-        self.clear_ground(&pl, solids.added)?;
-        if let Some((child, pose)) = movement {
-            self.set_pose(Mover::Element(child), pose);
+        let mut movement = Vec::new();
+        for (k, lift) in lifts.iter().enumerate() {
+            movement.extend(self.plan_lift(id, lift, &moving, &anchors, &solids)?.into_iter().map(|m| (k, m)));
         }
-        let scene = self.runtime.grow(&pl, shape, physics, &mut self.scene);
+        // Each member was checked against what stays. Assemblies tied at
+        // different anchors move differently: no two may meet on the way.
+        if assemblies_cross(&movement.iter().map(|&(k, (_, _, sweep))| (k, sweep)).collect::<Vec<_>>()) {
+            bail!("blocked anchor motion");
+        }
+        solids.added.extend(movement.iter().map(|&(_, (_, _, sweep))| sweep));
+        self.clear_ground(&pl, &moving, solids.added)?;
+        let mut lifted = BTreeMap::new();
+        for (_, (m, pose, _)) in movement {
+            let from = self.find(m).expect("checked member").pos;
+            let to = pose.transform().pos;
+            lifted.insert(m, (from, [0, 1, 2].map(|i| to[i] - from[i])));
+            self.set_pose(Mover::Element(m), pose);
+        }
+        self.lift_history(lifted);
+        let scene = self.runtime.grow(&pl, shape, body.climbs, physics, &mut self.scene);
         self.placed[index] = pl;
         self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
         Ok(())
@@ -178,7 +270,7 @@ impl World {
     /// Cover each added solid's box with SDF distance balls. Bisect only
     /// inconclusive boxes. Missing ground or running out of probes blocks
     /// growth, even if all the points queried so far were in air.
-    fn clear_ground(&self, pl: &PlacedElement, mut boxes: Vec<Box3>) -> Result<()> {
+    fn clear_ground(&self, pl: &PlacedElement, moving: &[u32], mut boxes: Vec<Box3>) -> Result<()> {
         let mut budget = 2048usize;
         while !boxes.is_empty() {
             budget = budget.checked_sub(boxes.len()).ok_or_else(|| format_err!("growth probe budget exceeded"))?;
@@ -190,7 +282,8 @@ impl World {
             }
             let atlas = self.atlas.for_probes(&self.region.region, &points)?;
             let mut field = Composed::new(atlas, self.composed());
-            let mut marked = Marked { skip: &[pl.id], water: false, who: Vec::new() };
+            let skip: Vec<u32> = std::iter::once(pl.id).chain(moving.iter().copied()).collect();
+            let mut marked = Marked { skip: &skip, water: false, who: Vec::new() };
             let mut answers = Vec::new();
             field.sample_marked(&points, crate::SMALLEST, &mut answers, &mut marked)?;
             let mut pending = Vec::new();
@@ -221,7 +314,9 @@ fn modified(pl: &PlacedElement) -> bool {
     pl.is_promoted() || !pl.clips.is_empty() || !pl.local_edits.is_empty()
 }
 
-fn world_anchors(pl: &PlacedElement, shape: &Scene, mut anchors: Anchors) -> Result<Anchors> {
+/// Every anchor in the world, each checked to lie on the body, then those a
+/// rider may be mounted at: all but the ends of holds.
+fn world_anchors(pl: &PlacedElement, shape: &Scene, mut anchors: Anchors, ends: &BTreeSet<u16>) -> Result<Anchors> {
     if !anchors.is_empty() {
         let mut scene = crate::scene::SceneWorld::default();
         scene.add_layer(pl.id, shape, Some(pl.transform()));
@@ -234,11 +329,24 @@ fn world_anchors(pl: &PlacedElement, shape: &Scene, mut anchors: Anchors) -> Res
             }
         }
     }
+    anchors.retain(|key, _| !ends.contains(key));
     Ok(anchors)
 }
 
 fn penetrates((a, b): Box3, (lo, hi): Box3) -> bool {
     (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i])
+}
+
+/// Whether members of two different assemblies, each `(assembly, sweep)`,
+/// would meet on the way. Members of one assembly move as one and never do.
+fn assemblies_cross(sweeps: &[(usize, Box3)]) -> bool {
+    sweeps.iter().enumerate().any(|(i, &(a, s))| sweeps[i + 1..].iter().any(|&(b, t)| a != b && penetrates(s, t)))
+}
+
+/// The rider tied at host anchor `key`, then everything riding it.
+struct Assembly {
+    key: u16,
+    members: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -285,4 +393,21 @@ fn added_solids(old: &Scene, shape: &Scene, pl: &PlacedElement) -> Result<Solids
         bail!("growth must retain every solid and add at least one");
     }
     Ok(boxes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::assemblies_cross;
+
+    #[test]
+    fn members_of_two_assemblies_may_not_sweep_through_each_other() {
+        // A deck rising past a shelf tied lower down, which rises less.
+        let deck = ([0.0, 0.2, 0.0], [0.1, 1.0, 0.1]);
+        let shelf = ([0.05, 0.5, 0.05], [0.15, 0.6, 0.15]);
+        let rope = ([0.09, 0.1, 0.0], [0.1, 0.9, 0.01]);
+        assert!(assemblies_cross(&[(0, deck), (1, shelf)]));
+        // Its own rope sweeps with it; a shelf off to the side is clear.
+        assert!(!assemblies_cross(&[(0, deck), (0, rope)]));
+        assert!(!assemblies_cross(&[(0, deck), (1, ([0.1, 0.5, 0.0], [0.2, 0.6, 0.1]))]));
+    }
 }

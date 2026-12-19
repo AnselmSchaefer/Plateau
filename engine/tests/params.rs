@@ -12,8 +12,8 @@ use plateau_engine::{Limits, Region, Wasm};
 /// hundred times how many there are, in stone: what it was given, read back through `sample`.
 fn echo() -> Vec<u8> {
     let wat = r#"(module
-  (import "plateau:region/host@0.13.0" "seed" (func $seed (result i64)))
-  (import "plateau:region/host@0.13.0" "params" (func $params (param i32)))
+  (import "plateau:region/host@0.14.0" "seed" (func $seed (result i64)))
+  (import "plateau:region/host@0.14.0" "params" (func $params (param i32)))
   (memory (export "memory") 2 2)
   (global $next (mut i32) (i32.const 8192))
   (func $alloc (export "cabi_realloc") (param i32 i32 i32) (param $n i32) (result i32) (local $p i32)

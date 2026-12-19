@@ -2,7 +2,7 @@
 package plateau:life-draft@0.0.0;
 
 interface lifecycle {
-    use plateau:region/types@0.13.0.{point, scene, part, affordances, command};
+    use plateau:region/types@0.14.0.{point, scene, part, affordances, command};
 
     enum failure {
         unknown-form, bad-state, bad-reference, unavailable, bad-deadline,
@@ -30,6 +30,7 @@ interface lifecycle {
         offers: affordances,
         seat-anchors: list<u16>,
         control-anchors: list<u16>,
+        climb-anchors: list<tuple<u16, u16>>,
     }
 
     variant cause {

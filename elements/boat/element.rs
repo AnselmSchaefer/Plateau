@@ -173,6 +173,7 @@ impl Element for WoodenBoat {
                 Seat::new("stern thwart", point(0.0, THWART_TOP, 0.832), 0.0, 1.0, 2.4, 160.0),
             ],
             controls: vec![Control::from_seat("oars", 0, point(0.0, OARLOCK.1, ROWER_Z), 1.0, 2.4, &["row", "steer"], &[])],
+            climbs: Vec::new(),
         }
     }
 

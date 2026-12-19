@@ -2,7 +2,7 @@
 //! answer for each point that the test writes, to be made wrong on purpose.
 
 /// How the modules here ask for their seed: from the one interface the engine gives.
-pub const SEED_IMPORT: &str = r#"(import "plateau:region/host@0.13.0" "seed" (func $seed (result i64)))"#;
+pub const SEED_IMPORT: &str = r#"(import "plateau:region/host@0.14.0" "seed" (func $seed (result i64)))"#;
 
 /// A module that keeps the world as the canonical ABI lays it out: it answers each point with what
 /// `answer` writes (WebAssembly that has `$p`, the point's address, and `$at`, the answer's: its

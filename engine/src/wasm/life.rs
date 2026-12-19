@@ -406,8 +406,9 @@ impl crate::compose::CompiledElement {
     }
 
     /// The proposed body's shape must also be reproducible by scene(seed, params)
-    /// for the ordinary placement, clipping and promotion paths. No other effects yet.
-    pub(crate) fn proposed_body(&self, seed: u64, params: &[f32], life: &Life) -> Result<(Scene, Anchors)> {
+    /// for the ordinary placement, clipping and promotion paths. Of its offers,
+    /// only holds to climb by, each running between two of its own anchors.
+    pub(crate) fn proposed_body(&self, seed: u64, params: &[f32], life: &Life) -> Result<ProposedBody> {
         let revision = self.definition.revision(life.form)?;
         let mut guest = self.compiled.instantiate_with(seed, params)?;
         let (p, n) = guest.life_params(params)?;
@@ -416,18 +417,40 @@ impl crate::compose::CompiledElement {
         let ret = guest.call_life("describe-body", (seed, p, n, u32::from(life.form), s, life.state.len() as u32, revision))?;
         let d = Bytes(guest.memory.data(&guest.store));
         d.success(ret, 4)?;
-        d.slice(ret, 1, 84)?;
-        // result tag, scene, then seven lists (including the two in offers).
-        for len in (32..=80).step_by(8) {
-            if len != 48 && d.u32(ret + len)? != 0 {
-                bail!("unsupported body parts or offers");
+        d.slice(ret, 1, 100)?;
+        // Result tag, scene (24 bytes), parts, part IDs, anchors, the offers'
+        // seats, controls and climbs, then seat, control and climb anchors.
+        for len in [32, 40, 56, 64, 80, 88] {
+            if d.u32(ret + len)? != 0 {
+                bail!("unsupported body parts, seats or controls");
             }
         }
         let anchors = d.anchors(ret + 44)?;
+        let offers = super::read_affordances(d, ret + 52)?;
+        let ends = d.climb_anchors(ret + 92)?;
+        if ends.len() != offers.climbs.len() {
+            bail!("each climb needs its two anchors");
+        }
+        for (c, (low, high)) in offers.climbs.iter().zip(&ends) {
+            if low == high || anchors.get(low) != Some(&c.low) || anchors.get(high) != Some(&c.high) {
+                bail!("climb `{}` does not run between its anchors", c.name);
+            }
+        }
         let scene = super::read_scene(d, ret + 4)?;
         guest.finish_life("describe-body", ret)?;
-        Ok((scene, anchors))
+        let ends = ends.into_iter().flat_map(|(low, high)| [low, high]).collect();
+        Ok(ProposedBody { scene, anchors, ends, climbs: offers.climbs })
     }
+}
+
+/// A body a lifecycle guest proposed, checked: its shape, its anchors and the
+/// holds it offers to climb by, each found to run between two of those anchors.
+/// An anchor that ends a hold is no place to mount anything.
+pub(crate) struct ProposedBody {
+    pub scene: Scene,
+    pub anchors: Anchors,
+    pub ends: std::collections::BTreeSet<u16>,
+    pub climbs: Vec<crate::ClimbOffer>,
 }
 
 /// Per-thread diagnostics for a measured interval. Includes both validation
@@ -575,6 +598,20 @@ impl Bytes<'_> {
             }
         }
         Ok(anchors)
+    }
+
+    fn climb_anchors(&self, at: u32) -> Result<Vec<(u16, u16)>> {
+        let n = self.u32(at + 4)? as usize;
+        if n > crate::Affordances::MOST_CLIMBS {
+            bail!("more than {} climbs", crate::Affordances::MOST_CLIMBS);
+        }
+        // A pair of u16 is aligned to two, not four.
+        let ptr = self.u32(at)?;
+        if !ptr.is_multiple_of(2) {
+            bail!("climb anchors out of line");
+        }
+        self.slice(ptr, 4 * n, 1)?;
+        (0..n as u32).map(|i| Ok((self.id(ptr + 4 * i)?, self.id(ptr + 4 * i + 2)?))).collect()
     }
 
     fn id(&self, at: u32) -> Result<u16> {

@@ -84,6 +84,7 @@ impl Element for JetKart {
         Affordances {
             seats: vec![Seat::new("seat", point(0.0, 0.55, 0.25), 0.0, 1.0, 2.2, 140.0)],
             controls: vec![Control::from_seat("wheel", 0, point(0.0, 0.7, -0.2), 1.0, 2.2, &["thrust", "steer"], &["brake"])],
+            climbs: Vec::new(),
         }
     }
 

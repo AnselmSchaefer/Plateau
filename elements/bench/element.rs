@@ -68,6 +68,7 @@ impl Element for Bench {
                 Seat::new("right end", point(0.38, TOP, -0.03), 0.0, 1.0, 2.2, 200.0),
             ],
             controls: Vec::new(),
+            climbs: Vec::new(),
         }
     }
 }

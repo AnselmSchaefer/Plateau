@@ -1545,17 +1545,7 @@ impl World {
         let mut undone = Vec::new();
         let mut refused = None;
         for g in group {
-            let mut done = self.history.undo.remove(g);
-            // Growth is clock work, so undoing a mount does not lower its
-            // support. Redo must place the rider where it was removed.
-            if let WorldAction::PlaceElement(pl) = &done.action
-                && let Some(now) = self.find(pl.id)
-                && now.pos != pl.pos
-                && self.graph.supports_of(pl.id).into_iter().filter_map(|n| n.element()).any(|id| self.life(id).is_some())
-                && let WorldAction::PlaceElement(saved) = &mut Arc::make_mut(&mut done).action
-            {
-                saved.pos = now.pos;
-            }
+            let done = self.history.undo.remove(g);
             self.gone_edit = None;
             said = match self.undo_one(done.action.clone(), body) {
                 Ok(said) => said,

@@ -81,6 +81,7 @@ impl Element for Strider {
         Affordances {
             seats: vec![Seat::new("saddle", point(0.0, 1.04, 0.1), 0.0, 1.0, 2.2, 160.0)],
             controls: vec![Control::from_seat("reins", 0, point(0.0, 1.2, -0.5), 1.0, 2.2, &["walk", "turn"], &[])],
+            climbs: Vec::new(),
         }
     }
 

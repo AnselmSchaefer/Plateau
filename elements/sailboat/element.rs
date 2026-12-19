@@ -78,6 +78,7 @@ impl Element for Sailboat {
         Affordances {
             seats: vec![Seat::new("helm seat", point(0.0, SEAT_Y, 0.85), 0.0, 1.0, 2.4, 160.0)],
             controls: vec![Control::from_seat("sheet and tiller", 0, point(0.0, 0.62, 1.1), 1.0, 2.4, &["trim", "tiller"], &[])],
+            climbs: Vec::new(),
         }
     }
 

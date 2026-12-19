@@ -89,7 +89,7 @@ and the river's lines (`Land::bridges`). It is saved
 as data, named by its hash, and made again from its seed when missing.
 
 **A tile is given its part of it as pure data.** The host's `landscape` import
-(`plateau:region@0.13.0`) gives the tile its *window*: 17 × 17 control points reaching 32 m past
+(`plateau:region@0.14.0`) gives the tile its *window*: 17 × 17 control points reaching 32 m past
 its square, the stretches of rivers near it, the lakes that reach into it, and the paths and roads
 that pass near (a tile built for any other version of the interface is refused, and built again
 from its source). The SDK reads the

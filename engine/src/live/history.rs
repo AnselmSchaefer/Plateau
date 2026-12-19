@@ -94,6 +94,53 @@ impl WorldAction {
         }
     }
 
+    /// Where it leaves the element `id` standing, or took it from: the first
+    /// place it names it.
+    pub fn placed_at(&self, id: u32) -> Option<[f32; 3]> {
+        let of = |pl: &PlacedElement| (pl.id == id).then_some(pl.pos);
+        match self {
+            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => of(pl),
+            WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => of(pl),
+            WorldAction::CutElement { lower, upper, .. } => of(lower).or_else(|| of(upper)),
+            WorldAction::Fell { after, .. } | WorldAction::Refit { after, .. } => of(after),
+            WorldAction::RelocateElement { id: moved, after, .. } => (*moved == id).then_some(after.pos),
+            WorldAction::Many(all) => all.iter().find_map(|a| a.placed_at(id)),
+            _ => None,
+        }
+    }
+
+    /// Every place it names an element `id` standing at `lifted[id].0`, moved
+    /// on by `lifted[id].1` (growth lifted it, or what it rested on).
+    pub fn lift(&mut self, lifted: &BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+        fn at(id: u32, pos: &mut [f32; 3], lifted: &BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+            if let Some((from, by)) = lifted.get(&id)
+                && pos == from
+            {
+                *pos = [0, 1, 2].map(|i| pos[i] + by[i]);
+            }
+        }
+        match self {
+            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => at(pl.id, &mut pl.pos, lifted),
+            WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => at(pl.id, &mut pl.pos, lifted),
+            WorldAction::CutElement { original, lower, upper } => {
+                for pl in [original, lower, upper] {
+                    at(pl.id, &mut pl.pos, lifted);
+                }
+            }
+            WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
+                for pl in [before, after] {
+                    at(pl.id, &mut pl.pos, lifted);
+                }
+            }
+            WorldAction::RelocateElement { id, before, after, .. } => {
+                at(*id, &mut before.pos, lifted);
+                at(*id, &mut after.pos, lifted);
+            }
+            WorldAction::Many(all) => all.iter_mut().for_each(|a| a.lift(lifted)),
+            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+        }
+    }
+
     /// The terrain edit it made, and where in the log, if it made one.
     pub fn terrain_edit(&self) -> Option<usize> {
         match self {

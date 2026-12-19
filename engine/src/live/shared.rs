@@ -616,6 +616,10 @@ impl<R: crate::Region> crate::Region for AmongBodies<R> {
         self.region.element_bounds()
     }
 
+    fn holds(&mut self, lo: [f32; 3], hi: [f32; 3]) -> crate::Result<Vec<crate::Hold>> {
+        self.region.holds(lo, hi)
+    }
+
     fn scatter(&mut self) -> crate::Result<Vec<crate::Scatter>> {
         self.region.scatter()
     }

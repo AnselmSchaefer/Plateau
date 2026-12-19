@@ -124,6 +124,7 @@ impl Element for Amphibian {
                 Seat::new("passenger's seat", point(SEAT_X, SEAT_Y, SEAT_Z), 0.0, 1.0, 2.2, 160.0),
             ],
             controls: vec![Control::from_seat("wheel", 0, point(-SEAT_X, 1.02, -0.32), 1.0, 2.2, &["drive", "steer"], &["brake"])],
+            climbs: Vec::new(),
         }
     }
 

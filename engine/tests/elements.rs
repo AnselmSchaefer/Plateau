@@ -411,7 +411,7 @@ fn sdf_hill_keeps_distance_laws_and_nans_unseen_when_composed() {
 fn invalid_element_bounds_are_rejected_by_sandbox() {
     // A valid WASM module whose `element-bounds` returns inverted bounds (lo >= hi) must be rejected.
     let wat = r#"(module
-      (import "plateau:region/host@0.13.0" "seed" (func $seed (result i64)))
+      (import "plateau:region/host@0.14.0" "seed" (func $seed (result i64)))
       (memory (export "memory") 2 2)
       (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024))
       (func (export "sample") (param i32 i32 f32) (result i32) (i32.const 0))

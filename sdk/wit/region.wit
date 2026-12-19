@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.13.0;
+package plateau:region@0.14.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -226,10 +226,25 @@ interface types {
         buttons: list<string>,
     }
 
-    /// What an element offers a character: at most 8 seats and 8 controls.
+    /// A hold a character climbs by (ISLAND_PLAN.md, I2): a straight run from `low` to `high`, in
+    /// the element's own metres, taken by a body whose axis comes within `reach` of it and whose
+    /// height is from `shortest` to `tallest` (metres, at scale 1). The body's own grip does not
+    /// matter: pressed against the hold it climbs at its walking pace, and while it holds on it
+    /// slides down no faster than that.
+    record climb {
+        name: string,
+        low: point,
+        high: point,
+        reach: f32,
+        shortest: f32,
+        tallest: f32,
+    }
+
+    /// What an element offers a character: at most 8 seats, 8 controls and 8 climbs.
     record affordances {
         seats: list<seat>,
         controls: list<control>,
+        climbs: list<climb>,
     }
 
     /// What a character working a control asks of it: which control, each axis (-1 to 1, as many
@@ -501,6 +516,8 @@ interface types {
         offers: affordances,
         seat-anchors: list<u16>,
         control-anchors: list<u16>,
+        /// The anchors each of `offers.climbs` runs between: its low end's, then its high end's.
+        climb-anchors: list<tuple<u16, u16>>,
     }
 
     variant cause {

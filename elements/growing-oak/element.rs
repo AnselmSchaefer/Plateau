@@ -1,5 +1,6 @@
 //! A rooted acorn. Two wet seconds add a shoot and then a crown.
 //! Each stage keeps every earlier solid so a cut never needs the live guest.
+//! The shoot and the trunk offer the tiny a hold between two stable anchors.
 use plateau_sdk::{life::*, *};
 
 struct Oak(u64);
@@ -10,13 +11,34 @@ fn tip(revision: u32) -> Point {
     point(0.3125, if revision == 1 { 0.1875 } else { 1.125 }, 0.0)
 }
 
+// The trunk is a hold for the tiny from the root collar (anchor 1, the
+// root's top cap) up to where the bough leaves it (anchor 2, the bough's
+// first cap), which rises as the oak grows. Anchors lie on the surface.
+const COLLAR: Point = Point { x: 0.0, y: 0.04, z: 0.0 };
+
+fn thickness(revision: u32) -> f32 {
+    if revision == 1 { 0.012 } else { 0.039 }
+}
+
+fn fork(revision: u32) -> Point {
+    point(0.0, tip(revision).y - 3.0 * thickness(revision), 0.0)
+}
+
+fn trunk(revision: u32) -> Vec<Climb> {
+    if revision == 0 {
+        return vec![];
+    }
+    let reach = if revision == 1 { 0.05 } else { 0.2 };
+    vec![Climb::new("trunk", COLLAR, fork(revision), reach, 0.0085, 0.1)]
+}
+
 fn bough(revision: u32) -> MeshBuilder {
     let mut wood = MeshBuilder::new();
     wood.tint(157, 111, 66);
     let at = tip(revision);
-    let r = if revision == 1 { 0.012 } else { 0.039 };
+    let r = thickness(revision);
     wood.sweep_tube(&[
-        (point(0.0, at.y - 3.0 * r, 0.0), r),
+        (fork(revision), r),
         (point(0.22, at.y - 1.5 * r, 0.0), 0.8 * r),
         (point(at.x, at.y - 0.016, 0.0), 0.009),
     ], 8, true, Material::Wood);
@@ -32,7 +54,7 @@ fn shape(seed: u64, revision: u32) -> Scene {
     };
     let mut root = MeshBuilder::new();
     root.tint(162, 85, 32);
-    root.sweep_tube(&[(point(0.0, -0.2, 0.0), 0.012), (point(0.0, 0.04, 0.0), 0.032)], 10, true, Material::Wood);
+    root.sweep_tube(&[(point(0.0, -0.2, 0.0), 0.012), (COLLAR, 0.032)], 10, true, Material::Wood);
     root.ellipsoid(point(0.0, 0.04, 0.0), point(0.04, 0.045, 0.04), 10, 6, Material::Wood);
     root.tint(89, 49, 26);
     root.ellipsoid(point(0.0, 0.068, 0.0), point(0.043, 0.021, 0.043), 10, 5, Material::Wood);
@@ -86,6 +108,9 @@ impl Element for Oak {
     fn name(&self) -> &str { "Growing oak" }
     fn lifecycle(&self) -> Option<&dyn Lifecycle> { Some(self) }
     fn scene(&self) -> Scene { shape(self.0, param(&params(), 0, 0.0) as u32) }
+    fn affordances(&self) -> Affordances {
+        Affordances { seats: vec![], controls: vec![], climbs: trunk(param(&params(), 0, 0.0) as u32) }
+    }
 }
 
 fn stage(revision: u32, tick: u64) -> Result<Start, Failure> {
@@ -132,10 +157,19 @@ impl Lifecycle for Oak {
     fn describe_body(&self, input: DefinitionInput, current: Life, revision: u32) -> Result<Body, Failure> {
         let seed = input.seed;
         self.validate_life(input, current)?;
-        let anchors = if revision == 0 { vec![] } else { vec![Anchor { id: 7, at: tip(revision), part_id: None }] };
+        let anchors = if revision == 0 { vec![] } else {
+            vec![
+                Anchor { id: 1, at: COLLAR, part_id: None },
+                Anchor { id: 2, at: fork(revision), part_id: None },
+                Anchor { id: 7, at: tip(revision), part_id: None },
+            ]
+        };
+        let climbs = trunk(revision);
+        let climb_anchors = climbs.iter().map(|_| (1, 2)).collect();
         Ok(Body {
             shape: shape(seed, revision), parts: vec![], part_ids: vec![], anchors,
-            offers: Affordances { seats: vec![], controls: vec![] }, seat_anchors: vec![], control_anchors: vec![],
+            offers: Affordances { seats: vec![], controls: vec![], climbs }, seat_anchors: vec![], control_anchors: vec![],
+            climb_anchors,
         })
     }
 }
