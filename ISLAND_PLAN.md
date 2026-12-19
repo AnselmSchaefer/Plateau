@@ -1021,6 +1021,41 @@ passed 658 tests in 74 targets. Engine and net Clippy passed with warnings
 denied. The module map was made again for the solids that growth and routes
 now build. Interactive play and other machines remain unconfirmed.
 
+**Carved riders trial, 2026-12-19.** A carved deck, rope or house now rises
+with the oak. Its seat at the anchor is measured on its own solid and edits,
+which every viewer shares, not on what is drawn of it. Its sweep includes
+anything added to it. A tiny cuts a 2 mm notch in the deck's top, east of
+its seat. At tick 120 the deck rises 93.75 cm with the notch, which is air
+at both sizes, with wood on either side. Nothing of the deck stays behind.
+A tiny stands beside the notch on the raised deck. Restart, a replica
+receiving the tick twice and a late join agree. Undoing the notch after
+the lift takes it from the raised deck. A window cut through the tiny
+house's wall rises with the deck, rope and house.
+
+Three carved decks still wait, each with its reason in the reading. A notch
+under the deck's west end takes the wood it sat on: *rider is not seated at
+the anchor*. A terrain stroke that carved the deck stays where it was dug,
+so the deck would leave it behind, and a terrain carve in the air on the
+deck's way would cut it there: *a terrain carve reaches a carved rider*.
+Bringing terrain carves along, as a fall or a driven body does, would leave
+the stroke's undo removing a carve the deck now keeps. A cut rider waits
+for I3.
+
+Surprise. A tiny standing on the deck while she carved the house became
+something the deck rests on. The reading named it: *an attachment is joined
+to something that stays*. Walking off cleared it. Contact with a body does
+not yet tell above from below. The test walks her off, and the cause is
+left for the shared collision cases above.
+
+Results. `a_carved_platform_rises_with_its_notch_at_either_size`,
+`a_deck_carved_at_its_seat_or_by_the_terrain_waits` and
+`a_carved_house_rises_on_the_deck_with_its_window` replace the test that
+expected a carved deck to wait. All 30 growth tests pass. The engine's 56
+release test targets passed 563 tests with six ignored, the machine
+recordings replayed unchanged and the 17 network tests passed. Engine Clippy
+passed with warnings denied. No module, contract or save format changed.
+Interactive play and other machines remain unconfirmed.
+
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
 the final scene, anchors and state with uninterrupted growth. A blocked revision
@@ -1285,8 +1320,7 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I2.** Keep local cuts intact when a surviving support moves:
-a carved deck, rope or house still stalls growth. Let an owner consent to
-another player's attachment instead of requiring one owner. Try the rope
-and trunk holds in the window at both sizes.
+**Next in I2.** Let an owner consent to another player's attachment
+instead of requiring one owner. Record when each stage began. Try the
+rope, the trunk holds and a carved deck's lift in the window at both sizes.
 Partition remains unavailable until I3.

@@ -5,6 +5,7 @@ use super::{Footing, LayerChange, World};
 use super::moves::{Mover, Pose};
 use super::shared::{Box3, corners_box};
 use crate::compose::{Composed, Marked, PlacedElement, shaped};
+use crate::edit::Op;
 use crate::cut::ObjectPhysics;
 use crate::mesh_sdf::MeshSdf;
 use crate::{ClimbOffer, ElementBounds};
@@ -127,10 +128,9 @@ impl World {
             if self.owner_of(m) != owner {
                 bail!("growth would move another owner's placement");
             }
-            // Its seat is checked against drawn solids, which a carved rider
-            // hides from a small enough viewer: it waits, whoever looks.
-            if modified(pl) {
-                bail!("a carved rider waits");
+            // A cut makes new pieces, and which keeps the tie is I3's to say.
+            if !pl.clips.is_empty() {
+                bail!("a cut rider waits");
             }
             if self.footing(m) != Some(Footing::Loose) || pl.locked || self.life(m).is_some()
                 || self.runtime.parts_of(m).is_some() || self.runtime.affordances_of(m).is_none_or(|a| !a.only_climbs())
@@ -178,6 +178,34 @@ impl World {
         }
     }
 
+    /// Whether the rider `id` touches `seat` (on its surface or holding it
+    /// inside). A carved rider is asked of its own solid and edits, which
+    /// every viewer shares, never of what is drawn of it: its drawn solids
+    /// are hidden from a small enough viewer.
+    fn seated(&self, id: u32, seat: [f32; 3]) -> Result<bool> {
+        const NEAR: f32 = 0.00001;
+        let pl = self.find(id).ok_or_else(|| format_err!("missing rider"))?;
+        if !pl.is_promoted() {
+            return Ok(self.scene.distance_to_solids_of(id, seat, NEAR).is_some());
+        }
+        let sdf = self.catalog.cached_mesh_sdf(&pl.module, pl.seed, &pl.params, &pl.clips).ok_or_else(|| format_err!("missing rider solid"))?;
+        let tf = pl.transform();
+        let p = tf.world_to_local_point(seat);
+        let mut a = sdf.sample(p, f32::INFINITY).ok_or_else(|| format_err!("missing rider solid"))?;
+        for e in &pl.local_edits {
+            a = e.apply(p, a);
+        }
+        Ok(a.distance * tf.scale <= NEAR)
+    }
+
+    /// Whether a terrain carve since `pl` was first carved reaches `within`.
+    fn terrain_carves_reach(&self, pl: &PlacedElement, (blo, bhi): Box3) -> bool {
+        pl.is_promoted() && self.edits.edits()[pl.sdf_after_edits().min(self.edits.len())..].iter().any(|e| {
+            let (lo, hi) = e.influence_bounds();
+            e.op == Op::Carve && (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a]) && !e.spare.is_some_and(|sp| sp.holds_grown(blo, bhi, e.blend))
+        })
+    }
+
     fn growth_rights(&self, pl: &PlacedElement, (lo, hi): Box3) -> Result<()> {
         let owner = self.owner_of(pl.id).ok_or_else(|| format_err!("growth needs an owner"))?;
         let action = crate::rules::Action::GrowElement { lo, hi, player_size: pl.stamp_size };
@@ -196,7 +224,7 @@ impl World {
         let child = lift.members[0];
         let seat = self.find(child).expect("checked rider").pos;
         let &at = anchors.get(&lift.key).ok_or_else(|| format_err!("an edit reaches anchor {}", lift.key))?;
-        if self.body_anchors(host)?.get(&lift.key) != Some(&seat) || self.scene.distance_to_solids_of(child, seat, 0.00001).is_none() {
+        if self.body_anchors(host)?.get(&lift.key) != Some(&seat) || !self.seated(child, seat)? {
             bail!("rider is not seated at the anchor");
         }
         let delta = [0, 1, 2].map(|i| at[i] - seat[i]);
@@ -218,9 +246,21 @@ impl World {
             if moved.transform() != to {
                 bail!("lift would change the rider's orientation");
             }
-            let (lo, hi) = corners_box(from, p.local_lo, p.local_hi);
-            let end = corners_box(to, p.local_lo, p.local_hi);
+            // What is added to a carved rider reaches beyond what its module made.
+            let (mut local_lo, mut local_hi) = (p.local_lo, p.local_hi);
+            for (lo, hi) in pl.local_edits.iter().filter(|e| e.op == Op::Add).map(|e| e.influence_bounds()) {
+                local_lo = [0, 1, 2].map(|i| local_lo[i].least(lo[i]));
+                local_hi = [0, 1, 2].map(|i| local_hi[i].most(hi[i]));
+            }
+            let (lo, hi) = corners_box(from, local_lo, local_hi);
+            let end = corners_box(to, local_lo, local_hi);
             let sweep = ([0, 1, 2].map(|i| lo[i].least(end.0[i])), [0, 1, 2].map(|i| hi[i].most(end.1[i])));
+            // A carved rider takes only its own edits along. A terrain carve
+            // stays where it was dug: one shaping it would be left behind, and
+            // one where it goes would cut it there.
+            if self.terrain_carves_reach(pl, sweep) {
+                bail!("a terrain carve reaches a carved rider");
+            }
             // What is dug out of or added to the wood is no longer what the anchor
             // stood on: a lift through it waits, rather than leave a rider on air.
             if reached.iter().any(|&b| penetrates(b, sweep)) {
@@ -370,10 +410,6 @@ impl World {
         }
         Ok(())
     }
-}
-
-fn modified(pl: &PlacedElement) -> bool {
-    pl.is_promoted() || !pl.clips.is_empty() || !pl.local_edits.is_empty()
 }
 
 /// Every anchor in the world, each checked to lie on the body, then those a

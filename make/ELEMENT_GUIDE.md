@@ -485,9 +485,10 @@ span and 2,048 terrain probes per revision.
 
 The host checks the full solid bounds even when the guest's own point
 is clear. It tests the added solids against the edited ground, checks
-placement rights, routes and stakes, and refuses growth on carved,
+placement rights, routes and stakes, and refuses growth on cut,
 carried or locked objects, during unsettled work or where materials
-are metered. A refusal keeps the old shape, parameters and state. The
+are metered. A carved body grows with its edits kept: a notch or a
+removed bough stays as it was cut. A refusal keeps the old shape, parameters and state. The
 ordinary wake retry policy applies.
 
 #### Supporting a platform and what rides it
@@ -531,8 +532,12 @@ on what rests on it, and what is tied to it by a kind that moves with it.
 The [hanging rope](../elements/hanging-rope/element.rs) hooks over the
 deck's east end and the [tiny house](../elements/tiny-house/element.rs)
 stands on its west half. Every member must be a static, loose scene owned
-by the oak's owner, with no cuts or local edits, no seats or controls, and
-no relation to anything that stays behind. Another player's house on the
+by the oak's owner, uncut, with no seats or controls, and no relation to
+anything that stays behind. A member carved in its own frame keeps its
+notches and windows as it rises. One a terrain stroke carved still waits,
+as does one with a terrain carve in its path: such a carve stays where it
+was dug. The tied rider must still touch its anchor, measured on its
+carved solid: a notch under the seat stalls the step. Another player's house on the
 deck stalls the step until it is taken away: growth never moves what its
 owner does not own. For each member the host checks a box enclosing its
 entire translation against retained wood, terrain, other solids, players,

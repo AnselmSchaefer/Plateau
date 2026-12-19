@@ -500,36 +500,143 @@ fn redoing_the_platform_and_tie_restores_the_higher_contact() {
     assert_eq!(w.to_save(), after);
 }
 
+/// Carve `edit` into the deck (placement 2) as a tiny standing beside it.
+fn carve_deck(w: &mut World, edit: plateau_engine::edit::Edit) {
+    use plateau_engine::live::SculptTarget;
+    use plateau_engine::physics::Tool;
+    let [x, y, z] = w.find(2).unwrap().pos;
+    let mut tiny = Body::of_size(0.017);
+    tiny.feet = [x as f64 + 0.07, y.into(), z.into()];
+    let hit = edit.center;
+    let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Element(2) });
+    assert!(out.is_done(), "{out:?}");
+    stand_back(w);
+}
+
+/// Ann back where `apply` keeps her, out of the crown's way.
+fn stand_back(w: &mut World) {
+    let mut ann = Body::of_size(1.7);
+    ann.feet = [20.0, 0.0, 26.0];
+    w.players.insert("ann".into(), ann);
+}
+
+/// The world's surface about a notch at `at`, seen by `size`: air in its
+/// middle, wood of the deck on both sides along X.
+fn notch_at(w: &mut World, at: [f32; 3], size: f32) {
+    let points = [at, [at[0] - 0.005, at[1] - 0.004, at[2]], [at[0] + 0.005, at[1] - 0.004, at[2]]];
+    let mut out = Vec::new();
+    plateau_engine::Region::sample(&mut w.region, &points, size, &mut out).unwrap();
+    assert!(out[0].distance > 0.0, "{size}: {out:?}");
+    assert!(out[1..].iter().all(|a| a.distance < 0.0), "{size}: {out:?}");
+}
+
 #[test]
-fn a_carved_platform_keeps_its_local_cut_and_its_lower_support() {
+fn a_carved_platform_rises_with_its_notch_at_either_size() {
+    use plateau_engine::edit::Edit;
+    let mut w = platform(garden(), Some(7.0));
+    let [x, y, z] = w.find(2).unwrap().pos;
+    // A tiny's 2 mm notch in the deck's top, well east of its seat.
+    let notch = [x + 0.045, y + 0.014, z];
+    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, notch, 0.0, None, 0.017));
+    let carved = w.find(2).unwrap().clone();
+    assert!(carved.is_promoted() && carved.local_edits.len() == 1);
+    assert!(w.is_held_up(2));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Ok("mature oak".into())));
+    let relations = w.to_save().relations;
+    advance(&mut w, 59, 4);
+    let state = w.state();
+    let mut cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap(), 0.017);
+    let lift = 1.125 - 0.1875;
+    let risen = [notch[0], notch[1] + lift, notch[2]];
+    for world in [&mut w, &mut cold] {
+        advance(world, 1, 1);
+        stage(world, 2);
+        let deck = world.find(2).unwrap();
+        assert_eq!(deck.pos, world.body_anchors(1).unwrap()[&7]);
+        assert_eq!((&deck.local_edits, deck.promoted), (&carved.local_edits, carved.promoted));
+        assert_eq!(world.to_save().relations, relations);
+        assert!(world.is_held_up(2));
+        for size in [0.017, 1.7] {
+            notch_at(world, risen, size);
+        }
+        // Where the notch was is open air: nothing of the deck stayed behind.
+        let mut out = Vec::new();
+        plateau_engine::Region::sample(&mut world.region, &[[notch[0] + 0.005, notch[1] - 0.004, notch[2]]], 0.017, &mut out).unwrap();
+        assert!(out[0].distance > 0.0, "{out:?}");
+        // A tiny stands on the raised deck beside the notch.
+        let tiny = Body::standing(&mut world.combined(), [f64::from(x) + 0.02, f64::from(risen[1]) + 0.05, z.into()], 0.017).unwrap();
+        assert_eq!(tiny.on, Some(Material::Wood));
+        assert!((tiny.feet[1] as f32 - risen[1]).abs() < 0.001, "{tiny:?}");
+    }
+    assert_eq!(w.to_save(), cold.to_save());
+    // The lift is clock work: undoing the notch afterwards takes it from the raised deck.
+    apply(&mut w, Action::Undo);
+    assert!(w.find(2).unwrap().local_edits.is_empty());
+    assert_eq!(w.find(2).unwrap().pos, w.body_anchors(1).unwrap()[&7]);
+    apply(&mut w, Action::Redo);
+    notch_at(&mut w, risen, 0.017);
+    w.restore(&state).unwrap();
+    use plateau_engine::session::{Replica, Session};
+    let mut session = Session::new(w);
+    let joined = session.join("ann").unwrap();
+    let mut replica = Replica::join("ann", &joined, root(), Limits::default()).unwrap();
+    session.tick(1).unwrap();
+    let lines = session.since(joined.seq).unwrap();
+    replica.receive(&lines).unwrap();
+    replica.receive(&lines).unwrap();
+    assert_eq!(replica.world.hash(), session.world().hash());
+    let mut late = session.world().checkpoint().unwrap().open(root(), Limits::default()).unwrap();
+    for world in [&mut replica.world, &mut late] {
+        assert_eq!(world.find(2), cold.find(2));
+        notch_at(world, risen, 0.017);
+    }
+}
+
+#[test]
+fn a_deck_carved_at_its_seat_or_by_the_terrain_waits() {
     use plateau_engine::edit::Edit;
     use plateau_engine::live::SculptTarget;
     use plateau_engine::physics::Tool;
+    let waits = |w: &mut World, why: &str| {
+        assert_eq!(w.reading(1, None).unwrap().then, Some(Err(why.into())));
+        let old = w.to_save();
+        w.take_changes();
+        advance(w, 60, 4);
+        assert!(w.take_changes().layers.is_empty());
+        let cold = open(w.to_save(), 0.017);
+        for world in [&*w, &cold] {
+            assert_eq!(world.life(1).unwrap().refusal, Some(Refusal::Failed));
+            assert_eq!(world.to_save().elements, old.elements);
+            assert_eq!(world.to_save().relations, old.relations);
+            assert!(world.is_held_up(2));
+        }
+    };
+    // A notch under the deck's west end takes the wood it sat on at the anchor.
+    let mut w = platform(garden(), Some(7.0));
+    let seat = w.find(2).unwrap().pos;
+    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [seat[0] + 0.001, seat[1], seat[2]], 0.0, None, 0.017));
+    waits(&mut w, "rider is not seated at the anchor");
 
+    // A stroke on the terrain carves the deck where it stands. It is the
+    // terrain's: it would stay behind when the deck rose.
     let mut w = platform(garden(), Some(7.0));
     let [x, y, z] = w.find(2).unwrap().pos;
-    let hit = [x + 0.045, y + 0.014, z];
-    let edit = Edit::carve(Shape::Sphere { radius: 0.002 }, hit, 0.0, None, 0.017);
+    let at = [x + 0.05, y + 0.014, z];
+    let edit = Edit::carve(Shape::Sphere { radius: 0.003 }, at, 0.0, None, 0.017);
     let mut tiny = Body::of_size(0.017);
     tiny.feet = [x as f64 + 0.07, y.into(), z.into()];
-    let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt {
-        edit, hit, tool: Tool::Saw, target: SculptTarget::Element(2),
-    });
+    let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit: at, tool: Tool::All, target: SculptTarget::Terrain { aimed: Some(2) } });
     assert!(out.is_done(), "{out:?}");
-    let old = w.to_save();
-    assert_eq!(w.find(2).unwrap().local_edits.len(), 1);
-    assert!(w.is_held_up(2));
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("a carved rider waits".into())));
-    w.take_changes();
-    advance(&mut w, 60, 4);
-    assert!(w.take_changes().layers.is_empty());
-    let cold = open(w.to_save(), 0.017);
-    for world in [&w, &cold] {
-        assert_eq!(world.life(1).unwrap().refusal, Some(Refusal::Failed));
-        assert_eq!(world.to_save().elements, old.elements);
-        assert_eq!(world.to_save().relations, old.relations);
-        assert!(world.is_held_up(2));
-    }
+    stand_back(&mut w);
+    assert!(w.find(2).unwrap().is_promoted() && w.find(2).unwrap().local_edits.is_empty());
+    waits(&mut w, "a terrain carve reaches a carved rider");
+
+    // A deck carved by itself, then a terrain carve in the air where it goes.
+    let mut w = platform(garden(), Some(7.0));
+    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [x + 0.045, y + 0.014, z], 0.0, None, 0.017));
+    let above = [x + 0.03, y + 0.5, z];
+    apply(&mut w, Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.05 }, above, 0.0, None, 1.7), hit: above, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+    waits(&mut w, "a terrain carve reaches a carved rider");
 }
 
 #[test]
@@ -693,6 +800,45 @@ fn the_deck_rope_and_house_rise_together_across_a_restart() {
     assert_eq!(places(&replica.world), lifted);
     let late = session.world().checkpoint().unwrap().open(root(), Limits::default()).unwrap();
     assert_eq!(places(&late), lifted);
+}
+
+#[test]
+fn a_carved_house_rises_on_the_deck_with_its_window() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::live::SculptTarget;
+    use plateau_engine::physics::Tool;
+    let mut w = assembly(garden(), "ann");
+    let house = w.find(4).unwrap().pos;
+    let before = places(&w);
+    // A tiny cuts a window through the house's east wall from the deck.
+    let window = [house[0] + 0.02, house[1] + 0.012, house[2]];
+    let mut tiny = Body::standing(&mut w.combined(), [f64::from(house[0]) + 0.045, f64::from(house[1]) + 0.02, house[2].into()], 0.017).unwrap();
+    assert_eq!(tiny.on, Some(Material::Wood));
+    let edit = Edit::carve(Shape::Sphere { radius: 0.003 }, window, 0.0, None, 0.017);
+    let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit: window, tool: Tool::Saw, target: SculptTarget::Element(4) });
+    assert!(out.is_done(), "{out:?}");
+    // Standing on the deck, she counts among what it touches until she walks off.
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("an attachment is joined to something that stays".into())));
+    apply(&mut w, Action::Walk { velocity: [0.0; 3], on: Some(Material::Grass), gaze: Default::default() });
+    let carved = w.find(4).unwrap().clone();
+    assert!(carved.is_promoted() && carved.local_edits.len() == 1);
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Ok("mature oak".into())));
+    advance(&mut w, 60, 4);
+    stage(&mut w, 2);
+    on_tip(&mut w, 1.125);
+    let lift = 1.125 - 0.1875;
+    for (a, b) in before.iter().zip(&places(&w)) {
+        assert!((b[1] - a[1] - lift).abs() < 1e-5, "{a:?} to {b:?}");
+    }
+    assert_eq!(w.find(4).unwrap().local_edits, carved.local_edits);
+    assert!(w.is_held_up(4));
+    let risen = [window[0], window[1] + lift, window[2]];
+    let mut cold = open(w.to_save(), 0.017);
+    for world in [&mut w, &mut cold] {
+        let mut out = Vec::new();
+        plateau_engine::Region::sample(&mut world.region, &[risen, window], 0.017, &mut out).unwrap();
+        assert!(out.iter().all(|a| a.distance > 0.0), "{out:?}");
+    }
 }
 
 fn stalled(w: &mut World, old: &WorldSave) {
