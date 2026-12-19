@@ -4,8 +4,11 @@
 use super::{Footing, LayerChange, World};
 use super::moves::{Mover, Pose};
 use super::shared::{Box3, corners_box};
-use crate::compose::{Composed, Marked, PlacedElement};
+use crate::compose::{Composed, Marked, PlacedElement, shaped};
 use crate::cut::ObjectPhysics;
+use crate::mesh_sdf::MeshSdf;
+use crate::{ClimbOffer, ElementBounds};
+use std::sync::Arc;
 use crate::graph::{Kind, Node, Relation};
 use crate::math::{Exact, dot3};
 use crate::wasm::life::{Anchors, Life};
@@ -33,20 +36,36 @@ impl World {
             })
     }
 
-    /// Stable IDs and world points of an uncut staged body's mount points (the ends of its holds are none). Reconstruct them
-    /// from the saved form, state and seed, never a renderer or a cached guest.
+    /// Stable IDs and world points of an uncut staged body's mount points (the ends of its holds are none),
+    /// but for those an edit on it reaches. Reconstruct them from the saved form, state and seed,
+    /// never a renderer or a cached guest.
     pub fn body_anchors(&self, id: u32) -> Result<std::collections::BTreeMap<u16, [f32; 3]>> {
         let pl = self.find(id).ok_or_else(|| format_err!("missing body"))?;
         let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
-        if !el.definition.staged || modified(pl) {
-            bail!("no intact staged body");
+        if !el.definition.staged || !pl.clips.is_empty() {
+            bail!("no whole staged body");
         }
         let life = self.life(id).ok_or_else(|| format_err!("missing life"))?;
         let body = el.proposed_body(pl.seed, &pl.params, &life.value)?;
-        if self.runtime.local_scene_of(id) != Some(&body.scene) {
+        if self.runtime.local_scene_of(id) != Some(&shaped(pl, &body.scene).0) {
             bail!("anchor scene disagrees with placement");
         }
-        world_anchors(pl, &body.scene, body.anchors, &body.ends)
+        let mut anchors = world_anchors(pl, &body.scene, body.anchors, &body.ends)?;
+        let reached = self.edit_boxes(pl, self.sdf_bounds_of(pl));
+        anchors.retain(|_, p| !reached.iter().any(|&b| penetrates(b, (*p, *p))));
+        Ok(anchors)
+    }
+
+    /// World boxes of every edit that shapes `pl`, its solid's bounds `own`:
+    /// what its module made no longer is, or no longer is all there is, within them.
+    fn edit_boxes(&self, pl: &PlacedElement, own: Option<ElementBounds>) -> Vec<Box3> {
+        if !pl.is_promoted() {
+            return Vec::new();
+        }
+        self.edits_shaping_in(pl, own).iter().map(|e| {
+            let (lo, hi) = e.influence_bounds();
+            corners_box(pl.transform(), lo, hi)
+        }).collect()
     }
 
     /// Each rigid supporting relation declared by its rider carries one
@@ -88,8 +107,9 @@ impl World {
             out.push(Assembly { key, members });
         }
         let mounted = |a: &u32| out.iter().any(|x| x.members[0] == *a);
+        // Ownership and the record of a carve hold nothing in place.
         let inside = |r: &Relation| match (&r.from, &r.to) {
-            _ if r.kind == Kind::OwnedBy || ties.contains(&r) => true,
+            _ if r.kind == Kind::OwnedBy || r.kind == Kind::CarvedInto || ties.contains(&r) => true,
             (Node::Element(a), Node::Element(b)) if *b == id => r.kind == Kind::RestsOn && mounted(a),
             (Node::Element(a), Node::Element(b)) => {
                 moving.contains(a) && moving.contains(b) && (r.kind == Kind::RestsOn || self.graph.moves_with(r.kind))
@@ -107,7 +127,12 @@ impl World {
             if self.owner_of(m) != owner {
                 bail!("growth would move another owner's placement");
             }
-            if self.footing(m) != Some(Footing::Loose) || pl.locked || modified(pl) || self.life(m).is_some()
+            // Its seat is checked against drawn solids, which a carved rider
+            // hides from a small enough viewer: it waits, whoever looks.
+            if modified(pl) {
+                bail!("a carved rider waits");
+            }
+            if self.footing(m) != Some(Footing::Loose) || pl.locked || self.life(m).is_some()
                 || self.runtime.parts_of(m).is_some() || self.runtime.affordances_of(m).is_none_or(|a| !a.only_climbs())
                 || self.runtime.local_scene_of(m).is_none_or(|s| !s.lights.is_empty() || s.instances.iter().any(|i| i.id != 0))
             {
@@ -167,10 +192,10 @@ impl World {
     /// new solids underneath it. No partial move or change of orientation.
     /// Each member's sweep is checked against the old and new wood, terrain,
     /// other solids, players, claims, routes and stakes.
-    fn plan_lift(&self, host: u32, lift: &Assembly, moving: &[u32], anchors: &Anchors, solids: &Solids) -> Result<Vec<(u32, Pose, Box3)>> {
+    fn plan_lift(&self, host: u32, lift: &Assembly, moving: &[u32], anchors: &Anchors, solids: &Solids, reached: &[Box3]) -> Result<Vec<(u32, Pose, Box3)>> {
         let child = lift.members[0];
         let seat = self.find(child).expect("checked rider").pos;
-        let &at = anchors.get(&lift.key).ok_or_else(|| format_err!("lost anchor"))?;
+        let &at = anchors.get(&lift.key).ok_or_else(|| format_err!("an edit reaches anchor {}", lift.key))?;
         if self.body_anchors(host)?.get(&lift.key) != Some(&seat) || self.scene.distance_to_solids_of(child, seat, 0.00001).is_none() {
             bail!("rider is not seated at the anchor");
         }
@@ -196,6 +221,11 @@ impl World {
             let (lo, hi) = corners_box(from, p.local_lo, p.local_hi);
             let end = corners_box(to, p.local_lo, p.local_hi);
             let sweep = ([0, 1, 2].map(|i| lo[i].least(end.0[i])), [0, 1, 2].map(|i| hi[i].most(end.1[i])));
+            // What is dug out of or added to the wood is no longer what the anchor
+            // stood on: a lift through it waits, rather than leave a rider on air.
+            if reached.iter().any(|&b| penetrates(b, sweep)) {
+                bail!("an edit on the body reaches anchor {}'s way", lift.key);
+            }
             if (m == child && (lo[1] != seat[1] || end.0[1] != at[1]))
                 || (0..3).any(|i| !sweep.0[i].is_finite() || !sweep.1[i].is_finite() || sweep.1[i] - sweep.0[i] > 4.0)
                 || solids.kept.iter().any(|b| penetrates(*b, sweep)) || solids.added.iter().any(|b| penetrates(*b, end))
@@ -209,14 +239,19 @@ impl World {
         Ok(plan)
     }
 
-    pub(super) fn grow_body(&mut self, id: u32, next: &Life) -> Result<()> {
-        let index = self.index_of(id).ok_or_else(|| format_err!("missing placement"))?;
-        let mut pl = self.placed[index].clone();
-        if self.footing(id) != Some(Footing::Rooted) || pl.locked || modified(&pl) || self.unsettled()
+    /// Check a revision of the rooted body `id` for its next life, without
+    /// changing anything: what `commit_growth` installs, or why it waits.
+    /// A carved body keeps its edits. They are in its own frame and shape the
+    /// new wood as they shaped the old, so a notch, a tunnel or a removed
+    /// branch stays as it was cut.
+    pub(super) fn plan_growth(&self, id: u32, next: &Life) -> Result<Growth> {
+        let mut pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?.clone();
+        if self.footing(id) != Some(Footing::Rooted) || pl.locked || !pl.clips.is_empty() || self.unsettled()
             || self.runtime.parts_of(id).is_some() || self.runtime.affordances_of(id).is_none_or(|a| !a.only_climbs())
         {
-            bail!("growth needs an unmodified rooted body");
+            bail!("growth needs a whole rooted body");
         }
+        let old_bounds = self.sdf_bounds_of(&pl);
         let lifts = self.assemblies(id)?;
         let moving: Vec<u32> = lifts.iter().flat_map(|a| a.members.iter().copied()).collect();
         let el = self.catalog.get(&pl.module).expect("live definition");
@@ -227,11 +262,16 @@ impl World {
         if body.scene != guest.scene()? || guest.affordances()? != offers || !guest.parts()?.is_empty() || !body.scene.lights.is_empty() {
             bail!("proposed body must reproduce the standalone scene and offers without other effects");
         }
-        let shape = body.scene;
         let old = self.runtime.local_scene_of(id).expect("live scene");
-        let mut solids = added_solids(old, &shape, &pl)?;
-        let anchors = world_anchors(&pl, &shape, body.anchors, &body.ends)?;
-        let physics = ObjectPhysics::compute(&shape, pl.scale);
+        let mut solids = added_solids(old, &body.scene, &pl)?;
+        let sdf = Arc::new(MeshSdf::from_solid_scene(&body.scene).ok_or_else(|| format_err!("growth needs a solid"))?);
+        // The edits that will shape the new wood, which reaches further than
+        // the old: a terrain carve made since the body was first carved, in
+        // the air where a bough will grow, cuts that bough.
+        let reached = self.edit_boxes(&pl, Some(super::promoted_bounds(&pl, sdf.bounds())));
+        let mut anchors = world_anchors(&pl, &body.scene, body.anchors, &body.ends)?;
+        anchors.retain(|_, p| !reached.iter().any(|&b| penetrates(b, (*p, *p))));
+        let (local, physics) = shaped(&pl, &body.scene);
         let (lo, hi) = corners_box(pl.transform(), physics.local_lo, physics.local_hi);
         if !physics.rooted || !physics.world_mass_kg.is_finite() || !(0.0..=4.0).contains(&physics.world_span)
             || (0..3).any(|i| !lo[i].is_finite() || !hi[i].is_finite() || lo[i] < pl.pos[i] - 4.0 || hi[i] > pl.pos[i] + 4.0)
@@ -239,12 +279,15 @@ impl World {
             bail!("growth outside the local trial volume");
         }
         self.growth_rights(&pl, (lo, hi))?;
-        if self.blocks_route(&pl).is_some() || self.occupied_except(id, &moving, lo, hi) {
+        if let Some(why) = self.solid_in_route(&pl, &sdf) {
+            bail!("{why}");
+        }
+        if self.occupied_except(id, &moving, lo, hi) {
             bail!("growth space occupied");
         }
         let mut movement = Vec::new();
         for (k, lift) in lifts.iter().enumerate() {
-            movement.extend(self.plan_lift(id, lift, &moving, &anchors, &solids)?.into_iter().map(|m| (k, m)));
+            movement.extend(self.plan_lift(id, lift, &moving, &anchors, &solids, &reached)?.into_iter().map(|m| (k, m)));
         }
         // Each member was checked against what stays. Assemblies tied at
         // different anchors move differently: no two may meet on the way.
@@ -253,18 +296,37 @@ impl World {
         }
         solids.added.extend(movement.iter().map(|&(_, (_, _, sweep))| sweep));
         self.clear_ground(&pl, &moving, solids.added)?;
+        let moves = movement.into_iter().map(|(_, (m, pose, _))| (m, pose)).collect();
+        Ok(Growth { placed: pl, local, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
+    }
+
+    /// Install a planned revision: lift its riders, replace the one layer
+    /// and, if it was carved, its solid where it was and is.
+    pub(super) fn commit_growth(&mut self, growth: Growth) {
+        let Growth { placed: pl, local, climbs, physics, moves, solid } = growth;
+        let id = pl.id;
         let mut lifted = BTreeMap::new();
-        for (_, (m, pose, _)) in movement {
+        for (m, pose) in moves {
             let from = self.find(m).expect("checked member").pos;
             let to = pose.transform().pos;
             lifted.insert(m, (from, [0, 1, 2].map(|i| to[i] - from[i])));
             self.set_pose(Mover::Element(m), pose);
         }
         self.lift_history(lifted);
-        let scene = self.runtime.grow(&pl, shape, body.climbs, physics, &mut self.scene);
+        let (sdf, old) = solid;
+        self.catalog.keep_mesh_sdf(&pl, sdf);
+        let carving = self.carving_of(&pl);
+        let scene = self.runtime.grow(&pl, local, climbs, physics, carving, &mut self.scene);
+        let index = self.index_of(id).expect("checked placement");
         self.placed[index] = pl;
         self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
-        Ok(())
+        if self.placed[index].is_promoted() {
+            let pl = &self.placed[index];
+            let tf = pl.transform();
+            let bounds = old.into_iter().chain(self.sdf_bounds_of(pl)).map(|b| (tf, b)).collect();
+            self.commit(super::Invalidation::Some { edits: Vec::new(), bounds, water: None });
+        }
+        self.dirty = true;
     }
 
     /// Cover each added solid's box with SDF distance balls. Bisect only
@@ -347,6 +409,17 @@ fn assemblies_cross(sweeps: &[(usize, Box3)]) -> bool {
 struct Assembly {
     key: u16,
     members: Vec<u32>,
+}
+
+/// A checked revision, ready to install.
+pub(super) struct Growth {
+    placed: PlacedElement,
+    local: Scene,
+    climbs: Vec<ClimbOffer>,
+    physics: ObjectPhysics,
+    moves: Vec<(u32, Pose)>,
+    /// Its new solid, built off the commit path, and the bounds of a carved body's old one.
+    solid: (Arc<MeshSdf>, Option<ElementBounds>),
 }
 
 #[derive(Default)]

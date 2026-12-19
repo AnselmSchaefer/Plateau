@@ -123,6 +123,32 @@ pub struct Immersion {
     pub check_at: Option<u64>,
 }
 
+/// What a living element shows a player who reads it, as in a trial: its
+/// committed facts and what a wake now would do. Reading commits nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub stage: String,
+    /// The tick of its last committed callback, which may have left its stage
+    /// as it was: not when that stage began, which no record keeps.
+    pub updated: u64,
+    /// Its stage's probes as they read now, in order: whether each senses
+    /// occupancy (or else water), and its value (`None`: unavailable).
+    pub probes: Vec<(bool, Option<bool>)>,
+    pub next: Next,
+    /// A wake now: the stage it would commit, or why it would be refused.
+    /// `None` if it would not run at all: no water edge and no deadline.
+    pub then: Option<std::result::Result<String, String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Wake(u64),
+    Retry(u64),
+    Stopped,
+    Watching,
+    Asleep,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
     Failed,
@@ -302,6 +328,56 @@ impl World {
         self.lives.get(id)
     }
 
+    /// Read the element `id`'s life without waking it, its private state left
+    /// to its module. The answer to a wake now is the scheduler's own check
+    /// run on the world as it is, so it names the reason a step would wait.
+    /// `solo` is the window's player as it stands now: the scheduler counts
+    /// that body as an `Advance` does, even before it has joined, and so does
+    /// the reading. The players are left as they were.
+    pub fn reading(&mut self, id: u32, solo: Option<(&str, &crate::body::Body)>) -> Option<Reading> {
+        // As `bring_in`: a body the world has moved since keeps where the world put it.
+        let swapped = solo.filter(|(who, _)| !self.moved_bodies.contains(*who))
+            .map(|(who, body)| (who, self.players.insert(who.to_owned(), body.clone())));
+        let reading = self.read_life(id);
+        match swapped {
+            Some((who, Some(kept))) => drop(self.players.insert(who.to_owned(), kept)),
+            Some((who, None)) => drop(self.players.remove(who)),
+            None => {}
+        }
+        reading
+    }
+
+    fn read_life(&self, id: u32) -> Option<Reading> {
+        let record = self.life(id)?;
+        let pl = self.find(id)?;
+        let el = self.catalog.get(&pl.module)?;
+        let form = el.definition.form(record.value.form).ok()?;
+        let probes = match self.observations(pl, form) {
+            Ok(samples) => form.probes.iter().zip(samples).map(|(p, v)| (p.occupied, v)).collect(),
+            Err(_) => form.probes.iter().map(|p| (p.occupied, None)).collect(),
+        };
+        let next = match (record.refusal, record.value.wake_at) {
+            (Some(_), Some(t)) => Next::Retry(t),
+            (Some(_), None) => Next::Stopped,
+            (None, Some(t)) => Next::Wake(t),
+            (None, None) if record.immersion.is_some() => Next::Watching,
+            (None, None) => Next::Asleep,
+        };
+        // As the wake it waits for, or the one a retry would ask for, would find the world now.
+        let due = match next {
+            Next::Wake(at) | Next::Retry(at) => Some(at),
+            Next::Stopped => Some(self.clock + 1),
+            Next::Watching => None,
+            Next::Asleep => return Some(Reading { stage: form.name.clone(), updated: record.value.last, probes, next, then: None }),
+        };
+        let then = match self.propose(id, None, due) {
+            Ok(None) => None,
+            Ok(Some((next, _))) => Some(Ok(el.definition.form(next.value.form).map_or_else(|e| e.to_string(), |f| f.name.clone()))),
+            Err(error) => Some(Err(format!("{error:#}"))),
+        };
+        Some(Reading { stage: form.name.clone(), updated: record.value.last, probes, next, then })
+    }
+
     /// Sample once in ID order, at the placement's scale and logical pose.
     /// The edited water field excludes the sensing element itself. An atlas
     /// with no wilderness normally extrapolates beyond its edge for rendering,
@@ -465,7 +541,21 @@ impl World {
     /// deadline. An edge replaces the old wake in the same commit. A check
     /// that finds no edge and no deadline runs no lifecycle guest.
     fn transition(&mut self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
-        let old = self.life(id).ok_or_else(|| format_err!("missing life"))?;
+        let Some((record, growth)) = self.propose(id, pressed, None)? else { return Ok(None) };
+        if let Some(growth) = growth {
+            self.commit_growth(growth);
+        }
+        Ok(Some(record))
+    }
+
+    /// Everything `transition` would commit, changing nothing. `due`: as the
+    /// wake due at that tick would find the world as it is now.
+    fn propose(&self, id: u32, pressed: Option<u16>, due: Option<u64>) -> Result<Option<(Record, Option<super::growth::Growth>)>> {
+        let mut old = self.life(id).ok_or_else(|| format_err!("missing life"))?.clone();
+        let tick = due.map_or(self.clock, |at| at.max(self.clock));
+        if due.is_some() {
+            old.value.wake_at = Some(tick);
+        }
         let pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?;
         let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
         let form = el.definition.form(old.value.form)?;
@@ -476,7 +566,7 @@ impl World {
             let wet = samples[0].ok_or_else(|| format_err!("immersion probe unavailable"))?;
             if wet != site.wet {
                 Event::Immersion(wet)
-            } else if old.value.wake_at.is_some_and(|at| at <= self.clock) {
+            } else if old.value.wake_at.is_some_and(|at| at <= tick) {
                 Event::Wake
             } else {
                 return Ok(None);
@@ -485,7 +575,7 @@ impl World {
             Event::Wake
         };
         let generation = old.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
-        let next = el.respond(pl.seed, &pl.params, &old.value, self.clock, event, &samples)?;
+        let next = el.respond(pl.seed, &pl.params, &old.value, tick, event, &samples)?;
         let after = el.definition.form(next.form)?;
         let site = if pressed.is_some() && old.refusal.is_none() && form.immersion && after.immersion && form.probes[0].at == after.probes[0].at {
             // A press on a subscribed switch does not consume its pending edge.
@@ -496,10 +586,11 @@ impl World {
         let record = self.lives.stage(next, generation, None, site)?;
         // Last fallible operation. The immutable inputs, queue slot and state have
         // all passed validation before replacing the one affected layer.
-        if el.definition.staged && record.value.form != old.value.form {
-            self.grow_body(id, &record.value)?;
-        }
-        Ok(Some(record))
+        let growth = match el.definition.staged && record.value.form != old.value.form {
+            true => Some(self.plan_growth(id, &record.value)?),
+            false => None,
+        };
+        Ok(Some((record, growth)))
     }
 
     /// The client identifies a switch. Use the actual instance in the world

@@ -1020,24 +1020,49 @@ struct Asking<'a> {
     tool_active: bool,
 }
 
-/// Read the committed form without waking the element or interpreting its private state.
-fn element_reading(world: &World, id: u32) -> Option<String> {
+/// Read the committed form without waking the element or interpreting its private state,
+/// and what the wake it waits for would do to the world as it is, `solo` (the window's player,
+/// where they stand) counted as the scheduler counts them (`World::reading`).
+fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engine::body::Body)>) -> Option<String> {
+    use plateau_engine::live::lives::Next;
+    let r = world.reading(id, solo)?;
     let record = world.life(id)?;
-    let element = world.catalog.get(&world.find(id)?.module)?;
-    let form = element.definition.forms.iter().find(|f| f.id == record.value.form)?;
-    let next = match (record.refusal, record.value.wake_at) {
-        (Some(_), Some(t)) => format!("retry at {t}"),
-        (Some(_), None) => "stopped".into(),
-        (None, Some(t)) => format!("next wake at {t}"),
-        (None, None) if record.immersion.is_some() => "watching water".into(),
-        (None, None) => "asleep".into(),
+    let next = match r.next {
+        Next::Retry(t) => format!("retry at {t}"),
+        Next::Stopped => "stopped".into(),
+        Next::Wake(t) => format!("next wake at {t}"),
+        Next::Watching => "watching water".into(),
+        Next::Asleep => "asleep".into(),
     };
-    let mut reading = format!("{} - {} at tick {}, {next}", element.name, form.name, record.value.last);
+    // When its stage began is kept nowhere: say only when it was last updated.
+    let ago = world.clock.saturating_sub(r.updated);
+    let mut reading = format!("{} - {}, updated {ago} ticks ago (tick {}), {next}", world.element_name(id), r.stage, r.updated);
+    // What its probes sense now, by kind: water, then occupied space.
+    for (occupied, yes, no) in [(false, "wet", "dry"), (true, "space taken", "space clear")] {
+        let read: Vec<bool> = r.probes.iter().filter(|p| p.0 == occupied).filter_map(|p| p.1).collect();
+        let n = read.iter().filter(|v| **v).count();
+        match (read.len(), n) {
+            (0, _) => {}
+            (all, n) if n == all => reading.push_str(&format!(", now {yes}")),
+            (_, 0) => reading.push_str(&format!(", now {no}")),
+            (all, n) => reading.push_str(&format!(", now {n} of {all} {yes}")),
+        }
+    }
+    let unread = r.probes.iter().filter(|p| p.1.is_none()).count();
+    if unread > 0 {
+        reading.push_str(&format!(", {unread} unread"));
+    }
     if let Some(site) = record.immersion {
         reading.push_str(if site.wet { ", last reading wet" } else { ", last reading dry" });
         if let Some(at) = site.check_at {
             reading.push_str(&format!(", water check at {at}"));
         }
+    }
+    match &r.then {
+        Some(Ok(stage)) if *stage == r.stage => reading.push_str(&format!(", then stays {stage}")),
+        Some(Ok(stage)) => reading.push_str(&format!(", then {stage}")),
+        Some(Err(why)) => reading.push_str(&format!(", waits: {why}")),
+        None => {}
     }
     if let Ok(anchors) = world.body_anchors(id) {
         match anchors.len() {
@@ -1057,7 +1082,8 @@ fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, ctrl, pivot, dir, psize, .. } = *a;
     if !ctrl && keys.just_pressed(KeyCode::KeyI) {
         if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-            let reading = aimed_element(ctx, a, a.reach * 10.0).and_then(|(id, _)| element_reading(&ctx.world.0, id));
+            let me = ctx.sculpt.player_id.clone();
+            let reading = aimed_element(ctx, a, a.reach * 10.0).and_then(|(id, _)| element_reading(&mut ctx.world.0, id, Some((&me, &player.body))));
             return player.say(reading.as_deref().unwrap_or("aim at an element with a saved state (Shift+I)"));
         }
         ctx.world.0.finish_all_falls(None);
@@ -3404,11 +3430,11 @@ mod tests {
     fn reading_an_element_leaves_its_pending_wake_alone() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let save = WorldSave::load(&root.join("engine/tests/corpus/smart/garden-gauges.plateau")).unwrap();
-        let (world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+        let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
         let before = world.hash();
-        assert_eq!(element_reading(&world, 1).as_deref(), Some("Water gauge - wet at tick 60, next wake at 120"));
-        assert_eq!(element_reading(&world, 2).as_deref(), Some("Water gauge - dry at tick 60, next wake at 120"));
-        assert_eq!(element_reading(&world, 3), None);
+        assert_eq!(element_reading(&mut world, 1, None).as_deref(), Some("Water gauge - wet, updated 59 ticks ago (tick 60), next wake at 120, now 8 of 16 wet, then stays wet"));
+        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Water gauge - dry, updated 59 ticks ago (tick 60), next wake at 120, now dry, then stays dry"));
+        assert_eq!(element_reading(&mut world, 3, None), None);
         assert_eq!(world.hash(), before);
     }
 
@@ -3416,10 +3442,10 @@ mod tests {
     fn inspecting_and_snapping_to_a_branch_leave_the_world_unchanged() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let save = WorldSave::load(&root.join("engine/tests/corpus/smart/growing-oak-60.plateau")).unwrap();
-        let (world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+        let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
         let before = world.hash();
+        assert!(element_reading(&mut world, 1, None).unwrap().contains("anchor #7"));
         let snap = |id| place::anchor_snap(&world, id, [20.31, 0.26, 24.0], "elements/modules/branch-platform.wasm", 0.0, 1.0);
-        assert!(element_reading(&world, 1).unwrap().contains("anchor #7"));
         assert_eq!(snap(1).unwrap().transform.pos, [20.3125, 0.07 + 0.1875, 24.0]);
         assert!(snap(2).is_none());
         assert_eq!(world.hash(), before);
@@ -3434,10 +3460,10 @@ mod tests {
         let log = ActionLog::read(&corpus.join("wick-dry.jsonl")).unwrap();
         live::replay(&mut world, &log[..2]).unwrap();
         let before = world.hash();
-        assert_eq!(element_reading(&world, 2).as_deref(), Some("Cotton wick - wet at tick 0, next wake at 60, last reading wet, water check at 60"));
+        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Cotton wick - wet, updated 59 ticks ago (tick 0), next wake at 60, now dry, last reading wet, water check at 60, then dry"));
         assert_eq!(world.hash(), before);
         live::replay(&mut world, &log[2..]).unwrap();
-        assert_eq!(element_reading(&world, 2).as_deref(), Some("Cotton wick - dry at tick 60, watching water, last reading dry"));
+        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Cotton wick - dry, updated 3 ticks ago (tick 60), watching water, now dry, last reading dry"));
     }
 
     #[test]

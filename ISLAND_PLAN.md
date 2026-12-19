@@ -843,8 +843,9 @@ scene collision, movement, graph updates, carving and `play/` presentation.
   or a reserve that only the moving attachment would enter.
 - [x] Offer climbable anchors. Attach a rope and tiny dwelling. Exercise
   both a legal move and a blocked one with the whole assembly.
-- [ ] Preserve pruning and local edits, rebuild affected objects only and expose
-  age, moisture, stage, blocking reason and next wake during Workshop trials.
+- [x] Preserve pruning and local edits, rebuild affected objects only and expose
+  moisture, stage, blocking reason and next wake during Workshop trials.
+- [ ] Record when each stage began, and expose the object's age.
 - [ ] Close I0's refit, terrain occupancy and shared collision cases. Verify
   reach, support and permissions after settling, including across plot edges.
 - [ ] Execute a small fixed room plan through native actions. Preserve a
@@ -948,6 +949,77 @@ again. Clippy passed with warnings denied. The forest's west seam
 pictures changed when they were made again, but a build of the previous
 commit draws the same pictures, so the change was already there.
 Interactive play and other machines remain unconfirmed.
+
+**Pruning and reading trial, 2026-12-19.** A carved oak now grows. Its
+edits stay in its own frame and shape each new revision as they shaped the
+old one. The [growth plan](engine/src/live/growth.rs) checks a revision
+without changing anything. The commit then installs it and cannot fail.
+For a carved body the plan builds the new solid. The commit invalidates
+only the old and new bounds of that one placement.
+A person cuts the tip off the sapling's bough. Anchor 7 goes with it, and
+nothing can be mounted there. At tick 120 the oak matures. The old tip stays
+missing at both sizes, the new bough offers anchor 7 at 1.125 m and the
+crown stands 3 m high. The step changes one layer and makes one commit,
+bounded by the oak's old and new solids. Undo after growth puts the tip
+back on the mature oak, and redo cuts it again. A tiny's 6 mm notch in the
+shoot becomes a closed hollow inside the new trunk. Its middle is air, with
+wood a centimetre to either side. The pruned oak grows once through
+rollback, a replica that receives the line twice, and a late join.
+
+An edit on the oak that reaches an anchor or a rider's sweep stalls the
+lift, because the wood it rested on has changed. A notch in the side of the
+flat tip, below the deck, lets the deck rise. A notch under the deck's edge
+stalls it. A carved rider still waits. Its seat is checked against drawn
+solids, and a carved body hides those from a small viewer. The check could
+then differ by viewer, so this needs an SDF seat test before carved riders
+can move. A saw cut still retires the oak. Resprouting the pieces is I3.
+
+`World::reading` reports the stage, the tick of the last committed update,
+each probe's value now, the next wake or retry, and a dry run of that wake. The dry run uses
+the scheduler's own check at the wake's tick and returns either the stage it
+would commit or the reason it would be refused, such as "growth space
+occupied", "an edit on the body reaches anchor 7's way" or "a carved rider
+waits". The dry run counts the window's player where they stand, as the
+scheduler does on a solo world they have not joined. Reading leaves the
+world, its players included, as it was, and needs no save change. Shift+I in
+`plateau-play` shows it, for example: *Growing oak - sapling, updated 59
+ticks ago (tick 60), next wake at 120, now wet, now space clear, then mature oak*.
+
+Surprises. No record keeps when a stage began. The last update is not that
+tick: a dry acorn's wake at 60 leaves it an acorn and still counts as an
+update. Age stays open above. It needs the module's state or a save change. The water gauge has 16 probes, so the window summarises them by
+kind. A trunk that grows around a notch encloses it. A tunnel made in the
+terrain before the oak was carved does not shape it, so new wood could fill
+such a tunnel if it is in open air within the oak's bounds. No test covers that yet.
+Holds still come from the module and ignore carves through the trunk.
+
+Review fixes, 2026-12-19. A review found four faults, each now covered by a
+test that fails without its fix. The edits checked against a lift came from
+the sapling's bounds, so a terrain carve in the air where the new bough
+would grow cut the tip after the lift and left the deck on nothing: edits
+are now taken against the revision's own bounds
+(`a_terrain_carve_where_the_bough_will_grow_stalls_the_deck_instead_of_stranding_it`).
+A terrain stroke that touched the sapling left a `carved into` relation,
+which growth refused as an attachment. It is a record, not a tie
+(`a_terrain_stroke_that_prunes_the_sapling_lets_it_grow`). The reading left
+out a solo player not yet in the world's players, whom the scheduler counts,
+so it promised growth the next wake refused
+(`reading_counts_the_solo_window_s_body_as_the_scheduler_does`). And it
+called the last update the start of the stage. It now says *updated*, and
+the dry acorn's reading pins that.
+
+Results. Five new growth tests: `a_pruned_bough_stays_missing_when_the_sapling_grows_into_an_oak`,
+`a_notch_in_the_shoot_is_still_a_hollow_inside_the_grown_trunk`,
+`a_cut_beside_the_deck_lets_it_rise_and_one_in_its_way_stalls_it`,
+`a_pruned_oak_grows_once_through_rollback_a_replica_and_a_late_join` and
+`reading_a_tree_names_its_stage_water_next_wake_and_what_stops_it`, and the
+three review tests above. The old notch test, which expected a refusal, was
+replaced. Three play tests
+pin the new reading. No module, contract or save format changed, and the
+machine hashes were not recorded again. The whole workspace, including play,
+passed 658 tests in 74 targets. Engine and net Clippy passed with warnings
+denied. The module map was made again for the solids that growth and routes
+now build. Interactive play and other machines remain unconfirmed.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare

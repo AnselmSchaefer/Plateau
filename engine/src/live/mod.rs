@@ -1013,17 +1013,7 @@ impl World {
         if pl.is_promoted()
             && let Some(mesh_sdf) = self.catalog.cached_mesh_sdf(&pl.module, pl.seed, &pl.params, &pl.clips)
         {
-            let mut b = mesh_sdf.bounds();
-            for e in &pl.local_edits {
-                if e.op == Op::Add {
-                    let (elo, ehi) = e.influence_bounds();
-                    for a in 0..3 {
-                        b.lo[a] = b.lo[a].least(elo[a]);
-                        b.hi[a] = b.hi[a].most(ehi[a]);
-                    }
-                }
-            }
-            return Some(b);
+            return Some(promoted_bounds(pl, mesh_sdf.bounds()));
         }
         None
     }
@@ -1158,10 +1148,21 @@ impl World {
         // Drawn from its module's uncut solid and its cut planes, so a piece shares its original's
         // bricks (`carved::Carving::clips`).
         let sdf = self.catalog.get_or_build_mesh_sdf(&pl.module, pl.seed, &pl.params, &[]).ok().flatten()?;
+        let edits = self.edits_shaping(pl);
+        Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &pl.params), sdf, clips: pl.clips.clone(), edits })
+    }
+
+    /// The edits that shape the promoted `pl`, in its own frame and in order: its own, then the
+    /// terrain's carves since it was promoted that reach it.
+    pub(super) fn edits_shaping(&self, pl: &PlacedElement) -> Vec<Edit> {
+        self.edits_shaping_in(pl, self.sdf_bounds_of(pl))
+    }
+
+    /// `edits_shaping` as if `pl`'s solid had the bounds `own` (a revision not yet installed).
+    pub(super) fn edits_shaping_in(&self, pl: &PlacedElement, own: Option<ElementBounds>) -> Vec<Edit> {
         // Its own edits, but for the carves that no longer reach it: a piece of a cut keeps all its
         // original's, and those on the other piece change nothing it draws (`WORLD_PLAN.md`,
         // phase J, step 2). Adds are kept: they may make it larger.
-        let own = self.sdf_bounds_of(pl);
         let mut edits: Vec<Edit> = match own {
             Some(b) => pl
                 .local_edits
@@ -1187,7 +1188,7 @@ impl World {
                 }
             }
         }
-        Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &pl.params), sdf, clips: pl.clips.clone(), edits })
+        edits
     }
 
     /// Draws the element `id` as it is now carved (its layer made again if that changed).
@@ -1761,4 +1762,18 @@ fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) 
         }
     }
     Some(tmin)
+}
+
+/// The bounds of the promoted `pl` whose solid's are `solid`: grown by what is added to it.
+pub(super) fn promoted_bounds(pl: &PlacedElement, mut b: ElementBounds) -> ElementBounds {
+    for e in &pl.local_edits {
+        if e.op == Op::Add {
+            let (elo, ehi) = e.influence_bounds();
+            for a in 0..3 {
+                b.lo[a] = b.lo[a].least(elo[a]);
+                b.hi[a] = b.hi[a].most(ehi[a]);
+            }
+        }
+    }
+    b
 }

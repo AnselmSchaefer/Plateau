@@ -246,33 +246,114 @@ fn invalid_or_inconsistent_body_revisions_are_refused() {
     assert!(err.to_string().contains("body revision disagrees with form"));
 }
 
-#[test]
-fn a_local_notch_survives_the_denied_revision_and_restart() {
-    use plateau_engine::edit::Edit;
+/// Carve `edit` into the oak as Ann, the size of `body`.
+fn carve_oak(w: &mut World, edit: plateau_engine::edit::Edit, mut body: Body) {
     use plateau_engine::live::SculptTarget;
     use plateau_engine::physics::Tool;
+    let hit = edit.center;
+    let out = w.apply_settled(Actor { id: "ann", body: &mut body }, Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Element(1) });
+    assert!(out.is_done(), "{out:?}");
+    // Back where `apply` keeps her, out of the crown's way.
+    let mut ann = Body::of_size(1.7);
+    ann.feet = [20.0, 0.0, 26.0];
+    w.players.insert("ann".into(), ann);
+}
 
+/// The first solid straight down from `y` over the old bough's tip, at either size.
+fn below_tip(w: &mut World, size: f32) -> f64 {
+    let from = [20.3125, (Y + 0.4) as f64, 24.0];
+    look(&mut w.combined(), from, [0.0, -1.0, 0.0], size, 0.5).unwrap().unwrap()[1]
+}
+
+#[test]
+fn a_notch_in_the_shoot_is_still_a_hollow_inside_the_grown_trunk() {
+    use plateau_engine::edit::Edit;
     let mut w = open(WorldSave::from_text(include_str!("corpus/smart/growing-oak-60.plateau")).unwrap(), 0.017);
     let at = [20.015, Y + 0.18, 24.0];
-    let edit = Edit::carve(Shape::Sphere { radius: 0.006 }, at, 0.0, None, 0.017);
     let mut tiny = Body::of_size(0.017);
     tiny.feet = [20.05, 0.24, 24.0];
-    let outcome = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit: at, tool: Tool::Saw, target: SculptTarget::Element(1) });
-    assert!(outcome.is_done(), "{outcome:?}");
+    carve_oak(&mut w, Edit::carve(Shape::Sphere { radius: 0.006 }, at, 0.0, None, 0.017), tiny);
     let carved = w.find(1).unwrap().clone();
     assert!(carved.is_promoted() && !carved.local_edits.is_empty());
-    let surface = |w: &mut World| {
-        look(&mut w.combined(), [20.05, at[1].into(), 24.0], [-1.0, 0.0, 0.0], 0.017, 0.1).unwrap().unwrap()[0]
-    };
-    let notch = surface(&mut w);
+    let notch = look(&mut w.combined(), [20.05, at[1].into(), 24.0], [-1.0, 0.0, 0.0], 0.017, 0.1).unwrap().unwrap()[0];
     assert!(notch < 20.012, "{notch}");
     advance(&mut w, 60, 4);
     let mut cold = open(w.to_save(), 0.017);
     for world in [&mut w, &mut cold] {
-        assert_eq!(world.life(1).unwrap().refusal, Some(Refusal::Failed));
-        assert_eq!(world.find(1), Some(&carved));
-        assert_eq!(surface(world), notch);
+        let r = world.life(1).unwrap();
+        assert_eq!((r.refusal, r.value.form), (None, 3));
+        let grown = world.find(1).unwrap();
+        assert_eq!((&grown.params, &grown.local_edits, grown.promoted), (&vec![2.0], &carved.local_edits, carved.promoted));
+        // The trunk grew around the shoot. The notch is a closed hollow in it:
+        // air at its middle, wood a centimetre to either side, and from outside
+        // a tiny meets the new bark.
+        let middle = [at[0] - 0.003, at[1], at[2]];
+        let points = [middle, [middle[0] - 0.01, middle[1], middle[2]], [middle[0] + 0.01, middle[1], middle[2]], [middle[0], middle[1] + 0.01, middle[2]]];
+        let mut out = Vec::new();
+        plateau_engine::Region::sample(&mut world.region, &points, 0.017, &mut out).unwrap();
+        assert!(out[0].distance > 0.0, "{:?}", out[0]);
+        assert!(out[1..].iter().all(|a| a.distance < 0.0 && a.material == Material::Wood), "{out:?}");
+        assert!(look(&mut world.combined(), [20.4, middle[1].into(), 24.0], [-1.0, 0.0, 0.0], 0.017, 0.4).unwrap().unwrap()[0] > 20.15);
     }
+}
+
+#[test]
+fn a_pruned_bough_stays_missing_when_the_sapling_grows_into_an_oak() {
+    use plateau_engine::edit::Edit;
+    let mut w = open(WorldSave::from_text(include_str!("corpus/smart/growing-oak-60.plateau")).unwrap(), 0.017);
+    let tip = w.body_anchors(1).unwrap()[&7];
+    assert_eq!(tip, [20.3125, Y + 0.1875, 24.0]);
+    for size in [0.017, 1.7] {
+        assert!((below_tip(&mut w, size) - f64::from(tip[1])).abs() < 0.002);
+    }
+    let mut ann = Body::of_size(1.7);
+    ann.feet = [20.8, Y.into(), 24.0];
+    carve_oak(&mut w, Edit::carve(Shape::Sphere { radius: 0.03 }, tip, 0.0, None, 1.7), ann);
+    let pruned = w.find(1).unwrap().clone();
+    assert!(pruned.is_promoted());
+    // The tip is gone, and with it the seat it offered.
+    assert!(!w.body_anchors(1).unwrap().contains_key(&7));
+    for size in [0.017, 1.7] {
+        assert!(below_tip(&mut w, size) < f64::from(Y) + 0.01);
+    }
+    let old_bounds = w.physics_of(1).unwrap();
+    w.take_changes();
+    advance(&mut w, 60, 4);
+    let r = w.life(1).unwrap();
+    assert_eq!((r.refusal, r.value.form), (None, 3));
+    // Only the oak was made again: its one layer, and its solid where it was and is.
+    let changes = w.take_changes();
+    assert!(matches!(changes.layers.as_slice(), [LayerChange::Spawn { owner: 1, .. }]), "{:?}", changes.layers.len());
+    let [(_, plateau_engine::live::Invalidation::Some { edits, bounds, water: None })] = changes.composed.as_slice() else {
+        panic!("one targeted commit");
+    };
+    assert!(edits.is_empty());
+    let tf = pruned.transform();
+    assert_eq!(bounds.len(), 2);
+    assert!(bounds.iter().all(|(t, _)| *t == tf));
+    assert!(bounds[1].1.hi[1] > 3.0 && bounds[0].1.hi[1] < old_bounds.local_hi[1] + 0.01);
+    let mut cold = open(w.to_save(), 1.7);
+    for world in [&mut w, &mut cold] {
+        let grown = world.find(1).unwrap();
+        assert_eq!((&grown.params, &grown.local_edits), (&vec![2.0], &pruned.local_edits));
+        assert_eq!(world.body_anchors(1).unwrap()[&7], [20.3125, Y + 1.125, 24.0]);
+        for size in [0.017, 1.7] {
+            assert!(below_tip(world, size) < f64::from(Y) + 0.01, "{size}");
+            // The new wood stands, crown and all.
+            let body = Body::standing(&mut world.combined(), [20.0, 4.0, 24.0], size).unwrap();
+            assert_eq!(body.on, Some(Material::Wood));
+            assert!((body.feet[1] as f32 - Y - 3.0).abs() < 0.01, "{body:?}");
+        }
+    }
+    assert_eq!(cold.to_save().to_text(), w.to_save().to_text());
+    // Undoing the cut after growth puts the old tip back on the grown oak.
+    apply(&mut w, Action::Undo);
+    assert!(!w.find(1).unwrap().is_promoted());
+    assert_eq!(w.find(1).unwrap().params, [2.0]);
+    assert!((below_tip(&mut w, 0.017) - f64::from(tip[1])).abs() < 0.002);
+    apply(&mut w, Action::Redo);
+    assert_eq!(w.find(1).unwrap().local_edits, pruned.local_edits);
+    assert!(below_tip(&mut w, 0.017) < f64::from(Y) + 0.01);
 }
 
 fn platform(save: WorldSave, key: Option<f32>) -> World {
@@ -438,6 +519,7 @@ fn a_carved_platform_keeps_its_local_cut_and_its_lower_support() {
     let old = w.to_save();
     assert_eq!(w.find(2).unwrap().local_edits.len(), 1);
     assert!(w.is_held_up(2));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("a carved rider waits".into())));
     w.take_changes();
     advance(&mut w, 60, 4);
     assert!(w.take_changes().layers.is_empty());
@@ -742,4 +824,175 @@ fn the_rope_lends_no_grip_to_a_stone_wall_beside_it() {
     assert!((tiny.feet[1] as f32) < Y + 0.01, "{tiny:?}");
     assert!(tiny.holding(&mut w.combined()).unwrap(), "{tiny:?}");
     assert!((tiny.feet[0] as f32) < 20.371, "{tiny:?} never reached the wall");
+}
+
+#[test]
+fn a_cut_beside_the_deck_lets_it_rise_and_one_in_its_way_stalls_it() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::live::lives::Next;
+    // Into the side of the bough's flat tip, below the deck: not in its way.
+    // Then into the top, under the deck's edge, where it would leave.
+    for (at, radius, rises) in [([0.2725, 0.178, 0.0], 0.004, true), ([0.3425, 0.1875, 0.02], 0.003, false)] {
+        let mut w = platform(garden(), Some(7.0));
+        let at = [20.0 + at[0], Y + at[1], 24.0 + at[2]];
+        let mut tiny = Body::of_size(0.017);
+        tiny.feet = [20.3825, (Y + 0.1875).into(), 24.0];
+        carve_oak(&mut w, Edit::carve(Shape::Sphere { radius }, at, 0.0, None, 0.017), tiny);
+        assert!(w.find(1).unwrap().is_promoted());
+        assert!(w.is_held_up(2));
+        let edits = w.find(1).unwrap().local_edits.clone();
+        let reading = w.reading(1, None).unwrap();
+        assert_eq!(reading.next, Next::Wake(60));
+        if rises {
+            assert_eq!(reading.then, Some(Ok("mature oak".into())));
+            advance(&mut w, 60, 4);
+            assert_eq!(w.life(1).unwrap().refusal, None);
+            on_tip(&mut w, 1.125);
+            assert_eq!(w.find(1).unwrap().local_edits, edits);
+            on_tip(&mut open(w.to_save(), 0.017), 1.125);
+        } else {
+            assert_eq!(reading.then, Some(Err("an edit on the body reaches anchor 7's way".into())));
+            let old = w.to_save();
+            advance(&mut w, 60, 4);
+            assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
+            assert_eq!(w.to_save().elements, old.elements);
+            on_tip(&mut w, 0.1875);
+            assert_eq!(w.reading(1, None).unwrap().next, Next::Retry(120));
+        }
+    }
+}
+
+#[test]
+fn reading_a_tree_names_its_stage_water_next_wake_and_what_stops_it() {
+    use plateau_engine::live::lives::{Next, Reading};
+    let mut w = open(garden(), 1.7);
+    apply(&mut w, plant(20.0, vec![]));
+    apply(&mut w, plant(23.0, vec![]));
+    apply(&mut w, plant(26.0, vec![2.0]));
+    let before = w.to_save().to_text();
+    let read = |stage: &str, updated, wet: Option<bool>, next, then: Option<Result<&str, &str>>| Reading {
+        stage: stage.into(), updated, probes: wet.map_or(vec![], |wet| vec![(false, Some(wet)), (true, Some(false))]), next,
+        then: then.map(|t| t.map(str::to_owned).map_err(str::to_owned)),
+    };
+    assert_eq!(w.reading(1, None), Some(read("acorn", 0, Some(true), Next::Wake(60), Some(Ok("sapling")))));
+    assert_eq!(w.reading(2, None), Some(read("acorn", 0, Some(false), Next::Wake(60), Some(Ok("acorn")))));
+    assert_eq!(w.reading(3, None), Some(read("mature oak", 0, None, Next::Asleep, None)));
+    assert_eq!(w.to_save().to_text(), before);
+    advance(&mut w, 119, 4);
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Wake(120), Some(Ok("mature oak")))));
+    // The dry acorn has been an acorn since it was planted. Its wake at 60
+    // left it one, and that is the update the reading names.
+    assert_eq!(w.reading(2, None), Some(read("acorn", 60, Some(false), Next::Wake(120), Some(Ok("acorn")))));
+    // A tiny in the crown's way, off the author's probe: the engine's own check says so.
+    let mut tiny = Body::of_size(0.017);
+    tiny.feet = [20.1, 0.2, 24.0];
+    w.players.insert("bea".into(), tiny);
+    let blocked = Some(Err("growth space occupied"));
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Wake(120), blocked)));
+    advance(&mut w, 1, 1);
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Retry(180), blocked)));
+    w.players.remove("bea");
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Retry(180), Some(Ok("mature oak")))));
+    assert_eq!(open(w.to_save(), 0.017).reading(1, None), w.reading(1, None).clone());
+}
+
+#[test]
+fn a_pruned_oak_grows_once_through_rollback_a_replica_and_a_late_join() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::session::{Replica, Session};
+    let mut w = open(WorldSave::from_text(include_str!("corpus/smart/growing-oak-60.plateau")).unwrap(), 0.017);
+    let mut ann = Body::of_size(1.7);
+    ann.feet = [20.8, Y.into(), 24.0];
+    carve_oak(&mut w, Edit::carve(Shape::Sphere { radius: 0.03 }, [20.3125, Y + 0.1875, 24.0], 0.0, None, 1.7), ann);
+    advance(&mut w, 59, 4);
+    let before = w.state();
+    advance(&mut w, 1, 1);
+    let expected = w.to_save();
+    assert_eq!(expected.elements[0].params, [2.0]);
+    w.restore(&before).unwrap();
+    assert_eq!(w.find(1).unwrap().params, [1.0]);
+    assert!(below_tip(&mut w, 0.017) < f64::from(Y) + 0.01);
+    let mut session = Session::new(w);
+    let joining = session.join("ann").unwrap();
+    let mut replica = Replica::join("ann", &joining, root(), Limits::default()).unwrap();
+    session.tick(1).unwrap();
+    let lines = session.since(joining.seq).unwrap();
+    replica.receive(&lines).unwrap();
+    replica.receive(&lines).unwrap();
+    assert_eq!(session.world().hash(), replica.world.hash());
+    let mut late = session.world().checkpoint().unwrap().open(root(), Limits::default()).unwrap();
+    assert_eq!(late.hash(), session.world().hash());
+    for world in [&mut replica.world, &mut late] {
+        assert_eq!(world.find(1), expected.elements.first());
+        assert_eq!(world.life(1), expected.lives.get(1));
+        assert!(below_tip(world, 0.017) < f64::from(Y) + 0.01);
+        assert_eq!(world.body_anchors(1).unwrap()[&7], [20.3125, Y + 1.125, 24.0]);
+    }
+}
+
+#[test]
+fn a_terrain_carve_where_the_bough_will_grow_stalls_the_deck_instead_of_stranding_it() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::live::SculptTarget;
+    use plateau_engine::physics::Tool;
+    let mut w = platform(garden(), Some(7.0));
+    // Carved beside the deck, so carves since then shape the oak.
+    let mut tiny = Body::of_size(0.017);
+    tiny.feet = [20.3825, (Y + 0.1875).into(), 24.0];
+    carve_oak(&mut w, Edit::carve(Shape::Sphere { radius: 0.004 }, [20.2725, Y + 0.178, 24.0], 0.0, None, 0.017), tiny);
+    // Then a stroke on the terrain, in the air where the new tip will be.
+    // It never touches the sapling, but it cuts the bough that grows there.
+    let seat = [20.3125, Y + 1.125, 24.0];
+    let terrain = |edit| Action::Sculpt { edit, hit: seat, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
+    apply(&mut w, terrain(Edit::add(Shape::Sphere { radius: 0.03 }, seat, 0.0, Material::Stone, 1.7)));
+    apply(&mut w, terrain(Edit::carve(Shape::Sphere { radius: 0.12 }, seat, 0.0, None, 1.7)));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("an edit reaches anchor 7".into())));
+    let old = w.to_save();
+    advance(&mut w, 60, 4);
+    assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
+    assert_eq!(w.to_save().elements, old.elements);
+    on_tip(&mut w, 0.1875);
+}
+
+#[test]
+fn a_terrain_stroke_that_prunes_the_sapling_lets_it_grow() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::live::SculptTarget;
+    use plateau_engine::physics::Tool;
+    let mut w = open(garden(), 1.7);
+    apply(&mut w, plant(20.0, vec![1.0]));
+    let tip = [20.3125, Y + 0.1875, 24.0];
+    let edit = Edit::carve(Shape::Sphere { radius: 0.03 }, tip, 0.0, None, 1.7);
+    apply(&mut w, Action::Sculpt { edit, hit: tip, tool: Tool::All, target: SculptTarget::Terrain { aimed: Some(1) } });
+    let carved = |w: &World| w.to_save().relations.iter().any(|r| r.kind == plateau_engine::graph::Kind::CarvedInto);
+    assert!(carved(&w) && w.find(1).unwrap().is_promoted());
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Ok("mature oak".into())));
+    advance(&mut w, 60, 4);
+    assert_eq!(w.life(1).unwrap().refusal, None);
+    assert_eq!(w.find(1).unwrap().params, [2.0]);
+    assert!(carved(&w));
+    assert!(below_tip(&mut w, 0.017) < f64::from(Y) + 0.01);
+    assert_eq!(w.body_anchors(1).unwrap()[&7], [20.3125, Y + 1.125, 24.0]);
+}
+
+#[test]
+fn reading_counts_the_solo_window_s_body_as_the_scheduler_does() {
+    use plateau_engine::live::lives::Next;
+    let mut w = open(WorldSave::from_text(include_str!("corpus/smart/growing-oak-60.plateau")).unwrap(), 0.017);
+    // A tiny in the crown's way on a cold solo open: no Join, never in `players`.
+    let mut tiny = Body::of_size(0.017);
+    tiny.feet = [20.1, 0.2, 24.0];
+    let ps = plateau_engine::PlayerState { feet: tiny.feet.map(|p| p as f32), size: tiny.size, ..Default::default() };
+    for _ in 0..14 {
+        w.tick(4.0 / 60.0, Actor { id: "ann", body: &mut tiny }, &ps, 0, 0);
+    }
+    assert_eq!(w.clock, 116);
+    assert!(w.players.is_empty());
+    let before = w.hash();
+    let reading = w.reading(1, Some(("ann", &tiny))).unwrap();
+    assert_eq!((reading.next, reading.then), (Next::Wake(120), Some(Err("growth space occupied".into()))));
+    assert!(w.players.is_empty());
+    assert_eq!(w.hash(), before);
+    w.tick(4.0 / 60.0, Actor { id: "ann", body: &mut tiny }, &ps, 0, 0);
+    assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
 }
