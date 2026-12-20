@@ -31,6 +31,7 @@ impl Lifecycle for Seed {
         Definition {
             forms: vec![form(1, "dormant"), form(2, "germinated")],
             parameters: vec![Parameter { id: 1, name: "delay in ticks".into(), low: 1.0, high: 3600.0, initial: 60.0 }],
+            mature: None,
         }
     }
 

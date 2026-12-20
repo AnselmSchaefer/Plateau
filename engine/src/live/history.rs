@@ -101,33 +101,6 @@ impl WorldAction {
         }
     }
 
-    /// Where it leaves the element `id` standing, or took it from: the first
-    /// place it names it.
-    pub fn placed_at(&self, id: u32) -> Option<[f32; 3]> {
-        let of = |pl: &PlacedElement| (pl.id == id).then_some(pl.pos);
-        match self {
-            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => of(pl),
-            WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => of(pl),
-            WorldAction::CutElement { lower, upper, .. } => of(lower).or_else(|| of(upper)),
-            WorldAction::Fell { after, .. } | WorldAction::Refit { after, .. } => of(after),
-            WorldAction::RelocateElement { id: moved, after, .. } => (*moved == id).then_some(after.pos),
-            WorldAction::Many(all) => all.iter().find_map(|a| a.placed_at(id)),
-            _ => None,
-        }
-    }
-
-    /// Every place it names an element `id` standing at `lifted[id].0`, moved
-    /// on by `lifted[id].1` (growth lifted it, or what it rested on).
-    pub fn lift(&mut self, lifted: &BTreeMap<u32, ([f32; 3], [f32; 3])>) {
-        self.visit_poses(&mut |id, pos, _| {
-            if let Some((from, by)) = lifted.get(&id)
-                && pos == from
-            {
-                *pos = [0, 1, 2].map(|i| pos[i] + by[i]);
-            }
-        });
-    }
-
     /// Every place it names an element standing, in order, and whether the
     /// element stood there before the change or stands there after it.
     pub fn visit_poses(&mut self, f: &mut dyn FnMut(u32, &mut [f32; 3], When)) {

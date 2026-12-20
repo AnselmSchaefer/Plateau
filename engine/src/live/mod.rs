@@ -45,6 +45,7 @@ mod objects;
 mod refit;
 pub mod relations;
 mod rights;
+pub mod room;
 pub mod shared;
 pub mod stakes;
 pub mod state;
@@ -1195,7 +1196,7 @@ impl World {
     fn sync_carving(&mut self, id: u32) {
         let Some(pl) = self.find(id).cloned() else { return };
         let carving = self.carving_of(&pl);
-        if let Some(scene) = self.runtime.set_carving(id, carving) {
+        if let Some(scene) = self.runtime.set_carving(&pl, carving, &mut self.scene) {
             self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
         }
     }
@@ -1343,7 +1344,7 @@ impl World {
         let Some(scene) = self.runtime.set_promoted(id, state, &mut self.scene) else { return };
         let Some(pl) = self.find(id).cloned() else { return };
         let carving = self.carving_of(&pl);
-        match self.runtime.set_carving(id, carving) {
+        match self.runtime.set_carving(&pl, carving, &mut self.scene) {
             Some(scene) => self.changes.layers.push(LayerChange::Spawn { owner: id, scene }),
             None if was_carved => self.changes.layers.push(LayerChange::Spawn { owner: id, scene }),
             None => {}

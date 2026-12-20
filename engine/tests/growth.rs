@@ -1278,7 +1278,7 @@ fn a_rope_whose_hook_is_carved_away_is_not_lifted() {
     let rope = w.find(3).unwrap().clone();
     assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
     assert!(!w.contacts_at(3, rope.transform()).contains(&Node::Element(2)));
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("a carved rider no longer touches 2".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider 3 no longer touches 2".into())));
     let old = w.to_save();
     w.take_changes();
     advance(&mut w, 60, 4);
@@ -1302,4 +1302,237 @@ fn water_at_the_seat_holds_no_deck() {
     advance(&mut w, 60, 4);
     assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
     assert_eq!(w.to_save().elements, old.elements);
+}
+
+
+/// The garden whose rule book gives each growing body `cm` of room along every axis.
+fn roomy(cm: u32) -> WorldSave {
+    let mut save = garden();
+    save.rules.growth_room = Some(cm);
+    save
+}
+
+/// The oak's room as its author asks for it, as planted unturned at scale 1.
+const MATURE: [[f32; 3]; 2] = [[-1.56, -0.2, -1.53], [1.56, 3.7, 1.53]];
+
+#[test]
+fn an_oak_that_fills_its_room_exactly_grows_into_it() {
+    let mut w = open(roomy(370), 1.7);
+    apply(&mut w, plant(20.0, vec![]));
+    assert_eq!(w.life(1).unwrap().room, Some(MATURE));
+    advance(&mut w, 120, 4);
+    stage(&mut w, 2);
+    let reach = w.reach(1).unwrap();
+    assert!((0..3).all(|a| MATURE[0][a] <= reach[0][a] && reach[1][a] <= MATURE[1][a]), "{reach:?}");
+    // Its leaves reach the top of its room, within a float of it.
+    assert!(MATURE[1][1] - reach[1][1] < 1e-6, "{reach:?}");
+    // The engine's 4 m and a larger rule leave the author's room as it asked.
+    let mut free = open(garden(), 1.7);
+    apply(&mut free, plant(20.0, vec![]));
+    assert_eq!(free.life(1).unwrap().room, Some(MATURE));
+}
+
+#[test]
+fn a_crown_of_scenery_a_centimetre_over_parks_the_oak_and_leaves_its_deck() {
+    let mut w = platform(roomy(369), Some(7.0));
+    apply(&mut w, plant(23.0, vec![]));
+    assert_eq!(w.life(1).unwrap().room, Some([[-1.56, -0.2, -1.53], [1.56, 3.69, 1.53]]));
+    let mut room = platform(roomy(370), Some(7.0));
+    apply(&mut room, plant(23.0, vec![]));
+    let sapling = w.life(1).unwrap().clone();
+    let deck = w.find(2).unwrap().pos;
+    let drawn = w.runtime.drawn_scene_of(1).unwrap().clone();
+    let mass = w.physics_of(1).unwrap().world_mass_kg;
+    w.take_changes();
+    advance(&mut w, 60, 4);
+    advance(&mut room, 60, 4);
+    // With a centimetre more it grows, and only its leaves pass 3.69 m: its wood stays below.
+    assert_eq!(room.life(1).unwrap().value.form, 3);
+    assert!(room.physics_of(1).unwrap().local_hi[1] < 3.1);
+    let r = w.life(1).unwrap();
+    assert_eq!(r.refusal, Some(Refusal::OutOfRoom));
+    assert_eq!((r.value.form, r.value.wake_at, r.value.stock, &r.value.state), (2, None, sapling.value.stock, &sapling.value.state));
+    assert_eq!((r.born, r.since, r.room), (sapling.born, sapling.since, sapling.room));
+    // The deck, the oak's collision and its neighbour are as they were.
+    on_tip(&mut w, 0.1875);
+    assert_eq!(w.find(2).unwrap().pos, deck);
+    assert_eq!(w.runtime.drawn_scene_of(1), Some(&drawn));
+    assert_eq!(w.physics_of(1).unwrap().world_mass_kg, mass);
+    let neighbour = |w: &World| w.life(3).map(|r| (r.value.clone(), r.born, r.since, r.refusal, r.generation));
+    assert_eq!(neighbour(&w), neighbour(&room));
+    let why = "Growing oak would grow to 3.7 m. Its room here is 3.69 m.";
+    let told: Vec<_> = w.take_changes().told.into_iter().filter_map(|t| t.said.map(|s| (t.player, s))).collect();
+    assert_eq!(told, [("ann".to_owned(), format!("{why} It has stopped growing."))]);
+    let reading = w.reading(1, None).unwrap();
+    assert_eq!((reading.next, reading.then), (plateau_engine::live::lives::Next::Stopped, Some(Err(why.to_owned()))));
+    // Parked: no retry comes, across a restart too.
+    let mut cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap(), 0.017);
+    for world in [&mut w, &mut cold] {
+        advance(world, 240, 4);
+        let r = world.life(1).unwrap();
+        assert_eq!((r.value.form, r.refusal, r.value.wake_at), (2, Some(Refusal::OutOfRoom), None));
+    }
+    // The owner may ask again: the same check refuses it again.
+    let generation = w.life(1).unwrap().generation;
+    apply(&mut w, Action::Reactivate { id: 1, generation });
+    advance(&mut w, 1, 1);
+    let r = w.life(1).unwrap();
+    assert_eq!((r.value.form, r.refusal, r.value.wake_at), (2, Some(Refusal::OutOfRoom), None));
+}
+
+#[test]
+fn an_oak_planted_mature_must_fit_its_room_as_planted() {
+    let mut w = open(roomy(369), 1.7);
+    let mut body = Body::of_size(1.7);
+    body.feet = [20.0, 0.0, 26.0];
+    let out = w.apply(Actor { id: "ann", body: &mut body }, plant(26.0, vec![2.0]));
+    assert!(!out.is_done());
+    assert!(format!("{out:?}").contains("Growing oak would grow to 3.7 m. Its room here is 3.69 m."), "{out:?}");
+    assert!(w.placed.is_empty() && w.life(1).is_none());
+    // A sapling fits the same room. An acorn's root fills 20 cm exactly, and 19 cm is too few.
+    apply(&mut w, plant(20.0, vec![1.0]));
+    let mut tight = open(roomy(20), 1.7);
+    apply(&mut tight, plant(20.0, vec![]));
+    let mut tighter = open(roomy(19), 1.7);
+    let out = tighter.apply(Actor { id: "ann", body: &mut body }, plant(20.0, vec![]));
+    assert!(format!("{out:?}").contains("Growing oak would root 0.2 m deep. Its room here is 0.19 m."), "{out:?}");
+}
+
+#[test]
+fn a_save_cannot_give_a_growing_body_more_room_or_take_it_away() {
+    let text = include_str!("corpus/smart/growing-oak-60.plateau");
+    let room = r#""room":[[-1.56,-0.2,-1.53],[1.56,3.7,1.53]]"#;
+    assert_eq!(text.matches(room).count(), 3);
+    for (to, why) in [
+        (r#""room":[[-1.56,-0.2,-1.53],[1.56,4.5,1.53]]"#, "invalid lifecycle record for #1"),
+        (r#""room":[[-1.56,-0.2,-1.53],[-1.6,3.7,1.53]]"#, "invalid lifecycle record for #1"),
+        ("", "invalid growth room on #1"),
+    ] {
+        let to = if to.is_empty() { String::new() } else { format!(",{to}") };
+        let edited = text.replacen(&format!(",{room}"), &to, 1);
+        let err = match WorldSave::from_text(&edited) {
+            Err(e) => e,
+            Ok(save) => World::open(save, None, root(), Limits::default(), ModuleCheck::Strict, 1.7).err().unwrap(),
+        };
+        assert!(format!("{err:#}").contains(why), "{err:#}");
+    }
+}
+
+#[test]
+fn a_box_cut_through_leaves_keeps_the_same_anchor_and_growth_across_reload() {
+    use plateau_engine::edit::Edit;
+    let mut w = platform(garden(), Some(7.0));
+    let before = w.runtime.local_scene_of(1).unwrap().clone();
+    let mut ann = Body::of_size(1.7);
+    ann.feet = [20.8, Y.into(), 24.0];
+    // Clip some foliage, well clear of the seat.
+    let cut = Shape::Box { half: [0.011, 0.014, 0.025], round: 0.0 };
+    carve_oak(&mut w, Edit::carve(cut, [20.012, Y + 0.236, 24.0], 0.0, None, 1.7), ann);
+    let mut cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap(), 1.7);
+    let cut_scene = cold.runtime.local_scene_of(1).unwrap();
+    assert_ne!(cut_scene, &before);
+    assert_eq!(w.runtime.local_scene_of(1), Some(cut_scene));
+    assert_eq!(w.runtime.drawn_scene_of(1), cold.runtime.drawn_scene_of(1));
+    assert_eq!(w.body_anchors(1).unwrap(), cold.body_anchors(1).unwrap());
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Ok("mature oak".into())));
+    apply(&mut w, Action::Undo);
+    assert_eq!(w.runtime.local_scene_of(1), Some(&before));
+    apply(&mut w, Action::Redo);
+    assert_eq!(w.runtime.local_scene_of(1), Some(cut_scene));
+    assert_eq!(w.to_save(), cold.to_save());
+    for world in [&mut w, &mut cold] {
+        advance(world, 60, 4);
+        on_tip(world, 1.125);
+    }
+    assert_eq!(w.to_save(), cold.to_save());
+}
+
+#[test]
+fn redoing_a_notch_undone_before_growth_tips_the_rope_on_the_raised_deck() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::graph::Node;
+    let mut w = assembly(garden(), "ann");
+    let rope = w.find(3).unwrap().clone();
+    let [x, y, z] = w.find(2).unwrap().pos;
+    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [x + 0.045, y + 0.014, z], 0.0, None, 0.017));
+    let tipped = w.find(3).unwrap().clone();
+    assert!(tipped.rot.is_some() && tipped.pos != rope.pos);
+    apply(&mut w, Action::Undo);
+    assert_eq!(w.find(3).unwrap().pos, rope.pos);
+    advance(&mut w, 60, 4);
+    stage(&mut w, 2);
+    let lift = 1.125 - 0.1875;
+    let raised = w.find(3).unwrap().clone();
+    for _ in 0..2 {
+        apply(&mut w, Action::Redo);
+        let after = w.find(3).unwrap().clone();
+        assert_eq!(after.pos, [tipped.pos[0], tipped.pos[1] + lift, tipped.pos[2]]);
+        assert_eq!(after.rot, tipped.rot);
+        assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
+        assert!(w.contacts_at(3, after.transform()).contains(&Node::Element(2)));
+        apply(&mut w, Action::Undo);
+        assert_eq!(w.find(3), Some(&raised));
+    }
+}
+
+#[test]
+fn a_rope_waits_when_the_deck_is_carved_away_under_its_hook() {
+    use plateau_engine::edit::Edit;
+    use plateau_engine::graph::Node;
+    // The extended planks make a 15 mm carve too small to trigger immediate settling.
+    let mut w = platform_with(garden(), Some(7.0), vec![1.0]);
+    let [x, y, z] = w.find(2).unwrap().pos;
+    apply(&mut w, Action::Place {
+        module: "elements/modules/hanging-rope.wasm".into(), pos: [x + 0.059, y + 0.014 - ROPE, z],
+        yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(3), params: vec![ROPE],
+    });
+    let rope = w.find(3).unwrap().clone();
+    assert!(w.contacts_at(3, rope.transform()).contains(&Node::Element(2)));
+    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.015 }, [x + 0.050, y + 0.011, z], 0.0, None, 0.017));
+    assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
+    assert!(!w.contacts_at(3, rope.transform()).contains(&Node::Element(2)));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("rider 3 no longer touches 2".into())));
+    let old = w.to_save();
+    w.take_changes();
+    advance(&mut w, 60, 4);
+    assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::Failed));
+    assert_eq!(w.to_save().elements, old.elements);
+    assert_eq!(w.to_save().relations, old.relations);
+    assert!(w.take_changes().layers.is_empty());
+
+    // A taller viewer sees a solid proxy for a half-size deck. That proxy
+    // must not restore the missing contact for the growth check.
+    let mut small = old;
+    for pl in &mut small.elements[1..] {
+        pl.scale = 0.5;
+        pl.pos = [0, 1, 2].map(|i| [x, y, z][i] + (pl.pos[i] - [x, y, z][i]) * 0.5);
+    }
+    for size in [0.017, 3.4] {
+        let mut world = open(small.clone(), size);
+        let tf = world.find(3).unwrap().transform();
+        assert!(!world.contacts_at(3, tf).contains(&Node::Element(2)), "{size}");
+    }
+}
+
+#[test]
+fn an_owners_retry_of_a_stopped_oak_survives_a_save_before_the_next_tick() {
+    use plateau_engine::live::lives::Next;
+    let mut w = platform(roomy(369), Some(7.0));
+    advance(&mut w, 60, 4);
+    assert_eq!(w.life(1).unwrap().refusal, Some(Refusal::OutOfRoom));
+    let generation = w.life(1).unwrap().generation;
+    apply(&mut w, Action::Reactivate { id: 1, generation });
+    let text = w.to_save().to_text();
+    let mut cold = open(WorldSave::from_text(&text).unwrap(), 1.7);
+    assert_eq!(cold.life(1), w.life(1));
+    assert_eq!(cold.reading(1, None).unwrap().next, Next::Retry(61));
+    for world in [&mut w, &mut cold] {
+        advance(world, 1, 1);
+        let r = world.life(1).unwrap();
+        assert_eq!((r.refusal, r.value.wake_at, r.generation), (Some(Refusal::OutOfRoom), None, generation + 2));
+    }
+    assert_eq!(w.to_save(), cold.to_save());
+    // A retry can be overdue under load, but an owner cannot schedule a later tick.
+    let bad = text.replacen(r#""wake_at":61"#, r#""wake_at":62"#, 1);
+    assert!(WorldSave::from_text(&bad).unwrap_err().to_string().contains("invalid lifecycle record for #1"));
 }

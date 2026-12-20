@@ -45,6 +45,8 @@ pub struct Definition {
     /// For discrete bodies, parameter zero is the zero-based form ordinal.
     pub(crate) staged: bool,
     pub(crate) switch: Option<SwitchedLight>,
+    /// The room a staged body asks for: local `lo` and `hi`, before its placement's scale and turn.
+    pub(crate) mature: Option<([f32; 3], [f32; 3])>,
 }
 
 /// I1's fixed-body use binding. The light and the switch share a local ID.
@@ -185,7 +187,7 @@ impl Compiled {
         let mut guest = self.instantiate(1)?;
         let ret = guest.call_life("describe-forms", ())?;
         let d = Bytes(guest.memory.data(&guest.store));
-        d.slice(ret, 1, 16)?;
+        d.slice(ret, 1, 44)?;
         let (forms, n) = (d.u32(ret)?, d.u32(ret + 4)?);
         let (params, m) = (d.u32(ret + 8)?, d.u32(ret + 12)?);
         if n as usize > MOST_FORMS || m as usize > MOST_PARAMS || (n == 0 && m != 0) {
@@ -279,6 +281,18 @@ impl Compiled {
                 definition.staged = true;
             }
             definition.parameters.push(p);
+        }
+        if d.flag(ret + 16)? {
+            let lo = [d.f32(ret + 20)?, d.f32(ret + 24)?, d.f32(ret + 28)?];
+            let hi = [d.f32(ret + 32)?, d.f32(ret + 36)?, d.f32(ret + 40)?];
+            if !lo.iter().chain(&hi).all(|v| v.is_finite()) || (0..3).any(|i| lo[i] > hi[i]) {
+                bail!("invalid mature size");
+            }
+            definition.mature = Some((lo, hi));
+        }
+        // A body that grows asks for its room. Nothing else has one to ask for.
+        if definition.staged != definition.mature.is_some() {
+            bail!("a staged body, and only a staged body, declares its mature size");
         }
         guest.finish_life("describe-forms", ret)?;
         Ok(definition)

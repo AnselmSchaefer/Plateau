@@ -1,16 +1,16 @@
-plateau-world 8
+plateau-world 9
 area Garden
 seed 1
 clock 119 5
-life 1 {"value":{"form":2,"state":[1,250,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":60,"generation":2,"sequence":3,"refusal":null}
-life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":0,"generation":2,"sequence":4,"refusal":null}
-life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},"born":0,"since":0,"generation":1,"sequence":null,"refusal":null}
+life 1 {"value":{"form":2,"state":[1,250,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":60,"generation":2,"sequence":3,"refusal":null,"room":[[-1.56,-0.2,-1.53],[1.56,3.7,1.53]]}
+life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":0,"generation":2,"sequence":4,"refusal":null,"room":[[-1.56,-0.2,-1.53],[1.56,3.7,1.53]]}
+life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},"born":0,"since":0,"generation":1,"sequence":null,"refusal":null,"room":[[-1.56,-0.2,-1.53],[1.56,3.7,1.53]]}
 tile 0 0 areas/modules/garden.wasm seed 1
-module areas/modules/garden.wasm sha256 07db90cbf1446a1f4e4561a6cc1c1a7ab1926dfb0846da70c958fcd338c60822
-module elements/modules/branch-platform.wasm sha256 f11956e475945c3ecbaf7b95be2a5a8aadb59aa6670e9ea808a9c7f9649941cc
-module elements/modules/growing-oak.wasm sha256 d901b445a8c50c66360fe5b86fd78d40806a8a169a9eb92fff5be25dc0b33d09
-module elements/modules/hanging-rope.wasm sha256 8cb7d8d3acd647de2f8b40e63064b84834668f7059efec59c39dc800946e5880
-module elements/modules/tiny-house.wasm sha256 03357b37ecec55a519391a5c53afa80ee89ed0a43c20aa27ead798f780be1e42
+module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
+module elements/modules/branch-platform.wasm sha256 4ce91f65b0bde38eae1a041b9b6e3340c4ed53676f1a263fd852a3e8fac5ddfe
+module elements/modules/growing-oak.wasm sha256 5ccdd4593dc27fbd6cc4b68999365c7796be99b30c50d6151572682450a6ddd4
+module elements/modules/hanging-rope.wasm sha256 809f946c6062804b7657960805eae9bb708ce5c3bda3bcea444beaea196f3337
+module elements/modules/tiny-house.wasm sha256 2b4b0f6f696631ae646c957e53d2fce5d5434831a6a1d321c4864991aee86961
 water 1 level 0.1 seed 20 0.07 24
 water-basin 1 box 20 0.07 24 0.2 0.2 0.2 round 0 pad 0
 element 1 elements/modules/growing-oak.wasm seed 1 pos 20 0.07 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 1

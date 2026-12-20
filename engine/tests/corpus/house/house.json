@@ -9,5 +9,5 @@
     {"id":"front","after":"passage","work":{"Dig":{"lo":[-1600,0,-3550],"hi":[1600,2200,-2000]}},"ticks":600,"timber":0,"stone":0},
     {"id":"back","after":"front","work":{"Dig":{"lo":[-1600,0,-5000],"hi":[1600,2200,-3450]}},"ticks":600,"timber":0,"stone":0}
   ],
-  "include":["811bdbc26928ba018e3631052eebb77314a1a88af4bf8ad73d777fffd96396d4"]
+  "include":["b786cefa87858ccaae78a2b69adf11922c02da472d8184646ae7e36b5f41b186"]
 }

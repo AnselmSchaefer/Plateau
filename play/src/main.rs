@@ -1066,6 +1066,8 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
     match &r.then {
         Some(Ok(stage)) if *stage == r.stage => reading.push_str(&format!(", then stays {stage}")),
         Some(Ok(stage)) => reading.push_str(&format!(", then {stage}")),
+        // Parked, it waits for nothing: a step out of its room, or a second failure.
+        Some(Err(why)) if r.next == Next::Stopped => reading.push_str(&format!(", refused: {why}")),
         Some(Err(why)) => reading.push_str(&format!(", waits: {why}")),
         None => {}
     }
@@ -3474,6 +3476,23 @@ mod tests {
         assert_eq!(world.hash(), before);
         live::replay(&mut world, &log[2..]).unwrap();
         assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Cotton wick - dry since tick 60, 63 ticks old, watching water, now dry, last reading dry"));
+    }
+
+    #[test]
+    fn a_sapling_parked_out_of_its_room_says_why() {
+        use plateau_engine::live::{Action, Actor};
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        // The kept garden at tick 60, its sapling planted where the world allowed 3.69 m.
+        let text = std::fs::read_to_string(root.join("engine/tests/corpus/smart/growing-oak-60.plateau")).unwrap();
+        let text = text.replacen("[1.56,3.7,1.53]", "[1.56,3.69,1.53]", 1);
+        let (mut world, _) = World::open(WorldSave::from_text(&text).unwrap(), None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+        let mut body = plateau_engine::body::Body::of_size(1.7);
+        body.feet = [20.0, 0.0, 26.0];
+        for _ in 0..15 {
+            world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 4 });
+        }
+        let reading = element_reading(&mut world, 1, None).unwrap();
+        assert!(reading.starts_with("Growing oak - sapling since tick 60, 120 ticks old, stopped, now wet, now space clear, refused: Growing oak would grow to 3.7 m. Its room here is 3.69 m."), "{reading}");
     }
 
     #[test]

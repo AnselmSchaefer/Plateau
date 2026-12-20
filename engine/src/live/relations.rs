@@ -365,7 +365,9 @@ impl World {
         let (qlo, qhi) = ([lo[0] - reach, lo[1] - reach, lo[2] - reach], [hi[0] + reach, hi[1] + reach, hi[2] + reach]);
         let carried = self.held_ids();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
-            if other == id || carried.contains(&other) {
+            // A large viewer can have an uncarved collision proxy for a
+            // promoted support. Only its edited field below decides contact.
+            if other == id || carried.contains(&other) || self.find(other).is_some_and(|p| p.is_promoted()) {
                 continue;
             }
             let other_span = self.physics_of(other).map_or(span, |p| p.world_span);
@@ -418,6 +420,8 @@ impl World {
             if carried.contains(&entry.placed.id) || matches!(&entry.source, SdfSource::Wasm(c) if c.opens()) {
                 continue;
             }
+            // Keep the promoted field active even for a much bigger rider.
+            let size = if entry.placed.is_promoted() { size.least(entry.placed.scale * crate::compose::PROMOTED_SDF_MAX_SIZE_RATIO) } else { size };
             let ext = (0..3).map(|a| entry.world_hi[a] - entry.world_lo[a]).fold(0.0f32, f32::most);
             let tol = (share * span.least(ext)).most(least);
             // Its field is never nearer than its bounds: none of `pts` within `tol` of those (less

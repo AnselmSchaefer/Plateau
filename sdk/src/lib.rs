@@ -642,7 +642,7 @@ macro_rules! area {
             impl $crate::bindings::Guest for Exports {
                 fn describe_forms() -> life_api::Definition {
                     with(|a| $crate::Area::lifecycle(a).map_or_else(
-                        || life_api::Definition { forms: vec![], parameters: vec![] },
+                        || life_api::Definition { forms: vec![], parameters: vec![], mature: None },
                         |life| life.describe_forms(),
                     ))
                 }

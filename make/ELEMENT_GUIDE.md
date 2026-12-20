@@ -472,6 +472,23 @@ author-defined. The oak starts at 0 by default, or at 2 for a static
 mature tree. The host passes the selected form to `initial` and its index
 in `now.revision`. Only wakes can advance these bodies.
 
+A staged body must also declare its `mature` size, and nothing else may:
+`Some(MatureSize { lo, hi })`, a box in its own metres around its origin,
+before the placement's scale and turn. Every form's whole shape must fit
+inside it, solid or not: roots, trunk, leaves and other scenery. Declare
+the largest any seed can grow. The oak asks for (-1.56, -0.2, -1.53) to
+(1.56, 3.7, 1.53), its crown's widest leaves and its top.
+
+At planting the host fixes the placement's room. It is that box as placed,
+cut to the engine's 4 m and the world's `growth-room` (in centimetres)
+along every axis, in world metres from the planting point. The room never
+moves as the body grows, and a rule changed later leaves it as it was. A
+planting whose first form leaves its room is refused. A growth step that
+would leave it is refused, and the body stops growing at once with no
+retry. Its owner is told why, for example *Growing oak would grow to
+3.7 m. Its room here is 3.69 m.* Players can still climb, cut or remove
+it. The owner may ask for a retry, which runs the same check.
+
 On a growth step, request the next form and set `revise_body` to true.
 The host validates the next state with the incremented parameter and calls
 `describe_body` in a fresh guest. Return exactly the shape that `scene`
@@ -486,7 +503,7 @@ high ends exactly at those anchors, and offer the same holds from
 span and 2,048 terrain probes per revision.
 
 The host checks the full solid bounds even when the guest's own point
-is clear. It tests the added solids against the edited ground, checks
+is clear, and the whole shape against its room first. It tests the added solids against the edited ground, checks
 placement rights, routes and stakes, and refuses growth on cut,
 carried or locked objects, during unsettled work or where materials
 are metered. A carved body grows with its edits kept: a notch or a
@@ -540,9 +557,11 @@ notches and windows as it rises. One a terrain stroke carved still waits,
 as does one with a terrain carve in its path: such a carve stays where it
 was dug. The tied rider must still touch its anchor, measured on its
 carved solid, and in solid material: a notch under the seat stalls the
-step. Each carved member must still touch what it rests on, or the step waits. Another player's house on the
-deck stalls the step until it is taken away: growth never moves what its
-owner does not own. For each member the host checks a box enclosing its
+step. When either side of a contact has been carved, the host checks that
+the two still touch. Cutting the deck away under a rope's hook stalls the
+lift just as cutting away the hook does. Another player's house on the
+deck stalls the step until it is taken away. Growth moves only what its
+owner owns. For each member the host checks a box enclosing its
 entire translation against retained wood, terrain, other solids, players,
 claims, routes and stakes, and the new wood must clear its destination.
 A tiny on the rope or on the deck stalls the step, as does a stone in the

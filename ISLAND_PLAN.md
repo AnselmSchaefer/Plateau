@@ -883,7 +883,7 @@ scene collision, movement, graph updates, carving and `play/` presentation.
 - [x] Preserve pruning and local edits, rebuild affected objects only and expose
   moisture, stage, blocking reason and next wake during Workshop trials.
 - [x] Record when each stage began, and expose the object's age.
-- [ ] Enforce [growth limits](#bounding-autonomous-changes) at planting and
+- [x] Enforce [growth limits](#bounding-autonomous-changes) at planting and
   revision. Test an exact fit, a centimetre over after several legal steps,
   an oversized initial mature form and a crown made entirely of scenery.
   Verify refusal leaves the deck, collision, stock and neighbouring lives intact.
@@ -1151,6 +1151,74 @@ out byte for byte the same, and every creation in `made/` passed its check.
 Engine and net Clippy passed with warnings denied. Interactive play and
 other machines remain unconfirmed.
 
+**Growth room trial, 2026-12-20.** `plateau:region@0.15.0` adds `mature`
+to a lifecycle definition: the box, in the body's own metres before its
+placement's scale and turn, that every form's whole shape stays inside,
+solid or not. A staged body must declare one, and only a staged body may.
+The [oak](elements/growing-oak/element.rs) asks for (-1.56, -0.2, -1.53)
+to (1.56, 3.7, 1.53), its widest crown for any seed and its leaves' top.
+The world's rule book adds `growth-room <cm>`. At planting the
+[host](engine/src/live/room.rs) fixes the placement's room in world metres
+from the planting point: the declared box as placed, cut to the engine's
+4 m and the world's rule along every axis. The life record keeps it, so
+`plateau-world 9` replaces version 8. A later rule moves no room.
+
+Planting is refused if the first form leaves its room. Each revision
+checks the whole new shape against the room before anything else. A step
+out of it refuses with `Refusal::OutOfRoom`, parks without an automatic retry
+and tells the owner, for example *Growing oak would grow to 3.7 m. Its
+room here is 3.69 m. It has stopped growing.* The owner's retry runs the
+same check. Shift+I reads *… stopped, now wet, now space clear, refused:
+Growing oak would grow to 3.7 m. Its room here is 3.69 m.* Opening a save
+refuses a room beyond 4 m, an empty room, a staged life without one and
+an out-of-room retry scheduled beyond the next tick.
+
+Results. `an_oak_that_fills_its_room_exactly_grows_into_it`: with
+`growth-room 370` the oak matures, its leaves within a float of its
+room's top. `a_crown_of_scenery_a_centimetre_over_parks_the_oak_and_leaves_its_deck`:
+with 369 cm the sapling and its deck grow legally until the mature step,
+which is refused. A centimetre more lets the same oak grow, and its wood
+stays below 3.1 m, so only its leaves, which are scenery, stop it. The
+refused oak keeps its form, state, stock, ages and room, and the deck,
+drawn shape, mass and seat stay as they were. The neighbouring acorn's
+life matches a world with the larger room. It stays parked through 240
+more ticks and a restart. `an_oak_planted_mature_must_fit_its_room_as_planted`
+refuses a mature oak at 369 cm. It also takes an acorn whose root fills
+20 cm exactly and refuses it at 19 cm. `a_save_cannot_give_a_growing_body_more_room_or_take_it_away`
+covers the saved room, and two new
+[malformed declarations](engine/tests/smart_limits.rs) refuse a room
+asked for by a body that never grows and a bad option tag. A play test
+reads the parked sapling. Every carried module was rebuilt and every
+creation in `made/` checked and rebuilt. Kept saves, house fixtures and
+character pins were made again. Machine recordings were re-recorded with
+unchanged logs, and the fall suite's save SHA was pinned again. The whole
+workspace, play included, passed 670 tests in 74 targets. The grove replay matched all 18 lines.
+Engine, net and SDK Clippy passed with warnings denied.
+
+**Carving and retry review, 2026-12-20.** Four [growth tests](engine/tests/growth.rs)
+cover the following cases.
+
+- A box cut removes the same leaves during play, after undo and redo,
+  and on reopening. Anchor validation compares the original stage with
+  the module's scene. The deck rises equally in both worlds.
+- Carving the deck out from under a hook stalls the lift even if the rope
+  is untouched. Both viewer sizes check the edited surface for contact.
+- Undo a notch before growth and redo it afterwards. The rope tips on
+  the raised deck. Each player's redo stack now follows support changes
+  forward from the current world, just as undo follows them backward.
+- A save made after the owner asks a stopped oak to retry opens with
+  that one request pending. The next tick checks the original room again.
+
+The release workspace passed 674 tests in 74 targets, with six ignored.
+All 43 growth tests passed. Re-recording the machine sessions left every
+fixture unchanged. The grove replay matched all 18 lines. Engine, net and
+SDK Clippy passed with warnings denied.
+
+Open. The room is per placement. Grove and population limits, a plot's
+own limit, player limits, rates, the preview before planting and pausing a
+lineage belong to I3–I5's items. A room is checked by the corners of each
+mesh's box, which is conservative for turned instances.
+
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
 the final scene, anchors and state with uninterrupted growth. A blocked revision
@@ -1359,7 +1427,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I2 uses `plateau:region@0.14.0`, `plateau:character@0.2.0` and `plateau-world 8`. While the single-contract rule applies, replace
+I2 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 9`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

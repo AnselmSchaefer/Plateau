@@ -2812,6 +2812,7 @@ pub unsafe fn _export_describe_forms_cabi<T_: Guest>() -> *mut u8 {
         let plateau::region::types::Definition {
             forms: forms2,
             parameters: parameters2,
+            mature: mature2,
         } = result0;
         let vec9 = forms2;
         let len9 = vec9.len();
@@ -2947,6 +2948,37 @@ pub unsafe fn _export_describe_forms_cabi<T_: Guest>() -> *mut u8 {
         }
         *ptr1.add(3 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len12;
         *ptr1.add(2 * ::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = result12;
+        match mature2 {
+            Some(e) => {
+                *ptr1.add(4 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (1i32)
+                    as u8;
+                let plateau::region::types::MatureSize { lo: lo13, hi: hi13 } = e;
+                let plateau::region::types::Point { x: x14, y: y14, z: z14 } = lo13;
+                *ptr1.add(4 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    x14,
+                );
+                *ptr1.add(8 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    y14,
+                );
+                *ptr1.add(12 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    z14,
+                );
+                let plateau::region::types::Point { x: x15, y: y15, z: z15 } = hi13;
+                *ptr1.add(16 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    x15,
+                );
+                *ptr1.add(20 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    y15,
+                );
+                *ptr1.add(24 + 4 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    z15,
+                );
+            }
+            None => {
+                *ptr1.add(4 * ::core::mem::size_of::<*const u8>()).cast::<u8>() = (0i32)
+                    as u8;
+            }
+        };
         ptr1
     }
 }
@@ -6489,10 +6521,31 @@ pub mod plateau {
                         .finish()
                 }
             }
+            /// The room a staged body asks for, in its own metres before its placement's scale and
+            /// turn: every form's whole shape, solid or not, stays inside it. The host fixes the room
+            /// at planting, no larger than this and the world's limits, and refuses growth beyond it.
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct MatureSize {
+                pub lo: Point,
+                pub hi: Point,
+            }
+            impl ::core::fmt::Debug for MatureSize {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("MatureSize")
+                        .field("lo", &self.lo)
+                        .field("hi", &self.hi)
+                        .finish()
+                }
+            }
             #[derive(Clone)]
             pub struct Definition {
                 pub forms: _rt::Vec<Form>,
                 pub parameters: _rt::Vec<Parameter>,
+                pub mature: ::core::option::Option<MatureSize>,
             }
             impl ::core::fmt::Debug for Definition {
                 fn fmt(
@@ -6502,6 +6555,7 @@ pub mod plateau {
                     f.debug_struct("Definition")
                         .field("forms", &self.forms)
                         .field("parameters", &self.parameters)
+                        .field("mature", &self.mature)
                         .finish()
                 }
             }
@@ -6803,7 +6857,7 @@ pub mod plateau {
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.14.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.15.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -6841,7 +6895,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.14.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.15.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -6882,7 +6936,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.14.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.15.0")]
                     unsafe extern "C" {
                         #[link_name = "relations"]
                         fn wit_import1(_: *mut u8);
@@ -6973,7 +7027,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:region/host@0.14.0")]
+                    #[link(wasm_import_module = "plateau:region/host@0.15.0")]
                     unsafe extern "C" {
                         #[link_name = "landscape"]
                         fn wit_import1(_: *mut u8);
@@ -7323,12 +7377,12 @@ macro_rules! __export_region_impl {
         $($path_to_types_root)*:: __export_world_region_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:region@0.14.0:region:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:region@0.15.0:region:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 4890] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 4932] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x9d%\x01A\x02\x01Ak\x01\
-B\x98\x01\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc7%\x01A\x02\x01Ak\x01\
+B\x9b\x01\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04soil\x05\
 grass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04mist\x04\
 \0\x08material\x03\0\x02\x01r\x03\x08distancev\x08material\x03\x05waterv\x04\0\x06\
 answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01r\x03\x04\
@@ -7382,32 +7436,33 @@ n-form\x09bad-state\x0dbad-reference\x0bunavailable\x0cbad-deadline\x09exhausted
 immersion\x7f\x07support\x7f\x06attach\x7f\x06detach\x7f\x04\0\x0dsubscriptions\x03\
 \0g\x01p\xe6\0\x01r\x04\x02id{\x04names\x06events\xe8\0\x06probes\xe9\0\x04\0\x04\
 form\x03\0j\x01r\x05\x02id{\x04names\x03lowv\x04highv\x07initialv\x04\0\x09param\
-eter\x03\0l\x01p\xeb\0\x01p\xed\0\x01r\x02\x05forms\xee\0\x0aparameters\xef\0\x04\
-\0\x0adefinition\x03\0p\x01p}\x01r\x02\x07form-id{\x05state\xf2\0\x04\0\x04life\x03\
-\0s\x01r\x02\x04seedw\x06params\x0a\x04\0\x10definition-input\x03\0u\x01k{\x01r\x03\
-\x02id{\x02at\x01\x07part-id\xf7\0\x04\0\x06anchor\x03\0x\x01p:\x01p{\x01p\xf9\0\
-\x01o\x02{{\x01p\xfd\0\x01r\x08\x05shape!\x05parts\xfa\0\x08part-ids\xfb\0\x07an\
-chors\xfc\0\x06offers4\x0cseat-anchors\xfb\0\x0fcontrol-anchors\xfb\0\x0dclimb-a\
-nchors\xfe\0\x04\0\x04body\x03\0\x7f\x01q\x06\x04wake\0\0\x08use-item\x01{\0\x09\
-immersion\x01\x7f\0\x07support\x01\x7f\0\x06attach\x01{\0\x06detach\x01{\0\x04\0\
-\x05cause\x03\0\x81\x01\x01k\x7f\x01r\x02\x08probe-id{\x05value\x83\x01\x04\0\x0b\
-observation\x03\0\x84\x01\x01p\x85\x01\x01r\x06\x04tickw\x0blast-commitw\x08revi\
-siony\x05stockw\x07samples\x86\x01\x0aincomplete\x7f\x04\0\x07context\x03\0\x87\x01\
-\x01kw\x01r\x02\x05value\xf4\0\x07wake-at\x89\x01\x04\0\x05start\x03\0\x8a\x01\x01\
-r\x03\x07form-id{\x02at\x01\x05stockw\x04\0\x05birth\x03\0\x8c\x01\x01p\xc1\0\x01\
-p\x8d\x01\x01r\x05\x04next\x8b\x01\x05spendw\x0brevise-body\x7f\x08commands\x8e\x01\
-\x06births\x8f\x01\x04\0\x08proposal\x03\0\x90\x01\x01m\x02\x05plane\x04mask\x04\
-\0\x0aseparation\x03\0\x92\x01\x01r\x05\x05index{\x07anchors\xfb\0\x05parts\xfb\0\
-\x07mass-kgv\x09supported\x7f\x04\0\x08fragment\x03\0\x94\x01\x01r\x03\x05index{\
-\x04next\x8b\x01\x05stockw\x04\0\x08survivor\x03\0\x96\x01\x03\0\x1bplateau:regi\
-on/types@0.14.0\x05\0\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\x03\
-\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\0\x02\
-\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\x01p\
-\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09land\
-scape\x01\x0a\x03\0\x1aplateau:region/host@0.14.0\x05\x03\x02\x03\0\0\x05point\x03\
-\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\0\0\
-\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05sce\
-ne\x03\0\x0a\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\
+eter\x03\0l\x01r\x02\x02lo\x01\x02hi\x01\x04\0\x0bmature-size\x03\0n\x01p\xeb\0\x01\
+p\xed\0\x01k\xef\0\x01r\x03\x05forms\xf0\0\x0aparameters\xf1\0\x06mature\xf2\0\x04\
+\0\x0adefinition\x03\0s\x01p}\x01r\x02\x07form-id{\x05state\xf5\0\x04\0\x04life\x03\
+\0v\x01r\x02\x04seedw\x06params\x0a\x04\0\x10definition-input\x03\0x\x01k{\x01r\x03\
+\x02id{\x02at\x01\x07part-id\xfa\0\x04\0\x06anchor\x03\0{\x01p:\x01p{\x01p\xfc\0\
+\x01o\x02{{\x01p\x80\x01\x01r\x08\x05shape!\x05parts\xfd\0\x08part-ids\xfe\0\x07\
+anchors\xff\0\x06offers4\x0cseat-anchors\xfe\0\x0fcontrol-anchors\xfe\0\x0dclimb\
+-anchors\x81\x01\x04\0\x04body\x03\0\x82\x01\x01q\x06\x04wake\0\0\x08use-item\x01\
+{\0\x09immersion\x01\x7f\0\x07support\x01\x7f\0\x06attach\x01{\0\x06detach\x01{\0\
+\x04\0\x05cause\x03\0\x84\x01\x01k\x7f\x01r\x02\x08probe-id{\x05value\x86\x01\x04\
+\0\x0bobservation\x03\0\x87\x01\x01p\x88\x01\x01r\x06\x04tickw\x0blast-commitw\x08\
+revisiony\x05stockw\x07samples\x89\x01\x0aincomplete\x7f\x04\0\x07context\x03\0\x8a\
+\x01\x01kw\x01r\x02\x05value\xf7\0\x07wake-at\x8c\x01\x04\0\x05start\x03\0\x8d\x01\
+\x01r\x03\x07form-id{\x02at\x01\x05stockw\x04\0\x05birth\x03\0\x8f\x01\x01p\xc1\0\
+\x01p\x90\x01\x01r\x05\x04next\x8e\x01\x05spendw\x0brevise-body\x7f\x08commands\x91\
+\x01\x06births\x92\x01\x04\0\x08proposal\x03\0\x93\x01\x01m\x02\x05plane\x04mask\
+\x04\0\x0aseparation\x03\0\x95\x01\x01r\x05\x05index{\x07anchors\xfe\0\x05parts\xfe\
+\0\x07mass-kgv\x09supported\x7f\x04\0\x08fragment\x03\0\x97\x01\x01r\x03\x05inde\
+x{\x04next\x8e\x01\x05stockw\x04\0\x08survivor\x03\0\x99\x01\x03\0\x1bplateau:re\
+gion/types@0.15.0\x05\0\x02\x03\0\0\x08relation\x02\x03\0\0\x04land\x01B\x0f\x02\
+\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\x01\x02\x04\0\x04land\x03\
+\0\x02\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\x04\0\x06params\x01\x06\
+\x01p\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\x01@\0\0\x09\x04\0\x09\
+landscape\x01\x0a\x03\0\x1aplateau:region/host@0.15.0\x05\x03\x02\x03\0\0\x05poi\
+nt\x03\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06answer\x03\0\x06\x02\x03\
+\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\0\0\x05scene\x03\0\x05\
+scene\x03\0\x0a\x02\x03\0\0\x0cplayer-state\x03\0\x0cplayer-state\x03\0\x0c\x02\x03\
 \0\0\x07command\x03\0\x07command\x03\0\x0e\x02\x03\0\0\x0eelement-bounds\x03\0\x0e\
 element-bounds\x03\0\x10\x02\x03\0\0\x07scatter\x03\0\x07scatter\x03\0\x12\x02\x03\
 \0\0\x0baffordances\x03\0\x0baffordances\x03\0\x14\x02\x03\0\0\x06inputs\x03\0\x06\
@@ -7434,7 +7489,7 @@ w#\0\xcb\0\x04\0\x07initial\x01L\x01j\0\x01'\x01@\x02\x05input\x1f\x07current!\0
 nt!\x08revisiony\0\xcf\0\x04\0\x0ddescribe-body\x01P\x01j\x01-\x01'\x01@\x04\x05\
 input\x1f\x07current!\x05event+\x03now#\0\xd1\0\x04\0\x07respond\x01R\x01p1\x01p\
 3\x01j\x01\xd4\0\x01'\x01@\x05\x05input\x1f\x07current!\x03cut/\x06pieces\xd3\0\x03\
-now#\0\xd5\0\x04\0\x09partition\x01V\x04\0\x1cplateau:region/region@0.14.0\x04\0\
+now#\0\xd5\0\x04\0\x09partition\x01V\x04\0\x1cplateau:region/region@0.15.0\x04\0\
 \x0b\x0c\x01\0\x06region\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-\
 component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
         };
@@ -7445,13 +7500,13 @@ pub use __export_region_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.14.0:region-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:region@0.15.0:region-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 4333] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd0\x20\x01A\x02\x01\
-A6\x01B\x98\x01\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04so\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 4375] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfa\x20\x01A\x02\x01\
+A6\x01B\x9b\x01\x01r\x03\x01xv\x01yv\x01zv\x04\0\x05point\x03\0\0\x01m\x0b\x04so\
 il\x05grass\x04sand\x03mud\x05stone\x04wood\x04leaf\x04moss\x05water\x05cloud\x04\
 mist\x04\0\x08material\x03\0\x02\x01r\x03\x08distancev\x08material\x03\x05waterv\
 \x04\0\x06answer\x03\0\x04\x01m\x02\x04tiny\x06person\x04\0\x04size\x03\0\x06\x01\
@@ -7505,31 +7560,32 @@ exhausted\x08occupied\x09forbidden\x0bover-budget\x07trapped\x04\0\x07failure\x0
 item\x7f\x09immersion\x7f\x07support\x7f\x06attach\x7f\x06detach\x7f\x04\0\x0dsu\
 bscriptions\x03\0g\x01p\xe6\0\x01r\x04\x02id{\x04names\x06events\xe8\0\x06probes\
 \xe9\0\x04\0\x04form\x03\0j\x01r\x05\x02id{\x04names\x03lowv\x04highv\x07initial\
-v\x04\0\x09parameter\x03\0l\x01p\xeb\0\x01p\xed\0\x01r\x02\x05forms\xee\0\x0apar\
-ameters\xef\0\x04\0\x0adefinition\x03\0p\x01p}\x01r\x02\x07form-id{\x05state\xf2\
-\0\x04\0\x04life\x03\0s\x01r\x02\x04seedw\x06params\x0a\x04\0\x10definition-inpu\
-t\x03\0u\x01k{\x01r\x03\x02id{\x02at\x01\x07part-id\xf7\0\x04\0\x06anchor\x03\0x\
-\x01p:\x01p{\x01p\xf9\0\x01o\x02{{\x01p\xfd\0\x01r\x08\x05shape!\x05parts\xfa\0\x08\
-part-ids\xfb\0\x07anchors\xfc\0\x06offers4\x0cseat-anchors\xfb\0\x0fcontrol-anch\
-ors\xfb\0\x0dclimb-anchors\xfe\0\x04\0\x04body\x03\0\x7f\x01q\x06\x04wake\0\0\x08\
-use-item\x01{\0\x09immersion\x01\x7f\0\x07support\x01\x7f\0\x06attach\x01{\0\x06\
-detach\x01{\0\x04\0\x05cause\x03\0\x81\x01\x01k\x7f\x01r\x02\x08probe-id{\x05val\
-ue\x83\x01\x04\0\x0bobservation\x03\0\x84\x01\x01p\x85\x01\x01r\x06\x04tickw\x0b\
-last-commitw\x08revisiony\x05stockw\x07samples\x86\x01\x0aincomplete\x7f\x04\0\x07\
-context\x03\0\x87\x01\x01kw\x01r\x02\x05value\xf4\0\x07wake-at\x89\x01\x04\0\x05\
-start\x03\0\x8a\x01\x01r\x03\x07form-id{\x02at\x01\x05stockw\x04\0\x05birth\x03\0\
-\x8c\x01\x01p\xc1\0\x01p\x8d\x01\x01r\x05\x04next\x8b\x01\x05spendw\x0brevise-bo\
-dy\x7f\x08commands\x8e\x01\x06births\x8f\x01\x04\0\x08proposal\x03\0\x90\x01\x01\
-m\x02\x05plane\x04mask\x04\0\x0aseparation\x03\0\x92\x01\x01r\x05\x05index{\x07a\
-nchors\xfb\0\x05parts\xfb\0\x07mass-kgv\x09supported\x7f\x04\0\x08fragment\x03\0\
-\x94\x01\x01r\x03\x05index{\x04next\x8b\x01\x05stockw\x04\0\x08survivor\x03\0\x96\
-\x01\x03\0\x1bplateau:region/types@0.14.0\x05\0\x02\x03\0\0\x08relation\x02\x03\0\
-\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\x01\
-\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\x04\
-\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\x01\
-@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1aplateau:region/host@0.14.0\x05\x03\
-\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06an\
-swer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\
+v\x04\0\x09parameter\x03\0l\x01r\x02\x02lo\x01\x02hi\x01\x04\0\x0bmature-size\x03\
+\0n\x01p\xeb\0\x01p\xed\0\x01k\xef\0\x01r\x03\x05forms\xf0\0\x0aparameters\xf1\0\
+\x06mature\xf2\0\x04\0\x0adefinition\x03\0s\x01p}\x01r\x02\x07form-id{\x05state\xf5\
+\0\x04\0\x04life\x03\0v\x01r\x02\x04seedw\x06params\x0a\x04\0\x10definition-inpu\
+t\x03\0x\x01k{\x01r\x03\x02id{\x02at\x01\x07part-id\xfa\0\x04\0\x06anchor\x03\0{\
+\x01p:\x01p{\x01p\xfc\0\x01o\x02{{\x01p\x80\x01\x01r\x08\x05shape!\x05parts\xfd\0\
+\x08part-ids\xfe\0\x07anchors\xff\0\x06offers4\x0cseat-anchors\xfe\0\x0fcontrol-\
+anchors\xfe\0\x0dclimb-anchors\x81\x01\x04\0\x04body\x03\0\x82\x01\x01q\x06\x04w\
+ake\0\0\x08use-item\x01{\0\x09immersion\x01\x7f\0\x07support\x01\x7f\0\x06attach\
+\x01{\0\x06detach\x01{\0\x04\0\x05cause\x03\0\x84\x01\x01k\x7f\x01r\x02\x08probe\
+-id{\x05value\x86\x01\x04\0\x0bobservation\x03\0\x87\x01\x01p\x88\x01\x01r\x06\x04\
+tickw\x0blast-commitw\x08revisiony\x05stockw\x07samples\x89\x01\x0aincomplete\x7f\
+\x04\0\x07context\x03\0\x8a\x01\x01kw\x01r\x02\x05value\xf7\0\x07wake-at\x8c\x01\
+\x04\0\x05start\x03\0\x8d\x01\x01r\x03\x07form-id{\x02at\x01\x05stockw\x04\0\x05\
+birth\x03\0\x8f\x01\x01p\xc1\0\x01p\x90\x01\x01r\x05\x04next\x8e\x01\x05spendw\x0b\
+revise-body\x7f\x08commands\x91\x01\x06births\x92\x01\x04\0\x08proposal\x03\0\x93\
+\x01\x01m\x02\x05plane\x04mask\x04\0\x0aseparation\x03\0\x95\x01\x01r\x05\x05ind\
+ex{\x07anchors\xfe\0\x05parts\xfe\0\x07mass-kgv\x09supported\x7f\x04\0\x08fragme\
+nt\x03\0\x97\x01\x01r\x03\x05index{\x04next\x8e\x01\x05stockw\x04\0\x08survivor\x03\
+\0\x99\x01\x03\0\x1bplateau:region/types@0.15.0\x05\0\x02\x03\0\0\x08relation\x02\
+\x03\0\0\x04land\x01B\x0f\x02\x03\x02\x01\x01\x04\0\x08relation\x03\0\0\x02\x03\x02\
+\x01\x02\x04\0\x04land\x03\0\x02\x01@\0\0w\x04\0\x04seed\x01\x04\x01pv\x01@\0\0\x05\
+\x04\0\x06params\x01\x06\x01p\x01\x01@\0\0\x07\x04\0\x09relations\x01\x08\x01k\x03\
+\x01@\0\0\x09\x04\0\x09landscape\x01\x0a\x03\0\x1aplateau:region/host@0.15.0\x05\
+\x03\x02\x03\0\0\x05point\x03\0\x05point\x03\0\x04\x02\x03\0\0\x06answer\x03\0\x06\
+answer\x03\0\x06\x02\x03\0\0\x0bdescription\x03\0\x0bdescription\x03\0\x08\x02\x03\
 \0\0\x05scene\x03\0\x05scene\x03\0\x0a\x02\x03\0\0\x0cplayer-state\x03\0\x0cplay\
 er-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07command\x03\0\x0e\x02\x03\0\0\
 \x0eelement-bounds\x03\0\x0eelement-bounds\x03\0\x10\x02\x03\0\0\x07scatter\x03\0\
@@ -7543,7 +7599,7 @@ er-state\x03\0\x0c\x02\x03\0\0\x07command\x03\0\x07command\x03\0\x0e\x02\x03\0\0
 \x04body\x03\0(\x02\x03\0\0\x05cause\x03\0\x05cause\x03\0*\x02\x03\0\0\x08propos\
 al\x03\0\x08proposal\x03\0,\x02\x03\0\0\x0aseparation\x03\0\x0aseparation\x03\0.\
 \x02\x03\0\0\x08fragment\x03\0\x08fragment\x03\00\x02\x03\0\0\x08survivor\x03\0\x08\
-survivor\x03\02\x04\0<plateau:region/region-with-all-of-its-exports-removed@0.14\
+survivor\x03\02\x04\0<plateau:region/region-with-all-of-its-exports-removed@0.15\
 .0\x04\0\x0b,\x01\0&region-with-all-of-its-exports-removed\x03\0\0\0G\x09produce\
 rs\x01\x0cprocessed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.\
 63.0";

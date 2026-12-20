@@ -1,12 +1,12 @@
-plateau-world 8
+plateau-world 9
 area Garden
 seed 1
 clock 119 5
 life 1 {"value":{"form":2,"state":[1,255,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":0,"generation":2,"sequence":3,"refusal":null}
 life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":0,"generation":2,"sequence":4,"refusal":null}
 tile 0 0 areas/modules/garden.wasm seed 1
-module areas/modules/garden.wasm sha256 07db90cbf1446a1f4e4561a6cc1c1a7ab1926dfb0846da70c958fcd338c60822
-module elements/modules/water-gauge.wasm sha256 40d508a3800a6e87d53517d51751a5e61948234ae9beeeda4063462cc6c66353
+module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
+module elements/modules/water-gauge.wasm sha256 e5b7bb45db0e46bde61e0c56bccace593ba499c75f0ce17c6a921443e58dff42
 element 1 elements/modules/water-gauge.wasm seed 32 pos 22 -0.7135651 41 yaw 0 scale 1 size 1.7 after 0 author ann
 element 2 elements/modules/water-gauge.wasm seed 33 pos 22 -0.19067118 44 yaw 0 scale 1 size 1.7 after 0 author ann
 rel rests_on 2 terrain

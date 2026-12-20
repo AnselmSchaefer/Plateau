@@ -133,6 +133,9 @@ impl Lifecycle for Oak {
             forms: vec![growing(1, "acorn", 0.2), growing(2, "sapling", 1.5),
                 Form { id: 3, name: "mature oak".into(), events: Subscriptions::default(), probes: vec![] }],
             parameters: vec![Parameter { id: 1, name: "body revision".into(), low: 0.0, high: 2.0, initial: 0.0 }],
+            // The room it asks for, every seed's crown in it: a bough's tip 0.85 m out,
+            // and its leaves 0.71 m across and 0.68 m deep beyond that; the crown's top.
+            mature: Some(MatureSize { lo: point(-1.56, -0.2, -1.53), hi: point(1.56, 3.7, 1.53) }),
         }
     }
     fn initial(&self, _: DefinitionInput, _: u16, now: Context) -> Result<Start, Failure> {

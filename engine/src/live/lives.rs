@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
 
 use super::{Actor, Invalidation, Outcome, World};
+use super::room::{OutOfRoom, Room};
 use crate::Result;
 use crate::compose::{Composed, ElementCatalog, Marked, PlacedElement};
 use crate::edit::WorldSave;
@@ -104,7 +105,7 @@ impl WakeQueue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub value: Life,
@@ -117,6 +118,18 @@ pub struct Record {
     pub refusal: Option<Refusal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub immersion: Option<Immersion>,
+    /// A growing body's room, fixed at planting (`room`). Only a staged body has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<Room>,
+}
+
+/// What a new record keeps of the life it continues: when that life and its form began, and
+/// its room.
+#[derive(Clone, Copy)]
+struct Kept {
+    born: u64,
+    since: u64,
+    room: Option<Room>,
 }
 
 /// Last delivered level and the first tick that needs a fresh comparison.
@@ -161,9 +174,15 @@ pub enum Next {
 pub enum Refusal {
     Failed,
     OverBudget,
+    /// A step would leave its room (`room::OutOfRoom`): parked at once, with no automatic retry.
+    OutOfRoom,
 }
 
 impl Record {
+    fn kept(&self) -> Kept {
+        Kept { born: self.born, since: self.since, room: self.room }
+    }
+
     fn key(&self, id: u32) -> Option<Wake> {
         let check = self.immersion.and_then(|i| i.check_at);
         let due = self.value.wake_at.into_iter().chain(check).min()?;
@@ -171,7 +190,7 @@ impl Record {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Lives {
     pub(crate) next: u64,
     pub(crate) records: BTreeMap<u32, Record>,
@@ -209,6 +228,11 @@ impl Lives {
                 || v.last > clock
                 || r.born > r.since
                 || r.since > v.last
+                || r.room.is_some_and(|room| !super::room::valid(&room))
+                // Only an owner's Reactivate can queue a stopped body's next tick.
+                // A busy queue can leave that tick overdue across a save.
+                || (r.refusal == Some(Refusal::OutOfRoom)
+                    && (r.room.is_none() || v.wake_at.is_some_and(|at| at > clock + 1 || r.generation < 3)))
                 || v.wake_at.is_some_and(|at| at <= v.last)
                 || v.wake_at.is_some() != r.sequence.is_some()
                 || r.immersion.and_then(|i| i.check_at).is_some_and(|at| {
@@ -252,6 +276,9 @@ impl Lives {
             } else if r.value.stock != 0 {
                 bail!("unexpected balance on #{}", pl.id);
             }
+            if el.definition.staged != r.room.is_some() {
+                bail!("invalid growth room on #{}", pl.id);
+            }
             if el.definition.parameters(&pl.params)? != pl.params {
                 bail!("invalid lifecycle inputs on #{}", pl.id);
             }
@@ -260,13 +287,12 @@ impl Lives {
         Ok(lives.clone())
     }
 
-    /// `began`: when its life and its current form began.
-    fn stage(&self, value: Life, began: (u64, u64), generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
+    fn stage(&self, value: Life, kept: Kept, generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
         let sequence = value.wake_at.map(|_| self.next);
         if sequence == Some(u64::MAX) {
             bail!("wake sequence exhausted");
         }
-        let (born, since) = began;
+        let Kept { born, since, room } = kept;
         Ok(Record {
             value,
             born,
@@ -275,6 +301,7 @@ impl Lives {
             sequence,
             refusal,
             immersion,
+            room,
         })
     }
 }
@@ -484,8 +511,7 @@ impl World {
                 // The field may have changed while this object was gone.
                 i.check_at = Some(self.clock + 1);
             }
-            let began = (previous.born, previous.since);
-            return self.lives.stage(previous.value.clone(), began, generation, previous.refusal, site).map(Some);
+            return self.lives.stage(previous.value.clone(), previous.kept(), generation, previous.refusal, site).map(Some);
         }
         // A split cannot reproduce the parent's initial state on every fragment.
         if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
@@ -497,8 +523,19 @@ impl World {
         let samples = self.observations(pl, form)?;
         let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
         let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
-        let began = (value.last, value.last);
-        self.lives.stage(value, began, 1, None, site).map(Some)
+        // A body that grows is planted with its room, and must fit it as planted.
+        let room = match el.definition.mature {
+            Some(mature) => {
+                let room = super::room::planted(pl, mature, self.rules.growth_room);
+                let body = el.proposed_body(pl.seed, &pl.params, &value)?;
+                let reach = super::room::reach(pl, &body.scene).ok_or_else(|| format_err!("a growing body needs a shape"))?;
+                super::room::fits(&el.name, &room, &reach)?;
+                Some(room)
+            }
+            None => None,
+        };
+        let kept = Kept { born: value.last, since: value.last, room };
+        self.lives.stage(value, kept, 1, None, site).map(Some)
     }
 
     fn switch(&self, id: u32) -> Option<SwitchedLight> {
@@ -547,7 +584,8 @@ impl World {
         match old.refusal {
             None => return Outcome::Denied("the element is asleep with no failed wake".into()),
             Some(Refusal::OverBudget) => return Outcome::Denied("wake counters exhausted".into()),
-            Some(Refusal::Failed) => {}
+            // Its room is as it was: a retry asks the same checks again.
+            Some(Refusal::Failed | Refusal::OutOfRoom) => {}
         }
         // Leave a generation for the result of the attempt as well.
         if generation >= u64::MAX - 1 {
@@ -558,7 +596,7 @@ impl World {
         };
         let mut value = old.value.clone();
         value.wake_at = Some(at);
-        let record = match self.lives.stage(value, (old.born, old.since), generation + 1, old.refusal, old.immersion) {
+        let record = match self.lives.stage(value, old.kept(), generation + 1, old.refusal, old.immersion) {
             Ok(record) => record,
             Err(error) => return Outcome::Denied(error.to_string()),
         };
@@ -615,7 +653,7 @@ impl World {
         };
         // A wake that keeps its form keeps when that form began.
         let since = if next.form == old.value.form { old.since } else { next.last };
-        let record = self.lives.stage(next, (old.born, since), generation, None, site)?;
+        let record = self.lives.stage(next, Kept { since, ..old.kept() }, generation, None, site)?;
         // Last fallible operation. The immutable inputs, queue slot and state have
         // all passed validation before replacing the one affected layer.
         let growth = match el.definition.staged && record.value.form != old.value.form {
@@ -699,21 +737,37 @@ impl World {
                 Err(error) => {
                     tracing::warn!(id, tick = self.clock, %error, "wake refused");
                     // One retry. Preserve the last delivered level, bytes,
-                    // stock and commit tick. Resample on the retry.
+                    // stock and commit tick. Resample on the retry. A step
+                    // out of its room parks at once: no retry would fit it.
+                    let out_of_room = error.downcast_ref::<OutOfRoom>().map(|e| e.0.clone());
                     let old = &self.lives.records[&id];
                     let mut value = old.value.clone();
                     let exhausted = old.generation == u64::MAX || self.lives.next == u64::MAX;
-                    value.wake_at = if old.refusal.is_none() && !exhausted {
+                    value.wake_at = if old.refusal.is_none() && !exhausted && out_of_room.is_none() {
                         self.clock.checked_add(60)
                     } else {
                         None
                     };
-                    let refusal = if exhausted { Refusal::OverBudget } else { Refusal::Failed };
+                    let refusal = match (exhausted, &out_of_room) {
+                        (true, _) => Refusal::OverBudget,
+                        (false, Some(_)) => Refusal::OutOfRoom,
+                        (false, None) => Refusal::Failed,
+                    };
                     let site = old.immersion.map(|i| Immersion { check_at: None, ..i });
-                    let began = (old.born, old.since);
-                    self.lives
-                        .stage(value, began, old.generation.saturating_add(1), Some(refusal), site)
-                        .expect("retry has a sequence or is parked")
+                    let record = self.lives
+                        .stage(value, old.kept(), old.generation.saturating_add(1), Some(refusal), site)
+                        .expect("retry has a sequence or is parked");
+                    if let Some(why) = out_of_room
+                        && let Some(owner) = self.owner_of(id)
+                    {
+                        self.changes.told.push(super::Told {
+                            player: owner.to_owned(),
+                            owner: id,
+                            impulse: [0.0; 3],
+                            said: Some(format!("{why} It has stopped growing.")),
+                        });
+                    }
+                    record
                 }
             };
             if record.refusal == Some(Refusal::Failed) && record.sequence.is_none()

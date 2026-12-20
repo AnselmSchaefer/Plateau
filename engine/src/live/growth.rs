@@ -4,7 +4,7 @@
 use super::{Footing, LayerChange, World};
 use super::moves::{Mover, Pose};
 use super::shared::{Box3, corners_box};
-use crate::compose::{Composed, Marked, PlacedElement, shaped};
+use crate::compose::{Composed, Marked, PlacedElement};
 use crate::edit::Op;
 use crate::cut::ObjectPhysics;
 use crate::mesh_sdf::MeshSdf;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::graph::{Kind, Node, Relation};
 use crate::math::{Exact, dot3};
 use crate::wasm::life::{Anchors, Life};
-use super::history::When;
+use super::history::{Done, When};
 use std::collections::{BTreeMap, BTreeSet};
 use crate::{Region, Result, Scene};
 use wasmtime::{bail, format_err};
@@ -38,6 +38,16 @@ impl World {
             })
     }
 
+    /// What the whole shape of the growing body `id` reaches now from where it was planted,
+    /// solid or not, as its room is measured (`room`).
+    pub fn reach(&self, id: u32) -> Result<super::room::Room> {
+        let pl = self.find(id).ok_or_else(|| format_err!("missing body"))?;
+        let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
+        let life = self.life(id).filter(|_| el.definition.staged).ok_or_else(|| format_err!("no growing body"))?;
+        let body = el.proposed_body(pl.seed, &pl.params, &life.value)?;
+        super::room::reach(pl, &body.scene).ok_or_else(|| format_err!("a growing body needs a shape"))
+    }
+
     /// Stable IDs and world points of an uncut staged body's mount points (the ends of its holds are none),
     /// but for those an edit on it reaches. Reconstruct them from the saved form, state and seed,
     /// never a renderer or a cached guest.
@@ -49,7 +59,7 @@ impl World {
         }
         let life = self.life(id).ok_or_else(|| format_err!("missing life"))?;
         let body = el.proposed_body(pl.seed, &pl.params, &life.value)?;
-        if self.runtime.local_scene_of(id) != Some(&shaped(pl, &body.scene).0) {
+        if self.runtime.stage_scene(id) != Some(&body.scene) {
             bail!("anchor scene disagrees with placement");
         }
         let mut anchors = world_anchors(pl, &body.scene, body.anchors, &body.ends)?;
@@ -150,24 +160,20 @@ impl World {
     /// raised deck, not in the air below it, and a rope that tipped on the
     /// deck before the lift tips back on the raised deck.
     fn lift_history(&mut self, host: u32, lifted: BTreeMap<u32, ([f32; 3], [f32; 3])>) {
-        self.lift_undone(host, &lifted);
-        self.lift_redone(lifted);
-    }
-
-    /// Walk back through what each change undone would undo, the supports
-    /// replayed with it: a place an element stood at is lifted if, then, it
-    /// rested on the host's anchor where a tied rider sits now, or on
-    /// something that so rested.
-    fn lift_undone(&mut self, host: u32, lifted: &BTreeMap<u32, ([f32; 3], [f32; 3])>) {
+        if lifted.is_empty() {
+            return;
+        }
+        // Undo walks back through the supports. Each player's redo walks
+        // forward from the same world, in the order its changes will run.
         type Poses = BTreeMap<u32, Option<[f32; 3]>>;
         type Supports = BTreeMap<u32, BTreeSet<u32>>;
         let mut tracked: BTreeSet<u32> = lifted.keys().copied().collect();
-        for done in &self.history.undo {
+        for done in self.history.undo.iter().chain(self.history.redo.values().flatten()) {
             tracked.extend(done.action.elements());
             tracked.extend(done.graph.added.iter().chain(&done.graph.removed).filter_map(|r| r.from.clone().element()));
         }
-        let mut pose: Poses = tracked.iter().map(|&id| (id, lifted.get(&id).map(|l| l.0).or_else(|| self.find(id).map(|p| p.pos)))).collect();
-        let mut on: Supports = tracked.iter().map(|&id| (id, self.graph.supports_of(id).into_iter().filter_map(Node::element).collect())).collect();
+        let current: Poses = tracked.iter().map(|&id| (id, lifted.get(&id).map(|l| l.0).or_else(|| self.find(id).map(|p| p.pos)))).collect();
+        let supports: Supports = tracked.iter().map(|&id| (id, self.graph.supports_of(id).into_iter().filter_map(Node::element).collect())).collect();
         // What the lift moves, by how much, of what stood as `pose` on `on` says.
         let moved = |pose: &Poses, on: &Supports| {
             let mut by: BTreeMap<u32, [f32; 3]> = lifted.iter()
@@ -184,69 +190,52 @@ impl World {
                 by.extend(more);
             }
         };
-        for done in self.history.undo.iter_mut().rev() {
-            let after = moved(&pose, &on);
-            let mut earlier = pose.clone();
-            let mut seen = BTreeSet::new();
-            let mut probe = done.action.clone();
-            probe.visit_poses(&mut |id, at, when| {
-                if seen.insert(id) {
-                    earlier.insert(id, (when == When::Before).then_some(*at));
-                }
-            });
-            for r in done.graph.added.iter().filter(|r| r.kind == Kind::RestsOn) {
-                if let (Node::Element(a), Node::Element(b)) = (&r.from, &r.to) {
-                    on.entry(*a).or_default().remove(b);
-                }
-            }
-            for r in done.graph.removed.iter().filter(|r| r.kind == Kind::RestsOn) {
-                if let (Node::Element(a), Node::Element(b)) = (&r.from, &r.to) {
-                    on.entry(*a).or_default().insert(*b);
-                }
-            }
-            let before = moved(&earlier, &on);
-            let mut wanted = false;
-            probe.visit_poses(&mut |id, _, when| wanted |= if when == When::Before { before.contains_key(&id) } else { after.contains_key(&id) });
-            if wanted {
-                Arc::make_mut(done).action.visit_poses(&mut |id, at, when| {
-                    if let Some(d) = if when == When::Before { before.get(&id) } else { after.get(&id) } {
-                        *at = [0, 1, 2].map(|i| at[i] + d[i]);
+        let replay = |stack: &mut [Arc<Done>], toward: When| {
+            let mut pose = current.clone();
+            let mut on = supports.clone();
+            let mut by = moved(&pose, &on);
+            for done in stack.iter_mut().rev() {
+                let mut probe = done.action.clone();
+                let mut seen = BTreeSet::new();
+                // For a grouped change, undo restores the first occurrence
+                // of each placement, redo installs its last occurrence.
+                probe.visit_poses(&mut |id, at, when| {
+                    if toward == When::After || seen.insert(id) {
+                        pose.insert(id, (when == toward).then_some(*at));
                     }
                 });
-            }
-            pose = earlier;
-        }
-    }
-
-    /// What a player's redo would put back where a lifted member stands
-    /// goes where it now stands, and so does what it would put back on one.
-    fn lift_redone(&mut self, mut lifted: BTreeMap<u32, ([f32; 3], [f32; 3])>) {
-        let history = &mut self.history;
-        let all = || history.undo.iter().chain(history.redo.values().flatten());
-        loop {
-            let mut more = Vec::new();
-            for done in all() {
-                for r in done.graph.added.iter().chain(&done.graph.removed) {
-                    let (Node::Element(x), Node::Element(m)) = (&r.from, &r.to) else { continue };
-                    if r.kind != Kind::RestsOn || lifted.contains_key(x) || self.placed.iter().any(|p| p.id == *x) {
-                        continue;
-                    }
-                    if let (Some(&(_, by)), Some(at)) = (lifted.get(m), done.action.placed_at(*x)) {
-                        more.push((*x, (at, by)));
+                let delta = &done.graph;
+                let (remove, add) = match toward {
+                    When::Before => (&delta.added, &delta.removed),
+                    When::After => (&delta.removed, &delta.added),
+                };
+                for r in remove.iter().filter(|r| r.kind == Kind::RestsOn) {
+                    if let (Node::Element(a), Node::Element(b)) = (&r.from, &r.to) {
+                        on.entry(*a).or_default().remove(b);
                     }
                 }
+                for r in add.iter().filter(|r| r.kind == Kind::RestsOn) {
+                    if let (Node::Element(a), Node::Element(b)) = (&r.from, &r.to) {
+                        on.entry(*a).or_default().insert(*b);
+                    }
+                }
+                let next = moved(&pose, &on);
+                let mut changed = false;
+                probe.visit_poses(&mut |id, at, when| {
+                    if let Some(d) = if when == toward { next.get(&id) } else { by.get(&id) } {
+                        *at = [0, 1, 2].map(|i| at[i] + d[i]);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    Arc::make_mut(done).action = probe;
+                }
+                by = next;
             }
-            if more.is_empty() {
-                break;
-            }
-            for (x, lift) in more {
-                lifted.entry(x).or_insert(lift);
-            }
-        }
-        for done in self.history.redo.values_mut().flatten() {
-            if done.action.elements().iter().any(|id| lifted.contains_key(id)) {
-                Arc::make_mut(done).action.lift(&lifted);
-            }
+        };
+        replay(&mut self.history.undo, When::Before);
+        for stack in self.history.redo.values_mut() {
+            replay(stack, When::After);
         }
     }
 
@@ -270,19 +259,21 @@ impl World {
         Ok(a.distance * tf.scale <= NEAR && a.material.is_solid())
     }
 
-    /// A carved member's support is the record of a contact its carving may
-    /// have taken away since: a small stroke is not asked about until a
-    /// larger change. Before the lift, each must still touch what the graph
-    /// says it rests on. Needs the world's contact caches, so it is checked
-    /// on the planned revision rather than while planning it.
+    /// A small stroke on either side of a contact may have removed it
+    /// without triggering settling. Recheck those edges before the lift,
+    /// using the world's contact caches on the planned revision.
     pub(super) fn carved_members_rest(&mut self, growth: &Growth) -> Result<()> {
         for &(m, _) in &growth.moves {
-            let Some(pl) = self.find(m).filter(|pl| pl.is_promoted()) else { continue };
-            let tf = pl.transform();
-            let supports: Vec<Node> = self.graph.supports_of(m).into_iter().filter(|n| matches!(n, Node::Element(_))).collect();
-            let touched = self.contacts_at(m, tf);
-            if let Some(Node::Element(s)) = supports.iter().find(|n| !touched.contains(n)) {
-                bail!("a carved rider no longer touches {s}");
+            let rider = self.find(m).expect("checked member");
+            let supports: Vec<_> = self.graph.supports_of(m).into_iter().filter_map(Node::element)
+                .filter(|&s| rider.is_promoted() || self.find(s).is_some_and(PlacedElement::is_promoted))
+                .collect();
+            if supports.is_empty() {
+                continue;
+            }
+            let touched = self.contacts_at(m, rider.transform());
+            if let Some(s) = supports.into_iter().find(|&s| !touched.contains(&Node::Element(s))) {
+                bail!("rider {m} no longer touches {s}");
             }
         }
         Ok(())
@@ -387,6 +378,10 @@ impl World {
         let el = self.catalog.get(&pl.module).expect("live definition");
         pl.params[0] = el.definition.revision(next.form)? as f32;
         let body = el.proposed_body(pl.seed, &pl.params, next)?;
+        // Its room first: a hard limit, which no retry would change.
+        let room = self.life(id).and_then(|r| r.room).ok_or_else(|| format_err!("a growing body has no room"))?;
+        let reach = super::room::reach(&pl, &body.scene).ok_or_else(|| format_err!("a growing body needs a shape"))?;
+        super::room::fits(&el.name, &room, &reach)?;
         let mut guest = el.compiled.instantiate_with(pl.seed, &pl.params)?;
         let offers = crate::Affordances { climbs: body.climbs.clone(), ..Default::default() };
         if body.scene != guest.scene()? || guest.affordances()? != offers || !guest.parts()?.is_empty() || !body.scene.lights.is_empty() {
@@ -401,7 +396,7 @@ impl World {
         let reached = self.edit_boxes(&pl, Some(super::promoted_bounds(&pl, sdf.bounds())));
         let mut anchors = world_anchors(&pl, &body.scene, body.anchors, &body.ends)?;
         anchors.retain(|_, p| !reached.iter().any(|&b| penetrates(b, (*p, *p))));
-        let (local, physics) = shaped(&pl, &body.scene);
+        let physics = ObjectPhysics::compute(&body.scene, pl.scale);
         let (lo, hi) = corners_box(pl.transform(), physics.local_lo, physics.local_hi);
         if !physics.rooted || !physics.world_mass_kg.is_finite() || !(0.0..=4.0).contains(&physics.world_span)
             || (0..3).any(|i| !lo[i].is_finite() || !hi[i].is_finite() || lo[i] < pl.pos[i] - 4.0 || hi[i] > pl.pos[i] + 4.0)
@@ -427,7 +422,7 @@ impl World {
         solids.added.extend(movement.iter().map(|&(_, (_, _, sweep))| sweep));
         self.clear_ground(&pl, &moving, solids.added)?;
         let moves = movement.into_iter().map(|(_, (m, pose, _))| (m, pose)).collect();
-        Ok(Growth { placed: pl, local, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
+        Ok(Growth { placed: pl, local: body.scene, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
     }
 
     /// Install a planned revision: lift its riders, replace the one layer

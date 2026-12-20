@@ -66,6 +66,10 @@ fn malformed_declarations_fail_before_placement() {
          (i32.store (i32.const 140) (i32.const 1))
          (memory.copy (i32.const 320) (i32.const 256) (i32.const 12))
          (f32.store (i32.const 336) (f32.const inf))",
+        // A body that never grows asks for no room.
+        "(i32.store8 (i32.const 144) (i32.const 1))",
+        // An invalid option tag for the mature size.
+        "(i32.store8 (i32.const 144) (i32.const 2))",
     ] {
         let bytes = with_declaration(bad, "nop");
         assert!(CompiledElement::load("fixture", &bytes, Limits::default()).is_err(), "{bad}");

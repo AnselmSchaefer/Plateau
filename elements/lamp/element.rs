@@ -97,6 +97,7 @@ impl Lifecycle for Lamp {
         Definition {
             forms: vec![form(2, "lit"), form(1, "off")],
             parameters: vec![],
+            mature: None,
         }
     }
 

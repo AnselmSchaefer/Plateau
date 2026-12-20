@@ -617,7 +617,7 @@ fn save_and_action_log_replay_check_every_edits_tool_and_round_trip_deterministi
 
 #[test]
 fn saves_without_tool_mode_or_inv_load_with_their_defaults() {
-    let bare = "plateau-world 8\narea The walled garden\nseed 7\n\
+    let bare = "plateau-world 9\narea The walled garden\nseed 7\n\
                 sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
                 sdf carve sphere 32 0.2 48 0.4 blend 0.1 mat none size 1.7 author local\n";
     let save = WorldSave::from_text(bare).unwrap();
@@ -630,7 +630,7 @@ fn saves_without_tool_mode_or_inv_load_with_their_defaults() {
 
     // Written back with an explicit `tool all`, which round-trips cleanly.
     let text = save.to_text();
-    assert!(text.starts_with("plateau-world 8\n"));
+    assert!(text.starts_with("plateau-world 9\n"));
     assert!(text.contains("tool all"));
     let again = WorldSave::from_text(&text).unwrap();
     assert_eq!(again.to_text(), text);
