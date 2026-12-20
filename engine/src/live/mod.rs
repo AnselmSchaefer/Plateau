@@ -26,6 +26,7 @@
 //! them, and saved.
 
 pub mod action;
+mod buried;
 pub mod characters;
 pub mod clock;
 mod declared;
@@ -1037,12 +1038,19 @@ impl World {
     /// The SDF as it is (the edits, water and every placed SDF element not carried or falling), but
     /// for the elements `left_out`: a new snapshot, under a revision of its own.
     pub(super) fn composed_without(&mut self, left_out: &[u32]) -> Arc<ComposedLog> {
+        self.composed_as(self.edits.clone(), left_out, None)
+    }
+
+    /// `composed_without`, of the strokes `edits` and with `added` (an element not yet placed) laid
+    /// last: the field as a change would leave it, asked before it is made.
+    pub(super) fn composed_as(&mut self, edits: Arc<EditLog>, left_out: &[u32], added: Option<&PlacedElement>) -> Arc<ComposedLog> {
         let mut exclude: Vec<u32> = self.falling.iter().map(|f| f.id).collect();
         exclude.extend(self.held_ids());
         exclude.extend_from_slice(left_out);
         self.composed_revision += 1;
         let mut sdf_elements = Vec::new();
-        let placed = self.placed.clone();
+        let mut placed = self.placed.clone();
+        placed.extend(added.cloned());
         for pl in &placed {
             if exclude.contains(&pl.id) {
                 continue;
@@ -1058,7 +1066,7 @@ impl World {
                 }
             }
         }
-        Arc::new(ComposedLog::new_with_water(self.edits.clone(), sdf_elements, self.water.clone(), self.composed_revision))
+        Arc::new(ComposedLog::new_with_water(edits, sdf_elements, self.water.clone(), self.composed_revision))
     }
 
     /// The promoted element `pl`'s own edits as a log, kept by element: moving on, the edits since

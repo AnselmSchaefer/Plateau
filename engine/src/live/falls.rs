@@ -121,6 +121,9 @@ pub(super) struct Settled {
     pub added: Vec<u32>,
     pub removed: Vec<u32>,
     pub fell: Vec<u32>,
+    /// Each fall: what fell, where it began and where it came to rest (a piece may fall more than
+    /// once).
+    pub swept: Vec<(u32, PlacementTransform, PlacementTransform)>,
 }
 
 /// How a disconnected part comes away from the rest of an element: along a single plane where one
@@ -1623,6 +1626,7 @@ impl World {
         // The fields asked are kept by what they were made of, but not past the action; the cells,
         // in each element's own frame, are kept (up to `MAX_KEPT_CELLS`).
         self.alone.clear();
+        settled.swept = shown.iter().map(|s| (s.id, s.from, s.to)).collect();
         self.show_falls(shown);
         settled
     }

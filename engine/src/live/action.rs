@@ -690,6 +690,13 @@ impl World {
             _ => &request,
         };
         let planned_carve = matches!(request, Action::BuildStep { .. });
+        // What a change sets falling is held to others' plots, as a directed cut is (I2): the world
+        // as it was, to be put back if a piece sweeps into one on its way down.
+        let guard = matches!(
+            action,
+            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. }
+        ) && self.stakes().any(|(p, s)| p != id && !s.guests.contains(id.as_str()));
+        let guard = guard.then(|| (self.state(), self.changes.falls.len()));
         let mut outcome = match action {
             Action::StartProject { .. } | Action::BuildStep { .. } => match &prepared {
                 Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
@@ -802,6 +809,18 @@ impl World {
             && (!moving || self.pending.any())
         {
             let settled = self.settle_support();
+            if let Some((state, falls)) = &guard
+                && let Some(why) = self.fell_into_plot(&id, &settled.swept)
+            {
+                if let Err(e) = self.restore(state) {
+                    self.say(format!("the world could not be put back: {e:#}"));
+                }
+                self.changes.falls.truncate(*falls);
+                if let Some(body) = self.players.get(&id) {
+                    *actor.body = body.clone();
+                }
+                outcome = Outcome::Denied(why);
+            }
             if let Outcome::Done(summary) = &mut outcome
                 && !(settled.added.is_empty() && settled.fell.is_empty())
             {
@@ -1195,6 +1214,12 @@ impl World {
                 return Outcome::Denied(why);
             }
         }
+        // Soil added buries no other player and nothing placed (I2); whoever adds it is lifted.
+        if edit.op == Op::Add
+            && let Some(why) = self.buries(super::buried::Change::Stroke(&edit), &[actor.id])
+        {
+            return Outcome::Denied(why);
+        }
         // A carve that opens onto water below its level floods (it, and any dry carve it joins).
         let water_before = self.water.clone();
         let water_bounds = if edit.op == Op::Carve && self.check_rule(actor.id, &Rule::ModifyWater { lo, hi, player_size: size }).is_ok() {
@@ -1340,6 +1365,13 @@ impl World {
             self.next_id = id;
             return Outcome::Denied(why);
         }
+        // A landform buries no one and nothing there (I2); whoever lays it is lifted onto it.
+        if self.is_sdf_element(&pl)
+            && let Some(why) = self.buries(super::buried::Change::Lay(&pl), &[actor.id])
+        {
+            self.next_id = id;
+            return Outcome::Denied(why);
+        }
         match self.spawn_placed(pl.clone(), Some(&mut *actor.body)) {
             Ok(name) => {
                 self.relate(Relation::owned_by(id, actor.id));
@@ -1380,6 +1412,10 @@ impl World {
         // A plot held about it first, then whose it is (V: another's goes back after notice), then
         // what rests on it.
         if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.anothers_kept(actor.id, id)).or_else(|| self.others_rest_on(actor.id, id)).or_else(|| self.common_crossing(id)) {
+            return Outcome::Denied(why);
+        }
+        // What a landform held back (a lake's ground) buries no one and nothing when it goes (I2).
+        if let Some(why) = self.buries(super::buried::Change::Lift(id), &[]) {
             return Outcome::Denied(why);
         }
         self.shaken(id);
@@ -1436,7 +1472,7 @@ impl World {
             }
         }
         for &g in &group {
-            if let Some(why) = self.undo_refused(g) {
+            if let Some(why) = self.undo_refused_by(g, &player, &group, None) {
                 return Outcome::Denied(why);
             }
         }

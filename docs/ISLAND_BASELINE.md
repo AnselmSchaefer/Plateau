@@ -113,12 +113,12 @@ collision probes even when the recorded approaches stop reaching them.
 
 ## I2 · Preserve existing work and occupants
 
-| Reproduction | What happens today |
-|---|---|
-| [`widening_a_doorway_currently_erases_a_local_carve`](../engine/tests/fit_params.rs) | Widening a fitted doorway clears the door's edits. A ray through the hole hits wood again. Undo restores the carved door. |
-| [`placing_a_hill_currently_buries_a_bench`](../engine/tests/support.rs) | The middle seat plank ends inside solid ground. The bench still offers a seat. |
-| [`removing_a_lake_currently_restores_ground_around_a_tiny`](../engine/tests/support.rs) | A tiny in the basin has a clear eye position in water. Removing the lake puts that player's eyes inside solid ground. |
-| [`a_notched_tree_currently_falls_into_a_neighbours_plot`](../engine/tests/support.rs) | A directed saw cut is refused. A notch outside the plot tips the same trunk into it. |
+| Reproduction (I0) | What happened at I0 | Since I2, 2026-12-20 |
+|---|---|---|
+| `widening_a_doorway_currently_erases_a_local_carve` | Widening a fitted doorway cleared the door's edits. A ray through the hole hit wood again. | [`widening_a_doorway_keeps_the_hole_carved_in_its_door`](../engine/tests/fit_params.rs): the hole stays where it was made. |
+| `placing_a_hill_currently_buries_a_bench` | The middle seat plank ended inside solid ground. The bench still offered a seat. | [`a_hill_that_would_bury_a_bench_is_refused`](../engine/tests/support.rs) |
+| `removing_a_lake_currently_restores_ground_around_a_tiny` | Removing the lake put the eyes of a tiny in the basin inside solid ground. | [`a_lake_is_not_taken_away_from_round_a_tiny_in_it`](../engine/tests/support.rs) |
+| `a_notched_tree_currently_falls_into_a_neighbours_plot` | A directed saw cut was refused. A notch outside the plot tipped the same trunk into it. | [`a_notch_that_would_tip_a_tree_into_a_neighbours_plot_is_refused`](../engine/tests/support.rs) |
 
 Refits, growth and native edits must pass the same checks before committing.
 

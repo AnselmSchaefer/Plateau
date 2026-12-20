@@ -38,7 +38,7 @@ pub(super) fn corners_box(tf: crate::compose::PlacementTransform, lo: [f32; 3], 
 impl World {
     /// The box round `pl`, in its own frame: its SDF's, its exact solid's, or what its physics
     /// measured (an element without a solid: a flower).
-    fn local_box(&mut self, pl: &PlacedElement) -> Option<Box3> {
+    pub(super) fn local_box(&mut self, pl: &PlacedElement) -> Option<Box3> {
         if let Some(b) = self.sdf_bounds_of(pl) {
             return Some(([0, 1, 2].map(|a| b.lo[a] - b.blend), [0, 1, 2].map(|a| b.hi[a] + b.blend)));
         }
@@ -98,18 +98,13 @@ impl World {
         out
     }
 
-    /// Why the change at `at` (in `history.undo`) may not be undone by its author, if it may not:
+    /// Why the change at `at` (in `history.undo`) may not be undone by `caller`, if it may not:
     /// another's later change rests on it or relates to it, someone carries what it made, another
-    /// paddles it, or another is in it or tied to it now.
-    pub(super) fn undo_refused(&mut self, at: usize) -> Option<String> {
-        let author = self.history.undo[at].author.clone();
-        self.undo_refused_by(at, &author, &[], None)
-    }
-
-    /// As `undo_refused`, with `caller` (who asks to undo it: its author in `undo`, or an owner of
-    /// the land in `take_back`) and `group` (indices in `history.undo` being undone together).
-    /// When `caller` is not the author, later entries of the author's own outside `group` also
-    /// refuse it, and active player locks and stakes are checked against `caller`.
+    /// paddles it, another is in it or tied to it now, or undone it would bury someone or something
+    /// (I2). `caller` is its author in `undo`, or an owner of the land in `take_back`; `group` holds
+    /// the indices in `history.undo` being undone together. When `caller` is not the author, later
+    /// entries of the author's own outside `group` also refuse it, and active player locks and
+    /// stakes are checked against `caller`.
     pub(super) fn undo_refused_by(&mut self, at: usize, caller: &str, group: &[usize], known_reach: Option<&Reach>) -> Option<String> {
         let done = self.history.undo[at].clone();
         if done.project.as_ref().is_some_and(|change| !self.project_matches(change, false)) {
@@ -162,7 +157,19 @@ impl World {
                 return Some(format!("{} has built on it since: undo is refused", later.author));
             }
         }
-        None
+        // Undone, what the ground held back buries no one and nothing (I2): a carve filled again
+        // about whoever stands in it, a lake taken away, a landform laid again.
+        let mut moved = reach.elements.clone();
+        let others: Vec<_> = group.iter().filter(|&&g| g != at).filter_map(|&g| self.history.undo.get(g).cloned()).collect();
+        for d in others {
+            moved.extend(self.reach_of(&d).elements);
+        }
+        match &done.action {
+            WorldAction::SdfEdit { edit, index, .. } if edit.op == crate::edit::Op::Carve => self.buries_but(super::buried::Change::Unstroke(edit, *index), &[], &moved),
+            WorldAction::PlaceElement(pl) if self.find(pl.id).is_some() => self.buries_but(super::buried::Change::Lift(pl.id), &[], &moved),
+            WorldAction::RemoveElement(pl) => self.buries_but(super::buried::Change::Lay(pl), &[], &moved),
+            _ => None,
+        }
     }
 
     /// Why `who` may not undo or redo `action` because of another's held plot, respecting any
@@ -260,6 +267,11 @@ impl World {
         }
         match action {
             WorldAction::SdfEdit { edit, promoted_ids, .. } => {
+                if edit.op == crate::edit::Op::Add
+                    && let Some(why) = self.buries(super::buried::Change::Stroke(edit), &[])
+                {
+                    return Some(why);
+                }
                 let (lo, hi) = edit.influence_bounds();
                 let spare = edit.spare.as_ref().map(|sp| (sp, edit.blend));
                 if let Err(d) = self.rules.check_sparing(author, &Rule::Sculpt { lo, hi, player_size: size, is_water: edit.material == Some(crate::Material::Water) }, self.shared(), spare) {
@@ -294,11 +306,11 @@ impl World {
                 if let Err(d) = self.check_rule(author, &Rule::PlaceElement { at: pl.pos, player_size: size }) {
                     return Some(d.reason);
                 }
-                self.place_refused(author, pl)
+                self.place_refused(author, pl).or_else(|| self.buries(super::buried::Change::Lay(pl), &[]))
             }
             WorldAction::RemoveElement(pl) => {
                 self.find(pl.id)?;
-                if let Some(why) = self.in_use(pl.id, author).or_else(|| self.anothers_kept(author, pl.id)).or_else(|| self.others_rest_on(author, pl.id)) {
+                if let Some(why) = self.in_use(pl.id, author).or_else(|| self.anothers_kept(author, pl.id)).or_else(|| self.others_rest_on(author, pl.id)).or_else(|| self.buries(super::buried::Change::Lift(pl.id), &[])) {
                     return Some(why);
                 }
                 self.check_rule(author, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(pl.id), given: &self.given_of(pl.id), locked: self.is_locked(pl.id) })

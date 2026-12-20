@@ -1325,27 +1325,57 @@ fn what_stood_where_a_lake_is_laid_floats_or_sinks_into_it() {
     laws_hold(&mut world);
 }
 
-/// I0 regression. I2 must check existing solids against the proposed landform.
+/// I2 (I0's `placing_a_hill_currently_buries_a_bench`): a landform that would bury a bench is
+/// refused, by name, and the bench keeps its seats. A hill laid clear of it is not; undone, it is
+/// not redone over a tiny who has come to stand there, until she leaves.
 #[test]
-fn placing_a_hill_currently_buries_a_bench() {
-    let mut world = open(garden_save());
+fn a_hill_that_would_bury_a_bench_is_refused() {
+    let mut save = garden_save();
+    save.rules.set_area(plateau_engine::rules::AreaPolicy::owned([0, 0], "local"));
+    let mut world = open(save);
     let mut body = person(&mut world);
     let id = place(&mut world, &mut body, "elements/modules/bench.wasm", LAWN, 0.0);
     // The middle plank, measured against the ground alone to exclude the bench itself.
     let plank = |world: &World| world.find(id).unwrap().transform().local_to_world_point([0.0, 0.435, 0.0]).map(f64::from);
     let before = plank(&world);
     assert!(!body::inside_solid(&mut world.region, before, TINY).unwrap());
-    assert!(world.scene.distance_to_solids_of(id, before.map(|v| v as f32), 0.03).is_some());
-    place(&mut world, &mut body, "elements/modules/hill.wasm", LAWN, 0.0);
-    world.finish_all_falls(None);
+    let hash = world.hash();
+    let hill = |at: [f32; 3]| Action::Place { module: "elements/modules/hill.wasm".into(), pos: at, yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() };
+    let said = match act(&mut world, &mut body, hill(LAWN)) {
+        Outcome::Denied(why) => why,
+        other => panic!("the hill was laid over the bench: {other:?}"),
+    };
+    assert!(said.contains("would bury Garden Bench"), "{said}");
+    assert_eq!(world.hash(), hash, "nothing changed");
     let after = plank(&world);
-    assert!(body::inside_solid(&mut world.region, after, TINY).unwrap());
+    assert!(!body::inside_solid(&mut world.region, after, TINY).unwrap());
     assert!(world.seat_place(id, 0).is_some());
+
+    // Laid where the bench is not, then undone; not laid again over a tiny who came there since.
+    let away = [LAWN[0], 0.0, LAWN[2] - 12.0];
+    let laid = done(act(&mut world, &mut body, hill(away))).added[0];
+    done(act(&mut world, &mut body, Action::Undo));
+    assert!(world.find(laid).is_none());
+    let mut tiny = Body::of_size(TINY);
+    tiny.feet = [away[0] as f64, world.ground_height(away[0], away[2]).unwrap() as f64, away[2] as f64];
+    done(world.apply_settled(Actor { id: "tiny", body: &mut tiny }, Action::Join));
+    let said = match act(&mut world, &mut body, Action::Redo) {
+        Outcome::Denied(why) => why,
+        other => panic!("the hill was redone over the tiny: {other:?}"),
+    };
+    assert!(said.contains("would bury tiny"), "{said}");
+    assert!(world.find(laid).is_none());
+    done(world.apply_settled(Actor { id: "tiny", body: &mut tiny }, Action::Depart));
+    done(act(&mut world, &mut body, Action::Redo));
+    assert!(world.find(laid).is_some());
+    laws_hold(&mut world);
 }
 
-/// I0 regression. I2 must protect other players too, including a tiny in the basin.
+/// I2 (I0's `removing_a_lake_currently_restores_ground_around_a_tiny`): a lake is not taken away,
+/// nor its laying undone, while the ground it held back would close round a tiny swimming in it.
+/// Once she has left, it is.
 #[test]
-fn removing_a_lake_currently_restores_ground_around_a_tiny() {
+fn a_lake_is_not_taken_away_from_round_a_tiny_in_it() {
     let mut world = open(garden_save());
     let mut owner = person(&mut world);
     let lake = world.lake_at("elements/modules/lake.wasm", 42.0, 44.0, [6.0, 4.0], 1.6).unwrap();
@@ -1356,34 +1386,80 @@ fn removing_a_lake_currently_restores_ground_around_a_tiny() {
     done(world.apply_settled(Actor { id: "tiny", body: &mut tiny }, Action::Join));
     let eye = world.body_of("tiny").unwrap().eye();
     assert!(!body::inside_solid(&mut world.combined(), eye, TINY).unwrap());
-    done(act(&mut world, &mut owner, Action::Remove { id }));
+    let hash = world.hash();
+    for action in [Action::Remove { id }, Action::Undo] {
+        let said = match act(&mut world, &mut owner, action) {
+            Outcome::Denied(why) => why,
+            other => panic!("the lake went from round the tiny: {other:?}"),
+        };
+        assert!(said.contains("would bury tiny"), "{said}");
+        assert_eq!(world.hash(), hash, "nothing changed");
+    }
     let eye = world.body_of("tiny").unwrap().eye();
-    assert!(body::inside_solid(&mut world.combined(), eye, TINY).unwrap());
+    assert!(!body::inside_solid(&mut world.combined(), eye, TINY).unwrap());
+    assert!(world.find(id).is_some());
+
+    done(world.apply_settled(Actor { id: "tiny", body: &mut tiny }, Action::Depart));
+    done(act(&mut world, &mut owner, Action::Remove { id }));
+    assert!(world.find(id).is_none());
 }
 
-/// I0 regression. A directed cut checks its sweep against a neighbour's plot.
-/// The same fall caused indirectly by a notch currently crosses that boundary.
+/// I2 (I0's `a_notched_tree_currently_falls_into_a_neighbours_plot`): a notch that would tip a
+/// trunk into a neighbour's plot is refused as the directed cut is, and leaves the world as it was.
+/// The same notch from the other side tips it away from the plot; with the neighbour's leave, the
+/// first one is made.
 #[test]
-fn a_notched_tree_currently_falls_into_a_neighbours_plot() {
+fn a_notch_that_would_tip_a_tree_into_a_neighbours_plot_is_refused() {
     use plateau_engine::rules::{AreaPolicy, RolePolicy};
-    let mut save = garden_save();
-    save.rules.set_area(AreaPolicy::owned([0, 0], "local").with_role("builder", RolePolicy::builder(), &["neighbour"]));
-    let mut world = open(save);
-    let mut body = person(&mut world);
-    let tree = place(&mut world, &mut body, TREE, LAWN, 0.0);
-    let mut neighbour = Body::standing(&mut world.combined(), [44.5, 5.0, 50.0], PERSON).unwrap();
-    let stake = plateau_engine::live::stake_at(&neighbour, None);
-    done(world.apply_settled(Actor { id: "neighbour", body: &mut neighbour }, stake));
+    let setup = || {
+        let mut save = garden_save();
+        save.rules.set_area(AreaPolicy::owned([0, 0], "local").with_role("builder", RolePolicy::builder(), &["neighbour"]));
+        let mut world = open(save);
+        let mut body = person(&mut world);
+        let tree = place(&mut world, &mut body, TREE, LAWN, 0.0);
+        let mut neighbour = Body::standing(&mut world.combined(), [44.5, 5.0, 50.0], PERSON).unwrap();
+        let stake = plateau_engine::live::stake_at(&neighbour, None);
+        done(world.apply_settled(Actor { id: "neighbour", body: &mut neighbour }, stake));
+        (world, body, tree, neighbour)
+    };
+    let (mut world, mut body, tree, _) = setup();
     let cut = Action::Cut { id: tree, hit: [38.0, 1.0, 50.0], dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) };
     assert!(matches!(act(&mut world, &mut body, cut), Outcome::Denied(why) if why.contains("neighbour")));
 
+    let hash = world.hash();
+    let (west, east) = trunk_at(&mut world, 1.0, LAWN[2]);
+    let to = east - 0.8 * (east - west);
+    let from_east = Edit::carve(Shape::Box { half: [0.5, 0.06, 0.6], round: 0.0 }, [to + 0.5, 1.0, LAWN[2]], 0.01, None, PERSON);
+    let refused = act(&mut world, &mut body, Action::Sculpt { edit: from_east, hit: [east, 1.0, LAWN[2]], tool: Tool::Saw, target: SculptTarget::Terrain { aimed: Some(tree) } });
+    match &refused {
+        Outcome::Denied(why) => assert!(why.contains("would fall into another's plot") && why.contains("neighbour"), "{why}"),
+        other => panic!("the trunk fell into the plot: {other:?}"),
+    }
+    assert_eq!(world.hash(), hash, "the world is as it was");
+    assert!(world.find(tree).is_some_and(|pl| pl.local_edits.is_empty() && pl.clips.is_empty()), "the tree stands whole");
+    assert!(!world.unsettled());
+    laws_hold(&mut world);
+
+    // From the west, it tips west, away from the plot.
+    let to = west + 0.8 * (east - west);
+    let from_west = Edit::carve(Shape::Box { half: [0.5, 0.06, 0.6], round: 0.0 }, [to - 0.5, 1.0, LAWN[2]], 0.01, None, PERSON);
+    let s = carve(&mut world, &mut body, tree, from_west, [west, 1.0, LAWN[2]]);
+    assert_eq!(s.fell.len(), 1, "{s:?}");
+    let top = world.find(s.fell[0]).unwrap().transform().local_to_world_point([0.0, 3.5, 0.0]);
+    assert!(top[0] < LAWN[0], "the crown lies west: {top:?}");
+    let stake = world.stake_of("neighbour").unwrap();
+    assert!(!stake.contains(top));
+    laws_hold(&mut world);
+
+    // Given leave, the notch from the east is made and the trunk lies in the plot.
+    let (mut world, mut body, tree, mut neighbour) = setup();
+    done(world.apply_settled(Actor { id: "neighbour", body: &mut neighbour }, Action::Welcome { who: "local".into(), may: true }));
     let s = notch(&mut world, &mut body, tree, 0.8);
     assert_eq!(s.fell, vec![s.added[1]]);
-    world.finish_all_falls(None);
     let stake = world.stake_of("neighbour").unwrap();
     let at = world.find(s.added[1]).unwrap().transform().local_to_world_point([0.0, 3.5, 0.0]);
     assert!(stake.contains(at), "trunk at {at:?}, plot {stake:?}");
-    assert!(body::inside_solid(&mut world.combined(), at.map(f64::from), TINY).unwrap());
+    laws_hold(&mut world);
 }
 
 /// I0 control for I3. Check what wood survives beneath each original seat against
@@ -1458,3 +1534,4 @@ fn the_same_bench_parted_by_a_saw_and_by_a_mask() {
         laws_hold(&mut world);
     }
 }
+

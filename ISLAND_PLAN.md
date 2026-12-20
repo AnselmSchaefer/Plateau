@@ -1219,6 +1219,57 @@ own limit, player limits, rates, the preview before planting and pausing a
 lineage belong to I3–I5's items. A room is checked by the corners of each
 mesh's box, which is conservative for turned instances.
 
+**Occupancy and refit trial, 2026-12-20.** Three of I0's four
+[preservation faults](docs/ISLAND_BASELINE.md#i2--preserve-existing-work-and-occupants)
+now refuse the whole change, and the fourth keeps the work.
+
+- [Burial](engine/src/live/buried.rs). Laying a landform, taking one away,
+  adding soil and undoing a carve each build the field as they would leave
+  it before changing anything. Each player in reach is checked at mid-body
+  and eye. Each solid element in reach is checked at up to 512 surface points.
+  A point that was clear and would end up 1 cm, or 5 % of the element's least
+  extent, inside solid ground refuses the change: *Mossy Hill would bury
+  Garden Bench*, *taking Lake away would bury tiny*. Redo and undo of a
+  landform get the same check. An undo leaves out what its own group puts
+  back, so a tree that fell into a dug bowl stands again as the bowl fills.
+  Whoever lays a landform or adds soil is still lifted onto it.
+- Indirect falls. When another player holds a plot, the world is kept before
+  a sculpt, cut, removal, grab, placement, drop, shove or put-back. Each fall
+  it sets off is checked by the box from where it began to where it rested,
+  then, as a directed cut is, by its height laid along the way it started to
+  lean. A tip is made a few steps at a time, so the rest would otherwise land
+  in a later Settle. Sweeping into another's plot puts the world back
+  (`World::restore`) and refuses: *Oak Tree would fall into another's plot*.
+- [Refit](engine/src/live/refit.rs). A door made again for its widened
+  doorway keeps its local carving where it was made in the world, in its new
+  frame, and enters the field after the widening stroke, so that stroke does
+  not cut it. A stroke that cannot be carried leaves the door unchanged.
+
+Results. `a_hill_that_would_bury_a_bench_is_refused`,
+`a_lake_is_not_taken_away_from_round_a_tiny_in_it`,
+`a_notch_that_would_tip_a_tree_into_a_neighbours_plot_is_refused` and
+`widening_a_doorway_keeps_the_hole_carved_in_its_door` replace I0's four
+`currently_` reproductions. The refused changes leave the world hash
+unchanged. A notch from the far side tips the trunk away, and with the
+neighbour's leave the first notch fells it into the plot. The hole stays air
+after undo, redo and reopening. Two older tests did what is now refused.
+In the session test, Bea now builds the stone block while Ann is away, and
+Ann rejoins inside it. In the shared test, Ann's cave undo is still refused
+first because Bea built on it, and the burial check runs after that check.
+Of the machine recordings, only the random crowd changed. At line 111 Cal's
+hill would bury Ann, and nine more refusals follow. Lines 57–110 differ only
+in the SDF revision the log records for information. The whole workspace,
+play included, passed 674 tests in 74 targets, with six ignored. Engine and
+net Clippy passed with warnings denied. No contract, module or save format
+changed. Interactive play and other machines remain unconfirmed.
+
+Open. The shared collision cases remain: the boat and car overlap, the
+copter in the terrain, and a contact that cannot tell a body above from
+below. Settling left for a later action is not checked against plots. Only
+held plots (stakes) are checked, not the rule book's plots or claimed tiles.
+Burial ignores elements carried or falling, and refuses burying one's own
+things too, which an earth-sheltered house will need to revisit.
+
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
 the final scene, anchors and state with uninterrupted growth. A blocked revision

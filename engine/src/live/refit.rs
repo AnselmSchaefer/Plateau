@@ -1,9 +1,10 @@
 //! Fitting again (`WORLD_PLAN.md`, phase I): an element that fills an opening (`fills`, with where
 //! the opening was measured) is held to it again when a change reaches it. The opening is measured
 //! anew; an element placed with its site's params is given the new site's, where the new site is,
-//! and made again (undone with the change); then it is held to the opening (`fit::cavity_fit`) and,
-//! if it no longer fits, whoever made the change is told why.
+//! and made again, its carving kept where it was made (undone with the change); then it is held to
+//! the opening (`fit::cavity_fit`) and, if it no longer fits, whoever made the change is told why.
 
+use crate::cut::{local_edit_to_world, world_edit_to_local};
 use crate::edit::Edit;
 use crate::fit::cavity_fit;
 use crate::graph::{Data, Kind, Node, Opening};
@@ -62,13 +63,33 @@ impl World {
                 }
             };
             // Made for its site's params, it is made again for the site as it is now, where it is
-            // now: whole, as it was made (what a stroke carved off it went with the old opening).
+            // now. What was carved into it stays where it was made (I2: a hole through the door is
+            // still a hole): each of its strokes, in its new frame, after the stroke that changed
+            // the opening, so that stroke does not cut it too. A stroke that cannot be carried so
+            // leaves it as it was.
             let mut after = before.clone();
             if element.definition.forms.is_empty() && !before.params.is_empty() && before.clips.is_empty() {
                 after.params = site.params();
                 after.set_transform(site.frame);
-                after.promoted = None;
-                after.local_edits.clear();
+                let (old, new) = (before.transform(), after.transform());
+                let carried: Option<Vec<Edit>> = before
+                    .local_edits
+                    .iter()
+                    .map(|e| {
+                        let moved = world_edit_to_local(&local_edit_to_world(e, old), new);
+                        moved.validate().ok().map(|()| moved)
+                    })
+                    .collect();
+                match carried {
+                    Some(edits) => {
+                        after.promoted = (!edits.is_empty()).then(|| self.edits.len());
+                        after.local_edits = edits;
+                    }
+                    None => {
+                        after = before.clone();
+                        told.push(format!("{name} is kept as it was: its carving could not be carried into the new opening"));
+                    }
+                }
             }
             let verdict = cavity_fit(&mut self.region, &without, &site, &element, after.seed, &after.params, after.transform());
             self.region.log = kept;
