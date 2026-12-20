@@ -58,20 +58,25 @@ impl World {
     /// with the change: a tree that fell into a bowl stands again as the bowl is filled).
     pub(super) fn buries_but(&mut self, change: Change<'_>, spared: &[&str], moved: &[u32]) -> Option<String> {
         let _span = tracing::info_span!("buries").entered();
+        let bounds = |pl: &PlacedElement| self.sdf_bounds_of(pl).map(|b| pl.transform().world_influence_bounds(b));
         let (reach, lifted) = match change {
-            Change::Lay(pl) if self.is_sdf_element(pl) => (self.sdf_bounds_of(pl).map(|b| pl.transform().world_influence_bounds(b))?, None),
+            Change::Lay(pl) if self.is_sdf_element(pl) => (bounds(pl), None),
             Change::Lift(id) => {
                 let pl = self.find(id).filter(|pl| self.is_sdf_element(pl))?.clone();
-                (self.sdf_bounds_of(&pl).map(|b| pl.transform().world_influence_bounds(b))?, Some(id))
+                (bounds(&pl), Some(id))
             }
-            Change::Stroke(edit) | Change::Unstroke(edit, _) => (edit.influence_bounds(), None),
+            Change::Stroke(edit) | Change::Unstroke(edit, _) => (Some(edit.influence_bounds()), None),
             Change::Lay(_) => return None,
         };
+        let Some(reach) = reach else { return Some("cannot check burial: missing landform bounds".into()) };
         let mut asked = self.players_in(reach, spared);
         let mut ids = self.solids_in(reach, lifted);
         ids.retain(|id| !moved.contains(id));
         for &id in &ids {
-            asked.extend(self.element_asked(id));
+            let Some(solid) = self.element_asked(id) else {
+                return Some(format!("cannot check burial of {}", self.element_name(id)));
+            };
+            asked.push(solid);
         }
         if asked.is_empty() {
             return None;
@@ -86,12 +91,16 @@ impl World {
             }
             Change::Stroke(edit) => {
                 let mut next = (*self.edits).clone();
-                next.push(*edit).ok()?;
+                if let Err(e) = next.push(*edit) {
+                    return Some(format!("cannot check burial: {e}"));
+                }
                 self.composed_as(Arc::new(next), &ids, None)
             }
             Change::Unstroke(_, index) => {
                 let mut next = (*self.edits).clone();
-                next.remove(index)?;
+                if next.remove(index).is_none() {
+                    return Some("cannot check burial: missing stroke".into());
+                }
                 self.composed_as(Arc::new(next), &ids, None)
             }
         };
@@ -100,7 +109,10 @@ impl World {
         self.region.log = after;
         let is = self.depths(&asked);
         self.region.log = kept;
-        let (was, is) = (was.ok()?, is.ok()?);
+        let (was, is) = match (was, is) {
+            (Ok(was), Ok(is)) => (was, is),
+            (Err(e), _) | (_, Err(e)) => return Some(format!("cannot check burial: {e:#}")),
+        };
         let buried = asked.iter().zip(was.iter().zip(&is)).find(|(a, (w, i))| w.iter().zip(i.iter()).any(|(w, i)| *i < -a.depth && *w >= -a.depth))?.0;
         let what = match change {
             Change::Lay(pl) => format!("{} would bury", self.catalog.get(&pl.module).map_or("it", |c| c.name.as_str())),
@@ -189,6 +201,9 @@ impl World {
             .iter()
             .map(|a| {
                 crate::chunk::sample(&mut self.region, &a.points, a.size, &mut out)?;
+                if out.len() != a.points.len() || out.iter().any(|s| !s.distance.is_finite()) {
+                    wasmtime::bail!("invalid ground samples near {}", a.who);
+                }
                 Ok(out.iter().map(|s| if s.material.is_solid() { s.distance } else { s.distance.most(0.0) }).collect())
             })
             .collect()

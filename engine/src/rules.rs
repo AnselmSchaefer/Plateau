@@ -1081,7 +1081,7 @@ pub fn tile_of_point(p: [f32; 3]) -> [i32; 2] {
     [(p[0] / WIDTH).floor() as i32, (p[2] / WIDTH).floor() as i32]
 }
 
-fn size_allowed(max: Option<Size>, player_size: f32) -> bool {
+pub(crate) fn size_allowed(max: Option<Size>, player_size: f32) -> bool {
     match max {
         None => false,
         Some(limit) => player_size <= limit.height() * 1.15,

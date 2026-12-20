@@ -27,8 +27,8 @@
 //!    on a bridge, not through it; then water floats it. What rested on it, or hung from it, is
 //!    mended and asked again in the next round.
 //!
-//! At most `World::fall_limit` falls and `MAX_ROUNDS` rounds an action; what is still loose falls
-//! with the next action. Every split and fall is undone with the action that set it off. Only IEEE
+//! Each pass has at most `World::fall_limit` falls and `MAX_ROUNDS` rounds. Protected changes
+//! check bounded continuations before committing. Other work can continue on a later action. Every split and fall is undone with the action that set it off. Only IEEE
 //! arithmetic and `math`: the same falls on every machine, so the action log replays.
 //!
 //! What is seen of a fall is shown only (`FallingElement`, by `tick_falling`): the element is where
@@ -79,6 +79,9 @@ const MAX_HEIGHTS: usize = 12;
 /// the next action, or an `Action::Settle` the window sends each frame while some is left. Counted,
 /// not timed, so it comes out the same on every machine and the log replays.
 pub const SETTLE_BUDGET: usize = 20_000;
+/// A protected operation can check two bodies through their full allowance.
+const MAX_GUARDED_PASSES: usize = 2 * MOST_FALLS_OF_ONE as usize;
+const INCOMPLETE: &str = "cannot verify all falls within the support budget";
 /// Elements whose cells are kept between actions, at most.
 const MAX_KEPT_CELLS: usize = 256;
 /// The side of the blocks an element's cells are first asked in, in cells.
@@ -121,9 +124,15 @@ pub(super) struct Settled {
     pub added: Vec<u32>,
     pub removed: Vec<u32>,
     pub fell: Vec<u32>,
-    /// Each fall: what fell, where it began and where it came to rest (a piece may fall more than
-    /// once).
-    pub swept: Vec<(u32, PlacementTransform, PlacementTransform)>,
+}
+
+/// Only for changes whose consequences have to be approved as a whole.
+#[derive(Clone, Copy)]
+pub(super) struct Guard<'a> {
+    pub who: &'a str,
+    pub size: f32,
+    pub excavation: bool,
+    pub boundaries: bool,
 }
 
 /// How a disconnected part comes away from the rest of an element: along a single plane where one
@@ -222,6 +231,24 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 fn len(v: [f32; 3]) -> f32 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// Turning about (u.z, 0, -u.x) carries up towards u.
+fn tipped(tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], angle: f32) -> PlacementTransform {
+    let (s, c) = (math::sin(0.5 * angle), math::cos(0.5 * angle));
+    let q = [u[1] * s, 0.0, -u[0] * s, c];
+    let r = quat_rotate(q, sub(tf.pos, pivot));
+    PlacementTransform::with_rot([pivot[0] + r[0], pivot[1] + r[1], pivot[2] + r[2]], quat_normalize(quat_mul(q, tf.rot)), tf.scale)
+}
+
+/// For each short arc the distance from its chord is at most
+/// radius * angle² / 8. Allow twice the span for an off-centre pivot.
+fn trace_turn(path: &mut Vec<(PlacementTransform, f32)>, tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], angle: f32, span: f32) {
+    let step = angle / 16.0;
+    let pad = 0.25 * span * step * step;
+    for i in 1..16 {
+        path.push((tipped(tf, pivot, u, step * i as f32), pad));
+    }
 }
 
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -1239,16 +1266,10 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn tip(&mut self, id: u32, local: &[[f32; 3]], radii: &[f32], tf: PlacementTransform, pivot: [f32; 3], u: [f32; 2], span: f32, size: f32) -> (PlacementTransform, f32) {
         let _span = tracing::info_span!("tip").entered();
-        // Turning about (u.z, 0, -u.x) carries up towards u.
         let k = [u[1], 0.0, -u[0]];
         let stop = (STOP * span).most(1e-4);
         let near = 0.05 * span;
-        let at = |angle: f32| {
-            let (s, c) = (math::sin(0.5 * angle), math::cos(0.5 * angle));
-            let q = [k[0] * s, k[1] * s, k[2] * s, c];
-            let r = quat_rotate(q, sub(tf.pos, pivot));
-            PlacementTransform::with_rot([pivot[0] + r[0], pivot[1] + r[1], pivot[2] + r[2]], quat_normalize(quat_mul(q, tf.rot)), tf.scale)
-        };
+        let at = |angle| tipped(tf, pivot, u, angle);
         let (mut angle, mut prev) = (0.0f32, 0.0f32);
         for _ in 0..256 {
             // Out of budget, it stops where it has safely turned to, and turns on later.
@@ -1357,13 +1378,13 @@ impl World {
     /// it, then over the edge its centre of mass overhangs (first the way `push` says, if given),
     /// until it stands; then onto water. What rested on it is shaken; it rests on what it now
     /// touches. Whether it moved.
-    fn fall(&mut self, id: u32, push: &mut Option<([f32; 2], Option<[f32; 3]>)>, shown: &mut Vec<Shown>) -> bool {
+    fn fall(&mut self, id: u32, push: &mut Option<([f32; 2], Option<[f32; 3]>)>, shown: &mut Vec<Shown>, guard: Option<Guard<'_>>) -> Result<bool, String> {
         let _span = tracing::info_span!("fall").entered();
         if self.footing(id) != Some(Footing::Loose) {
-            return false;
+            return Ok(false);
         }
-        let Some(before) = self.find(id).cloned() else { return false };
-        let (Some(phys), Some(scene)) = (self.physics_of(id), self.runtime.local_scene_of(id).cloned()) else { return false };
+        let Some(before) = self.find(id).cloned() else { return Ok(false) };
+        let (Some(phys), Some(scene)) = (self.physics_of(id), self.runtime.local_scene_of(id).cloned()) else { return Ok(false) };
         // A piece that moves takes the terrain's carves into it along.
         let taken = self.with_carves_taken(&before);
         if taken != before {
@@ -1383,20 +1404,30 @@ impl World {
             }
         };
         if local.is_empty() {
-            return false;
+            return Ok(false);
         }
         let com_local = cells.as_ref().and_then(|c| support::mean(&c.centres)).unwrap_or(phys.local_center);
         let (mut tf, mut pivot) = (start, None);
+        // Keep the actual drops, slides and turns. A straight line between
+        // the start and the end misses a crown swinging through a reserve.
+        let mut path = Vec::new();
+        let check_path = guard.is_some_and(|g| g.boundaries);
         let mut slides = 0;
         for _ in 0..8 {
             if self.settle_spent >= SETTLE_BUDGET {
                 break;
+            }
+            if check_path {
+                path.push((tf, 0.0));
             }
             // Broken at a known edge, it first tips over that edge.
             if let Some((u, Some(edge))) = *push {
                 *push = None;
                 let (next, angle) = self.tip(id, &local, &radii, tf, edge, u, span, size);
                 if angle >= 0.5 * MIN_TIP_STEP {
+                    if check_path {
+                        trace_turn(&mut path, tf, edge, u, angle, span);
+                    }
                     pivot.get_or_insert(edge);
                     tf = next;
                 }
@@ -1453,6 +1484,9 @@ impl World {
                     _ => break,
                 }
             }
+            if check_path {
+                trace_turn(&mut path, tf, stand[k], u, angle, span);
+            }
             pivot.get_or_insert(stand[k]);
             tf = next;
         }
@@ -1460,7 +1494,13 @@ impl World {
             if self.find(id) != Some(&before) {
                 self.restore_placed(before);
             }
-            return false;
+            return Ok(false);
+        }
+        if let Some(g) = guard
+            && g.excavation
+            && let Some(owner) = self.protected_owner(id, g.who)
+        {
+            return Err(format!("would remove support from {owner}'s {}", self.element_name(id)));
         }
         self.shaken(id);
         let mut after = self.find(id).cloned().unwrap_or(before.clone());
@@ -1470,16 +1510,47 @@ impl World {
         self.unrelate_moved(id);
         self.settle_relations(id);
         let after = self.find(id).cloned().unwrap_or(before.clone());
+        if let Some(g) = guard.filter(|g| g.boundaries) {
+            path.extend([(tf, 0.0), (after.transform(), 0.0)]);
+            let (lo, hi) = self.local_box(&before).ok_or_else(|| format!("cannot verify fall of #{id}"))?;
+            for pair in path.windows(2) {
+                let (a, b) = (super::shared::corners_box(pair[0].0, lo, hi), super::shared::corners_box(pair[1].0, lo, hi));
+                let pad = pair[0].1.most(pair[1].1);
+                let sweep = ([0, 1, 2].map(|k| a.0[k].least(b.0[k]) - pad), [0, 1, 2].map(|k| a.1[k].most(b.1[k]) + pad));
+                if let Some(why) = self.fall_refused(g.who, g.size, sweep) {
+                    return Err(format!("{} would fall into another's plot: {why}", self.element_name(id)));
+                }
+            }
+        }
         shown.push(Shown { id, from: start, to: after.transform(), pivot });
         self.history.push(WorldAction::Fell { before, after });
-        true
+        Ok(true)
     }
 
     /// What the action shook settles: mended, come apart, fallen (see the module).
-    pub(super) fn settle_support(&mut self) -> Settled {
+    pub(super) fn settle_support(&mut self, guard: Option<Guard<'_>>) -> Result<Settled, String> {
         let _span = tracing::info_span!("support").entered();
         let mut settled = Settled::default();
         let mut shown = Vec::new();
+        // Unprotected work can continue on another frame. For protected
+        // work check every continuation under the initiating actor, before
+        // publishing falls or receipts. Never approve a partial simulation.
+        let mut total = 0;
+        for _ in 0..MAX_GUARDED_PASSES {
+            let result = self.settle_pass(&mut settled, &mut shown, guard);
+            total += self.settle_spent;
+            self.settle_spent = total;
+            self.alone.clear();
+            result?;
+            if guard.is_none() || self.unsettled.is_none() {
+                self.show_falls(shown);
+                return Ok(settled);
+            }
+        }
+        Err(INCOMPLETE.into())
+    }
+
+    fn settle_pass(&mut self, settled: &mut Settled, shown: &mut Vec<Shown>, guard: Option<Guard<'_>>) -> Result<(), String> {
         let (mut falls, mut splits) = (0usize, 0usize);
         // What an earlier action left unsettled settles first.
         let mut fallen = BTreeMap::new();
@@ -1516,6 +1587,9 @@ impl World {
             }
             let mut pushed = pending.pushed.clone();
             for &id in &pending.reshaped {
+                if guard.is_some() && splits >= MAX_SPLITS {
+                    return Err(INCOMPLETE.into());
+                }
                 if splits >= MAX_SPLITS || self.find(id).is_none() {
                     continue;
                 }
@@ -1527,7 +1601,7 @@ impl World {
                     },
                 };
                 let Some(parting) = parting else { continue };
-                if let Some((rest, part)) = self.split(id, parting, &mut settled) {
+                if let Some((rest, part)) = self.split(id, parting, settled) {
                     splits += 1;
                     changed = true;
                     self.pending.roots.extend([rest, part]);
@@ -1544,11 +1618,17 @@ impl World {
             }
             let grounded = self.grounded();
             let mut movers: Vec<u32> = self.placed.iter().map(|p| p.id).filter(|id| (!grounded.contains(id) && self.footing(*id) == Some(Footing::Loose)) || unsteady.contains(id) || pushed.contains_key(id)).collect();
+            if guard.is_some() && movers.iter().any(|id| fallen.get(id).is_some_and(|&n| n >= MOST_FALLS_OF_ONE)) {
+                return Err(INCOMPLETE.into());
+            }
             movers.retain(|id| fallen.get(id).is_none_or(|&n| n < MOST_FALLS_OF_ONE));
             let low = |w: &World, id: u32| w.world_box(id).map_or(0.0, |(lo, _)| lo[1]);
             movers.sort_by(|&a, &b| low(self, a).total_cmp(&low(self, b)).then(a.cmp(&b)));
             for (k, &id) in movers.iter().enumerate() {
                 if falls >= self.fall_limit {
+                    if guard.is_some() {
+                        return Err(INCOMPLETE.into());
+                    }
                     break;
                 }
                 // Out of budget: what has not yet fallen, and what this round noted, is left for
@@ -1573,7 +1653,7 @@ impl World {
                 // on as it then stands. (Given again, a felled tree tipped on over its crown into
                 // the pond, and stood on it; played by hand, 2026-11-28.)
                 let mut push = pushed.get(&id).copied();
-                let fell = self.fall(id, &mut push, &mut shown);
+                let fell = self.fall(id, &mut push, shown, guard)?;
                 // Out of budget before it fell, it would ask the same again: that counts too.
                 if fell || self.settle_spent >= SETTLE_BUDGET {
                     *fallen.entry(id).or_insert(0) += 1;
@@ -1619,16 +1699,14 @@ impl World {
                 break;
             }
         }
+        if guard.is_some() && self.unsettled.is_none() && self.pending.any() {
+            return Err(INCOMPLETE.into());
+        }
         if let Some(left) = &mut self.unsettled {
             left.fallen = fallen;
         }
         self.pending = Pending::default();
-        // The fields asked are kept by what they were made of, but not past the action; the cells,
-        // in each element's own frame, are kept (up to `MAX_KEPT_CELLS`).
-        self.alone.clear();
-        settled.swept = shown.iter().map(|s| (s.id, s.from, s.to)).collect();
-        self.show_falls(shown);
-        settled
+        Ok(())
     }
 
     /// Shows each fall from where it began (its first) to where it ended (its last); the element is

@@ -155,7 +155,7 @@ fn the_door_made_once_fits_three_openings_by_params_alone_and_again_once_each_is
 mod in_the_world {
     //! The same, played: placed through `World::apply` with its site's params, the door is fitted
     //! again when the doorway it fills is widened (undone and redone with the widening); a door
-    //! placed without params that no longer fits is told of.
+    //! placed without params refuses a widening it cannot fit.
 
     use super::*;
     use plateau_engine::body::Body;
@@ -317,7 +317,7 @@ mod in_the_world {
     }
 
     #[test]
-    fn a_door_fitted_by_scale_alone_is_told_of_when_its_opening_outgrows_it() {
+    fn a_door_fitted_by_scale_alone_refuses_an_opening_that_outgrows_it() {
         let mut world = open();
         let mut body = Body::standing(&mut world.combined(), [36.0, 40.0, 54.0], PERSON).unwrap();
         let mut tunnel = vec![block(1.0, PERSON)];
@@ -340,8 +340,12 @@ mod in_the_world {
         };
         let id = done(world.apply(Actor { id: "local", body: &mut body }, place)).added[0];
         let wider = Edit::carve(Shape::Sphere { radius: 1.5 }, [32.0, 1.4, 48.6], 0.3, None, PERSON);
-        let said = sculpt(&mut world, &mut body, &[wider]).remove(0).said.unwrap_or_default();
-        assert!(said.contains("Hobbit Door") && said.contains("no longer fits its opening"), "{said}");
+        let before = world.hash();
+        let out = world.apply_settled(Actor { id: "local", body: &mut body }, Action::Sculpt {
+            edit: wider, hit: wider.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None },
+        });
+        assert!(matches!(&out, Outcome::Denied(s) if s.contains("Hobbit Door") && s.contains("no longer fits its opening")), "{out:?}");
+        assert_eq!(world.hash(), before, "the failed fit also rolls back the terrain stroke");
         assert!(world.find(id).unwrap().params.is_empty() && world.find(id).unwrap().transform() == tf, "it was given nothing, and not moved");
     }
 }

@@ -1263,10 +1263,9 @@ play included, passed 674 tests in 74 targets, with six ignored. Engine and
 net Clippy passed with warnings denied. No contract, module or save format
 changed. Interactive play and other machines remain unconfirmed.
 
-Open. Settling left for a later action is not checked against plots. Only
-held plots (stakes) are checked, not the rule book's plots or claimed tiles.
-Burial ignores elements carried or falling, and refuses burying one's own
-things too, which an earth-sheltered house will need to revisit.
+The follow-up below covers settling across plot and tile boundaries.
+Burial still ignores elements carried or falling, and refuses burying one's
+own things too, which an earth-sheltered house will need to revisit.
 
 **Shared collision trial, 2026-12-20.** I0's two vehicle faults and the
 contact found in the carved-oak trial.
@@ -1307,6 +1306,50 @@ Open. A lodged body is not freed (I5). The reverse check covers mesh
 vehicles; a carved vehicle's own solid is its cells, so other vehicles'
 points are not yet asked of it. Non-vehicle elements are kept out of
 vehicles only by the vehicle's own points, as the law asks.
+
+**Preservation follow-up, 2026-12-20.** The original room trial checked
+the stairs in its test driver. Without that check the live project issued
+all six receipts even with a tread missing. A delegated cut beneath another
+builder’s tiny house on the bank also received credit as the house fell 40 cm.
+
+- [Project surveys](engine/src/live/projects.rs) now record material and air
+  probes at millimetre offsets from the site. The three treads each have two
+  probes. The engine checks them at survey time and before and after each
+  later operation, including after reload. The probes only cover the sampled
+  points. The [house guide](docs/ISLAND_HOUSE.md) describes the limits.
+  `plateau-world 10` replaces version 9. The WASM interface is unchanged.
+- [Construction tests](engine/tests/construction.rs) exercise a missing tread,
+  damage after the survey and an approved cut that would take out a tread.
+  A second test places a real tiny house. Both the freehand and project cut
+  are refused if they would make it fall without its owner’s leave.
+- [Falling bodies](engine/src/live/falls.rs) follow their drops, slides and
+  turns through held plots, rule-book plots and claimed tiles under the
+  initiating player’s rights. Guarded operations check up to 32 settling
+  passes before publishing the result. Unresolved work at the limit refuses
+  the action. Ordinary unguarded falls can still span several frames.
+  [Support tests](engine/tests/support.rs) include crossing a boundary with
+  and without permission, a cascade past its limit and a failed WASM sample
+  during a burial check.
+- [Door refits](engine/src/live/refit.rs) refuse the triggering edit when
+  measuring, mapping, fitting or rebuilding fails. The scale-only door in
+  [the refit test](engine/tests/fit_params.rs) used to leave a 42.7 cm gap
+  after widening. The doorway and its door now keep the original world hash.
+
+All 19 kept saves opened under strict module checks. Rebuilding the carried
+modules and checking all seven creations in `made/` left their bytes unchanged.
+Of the machine action logs, only `crowd` changed. At line 77 a cut would
+remove support from Bea’s pillar. Later cuts would disturb Cal’s lantern and
+Bea’s bench. In the session test a builder already had leave to dig under
+Ann’s logs. Checking those falls in advance broke the delivery of separate
+settling lines. The guard now uses the same permission check as the fall.
+
+The release workspace run passed 678 tests with six ignored. Clippy passed
+for the engine, network and inspector with warnings denied. Cross-machine
+replay still awaits CI.
+
+The full room demonstration still needs a freehand extension and an
+interactive walk-through. The fixed plan and the small house on the bank
+are separate trials.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
@@ -1516,7 +1559,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I2 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 9`. While the single-contract rule applies, replace
+I2 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 10`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.
@@ -1579,7 +1622,8 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I2.** Let an owner consent to another player's attachment
-instead of requiring one owner. Record when each stage began. Try the
-rope, the trunk holds and a carved deck's lift in the window at both sizes.
+**Next in I2.** Extend the room by hand and test the complete build near
+the tiny dwelling. Let an owner consent to another player's attachment
+instead of requiring one owner. Try the rope, the trunk holds and a carved
+deck's lift in the window at both sizes.
 Partition remains unavailable until I3.

@@ -63,9 +63,11 @@ The house pins the entry, which pins the actual pillar and door WASM.
 | door | With the post in place, measure the entrance and fit the carried door. | Placement 2 has both `fills` and `attached_to` edges to terrain. | 6 timber and 2 stone | 120 |
 
 The staircase is built into the bank with three previous stone stamps.
-The protected box for the tiny home represents a survey constraint. The
-fixture has no occupant there. Expand the entire design before testing cuts
-against all protected volumes. Overlap with either reservation stops preview.
+The blueprint reserves a box for the tiny home. Overlap with either
+reservation stops preview. A separate [live construction trial](../engine/tests/construction.rs)
+puts Bea’s tiny house directly on the soil bank. Ann’s cut beneath its floor
+would drop it 40 cm. The engine refuses both the freehand and delegated cut
+and leaves the project, soil, house and support relation unchanged.
 
 The three excavation actions use `Action::Sculpt`, a sharp box, body size
 1.7 m and `Tool::Shovel`. They represent resolved construction operations.
@@ -128,7 +130,14 @@ ID, which remains reserved if the component is later removed. Ask
 `World::project_member` for the live ID and the ordinary graph for its joints.
 
 The current trial allows 64 projects, each with up to 32 ordered steps and
-a 16 KiB save record. The survey and blueprint expansion are still scripted.
+a 16 KiB save record. In `plateau-world 10` each survey names material or
+air at offsets in millimetres from the origin. A plan can ask for up to 64
+points within 64 m on each axis. The engine checks the composed world at
+the builder’s size before the survey earns a receipt, then before and after
+each subsequent operation. In this example each tread must have stone 2 cm
+below its centre and air 2 cm above it. Damage between probes can escape
+detection. Blueprint expansion still uses the fixture.
+
 Design units and labour are project accounting. They cannot be exchanged
 for inventory and do not advance the simulation clock. I2 must check actual
 clearance, supporting contacts, reach, occupants and indirect effects.

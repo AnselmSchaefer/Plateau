@@ -410,6 +410,17 @@ fn a_cascade_stops_at_its_limit_and_goes_on_with_the_next_action() {
     laws_hold(&mut world);
 
     world.fall_limit = 2;
+    // With a reserve to protect, the third pillar cannot be left unchecked.
+    // Even a reserve outside the first two sweeps needs a complete verdict.
+    world.rules.set_plot(plateau_engine::rules::Plot {
+        id: 1, name: "reserve".into(), owners: vec!["bea".into()],
+        lo: [42.0, -1.0, 40.0], hi: [44.0, 1.0, 42.0], roles: Default::default(), visitor_policy: None,
+    });
+    let before = world.hash();
+    let out = act(&mut world, &mut body, Action::Remove { id: bridge });
+    assert!(matches!(&out, Outcome::Denied(s) if s.contains("support budget")), "{out:?}");
+    assert_eq!(world.hash(), before);
+    world.rules.plots.clear();
     let s = done(act(&mut world, &mut body, Action::Remove { id: bridge }));
     assert_eq!(s.fell.len(), 2, "two fall with the bridge: {:?}", s.fell);
     let left = laws::none_unsupported(&world);
@@ -856,8 +867,8 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    made again 2026-12-06 (R1): `plateau-log 2` keeps the world's clock on each line; the
     //    save, the SDF and the chunks the same, and the log replayed onto that same save. The save's
     //    made again 2026-12-14 (V): `plateau-world 4` heads it; the log, the SDF and the chunks the
-    //    same. I1 and I2 change only the save header here, now `plateau-world 9`.
-    const KEPT_SAVE_SHA: &str = "d17621f0c56a19beca7011215eeb31cf444a63bceca08b82fe8630e432bc0221";
+    //    same. I1 and I2 change only the save header here, now `plateau-world 10`.
+    const KEPT_SAVE_SHA: &str = "95684370340964dc57742aefbebde1834e96fa1ff8ca6f6359b9da120a59ab09";
     const KEPT_LOG_SHA: &str = "c8675407d17a2a97ea3e98c97e43f91dd2126ae341e752ac076163b736fd5ea8";
     const KEPT_SDF: [u64; 8] = [
         0xa4ec_3407_8b19_e715,
@@ -1535,3 +1546,69 @@ fn the_same_bench_parted_by_a_saw_and_by_a_mask() {
     }
 }
 
+
+/// Only the falling crown reaches the protected ground. The stroke itself
+/// finishes inside the builder's area. No later Settle can escape the check.
+#[test]
+fn a_falling_crown_respects_rule_book_plots_and_claimed_tiles() {
+    use plateau_engine::rules::{AreaPolicy, Plot, RolePolicy};
+    for tile in [false, true] {
+        let mut save = garden_save();
+        let pos = if tile {
+            save.tiles = [0, 1].map(|x| SavedTile { at: [x, 0], module: "areas/modules/ground.wasm".into(), seed: 7 }).into();
+            save.edits.push(Edit::add(Shape::Box { half: [9.0, 4.0, 6.0], round: 0.0 }, [64.0, 1.0, 32.0], 0.0, Material::Soil, PERSON));
+            save.rules.set_area(AreaPolicy::owned([0, 0], "local"));
+            save.rules.set_area(AreaPolicy::owned([1, 0], "bea"));
+            [60.5, 5.0, 32.0]
+        } else {
+            save.rules.set_plot(Plot {
+                id: 1, name: "tiny-reserve".into(), owners: vec!["bea".into()],
+                lo: [41.5, -1.0, 48.0], hi: [44.0, 3.0, 52.0], roles: Default::default(), visitor_policy: None,
+            });
+            LAWN
+        };
+        let mut w = open(save);
+        let mut body = person(&mut w);
+        body.feet = [pos[0] as f64 - 2.0, pos[1] as f64, pos[2] as f64];
+        let tree = place(&mut w, &mut body, TREE, pos, 0.0);
+        let cut = Action::Cut {
+            id: tree, hit: [pos[0], pos[1] + 0.9, pos[2]], dir: [1.0, 0.0, 0.0],
+            tool: Tool::Saw, material: Some(Material::Wood),
+        };
+        let before = w.hash();
+        let out = w.apply(Actor { id: "local", body: &mut body }, cut.clone());
+        assert!(matches!(&out, Outcome::Denied(s) if s.contains(if tile { "area (1, 0)" } else { "tiny-reserve" })), "{tile}: {out:?}");
+        assert!(!w.unsettled());
+        assert_eq!(w.hash(), before);
+        if tile {
+            w.rules.set_area(AreaPolicy::owned([1, 0], "bea").with_role("builders", RolePolicy::builder(), &["local"]));
+        } else {
+            w.rules.plots[0].visitor_policy = Some(RolePolicy::builder());
+        }
+        let s = done(act(&mut w, &mut body, cut));
+        assert!(!s.fell.is_empty());
+        laws_hold(&mut w);
+    }
+}
+
+#[test]
+fn an_unreadable_ground_sample_does_not_authorise_burial() {
+    let mut save = garden_save();
+    save.rules.set_area(plateau_engine::rules::AreaPolicy::owned([0, 0], "local"));
+    let mut w = open(save);
+    let mut body = person(&mut w);
+    done(act(&mut w, &mut body, Action::Join));
+    // Inject a viewer size the WASM sampler must reject. No broken module
+    // or change to the sandbox limits is needed to exercise the error path.
+    let mut visitor = Body::of_size(plateau_engine::SMALLEST / 2.0);
+    visitor.feet = LAWN.map(f64::from);
+    done(w.apply_settled(Actor { id: "visitor", body: &mut visitor }, Action::Join));
+    let before = w.hash();
+    let out = act(&mut w, &mut body, Action::Place {
+        module: "elements/modules/hill.wasm".into(), pos: LAWN, yaw: 0.0, rot: None, scale: 1.0,
+        fitted: false, opening: None, seed: Some(7), params: vec![],
+    });
+    assert!(matches!(&out, Outcome::Denied(s) if s.contains("cannot check burial")), "{out:?}");
+    assert_eq!(w.hash(), before);
+    assert!(!body::inside_solid(&mut w.region, [38.0, 0.5, 50.0], PERSON).unwrap());
+}

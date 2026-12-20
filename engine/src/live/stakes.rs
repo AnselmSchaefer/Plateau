@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::action::{Action, Actor, Outcome};
 use super::shared::Box3;
 use super::{TICK_HZ, World};
-use crate::compose::{PlacedElement, PlacementTransform};
+use crate::compose::PlacedElement;
 use crate::edit::{Edit, Spare};
 use crate::math::Exact;
 use crate::rules::{Action as Rule, tile_of_point};
@@ -165,31 +165,12 @@ impl World {
         })
     }
 
-    /// Why what `who` set falling may not fall as it does, if it may not: a piece that swept into
-    /// another's plot on its way down, or that leans toward one and would go on to it (I2: a notch
-    /// tips a trunk as a directed cut would, and is held to the same plots). Each fall is asked
-    /// twice: the box about the piece where it began and where it came to rest, which holds its
-    /// turn about an edge of up to a right angle; and, as `staked_off_fall` asks a directed cut,
-    /// its whole height laid down the way it began to lean (a tip is made a few steps at a time,
-    /// and the rest falls with the next actions).
-    pub(super) fn fell_into_plot(&mut self, who: &str, swept: &[(u32, PlacementTransform, PlacementTransform)]) -> Option<String> {
-        if !self.stakes().any(|(p, s)| p != who && !s.guests.contains(who)) {
-            return None;
-        }
-        for &(id, from, to) in swept {
-            let Some(pl) = self.find(id).cloned() else { continue };
-            let Some((lo, hi)) = self.local_box(&pl) else { continue };
-            let (a, b) = (super::shared::corners_box(from, lo, hi), super::shared::corners_box(to, lo, hi));
-            let sweep = ([0, 1, 2].map(|k| a.0[k].least(b.0[k])), [0, 1, 2].map(|k| a.1[k].most(b.1[k])));
-            let (up, leans) = (crate::compose::quat_rotate(from.rot, [0.0, 1.0, 0.0]), crate::compose::quat_rotate(to.rot, [0.0, 1.0, 0.0]));
-            let mut began = pl;
-            began.set_transform(from);
-            let why = self.staked_off(who, &sweep).or_else(|| self.staked_off_fall(who, &began, [leans[0] - up[0], 0.0, leans[2] - up[2]]));
-            if let Some(why) = why {
-                return Some(format!("{} would fall into another's plot: {why}", self.element_name(id)));
-            }
-        }
-        None
+    /// A fall occupies space as a growing solid does. A role on one tile
+    /// does not grant the same rights across its border.
+    pub(super) fn fall_refused(&self, who: &str, size: f32, (lo, hi): Box3) -> Option<String> {
+        self.staked_off(who, &(lo, hi)).or_else(|| {
+            self.check_rule(who, &Rule::GrowElement { lo, hi, player_size: size }).err().map(|d| d.reason)
+        })
     }
 
     /// `Action::Stake`: the ground about `at`, `half` to each side, is the actor's plot while they

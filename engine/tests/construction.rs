@@ -380,7 +380,18 @@ fn proposal(approved: &[&str]) -> projects::Plan {
             Work::Place { sha256, .. } | Work::Fit { sha256, .. } => Some(sha256.as_str()),
             _ => None,
         };
-        let work = recorded_action(&s.id).map_or(projects::Work::Survey, |a| projects::Work::resolved(&a, hash).unwrap());
+        let work = match recorded_action(&s.id) {
+            Some(a) => projects::Work::resolved(&a, hash).unwrap(),
+            None => projects::Work::Survey {
+                probes: (0..3).flat_map(|i| {
+                    let (y, z) = (-200 * i, 350 + 400 * i);
+                    [
+                        projects::Probe { offset: [0, y - 20, z], material: Some(Material::Stone) },
+                        projects::Probe { offset: [0, y + 20, z], material: None },
+                    ]
+                }).collect(),
+            },
+        };
         projects::Step {
             name: s.id.clone(),
             delegated: approved.contains(&s.id.as_str()),
@@ -779,7 +790,7 @@ fn the_owner_can_only_advance_the_exact_next_operation_and_only_on_permitted_lan
 #[test]
 fn reject_bad_plans_and_corrupt_receipts_before_resuming() {
     let mut w = hill(WorldMode::World);
-    for change in 0..6 {
+    for change in 0..9 {
         let mut plan = proposal(MIXED);
         match change {
             0 => plan.blueprint.clear(),
@@ -787,7 +798,10 @@ fn reject_bad_plans_and_corrupt_receipts_before_resuming() {
             2 => plan.steps[2].name = "stairs".into(),
             3 => plan.stone = 4,
             4 => plan.steps[3].cost.ticks = u32::MAX,
-            _ => plan.steps = vec![plan.steps[0].clone(); 33],
+            5 => plan.steps = vec![plan.steps[0].clone(); 33],
+            6 => plan.steps[0].work = projects::Work::Survey { probes: vec![] },
+            7 => plan.steps[0].work = projects::Work::Survey { probes: vec![projects::Probe { offset: [0; 3], material: None }; 65] },
+            _ => plan.steps[0].work = projects::Work::Survey { probes: vec![projects::Probe { offset: [i32::MIN, 0, 0], material: None }] },
         }
         let before = w.to_save();
         assert!(matches!(ask(&mut w, "ann", begin(plan)), Outcome::Denied(_)));
@@ -874,4 +888,91 @@ fn a_rebuilt_module_cannot_silently_replace_a_project_dependency() {
     let out = ask(&mut w, "ann", build("post", true));
     assert_eq!(out.said(), Some("project module changed"));
     assert_eq!(w.to_save(), before);
+}
+
+#[test]
+fn the_live_project_rechecks_the_stairs_before_and_after_work() {
+    for mode in [WorldMode::Workshop, WorldMode::World] {
+        let mut missing = hill(mode).to_save();
+        missing.edits.pop();
+        let mut w = open(missing);
+        apply(&mut w, "ann", begin(proposal(MIXED))).unwrap();
+        let before = w.hash();
+        assert_eq!(ask(&mut w, "ann", build("stairs", false)).said(), Some("changed stairs"));
+        assert_eq!(w.hash(), before);
+        assert_eq!(w.project(12).unwrap().completed(), 0);
+
+        let mut w = hill(mode);
+        apply(&mut w, "ann", begin(proposal(MIXED))).unwrap();
+        apply(&mut w, "ann", build("stairs", false)).unwrap();
+        let mut missing = w.to_save();
+        missing.edits.pop();
+        let mut cold = open(missing);
+        assert_eq!(ask(&mut cold, "ann", build("passage", true)).said(), Some("changed stairs"));
+        assert_eq!(cold.project(12).unwrap().completed(), 1);
+    }
+
+    // Even an exactly approved operation cannot damage its own prerequisites.
+    let mut w = hill(WorldMode::Workshop);
+    let hit = [32.0, 0.6, 49.35];
+    let edit = Edit::carve(Shape::Sphere { radius: 0.1 }, hit, 0.0, None, PERSON);
+    let cut = Action::Sculpt { edit, hit, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
+    let mut plan = proposal(MIXED);
+    plan.steps[1].work = projects::Work::resolved(&cut, None).unwrap();
+    apply(&mut w, "ann", begin(plan)).unwrap();
+    apply(&mut w, "ann", build("stairs", false)).unwrap();
+    let before = w.hash();
+    let out = ask(&mut w, "ann", Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(cut.clone())) });
+    assert_eq!(out.said(), Some("changed stairs"));
+    assert_eq!(w.hash(), before);
+    stairs(&mut w).unwrap();
+
+    // Redo must survey again even though the receipt itself moved no soil.
+    apply(&mut w, "ann", Action::Undo).unwrap();
+    w.rules.set_area(AreaPolicy::owned([0, 0], "ann").with_role("builders", plateau_engine::rules::RolePolicy::builder(), &["bea"]));
+    apply(&mut w, "bea", cut).unwrap();
+    assert_eq!(ask(&mut w, "ann", Action::Redo).said(), Some("changed stairs"));
+    assert_eq!(w.project(12).unwrap().completed(), 0);
+    apply(&mut w, "bea", Action::Undo).unwrap();
+    apply(&mut w, "ann", Action::Redo).unwrap();
+    assert_eq!(w.project(12).unwrap().completed(), 1);
+}
+
+#[test]
+fn a_cut_under_another_builders_tiny_house_earns_no_receipt() {
+    let mut w = hill(WorldMode::Workshop);
+    w.rules.set_area(AreaPolicy::owned([0, 0], "cal").with_role("builders", plateau_engine::rules::RolePolicy::builder(), &["ann", "bea"]));
+    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("house-support.jsonl");
+    let start = w.to_save();
+    w.set_log(Some(ActionLog::create(&log).unwrap()));
+    let pos = [32.0, 4.0, 46.0];
+    let house = apply(&mut w, "bea", Action::Place {
+        module: "elements/modules/tiny-house.wasm".into(), pos, yaw: 0.0, rot: None, scale: 1.0,
+        fitted: false, opening: None, seed: Some(3), params: vec![],
+    }).unwrap()[0];
+    assert_eq!(w.graph.supports_of(house), [Node::Terrain]);
+    let hit = [32.0, 3.8, 46.0];
+    let edit = Edit::carve(Shape::Box { half: [0.3, 0.2, 0.3], round: 0.0 }, hit, 0.0, None, PERSON);
+    let cut = Action::Sculpt { edit, hit, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
+    let mut plan = proposal(MIXED);
+    plan.steps[1].work = projects::Work::resolved(&cut, None).unwrap();
+    apply(&mut w, "ann", begin(plan)).unwrap();
+    apply(&mut w, "ann", build("stairs", false)).unwrap();
+    let before = w.hash();
+    w.take_changes();
+    for request in [Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(cut.clone())) }, cut] {
+        let out = ask(&mut w, "ann", request);
+        assert!(matches!(&out, Outcome::Denied(s) if s.contains("bea's Tiny house")), "{out:?}");
+        assert_eq!(w.hash(), before);
+        assert!(w.take_changes().is_empty());
+        assert_eq!(w.project(12).unwrap().completed(), 1);
+        assert_eq!(w.find(house).unwrap().pos, pos);
+        assert_eq!(w.graph.supports_of(house), [Node::Terrain]);
+    }
+    apply(&mut w, "ann", recorded_action("passage").unwrap()).unwrap();
+    assert_eq!(w.find(house).unwrap().pos, pos);
+    w.set_log(None);
+    let mut again = open(start);
+    replay(&mut again, &ActionLog::read(&log).unwrap()).unwrap();
+    assert_eq!(again.hash(), w.hash());
 }

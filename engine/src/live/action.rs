@@ -690,13 +690,26 @@ impl World {
             _ => &request,
         };
         let planned_carve = matches!(request, Action::BuildStep { .. });
-        // What a change sets falling is held to others' plots, as a directed cut is (I2): the world
-        // as it was, to be put back if a piece sweeps into one on its way down.
-        let guard = matches!(
+        // A protected edit and all it sets in motion commit together. Keep
+        // the initiating actor through continuations, including delegated cuts.
+        let physical = matches!(
             action,
             Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. }
-        ) && self.stakes().any(|(p, s)| p != id && !s.guests.contains(id.as_str()));
-        let guard = guard.then(|| (self.state(), self.changes.falls.len()));
+        );
+        let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
+        let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
+            && self.placed.iter().any(|pl| self.protected_owner(pl.id, &id).is_some());
+        let boundaries = physical && (self.stakes().any(|(p, s)| p != id && !s.guests.contains(id.as_str()))
+            || self.rules.plots.iter().any(|p| !p.is_owner(&id))
+            || self.rules.areas.iter().any(|a| a.policy_of(&id).is_some_and(|p| !crate::rules::size_allowed(p.place_max, size))));
+        let refit = terrain && self.graph.of_kind(crate::graph::Kind::Fills).next().is_some();
+        let guard = (boundaries || excavation || refit || (physical && planned_carve))
+            .then_some(super::falls::Guard { who: &id, size, excavation, boundaries });
+        let rollback = guard.map(|_| {
+            let c = &self.changes;
+            (self.state(), self.dirty, (c.composed.len(), c.layers.len(), c.said.len(), c.told.len(), c.falls.len()))
+        });
+        let mut refused = None;
         let mut outcome = match action {
             Action::StartProject { .. } | Action::BuildStep { .. } => match &prepared {
                 Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
@@ -769,25 +782,15 @@ impl World {
         if matches!(action, Action::Undo | Action::Redo | Action::TakeBack { .. }) && outcome.is_done() {
             self.unsettled = None;
         }
-        // What fills an opening it reached is fitted to it again (undone with it).
-        if outcome.is_done()
-            && matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. })
+        if refit && outcome.is_done()
             && let Some(edit) = self.edits.edits().last().copied()
+            && let Err(why) = self.refit_openings(&edit)
         {
-            let told = self.refit_openings(&edit);
-            if let Outcome::Done(summary) = &mut outcome
-                && !told.is_empty()
-            {
-                let told = told.join("; ");
-                summary.said = Some(match summary.said.take() {
-                    Some(s) if !s.is_empty() => format!("{s}; {told}"),
-                    _ => told,
-                });
-            }
+            refused = Some(why);
         }
         // What rested on the actor is shaken if they moved, changed size, or left: a walk that
         // stepped out from under something has done something, which settles.
-        if !matches!(outcome, Outcome::Denied(_))
+        if refused.is_none() && !matches!(outcome, Outcome::Denied(_))
             && !matches!(action, Action::Settle)
             && (was.is_some_and(|w| w != (actor.body.feet, actor.body.size)) || matches!(action, Action::Depart))
             && self.shake_off(&id)
@@ -801,26 +804,17 @@ impl World {
             action,
             Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
         );
-        if outcome.is_done()
+        if refused.is_none() && outcome.is_done()
             && !matches!(
                 action,
                 Action::StartProject { .. } | Action::BuildStep { .. } | Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
             )
             && (!moving || self.pending.any())
         {
-            let settled = self.settle_support();
-            if let Some((state, falls)) = &guard
-                && let Some(why) = self.fell_into_plot(&id, &settled.swept)
-            {
-                if let Err(e) = self.restore(state) {
-                    self.say(format!("the world could not be put back: {e:#}"));
-                }
-                self.changes.falls.truncate(*falls);
-                if let Some(body) = self.players.get(&id) {
-                    *actor.body = body.clone();
-                }
-                outcome = Outcome::Denied(why);
-            }
+            let settled = self.settle_support(guard).unwrap_or_else(|why| {
+                refused = Some(why);
+                Default::default()
+            });
             if let Outcome::Done(summary) = &mut outcome
                 && !(settled.added.is_empty() && settled.fell.is_empty())
             {
@@ -844,6 +838,31 @@ impl World {
                 }
                 summary.fell = settled.fell;
             }
+        }
+        if refused.is_none() && outcome.is_done() && guard.is_some()
+            && let Some(super::projects::Change::Step { id, index, .. }) = &project_change
+        {
+            // The window can still show a falling solid at its starting point.
+            self.finish_all_falls(None);
+            refused = self.check_surveys(*id, *index).err();
+        }
+        if let Some(why) = refused {
+            let (state, dirty, (composed, layers, said, told, falls)) = rollback.expect("checked changes keep their starting state");
+            if let Err(e) = self.restore(&state) {
+                self.say(format!("the world could not be put back: {e:#}"));
+            } else {
+                // Neither the failed edit nor its reversal reached the window.
+                self.changes.composed.truncate(composed);
+                self.changes.layers.truncate(layers);
+                self.changes.said.truncate(said);
+                self.changes.told.truncate(told);
+                self.changes.falls.truncate(falls);
+                self.dirty = dirty;
+            }
+            if let Some(body) = self.players.get(&id) {
+                *actor.body = body.clone();
+            }
+            outcome = Outcome::Denied(why);
         }
         self.pending = Default::default();
         // What changed about a body of parts wakes it (phase N).
@@ -1730,6 +1749,12 @@ impl World {
         if done.project.as_ref().is_some_and(|change| !self.project_matches(change, true)) {
             self.history.redo_of(&author).push(done);
             return Outcome::Denied("project has changed".into());
+        }
+        if let Some(super::projects::Change::Step { id, index, .. }) = &done.project
+            && let Err(why) = self.check_surveys(*id, *index)
+        {
+            self.history.redo_of(&author).push(done);
+            return Outcome::Denied(why);
         }
         if let Some(why) = self.redo_refused(&author, body.size, &done.action) {
             self.history.redo_of(&author).push(done);

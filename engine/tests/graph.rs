@@ -340,7 +340,7 @@ fn a_save_naming_what_is_not_there_is_refused() {
     save.relations = vec![Relation::rests_on(4, Node::Terrain)];
     let e = WorldSave::from_text(&save.to_text()).expect_err("no element 4");
     assert!(format!("{e:#}").contains("#4"), "{e:#}");
-    let twice = "plateau-world 9\nseed 1\nelement 1 m seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @a\nrel owned_by 1 @a\n";
+    let twice = "plateau-world 10\nseed 1\nelement 1 m seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @a\nrel owned_by 1 @a\n";
     assert!(WorldSave::from_text(twice).is_err());
 }
 

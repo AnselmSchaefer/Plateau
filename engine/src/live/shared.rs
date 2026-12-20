@@ -442,6 +442,12 @@ impl World {
         None
     }
 
+    /// Excavation may not set someone else's placement falling without
+    /// leave. Use the same test to decide whether to stage the excavation.
+    pub(super) fn protected_owner(&self, id: u32, player: &str) -> Option<&str> {
+        self.owner_of(id).filter(|&owner| owner != player && !self.has_leave(owner, player))
+    }
+
     /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a
     /// player given a role in a plot or a tile of theirs.
     pub(super) fn has_leave(&self, owner: &str, player: &str) -> bool {
