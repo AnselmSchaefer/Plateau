@@ -99,17 +99,24 @@ leave the live hash unchanged. The crowd, movers and wilds recordings and their
 hashes were unchanged on re-recording.
 
 Two small saves retain just the bodies from the first bad checkpoint in each case.
-The full replay checks every vehicle and compares the exact depth, direction
-and obstacle. An additional collision at a known bad line fails too.
 
-| Reproduction | Movers lines | Observed penetration |
-|---|---|---|
-| [`the_rowboat_overlaps_the_amphibious_car`](../engine/tests/corpus/machines/boat-car.plateau) | 320, 352, 624, 640, 656 | Boat #1 into car #4, then #4 into #1, 7.0–10.4 cm |
-| [`the_quadcopter_penetrates_terrain`](../engine/tests/corpus/machines/copter.plateau) | 880 through 976 every 16 lines, then 985 | Copter #6 into terrain, 7.5–8.1 cm |
+| Reproduction (I0) | Movers lines at I0 | Observed penetration at I0 | Since I2, 2026-12-20 |
+|---|---|---|---|
+| [`boat-car.plateau`](../engine/tests/corpus/machines/boat-car.plateau) | 320, 352, 624, 640, 656 | Boat #1 into car #4, then #4 into #1, 7.0–10.4 cm | [`the_rowboat_and_the_amphibious_car_come_apart`](../engine/tests/machines.rs): driven on, neither goes deeper, and they part within tolerance. |
+| [`copter.plateau`](../engine/tests/corpus/machines/copter.plateau) | 880 through 976 every 16 lines, then 985 | Copter #6 into terrain, 7.5–8.1 cm | [`the_quadcopter_goes_no_deeper_into_terrain`](../engine/tests/machines.rs): put there, it goes no deeper, but it is not freed. |
 
-I2 must resolve shared collision faults before growth uses the movement path.
-I5 owns any remaining vehicle-specific behaviour. Keep the isolated poses as
-collision probes even when the recorded approaches stop reaching them.
+Two faults let them in. A step asked only the moving body's own points, so
+the car stopped at its limit while the boat's bow lay between the car's
+points. And a point already past the limit could go a little deeper every
+step: the copter crept 8 cm into a stone ledge. Since I2 a
+[step](../engine/src/live/vehicles.rs) also asks the moving body's solid
+about every other vehicle's points, and refuses to take its deepest point
+any deeper past 1.9 % of its size. Every recording now checks vehicle
+clearance at every settled line, not only at checkpoints, and finds none
+past tolerance. Only the movers recording changed.
+
+I5 owns any remaining vehicle-specific behaviour, including freeing a body
+already lodged as the copter is. Keep the isolated poses as collision probes.
 
 ## I2 · Preserve existing work and occupants
 

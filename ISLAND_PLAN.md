@@ -887,7 +887,7 @@ scene collision, movement, graph updates, carving and `play/` presentation.
   revision. Test an exact fit, a centimetre over after several legal steps,
   an oversized initial mature form and a crown made entirely of scenery.
   Verify refusal leaves the deck, collision, stock and neighbouring lives intact.
-- [ ] Close I0's refit, terrain occupancy and shared collision cases. Verify
+- [x] Close I0's refit, terrain occupancy and shared collision cases. Verify
   reach, support and permissions after settling, including across plot edges.
 - [ ] Execute a small fixed room plan through native actions. Preserve a
   pre-existing staircase, fit a door and extend the room by hand. Block a
@@ -1085,8 +1085,8 @@ for I3.
 Surprise. A tiny standing on the deck while she carved the house became
 something the deck rests on. The reading named it: *an attachment is joined
 to something that stays*. Walking off cleared it. Contact with a body does
-not yet tell above from below. The test walks her off, and the cause is
-left for the shared collision cases above.
+not yet tell above from below. The test walks her off. The shared
+collision trial below fixed the cause.
 
 Results. `a_carved_platform_rises_with_its_notch_at_either_size`,
 `a_deck_carved_at_its_seat_or_by_the_terrain_waits` and
@@ -1263,12 +1263,50 @@ play included, passed 674 tests in 74 targets, with six ignored. Engine and
 net Clippy passed with warnings denied. No contract, module or save format
 changed. Interactive play and other machines remain unconfirmed.
 
-Open. The shared collision cases remain: the boat and car overlap, the
-copter in the terrain, and a contact that cannot tell a body above from
-below. Settling left for a later action is not checked against plots. Only
+Open. Settling left for a later action is not checked against plots. Only
 held plots (stakes) are checked, not the rule book's plots or claimed tiles.
 Burial ignores elements carried or falling, and refuses burying one's own
 things too, which an earth-sheltered house will need to revisit.
+
+**Shared collision trial, 2026-12-20.** I0's two vehicle faults and the
+contact found in the carved-oak trial.
+
+- [Vehicle steps](engine/src/live/vehicles.rs). A step asked only the
+  moving body's points. The car stopped at its own limit, 3.7 cm into the
+  boat, while the boat's bow lay 7 cm into the car between the car's points.
+  A step now also asks the moving body's mesh solid about the points of every
+  other vehicle it could reach in the drive, and a refused step takes away
+  the motion that closed over them. A point already past the 1.2 % limit
+  could also go a little deeper each step. A step may no longer take the
+  body's deepest point deeper past 1.9 % of its size, just within the law's
+  2 %. At 1.6 % the boat in `a_log_on_a_paddled_boat_goes_with_it_and_is_left_at_a_low_stone`
+  stuck under the log it had left at the bar: its stern's corner rides 1.6 %
+  into the log as it slips out. A body already deeper may move any way that
+  takes that point no deeper.
+- [Contacts with bodies](engine/src/live/relations.rs). A point touching a
+  player counted as resting on them, even when the player stood on it. It
+  now counts unless, let down, it is further from them. Side contact still
+  holds, as `World::shake_off` expects.
+
+Results. Every recording now checks vehicle clearance at every settled line,
+not only at checkpoints, and finds none past tolerance. Only the movers
+recording changed: the vehicles end near where they did, the copter on its
+ledge instead of ploughing down it. The two isolated I0 poses are kept as
+probes. Driven on, the boat and car never go deeper and come apart within
+tolerance (`the_rowboat_and_the_amphibious_car_come_apart`). The copter goes
+no deeper (`the_quadcopter_goes_no_deeper_into_terrain`) but stays lodged
+7.5 cm into a thin stone slab, whose middle any way out crosses.
+`a_carved_house_rises_on_the_deck_with_its_window` now reads *growth space
+occupied* while the tiny stands on the deck, and the deck rests on no one.
+The whole workspace, play included, passed 674 tests in 74 targets, with six
+ignored. Engine and net Clippy passed with warnings denied. No contract,
+module or save format changed. Interactive play and other machines remain
+unconfirmed.
+
+Open. A lodged body is not freed (I5). The reverse check covers mesh
+vehicles; a carved vehicle's own solid is its cells, so other vehicles'
+points are not yet asked of it. Non-vehicle elements are kept out of
+vehicles only by the vehicle's own points, as the law asks.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare

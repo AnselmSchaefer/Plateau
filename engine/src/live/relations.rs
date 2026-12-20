@@ -398,7 +398,9 @@ impl World {
         }
         // The players' bodies, signed, as fields are: what falls onto someone rests on them, and
         // what leans on someone from the side is held up by them too (when they move, it is
-        // shaken: `World::shake_off`).
+        // shaken: `World::shake_off`). Someone standing on it holds none of it up: a point they
+        // touch counts unless, let down, it is further from them (a tiny on a deck she was carving
+        // was once what the deck rested on, I2).
         let near_bodies: Vec<String> = self
             .players
             .iter()
@@ -411,8 +413,17 @@ impl World {
         for p in near_bodies {
             let tol = (share * span).most(least);
             let far = 4.0 * tol + depth;
-            let d = less(self.body_distances(pts, Some(&p), far).0);
-            let mask: Vec<bool> = d.iter().map(|&d| d <= tol && d >= -depth).collect();
+            let raw = self.body_distances(pts, Some(&p), far).0;
+            let d = less(raw.clone());
+            let within: Vec<usize> = (0..pts.len()).filter(|&i| d[i] <= tol && d[i] >= -depth).collect();
+            if within.is_empty() {
+                continue;
+            }
+            let low = self.body_distances(&lowered(&within, tol), Some(&p), 2.0 * far).0;
+            let mut mask = vec![false; pts.len()];
+            for (&i, &l) in within.iter().zip(&low) {
+                mask[i] = l - raw[i] < 0.5 * tol;
+            }
             note(Node::Player(p), mask, &mut touched);
         }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {

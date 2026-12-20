@@ -91,6 +91,11 @@ fn played(name: &str, start: WorldSave, log: &Path, about: [f32; 3]) -> String {
         if name == ISLAND {
             island::check(&mut world, line.seq);
         }
+        // No body of parts is in anything past the one move's tolerance, at any settled line.
+        if !world.unsettled() {
+            let into = plateau_engine::laws::body_penetrations(&mut world).collect::<Vec<_>>();
+            assert!(into.is_empty(), "{name} line {}: vehicle, depth, obstacle {into:?}", line.seq);
+        }
         if name == ISLAND || (i + 1) % EVERY == 0 || i + 1 == lines.len() {
             writeln!(out, "line {} {:016x}", line.seq, world.hash()).unwrap();
             due = true;
@@ -110,31 +115,14 @@ fn played(name: &str, start: WorldSave, log: &Path, about: [f32; 3]) -> String {
     out
 }
 
-/// I0: the two vehicle faults in the original movers session, in metres. Pin the
-/// direction too: at first the boat enters the car, later the car enters the boat.
+/// The graph's laws at a checkpoint, leaving the replay as it was. (Vehicle clearance is asked at
+/// every settled line, `played`.)
 fn check_graph(name: &str, seq: u64, world: &mut World) {
-    use plateau_engine::{graph::Node, laws};
+    use plateau_engine::laws;
     let before = world.hash();
     if let Err(why) = laws::graph_and_contacts(world).unwrap() {
         panic!("{name} line {seq}: {why}");
     }
-    let expected = match (name, seq) {
-        (MOVERS, 320) => Some((1, 0.06959641, Some(Node::Element(4)))),
-        (MOVERS, 352) => Some((1, 0.07159042, Some(Node::Element(4)))),
-        (MOVERS, 624) => Some((4, 0.087947845, Some(Node::Element(1)))),
-        (MOVERS, 640) => Some((4, 0.103680015, Some(Node::Element(1)))),
-        (MOVERS, 656) => Some((4, 0.074364126, Some(Node::Element(1)))),
-        (MOVERS, 880) => Some((6, 0.07947185, Some(Node::Terrain))),
-        (MOVERS, 896) => Some((6, 0.07487973, Some(Node::Terrain))),
-        (MOVERS, 912) => Some((6, 0.08057041, Some(Node::Terrain))),
-        (MOVERS, 928) => Some((6, 0.07599567, Some(Node::Terrain))),
-        (MOVERS, 944) => Some((6, 0.07942693, Some(Node::Terrain))),
-        (MOVERS, 960) => Some((6, 0.0803176, Some(Node::Terrain))),
-        (MOVERS, 976) => Some((6, 0.08005563, Some(Node::Terrain))),
-        (MOVERS, 985) => Some((6, 0.07969779, Some(Node::Terrain))),
-        _ => None,
-    };
-    assert_eq!(laws::body_penetrations(world).collect::<Vec<_>>(), expected.as_slice(), "{name} line {seq}: vehicle, depth, obstacle");
     assert_eq!(world.hash(), before, "{name} line {seq}: checking the graph changed the replay");
 }
 
@@ -473,18 +461,47 @@ fn a_landscape_is_made_the_same_on_every_machine() {
 #[path = "machines/island.rs"]
 mod island;
 
-// Minimal saves from movers lines 320 and 880. Keep only the bodies in contact.
-// I2 and I5 must make the recorded approaches stop short of these poses.
-#[test]
-fn the_rowboat_overlaps_the_amphibious_car() {
-    let mut world = open(WorldSave::load(&kept("boat-car.plateau")).unwrap());
-    check_graph(MOVERS, 320, &mut world);
+// Minimal saves from I0's movers lines 320 and 880, the bodies in contact alone. The recorded
+// approaches stop short of these poses since I2 (`docs/ISLAND_BASELINE.md`); they are kept as
+// probes of what a step does from them.
+
+/// Each body's depth in solids at each of `drives` drives of four ticks, from the save `name`.
+fn driven_from(name: &str, ids: &[u32], drives: usize) -> (World, Vec<Vec<f32>>) {
+    use plateau_engine::live::{Actor, Mover};
+    let mut world = open(WorldSave::load(&kept(name)).unwrap());
+    let mut body = Body::of_size(PERSON);
+    body.feet = [10.0, 0.0, 10.0];
+    let mut depths = Vec::new();
+    for _ in 0..=drives {
+        depths.push(ids.iter().map(|&id| world.depth_in_solids(Mover::Element(id)).unwrap().0).collect());
+        world.apply(Actor { id: "ann", body: &mut body }, Action::Drive { ticks: 4 });
+    }
+    (world, depths)
 }
 
+/// The boat's bow 7 cm into the car between the car's points (I0): each step now asks the car's
+/// solid about the boat's points too. Driven on, they come apart.
 #[test]
-fn the_quadcopter_penetrates_terrain() {
-    let mut world = open(WorldSave::load(&kept("copter.plateau")).unwrap());
-    check_graph(MOVERS, 880, &mut world);
+fn the_rowboat_and_the_amphibious_car_come_apart() {
+    use plateau_engine::{graph::Node, laws};
+    let mut world = open(WorldSave::load(&kept("boat-car.plateau")).unwrap());
+    assert_eq!(laws::body_penetrations(&mut world).collect::<Vec<_>>(), [(1, 0.06959641, Some(Node::Element(4)))]);
+    let (mut world, depths) = driven_from("boat-car.plateau", &[1, 4], 40);
+    for (k, d) in depths.iter().enumerate().skip(1) {
+        assert!(d[0] <= depths[0][0] && d[1] <= depths[0][1], "drive {k}: {d:?}, from {:?}", depths[0]);
+    }
+    assert_eq!(laws::body_penetrations(&mut world).count(), 0, "{:?}", depths.last());
+}
+
+/// The quadcopter 8 cm into a stone ledge (I0), where it went a little deeper each step. Put there,
+/// it goes no deeper; it is not yet freed (I5).
+#[test]
+fn the_quadcopter_goes_no_deeper_into_terrain() {
+    let (_, depths) = driven_from("copter.plateau", &[6], 40);
+    assert!((depths[0][0] - 0.07947185).abs() < 1e-6, "{:?}", depths[0]);
+    for (k, d) in depths.iter().enumerate().skip(1) {
+        assert!(d[0] <= depths[0][0], "drive {k}: {d:?}, from {:?}", depths[0]);
+    }
 }
 
 /// I2. Open one tick before the trunk grows. The tiny steps out after

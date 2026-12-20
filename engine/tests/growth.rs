@@ -819,9 +819,12 @@ fn a_carved_house_rises_on_the_deck_with_its_window() {
     let edit = Edit::carve(Shape::Sphere { radius: 0.003 }, window, 0.0, None, 0.017);
     let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit: window, tool: Tool::Saw, target: SculptTarget::Element(4) });
     assert!(out.is_done(), "{out:?}");
-    // Standing on the deck, she counts among what it touches until she walks off.
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("an attachment is joined to something that stays".into())));
-    apply(&mut w, Action::Walk { velocity: [0.0; 3], on: Some(Material::Grass), gaze: Default::default() });
+    // Standing on the deck, she holds none of it up: only her being in the way stops growth.
+    assert!(w.graph.supports_of(4).iter().all(|n| !matches!(n, plateau_engine::graph::Node::Player(_))));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("growth space occupied".into())));
+    let mut person = Body::of_size(1.7);
+    person.feet = [20.0, 0.0, 26.0];
+    w.apply_settled(Actor { id: "ann", body: &mut person }, Action::Walk { velocity: [0.0; 3], on: Some(Material::Grass), gaze: Default::default() });
     let carved = w.find(4).unwrap().clone();
     assert!(carved.is_promoted() && carved.local_edits.len() == 1);
     assert_eq!(w.reading(1, None).unwrap().then, Some(Ok("mature oak".into())));
