@@ -359,7 +359,7 @@ fn the_worlds_kept_open_on_the_modules_carried() {
         }
     }
     let mut found = Vec::new();
-    for dir in ["made/elements", "inspect/showcase"] {
+    for dir in ["made/elements", "inspect/showcase", "engine/tests/corpus"] {
         saves(&repo_root().join(dir), &mut found);
     }
     assert!(found.len() >= 3, "{found:?}");

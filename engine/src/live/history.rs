@@ -13,6 +13,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::Material;
+use crate::math::Exact;
 use crate::compose::{PlacedElement, PlacementTransform};
 use crate::edit::Edit;
 use crate::graph::GraphDelta;
@@ -38,7 +39,8 @@ pub enum WorldAction {
     RelocateElement { id: u32, before: PlacementTransform, after: PlacementTransform, dropped: bool },
     /// An element fallen (phase G): as it was, and as it came to rest (with the terrain's carves
     /// into it its own, if it was promoted).
-    Fell { before: PlacedElement, after: PlacedElement },
+    /// Keep each swept box even on open ground. A new plot can exist by redo.
+    Fell { before: PlacedElement, after: PlacedElement, sweeps: Vec<super::shared::Box3> },
     /// An element fitted again to the opening it fills, once a change reached it (phase I): as it
     /// was, and as it was made for the opening as it is now (new params, where the new site is).
     Refit { before: PlacedElement, after: PlacedElement },
@@ -56,6 +58,13 @@ pub enum WorldAction {
     /// A declared relation begun or ended (phase O): only the graph changed (its delta, kept with
     /// it, is undone and redone).
     Related,
+}
+
+/// Whether a pose an action names is where the element stood before it, or stands after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Before,
+    After,
 }
 
 impl WorldAction {
@@ -81,7 +90,7 @@ impl WorldAction {
                     element(pl, to);
                 }
             }
-            WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
+            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
                 element(before, to);
                 element(after, to);
             }
@@ -91,6 +100,57 @@ impl WorldAction {
                 }
             }
             WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+        }
+    }
+
+    /// Every place it names an element standing, in order, and whether the
+    /// element stood there before the change or stands there after it.
+    pub fn visit_poses(&mut self, f: &mut dyn FnMut(u32, &mut [f32; 3], When)) {
+        match self {
+            WorldAction::PlaceElement(pl) => f(pl.id, &mut pl.pos, When::After),
+            WorldAction::RemoveElement(pl) => f(pl.id, &mut pl.pos, When::Before),
+            WorldAction::SendBack { pl, .. } => f(pl.id, &mut pl.pos, When::Before),
+            WorldAction::PutBack { pl, .. } => f(pl.id, &mut pl.pos, When::After),
+            WorldAction::CutElement { original, lower, upper } => {
+                f(original.id, &mut original.pos, When::Before);
+                f(lower.id, &mut lower.pos, When::After);
+                f(upper.id, &mut upper.pos, When::After);
+            }
+            WorldAction::Fell { before, after, sweeps } => {
+                let (from, to) = (before.pos, after.pos);
+                f(before.id, &mut before.pos, When::Before);
+                f(after.id, &mut after.pos, When::After);
+                // Growth can carry either endpoint of a stored fall. Enclose
+                // both translations when only one end moved with its support.
+                if (from, to) != (before.pos, after.pos) {
+                    for i in 0..3 {
+                        let a = before.pos[i] - from[i];
+                        let b = after.pos[i] - to[i];
+                        for (lo, hi) in &mut *sweeps {
+                            lo[i] += a.least(b);
+                            hi[i] += a.most(b);
+                        }
+                    }
+                }
+            }
+            WorldAction::Refit { before, after } => {
+                f(before.id, &mut before.pos, When::Before);
+                f(after.id, &mut after.pos, When::After);
+            }
+            WorldAction::RelocateElement { id, before, after, .. } => {
+                f(*id, &mut before.pos, When::Before);
+                f(*id, &mut after.pos, When::After);
+            }
+            WorldAction::Many(all) => all.iter_mut().for_each(|a| a.visit_poses(f)),
+            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+        }
+    }
+
+    pub(super) fn excavates(&self) -> bool {
+        match self {
+            WorldAction::SdfEdit { edit, .. } => edit.op == crate::edit::Op::Carve,
+            WorldAction::Many(all) => all.iter().any(Self::excavates),
+            _ => false,
         }
     }
 
@@ -120,7 +180,7 @@ impl WorldAction {
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => out.push(pl.id),
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => out.push(pl.id),
             WorldAction::CutElement { original, lower, upper } => out.extend([original.id, lower.id, upper.id]),
-            WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => out.extend([before.id, after.id]),
+            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => out.extend([before.id, after.id]),
             WorldAction::Many(all) => {
                 for a in all {
                     a.elements_into(out);
@@ -183,7 +243,7 @@ impl Done {
                         shift_promoted(pl, shift);
                     }
                 }
-                WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
+                WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
                     shift_promoted(before, shift);
                     shift_promoted(after, shift);
                 }

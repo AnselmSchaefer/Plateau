@@ -1,9 +1,9 @@
-plateau-world 7
+plateau-world 10
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
-module areas/modules/garden.wasm sha256 08117481adb6c6ae037fa6fbf34bbade422a2750d3f47689cbfa5419237f738a
-module elements/modules/bridge.wasm sha256 d519a0ccfaddaf3841599b620cb295ab2e9b86825f02d73f365600629ee2c8b8
+module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
+module elements/modules/bridge.wasm sha256 a02ba0cb0b22ab320d1bcafb8223b54b9354df13446b22ea6e90b69682cc9e7f
 policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal
 sdf carve sphere 37.0596 0.27252 49.7624 0.50105 blend 0.1 mat none size 1.7 tool all author cal
 element 2 elements/modules/bridge.wasm seed 5 pos 40.228798 0 45.6552 yaw 4.6996 scale 1 size 1.7 after 1 clip -0 -0 -1 -0 author bea

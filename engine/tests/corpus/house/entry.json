@@ -1,6 +1,6 @@
 {
   "steps": [
-    {"id":"post","after":"back","work":{"Place":{"at":[-1200,0,-4100],"module":"pillar","sha256":"90cc936ff6b69189c546da8ff037e4aa086b94e61102ccb306a9d8656a08d1a1"}},"ticks":180,"timber":0,"stone":5},
-    {"id":"door","after":"post","work":{"Fit":{"from":[300,1600,3700],"module":"hobbit-door","sha256":"a5c9634af3edc9898de1907213fd84527c223ac35fad88685e1f9d9d39041a18"}},"ticks":120,"timber":6,"stone":2}
+    {"id":"post","after":"back","work":{"Place":{"at":[-1200,0,-4100],"module":"pillar","sha256":"f673763eb252b2b4d3fa5472b9deee972676a150cbc96530a5d2595e7045ea74"}},"ticks":180,"timber":0,"stone":5},
+    {"id":"door","after":"post","work":{"Fit":{"from":[300,1600,3700],"module":"hobbit-door","sha256":"df36356a6e1cd84129947e1bfdf932bc24c55e034df7fd14b86df86e9bd3fad2"}},"ticks":120,"timber":6,"stone":2}
   ]
 }

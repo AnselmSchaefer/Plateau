@@ -186,6 +186,7 @@ fn affordances(&self) -> Affordances {
         // Worked from seat 0 (or `Control::standing(name, at, reach, shortest, tallest, ..)` for a
         // handle), with named axes (-1 to 1, at most 4) and buttons (at most 8).
         controls: vec![Control::from_seat("oars", 0, point(0.0, 0.6, -0.25), 1.0, 2.4, &["row", "steer"], &[])],
+        climbs: Vec::new(),
     }
 }
 
@@ -201,6 +202,27 @@ fn control(&mut self, inputs: &Inputs, player: &PlayerState, time: f32) -> Vec<C
 
 At most 8 seats and 8 controls; every number finite and in range; a control's seat one you offer.
 A piece cut from an element offers nothing (half a bench is no bench).
+
+### Holds to climb by (`plateau:region@0.14.0` on)
+
+A rope, a ladder or a trunk can offer a hold: a straight run from a low point up to a high one,
+in your element's metres, for characters of the heights you name. A body whose axis comes within
+`reach` of the run climbs it at its walking pace while it presses toward the run and against
+something solid, whatever its own grip. The hold lends no grip to a wall beside it: a tiny pressed
+into stone with the rope at its side climbs no higher than its own grip lets it. While it holds on
+it slides down no faster than it walks. The hold goes wherever the element
+goes and is gone while it is carried or once it is cut apart.
+
+```rust
+// name, low end, high end, reach (m), shortest and tallest (m, at least 0.0085).
+climbs: vec![Climb::new("rope", point(0.0, 0.004, 0.0), point(0.0, 0.195, 0.0), 0.01, 0.0085, 0.1)],
+```
+
+The high end must be above the low end, the run at most 16 m long, the reach above 0 and at most
+1 m, and at most 8 climbs an element. Make the solid you climb reach the place you climb to: the
+[hanging rope](../elements/hanging-rope/element.rs) ends level with the deck it hooks over, so a
+tiny at the top steps across onto it. Size it for the bodies it can bear: that rope is for the
+tiny only, and a person standing beside it finds no hold.
 
 ## What moves it: parts (optional; vehicles, boats, aircraft)
 
@@ -384,7 +406,7 @@ element!(MyElement);
 
 See [the acorn](../elements/seed/element.rs) for a complete state-only element.
 Return `Some(self)` from `Element::lifecycle` and implement `life::Lifecycle`.
-The first declared form is the starting form. Give each form and parameter a
+The first declared form is the default starting form. Give each form and parameter a
 unique nonzero ID within its kind. Missing trailing parameters take their
 declared defaults. The world supplies the same values when rebuilding the scene.
 
@@ -418,7 +440,7 @@ reading even if someone moved the gauge or changed the ground.
 Declare `Probe { id, at, need: Fact::Wet, required }` in each form that
 needs a reading. Use unique nonzero IDs per form and local coordinates in
 metres. Keep each offset within 4 m of the origin both before and after
-placement scaling. The host samples the first form for `initial` and the
+placement scaling. The host samples the starting form for `initial` and the
 current form for `respond`. A probe alone schedules no events.
 
 Each form can declare up to 32 probes. The host keeps all required probes
@@ -427,7 +449,130 @@ Each form can declare up to 32 probes. The host keeps all required probes
 water gives `Some(true)`, a dry point gives `Some(false)` and an unavailable
 optional point gives `None`. Check `now.incomplete` for missing or omitted
 readings. An unavailable required point refuses placement or the current
-event. Only wetness is available so far.
+event. A form can also request `Fact::Occupied` at a point under the same
+limits. It sees solid terrain, area solids, other placements and players.
+Scene and player bounds are conservative, so a clear point can flag as
+occupied near an irregular shape. An immersion subscription still requires
+one wet probe alone.
+
+### Growing a rooted element (I2 trial)
+
+The [growing oak](../elements/growing-oak/element.rs) has three forms. Try
+the [garden at tick 60](../engine/tests/corpus/smart/growing-oak-60.plateau).
+The sapling at (20, 0.07, 24) has one wet second left to grow. The acorn
+three metres east needs water. The mature oak six metres east has no timer.
+Aim at each with `Shift+I` to read its stage, the tick that stage began,
+its age and its next wake. The host keeps both ticks, so a module needs no
+state of its own to know them.
+
+For this trial, declare a first parameter named exactly `body revision`,
+with default and low 0 and high one less than the number of forms. The
+integer is the form's position in declaration order. Form IDs remain
+author-defined. The oak starts at 0 by default, or at 2 for a static
+mature tree. The host passes the selected form to `initial` and its index
+in `now.revision`. Only wakes can advance these bodies.
+
+A staged body must also declare its `mature` size, and nothing else may:
+`Some(MatureSize { lo, hi })`, a box in its own metres around its origin,
+before the placement's scale and turn. Every form's whole shape must fit
+inside it, solid or not: roots, trunk, leaves and other scenery. Declare
+the largest any seed can grow. The oak asks for (-1.56, -0.2, -1.53) to
+(1.56, 3.7, 1.53), its crown's widest leaves and its top.
+
+At planting the host fixes the placement's room. It is that box as placed,
+cut to the engine's 4 m and the world's `growth-room` (in centimetres)
+along every axis, in world metres from the planting point. The room never
+moves as the body grows, and a rule changed later leaves it as it was. A
+planting whose first form leaves its room is refused. A growth step that
+would leave it is refused, and the body stops growing at once with no
+retry. Its owner is told why, for example *Growing oak would grow to
+3.7 m. Its room here is 3.69 m.* Players can still climb, cut or remove
+it. The owner may ask for a retry, which runs the same check.
+
+On a growth step, request the next form and set `revise_body` to true.
+The host validates the next state with the incremented parameter and calls
+`describe_body` in a fresh guest. Return exactly the shape that `scene`
+builds for that seed and parameter. Only the anchor list may also be populated.
+Keep every previous solid instance and its mesh unchanged, in order, and
+append at least one new solid. Decorative foliage can change freely.
+Use static instances, no lights, switches, parts, seats, controls, commands
+or births. Holds to climb by are allowed: give each one's two anchors in
+`climb_anchors`, in the same order as `offers.climbs`, with its low and
+high ends exactly at those anchors, and offer the same holds from
+`affordances` for the same parameters. The trial permits 24,576 indices across instances, a 4 m solid
+span and 2,048 terrain probes per revision.
+
+The host checks the full solid bounds even when the guest's own point
+is clear, and the whole shape against its room first. It tests the added solids against the edited ground, checks
+placement rights, routes and stakes, and refuses growth on cut,
+carried or locked objects, during unsettled work or where materials
+are metered. A carved body grows with its edits kept: a notch or a
+removed bough stays as it was cut. A refusal keeps the old shape, parameters and state. The
+ordinary wake retry policy applies.
+
+#### Supporting a platform and what rides it
+
+A staged body can offer up to 64 anchors. Give each a unique, nonzero
+`u16` ID, a local point on the surface of its solid geometry (a vertex
+such as a tube's cap centre is exact) and `part_id: None`. Keep the
+same ID when the support moves. The oak's anchor 7 sits on a flat tip
+18.75 cm above its base as a sapling and 1.125 m up at maturity. The
+lower tip survives as a step. Anchor 1 is the root's top cap and
+anchor 2 the bough's first cap, where it leaves the trunk: the trunk
+is a hold for the tiny between them, which rises with the fork. An
+anchor that ends a hold is no place to mount anything, so the oak
+offers only anchor 7 to snap or tie a deck to.
+
+The [branch platform](../elements/branch-platform/element.rs) has its origin
+on the underside of its middle bearer. Its optional first parameter extends
+a pair of approach planks by up to 1 m each. This keeps the deck balanced
+while testing a plot edge beyond the crown. It declares its mount this way.
+
+```rust
+RelationKind::new("mount", ends::ELEMENT, ends::ELEMENT)
+    .cardinality(Cardinality::OnePerFrom).acyclic().holds_up().moves_with().values(1)
+```
+
+The properties select this behaviour. Keep the defaults for cutting,
+removing and moving. The single number is the support's stable ID.
+The two optional hit points stay empty. The platform must also physically
+rest on the support. A loose object placed there without a tie blocks growth.
+
+To try the controls at leisure, aim at the mature control in the garden.
+Read its anchor with `Shift+I`. In `P` mode select **Branch platform** with
+`Tab`, aim at the oak and press `O`. Check the snapped preview and click
+to place. Press `3` on the deck, then `3` on the oak. Use `Shift+3` on
+the deck to untie it. To see the growth step, replay the
+[occupied branch recording](../ISLAND_PLAN.md#i2--physical-growth-and-stable-attachments).
+
+The tied rider and everything riding it make one assembly, which moves
+by the anchor's translation as a whole: what rests on the deck alone, or
+on what rests on it, and what is tied to it by a kind that moves with it.
+The [hanging rope](../elements/hanging-rope/element.rs) hooks over the
+deck's east end and the [tiny house](../elements/tiny-house/element.rs)
+stands on its west half. Every member must be a static, loose scene owned
+by the oak's owner, uncut, with no seats or controls, and no relation to
+anything that stays behind. A member carved in its own frame keeps its
+notches and windows as it rises. One a terrain stroke carved still waits,
+as does one with a terrain carve in its path: such a carve stays where it
+was dug. The tied rider must still touch its anchor, measured on its
+carved solid, and in solid material: a notch under the seat stalls the
+step. When either side of a contact has been carved, the host checks that
+the two still touch. Cutting the deck away under a rope's hook stalls the
+lift just as cutting away the hook does. Another player's house on the
+deck stalls the step until it is taken away. Growth moves only what its
+owner owns. For each member the host checks a box enclosing its
+entire translation against retained wood, terrain, other solids, players,
+claims, routes and stakes, and the new wood must clear its destination.
+A tiny on the rope or on the deck stalls the step, as does a stone in the
+rope's path that misses the deck. A missing anchor, a change of
+orientation, a blocked path or an uncertain clearance also stalls it. The
+assembly stays on the old wood until a wake can commit the full move.
+Assemblies tied at different anchors move by different amounts, so no
+member's box may meet another assembly's on the way. Growth is clock
+work and is not undone: a member put back by undo or redo, or something
+taken off the deck before the lift and put back after it, returns on the
+deck where it now is.
 
 ### Responding when water reaches a point
 

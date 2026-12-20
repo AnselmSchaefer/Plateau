@@ -14,7 +14,9 @@
 //! - **Nothing enters a solid.** It meets the terrain and every element as falls do
 //!   (`World::solid_distances`): a step that would leave a point of it deeper in something than
 //!   `PEN_MOST` of its size, and deeper than it was, is not taken, and what it was moving into it with
-//!   is taken away; a step is cut shorter where a point would cross more than the room it has.
+//!   is taken away; nor one that takes its deepest point deeper past `PEN_HARD`. Another body of
+//!   parts is met both ways: its points are asked of this one's solid as this one's are of it. A
+//!   step is cut shorter where a point would cross more than the room it has.
 //! - **Logged.** `Action::Drive { ticks }` steps every body awake (`World::tick` asks it each frame,
 //!   for the ticks the clock ran), so a session replays bit for bit without the window; what parts
 //!   were asked comes from `Action::Work`. A body still for `STILL_TICKS` with nothing asked of its
@@ -56,6 +58,12 @@ const STILL_SHARE: f32 = 0.003;
 /// A step is not taken that leaves a point of a body deeper in something than this share of its
 /// size (and deeper than it was): well within the one move's tolerance (`MOVE_TOLERANCE`).
 pub const PEN_MOST: f32 = 0.012;
+/// Nor one that leaves its deepest point deeper past this share of its size than its deepest was,
+/// however little: a point past `PEN_MOST` could go on a little deeper each step (a tumbled
+/// quadcopter 8 cm into a stone ledge, movers line 880, I0). Just within `MOVE_TOLERANCE`: a boat
+/// slipping out from under a log it left at a bar rides its stern's corner 1.6 % into the log, and
+/// stuck there below this. A body deeper already may go any way that takes it no deeper.
+const PEN_HARD: f32 = 0.019;
 /// A point within this share of its size of something is touching it: its step is not shortened
 /// for it (its contact holds it).
 const NEAR: f32 = 0.01;
@@ -159,6 +167,8 @@ struct Query {
     cells: Vec<(Answer, Answer)>,
     at_parts: BTreeMap<usize, Answer>,
     middle: Answer,
+    /// How far each of the other bodies' points (`Ctx::others`) is in this one: nought if it is not.
+    others: Vec<f32>,
 }
 
 /// What stays the same over a body's steps in one `Drive`.
@@ -176,6 +186,12 @@ struct Ctx<'a> {
     /// How fast whoever works it by hand walks (m/s; unbounded if they do not walk with it): the
     /// parts they work go no faster.
     pace: f32,
+    /// Its own solid, in its frame, and the points of the other bodies of parts it may reach in
+    /// this drive, in the world (they stand still while it is stepped): it is not let into them
+    /// as they are not let into it. A boat's bow went 7 cm into the amphibious car between the
+    /// car's points, the car stopped at its own (movers line 320, I0).
+    solid: Option<Arc<crate::mesh_sdf::MeshSdf>>,
+    others: Vec<([f32; 3], f32)>,
 }
 
 /// The four corners of a tetrahedron about a point, for its distance and the way it falls off.
@@ -581,7 +597,32 @@ impl World {
             }
         }
         let middle = out[out.len() - 1];
-        (Query { d: d[..n_body].to_vec(), nodes: nodes[..n_body].to_vec(), wet: gave[..n_body].to_vec(), normals, contacts, cells, at_parts, middle }, spent)
+        let others = Self::others_in(ctx, &tf);
+        spent += others.len();
+        (Query { d: d[..n_body].to_vec(), nodes: nodes[..n_body].to_vec(), wet: gave[..n_body].to_vec(), normals, contacts, cells, at_parts, middle, others }, spent)
+    }
+
+    /// How far each of the other bodies' points is in a body at `tf`: nought where it is not.
+    fn others_in(ctx: &Ctx<'_>, tf: &PlacementTransform) -> Vec<f32> {
+        let Some(solid) = &ctx.solid else { return Vec::new() };
+        let inv = 1.0 / tf.scale.most(1e-4);
+        ctx.others.iter().map(|&(p, r)| solid.sample(tf.world_to_local_point(p), r * inv).map_or(0.0, |a| (a.distance * tf.scale - r).least(0.0))).collect()
+    }
+
+    /// Which way a body at `tf` faces at the world point `p` (in it, or near it): out of it.
+    fn facing_out(ctx: &Ctx<'_>, tf: &PlacementTransform, p: [f32; 3]) -> Option<[f32; 3]> {
+        let solid = ctx.solid.as_ref()?;
+        let local = tf.world_to_local_point(p);
+        let h = (0.01 * ctx.build.span / tf.scale.most(1e-4)).most(1e-3);
+        let far = 4.0 * h + ctx.build.span;
+        let at = |q: [f32; 3]| solid.sample(q, far).map(|a| a.distance);
+        let d0 = at(local)?;
+        let g = [0, 1, 2].map(|a| {
+            let mut q = local;
+            q[a] += h;
+            at(q).map_or(0.0, |d| d - d0)
+        });
+        (len(g) > 1e-9).then(|| tf.local_to_world_dir(unit(g)))
     }
 
     /// What pushes a body in `state` with `q` answered about it, over a step `h`.
@@ -801,16 +842,42 @@ impl World {
             // of the next round, or of the next step, up to `h` on.
             let (then, n) = self.query(ctx, &next, h);
             spent += n;
-            // The deepest point it would go too deep into something.
-            let most = PEN_MOST * b.span;
-            let worst = (0..then.d.len()).filter(|&i| then.d[i] < -most && then.d[i] < now.d[i] - 0.05 * most).min_by(|&i, &j| then.d[i].total_cmp(&then.d[j]));
+            // The deepest point it would go too deep into something, or something's point too deep
+            // into it (counted after its own).
+            let (most, hard) = (PEN_MOST * b.span, PEN_HARD * b.span);
+            let own = then.d.len();
+            let pairs: Vec<(f32, f32)> = (0..own + then.others.len())
+                .map(|i| if i < own { (then.d[i], now.d[i]) } else { (then.others[i - own], now.others.get(i - own).copied().unwrap_or(0.0)) })
+                .collect();
+            // Already past `hard` (put there, or carried in), it goes any way that takes its
+            // deepest point no deeper: coming out of a slab, its other points may go deeper.
+            let deepest = |k: usize| pairs.iter().map(|p| if k == 0 { p.0 } else { p.1 }).fold(0.0f32, f32::least);
+            let lodged = deepest(1) < -hard;
+            let deeper = deepest(0) < -hard && deepest(0) < deepest(1);
+            let worst = pairs
+                .iter()
+                .enumerate()
+                .filter(|&(_, &(t, n))| t < -most && ((t < n - 0.05 * most && !lodged) || deeper))
+                .min_by(|(i, (a, _)), (j, (c, _))| a.total_cmp(c).then(i.cmp(j)))
+                .map(|(i, _)| i);
             match worst {
-                Some(i) => {
+                Some(i) if i < own => {
                     let ntf = Self::transform_of(b, &next);
                     let at = ntf.local_to_world_point(b.points[i]);
                     let n = then.normals.get(&i).map(|n| n.0).unwrap_or_else(|| unit(sub(tf.local_to_world_point(b.points[i]), at)));
                     let mut kept = State { v: next.v, w: next.w, ..*state };
                     Self::stop_into(ctx, &mut kept, tf.local_to_world_point(b.points[i]), n);
+                    *state = kept;
+                    *q = Some(now);
+                }
+                Some(i) => {
+                    // Another's point it would close over: what it moved there with, the way out
+                    // of it there, is taken away.
+                    let p = ctx.others[i - own].0;
+                    let mut kept = State { v: next.v, w: next.w, ..*state };
+                    if let Some(out) = Self::facing_out(ctx, &Self::transform_of(b, &next), p) {
+                        Self::stop_into(ctx, &mut kept, p, scale(out, -1.0));
+                    }
                     *state = kept;
                     *q = Some(now);
                 }
@@ -974,7 +1041,26 @@ impl World {
         } else {
             Vec::new()
         };
+        // The other bodies of parts it may reach in `n` ticks, by their points (carved, its own
+        // solid is its cells, not a mesh's: those it is not yet kept out of).
+        let solid = self.find(id).filter(|pl| !pl.is_promoted()).cloned().and_then(|pl| self.catalog.mesh_sdf_of(&pl).ok().flatten());
+        let mut others = Vec::new();
+        if solid.is_some() {
+            let t = n as f32 / TICK_HZ;
+            let g = self.rules.strengths_at(state.com).gravity.abs();
+            let reach = 2.0 * b.span + (len(state.v) + len(state.w) * b.span + 4.0 * g * t) * t;
+            for other in self.runtime.with_parts() {
+                if other == id || ex.elements.contains(&other) || !self.is_vehicle(other) {
+                    continue;
+                }
+                let Some(tf) = self.find(other).map(|pl| pl.transform()) else { continue };
+                let Some((local, radii)) = self.body_points(other) else { continue };
+                others.extend(local.iter().zip(&radii).map(|(&p, &r)| (tf.local_to_world_point(p), r)).filter(|(p, _)| len(sub(*p, state.com)) < reach));
+            }
+        }
         let ctx = Ctx {
+            solid,
+            others,
             build: &b,
             parts: &parts,
             inputs: inputs.clone(),

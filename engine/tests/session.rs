@@ -1460,11 +1460,22 @@ fn who_is_pushed_or_boxed_in_is_not_held_back() {
         assert!((0..3).all(|a| (here[a] - there[a]).abs() < 1e-6), "{here:?} in {}'s window, {there:?} in the world", NAMES[i]);
     };
 
-    // 1. Boxed in: bea builds a solid stone block around ann, who lifts straight up (+20 m, past
-    //    her normal vertical budget) out of it without being held back.
+    // 1. Boxed in: while ann is away, bea builds a solid stone block where she stood (a stroke
+    //    that would bury a player there is refused, I2), and ann comes back into it. She lifts
+    //    straight up (+20 m, past her normal vertical budget) out of it without being held back.
     let at = stands(&net, ann);
     let box_edit = Edit::add(Shape::Box { half: [1.5, 1.5, 1.5], round: 0.0 }, [at[0] as f32, at[1] as f32 + 0.9, at[2] as f32], 0.0, plateau_engine::Material::Stone, PERSON);
-    net.act(bea, Action::Sculpt { edit: box_edit, hit: box_edit.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+    let box_in = Action::Sculpt { edit: box_edit, hit: box_edit.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
+    net.act(bea, box_in.clone());
+    net.quiet();
+    assert!(net.session.world().edits.is_empty(), "ann is not buried where she stands");
+    net.act(ann, Action::Depart);
+    net.quiet();
+    net.act(bea, box_in);
+    net.quiet();
+    assert_eq!(net.session.world().edits.len(), 1);
+    net.clients[ann].body.feet = at;
+    net.act(ann, Action::Join);
     net.quiet();
     net.clients[ann].body.feet[1] = at[1] + 20.0;
     net.walk(ann, Gaze::default());

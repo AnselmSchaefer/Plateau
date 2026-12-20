@@ -30,7 +30,7 @@ physical objects across scales, and walk seamlessly from one area to the next.
 - `play/`: Bevy desktop client — multi-area walking at three sizes (`1`/`2`/`3`, `Q`/`E`), live
   multi-scale SDF sculpting (`B`), element placement (`P`), chopping (`K`), carrying & rotating
   (`G`, `H`, `R`/`T`, wheel), undo/redo (`Z`/`Y`), and save/reload (`Ctrl+S`/`Ctrl+L`).
-  Aim at a living element and press `Shift+I` to read its last committed form and next wake.
+  Aim at a living element and press `Shift+I` to read its form, when that form began, its age and its next wake.
   For elements watching water, it also shows the last reading and any pending check.
   The [water gauge](elements/water-gauge/element.rs) checks its marks once a second in simulation time.
   The [cotton wick](elements/wick/element.rs) reacts when its tip gets wet or dries.

@@ -26,10 +26,12 @@
 //! them, and saved.
 
 pub mod action;
+mod buried;
 pub mod characters;
 pub mod clock;
 mod declared;
 mod falls;
+mod growth;
 pub mod features;
 pub mod history;
 mod land;
@@ -44,6 +46,7 @@ mod objects;
 mod refit;
 pub mod relations;
 mod rights;
+pub mod room;
 pub mod shared;
 pub mod stakes;
 pub mod state;
@@ -1012,17 +1015,7 @@ impl World {
         if pl.is_promoted()
             && let Some(mesh_sdf) = self.catalog.cached_mesh_sdf(&pl.module, pl.seed, &pl.params, &pl.clips)
         {
-            let mut b = mesh_sdf.bounds();
-            for e in &pl.local_edits {
-                if e.op == Op::Add {
-                    let (elo, ehi) = e.influence_bounds();
-                    for a in 0..3 {
-                        b.lo[a] = b.lo[a].least(elo[a]);
-                        b.hi[a] = b.hi[a].most(ehi[a]);
-                    }
-                }
-            }
-            return Some(b);
+            return Some(promoted_bounds(pl, mesh_sdf.bounds()));
         }
         None
     }
@@ -1045,12 +1038,19 @@ impl World {
     /// The SDF as it is (the edits, water and every placed SDF element not carried or falling), but
     /// for the elements `left_out`: a new snapshot, under a revision of its own.
     pub(super) fn composed_without(&mut self, left_out: &[u32]) -> Arc<ComposedLog> {
+        self.composed_as(self.edits.clone(), left_out, None)
+    }
+
+    /// `composed_without`, of the strokes `edits` and with `added` (an element not yet placed) laid
+    /// last: the field as a change would leave it, asked before it is made.
+    pub(super) fn composed_as(&mut self, edits: Arc<EditLog>, left_out: &[u32], added: Option<&PlacedElement>) -> Arc<ComposedLog> {
         let mut exclude: Vec<u32> = self.falling.iter().map(|f| f.id).collect();
         exclude.extend(self.held_ids());
         exclude.extend_from_slice(left_out);
         self.composed_revision += 1;
         let mut sdf_elements = Vec::new();
-        let placed = self.placed.clone();
+        let mut placed = self.placed.clone();
+        placed.extend(added.cloned());
         for pl in &placed {
             if exclude.contains(&pl.id) {
                 continue;
@@ -1066,7 +1066,7 @@ impl World {
                 }
             }
         }
-        Arc::new(ComposedLog::new_with_water(self.edits.clone(), sdf_elements, self.water.clone(), self.composed_revision))
+        Arc::new(ComposedLog::new_with_water(edits, sdf_elements, self.water.clone(), self.composed_revision))
     }
 
     /// The promoted element `pl`'s own edits as a log, kept by element: moving on, the edits since
@@ -1157,10 +1157,21 @@ impl World {
         // Drawn from its module's uncut solid and its cut planes, so a piece shares its original's
         // bricks (`carved::Carving::clips`).
         let sdf = self.catalog.get_or_build_mesh_sdf(&pl.module, pl.seed, &pl.params, &[]).ok().flatten()?;
+        let edits = self.edits_shaping(pl);
+        Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &pl.params), sdf, clips: pl.clips.clone(), edits })
+    }
+
+    /// The edits that shape the promoted `pl`, in its own frame and in order: its own, then the
+    /// terrain's carves since it was promoted that reach it.
+    pub(super) fn edits_shaping(&self, pl: &PlacedElement) -> Vec<Edit> {
+        self.edits_shaping_in(pl, self.sdf_bounds_of(pl))
+    }
+
+    /// `edits_shaping` as if `pl`'s solid had the bounds `own` (a revision not yet installed).
+    pub(super) fn edits_shaping_in(&self, pl: &PlacedElement, own: Option<ElementBounds>) -> Vec<Edit> {
         // Its own edits, but for the carves that no longer reach it: a piece of a cut keeps all its
         // original's, and those on the other piece change nothing it draws (`WORLD_PLAN.md`,
         // phase J, step 2). Adds are kept: they may make it larger.
-        let own = self.sdf_bounds_of(pl);
         let mut edits: Vec<Edit> = match own {
             Some(b) => pl
                 .local_edits
@@ -1186,14 +1197,14 @@ impl World {
                 }
             }
         }
-        Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &pl.params), sdf, clips: pl.clips.clone(), edits })
+        edits
     }
 
     /// Draws the element `id` as it is now carved (its layer made again if that changed).
     fn sync_carving(&mut self, id: u32) {
         let Some(pl) = self.find(id).cloned() else { return };
         let carving = self.carving_of(&pl);
-        if let Some(scene) = self.runtime.set_carving(id, carving) {
+        if let Some(scene) = self.runtime.set_carving(&pl, carving, &mut self.scene) {
             self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
         }
     }
@@ -1341,7 +1352,7 @@ impl World {
         let Some(scene) = self.runtime.set_promoted(id, state, &mut self.scene) else { return };
         let Some(pl) = self.find(id).cloned() else { return };
         let carving = self.carving_of(&pl);
-        match self.runtime.set_carving(id, carving) {
+        match self.runtime.set_carving(&pl, carving, &mut self.scene) {
             Some(scene) => self.changes.layers.push(LayerChange::Spawn { owner: id, scene }),
             None if was_carved => self.changes.layers.push(LayerChange::Spawn { owner: id, scene }),
             None => {}
@@ -1760,4 +1771,18 @@ fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) 
         }
     }
     Some(tmin)
+}
+
+/// The bounds of the promoted `pl` whose solid's are `solid`: grown by what is added to it.
+pub(super) fn promoted_bounds(pl: &PlacedElement, mut b: ElementBounds) -> ElementBounds {
+    for e in &pl.local_edits {
+        if e.op == Op::Add {
+            let (elo, ehi) = e.influence_bounds();
+            for a in 0..3 {
+                b.lo[a] = b.lo[a].least(elo[a]);
+                b.hi[a] = b.hi[a].most(ehi[a]);
+            }
+        }
+    }
+    b
 }

@@ -85,7 +85,7 @@ mod tests {
         let db_path = dir.join("serve.db");
         std::fs::write(
             &start,
-            "plateau-world 7\narea Test\nseed 1\nelement 1 elements/modules/tree.wasm seed 1 pos 1 0 1 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @local\n",
+            "plateau-world 10\narea Test\nseed 1\nelement 1 elements/modules/tree.wasm seed 1 pos 1 0 1 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @local\n",
         )
         .unwrap();
         std::fs::write(

@@ -4,6 +4,8 @@ use super::{Bytes, Compiled, FUEL_PER_TICK, MOST_PARAMS, Wasm};
 use crate::{Command, Light, Result, Scene};
 use wasmtime::{bail, format_err};
 
+pub(crate) type Anchors = std::collections::BTreeMap<u16, [f32; 3]>;
+const MOST_ANCHORS: usize = 64;
 pub const MOST_STATE: usize = 4096;
 const MOST_FORMS: usize = 32;
 pub const MOST_OBSERVATIONS: usize = 16;
@@ -16,6 +18,7 @@ pub(crate) struct Probe {
     pub id: u16,
     pub at: [f32; 3],
     pub required: bool,
+    pub occupied: bool,
 }
 
 #[derive(Debug)]
@@ -39,7 +42,11 @@ struct Parameter {
 pub struct Definition {
     pub forms: Vec<Form>,
     parameters: Vec<Parameter>,
+    /// For discrete bodies, parameter zero is the zero-based form ordinal.
+    pub(crate) staged: bool,
     pub(crate) switch: Option<SwitchedLight>,
+    /// The room a staged body asks for: local `lo` and `hi`, before its placement's scale and turn.
+    pub(crate) mature: Option<([f32; 3], [f32; 3])>,
 }
 
 /// I1's fixed-body use binding. The light and the switch share a local ID.
@@ -135,12 +142,19 @@ impl Definition {
             .enumerate()
             .map(|(i, p)| {
                 let value = given.get(i).copied().unwrap_or(p.initial);
-                if !(p.low..=p.high).contains(&value) {
+                if !(p.low..=p.high).contains(&value) || (self.staged && i == 0 && value.fract() != 0.0) {
                     bail!("lifecycle parameter {i} out of range");
                 }
                 Ok(value)
             })
             .collect()
+    }
+
+    pub(crate) fn revision(&self, form: u16) -> Result<u32> {
+        if !self.staged {
+            return Ok(0);
+        }
+        self.forms.iter().position(|f| f.id == form).map(|i| i as u32).ok_or_else(|| format_err!("unknown-form {form}"))
     }
 
     pub(crate) fn form(&self, id: u16) -> Result<&Form> {
@@ -173,7 +187,7 @@ impl Compiled {
         let mut guest = self.instantiate(1)?;
         let ret = guest.call_life("describe-forms", ())?;
         let d = Bytes(guest.memory.data(&guest.store));
-        d.slice(ret, 1, 16)?;
+        d.slice(ret, 1, 44)?;
         let (forms, n) = (d.u32(ret)?, d.u32(ret + 4)?);
         let (params, m) = (d.u32(ret + 8)?, d.u32(ret + 12)?);
         if n as usize > MOST_FORMS || m as usize > MOST_PARAMS || (n == 0 && m != 0) {
@@ -206,10 +220,12 @@ impl Compiled {
                 if !at.iter().all(|v| v.is_finite()) || crate::math::dot3(at, at) > PROBE_RADIUS * PROBE_RADIUS {
                     bail!("probe {id} outside local radius");
                 }
-                if d.slice(ptr + 16, 1, 1)?[0] != 1 {
-                    bail!("unavailable probe {id}: only wet is supported");
-                }
-                probes.push(Probe { id, at, required: d.flag(ptr + 17)? });
+                let occupied = match d.slice(ptr + 16, 1, 1)?[0] {
+                    1 => false,
+                    2 => true,
+                    _ => bail!("unavailable probe {id}"),
+                };
+                probes.push(Probe { id, at, occupied, required: d.flag(ptr + 17)? });
             }
             probes.sort_unstable_by_key(|p| p.id);
             if probes.windows(2).any(|w| w[0].id == w[1].id) {
@@ -220,7 +236,7 @@ impl Compiled {
             let required = probes.iter().filter(|p| p.required).count();
             // The boolean event refers to one unambiguous point. A missing
             // reading can never stand in for leaving the water.
-            if immersion && (count != 1 || required != 1) {
+            if immersion && (count != 1 || required != 1 || probes[0].occupied) {
                 bail!("immersion needs one required wet probe on form {id}");
             }
             let Some(mut left) = MOST_OBSERVATIONS.checked_sub(required) else {
@@ -258,7 +274,25 @@ impl Compiled {
             {
                 bail!("invalid lifecycle parameter {i}");
             }
+            if i == 0 && d.name(at + 4)? == "body revision" {
+                if p.low != 0.0 || p.high != (n - 1) as f32 || p.initial != 0.0 || definition.forms.iter().any(|f| f.use_item || f.immersion) {
+                    bail!("invalid body revision declaration");
+                }
+                definition.staged = true;
+            }
             definition.parameters.push(p);
+        }
+        if d.flag(ret + 16)? {
+            let lo = [d.f32(ret + 20)?, d.f32(ret + 24)?, d.f32(ret + 28)?];
+            let hi = [d.f32(ret + 32)?, d.f32(ret + 36)?, d.f32(ret + 40)?];
+            if !lo.iter().chain(&hi).all(|v| v.is_finite()) || (0..3).any(|i| lo[i] > hi[i]) {
+                bail!("invalid mature size");
+            }
+            definition.mature = Some((lo, hi));
+        }
+        // A body that grows asks for its room. Nothing else has one to ask for.
+        if definition.staged != definition.mature.is_some() {
+            bail!("a staged body, and only a staged body, declares its mature size");
         }
         guest.finish_life("describe-forms", ret)?;
         Ok(definition)
@@ -273,7 +307,8 @@ impl crate::compose::CompiledElement {
         let mut guest = self.compiled.instantiate_with(seed, &params)?;
         let (p, n) = guest.life_params(&params)?;
         let (ptr, len, incomplete) = guest.observations(declaration, samples)?;
-        let ret = guest.call_life("initial", (seed, p, n, u32::from(form), tick, tick, 0u32, stock, ptr, len, incomplete))?;
+        let revision = if self.definition.staged { params[0] as u32 } else { 0 };
+        let ret = guest.call_life("initial", (seed, p, n, u32::from(form), tick, tick, revision, stock, ptr, len, incomplete))?;
         let life = guest.read_start(ret, tick, stock)?;
         guest.finish_life("initial", ret)?;
         self.validate_life(seed, &params, &life)?;
@@ -294,6 +329,9 @@ impl crate::compose::CompiledElement {
         let params = self.definition.parameters(params)?;
         let mut guest = self.compiled.instantiate_with(seed, &params)?;
         let (p, n) = guest.life_params(&params)?;
+        if self.definition.staged && params[0] != self.definition.revision(life.form)? as f32 {
+            bail!("body revision disagrees with form");
+        }
         let s = guest.life_bytes(&life.state, 1)?;
         let ret = guest.call_life("validate-life", (seed, p, n, u32::from(life.form), s, life.state.len() as u32))?;
         Bytes(guest.memory.data(&guest.store)).success(ret, 1)
@@ -330,7 +368,7 @@ impl crate::compose::CompiledElement {
                 arg,
                 tick,
                 life.last,
-                0u32,
+                self.definition.revision(life.form)?,
                 life.stock,
                 ptr,
                 len,
@@ -341,7 +379,8 @@ impl crate::compose::CompiledElement {
         d.success(ret, 8)?;
         d.slice(ret, 1, 72)?;
         let switch = self.definition.switch;
-        if d.flag(ret + 48)? || d.u32(ret + 56)? != u32::from(switch.is_some()) || d.u32(ret + 64)? != 0 {
+        let revise = d.flag(ret + 48)?;
+        if (revise && !self.definition.staged) || d.u32(ret + 56)? != u32::from(switch.is_some()) || d.u32(ret + 64)? != 0 {
             bail!("unavailable lifecycle effect");
         }
         let stock = life.stock.checked_sub(d.long(ret + 40)?).ok_or_else(|| format_err!("exhausted"))?;
@@ -368,9 +407,64 @@ impl crate::compose::CompiledElement {
             }
         }
         guest.finish_life("respond", ret)?;
+        let mut params = params;
+        if revise {
+            let revision = self.definition.revision(next.form)?;
+            if revision != self.definition.revision(life.form)? + 1 {
+                bail!("a revision must advance one form");
+            }
+            params[0] = revision as f32;
+        }
         self.validate_life(seed, &params, &next)?;
         Ok(next)
     }
+
+    /// The proposed body's shape must also be reproducible by scene(seed, params)
+    /// for the ordinary placement, clipping and promotion paths. Of its offers,
+    /// only holds to climb by, each running between two of its own anchors.
+    pub(crate) fn proposed_body(&self, seed: u64, params: &[f32], life: &Life) -> Result<ProposedBody> {
+        let revision = self.definition.revision(life.form)?;
+        let mut guest = self.compiled.instantiate_with(seed, params)?;
+        let (p, n) = guest.life_params(params)?;
+        let s = guest.life_bytes(&life.state, 1)?;
+        guest.fuel(|_| super::FUEL_TO_DESCRIBE)?;
+        let ret = guest.call_life("describe-body", (seed, p, n, u32::from(life.form), s, life.state.len() as u32, revision))?;
+        let d = Bytes(guest.memory.data(&guest.store));
+        d.success(ret, 4)?;
+        d.slice(ret, 1, 100)?;
+        // Result tag, scene (24 bytes), parts, part IDs, anchors, the offers'
+        // seats, controls and climbs, then seat, control and climb anchors.
+        for len in [32, 40, 56, 64, 80, 88] {
+            if d.u32(ret + len)? != 0 {
+                bail!("unsupported body parts, seats or controls");
+            }
+        }
+        let anchors = d.anchors(ret + 44)?;
+        let offers = super::read_affordances(d, ret + 52)?;
+        let ends = d.climb_anchors(ret + 92)?;
+        if ends.len() != offers.climbs.len() {
+            bail!("each climb needs its two anchors");
+        }
+        for (c, (low, high)) in offers.climbs.iter().zip(&ends) {
+            if low == high || anchors.get(low) != Some(&c.low) || anchors.get(high) != Some(&c.high) {
+                bail!("climb `{}` does not run between its anchors", c.name);
+            }
+        }
+        let scene = super::read_scene(d, ret + 4)?;
+        guest.finish_life("describe-body", ret)?;
+        let ends = ends.into_iter().flat_map(|(low, high)| [low, high]).collect();
+        Ok(ProposedBody { scene, anchors, ends, climbs: offers.climbs })
+    }
+}
+
+/// A body a lifecycle guest proposed, checked: its shape, its anchors and the
+/// holds it offers to climb by, each found to run between two of those anchors.
+/// An anchor that ends a hold is no place to mount anything.
+pub(crate) struct ProposedBody {
+    pub scene: Scene,
+    pub anchors: Anchors,
+    pub ends: std::collections::BTreeSet<u16>,
+    pub climbs: Vec<crate::ClimbOffer>,
 }
 
 /// Per-thread diagnostics for a measured interval. Includes both validation
@@ -421,7 +515,11 @@ impl Wasm {
     fn call_life<P: wasmtime::WasmParams>(&mut self, name: &str, args: P) -> Result<u32> {
         let f = self.instance.get_typed_func::<P, u32>(&mut self.store, name)?;
         let result = f.call(&mut self.store, args);
-        self.record_life(if name == "describe-forms" { super::FUEL_PER_CALL } else { FUEL_PER_TICK });
+        self.record_life(match name {
+            "describe-forms" => super::FUEL_PER_CALL,
+            "describe-body" => super::FUEL_TO_DESCRIBE,
+            _ => FUEL_PER_TICK,
+        });
         result
     }
 
@@ -452,6 +550,7 @@ impl Wasm {
             row[..2].copy_from_slice(&probe.id.to_le_bytes());
             match sample {
                 Some(wet) => row[2..].copy_from_slice(&[1, u8::from(*wet)]),
+                None if probe.required && probe.occupied => bail!("required occupancy probe {} unavailable", probe.id),
                 None if probe.required => bail!("required water probe {} unavailable", probe.id),
                 None => incomplete = true,
             }
@@ -494,6 +593,41 @@ impl Wasm {
 }
 
 impl Bytes<'_> {
+    fn anchors(&self, at: u32) -> Result<Anchors> {
+        let n = self.u32(at + 4)? as usize;
+        if n > MOST_ANCHORS {
+            bail!("more than {MOST_ANCHORS} anchors");
+        }
+        let mut anchors = Anchors::new();
+        if n > 0 {
+            let ptr = self.u32(at)?;
+            self.slice(ptr, n, 20)?;
+            for i in 0..n {
+                let row = ptr + 20 * i as u32;
+                let id = self.id(row)?;
+                let p = [self.f32(row + 4)?, self.f32(row + 8)?, self.f32(row + 12)?];
+                if self.flag(row + 16)? || !p.iter().all(|v| v.abs() <= PROBE_RADIUS) || anchors.insert(id, p).is_some() {
+                    bail!("invalid body anchor");
+                }
+            }
+        }
+        Ok(anchors)
+    }
+
+    fn climb_anchors(&self, at: u32) -> Result<Vec<(u16, u16)>> {
+        let n = self.u32(at + 4)? as usize;
+        if n > crate::Affordances::MOST_CLIMBS {
+            bail!("more than {} climbs", crate::Affordances::MOST_CLIMBS);
+        }
+        // A pair of u16 is aligned to two, not four.
+        let ptr = self.u32(at)?;
+        if !ptr.is_multiple_of(2) {
+            bail!("climb anchors out of line");
+        }
+        self.slice(ptr, 4 * n, 1)?;
+        (0..n as u32).map(|i| Ok((self.id(ptr + 4 * i)?, self.id(ptr + 4 * i + 2)?))).collect()
+    }
+
     fn id(&self, at: u32) -> Result<u16> {
         let id = u16::from_le_bytes(self.slice(at, 2, 1)?.try_into().unwrap());
         if id == 0 {
@@ -532,5 +666,32 @@ impl Bytes<'_> {
             bail!("lifecycle refused: {}", failures.get(code as usize).unwrap_or(&"invalid failure code"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_rows_are_bounded_and_keyed_by_nonzero_id() {
+        let mut data = [0u8; 48];
+        data[0] = 8;
+        data[4] = 2;
+        data[8] = 9;
+        data[28] = 3;
+        data[32..36].copy_from_slice(&0.25f32.to_le_bytes());
+        let points = Bytes(&data).anchors(0).unwrap();
+        assert_eq!(points[&3], [0.25, 0.0, 0.0]);
+        assert_eq!(points[&9], [0.0; 3]);
+        for (byte, value) in [(0, 12), (4, 65), (8, 0), (8, 3), (24, 1), (44, 2)] {
+            let mut bad = data;
+            bad[byte] = value;
+            assert!(Bytes(&bad).anchors(0).is_err());
+        }
+        for x in [f32::NAN, f32::INFINITY, -4.01] {
+            data[32..36].copy_from_slice(&x.to_le_bytes());
+            assert!(Bytes(&data).anchors(0).is_err());
+        }
     }
 }

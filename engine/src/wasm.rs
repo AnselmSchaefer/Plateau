@@ -12,7 +12,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimit
 
 use crate::check::{self, HOST, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
-use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
+use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, ClimbOffer, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -830,51 +830,9 @@ impl Region for Wasm {
         };
         self.fuel(|_| FUEL_TO_DESCRIBE)?;
         let ret = call_scene.call(&mut self.store, ())?;
-        let d = Bytes(self.memory.data(&self.store));
-        let (meshes_ptr, meshes_len) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
-        let (inst_ptr, inst_len) = (d.u32(ret + 8)?, d.u32(ret + 12)? as usize);
-        let (lights_ptr, lights_len) = (d.u32(ret + 16)?, d.u32(ret + 20)? as usize);
-        if meshes_len > MOST_MESHES {
-            return Err(format_err!("the area gave {meshes_len} meshes, more than the {MOST_MESHES} it may"));
-        }
-        if inst_len > MOST_INSTANCES {
-            return Err(format_err!("the area gave {inst_len} instances, more than the {MOST_INSTANCES} it may"));
-        }
-        if lights_len > MOST_LIGHTS {
-            return Err(format_err!("the area gave {lights_len} lights, more than the {MOST_LIGHTS} it may"));
-        }
-
-        let mut total_verts = 0usize;
-        let mut total_indices = 0usize;
-        let mut meshes = Vec::with_capacity(meshes_len);
-        for m in 0..meshes_len as u32 {
-            let mesh = read_mesh(&d, meshes_ptr + m * 16)?;
-            total_verts = total_verts.saturating_add(mesh.vertices.len());
-            total_indices = total_indices.saturating_add(mesh.indices.len());
-            if total_verts > MOST_VERTICES {
-                return Err(format_err!("the area's meshes exceed {MOST_VERTICES} total vertices"));
-            }
-            if total_indices > MOST_INDICES {
-                return Err(format_err!("the area's mesh indices are invalid or exceed {MOST_INDICES}"));
-            }
-            meshes.push(mesh);
-        }
-
-        let raw_inst = d.slice(inst_ptr, inst_len, 52)?;
-        let mut instances = Vec::with_capacity(inst_len);
-        for b in raw_inst.as_chunks::<52>().0 {
-            let inst = read_instance(b, meshes_len)?;
-            instances.push(inst);
-        }
-
-        let raw_lights = d.slice(lights_ptr, lights_len, 36)?;
-        let mut lights = Vec::with_capacity(lights_len);
-        for b in raw_lights.as_chunks::<36>().0 {
-            lights.push(read_light(b)?);
-        }
-
+        let scene = read_scene(Bytes(self.memory.data(&self.store)), ret)?;
         post_scene.call(&mut self.store, ret)?;
-        Ok(Scene { meshes, instances, lights })
+        Ok(scene)
     }
 
     fn tick(&mut self, dt: f32, time: f32, players: &[PlayerState]) -> Result<Vec<Command>> {
@@ -952,56 +910,7 @@ impl Region for Wasm {
         self.fuel(|_| FUEL_TO_DESCRIBE)?;
         let ret = call.call(&mut self.store, ())?;
         let d = Bytes(self.memory.data(&self.store));
-        // `affordances`: its seats (8 bytes), then its controls (8).
-        let (sp, sn) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
-        let (cp, cn) = (d.u32(ret + 8)?, d.u32(ret + 12)? as usize);
-        if sn > Affordances::MOST_SEATS || cn > Affordances::MOST_CONTROLS {
-            return Err(format_err!("the element offers {sn} seats and {cn} controls, at most {} and {}", Affordances::MOST_SEATS, Affordances::MOST_CONTROLS));
-        }
-        d.slice(sp, sn, 36)?;
-        d.slice(cp, cn, 56)?;
-        let mut out = Affordances::default();
-        for k in 0..sn as u32 {
-            // `seat`: its name (8 bytes), where (12), facing, shortest, tallest, heaviest (4 each).
-            let b = sp + k * 36;
-            out.seats.push(SeatOffer {
-                name: d.name(b)?,
-                at: [d.f32(b + 8)?, d.f32(b + 12)?, d.f32(b + 16)?],
-                facing: d.f32(b + 20)?,
-                shortest: d.f32(b + 24)?,
-                tallest: d.f32(b + 28)?,
-                heaviest: d.f32(b + 32)?,
-            });
-        }
-        let names = |at: u32, most: usize| -> Result<Vec<String>> {
-            let (p, n) = (d.u32(at)?, d.u32(at + 4)? as usize);
-            if n > most {
-                return Err(format_err!("a control names {n} axes or buttons, at most {most}"));
-            }
-            d.slice(p, n, 8)?;
-            (0..n as u32).map(|i| d.name(p + i * 8)).collect()
-        };
-        for k in 0..cn as u32 {
-            // `control`: its name (8), its seat (an option of a u32: 8), where (12), reach, shortest,
-            // tallest (4 each), its axes' and buttons' names (8 each).
-            let b = cp + k * 56;
-            let seat = match d.slice(b + 8, 1, 1)?[0] {
-                0 => None,
-                1 => Some(d.u32(b + 12)?),
-                n => return Err(format_err!("a control's seat option tag was {n}")),
-            };
-            out.controls.push(ControlOffer {
-                name: d.name(b)?,
-                seat,
-                at: [d.f32(b + 16)?, d.f32(b + 20)?, d.f32(b + 24)?],
-                reach: d.f32(b + 28)?,
-                shortest: d.f32(b + 32)?,
-                tallest: d.f32(b + 36)?,
-                axes: names(b + 40, Affordances::MOST_AXES)?,
-                buttons: names(b + 48, Affordances::MOST_BUTTONS)?,
-            });
-        }
-        out.check()?;
+        let out = read_affordances(d, ret)?;
         post.call(&mut self.store, ret)?;
         Ok(out)
     }
@@ -1110,6 +1019,128 @@ impl Region for Wasm {
         post.call(&mut self.store, ret)?;
         Ok(out)
     }
+}
+
+/// An `affordances` record at `at`: its seats (8 bytes), its controls (8), then its climbs (8),
+/// every one checked (`Affordances::check`).
+fn read_affordances(d: Bytes<'_>, at: u32) -> Result<Affordances> {
+    d.slice(at, 1, 24)?;
+    let (sp, sn) = (d.u32(at)?, d.u32(at + 4)? as usize);
+    let (cp, cn) = (d.u32(at + 8)?, d.u32(at + 12)? as usize);
+    let (kp, kn) = (d.u32(at + 16)?, d.u32(at + 20)? as usize);
+    if sn > Affordances::MOST_SEATS || cn > Affordances::MOST_CONTROLS || kn > Affordances::MOST_CLIMBS {
+        return Err(format_err!(
+            "the element offers {sn} seats, {cn} controls and {kn} climbs, at most {}, {} and {}",
+            Affordances::MOST_SEATS, Affordances::MOST_CONTROLS, Affordances::MOST_CLIMBS
+        ));
+    }
+    d.slice(sp, sn, 36)?;
+    d.slice(cp, cn, 56)?;
+    d.slice(kp, kn, 44)?;
+    let mut out = Affordances::default();
+    for k in 0..sn as u32 {
+        // `seat`: its name (8 bytes), where (12), facing, shortest, tallest, heaviest (4 each).
+        let b = sp + k * 36;
+        out.seats.push(SeatOffer {
+            name: d.name(b)?,
+            at: [d.f32(b + 8)?, d.f32(b + 12)?, d.f32(b + 16)?],
+            facing: d.f32(b + 20)?,
+            shortest: d.f32(b + 24)?,
+            tallest: d.f32(b + 28)?,
+            heaviest: d.f32(b + 32)?,
+        });
+    }
+    let names = |at: u32, most: usize| -> Result<Vec<String>> {
+        let (p, n) = (d.u32(at)?, d.u32(at + 4)? as usize);
+        if n > most {
+            return Err(format_err!("a control names {n} axes or buttons, at most {most}"));
+        }
+        d.slice(p, n, 8)?;
+        (0..n as u32).map(|i| d.name(p + i * 8)).collect()
+    };
+    for k in 0..cn as u32 {
+        // `control`: its name (8), its seat (an option of a u32: 8), where (12), reach, shortest,
+        // tallest (4 each), its axes' and buttons' names (8 each).
+        let b = cp + k * 56;
+        let seat = match d.slice(b + 8, 1, 1)?[0] {
+            0 => None,
+            1 => Some(d.u32(b + 12)?),
+            n => return Err(format_err!("a control's seat option tag was {n}")),
+        };
+        out.controls.push(ControlOffer {
+            name: d.name(b)?,
+            seat,
+            at: [d.f32(b + 16)?, d.f32(b + 20)?, d.f32(b + 24)?],
+            reach: d.f32(b + 28)?,
+            shortest: d.f32(b + 32)?,
+            tallest: d.f32(b + 36)?,
+            axes: names(b + 40, Affordances::MOST_AXES)?,
+            buttons: names(b + 48, Affordances::MOST_BUTTONS)?,
+        });
+    }
+    for k in 0..kn as u32 {
+        // `climb`: its name (8), its low end and its high end (12 each), reach, shortest, tallest.
+        let b = kp + k * 44;
+        out.climbs.push(ClimbOffer {
+            name: d.name(b)?,
+            low: [d.f32(b + 8)?, d.f32(b + 12)?, d.f32(b + 16)?],
+            high: [d.f32(b + 20)?, d.f32(b + 24)?, d.f32(b + 28)?],
+            reach: d.f32(b + 32)?,
+            shortest: d.f32(b + 36)?,
+            tallest: d.f32(b + 40)?,
+        });
+    }
+    out.check()?;
+    Ok(out)
+}
+
+/// The same checked scene layout for scene() and a proposed lifecycle body.
+fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
+    d.slice(ret, 1, 24)?;
+    let (meshes_ptr, meshes_len) = (d.u32(ret)?, d.u32(ret + 4)? as usize);
+    let (inst_ptr, inst_len) = (d.u32(ret + 8)?, d.u32(ret + 12)? as usize);
+    let (lights_ptr, lights_len) = (d.u32(ret + 16)?, d.u32(ret + 20)? as usize);
+    if meshes_len > MOST_MESHES {
+        return Err(format_err!("the area gave {meshes_len} meshes, more than the {MOST_MESHES} it may"));
+    }
+    if inst_len > MOST_INSTANCES {
+        return Err(format_err!("the area gave {inst_len} instances, more than the {MOST_INSTANCES} it may"));
+    }
+    if lights_len > MOST_LIGHTS {
+        return Err(format_err!("the area gave {lights_len} lights, more than the {MOST_LIGHTS} it may"));
+    }
+
+    let mut total_verts = 0usize;
+    let mut total_indices = 0usize;
+    let mut meshes = Vec::with_capacity(meshes_len);
+    d.slice(meshes_ptr, meshes_len, 16)?;
+    for m in 0..meshes_len as u32 {
+        let mesh = read_mesh(&d, meshes_ptr + m * 16)?;
+        total_verts = total_verts.saturating_add(mesh.vertices.len());
+        total_indices = total_indices.saturating_add(mesh.indices.len());
+        if total_verts > MOST_VERTICES {
+            return Err(format_err!("the area's meshes exceed {MOST_VERTICES} total vertices"));
+        }
+        if total_indices > MOST_INDICES {
+            return Err(format_err!("the area's mesh indices are invalid or exceed {MOST_INDICES}"));
+        }
+        meshes.push(mesh);
+    }
+
+    let raw_inst = d.slice(inst_ptr, inst_len, 52)?;
+    let mut instances = Vec::with_capacity(inst_len);
+    for b in raw_inst.as_chunks::<52>().0 {
+        let inst = read_instance(b, meshes_len)?;
+        instances.push(inst);
+    }
+
+    let raw_lights = d.slice(lights_ptr, lights_len, 36)?;
+    let mut lights = Vec::with_capacity(lights_len);
+    for b in raw_lights.as_chunks::<36>().0 {
+        lights.push(read_light(b)?);
+    }
+
+    Ok(Scene { meshes, instances, lights })
 }
 
 /// A `mesh-data` at `base`: its vertices (28 bytes each) and indices, every one checked.
@@ -1325,6 +1356,7 @@ fn read_commands(d: Bytes<'_>, ret: u32) -> Result<Vec<Command>> {
 }
 
 /// An area's memory, read with every pointer and length checked.
+#[derive(Clone, Copy)]
 struct Bytes<'a>(&'a [u8]);
 
 impl Bytes<'_> {

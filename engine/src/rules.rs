@@ -412,6 +412,8 @@ impl AreaPolicy {
 pub enum Action<'a> {
     Sculpt { lo: [f32; 3], hi: [f32; 3], player_size: f32, is_water: bool },
     PlaceElement { at: [f32; 3], player_size: f32 },
+    /// A solid revision needs placement rights throughout its footprint.
+    GrowElement { lo: [f32; 3], hi: [f32; 3], player_size: f32 },
     /// `owner`: who owns the element (the world graph's `owned_by`); `given`: the relations of
     /// declared kinds joining it to a player (`Given`), which the rule book's `grants` may count
     /// as owning; `locked`: whether its owner locked it (`WORLD_PLAN.md`, V: then no one else moves,
@@ -457,7 +459,7 @@ impl Action<'_> {
             | Action::RemoveElement { at, .. }
             | Action::CutOrCarry { at, .. }
             | Action::SculptElement { at, .. } => (at, at),
-            Action::Sculpt { lo, hi, .. } | Action::ModifyWater { lo, hi, .. } => (lo, hi),
+            Action::Sculpt { lo, hi, .. } | Action::ModifyWater { lo, hi, .. } | Action::GrowElement { lo, hi, .. } => (lo, hi),
         }
     }
 }
@@ -604,6 +606,11 @@ pub struct RuleBook {
     /// claim one tile more and place a quarter of `wild` more in the wilderness (`WORLD_PLAN.md`,
     /// V: a quota larger with play); `None`: quotas do not grow. Saved as `grow <seconds>`.
     pub grow: Option<u32>,
+    /// How far, in centimetres, a growing placement may reach from where it was planted, along
+    /// each axis (ISLAND_PLAN.md, bounding autonomous changes). Fixed into each one's room as it
+    /// is planted: changing it later moves no room. `None`: the engine's limit alone. Saved as
+    /// `growth-room <cm>`.
+    pub growth_room: Option<u32>,
     /// What claiming a tile costs in world mode, where material is counted: so many kilograms of a
     /// material, from the claimer's pack. Saved as `claim-cost <material> <kg>`.
     pub claim_cost: Option<(crate::Material, u32)>,
@@ -623,7 +630,7 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none() && self.wild.is_none() && self.grow.is_none() && self.claim_cost.is_none()
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none() && self.wild.is_none() && self.grow.is_none() && self.growth_room.is_none() && self.claim_cost.is_none()
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -919,6 +926,9 @@ impl RuleBook {
         if let Some(s) = self.grow {
             out.push_str(&format!("grow {s}\n"));
         }
+        if let Some(cm) = self.growth_room {
+            out.push_str(&format!("growth-room {cm}\n"));
+        }
         if let Some((m, kg)) = self.claim_cost {
             out.push_str(&format!("claim-cost {} {kg}\n", m.name()));
         }
@@ -955,7 +965,7 @@ impl RuleBook {
     }
 
     /// Reads a `claims <n>`, `lapse <seconds>`, `notice-for <seconds>`, `wild <n>`, `grow
-    /// <seconds>` or `claim-cost <material> <kg>` record into the rule book.
+    /// <seconds>`, `growth-room <cm>` or `claim-cost <material> <kg>` record into the rule book.
     pub fn parse_count_line(&mut self, line: &str, line_no: usize) -> Result<()> {
         let tok: Vec<&str> = line.split_whitespace().collect();
         if let ["claim-cost", m, kg] = tok.as_slice() {
@@ -974,6 +984,7 @@ impl RuleBook {
             "notice-for" => &mut self.notice_for,
             "wild" => &mut self.wild,
             "grow" => &mut self.grow,
+            "growth-room" => &mut self.growth_room,
             other => bail!("line {line_no}: unknown record `{other}`"),
         };
         if slot.replace(n).is_some() {
@@ -1070,7 +1081,7 @@ pub fn tile_of_point(p: [f32; 3]) -> [i32; 2] {
     [(p[0] / WIDTH).floor() as i32, (p[2] / WIDTH).floor() as i32]
 }
 
-fn size_allowed(max: Option<Size>, player_size: f32) -> bool {
+pub(crate) fn size_allowed(max: Option<Size>, player_size: f32) -> bool {
     match max {
         None => false,
         Some(limit) => player_size <= limit.height() * 1.15,
@@ -1098,7 +1109,7 @@ fn check_policy(tile: [i32; 2], own: bool, pol: &RolePolicy, action: &Action<'_>
                 };
             }
         }
-        Action::PlaceElement { player_size, .. } => {
+        Action::PlaceElement { player_size, .. } | Action::GrowElement { player_size, .. } => {
             if !size_allowed(pol.place_max, player_size) {
                 return match pol.place_max {
                     None => deny(format!("placing elements in {scope} is not allowed")),

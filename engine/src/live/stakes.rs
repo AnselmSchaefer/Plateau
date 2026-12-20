@@ -165,6 +165,14 @@ impl World {
         })
     }
 
+    /// A fall occupies space as a growing solid does. A role on one tile
+    /// does not grant the same rights across its border.
+    pub(super) fn fall_refused(&self, who: &str, size: f32, (lo, hi): Box3) -> Option<String> {
+        self.staked_off(who, &(lo, hi)).or_else(|| {
+            self.check_rule(who, &Rule::GrowElement { lo, hi, player_size: size }).err().map(|d| d.reason)
+        })
+    }
+
     /// `Action::Stake`: the ground about `at`, `half` to each side, is the actor's plot while they
     /// build. They may hold one; a new one takes the place of the last.
     pub(super) fn stake(&mut self, actor: &Actor<'_>, at: [f32; 3], half: f32) -> Outcome {

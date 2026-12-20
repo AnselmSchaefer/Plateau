@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-18 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-20 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -226,7 +226,7 @@ that stays the size they planted it. Both choices belong in the Gallery.
 
 | Event | Required result |
 |---|---|
-| Plant and wait | Age, moisture and energy progress on world time. The author chooses the curve, maximum height and stages. A dry seed waits. A static variety requests no growth updates. |
+| Plant and wait | Age, moisture and energy progress on world time. The author chooses the curve, desired mature size and stages within the [world's growth limits](#bounding-autonomous-changes). A dry seed waits. A static variety requests no growth updates. |
 | Sapling becomes an oak | Rebuild at meaningful growth thresholds. Recompute the solid trunk, branch supports, mass, grips and bounds. A tiny and a person see the same object and can reach different places. |
 | Prune, climb or build on it | Removed branches stay missing. A house moves with its surviving branch anchor if the move is legal. A blocked move stalls that growth step. A lost anchor runs the graph's detach and support rules. |
 | Cut below the crown | Retire the parent. The root-bearing piece remains grounded where supported. The crown-bearing trunk falls, can be cut again and can be carried if light enough. A detached branch loses grips belonging to the missing trunk. |
@@ -498,6 +498,43 @@ per-owner ceilings for callbacks, state bytes, queued events, birth rate, descen
 live bodies and rebuilds per tick. No unbounded queue or chain of same-tick calls.
 Use deterministic work counts for simulation decisions. Use elapsed time for
 profiling only. Expose denied actions and exhausted budgets in the inspector.
+
+#### Bounding autonomous changes
+
+**A world left running must stay playable even if a module never decides to stop.**
+Fuel limits one call. Even cheap calls can add up to a forest that fills the
+island. Before enabling any autonomous effect, define what it can change, where,
+how fast and how much can accumulate. The engine measures the result and refuses
+effects without such a rule. Apply this to generated and handwritten modules,
+including ones that passed every Workshop trial.
+
+The [trial oak](elements/growing-oak/element.rs) stops at 3 m. Independently,
+the [host](engine/src/wasm/life.rs) advances staged revisions one form at a time
+through at most 32 forms. [Growth checks](engine/src/live/growth.rs) already
+limit the revised solid span to 4 m. Keep those protections while adding three
+checks on what the world would contain after each action.
+
+| What must stay bounded | Proposed rule |
+|---|---|
+| One placement | At planting, take the tightest of the requested mature dimensions and the engine, world, site and player limits. Fix the resulting box relative to the planting point in world metres. Check all transformed geometry, including roots and non-solid foliage, at placement and every revision. Growing a centimetre at a time never moves the box. |
+| A whole grove | Limit total footprint and live population per tile, owner and world. Reserve a share of each tile for players, including in the wilderness. For the trial, sum each tree's horizontal bounding rectangle clipped to each touched tile, rounding outwards on a fixed grid. Count overlapping crowns separately. Protect routes, homes and reserves even when capacity remains. |
+| Repeated effects | Limit the rate of new growth, births and other work by simulation tick. Time can replenish a rate allowance. Occupied space stays charged until actually freed. Give lasting effects such as automated excavation a finite approved area and total work allowance across all steps. |
+
+Show the maximum reach and permitted spread before planting. A maximum grants
+no reservation. Recheck rights, current occupancy and the full sweep of riders
+at commit. Update each affected tile's usage atomically with the action, in
+session and wake order. A tree cannot spend a neighbour's spare capacity.
+Keep descendants inside the approved spread area and share the original family's
+population and space limits across generations. Splitting, replanting, changing
+owner or upgrading a definition must account for surviving pieces and cannot
+silently grant more room. Require fresh permission to expand the area.
+
+On a hard limit, reject the whole proposal and park that placement's autonomous
+work. Players can still climb, cut or remove the tree in its last accepted form.
+Show the reason, for example “Tree would grow to 3.01 m. This site allows 3 m.”
+Keep bounded retries for temporary obstructions. Let the owner or world operator
+pause a whole lineage and resume it through the same checks. Persist limits,
+usage that cannot be derived, and pauses through saves, joins and replay.
 
 ## Implementation order and acceptance tests
 
@@ -835,18 +872,526 @@ notifications, a removed parent with a queued wake and a wake storm stay bounded
 Depends on I1. Add a carried `elements/growing-oak/` fixture and extend composition,
 scene collision, movement, graph updates, carving and `play/` presentation.
 
-- [ ] Plant two seeds in a controlled wet and dry site. Add time, water and
+- [x] Plant two seeds in a controlled wet and dry site. Add time, water and
   occupancy inputs, a reproducible growth curve and discrete solid revisions.
   Keep a third mature tree static through parameters.
-- [ ] Offer climbable anchors. Attach a platform, rope and tiny dwelling. Exercise
-  both a legal move and growth blocked by a body, locked structure or reserve.
-- [ ] Preserve pruning and local edits, rebuild affected objects only and expose
-  age, moisture, stage, blocking reason and next wake during Workshop trials.
-- [ ] Close I0's refit, terrain occupancy and shared collision cases. Verify
+- [x] Give the oak a stable branch anchor. Move one attached platform with it.
+  Block the step for a rider, a locked deck, a stone midway through the lift
+  or a reserve that only the moving attachment would enter.
+- [x] Offer climbable anchors. Attach a rope and tiny dwelling. Exercise
+  both a legal move and a blocked one with the whole assembly.
+- [x] Preserve pruning and local edits, rebuild affected objects only and expose
+  moisture, stage, blocking reason and next wake during Workshop trials.
+- [x] Record when each stage began, and expose the object's age.
+- [x] Enforce [growth limits](#bounding-autonomous-changes) at planting and
+  revision. Test an exact fit, a centimetre over after several legal steps,
+  an oversized initial mature form and a crown made entirely of scenery.
+  Verify refusal leaves the deck, collision, stock and neighbouring lives intact.
+- [x] Close I0's refit, terrain occupancy and shared collision cases. Verify
   reach, support and permissions after settling, including across plot edges.
-- [ ] Execute a small fixed room plan through native actions. Preserve a
+- [x] Execute a small fixed room plan through native actions. Preserve a
   pre-existing staircase, fit a door and extend the room by hand. Block a
   conflicting cut near a tiny dwelling before it can remove support.
+
+**First controlled trial, 2026-12-19.** The [growing oak](elements/growing-oak/element.rs)
+uses the existing lifecycle interface. At the [tick 60 save](engine/tests/corpus/smart/growing-oak-60.plateau),
+one wet seed has a 25 cm shoot. It reaches 3 m at tick 120. The dry
+seed keeps asking for water, while the mature control never wakes.
+[Growth tests](engine/tests/growth.rs) compare the scene, mass, rays and
+standing height at both sizes. They exercise single and grouped ticks,
+restart, solo replay, rollback, undo, redo and a late join.
+
+**Branch trial.** The [platform](elements/branch-platform/element.rs) rests on
+anchor 7. Its declared tie carries that ID across saves. In the
+[tick 119 recording](engine/tests/corpus/machines/grove.plateau) a tiny
+stands on the deck. The tick 120 wake leaves the oak, support and deck
+where they were. After the tiny [walks away](engine/tests/corpus/machines/grove.jsonl),
+the tick 180 retry raises the deck 93.75 cm. The old bough remains as a step.
+The [machine test](engine/tests/machines.rs) also records walks, terrain samples
+and chunks. In the window, use [the fitting and tying controls](make/ELEMENT_GUIDE.md#supporting-a-platform-and-what-rides-it)
+to attach another deck.
+
+The [growth tests](engine/tests/growth.rs) also check a tiny off the author's
+probe, a locked neighbour and a plot boundary. A stone midway through the
+lift misses both endpoints and the new wood. It blocks the deck and oak
+together. A longer deck sweeps a reserve beyond the crown. The same deck
+can rise on unrestricted land, and the short deck clears the reserve.
+A local cut in either the sapling or the deck survives refusal and restart.
+Undo and redo after growth put the platform back on the higher tip.
+
+Replay the blocked step and retry with
+
+```bash
+cargo run --locked -p plateau-net --bin plateau-replay -- \
+  engine/tests/corpus/machines/grove.plateau engine/tests/corpus/machines/grove.jsonl --root .
+```
+
+The [body check](engine/src/live/growth.rs) accepts additive material on a
+rooted placement and one same-owner rigid attachment. Conservative bounds
+can block a clear gap between branches. Carved bodies keep their edits and
+wait. Metered growth, climbing and multiple attachments remain pending.
+
+All 13 growth tests and eight machine tests passed locally in release.
+The replay matched all 18 lines. Both elements passed `check-element`,
+the 27 play tests passed and engine Clippy passed with warnings denied.
+Interactive play and confirmation on other machines remain pending.
+
+**Rope and house trial, 2026-12-19.** `plateau:region@0.14.0` adds a
+`climb` offer: a straight hold between two points for bodies of given
+heights. A body within reach climbs it at walking pace while it presses
+toward it, whatever its own grip, and slides down no faster than it
+walks. A staged body names each hold's two anchors, and neither is a
+place to mount anything. The oak offers its
+trunk to the tiny from anchor 1, the root's top cap, to anchor 2, where
+the bough leaves the trunk. Anchor 2 rises from 15 cm to 1 m with growth.
+The [hanging rope](elements/hanging-rope/element.rs) hooks over the deck's
+east end. The [tiny house](elements/tiny-house/element.rs) stands on its
+west half. A tiny climbs the rope from the grass, steps onto the deck and
+walks to the house's wall. A person beside the rope finds no hold.
+
+Growth now lifts the tied rider and everything riding it as one
+assembly. It checks each member's sweep and moves all or none. At the
+tick 120 wake the deck, rope and house rise 93.75 cm together. A stone
+that only the rope would sweep stalls the oak and the whole assembly.
+Without the rope the same stone lets it grow. A tiny holding the rope
+also stalls it until they let go. Bea's house on Ann's deck stalls growth
+until Bea takes it away: growth moves only what the oak's owner owns.
+Undo and redo put the house back on the raised deck, whether its
+placement was undone, or it was removed, before or after the lift.
+The [grove recording](engine/tests/corpus/machines/grove.plateau) now
+carries the rope and house, and its replay checks both rise.
+
+Surprises. Anchors must lie on the mesh surface, because the check is
+unsigned. Tube cap centres give exact points. A rope that ends within 5 %
+of its length above the ground also rests on the terrain and stays behind.
+Clock steps are not undone, so growth now moves the positions history
+keeps: those of each lifted member, and those of anything absent that
+history would put back on one, however far down the chain.
+
+Review fixes, 2026-12-19. A review of this trial found four faults, each
+now covered by a test that fails without its fix. A house whose
+placement was undone, or which was removed, before the lift came back
+93.75 cm below the raised deck, still listed as resting on it: growth
+now moves the positions history keeps. Assemblies tied at different
+anchors were not checked against each other, because every moving
+member was left out of the occupancy check: their sweeps may no longer
+meet. A rope gave full grip against any wall near it, so a tiny climbed
+stone beside the rope: a hold now helps only a body pressing toward it.
+The trunk's two hold anchors were also offered as places to snap a deck,
+inside the wood: the ends of holds are no longer mount points, so the
+oak offers only anchor 7.
+
+Results. 21 growth tests, 11 construction tests and 27 play tests pass.
+The whole workspace run, play included, passed 651 tests in 74 targets.
+The grove replay matched its log on all 18 lines. Every carried module was
+rebuilt. Each area, element and character in `made/` passed its check
+again. Kept saves, the house fixtures and machine hashes were recorded
+again. Clippy passed with warnings denied. The forest's west seam
+pictures changed when they were made again, but a build of the previous
+commit draws the same pictures, so the change was already there.
+Interactive play and other machines remain unconfirmed.
+
+**Pruning and reading trial, 2026-12-19.** A carved oak now grows. Its
+edits stay in its own frame and shape each new revision as they shaped the
+old one. The [growth plan](engine/src/live/growth.rs) checks a revision
+without changing anything. The commit then installs it and cannot fail.
+For a carved body the plan builds the new solid. The commit invalidates
+only the old and new bounds of that one placement.
+A person cuts the tip off the sapling's bough. Anchor 7 goes with it, and
+nothing can be mounted there. At tick 120 the oak matures. The old tip stays
+missing at both sizes, the new bough offers anchor 7 at 1.125 m and the
+crown stands 3 m high. The step changes one layer and makes one commit,
+bounded by the oak's old and new solids. Undo after growth puts the tip
+back on the mature oak, and redo cuts it again. A tiny's 6 mm notch in the
+shoot becomes a closed hollow inside the new trunk. Its middle is air, with
+wood a centimetre to either side. The pruned oak grows once through
+rollback, a replica that receives the line twice, and a late join.
+
+An edit on the oak that reaches an anchor or a rider's sweep stalls the
+lift, because the wood it rested on has changed. A notch in the side of the
+flat tip, below the deck, lets the deck rise. A notch under the deck's edge
+stalls it. A carved rider still waits. Its seat is checked against drawn
+solids, and a carved body hides those from a small viewer. The check could
+then differ by viewer, so this needs an SDF seat test before carved riders
+can move. A saw cut still retires the oak. Resprouting the pieces is I3.
+
+`World::reading` reports the stage, the tick of the last committed update,
+each probe's value now, the next wake or retry, and a dry run of that wake. The dry run uses
+the scheduler's own check at the wake's tick and returns either the stage it
+would commit or the reason it would be refused, such as "growth space
+occupied", "an edit on the body reaches anchor 7's way" or "a carved rider
+waits". The dry run counts the window's player where they stand, as the
+scheduler does on a solo world they have not joined. Reading leaves the
+world, its players included, as it was, and needs no save change. Shift+I in
+`plateau-play` shows it, for example: *Growing oak - sapling, updated 59
+ticks ago (tick 60), next wake at 120, now wet, now space clear, then mature oak*.
+
+Surprises. No record keeps when a stage began. The last update is not that
+tick: a dry acorn's wake at 60 leaves it an acorn and still counts as an
+update. Age stays open above. It needs the module's state or a save change. The water gauge has 16 probes, so the window summarises them by
+kind. A trunk that grows around a notch encloses it. A tunnel made in the
+terrain before the oak was carved does not shape it, so new wood could fill
+such a tunnel if it is in open air within the oak's bounds. No test covers that yet.
+Holds still come from the module and ignore carves through the trunk.
+
+Review fixes, 2026-12-19. A review found four faults, each now covered by a
+test that fails without its fix. The edits checked against a lift came from
+the sapling's bounds, so a terrain carve in the air where the new bough
+would grow cut the tip after the lift and left the deck on nothing: edits
+are now taken against the revision's own bounds
+(`a_terrain_carve_where_the_bough_will_grow_stalls_the_deck_instead_of_stranding_it`).
+A terrain stroke that touched the sapling left a `carved into` relation,
+which growth refused as an attachment. It is a record, not a tie
+(`a_terrain_stroke_that_prunes_the_sapling_lets_it_grow`). The reading left
+out a solo player not yet in the world's players, whom the scheduler counts,
+so it promised growth the next wake refused
+(`reading_counts_the_solo_window_s_body_as_the_scheduler_does`). And it
+called the last update the start of the stage. It now says *updated*, and
+the dry acorn's reading pins that.
+
+Results. Five new growth tests: `a_pruned_bough_stays_missing_when_the_sapling_grows_into_an_oak`,
+`a_notch_in_the_shoot_is_still_a_hollow_inside_the_grown_trunk`,
+`a_cut_beside_the_deck_lets_it_rise_and_one_in_its_way_stalls_it`,
+`a_pruned_oak_grows_once_through_rollback_a_replica_and_a_late_join` and
+`reading_a_tree_names_its_stage_water_next_wake_and_what_stops_it`, and the
+three review tests above. The old notch test, which expected a refusal, was
+replaced. Three play tests
+pin the new reading. No module, contract or save format changed, and the
+machine hashes were not recorded again. The whole workspace, including play,
+passed 658 tests in 74 targets. Engine and net Clippy passed with warnings
+denied. The module map was made again for the solids that growth and routes
+now build. Interactive play and other machines remain unconfirmed.
+
+**Carved riders trial, 2026-12-19.** A carved deck, rope or house now rises
+with the oak. Its seat at the anchor is measured on its own solid and edits,
+which every viewer shares, not on what is drawn of it. Its sweep includes
+anything added to it. A tiny cuts a 2 mm notch in the deck's top, east of
+its seat. At tick 120 the deck rises 93.75 cm with the notch, which is air
+at both sizes, with wood on either side. Nothing of the deck stays behind.
+A tiny stands beside the notch on the raised deck. Restart, a replica
+receiving the tick twice and a late join agree. Undoing the notch after
+the lift takes it from the raised deck. A window cut through the tiny
+house's wall rises with the deck, rope and house.
+
+Three carved decks still wait, each with its reason in the reading. A notch
+under the deck's west end takes the wood it sat on: *rider is not seated at
+the anchor*. A terrain stroke that carved the deck stays where it was dug,
+so the deck would leave it behind, and a terrain carve in the air on the
+deck's way would cut it there: *a terrain carve reaches a carved rider*.
+Bringing terrain carves along, as a fall or a driven body does, would leave
+the stroke's undo removing a carve the deck now keeps. A cut rider waits
+for I3.
+
+Surprise. A tiny standing on the deck while she carved the house became
+something the deck rests on. The reading named it: *an attachment is joined
+to something that stays*. Walking off cleared it. Contact with a body does
+not yet tell above from below. The test walks her off. The shared
+collision trial below fixed the cause.
+
+Results. `a_carved_platform_rises_with_its_notch_at_either_size`,
+`a_deck_carved_at_its_seat_or_by_the_terrain_waits` and
+`a_carved_house_rises_on_the_deck_with_its_window` replace the test that
+expected a carved deck to wait. All 30 growth tests pass. The engine's 56
+release test targets passed 563 tests with six ignored, the machine
+recordings replayed unchanged and the 17 network tests passed. Engine Clippy
+passed with warnings denied. No module, contract or save format changed.
+Interactive play and other machines remain unconfirmed.
+
+Review fixes, 2026-12-19. A review of the carved riders found three faults,
+each now covered by a test that fails without its fix. A notch in the deck
+tipped the rope, still hooked on. After the lift, undoing the notch put the
+rope back 93.75 cm below the deck it was recorded on, because history was
+lifted only where it named a member's current place. Growth now replays the
+supports back through the undo stack. Each recorded place lifts if the rope
+rested on the tied rider at its seat then, or on something that did
+(`undoing_a_notch_that_tipped_the_rope_puts_it_back_on_the_raised_deck`).
+A 2 mm carve with an 18 mm blend went through the rope's hook without
+asking whether the rope still hung there. The graph kept it on the deck,
+and growth lifted it through the air. The check now counts the blend. Three
+plain 2 mm strokes, each still too small to be asked about, do the same, so
+growth now also requires each carved member to touch what it is recorded
+as resting on: *a carved rider no longer touches 2*
+(`a_rope_whose_hook_is_carved_away_is_not_lifted`). Water added where the
+deck's seat was carved away counted as a seat. The seat must now be solid
+(`water_at_the_seat_holds_no_deck`). Redo entries are still lifted only
+where they name a member's current place. All 33 growth tests pass. The
+engine's 56 release targets passed 566 tests with six ignored, the machine
+recordings replayed unchanged and the 17 network tests passed. Engine Clippy
+passed with warnings denied.
+
+**Stage and age trial, 2026-12-20.** Each life record now keeps two ticks
+the host owns: `born`, when the element was planted or placed, and `since`,
+when its current form began. Its age is the clock less `born`. A module
+needs no state of its own for either. A wake that keeps the form keeps
+`since`, as does a refused step, its retry and an owner's reactivation.
+Undoing and redoing the planting brings the record back with both ticks.
+Opening a save refuses a record whose stage begins before its life or
+after its last update. This changes the save format, so it is now
+`plateau-world 8`, which refuses version 7 with the usual message.
+
+`World::reading` returns both ticks. Shift+I now reads, for example,
+*Growing oak - sapling since tick 60, 60 ticks old, next wake at 120*. It
+names a later update only when one kept the stage: *Growing oak - acorn
+since tick 0, 60 ticks old, updated 0 ticks ago (tick 60)*.
+
+Results. `each_stage_keeps_when_it_began_and_the_oak_its_age` plants
+three oaks at tick 10. Single and grouped ticks give the same save, the dry
+acorn stays an acorn since 10, and a tiny in the crown leaves the sapling
+since 70 through its refusal. A cold open halfway agrees: the oak matures
+at 190, 180 ticks old. Undone and redone, the mature control still
+counts its age from tick 10. `a_stage_that_begins_before_its_life_or_after_its_update_is_refused`
+covers both bad records. The six kept saves with lives were made again by
+the tests that write them, and each changed only by the two ticks. The
+machine recordings were made again with `PLATEAU_KEEP=1`. Their logs did
+not change, only the save header and the world hashes. The fall suite's
+log, SDF and chunk hashes held, and only its save SHA was pinned again. The
+whole workspace, play included, passed 665 tests in 74 targets. The grove
+replay matched all 18 lines. Rebuilt areas, elements and characters came
+out byte for byte the same, and every creation in `made/` passed its check.
+Engine and net Clippy passed with warnings denied. Interactive play and
+other machines remain unconfirmed.
+
+**Growth room trial, 2026-12-20.** `plateau:region@0.15.0` adds `mature`
+to a lifecycle definition: the box, in the body's own metres before its
+placement's scale and turn, that every form's whole shape stays inside,
+solid or not. A staged body must declare one, and only a staged body may.
+The [oak](elements/growing-oak/element.rs) asks for (-1.56, -0.2, -1.53)
+to (1.56, 3.7, 1.53), its widest crown for any seed and its leaves' top.
+The world's rule book adds `growth-room <cm>`. At planting the
+[host](engine/src/live/room.rs) fixes the placement's room in world metres
+from the planting point: the declared box as placed, cut to the engine's
+4 m and the world's rule along every axis. The life record keeps it, so
+`plateau-world 9` replaces version 8. A later rule moves no room.
+
+Planting is refused if the first form leaves its room. Each revision
+checks the whole new shape against the room before anything else. A step
+out of it refuses with `Refusal::OutOfRoom`, parks without an automatic retry
+and tells the owner, for example *Growing oak would grow to 3.7 m. Its
+room here is 3.69 m. It has stopped growing.* The owner's retry runs the
+same check. Shift+I reads *… stopped, now wet, now space clear, refused:
+Growing oak would grow to 3.7 m. Its room here is 3.69 m.* Opening a save
+refuses a room beyond 4 m, an empty room, a staged life without one and
+an out-of-room retry scheduled beyond the next tick.
+
+Results. `an_oak_that_fills_its_room_exactly_grows_into_it`: with
+`growth-room 370` the oak matures, its leaves within a float of its
+room's top. `a_crown_of_scenery_a_centimetre_over_parks_the_oak_and_leaves_its_deck`:
+with 369 cm the sapling and its deck grow legally until the mature step,
+which is refused. A centimetre more lets the same oak grow, and its wood
+stays below 3.1 m, so only its leaves, which are scenery, stop it. The
+refused oak keeps its form, state, stock, ages and room, and the deck,
+drawn shape, mass and seat stay as they were. The neighbouring acorn's
+life matches a world with the larger room. It stays parked through 240
+more ticks and a restart. `an_oak_planted_mature_must_fit_its_room_as_planted`
+refuses a mature oak at 369 cm. It also takes an acorn whose root fills
+20 cm exactly and refuses it at 19 cm. `a_save_cannot_give_a_growing_body_more_room_or_take_it_away`
+covers the saved room, and two new
+[malformed declarations](engine/tests/smart_limits.rs) refuse a room
+asked for by a body that never grows and a bad option tag. A play test
+reads the parked sapling. Every carried module was rebuilt and every
+creation in `made/` checked and rebuilt. Kept saves, house fixtures and
+character pins were made again. Machine recordings were re-recorded with
+unchanged logs, and the fall suite's save SHA was pinned again. The whole
+workspace, play included, passed 670 tests in 74 targets. The grove replay matched all 18 lines.
+Engine, net and SDK Clippy passed with warnings denied.
+
+**Carving and retry review, 2026-12-20.** Four [growth tests](engine/tests/growth.rs)
+cover the following cases.
+
+- A box cut removes the same leaves during play, after undo and redo,
+  and on reopening. Anchor validation compares the original stage with
+  the module's scene. The deck rises equally in both worlds.
+- Carving the deck out from under a hook stalls the lift even if the rope
+  is untouched. Both viewer sizes check the edited surface for contact.
+- Undo a notch before growth and redo it afterwards. The rope tips on
+  the raised deck. Each player's redo stack now follows support changes
+  forward from the current world, just as undo follows them backward.
+- A save made after the owner asks a stopped oak to retry opens with
+  that one request pending. The next tick checks the original room again.
+
+The release workspace passed 674 tests in 74 targets, with six ignored.
+All 43 growth tests passed. Re-recording the machine sessions left every
+fixture unchanged. The grove replay matched all 18 lines. Engine, net and
+SDK Clippy passed with warnings denied.
+
+Open. The room is per placement. Grove and population limits, a plot's
+own limit, player limits, rates, the preview before planting and pausing a
+lineage belong to I3–I5's items. A room is checked by the corners of each
+mesh's box, which is conservative for turned instances.
+
+**Occupancy and refit trial, 2026-12-20.** Three of I0's four
+[preservation faults](docs/ISLAND_BASELINE.md#i2--preserve-existing-work-and-occupants)
+now refuse the whole change, and the fourth keeps the work.
+
+- [Burial](engine/src/live/buried.rs). Laying a landform, taking one away,
+  adding soil and undoing a carve each build the field as they would leave
+  it before changing anything. Each player in reach is checked at mid-body
+  and eye. Each solid element in reach is checked at up to 512 surface points.
+  A point that was clear and would end up 1 cm, or 5 % of the element's least
+  extent, inside solid ground refuses the change: *Mossy Hill would bury
+  Garden Bench*, *taking Lake away would bury tiny*. Redo and undo of a
+  landform get the same check. An undo leaves out what its own group puts
+  back, so a tree that fell into a dug bowl stands again as the bowl fills.
+  Whoever lays a landform or adds soil is still lifted onto it.
+- Indirect falls. When another player holds a plot, the world is kept before
+  a sculpt, cut, removal, grab, placement, drop, shove or put-back. Each fall
+  it sets off is checked by the box from where it began to where it rested,
+  then, as a directed cut is, by its height laid along the way it started to
+  lean. A tip is made a few steps at a time, so the rest would otherwise land
+  in a later Settle. Sweeping into another's plot puts the world back
+  (`World::restore`) and refuses: *Oak Tree would fall into another's plot*.
+- [Refit](engine/src/live/refit.rs). A door made again for its widened
+  doorway keeps its local carving where it was made in the world, in its new
+  frame, and enters the field after the widening stroke, so that stroke does
+  not cut it. A stroke that cannot be carried leaves the door unchanged.
+
+Results. `a_hill_that_would_bury_a_bench_is_refused`,
+`a_lake_is_not_taken_away_from_round_a_tiny_in_it`,
+`a_notch_that_would_tip_a_tree_into_a_neighbours_plot_is_refused` and
+`widening_a_doorway_keeps_the_hole_carved_in_its_door` replace I0's four
+`currently_` reproductions. The refused changes leave the world hash
+unchanged. A notch from the far side tips the trunk away, and with the
+neighbour's leave the first notch fells it into the plot. The hole stays air
+after undo, redo and reopening. Two older tests did what is now refused.
+In the session test, Bea now builds the stone block while Ann is away, and
+Ann rejoins inside it. In the shared test, Ann's cave undo is still refused
+first because Bea built on it, and the burial check runs after that check.
+Of the machine recordings, only the random crowd changed. At line 111 Cal's
+hill would bury Ann, and nine more refusals follow. Lines 57–110 differ only
+in the SDF revision the log records for information. The whole workspace,
+play included, passed 674 tests in 74 targets, with six ignored. Engine and
+net Clippy passed with warnings denied. No contract, module or save format
+changed. Interactive play and other machines remain unconfirmed.
+
+The follow-up below covers settling across plot and tile boundaries.
+Burial still ignores elements carried or falling, and refuses burying one's
+own things too, which an earth-sheltered house will need to revisit.
+
+**Shared collision trial, 2026-12-20.** I0's two vehicle faults and the
+contact found in the carved-oak trial.
+
+- [Vehicle steps](engine/src/live/vehicles.rs). A step asked only the
+  moving body's points. The car stopped at its own limit, 3.7 cm into the
+  boat, while the boat's bow lay 7 cm into the car between the car's points.
+  A step now also asks the moving body's mesh solid about the points of every
+  other vehicle it could reach in the drive, and a refused step takes away
+  the motion that closed over them. A point already past the 1.2 % limit
+  could also go a little deeper each step. A step may no longer take the
+  body's deepest point deeper past 1.9 % of its size, just within the law's
+  2 %. At 1.6 % the boat in `a_log_on_a_paddled_boat_goes_with_it_and_is_left_at_a_low_stone`
+  stuck under the log it had left at the bar: its stern's corner rides 1.6 %
+  into the log as it slips out. A body already deeper may move any way that
+  takes that point no deeper.
+- [Contacts with bodies](engine/src/live/relations.rs). A point touching a
+  player counted as resting on them, even when the player stood on it. It
+  now counts unless, let down, it is further from them. Side contact still
+  holds, as `World::shake_off` expects.
+
+Results. Every recording now checks vehicle clearance at every settled line,
+not only at checkpoints, and finds none past tolerance. Only the movers
+recording changed: the vehicles end near where they did, the copter on its
+ledge instead of ploughing down it. The two isolated I0 poses are kept as
+probes. Driven on, the boat and car never go deeper and come apart within
+tolerance (`the_rowboat_and_the_amphibious_car_come_apart`). The copter goes
+no deeper (`the_quadcopter_goes_no_deeper_into_terrain`) but stays lodged
+7.5 cm into a thin stone slab, whose middle any way out crosses.
+`a_carved_house_rises_on_the_deck_with_its_window` now reads *growth space
+occupied* while the tiny stands on the deck, and the deck rests on no one.
+The whole workspace, play included, passed 674 tests in 74 targets, with six
+ignored. Engine and net Clippy passed with warnings denied. No contract,
+module or save format changed. Interactive play and other machines remain
+unconfirmed.
+
+Open. A lodged body is not freed (I5). The reverse check covers mesh
+vehicles; a carved vehicle's own solid is its cells, so other vehicles'
+points are not yet asked of it. Non-vehicle elements are kept out of
+vehicles only by the vehicle's own points, as the law asks.
+
+**Preservation follow-up, 2026-12-20.** The original room trial checked
+the stairs in its test driver. Without that check the live project issued
+all six receipts even with a tread missing. A delegated cut beneath another
+builder’s tiny house on the bank also received credit as the house fell 40 cm.
+
+- [Project surveys](engine/src/live/projects.rs) now record material and air
+  probes at millimetre offsets from the site. The three treads each have two
+  probes. The engine checks them at survey time and before and after each
+  later operation, including after reload. The probes only cover the sampled
+  points. The [house guide](docs/ISLAND_HOUSE.md) describes the limits.
+  `plateau-world 10` replaces version 9. The WASM interface is unchanged.
+- [Construction tests](engine/tests/construction.rs) exercise a missing tread,
+  damage after the survey and an approved cut that would take out a tread.
+  A second test places a real tiny house. Both the freehand and project cut
+  are refused if they would make it fall without its owner’s leave.
+- [Falling bodies](engine/src/live/falls.rs) follow their drops, slides and
+  turns through held plots, rule-book plots and claimed tiles under the
+  initiating player’s rights. Guarded operations check up to 32 settling
+  passes before publishing the result. Unresolved work at the limit refuses
+  the action. Ordinary unguarded falls can still span several frames.
+  [Support tests](engine/tests/support.rs) include crossing a boundary with
+  and without permission, a cascade past its limit and a failed WASM sample
+  during a burial check.
+- [Door refits](engine/src/live/refit.rs) refuse the triggering edit when
+  measuring, mapping, fitting or rebuilding fails. The scale-only door in
+  [the refit test](engine/tests/fit_params.rs) used to leave a 42.7 cm gap
+  after widening. The doorway and its door now keep the original world hash.
+
+All 19 kept saves opened under strict module checks. Rebuilding the carried
+modules and checking all seven creations in `made/` left their bytes unchanged.
+Of the machine action logs, only `crowd` changed. At line 77 a cut would
+remove support from Bea’s pillar. Later cuts would disturb Cal’s lantern and
+Bea’s bench. In the session test a builder already had leave to dig under
+Ann’s logs. Checking those falls in advance broke the delivery of separate
+settling lines. The guard now uses the same permission check as the fall.
+
+The release workspace run passed 678 tests with six ignored. Clippy passed
+for the engine, network and inspector with warnings denied. Cross-machine
+replay still awaits CI.
+
+**Room by hand trial, 2026-12-20.** The fixed plan and the tiny home now
+share one world. [`the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home`](engine/tests/construction.rs)
+starts with Bea's house in the hollow the blueprint reserves for it, 30 cm
+east of the room. Her tunnel reaches it from the bank's east face. Ann then
+completes all six steps by hand through `BuildStep`. She extends the room
+with two ordinary shovel strokes, made outside the project.
+
+- A 35 cm east alcove stops 5 cm short of the hollow. A 75 cm west alcove
+  widens the room on the other side.
+- A sunken alcove through the hollow would remove the house's floor. The
+  shovel stops at the house's wood and makes a 62.5 cm stroke that leaves
+  the house standing. The test undoes that stroke. In Workshop mode, the
+  whole-box `Tool::All` cut is refused with the world hash unchanged.
+- After every stroke the survey still finds the treads. The pillar stays
+  held up, and the door keeps its `fills` and `attached_to` relations. The
+  house stays where it was, resting on terrain.
+- In World mode the extensions credit Ann's soil, and the project keeps its
+  six receipts.
+- The world reopens from its save unchanged and replays from its log to the
+  same hash, in both modes.
+
+Only the test was added. No engine code, contract, module or save format
+changed. A shovel cannot reach the support check here, because it stops at
+the wood first. Workshop's whole-box tool is the one cut that does. The
+interactive walk-through in `play/` is still unconfirmed.
+
+**Final review, 2026-12-20.** Four additional cases exposed differences
+between a live operation, a survey and an operation restored from history.
+
+- [Support](engine/tests/support.rs) records the crown's path even on open
+  ground. After undo, a new reserve or a revoked builder role on the next
+  tile blocks redo. Restoring permission restores the same landing.
+  [Shared history](engine/tests/shared.rs) checks that a later settling
+  line can veto the whole group before its first edit.
+- [Construction](engine/tests/construction.rs) checks that a builder role
+  cannot override the tiny house's lock. A freehand cut, a delegated cut
+  and redo all leave the house standing. Unlocking it allows the retry.
+- A stone pillar centred on a stair tread enclosed its air probe. The
+  nearest triangle was still 2 cm away. Surveys now check signed distances
+  inside live solid meshes. The same point can confirm stone or reject air.
+- Redo checks the builder size on the reservation, survey and excavation.
+  A tiny cannot redo a person's dig. The person can still retry it.
+
+The swept boxes live in undo history. These fixes leave the save format
+and WASM interface unchanged.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
@@ -864,6 +1409,8 @@ water, carrying, ownership and history.
   split through a promoted object's local edit mask.
 - [ ] Preserve rigid shape, cuts, resource totals and ancestry. Apply owner,
   lock, quota and connection rules to each result. Validate fallback fragments.
+- [ ] Split a tree at its growth limit. Verify that felling still works, both
+  pieces remain accounted for and the stump gains no extra growth allowance.
 - [ ] Teach the growing oak to resprout only from its viable rooted portion.
   Prove the same protocol works for the lamp, whose detached casing cannot use
   the energy retained by its power source.
@@ -892,6 +1439,8 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
 - [ ] Implement the brief, scenario runner, build, judge, bounded repair and trial
   flow. Update [the authoring guide](make/ELEMENT_GUIDE.md). Keep a scripted
   writer for CI, following [the existing tests](make/tests/make.rs).
+- [ ] Preview the enforced bounds and run an unattended trial with abundant
+  resources. Show which limit stopped growth and how to pause or remove the tree.
 - [ ] Run a real AI authoring trial for a water-loving willow and an independently
   prompted non-growing variant. Retain the prompts with permission, sources,
   validation reports, repair count, elapsed time, cost and reproducible artifacts.
@@ -929,6 +1478,9 @@ interactions in small increments, each with a working producer and consumer.
 - [ ] Add limited reproduction within the same module. Validate a birth against
   the parent's resources, target site, owner, population cap and rule book. Make
   natural reproduction opt-in in shared worlds. Recheck on ownership changes.
+- [ ] Run a grove where every generation seeds the next. Race two families for
+  the last space on a tile. Cut, transfer and reload at the limit. Verify the
+  same winner, remaining capacity and paused descendants on a late joiner.
 - [ ] Have different creators make a tree, cart and processing machine using only
   the shared documentation. First move a log on the cart. Then demonstrate a
   waterwheel driving the machine to turn timber into smaller useful pieces.
@@ -1049,7 +1601,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I1 uses `plateau:region@0.13.0`, `plateau:character@0.2.0` and `plateau-world 7`. While the single-contract rule applies, replace
+I2 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 10`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.
@@ -1112,7 +1664,8 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I2.** Start with a growing oak in a controlled wet and dry site.
-Measure occupancy before committing a solid revision. Compare collision,
-reach and visible geometry at both sizes. Keep body and partition effects
-unavailable until their physical checks are in place.
+**After the I2 engine trials.** The room and tiny dwelling now share one
+trial. The oak still waits when it would lift another owner's attachment.
+Explicit consent for that lift remains a follow-up. Check the feel of the
+rope, the trunk holds and a carved deck's lift by hand at both sizes.
+I3 starts with partitioning a cut tree.

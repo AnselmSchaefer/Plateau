@@ -422,7 +422,15 @@ impl Body {
             self.velocity[0] += (wish[0] - self.velocity[0]) * k;
             self.velocity[2] += (wish[1] - self.velocity[2]) * k;
         }
-        let climb_grip = self.climb_grip();
+        // A hold offered to climb by grips for whoever it is made for, whatever their own grip,
+        // but only while they press toward it: it lends no grip to a wall beside it.
+        let hold = self.hold_near(area)?;
+        let holding = hold.is_some();
+        let toward = hold.is_some_and(|[dx, dz]| {
+            let (l, w) = ((dx * dx + dz * dz).sqrt(), (wish[0] * wish[0] + wish[1] * wish[1]).sqrt());
+            w > 0.0 && (l <= 1e-6 || (wish[0] * dx + wish[1] * dz) >= 0.5 * l * w)
+        });
+        let climb_grip = if toward { 1.0 } else { self.climb_grip() };
         let climb_speed = if climb_grip >= 0.5 && intent.forward > 0.1 {
             self.walk_speed() * climb_grip
         } else {
@@ -431,20 +439,47 @@ impl Body {
         let speed = self.velocity.iter().map(|v| v * v).sum::<f32>().sqrt() + self.gravity() * dt + climb_speed;
         let substeps = ((speed * dt / (0.3 * self.radius())).ceil() as usize).clamp(1, 32);
         for _ in 0..substeps {
-            self.substep(area, dt / substeps as f32, climb_speed)?;
+            self.substep(area, dt / substeps as f32, climb_speed, holding)?;
         }
         Ok(())
+    }
+
+    /// Whether a hold offered to climb by (`Region::holds`, ISLAND_PLAN.md I2) is in reach: one
+    /// made for a body this tall, whose run comes within its reach of the body's axis.
+    pub fn holding(&self, area: &mut dyn Region) -> Result<bool> {
+        Ok(self.hold_near(area)?.is_some())
+    }
+
+    /// The nearest hold in reach, as the way across the ground from the body's axis to it.
+    fn hold_near(&self, area: &mut dyn Region) -> Result<Option<[f32; 2]>> {
+        if self.seat.is_some() {
+            return Ok(None);
+        }
+        let (h, r) = (self.size, self.radius());
+        let [x, y, z] = self.feet.map(|v| v as f32);
+        let holds = area.holds([x - r, y, z - r], [x + r, y + h, z + r])?;
+        let mut best: Option<(f32, [f32; 2])> = None;
+        for k in holds.iter().filter(|k| k.shortest <= h && h <= k.tallest) {
+            let gap = segments_gap([x, y, z], [x, y + h, z], k.low, k.high);
+            let apart = (gap[0] * gap[0] + gap[1] * gap[1] + gap[2] * gap[2]).sqrt();
+            if apart <= k.reach + r && best.is_none_or(|(b, _)| apart < b) {
+                best = Some((apart, [-gap[0], -gap[2]]));
+            }
+        }
+        Ok(best.map(|(_, way)| way))
     }
 
     fn gravity(&self) -> f32 {
         GRAVITY * self.size / PERSON
     }
 
-    fn substep(&mut self, area: &mut dyn Region, dt: f32, climb_speed: f32) -> Result<()> {
+    fn substep(&mut self, area: &mut dyn Region, dt: f32, climb_speed: f32, holding: bool) -> Result<()> {
         let h = self.size;
         let was_on = self.on.is_some();
         if !was_on {
-            self.velocity[1] = (self.velocity[1] - self.gravity() * dt).most(-FASTEST_FALL * h);
+            // Holding on, it slides down no faster than it walks.
+            let fastest = if holding { self.walk_speed() } else { FASTEST_FALL * h };
+            self.velocity[1] = (self.velocity[1] - self.gravity() * dt).most(-fastest);
         }
         for a in 0..3 {
             self.feet[a] += (self.velocity[a] * dt) as f64;
@@ -943,4 +978,38 @@ pub fn way_out(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, 
         }
     }
     Ok(None)
+}
+
+/// From the nearest point of the segment `p2`–`q2` to the nearest of `p1`–`q1` (closest points, Ericson's
+/// "Real-Time Collision Detection", 5.1.9).
+fn segments_gap(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32; 3]) -> [f32; 3] {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |v: f32| v.most(0.0).least(1.0);
+    let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
+    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    const TINY: f32 = 1e-12;
+    let (s, t) = if a <= TINY && e <= TINY {
+        (0.0, 0.0)
+    } else if a <= TINY {
+        (0.0, unit(f / e))
+    } else {
+        let c = dot(d1, r);
+        if e <= TINY {
+            (unit(-c / a), 0.0)
+        } else {
+            let b = dot(d1, d2);
+            let denom = a * e - b * b;
+            let s = if denom > TINY { unit((b * f - c * e) / denom) } else { 0.0 };
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                (unit(-c / a), 0.0)
+            } else if t > 1.0 {
+                (unit((b - c) / a), 1.0)
+            } else {
+                (s, t)
+            }
+        }
+    };
+    sub([p1[0] + d1[0] * s, p1[1] + d1[1] * s, p1[2] + d1[2] * s], [p2[0] + d2[0] * t, p2[1] + d2[1] * t, p2[2] + d2[2] * t])
 }

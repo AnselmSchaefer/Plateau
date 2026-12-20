@@ -16,6 +16,7 @@ use crate::physics::WorldMode;
 
 const MAX_PROJECTS: usize = 64;
 const MAX_STEPS: usize = 32;
+const MAX_PROBES: usize = 64;
 const MAX_RECORD: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,12 +27,21 @@ pub struct Cost {
     pub stone: u32,
 }
 
+/// One point of existing work to preserve, in millimetres from the site origin.
+/// A material requires its interior. None requires open air.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    pub offset: [i32; 3],
+    pub material: Option<crate::Material>,
+}
+
 /// Only a survey, a single terrain carve or a placement can earn a receipt.
 /// Pin the entire resolved action, including the measured opening and parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Work {
-    Survey,
+    Survey { probes: Vec<Probe> },
     Carve { action: String },
     Place { action: String, module_sha256: String },
 }
@@ -100,6 +110,7 @@ impl Project {
             bail!("invalid project or site");
         }
         let mut names = BTreeSet::new();
+        let mut samples = 0;
         let (mut ticks, mut units) = (0u64, 0u64);
         for (i, step) in p.steps.iter().enumerate() {
             if step.name.is_empty() || step.name.len() > 64 || !step.name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
@@ -108,7 +119,12 @@ impl Project {
                 bail!("invalid or duplicate project step");
             }
             match &step.work {
-                Work::Survey if step.cost == Cost::default() => {}
+                Work::Survey { probes } if step.cost == Cost::default() && !probes.is_empty() => {
+                    samples += probes.len();
+                    if samples > MAX_PROBES || probes.iter().any(|q| q.offset.iter().any(|v| v.unsigned_abs() > 64_000)) {
+                        bail!("survey exceeds site or sample limit");
+                    }
+                }
                 Work::Carve { action } if valid_hash(action) => {}
                 Work::Place { action, module_sha256 } if valid_hash(action) && valid_hash(module_sha256) => {}
                 _ => bail!("invalid project work"),
@@ -120,6 +136,10 @@ impl Project {
             }
             ticks += u64::from(step.cost.ticks);
             units += u64::from(step.cost.timber) + u64::from(step.cost.stone);
+        }
+        // Leave room for all outstanding receipts, even ten-digit component IDs.
+        if serde_json::to_vec(self)?.len() + 11 * (p.steps.len() - self.completed.len()) > MAX_RECORD {
+            bail!("oversized project");
         }
         if ticks > 3600 || units > 64 || u64::from(p.timber) + u64::from(p.stone) > 64 {
             bail!("project cost exceeds limit");
@@ -234,6 +254,31 @@ impl World {
         self.find(member).map(|p| p.id)
     }
 
+    /// Recheck every survey up to and including this step, both before
+    /// dispatch and on the result, while the whole action can still be refused.
+    pub(super) fn check_surveys(&mut self, id: u32, index: usize) -> Result<(), String> {
+        let p = self.project(id).ok_or("unknown project")?.plan.clone();
+        for step in &p.steps[..=index] {
+            let Work::Survey { probes } = &step.work else { continue };
+            let points: Vec<_> = probes.iter().map(|q| {
+                [0, 1, 2].map(|i| (i64::from(p.origin[i]) + i64::from(q.offset[i])) as f32 / 1000.0)
+            }).collect();
+            let mut out = Vec::new();
+            crate::chunk::sample(&mut self.region, &points, p.size_mm as f32 / 1000.0, &mut out)
+                .and_then(|()| self.scene.survey_solids(&points, &mut out, |owner, mesh| {
+                    self.runtime.local_scene_of(owner)?.meshes.get(mesh as usize)
+                }))
+                .map_err(|e| format!("cannot verify {}: {e}", step.name))?;
+            if out.len() != probes.len() || !out.iter().zip(probes).all(|(s, q)| match q.material {
+                Some(m) => s.material == m && s.distance < 0.0,
+                None => s.distance > 0.0,
+            }) {
+                return Err(format!("changed {}", step.name));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare_project(&mut self, actor: &Actor<'_>, request: &Action) -> Result<Option<Change>, Refused> {
         let deny = |why: &str| Refused::Denied(why.into());
         let same_size = |plan: &Plan| actor.body.size == plan.size_mm as f32 / 1000.0;
@@ -254,7 +299,7 @@ impl World {
                 Ok(Some(Change::Start(Arc::new(p))))
             }
             Action::BuildStep { project, step, delegated, action } => {
-                let p = self.project(*project).ok_or_else(|| deny("unknown project"))?;
+                let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
                 if p.owner != actor.id {
                     return Err(deny("only the project owner can build"));
                 }
@@ -280,23 +325,41 @@ impl World {
                     Work::Place { module_sha256, .. } => Some(module_sha256.as_str()),
                     _ => None,
                 };
-                let work = match action.as_deref() {
-                    None => Work::Survey,
-                    Some(a) => Work::resolved(a, hash).map_err(|e| Refused::Denied(e.to_string()))?,
-                };
-                if work != s.work {
-                    return Err(deny("operation differs from project"));
+                match action.as_deref() {
+                    None if matches!(s.work, Work::Survey { .. }) => {}
+                    Some(a) if Work::resolved(a, hash).map_err(|e| Refused::Denied(e.to_string()))? == s.work => {}
+                    _ => return Err(deny("operation differs from project")),
                 }
-                if let (Work::Place { module_sha256, .. }, Some(Action::Place { module, .. })) = (work, action.as_deref()) {
+                if let (Some(module_sha256), Some(Action::Place { module, .. })) = (hash, action.as_deref()) {
                     let element = self.catalog.get_or_load(module).map_err(|e| Refused::Denied(e.to_string()))?;
                     if element.sha256 != module_sha256 {
                         return Err(deny("project module changed"));
                     }
                 }
+                self.check_surveys(*project, index).map_err(Refused::Denied)?;
                 Ok(Some(Change::Step { id: *project, index, component: None }))
             }
             _ => Ok(None),
         }
+    }
+
+    /// The project and its recorded operations belong to the same builder
+    /// scale on redo as on first execution, including the initial reservation.
+    pub(super) fn check_project_redo(&mut self, change: &Change, size: f32) -> Result<(), String> {
+        if !self.project_matches(change, true) {
+            return Err("project has changed".into());
+        }
+        let p = match change {
+            Change::Start(p) => p.as_ref(),
+            Change::Step { id, .. } => self.project(*id).ok_or("unknown project")?,
+        };
+        if size != p.plan.size_mm as f32 / 1000.0 {
+            return Err("project mode or builder size changed".into());
+        }
+        if let Change::Step { id, index, .. } = change {
+            self.check_surveys(*id, *index)?;
+        }
+        Ok(())
     }
 
     pub(super) fn project_matches(&self, change: &Change, forward: bool) -> bool {

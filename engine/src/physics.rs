@@ -111,7 +111,7 @@ impl Tool {
         }
     }
 
-    /// Stable lowercase token used in `plateau-world 7` save files (`tool <name>`).
+    /// Stable lowercase token used in `plateau-world 10` save files (`tool <name>`).
     pub fn save_name(self) -> &'static str {
         match self {
             Tool::All => "all",

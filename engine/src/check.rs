@@ -14,7 +14,7 @@ pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 /// Where an area's imports come from: the world's `host`, as the interface is now. There is one
 /// interface: a module built for any other is refused, and is built again from its source (no
 /// players yet, so nothing made is kept working by a shim: AGENTS.md, "One contract").
-pub const HOST: &str = "plateau:region/host@0.13.0";
+pub const HOST: &str = "plateau:region/host@0.15.0";
 
 type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 

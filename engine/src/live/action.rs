@@ -603,8 +603,13 @@ impl World {
             if !(1..=super::MOST_TICKS).contains(&ticks) {
                 return Outcome::Denied("invalid clock step".into());
             }
+            // The solo window samples the current actor pose before waking
+            // elements. Replay gets that same pose from the clock line.
+            if self.players.contains_key(actor.id) {
+                self.bring_in(actor.id, actor.body);
+            }
             for _ in 0..ticks {
-                self.advance_lives();
+                self.advance_lives(Some(&actor));
             }
             return Outcome::Done(self.summary(""));
         }
@@ -685,6 +690,26 @@ impl World {
             _ => &request,
         };
         let planned_carve = matches!(request, Action::BuildStep { .. });
+        // A protected edit and all it sets in motion commit together. Keep
+        // the initiating actor through continuations, including delegated cuts.
+        let physical = matches!(
+            action,
+            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. }
+        );
+        let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
+        let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
+            && self.placed.iter().any(|pl| self.protected_owner(pl.id, &id).is_some());
+        let boundaries = physical && (self.stakes().any(|(p, s)| p != id && !s.guests.contains(id.as_str()))
+            || self.rules.plots.iter().any(|p| !p.is_owner(&id))
+            || self.rules.areas.iter().any(|a| a.policy_of(&id).is_some_and(|p| !crate::rules::size_allowed(p.place_max, size))));
+        let refit = terrain && self.graph.of_kind(crate::graph::Kind::Fills).next().is_some();
+        let guard = (boundaries || excavation || refit || (physical && planned_carve))
+            .then_some(super::falls::Guard { who: &id, size, excavation, boundaries });
+        let rollback = guard.map(|_| {
+            let c = &self.changes;
+            (self.state(), self.dirty, (c.composed.len(), c.layers.len(), c.said.len(), c.told.len(), c.falls.len()))
+        });
+        let mut refused = None;
         let mut outcome = match action {
             Action::StartProject { .. } | Action::BuildStep { .. } => match &prepared {
                 Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
@@ -757,25 +782,15 @@ impl World {
         if matches!(action, Action::Undo | Action::Redo | Action::TakeBack { .. }) && outcome.is_done() {
             self.unsettled = None;
         }
-        // What fills an opening it reached is fitted to it again (undone with it).
-        if outcome.is_done()
-            && matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. })
+        if refit && outcome.is_done()
             && let Some(edit) = self.edits.edits().last().copied()
+            && let Err(why) = self.refit_openings(&edit)
         {
-            let told = self.refit_openings(&edit);
-            if let Outcome::Done(summary) = &mut outcome
-                && !told.is_empty()
-            {
-                let told = told.join("; ");
-                summary.said = Some(match summary.said.take() {
-                    Some(s) if !s.is_empty() => format!("{s}; {told}"),
-                    _ => told,
-                });
-            }
+            refused = Some(why);
         }
         // What rested on the actor is shaken if they moved, changed size, or left: a walk that
         // stepped out from under something has done something, which settles.
-        if !matches!(outcome, Outcome::Denied(_))
+        if refused.is_none() && !matches!(outcome, Outcome::Denied(_))
             && !matches!(action, Action::Settle)
             && (was.is_some_and(|w| w != (actor.body.feet, actor.body.size)) || matches!(action, Action::Depart))
             && self.shake_off(&id)
@@ -789,14 +804,17 @@ impl World {
             action,
             Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
         );
-        if outcome.is_done()
+        if refused.is_none() && outcome.is_done()
             && !matches!(
                 action,
                 Action::StartProject { .. } | Action::BuildStep { .. } | Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
             )
             && (!moving || self.pending.any())
         {
-            let settled = self.settle_support();
+            let settled = self.settle_support(guard).unwrap_or_else(|why| {
+                refused = Some(why);
+                Default::default()
+            });
             if let Outcome::Done(summary) = &mut outcome
                 && !(settled.added.is_empty() && settled.fell.is_empty())
             {
@@ -820,6 +838,31 @@ impl World {
                 }
                 summary.fell = settled.fell;
             }
+        }
+        if refused.is_none() && outcome.is_done() && guard.is_some()
+            && let Some(super::projects::Change::Step { id, index, .. }) = &project_change
+        {
+            // The window can still show a falling solid at its starting point.
+            self.finish_all_falls(None);
+            refused = self.check_surveys(*id, *index).err();
+        }
+        if let Some(why) = refused {
+            let (state, dirty, (composed, layers, said, told, falls)) = rollback.expect("checked changes keep their starting state");
+            if let Err(e) = self.restore(&state) {
+                self.say(format!("the world could not be put back: {e:#}"));
+            } else {
+                // Neither the failed edit nor its reversal reached the window.
+                self.changes.composed.truncate(composed);
+                self.changes.layers.truncate(layers);
+                self.changes.said.truncate(said);
+                self.changes.told.truncate(told);
+                self.changes.falls.truncate(falls);
+                self.dirty = dirty;
+            }
+            if let Some(body) = self.players.get(&id) {
+                *actor.body = body.clone();
+            }
+            outcome = Outcome::Denied(why);
         }
         self.pending = Default::default();
         // What changed about a body of parts wakes it (phase N).
@@ -1167,7 +1210,7 @@ impl World {
             self.commit(Invalidation::edit(edit));
         }
         self.history.push(WorldAction::ElementSdfEdit { id, edit: local_edit, newly_promoted });
-        if edit.op == Op::Carve && self.worth_asking(id, edit.shape.radius()) {
+        if edit.op == Op::Carve && self.worth_asking(id, edit.shape.radius() + edit.blend) {
             self.pending.reshaped.insert(id);
             self.shaken(id);
         }
@@ -1189,6 +1232,12 @@ impl World {
             if let Some(why) = self.terrain_refused(actor.id, size, &edit) {
                 return Outcome::Denied(why);
             }
+        }
+        // Soil added buries no other player and nothing placed (I2); whoever adds it is lifted.
+        if edit.op == Op::Add
+            && let Some(why) = self.buries(super::buried::Change::Stroke(&edit), &[actor.id])
+        {
+            return Outcome::Denied(why);
         }
         // A carve that opens onto water below its level floods (it, and any dry carve it joins).
         let water_before = self.water.clone();
@@ -1335,6 +1384,13 @@ impl World {
             self.next_id = id;
             return Outcome::Denied(why);
         }
+        // A landform buries no one and nothing there (I2); whoever lays it is lifted onto it.
+        if self.is_sdf_element(&pl)
+            && let Some(why) = self.buries(super::buried::Change::Lay(&pl), &[actor.id])
+        {
+            self.next_id = id;
+            return Outcome::Denied(why);
+        }
         match self.spawn_placed(pl.clone(), Some(&mut *actor.body)) {
             Ok(name) => {
                 self.relate(Relation::owned_by(id, actor.id));
@@ -1375,6 +1431,10 @@ impl World {
         // A plot held about it first, then whose it is (V: another's goes back after notice), then
         // what rests on it.
         if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.anothers_kept(actor.id, id)).or_else(|| self.others_rest_on(actor.id, id)).or_else(|| self.common_crossing(id)) {
+            return Outcome::Denied(why);
+        }
+        // What a landform held back (a lake's ground) buries no one and nothing when it goes (I2).
+        if let Some(why) = self.buries(super::buried::Change::Lift(id), &[]) {
             return Outcome::Denied(why);
         }
         self.shaken(id);
@@ -1431,7 +1491,7 @@ impl World {
             }
         }
         for &g in &group {
-            if let Some(why) = self.undo_refused(g) {
+            if let Some(why) = self.undo_refused_by(g, &player, &group, None) {
                 return Outcome::Denied(why);
             }
         }
@@ -1686,11 +1746,18 @@ impl World {
         let body = &mut *actor.body;
         self.finish_all_falls(Some(&mut *body));
         let Some(mut done) = self.history.redo_of(&author).pop() else { return Outcome::Unchanged("nothing to redo".into()) };
-        if done.project.as_ref().is_some_and(|change| !self.project_matches(change, true)) {
+        if let Some(change) = &done.project
+            && let Err(why) = self.check_project_redo(change, body.size)
+        {
             self.history.redo_of(&author).push(done);
-            return Outcome::Denied("project has changed".into());
+            return Outcome::Denied(why);
         }
-        if let Some(why) = self.redo_refused(&author, body.size, &done.action) {
+        let excavation = done.action.excavates();
+        let refused = self.redo_refused(&author, body.size, &done.action).or_else(|| {
+            let further = self.history.redo[&author].iter().rev().take_while(|d| d.continues);
+            std::iter::once(&done).chain(further).find_map(|d| self.redo_falls_refused(&author, body.size, &d.action, excavation))
+        });
+        if let Some(why) = refused {
             self.history.redo_of(&author).push(done);
             return Outcome::Denied(why);
         }

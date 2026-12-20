@@ -128,6 +128,7 @@ impl Element for Plane {
         Affordances {
             seats: vec![Seat::new("pilot's seat", SEAT, 0.0, 1.0, 2.2, 140.0)],
             controls: vec![Control::from_seat("stick", 0, point(0.0, 1.0, -0.95), 1.0, 2.2, &["throttle", "turn", "pitch"], &[])],
+            climbs: Vec::new(),
         }
     }
 

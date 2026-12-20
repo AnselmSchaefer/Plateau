@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
 
 use super::{Actor, Invalidation, Outcome, World};
+use super::room::{OutOfRoom, Room};
 use crate::Result;
 use crate::compose::{Composed, ElementCatalog, Marked, PlacedElement};
 use crate::edit::WorldSave;
@@ -104,15 +105,31 @@ impl WakeQueue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub value: Life,
+    /// The tick its life began, by planting or placing. Its age is the clock less this.
+    pub born: u64,
+    /// The tick its current form began: a callback that keeps the form keeps this.
+    pub since: u64,
     pub generation: u64,
     pub sequence: Option<u64>,
     pub refusal: Option<Refusal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub immersion: Option<Immersion>,
+    /// A growing body's room, fixed at planting (`room`). Only a staged body has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<Room>,
+}
+
+/// What a new record keeps of the life it continues: when that life and its form began, and
+/// its room.
+#[derive(Clone, Copy)]
+struct Kept {
+    born: u64,
+    since: u64,
+    room: Option<Room>,
 }
 
 /// Last delivered level and the first tick that needs a fresh comparison.
@@ -123,13 +140,49 @@ pub struct Immersion {
     pub check_at: Option<u64>,
 }
 
+/// What a living element shows a player who reads it, as in a trial: its
+/// committed facts and what a wake now would do. Reading commits nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub stage: String,
+    /// The tick its life began: its age is the clock less this.
+    pub born: u64,
+    /// The tick its stage began.
+    pub since: u64,
+    /// The tick of its last committed callback, which may have left its stage
+    /// as it was: a dry acorn's wake updates it and stays an acorn.
+    pub updated: u64,
+    /// Its stage's probes as they read now, in order: whether each senses
+    /// occupancy (or else water), and its value (`None`: unavailable).
+    pub probes: Vec<(bool, Option<bool>)>,
+    pub next: Next,
+    /// A wake now: the stage it would commit, or why it would be refused.
+    /// `None` if it would not run at all: no water edge and no deadline.
+    pub then: Option<std::result::Result<String, String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Wake(u64),
+    Retry(u64),
+    Stopped,
+    Watching,
+    Asleep,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
     Failed,
     OverBudget,
+    /// A step would leave its room (`room::OutOfRoom`): parked at once, with no automatic retry.
+    OutOfRoom,
 }
 
 impl Record {
+    fn kept(&self) -> Kept {
+        Kept { born: self.born, since: self.since, room: self.room }
+    }
+
     fn key(&self, id: u32) -> Option<Wake> {
         let check = self.immersion.and_then(|i| i.check_at);
         let due = self.value.wake_at.into_iter().chain(check).min()?;
@@ -137,7 +190,7 @@ impl Record {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Lives {
     pub(crate) next: u64,
     pub(crate) records: BTreeMap<u32, Record>,
@@ -173,6 +226,13 @@ impl Lives {
                 || v.form == 0
                 || v.state.len() > MOST_STATE
                 || v.last > clock
+                || r.born > r.since
+                || r.since > v.last
+                || r.room.is_some_and(|room| !super::room::valid(&room))
+                // Only an owner's Reactivate can queue a stopped body's next tick.
+                // A busy queue can leave that tick overdue across a save.
+                || (r.refusal == Some(Refusal::OutOfRoom)
+                    && (r.room.is_none() || v.wake_at.is_some_and(|at| at > clock + 1 || r.generation < 3)))
                 || v.wake_at.is_some_and(|at| at <= v.last)
                 || v.wake_at.is_some() != r.sequence.is_some()
                 || r.immersion.and_then(|i| i.check_at).is_some_and(|at| {
@@ -216,6 +276,9 @@ impl Lives {
             } else if r.value.stock != 0 {
                 bail!("unexpected balance on #{}", pl.id);
             }
+            if el.definition.staged != r.room.is_some() {
+                bail!("invalid growth room on #{}", pl.id);
+            }
             if el.definition.parameters(&pl.params)? != pl.params {
                 bail!("invalid lifecycle inputs on #{}", pl.id);
             }
@@ -224,17 +287,21 @@ impl Lives {
         Ok(lives.clone())
     }
 
-    fn stage(&self, value: Life, generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
+    fn stage(&self, value: Life, kept: Kept, generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
         let sequence = value.wake_at.map(|_| self.next);
         if sequence == Some(u64::MAX) {
             bail!("wake sequence exhausted");
         }
+        let Kept { born, since, room } = kept;
         Ok(Record {
             value,
+            born,
+            since,
             generation,
             sequence,
             refusal,
             immersion,
+            room,
         })
     }
 }
@@ -302,6 +369,69 @@ impl World {
         self.lives.get(id)
     }
 
+    /// Read the element `id`'s life without waking it, its private state left
+    /// to its module. The answer to a wake now is the scheduler's own check
+    /// run on the world as it is, so it names the reason a step would wait.
+    /// `solo` is the window's player as it stands now: the scheduler counts
+    /// that body as an `Advance` does, even before it has joined, and so does
+    /// the reading. The players are left as they were.
+    pub fn reading(&mut self, id: u32, solo: Option<(&str, &crate::body::Body)>) -> Option<Reading> {
+        // As `bring_in`: a body the world has moved since keeps where the world put it.
+        let swapped = solo.filter(|(who, _)| !self.moved_bodies.contains(*who))
+            .map(|(who, body)| (who, self.players.insert(who.to_owned(), body.clone())));
+        let mut reading = self.read_life(id);
+        // As `transition` asks after planning: whether carved riders still touch their supports.
+        let due = |r: &Reading| match r.next {
+            Next::Wake(at) | Next::Retry(at) => Some(at),
+            Next::Stopped => Some(self.clock + 1),
+            Next::Watching | Next::Asleep => None,
+        };
+        if let Some(r) = &mut reading
+            && let Some(Ok(_)) = &r.then
+            && let Some(Ok(Some((_, Some(growth))))) = due(r).map(|at| self.propose(id, None, Some(at)))
+            && let Err(e) = self.carved_members_rest(&growth)
+        {
+            r.then = Some(Err(format!("{e:#}")));
+        }
+        match swapped {
+            Some((who, Some(kept))) => drop(self.players.insert(who.to_owned(), kept)),
+            Some((who, None)) => drop(self.players.remove(who)),
+            None => {}
+        }
+        reading
+    }
+
+    fn read_life(&self, id: u32) -> Option<Reading> {
+        let record = self.life(id)?;
+        let pl = self.find(id)?;
+        let el = self.catalog.get(&pl.module)?;
+        let form = el.definition.form(record.value.form).ok()?;
+        let probes = match self.observations(pl, form) {
+            Ok(samples) => form.probes.iter().zip(samples).map(|(p, v)| (p.occupied, v)).collect(),
+            Err(_) => form.probes.iter().map(|p| (p.occupied, None)).collect(),
+        };
+        let next = match (record.refusal, record.value.wake_at) {
+            (Some(_), Some(t)) => Next::Retry(t),
+            (Some(_), None) => Next::Stopped,
+            (None, Some(t)) => Next::Wake(t),
+            (None, None) if record.immersion.is_some() => Next::Watching,
+            (None, None) => Next::Asleep,
+        };
+        // As the wake it waits for, or the one a retry would ask for, would find the world now.
+        let due = match next {
+            Next::Wake(at) | Next::Retry(at) => Some(at),
+            Next::Stopped => Some(self.clock + 1),
+            Next::Watching => None,
+            Next::Asleep => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then: None }),
+        };
+        let then = match self.propose(id, None, due) {
+            Ok(None) => None,
+            Ok(Some((next, _))) => Some(Ok(el.definition.form(next.value.form).map_or_else(|e| e.to_string(), |f| f.name.clone()))),
+            Err(error) => Some(Err(format!("{error:#}"))),
+        };
+        Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then })
+    }
+
     /// Sample once in ID order, at the placement's scale and logical pose.
     /// The edited water field excludes the sensing element itself. An atlas
     /// with no wilderness normally extrapolates beyond its edge for rendering,
@@ -337,7 +467,12 @@ impl World {
             field.sample_marked(&points, pl.stamp_size.clamp(crate::SMALLEST, crate::LARGEST), &mut answers, &mut marked)?;
             for (slot, a) in slots.into_iter().zip(answers) {
                 if a.distance.is_finite() && a.water.is_finite() {
-                    samples[slot] = Some(a.material == crate::Material::Water && a.distance < 0.0);
+                    samples[slot] = Some(if form.probes[slot].occupied {
+                        let p = tf.local_to_world_point(form.probes[slot].at);
+                        (a.material.is_solid() && a.distance <= 0.0) || self.occupied(pl.id, p, p)
+                    } else {
+                        a.material == crate::Material::Water && a.distance < 0.0
+                    });
                 }
             }
         }
@@ -363,6 +498,10 @@ impl World {
         let Some(form) = el.definition.forms.first() else { return Ok(None) };
         if let Some(previous) = self.history.dormant.get(&pl.id) {
             pl.params = el.definition.parameters(&pl.params)?;
+            // Redo of the original planting restores the dormant body, too.
+            if el.definition.staged {
+                pl.params[0] = el.definition.revision(previous.value.form)? as f32;
+            }
             el.validate_life(pl.seed, &pl.params, &previous.value)?;
             // The old queue entry was removed. Give its replacement a fresh
             // sequence, even if it is overdue by the time the object returns.
@@ -372,7 +511,7 @@ impl World {
                 // The field may have changed while this object was gone.
                 i.check_at = Some(self.clock + 1);
             }
-            return self.lives.stage(previous.value.clone(), generation, previous.refusal, site).map(Some);
+            return self.lives.stage(previous.value.clone(), previous.kept(), generation, previous.refusal, site).map(Some);
         }
         // A split cannot reproduce the parent's initial state on every fragment.
         if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
@@ -380,10 +519,23 @@ impl World {
         }
         pl.params = el.definition.parameters(&pl.params)?;
         let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
+        let form = if el.definition.staged { &el.definition.forms[pl.params[0] as usize] } else { form };
         let samples = self.observations(pl, form)?;
         let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
         let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
-        self.lives.stage(value, 1, None, site).map(Some)
+        // A body that grows is planted with its room, and must fit it as planted.
+        let room = match el.definition.mature {
+            Some(mature) => {
+                let room = super::room::planted(pl, mature, self.rules.growth_room);
+                let body = el.proposed_body(pl.seed, &pl.params, &value)?;
+                let reach = super::room::reach(pl, &body.scene).ok_or_else(|| format_err!("a growing body needs a shape"))?;
+                super::room::fits(&el.name, &room, &reach)?;
+                Some(room)
+            }
+            None => None,
+        };
+        let kept = Kept { born: value.last, since: value.last, room };
+        self.lives.stage(value, kept, 1, None, site).map(Some)
     }
 
     fn switch(&self, id: u32) -> Option<SwitchedLight> {
@@ -432,7 +584,8 @@ impl World {
         match old.refusal {
             None => return Outcome::Denied("the element is asleep with no failed wake".into()),
             Some(Refusal::OverBudget) => return Outcome::Denied("wake counters exhausted".into()),
-            Some(Refusal::Failed) => {}
+            // Its room is as it was: a retry asks the same checks again.
+            Some(Refusal::Failed | Refusal::OutOfRoom) => {}
         }
         // Leave a generation for the result of the attempt as well.
         if generation >= u64::MAX - 1 {
@@ -443,7 +596,7 @@ impl World {
         };
         let mut value = old.value.clone();
         value.wake_at = Some(at);
-        let record = match self.lives.stage(value, generation + 1, old.refusal, old.immersion) {
+        let record = match self.lives.stage(value, old.kept(), generation + 1, old.refusal, old.immersion) {
             Ok(record) => record,
             Err(error) => return Outcome::Denied(error.to_string()),
         };
@@ -454,8 +607,23 @@ impl World {
     /// A scheduled slot compares the latest level before delivering a
     /// deadline. An edge replaces the old wake in the same commit. A check
     /// that finds no edge and no deadline runs no lifecycle guest.
-    fn transition(&self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
-        let old = self.life(id).ok_or_else(|| format_err!("missing life"))?;
+    fn transition(&mut self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
+        let Some((record, growth)) = self.propose(id, pressed, None)? else { return Ok(None) };
+        if let Some(growth) = growth {
+            self.carved_members_rest(&growth)?;
+            self.commit_growth(growth);
+        }
+        Ok(Some(record))
+    }
+
+    /// Everything `transition` would commit, changing nothing. `due`: as the
+    /// wake due at that tick would find the world as it is now.
+    fn propose(&self, id: u32, pressed: Option<u16>, due: Option<u64>) -> Result<Option<(Record, Option<super::growth::Growth>)>> {
+        let mut old = self.life(id).ok_or_else(|| format_err!("missing life"))?.clone();
+        let tick = due.map_or(self.clock, |at| at.max(self.clock));
+        if due.is_some() {
+            old.value.wake_at = Some(tick);
+        }
         let pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?;
         let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
         let form = el.definition.form(old.value.form)?;
@@ -466,7 +634,7 @@ impl World {
             let wet = samples[0].ok_or_else(|| format_err!("immersion probe unavailable"))?;
             if wet != site.wet {
                 Event::Immersion(wet)
-            } else if old.value.wake_at.is_some_and(|at| at <= self.clock) {
+            } else if old.value.wake_at.is_some_and(|at| at <= tick) {
                 Event::Wake
             } else {
                 return Ok(None);
@@ -475,7 +643,7 @@ impl World {
             Event::Wake
         };
         let generation = old.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
-        let next = el.respond(pl.seed, &pl.params, &old.value, self.clock, event, &samples)?;
+        let next = el.respond(pl.seed, &pl.params, &old.value, tick, event, &samples)?;
         let after = el.definition.form(next.form)?;
         let site = if pressed.is_some() && old.refusal.is_none() && form.immersion && after.immersion && form.probes[0].at == after.probes[0].at {
             // A press on a subscribed switch does not consume its pending edge.
@@ -483,7 +651,16 @@ impl World {
         } else {
             self.baseline(pl, form, &samples, after)?
         };
-        self.lives.stage(next, generation, None, site).map(Some)
+        // A wake that keeps its form keeps when that form began.
+        let since = if next.form == old.value.form { old.since } else { next.last };
+        let record = self.lives.stage(next, Kept { since, ..old.kept() }, generation, None, site)?;
+        // Last fallible operation. The immutable inputs, queue slot and state have
+        // all passed validation before replacing the one affected layer.
+        let growth = match el.definition.staged && record.value.form != old.value.form {
+            true => Some(self.plan_growth(id, &record.value)?),
+            false => None,
+        };
+        Ok(Some((record, growth)))
     }
 
     /// The client identifies a switch. Use the actual instance in the world
@@ -527,7 +704,7 @@ impl World {
         }
     }
 
-    pub(super) fn advance_lives(&mut self) {
+    pub(super) fn advance_lives(&mut self, solo: Option<&Actor<'_>>) {
         if !self.tick_open {
             self.begin_tick();
         }
@@ -535,6 +712,16 @@ impl World {
         // A successful press has already replaced or cancelled its old key.
         // Select only now, so a cancelled wake spends no slot in either budget.
         let mut batch = self.wakes.due(self.clock);
+        if batch.is_empty() {
+            return;
+        }
+        // On a cold solo open the window may be walking before its first
+        // logged world action. Include that body for this batch only, also
+        // on replay, without manufacturing a persistent Join.
+        let visiting = solo.filter(|actor| !self.players.contains_key(actor.id));
+        if let Some(actor) = visiting {
+            self.players.insert(actor.id.to_owned(), actor.body.clone());
+        }
         // Select by age first to prevent starvation. Within the admitted
         // batch check changed sites before ordinary timers, in queue order.
         batch.sort_by_key(|&(_, id, _)| self.lives.records[&id].immersion.and_then(|i| i.check_at).is_none());
@@ -550,20 +737,37 @@ impl World {
                 Err(error) => {
                     tracing::warn!(id, tick = self.clock, %error, "wake refused");
                     // One retry. Preserve the last delivered level, bytes,
-                    // stock and commit tick. Resample on the retry.
+                    // stock and commit tick. Resample on the retry. A step
+                    // out of its room parks at once: no retry would fit it.
+                    let out_of_room = error.downcast_ref::<OutOfRoom>().map(|e| e.0.clone());
                     let old = &self.lives.records[&id];
                     let mut value = old.value.clone();
                     let exhausted = old.generation == u64::MAX || self.lives.next == u64::MAX;
-                    value.wake_at = if old.refusal.is_none() && !exhausted {
+                    value.wake_at = if old.refusal.is_none() && !exhausted && out_of_room.is_none() {
                         self.clock.checked_add(60)
                     } else {
                         None
                     };
-                    let refusal = if exhausted { Refusal::OverBudget } else { Refusal::Failed };
+                    let refusal = match (exhausted, &out_of_room) {
+                        (true, _) => Refusal::OverBudget,
+                        (false, Some(_)) => Refusal::OutOfRoom,
+                        (false, None) => Refusal::Failed,
+                    };
                     let site = old.immersion.map(|i| Immersion { check_at: None, ..i });
-                    self.lives
-                        .stage(value, old.generation.saturating_add(1), Some(refusal), site)
-                        .expect("retry has a sequence or is parked")
+                    let record = self.lives
+                        .stage(value, old.kept(), old.generation.saturating_add(1), Some(refusal), site)
+                        .expect("retry has a sequence or is parked");
+                    if let Some(why) = out_of_room
+                        && let Some(owner) = self.owner_of(id)
+                    {
+                        self.changes.told.push(super::Told {
+                            player: owner.to_owned(),
+                            owner: id,
+                            impulse: [0.0; 3],
+                            said: Some(format!("{why} It has stopped growing.")),
+                        });
+                    }
+                    record
                 }
             };
             if record.refusal == Some(Refusal::Failed) && record.sequence.is_none()
@@ -577,6 +781,9 @@ impl World {
                 });
             }
             self.commit_life(id, record);
+        }
+        if let Some(actor) = visiting {
+            self.players.remove(actor.id);
         }
     }
 }

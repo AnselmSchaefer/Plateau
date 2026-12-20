@@ -21,7 +21,7 @@
 //!
 //! The graph changes only by `World::apply`: each change is a `GraphDelta` (relations added and
 //! removed), reported in the action's `Summary` and kept with its undo, which reverts it. Saved as
-//! `rel <kind> <from> <to> [data]` lines in `plateau-world 7`, where `3` is element 3, `terrain`
+//! `rel <kind> <from> <to> [data]` lines in `plateau-world 10`, where `3` is element 3, `terrain`
 //! the terrain, `@name` a player, `edit:4` the terrain's fifth edit, `water:2` water body 2, and
 //! `obj:0:100` the object 100 of the first area's own scene (the pond's raft).
 
@@ -433,6 +433,14 @@ impl<'de> Deserialize<'de> for KindName {
 }
 
 impl Declaration {
+    /// A rigid, single-support tie that can carry a stable body anchor ID
+    /// when its declaring element sits on a growing placement.
+    pub fn mounts_at_anchor(&self) -> bool {
+        self.from == Ends::ELEMENT && self.to == Ends::ELEMENT && self.cardinality == Cardinality::OnePerFrom
+            && self.holds_up && self.moves_with && self.acyclic && !self.length && self.values == 1
+            && self.on_cut == OnCut::Ends && self.on_move == Lasting::Ends && self.on_remove == Lasting::Ends
+    }
+
     /// Whether its properties make sense together.
     pub fn check(&self) -> Result<()> {
         let n = self.name;

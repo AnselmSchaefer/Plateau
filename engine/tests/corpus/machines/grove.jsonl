@@ -1,0 +1,19 @@
+{"log":"plateau-log 2"}
+{"seq":1,"player":{"id":"ann","feet":[20.3125,0.27149999141693115,24.0],"size":0.017,"yaw":0.0},"action":"Join","outcome":{"Done":{"edits":0,"elements":6,"said":"ann is in the world"}},"clock":119,"revision":[1,1]}
+{"seq":2,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":119,"revision":[1,1]}
+{"seq":3,"player":{"id":"ann","feet":[22.0,0.058952288251020946,24.0],"size":0.017,"yaw":0.0},"action":{"Walk":{"velocity":[0.0,0.0,0.0],"on":"Grass","gaze":{"look":[0.0,0.0,0.0],"aim":[0.0,0.0,0.0],"hit":[0,0],"using":false}}},"outcome":{"Unchanged":""},"clock":123,"revision":[1,1]}
+{"seq":4,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":123,"revision":[1,1]}
+{"seq":5,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":127,"revision":[1,1]}
+{"seq":6,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":131,"revision":[1,1]}
+{"seq":7,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":135,"revision":[1,1]}
+{"seq":8,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":139,"revision":[1,1]}
+{"seq":9,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":143,"revision":[1,1]}
+{"seq":10,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":147,"revision":[1,1]}
+{"seq":11,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":151,"revision":[1,1]}
+{"seq":12,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":155,"revision":[1,1]}
+{"seq":13,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":159,"revision":[1,1]}
+{"seq":14,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":163,"revision":[1,1]}
+{"seq":15,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":167,"revision":[1,1]}
+{"seq":16,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":171,"revision":[1,1]}
+{"seq":17,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":175,"revision":[1,1]}
+{"seq":18,"player":{"id":"","feet":[0.0,0.0,0.0],"size":1.7,"yaw":0.0},"action":{"Tick":{"ticks":4}},"outcome":{"Unchanged":""},"clock":179,"revision":[1,1]}

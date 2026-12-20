@@ -63,9 +63,16 @@ The house pins the entry, which pins the actual pillar and door WASM.
 | door | With the post in place, measure the entrance and fit the carried door. | Placement 2 has both `fills` and `attached_to` edges to terrain. | 6 timber and 2 stone | 120 |
 
 The staircase is built into the bank with three previous stone stamps.
-The protected box for the tiny home represents a survey constraint. The
-fixture has no occupant there. Expand the entire design before testing cuts
-against all protected volumes. Overlap with either reservation stops preview.
+The blueprint reserves a box for the tiny home. Overlap with either
+reservation stops preview. A separate [live construction trial](../engine/tests/construction.rs)
+puts Bea’s tiny house directly on the soil bank. Ann’s cut beneath its floor
+would drop it 40 cm. The engine refuses both the freehand and delegated cut
+and leaves the project, soil, house and support relation unchanged.
+A [third trial](../engine/tests/construction.rs) places Bea's house in the
+reserved box itself. Ann builds the plan by hand and then extends the room
+by shovel, east to 5 cm short of the hollow and 75 cm to the west. A sunken
+alcove through the hollow is stopped at the house's wood. With the
+workshop's whole-box tool, the support check refuses it.
 
 The three excavation actions use `Action::Sculpt`, a sharp box, body size
 1.7 m and `Tool::Shovel`. They represent resolved construction operations.
@@ -126,9 +133,32 @@ replica rollback, late join and reload. The same receipt prevents another
 placement, debit or soil credit. A placement receipt names the new component
 ID, which remains reserved if the component is later removed. Ask
 `World::project_member` for the live ID and the ordinary graph for its joints.
+Redo checks the original builder size, current locks and permissions along
+the recorded path of each fall, including later settling steps. A refused
+redo stays available if the builder regains permission or changes back.
 
 The current trial allows 64 projects, each with up to 32 ordered steps and
-a 16 KiB save record. The survey and blueprint expansion are still scripted.
+a 16 KiB save record. In `plateau-world 10` each survey names material or
+air at offsets in millimetres from the origin. A plan can ask for up to 64
+points within 64 m on each axis. The engine checks the composed world at
+the builder’s size before the survey earns a receipt, then before and after
+each subsequent operation. In this example each tread must have stone 2 cm
+below its centre and air 2 cm above it. The survey checks the interior of
+each solid mesh at its current pose. Placing a pillar over the air probe
+fails even when its nearest triangle is 2 cm away. Damage between probes
+can escape detection. Blueprint expansion still uses the fixture.
+
+To replay the combined room and tiny house trial, run from the project root.
+The test writes a starting save beside each log in Cargo's temporary directory.
+Use a copy for the window so that saving there preserves the starting state.
+
+```bash
+cargo test --release -p plateau-engine --test construction the_fixed_room_is_built_and_extended
+room=target/tmp/room-by-hand-Workshop
+cp "$room.plateau" "$room-window.plateau"
+cargo run --release -p plateau-play -- --save "$room-window.plateau" --player ann --replay "$room.jsonl"
+```
+
 Design units and labour are project accounting. They cannot be exchanged
 for inventory and do not advance the simulation clock. I2 must check actual
 clearance, supporting contacts, reach, occupants and indirect effects.

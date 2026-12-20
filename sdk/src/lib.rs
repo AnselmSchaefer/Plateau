@@ -44,7 +44,7 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Affordances, Answer, Borders, Cardinality, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Inputs, Instance, Light, Material,
+    Affordances, Answer, Borders, Cardinality, Climb, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Inputs, Instance, Light, Material,
     MeshData, OnCut, Part, PartInput, PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex, WayKind,
 };
 pub use land::{Channel, Land, RiversAt, Way, WaysAt, land};
@@ -120,10 +120,10 @@ pub trait Area: 'static {
     fn scatter(&self) -> Vec<Scatter> {
         Vec::new()
     }
-    /// What it offers a character (`Affordances`: seats and controls; WORLD_PLAN.md
-    /// phase M). Asked once. An area's are not yet used: only an element's.
+    /// What it offers a character (`Affordances`: seats, controls and climbs; WORLD_PLAN.md
+    /// phase M, ISLAND_PLAN.md I2). Asked once. An area's are not yet used: only an element's.
     fn affordances(&self) -> Affordances {
-        Affordances { seats: Vec::new(), controls: Vec::new() }
+        Affordances { seats: Vec::new(), controls: Vec::new(), climbs: Vec::new() }
     }
     /// One of its controls worked by a character, each step: what it does about it. `Command::Drive` works one of its parts, `Command::Propel` moves the whole of it
     /// (an element without parts), `Command::Jolt` tells who sits in a seat.
@@ -225,7 +225,7 @@ pub trait Element: 'static {
     /// What it offers a character: seats it may sit in, controls it may work (`Area::affordances`,
     /// WORLD_PLAN.md phase M). Asked once for each placement, after `new` (its `params` known).
     fn affordances(&self) -> Affordances {
-        Affordances { seats: Vec::new(), controls: Vec::new() }
+        Affordances { seats: Vec::new(), controls: Vec::new(), climbs: Vec::new() }
     }
     /// One of its controls worked, each step it is worked (`Area::control`): by `worker`, whose
     /// `velocity` and `spin` are its own, at the world's `time`.
@@ -486,6 +486,14 @@ impl Control {
     }
 }
 
+impl Climb {
+    /// A hold named `name` running straight from `low` up to `high`, taken within `reach` of it by
+    /// characters `shortest` to `tallest` metres tall (all at the element's scale of 1).
+    pub fn new(name: &str, low: Point, high: Point, reach: f32, shortest: f32, tallest: f32) -> Climb {
+        Climb { name: name.into(), low, high, reach, shortest, tallest }
+    }
+}
+
 impl Inputs {
     /// Axis `k` (-1 to 1), or nought if it has not that many.
     pub fn axis(&self, k: usize) -> f32 {
@@ -634,7 +642,7 @@ macro_rules! area {
             impl $crate::bindings::Guest for Exports {
                 fn describe_forms() -> life_api::Definition {
                     with(|a| $crate::Area::lifecycle(a).map_or_else(
-                        || life_api::Definition { forms: vec![], parameters: vec![] },
+                        || life_api::Definition { forms: vec![], parameters: vec![], mature: None },
                         |life| life.describe_forms(),
                     ))
                 }
@@ -777,7 +785,7 @@ pub mod native {
             Vec::new()
         }
         fn affordances(&self) -> crate::Affordances {
-            crate::Affordances { seats: Vec::new(), controls: Vec::new() }
+            crate::Affordances { seats: Vec::new(), controls: Vec::new(), climbs: Vec::new() }
         }
         fn control(&mut self, _inputs: &crate::Inputs, _worker: &PlayerState, _time: f32) -> Vec<Command> {
             Vec::new()

@@ -1,13 +1,13 @@
-plateau-world 7
+plateau-world 10
 area Garden
 seed 1
 clock 59 3
-life 1 {"value":{"form":2,"state":[1,0,0],"last":0,"stock":300,"wake_at":60},"generation":1,"sequence":1,"refusal":null}
-life 2 {"value":{"form":2,"state":[1,0,0],"last":0,"stock":0,"wake_at":60},"generation":1,"sequence":2,"refusal":null,"immersion":{"wet":true,"check_at":null}}
+life 1 {"value":{"form":2,"state":[1,0,0],"last":0,"stock":300,"wake_at":60},"born":0,"since":0,"generation":1,"sequence":1,"refusal":null}
+life 2 {"value":{"form":2,"state":[1,0,0],"last":0,"stock":0,"wake_at":60},"born":0,"since":0,"generation":1,"sequence":2,"refusal":null,"immersion":{"wet":true,"check_at":null}}
 tile 0 0 areas/modules/garden.wasm seed 1
-module areas/modules/garden.wasm sha256 08117481adb6c6ae037fa6fbf34bbade422a2750d3f47689cbfa5419237f738a
-module elements/modules/lamp.wasm sha256 af6ebc54e30c742a1ca9a1684a9e1d18762b3deed601da63de1f89584789d540
-module elements/modules/wick.wasm sha256 ea8ef5e479f1405f9796c45c1e17ba16b2cbb106df2c4571fc6632a3e1ac1e85
+module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
+module elements/modules/lamp.wasm sha256 b3d93a948da62cd742cac47049286505dffc30f7ce646e13decab5a711c3d546
+module elements/modules/wick.wasm sha256 d19bf47a1d226d0745366b91330bfb5ffcaeb7d9b16cc168a24ebbcb10ecc4cd
 element 1 elements/modules/lamp.wasm seed 1 pos 27.2 0 48 yaw 0 scale 1 size 1.7 after 0 author ann
 element 2 elements/modules/wick.wasm seed 1 pos 22 -0.7038324 41 yaw 0 scale 1 size 1.7 after 0 author ann
 rel rests_on 1 terrain

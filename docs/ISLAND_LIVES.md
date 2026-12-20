@@ -45,6 +45,8 @@ wet root site and an initially clear growing space.
 | `state` | WIT byte list in decimal. These schemas have exactly three bytes, version 1 followed by an unsigned little-endian 16-bit value. Reject trailing data, unknown versions and inconsistent values. |
 | `stock` | Engine-owned u64 balance. Placement provides two growth credits or 300 mJ. The unit and allowed costs belong to the checked definition and world policy. No conversion between these examples. |
 | `revision` | u32 geometry revision starting at zero. Increment only when a validated replacement body commits. A light change leaves it alone. |
+| `born`, `since` | Host-kept u64 ticks: when the life began (planting or placement) and when its current form began. Age is the clock less `born`. A response that keeps the form, a refusal and a retry keep `since`. Undo and redo of the placement keep both. Added in I2 with `plateau-world 8`. |
+| `room` | A staged body's room: world-metre offsets `[lo, hi]` from its planting point, fixed at planting as the tightest of its definition's `mature` size as placed, the engine's 4 m and the world's `growth-room`. Every form's whole shape stays inside it. A step that would leave it is refused as `OutOfRoom` and parks without an automatic retry. Added in I2 with `plateau-world 9`. |
 | `generation`, `wake` | u64 cancellation generation and either null or a pair of u64 values, due tick and insertion sequence. Each replacement or cancellation advances the generation. Queue entries carry that generation. |
 | `next_sequence` | Next unused positive world sequence, persisted even when the queue is empty. Never reuse a cancelled sequence. |
 | `refusal` | Null on success or the host's last reason for refusing scheduled work. A denied player action can report its reason to the caller without touching the placement. |
@@ -190,6 +192,11 @@ on the record until a successful response, so a failed lamp stays dark even
 if the world reopens before its turn. A success settles elapsed time from
 the last commit. Another failure stops the element immediately. The old
 request can never schedule an attempt on this new generation.
+
+An owner can also retry a body that stopped at its growth limit. The record
+keeps `OutOfRoom` while the retry is queued. A save can carry that wake for
+the next tick, or an overdue wake if the scheduler was busy. The same room
+check applies when it runs, and another refusal leaves no wake scheduled.
 
 ### Failure codes and provisional budgets
 

@@ -365,7 +365,9 @@ impl World {
         let (qlo, qhi) = ([lo[0] - reach, lo[1] - reach, lo[2] - reach], [hi[0] + reach, hi[1] + reach, hi[2] + reach]);
         let carried = self.held_ids();
         for other in self.scene.solid_placed_overlapping(qlo, qhi) {
-            if other == id || carried.contains(&other) {
+            // A large viewer can have an uncarved collision proxy for a
+            // promoted support. Only its edited field below decides contact.
+            if other == id || carried.contains(&other) || self.find(other).is_some_and(|p| p.is_promoted()) {
                 continue;
             }
             let other_span = self.physics_of(other).map_or(span, |p| p.world_span);
@@ -396,7 +398,9 @@ impl World {
         }
         // The players' bodies, signed, as fields are: what falls onto someone rests on them, and
         // what leans on someone from the side is held up by them too (when they move, it is
-        // shaken: `World::shake_off`).
+        // shaken: `World::shake_off`). Someone standing on it holds none of it up: a point they
+        // touch counts unless, let down, it is further from them (a tiny on a deck she was carving
+        // was once what the deck rested on, I2).
         let near_bodies: Vec<String> = self
             .players
             .iter()
@@ -409,8 +413,17 @@ impl World {
         for p in near_bodies {
             let tol = (share * span).most(least);
             let far = 4.0 * tol + depth;
-            let d = less(self.body_distances(pts, Some(&p), far).0);
-            let mask: Vec<bool> = d.iter().map(|&d| d <= tol && d >= -depth).collect();
+            let raw = self.body_distances(pts, Some(&p), far).0;
+            let d = less(raw.clone());
+            let within: Vec<usize> = (0..pts.len()).filter(|&i| d[i] <= tol && d[i] >= -depth).collect();
+            if within.is_empty() {
+                continue;
+            }
+            let low = self.body_distances(&lowered(&within, tol), Some(&p), 2.0 * far).0;
+            let mut mask = vec![false; pts.len()];
+            for (&i, &l) in within.iter().zip(&low) {
+                mask[i] = l - raw[i] < 0.5 * tol;
+            }
             note(Node::Player(p), mask, &mut touched);
         }
         for entry in self.sdf_entries_near(qlo, qhi, Some(id)) {
@@ -418,6 +431,8 @@ impl World {
             if carried.contains(&entry.placed.id) || matches!(&entry.source, SdfSource::Wasm(c) if c.opens()) {
                 continue;
             }
+            // Keep the promoted field active even for a much bigger rider.
+            let size = if entry.placed.is_promoted() { size.least(entry.placed.scale * crate::compose::PROMOTED_SDF_MAX_SIZE_RATIO) } else { size };
             let ext = (0..3).map(|a| entry.world_hi[a] - entry.world_lo[a]).fold(0.0f32, f32::most);
             let tol = (share * span.least(ext)).most(least);
             // Its field is never nearer than its bounds: none of `pts` within `tol` of those (less

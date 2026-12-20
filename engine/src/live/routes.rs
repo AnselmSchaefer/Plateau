@@ -51,15 +51,21 @@ impl World {
             self.landform_enters_route(pl)?
         } else {
             let sdf = self.catalog.mesh_sdf_of(pl).ok().flatten()?;
-            let b = sdf.bounds();
-            let tf = pl.transform();
-            let (lo, hi) = corners_box(tf, b.lo, b.hi);
-            let what = self.route_points(lo, hi).into_iter().find(|(p, _)| sdf.sample(tf.world_to_local_point(*p), 1e-3).is_some_and(|a| a.distance < 0.0))?.1;
-            if self.is_craft(pl) {
-                return None;
-            }
-            what
+            return self.solid_in_route(pl, &sdf);
         };
+        Some(format!("it would stand in {what}: routes are kept passable"))
+    }
+
+    /// `blocks_route` for the scene element `pl` whose solid is `sdf`.
+    pub(super) fn solid_in_route(&self, pl: &PlacedElement, sdf: &crate::mesh_sdf::MeshSdf) -> Option<String> {
+        self.atlas.land()?;
+        let b = sdf.bounds();
+        let tf = pl.transform();
+        let (lo, hi) = corners_box(tf, b.lo, b.hi);
+        let what = self.route_points(lo, hi).into_iter().find(|(p, _)| sdf.sample(tf.world_to_local_point(*p), 1e-3).is_some_and(|a| a.distance < 0.0))?.1;
+        if self.is_craft(pl) {
+            return None;
+        }
         Some(format!("it would stand in {what}: routes are kept passable"))
     }
 
@@ -138,7 +144,7 @@ impl World {
     }
 
     /// The points of `lo..hi`, `ROUTE_SAMPLES` a side, within a route's clear volume, and which.
-    fn route_points(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<([f32; 3], &'static str)> {
+    pub(super) fn route_points(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<([f32; 3], &'static str)> {
         let near = self.clear_near(lo, hi);
         let mut out = Vec::new();
         if near.is_empty() {

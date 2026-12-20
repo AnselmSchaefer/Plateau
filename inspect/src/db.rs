@@ -259,7 +259,7 @@ mod tests {
         let db_path = dir.join("start-only.db");
         std::fs::write(
             &start,
-            "plateau-world 7\narea Test\nseed 1\nlife 7 {\"value\":{\"form\":1,\"wake_at\":120,\"stock\":210,\"last\":90},\"refusal\":\"Failed\"}\nelement 7 elements/modules/seed.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
+            "plateau-world 10\narea Test\nseed 1\nlife 7 {\"value\":{\"form\":1,\"wake_at\":120,\"stock\":210,\"last\":90},\"refusal\":\"Failed\"}\nelement 7 elements/modules/seed.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
         )
         .unwrap();
         let inputs = Inputs { start: Some(start), ..Inputs::default() };

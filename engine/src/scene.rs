@@ -314,6 +314,15 @@ impl LiveInstance {
     }
 }
 
+/// A solid in mesh coordinates, shared by every pose of its instances.
+fn solid_mesh(mesh: &MeshData) -> Option<MeshSdf> {
+    MeshSdf::from_solid_scene(&Scene {
+        meshes: vec![mesh.clone()],
+        instances: vec![Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: true }],
+        lights: Vec::new(),
+    })
+}
+
 /// Live procedural scene state + collision & raycast queries across base area (`owner = 0`) and
 /// any number of placed standalone elements (`owner > 0`).
 #[derive(Clone, Debug, Default)]
@@ -343,6 +352,10 @@ pub struct SceneWorld {
     /// The exact solids of the areas' solid meshes, by `(owner, mesh)`, in each mesh's own frame:
     /// what a move, a fall or a contact meets of an area's objects (signed, unlike `bounds`).
     area_sdfs: HashMap<(u32, u32), std::sync::Arc<MeshSdf>>,
+    /// The holds each placed owner offers to climb by (ISLAND_PLAN.md, I2), in its own frame:
+    /// placed where its layer is (`placed_at`), so they go with it, and none while it has none
+    /// (carried, taken away).
+    holds: BTreeMap<u32, Vec<crate::ClimbOffer>>,
 }
 
 /// What scripts and moves have made of the layers' dynamic instances and lights since the layers were
@@ -407,6 +420,32 @@ pub struct Applied {
 }
 
 impl SceneWorld {
+    /// What `owner` offers to climb by from now on, in its own frame (`holds`).
+    pub fn set_holds(&mut self, owner: u32, climbs: &[crate::ClimbOffer]) {
+        if climbs.is_empty() {
+            self.holds.remove(&owner);
+        } else {
+            self.holds.insert(owner, climbs.to_vec());
+        }
+    }
+
+    /// The holds whose run, widened by its reach, meets the box from `lo` to `hi`, in the world,
+    /// in order of their owners and then as each offers them.
+    pub fn holds_near(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<crate::Hold> {
+        let mut out = Vec::new();
+        for (owner, climbs) in &self.holds {
+            let Some(tf) = self.placed_at.get(owner) else { continue };
+            for c in climbs {
+                let (low, high) = (tf.local_to_world_point(c.low), tf.local_to_world_point(c.high));
+                let reach = c.reach * tf.scale;
+                if (0..3).all(|i| low[i].least(high[i]) - reach <= hi[i] && low[i].most(high[i]) + reach >= lo[i]) {
+                    out.push(crate::Hold { low, high, reach, shortest: c.shortest * tf.scale, tallest: c.tallest * tf.scale });
+                }
+            }
+        }
+        out
+    }
+
     pub fn from_scene(scene: &Scene) -> SceneWorld {
         let mut world = SceneWorld::default();
         world.add_layer(BASE_OWNER, scene, None);
@@ -468,12 +507,7 @@ impl SceneWorld {
             solid_meshes.dedup();
             for m in solid_meshes {
                 let Some(mesh) = scene.meshes.get(m as usize) else { continue };
-                let one = Scene {
-                    meshes: vec![mesh.clone()],
-                    instances: vec![Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: true }],
-                    lights: Vec::new(),
-                };
-                if let Some(sdf) = MeshSdf::from_solid_scene(&one) {
+                if let Some(sdf) = solid_mesh(mesh) {
                     self.area_sdfs.insert((owner, m), std::sync::Arc::new(sdf));
                 }
             }
@@ -908,6 +942,35 @@ impl SceneWorld {
         !self.solid_static.is_empty() || self.dynamic.values().any(|l| l.visible && l.instance.solid)
     }
 
+    /// Add solid interiors to a survey of the field. The surface distance used
+    /// for walking is unsigned, even inside a closed mesh. Ask only meshes
+    /// containing a probe in their bounds, at their live collision transforms.
+    pub(crate) fn survey_solids<'a>(&self, points: &[[f32; 3]], answers: &mut [Answer], mesh: impl Fn(u32, u32) -> Option<&'a MeshData>) -> Result<()> {
+        let mut built = BTreeMap::new();
+        let solids = self.solid_static.values().flatten().chain(self.dynamic.values().filter(|l| l.visible && l.instance.solid));
+        for live in solids {
+            let key = (live.owner, live.instance.mesh);
+            for (&p, answer) in points.iter().zip(answers.iter_mut()) {
+                if (0..3).any(|i| p[i] < live.world_lo[i] || p[i] > live.world_hi[i]) {
+                    continue;
+                }
+                let sdf = match self.area_sdfs.get(&key) {
+                    Some(sdf) => sdf.as_ref(),
+                    None => built.entry(key).or_insert_with(|| mesh(key.0, key.1).and_then(solid_mesh))
+                        .as_ref().ok_or_else(|| wasmtime::format_err!("cannot survey solid of #{}", live.owner))?,
+                };
+                let local = instance_world_to_local(p, &live.instance);
+                if let Some(mut hit) = sdf.sample(local, f32::EPSILON) {
+                    hit.distance *= live.min_scale;
+                    if hit.distance <= 0.0 && (hit.distance < answer.distance || !answer.material.is_solid()) {
+                        *answer = hit;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Unsigned distance from `p` to the nearest solid procedural mesh triangle (fast per-owner + per-instance AABB reject).
     pub fn distance_to_solids(&self, p: [f32; 3], best: f32) -> Option<Answer> {
         let mut d_best = best;
@@ -1159,6 +1222,10 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
 
     fn element_bounds(&mut self) -> Result<Option<ElementBounds>> {
         self.region.element_bounds()
+    }
+
+    fn holds(&mut self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<crate::Hold>> {
+        Ok(self.world.holds_near(lo, hi))
     }
 
     fn scatter(&mut self) -> Result<Vec<crate::Scatter>> {

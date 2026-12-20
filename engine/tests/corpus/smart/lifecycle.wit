@@ -2,7 +2,7 @@
 package plateau:life-draft@0.0.0;
 
 interface lifecycle {
-    use plateau:region/types@0.13.0.{point, scene, part, affordances, command};
+    use plateau:region/types@0.15.0.{point, scene, part, affordances, command};
 
     enum failure {
         unknown-form, bad-state, bad-reference, unavailable, bad-deadline,
@@ -18,7 +18,11 @@ interface lifecycle {
         probes: list<probe>,
     }
     record parameter { id: u16, name: string, low: f32, high: f32, initial: f32 }
-    record definition { forms: list<form>, parameters: list<parameter> }
+    /// The room a staged body asks for, in its own metres before its placement's scale and
+    /// turn: every form's whole shape, solid or not, stays inside it. The host fixes the room
+    /// at planting, no larger than this and the world's limits, and refuses growth beyond it.
+    record mature-size { lo: point, hi: point }
+    record definition { forms: list<form>, parameters: list<parameter>, mature: option<mature-size> }
     record life { form-id: u16, state: list<u8> }
     record definition-input { seed: u64, params: list<f32> }
     record anchor { id: u16, at: point, part-id: option<u16> }
@@ -30,6 +34,7 @@ interface lifecycle {
         offers: affordances,
         seat-anchors: list<u16>,
         control-anchors: list<u16>,
+        climb-anchors: list<tuple<u16, u16>>,
     }
 
     variant cause {

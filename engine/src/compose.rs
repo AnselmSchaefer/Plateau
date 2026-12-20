@@ -27,7 +27,7 @@ use crate::math::Exact;
 use wasmtime::{bail, format_err};
 
 use crate::carved::{Carver, Carving, Eye};
-use crate::cut::{ClipPlane, ObjectPhysics, clip_scene, cull_non_solid_by_mask};
+use crate::cut::{ClipPlane, ObjectPhysics, clip_scene, cull_non_solid_by_mask, masks_decoration};
 use crate::edit::{Edit, EditLog, Op};
 use crate::mesh_sdf::MeshSdf;
 use crate::modules::{ModuleCheck, SavedModule, check_bytes};
@@ -413,6 +413,16 @@ impl CompiledElement {
     }
 }
 
+/// Keep the original scene while a growing body's decorations are masked.
+/// A second cut or undo must start from the same geometry as opening a save.
+fn decorated(placed: &PlacedElement, scene: Scene, physics: &ObjectPhysics, staged: bool) -> (Scene, Option<Box<Scene>>) {
+    if !placed.is_promoted() || !placed.local_edits.iter().any(masks_decoration) {
+        return (scene, None);
+    }
+    let local = cull_non_solid_by_mask(&scene, &placed.local_edits, physics.local_lo, physics.local_hi);
+    (local, staged.then(|| Box::new(scene)))
+}
+
 type PromotedKey = (String, u64, Vec<u32>, Vec<[u32; 4]>);
 
 fn promoted_key(module: &str, seed: u64, params: &[f32], clips: &[ClipPlane]) -> PromotedKey {
@@ -487,6 +497,11 @@ impl ElementCatalog {
     /// `get_or_build_mesh_sdf` for the placement `pl` as it is.
     pub fn mesh_sdf_of(&mut self, pl: &PlacedElement) -> Result<Option<Arc<MeshSdf>>> {
         self.get_or_build_mesh_sdf(&pl.module, pl.seed, &pl.params, &pl.clips)
+    }
+
+    /// Keep a solid built off the commit path for `pl` as it now is.
+    pub(crate) fn keep_mesh_sdf(&mut self, pl: &PlacedElement, sdf: Arc<MeshSdf>) {
+        self.promoted_sdfs.insert(promoted_key(&pl.module, pl.seed, &pl.params, &pl.clips), Some(sdf));
     }
 
     pub fn cached_mesh_sdf(&self, module: &str, seed: u64, params: &[f32], clips: &[ClipPlane]) -> Option<&Arc<MeshSdf>> {
@@ -1109,6 +1124,8 @@ struct LiveElement {
     /// Its scene as its module makes it, cut by its clips (and, promoted, culled by its split
     /// masks): what its physics, supports and collisions are of.
     local_scene: Scene,
+    staged: bool,
+    unmasked: Option<Box<Scene>>,
     /// What it draws: `local_scene`, or once promoted and carved, that with its solid carved as
     /// `carving` says (`carved::Carver::carve`; its other meshes at the same indices).
     drawn_scene: Scene,
@@ -1451,6 +1468,39 @@ impl ElementRuntime {
         Ok(world.apply_for(id, &cmds, Some(tf)))
     }
 
+    /// Logical bounds for occupancy checks, including solids hidden by a
+    /// drawing proxy. A promoted object's edited bounds live in the SDF log.
+    pub(crate) fn solid_bounds_except<'a>(&'a self, id: u32, riders: &'a [u32]) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + 'a {
+        self.live.iter().filter(move |l| l.placed.id != id && !riders.contains(&l.placed.id) && !l.held && !l.placed.is_promoted() && l.physics.solid_triangles > 0)
+            .map(|l| l.placed.transform().world_bounds(ElementBounds { lo: l.physics.local_lo, hi: l.physics.local_hi, blend: 0.0 }))
+    }
+
+    /// Replace a stationary lifecycle layer and the holds it offers after all
+    /// checks pass. `local` is the proposed scene before carving. A carved body is
+    /// carved again by the same edits; until a background carving is done it
+    /// shows what it drew, never the new wood uncarved. No guest calls or
+    /// other fallible work on the commit path.
+    pub(crate) fn grow(&mut self, pl: &PlacedElement, local: Scene, climbs: Vec<crate::ClimbOffer>, physics: ObjectPhysics, carving: Option<Carving>, world: &mut SceneWorld) -> Scene {
+        let l = self.live.iter_mut().find(|l| l.placed.id == pl.id).expect("checked live body");
+        let tf = pl.transform();
+        l.placed = pl.clone();
+        l.physics = physics;
+        (l.local_scene, l.unmasked) = decorated(pl, local, &physics, l.staged);
+        l.carving = carving.filter(|_| pl.is_promoted());
+        world.add_layer_filtered(pl.id, &l.local_scene, Some(tf), l.skip_solid());
+        world.set_holds(pl.id, &climbs);
+        l.affordances = crate::Affordances { climbs, ..Default::default() };
+        let meanwhile = l.drawn_scene.clone();
+        Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, l, meanwhile, self.view);
+        transform_scene(&l.drawn_scene, tf)
+    }
+
+    /// The original stage, before any local box cuts removed decoration.
+    pub(crate) fn stage_scene(&self, id: u32) -> Option<&Scene> {
+        let l = self.live.iter().find(|l| l.placed.id == id && l.staged)?;
+        Some(l.unmasked.as_deref().unwrap_or(&l.local_scene))
+    }
+
     /// Returns the element-local (already clipped) `Scene` of a live placed element, useful for
     /// rendering in-hand carry previews and drop ghosts.
     pub fn local_scene_of(&self, id: u32) -> Option<&Scene> {
@@ -1504,18 +1554,16 @@ impl ElementRuntime {
         }
         let affordances = if placed.clips.is_empty() { wasm.affordances()? } else { crate::Affordances::default() };
         let parts = if placed.clips.is_empty() { wasm.parts()? } else { crate::Parts::default() };
+        let staged = compiled.definition.staged;
         let clipped = clip_scene(&raw_scene, &placed.clips);
         let physics = ObjectPhysics::compute(&clipped, placed.scale);
-        let local_scene = if placed.is_promoted() && !placed.local_edits.is_empty() {
-            cull_non_solid_by_mask(&clipped, &placed.local_edits, physics.local_lo, physics.local_hi)
-        } else {
-            clipped
-        };
+        let (local_scene, unmasked) = decorated(&placed, clipped, &physics, staged);
         let carving = carving.filter(|_| placed.is_promoted());
         let solid_proxy = placed.is_promoted() && viewer_size > placed.scale * PROMOTED_SDF_MAX_SIZE_RATIO;
         let skip_solid = placed.is_promoted() && !solid_proxy;
         let tf = placed.transform();
         world.add_layer_filtered(placed.id, &local_scene, Some(tf), skip_solid);
+        world.set_holds(placed.id, &affordances.climbs);
         // Spawned again as it was (an undo, a reload), it shows what it drew until made again.
         let prev = self.take_live(placed.id);
         let meanwhile = match self.meanwhile.remove(&placed.id) {
@@ -1526,7 +1574,7 @@ impl ElementRuntime {
         self.scripts += 1;
         let script = self.scripts;
         let wasm = compiled.definition.forms.is_empty().then_some(wasm);
-        let mut l = LiveElement { placed, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, script, affordances, parts, held: false, solid_proxy };
+        let mut l = LiveElement { placed, staged, unmasked, drawn_scene: Scene::default(), local_scene, carving, generation: 0, level, seen: None, physics, wasm, script, affordances, parts, held: false, solid_proxy };
         Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile, self.view);
         let world_scene = transform_scene(&l.drawn_scene, tf);
         self.live.insert(self.live.partition_point(|o| o.placed.id < l.placed.id), l);
@@ -1625,17 +1673,31 @@ impl ElementRuntime {
         self.live.iter().filter(|l| l.wasm.as_ref().is_some_and(Wasm::is_stopped)).map(|l| l.placed.id).collect()
     }
 
-    /// Draws the element `id`'s promoted solid as `carving` carves it (`None`: as its module made
-    /// it). Its world scene, if that changed what it draws.
-    pub fn set_carving(&mut self, id: u32, carving: Option<Carving>) -> Option<Scene> {
-        let l = self.live.iter_mut().find(|l| l.placed.id == id)?;
+    /// Update the placement's carving and return its world scene if the drawing changed.
+    pub fn set_carving(&mut self, pl: &PlacedElement, carving: Option<Carving>, world: &mut SceneWorld) -> Option<Scene> {
+        let l = self.live.iter_mut().find(|l| l.placed.id == pl.id)?;
+        // Local masks also affect leaves outside the SDF, so a change can
+        // require a new layer even when the solid's carving is unchanged.
+        let mut remasked = false;
+        if l.staged && l.placed.local_edits != pl.local_edits {
+            let masks = |e: &&Edit| masks_decoration(e);
+            remasked = l.placed.local_edits.iter().filter(masks).ne(pl.local_edits.iter().filter(masks));
+            l.placed.local_edits.clone_from(&pl.local_edits);
+            if remasked {
+                let base = l.unmasked.take().map_or_else(|| std::mem::take(&mut l.local_scene), |s| *s);
+                (l.local_scene, l.unmasked) = decorated(pl, base, &l.physics, true);
+                if !l.held {
+                    world.readd_layer(pl.id, &l.local_scene, pl.transform(), l.skip_solid());
+                }
+            }
+        }
         let carving = carving.filter(|_| l.placed.is_promoted());
         let same = match (&l.carving, &carving) {
             (None, None) => true,
             (Some(a), Some(b)) => a.same_as(b),
             _ => false,
         };
-        if same {
+        if same && !remasked {
             return None;
         }
         l.carving = carving;
@@ -1753,6 +1815,10 @@ impl ElementRuntime {
         let l = self.live.iter_mut().find(|l| l.placed.id == id)?;
         l.placed.promoted = promoted;
         if promoted.is_none() {
+            if let Some(base) = l.unmasked.take() {
+                l.local_scene = *base;
+            }
+            l.placed.local_edits.clear();
             l.solid_proxy = false;
             if l.carving.take().is_some() {
                 let meanwhile = l.local_scene.clone();
@@ -1771,6 +1837,7 @@ impl ElementRuntime {
         let placed = self.get(id)?.clone();
         self.take_live(id);
         world.remove_layer(id);
+        world.set_holds(id, &[]);
         if let Some(w) = &mut self.worker {
             w.forget(id);
         }
@@ -1782,6 +1849,7 @@ impl ElementRuntime {
         self.meanwhile.clear();
         for l in self.live.drain(..) {
             world.remove_layer(l.placed.id);
+            world.set_holds(l.placed.id, &[]);
             if let Some(w) = &mut self.worker {
                 w.forget(l.placed.id);
             }

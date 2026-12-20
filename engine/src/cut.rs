@@ -588,6 +588,10 @@ pub fn clip_scene(scene: &Scene, planes: &[ClipPlane]) -> Scene {
     Scene { meshes: out_meshes, instances: out_instances, lights: out_lights }
 }
 
+pub(crate) fn masks_decoration(e: &Edit) -> bool {
+    e.op == Op::Carve && e.blend == 0.0 && matches!(e.shape, Shape::Box { .. })
+}
+
 /// Removes triangles from non-solid (`solid: false`) decorative meshes (e.g. leaves, bridge rails)
 /// and lights that lie inside any sharp (`blend == 0`) `Op::Carve` box in `edits` (such as a
 /// non-planar component mask). Each query point is clamped into the element's solid AABB
@@ -596,10 +600,7 @@ pub fn clip_scene(scene: &Scene, planes: &[ClipPlane]) -> Scene {
 /// directly beneath them. Solid meshes are kept untouched so `ObjectPhysics` bounds stay valid even
 /// for completely interior carved plugs.
 pub fn cull_non_solid_by_mask(scene: &Scene, edits: &[Edit], solid_lo: [f32; 3], solid_hi: [f32; 3]) -> Scene {
-    let boxes: Vec<&Edit> = edits
-        .iter()
-        .filter(|e| e.op == Op::Carve && e.blend == 0.0 && matches!(e.shape, Shape::Box { .. }))
-        .collect();
+    let boxes: Vec<&Edit> = edits.iter().filter(|e| masks_decoration(e)).collect();
     if boxes.is_empty() {
         return scene.clone();
     }

@@ -1,7 +1,7 @@
 //! Durable element callbacks. Each call starts from a fresh instance. Only the
 //! returned record survives, and only after the engine accepts the whole change.
 pub use crate::bindings::plateau::region::types::{
-    Anchor, Birth, Body, Cause, Context, Definition, DefinitionInput, Fact, Failure, Form, Fragment, Life, Observation, Parameter, Probe, Proposal, Separation, Start, Subscriptions, Survivor,
+    Anchor, Birth, Body, Cause, Context, Definition, DefinitionInput, Fact, Failure, Form, Fragment, Life, MatureSize, Observation, Parameter, Probe, Proposal, Separation, Start, Subscriptions, Survivor,
 };
 
 pub trait Lifecycle {
