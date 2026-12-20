@@ -310,7 +310,7 @@ fn world_save_round_trip_is_bit_exact_and_a_save_without_elements_loads() {
     let bounds = hill.sdf_bounds.unwrap();
 
     // A save with zero `element` lines loads cleanly.
-    let bare = "plateau-world 7\narea The walled garden\nseed 7\nsdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n";
+    let bare = "plateau-world 8\narea The walled garden\nseed 7\nsdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n";
     let parsed_bare = WorldSave::from_text(bare).unwrap();
     assert_eq!(parsed_bare.edits.len(), 1);
     assert!(parsed_bare.elements.is_empty());
@@ -835,7 +835,7 @@ fn world_save_step_8c_round_trip_preserves_cuts_quaternions_and_optional_fields(
     let tree = catalog.get_or_load("elements/modules/tree.wasm").unwrap();
 
     // Elements without `rot` or `clip` parse cleanly.
-    let old_8b = "plateau-world 7\narea The walled garden\nseed 7\n\
+    let old_8b = "plateau-world 8\narea The walled garden\nseed 7\n\
                   element 1 elements/modules/tree.wasm seed 7 pos 32 0 48 yaw 0.5 scale 1 size 1.7 after 0\n\
                   element 2 elements/modules/tree.wasm seed 9 pos 30 0 46 yaw 1.0 scale 1 size 1.7 after 0 promoted 1\n";
     let parsed_8b = WorldSave::from_text(old_8b).unwrap();

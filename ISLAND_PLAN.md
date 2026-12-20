@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-19 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-20 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -226,7 +226,7 @@ that stays the size they planted it. Both choices belong in the Gallery.
 
 | Event | Required result |
 |---|---|
-| Plant and wait | Age, moisture and energy progress on world time. The author chooses the curve, maximum height and stages. A dry seed waits. A static variety requests no growth updates. |
+| Plant and wait | Age, moisture and energy progress on world time. The author chooses the curve, desired mature size and stages within the [world's growth limits](#bounding-autonomous-changes). A dry seed waits. A static variety requests no growth updates. |
 | Sapling becomes an oak | Rebuild at meaningful growth thresholds. Recompute the solid trunk, branch supports, mass, grips and bounds. A tiny and a person see the same object and can reach different places. |
 | Prune, climb or build on it | Removed branches stay missing. A house moves with its surviving branch anchor if the move is legal. A blocked move stalls that growth step. A lost anchor runs the graph's detach and support rules. |
 | Cut below the crown | Retire the parent. The root-bearing piece remains grounded where supported. The crown-bearing trunk falls, can be cut again and can be carried if light enough. A detached branch loses grips belonging to the missing trunk. |
@@ -498,6 +498,43 @@ per-owner ceilings for callbacks, state bytes, queued events, birth rate, descen
 live bodies and rebuilds per tick. No unbounded queue or chain of same-tick calls.
 Use deterministic work counts for simulation decisions. Use elapsed time for
 profiling only. Expose denied actions and exhausted budgets in the inspector.
+
+#### Bounding autonomous changes
+
+**A world left running must stay playable even if a module never decides to stop.**
+Fuel limits one call. Even cheap calls can add up to a forest that fills the
+island. Before enabling any autonomous effect, define what it can change, where,
+how fast and how much can accumulate. The engine measures the result and refuses
+effects without such a rule. Apply this to generated and handwritten modules,
+including ones that passed every Workshop trial.
+
+The [trial oak](elements/growing-oak/element.rs) stops at 3 m. Independently,
+the [host](engine/src/wasm/life.rs) advances staged revisions one form at a time
+through at most 32 forms. [Growth checks](engine/src/live/growth.rs) already
+limit the revised solid span to 4 m. Keep those protections while adding three
+checks on what the world would contain after each action.
+
+| What must stay bounded | Proposed rule |
+|---|---|
+| One placement | At planting, take the tightest of the requested mature dimensions and the engine, world, site and player limits. Fix the resulting box relative to the planting point in world metres. Check all transformed geometry, including roots and non-solid foliage, at placement and every revision. Growing a centimetre at a time never moves the box. |
+| A whole grove | Limit total footprint and live population per tile, owner and world. Reserve a share of each tile for players, including in the wilderness. For the trial, sum each tree's horizontal bounding rectangle clipped to each touched tile, rounding outwards on a fixed grid. Count overlapping crowns separately. Protect routes, homes and reserves even when capacity remains. |
+| Repeated effects | Limit the rate of new growth, births and other work by simulation tick. Time can replenish a rate allowance. Occupied space stays charged until actually freed. Give lasting effects such as automated excavation a finite approved area and total work allowance across all steps. |
+
+Show the maximum reach and permitted spread before planting. A maximum grants
+no reservation. Recheck rights, current occupancy and the full sweep of riders
+at commit. Update each affected tile's usage atomically with the action, in
+session and wake order. A tree cannot spend a neighbour's spare capacity.
+Keep descendants inside the approved spread area and share the original family's
+population and space limits across generations. Splitting, replanting, changing
+owner or upgrading a definition must account for surviving pieces and cannot
+silently grant more room. Require fresh permission to expand the area.
+
+On a hard limit, reject the whole proposal and park that placement's autonomous
+work. Players can still climb, cut or remove the tree in its last accepted form.
+Show the reason, for example “Tree would grow to 3.01 m. This site allows 3 m.”
+Keep bounded retries for temporary obstructions. Let the owner or world operator
+pause a whole lineage and resume it through the same checks. Persist limits,
+usage that cannot be derived, and pauses through saves, joins and replay.
 
 ## Implementation order and acceptance tests
 
@@ -845,7 +882,11 @@ scene collision, movement, graph updates, carving and `play/` presentation.
   both a legal move and a blocked one with the whole assembly.
 - [x] Preserve pruning and local edits, rebuild affected objects only and expose
   moisture, stage, blocking reason and next wake during Workshop trials.
-- [ ] Record when each stage began, and expose the object's age.
+- [x] Record when each stage began, and expose the object's age.
+- [ ] Enforce [growth limits](#bounding-autonomous-changes) at planting and
+  revision. Test an exact fit, a centimetre over after several legal steps,
+  an oversized initial mature form and a crown made entirely of scenery.
+  Verify refusal leaves the deck, collision, stock and neighbouring lives intact.
 - [ ] Close I0's refit, terrain occupancy and shared collision cases. Verify
   reach, support and permissions after settling, including across plot edges.
 - [ ] Execute a small fixed room plan through native actions. Preserve a
@@ -1078,6 +1119,38 @@ engine's 56 release targets passed 566 tests with six ignored, the machine
 recordings replayed unchanged and the 17 network tests passed. Engine Clippy
 passed with warnings denied.
 
+**Stage and age trial, 2026-12-20.** Each life record now keeps two ticks
+the host owns: `born`, when the element was planted or placed, and `since`,
+when its current form began. Its age is the clock less `born`. A module
+needs no state of its own for either. A wake that keeps the form keeps
+`since`, as does a refused step, its retry and an owner's reactivation.
+Undoing and redoing the planting brings the record back with both ticks.
+Opening a save refuses a record whose stage begins before its life or
+after its last update. This changes the save format, so it is now
+`plateau-world 8`, which refuses version 7 with the usual message.
+
+`World::reading` returns both ticks. Shift+I now reads, for example,
+*Growing oak - sapling since tick 60, 60 ticks old, next wake at 120*. It
+names a later update only when one kept the stage: *Growing oak - acorn
+since tick 0, 60 ticks old, updated 0 ticks ago (tick 60)*.
+
+Results. `each_stage_keeps_when_it_began_and_the_oak_its_age` plants
+three oaks at tick 10. Single and grouped ticks give the same save, the dry
+acorn stays an acorn since 10, and a tiny in the crown leaves the sapling
+since 70 through its refusal. A cold open halfway agrees: the oak matures
+at 190, 180 ticks old. Undone and redone, the mature control still
+counts its age from tick 10. `a_stage_that_begins_before_its_life_or_after_its_update_is_refused`
+covers both bad records. The six kept saves with lives were made again by
+the tests that write them, and each changed only by the two ticks. The
+machine recordings were made again with `PLATEAU_KEEP=1`. Their logs did
+not change, only the save header and the world hashes. The fall suite's
+log, SDF and chunk hashes held, and only its save SHA was pinned again. The
+whole workspace, play included, passed 665 tests in 74 targets. The grove
+replay matched all 18 lines. Rebuilt areas, elements and characters came
+out byte for byte the same, and every creation in `made/` passed its check.
+Engine and net Clippy passed with warnings denied. Interactive play and
+other machines remain unconfirmed.
+
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
 the final scene, anchors and state with uninterrupted growth. A blocked revision
@@ -1094,6 +1167,8 @@ water, carrying, ownership and history.
   split through a promoted object's local edit mask.
 - [ ] Preserve rigid shape, cuts, resource totals and ancestry. Apply owner,
   lock, quota and connection rules to each result. Validate fallback fragments.
+- [ ] Split a tree at its growth limit. Verify that felling still works, both
+  pieces remain accounted for and the stump gains no extra growth allowance.
 - [ ] Teach the growing oak to resprout only from its viable rooted portion.
   Prove the same protocol works for the lamp, whose detached casing cannot use
   the energy retained by its power source.
@@ -1122,6 +1197,8 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
 - [ ] Implement the brief, scenario runner, build, judge, bounded repair and trial
   flow. Update [the authoring guide](make/ELEMENT_GUIDE.md). Keep a scripted
   writer for CI, following [the existing tests](make/tests/make.rs).
+- [ ] Preview the enforced bounds and run an unattended trial with abundant
+  resources. Show which limit stopped growth and how to pause or remove the tree.
 - [ ] Run a real AI authoring trial for a water-loving willow and an independently
   prompted non-growing variant. Retain the prompts with permission, sources,
   validation reports, repair count, elapsed time, cost and reproducible artifacts.
@@ -1159,6 +1236,9 @@ interactions in small increments, each with a working producer and consumer.
 - [ ] Add limited reproduction within the same module. Validate a birth against
   the parent's resources, target site, owner, population cap and rule book. Make
   natural reproduction opt-in in shared worlds. Recheck on ownership changes.
+- [ ] Run a grove where every generation seeds the next. Race two families for
+  the last space on a tile. Cut, transfer and reload at the limit. Verify the
+  same winner, remaining capacity and paused descendants on a late joiner.
 - [ ] Have different creators make a tree, cart and processing machine using only
   the shared documentation. First move a log on the cart. Then demonstrate a
   waterwheel driving the machine to turn timber into smaller useful pieces.
@@ -1279,7 +1359,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I2 uses `plateau:region@0.14.0`, `plateau:character@0.2.0` and `plateau-world 7`. While the single-contract rule applies, replace
+I2 uses `plateau:region@0.14.0`, `plateau:character@0.2.0` and `plateau-world 8`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

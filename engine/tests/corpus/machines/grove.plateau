@@ -1,10 +1,10 @@
-plateau-world 7
+plateau-world 8
 area Garden
 seed 1
 clock 119 5
-life 1 {"value":{"form":2,"state":[1,250,0],"last":60,"stock":0,"wake_at":120},"generation":2,"sequence":3,"refusal":null}
-life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"generation":2,"sequence":4,"refusal":null}
-life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},"generation":1,"sequence":null,"refusal":null}
+life 1 {"value":{"form":2,"state":[1,250,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":60,"generation":2,"sequence":3,"refusal":null}
+life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"born":0,"since":0,"generation":2,"sequence":4,"refusal":null}
+life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},"born":0,"since":0,"generation":1,"sequence":null,"refusal":null}
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 07db90cbf1446a1f4e4561a6cc1c1a7ab1926dfb0846da70c958fcd338c60822
 module elements/modules/branch-platform.wasm sha256 f11956e475945c3ecbaf7b95be2a5a8aadb59aa6670e9ea808a9c7f9649941cc

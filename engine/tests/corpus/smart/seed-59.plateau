@@ -1,8 +1,8 @@
-plateau-world 7
+plateau-world 8
 area Garden
 seed 1
 clock 59 2
-life 1 {"value":{"form":1,"state":[1,0,0],"last":0,"stock":0,"wake_at":60},"generation":1,"sequence":1,"refusal":null}
+life 1 {"value":{"form":1,"state":[1,0,0],"last":0,"stock":0,"wake_at":60},"born":0,"since":0,"generation":1,"sequence":1,"refusal":null}
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 07db90cbf1446a1f4e4561a6cc1c1a7ab1926dfb0846da70c958fcd338c60822
 module elements/modules/seed.wasm sha256 de7d51e1b3865e4be715f69fdb556f3527cb6fd76df4f57dd722bbe5f6ef4179

@@ -461,7 +461,9 @@ The [growing oak](../elements/growing-oak/element.rs) has three forms. Try
 the [garden at tick 60](../engine/tests/corpus/smart/growing-oak-60.plateau).
 The sapling at (20, 0.07, 24) has one wet second left to grow. The acorn
 three metres east needs water. The mature oak six metres east has no timer.
-Aim at each with `Shift+I` to read its stage and next wake.
+Aim at each with `Shift+I` to read its stage, the tick that stage began,
+its age and its next wake. The host keeps both ticks, so a module needs no
+state of its own to know them.
 
 For this trial, declare a first parameter named exactly `body revision`,
 with default and low 0 and high one less than the number of forms. The

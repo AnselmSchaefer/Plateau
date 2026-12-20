@@ -1018,30 +1018,89 @@ fn reading_a_tree_names_its_stage_water_next_wake_and_what_stops_it() {
     apply(&mut w, plant(23.0, vec![]));
     apply(&mut w, plant(26.0, vec![2.0]));
     let before = w.to_save().to_text();
-    let read = |stage: &str, updated, wet: Option<bool>, next, then: Option<Result<&str, &str>>| Reading {
-        stage: stage.into(), updated, probes: wet.map_or(vec![], |wet| vec![(false, Some(wet)), (true, Some(false))]), next,
+    let read = |stage: &str, since, updated, wet: Option<bool>, next, then: Option<Result<&str, &str>>| Reading {
+        stage: stage.into(), born: 0, since, updated, probes: wet.map_or(vec![], |wet| vec![(false, Some(wet)), (true, Some(false))]), next,
         then: then.map(|t| t.map(str::to_owned).map_err(str::to_owned)),
     };
-    assert_eq!(w.reading(1, None), Some(read("acorn", 0, Some(true), Next::Wake(60), Some(Ok("sapling")))));
-    assert_eq!(w.reading(2, None), Some(read("acorn", 0, Some(false), Next::Wake(60), Some(Ok("acorn")))));
-    assert_eq!(w.reading(3, None), Some(read("mature oak", 0, None, Next::Asleep, None)));
+    assert_eq!(w.reading(1, None), Some(read("acorn", 0, 0, Some(true), Next::Wake(60), Some(Ok("sapling")))));
+    assert_eq!(w.reading(2, None), Some(read("acorn", 0, 0, Some(false), Next::Wake(60), Some(Ok("acorn")))));
+    assert_eq!(w.reading(3, None), Some(read("mature oak", 0, 0, None, Next::Asleep, None)));
     assert_eq!(w.to_save().to_text(), before);
     advance(&mut w, 119, 4);
-    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Wake(120), Some(Ok("mature oak")))));
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, 60, Some(true), Next::Wake(120), Some(Ok("mature oak")))));
     // The dry acorn has been an acorn since it was planted. Its wake at 60
-    // left it one, and that is the update the reading names.
-    assert_eq!(w.reading(2, None), Some(read("acorn", 60, Some(false), Next::Wake(120), Some(Ok("acorn")))));
+    // left it one: an update, and not the start of its stage.
+    assert_eq!(w.reading(2, None), Some(read("acorn", 0, 60, Some(false), Next::Wake(120), Some(Ok("acorn")))));
     // A tiny in the crown's way, off the author's probe: the engine's own check says so.
     let mut tiny = Body::of_size(0.017);
     tiny.feet = [20.1, 0.2, 24.0];
     w.players.insert("bea".into(), tiny);
     let blocked = Some(Err("growth space occupied"));
-    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Wake(120), blocked)));
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, 60, Some(true), Next::Wake(120), blocked)));
     advance(&mut w, 1, 1);
-    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Retry(180), blocked)));
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, 60, Some(true), Next::Retry(180), blocked)));
     w.players.remove("bea");
-    assert_eq!(w.reading(1, None), Some(read("sapling", 60, Some(true), Next::Retry(180), Some(Ok("mature oak")))));
+    assert_eq!(w.reading(1, None), Some(read("sapling", 60, 60, Some(true), Next::Retry(180), Some(Ok("mature oak")))));
     assert_eq!(open(w.to_save(), 0.017).reading(1, None), w.reading(1, None).clone());
+}
+
+/// When its life began and when its stage began, as `w.life(id)` keeps them.
+fn began(w: &World, id: u32) -> (u64, u64) {
+    let r = w.life(id).unwrap();
+    (r.born, r.since)
+}
+
+#[test]
+fn each_stage_keeps_when_it_began_and_the_oak_its_age() {
+    let mut w = open(garden(), 1.7);
+    advance(&mut w, 10, 1);
+    apply(&mut w, plant(20.0, vec![]));
+    apply(&mut w, plant(23.0, vec![]));
+    apply(&mut w, plant(26.0, vec![2.0]));
+    assert_eq!([1, 2, 3].map(|id| began(&w, id)), [(10, 10); 3]);
+    // Grouped and single ticks agree, and a dry wake keeps its stage's start.
+    let mut fast = open(w.to_save(), 1.7);
+    advance(&mut w, 60, 1);
+    advance(&mut fast, 60, 4);
+    assert_eq!(fast.to_save(), w.to_save());
+    assert_eq!(w.life(2).unwrap().value.last, 70);
+    assert_eq!([1, 2, 3].map(|id| began(&w, id)), [(10, 70), (10, 10), (10, 10)]);
+    // A wake refused for a tiny in the crown's way is no new stage.
+    let mut tiny = Body::of_size(0.017);
+    tiny.feet = [20.1, 0.2, 24.0];
+    w.players.insert("bea".into(), tiny);
+    advance(&mut w, 60, 1);
+    assert!(w.life(1).unwrap().refusal.is_some());
+    assert_eq!(began(&w, 1), (10, 70));
+    w.players.remove("bea");
+    // Halfway through, a restart keeps both ticks.
+    let mut cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap(), 0.017);
+    for world in [&mut w, &mut cold] {
+        advance(world, 60, 4);
+        stage(world, 2);
+        assert_eq!(began(world, 1), (10, 190));
+        let r = world.reading(1, None).unwrap();
+        assert_eq!((r.stage.as_str(), world.clock - r.born, r.since, r.updated), ("mature oak", 180, 190, 190));
+    }
+    assert_eq!(cold.to_save().to_text(), w.to_save().to_text());
+    // A planting undone and redone keeps its age: the record comes back as it was.
+    let kept = w.life(3).unwrap().clone();
+    apply(&mut w, Action::Undo);
+    assert!(w.life(3).is_none());
+    advance(&mut w, 5, 1);
+    apply(&mut w, Action::Redo);
+    assert_eq!(began(&w, 3), (10, 10));
+    assert_eq!(w.life(3).unwrap().value, kept.value);
+}
+
+#[test]
+fn a_stage_that_begins_before_its_life_or_after_its_update_is_refused() {
+    let text = include_str!("corpus/smart/growing-oak-60.plateau");
+    for (from, to) in [(r#""born":0,"since":60"#, r#""born":61,"since":60"#), (r#""born":0,"since":60"#, r#""born":0,"since":61"#)] {
+        assert!(text.contains(from));
+        let save = WorldSave::from_text(&text.replacen(from, to, 1));
+        assert!(save.err().unwrap().to_string().contains("invalid lifecycle record for #1"));
+    }
 }
 
 #[test]

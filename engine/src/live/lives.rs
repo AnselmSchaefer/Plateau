@@ -108,6 +108,10 @@ impl WakeQueue {
 #[serde(deny_unknown_fields)]
 pub struct Record {
     pub value: Life,
+    /// The tick its life began, by planting or placing. Its age is the clock less this.
+    pub born: u64,
+    /// The tick its current form began: a callback that keeps the form keeps this.
+    pub since: u64,
     pub generation: u64,
     pub sequence: Option<u64>,
     pub refusal: Option<Refusal>,
@@ -128,8 +132,12 @@ pub struct Immersion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
     pub stage: String,
+    /// The tick its life began: its age is the clock less this.
+    pub born: u64,
+    /// The tick its stage began.
+    pub since: u64,
     /// The tick of its last committed callback, which may have left its stage
-    /// as it was: not when that stage began, which no record keeps.
+    /// as it was: a dry acorn's wake updates it and stays an acorn.
     pub updated: u64,
     /// Its stage's probes as they read now, in order: whether each senses
     /// occupancy (or else water), and its value (`None`: unavailable).
@@ -199,6 +207,8 @@ impl Lives {
                 || v.form == 0
                 || v.state.len() > MOST_STATE
                 || v.last > clock
+                || r.born > r.since
+                || r.since > v.last
                 || v.wake_at.is_some_and(|at| at <= v.last)
                 || v.wake_at.is_some() != r.sequence.is_some()
                 || r.immersion.and_then(|i| i.check_at).is_some_and(|at| {
@@ -250,13 +260,17 @@ impl Lives {
         Ok(lives.clone())
     }
 
-    fn stage(&self, value: Life, generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
+    /// `began`: when its life and its current form began.
+    fn stage(&self, value: Life, began: (u64, u64), generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
         let sequence = value.wake_at.map(|_| self.next);
         if sequence == Some(u64::MAX) {
             bail!("wake sequence exhausted");
         }
+        let (born, since) = began;
         Ok(Record {
             value,
+            born,
+            since,
             generation,
             sequence,
             refusal,
@@ -381,14 +395,14 @@ impl World {
             Next::Wake(at) | Next::Retry(at) => Some(at),
             Next::Stopped => Some(self.clock + 1),
             Next::Watching => None,
-            Next::Asleep => return Some(Reading { stage: form.name.clone(), updated: record.value.last, probes, next, then: None }),
+            Next::Asleep => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then: None }),
         };
         let then = match self.propose(id, None, due) {
             Ok(None) => None,
             Ok(Some((next, _))) => Some(Ok(el.definition.form(next.value.form).map_or_else(|e| e.to_string(), |f| f.name.clone()))),
             Err(error) => Some(Err(format!("{error:#}"))),
         };
-        Some(Reading { stage: form.name.clone(), updated: record.value.last, probes, next, then })
+        Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then })
     }
 
     /// Sample once in ID order, at the placement's scale and logical pose.
@@ -470,7 +484,8 @@ impl World {
                 // The field may have changed while this object was gone.
                 i.check_at = Some(self.clock + 1);
             }
-            return self.lives.stage(previous.value.clone(), generation, previous.refusal, site).map(Some);
+            let began = (previous.born, previous.since);
+            return self.lives.stage(previous.value.clone(), began, generation, previous.refusal, site).map(Some);
         }
         // A split cannot reproduce the parent's initial state on every fragment.
         if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
@@ -482,7 +497,8 @@ impl World {
         let samples = self.observations(pl, form)?;
         let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
         let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
-        self.lives.stage(value, 1, None, site).map(Some)
+        let began = (value.last, value.last);
+        self.lives.stage(value, began, 1, None, site).map(Some)
     }
 
     fn switch(&self, id: u32) -> Option<SwitchedLight> {
@@ -542,7 +558,7 @@ impl World {
         };
         let mut value = old.value.clone();
         value.wake_at = Some(at);
-        let record = match self.lives.stage(value, generation + 1, old.refusal, old.immersion) {
+        let record = match self.lives.stage(value, (old.born, old.since), generation + 1, old.refusal, old.immersion) {
             Ok(record) => record,
             Err(error) => return Outcome::Denied(error.to_string()),
         };
@@ -597,7 +613,9 @@ impl World {
         } else {
             self.baseline(pl, form, &samples, after)?
         };
-        let record = self.lives.stage(next, generation, None, site)?;
+        // A wake that keeps its form keeps when that form began.
+        let since = if next.form == old.value.form { old.since } else { next.last };
+        let record = self.lives.stage(next, (old.born, since), generation, None, site)?;
         // Last fallible operation. The immutable inputs, queue slot and state have
         // all passed validation before replacing the one affected layer.
         let growth = match el.definition.staged && record.value.form != old.value.form {
@@ -692,8 +710,9 @@ impl World {
                     };
                     let refusal = if exhausted { Refusal::OverBudget } else { Refusal::Failed };
                     let site = old.immersion.map(|i| Immersion { check_at: None, ..i });
+                    let began = (old.born, old.since);
                     self.lives
-                        .stage(value, old.generation.saturating_add(1), Some(refusal), site)
+                        .stage(value, began, old.generation.saturating_add(1), Some(refusal), site)
                         .expect("retry has a sequence or is parked")
                 }
             };

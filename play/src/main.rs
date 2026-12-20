@@ -1034,9 +1034,14 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
         Next::Watching => "watching water".into(),
         Next::Asleep => "asleep".into(),
     };
-    // When its stage began is kept nowhere: say only when it was last updated.
-    let ago = world.clock.saturating_sub(r.updated);
-    let mut reading = format!("{} - {}, updated {ago} ticks ago (tick {}), {next}", world.element_name(id), r.stage, r.updated);
+    // Its stage and age, then a later callback that kept the stage, if any.
+    let age = world.clock.saturating_sub(r.born);
+    let mut reading = format!("{} - {} since tick {}, {age} ticks old", world.element_name(id), r.stage, r.since);
+    if r.updated != r.since {
+        let ago = world.clock.saturating_sub(r.updated);
+        reading.push_str(&format!(", updated {ago} ticks ago (tick {})", r.updated));
+    }
+    reading.push_str(&format!(", {next}"));
     // What its probes sense now, by kind: water, then occupied space.
     for (occupied, yes, no) in [(false, "wet", "dry"), (true, "space taken", "space clear")] {
         let read: Vec<bool> = r.probes.iter().filter(|p| p.0 == occupied).filter_map(|p| p.1).collect();
@@ -3432,8 +3437,8 @@ mod tests {
         let save = WorldSave::load(&root.join("engine/tests/corpus/smart/garden-gauges.plateau")).unwrap();
         let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
         let before = world.hash();
-        assert_eq!(element_reading(&mut world, 1, None).as_deref(), Some("Water gauge - wet, updated 59 ticks ago (tick 60), next wake at 120, now 8 of 16 wet, then stays wet"));
-        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Water gauge - dry, updated 59 ticks ago (tick 60), next wake at 120, now dry, then stays dry"));
+        assert_eq!(element_reading(&mut world, 1, None).as_deref(), Some("Water gauge - wet since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now 8 of 16 wet, then stays wet"));
+        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Water gauge - dry since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now dry, then stays dry"));
         assert_eq!(element_reading(&mut world, 3, None), None);
         assert_eq!(world.hash(), before);
     }
@@ -3444,7 +3449,12 @@ mod tests {
         let save = WorldSave::load(&root.join("engine/tests/corpus/smart/growing-oak-60.plateau")).unwrap();
         let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
         let before = world.hash();
-        assert!(element_reading(&mut world, 1, None).unwrap().contains("anchor #7"));
+        let oak = element_reading(&mut world, 1, None).unwrap();
+        assert!(oak.starts_with("Growing oak - sapling since tick 60, 60 ticks old, next wake at 120"), "{oak}");
+        assert!(oak.contains("anchor #7"));
+        // The dry acorn's wake at 60 kept its stage: an update since it began.
+        let acorn = element_reading(&mut world, 2, None).unwrap();
+        assert!(acorn.starts_with("Growing oak - acorn since tick 0, 60 ticks old, updated 0 ticks ago (tick 60)"), "{acorn}");
         let snap = |id| place::anchor_snap(&world, id, [20.31, 0.26, 24.0], "elements/modules/branch-platform.wasm", 0.0, 1.0);
         assert_eq!(snap(1).unwrap().transform.pos, [20.3125, 0.07 + 0.1875, 24.0]);
         assert!(snap(2).is_none());
@@ -3460,10 +3470,10 @@ mod tests {
         let log = ActionLog::read(&corpus.join("wick-dry.jsonl")).unwrap();
         live::replay(&mut world, &log[..2]).unwrap();
         let before = world.hash();
-        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Cotton wick - wet, updated 59 ticks ago (tick 0), next wake at 60, now dry, last reading wet, water check at 60, then dry"));
+        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Cotton wick - wet since tick 0, 59 ticks old, next wake at 60, now dry, last reading wet, water check at 60, then dry"));
         assert_eq!(world.hash(), before);
         live::replay(&mut world, &log[2..]).unwrap();
-        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Cotton wick - dry, updated 3 ticks ago (tick 60), watching water, now dry, last reading dry"));
+        assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Cotton wick - dry since tick 60, 63 ticks old, watching water, now dry, last reading dry"));
     }
 
     #[test]

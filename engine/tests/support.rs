@@ -856,8 +856,8 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    made again 2026-12-06 (R1): `plateau-log 2` keeps the world's clock on each line; the
     //    save, the SDF and the chunks the same, and the log replayed onto that same save. The save's
     //    made again 2026-12-14 (V): `plateau-world 4` heads it; the log, the SDF and the chunks the
-    //    same. I1 changes only the save header here to `plateau-world 7`.
-    const KEPT_SAVE_SHA: &str = "14a39d09e52ee1fa8564cd3c75f2a5a10c0353d1c2295fd7446b1cc65b9b46d8";
+    //    same. I1 and I2 change only the save header here, now `plateau-world 8`.
+    const KEPT_SAVE_SHA: &str = "3779aa54fab9b7d2e5f1e0e7d68c797a8dcc55959fb4f391365d506cdfd308d4";
     const KEPT_LOG_SHA: &str = "c8675407d17a2a97ea3e98c97e43f91dd2126ae341e752ac076163b736fd5ea8";
     const KEPT_SDF: [u64; 8] = [
         0xa4ec_3407_8b19_e715,

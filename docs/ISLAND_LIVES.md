@@ -45,6 +45,7 @@ wet root site and an initially clear growing space.
 | `state` | WIT byte list in decimal. These schemas have exactly three bytes, version 1 followed by an unsigned little-endian 16-bit value. Reject trailing data, unknown versions and inconsistent values. |
 | `stock` | Engine-owned u64 balance. Placement provides two growth credits or 300 mJ. The unit and allowed costs belong to the checked definition and world policy. No conversion between these examples. |
 | `revision` | u32 geometry revision starting at zero. Increment only when a validated replacement body commits. A light change leaves it alone. |
+| `born`, `since` | Host-kept u64 ticks: when the life began (planting or placement) and when its current form began. Age is the clock less `born`. A response that keeps the form, a refusal and a retry keep `since`. Undo and redo of the placement keep both. Added in I2 with `plateau-world 8`. |
 | `generation`, `wake` | u64 cancellation generation and either null or a pair of u64 values, due tick and insertion sequence. Each replacement or cancellation advances the generation. Queue entries carry that generation. |
 | `next_sequence` | Next unused positive world sequence, persisted even when the queue is empty. Never reuse a cancelled sequence. |
 | `refusal` | Null on success or the host's last reason for refusing scheduled work. A denied player action can report its reason to the caller without touching the placement. |
