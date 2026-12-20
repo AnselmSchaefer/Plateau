@@ -75,7 +75,7 @@ impl World {
                     out.boxes.push(corners_box(*after, lo, hi));
                 }
             }
-            WorldAction::Fell { before, after } | WorldAction::Refit { before, after } => {
+            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
                 out.boxes.extend(self.placed_box(before));
                 out.boxes.extend(self.placed_box(after));
             }
@@ -174,7 +174,7 @@ impl World {
 
     /// Why `who` may not undo or redo `action` because of another's held plot, respecting any
     /// `Edit::spare` carried by an `SdfEdit`. With `skip_settled`, `Fell` and `Refit` are passed
-    /// over (for redo, where the originating action already owns its box).
+    /// over (redo checks the swept path of every fall separately).
     pub(super) fn staked_off_action(&mut self, who: &str, action: &WorldAction, skip_settled: bool) -> Option<String> {
         if self.stakes.is_empty() {
             return None;
@@ -253,6 +253,21 @@ impl World {
             }
         }
         self.history.redo.retain(|_, s| !s.is_empty());
+    }
+
+    /// Check the entire recorded fall before the first part of a redo is
+    /// applied. Its cut may be allowed even when the crown crosses a boundary.
+    pub(super) fn redo_falls_refused(&self, author: &str, size: f32, action: &WorldAction, excavation: bool) -> Option<String> {
+        match action {
+            WorldAction::Many(all) => all.iter().find_map(|a| self.redo_falls_refused(author, size, a, excavation)),
+            WorldAction::Fell { before, sweeps, .. } => {
+                if excavation && let Some(owner) = self.protected_owner(before.id, author) {
+                    return Some(format!("would remove support from {owner}'s {}", self.element_name(before.id)));
+                }
+                self.locked_off(author, before.id).or_else(|| sweeps.iter().find_map(|&b| self.fall_refused(author, size, b)))
+            }
+            _ => None,
+        }
     }
 
     /// Why `author` (of height `size`) may not redo `action` under the world's current rules and
@@ -445,7 +460,7 @@ impl World {
     /// Excavation may not set someone else's placement falling without
     /// leave. Use the same test to decide whether to stage the excavation.
     pub(super) fn protected_owner(&self, id: u32, player: &str) -> Option<&str> {
-        self.owner_of(id).filter(|&owner| owner != player && !self.has_leave(owner, player))
+        self.owner_of(id).filter(|&owner| owner != player && (!self.has_leave(owner, player) || self.locked_off(player, id).is_some()))
     }
 
     /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a

@@ -792,7 +792,7 @@ fn what_settled_after_a_carve_keeps_its_place_through_undo_and_redo() {
     let mut after = before.clone();
     after.promoted = Some(1);
     let mut settled = (**world.history.undo.last().unwrap()).clone();
-    settled.action = WorldAction::Fell { before, after };
+    settled.action = WorldAction::Fell { before, after, sweeps: vec![([31.0, -0.5, 49.0], [33.0, 0.5, 51.0])] };
     settled.graph = Default::default();
     settled.continues = true;
     world.history.undo.push(settled.into());
@@ -800,6 +800,18 @@ fn what_settled_after_a_carve_keeps_its_place_through_undo_and_redo() {
 
     done(&mut world, ANN, &mut ann, Action::Undo);
     assert_eq!(world.edits.len(), 1);
+    // Only the later settling line enters this plot. Refuse the whole
+    // group before reapplying the original carve, preserving the retry.
+    let original = world.rules.clone();
+    world.rules.set_area(AreaPolicy::owned([0, 0], BEA).with_role("builders", plateau_engine::rules::RolePolicy::builder(), &[ANN]));
+    world.rules.set_plot(plateau_engine::rules::Plot {
+        id: 8, name: "new-reserve".into(), owners: vec![BEA.into()],
+        lo: [31.0, -1.0, 49.0], hi: [33.0, 1.0, 51.0], roles: Default::default(), visitor_policy: None,
+    });
+    let before = world.hash();
+    assert!(denied(act(&mut world, ANN, &mut ann, Action::Redo)).contains("new-reserve"));
+    assert_eq!(world.hash(), before);
+    world.rules = original;
     done(&mut world, ANN, &mut ann, Action::Redo);
     // Ann's carve is #1 now: the log is carved from #2 on, not by ann's again.
     assert_eq!(world.edits.len(), 2);

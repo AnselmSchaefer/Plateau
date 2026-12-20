@@ -1580,13 +1580,29 @@ fn a_falling_crown_respects_rule_book_plots_and_claimed_tiles() {
         assert!(matches!(&out, Outcome::Denied(s) if s.contains(if tile { "area (1, 0)" } else { "tiny-reserve" })), "{tile}: {out:?}");
         assert!(!w.unsettled());
         assert_eq!(w.hash(), before);
+        let restricted = w.rules.clone();
         if tile {
             w.rules.set_area(AreaPolicy::owned([1, 0], "bea").with_role("builders", RolePolicy::builder(), &["local"]));
         } else {
-            w.rules.plots[0].visitor_policy = Some(RolePolicy::builder());
+            // No boundary at all on the original fall. Its path still
+            // matters if the reserve is created after undo.
+            w.rules.plots.clear();
         }
         let s = done(act(&mut w, &mut body, cut));
         assert!(!s.fell.is_empty());
+        laws_hold(&mut w);
+        let landed = w.to_save();
+        done(act(&mut w, &mut body, Action::Undo));
+        let permitted = std::mem::replace(&mut w.rules, restricted);
+        let before = w.hash();
+        w.take_changes();
+        let out = act(&mut w, &mut body, Action::Redo);
+        assert!(matches!(&out, Outcome::Denied(s) if s.contains(if tile { "area (1, 0)" } else { "tiny-reserve" })), "{tile}: {out:?}");
+        assert_eq!(w.hash(), before);
+        assert!(w.take_changes().is_empty());
+        w.rules = permitted;
+        done(act(&mut w, &mut body, Action::Redo));
+        assert_eq!(w.to_save(), landed);
         laws_hold(&mut w);
     }
 }

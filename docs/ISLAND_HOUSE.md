@@ -133,6 +133,9 @@ replica rollback, late join and reload. The same receipt prevents another
 placement, debit or soil credit. A placement receipt names the new component
 ID, which remains reserved if the component is later removed. Ask
 `World::project_member` for the live ID and the ordinary graph for its joints.
+Redo checks the original builder size, current locks and permissions along
+the recorded path of each fall, including later settling steps. A refused
+redo stays available if the builder regains permission or changes back.
 
 The current trial allows 64 projects, each with up to 32 ordered steps and
 a 16 KiB save record. In `plateau-world 10` each survey names material or
@@ -140,8 +143,21 @@ air at offsets in millimetres from the origin. A plan can ask for up to 64
 points within 64 m on each axis. The engine checks the composed world at
 the builder’s size before the survey earns a receipt, then before and after
 each subsequent operation. In this example each tread must have stone 2 cm
-below its centre and air 2 cm above it. Damage between probes can escape
-detection. Blueprint expansion still uses the fixture.
+below its centre and air 2 cm above it. The survey checks the interior of
+each solid mesh at its current pose. Placing a pillar over the air probe
+fails even when its nearest triangle is 2 cm away. Damage between probes
+can escape detection. Blueprint expansion still uses the fixture.
+
+To replay the combined room and tiny house trial, run from the project root.
+The test writes a starting save beside each log in Cargo's temporary directory.
+Use a copy for the window so that saving there preserves the starting state.
+
+```bash
+cargo test --release -p plateau-engine --test construction the_fixed_room_is_built_and_extended
+room=target/tmp/room-by-hand-Workshop
+cp "$room.plateau" "$room-window.plateau"
+cargo run --release -p plateau-play -- --save "$room-window.plateau" --player ann --replay "$room.jsonl"
+```
 
 Design units and labour are project accounting. They cannot be exchanged
 for inventory and do not advance the simulation clock. I2 must check actual

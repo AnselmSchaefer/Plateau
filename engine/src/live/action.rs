@@ -1746,17 +1746,18 @@ impl World {
         let body = &mut *actor.body;
         self.finish_all_falls(Some(&mut *body));
         let Some(mut done) = self.history.redo_of(&author).pop() else { return Outcome::Unchanged("nothing to redo".into()) };
-        if done.project.as_ref().is_some_and(|change| !self.project_matches(change, true)) {
-            self.history.redo_of(&author).push(done);
-            return Outcome::Denied("project has changed".into());
-        }
-        if let Some(super::projects::Change::Step { id, index, .. }) = &done.project
-            && let Err(why) = self.check_surveys(*id, *index)
+        if let Some(change) = &done.project
+            && let Err(why) = self.check_project_redo(change, body.size)
         {
             self.history.redo_of(&author).push(done);
             return Outcome::Denied(why);
         }
-        if let Some(why) = self.redo_refused(&author, body.size, &done.action) {
+        let excavation = done.action.excavates();
+        let refused = self.redo_refused(&author, body.size, &done.action).or_else(|| {
+            let further = self.history.redo[&author].iter().rev().take_while(|d| d.continues);
+            std::iter::once(&done).chain(further).find_map(|d| self.redo_falls_refused(&author, body.size, &d.action, excavation))
+        });
+        if let Some(why) = refused {
             self.history.redo_of(&author).push(done);
             return Outcome::Denied(why);
         }

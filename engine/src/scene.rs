@@ -314,6 +314,15 @@ impl LiveInstance {
     }
 }
 
+/// A solid in mesh coordinates, shared by every pose of its instances.
+fn solid_mesh(mesh: &MeshData) -> Option<MeshSdf> {
+    MeshSdf::from_solid_scene(&Scene {
+        meshes: vec![mesh.clone()],
+        instances: vec![Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: true }],
+        lights: Vec::new(),
+    })
+}
+
 /// Live procedural scene state + collision & raycast queries across base area (`owner = 0`) and
 /// any number of placed standalone elements (`owner > 0`).
 #[derive(Clone, Debug, Default)]
@@ -498,12 +507,7 @@ impl SceneWorld {
             solid_meshes.dedup();
             for m in solid_meshes {
                 let Some(mesh) = scene.meshes.get(m as usize) else { continue };
-                let one = Scene {
-                    meshes: vec![mesh.clone()],
-                    instances: vec![Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: true }],
-                    lights: Vec::new(),
-                };
-                if let Some(sdf) = MeshSdf::from_solid_scene(&one) {
+                if let Some(sdf) = solid_mesh(mesh) {
                     self.area_sdfs.insert((owner, m), std::sync::Arc::new(sdf));
                 }
             }
@@ -936,6 +940,35 @@ impl SceneWorld {
     /// Whether there are any solid procedural instances to collide with.
     pub fn has_solids(&self) -> bool {
         !self.solid_static.is_empty() || self.dynamic.values().any(|l| l.visible && l.instance.solid)
+    }
+
+    /// Add solid interiors to a survey of the field. The surface distance used
+    /// for walking is unsigned, even inside a closed mesh. Ask only meshes
+    /// containing a probe in their bounds, at their live collision transforms.
+    pub(crate) fn survey_solids<'a>(&self, points: &[[f32; 3]], answers: &mut [Answer], mesh: impl Fn(u32, u32) -> Option<&'a MeshData>) -> Result<()> {
+        let mut built = BTreeMap::new();
+        let solids = self.solid_static.values().flatten().chain(self.dynamic.values().filter(|l| l.visible && l.instance.solid));
+        for live in solids {
+            let key = (live.owner, live.instance.mesh);
+            for (&p, answer) in points.iter().zip(answers.iter_mut()) {
+                if (0..3).any(|i| p[i] < live.world_lo[i] || p[i] > live.world_hi[i]) {
+                    continue;
+                }
+                let sdf = match self.area_sdfs.get(&key) {
+                    Some(sdf) => sdf.as_ref(),
+                    None => built.entry(key).or_insert_with(|| mesh(key.0, key.1).and_then(solid_mesh))
+                        .as_ref().ok_or_else(|| wasmtime::format_err!("cannot survey solid of #{}", live.owner))?,
+                };
+                let local = instance_world_to_local(p, &live.instance);
+                if let Some(mut hit) = sdf.sample(local, f32::EPSILON) {
+                    hit.distance *= live.min_scale;
+                    if hit.distance <= 0.0 && (hit.distance < answer.distance || !answer.material.is_solid()) {
+                        *answer = hit;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Unsigned distance from `p` to the nearest solid procedural mesh triangle (fast per-owner + per-instance AABB reject).

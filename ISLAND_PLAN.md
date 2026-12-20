@@ -1373,6 +1373,26 @@ changed. A shovel cannot reach the support check here, because it stops at
 the wood first. Workshop's whole-box tool is the one cut that does. The
 interactive walk-through in `play/` is still unconfirmed.
 
+**Final review, 2026-12-20.** Four additional cases exposed differences
+between a live operation, a survey and an operation restored from history.
+
+- [Support](engine/tests/support.rs) records the crown's path even on open
+  ground. After undo, a new reserve or a revoked builder role on the next
+  tile blocks redo. Restoring permission restores the same landing.
+  [Shared history](engine/tests/shared.rs) checks that a later settling
+  line can veto the whole group before its first edit.
+- [Construction](engine/tests/construction.rs) checks that a builder role
+  cannot override the tiny house's lock. A freehand cut, a delegated cut
+  and redo all leave the house standing. Unlocking it allows the retry.
+- A stone pillar centred on a stair tread enclosed its air probe. The
+  nearest triangle was still 2 cm away. Surveys now check signed distances
+  inside live solid meshes. The same point can confirm stone or reject air.
+- Redo checks the builder size on the reservation, survey and excavation.
+  A tiny cannot redo a person's dig. The person can still retry it.
+
+The swept boxes live in undo history. These fixes leave the save format
+and WASM interface unchanged.
+
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare
 the final scene, anchors and state with uninterrupted growth. A blocked revision
@@ -1644,8 +1664,8 @@ size. Record which steps needed help from a developer.
    Disconnect the authoring service and reopen the island using cached modules.
    Confirm that the original still grows and the variant stays the same size.
 
-**Next in I2.** Extend the room by hand and test the complete build near
-the tiny dwelling. Let an owner consent to another player's attachment
-instead of requiring one owner. Try the rope, the trunk holds and a carved
-deck's lift in the window at both sizes.
-Partition remains unavailable until I3.
+**After the I2 engine trials.** The room and tiny dwelling now share one
+trial. The oak still waits when it would lift another owner's attachment.
+Explicit consent for that lift remains a follow-up. Check the feel of the
+rope, the trunk holds and a carved deck's lift by hand at both sizes.
+I3 starts with partitioning a cut tree.

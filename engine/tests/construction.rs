@@ -992,6 +992,8 @@ fn the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home() {
         start.rules.set_area(AreaPolicy::owned([0, 0], "ann").with_role("builders", plateau_engine::rules::RolePolicy::builder(), &["bea"]));
         let mut w = open(start.clone());
         let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("room-by-hand-{mode:?}.jsonl"));
+        // A matching starting world for replay in the inspector or game window.
+        start.save(&log.with_extension("plateau")).unwrap();
         w.set_log(Some(ActionLog::create(&log).unwrap()));
 
         let home = [34.15, 0.6, 45.55];
@@ -1075,4 +1077,98 @@ fn the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home() {
         replay(&mut again, &ActionLog::read(&log).unwrap()).unwrap();
         assert_eq!(again.hash(), w.hash());
     }
+}
+
+#[test]
+fn a_survey_sees_inside_a_solid_post_on_the_first_tread() {
+    let mut w = hill(WorldMode::Workshop);
+    let mut plan = proposal(MIXED);
+    let mut post = recorded_action("post").unwrap();
+    let Action::Place { pos, scale, .. } = &mut post else { unreachable!() };
+    *pos = [32.0, 0.6, 49.35];
+    *scale = 0.25;
+    let projects::Work::Place { module_sha256, .. } = &plan.steps[4].work else { unreachable!() };
+    plan.steps[4].work = projects::Work::resolved(&post, Some(module_sha256)).unwrap();
+    apply(&mut w, "ann", begin(plan)).unwrap();
+    for step in ["stairs", "passage", "front", "back"] {
+        apply(&mut w, "ann", build(step, false)).unwrap();
+    }
+    // The stone is intact, but the centre of the air probe is 2 cm
+    // inside the base of the new pillar, away from every triangle.
+    let before = w.hash();
+    w.take_changes();
+    let out = ask(&mut w, "ann", Action::BuildStep { project: 12, step: "post".into(), delegated: false, action: Some(Box::new(post.clone())) });
+    assert_eq!(out.said(), Some("changed stairs"));
+    assert_eq!(w.hash(), before);
+    assert!(w.take_changes().is_empty());
+    assert_eq!(w.project(12).unwrap().completed(), 4);
+
+    // In a separate build the same point can positively identify stone.
+    let mut w = hill(WorldMode::Workshop);
+    apply(&mut w, "ann", post).unwrap();
+    let mut plan = proposal(MIXED);
+    let projects::Work::Survey { probes } = &mut plan.steps[0].work else { unreachable!() };
+    probes[1].material = Some(Material::Stone);
+    apply(&mut w, "ann", begin(plan)).unwrap();
+    apply(&mut w, "ann", build("stairs", false)).unwrap();
+}
+
+#[test]
+fn project_redo_requires_the_original_builder_size() {
+    let mut w = hill(WorldMode::Workshop);
+    apply(&mut w, "ann", begin(proposal(MIXED))).unwrap();
+    apply(&mut w, "ann", build("stairs", false)).unwrap();
+    apply(&mut w, "ann", build("passage", true)).unwrap();
+    let finished = w.to_save();
+    for _ in 0..3 {
+        apply(&mut w, "ann", Action::Undo).unwrap();
+    }
+    for _ in 0..3 {
+        let before = w.to_save();
+        let mut tiny = Body::of_size(SIZES[0].1);
+        tiny.feet = [32.0, 0.0, 51.0];
+        let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Redo);
+        assert_eq!(out.said(), Some("project mode or builder size changed"));
+        assert_eq!(w.to_save(), before);
+        apply(&mut w, "ann", Action::Redo).unwrap();
+    }
+    assert_eq!(w.to_save(), finished);
+}
+
+#[test]
+fn a_builder_role_cannot_override_a_house_lock_when_excavating() {
+    let mut w = hill(WorldMode::Workshop);
+    w.rules.set_area(AreaPolicy::owned([0, 0], "bea").with_role("builders", plateau_engine::rules::RolePolicy::builder(), &["ann"]));
+    let pos = [32.0, 4.0, 46.0];
+    let id = apply(&mut w, "bea", Action::Place {
+        module: "elements/modules/tiny-house.wasm".into(), pos, yaw: 0.0, rot: None, scale: 1.0,
+        fitted: false, opening: None, seed: Some(3), params: vec![],
+    }).unwrap()[0];
+    let hit = [32.0, 3.8, 46.0];
+    let edit = Edit::carve(Shape::Box { half: [0.3, 0.2, 0.3], round: 0.0 }, hit, 0.0, None, PERSON);
+    let cut = Action::Sculpt { edit, hit, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } };
+    let mut plan = proposal(MIXED);
+    plan.steps[1].work = projects::Work::resolved(&cut, None).unwrap();
+    apply(&mut w, "ann", begin(plan)).unwrap();
+    apply(&mut w, "ann", build("stairs", false)).unwrap();
+    let step = Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(cut.clone())) };
+    apply(&mut w, "ann", step.clone()).unwrap();
+    assert!(w.find(id).unwrap().pos[1] < 3.61);
+    apply(&mut w, "ann", Action::Undo).unwrap();
+    apply(&mut w, "bea", Action::Lock { id, locked: true }).unwrap();
+    let before = w.hash();
+    w.take_changes();
+    for request in [cut, step, Action::Redo] {
+        let out = ask(&mut w, "ann", request);
+        assert!(matches!(&out, Outcome::Denied(s) if s.contains("bea")), "{out:?}");
+        assert_eq!(w.hash(), before);
+        assert!(w.take_changes().is_empty());
+        assert_eq!(w.find(id).unwrap().pos, pos);
+        assert!(w.is_locked(id));
+        assert_eq!(w.project(12).unwrap().completed(), 1);
+    }
+    apply(&mut w, "bea", Action::Lock { id, locked: false }).unwrap();
+    apply(&mut w, "ann", Action::Redo).unwrap();
+    assert!(w.find(id).unwrap().pos[1] < 3.61);
+    assert_eq!(w.project(12).unwrap().completed(), 2);
 }

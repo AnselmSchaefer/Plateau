@@ -1411,23 +1411,18 @@ impl World {
         // Keep the actual drops, slides and turns. A straight line between
         // the start and the end misses a crown swinging through a reserve.
         let mut path = Vec::new();
-        let check_path = guard.is_some_and(|g| g.boundaries);
         let mut slides = 0;
         for _ in 0..8 {
             if self.settle_spent >= SETTLE_BUDGET {
                 break;
             }
-            if check_path {
-                path.push((tf, 0.0));
-            }
+            path.push((tf, 0.0));
             // Broken at a known edge, it first tips over that edge.
             if let Some((u, Some(edge))) = *push {
                 *push = None;
                 let (next, angle) = self.tip(id, &local, &radii, tf, edge, u, span, size);
                 if angle >= 0.5 * MIN_TIP_STEP {
-                    if check_path {
-                        trace_turn(&mut path, tf, edge, u, angle, span);
-                    }
+                    trace_turn(&mut path, tf, edge, u, angle, span);
                     pivot.get_or_insert(edge);
                     tf = next;
                 }
@@ -1484,9 +1479,7 @@ impl World {
                     _ => break,
                 }
             }
-            if check_path {
-                trace_turn(&mut path, tf, stand[k], u, angle, span);
-            }
+            trace_turn(&mut path, tf, stand[k], u, angle, span);
             pivot.get_or_insert(stand[k]);
             tf = next;
         }
@@ -1510,20 +1503,24 @@ impl World {
         self.unrelate_moved(id);
         self.settle_relations(id);
         let after = self.find(id).cloned().unwrap_or(before.clone());
-        if let Some(g) = guard.filter(|g| g.boundaries) {
-            path.extend([(tf, 0.0), (after.transform(), 0.0)]);
-            let (lo, hi) = self.local_box(&before).ok_or_else(|| format!("cannot verify fall of #{id}"))?;
-            for pair in path.windows(2) {
-                let (a, b) = (super::shared::corners_box(pair[0].0, lo, hi), super::shared::corners_box(pair[1].0, lo, hi));
-                let pad = pair[0].1.most(pair[1].1);
-                let sweep = ([0, 1, 2].map(|k| a.0[k].least(b.0[k]) - pad), [0, 1, 2].map(|k| a.1[k].most(b.1[k]) + pad));
-                if let Some(why) = self.fall_refused(g.who, g.size, sweep) {
-                    return Err(format!("{} would fall into another's plot: {why}", self.element_name(id)));
-                }
+        // A plot or a stake can be added between undo and redo. Retain the
+        // motion even when this change needed no permission at the time.
+        path.extend([(tf, 0.0), (after.transform(), 0.0)]);
+        let (lo, hi) = self.local_box(&before).unwrap_or((phys.local_lo, phys.local_hi));
+        let mut sweeps = Vec::with_capacity(path.len() - 1);
+        for pair in path.windows(2) {
+            let (a, b) = (super::shared::corners_box(pair[0].0, lo, hi), super::shared::corners_box(pair[1].0, lo, hi));
+            let pad = pair[0].1.most(pair[1].1);
+            let sweep = ([0, 1, 2].map(|k| a.0[k].least(b.0[k]) - pad), [0, 1, 2].map(|k| a.1[k].most(b.1[k]) + pad));
+            if let Some(g) = guard.filter(|g| g.boundaries)
+                && let Some(why) = self.fall_refused(g.who, g.size, sweep)
+            {
+                return Err(format!("{} would fall into another's plot: {why}", self.element_name(id)));
             }
+            sweeps.push(sweep);
         }
         shown.push(Shown { id, from: start, to: after.transform(), pivot });
-        self.history.push(WorldAction::Fell { before, after });
+        self.history.push(WorldAction::Fell { before, after, sweeps });
         Ok(true)
     }
 

@@ -264,7 +264,10 @@ impl World {
                 [0, 1, 2].map(|i| (i64::from(p.origin[i]) + i64::from(q.offset[i])) as f32 / 1000.0)
             }).collect();
             let mut out = Vec::new();
-            crate::chunk::sample(&mut self.combined(), &points, p.size_mm as f32 / 1000.0, &mut out)
+            crate::chunk::sample(&mut self.region, &points, p.size_mm as f32 / 1000.0, &mut out)
+                .and_then(|()| self.scene.survey_solids(&points, &mut out, |owner, mesh| {
+                    self.runtime.local_scene_of(owner)?.meshes.get(mesh as usize)
+                }))
                 .map_err(|e| format!("cannot verify {}: {e}", step.name))?;
             if out.len() != probes.len() || !out.iter().zip(probes).all(|(s, q)| match q.material {
                 Some(m) => s.material == m && s.distance < 0.0,
@@ -338,6 +341,25 @@ impl World {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The project and its recorded operations belong to the same builder
+    /// scale on redo as on first execution, including the initial reservation.
+    pub(super) fn check_project_redo(&mut self, change: &Change, size: f32) -> Result<(), String> {
+        if !self.project_matches(change, true) {
+            return Err("project has changed".into());
+        }
+        let p = match change {
+            Change::Start(p) => p.as_ref(),
+            Change::Step { id, .. } => self.project(*id).ok_or("unknown project")?,
+        };
+        if size != p.plan.size_mm as f32 / 1000.0 {
+            return Err("project mode or builder size changed".into());
+        }
+        if let Change::Step { id, index, .. } = change {
+            self.check_surveys(*id, *index)?;
+        }
+        Ok(())
     }
 
     pub(super) fn project_matches(&self, change: &Change, forward: bool) -> bool {
