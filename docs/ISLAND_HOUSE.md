@@ -68,6 +68,11 @@ reservation stops preview. A separate [live construction trial](../engine/tests/
 puts Bea’s tiny house directly on the soil bank. Ann’s cut beneath its floor
 would drop it 40 cm. The engine refuses both the freehand and delegated cut
 and leaves the project, soil, house and support relation unchanged.
+A [third trial](../engine/tests/construction.rs) places Bea's house in the
+reserved box itself. Ann builds the plan by hand and then extends the room
+by shovel, east to 5 cm short of the hollow and 75 cm to the west. A sunken
+alcove through the hollow is stopped at the house's wood. With the
+workshop's whole-box tool, the support check refuses it.
 
 The three excavation actions use `Action::Sculpt`, a sharp box, body size
 1.7 m and `Tool::Shovel`. They represent resolved construction operations.

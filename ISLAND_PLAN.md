@@ -889,7 +889,7 @@ scene collision, movement, graph updates, carving and `play/` presentation.
   Verify refusal leaves the deck, collision, stock and neighbouring lives intact.
 - [x] Close I0's refit, terrain occupancy and shared collision cases. Verify
   reach, support and permissions after settling, including across plot edges.
-- [ ] Execute a small fixed room plan through native actions. Preserve a
+- [x] Execute a small fixed room plan through native actions. Preserve a
   pre-existing staircase, fit a door and extend the room by hand. Block a
   conflicting cut near a tiny dwelling before it can remove support.
 
@@ -1347,9 +1347,31 @@ The release workspace run passed 678 tests with six ignored. Clippy passed
 for the engine, network and inspector with warnings denied. Cross-machine
 replay still awaits CI.
 
-The full room demonstration still needs a freehand extension and an
-interactive walk-through. The fixed plan and the small house on the bank
-are separate trials.
+**Room by hand trial, 2026-12-20.** The fixed plan and the tiny home now
+share one world. [`the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home`](engine/tests/construction.rs)
+starts with Bea's house in the hollow the blueprint reserves for it, 30 cm
+east of the room. Her tunnel reaches it from the bank's east face. Ann then
+completes all six steps by hand through `BuildStep`. She extends the room
+with two ordinary shovel strokes, made outside the project.
+
+- A 35 cm east alcove stops 5 cm short of the hollow. A 75 cm west alcove
+  widens the room on the other side.
+- A sunken alcove through the hollow would remove the house's floor. The
+  shovel stops at the house's wood and makes a 62.5 cm stroke that leaves
+  the house standing. The test undoes that stroke. In Workshop mode, the
+  whole-box `Tool::All` cut is refused with the world hash unchanged.
+- After every stroke the survey still finds the treads. The pillar stays
+  held up, and the door keeps its `fills` and `attached_to` relations. The
+  house stays where it was, resting on terrain.
+- In World mode the extensions credit Ann's soil, and the project keeps its
+  six receipts.
+- The world reopens from its save unchanged and replays from its log to the
+  same hash, in both modes.
+
+Only the test was added. No engine code, contract, module or save format
+changed. A shovel cannot reach the support check here, because it stops at
+the wood first. Workshop's whole-box tool is the one cut that does. The
+interactive walk-through in `play/` is still unconfirmed.
 
 **Exit tests.** Fast and ordinary clock advancement agree. At every stage compare
 the visible trunk with reach and collision from both sizes. Save halfway and compare

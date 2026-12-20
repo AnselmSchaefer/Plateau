@@ -976,3 +976,103 @@ fn a_cut_under_another_builders_tiny_house_earns_no_receipt() {
     replay(&mut again, &ActionLog::read(&log).unwrap()).unwrap();
     assert_eq!(again.hash(), w.hash());
 }
+
+// The I2 room trial in one world: Bea's tiny home already sits in the box
+// the blueprint keeps for it, 30 cm east of the room. Ann builds the fixed
+// plan through the live project, then extends the room by hand.
+#[test]
+fn the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home() {
+    let tiny = SIZES[0].1;
+    for mode in [WorldMode::Workshop, WorldMode::World] {
+        let mut start = hill(mode).to_save();
+        // Her hollow, inside the reservation, and the tunnel to it from the
+        // bank's east face, both dug at her size before the project.
+        start.edits.push(Edit::carve(Shape::Box { half: [0.2, 0.2, 0.3], round: 0.0 }, [34.15, 0.8, 45.55], 0.0, None, tiny));
+        start.edits.push(Edit::carve(Shape::Box { half: [0.35, 0.02, 0.02], round: 0.0 }, [34.7, 0.62, 45.55], 0.0, None, tiny));
+        start.rules.set_area(AreaPolicy::owned([0, 0], "ann").with_role("builders", plateau_engine::rules::RolePolicy::builder(), &["bea"]));
+        let mut w = open(start.clone());
+        let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("room-by-hand-{mode:?}.jsonl"));
+        w.set_log(Some(ActionLog::create(&log).unwrap()));
+
+        let home = [34.15, 0.6, 45.55];
+        let mut bea = Body::of_size(tiny);
+        bea.feet = [34.3, 0.6, 45.55];
+        let place = Action::Place {
+            module: "elements/modules/tiny-house.wasm".into(), pos: home, yaw: 0.0, rot: None, scale: 1.0,
+            fitted: false, opening: None, seed: Some(3), params: vec![],
+        };
+        let Outcome::Done(s) = w.apply_settled(Actor { id: "bea", body: &mut bea }, place) else { panic!("the tiny house") };
+        let [house]: [u32; 1] = s.added.try_into().unwrap();
+        assert_eq!(w.graph.supports_of(house), [Node::Terrain]);
+
+        // The fixed plan, each step by Ann's own hand through the project.
+        apply(&mut w, "ann", begin(proposal(&[]))).unwrap();
+        for step in ["stairs", "passage", "front", "back", "post", "door"] {
+            apply(&mut w, "ann", build(step, false)).unwrap();
+        }
+        let p = w.project(12).unwrap();
+        assert!(p.next_step().is_none());
+        let (post, door) = (w.project_member(12, "post").unwrap(), w.project_member(12, "door").unwrap());
+        let soil = w.inventory("ann").get(Material::Soil);
+        let kept = |w: &mut World| {
+            stairs(w).unwrap();
+            assert!(w.is_held_up(post));
+            for kind in [plateau_engine::graph::Kind::Fills, plateau_engine::graph::Kind::AttachedTo] {
+                assert!(w.graph.get(kind, &Node::Element(door), &Node::Terrain).is_some());
+            }
+            assert_eq!(w.find(house).unwrap().pos, home);
+            assert_eq!(w.graph.supports_of(house), [Node::Terrain]);
+        };
+        kept(&mut w);
+
+        let dig_with = |tool: Tool, lo: [f32; 3], hi: [f32; 3]| {
+            let center = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
+            let half = [0, 1, 2].map(|i| (hi[i] - lo[i]) * 0.5);
+            let edit = Edit::carve(Shape::Box { half, round: 0.0 }, center, 0.0, None, PERSON);
+            Action::Sculpt { edit, hit: center, tool, target: SculptTarget::Terrain { aimed: None } }
+        };
+        let dig = |lo, hi| dig_with(Tool::Shovel, lo, hi);
+        // East, the room may grow up to 5 cm short of her hollow.
+        apply(&mut w, "ann", dig([33.55, 0.6, 45.0], [33.9, 2.8, 46.2])).unwrap();
+        kept(&mut w);
+        // A sunken alcove through the hollow would take the floor from under
+        // her house. A shovel stops at the house's wood and digs less.
+        let sunken = |tool| dig_with(tool, [33.55, 0.3, 45.0], [34.35, 2.8, 46.2]);
+        let out = ask(&mut w, "ann", sunken(Tool::Shovel));
+        assert!(matches!(&out, Outcome::Done(s) if s.fell.is_empty() && s.said.as_deref().is_some_and(|m| m.starts_with("Shovel stopped at wood"))), "{out:?}");
+        kept(&mut w);
+        apply(&mut w, "ann", Action::Undo).unwrap();
+        // The workshop's tool takes the whole box and is refused before
+        // the house can fall.
+        if mode == WorldMode::Workshop {
+            let before = w.hash();
+            w.take_changes();
+            let out = ask(&mut w, "ann", sunken(Tool::All));
+            assert!(matches!(&out, Outcome::Denied(s) if s.contains("bea's Tiny house")), "{out:?}");
+            assert_eq!(w.hash(), before);
+            assert!(w.take_changes().is_empty());
+            kept(&mut w);
+        }
+
+        // West, away from her, the room grows by 75 cm.
+        let alcove = dig([29.7, 0.6, 44.3], [30.45, 2.8, 46.7]);
+        apply(&mut w, "ann", alcove).unwrap();
+        let mut out = Vec::new();
+        w.region.sample(&[[30.0, 1.6, 45.5], [29.6, 1.6, 45.5]], PERSON, &mut out).unwrap();
+        assert!(out[0].distance > 0.0 && out[1].distance < 0.0, "{out:?}");
+        kept(&mut w);
+        assert_eq!(w.project(12).unwrap().completed(), 6);
+        if mode == WorldMode::World {
+            assert!(w.inventory("ann").get(Material::Soil) > soil);
+        }
+
+        // The same world comes back from the save and from the log.
+        w.set_log(None);
+        let mut reopened = open(WorldSave::from_text(&w.to_save().to_text()).unwrap());
+        assert_eq!(reopened.to_save(), w.to_save());
+        kept(&mut reopened);
+        let mut again = open(start);
+        replay(&mut again, &ActionLog::read(&log).unwrap()).unwrap();
+        assert_eq!(again.hash(), w.hash());
+    }
+}
