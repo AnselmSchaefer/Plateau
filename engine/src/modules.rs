@@ -22,6 +22,7 @@ use wasmtime::{bail, format_err};
 
 use crate::Result;
 use crate::edit::WorldSave;
+use crate::gallery::Gallery;
 
 /// One module a save was made of: where it is, relative to the world's root, and its bytes' hash.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,10 +241,7 @@ impl WorldSave {
     /// Reads `module` as the save names it (as named, or under `root`), and checks its bytes against
     /// the hash the save recorded for it, if it recorded one.
     pub fn read_module(&self, module: &str, root: &Path, check: ModuleCheck) -> Result<ModuleRead> {
-        let path = locate(module, root)?;
-        let bytes = std::fs::read(&path).map_err(|e| format_err!("{}: {e}", path.display()))?;
-        let changed = check_bytes(self.recorded_hash(module), module, &bytes, check)?;
-        Ok(ModuleRead { path, bytes, changed })
+        exact_bytes(module, locate(module, root), root, self.recorded_hash(module), check)
     }
 
     /// The modules the save names whose bytes, under `root`, are no longer those it recorded.
@@ -253,9 +251,58 @@ impl WorldSave {
             .into_iter()
             .filter(|name| {
                 let Some(recorded) = self.recorded_hash(name) else { return false };
-                locate(name, root).ok().and_then(|p| std::fs::read(p).ok()).is_some_and(|bytes| sha256_hex(&bytes) != recorded)
+                !Gallery::at(root).has(recorded)
+                    && locate(name, root).ok().and_then(|p| std::fs::read(p).ok()).is_some_and(|bytes| sha256_hex(&bytes) != recorded)
             })
             .collect()
+    }
+}
+
+/// The bytes of `module`, read at `path` (where it was found, or why it was not), and checked against
+/// the hash a save `recorded` for it. Where they are not those (the folder was renamed, or the
+/// module built again), the Gallery under `root` is asked for the entry with that very hash
+/// (`gallery`), never another; only failing that is a changed module refused or let through
+/// as `check` says, and a missing one refused, naming the entry it needs.
+pub fn exact_bytes(module: &str, path: Result<PathBuf>, root: &Path, recorded: Option<&str>, check: ModuleCheck) -> Result<ModuleRead> {
+    // A Gallery path pins the bytes even on the first placement, before a save has
+    // recorded them. AcceptChanged only applies to ordinary, mutable paths.
+    let relative = Path::new(module).strip_prefix(root).unwrap_or_else(|_| Path::new(module));
+    let pin = relative.parent().and_then(|dir| dir.strip_prefix(crate::gallery::DIR).ok())
+        .and_then(Path::to_str).filter(|s| crate::gallery::is_sha256(s));
+    if let (Some(pin), Some(saved)) = (pin, recorded)
+        && pin != saved
+    {
+        bail!("{module}: its Gallery hash differs from the saved hash {saved}");
+    }
+    let recorded = pin.or(recorded);
+    let read = path.and_then(|p| match std::fs::read(&p) {
+        Ok(bytes) => Ok((p, bytes)),
+        Err(e) => Err(format_err!("{module}: {}", io_reason(e.kind()))),
+    });
+    if let Ok((_, bytes)) = &read
+        && recorded.is_none_or(|r| sha256_hex(bytes) == r)
+    {
+        return read.map(|(path, bytes)| ModuleRead { path, bytes, changed: false });
+    }
+    if let Some(recorded) = recorded
+        && let Some((path, bytes)) = Gallery::at(root).fetch(recorded)
+    {
+        return Ok(ModuleRead { path, bytes, changed: false });
+    }
+    match (read, recorded) {
+        (Ok((path, bytes)), _) => {
+            if let Some(pin) = pin {
+                bail!("{module}: Gallery entry {pin} has different bytes. Restore the original module before using it");
+            }
+            let changed = check_bytes(recorded, module, &bytes, check)?;
+            Ok(ModuleRead { path, bytes, changed })
+        }
+        (Err(e), Some(recorded)) => Err(format_err!(
+            "{e:#}; the world needs the module with sha256 {recorded}, and the Gallery has no such entry ({}/{recorded}/): \
+             put the folder back, import the module it was made with (`plateau gallery import`), or build it again from the same source",
+            Gallery::at(root).dir().display()
+        )),
+        (Err(e), None) => Err(e),
     }
 }
 

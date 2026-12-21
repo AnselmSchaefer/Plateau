@@ -577,6 +577,18 @@ pub struct Talk {
 }
 
 impl Talk {
+    /// One owner per key, even when a whole search arrives in a single frame.
+    /// Returns whether the key was consumed and any finished chat message.
+    pub(crate) fn route(&mut self, place: &mut PlaceMode, online: bool, key: &Key, text: Option<&str>, repeat: bool) -> (bool, Option<String>) {
+        if self.typing.is_none() && place.active && place.press(key, text, repeat) {
+            return (true, None);
+        }
+        if online && (self.typing.is_some() || *key == Key::Enter) {
+            return (true, self.press(key, text, repeat));
+        }
+        (false, None)
+    }
+
     /// What `who` said just now.
     pub fn over(&self, who: &str) -> Option<&str> {
         self.said.iter().rev().find(|s| s.who == who && s.at.elapsed() < OVER_HEAD).map(|s| s.text.as_str())
@@ -636,13 +648,20 @@ fn plain(text: &str) -> String {
     out
 }
 
-/// `Enter`, and what is typed after it. What is typed is no one else's: the keys are let go of before
-/// anything reads them.
-pub fn type_words(mut typed: MessageReader<KeyboardInput>, mut keys: ResMut<ButtonInput<KeyCode>>, mut talk: ResMut<Talk>, mut world: NonSendMut<Live>) {
-    let Some(shared) = world.0.shared_mut() else { return typed.clear() };
-    let mut mine = talk.typing.is_some();
+/// Route text input before movement or tools see it. Search also works offline.
+pub fn type_words(
+    mut typed: MessageReader<KeyboardInput>, mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut talk: ResMut<Talk>, mut place: ResMut<PlaceMode>, mut world: NonSendMut<Live>,
+) {
+    if !place.active {
+        place.typing = None;
+    }
+    let mut shared = world.0.shared_mut();
+    let mut mine = talk.typing.is_some() || place.typing.is_some();
     for k in typed.read().filter(|k| k.state.is_pressed()) {
-        if let Some(text) = talk.press(&k.logical_key, k.text.as_deref(), k.repeat) {
+        let (used, said) = talk.route(&mut place, shared.is_some(), &k.logical_key, k.text.as_deref(), k.repeat);
+        mine |= used;
+        if let (Some(text), Some(shared)) = (said, shared.as_mut()) {
             match shared.online.say(&text) {
                 Ok(near) => {
                     talk.add("you", &text);
@@ -653,7 +672,6 @@ pub fn type_words(mut typed: MessageReader<KeyboardInput>, mut keys: ResMut<Butt
                 Err(why) => talk.add("", why),
             }
         }
-        mine |= talk.typing.is_some();
     }
     if mine {
         keys.reset_all();

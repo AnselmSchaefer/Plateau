@@ -1,0 +1,745 @@
+//! `plateau gallery …`: the local Gallery (ISLAND_PLAN.md, I4) from the command line. The entries
+//! themselves, their index and search are the engine's (`plateau_engine::gallery`); here is how
+//! a made or carried module is taken in, judged, pictured, configured, placed and remixed.
+//!
+//! - `import PATH… | --all`: modules as they lie in this repository (`elements/modules/X.wasm`,
+//!   `made/elements/X/`, `characters/modules/X.wasm`, `made/characters/X/`, `areas/modules/X.wasm`,
+//!   `made/X/area.wasm`), with their source, pictures and (kept private) prompt.
+//! - `publish PATH [--name N] [--description D] [--tag T …] [--license L] [--reuse remix|use] [--author A]`:
+//!   one module, judged first; a failing one is not published. A `lineage.json` beside it (left by
+//!   `remix`) says what it came from.
+//! - `search [WORDS] [--kind K] [--capability C] [--size tiny|person] [--license L]`.
+//! - `inspect REF`: what its author says, apart from what was observed of its bytes, its lineage,
+//!   parameters, pictures, and anything wrong with it. REF is a hash, six or more of its first
+//!   digits, or a name only one entry has.
+//! - `preview REF [--area AREA]`: pictures of it at both sizes, kept with it.
+//! - `configure REF [NAME=VALUE …]`: the params a placement is given.
+//! - `place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]`.
+//! - `remix REF --name NEW`: its source into `made/elements/NEW/` (or `made/characters/NEW/`) to be
+//!   changed, checked (`plateau check-element NEW`) and published as a new entry naming it.
+//! - `describe REF [--name …] [--description …] [--tag …] [--license …] [--reuse …] [--author …]`:
+//!   a new revision of what its author says; its bytes and what was observed stay.
+//! - `index`: the index made again from the entries; `verify [REF]`.
+
+use std::path::{Path, PathBuf};
+
+use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Manifest, Query, Relation, Reuse, configure};
+use plateau_engine::live::{Action, Actor, Outcome, World};
+use plateau_engine::body::Body;
+use plateau_engine::edit::WorldSave;
+use plateau_engine::modules::{ModuleCheck, SavedModule};
+use plateau_engine::world::OpenWorld;
+
+use plateau_engine::compose::{PlacedElement, PlacementTransform};
+use plateau_engine::picture::{Camera, picture};
+use plateau_engine::sketch::Sketch;
+use plateau_engine::{Limits, SIZES, Size};
+
+use crate::{SEED, Settings, judge_character, judge_element};
+
+/// Who a module carried in this repository is by.
+const CARRIED_AUTHOR: &str = "plateau";
+/// Who a module made on this machine is by, unless told.
+const LOCAL_AUTHOR: &str = "local";
+const UNSPECIFIED: &str = "unspecified";
+/// Where a remix's lineage is left for `publish`.
+pub const LINEAGE: &str = "lineage.json";
+
+/// A module as it lies in the repository: its bytes and what it enters the Gallery with.
+pub struct Found {
+    pub bytes: Vec<u8>,
+    pub intake: Intake,
+    /// A made area keeps its sketch, neighbours and landscape next to area.wasm.
+    area_dir: Option<PathBuf>,
+}
+
+/// The compiler this repository builds with (`rust-toolchain.toml`'s channel).
+pub fn toolchain(root: &Path) -> String {
+    std::fs::read_to_string(root.join("rust-toolchain.toml"))
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("channel").map(|v| v.trim_start_matches([' ', '=']).trim().trim_matches('"').to_string())))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// The first paragraph of `source`'s `//!` comment, on one line.
+pub fn doc_summary(source: &str) -> String {
+    let mut lines = Vec::new();
+    for line in source.lines() {
+        let Some(text) = line.trim_start().strip_prefix("//!") else { break };
+        let text = text.trim();
+        if text.is_empty() {
+            if lines.is_empty() {
+                continue;
+            }
+            break;
+        }
+        lines.push(text);
+    }
+    lines.join(" ")
+}
+
+/// The prompt a made folder's `log.md` begins with (`# words`).
+fn prompt_of(log: &str) -> Option<String> {
+    log.lines().next().and_then(|l| l.strip_prefix("# ")).map(|w| w.trim().to_string()).filter(|w| !w.is_empty())
+}
+
+/// The words of a folder's or file's name, as tags (`oak-hollow-door` → oak, hollow, door).
+fn name_tags(name: &str) -> Vec<String> {
+    name.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(str::to_lowercase).collect()
+}
+
+fn read_pictures(paths: &[PathBuf]) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for p in paths {
+        if let (Some(name), Ok(bytes)) = (p.file_name().and_then(|n| n.to_str()), std::fs::read(p)) {
+            out.push((name.to_string(), bytes));
+        }
+    }
+    out
+}
+
+fn pngs_in(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")).collect())
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+/// What `path` (a module, or a made folder holding one) is, by where it lies, with its source,
+/// pictures, prompt and lineage beside it.
+pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
+    let path = if path.is_relative() && !path.exists() { root.join(path) } else { path.to_path_buf() };
+    // A made folder: its module inside.
+    let (module, folder) = if path.is_dir() {
+        let inside = ["element.wasm", "character.wasm", "area.wasm"].into_iter().map(|f| path.join(f)).find(|p| p.is_file());
+        (inside.ok_or_else(|| format!("{}: no element.wasm, character.wasm or area.wasm in it", path.display()))?, Some(path.clone()))
+    } else {
+        (path.clone(), None)
+    };
+    let bytes = std::fs::read(&module).map_err(|e| format!("{}: {e}", module.display()))?;
+    let file = module.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let stem = file.trim_end_matches(".wasm").to_string();
+    let dir = module.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let parent_name = dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let made = folder.is_some() || ["element", "character", "area"].contains(&stem.as_str());
+    // Carried modules lie in `<kind>s/modules/<name>.wasm`, their source in `<kind>s/<name>/`.
+    let (kind, name, source, pictures, prompt_dir) = if made {
+        let kind = match stem.as_str() {
+            "character" => Kind::Character,
+            "area" => Kind::Area,
+            _ => Kind::Element,
+        };
+        let source = dir.join(format!("{stem}.rs"));
+        let mut pictures = pngs_in(&dir.join("pictures"));
+        pictures.extend(pngs_in(&dir).into_iter().filter(|p| p.file_name().is_some_and(|n| n != "sketch.png")));
+        (kind, dir_name.clone(), source, pictures, Some(dir.clone()))
+    } else if dir_name == "modules" {
+        let kind = match parent_name.as_str() {
+            "characters" => Kind::Character,
+            "areas" => Kind::Area,
+            _ => Kind::Element,
+        };
+        let own = dir.parent().unwrap_or(Path::new(".")).join(&stem);
+        let source = own.join(match kind {
+            Kind::Character => "character.rs",
+            Kind::Area => "area.rs",
+            Kind::Element => "element.rs",
+        });
+        (kind, stem.clone(), source, pngs_in(&own), None)
+    } else if plateau_engine::character::check_character(&bytes).is_ok() {
+        (Kind::Character, stem.clone(), module.with_extension("rs"), Vec::new(), None)
+    } else {
+        (Kind::Element, stem.clone(), module.with_extension("rs"), Vec::new(), None)
+    };
+    let source = std::fs::read_to_string(&source).ok();
+    let prompt = prompt_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("log.md")).ok()).and_then(|l| prompt_of(&l));
+    let lineage = match std::fs::read_to_string(dir.join(LINEAGE)) {
+        Ok(text) => serde_json::from_str::<Lineage>(&text).map_err(|e| format!("{}: {e}", dir.join(LINEAGE).display()))?,
+        Err(_) => Lineage::NEW,
+    };
+    let description = source.as_deref().map(doc_summary).filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{} {}", kind.name(), name));
+    let carried = !made && dir_name == "modules";
+    let imported_from = plateau_engine::modules::relative_to_root(&module.to_string_lossy(), root);
+    Ok(Found {
+        bytes,
+        area_dir: (made && kind == Kind::Area).then_some(dir),
+        intake: Intake {
+            kind,
+            stem,
+            authored: Authored {
+                name: name.clone(),
+                description,
+                tags: name_tags(&name),
+                author: if carried { CARRIED_AUTHOR } else { LOCAL_AUTHOR }.to_string(),
+                license: UNSPECIFIED.into(),
+                reuse: Reuse::Remix,
+            },
+            lineage,
+            source,
+            pictures: read_pictures(&pictures),
+            prompt,
+            imported_from: Some(imported_from),
+            toolchain: toolchain(root),
+        },
+    })
+}
+
+/// Judge the executable itself, with the same area inputs as `plateau check`.
+fn judge(found: &Found) -> Result<String, String> {
+    let kind = found.intake.kind;
+    let bytes = &found.bytes;
+    let judged = match kind {
+        Kind::Element => judge_element(bytes, Settings::default()),
+        Kind::Character => judge_character(bytes),
+        Kind::Area => {
+            let dir = found.area_dir.as_deref();
+            let sketch = dir.map(|d| d.join("sketch.png")).filter(|p| p.exists()).map(|p| Sketch::open(&p)).transpose()?;
+            let neighbors = dir.map(crate::load_neighbors).transpose()?.unwrap_or_default();
+            let land = dir.map(crate::load_land).transpose()?.flatten();
+            crate::judge_on(bytes, sketch.as_ref(), &neighbors, land.as_ref(), Settings::default())
+        }
+    };
+    let mut report = String::new();
+    for (law, why) in &judged.broken {
+        report += &format!("broke {law}: {why}\n");
+    }
+    for note in &judged.notes {
+        report += &format!("note: {note}\n");
+    }
+    if judged.kept() {
+        report.insert_str(0, &format!("kept every {} law ({:.1} s)\n", kind.name(), judged.seconds));
+        Ok(report)
+    } else {
+        Err(report)
+    }
+}
+
+/// Takes `found` into `gallery` if it keeps the laws it is judged by: its manifest, and whether it
+/// is new there.
+pub fn take_in(gallery: &Gallery, found: Found) -> Result<(Manifest, bool), String> {
+    judge(&found).map_err(|why| format!("{} was not published: it broke a law\n{why}", found.intake.authored.name))?;
+    gallery.add(&found.bytes, found.intake).map_err(|e| format!("{e:#}"))
+}
+
+/// Every module carried in or made in this repository.
+pub fn everything(root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for folder in ["elements/modules", "characters/modules", "areas/modules"] {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(root.join(folder))
+            .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "wasm")).collect())
+            .unwrap_or_default();
+        found.sort();
+        paths.extend(found);
+    }
+    for (folder, file) in [("made/elements", "element.wasm"), ("made/characters", "character.wasm"), ("made", "area.wasm")] {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(root.join(folder))
+            .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.join(file).is_file()).collect())
+            .unwrap_or_default();
+        found.sort();
+        paths.extend(found);
+    }
+    paths
+}
+
+/// `--flag VALUE`.
+fn flag(args: &[String], name: &str) -> Result<Option<String>, String> {
+    match args.iter().position(|a| a == name) {
+        Some(i) => args.get(i + 1).cloned().map(Some).ok_or_else(|| format!("{name} needs a value")),
+        None => Ok(None),
+    }
+}
+
+/// The arguments that are neither flags nor their values.
+fn plain(args: &[String], valued: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if valued.contains(&args[i].as_str()) {
+            i += 2;
+        } else if args[i].starts_with("--") {
+            i += 1;
+        } else {
+            out.push(args[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `NAME=VALUE` settings among `args`.
+fn settings(args: &[String]) -> Result<Vec<(String, f32)>, String> {
+    args.iter()
+        .filter(|a| a.contains('=') && !a.starts_with("--"))
+        .map(|a| {
+            let (name, value) = a.split_once('=').unwrap_or_default();
+            value.trim().parse::<f32>().map(|v| (name.trim().to_string(), v)).map_err(|e| format!("{a}: {e}"))
+        })
+        .collect()
+}
+
+fn point(s: &str) -> Result<[f32; 3], String> {
+    let v: Vec<f32> = s.split(',').map(|c| c.trim().parse::<f32>().map_err(|e| format!("{s}: {e}"))).collect::<Result<_, _>>()?;
+    <[f32; 3]>::try_from(v).map_err(|_| format!("{s}: expected X,Y,Z"))
+}
+
+/// Authored changes the flags ask for, over `a`.
+fn authored_from(args: &[String], a: &mut Authored) -> Result<(), String> {
+    let mut tags = Vec::new();
+    let mut args = args.iter();
+    while let Some(key) = args.next() {
+        if !key.starts_with("--") {
+            continue;
+        }
+        let value = args.next().filter(|v| !v.starts_with("--")).ok_or_else(|| format!("{key} needs a value"))?;
+        match key.as_str() {
+            "--name" => a.name = value.clone(),
+            "--description" => a.description = value.clone(),
+            "--tag" => tags.push(value.to_lowercase()),
+            "--license" => a.license = value.clone(),
+            "--reuse" => a.reuse = Reuse::from_name(value).ok_or_else(|| format!("--reuse {value}: expected remix or use"))?,
+            "--author" => a.author = value.clone(),
+            _ => return Err(format!("unknown metadata option {key}")),
+        }
+    }
+    if !tags.is_empty() {
+        a.tags = tags;
+    }
+    Ok(())
+}
+
+/// What an entry is, in words: its authored claims apart from what was observed.
+pub fn describe(gallery: &Gallery, m: &Manifest) -> String {
+    let a = &m.authored;
+    let o = &m.observed;
+    let mut s = format!("{} — {} {}{}\n", a.name, m.kind.name(), m.sha256, if m.experimental { " (experimental)" } else { "" });
+    s += &format!("module     {} (revision {} of its metadata, {:?})\n", m.placed_path(), m.revision, m.visibility);
+    s += &format!("contract   {}  toolchain {}\n", m.contract, m.toolchain);
+    s += "\nThe author says\n";
+    s += &format!("  {}\n  tags {}\n  by {}, license {}, reuse: {}\n", a.description, a.tags.join(", "), a.author, a.license, a.reuse.name());
+    s += "\nObserved of its bytes\n";
+    s += &format!("  calls itself {:?}\n  capabilities {}\n  fits {}\n", o.name, o.capabilities.join(", "), o.fits.join(", "));
+    for p in &o.params {
+        s += &format!("  param {:?}: {} to {}, initially {}\n", p.name, p.low, p.high, p.initial);
+    }
+    if !o.forms.is_empty() {
+        s += &format!("  forms {}\n", o.forms.join(", "));
+    }
+    if !o.materials.is_empty() {
+        s += &format!("  materials {}\n", o.materials.join(", "));
+    }
+    if let Some([lo, hi]) = o.bounds {
+        s += &format!("  bounds {:.3?} to {:.3?} m\n", lo, hi);
+    }
+    if let Some(kg) = o.mass_kg {
+        s += &format!("  mass {kg:.3} kg\n");
+    }
+    if !o.relations.is_empty() {
+        s += &format!("  declares {}\n", o.relations.join(", "));
+    }
+    if let Some(c) = &o.character {
+        s += &format!(
+            "  {:.3} m tall, {:.2} kg, walks {:.2} m/s, runs {:.2} m/s, carries {:.2} kg; abilities {}\n",
+            c.height,
+            c.mass,
+            c.walk,
+            c.run,
+            c.strength,
+            c.abilities.join(", ")
+        );
+    }
+    s += "\nLineage\n";
+    match &m.lineage.parent {
+        Some(p) => {
+            let parent = gallery.manifest(p).map(|pm| pm.authored.name).unwrap_or_else(|_| "not in this Gallery".into());
+            s += &format!("  {} of {parent} ({p})\n", m.lineage.relation.name());
+        }
+        None => s += "  new\n",
+    }
+    if let Some(from) = &m.imported_from {
+        s += &format!("  taken in from {from}\n");
+    }
+    s += &format!("  source {}\n", if m.source.is_some() { "kept (source.rs)" } else { "not kept: it cannot be remixed" });
+    if !m.pictures.is_empty() {
+        s += &format!("\nPictures\n  {}\n", m.pictures.iter().map(|p| gallery.entry_dir(&m.sha256).join(p).display().to_string()).collect::<Vec<_>>().join("\n  "));
+    }
+    let wrong = gallery.verify(&m.sha256);
+    if !wrong.is_empty() {
+        s += &format!("\nWrong with it\n  {}\n", wrong.join("\n  "));
+    }
+    let revisions = gallery.revisions(&m.sha256);
+    if !revisions.is_empty() {
+        s += &format!("\n{} earlier revision(s) of its metadata kept in revisions/\n", revisions.len());
+    }
+    s
+}
+
+/// Picture a disposable placement through the same two layers as a saved world.
+/// The Gallery directory is the module root, including for a standalone Gallery.
+fn preview_world(gallery: &Gallery, m: &Manifest, area: &Path, ground: [f32; 3], size: f32) -> plateau_engine::Result<OpenWorld> {
+    let module = format!("{}/{}", m.sha256, m.module);
+    let placed = PlacedElement {
+        id: 1, module: module.clone(), seed: SEED, pos: ground, yaw: 0.0, rot: None, scale: 1.0,
+        stamp_size: size, after_edits: 0, promoted: None, clips: Vec::new(), clip_limits: Vec::new(),
+        local_edits: Vec::new(), author: None, params: Vec::new(), locked: false,
+    };
+    let mut save = WorldSave::with_elements("", SEED, Vec::new(), vec![placed]);
+    save.modules.push(SavedModule { path: module, sha256: m.sha256.clone() });
+    OpenWorld::open(save, gallery.dir(), Some(area), size, Limits::default())
+}
+
+/// Pictures of an element or a character at both sizes, kept with its entry. An element stands on
+/// `area`'s ground at its middle, as it was made (at scale one): seen whole (`whole.png`), then from
+/// a tiny's and a person's eyes (`tiny.png`, `person.png`), as each would come upon it.
+pub fn preview(gallery: &Gallery, m: &Manifest, area: &Path) -> Result<Vec<String>, String> {
+    if let Some(why) = m.refusal() {
+        return Err(why);
+    }
+    let work = std::env::temp_dir().join(format!("plateau-preview-{}-{}", &m.sha256[..12], std::process::id()));
+    std::fs::remove_dir_all(&work).ok();
+    let mut pictures = Vec::new();
+    match m.kind {
+        Kind::Character => {
+            let (_, bytes) = gallery.fetch(&m.sha256).ok_or_else(|| format!("entry {} is not whole", m.sha256))?;
+            let out = work.join("look.png");
+            crate::character_sheet(&bytes, &out, 160)?;
+            pictures.push(("look.png".to_string(), std::fs::read(&out).map_err(|e| e.to_string())?));
+        }
+        Kind::Area => return Err("an area is pictured by `plateau check`, not here".into()),
+        Kind::Element => {
+            let e = |e: plateau_engine::Error| format!("{e:#}");
+            let area = &area.canonicalize().map_err(|e| format!("{}: {e}", area.display()))?;
+            let [lo, hi] = m.observed.bounds.unwrap_or([[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]]);
+            let middle = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])];
+            let radius = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+            let radius = if radius > 1e-3 { radius } else { 0.5 };
+            // Seen whole by the size nearer its own, then from each size's own eyes, as it was made:
+            // at scale one, standing at the area's middle.
+            let overview = if radius < 0.2 { Size::Tiny } else { Size::Person };
+            let mut views: Vec<(String, Size, Camera)> = Vec::new();
+            let (w, h) = (Settings::default().view_width, Settings::default().view_width * 9 / 16);
+            let fov = 50.0_f32;
+            for (name, size) in [("whole", overview)].into_iter().chain(Size::ALL.map(|s| (s.name(), s))) {
+                views.push((name.to_string(), size, Camera { eye: [0.0; 3], at: [0.0; 3], fov, size: size.height() }));
+            }
+            let world = OpenWorld::bare(area, SEED, overview.height(), Limits::default()).map_err(e)?;
+            let ground = {
+                let mut region = world.solid().map_err(e)?;
+                plateau_engine::body::look(&mut region, [0.0, 200.0, 0.0], [0.0, -1.0, 0.0], overview.height(), 400.0)
+                    .map_err(e)?
+                    .ok_or_else(|| format!("{}: no ground under its middle", area.display()))?
+                    .map(|c| c as f32)
+            };
+            let placed = preview_world(gallery, m, area, ground, overview.height()).map_err(e)?;
+            let at = |p: [f32; 3]| [ground[0] + p[0], ground[1] + p[1], ground[2] + p[2]];
+            for (name, size, camera) in &mut views {
+                let s = size.height();
+                if name == "whole" {
+                    let far = 1.5 * radius / (0.5 * fov.to_radians()).tan();
+                    let along = [0.55, 0.42, 0.72];
+                    camera.at = at(middle);
+                    camera.eye = at([middle[0] + far * along[0], middle[1] + far * along[1], middle[2] + far * along[2]]);
+                } else {
+                    // A tiny viewer's usual distance can put the eye inside a hill.
+                    // Stand beyond its near edge, on the ground at that point.
+                    let far = (2.5 * radius).clamp(4.0 * s, 60.0 * s).max(hi[2] - middle[2] + 4.0 * s);
+                    let [x, y, z] = at([middle[0], 0.0, middle[2] + far]);
+                    let floor = plateau_engine::body::look(&mut world.solid().map_err(e)?, [x as f64, 200.0, z as f64], [0.0, -1.0, 0.0], s, 400.0)
+                        .map_err(e)?.map_or(y, |p| p[1] as f32);
+                    camera.eye = [x, floor + 0.94 * s, z];
+                    camera.at = at([middle[0], (0.5 * hi[1]).clamp(0.5 * s, far * 0.5), middle[2]]);
+                }
+            }
+            for (name, _, camera) in &views {
+                let pixels = picture(&|| placed.solid(), camera, w, h).map_err(e)?;
+                let file = format!("{name}.png");
+                std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+                crate::write_png(&work.join(&file), &pixels, w, h)?;
+                pictures.push((file.clone(), std::fs::read(work.join(&file)).map_err(|e| e.to_string())?));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&work).ok();
+    let names = pictures.iter().map(|(n, _)| n.clone()).collect();
+    gallery.set_pictures(&m.sha256, &pictures).map_err(|e| format!("{e:#}"))?;
+    Ok(names)
+}
+
+/// Places `m` into the world saved at `save_path`, through the world's own `apply` (so it is
+/// owned, checked against the rules and kept in its log), and saves it: the new element's ID.
+pub fn place(root: &Path, m: &Manifest, save_path: &Path, tf: PlacementTransform, params: Vec<f32>, player: &str) -> Result<u32, String> {
+    if m.kind != Kind::Element {
+        return Err(format!("{} is a {}: only an element is placed", m.authored.name, m.kind.name()));
+    }
+    if let Some(why) = m.refusal() {
+        return Err(why);
+    }
+    let save = WorldSave::load(save_path).map_err(|e| format!("{}: {e:#}", save_path.display()))?;
+    let size = SIZES[1].1;
+    let (mut world, _) = World::open(save, None, root, Limits::default(), ModuleCheck::Strict, size).map_err(|e| format!("{}: {e:#}", save_path.display()))?;
+    let mut body = Body::of_size(size);
+    body.feet = tf.pos.map(f64::from);
+    let action = Action::Place { module: m.placed_path(), pos: tf.pos, yaw: 0.0, rot: Some(tf.rot), scale: tf.scale, fitted: false, opening: None, seed: None, params };
+    let id = match world.apply(Actor { id: player, body: &mut body }, action) {
+        Outcome::Done(s) => s.added.first().copied().ok_or("placed, but nothing was added")?,
+        other => return Err(format!("not placed: {other:?}")),
+    };
+    world.save(save_path).map_err(|e| format!("{}: {e:#}", save_path.display()))?;
+    Ok(id)
+}
+
+/// The folder a remix of `m` called `name` is made in.
+pub fn remix_dir(root: &Path, kind: Kind, name: &str) -> PathBuf {
+    match kind {
+        Kind::Character => root.join("made/characters").join(name),
+        Kind::Element => root.join("made/elements").join(name),
+        Kind::Area => root.join("made").join(name),
+    }
+}
+
+/// Starts a remix of `m` called `name`: its source in a new made folder, with a `lineage.json` that
+/// `publish` reads. Refused if its author does not allow it, or its source was not kept.
+pub fn remix(root: &Path, gallery: &Gallery, m: &Manifest, name: &str) -> Result<PathBuf, String> {
+    if m.authored.reuse != Reuse::Remix {
+        return Err(format!("{}'s author allows it to be used, not remixed (reuse: {})", m.authored.name, m.authored.reuse.name()));
+    }
+    let Some(source) = &m.source else {
+        return Err(format!("{} kept no source: it can be configured and placed, not remixed", m.authored.name));
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(format!("a remix's name is letters, digits and `-`, not {name:?}"));
+    }
+    let dir = remix_dir(root, m.kind, name);
+    if dir.exists() {
+        return Err(format!("{} is there already", dir.display()));
+    }
+    let text = std::fs::read_to_string(gallery.entry_dir(&m.sha256).join(source)).map_err(|e| format!("{source}: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = match m.kind {
+        Kind::Character => "character.rs",
+        Kind::Element => "element.rs",
+        Kind::Area => "area.rs",
+    };
+    std::fs::write(dir.join(file), text).map_err(|e| e.to_string())?;
+    let lineage = Lineage { relation: Relation::Remix, parent: Some(m.sha256.clone()) };
+    std::fs::write(dir.join(LINEAGE), serde_json::to_string_pretty(&lineage).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// The entry of `kind` in `root`'s Gallery that answers `words` well enough to be offered in place
+/// of making a new one, in words: it matches at least half of what is asked, and its name or tags
+/// at least one word of it. `None` if nothing does.
+pub fn best_offer(gallery: &Gallery, words: &str, kind: Kind) -> Option<plateau_engine::gallery::Hit> {
+    let asked = plateau_engine::gallery::terms(words).len();
+    let query = Query { words: words.to_string(), kind: Some(kind), ..Query::default() };
+    gallery.search(&query).ok()?.into_iter().find(|hit| {
+        let own = plateau_engine::gallery::words(&format!("{} {}", hit.row.name, hit.row.tags.join(" ")));
+        hit.row.refused.is_none() && 2 * hit.matched.len() >= asked && hit.matched.iter().any(|m| own.iter().any(|w| plateau_engine::gallery::names(m, w)))
+    })
+}
+
+/// `best_offer` in words, for `plateau make-element` and `make-character`.
+pub fn offer(root: &Path, words: &str, kind: Kind) -> Option<String> {
+    let gallery = Gallery::at(root);
+    let hit = best_offer(&gallery, words, kind)?;
+    let m = gallery.manifest(&hit.row.sha256).ok()?;
+    let params = if m.observed.params.is_empty() {
+        String::new()
+    } else {
+        format!("\n  its params: {}", m.observed.params.iter().map(|p| format!("{} {}..{} (now {})", p.name, p.low, p.high, p.initial)).collect::<Vec<_>>().join(", "))
+    };
+    let short = &m.sha256[..12];
+    let use_it = match m.kind {
+        Kind::Element => format!("plateau gallery place {short} --save WORLD.plateau --at X,Y,Z [NAME=VALUE …]"),
+        Kind::Character => format!("cargo run --release -p plateau-play -- --character {}", m.placed_path()),
+        Kind::Area => format!("cargo run --release -p plateau-play -- {}", m.placed_path()),
+    };
+    let mut out = format!(
+        "The Gallery has {} ({short}, {}): {}{params}\n\
+         use it as it is:  {use_it}\n\
+         look first:       plateau gallery inspect {short}\n",
+        m.authored.name, m.kind.name(), m.authored.description
+    );
+    if m.kind != Kind::Area {
+        out += &format!("pictures:         plateau gallery preview {short}\n");
+    }
+    if m.authored.reuse == Reuse::Remix && m.source.is_some() {
+        out += &format!("change it:        plateau gallery remix {short} --name NEW\n");
+    }
+    out += "or make a new one anyway with --new\n";
+    Some(out)
+}
+
+/// `plateau gallery ARGS…` under `root`: what to print.
+pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
+    let gallery = Gallery::at(root);
+    let e = |e: plateau_engine::Error| format!("{e:#}");
+    let rest = args.get(1..).unwrap_or_default();
+    let entry = |rest: &[String], valued: &[&str]| -> Result<Manifest, String> {
+        let named = plain(rest, valued);
+        let reference = named.first().ok_or("name the entry: its hash, its first six or more digits, or its name")?;
+        gallery.resolve(reference).map_err(e)
+    };
+    match args.first().map(String::as_str) {
+        Some("import") => {
+            let paths: Vec<PathBuf> = if rest.iter().any(|a| a == "--all") { everything(root) } else { plain(rest, &[]).iter().map(PathBuf::from).collect() };
+            if paths.is_empty() {
+                return Err("import what? name modules or made folders, or --all".into());
+            }
+            let mut out = String::new();
+            for path in paths {
+                match find(root, &path).and_then(|found| take_in(&gallery, found)) {
+                    Ok((m, new)) => out += &format!("{} {} {} ({})\n", if new { "added" } else { "had  " }, &m.sha256[..12], m.authored.name, m.kind.name()),
+                    Err(why) => out += &format!("refused {}: {why}\n", path.display()),
+                }
+            }
+            Ok(out)
+        }
+        Some("publish") => {
+            let valued = ["--name", "--description", "--tag", "--license", "--reuse", "--author"];
+            let path = plain(rest, &valued).first().cloned().ok_or("publish what? name a module or a made folder")?;
+            let mut found = find(root, Path::new(&path))?;
+            if found.intake.authored.author == CARRIED_AUTHOR {
+                found.intake.authored.author = LOCAL_AUTHOR.into();
+            }
+            authored_from(rest, &mut found.intake.authored)?;
+            let (m, new) = take_in(&gallery, found)?;
+            Ok(format!("{} {} as {} (private to this machine)\n{}", if new { "published" } else { "already published" }, m.authored.name, m.sha256, m.placed_path()))
+        }
+        Some("search") => {
+            let valued = ["--kind", "--capability", "--size", "--license"];
+            let query = Query {
+                words: plain(rest, &valued).join(" "),
+                kind: flag(rest, "--kind")?.map(|k| Kind::from_name(&k).ok_or(format!("--kind {k}: expected element, character or area"))).transpose()?,
+                capability: flag(rest, "--capability")?,
+                size: flag(rest, "--size")?,
+                license: flag(rest, "--license")?,
+            };
+            let hits = gallery.search(&query).map_err(e)?;
+            if hits.is_empty() {
+                return Ok("nothing in the Gallery answers that\n".into());
+            }
+            Ok(hits
+                .iter()
+                .map(|h| {
+                    format!(
+                        "{}  {:<9} {:<20} {}{}\n",
+                        &h.row.sha256[..12],
+                        h.row.kind.name(),
+                        h.row.name,
+                        h.row.capabilities.join(","),
+                        h.row.refused.as_ref().map_or(String::new(), |_| "  (needs rebuilding)".into())
+                    )
+                })
+                .collect())
+        }
+        Some("inspect") => Ok(describe(&gallery, &entry(rest, &[])?)),
+        Some("preview") => {
+            let m = entry(rest, &["--area"])?;
+            let area = flag(rest, "--area")?.map(PathBuf::from).unwrap_or_else(|| root.join("areas/modules/ground.wasm"));
+            let names = preview(&gallery, &m, &area)?;
+            Ok(format!("{} pictures of {} in {}\n  {}\n", names.len(), m.authored.name, gallery.entry_dir(&m.sha256).join("pictures").display(), names.join("\n  ")))
+        }
+        Some("configure") => {
+            let m = entry(rest, &[])?;
+            let params = configure(&m, &settings(rest)?).map_err(e)?;
+            Ok(format!("{} given {:?}\n", m.authored.name, params))
+        }
+        Some("place") => {
+            let valued = ["--save", "--at", "--yaw", "--scale", "--player"];
+            let m = entry(rest, &valued)?;
+            let save = flag(rest, "--save")?.ok_or("place it where? --save WORLD.plateau")?;
+            let at = point(&flag(rest, "--at")?.ok_or("place it where? --at X,Y,Z")?)?;
+            let yaw = flag(rest, "--yaw")?.map(|y| y.parse::<f32>().map_err(|e| format!("--yaw {y}: {e}"))).transpose()?.unwrap_or(0.0).to_radians();
+            let scale = flag(rest, "--scale")?.map(|s| s.parse::<f32>().map_err(|e| format!("--scale {s}: {e}"))).transpose()?.unwrap_or(1.0);
+            let player = flag(rest, "--player")?.unwrap_or_else(|| "local".into());
+            let params = configure(&m, &settings(rest)?).map_err(e)?;
+            let id = place(root, &m, Path::new(&save), PlacementTransform::new(at, yaw, scale), params, &player)?;
+            Ok(format!("placed {} ({}) as element {id} in {save}\n", m.authored.name, &m.sha256[..12]))
+        }
+        Some("remix") => {
+            let m = entry(rest, &["--name"])?;
+            let name = flag(rest, "--name")?.ok_or("--name NEW: what the remix is called")?;
+            let dir = remix(root, &gallery, &m, &name)?;
+            let check = match m.kind {
+                Kind::Character => format!("plateau check-character {name}"),
+                Kind::Element => format!("plateau check-element {name}"),
+                Kind::Area => format!("plateau check {name}"),
+            };
+            Ok(format!("{} is ready to change in {}\nthen `{check}` and `plateau gallery publish {}`\n", m.authored.name, dir.display(), dir.display()))
+        }
+        Some("describe") => {
+            let valued = ["--name", "--description", "--tag", "--license", "--reuse", "--author"];
+            let m = entry(rest, &valued)?;
+            let mut authored = m.authored;
+            authored_from(rest, &mut authored)?;
+            let revised = gallery.revise(&m.sha256, |a| *a = authored).map_err(e)?;
+            Ok(format!("{} is at revision {} of its metadata; its module is still {}\n", revised.authored.name, revised.revision, revised.placed_path()))
+        }
+        Some("index") => {
+            let index = gallery.rebuild_index().map_err(e)?;
+            let mut out = format!("{} entries in {}\n", index.rows.len(), gallery.dir().display());
+            for b in &index.broken {
+                out += &format!("broken {}: {}\n", b.folder, b.why);
+            }
+            Ok(out)
+        }
+        Some("verify") => {
+            let shas: Vec<String> = match plain(rest, &[]).first() {
+                Some(r) => vec![gallery.resolve(r).map_err(e)?.sha256],
+                None => gallery.entries().0.into_iter().map(|m| m.sha256).collect(),
+            };
+            let mut out = String::new();
+            let mut bad = 0;
+            for sha in &shas {
+                let wrong = gallery.verify(sha);
+                if !wrong.is_empty() {
+                    bad += 1;
+                    out += &format!("{}: {}\n", &sha[..12], wrong.join("; "));
+                }
+            }
+            for b in gallery.entries().1 {
+                bad += 1;
+                out += &format!("broken {}: {}\n", b.folder, b.why);
+            }
+            out += &format!("{} entries checked, {bad} wrong\n", shas.len());
+            if bad > 0 { Err(out) } else { Ok(out) }
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+pub const USAGE: &str = "plateau gallery import PATH… | --all\n\
+     plateau gallery publish PATH [--name N] [--description D] [--tag T …] [--license L] [--reuse remix|use] [--author A]\n\
+     plateau gallery search [WORDS] [--kind element|character|area] [--capability C] [--size tiny|person] [--license L]\n\
+     plateau gallery inspect REF | preview REF [--area AREA] | configure REF [NAME=VALUE …]\n\
+     plateau gallery place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]\n\
+     plateau gallery remix REF --name NEW | describe REF [--name …] [--tag …] … | index | verify [REF]\n\
+     REF: an entry's hash, six or more of its first digits, or a name only one entry has";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hill_in_the_preview_has_a_surface_above_the_ground_at_both_sizes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dir = std::env::temp_dir().join(format!("plateau-hill-preview-{}", std::process::id()));
+        let gallery = Gallery::in_dir(&dir);
+        let hill = find(root, &root.join("elements/modules/hill.wasm")).unwrap();
+        let (m, _) = take_in(&gallery, hill).unwrap();
+        let area = root.join("areas/modules/ground.wasm");
+        let surface = |world: &OpenWorld, size| {
+            plateau_engine::body::look(&mut world.solid().unwrap(), [0.0, 40.0, 0.0], [0.0, -1.0, 0.0], size, 80.0)
+                .unwrap().unwrap()[1] as f32
+        };
+        let size = Size::Person.height();
+        let ground = surface(&OpenWorld::bare(&area, SEED, size, Limits::default()).unwrap(), size);
+        let preview = preview_world(&gallery, &m, &area, [0.0, ground, 0.0], size).unwrap();
+        for viewer in Size::ALL {
+            assert!(surface(&preview, viewer.height()) > ground + 1.5, "{viewer:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

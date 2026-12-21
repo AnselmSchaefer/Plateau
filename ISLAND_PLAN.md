@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-20 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-21 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -1469,7 +1469,7 @@ The children never restore the entire tree or share mutable state.
 Depends on I1–I3 for release. Begin indexing existing modules during I1. Extend
 `make/`, `engine/src/modules.rs`, `play/src/place.rs` and in-world inspection.
 
-- [ ] Import the current oak, fitted door and a character as search fixtures.
+- [x] Import the current oak, fitted door and a character as search fixtures.
   Resolve executable bytes by hash. Implement inspect, search, preview, configure,
   place, remix and private publication. Rebuild the index without losing entries.
 - [ ] Let the creator refine a character or an existing object in the Workshop.
@@ -1488,6 +1488,66 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
   hillside house around it. Implement site preview, cost estimates, guided
   building, partial delegation and full local execution. Pause, finish a step
   by hand and resume offline. Compare a second build using the saved blueprint.
+
+**Local Gallery done, 2026-12-21.** No contract or save change: still
+`plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 12`.
+
+- `engine/src/gallery.rs` keeps an entry in `catalog/<sha256>/`: the module under its
+  own stem (so its relations keep their names), `source.rs`, `pictures/`, a private
+  prompt and `manifest.json`. The manifest keeps the author's `Authored` words apart
+  from `Observed`, which is made again from the bytes (`observe`: capabilities such as
+  `seat`, `climb`, `light`, `grows`, `carvable`; sizes, declared params, forms,
+  materials, bounds, mass, relations, a character's facts). `verify` finds a claim
+  edited by hand, and a tag never grants a capability. `revise` writes a new metadata
+  revision and keeps the old one in `revisions/`. Invalid metadata options leave
+  the entry untouched. Search compares `index.json` with the current entries, so it
+  recovers from stale metadata, damaged indexes and repaired modules. Broken
+  folders are reported and left out of the results.
+- **Pinned artifacts.** Every entry records its contract and stays `experimental`.
+  One built for another contract is listed as needing a rebuild and refused with that
+  message, so no old bytes are reinterpreted.
+- **Resolve by hash.** `modules::exact_bytes` serves saves, `ElementCatalog`,
+  `CharacterCatalog`, play's first tile and the server's file list. A module whose
+  folder was renamed, or whose path now holds other bytes, is read from the entry with
+  the recorded hash, never a later one. A missing entry names the hash it needs.
+  Gallery paths pin the executable even on first placement. Palette scans keep
+  the versions already loaded by the world, including unsaved placements.
+- `plateau gallery` (`make/src/gallery.rs`) can `import` (`--all` checks each carried
+  and made module), `publish` (private to this machine, with a `lineage.json` naming
+  the parent), `search`, `inspect`, `preview` (whole, tiny's eyes, person's eyes),
+  `configure` (by declared name, within range), `place`
+  (through `World::apply`, named `catalog/<sha256>/<stem>.wasm`), `remix` (only if
+  reuse allows and the source was kept), `describe`, `index` and `verify`.
+  Import and publication run the area laws with any saved sketch, neighbours and
+  landscape. Element previews load both SDF and scene geometry in a disposable world.
+  `make-element` and `make-character` offer a matching entry before asking a model
+  (`--new` makes one anyway). Characters use `plateau-play --character`. A remix
+  is offered only when the author allows it and the source is available.
+- In `plateau-play`, the palette also lists Gallery elements, deduplicated by hash.
+  `/` searches it, best first, and `Tab` cycles through the results. `Shift+I` names
+  the aimed element's entry, author, license, reuse and parent.
+- [make/tests/gallery.rs](make/tests/gallery.rs) covers fixtures found by light,
+  door, oak, kind, capability, size and license; private prompts; reimports; index
+  loss and corruption; prefix and ambiguity; tampered bytes and claims; a world reopened
+  after its door, badger and garden folders were renamed or replaced; configured
+  placement; a metadata revision and a fix that leave the placed oak on its hash; and
+  a remix built with the pinned toolchain and published with its parent, while
+  use-only and sourceless entries and failing drafts are refused. `play/src/place.rs`
+  tests that search and chat each handle their own Enter key.
+
+Surprises and gaps for the next items:
+
+- `picture` draws only solid geometry, so previews show the oak's trunk without its
+  crown. Previews need the scene's non-solid meshes.
+- Only lifecycle elements name their parameters (`describe-forms`). Elements that read
+  free `params()`, such as the hobbit door's site params, cannot be configured by name
+  yet. Named params for every element is a contract change for the Workshop item.
+- Bytes alone do not tell an area from an element. `import` takes the kind from where
+  the module lies, and `publish` of a loose module assumes an element.
+- `net::files::is_character` still decides by folder. A Gallery character would be
+  offered to the server as an element. Fix it with server admission (I7) at the latest.
+- An entry records the repository's toolchain when it entered. Rebuilding its source
+  to the same hash is not yet checked. Do that before entries stop being experimental.
 
 **Exit tests.** A matching request reuses an entry without a model call. A changed
 rule produces a traceable remix. Run a deliberately broken draft through correction

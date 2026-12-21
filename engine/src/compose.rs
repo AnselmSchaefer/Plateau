@@ -24,13 +24,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use crate::math::Exact;
 
-use wasmtime::{bail, format_err};
+use wasmtime::bail;
 
 use crate::carved::{Carver, Carving, Eye};
 use crate::cut::{ClipPlane, ObjectPhysics, clip_scene, clip_scene_scoped, cull_non_solid_by_mask, masks_decoration, revalidate_affordances};
 use crate::edit::{Edit, EditLog, Op};
 use crate::mesh_sdf::MeshSdf;
-use crate::modules::{ModuleCheck, SavedModule, check_bytes};
+use crate::modules::{ModuleCheck, SavedModule};
 use crate::scene::{Applied, SceneWorld};
 use crate::wasm::{FUEL_PER_PLAYER_TICK, FUEL_TO_ASK, MAX_IMPULSE};
 use crate::water::WaterLog;
@@ -536,12 +536,11 @@ impl ElementCatalog {
         &self.changed
     }
 
-    /// Checks `bytes` of `module` against the expected hash, noting it if it changed.
-    fn verify(&mut self, module: &str, bytes: &[u8]) -> Result<()> {
-        if check_bytes(self.expected.get(module).map(String::as_str), module, bytes, self.check)? && !self.changed.iter().any(|m| m == module) {
-            self.changed.push(module.to_string());
-        }
-        Ok(())
+    /// Rescanning may pick up rebuilt drafts, but must keep the bytes already in use,
+    /// including placements made since the last save.
+    pub fn forget_drafts(&mut self, placed: &[PlacedElement]) {
+        self.entries.retain(|name, _| self.expected.contains_key(name) || placed.iter().any(|pl| pl.module == *name));
+        self.promoted_sdfs.retain(|key, _| self.entries.contains_key(&key.0));
     }
 
     /// Builds (or retrieves from cache) the exact local `MeshSdf` for a lazily promoted `Scene`
@@ -603,8 +602,12 @@ impl ElementCatalog {
         }
         let path = Path::new(module);
         let full = if path.is_absolute() { path.to_path_buf() } else { self.root.join(path) };
-        let bytes = std::fs::read(&full).map_err(|e| format_err!("{module}: {}", crate::modules::io_reason(e.kind())))?;
-        self.verify(module, &bytes)?;
+        // Its bytes as the save recorded them: from the Gallery, if they are no longer where it names.
+        let read = crate::modules::exact_bytes(module, Ok(full), &self.root, self.expected.get(module).map(String::as_str), self.check)?;
+        if read.changed && !self.changed.iter().any(|m| m == module) {
+            self.changed.push(module.to_string());
+        }
+        let bytes = read.bytes;
         let compiled = CompiledElement::load(module.to_string(), &bytes, self.limits)?;
         self.entries.insert(module.to_string(), compiled.clone());
         Ok(compiled)
@@ -619,18 +622,15 @@ impl ElementCatalog {
         self.entries.get(module).map(|e| e.sha256.as_str())
     }
 
-    /// Discovers `.wasm` files under `elements/modules/*.wasm` and `made/elements/*/element.wasm`.
+    /// Discovers `.wasm` files under `elements/modules/*.wasm` and `made/elements/*/element.wasm`,
+    /// then the Gallery's elements (`catalog/<sha256>/`) whose bytes are not among them.
     pub fn discover(&mut self) -> Vec<Arc<CompiledElement>> {
-        let mut found = Vec::new();
+        let mut found: Vec<Arc<CompiledElement>> = Vec::new();
         let root = self.root.clone();
-        let mut try_add = |rel: String, full: &Path| {
-            // A module the loaded save expects other bytes of is left for `get_or_load` to refuse
-            // (or accept) by name, rather than offered as it is now.
-            if let Ok(bytes) = std::fs::read(full)
-                && self.verify(&rel, &bytes).is_ok()
-                && let Ok(el) = CompiledElement::load(rel.clone(), &bytes, self.limits)
-            {
-                self.entries.insert(rel, el.clone());
+        // Use the same cache and hash resolution as the world. In particular a rebuilt
+        // file may already have been resolved to its saved version in the Gallery.
+        let mut try_add = |found: &mut Vec<Arc<CompiledElement>>, rel: String| {
+            if let Ok(el) = self.get_or_load(&rel) {
                 found.push(el);
             }
         };
@@ -641,7 +641,7 @@ impl ElementCatalog {
             paths.sort();
             for p in paths {
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                    try_add(format!("elements/modules/{name}"), &p);
+                    try_add(&mut found, format!("elements/modules/{name}"));
                 }
             }
         }
@@ -655,9 +655,20 @@ impl ElementCatalog {
                 if wasm.exists()
                     && let Some(name) = d.file_name().and_then(|n| n.to_str())
                 {
-                    try_add(format!("made/elements/{name}/element.wasm"), &wasm);
+                    try_add(&mut found, format!("made/elements/{name}/element.wasm"));
                 }
             }
+        }
+
+        // The Gallery's elements (ISLAND_PLAN.md, I4) not already found by their bytes elsewhere,
+        // named by their entry, which never changes.
+        let gallery = crate::gallery::Gallery::at(&root);
+        let (entries, _) = gallery.entries();
+        for m in entries.into_iter().filter(|m| m.kind == crate::gallery::Kind::Element && m.refusal().is_none()) {
+            if found.iter().any(|e| e.sha256 == m.sha256) {
+                continue;
+            }
+            try_add(&mut found, m.placed_path());
         }
         found
     }

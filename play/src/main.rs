@@ -305,7 +305,8 @@ fn open_own(cli: &mut CliArgs, here: &Path) -> (World, Vec<(u32, Scene)>, Option
         tiles
     });
     if save_tiles && let Some(t) = save.tiles.iter().find(|t| t.at == [0, 0]) {
-        *module = modules::locate(&t.module, here).unwrap_or_else(|e| panic!("{e:#}"));
+        // Where it lies, or (its folder renamed) the Gallery's entry with the bytes the save recorded.
+        *module = save.read_module(&t.module, here, *module_check).map(|read| read.path).unwrap_or_else(|e| panic!("{e:#}"));
     }
     let what = loaded.as_ref().map_or_else(|| module.display().to_string(), |(p, _)| p.display().to_string());
     let (world, area_scenes) =
@@ -1020,6 +1021,35 @@ struct Asking<'a> {
     tool_active: bool,
 }
 
+/// What the Gallery (ISLAND_PLAN.md, I4) says of the element `id` is made of: its entry by the
+/// hash of its module's bytes, its author, license and where it came from; or that it is in none.
+fn gallery_line(world: &World, id: u32) -> String {
+    use plateau_engine::gallery::Gallery;
+    let Some(pl) = world.find(id) else { return format!("#{id} is gone") };
+    let Some(sha) = world.catalog.sha256_of(&pl.module) else { return format!("{} is not loaded", pl.module) };
+    match Gallery::at(&world.root).manifest(sha) {
+        Ok(m) => {
+            let from = match &m.lineage.parent {
+                Some(p) => {
+                    let parent = Gallery::at(&world.root).manifest(p).map_or_else(|_| p[..12].to_string(), |pm| pm.authored.name);
+                    format!(", a {} of {parent}", m.lineage.relation.name())
+                }
+                None => String::new(),
+            };
+            format!(
+                "Gallery: {} ({}) by {}, {}, reuse: {}{from}; `plateau gallery inspect {}`",
+                m.authored.name,
+                &sha[..12],
+                m.authored.author,
+                m.authored.license,
+                m.authored.reuse.name(),
+                &sha[..12]
+            )
+        }
+        Err(_) => format!("{} ({}) is not in the Gallery: `plateau gallery publish {}` keeps it", world.element_name(id), &sha[..12], pl.module),
+    }
+}
+
 /// Read the committed form without waking the element or interpreting its private state,
 /// and what the wake it waits for would do to the world as it is, `solo` (the window's player,
 /// where they stand) counted as the scheduler counts them (`World::reading`).
@@ -1084,14 +1114,17 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
     Some(reading)
 }
 
-/// `I` measures a site and saves it. `Shift+I` only reads the element at the crosshair.
+/// `I` measures a site and saves it. `Shift+I` only reads the element at the crosshair: its state,
+/// and its Gallery entry.
 fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, ctrl, pivot, dir, psize, .. } = *a;
     if !ctrl && keys.just_pressed(KeyCode::KeyI) {
         if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
             let me = ctx.sculpt.player_id.clone();
-            let reading = aimed_element(ctx, a, a.reach * 10.0).and_then(|(id, _)| element_reading(&mut ctx.world.0, id, Some((&me, &player.body))));
-            return player.say(reading.as_deref().unwrap_or("aim at an element with a saved state (Shift+I)"));
+            let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else { return player.say("aim at an element to read it (Shift+I)") };
+            let reading = element_reading(&mut ctx.world.0, id, Some((&me, &player.body)));
+            let entry = gallery_line(&ctx.world.0, id);
+            return player.say(reading.map_or(entry.clone(), |r| format!("{r}\n{entry}")));
         }
         ctx.world.0.finish_all_falls(None);
         let reach = a.reach * 45.0;
@@ -2718,12 +2751,15 @@ fn hud(
                 let sc = place.placement_scale(b.size);
                 let deg = (place.yaw.to_degrees().rem_euclid(360.0)).round() as i32;
                 s += &format!(
-                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, R/T rotate, Wheel scale, Ctrl+R rescan)",
+                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, / find, R/T rotate, Wheel scale, Ctrl+R rescan)",
                     el.name
                 );
             }
         } else {
             s += "\nPLACE: (no .wasm elements found — run ./elements/build.sh or plateau make-element)";
+        }
+        if let Some(line) = place.search_line() {
+            s += &format!("\n{line}");
         }
     }
     for (name, size, at) in &area.places {

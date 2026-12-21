@@ -15,7 +15,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimit
 
 use crate::check::{MOST_BYTES, MOST_MEMORY, MOST_PAGES, features};
 use crate::gait::{Leg, MOST_LEGS};
-use crate::modules::{ModuleCheck, SavedModule, check_bytes, locate};
+use crate::modules::{ModuleCheck, SavedModule, locate};
 use crate::wasm::{FUEL_PER_CALL, FUEL_TO_DESCRIBE, LONGEST_NAME, Limits, MOST_PARAMS};
 use crate::{LARGEST, Material, MeshData, Result, SMALLEST, Vertex};
 
@@ -981,11 +981,13 @@ impl CharacterCatalog {
             }
             return Ok(c.clone());
         }
-        let disk = locate(module_path, &self.root).map_err(|_| format_err!("{module_path}: not found"))?;
-        let bytes = std::fs::read(&disk).map_err(|e| format_err!("{module_path}: {}", crate::modules::io_reason(e.kind())))?;
-        if check_bytes(expected, module_path, &bytes, self.check)? && !self.changed.iter().any(|p| p == module_path) {
+        let disk = locate(module_path, &self.root).map_err(|_| format_err!("{module_path}: not found"));
+        // Its bytes as the save recorded them: from the Gallery, if they are no longer where it names.
+        let read = crate::modules::exact_bytes(module_path, disk, &self.root, expected, self.check)?;
+        if read.changed && !self.changed.iter().any(|p| p == module_path) {
             self.changed.push(module_path.to_string());
         }
+        let bytes = read.bytes;
         let compiled = Arc::new(CompiledCharacter::load(module_path, &bytes, self.limits)?);
         self.modules.insert(module_path.to_string(), compiled.clone());
         Ok(compiled)

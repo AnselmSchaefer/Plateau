@@ -33,6 +33,7 @@ pub struct Form {
 
 #[derive(Debug)]
 struct Parameter {
+    name: String,
     low: f32,
     high: f32,
     initial: f32,
@@ -111,6 +112,12 @@ impl SwitchedLight {
 }
 
 impl Definition {
+    /// The parameters it declares, each its name, lowest, highest and initial value: what a
+    /// placement may be given (the Gallery shows them, `gallery::Observed`).
+    pub fn declared_parameters(&self) -> Vec<(String, f32, f32, f32)> {
+        self.parameters.iter().map(|p| (p.name.clone(), p.low, p.high, p.initial)).collect()
+    }
+
     pub(crate) fn bind_switch(&mut self, scene: &Scene) -> Result<()> {
         if !self.forms.iter().any(|f| f.use_item) {
             return Ok(());
@@ -292,6 +299,7 @@ impl Compiled {
         for i in 0..m {
             let at = params + i * 24;
             let p = Parameter {
+                name: d.name(at + 4)?,
                 low: d.f32(at + 12)?,
                 high: d.f32(at + 16)?,
                 initial: d.f32(at + 20)?,
