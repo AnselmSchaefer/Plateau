@@ -1404,19 +1404,59 @@ Depends on I2. Implement one partition operation for `live/objects.rs` and
 `live/falls.rs`. Integrate `cut`, `support`, `live/declared`, graph, physics,
 water, carrying, ownership and history.
 
-- [ ] Exercise the complete trunk, branch, stump and root sequence. Reassign
+- [x] Exercise the complete trunk, branch, stump and root sequence. Reassign
   capabilities using retained anchors. Handle repeated cuts and an unanticipated
   split through a promoted object's local edit mask.
-- [ ] Preserve rigid shape, cuts, resource totals and ancestry. Apply owner,
+- [x] Preserve rigid shape, cuts, resource totals and ancestry. Apply owner,
   lock, quota and connection rules to each result. Validate fallback fragments.
-- [ ] Split a tree at its growth limit. Verify that felling still works, both
+- [x] Split a tree at its growth limit. Verify that felling still works, both
   pieces remain accounted for and the stump gains no extra growth allowance.
-- [ ] Teach the growing oak to resprout only from its viable rooted portion.
+- [x] Teach the growing oak to resprout only from its viable rooted portion.
   Prove the same protocol works for the lamp, whose detached casing cannot use
   the energy retained by its power source.
-- [ ] Build a support from felled timber. Dismantle, recover and reuse it.
+- [x] Build a support from felled timber. Dismantle, recover and reuse it.
   Distinguish releasing a joint from breaking a part. Check support, rights,
   remaining material and connections after replacement, undo and replay.
+
+**Done, 2026-12-21.** Both `World::cut` (`live/objects.rs`) and `World::split`
+(`live/falls.rs`) now route through one unified `World::partition_element`
+(`live/partition.rs`) on `plateau:region@0.15.0` and `plateau-world 12`.
+The save records which instances existed at the cut (`clip-at`). If an object
+already has local additions, a bounded `el-sdf` cut mask partitions those too.
+Later repair strokes can cross the plane. Undo, redo and reload preserve this order.
+
+- `ObjectPhysics::compute_edited` (`engine/src/cut.rs`) recomputes surviving mass,
+  volume, and tight bounds across local carves and component masks without
+  double-counting; `revalidate_affordances` checks seats (3-point hip footprint +
+  headroom clearance + upright/grounded check in `live/seats.rs`), controls
+  (remapped seat + non-cut part preservation for carved vehicles), and climbs
+  against surviving material. Occupied seats and controls block cuts, splits, and
+  carves (`seat_in_use`), including redo. Undoing the first carve restores the
+  original physics and seats immediately.
+- `World::partition_element` invokes the guest `partition` callback with surviving
+  anchors (using connected-component tie-breaking on mask splits for thin tips
+  such as roots), surviving mass, and support state, enforcing stock conservation,
+  inherited growth `room`, shape preservation, and switch/bulb presence, falling
+  back to inert fragments on any guest trap or invalid proposal. Staged forms must
+  agree with independent scene and affordance exports, inherit their grips and
+  place every declared anchor on the surviving piece.
+- `elements/growing-oak/element.rs` requires the root tip (`3`) and neck (`4`).
+  Short and tall stump and resprout forms (`4..=11`) distinguish which pieces
+  retain a climb. New wood must touch the edited stump and fit its inherited room.
+  `elements/lamp/element.rs` adds `describe-body` anchors and `partition`,
+  retaining settled remaining stock only on the fragment holding
+  the power source (`"powered base"`, form `3` when bulb/switch are severed).
+- [Descendants](engine/tests/descendants.rs) exercises the complete trunk, mask-split
+  branch, low stump, 2 cm hollow, root cut, re-sawn carried log, pond flotation,
+  two-size carrying, strength/permission root pulling, parked `growth-room` split,
+  lamp mid-stem and hood cuts, SDK-built `partition` guests with valid controls,
+  duplicated stock, unknown forms, traps, changed scenes, invalid grips and
+  misplaced anchors. It also covers severed `OnCut::Anchor` relations, occupied
+  seats, local additions and repairs, low root cuts, felled-timber `branch-platform/mount` dismantle/recover/reuse vs break,
+  and session disconnect during settling + undo/redo/reload replay. Updated the I0
+  bench control in [support.rs](engine/tests/support.rs) and the island recording
+  in [machines/island.rs](engine/tests/machines/island.rs) to assert surviving
+  seats and non-double-counted mass/displacement.
 
 **Exit tests.** Cut high, low, sideways and through a branch. Saw a carried log
 again after setting it down. Verify support, carrying at both sizes, flotation,
@@ -1601,7 +1641,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I2 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 10`. While the single-contract rule applies, replace
+I3 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 12`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

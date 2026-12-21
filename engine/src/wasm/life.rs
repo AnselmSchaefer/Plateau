@@ -81,6 +81,14 @@ impl SwitchedLight {
         Ok(())
     }
 
+    pub fn settled_stock(self, life: &Life, tick: u64) -> Result<u64> {
+        if tick < life.last || life.stock > Self::CAPACITY {
+            bail!("invalid light balance");
+        }
+        let cost = if life.form == self.lit { (tick - life.last).min(life.stock) } else { 0 };
+        Ok(life.stock - cost)
+    }
+
     pub fn check_balance(self, life: &Life, retrying: bool) -> Result<()> {
         let lit = life.form == self.lit;
         if life.stock > Self::CAPACITY || (lit && life.stock == 0) {
@@ -110,8 +118,9 @@ impl Definition {
         let [light] = scene.lights.as_slice() else {
             bail!("use-item needs one fixed light")
         };
-        if self.forms.len() != 2
-            || !self.forms.iter().all(|f| f.use_item)
+        let switch_forms: Vec<&Form> = self.forms.iter().filter(|f| f.use_item).collect();
+        if switch_forms.len() != 2
+            || self.forms[0].id != switch_forms[0].id
             || light.id == 0
             || light.id > u16::MAX as u32
             || light.intensity <= 0.0
@@ -120,8 +129,8 @@ impl Definition {
         }
         let switch = SwitchedLight {
             light: *light,
-            lit: self.forms[0].id,
-            dark_immersion: self.forms[1].immersion,
+            lit: switch_forms[0].id,
+            dark_immersion: switch_forms[1].immersion,
         };
         switch.check_scene(scene)?;
         self.switch = Some(switch);
@@ -177,6 +186,27 @@ pub enum Event {
     Wake,
     Use(u16),
     Immersion(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Separation {
+    Plane = 0,
+    Mask = 1,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Fragment {
+    pub index: u16,
+    pub anchors: Vec<u16>,
+    pub parts: Vec<u16>,
+    pub mass_kg: f32,
+    pub supported: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Survivor {
+    pub index: u16,
+    pub life: Life,
 }
 
 impl Compiled {
@@ -455,6 +485,105 @@ impl crate::compose::CompiledElement {
         let ends = ends.into_iter().flat_map(|(low, high)| [low, high]).collect();
         Ok(ProposedBody { scene, anchors, ends, climbs: offers.climbs })
     }
+
+    /// Growth and partition both persist a revision that a fresh instance must
+    /// reproduce from the seed and parameters alone.
+    pub(crate) fn standalone_body(&self, seed: u64, params: &[f32], life: &Life) -> Result<ProposedBody> {
+        use crate::Region;
+        let body = self.proposed_body(seed, params, life)?;
+        let mut guest = self.compiled.instantiate_with(seed, params)?;
+        let offers = crate::Affordances { climbs: body.climbs.clone(), ..Default::default() };
+        if body.scene != guest.scene()? || guest.affordances()? != offers || !guest.parts()?.is_empty() || !body.scene.lights.is_empty() {
+            bail!("proposed body must reproduce the standalone scene and offers without other effects");
+        }
+        Ok(body)
+    }
+
+    /// Asks a fresh guest to classify the surviving fragments of a physical break (I3).
+    /// Returns validated raw survivors; the host still enforces shape preservation, room,
+    /// anchor/grip retention, and resource conservation before committing any life.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn partition(
+        &self,
+        seed: u64,
+        params: &[f32],
+        life: &Life,
+        cut: Separation,
+        pieces: &[Fragment],
+        tick: u64,
+        samples: &[Option<bool>],
+    ) -> Result<Vec<Survivor>> {
+        if self.compiled.module.get_export("partition").is_none() {
+            bail!("module does not export partition");
+        }
+        self.validate_life(seed, params, life)?;
+        if tick < life.last {
+            bail!("bad-deadline");
+        }
+        let params = self.definition.parameters(params)?;
+        let mut guest = self.compiled.instantiate_with(seed, &params)?;
+        let (p, n) = guest.life_params(&params)?;
+        let s = guest.life_bytes(&life.state, 1)?;
+        let (f_ptr, f_len) = guest.fragments(pieces)?;
+        let (o_ptr, o_len, incomplete) = guest.observations(self.definition.form(life.form)?, samples)?;
+        let ret = guest.call_life(
+            "partition",
+            (
+                seed,
+                p,
+                n,
+                u32::from(life.form),
+                s,
+                life.state.len() as u32,
+                cut as u32,
+                f_ptr,
+                f_len,
+                tick,
+                life.last,
+                self.definition.revision(life.form)?,
+                life.stock,
+                o_ptr,
+                o_len,
+                incomplete,
+            ),
+        )?;
+        let d = Bytes(guest.memory.data(&guest.store));
+        d.success(ret, 4)?;
+        d.slice(ret, 1, 12)?;
+        let ptr = d.u32(ret + 4)?;
+        let count = d.u32(ret + 8)? as usize;
+        if count > pieces.len() {
+            bail!("partition returned more survivors than fragments");
+        }
+        d.slice(ptr, count, 48)?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let row = ptr + 48 * i as u32;
+            let index = u16::from_le_bytes(d.slice(row, 2, 1)?.try_into().unwrap());
+            if usize::from(index) >= pieces.len() || !seen.insert(index) {
+                bail!("invalid or duplicate survivor index {index}");
+            }
+            let form = d.id(row + 8)?;
+            let state_ptr = d.u32(row + 12)?;
+            let state_len = d.u32(row + 16)? as usize;
+            if state_len > MOST_STATE {
+                bail!("survivor state exceeds {MOST_STATE} bytes");
+            }
+            let state = d.slice(state_ptr, state_len, 1)?.to_vec();
+            let wake_at = d.flag(row + 24)?.then(|| d.long(row + 32)).transpose()?;
+            let stock = d.long(row + 40)?;
+            if wake_at.is_some_and(|at| at <= tick) {
+                bail!("bad-deadline");
+            }
+            out.push(Survivor {
+                index,
+                life: Life { form, state, last: tick, stock, wake_at },
+            });
+        }
+        guest.finish_life("partition", ret)?;
+        Ok(out)
+    }
 }
 
 /// A body a lifecycle guest proposed, checked: its shape, its anchors and the
@@ -537,6 +666,28 @@ impl Wasm {
         self.fuel(|_| FUEL_PER_TICK)?;
         let bytes: Vec<_> = params.iter().flat_map(|x| x.to_le_bytes()).collect();
         Ok((self.life_bytes(&bytes, 4)?, params.len() as u32))
+    }
+
+    /// Canonical list<fragment>: 28 bytes per entry, align 4.
+    fn fragments(&mut self, pieces: &[Fragment]) -> Result<(u32, u32)> {
+        let mut table = Vec::with_capacity(pieces.len() * 28);
+        for f in pieces {
+            let a_bytes: Vec<u8> = f.anchors.iter().flat_map(|id| id.to_le_bytes()).collect();
+            let a_ptr = self.life_bytes(&a_bytes, 2)?;
+            let p_bytes: Vec<u8> = f.parts.iter().flat_map(|id| id.to_le_bytes()).collect();
+            let p_ptr = self.life_bytes(&p_bytes, 2)?;
+            let mut row = [0u8; 28];
+            row[0..2].copy_from_slice(&f.index.to_le_bytes());
+            row[4..8].copy_from_slice(&a_ptr.to_le_bytes());
+            row[8..12].copy_from_slice(&(f.anchors.len() as u32).to_le_bytes());
+            row[12..16].copy_from_slice(&p_ptr.to_le_bytes());
+            row[16..20].copy_from_slice(&(f.parts.len() as u32).to_le_bytes());
+            row[20..24].copy_from_slice(&f.mass_kg.to_le_bytes());
+            row[24] = u8::from(f.supported);
+            table.extend_from_slice(&row);
+        }
+        let ptr = self.life_bytes(&table, 4)?;
+        Ok((ptr, pieces.len() as u32))
     }
 
     /// Canonical list<observation>: u16 id, option tag, bool payload.

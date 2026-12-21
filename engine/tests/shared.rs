@@ -276,7 +276,7 @@ fn wilderness() -> Wild {
         stamp_size: PERSON,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),

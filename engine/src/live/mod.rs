@@ -43,6 +43,7 @@ pub mod moves;
 mod seats;
 mod near;
 mod objects;
+mod partition;
 mod refit;
 pub mod relations;
 mod rights;
@@ -1013,7 +1014,7 @@ impl World {
             return Some(bounds);
         }
         if pl.is_promoted()
-            && let Some(mesh_sdf) = self.catalog.cached_mesh_sdf(&pl.module, pl.seed, &pl.params, &pl.clips)
+            && let Some(mesh_sdf) = self.catalog.cached_mesh_sdf_of(pl)
         {
             return Some(promoted_bounds(pl, mesh_sdf.bounds()));
         }
@@ -1154,10 +1155,20 @@ impl World {
         if !pl.is_promoted() || self.is_sdf_element(pl) {
             return None;
         }
+        let edits = self.edits_shaping(pl);
+        if pl.has_scoped_clips() {
+            let sdf = self.catalog.mesh_sdf_of(pl).ok().flatten()?;
+            let mut key_params = pl.params.clone();
+            for (c, &lim) in pl.clips.iter().zip(&pl.clip_limits) {
+                key_params.extend_from_slice(&c.normal);
+                key_params.push(c.offset);
+                key_params.push(lim as f32);
+            }
+            return Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &key_params), sdf, clips: Vec::new(), edits });
+        }
         // Drawn from its module's uncut solid and its cut planes, so a piece shares its original's
         // bricks (`carved::Carving::clips`).
         let sdf = self.catalog.get_or_build_mesh_sdf(&pl.module, pl.seed, &pl.params, &[]).ok().flatten()?;
-        let edits = self.edits_shaping(pl);
         Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &pl.params), sdf, clips: pl.clips.clone(), edits })
     }
 
@@ -1207,6 +1218,23 @@ impl World {
         if let Some(scene) = self.runtime.set_carving(&pl, carving, &mut self.scene) {
             self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
         }
+        // If carving removed a seat or control someone still held, end it cleanly.
+        let valid_seats = self.runtime.affordances_of(id).map_or(0, |a| a.seats.len());
+        let valid_controls = self.runtime.affordances_of(id).map_or(0, |a| a.controls.len());
+        let it = Node::Element(id);
+        let stale: Vec<Relation> = self
+            .graph
+            .to_node(crate::graph::Kind::SeatedIn, &it)
+            .filter(|r| !matches!(r.data, crate::graph::Data::Seat(k) if (k as usize) < valid_seats))
+            .chain(
+                self.graph
+                    .to_node(crate::graph::Kind::Works, &it)
+                    .filter(|r| !matches!(r.data, crate::graph::Data::Control(k) if (k as usize) < valid_controls)),
+            )
+            .collect();
+        for r in stale {
+            self.unrelate(&r);
+        }
     }
 
     /// Promoted elements keep a solid proxy (in collisions) for viewers far larger than they are.
@@ -1221,11 +1249,13 @@ impl World {
         let compiled = self.catalog.get_or_load(&pl.module)?;
         // The kinds of relation it declares, declared (phase O): refused if declared otherwise.
         self.declare_kinds(&compiled.kinds)?;
-        if pl.is_promoted() {
-            self.catalog.mesh_sdf_of(&pl)?;
-        }
+        let mesh_sdf = if pl.is_promoted() || !pl.clips.is_empty() || !pl.local_edits.is_empty() {
+            self.catalog.mesh_sdf_of(&pl)?
+        } else {
+            None
+        };
         let carving = self.carving_of(&pl);
-        let scene = self.runtime.spawn_carved(pl.clone(), &compiled, &mut self.scene, self.viewer_size, carving)?;
+        let scene = self.runtime.spawn_carved_with(pl.clone(), &compiled, &mut self.scene, self.viewer_size, carving, mesh_sdf)?;
         self.changes.layers.push(LayerChange::Spawn { owner: pl.id, scene });
         // In order of id, so a world undone to where it was saves as it did.
         let at = self.placed.partition_point(|e| e.id < pl.id);
@@ -1239,9 +1269,19 @@ impl World {
 
     /// Places `pl` (its id already allocated): spawned, in the SDF if it is an SDF element or
     /// promoted, settled on water if it floats; `body`, if given, lifted out of it. Its name.
-    pub fn spawn_placed(&mut self, mut pl: PlacedElement, body: Option<&mut Body>) -> Result<String> {
+    pub fn spawn_placed(&mut self, pl: PlacedElement, body: Option<&mut Body>) -> Result<String> {
+        self.spawn_placed_inner(pl, body, true)
+    }
+
+    /// Places a newly partitioned fragment without running `initial` (its lifecycle classification
+    /// belongs to `partition_element`).
+    pub(super) fn spawn_placed_fragment(&mut self, pl: PlacedElement, body: Option<&mut Body>) -> Result<String> {
+        self.spawn_placed_inner(pl, body, false)
+    }
+
+    fn spawn_placed_inner(&mut self, mut pl: PlacedElement, body: Option<&mut Body>, init_life: bool) -> Result<String> {
         let _span = info_span!("spawn_placed", id = pl.id).entered();
-        let record = self.start_life(&mut pl)?;
+        let record = if init_life { self.start_life(&mut pl)? } else { None };
         let compiled = self.spawn_layer_for(pl.clone())?;
         if let Some(record) = record {
             self.history.dormant.remove(&pl.id);

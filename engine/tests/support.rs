@@ -867,20 +867,21 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    made again 2026-12-06 (R1): `plateau-log 2` keeps the world's clock on each line; the
     //    save, the SDF and the chunks the same, and the log replayed onto that same save. The save's
     //    made again 2026-12-14 (V): `plateau-world 4` heads it; the log, the SDF and the chunks the
-    //    same. I1 and I2 change only the save header here, now `plateau-world 10`.
-    const KEPT_SAVE_SHA: &str = "95684370340964dc57742aefbebde1834e96fa1ff8ca6f6359b9da120a59ab09";
+    //    same. I1 and I2 bumped the save header; I3 (`plateau-world 12`) computes surviving edited
+    //    bounds and mass for carved/masked descendants, keeping the action log identical.
+    const KEPT_SAVE_SHA: &str = "90c9e92b53a475ea6a5a66f11bb4a8a4c027a3732da6b13ef3a8e0f79d25d721";
     const KEPT_LOG_SHA: &str = "c8675407d17a2a97ea3e98c97e43f91dd2126ae341e752ac076163b736fd5ea8";
     const KEPT_SDF: [u64; 8] = [
-        0xa4ec_3407_8b19_e715,
-        0xf95f_54d6_4d05_8f32,
+        0x32c1_d54e_4e47_c675,
+        0x82f1_7464_6986_74ba,
         0x1bb1_95e5_b42a_2092,
         0x5ef4_8b99_1a6c_3431,
         0x458a_c3b1_6ce6_04a5,
         0x14d4_ea32_bf9a_9a15,
-        0x5977_5b61_0806_b6e0,
-        0x4a56_e6b9_5820_234c,
+        0x397b_0619_887c_9eb0,
+        0x12d1_51fa_e82e_053c,
     ];
-    const KEPT_CHUNKS: [u64; 2] = [0x76ae_0037_39d4_e29a, 0x4c51_abbf_c213_159e];
+    const KEPT_CHUNKS: [u64; 2] = [0x2212_77b8_7f0a_b692, 0x1d7d_ea01_dde4_ce63];
 
     let save_sha = sha256_hex(save_o.as_bytes());
     let log_sha = sha256_hex(log_o.as_bytes());
@@ -1527,10 +1528,16 @@ fn the_same_bench_parted_by_a_saw_and_by_a_mask() {
             for id in [4, 5] {
                 assert!(matches!(world.graph.parent_of(id), Some((2, Data::Cut(_)))));
             }
-            // Today the middle gets the whole bench's mass and both seats.
-            assert_eq!(measure(&world, 3), (whole.0, whole.1, 2, [false, false]));
-            assert_eq!(measure(&world, 4), (24.428951, 0.040714923, 0, [true, true]));
-            assert_eq!(measure(&world, 5), (8.929067, 0.014881778, 0, [false, false]));
+            // I3: each mask-parted and cut descendant carries only its surviving wood's
+            // mass, displacement, and seats (no double-counting, no phantom seats).
+            let m3 = measure(&world, 3);
+            let m4 = measure(&world, 4);
+            let m5 = measure(&world, 5);
+            assert_eq!(m3, (3.5740728, 0.005956792, 0, [false, false]));
+            assert_eq!(m4, (18.407742, 0.030679557, 2, [true, true]));
+            assert_eq!(m5, (8.929063, 0.014881766, 0, [false, false]));
+            assert!(m3.0 + m4.0 + m5.0 < whole.0, "total surviving mass must stay below whole");
+            assert!(m3.1 + m4.1 + m5.1 < whole.1, "total surviving displacement must stay below whole");
             assert_eq!(world.inventory("local").get(Material::Wood), 1.3478402);
             assert_eq!(world.inventory_mass_kg("local"), 1.3478402);
         } else {
@@ -1538,8 +1545,8 @@ fn the_same_bench_parted_by_a_saw_and_by_a_mask() {
             let cut = Action::Cut { id: bench, hit, dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) };
             let pieces = done(act(&mut world, &mut body, cut)).added;
             assert_eq!(pieces.len(), 2);
-            assert_eq!(measure(&world, pieces[0]), (16.679022, 0.027798366, 0, [true, false]));
-            assert_eq!(measure(&world, pieces[1]), (16.67902, 0.02779837, 0, [false, true]));
+            assert_eq!(measure(&world, pieces[0]), (16.679022, 0.027798366, 1, [true, false]));
+            assert_eq!(measure(&world, pieces[1]), (16.67902, 0.02779837, 1, [false, true]));
             assert!(world.inventory("local").is_empty());
         }
         laws_hold(&mut world);

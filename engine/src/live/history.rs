@@ -347,6 +347,52 @@ impl History {
         }
     }
 
+    /// Keeps `clip_limits` in sync across history entries when a clipped living body resprouts on
+    /// the clock, so undo and redo restore the frozen pre-resprout clip scopes cleanly.
+    pub(super) fn sync_clip_limits(&mut self, id: u32, limits: &[u32]) {
+        fn update(action: &mut WorldAction, id: u32, limits: &[u32]) {
+            match action {
+                WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => {
+                    if pl.id == id && pl.clips.len() == limits.len() {
+                        pl.clip_limits = limits.to_vec();
+                    }
+                }
+                WorldAction::CutElement { original, lower, upper } => {
+                    for pl in [original, lower, upper] {
+                        if pl.id == id && pl.clips.len() == limits.len() {
+                            pl.clip_limits = limits.to_vec();
+                        }
+                    }
+                }
+                WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
+                    for pl in [before, after] {
+                        if pl.id == id && pl.clips.len() == limits.len() {
+                            pl.clip_limits = limits.to_vec();
+                        }
+                    }
+                }
+                WorldAction::Many(all) => {
+                    for a in all {
+                        update(a, id, limits);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for d in &mut self.undo {
+            if d.action.elements().contains(&id) {
+                update(&mut Arc::make_mut(d).action, id, limits);
+            }
+        }
+        for stack in self.redo.values_mut() {
+            for d in stack {
+                if d.action.elements().contains(&id) {
+                    update(&mut Arc::make_mut(d).action, id, limits);
+                }
+            }
+        }
+    }
+
     /// Whether `player` has anything to undo.
     pub fn can_undo(&self, player: &str) -> bool {
         self.last_by(player).is_some()

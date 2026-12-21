@@ -1,4 +1,4 @@
-plateau-world 10
+plateau-world 12
 area Garden
 seed 1
 clock 59 3
@@ -6,7 +6,7 @@ life 1 {"value":{"form":2,"state":[1,0,0],"last":0,"stock":300,"wake_at":60},"bo
 life 2 {"value":{"form":2,"state":[1,0,0],"last":0,"stock":0,"wake_at":60},"born":0,"since":0,"generation":1,"sequence":2,"refusal":null,"immersion":{"wet":true,"check_at":null}}
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
-module elements/modules/lamp.wasm sha256 b3d93a948da62cd742cac47049286505dffc30f7ce646e13decab5a711c3d546
+module elements/modules/lamp.wasm sha256 9d30a42d8ce5c5a6d7b6cd6f1375e18d866cf18217d6bf6de00e48ac31565232
 module elements/modules/wick.wasm sha256 d19bf47a1d226d0745366b91330bfb5ffcaeb7d9b16cc168a24ebbcb10ecc4cd
 element 1 elements/modules/lamp.wasm seed 1 pos 27.2 0 48 yaw 0 scale 1 size 1.7 after 0 author ann
 element 2 elements/modules/wick.wasm seed 1 pos 22 -0.7038324 41 yaw 0 scale 1 size 1.7 after 0 author ann

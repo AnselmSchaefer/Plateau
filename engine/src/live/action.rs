@@ -347,6 +347,7 @@ impl Action {
                 crate::edit::Shape::Cylinder { radius, half_height, round } => radius.is_finite() && half_height.is_finite() && round.is_finite(),
             };
             shape && f3(&e.center) && e.blend.is_finite() && e.stamp_size.is_finite()
+                && e.cut.is_none_or(|plane| f3(&plane.normal) && plane.offset.is_finite())
         };
         match self {
             Action::BuildStep { action: Some(a), .. } => a.is_finite(),
@@ -406,6 +407,10 @@ impl Action {
                 fix3(&mut edit.center);
                 fix(&mut edit.blend);
                 fix(&mut edit.stamp_size);
+                if let Some(plane) = &mut edit.cut {
+                    fix3(&mut plane.normal);
+                    fix(&mut plane.offset);
+                }
                 fix3(hit);
             }
             Action::Place { pos, yaw, rot, scale, opening, params, .. } => {
@@ -694,7 +699,7 @@ impl World {
         // the initiating actor through continuations, including delegated cuts.
         let physical = matches!(
             action,
-            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. }
+            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. } | Action::Unrelate { .. }
         );
         let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
         let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
@@ -990,6 +995,9 @@ impl World {
     }
 
     fn sculpt(&mut self, actor: &mut Actor<'_>, mut edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget, planned: bool) -> Outcome {
+        if edit.cut.is_some() {
+            return Outcome::Denied("a cut mask can only be made by a split".into());
+        }
         if let Err(e) = edit.validate() {
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
@@ -1177,6 +1185,9 @@ impl World {
     /// Sculpts the element `id` itself: `edit` in world space, `local_edit` the same in its frame.
     fn sculpt_element(&mut self, actor: &Actor<'_>, id: u32, edit: Edit, local_edit: Edit) -> Outcome {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} to sculpt")) };
+        if let Some(why) = self.in_use(id, actor.id).or_else(|| self.seat_in_use(id)) {
+            return Outcome::Denied(why);
+        }
         {
             let _span = info_span!("rules").entered();
             let check = Rule::SculptElement { at: edit.center, player_size: actor.body.size, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) };
@@ -1373,6 +1384,7 @@ impl World {
             after_edits: self.edits.len(),
             promoted: None,
             clips: Vec::new(),
+            clip_limits: Vec::new(),
             local_edits: Vec::new(),
             author: Some(actor.id.to_string()),
             params: params.to_vec(),

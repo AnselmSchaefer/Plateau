@@ -1032,6 +1032,9 @@ fn to_mesh(tris: &[Tri]) -> MeshData {
 
 fn hash_edit(e: &Edit, h: &mut DefaultHasher) {
     e.op.hash(h);
+    if let Some(plane) = e.cut {
+        plane.key_bits().hash(h);
+    }
     match e.shape {
         Shape::Sphere { radius } => (0u8, radius.to_bits()).hash(h),
         Shape::Box { half, round } => (1u8, half.map(f32::to_bits), round.to_bits()).hash(h),

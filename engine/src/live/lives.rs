@@ -8,7 +8,7 @@ use wasmtime::{bail, format_err};
 
 use super::{Actor, Invalidation, Outcome, World};
 use super::room::{OutOfRoom, Room};
-use crate::Result;
+use crate::{Region, Result};
 use crate::compose::{Composed, ElementCatalog, Marked, PlacedElement};
 use crate::edit::WorldSave;
 use crate::wasm::life::{Event, Form, Life, MOST_STATE, PROBE_RADIUS, SwitchedLight};
@@ -126,10 +126,10 @@ pub struct Record {
 /// What a new record keeps of the life it continues: when that life and its form began, and
 /// its room.
 #[derive(Clone, Copy)]
-struct Kept {
-    born: u64,
-    since: u64,
-    room: Option<Room>,
+pub(super) struct Kept {
+    pub(super) born: u64,
+    pub(super) since: u64,
+    pub(super) room: Option<Room>,
 }
 
 /// Last delivered level and the first tick that needs a fresh comparison.
@@ -261,18 +261,34 @@ impl Lives {
             .collect();
         for pl in save.all_elements() {
             let el = catalog.get_or_load(&pl.module)?;
-            if el.definition.forms.is_empty() || !pl.clips.is_empty() || fragments.contains(&pl.id) {
+            if el.definition.forms.is_empty() {
                 if lives.get(pl.id).is_some() {
                     bail!("unexpected life on #{}", pl.id);
                 }
                 continue;
             }
-            let r = lives.get(pl.id).ok_or_else(|| format_err!("missing life on #{}", pl.id))?;
-            if el.definition.form(r.value.form)?.immersion != r.immersion.is_some() {
+            let is_fragment = !pl.clips.is_empty() || fragments.contains(&pl.id);
+            let Some(r) = lives.get(pl.id) else {
+                if is_fragment {
+                    continue;
+                }
+                bail!("missing life on #{}", pl.id);
+            };
+            let form = el.definition.form(r.value.form)?;
+            if form.immersion != r.immersion.is_some() {
                 bail!("invalid immersion subscription on #{}", pl.id);
             }
             if let Some(switch) = el.definition.switch {
                 switch.check_balance(&r.value, r.refusal.is_some())?;
+                if is_fragment && (r.value.form == switch.lit || form.use_item) {
+                    let mut guest = el.compiled.instantiate_with(pl.seed, &pl.params)?;
+                    let clipped = crate::cut::clip_scene_scoped(&guest.scene()?, &pl.clips, &pl.clip_limits);
+                    let has_light = clipped.lights.iter().any(|l| l.id == switch.light.id);
+                    let has_switch = clipped.instances.iter().any(|i| i.id == switch.light.id);
+                    if !has_light || !has_switch {
+                        bail!("cut light fragment #{} lacks switch or bulb for active form", pl.id);
+                    }
+                }
             } else if r.value.stock != 0 {
                 bail!("unexpected balance on #{}", pl.id);
             }
@@ -287,7 +303,7 @@ impl Lives {
         Ok(lives.clone())
     }
 
-    fn stage(&self, value: Life, kept: Kept, generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
+    pub(super) fn stage(&self, value: Life, kept: Kept, generation: u64, refusal: Option<Refusal>, immersion: Option<Immersion>) -> Result<Record> {
         let sequence = value.wake_at.map(|_| self.next);
         if sequence == Some(u64::MAX) {
             bail!("wake sequence exhausted");
@@ -436,7 +452,7 @@ impl World {
     /// The edited water field excludes the sensing element itself. An atlas
     /// with no wilderness normally extrapolates beyond its edge for rendering,
     /// but those points cannot supply an observation.
-    fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<bool>>> {
+    pub(super) fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<bool>>> {
         if form.probes.is_empty() {
             return Ok(Vec::new());
         }
@@ -481,7 +497,7 @@ impl World {
 
     /// A newly subscribed site starts at its actual level. Reuse the
     /// callback's sample when its new form watches the same point.
-    fn baseline(&self, pl: &PlacedElement, form: &Form, samples: &[Option<bool>], next: &Form) -> Result<Option<Immersion>> {
+    pub(super) fn baseline(&self, pl: &PlacedElement, form: &Form, samples: &[Option<bool>], next: &Form) -> Result<Option<Immersion>> {
         if !next.immersion {
             return Ok(None);
         }
@@ -544,7 +560,11 @@ impl World {
 
     /// Whether a press on this placement belongs to the lifecycle input phase.
     pub fn has_switch(&self, id: u32) -> bool {
-        self.life(id).is_some() && self.switch(id).is_some()
+        let Some(record) = self.life(id) else { return false };
+        let Some(pl) = self.find(id) else { return false };
+        let Some(el) = self.catalog.get(&pl.module) else { return false };
+        el.definition.switch.is_some()
+            && el.definition.form(record.value.form).is_ok_and(|f| f.use_item)
     }
 
     pub(super) fn show_life(&mut self, id: u32) {

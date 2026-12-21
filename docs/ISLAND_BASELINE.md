@@ -158,6 +158,13 @@ from `effective_displacement_m3`. Promoted pieces do not currently float.
 | Remaining ends #4 | Both | 0 | 24.429 | 0.04071 |
 | Separated back #5 | Neither | 0 | 8.929 | 0.01488 |
 
+The added-wood control puts a 19 cm radius sphere across the saw line.
+Each half keeps only its side of the sphere. The test samples both sides and
+allows 1 kg of variation in the combined voxel estimate. A later repair crosses
+the saw line and survives reload. A second control undoes the first seat carve,
+checks both seats and the original mass immediately, and seats another player.
+Redo of either a cut or a carve must wait for that player to stand up.
+
 Two trenches at local x = ±0.22 m separate the middle by mask. The remainder
 splits again along a plane. Every survivor retains its owner and lock. Neither
 run declares motors or controls. The saw yields no inventory. The trenches
@@ -173,3 +180,21 @@ one qualifying survivor, and disable actions missing any required part. Check
 occupied seats before committing. Recompute mass and displacement per survivor.
 Charge removed material once to inventory or waste and partition stored resources
 once across the surviving IDs. Repeat the checks at each subsequent split.
+
+**I3 verified outcome (`plateau-world 12`, 2026-12-21):**
+
+| Piece | Wood under original seat anchors | Seats offered | Mass (kg) | Displacement (m³) |
+|---|---|---:|---:|---:|
+| Original | Both | 2 | 33.358 | 0.05560 |
+| Saw, left | Left | 1 | 16.679 | 0.02780 |
+| Saw, right | Right | 1 | 16.679 | 0.02780 |
+| Mask, detached middle #3 | Neither | 0 | 3.574 | 0.00596 |
+| Remaining ends #4 | Both | 2 | 18.408 | 0.03068 |
+| Separated back #5 | Neither | 0 | 8.929 | 0.01488 |
+
+The added-wood control puts a 19 cm radius sphere across the saw line.
+Each half keeps only its side of the sphere. The test samples both sides and
+allows 1 kg of variation in the combined voxel estimate. A later repair crosses
+the saw line and survives reload. A second control undoes the first seat carve,
+checks both seats and the original mass immediately, and seats another player.
+Redo of either a cut or a carve must wait for that player to stand up.

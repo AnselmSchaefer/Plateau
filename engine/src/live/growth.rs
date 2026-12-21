@@ -45,7 +45,8 @@ impl World {
         let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
         let life = self.life(id).filter(|_| el.definition.staged).ok_or_else(|| format_err!("no growing body"))?;
         let body = el.proposed_body(pl.seed, &pl.params, &life.value)?;
-        super::room::reach(pl, &body.scene).ok_or_else(|| format_err!("a growing body needs a shape"))
+        let clipped = crate::cut::clip_scene_scoped(&body.scene, &pl.clips, &pl.clip_limits);
+        super::room::reach(pl, &clipped).ok_or_else(|| format_err!("a growing body needs a shape"))
     }
 
     /// Stable IDs and world points of an uncut staged body's mount points (the ends of its holds are none),
@@ -119,9 +120,9 @@ impl World {
             out.push(Assembly { key, members });
         }
         let mounted = |a: &u32| out.iter().any(|x| x.members[0] == *a);
-        // Ownership and the record of a carve hold nothing in place.
+        // Ownership, ancestry and the record of a carve hold nothing in place.
         let inside = |r: &Relation| match (&r.from, &r.to) {
-            _ if r.kind == Kind::OwnedBy || r.kind == Kind::CarvedInto || ties.contains(&r) => true,
+            _ if r.kind == Kind::OwnedBy || r.kind == Kind::DerivedFrom || r.kind == Kind::CarvedInto || ties.contains(&r) => true,
             (Node::Element(a), Node::Element(b)) if *b == id => r.kind == Kind::RestsOn && mounted(a),
             (Node::Element(a), Node::Element(b)) => {
                 moving.contains(a) && moving.contains(b) && (r.kind == Kind::RestsOn || self.graph.moves_with(r.kind))
@@ -249,7 +250,7 @@ impl World {
         if !pl.is_promoted() {
             return Ok(self.scene.distance_to_solids_of(id, seat, NEAR).is_some());
         }
-        let sdf = self.catalog.cached_mesh_sdf(&pl.module, pl.seed, &pl.params, &pl.clips).ok_or_else(|| format_err!("missing rider solid"))?;
+        let sdf = self.catalog.cached_mesh_sdf_of(pl).ok_or_else(|| format_err!("missing rider solid"))?;
         let tf = pl.transform();
         let p = tf.world_to_local_point(seat);
         let mut a = sdf.sample(p, f32::INFINITY).ok_or_else(|| format_err!("missing rider solid"))?;
@@ -367,36 +368,59 @@ impl World {
     /// branch stays as it was cut.
     pub(super) fn plan_growth(&self, id: u32, next: &Life) -> Result<Growth> {
         let mut pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?.clone();
-        if self.footing(id) != Some(Footing::Rooted) || pl.locked || !pl.clips.is_empty() || self.unsettled()
+        if self.footing(id) != Some(Footing::Rooted) || pl.locked || self.unsettled()
             || self.runtime.parts_of(id).is_some() || self.runtime.affordances_of(id).is_none_or(|a| !a.only_climbs())
         {
-            bail!("growth needs a whole rooted body");
+            bail!("growth needs a rooted body");
         }
         let old_bounds = self.sdf_bounds_of(&pl);
         let lifts = self.assemblies(id)?;
         let moving: Vec<u32> = lifts.iter().flat_map(|a| a.members.iter().copied()).collect();
         let el = self.catalog.get(&pl.module).expect("live definition");
+        let old_params = pl.params.clone();
         pl.params[0] = el.definition.revision(next.form)? as f32;
-        let body = el.proposed_body(pl.seed, &pl.params, next)?;
+        let body = el.standalone_body(pl.seed, &pl.params, next)?;
+        let old_raw = if pl.clips.is_empty() {
+            self.runtime.local_scene_of(id).expect("live scene").clone()
+        } else {
+            let mut prev_guest = el.compiled.instantiate_with(pl.seed, &old_params)?;
+            prev_guest.scene()?
+        };
+        if !pl.clips.is_empty() {
+            pl.freeze_clip_limits(old_raw.instances.len() as u32);
+        }
+        let clipped = crate::cut::clip_scene_scoped(&body.scene, &pl.clips, &pl.clip_limits);
         // Its room first: a hard limit, which no retry would change.
         let room = self.life(id).and_then(|r| r.room).ok_or_else(|| format_err!("a growing body has no room"))?;
-        let reach = super::room::reach(&pl, &body.scene).ok_or_else(|| format_err!("a growing body needs a shape"))?;
+        let reach = super::room::reach(&pl, &clipped).ok_or_else(|| format_err!("a growing body needs a shape"))?;
         super::room::fits(&el.name, &room, &reach)?;
-        let mut guest = el.compiled.instantiate_with(pl.seed, &pl.params)?;
-        let offers = crate::Affordances { climbs: body.climbs.clone(), ..Default::default() };
-        if body.scene != guest.scene()? || guest.affordances()? != offers || !guest.parts()?.is_empty() || !body.scene.lights.is_empty() {
-            bail!("proposed body must reproduce the standalone scene and offers without other effects");
+        let mut solids = added_solids(&old_raw, &body.scene, &pl)?;
+        if self.graph.parent_of(id).is_some() {
+            // A dormant stump can be cut or carved again before its wake.
+            // At least one vertex of the new wood must still meet old material.
+            let old = self.find(id).expect("live placement");
+            let prior = self.catalog.cached_mesh_sdf_of(old).ok_or_else(|| format_err!("missing fragment solid"))?;
+            let edits = self.edits_shaping(old);
+            let kept = old_raw.instances.iter().filter(|i| i.solid).count();
+            let attached = body.scene.instances.iter().filter(|i| i.solid).skip(kept).any(|inst| {
+                let mesh = &body.scene.meshes[inst.mesh as usize];
+                mesh.indices.iter().any(|&index| {
+                    let p = crate::scene::instance_local_to_world(mesh.vertices[index as usize].pos, inst);
+                    crate::cut::sample_surviving_solid(p, prior, &edits).is_some_and(|a| a.material.is_solid() && a.distance <= 1e-5)
+                })
+            });
+            if !attached {
+                bail!("growth has no contact with the surviving fragment");
+            }
         }
-        let old = self.runtime.local_scene_of(id).expect("live scene");
-        let mut solids = added_solids(old, &body.scene, &pl)?;
-        let sdf = Arc::new(MeshSdf::from_solid_scene(&body.scene).ok_or_else(|| format_err!("growth needs a solid"))?);
+        let sdf = Arc::new(MeshSdf::from_solid_scene(&clipped).ok_or_else(|| format_err!("growth needs a solid"))?);
         // The edits that will shape the new wood, which reaches further than
         // the old: a terrain carve made since the body was first carved, in
         // the air where a bough will grow, cuts that bough.
         let reached = self.edit_boxes(&pl, Some(super::promoted_bounds(&pl, sdf.bounds())));
         let mut anchors = world_anchors(&pl, &body.scene, body.anchors, &body.ends)?;
         anchors.retain(|_, p| !reached.iter().any(|&b| penetrates(b, (*p, *p))));
-        let physics = ObjectPhysics::compute(&body.scene, pl.scale);
+        let physics = ObjectPhysics::compute(&clipped, pl.scale);
         let (lo, hi) = corners_box(pl.transform(), physics.local_lo, physics.local_hi);
         if !physics.rooted || !physics.world_mass_kg.is_finite() || !(0.0..=4.0).contains(&physics.world_span)
             || (0..3).any(|i| !lo[i].is_finite() || !hi[i].is_finite() || lo[i] < pl.pos[i] - 4.0 || hi[i] > pl.pos[i] + 4.0)
@@ -422,7 +446,7 @@ impl World {
         solids.added.extend(movement.iter().map(|&(_, (_, _, sweep))| sweep));
         self.clear_ground(&pl, &moving, solids.added)?;
         let moves = movement.into_iter().map(|(_, (m, pose, _))| (m, pose)).collect();
-        Ok(Growth { placed: pl, local: body.scene, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
+        Ok(Growth { placed: pl, local: clipped, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
     }
 
     /// Install a planned revision: lift its riders, replace the one layer
@@ -439,9 +463,13 @@ impl World {
         }
         self.lift_history(id, lifted);
         let (sdf, old) = solid;
-        self.catalog.keep_mesh_sdf(&pl, sdf);
+        self.catalog.keep_mesh_sdf(&pl, sdf.clone());
         let carving = self.carving_of(&pl);
-        let scene = self.runtime.grow(&pl, local, climbs, physics, carving, &mut self.scene);
+        let mesh_sdf = (!pl.clips.is_empty() || !pl.local_edits.is_empty()).then_some(sdf);
+        let scene = self.runtime.grow(&pl, local, climbs, physics, mesh_sdf, carving, &mut self.scene);
+        if pl.has_scoped_clips() {
+            self.history.sync_clip_limits(id, &pl.clip_limits);
+        }
         let index = self.index_of(id).expect("checked placement");
         self.placed[index] = pl;
         self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
@@ -498,12 +526,16 @@ impl World {
 }
 
 /// Every anchor in the world, each checked to lie on the body, then those a
-/// rider may be mounted at: all but the ends of holds.
+/// rider may be mounted at: above ground and not the ends of holds.
 fn world_anchors(pl: &PlacedElement, shape: &Scene, mut anchors: Anchors, ends: &BTreeSet<u16>) -> Result<Anchors> {
+    let mut above_ground = BTreeSet::new();
     if !anchors.is_empty() {
         let mut scene = crate::scene::SceneWorld::default();
         scene.add_layer(pl.id, shape, Some(pl.transform()));
-        for p in anchors.values_mut() {
+        for (&key, p) in &mut anchors {
+            if p[1] >= 0.0 {
+                above_ground.insert(key);
+            }
             *p = pl.transform().local_to_world_point(*p);
             if (0..3).any(|i| !p[i].is_finite() || (p[i] - pl.pos[i]).abs() > 4.0)
                 || scene.distance_to_solids_of(pl.id, *p, 0.00001).is_none()
@@ -512,7 +544,7 @@ fn world_anchors(pl: &PlacedElement, shape: &Scene, mut anchors: Anchors, ends: 
             }
         }
     }
-    anchors.retain(|key, _| !ends.contains(key));
+    anchors.retain(|key, _| !ends.contains(key) && above_ground.contains(key));
     Ok(anchors)
 }
 

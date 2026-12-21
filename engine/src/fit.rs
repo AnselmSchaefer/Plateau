@@ -213,6 +213,7 @@ impl Rig {
             after_edits: 0,
             promoted: None,
             clips: Vec::new(),
+            clip_limits: Vec::new(),
             local_edits: Vec::new(),
             author: None,
             params: params.to_vec(),
