@@ -527,7 +527,7 @@ impl World {
 
 /// Every anchor in the world, each checked to lie on the body, then those a
 /// rider may be mounted at: above ground and not the ends of holds.
-fn world_anchors(pl: &PlacedElement, shape: &Scene, mut anchors: Anchors, ends: &BTreeSet<u16>) -> Result<Anchors> {
+pub(super) fn world_anchors(pl: &PlacedElement, shape: &Scene, mut anchors: Anchors, ends: &BTreeSet<u16>) -> Result<Anchors> {
     let mut above_ground = BTreeSet::new();
     if !anchors.is_empty() {
         let mut scene = crate::scene::SceneWorld::default();

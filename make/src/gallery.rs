@@ -1,13 +1,15 @@
 //! `plateau gallery …`: the local Gallery (ISLAND_PLAN.md, I4) from the command line. The entries
 //! themselves, their index and search are the engine's (`plateau_engine::gallery`); here is how
-//! a made or carried module is taken in, judged, pictured, configured, placed and remixed.
+//! a made or carried module is taken in, judged, tested, pictured, configured, placed, remixed and
+//! given to what is placed already.
 //!
 //! - `import PATH… | --all`: modules as they lie in this repository (`elements/modules/X.wasm`,
 //!   `made/elements/X/`, `characters/modules/X.wasm`, `made/characters/X/`, `areas/modules/X.wasm`,
 //!   `made/X/area.wasm`), with their source, pictures and (kept private) prompt.
 //! - `publish PATH [--name N] [--description D] [--tag T …] [--license L] [--reuse remix|use] [--author A]`:
-//!   one module, judged first; a failing one is not published. A `lineage.json` beside it (left by
-//!   `remix`) says what it came from.
+//!   one module, judged first and held to its tests; a failing one is not published. A
+//!   `lineage.json` beside its source (left by `remix`) says what it came from, whose tests it is
+//!   held to as well; `tests.json` has its own (`plateau_engine::trial`).
 //! - `search [WORDS] [--kind K] [--capability C] [--size tiny|person] [--license L]`.
 //! - `inspect REF`: what its author says, apart from what was observed of its bytes, its lineage,
 //!   parameters, pictures, and anything wrong with it. REF is a hash, six or more of its first
@@ -17,17 +19,25 @@
 //! - `place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]`.
 //! - `remix REF --name NEW`: its source into `made/elements/NEW/` (or `made/characters/NEW/`) to be
 //!   changed, checked (`plateau check-element NEW`) and published as a new entry naming it.
+//! - `review REF|PATH`: what an entry, or a made folder not published yet, changes of what it was
+//!   made from, and how it does in its tests.
+//! - `upgrade REF --save WORLD.plateau --element ID | --character [--player P] [NAME=VALUE …]
+//!   [--pictures DIR] [--commit]`: one placed thing, or the character a player is, given a version
+//!   made from the one it is. Shows the change, runs its tests and tries it on a copy of the world;
+//!   the save is changed only with `--commit`.
 //! - `describe REF [--name …] [--description …] [--tag …] [--license …] [--reuse …] [--author …]`:
 //!   a new revision of what its author says; its bytes and what was observed stay.
 //! - `index`: the index made again from the entries; `verify [REF]`.
 
 use std::path::{Path, PathBuf};
 
-use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Manifest, Query, Relation, Reuse, configure};
+use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Manifest, Query, Relation, Reuse, configure, is_sha256};
 use plateau_engine::live::{Action, Actor, Outcome, World};
 use plateau_engine::body::Body;
 use plateau_engine::edit::WorldSave;
-use plateau_engine::modules::{ModuleCheck, SavedModule};
+use plateau_engine::modules::{ModuleCheck, SavedModule, sha256_hex};
+use plateau_engine::revision;
+use plateau_engine::trial::Tests;
 use plateau_engine::world::OpenWorld;
 
 use plateau_engine::compose::{PlacedElement, PlacementTransform};
@@ -42,8 +52,11 @@ const CARRIED_AUTHOR: &str = "plateau";
 /// Who a module made on this machine is by, unless told.
 const LOCAL_AUTHOR: &str = "local";
 const UNSPECIFIED: &str = "unspecified";
-/// Where a remix's lineage is left for `publish`.
+/// Where a remix's lineage is left for `publish`: its parent by hash, or, for a carried module
+/// made from another, by that one's path under the root.
 pub const LINEAGE: &str = "lineage.json";
+/// The tests a module is held to (`plateau_engine::trial`), beside its source.
+pub const TESTS: &str = "tests.json";
 
 /// A module as it lies in the repository: its bytes and what it enters the Gallery with.
 pub struct Found {
@@ -106,8 +119,16 @@ fn pngs_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// What the JSON file `path` beside a source says, if it is there.
+fn read_beside<T>(path: &Path, parse: impl Fn(&str) -> serde_json::Result<T>) -> Result<Option<T>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+        Err(_) => Ok(None),
+    }
+}
+
 /// What `path` (a module, or a made folder holding one) is, by where it lies, with its source,
-/// pictures, prompt and lineage beside it.
+/// pictures, prompt, lineage and tests beside it.
 pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
     let path = if path.is_relative() && !path.exists() { root.join(path) } else { path.to_path_buf() };
     // A made folder: its module inside.
@@ -153,12 +174,17 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
     } else {
         (Kind::Element, stem.clone(), module.with_extension("rs"), Vec::new(), None)
     };
+    let beside = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let source = std::fs::read_to_string(&source).ok();
     let prompt = prompt_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("log.md")).ok()).and_then(|l| prompt_of(&l));
-    let lineage = match std::fs::read_to_string(dir.join(LINEAGE)) {
-        Ok(text) => serde_json::from_str::<Lineage>(&text).map_err(|e| format!("{}: {e}", dir.join(LINEAGE).display()))?,
-        Err(_) => Lineage::NEW,
-    };
+    let mut lineage: Lineage = read_beside(&beside.join(LINEAGE), |t| serde_json::from_str(t))?.unwrap_or(Lineage::NEW);
+    if let Some(parent) = &mut lineage.parent
+        && !is_sha256(parent)
+    {
+        let bytes = std::fs::read(root.join(&*parent)).map_err(|e| format!("{}: its parent {parent}: {e}", beside.join(LINEAGE).display()))?;
+        *parent = sha256_hex(&bytes);
+    }
+    let tests: Tests = read_beside(&beside.join(TESTS), |t| serde_json::from_str(t))?.unwrap_or_default();
     let description = source.as_deref().map(doc_summary).filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{} {}", kind.name(), name));
     let carried = !made && dir_name == "modules";
     let imported_from = plateau_engine::modules::relative_to_root(&module.to_string_lossy(), root);
@@ -175,6 +201,7 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
                 author: if carried { CARRIED_AUTHOR } else { LOCAL_AUTHOR }.to_string(),
                 license: UNSPECIFIED.into(),
                 reuse: Reuse::Remix,
+                tests,
             },
             lineage,
             source,
@@ -216,11 +243,81 @@ fn judge(found: &Found) -> Result<String, String> {
     }
 }
 
-/// Takes `found` into `gallery` if it keeps the laws it is judged by: its manifest, and whether it
-/// is new there.
-pub fn take_in(gallery: &Gallery, found: Found) -> Result<(Manifest, bool), String> {
-    judge(&found).map_err(|why| format!("{} was not published: it broke a law\n{why}", found.intake.authored.name))?;
-    gallery.add(&found.bytes, found.intake).map_err(|e| format!("{e:#}"))
+/// The tests `found` is held to: its own, and those of what it was made from.
+fn held_to(gallery: &Gallery, found: &Found) -> Result<Tests, String> {
+    let own = found.intake.authored.tests.clone();
+    match &found.intake.lineage.parent {
+        Some(p) => {
+            let parent = gallery.manifest(p).map_err(|_| format!("what it was made from ({}) is not in this Gallery: take that in first, for its tests", &p[..12]))?;
+            revision::inherit(&parent.authored.name, &parent.authored.tests, own)
+        }
+        None => revision::inherit("nothing", &Tests::default(), own),
+    }
+}
+
+/// Runs the tests of `bytes` on `root`'s open ground: how they went, or, if one broke, `Err`.
+fn tested(root: &Path, bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<String, String> {
+    let tried = revision::try_tests(root, bytes, kind, stem, tests)?;
+    let report = revision::told(&tried).iter().map(|l| format!("{l}\n")).collect();
+    if tried.iter().any(|t| t.broke.is_some()) { Err(report) } else { Ok(report) }
+}
+
+/// Takes `found` into `gallery` if it keeps the laws it is judged by and its tests, those of what
+/// it was made from among them: its manifest, and whether it is new there. One that is there
+/// already is given the tests it now has.
+pub fn take_in(root: &Path, gallery: &Gallery, mut found: Found) -> Result<(Manifest, bool), String> {
+    let name = found.intake.authored.name.clone();
+    let refused = |what: &str, why: String| format!("{name} was not published: {what}\n{why}");
+    judge(&found).map_err(|why| refused("it broke a law", why))?;
+    let tests = held_to(gallery, &found)?;
+    tested(root, &found.bytes, found.intake.kind, &found.intake.stem, &tests).map_err(|why| refused("it broke a test", why))?;
+    found.intake.authored.tests = tests.clone();
+    let (m, new) = gallery.add(&found.bytes, found.intake).map_err(|e| format!("{e:#}"))?;
+    if m.authored.tests == tests {
+        return Ok((m, new));
+    }
+    gallery.revise(&m.sha256, |a| a.tests = tests).map(|m| (m, new)).map_err(|e| format!("{e:#}"))
+}
+
+/// What `reference` (an entry, or a module or made folder not published yet) changes of what it was
+/// made from, and how it does in its tests.
+pub fn review(root: &Path, gallery: &Gallery, reference: &str) -> Result<String, String> {
+    let words = |e: plateau_engine::Error| format!("{e:#}");
+    let on_disk = [PathBuf::from(reference), root.join(reference)].into_iter().find(|p| p.exists());
+    let (name, kind, stem, bytes, parent, tests) = match on_disk {
+        Some(path) => {
+            let found = find(root, &path)?;
+            let tests = held_to(gallery, &found)?;
+            let i = found.intake;
+            (i.authored.name, i.kind, i.stem, found.bytes, i.lineage.parent, tests)
+        }
+        None => {
+            let m = gallery.resolve(reference).map_err(words)?;
+            let (_, bytes) = gallery.fetch(&m.sha256).ok_or_else(|| format!("entry {} is not whole", m.sha256))?;
+            (m.authored.name.clone(), m.kind, m.stem().to_string(), bytes, m.lineage.parent, m.authored.tests)
+        }
+    };
+    let mut out = match parent {
+        None => format!("{name} was made from nothing in the Gallery\n"),
+        Some(p) => {
+            let was = gallery.manifest(&p).map_err(words)?;
+            let (_, old) = gallery.fetch(&p).ok_or_else(|| format!("entry {p} is not whole"))?;
+            let from = revision::facts(&old, was.kind, was.stem(), &was.authored.tests).map_err(words)?;
+            let to = revision::facts(&bytes, kind, &stem, &tests).map_err(words)?;
+            let changes = revision::changes(&from, &to, &tests);
+            changes.iter().fold(format!("{name}, made from {} ({})\n", was.authored.name, &p[..12]), |out, c| out + &format!("{c}\n"))
+        }
+    };
+    match tested(root, &bytes, kind, &stem, &tests) {
+        Ok(report) => {
+            out += &report;
+            if tests.cases.is_empty() {
+                out += &format!("it has no tests: put them in {TESTS} beside its source\n");
+            }
+            Ok(out)
+        }
+        Err(report) => Err(out + &report),
+    }
 }
 
 /// Every module carried in or made in this repository.
@@ -318,6 +415,12 @@ pub fn describe(gallery: &Gallery, m: &Manifest) -> String {
     s += &format!("contract   {}  toolchain {}\n", m.contract, m.toolchain);
     s += "\nThe author says\n";
     s += &format!("  {}\n  tags {}\n  by {}, license {}, reuse: {}\n", a.description, a.tags.join(", "), a.author, a.license, a.reuse.name());
+    for c in &a.tests.cases {
+        s += &format!("  test {:?}\n", c.name);
+    }
+    for c in &a.tests.changed {
+        s += &format!("  changed the test {:?} it inherited: {}\n", c.name, c.why);
+    }
     s += "\nObserved of its bytes\n";
     s += &format!("  calls itself {:?}\n  capabilities {}\n  fits {}\n", o.name, o.capabilities.join(", "), o.fits.join(", "));
     for p in &o.params {
@@ -489,6 +592,99 @@ pub fn place(root: &Path, m: &Manifest, save_path: &Path, tf: PlacementTransform
     Ok(id)
 }
 
+/// What `upgrade` is asked to do.
+pub struct Asked<'a> {
+    pub save: &'a Path,
+    /// Whose thing it is.
+    pub player: &'a str,
+    /// Their element, or `None` for the character they are.
+    pub id: Option<u32>,
+    /// What the new version is given; nothing: what the old one had, by name.
+    pub params: Vec<f32>,
+    /// Where to put pictures of the copy, as it is and as it was after its clock had run.
+    pub pictures: Option<&'a Path>,
+    /// Whether to make it, once shown.
+    pub commit: bool,
+}
+
+/// Shows what upgrading one thing in a saved world to `m` would do: what the version changes, its
+/// tests run, and what came of it on a copy of the world. Made and saved only if asked, and only if
+/// nothing spoke against it: the save is otherwise not touched.
+pub fn upgrade(root: &Path, m: &Manifest, asked: &Asked<'_>) -> Result<String, String> {
+    if let Some(why) = m.refusal() {
+        return Err(why);
+    }
+    let path = asked.save;
+    let words = |e: plateau_engine::Error| format!("{}: {e:#}", path.display());
+    let save = WorldSave::load(path).map_err(words)?;
+    let person = SIZES[1].1;
+    let (mut world, _) = World::open(save.clone(), None, root, Limits::default(), ModuleCheck::Strict, person).map_err(words)?;
+    let (from, what, mut body) = match asked.id {
+        Some(id) => {
+            let pl = world.find(id).cloned().ok_or_else(|| format!("{} has no element {id}", path.display()))?;
+            let from = world.catalog.sha256_of(&pl.module).ok_or_else(|| format!("{} is not loaded", pl.module))?.to_string();
+            let mut body = Body::of_size(person);
+            body.feet = pl.pos.map(f64::from);
+            // Beside it, not in it.
+            body.feet[2] += 3.0 * (pl.scale.max(1.0) + 1.0) as f64;
+            (from, format!("{} (element {id})", world.element_name(id)), body)
+        }
+        None => {
+            let c = world.active_character(asked.player).cloned().ok_or_else(|| format!("{} is no character in {}", asked.player, path.display()))?;
+            let [x, z] = save.tiles.first().map_or([0.0; 2], |t| t.at.map(|g| 64.0 * g as f64 + 32.0));
+            let mut body = Body::standing(&mut world.combined(), [x, 150.0, z], c.spec.body.height).map_err(words)?;
+            body.apply_character(&c.spec);
+            (c.sha256.clone(), c.spec.body.name.clone(), body)
+        }
+    };
+    let mut pictures = Vec::new();
+    let mut look = |copy: &mut World, after: bool| {
+        if let (Some(dir), Some(id)) = (asked.pictures, asked.id) {
+            pictures.push(picture_of(copy, id, dir, if after { "after.png" } else { "before.png" }));
+        }
+    };
+    let shown = revision::propose(root, save, asked.player, body.clone(), asked.id, &from, m, &asked.params, &mut look)?;
+    let mut out = format!("{what} to {} ({})\n", m.authored.name, &m.sha256[..12]);
+    for line in shown.lines() {
+        out += &format!("  {line}\n");
+    }
+    for p in pictures {
+        out += &format!("  picture {}\n", p?);
+    }
+    if let Some(why) = shown.refusal() {
+        return Err(format!("{out}{} was not changed: {why}", path.display()));
+    }
+    if !asked.commit {
+        return Ok(format!("{out}nothing was changed: --commit makes it so\n"));
+    }
+    let up = shown.outlook?.upgrade;
+    let action = Action::Upgrade { id: asked.id, module: m.placed_path(), from: up.from, to: up.to, params: up.params };
+    match world.apply_settled(Actor { id: asked.player, body: &mut body }, action) {
+        Outcome::Done(s) => out += &format!("{}\n", s.said.unwrap_or_default()),
+        other => return Err(format!("{out}not upgraded: {other:?}")),
+    }
+    world.save(path).map_err(words)?;
+    Ok(format!("{out}saved to {}\n", path.display()))
+}
+
+/// A picture of the element `id` as it stands in `world`, in `dir`: where it is.
+fn picture_of(world: &mut World, id: u32, dir: &Path, file: &str) -> Result<String, String> {
+    let e = |e: plateau_engine::Error| format!("{e:#}");
+    let pl = world.find(id).cloned().ok_or("it is gone")?;
+    let (lo, hi) = world.physics_of(id).map_or(([-0.5; 3], [0.5; 3]), |p| (p.local_lo, p.local_hi));
+    let at = pl.transform().local_to_world_point([0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k])));
+    let radius = (0.5 * (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt() * pl.scale).max(0.05);
+    let far = 2.4 * radius;
+    let camera = Camera { eye: [at[0] + 0.55 * far, at[1] + 0.25 * far, at[2] + 0.8 * far], at, fov: 50.0, size: SIZES[1].1 };
+    let (w, h) = (Settings::default().view_width, Settings::default().view_width * 9 / 16);
+    let copy = OpenWorld::open(world.to_save(), &world.root, None, SIZES[1].1, Limits::default()).map_err(e)?;
+    let pixels = picture(&|| copy.solid(), &camera, w, h).map_err(e)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(file);
+    crate::write_png(&path, &pixels, w, h)?;
+    Ok(path.display().to_string())
+}
+
 /// The folder a remix of `m` called `name` is made in.
 pub fn remix_dir(root: &Path, kind: Kind, name: &str) -> PathBuf {
     match kind {
@@ -588,8 +784,19 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
                 return Err("import what? name modules or made folders, or --all".into());
             }
             let mut out = String::new();
+            let mut waiting = Vec::new();
             for path in paths {
-                match find(root, &path).and_then(|found| take_in(&gallery, found)) {
+                match find(root, &path) {
+                    Ok(found) => waiting.push((path, sha256_hex(&found.bytes), found)),
+                    Err(why) => out += &format!("refused {}: {why}\n", path.display()),
+                }
+            }
+            // What others here were made from first, so that its tests are known.
+            while !waiting.is_empty() {
+                let shas: Vec<String> = waiting.iter().map(|(_, sha, _)| sha.clone()).collect();
+                let ready = waiting.iter().position(|(_, _, f)| f.intake.lineage.parent.as_ref().is_none_or(|p| !shas.contains(p)));
+                let (path, _, found) = waiting.remove(ready.unwrap_or(0));
+                match take_in(root, &gallery, found) {
                     Ok((m, new)) => out += &format!("{} {} {} ({})\n", if new { "added" } else { "had  " }, &m.sha256[..12], m.authored.name, m.kind.name()),
                     Err(why) => out += &format!("refused {}: {why}\n", path.display()),
                 }
@@ -604,7 +811,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
                 found.intake.authored.author = LOCAL_AUTHOR.into();
             }
             authored_from(rest, &mut found.intake.authored)?;
-            let (m, new) = take_in(&gallery, found)?;
+            let (m, new) = take_in(root, &gallery, found)?;
             Ok(format!("{} {} as {} (private to this machine)\n{}", if new { "published" } else { "already published" }, m.authored.name, m.sha256, m.placed_path()))
         }
         Some("search") => {
@@ -658,6 +865,25 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
             let id = place(root, &m, Path::new(&save), PlacementTransform::new(at, yaw, scale), params, &player)?;
             Ok(format!("placed {} ({}) as element {id} in {save}\n", m.authored.name, &m.sha256[..12]))
         }
+        Some("review") => {
+            let named = plain(rest, &[]);
+            review(root, &gallery, named.first().ok_or("review what? name an entry, a module or a made folder")?)
+        }
+        Some("upgrade") => {
+            let valued = ["--save", "--element", "--player", "--pictures"];
+            let m = entry(rest, &valued)?;
+            let save = flag(rest, "--save")?.ok_or("upgrade it where? --save WORLD.plateau")?;
+            let id = flag(rest, "--element")?.map(|i| i.trim_start_matches('#').parse::<u32>().map_err(|e| format!("--element {i}: {e}"))).transpose()?;
+            if id.is_some() == rest.iter().any(|a| a == "--character") {
+                return Err("upgrade what? --element ID, or --character for the character the player is".into());
+            }
+            let given = settings(rest)?;
+            let params = if given.is_empty() { Vec::new() } else { configure(&m, &given).map_err(e)? };
+            let player = flag(rest, "--player")?.unwrap_or_else(|| "local".into());
+            let pictures = flag(rest, "--pictures")?.map(PathBuf::from);
+            let commit = rest.iter().any(|a| a == "--commit");
+            upgrade(root, &m, &Asked { save: Path::new(&save), player: &player, id, params, pictures: pictures.as_deref(), commit })
+        }
         Some("remix") => {
             let m = entry(rest, &["--name"])?;
             let name = flag(rest, "--name")?.ok_or("--name NEW: what the remix is called")?;
@@ -667,7 +893,12 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
                 Kind::Element => format!("plateau check-element {name}"),
                 Kind::Area => format!("plateau check {name}"),
             };
-            Ok(format!("{} is ready to change in {}\nthen `{check}` and `plateau gallery publish {}`\n", m.authored.name, dir.display(), dir.display()))
+            let kept = match m.authored.tests.cases.len() {
+                0 => String::new(),
+                n => format!("it is held to the {n} tests of {}: another of the same name, or one left out, is named in {TESTS} with a reason\n", m.authored.name),
+            };
+            let dir = dir.display();
+            Ok(format!("{} is ready to change in {dir}\nthen `{check}`, `plateau gallery review {dir}` and `plateau gallery publish {dir}`\n{kept}", m.authored.name))
         }
         Some("describe") => {
             let valued = ["--name", "--description", "--tag", "--license", "--reuse", "--author"];
@@ -715,6 +946,8 @@ pub const USAGE: &str = "plateau gallery import PATH… | --all\n\
      plateau gallery search [WORDS] [--kind element|character|area] [--capability C] [--size tiny|person] [--license L]\n\
      plateau gallery inspect REF | preview REF [--area AREA] | configure REF [NAME=VALUE …]\n\
      plateau gallery place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]\n\
+     plateau gallery review REF|PATH: what it changes of what it was made from, and its tests run\n\
+     plateau gallery upgrade REF --save WORLD.plateau --element ID | --character [--player P] [NAME=VALUE …] [--pictures DIR] [--commit]\n\
      plateau gallery remix REF --name NEW | describe REF [--name …] [--tag …] … | index | verify [REF]\n\
      REF: an entry's hash, six or more of its first digits, or a name only one entry has";
 
@@ -728,7 +961,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("plateau-hill-preview-{}", std::process::id()));
         let gallery = Gallery::in_dir(&dir);
         let hill = find(root, &root.join("elements/modules/hill.wasm")).unwrap();
-        let (m, _) = take_in(&gallery, hill).unwrap();
+        let (m, _) = take_in(root, &gallery, hill).unwrap();
         let area = root.join("areas/modules/ground.wasm");
         let surface = |world: &OpenWorld, size| {
             plateau_engine::body::look(&mut world.solid().unwrap(), [0.0, 40.0, 0.0], [0.0, -1.0, 0.0], size, 80.0)

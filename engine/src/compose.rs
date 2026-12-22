@@ -537,9 +537,10 @@ impl ElementCatalog {
     }
 
     /// Rescanning may pick up rebuilt drafts, but must keep the bytes already in use,
-    /// including placements made since the last save.
-    pub fn forget_drafts(&mut self, placed: &[PlacedElement]) {
-        self.entries.retain(|name, _| self.expected.contains_key(name) || placed.iter().any(|pl| pl.module == *name));
+    /// including placements made since the last save, and what undo and redo would put back
+    /// (`needed`: `World::modules_needed`).
+    pub fn forget_drafts(&mut self, needed: &std::collections::BTreeSet<String>) {
+        self.entries.retain(|name, _| self.expected.contains_key(name) || needed.contains(name));
         self.promoted_sdfs.retain(|key, _| self.entries.contains_key(&key.0));
     }
 

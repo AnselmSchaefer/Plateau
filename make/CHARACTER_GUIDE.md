@@ -148,6 +148,27 @@ Limb indices must be `< 8`, and each pivot's `y` must be within the character's 
   standing, walking, running, jumping and sitting, from its side, the front and three-quarters, as
   the engine poses it and the game draws it. `plateau check-character NAME` checks the laws.
 
+## Beginning from a plain person, and tests
+
+[`characters/plain-person`](../characters/plain-person/character.rs) walks, runs, swims, jumps,
+reaches and carries exactly as a player without a character does. Remix it
+(`plateau gallery remix plain-person --name NAME`) to change one thing about a player and keep the rest.
+
+Put what the character does in `tests.json` beside `character.rs`. It is run when the character is
+published and before a player is upgraded to it. The form and the rules for a remix are those of
+[an element's tests](ELEMENT_GUIDE.md#tests-it-is-held-to-testsjson), with these differences: a character
+can `walk` ahead some seconds and is not carved, and `expect` takes `tall` (metres), `went` (metres
+across the ground since it began), `carries` (kg) and `can`, each number as `[least, most]`.
+
+```json
+{
+  "cases": [
+    { "name": "slow, and far stronger than a plain person",
+      "steps": [{ "walk": 3 }, { "expect": { "went": [2.5, 3.3], "carries": [4500, 5500], "can": ["shove"] } }] }
+  ]
+}
+```
+
 ## Determinism & Sandbox
 
 - Zero host capabilities except `seed` and `character_params()`.

@@ -51,6 +51,7 @@ pub mod room;
 pub mod shared;
 pub mod stakes;
 pub mod state;
+pub mod upgrade;
 pub mod vehicles;
 
 use std::collections::BTreeMap;
@@ -82,6 +83,7 @@ pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
 pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
 pub use land::{Keeping, Notice};
+pub use lives::Refusal;
 pub use rights::{Land, RuleChange};
 pub use stakes::{LEAST_STAKE, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
 pub use state::{Checkpoint, State};
@@ -90,6 +92,7 @@ pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, ver
 pub use falls::{FALL_LIMIT, MAX_ROUNDS, MOST_FALLS_OF_ONE, SETTLE_BUDGET};
 pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
 pub use seats::{ControlPlace, SeatPlace};
+pub use upgrade::Upgrade;
 pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, SETTLE_AT_ONCE, SETTLE_TICKS, Vehicle};
 
 /// A scene element as a brush meets it alone (`World::element_brush`): where it stands, its exact

@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {
+      "name": "it walks and carries as a player does",
+      "steps": [
+        { "walk": 3 },
+        { "expect": { "tall": [1.69, 1.71], "went": [3.6, 4.2], "carries": [1399, 1401], "can": ["walk", "swim", "jump"] } }
+      ]
+    }
+  ]
+}

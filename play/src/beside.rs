@@ -651,7 +651,7 @@ fn plain(text: &str) -> String {
 /// Route text input before movement or tools see it. Search also works offline.
 pub fn type_words(
     mut typed: MessageReader<KeyboardInput>, mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut talk: ResMut<Talk>, mut place: ResMut<PlaceMode>, mut world: NonSendMut<Live>,
+    mut talk: ResMut<Talk>, mut place: ResMut<PlaceMode>, refine: Res<crate::refine::Refine>, mut world: NonSendMut<Live>,
 ) {
     if !place.active {
         place.typing = None;
@@ -659,7 +659,9 @@ pub fn type_words(
     let mut shared = world.0.shared_mut();
     let mut mine = talk.typing.is_some() || place.typing.is_some();
     for k in typed.read().filter(|k| k.state.is_pressed()) {
-        let (used, said) = talk.route(&mut place, shared.is_some(), &k.logical_key, k.text.as_deref(), k.repeat);
+        // While a version of something is looked at, `Enter` takes it: it begins no talk.
+        let talks = shared.is_some() && (talk.typing.is_some() || !refine.is_showing());
+        let (used, said) = talk.route(&mut place, talks, &k.logical_key, k.text.as_deref(), k.repeat);
         mine |= used;
         if let (Some(text), Some(shared)) = (said, shared.as_mut()) {
             match shared.online.say(&text) {

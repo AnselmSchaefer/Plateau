@@ -21,6 +21,7 @@ mod flags;
 mod joins;
 mod hang;
 mod place;
+mod refine;
 mod replay;
 mod scene;
 mod sculpt;
@@ -458,6 +459,7 @@ fn main() {
         })
         .insert_resource(Sculpt::new(player_id, save_path, world.default_tool()))
         .insert_resource(place_mode)
+        .insert_resource(refine::Refine::default())
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
         .insert_resource(beside::Talk::default())
@@ -761,7 +763,7 @@ fn setup(
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() }, Hud));
     let help = (
         Text::new(
-            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  0 retry a failed wake\n\
+            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
@@ -857,6 +859,7 @@ struct EditCtx<'w> {
     preview: ResMut<'w, PreviewAssets>,
     sculpt: ResMut<'w, Sculpt>,
     place: ResMut<'w, PlaceMode>,
+    refine: ResMut<'w, refine::Refine>,
     characters: ResMut<'w, CharacterPalette>,
     carry: ResMut<'w, CarryState>,
     carry_assets: Res<'w, CarryAssets>,
@@ -2080,6 +2083,7 @@ fn look_and_ask(
     place_input(&mut ctx, &mut player, &asking);
     chop_input(&mut ctx, &mut player, &asking);
     tie_input(&mut ctx, &mut player, &asking);
+    refine::refine_input(&mut ctx, &mut player, &asking);
     beside::plot_input(&mut ctx, &mut player, &asking);
     beside::role_input(&mut ctx, &mut player, &asking);
     retry_input(&mut ctx, &mut player, &asking);
@@ -2587,6 +2591,7 @@ fn hud(
     visuals: Res<SceneVisuals>,
     sculpt: Res<Sculpt>,
     place: Res<PlaceMode>,
+    refine: Res<refine::Refine>,
     carry: Res<CarryState>,
     diagnostics: Res<DiagnosticsStore>,
     area: Res<Area>,
@@ -2761,6 +2766,9 @@ fn hud(
         if let Some(line) = place.search_line() {
             s += &format!("\n{line}");
         }
+    }
+    if let Some(lines) = refine.lines() {
+        s += &format!("\n{lines}");
     }
     for (name, size, at) in &area.places {
         let far = ((at[0] - feet[0]).powi(2) + (at[1] - feet[1]).powi(2) + (at[2] - feet[2]).powi(2)).sqrt();

@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 
 use plateau_engine::body::Body;
 use plateau_engine::character::CharacterCatalog;
-use plateau_engine::edit::{SavedTile, WorldSave};
+use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
 use plateau_engine::gallery::{Gallery, Kind, Query, Relation, Reuse, configure};
-use plateau_engine::live::{Action, Actor, Outcome, World};
+use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World};
 use plateau_engine::modules::{ModuleCheck, SavedModule, sha256_hex};
+use plateau_engine::physics::Tool;
+use plateau_engine::water::{WaterBasin, WaterBody};
 use plateau_engine::Limits;
 use plateau_make::gallery::{LINEAGE, best_offer, remix, run};
 
@@ -48,9 +50,10 @@ fn copy(from: &Path, to: &Path) {
 
 /// The fixtures: the carried oak, the fitted door and the badger, and beside them a lantern, a
 /// bench, the growing oak and the garden they are placed in.
-const FIXTURES: [&str; 13] = [
+const FIXTURES: [&str; 14] = [
     "elements/modules/tree.wasm",
-    "elements/tree/element.rs",
+    "elements/tree",
+    "areas/modules/ground.wasm",
     DOOR,
     "made/characters/badger",
     "elements/modules/lantern.wasm",
@@ -419,7 +422,8 @@ fn discovering_the_palette_keeps_the_version_the_world_loaded() {
     place(&mut world, module, Vec::new());
     std::fs::copy(root.join("elements/modules/bench.wasm"), root.join(module)).unwrap();
     // Even an unsaved placement has to survive a palette rescan.
-    world.catalog.forget_drafts(&world.placed);
+    let needed = world.modules_needed();
+    world.catalog.forget_drafts(&needed);
     world.catalog.discover();
     world.save(&path).unwrap();
     for check in [ModuleCheck::AcceptChanged, ModuleCheck::Strict] {
@@ -457,4 +461,141 @@ fn metadata_edits_are_atomic_and_a_stale_index_is_repaired() {
     let badger = offer("badger", Kind::Character);
     assert!(badger.contains(&format!("--character {}", g.resolve("badger").unwrap().placed_path())));
     assert!(badger.contains("gallery remix") && !badger.contains("gallery place"), "{badger}");
+}
+
+/// Two carved oaks in wet ground, saved in `root`; the first is upgraded from the command line. It
+/// is shown what would change, tried on a copy, and changed only when that is asked for.
+#[test]
+fn one_carved_oak_is_shown_its_upgrade_then_given_it() {
+    let root = root_with(
+        "upgrade",
+        &["elements/modules/tree.wasm", "elements/tree", "elements/modules/spreading-oak.wasm", "elements/spreading-oak", "elements/modules/bench.wasm", "areas/modules/ground.wasm", "areas/modules/garden.wasm"],
+    );
+    // Named after what it was made from, and taken in before it all the same.
+    let out = gallery(&root, &["import", "elements/modules/spreading-oak.wasm", "elements/modules/bench.wasm", "elements/modules/tree.wasm"]).unwrap();
+    assert_eq!(out.lines().filter(|l| l.starts_with("added")).count(), 3, "{out}");
+    let g = Gallery::at(&root);
+    let (tree, spreading) = (g.resolve("tree").unwrap(), g.resolve("spreading-oak").unwrap());
+    assert_eq!(spreading.lineage.parent.as_ref(), Some(&tree.sha256));
+    let held: Vec<&str> = spreading.authored.tests.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(held.len(), 5);
+    assert_eq!(held[..2], ["a bite out of its trunk stays open", "it stands whole in wet ground"], "the oak's own tests first");
+    assert_eq!(g.descendants(&tree.sha256).iter().map(|m| &m.sha256).collect::<Vec<_>>(), [&spreading.sha256]);
+    assert!(g.descendants(&spreading.sha256).is_empty());
+
+    let review = gallery(&root, &["review", "spreading-oak"]).unwrap();
+    for line in ["replaces property name: Oak Tree -> Spreading oak", "adds property `grows`", "adds property form 2: an oak with a new bough", "adds test \"over wet ground it puts out a bough\"", "kept test \"a bite out of its trunk stays open\""] {
+        assert!(review.contains(line), "no {line:?} in\n{review}");
+    }
+
+    let mut save = garden_save();
+    let oaks = [[36.0, 0.07, 50.0], [44.0, 0.07, 50.0]];
+    for (i, center) in oaks.into_iter().enumerate() {
+        save.water.push(WaterBody {
+            id: i as u32 + 1,
+            level: center[1] + 0.03,
+            seed_point: center,
+            basins: vec![WaterBasin { center, shape: Shape::Box { half: [0.2; 3], round: 0.0 }, pad: 0.0 }],
+            author: None,
+        });
+    }
+    let mut world = open(&root, save).unwrap();
+    let mut body = Body::of_size(PERSON);
+    body.feet = [40.0, 0.0, 54.0];
+    for pos in oaks {
+        let action = Action::Place { module: tree.placed_path(), pos, yaw: 0.0, rot: None, scale: 0.5, fitted: false, opening: None, seed: Some(5), params: vec![] };
+        assert!(world.apply_settled(Actor { id: "local", body: &mut body }, action).is_done());
+    }
+    for id in [1, 2] {
+        let [x, y, z] = world.find(id).unwrap().pos;
+        let hit = [x, y + 0.5, z + 0.12];
+        let edit = Edit::carve(Shape::Sphere { radius: 0.06 }, hit, 0.0, None, PERSON);
+        let action = Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Element(id) };
+        assert!(world.apply_settled(Actor { id: "local", body: &mut body }, action).is_done());
+    }
+    let path = root.join("oaks.plateau");
+    world.save(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let file = path.to_str().unwrap();
+
+    // Shown, and nothing changed.
+    let shown = gallery(&root, &["upgrade", "spreading-oak", "--save", file, "--element", "1"]).unwrap();
+    for line in ["adds property `grows`", "kept test \"it grows on around a bite\"", "on a copy: what was carved and cut of it stays", "on a copy: 10 s on it is an oak with a new bough", "on a copy: taken back it is what it was", "nothing was changed: --commit makes it so"] {
+        assert!(shown.contains(line), "no {line:?} in\n{shown}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    // What is not made from it, what is not theirs and what is not there are refused, the save as it was.
+    for (args, why) in [
+        (vec!["upgrade", "bench", "--save", file, "--element", "1", "--commit"], "was not made from"),
+        (vec!["upgrade", "spreading-oak", "--save", file, "--element", "1", "--player", "bea", "--commit"], "only its owner"),
+        (vec!["upgrade", "spreading-oak", "--save", file, "--element", "9", "--commit"], "no element 9"),
+        (vec!["upgrade", "spreading-oak", "--save", file, "--commit"], "upgrade what?"),
+    ] {
+        let said = gallery(&root, &args).unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{why}");
+    }
+
+    let done = gallery(&root, &["upgrade", "spreading-oak", "--save", file, "--element", "1", "--commit"]).unwrap();
+    assert!(done.contains("Oak Tree upgraded to Spreading oak"), "{done}");
+    let was = WorldSave::from_text(&String::from_utf8(before).unwrap()).unwrap();
+    let mut world = open(&root, WorldSave::load(&path).unwrap()).unwrap();
+    assert_eq!(world.find(2), Some(&was.elements[1]), "the other is as it was");
+    assert_eq!((world.find(1).unwrap().module.as_str(), &world.find(1).unwrap().local_edits), (spreading.placed_path().as_str(), &was.elements[0].local_edits));
+    for _ in 0..15 {
+        assert!(world.apply_settled(Actor { id: "local", body: &mut body }, Action::Advance { ticks: 4 }).is_done());
+    }
+    assert_eq!(world.life(1).unwrap().value.form, 2);
+    assert_eq!(world.life(2), None);
+}
+
+/// A remix that breaks what its parent did is not published until its maker says it is meant to,
+/// and the change says why; a character is upgraded as an element is.
+#[test]
+fn a_remix_is_held_to_its_parents_tests_unless_it_says_why_not() {
+    let root = root_with("held", &["characters/modules/nimble-tiny.wasm", "characters/nimble-tiny", "areas/modules/ground.wasm", "areas/modules/garden.wasm"]);
+    let tests = |cases: &str, changed: &str| format!("{{\"cases\": [{cases}], \"changed\": [{changed}]}}");
+    let case = |name: &str, expect: &str| format!("{{\"name\": \"{name}\", \"steps\": [{{\"walk\": 2}}, {{\"expect\": {expect}}}]}}");
+    let write = |path: &Path, text: String| std::fs::write(path.join("tests.json"), text).unwrap();
+    let nimble = root.join("characters/nimble-tiny");
+    write(&nimble, tests(&case("it is small", "{\"tall\": [0.01, 0.04], \"can\": [\"walk\"]}"), ""));
+    gallery(&root, &["import", "characters/modules/nimble-tiny.wasm"]).unwrap();
+    let g = Gallery::at(&root);
+    let old = g.resolve("nimble-tiny").unwrap();
+
+    let said = gallery(&root, &["remix", "nimble-tiny", "--name", "nimble-person"]).unwrap();
+    assert!(said.contains("held to the 1 tests of nimble-tiny"), "{said}");
+    let made = root.join("made/characters/nimble-person");
+    let source = std::fs::read_to_string(made.join("character.rs")).unwrap();
+    let low = "clamp(v, 0.01, 0.04) } else { TINY }";
+    assert_eq!(source.matches(low).count(), 1);
+    let taller = source.replace(low, "clamp(v, 0.3, 0.5) } else { 0.4 }");
+    let wasm = plateau_make::Builder::new(&repo(), &root.join("work")).unwrap().build_character(&taller, &made).unwrap();
+    std::fs::write(made.join("character.wasm"), wasm).unwrap();
+
+    let broke = gallery(&root, &["publish", made.to_str().unwrap()]).unwrap_err();
+    assert!(broke.contains("BROKE test \"it is small\": step 2: it is this tall"), "{broke}");
+    write(&made, tests(&case("it is small", "{\"tall\": [0.3, 0.5]}"), ""));
+    let quiet = gallery(&root, &["publish", made.to_str().unwrap()]).unwrap_err();
+    assert!(quiet.contains("say why"), "{quiet}");
+    write(&made, tests(&case("it is as tall as a badger", "{\"tall\": [0.3, 0.5], \"went\": [0.2, 4]}"), "{\"name\": \"it is small\", \"why\": \"it is grown up\"}"));
+    let review = gallery(&root, &["review", made.to_str().unwrap()]).unwrap();
+    assert!(review.contains("removes test \"it is small\" (it is grown up)") && review.contains("replaces property height"), "{review}");
+    gallery(&root, &["publish", made.to_str().unwrap()]).unwrap();
+
+    // The player who is the one becomes the other, and no one else does.
+    let mut world = open(&root, garden_save()).unwrap();
+    for who in ["ann", "bea"] {
+        let mut body = Body::standing(&mut world.combined(), [LAWN[0] as f64, 40.0, LAWN[2] as f64], PERSON).unwrap();
+        let action = Action::Become { module: old.placed_path(), params: vec![], seed: None };
+        assert!(world.apply_settled(Actor { id: who, body: &mut body }, action).is_done());
+    }
+    let path = root.join("two.plateau");
+    world.save(&path).unwrap();
+    let file = path.to_str().unwrap();
+    let done = gallery(&root, &["upgrade", "nimble-person", "--save", file, "--character", "--player", "ann", "--commit"]).unwrap();
+    assert!(done.contains("10 s on you are"), "{done}");
+    let world = open(&root, WorldSave::load(&path).unwrap()).unwrap();
+    let is = |who: &str| world.active_character(who).unwrap().sha256.clone();
+    assert_eq!((is("ann"), is("bea")), (g.resolve("nimble-person").unwrap().sha256, old.sha256));
 }

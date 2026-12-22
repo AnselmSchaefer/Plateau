@@ -1472,7 +1472,7 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
 - [x] Import the current oak, fitted door and a character as search fixtures.
   Resolve executable bytes by hash. Implement inspect, search, preview, configure,
   place, remix and private publication. Rebuild the index without losing entries.
-- [ ] Let the creator refine a character or an existing object in the Workshop.
+- [x] Let the creator refine a character or an existing object in the Workshop.
   Show the proposed changes, run inherited and new tests, preview a selected
   upgrade and commit or cancel it. Upgrade one carved static oak to a growing
   variant while a second stays static. Verify both after undo, redo and reload.
@@ -1548,6 +1548,57 @@ Surprises and gaps for the next items:
   offered to the server as an element. Fix it with server admission (I7) at the latest.
 - An entry records the repository's toolchain when it entered. Rebuilding its source
   to the same hash is not yet checked. Do that before entries stop being experimental.
+
+**Selective upgrades done, 2026-12-22.** No contract or save change. One new action,
+`Action::Upgrade`, names the target, the hashes of both versions and the params.
+
+- **One thing changes** (`engine/src/live/upgrade.rs`). The owner gives a placement, or the
+  character they are, another version of its module. `World::try_upgrade` works out the
+  whole upgrade first and changes nothing. A version with the same solids keeps carving,
+  cuts, ties and owner. One of another shape is accepted only where nothing was carved,
+  cut, tied or rested on. A life is carried by form ID, and stock and room never grow.
+  A static thing that gains a life begins it at the upgrade. Anything that cannot be
+  carried over refuses the upgrade and leaves the world as it was.
+- **Undo** puts the earlier version back where the thing is by then. **Redo** works the
+  upgrade out again. Both check the recorded hashes. Replay, rollback, a guessing client
+  and a late joiner all come to the same world.
+- **What it changes** (`engine/src/revision.rs`) is told from the two modules' bytes:
+  properties, parts, actions and tests added, replaced or removed.
+- **Tests** (`engine/src/trial.rs`) are data in `tests.json`: a site, steps and what must
+  then be so. They are kept in the entry's authored metadata and run at publication and
+  before an upgrade. A remix is held to its parent's tests. It must name any it changes or
+  drops, with a reason that is shown with the change.
+- **A copy first.** `revision::propose` runs the tests, then opens a copy of the world, makes
+  the upgrade, watches it for 10 s, undoes it and redoes it. Only versions made from
+  what the thing is are offered.
+- `plateau gallery review` shows a remix's changes and test results before it is published.
+  `plateau gallery upgrade` shows a proposal for a saved world, with pictures of the copy
+  if asked, and writes the save only with `--commit`. In `plateau-play`, `L` looks at the
+  versions of the aimed thing and `Shift+L` at those of one's character. The proposal is
+  worked out beside the window, with the outcome as a ghost. `Enter` commits, `Esc` cancels.
+- **The plain player's template** is `characters/plain-person`. A test holds it to a player
+  without a character, bit for bit, at three heights.
+- `elements/spreading-oak` is a remix of the oak with the same trunk. In
+  [engine/tests/upgrades.rs](engine/tests/upgrades.rs) and
+  [make/tests/gallery.rs](make/tests/gallery.rs) one of two carved oaks becomes it and
+  grows a bough over wet ground. The other keeps its bytes, shape and mass. Both are
+  checked after undo, redo and reload.
+
+Surprises and limits:
+
+- **A growing oak cannot be full size.** Its room must fit in 4 m each way, so the oak's
+  own tests failed on the remix until they were run at half size. The change list now
+  shows the room a growing element asks for.
+- A relation is named after its module's file. A remix published under another name does
+  not know the old ties, so those must be ended first.
+- Landforms are not upgraded. They are part of the land and can be sculpted or placed again.
+- Undoing the change from static to growing loses what grew. Redo begins the life again.
+- A growing body has no moving pieces, so the spreading oak neither sways nor rustles.
+  The change list says so (`removes property moves`).
+- In a shared world only modules on the server's list can be used. The server does not list
+  unplaced Gallery entries yet (I7).
+- Tests cannot press a switch, cut or bring a second player. The scenario runner of the
+  next item extends the same format.
 
 **Exit tests.** A matching request reuses an entry without a model call. A changed
 rule produces a traceable remix. Run a deliberately broken draft through correction

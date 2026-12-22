@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {
+      "name": "slow, and far stronger than a plain person",
+      "steps": [
+        { "walk": 3 },
+        { "expect": { "tall": [1.8, 1.9], "went": [2.5, 3.3], "carries": [4500, 5500], "can": ["heavy", "shove"] } }
+      ]
+    }
+  ]
+}
