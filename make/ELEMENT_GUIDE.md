@@ -608,11 +608,56 @@ the declared light, with intensity zero when dark. The host checks the
 balance, deadline, form and command together. A failed wake suppresses
 the light while the host retries or parks the record.
 
+## The brief (`brief.json`)
+
+Asked for an element, you are first asked for its **brief** and no Rust: what it will do, for
+whoever asked to read, change and agree to. Afterwards you are given it back and asked for
+`element.rs`. The element is then held to every form, param and test in it, and you cannot change it.
+Answer with one ```` ```json ```` block:
+
+```json
+{
+  "does": "A cutting that grows into a willow while its foot is wet, and waits where it is dry.",
+  "params": [{ "name": "patience", "low": 1, "high": 60, "initial": 2, "means": "seconds between its steps" }],
+  "forms": [
+    { "name": "a cutting", "when": "planted" },
+    { "name": "a willow", "when": "its foot was wet for one step" }
+  ],
+  "cannot": [
+    { "asked": "weeps real tears", "why": "an element pours no water", "instead": "its leaves hang to the ground" }
+  ],
+  "tests": {
+    "cases": [
+      { "name": "in dry ground it waits", "scale": 0.5, "steps": [{ "wait": 9 }, { "expect": { "form": "a cutting" } }] },
+      { "name": "in a puddle it grows", "scale": 0.5, "wet": true,
+        "steps": [{ "wait": 3 }, { "expect": { "form": "a willow", "grew": [0.5, 3] } }] }
+    ]
+  }
+}
+```
+
+- **`does`**: a few sentences on what whoever comes upon it sees. Not how it is made.
+- **`params`** and **`forms`**: only for an element with a life (`Lifecycle`), by exactly the names,
+  ranges and first values `describe-forms` will declare. Leave both out for anything else. Name the
+  forms the request is about; the element may have more. Do not list a growing body's
+  `body revision`, though a test may give it.
+- **`cannot`**: everything asked for that nothing here does. Never leave it out quietly, and never
+  write a test that only seems to show it. There is no heat or fire, no weather, seasons or decay, no
+  sound, no harm to players and no tool in a hand. An element takes or pours no water once it is
+  placed, makes no other elements, and knows others only by the relations it declares.
+- **`tests`**: as in the next section. Every form is come to in at least one, of these or of what it
+  is made from. Show the difference a rule makes: the same element where it holds and where it does not, for as long. Leave room in
+  every number for a shape you have not drawn yet.
+- Growth, wakes and charges go by the world's clock. Choose steps of seconds so they can be watched;
+  a test runs at most 600.
+
 ## Tests it is held to (`tests.json`)
 
-Put what the element does in `tests.json` beside `element.rs`. Each test runs in a world of its
-own when the element is published, and again before anything placed is upgraded to it. One that
-breaks stops both. (Asked for `element.rs` alone, answer with that alone.) Points, radii and heights are in the element's own metres, at scale one.
+What the element does is in `tests.json` beside `element.rs`. Each test runs in a world of its
+own when the element is made, checked and published, and again before anything placed is upgraded to
+it. One that breaks stops all of these. When yours breaks one, you are told what was seen after each
+step. (Asked for `element.rs` alone, answer with that alone.) Points, radii and heights are in the
+element's own metres, at scale one.
 
 ```json
 {
@@ -627,6 +672,18 @@ breaks stops both. (Asked for `element.rs` alone, answer with that alone.) Point
         { "wait": 3 },
         { "expect": { "form": "an oak with a new bough", "solid": [[1.4, 1.83, 0]] } }
       ]
+    },
+    {
+      "name": "its stump sprouts, what was sawn off does not",
+      "wet": true,
+      "scale": 0.5,
+      "steps": [
+        { "cut": { "at": [0, 0.55, 0] } },
+        { "expect": { "piece": 1, "alive": false } },
+        { "take": 1 },
+        { "wait": 3 },
+        { "expect": { "form": "a sprouting stump", "grew": [0.01, 0.5] } }
+      ]
     }
   ]
 }
@@ -634,10 +691,25 @@ breaks stops both. (Asked for `element.rs` alone, answer with that alone.) Point
 
 - **The site** is open ground, with a puddle about its foot if `wet`. `scale` is how large it is
   placed (1), `size` how tall whoever tries it is (1.7), `params` what it is given, by name.
-- **Steps**, in order: `wait` seconds of the world's clock, `carve` a ball out of it, and `expect`.
-- **`expect`** any of: `form` (the name of the form it is in), `solid` and `open` (points), `tall`
-  (`[least, most]`, by its solids) and `can` (what `plateau gallery inspect` lists as its
-  capabilities).
+- **Steps**, in order:
+  - `{ "wait": SECONDS }` of the world's clock.
+  - `{ "carve": { "at": POINT, "radius": R } }`: a ball out of it.
+  - `{ "cut": { "at": POINT } }`: sawn through there. What still stands is piece 0 and goes on being
+    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again.
+  - `{ "take": N }`: that piece taken away. A trunk left lying on its stump keeps it from growing.
+  - `{ "press": ID }`: `F` on the instance of that id (`sc.spawn(ID, …)`), from within reach.
+  - `{ "guest": { "at": POINT, "size": METRES, "stay": SECONDS } }`: another player comes, stands
+    there that long and goes.
+  - `{ "block": { "at": POINT, "radius": R } }`: a ball of stone there, for it to grow against.
+  - `{ "refused": STEP }`: a `carve`, `cut`, `take`, `press` or `block` that is tried and must be
+    refused, as a tiny's saw on a thick trunk is (`"size": 0.017`). One that cannot be tried, such as
+    a press on an instance it does not show, breaks the test.
+  - `{ "expect": … }`, at least one.
+- **`expect`** any of: `form` (the name of the form it is in), `alive` (whether it has a life at all),
+  `solid` and `open` (points), `tall` (`[least, most]`, by its solids), `grew` (how much taller than
+  when it was placed, or last carved or cut), `lit` (whether it gives light) and `can` (what it
+  offers now: `carvable`, `climb`, `control`, `grows`, `lifecycle`, `light`, `moves`, `opens`,
+  `relations`, `seat`, `solid`, `use`). `"piece": N` asks one of its pieces.
 
 A growing element's whole room must fit in 4 m each way from where it stands, so test a large one
 at a scale it can be placed at.
@@ -651,6 +723,10 @@ upgrade:
 ```
 
 `plateau gallery review made/elements/NAME` shows what the remix changes and runs all of its tests.
+`plateau check-element NAME` builds it and runs them too, and leaves what was seen in `report.md`.
+
+A module is made of its one source file and the SDK. `include_str!`, `include_bytes!`, `include!` and
+`#[path]` are refused, and `env!` finds nothing.
 
 **To let a placed thing keep its carving,** draw its first form with the same solids, corner for
 corner and in the same order, as [the spreading oak](../elements/spreading-oak/element.rs) does with

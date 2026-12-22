@@ -4936,6 +4936,7 @@ version = "0.0.0"
 dependencies = [
  "plateau-engine",
  "png",
+ "serde",
  "serde_json",
 ]
 

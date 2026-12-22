@@ -37,7 +37,7 @@ use plateau_engine::body::Body;
 use plateau_engine::edit::WorldSave;
 use plateau_engine::modules::{ModuleCheck, SavedModule, sha256_hex};
 use plateau_engine::revision;
-use plateau_engine::trial::Tests;
+use plateau_engine::trial::{TESTS, Tests};
 use plateau_engine::world::OpenWorld;
 
 use plateau_engine::compose::{PlacedElement, PlacementTransform};
@@ -55,8 +55,6 @@ const UNSPECIFIED: &str = "unspecified";
 /// Where a remix's lineage is left for `publish`: its parent by hash, or, for a carried module
 /// made from another, by that one's path under the root.
 pub const LINEAGE: &str = "lineage.json";
-/// The tests a module is held to (`plateau_engine::trial`), beside its source.
-pub const TESTS: &str = "tests.json";
 
 /// A module as it lies in the repository: its bytes and what it enters the Gallery with.
 pub struct Found {
@@ -120,11 +118,23 @@ fn pngs_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// What the JSON file `path` beside a source says, if it is there.
-fn read_beside<T>(path: &Path, parse: impl Fn(&str) -> serde_json::Result<T>) -> Result<Option<T>, String> {
+pub(crate) fn read_beside<T>(path: &Path, parse: impl Fn(&str) -> serde_json::Result<T>) -> Result<Option<T>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())),
         Err(_) => Ok(None),
     }
+}
+
+/// What the source in `dir` was made from (`lineage.json`), by its hash.
+pub fn lineage_in(root: &Path, dir: &Path) -> Result<Lineage, String> {
+    let mut lineage: Lineage = read_beside(&dir.join(LINEAGE), |t| serde_json::from_str(t))?.unwrap_or(Lineage::NEW);
+    if let Some(parent) = &mut lineage.parent
+        && !is_sha256(parent)
+    {
+        let bytes = std::fs::read(root.join(&*parent)).map_err(|e| format!("{}: its parent {parent}: {e}", dir.join(LINEAGE).display()))?;
+        *parent = sha256_hex(&bytes);
+    }
+    Ok(lineage)
 }
 
 /// What `path` (a module, or a made folder holding one) is, by where it lies, with its source,
@@ -177,14 +187,8 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
     let beside = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let source = std::fs::read_to_string(&source).ok();
     let prompt = prompt_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("log.md")).ok()).and_then(|l| prompt_of(&l));
-    let mut lineage: Lineage = read_beside(&beside.join(LINEAGE), |t| serde_json::from_str(t))?.unwrap_or(Lineage::NEW);
-    if let Some(parent) = &mut lineage.parent
-        && !is_sha256(parent)
-    {
-        let bytes = std::fs::read(root.join(&*parent)).map_err(|e| format!("{}: its parent {parent}: {e}", beside.join(LINEAGE).display()))?;
-        *parent = sha256_hex(&bytes);
-    }
-    let tests: Tests = read_beside(&beside.join(TESTS), |t| serde_json::from_str(t))?.unwrap_or_default();
+    let lineage = lineage_in(root, &beside)?;
+    let tests = Tests::beside(&beside)?.unwrap_or_default();
     let description = source.as_deref().map(doc_summary).filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{} {}", kind.name(), name));
     let carried = !made && dir_name == "modules";
     let imported_from = plateau_engine::modules::relative_to_root(&module.to_string_lossy(), root);
@@ -243,16 +247,19 @@ fn judge(found: &Found) -> Result<String, String> {
     }
 }
 
-/// The tests `found` is held to: its own, and those of what it was made from.
-fn held_to(gallery: &Gallery, found: &Found) -> Result<Tests, String> {
-    let own = found.intake.authored.tests.clone();
-    match &found.intake.lineage.parent {
+/// The tests a thing made from the entry `parent` is held to: its `own`, and those of that.
+pub(crate) fn held_by(gallery: &Gallery, parent: Option<&str>, own: Tests) -> Result<Tests, String> {
+    match parent {
         Some(p) => {
             let parent = gallery.manifest(p).map_err(|_| format!("what it was made from ({}) is not in this Gallery: take that in first, for its tests", &p[..12]))?;
             revision::inherit(&parent.authored.name, &parent.authored.tests, own)
         }
         None => revision::inherit("nothing", &Tests::default(), own),
     }
+}
+
+fn held_to(gallery: &Gallery, found: &Found) -> Result<Tests, String> {
+    held_by(gallery, found.intake.lineage.parent.as_deref(), found.intake.authored.tests.clone())
 }
 
 /// Runs the tests of `bytes` on `root`'s open ground: how they went, or, if one broke, `Err`.
@@ -685,6 +692,14 @@ fn picture_of(world: &mut World, id: u32, dir: &Path, file: &str) -> Result<Stri
     Ok(path.display().to_string())
 }
 
+/// Whether `name` can be a made folder's: nothing in it leads elsewhere.
+pub(crate) fn named(name: &str) -> Result<(), String> {
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("a name is letters, digits, `-` and `_`, not {name:?}"));
+    }
+    Ok(())
+}
+
 /// The folder a remix of `m` called `name` is made in.
 pub fn remix_dir(root: &Path, kind: Kind, name: &str) -> PathBuf {
     match kind {
@@ -703,9 +718,7 @@ pub fn remix(root: &Path, gallery: &Gallery, m: &Manifest, name: &str) -> Result
     let Some(source) = &m.source else {
         return Err(format!("{} kept no source: it can be configured and placed, not remixed", m.authored.name));
     };
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(format!("a remix's name is letters, digits and `-`, not {name:?}"));
-    }
+    named(name)?;
     let dir = remix_dir(root, m.kind, name);
     if dir.exists() {
         return Err(format!("{} is there already", dir.display()));
@@ -762,6 +775,9 @@ pub fn offer(root: &Path, words: &str, kind: Kind) -> Option<String> {
     }
     if m.authored.reuse == Reuse::Remix && m.source.is_some() {
         out += &format!("change it:        plateau gallery remix {short} --name NEW\n");
+        if m.kind != Kind::Area {
+            out += &format!("have it changed:  plateau make-{} \"<what to change>\" --from {short} --name NEW\n", m.kind.name());
+        }
     }
     out += "or make a new one anyway with --new\n";
     Some(out)

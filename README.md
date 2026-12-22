@@ -24,10 +24,12 @@ physical objects across scales, and walk seamlessly from one area to the next.
   maps (`picture`), sketch parser (`sketch`), laws including `borders_match` (`laws`), scale-stamped
   SDF edit overlay & `.plateau` saves (`edit`), composable `.wasm` elements & lazy `Scene → SDF`
   promotion (`compose`, `mesh_sdf`), and watertight cutting / object physics (`cut`, `scene`).
-- `make/`: `plateau` CLI — asks Claude to write areas (`make`, `--sketch`, `--beside SIDE:AREA`) or
-  standalone elements (`make-element`, which offers a matching Gallery entry first), compiles,
+- `make/`: `plateau` CLI — asks Claude to write areas (`make`, `--sketch`, `--beside SIDE:AREA`),
+  standalone elements (`make-element`) or characters (`make-character`), compiles,
   verifies all laws, renders pictures & seam views, and checks pairs (`check`, `check-pair`,
-  `check-element`). `plateau gallery` keeps what was made in the local Gallery (`catalog/<sha256>/`):
+  `check-element`). For an element or a character it offers a matching Gallery entry first, then
+  asks for a brief with tests for you to change and agree to, and has it written and mended until it
+  keeps them. `plateau gallery` keeps what was made in the local Gallery (`catalog/<sha256>/`):
   import, publish, search, inspect, preview, configure, place, remix and revise entries by hash,
   review what a remix changes and run its tests, and upgrade one placed thing or a character to it.
 - `play/`: Bevy desktop client — multi-area walking at three sizes (`1`/`2`/`3`, `Q`/`E`), live
@@ -37,6 +39,8 @@ physical objects across scales, and walk seamlessly from one area to the next.
   Aim at a thing you made and press `L` to look at the versions made from it, one after another
   (`Shift+L`: from the character you are): what each changes, how its tests went and what came of it
   on a copy of the world. `Enter` makes it so, `Esc` leaves it, undo takes it back.
+  `--trial made/elements/NAME` sets a thing just made out in a world of its own, dry, in a puddle and
+  under a stone, with the clock to stop and hurry (`,` and `.`) and what becomes of each told as it happens.
   For elements watching water, it also shows the last reading and any pending check.
   The [water gauge](elements/water-gauge/element.rs) checks its marks once a second in simulation time.
   The [cotton wick](elements/wick/element.rs) reacts when its tip gets wet or dries.
@@ -72,7 +76,13 @@ cargo run --release -p plateau-play -- areas/modules/ground.wasm --landscape lan
 # Generate or verify areas and standalone elements with Claude
 cargo run --release -p plateau-make --bin plateau -- make "<words>" [--sketch sketches/pond.png] [--beside west:pond-sketched]
 cargo run --release -p plateau-make --bin plateau -- check-pair pond-sketched east forest-beside-pond
-cargo run --release -p plateau-make --bin plateau -- make-element "<words>"
+# An element: its brief first (made/elements/NAME/brief.json and tests.json, yours to change), then the
+# making of it, then a walk about it in a world of its own (`.` begins and hurries the clock)
+cargo run --release -p plateau-make --bin plateau -- make-element "<words>" --name NAME
+cargo run --release -p plateau-make --bin plateau -- make-element --brief NAME
+cargo run --release -p plateau-play -- --trial made/elements/NAME
+# The same from a Gallery entry, held to its tests too
+cargo run --release -p plateau-make --bin plateau -- make-element "<what to change>" --from tree --name my-oak
 
 # The local Gallery (ISLAND_PLAN.md, I4): what was made, kept by hash, found and used again
 cargo run --release -p plateau-make --bin plateau -- gallery import --all

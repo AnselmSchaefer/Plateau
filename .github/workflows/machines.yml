@@ -106,6 +106,25 @@ jobs:
           key: together-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: cargo test --locked -p plateau-net --release
 
+  # Making things from words, with a script for the model: briefs, builds, tests, repairs, the
+  # Gallery. Nothing here asks a model or has a login to ask one with.
+  making:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: The compiler of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: making-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo test --locked -p plateau-make --release --no-fail-fast
+
   # What differs between machines is not called at all (engine/clippy.toml).
   lint:
     if: github.event_name != 'schedule'
