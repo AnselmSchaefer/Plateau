@@ -428,4 +428,12 @@ fn cutting_a_paused_lamp_charges_only_the_time_it_burned() {
     done(&mut w, "ann", Action::Cut { id: 1, hit, dir: [1.0, 0.0, 0.0], tool, material: None });
     let base = w.placed.iter().find_map(|p| w.life(p.id)).unwrap();
     assert_eq!((base.value.stock, base.paused), (296, Some(w.clock)));
+
+    // The parent stays paused during undo, so restoring the pieces spends no extra charge.
+    let cut_at = w.clock;
+    done(&mut w, "ann", Action::Undo);
+    seconds(&mut w, 6);
+    done(&mut w, "ann", Action::Redo);
+    let base = w.placed.iter().find_map(|p| w.life(p.id)).unwrap();
+    assert_eq!((base.value.stock, base.paused), (296, Some(cut_at)));
 }

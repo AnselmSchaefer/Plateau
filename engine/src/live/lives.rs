@@ -302,12 +302,7 @@ impl Lives {
                 switch.check_balance(&r.value, r.refusal.is_some())?;
                 if is_fragment && (r.value.form == switch.lit || form.use_item) {
                     let mut guest = el.compiled.instantiate_with(pl.seed, &pl.params)?;
-                    let clipped = crate::cut::clip_scene_scoped(&guest.scene()?, &pl.clips, &pl.clip_limits);
-                    let has_light = clipped.lights.iter().any(|l| l.id == switch.light.id);
-                    let has_switch = clipped.instances.iter().any(|i| i.id == switch.light.id);
-                    if !has_light || !has_switch {
-                        bail!("cut light fragment #{} lacks switch or bulb for active form", pl.id);
-                    }
+                    super::partition::check_light_fragment(pl, &guest.scene()?, switch.light.id)?;
                 }
             } else if r.value.stock != 0 {
                 bail!("unexpected balance on #{}", pl.id);

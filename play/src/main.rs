@@ -1204,8 +1204,8 @@ fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                     .join("sites");
                 let site_path = sites_dir.join(format!("{stem}-{since}.site"));
                 let world_path = site_path.with_extension("plateau");
-                let root = ctx.world.0.root.clone();
-                match (site.save(&site_path), ctx.world.0.to_save().save_sealed(&world_path, &root)) {
+                let snapshot = ctx.world.0.sealed_save().and_then(|save| save.save(&world_path));
+                match (site.save(&site_path), snapshot) {
                     (Ok(()), Ok(())) => {
                         println!("site: {summary}");
                         for line in &site.near {

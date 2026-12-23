@@ -152,8 +152,8 @@ impl WorldSave {
     /// and characters name is renamed relative to `root` where it lies under it, and its bytes'
     /// hash recorded.
     ///
-    /// A module that cannot be read keeps the hash the save already had for it (loaded from an
-    /// earlier save); one with neither is an error, naming it.
+    /// Keep existing pins when copying a save. Only modules with no recorded hash need
+    /// to be read from disk, where a newer draft may have replaced the saved version.
     pub fn seal(&mut self, root: &Path) -> Result<()> {
         self.seal_with(root, &BTreeMap::new())
     }
@@ -189,16 +189,12 @@ impl WorldSave {
         }
         let mut modules = Vec::new();
         for name in self.named_modules() {
-            let sha256 = if let Some(h) = known.get(&name) {
+            let sha256 = if let Some(h) = known.get(&name).or_else(|| before.get(&name)) {
                 h.clone()
             } else {
-                match locate(&name, root).and_then(|p| std::fs::read(&p).map_err(|e| format_err!("{}: {e}", p.display()))) {
-                    Ok(bytes) => sha256_hex(&bytes),
-                    Err(e) => match before.get(&name) {
-                        Some(h) => h.clone(),
-                        None => bail!("cannot record module {name} in the save: {e:#}"),
-                    },
-                }
+                let path = locate(&name, root).map_err(|e| format_err!("cannot record module {name} in the save: {e:#}"))?;
+                let bytes = std::fs::read(&path).map_err(|e| format_err!("cannot record module {name} in the save: {e}"))?;
+                sha256_hex(&bytes)
             };
             modules.push(SavedModule { path: name, sha256 });
         }

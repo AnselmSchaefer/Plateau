@@ -1928,8 +1928,9 @@ impl World {
                 "redo putting back".into()
             }
             WorldAction::CutElement { original, lower, upper } => {
-                self.remove_placed(original.id);
                 let pieces = [lower.id, upper.id];
+                self.check_cut_charge(&original, pieces).map_err(|e| Refused::Unchanged(format!("{e:#}")))?;
+                self.remove_placed(original.id);
                 if let Err(e) = self.spawn_placed(*lower, Some(&mut *body)).and_then(|_| self.spawn_placed(*upper, Some(&mut *body))) {
                     for id in pieces {
                         self.remove_placed(id);

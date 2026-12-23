@@ -186,6 +186,12 @@ impl World {
         self.ties_kept(id, &name, &old, &new, &after, life.as_ref())?;
         if let Some(life) = &life {
             let form = new.definition.form(life.value.form).map_err(|e| format!("{e:#}"))?;
+            if let Some(switch) = new.definition.switch
+                && (life.value.form == switch.lit || form.use_item)
+                && (!after.clips.is_empty() || self.graph.parent_of(id).is_some())
+            {
+                super::partition::check_light_fragment(&after, &next, switch.light.id).map_err(|e| format!("{e:#}"))?;
+            }
             notes.push(match &record {
                 Some(_) => format!("it stays {}", form.name),
                 None => format!("it begins as {}", form.name),
@@ -339,6 +345,22 @@ impl World {
         if let Some(why) = self.drop_refused(who, after, after.pos).or_else(|| self.staked_off_at(who, after)) {
             return Err(why);
         }
+        self.clear_of_players(before, after, Some(who))
+    }
+
+    /// A shape change can include a fall. Check the replacement at its recorded pose
+    /// before undo moves any part of the group. Undo also checks the actual pose and
+    /// form, since a living body may have changed on the clock.
+    pub(super) fn upgrade_undo_blocked(&mut self, action: &WorldAction, caller: &str) -> Option<String> {
+        match action {
+            WorldAction::Upgrade { before, after, .. } => self.clear_of_players(after, before, Some(caller)).err(),
+            WorldAction::Many(actions) => actions.iter().find_map(|a| self.upgrade_undo_blocked(a, caller)),
+            _ => None,
+        }
+    }
+
+    /// Check the space newly occupied by a replacement, in either direction.
+    fn clear_of_players(&mut self, before: &PlacedElement, after: &PlacedElement, who: Option<&str>) -> Result<(), String> {
         let was = self.catalog.mesh_sdf_of(before).map_err(|e| format!("{e:#}"))?;
         let Some(sdf) = self.catalog.mesh_sdf_of(after).map_err(|e| format!("{e:#}"))? else { return Ok(()) };
         let tf = after.transform();
@@ -349,7 +371,7 @@ impl World {
                 let d = within(&sdf, p);
                 d < 0.9 * r && was.as_ref().is_none_or(|w| within(w, p) > d + 1e-4)
             }) {
-                let whose = if player == who { "you stand".into() } else { format!("{player} stands") };
+                let whose = if Some(player.as_str()) == who { "you stand".into() } else { format!("{player} stands") };
                 return Err(format!("{whose} where the new shape would be"));
             }
         }
@@ -499,6 +521,7 @@ impl World {
         let same_shape = same_solids(&raw_scene(&now, &cur).map_err(keep)?, &raw_scene(&el, &back).map_err(keep)?);
         if !same_shape {
             self.nothing_joined(id, &now.name).map_err(keep)?;
+            self.clear_of_players(&cur, &back, None).map_err(keep)?;
         }
         let lift = (back.scale * 3.0) as f64 + body.size as f64;
         self.change_version(back, life, same_shape).map_err(keep)?;

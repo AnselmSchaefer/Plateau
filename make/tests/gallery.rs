@@ -599,3 +599,48 @@ fn a_remix_is_held_to_its_parents_tests_unless_it_says_why_not() {
     let is = |who: &str| world.active_character(who).unwrap().sha256.clone();
     assert_eq!((is("ann"), is("bea")), (g.resolve("nimble-person").unwrap().sha256, old.sha256));
 }
+
+#[test]
+fn site_exports_keep_the_loaded_door_even_after_its_file_is_rebuilt() {
+    let root = root_with("site-pin", &["areas/modules/garden.wasm", DOOR]);
+    let mut world = open(&root, garden_save()).unwrap();
+    let door = place(&mut world, DOOR_MODULE, Vec::new());
+    let sha = world.catalog.sha256_of(DOOR_MODULE).unwrap().to_string();
+    gallery(&root, &["import", DOOR]).unwrap();
+    std::fs::copy(repo().join("elements/modules/lantern.wasm"), root.join(DOOR_MODULE)).unwrap();
+
+    // Export before the first save, then copy the site after opening by Gallery hash.
+    let site = root.join("site.plateau");
+    world.sealed_save().unwrap().save(&site).unwrap();
+    let saved = WorldSave::load(&site).unwrap();
+    assert_eq!(saved.recorded_hash(DOOR_MODULE), Some(sha.as_str()));
+    let world = open(&root, saved).unwrap();
+    assert_eq!(world.element_name(door), "Oak Hollow Door");
+    let copy = root.join("element.plateau");
+    world.to_save().save_sealed(&copy, &root).unwrap();
+    assert_eq!(WorldSave::load(&copy).unwrap().recorded_hash(DOOR_MODULE), Some(sha.as_str()));
+}
+
+#[test]
+fn duplicate_bytes_keep_the_published_tests_until_explicitly_revised() {
+    let root = root_with("duplicate-tests", &["areas/modules/ground.wasm", "elements/modules/tree.wasm", "elements/tree"]);
+    gallery(&root, &["import", "elements/modules/tree.wasm"]).unwrap();
+    let g = Gallery::at(&root);
+    let entry = g.resolve("tree").unwrap();
+    assert_eq!(entry.authored.tests.cases.len(), 2);
+    std::fs::copy(root.join("elements/modules/tree.wasm"), root.join("another.wasm")).unwrap();
+    gallery(&root, &["import", "another.wasm"]).unwrap();
+    let update = ["publish", "another.wasm", "--update-tests"];
+    assert!(gallery(&root, &update).unwrap_err().contains("tests.json"));
+    let mut revised = entry.authored.tests.clone();
+    revised.cases.pop();
+    std::fs::write(root.join("tests.json"), serde_json::to_string(&revised).unwrap()).unwrap();
+    gallery(&root, &["publish", "another.wasm"]).unwrap();
+    let kept = g.manifest(&entry.sha256).unwrap();
+    assert_eq!(kept.revision, entry.revision);
+    assert_eq!(kept.authored.tests, entry.authored.tests);
+    gallery(&root, &update).unwrap();
+    let changed = g.manifest(&entry.sha256).unwrap();
+    assert_eq!(changed.revision, entry.revision + 1);
+    assert_eq!(changed.authored.tests, revised);
+}

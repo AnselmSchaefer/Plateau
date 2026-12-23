@@ -11,6 +11,8 @@
 //!   one module, judged first and held to its tests; a failing one is not published. A
 //!   `lineage.json` beside its source (left by `remix`) says what it came from, whose tests it is
 //!   held to as well; `tests.json` has its own (`plateau_engine::trial`).
+//!   Duplicate imports keep the entry's tests. Use `publish PATH --update-tests` with
+//!   the same lineage and an explicit `tests.json` to replace them.
 //! - `search [WORDS] [--kind K] [--capability C] [--size tiny|person] [--license L]`.
 //! - `inspect REF`: what its author says, apart from what was observed of its bytes, its lineage,
 //!   parameters, pictures, and anything wrong with it. REF is a hash, six or more of its first
@@ -73,6 +75,7 @@ pub struct Found {
     pub intake: Intake,
     /// A made area keeps its sketch, neighbours and landscape next to area.wasm.
     area_dir: Option<PathBuf>,
+    has_test_file: bool,
 }
 
 /// The compiler this repository builds with (`rust-toolchain.toml`'s channel).
@@ -203,7 +206,7 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
     let source = if design.is_some() { None } else { std::fs::read_to_string(&source).ok() };
     let prompt = prompt_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("log.md")).ok()).and_then(|l| prompt_of(&l));
     let lineage = lineage_in(root, &beside)?;
-    let tests = Tests::beside(&beside)?.unwrap_or_default();
+    let tests = Tests::beside(&beside)?;
     // What was agreed that it does, before what its source says of itself.
     let agreed = Brief::load(&beside)?.map(|b| b.does);
     let said = design.map(|d| d.does).or(agreed).or_else(|| source.as_deref().map(doc_summary));
@@ -212,6 +215,7 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
     let imported_from = plateau_engine::modules::relative_to_root(&module.to_string_lossy(), root);
     Ok(Found {
         bytes,
+        has_test_file: tests.is_some(),
         area_dir: (made && kind == Kind::Area).then_some(dir),
         intake: Intake {
             kind,
@@ -223,7 +227,7 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
                 author: if carried { CARRIED_AUTHOR } else { LOCAL_AUTHOR }.to_string(),
                 license: UNSPECIFIED.into(),
                 reuse: Reuse::Remix,
-                tests,
+                tests: tests.unwrap_or_default(),
             },
             lineage,
             source,
@@ -290,18 +294,28 @@ fn tested(root: &Path, bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> R
 }
 
 /// Takes `found` into `gallery` if it keeps the laws it is judged by and its tests, those of what
-/// it was made from among them: its manifest, and whether it is new there. One that is there
-/// already is given the tests it now has.
-pub fn take_in(root: &Path, gallery: &Gallery, mut found: Found) -> Result<(Manifest, bool), String> {
+/// it was made from among them. An existing entry keeps its tests on import.
+pub fn take_in(root: &Path, gallery: &Gallery, found: Found) -> Result<(Manifest, bool), String> {
+    publish(root, gallery, found, false)
+}
+
+fn publish(root: &Path, gallery: &Gallery, mut found: Found, update_tests: bool) -> Result<(Manifest, bool), String> {
+    if update_tests && !found.has_test_file {
+        return Err(format!("--update-tests needs an explicit {TESTS} beside the source"));
+    }
     let name = found.intake.authored.name.clone();
     let refused = |what: &str, why: String| format!("{name} was not published: {what}\n{why}");
     judge(root, &found).map_err(|why| refused("it broke a law", why))?;
     let tests = held_to(gallery, &found)?;
     tested(root, &found.bytes, found.intake.kind, &found.intake.stem, &tests).map_err(|why| refused("it broke a test", why))?;
     found.intake.authored.tests = tests.clone();
+    let lineage = found.intake.lineage.clone();
     let (m, new) = gallery.add(&found.bytes, found.intake).map_err(|e| format!("{e:#}"))?;
-    if m.authored.tests == tests {
+    if !update_tests || m.authored.tests == tests {
         return Ok((m, new));
+    }
+    if m.lineage != lineage {
+        return Err("to update tests, use the same lineage as the published entry".into());
     }
     gallery.revise(&m.sha256, |a| a.tests = tests).map(|m| (m, new)).map_err(|e| format!("{e:#}"))
 }
@@ -409,9 +423,8 @@ pub(crate) fn point(s: &str) -> Result<[f32; 3], String> {
 }
 
 /// Authored changes the flags ask for, over `a`.
-fn authored_from(args: &[String], a: &mut Authored) -> Result<(), String> {
+fn authored_from<'a>(mut args: impl Iterator<Item = &'a String>, a: &mut Authored) -> Result<(), String> {
     let mut tags = Vec::new();
-    let mut args = args.iter();
     while let Some(key) = args.next() {
         if !key.starts_with("--") {
             continue;
@@ -908,9 +921,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
             if found.intake.authored.author == CARRIED_AUTHOR {
                 found.intake.authored.author = LOCAL_AUTHOR.into();
             }
-            authored_from(rest, &mut found.intake.authored)?;
-            let (m, new) = take_in(root, &gallery, found)?;
-            Ok(format!("{} {} as {} (private to this machine)\n{}", if new { "published" } else { "already published" }, m.authored.name, m.sha256, m.placed_path()))
+            authored_from(rest.iter().filter(|a| *a != "--update-tests"), &mut found.intake.authored)?;
+            let update_tests = rest.iter().any(|a| a == "--update-tests");
+            let (m, new) = publish(root, &gallery, found, update_tests)?;
+            Ok(format!("{} {} as {} (private to this machine)\n{}", if new { "published" } else if update_tests { "published tests for" } else { "already published" }, m.authored.name, m.sha256, m.placed_path()))
         }
         Some("search") => {
             let valued = ["--kind", "--capability", "--size", "--license"];
@@ -1009,7 +1023,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
             let valued = ["--name", "--description", "--tag", "--license", "--reuse", "--author"];
             let m = entry(rest, &valued)?;
             let mut authored = m.authored;
-            authored_from(rest, &mut authored)?;
+            authored_from(rest.iter(), &mut authored)?;
             let revised = gallery.revise(&m.sha256, |a| *a = authored).map_err(e)?;
             Ok(format!("{} is at revision {} of its metadata; its module is still {}\n", revised.authored.name, revised.revision, revised.placed_path()))
         }
@@ -1047,7 +1061,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
 }
 
 pub const USAGE: &str = "plateau gallery import PATH… | --all\n\
-     plateau gallery publish PATH [--name N] [--description D] [--tag T …] [--license L] [--reuse remix|use] [--author A]\n\
+     plateau gallery publish PATH [--update-tests] [--name N] [--description D] [--tag T …] [--license L] [--reuse remix|use] [--author A]\n\
      plateau gallery search [WORDS] [--kind element|character|area|blueprint] [--capability C] [--size tiny|person] [--license L]\n\
      plateau gallery inspect REF | preview REF [--area AREA] | configure REF [NAME=VALUE …]\n\
      plateau gallery place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]\n\

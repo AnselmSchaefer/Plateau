@@ -161,6 +161,11 @@ impl World {
                 return Some(format!("{} has built on it since: undo is refused", later.author));
             }
         }
+        if (group.len() > 1 || matches!(done.action, WorldAction::Many(_)))
+            && let Some(why) = self.upgrade_undo_blocked(&done.action, caller)
+        {
+            return Some(why);
+        }
         // Undone, what the ground held back buries no one and nothing (I2): a carve filled again
         // about whoever stands in it, a lake taken away, a landform laid again.
         let mut moved = reach.elements.clone();

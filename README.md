@@ -101,6 +101,8 @@ cargo run --release -p plateau-make --bin plateau -- make-element "<what to chan
 
 # The local Gallery (ISLAND_PLAN.md, I4): what was made, kept by hash, found and used again
 cargo run --release -p plateau-make --bin plateau -- gallery import --all
+# Reimporting the same bytes keeps the published tests. To replace them, edit tests.json and run
+cargo run --release -p plateau-make --bin plateau -- gallery publish made/elements/NAME --update-tests
 cargo run --release -p plateau-make --bin plateau -- gallery search light --kind element
 cargo run --release -p plateau-make --bin plateau -- gallery inspect lantern
 # A remix, and one placed thing given it: shown and tried on a copy, made only with --commit

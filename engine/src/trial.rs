@@ -968,7 +968,14 @@ impl<'w> Trier<'w> {
     fn offers(&self, id: u32, can: &[String]) -> Vec<String> {
         let now = self.world.runtime.affordances_of(id);
         let has = |of: fn(&crate::Affordances) -> bool| now.is_some_and(of);
-        let mut out: Vec<String> = can.iter().filter(|c| !["seat", "control", "climb"].contains(&c.as_str())).cloned().collect();
+        let alive = self.world.life(id).is_some();
+        let mut out: Vec<String> = can.iter().filter(|c| match c.as_str() {
+            "seat" | "control" | "climb" => false,
+            "grows" | "lifecycle" => alive,
+            "use" => self.world.has_switch(id),
+            "light" if can.iter().any(|c| c == "use") => self.world.has_switch(id),
+            _ => true,
+        }).cloned().collect();
         for (is, what) in [(has(|a| !a.seats.is_empty()), "seat"), (has(|a| !a.controls.is_empty()), "control"), (has(|a| !a.climbs.is_empty()), "climb")] {
             if is {
                 out.push(what.into());

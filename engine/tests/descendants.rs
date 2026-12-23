@@ -975,3 +975,21 @@ fn roots_cut_below_the_collar_cannot_grow_a_detached_shoot() {
         }
     }
 }
+
+#[test]
+fn redoing_a_cut_cannot_restore_charge_spent_while_whole() {
+    for ticks in [1, 300] {
+        let mut world = open(garden(), PERSON);
+        let mut ann = standing(&mut world, [LAWN[0] + 0.8, 0.0, LAWN[2]], PERSON);
+        let lamp = place(&mut world, "ann", &mut ann, LAMP, LAWN, 1.0, 5, vec![]);
+        cut_y(&mut world, "ann", &mut ann, lamp, 0.22);
+        done(act(&mut world, "ann", &mut ann, Action::Undo));
+        // One tick is spent even before the next scheduled wake has settled it.
+        advance(&mut world, ticks, 4);
+        let before = world.to_save();
+        let out = act(&mut world, "ann", &mut ann, Action::Redo);
+        assert!(matches!(out, Outcome::Unchanged(ref why) if why.contains("cannot redo the cut")), "{out:?}");
+        assert_eq!(world.to_save(), before);
+        assert!(world.has_switch(lamp));
+    }
+}

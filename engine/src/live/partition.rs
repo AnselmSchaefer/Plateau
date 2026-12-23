@@ -89,7 +89,41 @@ fn piece_retains_point(pl: &PlacedElement, local_scene: &Scene, sdf: Option<&Mes
     non_solid_contains(local_scene, p, 0.025)
 }
 
+/// A switch can move independently of the solids. Check the same clipped and masked
+/// geometry on separation, revision and cold open.
+pub(super) fn check_light_fragment(pl: &PlacedElement, raw: &Scene, light: u32) -> Result<()> {
+    let clipped = clip_scene_scoped(raw, &pl.clips, &pl.clip_limits);
+    let scene = if pl.is_promoted() && pl.local_edits.iter().any(crate::cut::masks_decoration) {
+        let phys = crate::cut::ObjectPhysics::compute(&clipped, pl.scale);
+        crate::cut::cull_non_solid_by_mask(&clipped, &pl.local_edits, phys.local_lo, phys.local_hi)
+    } else {
+        clipped
+    };
+    if !scene.lights.iter().any(|l| l.id == light) || !scene.instances.iter().any(|i| i.id == light) {
+        bail!("cut light fragment #{} lacks switch or bulb for active form", pl.id);
+    }
+    Ok(())
+}
+
 impl World {
+    /// Redo restores the guest's saved states. Refuse before removing the parent if
+    /// those states would bring back charge spent since the cut was undone.
+    pub(super) fn check_cut_charge(&self, parent: &PlacedElement, pieces: [u32; 2]) -> Result<()> {
+        let Some(switch) = self.catalog.get(&parent.module).and_then(|el| el.definition.switch) else { return Ok(()) };
+        let charge = |r: &Record| switch.settled_stock(&r.value, r.paused.unwrap_or(self.clock));
+        let available = self.life(parent.id).map(charge).transpose()?.unwrap_or(0);
+        let mut needed = 0;
+        for id in pieces {
+            if let Some(record) = self.history.dormant.get(&id) {
+                needed += charge(record)?;
+            }
+        }
+        if needed > available {
+            bail!("cannot redo the cut: the pieces need {needed} mJ but only {available} mJ remain");
+        }
+        Ok(())
+    }
+
     /// Splits element `id` into two independent descendants according to `cut`.
     /// Both `live/objects.rs::cut` and `live/falls.rs::split` route through this single path.
     pub(super) fn partition_element(
@@ -454,19 +488,7 @@ impl World {
             if let Some(switch) = el.definition.switch {
                 switch.check_balance(&life, false)?;
                 if life.form == switch.lit || form.use_item {
-                    // Active light or switch requires both the bulb and switch instance to survive.
-                    let clipped = clip_scene_scoped(parent_raw_scene, &piece_pl.clips, &piece_pl.clip_limits);
-                    let clipped = if piece_pl.is_promoted() && !piece_pl.local_edits.is_empty() {
-                        let phys = self.physics_of(piece_id).unwrap_or_else(|| crate::cut::ObjectPhysics::compute(&clipped, piece_pl.scale));
-                        crate::cut::cull_non_solid_by_mask(&clipped, &piece_pl.local_edits, phys.local_lo, phys.local_hi)
-                    } else {
-                        clipped
-                    };
-                    let has_light = clipped.lights.iter().any(|l| l.id == switch.light.id);
-                    let has_switch = clipped.instances.iter().any(|i| i.id == switch.light.id);
-                    if !has_light || !has_switch {
-                        bail!("active light survivor #{piece_id} lacks bulb or switch");
-                    }
+                    check_light_fragment(&piece_pl, parent_raw_scene, switch.light.id)?;
                 }
             } else if life.stock != 0 {
                 bail!("unexpected survivor stock");

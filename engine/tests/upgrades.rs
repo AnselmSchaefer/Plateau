@@ -566,3 +566,37 @@ fn a_character_is_upgraded_in_place_and_never_drops_what_it_holds() {
     let cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap());
     assert_eq!(cold.active_character("ann").unwrap().raw, now.raw);
 }
+
+#[test]
+fn undo_waits_for_players_to_leave_the_old_shape() {
+    let mut w = open(garden());
+    done(&mut w, place(TREE, [24.0, Y, 24.0], 1.0));
+    upgrade(&mut w, 1, LOG);
+    let mut near = Body::standing(&mut w.combined(), [24.0, 3.0, 24.0], 1.7).unwrap();
+    near.feet[1] = f64::from(Y) + 0.4;
+    w.players.insert("bob".into(), near);
+    let before = w.to_save();
+    let out = act(&mut w, "ann", Action::Undo);
+    assert!(!out.is_done() && out.said().unwrap().contains("bob stands"), "{out:?}");
+    assert_eq!(w.to_save(), before);
+    w.players.remove("bob");
+    done(&mut w, Action::Undo);
+    assert_eq!(w.find(1).unwrap().module, TREE);
+}
+
+#[test]
+fn a_revision_must_keep_the_switch_on_the_surviving_piece() {
+    let src = include_str!("../../elements/lamp/element.rs");
+    let other = guest("cut-lamp", "high", &src.replace("point(0.0, 0.11, 0.14)", "point(0.0, 0.52, 0.14)"));
+    let mut w = open(garden());
+    done(&mut w, place(LAMP, [24.0, Y, 24.0], 1.0));
+    let hit = w.find(1).unwrap().transform().local_to_world_point([0.0, 0.45, 0.0]);
+    done(&mut w, Action::Cut { id: 1, hit, dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) });
+    let id = w.placed.iter().find(|e| w.has_switch(e.id)).unwrap().id;
+    let why = shown(&mut w, "ann", Some(id), &other, &[]).unwrap_err();
+    assert!(why.contains("lacks switch or bulb"), "{why}");
+    let kept = guest("cut-lamp", "blue", &revised(src, &[("[1.0, 0.76, 0.42]", "[0.4, 0.6, 1.0]")]));
+    upgrade(&mut w, id, &kept);
+    let cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap());
+    assert!(cold.has_switch(id));
+}

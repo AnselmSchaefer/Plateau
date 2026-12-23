@@ -336,8 +336,8 @@ impl World {
         out
     }
 
-    /// Ordinary saves and checkpoints must name the same module bytes.
-    pub(super) fn sealed_save(&self) -> Result<WorldSave> {
+    /// A snapshot pinned to the bytes actually loaded, for saves, checkpoints and site exports.
+    pub fn sealed_save(&self) -> Result<WorldSave> {
         let mut save = self.to_save();
         // Seal using the hashes of the modules actually loaded in memory rather than re-reading
         // disk (which could stall on I/O or pick up files rebuilt mid-session).

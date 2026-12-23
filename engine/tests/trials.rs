@@ -213,3 +213,21 @@ fn a_thing_is_set_out_to_be_walked_about() {
     assert_eq!(benches.iter().map(|s| s.set).collect::<Vec<_>>(), ["in dry ground", "in a puddle"]);
     assert!(benches.iter().all(|s| world.find(s.id).is_some() && world.owner_of(s.id) == Some("ann")));
 }
+
+#[test]
+fn inert_pieces_do_not_offer_their_parents_lifecycle() {
+    for capability in ["grows", "lifecycle"] {
+        let t = went("growing-oak", &format!(r#""wet": true, "params": {{"body revision": 2}}, "steps": [
+            {{"cut": {{"at": [0, 0.55, 0]}}}},
+            {{"expect": {{"alive": true, "can": ["grows", "lifecycle"]}}}},
+            {{"expect": {{"piece": 1, "alive": false, "can": ["{capability}"]}}}}
+        ]"#));
+        assert!(t.broke.unwrap().starts_with(&format!("step 3: it has no `{capability}`")));
+    }
+    let base = went("lamp", r#""steps": [
+        {"cut": {"at": [0, 0.22, 0]}},
+        {"expect": {"alive": true, "can": ["lifecycle"]}},
+        {"expect": {"can": ["use"]}}
+    ]"#);
+    assert!(base.broke.unwrap().starts_with("step 3: it has no `use`"));
+}
