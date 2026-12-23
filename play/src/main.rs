@@ -8,6 +8,9 @@
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
 //!
+//! `plateau-play --trial made/elements/NAME` sets a thing just made out in a world of its own, to be
+//! walked about before it is placed or published (`trial`).
+//!
 //! `plateau-play --connect host[:port] --player name [--password word]` comes in to a server's world
 //! instead (`plateau-server`), shared with whoever else is in it (`shared`).
 
@@ -29,6 +32,7 @@ mod shared;
 mod sides;
 mod surface;
 mod trace;
+mod trial;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -119,6 +123,8 @@ struct CliArgs {
     trace_arg: Option<PathBuf>,
     landscape_arg: Option<PathBuf>,
     wild_arg: Option<PathBuf>,
+    /// A thing just made, to be walked about in a world of its own (`trial`).
+    trial_arg: Option<PathBuf>,
     /// A server whose world is played in (`shared`), and the word it asks for.
     connect: Option<String>,
     password: String,
@@ -130,6 +136,7 @@ impl CliArgs {
         let asked = [
             (self.module_given || !self.extra_tiles.is_empty() || self.landscape_arg.is_some() || self.wild_arg.is_some(), "an area: the server has its own"),
             (self.save_arg.is_some(), "--save: the server keeps its world"),
+            (self.trial_arg.is_some(), "--trial: a thing is tried in a world of its own"),
             (self.mode_arg.is_some(), "--mode: U changes it, for everyone"),
             (!self.extra_elements.is_empty() || !self.extra_characters.is_empty(), "--element or --character: what may be placed is the server's"),
             (self.log_arg.is_some() || self.replay_arg.is_some(), "--log or --replay: plateau-server --log keeps one"),
@@ -166,6 +173,7 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
         trace_arg: None,
         landscape_arg: None,
         wild_arg: None,
+        trial_arg: None,
         connect: None,
         password: String::new(),
     };
@@ -218,6 +226,7 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
             "--trace" => cli.trace_arg = Some(PathBuf::from(need(&mut args, "--trace takes a file path")?)),
             "--landscape" => cli.landscape_arg = Some(PathBuf::from(need(&mut args, "--landscape takes a .landscape file (plateau landscape)")?)),
             "--wild" => cli.wild_arg = Some(PathBuf::from(need(&mut args, "--wild takes the .wasm the wilderness is made of")?)),
+            "--trial" => cli.trial_arg = Some(PathBuf::from(need(&mut args, "--trial takes a made folder or a .wasm path")?)),
             "--element" => cli.extra_elements.push(PathBuf::from(need(&mut args, "--element takes a .wasm path")?)),
             "--character" => cli.extra_characters.push(PathBuf::from(need(&mut args, "--character takes a .wasm path")?)),
             "--north" => cli.extra_tiles.push((Side::North.step(), PathBuf::from(need(&mut args, "--north takes a .wasm path")?))),
@@ -248,6 +257,9 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
         }
     } else if !cli.password.is_empty() {
         return Err("--password is for --connect".into());
+    }
+    if cli.trial_arg.is_some() && (cli.module_given || cli.save_arg.is_some() || cli.landscape_arg.is_some() || !cli.extra_tiles.is_empty()) {
+        return Err("--trial sets the thing out in a world of its own: it takes no area, landscape or --save".into());
     }
     Ok(cli)
 }
@@ -335,6 +347,13 @@ fn main() {
     if let Some(path) = cli.trace_arg.take() {
         let _ = trace::TRACE_TO.set(path);
     }
+    let trial = cli.trial_arg.take().map(|path| {
+        let here = here.canonicalize().unwrap_or_else(|_| here.clone());
+        let (trial, save, character) = trial::set_out(&here, &path, &cli.player_id).unwrap_or_else(|e| give_up(&e, 1));
+        cli.save_arg = Some(save);
+        cli.extra_characters.extend(character);
+        trial
+    });
     let (mut world, area_scenes, came_in, toured_land) = match cli.connect.clone() {
         Some(server) => {
             let (shared, areas, body) = come_in(&cli, &server).unwrap_or_else(|e| give_up(&e, 1));
@@ -491,6 +510,9 @@ fn main() {
             Update,
             (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
+    if let Some(trial) = trial {
+        app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
+    }
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
         if world_is_shared {
@@ -2217,7 +2239,7 @@ fn apply_side_effects(player: &mut Player, applied: &Applied) {
 }
 
 /// The runtime plugins (all base area tiles + placed elements) ticked and the body moved on in steps.
-fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>, replay: Option<Res<replay::Replay>>) {
+fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>, replay: Option<Res<replay::Replay>>, trial: Option<Res<trial::Trial>>) {
     hang::at("elements and walking (step)");
     let held = &mut world.0;
     if let Some(shared) = held.shared_mut() {
@@ -2285,7 +2307,9 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
         // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the
         // world, carrying the body if it stands on it (`live::moves`).
         // A replay advances the clock from its log, even during long render frames.
-        if dt > 0.0 && !replaying {
+        // A trial's clock goes as fast as it is asked to.
+        let times = trial.as_ref().map_or(1, |t| t.times());
+        for _ in (0..times).filter(|_| dt > 0.0 && !replaying) {
             for eff in world.tick_with_presses(
                 dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, gaze.hit, &mut live.switch_presses,
             ) {
@@ -2592,6 +2616,7 @@ fn hud(
     sculpt: Res<Sculpt>,
     place: Res<PlaceMode>,
     refine: Res<refine::Refine>,
+    trial: Option<Res<trial::Trial>>,
     carry: Res<CarryState>,
     diagnostics: Res<DiagnosticsStore>,
     area: Res<Area>,
@@ -2681,6 +2706,9 @@ fn hud(
         feet[1],
         feet[2]
     );
+    if let Some(trial) = trial {
+        s += &format!("\n{}", trial.lines(world.clock));
+    }
     if let Some(shared) = shared {
         s += &format!("\n{}", shared.standing());
         s += &beside::plots_near(world, &sculpt.player_id, feet);
@@ -3460,6 +3488,8 @@ mod tests {
         assert!(err.contains("unknown option"), "{err}");
 
         // Invalid --tile syntax must fail cleanly.
+        assert_eq!(parse(&["--trial", "made/elements/oak"]).unwrap().trial_arg, Some(PathBuf::from("made/elements/oak")));
+        assert!(parse(&["--trial", "made/elements/oak", "--save", "mine.plateau"]).unwrap_err().contains("a world of its own"));
         assert!(parse(&["--tile", "bad"]).is_err());
     }
 

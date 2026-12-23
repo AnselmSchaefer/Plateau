@@ -3,17 +3,19 @@
 //! what it was asked and what was kept. The area answered is small, so it is judged quickly: a
 //! stone block with a room for the tiny behind a slot.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use plateau_engine::atlas::Side;
 use plateau_engine::edit::{Edit, EditLog, Edited, Shape, surface_normal};
+use plateau_engine::gallery::Kind;
 use plateau_engine::site::{SiteContext, SiteProbe};
+use plateau_engine::trial::Tests;
 use plateau_engine::{Material, SIZES, body};
+use plateau_make::workshop::Job;
 use plateau_make::{
-    Builder, FitLaw, Made, Neighbor, Reply, SEED, Settings, Site, Writer, character_guide, element_guide_at, judge_character, judge_element,
-    judge_element_at, load_land, load_neighbors, make, make_character, make_element, make_element_at, make_on, make_with_neighbors, source_of, OnLand,
+    Builder, FitLaw, Made, Neighbor, SEED, Scripted, Settings, Site, character_guide, element_guide_at, judge_character, judge_element,
+    judge_element_at, load_land, load_neighbors, make, make_on, make_with_neighbors, source_of, OnLand,
 };
 
 /// The area, with a stone block holding a room for the tiny behind a slot `SLOT` metres half-wide
@@ -68,21 +70,6 @@ fn wide_slot() -> String {
 
 const BROKEN: &str = "```rust\nuse plateau_sdk::*;\nfn broken( {\n```";
 
-/// Claude stood in for: the answers it gives, in turn, and what it was asked, with or without
-/// pictures.
-struct StandIn {
-    answers: VecDeque<String>,
-    asked: Vec<(String, Option<PathBuf>)>,
-}
-
-impl Writer for StandIn {
-    fn write(&mut self, prompt: &str, pictures: Option<&Path>) -> Result<Reply, String> {
-        self.asked.push((prompt.to_string(), pictures.map(Path::to_path_buf)));
-        let text = self.answers.pop_front().ok_or("asked more than the test scripted")?;
-        Ok(Reply { text, cost: 0.5, seconds: 1.0 })
-    }
-}
-
 fn builder() -> &'static Builder {
     static BUILDER: OnceLock<Builder> = OnceLock::new();
     BUILDER.get_or_init(|| {
@@ -93,15 +80,21 @@ fn builder() -> &'static Builder {
 
 const QUICK: Settings = Settings { rays: 80, view_width: 64, plan_width: 64 };
 
+/// An element or a character made with no brief: the laws are all it is held to.
+fn held_to_laws(writer: &mut Scripted, kind: Kind, words: &str, site: Option<&Site>, dir: &Path) -> Made {
+    let job = Job { root: builder().repo(), kind, words, dir, site, brief: None, tests: Tests::default(), settings: QUICK };
+    job.work(writer, builder(), &mut |_| {}).unwrap()
+}
+
 /// The stand-in's answers made into an area, in a folder of the test's own.
-fn made(test: &str, answers: &[String]) -> (Made, StandIn, PathBuf) {
+fn made(test: &str, answers: &[String]) -> (Made, Scripted, PathBuf) {
     made_with_sketch(test, None, answers)
 }
 
-fn made_with_sketch(test: &str, sketch: Option<&Path>, answers: &[String]) -> (Made, StandIn, PathBuf) {
+fn made_with_sketch(test: &str, sketch: Option<&Path>, answers: &[String]) -> (Made, Scripted, PathBuf) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/plateau-make-tests").join(test);
     std::fs::remove_dir_all(&dir).ok();
-    let mut writer = StandIn { answers: answers.iter().cloned().collect(), asked: Vec::new() };
+    let mut writer = Scripted { cost: 0.5, ..Scripted::new(answers.iter().cloned()) };
     let made = make(&mut writer, builder(), "two blocks", sketch, &dir, QUICK, &mut |_| {}).unwrap();
     (made, writer, dir)
 }
@@ -251,11 +244,8 @@ fn make_element_catches_clipped_bounds_and_keeps_fixed_element() {
     let clipped = GOOD_ELEMENT.replace("point(-1.5, -1.0, -1.5), point(1.5, 2.0, 1.5)", "point(-0.3, -0.3, -0.3), point(0.3, 0.5, 0.3)");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/plateau-make-tests/element-cairn");
     std::fs::remove_dir_all(&dir).ok();
-    let mut writer = StandIn {
-        answers: vec![format!("```rust\n{clipped}```"), format!("```rust\n{GOOD_ELEMENT}```")].into(),
-        asked: Vec::new(),
-    };
-    let made = make_element(&mut writer, builder(), "a stacked stone cairn", &dir, QUICK, &mut |_| {}).unwrap();
+    let mut writer = Scripted::new([format!("```rust\n{clipped}```"), format!("```rust\n{GOOD_ELEMENT}```")]);
+    let made = held_to_laws(&mut writer, Kind::Element, "a stacked stone cairn", None, &dir);
     let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
     assert_eq!(came, [("write", "breaks: element bounds containment"), ("laws", "keeps every law")]);
     assert!(made.kept.is_some());
@@ -305,16 +295,12 @@ fn make_element_at_cavity_holds_element_to_cavity_fit_and_shows_pictures() {
     let site = Site { context, world: None, law: FitLaw::Auto };
     let dir = root.join("target/plateau-make-tests/element-cavity-fit");
     std::fs::remove_dir_all(&dir).ok();
-    let mut writer = StandIn {
-        answers: vec![
-            format!("```rust\n{too_small_door}```"),
-            format!("```rust\n{fitted_door}```"),
-            format!("```rust\n{fitted_door}```"),
-        ]
-        .into(),
-        asked: Vec::new(),
-    };
-    let made = make_element_at(&mut writer, builder(), "a round green hobbit door", &site, &dir, QUICK, &mut |_| {}).unwrap();
+    let mut writer = Scripted::new([
+        format!("```rust\n{too_small_door}```"),
+        format!("```rust\n{fitted_door}```"),
+        format!("```rust\n{fitted_door}```"),
+    ]);
+    let made = held_to_laws(&mut writer, Kind::Element, "a round green hobbit door", Some(&site), &dir);
     let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
     assert_eq!(came, [("write", "breaks: cavity fit"), ("laws", "keeps every law"), ("look", "keeps every law")]);
     assert!(made.kept.is_some() && made.looked);
@@ -364,11 +350,8 @@ element!(FloatingBench);
     let site = Site { context, world: None, law: FitLaw::Auto };
     let dir = root.join("target/plateau-make-tests/element-ground-fit");
     std::fs::remove_dir_all(&dir).ok();
-    let mut writer = StandIn {
-        answers: vec![format!("```rust\n{floating}```"), format!("```rust\n{grounded}```"), format!("```rust\n{grounded}```")].into(),
-        asked: Vec::new(),
-    };
-    let made = make_element_at(&mut writer, builder(), "a wooden garden bench", &site, &dir, QUICK, &mut |_| {}).unwrap();
+    let mut writer = Scripted::new([format!("```rust\n{floating}```"), format!("```rust\n{grounded}```"), format!("```rust\n{grounded}```")]);
+    let made = held_to_laws(&mut writer, Kind::Element, "a wooden garden bench", Some(&site), &dir);
     let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
     assert_eq!(came, [("write", "breaks: ground fit"), ("laws", "keeps every law"), ("look", "keeps every law")]);
     assert!(writer.asked[1].0.contains("**ground fit**") && writer.asked[1].0.contains("floats"), "{}", writer.asked[1].0);
@@ -400,7 +383,7 @@ fn with_a_neighbour_claude_gets_its_border_and_is_held_to_borders_match() {
         .replace("point(40.0, 0.0295, 30.0)", "point(40.0, 0.6295, 30.0)")
         .replace("point(39.85, SLOT_H - 0.001, 30.0)", "point(39.85, SLOT_H + 0.599, 30.0)");
 
-    let mut writer = StandIn { answers: vec![bad_border, right(), right()].into(), asked: Vec::new() };
+    let mut writer = Scripted::new([bad_border, right(), right()]);
     let made = make_with_neighbors(&mut writer, builder(), "two blocks beside west", None, &[neighbor], &dir, QUICK, &mut |_| {}).unwrap();
     let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
     assert_eq!(came, [("write", "breaks: borders match (west)"), ("laws", "keeps every law"), ("look", "keeps every law")]);
@@ -430,7 +413,7 @@ fn an_area_made_as_a_tile_of_a_landscape_is_told_it_and_held_to_meet_it() {
     // Round 1: a brook that runs off the tile's east edge, where the landscape has no river. Round
     // 2: the landscape's own ground, which meets it.
     let answer = |area: &str| format!("Here it is.\n\n```rust\n{}```\n", std::fs::read_to_string(root.join("areas").join(area).join("area.rs")).unwrap());
-    let mut writer = StandIn { answers: vec![answer("brook-off-the-edge"), answer("ground"), answer("ground")].into(), asked: Vec::new() };
+    let mut writer = Scripted::new([answer("brook-off-the-edge"), answer("ground"), answer("ground")]);
     let made = make_on(&mut writer, builder(), "open ground", None, &[], Some(&on), &dir, QUICK, &mut |_| {}).unwrap();
     let came: Vec<_> = made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect();
     assert_eq!(came, [("write", "breaks: meets the landscape"), ("laws", "keeps every law"), ("look", "keeps every law")]);
@@ -499,15 +482,8 @@ fn a_character_with_out_of_bounds_height_is_refused_and_fixed() {
 
     let dir = root.join("target/plateau-make-tests/make-character");
     let _ = std::fs::remove_dir_all(&dir);
-    let mut writer = StandIn {
-        answers: VecDeque::from([
-            format!("```rust\n{too_tall}```\n"),
-            format!("```rust\n{good}```\n"),
-            format!("```rust\n{good}```\n"),
-        ]),
-        asked: Vec::new(),
-    };
-    let made = make_character(&mut writer, builder(), "a tiny wall-climbing explorer", &dir, &mut |_| {}).unwrap();
+    let mut writer = Scripted::new([format!("```rust\n{too_tall}```\n"), format!("```rust\n{good}```\n"), format!("```rust\n{good}```\n")]);
+    let made = held_to_laws(&mut writer, Kind::Character, "a tiny wall-climbing explorer", None, &dir);
     assert!(made.kept.is_some());
     // Fixed once, then shown its sheet once to make it better (the look round does not count as a fix).
     assert_eq!(made.fixes, 1);

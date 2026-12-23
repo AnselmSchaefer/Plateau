@@ -265,7 +265,7 @@ mod tests {
         std::fs::copy(repo.join(GROUND), root.join(GROUND)).unwrap();
         let gallery = Gallery::at(&root);
         let tree = entry(&gallery, &repo, "tree", None, "solid");
-        let bad = entry(&gallery, &repo, "growing-oak", Some(&tree.sha256), "fly");
+        let bad = entry(&gallery, &repo, "growing-oak", Some(&tree.sha256), "seat");
         let good = entry(&gallery, &repo, "spreading-oak", Some(&tree.sha256), "grows");
 
         let mut save = WorldSave::new("Refined", 1, vec![]);
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(refine.turn(&world, "ann", &body, Some(1)), None);
         assert_eq!(refine.0.as_ref().unwrap().offers.iter().map(|m| &m.sha256).collect::<Vec<_>>(), [&bad.sha256, &good.sha256]);
         answered(&mut refine);
-        assert!(refine.take().unwrap_err().contains("it broke the test \"it can fly\""));
+        assert!(refine.take().unwrap_err().contains("it broke the test \"it can seat\""));
         assert!(!refine.lines().unwrap().contains("Enter"), "{:?}", refine.lines());
 
         assert_eq!(refine.turn(&world, "ann", &body, Some(1)), None);

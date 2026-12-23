@@ -269,15 +269,9 @@ impl Proposal {
     }
 }
 
-/// How each test went, a line each.
+/// How each test went, in lines.
 pub fn told(tried: &[Tried]) -> Vec<String> {
-    tried
-        .iter()
-        .map(|t| match &t.broke {
-            None => format!("kept test {:?}", t.name),
-            Some(why) => format!("BROKE test {:?}: {why}", t.name),
-        })
-        .collect()
+    tried.iter().flat_map(Tried::told).collect()
 }
 
 /// `to`'s tests run on `root`'s open ground.

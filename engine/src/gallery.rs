@@ -818,6 +818,10 @@ fn sizes_between(shortest: f32, tallest: f32) -> Vec<Size> {
     SIZES.iter().filter(|(_, h)| (shortest..=tallest).contains(h)).map(|(s, _)| *s).collect()
 }
 
+/// All an element may be observed to offer or do (`observe`).
+pub const ELEMENT_CAPABILITIES: [&str; 12] =
+    ["carvable", "climb", "control", "grows", "lifecycle", "light", "moves", "opens", "relations", "seat", "solid", "use"];
+
 /// What `bytes` are as a `kind`, made from them alone with this engine (`Observed`).
 pub fn observe(bytes: &[u8], kind: Kind, stem: &str) -> Result<Observed> {
     let limits = Limits::default();

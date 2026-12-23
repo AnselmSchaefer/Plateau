@@ -1476,7 +1476,7 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
   Show the proposed changes, run inherited and new tests, preview a selected
   upgrade and commit or cancel it. Upgrade one carved static oak to a growing
   variant while a second stays static. Verify both after undo, redo and reload.
-- [ ] Implement the brief, scenario runner, build, judge, bounded repair and trial
+- [x] Implement the brief, scenario runner, build, judge, bounded repair and trial
   flow. Update [the authoring guide](make/ELEMENT_GUIDE.md). Keep a scripted
   writer for CI, following [the existing tests](make/tests/make.rs).
 - [ ] Preview the enforced bounds and run an unattended trial with abundant
@@ -1597,8 +1597,57 @@ Surprises and limits:
   The change list says so (`removes property moves`).
 - In a shared world only modules on the server's list can be used. The server does not list
   unplaced Gallery entries yet (I7).
-- Tests cannot press a switch, cut or bring a second player. The scenario runner of the
-  next item extends the same format.
+- Tests could not press a switch, cut or bring a second player. The next item added that.
+
+**Brief, tests, repair and trial done, 2026-12-22.** No contract or save change. The test
+format gained steps and expectations. Those written before still read the same.
+
+- **Agree first** (`make/src/brief.rs`). `plateau make-element "<words>"` and
+  `make-character` ask for a brief and no Rust: what it will do, its params and forms by name,
+  what of the request nothing here can do, and tests. It is printed and left in the made folder
+  as `brief.json` and `tests.json` for whoever asked to change. `--brief NAME` goes on from
+  there, `--yes` does so at once. A brief is refused if a test expects what no element is ever
+  seen to do, or if no test, its own or inherited, comes to one of its forms.
+- **Scenario runner** (`engine/src/trial.rs`). Besides waiting and carving, a test can saw a
+  thing through and ask about each piece, take a piece away, press an instance, have another
+  player stand somewhere for a while, put a stone in the way and require that something is
+  refused. It can ask whether a piece is alive, how much it grew, whether it is lit and what it
+  offers in its present form. What was seen after each step is kept and told with whatever broke.
+  A step that could not be tried at all is not taken for a refusal.
+- **Build** (`make/src/compile.rs`). The compiler runs in the thing's own folder with an empty
+  environment and limits on time, memory and file size. A source that would have it read another
+  file is refused, first by its words and then by rustc's own list of what it read. That list is
+  checked after a failed build too, since an error message can quote a file.
+- **Repair** (`make/src/workshop.rs`). One loop now makes elements and characters. It judges by the
+  laws, the brief's names and the tests, and sends back what broke at most three times. If nothing
+  keeps the brief, the last draft stays in the folder with what was last said of it and no module,
+  so it can be neither placed nor published. `--brief NAME` goes on from it, or from what was
+  changed by hand. Nothing made or agreed to is begun over.
+- **A changed rule** is `--from REF|NAME`: the writer gets the entry's source and tests, and the
+  result is a remix that keeps its parent in `lineage.json` and is held to its tests. Made from a
+  draft that is not published yet, it takes over that draft's tests, since no entry keeps them.
+- **Trial.** `plateau-play --trial made/elements/NAME` sets the thing out in a world of its own: in
+  dry ground, in a puddle and, if it grows, under a stone, at the scale of its first test. Every tool
+  and both sizes are at hand. `,` and `.` slow and hurry the clock up to 64 times, `F9` begins
+  again, and what each copy is, what stops it and what became of it are told as it happens.
+- **Without a model.** `Scripted` answers from a list, and `--writer script --script FOLDER` from
+  files. [make/tests/workshop.rs](make/tests/workshop.rs) takes a request through a bad brief, a
+  brief changed by hand, a draft that grows in the dry, one that does not build and a right one,
+  then publishes it and offers it to the next request. A second draft fails until the limit and is
+  gone on with, a third is a remix, a fourth a character. CI runs these in a job of its own
+  (`making`).
+
+Surprises and limits:
+
+- A trunk left lying on its stump keeps it from sprouting, and after two tries it stops for good
+  until its owner asks again. A test takes the trunk away first (`take`).
+- The compiler is limited and watched, not shut in by the operating system. It runs nothing of what
+  it compiles.
+- Doors and other moving parts can be pressed, but a test cannot yet ask where a moved part is, sit
+  in a seat or work a control.
+- A free-standing element is shown to the writer in words only. The one look at pictures is for
+  areas, characters and elements made for a site.
+- The flow has not been run with a real model yet. That is the authoring trial below.
 
 **Exit tests.** A matching request reuses an entry without a model call. A changed
 rule produces a traceable remix. Run a deliberately broken draft through correction
