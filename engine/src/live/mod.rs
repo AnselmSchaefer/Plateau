@@ -837,13 +837,6 @@ impl World {
         self.mode_at(player, at, at)
     }
 
-    /// `tool` if `player` may use it at `at`, else the mode's there (stepping onto a tile in another
-    /// mode).
-    pub fn tool_where(&self, player: &str, at: [f32; 3], tool: Tool) -> Tool {
-        let mode = self.mode_where(player, at);
-        if mode.tools().contains(&tool) { tool } else { mode.default_tool() }
-    }
-
     /// Extra carried pack mass counted toward carry limits & speed (`0.0` unless material is counted).
     pub fn carried_pack_kg(&self, player: &str) -> f32 {
         if self.counts_material() { self.inventory_mass_kg(player) } else { 0.0 }
