@@ -173,7 +173,8 @@ impl PlaceMode {
     /// loaded; how many there are.
     pub fn rescan(&mut self, world: &mut World) -> usize {
         let prev_mod = self.current().map(|e| e.module.clone());
-        world.catalog.forget_drafts(&world.placed);
+        let needed = world.modules_needed();
+        world.catalog.forget_drafts(&needed);
         self.palette = palette_of(&mut world.catalog, &self.extra_paths);
         self.selected = prev_mod.and_then(|m| self.palette.iter().position(|e| e.module == m)).unwrap_or(0);
         self.fitted = None;
@@ -376,6 +377,7 @@ pub fn clear_preview_cache(assets: &mut PreviewAssets) {
 /// Positions, rotates, and scales the translucent element preview ghost at the player's aim point.
 pub fn place_ghost(
     place: Res<PlaceMode>,
+    refine: Res<crate::refine::Refine>,
     player: Res<crate::Player>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -383,30 +385,33 @@ pub fn place_ghost(
     mut ghost_q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d), With<ElementGhost>>,
 ) {
     let Ok((mut tf, mut vis, mut mesh3d)) = ghost_q.single_mut() else { return };
-    if !place.active {
-        vis.set_if_neq(Visibility::Hidden);
-        return;
-    }
-    let Some((elem, stf)) = place.aimed(player.body.size) else {
+    let shown = if let Some((mesh, stf)) = refine.ghost() {
+        // A version looked at, where the thing stands: a hair larger, so it is seen over it.
+        let stf = PlacementTransform { scale: stf.scale * 1.004, ..stf };
+        Some((mesh, stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
+    } else {
+        place.aimed(player.body.size).filter(|_| place.active).map(|(elem, stf)| {
+            let snapped = place.fitted.as_ref().is_some_and(|s| s.module == elem.module);
+            let tint = if snapped {
+                (Color::srgba(0.98, 0.84, 0.42, 0.44), LinearRgba::rgb(0.36, 0.26, 0.06))
+            } else if elem.is_sdf() {
+                (Color::srgba(0.55, 0.85, 0.95, 0.36), LinearRgba::rgb(0.14, 0.30, 0.42))
+            } else {
+                (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))
+            };
+            (preview_mesh_for(elem, &mut meshes, &mut assets), stf, tint)
+        })
+    };
+    let Some((handle, stf, (base_color, emissive))) = shown else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
-    let snapped = place.fitted.as_ref().filter(|s| s.module == elem.module);
-    let handle = preview_mesh_for(elem, &mut meshes, &mut assets);
     if mesh3d.0 != handle {
         mesh3d.0 = handle;
     }
     if let Some(mut mat) = materials.get_mut(&assets.material) {
-        if snapped.is_some() {
-            mat.base_color = Color::srgba(0.98, 0.84, 0.42, 0.44);
-            mat.emissive = LinearRgba::rgb(0.36, 0.26, 0.06);
-        } else if elem.is_sdf() {
-            mat.base_color = Color::srgba(0.55, 0.85, 0.95, 0.36);
-            mat.emissive = LinearRgba::rgb(0.14, 0.30, 0.42);
-        } else {
-            mat.base_color = Color::srgba(0.60, 0.92, 0.72, 0.36);
-            mat.emissive = LinearRgba::rgb(0.14, 0.36, 0.22);
-        }
+        mat.base_color = base_color;
+        mat.emissive = emissive;
     }
     let player_size = player.body.size;
     // What the world is drawn about (`Player::recentre`).
@@ -472,6 +477,7 @@ mod tests {
                 author: "test".into(),
                 license: "test".into(),
                 reuse: plateau_engine::gallery::Reuse::Remix,
+                tests: Default::default(),
             };
             let intake = plateau_engine::gallery::Intake {
                 kind: plateau_engine::gallery::Kind::Element,

@@ -79,6 +79,10 @@ impl World {
                 out.boxes.extend(self.placed_box(before));
                 out.boxes.extend(self.placed_box(after));
             }
+            WorldAction::Upgrade { before, after, .. } => {
+                out.boxes.extend(self.placed_box(before));
+                out.boxes.extend(self.placed_box(after));
+            }
             WorldAction::Many(all) => {
                 for a in all {
                     self.reach_into(a, out);
@@ -368,7 +372,8 @@ impl World {
                 self.put_back_refused(author, size, pl)
             }
             WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
-            WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
+            // An upgrade is worked out again as it is redone, its owner asked first (`upgrade`).
+            WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
         }
     }
 

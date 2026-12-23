@@ -6,10 +6,11 @@
 //! - `<stem>.wasm`: the module. Its SHA-256 is the folder's name, and is checked on every read. Its
 //!   file keeps the stem it was made under, so the relations it declares keep their names
 //!   (`compose::namespace_of`).
-//! - `manifest.json` (`Manifest`): what its author says of it (`Authored`) apart from what was
-//!   observed of its bytes (`Observed`), its lineage, contract and visibility. Only the authored part
-//!   is revised (`Gallery::revise`); each earlier revision is kept under `revisions/`. The bytes
-//!   never change: a changed module is a new entry, and what was placed keeps the old one.
+//! - `manifest.json` (`Manifest`): what its author says of it (`Authored`, with the tests it is
+//!   held to: `trial`) apart from what was observed of its bytes (`Observed`), its lineage, contract
+//!   and visibility. Only the authored part is revised (`Gallery::revise`); each earlier revision is
+//!   kept under `revisions/`. The bytes never change: a changed module is a new entry, and what was
+//!   placed keeps the old one.
 //! - `source.rs` when it is known, for building it again and for remixes; `pictures/`; and
 //!   `private/`, the prompt it was made from, which is never indexed.
 //!
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
 
 use crate::modules::sha256_hex;
+use crate::trial::Tests;
 use crate::{Limits, Region, Result, SIZES, Size};
 
 /// The Gallery's folder under a world's root.
@@ -143,7 +145,7 @@ pub enum Visibility {
 
 /// What an entry's author says of it. It may be revised; it grants nothing: a capability is what
 /// was observed of the bytes (`Observed`), whatever a tag says.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Authored {
     pub name: String,
     pub description: String,
@@ -152,6 +154,9 @@ pub struct Authored {
     pub author: String,
     pub license: String,
     pub reuse: Reuse,
+    /// The tests it is held to, those of what it was made from among them (`revision::inherit`).
+    #[serde(default, skip_serializing_if = "Tests::is_empty")]
+    pub tests: Tests,
 }
 
 /// A parameter a placement may be given: its name, range and initial value.
@@ -239,6 +244,11 @@ impl Manifest {
     /// The path a world names it by, under its root: `catalog/<sha256>/<stem>.wasm`.
     pub fn placed_path(&self) -> String {
         format!("{DIR}/{}/{}", self.sha256, self.module)
+    }
+
+    /// The name its module's file was made under.
+    pub fn stem(&self) -> &str {
+        self.module.trim_end_matches(".wasm")
     }
 
     /// The contract this engine runs for its kind.
@@ -523,7 +533,7 @@ impl Gallery {
         if !plain_file(&intake.stem) || intake.stem.contains('.') {
             bail!("a module's stem must be a plain name, not {:?}", intake.stem);
         }
-        check_authored(&intake.authored)?;
+        check_authored(&intake.authored, intake.kind)?;
         if let Some(parent) = &intake.lineage.parent {
             if !is_sha256(parent) {
                 bail!("its parent must be named by its whole hash, not {parent:?}");
@@ -600,7 +610,7 @@ impl Gallery {
         }
         let mut authored = m.authored.clone();
         change(&mut authored);
-        check_authored(&authored)?;
+        check_authored(&authored, m.kind)?;
         if authored == m.authored {
             return Ok(m);
         }
@@ -735,6 +745,24 @@ impl Gallery {
         Ok(hits)
     }
 
+    /// The entries made from the entry `sha256`, or from one made from it, and which this engine
+    /// runs: nearest first, then by name. What a thing made of it may be upgraded to.
+    pub fn descendants(&self, sha256: &str) -> Vec<Manifest> {
+        let (mut rest, _) = self.entries();
+        let mut found: Vec<Manifest> = Vec::new();
+        let mut from = vec![sha256.to_string()];
+        while !from.is_empty() {
+            let (mut next, others): (Vec<_>, Vec<_>) =
+                rest.into_iter().partition(|m| m.sha256 != sha256 && m.lineage.parent.as_ref().is_some_and(|p| from.contains(p)));
+            rest = others;
+            next.sort_by(|a, b| (&a.authored.name, &a.sha256).cmp(&(&b.authored.name, &b.sha256)));
+            from = next.iter().map(|m| m.sha256.clone()).collect();
+            found.extend(next);
+        }
+        found.retain(|m| m.refusal().is_none());
+        found
+    }
+
     /// What is wrong with an entry, if anything: bytes not the hash, a manifest not its own, what
     /// it claims to have observed not what its bytes show, or a contract this engine does not run.
     pub fn verify(&self, sha256: &str) -> Vec<String> {
@@ -750,8 +778,7 @@ impl Gallery {
             wrong.push(why);
             return wrong;
         }
-        let stem = m.module.trim_end_matches(".wasm");
-        match observe(&bytes, m.kind, stem) {
+        match observe(&bytes, m.kind, m.stem()) {
             Ok(seen) if seen != m.observed => wrong.push(format!(
                 "its manifest claims what its bytes do not show (observed {}, claimed {})",
                 serde_json::to_string(&seen).unwrap_or_default(),
@@ -769,7 +796,8 @@ impl Gallery {
     }
 }
 
-fn check_authored(a: &Authored) -> Result<()> {
+fn check_authored(a: &Authored, kind: Kind) -> Result<()> {
+    a.tests.check(kind).map_err(|why| format_err!("{why}"))?;
     if a.name.trim().is_empty() || a.name.len() > 80 {
         bail!("an entry's name must be 1 to 80 bytes, not {:?}", a.name);
     }

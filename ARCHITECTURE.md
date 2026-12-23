@@ -172,6 +172,15 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   operation's undo entry. Spent costs and outstanding reservations follow
   from the completed prefix. A placement receipt names its element ID.
   The live graph records the actual connections. See the [house trial](docs/ISLAND_HOUSE.md).
+- **Another version of one thing** (`live::upgrade`, I4). `Action::Upgrade` gives one placement of the
+  actor's, or the character they are, another version of its module, by the hashes of both.
+  `World::try_upgrade` works the whole of it out first and changes nothing. A version with the same
+  solids keeps the carving, cuts and ties made of the old ones; one of another shape is let in only
+  where nothing was made of the old. A life is carried by its form's ID, its stock and its room never
+  more than they were; a thing without one begins it then. What cannot be carried over refuses the
+  upgrade. Undo puts the earlier version back where the thing is by then. `revision::propose` puts
+  before the owner what the version changes, told from both modules' bytes, its tests (`trial`) and
+  the upgrade made, watched, undone and redone on a copy of the world.
 - **Bodies of parts** (`live::vehicles`, with the arithmetic in `vehicle`; phase N): an element
   that says what it is made of (`Region::parts`: wheels, hulls, paddles, propellers, wings, rotors,
   sails, legs, jets, motors) is a rigid body the world steps at its clock (`Action::Drive { ticks }`,
@@ -280,6 +289,8 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | World mode, inventory | `WorldMode::World` (tools gated, no wall repainting on carves, carving yields volume × density kg into per-player `Inventory`, adding consumes it, carrying weight counts it) vs `WorldMode::Workshop` (free sandbox) | `physics::WorldMode`, `physics::Inventory` |
 | Element | A standalone `.wasm` placed onto any area: an SDF landform or a procedural scene | `engine::compose` |
 | Gallery, entry | What was made, kept by the SHA-256 of its module in `catalog/<sha256>/`: its bytes, source, pictures and a manifest that keeps its author's words (revised in place, older revisions kept) apart from what was observed of its bytes; found through an index made from the entries alone; a save's module whose folder moved or changed is read from the entry with its recorded hash | `engine::gallery`, `modules::exact_bytes`, `make/src/gallery.rs` |
+| Test, case | What an entry's author says it does, as data that is run: a site, steps taken there and what must then be so. A remix is held to its parent's tests too, unless it names one and says why not | `engine::trial`, `revision::inherit`, `tests.json` |
+| Upgrade | One thing given another version of its module, made from the one it is; every other thing keeps its own | `live::upgrade`, `engine::revision`, `play/src/refine.rs` |
 | Ground | The area a new world is made of: rolling ground from the seed and the tile's place, grass over soil over stone | `areas/ground` |
 | Landscape, window | The world's large shape over many tiles, made from a seed and saved as hashed data; a tile's window is the part about its square it is given (`land()`) | `engine::landscape`, `plateau_sdk::Land` |
 | Course, channel | A line of the landscape (a river: points, width, depth, bank, a falling level) carried across tiles; carved by `plateau_sdk::Channel`, as `elements/river` is | `landscape::Course`, `plateau_sdk::Channel` |

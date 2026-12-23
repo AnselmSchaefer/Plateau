@@ -607,3 +607,52 @@ spends nothing. Every accepted event returns a single `SetLight` matching
 the declared light, with intensity zero when dark. The host checks the
 balance, deadline, form and command together. A failed wake suppresses
 the light while the host retries or parks the record.
+
+## Tests it is held to (`tests.json`)
+
+Put what the element does in `tests.json` beside `element.rs`. Each test runs in a world of its
+own when the element is published, and again before anything placed is upgraded to it. One that
+breaks stops both. (Asked for `element.rs` alone, answer with that alone.) Points, radii and heights are in the element's own metres, at scale one.
+
+```json
+{
+  "cases": [
+    {
+      "name": "over wet ground it puts out a bough",
+      "wet": true,
+      "scale": 0.5,
+      "steps": [
+        { "expect": { "form": "an old oak", "open": [[1.4, 1.83, 0]] } },
+        { "carve": { "at": [0, 1, 0.26], "radius": 0.12 } },
+        { "wait": 3 },
+        { "expect": { "form": "an oak with a new bough", "solid": [[1.4, 1.83, 0]] } }
+      ]
+    }
+  ]
+}
+```
+
+- **The site** is open ground, with a puddle about its foot if `wet`. `scale` is how large it is
+  placed (1), `size` how tall whoever tries it is (1.7), `params` what it is given, by name.
+- **Steps**, in order: `wait` seconds of the world's clock, `carve` a ball out of it, and `expect`.
+- **`expect`** any of: `form` (the name of the form it is in), `solid` and `open` (points), `tall`
+  (`[least, most]`, by its solids) and `can` (what `plateau gallery inspect` lists as its
+  capabilities).
+
+A growing element's whole room must fit in 4 m each way from where it stands, so test a large one
+at a scale it can be placed at.
+
+**A remix keeps what its parent did.** It is held to its parent's tests as well as its own. To
+change or leave out one of them, name it and say why. The reason is shown to whoever looks at the
+upgrade:
+
+```json
+{ "cases": [], "changed": [{ "name": "it stands whole in wet ground", "why": "it is a willow now, and leans" }] }
+```
+
+`plateau gallery review made/elements/NAME` shows what the remix changes and runs all of its tests.
+
+**To let a placed thing keep its carving,** draw its first form with the same solids, corner for
+corner and in the same order, as [the spreading oak](../elements/spreading-oak/element.rs) does with
+the oak's trunk. A version of another shape can only be given to a thing nobody carved, cut or tied
+anything to. Keep the module's file name too if it declares relations: they are named after it.

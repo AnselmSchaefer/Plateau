@@ -534,8 +534,14 @@ impl World {
             return Ok(None);
         }
         pl.params = el.definition.parameters(&pl.params)?;
-        let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
         let form = if el.definition.staged { &el.definition.forms[pl.params[0] as usize] } else { form };
+        self.new_life(pl, &el, form.id).map(Some)
+    }
+
+    /// A life for `pl` that begins now, in the form `form` of `el` its params are for.
+    pub(super) fn new_life(&self, pl: &PlacedElement, el: &crate::compose::CompiledElement, form: u16) -> Result<Record> {
+        let form = el.definition.form(form)?;
+        let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
         let samples = self.observations(pl, form)?;
         let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
         let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
@@ -551,7 +557,7 @@ impl World {
             None => None,
         };
         let kept = Kept { born: value.last, since: value.last, room };
-        self.lives.stage(value, kept, 1, None, site).map(Some)
+        self.lives.stage(value, kept, 1, None, site)
     }
 
     fn switch(&self, id: u32) -> Option<SwitchedLight> {

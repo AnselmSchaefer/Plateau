@@ -233,40 +233,48 @@ impl World {
         notes
     }
 
-    /// Applies `Action::Become`: loads and checks the character module, holds it to the caps of
-    /// the tile the body stands in, refuses it where it has no room, refits seats, what it carries
-    /// and boats, updates `body`, `characters` and the graph, and keeps it for undo.
-    pub(super) fn become_character(&mut self, actor: &mut Actor<'_>, module: &str, params: &[f32], seed: Option<u64>) -> Outcome {
+    /// The character `module` as `actor` would be it where they stand: loaded and checked, held to
+    /// the caps of the tile the body stands in, refused where it has no room. Nothing changes.
+    pub(super) fn eval_character(&mut self, actor: &Actor<'_>, module: &str, params: &[f32], seed: Option<u64>) -> std::result::Result<ActiveCharacter, String> {
         let rel_module = relative_to_root(module, &self.root);
-        let compiled = match self.char_catalog.get_or_load(&rel_module) {
-            Ok(c) => c,
-            Err(e) => return Outcome::Denied(format!("character refused: {e:#}")),
-        };
+        let compiled = self.char_catalog.get_or_load(&rel_module).map_err(|e| format!("character refused: {e:#}"))?;
         let seed = seed.unwrap_or(self.seed);
-        let raw = match compiled.eval(seed, params) {
-            Ok(s) => Arc::new(s),
-            Err(e) => return Outcome::Denied(format!("character invalid: {e:#}")),
-        };
+        let raw = compiled.eval(seed, params).map(Arc::new).map_err(|e| format!("character invalid: {e:#}"))?;
         let tile = tile_of_point(actor.body.feet.map(|c| c as f32));
         let spec = Arc::new(self.rules.capability_caps(tile).clamp_spec(&raw));
-        let clamped = *spec != *raw;
         match self.room_for(actor.body, Some(&spec), spec.body.height) {
             Ok(true) => {}
-            Ok(false) => return Outcome::Denied(format!("not enough room to become {} ({:.2} m tall) here", spec.body.name, spec.body.height)),
-            Err(e) => return Outcome::Denied(format!("room check failed: {e:#}")),
+            Ok(false) => return Err(format!("not enough room to become {} ({:.2} m tall) here", spec.body.name, spec.body.height)),
+            Err(e) => return Err(format!("room check failed: {e:#}")),
         }
-        let mut notes = self.refit_to(actor, spec.body.height, spec.capabilities.strength, spec.body.mass, &spec.body.name);
-        let before = self.characters.get(actor.id).cloned();
+        let own = self.characters.get(actor.id).map_or(actor.body.size, |b| b.own);
+        Ok(ActiveCharacter { module: rel_module, sha256: compiled.sha256.clone(), seed, params: params.to_vec(), raw, tile: Some(tile), spec, own })
+    }
+
+    /// `actor` made `after`: their body, the graph's `plays_as` (`owned_by` stays the player's), and
+    /// what undo needs.
+    pub(super) fn take_on(&mut self, actor: &mut Actor<'_>, after: ActiveCharacter) {
         let before_size = actor.body.size;
-        let own = before.as_ref().map_or(before_size, |b| b.own);
-        let after = ActiveCharacter { module: rel_module.clone(), sha256: compiled.sha256.clone(), seed, params: params.to_vec(), raw, tile: Some(tile), spec: spec.clone(), own };
-        actor.body.apply_character(&spec);
-        self.characters.insert(actor.id.to_string(), after.clone());
-        // `plays_as(@player, ...)` replaced; `owned_by` stays the player's.
+        actor.body.apply_character(&after.spec);
+        let before = self.characters.insert(actor.id.to_string(), after.clone());
         self.unrelate_plays_as(actor.id);
-        self.relate(Relation::plays_as(actor.id, &rel_module));
-        self.history.push(WorldAction::Become { player: actor.id.to_string(), before, after: Some(after), before_size, after_size: spec.body.height });
+        self.relate(Relation::plays_as(actor.id, &after.module));
+        let after_size = after.spec.body.height;
+        self.history.push(WorldAction::Become { player: actor.id.to_string(), before, after: Some(after), before_size, after_size });
         self.dirty = true;
+    }
+
+    /// Applies `Action::Become`: checks the character (`eval_character`), refits seats, what the
+    /// player carries and boats, then makes them it.
+    pub(super) fn become_character(&mut self, actor: &mut Actor<'_>, module: &str, params: &[f32], seed: Option<u64>) -> Outcome {
+        let after = match self.eval_character(actor, module, params, seed) {
+            Ok(after) => after,
+            Err(why) => return Outcome::Denied(why),
+        };
+        let spec = after.spec.clone();
+        let clamped = *spec != *after.raw;
+        let mut notes = self.refit_to(actor, spec.body.height, spec.capabilities.strength, spec.body.mass, &spec.body.name);
+        self.take_on(actor, after);
         let mut msg = format!("became {} ({:.2} m, carry {})", spec.body.name, spec.body.height, format_mass(spec.capabilities.strength));
         if clamped {
             notes.push("held to this area's caps".into());

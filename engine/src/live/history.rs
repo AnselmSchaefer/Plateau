@@ -44,6 +44,16 @@ pub enum WorldAction {
     /// An element fitted again to the opening it fills, once a change reached it (phase I): as it
     /// was, and as it was made for the opening as it is now (new params, where the new site is).
     Refit { before: PlacedElement, after: PlacedElement },
+    /// An element given another version of its module (`upgrade`): as it was and as it was made,
+    /// the bytes of each version (SHA-256), and the life it had, if it lived.
+    Upgrade {
+        before: Box<PlacedElement>,
+        after: Box<PlacedElement>,
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        life: Option<Box<super::lives::Record>>,
+    },
     /// A player became a character, or themself again (`None`), phase L: what they were and are,
     /// and their body's height before and after, so undo and redo restore `Body` cleanly.
     Become {
@@ -94,6 +104,10 @@ impl WorldAction {
                 element(before, to);
                 element(after, to);
             }
+            WorldAction::Upgrade { before, after, .. } => {
+                element(before, to);
+                element(after, to);
+            }
             WorldAction::Many(all) => {
                 for a in all {
                     a.renumber_edits(to);
@@ -134,6 +148,10 @@ impl WorldAction {
                 }
             }
             WorldAction::Refit { before, after } => {
+                f(before.id, &mut before.pos, When::Before);
+                f(after.id, &mut after.pos, When::After);
+            }
+            WorldAction::Upgrade { before, after, .. } => {
                 f(before.id, &mut before.pos, When::Before);
                 f(after.id, &mut after.pos, When::After);
             }
@@ -181,6 +199,7 @@ impl WorldAction {
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => out.push(pl.id),
             WorldAction::CutElement { original, lower, upper } => out.extend([original.id, lower.id, upper.id]),
             WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => out.extend([before.id, after.id]),
+            WorldAction::Upgrade { before, .. } => out.push(before.id),
             WorldAction::Many(all) => {
                 for a in all {
                     a.elements_into(out);
@@ -188,6 +207,21 @@ impl WorldAction {
             }
             WorldAction::Become { .. } | WorldAction::Related => {}
         }
+    }
+
+    /// The modules of every element it names as it was or as it was made: what undoing or redoing
+    /// it may need again.
+    pub(super) fn modules_into(&self, out: &mut std::collections::BTreeSet<String>) {
+        let all: Vec<&PlacedElement> = match self {
+            WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => vec![pl],
+            WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => vec![pl],
+            WorldAction::CutElement { original, lower, upper } => vec![original, lower, upper],
+            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => vec![before, after],
+            WorldAction::Upgrade { before, after, .. } => vec![before, after],
+            WorldAction::Many(all) => return all.iter().for_each(|a| a.modules_into(out)),
+            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => vec![],
+        };
+        out.extend(all.into_iter().map(|pl| pl.module.clone()));
     }
 }
 
@@ -244,6 +278,10 @@ impl Done {
                     }
                 }
                 WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
+                    shift_promoted(before, shift);
+                    shift_promoted(after, shift);
+                }
+                WorldAction::Upgrade { before, after, .. } => {
                     shift_promoted(before, shift);
                     shift_promoted(after, shift);
                 }

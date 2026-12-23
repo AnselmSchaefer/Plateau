@@ -28,11 +28,15 @@ physical objects across scales, and walk seamlessly from one area to the next.
   standalone elements (`make-element`, which offers a matching Gallery entry first), compiles,
   verifies all laws, renders pictures & seam views, and checks pairs (`check`, `check-pair`,
   `check-element`). `plateau gallery` keeps what was made in the local Gallery (`catalog/<sha256>/`):
-  import, publish, search, inspect, preview, configure, place, remix and revise entries by hash.
+  import, publish, search, inspect, preview, configure, place, remix and revise entries by hash,
+  review what a remix changes and run its tests, and upgrade one placed thing or a character to it.
 - `play/`: Bevy desktop client — multi-area walking at three sizes (`1`/`2`/`3`, `Q`/`E`), live
   multi-scale SDF sculpting (`B`), element placement (`P`, `/` to search the Gallery), chopping (`K`), carrying & rotating
   (`G`, `H`, `R`/`T`, wheel), undo/redo (`Z`/`Y`), and save/reload (`Ctrl+S`/`Ctrl+L`).
   Aim at a living element and press `Shift+I` to read its form, when that form began, its age and its next wake, and the Gallery entry it is made of.
+  Aim at a thing you made and press `L` to look at the versions made from it, one after another
+  (`Shift+L`: from the character you are): what each changes, how its tests went and what came of it
+  on a copy of the world. `Enter` makes it so, `Esc` leaves it, undo takes it back.
   For elements watching water, it also shows the last reading and any pending check.
   The [water gauge](elements/water-gauge/element.rs) checks its marks once a second in simulation time.
   The [cotton wick](elements/wick/element.rs) reacts when its tip gets wet or dries.
@@ -44,6 +48,9 @@ physical objects across scales, and walk seamlessly from one area to the next.
 - `elements/`: carried standalone composable `.wasm` elements (`tree`, `bridge`, `lantern`, `hill`,
   `boat`, `pillar`, `sign`, and `hobbit-door`, which makes itself for any opening from its site's
   params), built via `elements/build.sh`.
+- `characters/`: carried characters (`nimble-tiny`, `strong-person`, and `plain-person`, which moves
+  exactly as a player without a character does and is there to begin a character from), built via
+  `characters/build.sh`.
 - `made/`: Claude-generated areas (`pond-sketched` and `forest-beside-pond`, which the engine tests
   walk), the element `oak-hollow-door`, and the last test-set run (`results.md`; `plateau test-set`
   makes the five again).
@@ -71,6 +78,10 @@ cargo run --release -p plateau-make --bin plateau -- make-element "<words>"
 cargo run --release -p plateau-make --bin plateau -- gallery import --all
 cargo run --release -p plateau-make --bin plateau -- gallery search light --kind element
 cargo run --release -p plateau-make --bin plateau -- gallery inspect lantern
+# A remix, and one placed thing given it: shown and tried on a copy, made only with --commit
+cargo run --release -p plateau-make --bin plateau -- gallery remix tree --name my-oak
+cargo run --release -p plateau-make --bin plateau -- gallery review made/elements/my-oak
+cargo run --release -p plateau-make --bin plateau -- gallery upgrade my-oak --save WORLD.plateau --element 3 [--commit]
 ```
 
 ## Playing together at home

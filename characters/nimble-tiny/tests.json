@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {
+      "name": "tiny, and a climber",
+      "size": 0.02,
+      "steps": [{ "expect": { "tall": [0.01, 0.03], "can": ["climb"] } }]
+    }
+  ]
+}

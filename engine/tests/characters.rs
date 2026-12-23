@@ -796,3 +796,31 @@ fn a_shoved_log_slides_over_the_bumps_of_the_lawn() {
     }
     assert!(stuck.is_empty(), "{} of 72 shoves stuck:\n{}", stuck.len(), stuck.join("\n"));
 }
+
+/// The plain person is what a player is before they become anyone: it walks, runs, jumps, swims,
+/// carries and sees bit for bit as a body without a character does, at every height it is asked.
+/// So a remix of it changes what its maker changes, and nothing else.
+#[test]
+fn the_plain_person_does_exactly_what_a_player_does() {
+    const PLAIN: &str = "characters/modules/plain-person.wasm";
+    for height in [SIZES[1].1, SIZES[0].1, 0.4] {
+        let mut world = open_garden();
+        let mut plain = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], height).unwrap();
+        let mut made = plain.clone();
+        let become_it = Action::Become { module: PLAIN.into(), params: vec![height], seed: None };
+        let out = world.apply(Actor { id: LOCAL_PLAYER, body: &mut made }, become_it);
+        assert!(out.is_done(), "{out:?}");
+        let has = made.profile.take().expect("a character's profile");
+        assert_eq!(has, plateau_engine::body::BodyProfile { name: "Plain Person".into(), ..plateau_engine::body::BodyProfile::for_size(height) });
+        assert_eq!(made, plain);
+        made.profile = Some(has);
+        for i in 0..240 {
+            let intent = Intent { forward: 1.0, right: if i > 150 { 0.5 } else { 0.0 }, run: i > 80, jump: i % 60 == 59 };
+            for body in [&mut plain, &mut made] {
+                body.yaw += 0.01;
+                body.step(&mut world.combined(), intent, 1.0 / 60.0).unwrap();
+            }
+            assert_eq!((made.feet, made.velocity, made.on, made.eye()), (plain.feet, plain.velocity, plain.on, plain.eye()), "{height} m, step {i}");
+        }
+    }
+}

@@ -110,6 +110,19 @@ pub enum Action {
     },
     /// The player is themself again, no character (phase L), as tall as before they became one.
     Unbecome,
+    /// The player's own placed element `id`, or the character they are (`None`), given the version
+    /// `module` of it (`upgrade`), and nothing else changed. `from` and `to` are the SHA-256 of the
+    /// bytes it is and would be, as they were shown: refused if either is another by now. `params`:
+    /// what the new version is given (empty: what it had, by name).
+    Upgrade {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        module: String,
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        params: Vec<f32>,
+    },
     /// The loose element `id` shoved along `way` (across the ground) by a character with a shove
     /// ability (phase L): slid as far as its weight against the shove lets it, through the one
     /// move (phase P).
@@ -232,7 +245,7 @@ impl Action {
             _ => self,
         };
         match action {
-            Self::Place { module, .. } | Self::Become { module, .. } => Some(module),
+            Self::Place { module, .. } | Self::Become { module, .. } | Self::Upgrade { module, .. } => Some(module),
             _ => None,
         }
     }
@@ -255,6 +268,7 @@ impl Action {
             Action::SetMode { .. } => "set_mode",
             Action::Become { .. } => "become",
             Action::Unbecome => "unbecome",
+            Action::Upgrade { .. } => "upgrade",
             Action::Shove { .. } => "shove",
             Action::Sit { .. } => "sit",
             Action::Work { .. } => "work",
@@ -319,6 +333,7 @@ impl Action {
             | Action::Cut { id, .. }
             | Action::Grab { id }
             | Action::Pilot { id: Some(id) }
+            | Action::Upgrade { id: Some(id), .. }
             | Action::Shove { id, .. }
             | Action::Sit { id, .. }
             | Action::Work { id, .. }
@@ -365,7 +380,7 @@ impl Action {
             Action::Steer { forward, turn, dt } => forward.is_finite() && turn.is_finite() && dt.is_finite(),
             Action::Interact { at } => f3(at),
             Action::Move { moves } => moves.iter().all(|m| m.to.pos.iter().chain(&m.to.rot).chain(&m.to.scale).all(|c| c.is_finite())),
-            Action::Become { params, .. } => params.iter().all(|p| p.is_finite()),
+            Action::Become { params, .. } | Action::Upgrade { params, .. } => params.iter().all(|p| p.is_finite()),
             Action::Shove { way, .. } => way.iter().all(|c| c.is_finite()),
             Action::Work { inputs, dt, .. } => dt.is_finite() && inputs.axes.iter().all(|a| a.is_finite()),
             Action::Relate { values, from_at, to_at, .. } => {
@@ -448,7 +463,7 @@ impl Action {
                     fix3(&mut m.to.scale);
                 }
             }
-            Action::Become { params, .. } => params.iter_mut().for_each(fix),
+            Action::Become { params, .. } | Action::Upgrade { params, .. } => params.iter_mut().for_each(fix),
             Action::Shove { way, .. } => way.iter_mut().for_each(fix),
             Action::Work { inputs, dt, .. } => {
                 fix(dt);
@@ -699,7 +714,7 @@ impl World {
         // the initiating actor through continuations, including delegated cuts.
         let physical = matches!(
             action,
-            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. } | Action::Unrelate { .. }
+            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. } | Action::Unrelate { .. } | Action::Upgrade { id: Some(_), .. }
         );
         let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
         let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
@@ -740,6 +755,7 @@ impl World {
             Action::SetMode { mode } => self.set_mode(actor, *mode),
             Action::Become { module, params, seed } => self.become_character(actor, module, params, *seed),
             Action::Unbecome => self.unbecome(actor),
+            Action::Upgrade { id, module, from, to, params } => self.upgrade(actor, *id, module, from, to, params),
             Action::Shove { id, way } => self.shove(actor, *id, *way),
             Action::Sit { id, seat } => self.sit(actor, *id, *seat),
             Action::Work { id, control, inputs, dt } => self.work(actor, *id, *control, inputs, *dt),
@@ -807,7 +823,7 @@ impl World {
         // A move, paddle stroke, or character swap settles only what it left or dropped.
         let moving = matches!(
             action,
-            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
+            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Upgrade { .. } | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
         );
         if refused.is_none() && outcome.is_done()
             && !matches!(
@@ -1736,6 +1752,7 @@ impl World {
                 self.restore_placed(before);
                 "undo refit".into()
             }
+            WorldAction::Upgrade { before, from, life, .. } => self.undo_upgrade(&before, &from, life.as_deref(), body)?,
             WorldAction::Become { player, before, before_size, .. } => {
                 self.switch_character(&player, body, before, before_size).map_err(|why| Refused::Unchanged(format!("cannot undo the change of character: {why}")))?;
                 "undo character".into()
@@ -1916,6 +1933,7 @@ impl World {
                 self.restore_placed(after);
                 "redo refit".into()
             }
+            WorldAction::Upgrade { after, to, .. } => self.redo_upgrade(author, body.size, &after, &to)?,
             WorldAction::Become { player, after, after_size, .. } => {
                 let name = after.as_ref().map_or_else(|| "yourself".to_string(), |a| a.spec.body.name.clone());
                 self.switch_character(&player, body, after, after_size).map_err(|why| Refused::Unchanged(format!("cannot redo the change of character: {why}")))?;
