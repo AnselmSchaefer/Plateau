@@ -24,6 +24,7 @@ pub mod compose;
 pub mod cut;
 pub mod edit;
 pub mod fit;
+pub mod gallery;
 pub mod gait;
 pub mod pose;
 pub mod look;

@@ -15,6 +15,7 @@
 //! never call Claude (POC_PLAN.md, "Tests").
 
 pub mod claude;
+pub mod gallery;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1023,7 +1024,7 @@ pub fn site_pictures(site: &Site, module: Option<&[u8]>, into: &Path, settings: 
     Ok(shown)
 }
 
-fn write_png(path: &Path, pixels: &[[u8; 3]], width: usize, height: usize) -> Result<(), String> {
+pub(crate) fn write_png(path: &Path, pixels: &[[u8; 3]], width: usize, height: usize) -> Result<(), String> {
     let w = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
     let mut encoder = png::Encoder::new(w, width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgb);

@@ -16,12 +16,15 @@
 //!   made again.
 //! - `plateau landscape [--seed N] [--reach TILES] [--shape mainland|island]`: a landscape made from its seed and shape, written with
 //!   its picture under `landscapes/`, its hash printed.
-//! - `plateau make-element "<words>" [--name NAME]`: Claude makes a standalone element of the words,
-//!   into `made/elements/NAME/`. With a site (below), it is made for that site: told its measures,
+//! - `plateau make-element "<words>" [--name NAME] [--new]`: Claude makes a standalone element of the
+//!   words, into `made/elements/NAME/`; unless `--new`, the Gallery is searched first, and an entry
+//!   that answers the words is offered (to configure, place or remix) without asking Claude. With a site (below), it is made for that site: told its measures,
 //!   shown it, and held to fit it.
 //! - `plateau check-element NAME`: an element changed by hand, built and held to the laws, and to the
 //!   site it was made for (`element.site` beside it) or one given.
 //! - `plateau measure [--out FILE.site]`: a site measured and printed, nothing made.
+//! - `plateau gallery …`: the local Gallery (ISLAND_PLAN.md, I4; `gallery.rs`): modules kept by
+//!   their hash, found by what they are, inspected, pictured, configured, placed and remixed.
 //! - `plateau inspect …`: the inspector (`inspect/`, `WORLD_PLAN.md` phase K): `gen` makes the code
 //!   map; `load`, `why ID`, `trace SEQ`, `owns MODULE`, `serve` are `plateau-inspect`'s.
 //!
@@ -214,6 +217,13 @@ fn main() {
         Some("make-element") => {
             let words = args.get(1).cloned().unwrap_or_else(|| usage());
             let name = flag(&args, "--name").unwrap_or_else(|| slug(&words));
+            // The Gallery first (ISLAND_PLAN.md, I4): what was made already is offered, not made again.
+            if !args.iter().any(|a| a == "--new")
+                && let Some(offer) = plateau_make::gallery::offer(&repo, &words, plateau_engine::gallery::Kind::Element)
+            {
+                print!("{offer}");
+                return;
+            }
             site_of(&repo, &args).and_then(|site| {
                 if args.iter().any(|a| a == "--place") && site.is_none() {
                     return Err("--place needs a site (--site FILE.site or --at X,Y,Z with --save)".into());
@@ -233,6 +243,12 @@ fn main() {
         Some("make-character") => {
             let words = args.get(1).cloned().unwrap_or_else(|| usage());
             let name = flag(&args, "--name").unwrap_or_else(|| slug(&words));
+            if !args.iter().any(|a| a == "--new")
+                && let Some(offer) = plateau_make::gallery::offer(&repo, &words, plateau_engine::gallery::Kind::Character)
+            {
+                print!("{offer}");
+                return;
+            }
             one_character(&repo, &name, &words, &args).map(|made| println!("{}", log(&words, &made)))
         }
         Some("check-character") => {
@@ -252,6 +268,7 @@ fn main() {
             }
         }),
         Some("inspect") => inspect(&repo, &args[1..]),
+        Some("gallery") => plateau_make::gallery::run(&repo, &args[1..]).map(|out| print!("{out}")),
         _ => usage(),
     };
     if let Err(e) = result {
@@ -329,8 +346,8 @@ fn landscape(repo: &Path, args: &[String]) -> Result<(), String> {
 fn usage() -> ! {
     eprintln!(
         "plateau make \"<words>\" [--sketch MAP.png] [--name NAME] [--beside SIDE:AREA ...] [--landscape FILE --at GX,GZ]\n\
-         plateau make-element \"<words>\" [--name NAME] [SITE [--fit auto|cavity|ground|span|wall|none] [--place [--accept-changed-modules]]]\n\
-         plateau make-character \"<words>\" [--name NAME]\n\
+         plateau make-element \"<words>\" [--name NAME] [--new] [SITE [--fit auto|cavity|ground|span|wall|none] [--place [--accept-changed-modules]]]\n\
+         plateau make-character \"<words>\" [--name NAME] [--new]\n\
          plateau test-set [NAME ...]\n\
          plateau check NAME [--sketch MAP.png] [--beside SIDE:AREA ...] [--landscape FILE --at GX,GZ]\n\
          plateau check-pair AREA_A SIDE AREA_B\n\
@@ -340,6 +357,7 @@ fn usage() -> ! {
          plateau measure SITE [--out FILE.site]\n\
          plateau landscape [--seed N] [--reach TILES] [--shape mainland|island] [--out FILE.landscape] [--picture PIXELS]\n\
          plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
+         plateau gallery import|publish|search|inspect|preview|configure|place|remix|describe|index|verify …  (`plateau gallery` alone says more)\n\
          SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|METRES]"
     );
     std::process::exit(2)

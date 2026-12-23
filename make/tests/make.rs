@@ -521,3 +521,16 @@ fn a_character_with_out_of_bounds_height_is_refused_and_fixed() {
     let wasm = std::fs::read(dir.join("character.wasm")).unwrap();
     assert!(judge_character(&wasm).kept());
 }
+
+#[test]
+fn gallery_publication_refuses_a_buildable_area_with_a_broken_gate() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("gallery-area-law");
+    std::fs::remove_dir_all(&root).ok();
+    let dir = root.join("made/wide-slot");
+    let bytes = builder().build(&source_of(&wide_slot()).unwrap(), &dir).unwrap();
+    plateau_engine::check::check(&bytes).unwrap();
+    std::fs::write(dir.join("area.wasm"), bytes).unwrap();
+    let why = plateau_make::gallery::run(&root, &["publish".into(), dir.display().to_string()]).unwrap_err();
+    assert!(why.contains("gates are real"), "{why}");
+    assert!(!root.join("catalog").exists());
+}

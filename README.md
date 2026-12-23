@@ -25,12 +25,14 @@ physical objects across scales, and walk seamlessly from one area to the next.
   SDF edit overlay & `.plateau` saves (`edit`), composable `.wasm` elements & lazy `Scene → SDF`
   promotion (`compose`, `mesh_sdf`), and watertight cutting / object physics (`cut`, `scene`).
 - `make/`: `plateau` CLI — asks Claude to write areas (`make`, `--sketch`, `--beside SIDE:AREA`) or
-  standalone elements (`make-element`), compiles, verifies all laws, renders pictures & seam views,
-  and checks pairs (`check`, `check-pair`, `check-element`).
+  standalone elements (`make-element`, which offers a matching Gallery entry first), compiles,
+  verifies all laws, renders pictures & seam views, and checks pairs (`check`, `check-pair`,
+  `check-element`). `plateau gallery` keeps what was made in the local Gallery (`catalog/<sha256>/`):
+  import, publish, search, inspect, preview, configure, place, remix and revise entries by hash.
 - `play/`: Bevy desktop client — multi-area walking at three sizes (`1`/`2`/`3`, `Q`/`E`), live
-  multi-scale SDF sculpting (`B`), element placement (`P`), chopping (`K`), carrying & rotating
+  multi-scale SDF sculpting (`B`), element placement (`P`, `/` to search the Gallery), chopping (`K`), carrying & rotating
   (`G`, `H`, `R`/`T`, wheel), undo/redo (`Z`/`Y`), and save/reload (`Ctrl+S`/`Ctrl+L`).
-  Aim at a living element and press `Shift+I` to read its form, when that form began, its age and its next wake.
+  Aim at a living element and press `Shift+I` to read its form, when that form began, its age and its next wake, and the Gallery entry it is made of.
   For elements watching water, it also shows the last reading and any pending check.
   The [water gauge](elements/water-gauge/element.rs) checks its marks once a second in simulation time.
   The [cotton wick](elements/wick/element.rs) reacts when its tip gets wet or dries.
@@ -64,6 +66,11 @@ cargo run --release -p plateau-play -- areas/modules/ground.wasm --landscape lan
 cargo run --release -p plateau-make --bin plateau -- make "<words>" [--sketch sketches/pond.png] [--beside west:pond-sketched]
 cargo run --release -p plateau-make --bin plateau -- check-pair pond-sketched east forest-beside-pond
 cargo run --release -p plateau-make --bin plateau -- make-element "<words>"
+
+# The local Gallery (ISLAND_PLAN.md, I4): what was made, kept by hash, found and used again
+cargo run --release -p plateau-make --bin plateau -- gallery import --all
+cargo run --release -p plateau-make --bin plateau -- gallery search light --kind element
+cargo run --release -p plateau-make --bin plateau -- gallery inspect lantern
 ```
 
 ## Playing together at home

@@ -6,7 +6,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use plateau_engine::edit::WorldSave;
-use plateau_engine::modules::{locate, sha256_hex};
+use plateau_engine::modules::{ModuleCheck, exact_bytes, locate, sha256_hex};
 use serde::{Deserialize, Serialize};
 
 /// The most files a world is made of, the largest of them, and all of them together, in bytes.
@@ -70,8 +70,8 @@ pub fn of_world(save: &WorldSave, root: &Path, cache: &Cache) -> Result<Vec<File
         if !is_plain(&path) {
             return Err(format!("{path}: a shared world's files must lie under its own folder ({})", root.display()));
         }
-        let from = locate(&path, root).map_err(|e| format!("{e:#}"))?;
-        let bytes = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+        // What the save recorded, from the Gallery if its folder was renamed (`modules::exact_bytes`).
+        let bytes = exact_bytes(&path, locate(&path, root), root, save.recorded_hash(&path), ModuleCheck::Strict).map_err(|e| format!("{e:#}"))?.bytes;
         let sha256 = cache.keep(&bytes).map_err(|e| format!("{}: {e}", cache.0.display()))?;
         files.push(File { path, sha256, bytes: bytes.len() as u64, placed });
         Ok(())

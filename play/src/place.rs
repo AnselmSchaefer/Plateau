@@ -4,7 +4,10 @@
 //! - **Left-click**: place selected element at aimed surface (or snapped cavity fit), scaled to current player size
 //! - **Right-click** or **`X`**: remove aimed placed element
 //! - **`O`**: auto-fit / snap selected element to the aimed branch anchor or carved opening (or its authored `element.site`)
-//! - **`Tab`**: cycle element palette (`elements/modules/*.wasm`, `made/elements/*/element.wasm`, `--element`)
+//! - **`Tab`**: cycle element palette (`elements/modules/*.wasm`, `made/elements/*/element.wasm`, the Gallery's
+//!   `catalog/<sha256>/`, `--element`)
+//! - **`/`**: search the palette (`light`, `a door for a round opening`): `Enter` finds the Gallery's answers,
+//!   best first, and `Tab` then goes through those alone; `/` then `Enter` ends the search
 //! - **`R` / `T`**: rotate placement yaw (-15° / +15°)
 //! - **Mouse wheel** or **`[` / `]`**: fine-adjust placement scale relative to player size
 //! - **`Ctrl+R`**: rescan disk for newly built Claude elements live without restarting
@@ -15,13 +18,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::input::keyboard::Key;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use plateau_engine::compose::{CompiledElement, ElementCatalog, PlacementTransform, euler_quat};
 use plateau_engine::graph::Opening;
 use plateau_engine::live::World;
 use plateau_engine::site::SiteContext;
-use plateau_engine::{ElementBounds, Limits, Region, SIZES};
+use plateau_engine::{ElementBounds, Region, SIZES};
 
 use crate::scene::build_merged_mesh;
 
@@ -68,29 +72,115 @@ pub struct PlaceMode {
     pub aim: Option<([f64; 3], [f32; 3])>,
     pub fitted: Option<FittedSnap>,
     pub last_site: Option<SiteContext>,
+    /// Where the Gallery is looked in (the world's root).
+    pub root: PathBuf,
+    /// The palette searched (`/`): what is typed, the words last searched for, and the modules
+    /// found, best first; `Tab` goes through those alone while there are any.
+    pub typing: Option<String>,
+    pub searched: String,
+    pub found: Vec<String>,
 }
+
+/// The longest search typed.
+const MOST_TYPED: usize = 60;
 
 impl PlaceMode {
     /// The palette: the elements found under the world's root, and `extra_paths`.
     pub fn new(extra_paths: Vec<PathBuf>, world: &mut World) -> PlaceMode {
         let palette = palette_of(&mut world.catalog, &extra_paths);
-        PlaceMode { active: false, palette, selected: 0, extra_paths, yaw: 0.0, scale_mult: 1.0, aim: None, fitted: None, last_site: None }
+        PlaceMode {
+            active: false,
+            palette,
+            selected: 0,
+            extra_paths,
+            yaw: 0.0,
+            scale_mult: 1.0,
+            aim: None,
+            fitted: None,
+            last_site: None,
+            root: world.root.clone(),
+            typing: None,
+            searched: String::new(),
+            found: Vec::new(),
+        }
+    }
+
+    /// The palette's elements that answer `words`, best first, and the first of them selected: those
+    /// the Gallery finds (ISLAND_PLAN.md, I4: by name, tags, what they are observed to do), then
+    /// any others whose name has one of the words. Nothing found leaves the selection; empty words
+    /// end the search. How many were found.
+    pub fn search(&mut self, words: &str) -> usize {
+        use plateau_engine::gallery::{Gallery, Kind, Query, names, terms};
+        self.searched = words.trim().to_string();
+        self.found.clear();
+        if self.searched.is_empty() {
+            return 0;
+        }
+        let query = Query { words: self.searched.clone(), kind: Some(Kind::Element), ..Query::default() };
+        let hits = Gallery::at(&self.root).search(&query).unwrap_or_default();
+        for hit in &hits {
+            self.found.extend(self.palette.iter().filter(|e| e.sha256 == hit.row.sha256).map(|e| e.module.clone()));
+        }
+        let wanted = terms(&self.searched);
+        for e in &self.palette {
+            let named = plateau_engine::gallery::words(&e.name);
+            if !self.found.contains(&e.module) && wanted.iter().any(|t| named.iter().any(|w| names(t, w))) {
+                self.found.push(e.module.clone());
+            }
+        }
+        self.found.dedup();
+        if let Some(i) = self.found.first().and_then(|m| self.palette.iter().position(|e| &e.module == m)) {
+            self.selected = i;
+            self.fitted = None;
+        }
+        self.found.len()
+    }
+
+    /// A key pressed while the palette is shown: `/` begins a search, `Enter` makes it, `Esc` ends
+    /// it (and an empty one ends the last). Whether the key was the search's.
+    pub fn press(&mut self, key: &Key, text: Option<&str>, again: bool) -> bool {
+        match (&mut self.typing, key) {
+            (None, Key::Character(c)) if c.as_str() == "/" && !again => self.typing = Some(String::new()),
+            (None, _) => return false,
+            (Some(_), Key::Enter) if !again => {
+                let words = self.typing.take().unwrap_or_default();
+                self.search(&words);
+            }
+            (Some(_), Key::Escape) => {
+                self.typing = None;
+            }
+            (Some(line), Key::Backspace) => drop(line.pop()),
+            (Some(line), _) => {
+                let room = MOST_TYPED.saturating_sub(line.chars().count());
+                line.extend(text.unwrap_or_default().chars().filter(|c| !c.is_control()).take(room));
+            }
+        }
+        true
+    }
+
+    /// What the search says in the place line.
+    pub fn search_line(&self) -> Option<String> {
+        if let Some(line) = &self.typing {
+            return Some(format!("find: {line}_   (Enter finds it in the Gallery, Esc does not)"));
+        }
+        (!self.searched.is_empty()).then(|| match self.found.len() {
+            0 => format!("nothing answers \"{}\" (/ to search again)", self.searched),
+            n => format!("{n} answer \"{}\": Tab goes through them (/ then Enter ends it)", self.searched),
+        })
     }
 
     /// Looks on disk again for elements (rebuilt or newly made), keeping the world's placed ones
     /// loaded; how many there are.
     pub fn rescan(&mut self, world: &mut World) -> usize {
         let prev_mod = self.current().map(|e| e.module.clone());
-        let mut catalog = ElementCatalog::new(world.root.clone(), Limits::default());
-        catalog.expect_hashes(&world.modules, world.module_check);
-        let palette = palette_of(&mut catalog, &self.extra_paths);
-        for pl in &world.placed {
-            let _ = catalog.get_or_load(&pl.module);
-        }
-        world.catalog = catalog;
-        self.palette = palette;
+        world.catalog.forget_drafts(&world.placed);
+        self.palette = palette_of(&mut world.catalog, &self.extra_paths);
         self.selected = prev_mod.and_then(|m| self.palette.iter().position(|e| e.module == m)).unwrap_or(0);
         self.fitted = None;
+        let searched = self.searched.clone();
+        let selected = self.selected;
+        self.search(&searched);
+        self.selected = selected;
         self.palette.len()
     }
 
@@ -109,7 +199,12 @@ impl PlaceMode {
     }
 
     pub fn next_element(&mut self) {
-        if !self.palette.is_empty() {
+        let found: Vec<usize> = self.found.iter().filter_map(|m| self.palette.iter().position(|e| &e.module == m)).collect();
+        if !found.is_empty() {
+            let at = found.iter().position(|&i| i == self.selected).map_or(0, |k| (k + 1) % found.len());
+            self.selected = found[at];
+            self.fitted = None;
+        } else if !self.palette.is_empty() {
             self.selected = (self.selected + 1) % self.palette.len();
             self.fitted = None;
         }
@@ -339,6 +434,10 @@ mod tests {
             aim: None,
             fitted: None,
             last_site: None,
+            root: PathBuf::new(),
+            typing: None,
+            searched: String::new(),
+            found: Vec::new(),
         };
         assert!((pm.placement_scale(PERSON_HEIGHT) - 1.0).abs() < 1e-5);
         assert!((pm.placement_scale(SIZES[0].1) - (SIZES[0].1 / PERSON_HEIGHT)).abs() < 1e-5);
@@ -348,5 +447,91 @@ mod tests {
         assert!((pm.scale_mult - 0.25).abs() < 1e-6);
         assert!(pm.placement_scale(0.0001) >= 0.002);
         pm.next_element(); // empty palette must not panic
+    }
+
+    /// `/`, words, `Enter`: the palette goes to what the Gallery finds, and `Tab` through those alone.
+    #[test]
+    fn the_palette_is_searched_through_the_gallery() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let dir = std::env::temp_dir().join(format!("plateau-palette-search-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let load = |m: &str| {
+            let bytes = std::fs::read(root.join("elements/modules").join(m)).unwrap();
+            CompiledElement::load(format!("elements/modules/{m}"), &bytes, plateau_engine::Limits::default()).unwrap()
+        };
+        let palette: Vec<Arc<CompiledElement>> = ["bench.wasm", "lantern.wasm", "lamp.wasm", "tree.wasm"].map(load).into();
+        // Only the lantern and the lamp are in this Gallery; the tree is found by its name alone.
+        let gallery = plateau_engine::gallery::Gallery::in_dir(dir.join(plateau_engine::gallery::DIR));
+        for m in &palette[1..3] {
+            let stem = plateau_engine::compose::namespace_of(&m.module);
+            let bytes = std::fs::read(root.join(&m.module)).unwrap();
+            let authored = plateau_engine::gallery::Authored {
+                name: stem.clone(),
+                description: String::new(),
+                tags: Vec::new(),
+                author: "test".into(),
+                license: "test".into(),
+                reuse: plateau_engine::gallery::Reuse::Remix,
+            };
+            let intake = plateau_engine::gallery::Intake {
+                kind: plateau_engine::gallery::Kind::Element,
+                stem,
+                authored,
+                lineage: plateau_engine::gallery::Lineage::NEW,
+                source: None,
+                pictures: Vec::new(),
+                prompt: None,
+                imported_from: None,
+                toolchain: "test".into(),
+            };
+            gallery.add(&bytes, intake).unwrap();
+        }
+        let mut pm = PlaceMode {
+            active: true,
+            palette,
+            selected: 0,
+            extra_paths: Vec::new(),
+            yaw: 0.0,
+            scale_mult: 1.0,
+            aim: None,
+            fitted: None,
+            last_site: None,
+            root: dir,
+            typing: None,
+            searched: String::new(),
+            found: Vec::new(),
+        };
+        let mut talk = crate::beside::Talk::default();
+        let mut key = |pm: &mut PlaceMode, c: &str| talk.route(pm, true, &Key::Character(c.into()), Some(c), false);
+        assert_eq!(key(&mut pm, "l"), (false, None), "not searching, a key is a key");
+        for c in ["/", "l", "i", "g", "h", "t", "x"] {
+            assert_eq!(key(&mut pm, c), (true, None));
+        }
+        assert_eq!(talk.route(&mut pm, true, &Key::Backspace, None, false), (true, None));
+        assert_eq!(talk.route(&mut pm, true, &Key::Enter, None, false), (true, None));
+        // Enter submitted the search. Only the next Enter starts chat, which owns its slashes.
+        assert_eq!(talk.route(&mut pm, true, &Key::Enter, None, false), (true, None));
+        assert_eq!(talk.route(&mut pm, true, &Key::Character("/".into()), Some("/"), false), (true, None));
+        assert_eq!(talk.route(&mut pm, true, &Key::Enter, None, false), (true, Some("/".into())));
+        assert!(pm.typing.is_none());
+        assert_eq!(pm.searched, "light");
+        let found = pm.found.clone();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().any(|m| m == "elements/modules/lantern.wasm") && found.iter().any(|m| m == "elements/modules/lamp.wasm"), "{found:?}");
+        assert_eq!(pm.current().unwrap().module, found[0]);
+        pm.next_element();
+        assert_eq!(pm.current().unwrap().module, found[1]);
+        pm.next_element();
+        assert_eq!(pm.current().unwrap().module, found[0], "Tab goes through what was found alone");
+        assert!(pm.search_line().unwrap().starts_with("2 answer"));
+
+        assert_eq!(pm.search("tree"), 1, "a name the Gallery has not is found by itself");
+        assert_eq!(pm.current().unwrap().module, "elements/modules/tree.wasm");
+        assert_eq!(pm.search("spaceship"), 0);
+        assert_eq!(pm.current().unwrap().module, "elements/modules/tree.wasm", "nothing found leaves it");
+        pm.search("");
+        pm.next_element();
+        assert_eq!(pm.current().unwrap().module, "elements/modules/bench.wasm", "the whole palette again");
+        assert!(pm.search_line().is_none());
     }
 }
