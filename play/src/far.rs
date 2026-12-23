@@ -40,10 +40,30 @@ const RIVER_PIECE: f32 = 12.0;
 const RIVER_MIN_WIDTH: f32 = 7.0;
 const RIVER_LIFT: f32 = 0.25;
 
-/// One square of the far landscape: its corner in the world.
+/// One square of the far landscape, in world metres. The chunk rings follow the viewer
+/// vertically too, so their footprint alone cannot tell us whether they draw this surface.
 #[derive(Component)]
 pub struct FarSquare {
     corner: [f32; 2],
+    heights: [f32; 2],
+}
+
+impl FarSquare {
+    fn new(corner: [f32; 2], positions: &[[f32; 3]]) -> Self {
+        let mut heights = [f32::INFINITY, f32::NEG_INFINITY];
+        for &[_, y, _] in positions {
+            heights = [heights[0].min(y), heights[1].max(y)];
+        }
+        Self { corner, heights }
+    }
+
+    fn covered(&self, (lo, hi): ([f64; 3], [f64; 3])) -> bool {
+        let [x, z] = self.corner.map(f64::from);
+        let [bottom, top] = self.heights.map(f64::from);
+        x >= lo[0] && x + SQUARE as f64 <= hi[0]
+            && z >= lo[2] && z + SQUARE as f64 <= hi[2]
+            && bottom >= lo[1] && top <= hi[1]
+    }
 }
 
 /// The sea's plane.
@@ -279,6 +299,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
                 }
             }
 
+            let terrain = FarSquare::new(corner, &positions);
             let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -291,7 +312,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
                 Visibility::Hidden,
                 bevy::light::NotShadowCaster,
                 bevy::light::NotShadowReceiver,
-                FarSquare { corner },
+                terrain,
             ));
 
             // Water mesh for this square: smooth intersecting lake planes + continuous rivers.
@@ -366,13 +387,13 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
 
             if !w_idx.is_empty() {
                 commands.spawn((
+                    FarSquare::new(corner, &w_pos),
                     Mesh3d(meshes.add(water(w_pos, w_nrm, w_idx))),
                     MeshMaterial3d(water_mat.clone()),
                     Transform::default(),
                     Visibility::Hidden,
                     bevy::light::NotShadowCaster,
                     bevy::light::NotShadowReceiver,
-                    FarSquare { corner },
                 ));
             }
         }
@@ -424,8 +445,7 @@ pub fn place(
 
     for (square, mut transform, mut visibility) in &mut squares {
         let [x0, z0] = square.corner.map(|c| c as f64);
-        let (x1, z1) = (x0 + SQUARE as f64, z0 + SQUARE as f64);
-        let covered = reach.is_some_and(|(lo, hi)| x0 >= lo[0] && x1 <= hi[0] && z0 >= lo[2] && z1 <= hi[2]);
+        let covered = reach.is_some_and(|bounds| square.covered(bounds));
         visibility.set_if_neq(if covered { Visibility::Hidden } else { Visibility::Visible });
         if !covered {
             transform.translation = Vec3::new(((x0 - origin[0]) * scale) as f32, ((0.0 - origin[1]) * scale) as f32, ((z0 - origin[2]) * scale) as f32);
@@ -439,5 +459,32 @@ pub fn place(
     for (s, mut transform) in &mut sea {
         transform.translation = Vec3::new(cam_pos.x, ((s.level as f64 - sea_drop - origin[1]) * scale) as f32, cam_pos.z);
         transform.scale = Vec3::new(sea_radius, 1.0, sea_radius);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plateau_engine::rings::Rings;
+
+    #[test]
+    fn flying_above_the_land_keeps_the_far_surface_below_the_rings() {
+        let tiles = (-32..32).flat_map(|x| (-32..32).map(move |z| [x, z])).collect();
+        let mut rings = Rings::with_tiles(tiles);
+        let mut at_height = |y| {
+            rings.wanted([32.0, y, 32.0], 1.7);
+            rings.reach().unwrap()
+        };
+        let land = FarSquare::new([0.0, 0.0], &[[0.0, 30.0, 0.0], [SQUARE, -12.0, SQUARE]]);
+        let lake = FarSquare::new([0.0, 0.0], &[[0.0, 10.0, 0.0]]);
+
+        assert!(land.covered(at_height(2.0)));
+        let partial = at_height(400.0);
+        assert!(!land.covered(partial));
+        assert!(lake.covered(partial));
+        let high = at_height(850.0);
+        assert!(!land.covered(high));
+        assert!(!lake.covered(high));
+        assert!(land.covered(at_height(2.0)));
     }
 }
