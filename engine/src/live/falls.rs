@@ -38,10 +38,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use crate::math::Exact;
 
+use super::partition::PartitionCut;
 use super::relations::{Nothing, solid_points};
 use super::{FallingElement, Footing, Invalidation, LayerChange, World, WorldAction};
-use crate::compose::{Composed, ComposedLog, MAX_CLIPS, PlacedElement, PlacementTransform, SdfElementEntry, quat_mul, quat_normalize, quat_rotate};
-use crate::cut::{ClipPlane, clip_scene, local_edit_to_world, world_edit_to_local};
+use crate::compose::{Composed, ComposedLog, PlacedElement, PlacementTransform, SdfElementEntry, quat_mul, quat_normalize, quat_rotate};
+use crate::cut::{ClipPlane, local_edit_to_world, world_edit_to_local};
 use crate::edit::{Edit, EditLog, Op};
 use crate::graph::{Data, Graph, Kind, Node, Relation};
 use crate::support::{self, CELLS, Grid, SECTION_GRIP};
@@ -756,7 +757,7 @@ impl World {
     }
 
     /// Whether the rooted element `id`'s roots still hold: some cell of it touches the terrain.
-    fn roots_hold(&mut self, id: u32) -> bool {
+    pub(super) fn roots_hold(&mut self, id: u32) -> bool {
         let _span = tracing::info_span!("roots_hold").entered();
         let Some(tf) = self.find(id).map(|pl| pl.transform()) else { return true };
         let Some(cells) = self.cells_of(id) else { return true };
@@ -825,7 +826,9 @@ impl World {
         let mut reaches: Vec<(f32, f32)> = pl
             .local_edits
             .iter()
-            .filter(|e| e.op == Op::Carve)
+            // The plane already separated these pieces. Its mask only trims
+            // earlier additions, so its box is not a new structural notch.
+            .filter(|e| e.op == Op::Carve && e.cut.is_none())
             .map(|e| {
                 let c = tf.local_to_world_point(e.center);
                 let r = (e.shape.radius() + e.blend) * tf.scale;
@@ -913,126 +916,19 @@ impl World {
     }
 
     /// Breaks the element `id` according to `parting` (a plane or complementary carve masks) into
-    /// the rest and the part, as a cut does: both `derived_from` it and owned by its owner; the
-    /// rest keeps what it hung from; what rested on, hung from or filled it is found again.
+    /// the rest and the part, through the unified `partition_element` path (I3): both `derived_from`
+    /// it and owned by its owner; the rest keeps what it hung from; what rested on, hung from or
+    /// filled it is found again; and any lifecycle module classifies its survivors.
     fn split(&mut self, id: u32, parting: Parting, settled: &mut Settled) -> Option<(u32, u32)> {
         let _span = tracing::info_span!("split").entered();
-        let original = self.find(id)?.clone();
-        // Which of the two pieces holds a point of the original (its frame): 0 the rest, 1 the part.
-        let holder: Box<dyn Fn([f32; 3]) -> usize>;
-        let (rest_rel, part_rel, mut rest, mut part, masked) = match parting {
-            Parting::Plane(plane) => {
-                if original.clips.len() >= MAX_CLIPS {
-                    return None;
-                }
-                let scene = self.runtime.local_scene_of(id)?.clone();
-                if clip_scene(&scene, &[plane]).instances.is_empty() || clip_scene(&scene, &[plane.flipped()]).instances.is_empty() {
-                    return None;
-                }
-                let mut rest = original.clone();
-                rest.clips.push(plane.flipped());
-                let mut part = original.clone();
-                part.clips.push(plane);
-                holder = Box::new(move |a| usize::from(super::declared::by_clips(&[&[plane.flipped()], &[plane]], a) == 1));
-                (Data::Cut(plane.flipped()), Data::Cut(plane), rest, part, false)
-            }
-            Parting::Mask { for_rest, for_part, grid, labels, part: comes_away } => {
-                if for_rest.is_empty() || for_part.is_empty() {
-                    return None;
-                }
-                self.catalog.mesh_sdf_of(&original).ok().flatten()?;
-                let promoted_at = original.promoted.unwrap_or(self.edits.len());
-                let mut rest = original.clone();
-                rest.promoted = Some(promoted_at);
-                rest.local_edits.extend(for_rest);
-                let mut part = original.clone();
-                part.promoted = Some(promoted_at);
-                part.local_edits.extend(for_part);
-                holder = Box::new(move |a| usize::from(grid.part_at(&labels, a) == comes_away));
-                (Data::Split, Data::Split, rest, part, true)
-            }
+        let cut = match parting {
+            Parting::Plane(plane) => PartitionCut::Plane { plane, nudge: None },
+            Parting::Mask { for_rest, for_part, grid, labels, part } => PartitionCut::Mask { for_rest, for_part, grid, labels, part },
         };
-        let owner = self.owner_of(id).map(str::to_string);
-        let uprooted = self.graph.contains(&Relation::uprooted(id));
-        let node = Node::Element(id);
-        let hung: Vec<Relation> = self.graph.out_of(&node).filter(|r| matches!(r.kind, Kind::AttachedTo | Kind::Fills)).collect();
-        let deps: Vec<Relation> = self.graph.into_node(&node).filter(|r| Graph::rests_on_host(r.kind)).collect();
-        // Its declared relations, carried to its pieces as each kind says (phase O).
-        let declared = self.declared_of_element(id);
-        let prev_rels: Vec<Relation> = self.graph.touching(&node);
-        let rest_id = self.alloc_id();
-        let part_id = self.alloc_id();
-        rest.id = rest_id;
-        part.id = part_id;
-        self.unrelate_leaving(id);
-        // While the pieces' carvings are made, each shows the original's split along the plane.
-        if let (Data::Cut(r), Data::Cut(p)) = (rest_rel, part_rel) {
-            self.runtime.show_meanwhile(id, rest_id, r);
-            self.runtime.show_meanwhile(id, part_id, p);
-        }
-        self.remove_placed(id);
-        if self.spawn_placed(rest.clone(), None).and_then(|_| self.spawn_placed(part.clone(), None)).is_err() {
-            self.remove_placed(rest_id);
-            self.remove_placed(part_id);
-            let _ = self.spawn_placed(original, None);
-            for r in prev_rels {
-                self.relate(r);
-            }
-            return None;
-        }
-        for (piece, data) in [(rest_id, rest_rel), (part_id, part_rel)] {
-            let rel = match data {
-                Data::Cut(clip) => Relation::derived_from(piece, id, clip),
-                _ => Relation::derived_from_split(piece, id),
-            };
-            self.relate(rel);
-            if let Some(owner) = &owner {
-                self.relate(Relation::owned_by(piece, owner));
-            }
-            // Pieces of what was uprooted have no roots either.
-            if uprooted {
-                self.relate(Relation::uprooted(piece));
-            }
-        }
-        for r in hung {
-            self.relate(Relation { from: Node::Element(rest_id), ..r });
-        }
-        self.carry_declared_through_cut(id, &declared, &[rest_id, part_id], &*holder);
-        // A masked split keeps the parent's mesh bounds (so `phys.rooted` may still be true): check
-        // right away whether each piece's own cells still touch terrain, so detached parts fall in
-        // this round.
-        if masked {
-            for piece in [rest_id, part_id] {
-                if self.footing(piece) == Some(Footing::Rooted) && !self.roots_hold(piece) {
-                    self.relate(Relation::uprooted(piece));
-                }
-            }
-        }
-        self.settle_relations(rest_id);
-        self.settle_relations(part_id);
-        for dep in deps {
-            let Some(d) = dep.from.clone().element() else { continue };
-            match (dep.kind, dep.data) {
-                (Kind::Fills, Data::Opening(o)) => {
-                    let host = self.host_at(o).filter(|h| matches!(h, Node::Element(x) if *x == rest_id || *x == part_id)).unwrap_or(Node::Element(rest_id));
-                    self.relate(Relation::fills(d, host.clone(), o));
-                    self.relate(Relation::attached_to(d, host));
-                }
-                (Kind::AttachedTo, _) => {
-                    if self.graph.from_node(Kind::Fills, &dep.from).next().is_none() {
-                        self.relate(Relation::attached_to(d, Node::Element(rest_id)));
-                    }
-                }
-                _ => {
-                    self.pending.mend.insert(d);
-                    self.pending.unsteady.insert(d);
-                }
-            }
-        }
-        self.history.push(WorldAction::CutElement { original: Box::new(original), lower: Box::new(rest), upper: Box::new(part) });
-        settled.added.extend([rest_id, part_id]);
+        let res = self.partition_element(id, cut, true, None).ok()?;
+        settled.added.extend([res.lower_id, res.upper_id]);
         settled.removed.push(id);
-        Some((rest_id, part_id))
+        Some((res.lower_id, res.upper_id))
     }
 
     /// A promoted element about to move (a body of parts driven, phase N) takes the terrain's

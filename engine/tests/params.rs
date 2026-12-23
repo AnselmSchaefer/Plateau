@@ -115,7 +115,7 @@ fn door(params: Vec<f32>) -> PlacedElement {
         stamp_size: 1.7,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: Some("local".into()),
         params,

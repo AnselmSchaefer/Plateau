@@ -79,6 +79,10 @@ impl World {
                 out.boxes.extend(self.placed_box(before));
                 out.boxes.extend(self.placed_box(after));
             }
+            WorldAction::Upgrade { before, after, .. } => {
+                out.boxes.extend(self.placed_box(before));
+                out.boxes.extend(self.placed_box(after));
+            }
             WorldAction::Many(all) => {
                 for a in all {
                     self.reach_into(a, out);
@@ -156,6 +160,11 @@ impl World {
             if reach.meets(&self.reach_of(&later)) {
                 return Some(format!("{} has built on it since: undo is refused", later.author));
             }
+        }
+        if (group.len() > 1 || matches!(done.action, WorldAction::Many(_)))
+            && let Some(why) = self.upgrade_undo_blocked(&done.action, caller)
+        {
+            return Some(why);
         }
         // Undone, what the ground held back buries no one and nothing (I2): a carve filled again
         // about whoever stands in it, a lake taken away, a landform laid again.
@@ -304,7 +313,7 @@ impl World {
             }
             WorldAction::ElementSdfEdit { id, edit, .. } => {
                 let pl = self.find(*id)?.clone();
-                if let Some(why) = self.in_use(*id, author) {
+                if let Some(why) = self.in_use(*id, author).or_else(|| self.seat_in_use(*id)) {
                     return Some(why);
                 }
                 if edit.op == crate::edit::Op::Carve
@@ -334,7 +343,7 @@ impl World {
             }
             WorldAction::CutElement { original, .. } => {
                 self.find(original.id)?;
-                if let Some(why) = self.in_use(original.id, author).or_else(|| self.others_rest_on(author, original.id)) {
+                if let Some(why) = self.in_use(original.id, author).or_else(|| self.seat_in_use(original.id)).or_else(|| self.others_rest_on(author, original.id)) {
                     return Some(why);
                 }
                 if let Err(d) = self.check_rule(author, &Rule::CutOrCarry { at: original.pos, owner: self.owner_of(original.id), given: &self.given_of(original.id), locked: self.is_locked(original.id) }) {
@@ -368,7 +377,8 @@ impl World {
                 self.put_back_refused(author, size, pl)
             }
             WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
-            WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
+            // An upgrade is worked out again as it is redone, its owner asked first (`upgrade`).
+            WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
         }
     }
 
@@ -479,6 +489,26 @@ impl World {
         }
         let (who, _) = self.piloting.iter().find(|(p, b)| **b == id && **p != player)?;
         Some(format!("{who} is paddling {}: it cannot be changed now", self.element_name(id)))
+    }
+
+    /// Why the element `id` cannot be cut, split, or carved right now: someone is sitting on it or
+    /// working one of its controls (I3).
+    pub(super) fn seat_in_use(&self, id: u32) -> Option<String> {
+        if let Some(r) = self.graph.to_node(crate::graph::Kind::SeatedIn, &crate::graph::Node::Element(id)).next() {
+            let who = match &r.from {
+                crate::graph::Node::Player(p) => p.as_str(),
+                _ => "someone",
+            };
+            return Some(format!("{who} is sitting on {}: it cannot be changed now", self.element_name(id)));
+        }
+        if let Some(r) = self.graph.to_node(crate::graph::Kind::Works, &crate::graph::Node::Element(id)).next() {
+            let who = match &r.from {
+                crate::graph::Node::Player(p) => p.as_str(),
+                _ => "someone",
+            };
+            return Some(format!("{who} is working {}: it cannot be changed now", self.element_name(id)));
+        }
+        None
     }
 
     /// Why `player` may not place `pl` (not yet in the world), if they may not: anywhere, it would

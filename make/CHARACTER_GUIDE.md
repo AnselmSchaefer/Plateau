@@ -148,6 +148,49 @@ Limb indices must be `< 8`, and each pivot's `y` must be within the character's 
   standing, walking, running, jumping and sitting, from its side, the front and three-quarters, as
   the engine poses it and the game draws it. `plateau check-character NAME` checks the laws.
 
+## The brief (`brief.json`)
+
+Asked for a character, you are first asked for its **brief** and no Rust: what it will do, for
+whoever asked to read, change and agree to. Afterwards you are given it back and asked for
+`character.rs`, which is held to every test in it. Answer with one ```` ```json ```` block:
+
+```json
+{
+  "does": "A stout miner who walks slowly, carries three times what others can and shoves boulders aside.",
+  "cannot": [{ "asked": "digs with a pickaxe in his hand", "why": "a hand holds no tools yet", "instead": "he is drawn with one on his back" }],
+  "tests": {
+    "cases": [
+      { "name": "slow and strong", "steps": [{ "walk": 3 }, { "expect": { "tall": [1.3, 1.5], "went": [2, 3.2], "carries": [4000, 5000], "can": ["shove"] } }] }
+    ]
+  }
+}
+```
+
+`does` is a few sentences, at most 600 bytes, on what whoever meets it sees. `cannot` names everything asked for that no
+character here does, so that it is never left out quietly. The tests are those of the next section. Leave
+room in every number.
+
+## Beginning from a plain person, and tests
+
+[`characters/plain-person`](../characters/plain-person/character.rs) walks, runs, swims, jumps,
+reaches and carries exactly as a player without a character does. Remix it
+(`plateau gallery remix plain-person --name NAME`) to change one thing about a player and keep the rest.
+
+Put what the character does in `tests.json` beside `character.rs`. It is run when the character is
+published and before a player is upgraded to it. The form and the rules for a remix are those of
+[an element's tests](ELEMENT_GUIDE.md#tests-it-is-held-to-testsjson), with these differences: a character
+can `walk` ahead some seconds and is not carved, and `expect` takes `tall` (metres), `went` (metres
+across the ground since it began), `carries` (kg) and `can`, each number as `[least, most]`.
+
+```json
+{
+  "cases": [
+    { "name": "slow, and far stronger than a plain person",
+      "steps": [{ "walk": 3 }, { "expect": { "went": [2.5, 3.3], "carries": [4500, 5500], "can": ["shove"] } }] }
+  ]
+}
+```
+
 ## Determinism & Sandbox
 
 - Zero host capabilities except `seed` and `character_params()`.

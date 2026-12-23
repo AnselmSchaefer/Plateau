@@ -5,7 +5,8 @@
 //!
 //! - **Views** (`Camera`): from an eye, hazed with distance. `views` gives an area's fixed views
 //!   from what it describes: an overview over the whole area, each size at the start, and each place
-//!   as the size it is for sees it, from wherever there is a clear sight of it.
+//!   as the size it is for sees it, from wherever there is a clear sight of it. What is seen but is not
+//!   solid, a placed tree's leaves, is met as its triangles are (`Region::unsolid`), and casts shade.
 //! - **Plans** (`Plan`): straight down, north at the top and east to the right, cut away above a
 //!   height, so what is under a roof (a cave in a wall) shows; what is cut shows flat and dark.
 //! - **Reach maps** (`reached`, `tint`): a plan coloured by what each size opens (`reach`): where
@@ -86,6 +87,8 @@ pub fn colour(m: Material) -> [f32; 3] {
 }
 
 const SUN: [f32; 3] = [0.48, 0.70, 0.53];
+/// How far off what stands in the sun's way is looked for, in the viewer's heights.
+const SHADE: f32 = 30.0;
 
 /// The picture `camera` takes, `width` by `height` pixels, sRGB, row by row from the top. Each
 /// thread asks its own region, made by `make`.
@@ -172,6 +175,15 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
         }
         active = still;
     }
+    // What is seen and is not solid stands before what a ray came to. A plan is of what is solid.
+    let view = matches!(shot, Shot::View(_));
+    let mut faces: Vec<Option<[f32; 3]>> = vec![None; rays.len()];
+    for i in (0..rays.len()).filter(|_| view) {
+        let (from, way) = rays[i];
+        if let Some((near, facing, material)) = area.unsolid(from, way, if hit[i].is_some() { t[i] } else { far }) {
+            (t[i], hit[i], faces[i]) = (near, Some(Answer::new(0.0, material)), Some(facing));
+        }
+    }
     // At each hit, which way the surface faces and how much sun reaches it.
     let hits: Vec<usize> = (0..rays.len()).filter(|&i| hit[i].is_some()).collect();
     let at: Vec<[f32; 3]> = hits.iter().map(|&i| along(rays[i].0, rays[i].1, t[i])).collect();
@@ -192,8 +204,14 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
             normals[k][axis] = plus[k].distance - minus[k].distance;
         }
     }
-    let normals: Vec<_> = normals.into_iter().map(normal).collect();
-    let light = shadows(area, &at, &normals, &step, size, roof)?;
+    let normals: Vec<_> = normals.into_iter().zip(&hits).map(|(n, &i)| faces[i].unwrap_or_else(|| normal(n))).collect();
+    let mut light = shadows(area, &at, &normals, &step, size, roof)?;
+    for k in (0..hits.len()).filter(|_| view) {
+        let lit = light[k] > 0.0 && dot(normals[k], SUN) > 0.0;
+        if lit && area.unsolid(add(at[k], scale(normals[k], step[k] * 2.0)), SUN, size * SHADE).is_some() {
+            light[k] = 0.0;
+        }
+    }
     // How open each hit is to the sky: nearer surfaces a little way out along its normal darken
     // it, so cracks and caves are dark.
     let mut open = vec![1.0f32; hits.len()];
@@ -239,7 +257,7 @@ fn draw(area: &mut dyn Region, shot: &Shot, width: usize, height: usize, first: 
 
 /// How much of the sun reaches each point, from 0 to 1, softened at shadows' edges.
 fn shadows(area: &mut dyn Region, at: &[[f32; 3]], normals: &[[f32; 3]], step: &[f32], size: f32, roof: f32) -> Result<Vec<f32>> {
-    let reach = size * 30.0;
+    let reach = size * SHADE;
     let mut light = vec![1.0f32; at.len()];
     let mut t: Vec<f32> = step.iter().map(|e| e * 2.0).collect();
     let start: Vec<[f32; 3]> = at.iter().zip(normals).zip(step).map(|((p, n), e)| add(*p, scale(*n, e * 2.0))).collect();

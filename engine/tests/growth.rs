@@ -1363,7 +1363,7 @@ fn a_crown_of_scenery_a_centimetre_over_parks_the_oak_and_leaves_its_deck() {
     assert_eq!(w.physics_of(1).unwrap().world_mass_kg, mass);
     let neighbour = |w: &World| w.life(3).map(|r| (r.value.clone(), r.born, r.since, r.refusal, r.generation));
     assert_eq!(neighbour(&w), neighbour(&room));
-    let why = "Growing oak would grow to 3.7 m. Its room here is 3.69 m.";
+    let why = "Growing oak would grow to 3.7 m. Its room here is 3.69 m, as far as this world lets a thing grow.";
     let told: Vec<_> = w.take_changes().told.into_iter().filter_map(|t| t.said.map(|s| (t.player, s))).collect();
     assert_eq!(told, [("ann".to_owned(), format!("{why} It has stopped growing."))]);
     let reading = w.reading(1, None).unwrap();
@@ -1390,7 +1390,7 @@ fn an_oak_planted_mature_must_fit_its_room_as_planted() {
     body.feet = [20.0, 0.0, 26.0];
     let out = w.apply(Actor { id: "ann", body: &mut body }, plant(26.0, vec![2.0]));
     assert!(!out.is_done());
-    assert!(format!("{out:?}").contains("Growing oak would grow to 3.7 m. Its room here is 3.69 m."), "{out:?}");
+    assert!(format!("{out:?}").contains("Growing oak would grow to 3.7 m. Its room here is 3.69 m, as far as this world lets a thing grow."), "{out:?}");
     assert!(w.placed.is_empty() && w.life(1).is_none());
     // A sapling fits the same room. An acorn's root fills 20 cm exactly, and 19 cm is too few.
     apply(&mut w, plant(20.0, vec![1.0]));
@@ -1398,7 +1398,7 @@ fn an_oak_planted_mature_must_fit_its_room_as_planted() {
     apply(&mut tight, plant(20.0, vec![]));
     let mut tighter = open(roomy(19), 1.7);
     let out = tighter.apply(Actor { id: "ann", body: &mut body }, plant(20.0, vec![]));
-    assert!(format!("{out:?}").contains("Growing oak would root 0.2 m deep. Its room here is 0.19 m."), "{out:?}");
+    assert!(format!("{out:?}").contains("Growing oak would root 0.2 m deep. Its room here is 0.19 m, as far as this world lets a thing grow."), "{out:?}");
 }
 
 #[test]

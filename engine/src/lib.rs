@@ -15,6 +15,7 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
 pub mod atlas;
+pub mod blueprint;
 pub mod body;
 pub mod carved;
 pub mod character;
@@ -24,6 +25,7 @@ pub mod compose;
 pub mod cut;
 pub mod edit;
 pub mod fit;
+pub mod gallery;
 pub mod gait;
 pub mod pose;
 pub mod look;
@@ -38,6 +40,7 @@ pub mod pace;
 pub mod physics;
 pub mod picture;
 pub mod reach;
+pub mod revision;
 pub mod rings;
 pub mod rules;
 pub mod scatter;
@@ -47,6 +50,7 @@ pub mod site;
 pub mod spent;
 pub mod sketch;
 pub mod support;
+pub mod trial;
 pub mod vehicle;
 pub mod wasm;
 pub mod water;
@@ -144,6 +148,12 @@ pub trait Region {
     fn empty(&self) -> bool {
         false
     }
+    /// What a ray from `origin` along `dir` first meets, nearer than `far`, that is seen here and is
+    /// not solid, so that `sample` says nothing of it (a tree's leaves): how far off, which way it
+    /// faces and what it is of (`SceneWorld::raycast_unsolid`). A picture asks.
+    fn unsolid(&self, _origin: [f32; 3], _dir: [f32; 3], _far: f32) -> Option<(f32, [f32; 3], Material)> {
+        None
+    }
 }
 
 impl<R: Region + ?Sized> Region for &mut R {
@@ -197,6 +207,10 @@ impl<R: Region + ?Sized> Region for &mut R {
     fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
         (**self).opens(points, size, out)
     }
+
+    fn unsolid(&self, origin: [f32; 3], dir: [f32; 3], far: f32) -> Option<(f32, [f32; 3], Material)> {
+        (**self).unsolid(origin, dir, far)
+    }
 }
 
 impl<R: Region + ?Sized> Region for Box<R> {
@@ -245,6 +259,10 @@ impl<R: Region + ?Sized> Region for Box<R> {
 
     fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
         (**self).opens(points, size, out)
+    }
+
+    fn unsolid(&self, origin: [f32; 3], dir: [f32; 3], far: f32) -> Option<(f32, [f32; 3], Material)> {
+        (**self).unsolid(origin, dir, far)
     }
 }
 

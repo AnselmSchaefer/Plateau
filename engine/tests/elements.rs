@@ -97,7 +97,7 @@ fn placed_sdf_hill_carves_tiny_cave_and_preserves_chronological_order() {
         stamp_size: SIZES[1].1,
         after_edits: 1,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -167,7 +167,7 @@ fn placed_bridge_is_walkable_solid_geometry_at_every_scale() {
             stamp_size: player_size,
             after_edits: 0,
             promoted: None,
-            clips: Vec::new(),
+            clips: Vec::new(), clip_limits: Vec::new(),
             local_edits: Vec::new(),
         author: None,
             params: Vec::new(),
@@ -207,7 +207,7 @@ fn multiple_lantern_placements_isolate_state_transforms_and_scale_lights() {
         stamp_size: SIZES[0].1,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -224,7 +224,7 @@ fn multiple_lantern_placements_isolate_state_transforms_and_scale_lights() {
         stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -282,7 +282,7 @@ fn f_on_an_element_that_does_nothing_asks_what_is_near() {
         stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -310,7 +310,7 @@ fn world_save_round_trip_is_bit_exact_and_a_save_without_elements_loads() {
     let bounds = hill.sdf_bounds.unwrap();
 
     // A save with zero `element` lines loads cleanly.
-    let bare = "plateau-world 10\narea The walled garden\nseed 7\nsdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n";
+    let bare = "plateau-world 14\narea The walled garden\nseed 7\nsdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n";
     let parsed_bare = WorldSave::from_text(bare).unwrap();
     assert_eq!(parsed_bare.edits.len(), 1);
     assert!(parsed_bare.elements.is_empty());
@@ -321,8 +321,8 @@ fn world_save_round_trip_is_bit_exact_and_a_save_without_elements_loads() {
         Edit::carve(Shape::Sphere { radius: 0.4 }, [32.0, 0.8, 48.0], 0.1, Some(Material::Stone), 1.7),
     ];
     let elements = vec![
-        PlacedElement { id: 1, module: hill.module.clone(), seed: 55, pos: [32.0, 0.0, 48.0], yaw: 0.75, rot: None, scale: 1.15, stamp_size: 1.7, after_edits: 1, promoted: None, clips: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false },
-        PlacedElement { id: 2, module: tree.module.clone(), seed: 77, pos: [25.0, 0.0, 42.0], yaw: 1.2, rot: None, scale: 0.85, stamp_size: 1.7, after_edits: 2, promoted: Some(2), clips: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false },
+        PlacedElement { id: 1, module: hill.module.clone(), seed: 55, pos: [32.0, 0.0, 48.0], yaw: 0.75, rot: None, scale: 1.15, stamp_size: 1.7, after_edits: 1, promoted: None, clips: Vec::new(), clip_limits: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false },
+        PlacedElement { id: 2, module: tree.module.clone(), seed: 77, pos: [25.0, 0.0, 42.0], yaw: 1.2, rot: None, scale: 0.85, stamp_size: 1.7, after_edits: 2, promoted: Some(2), clips: Vec::new(), clip_limits: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false },
     ];
     let save = WorldSave::with_elements("The walled garden", 7, edits, elements);
     let tmp = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plateau-8b-save-{}.plateau", std::process::id()));
@@ -358,7 +358,7 @@ fn world_save_round_trip_is_bit_exact_and_a_save_without_elements_loads() {
 fn targeted_chunk_invalidation_for_sdf_element_is_sound_and_local() {
     let hill = load_element("hill");
     let bounds = hill.sdf_bounds.unwrap();
-    let pl = PlacedElement { id: 1, module: hill.module.clone(), seed: 11, pos: [32.0, 0.0, 48.0], yaw: 0.3, rot: None, scale: 1.0, stamp_size: 1.7, after_edits: 0, promoted: None, clips: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false };
+    let pl = PlacedElement { id: 1, module: hill.module.clone(), seed: 11, pos: [32.0, 0.0, 48.0], yaw: 0.3, rot: None, scale: 1.0, stamp_size: 1.7, after_edits: 0, promoted: None, clips: Vec::new(), clip_limits: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false };
     let entry = SdfElementEntry::new(pl, hill.compiled.clone(), bounds);
 
     let mut base = garden(7);
@@ -388,7 +388,7 @@ fn sdf_hill_keeps_distance_laws_and_nans_unseen_when_composed() {
     let pts = plateau_engine::points_near([0.0, 0.0, 0.0], 3.0, 2000, 1);
     assert_eq!(laws::nans_unseen(&bytes, 7, &pts).unwrap(), Ok(()));
 
-    let pl = PlacedElement { id: 1, module: hill.module.clone(), seed: 7, pos: [32.0, 0.0, 48.0], yaw: 0.2, rot: None, scale: 1.0, stamp_size: 1.7, after_edits: 0, promoted: None, clips: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false };
+    let pl = PlacedElement { id: 1, module: hill.module.clone(), seed: 7, pos: [32.0, 0.0, 48.0], yaw: 0.2, rot: None, scale: 1.0, stamp_size: 1.7, after_edits: 0, promoted: None, clips: Vec::new(), clip_limits: Vec::new(), local_edits: Vec::new(), author: None, params: Vec::new(), locked: false };
     let mut composed = Composed::new(
         garden(7),
         Arc::new(ComposedLog::new(Arc::new(EditLog::new()), vec![SdfElementEntry::new(pl, hill.compiled.clone(), bounds)], 1)),
@@ -455,7 +455,7 @@ fn lazy_scene_to_sdf_promotion_carves_tiny_home_inside_oak_tree_while_keeping_ca
         stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -559,7 +559,7 @@ fn lazy_scene_to_sdf_promotion_carves_bridge_deck_and_keeps_distance_laws() {
         stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: Some(0),
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -607,7 +607,7 @@ fn chop_oak_tree_splits_into_watertight_stump_and_felled_log_and_second_cut_trim
         stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -739,6 +739,7 @@ fn felled_tree_laid_horizontally_acts_as_walkable_solid_bridge_across_gap() {
         after_edits: 0,
         promoted: None,
         clips,
+        clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -792,6 +793,7 @@ fn clipped_horizontal_felled_tree_promotes_lazily_to_carvable_mesh_sdf() {
         after_edits: 0,
         promoted: Some(0),
         clips: clips.clone(),
+        clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -835,7 +837,7 @@ fn world_save_step_8c_round_trip_preserves_cuts_quaternions_and_optional_fields(
     let tree = catalog.get_or_load("elements/modules/tree.wasm").unwrap();
 
     // Elements without `rot` or `clip` parse cleanly.
-    let old_8b = "plateau-world 10\narea The walled garden\nseed 7\n\
+    let old_8b = "plateau-world 14\narea The walled garden\nseed 7\n\
                   element 1 elements/modules/tree.wasm seed 7 pos 32 0 48 yaw 0.5 scale 1 size 1.7 after 0\n\
                   element 2 elements/modules/tree.wasm seed 9 pos 30 0 46 yaw 1.0 scale 1 size 1.7 after 0 promoted 1\n";
     let parsed_8b = WorldSave::from_text(old_8b).unwrap();
@@ -857,6 +859,7 @@ fn world_save_step_8c_round_trip_preserves_cuts_quaternions_and_optional_fields(
         after_edits: 0,
         promoted: None,
         clips: vec![ClipPlane::new([0.0, -1.0, 0.0], -0.7)],
+        clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),
@@ -874,6 +877,7 @@ fn world_save_step_8c_round_trip_preserves_cuts_quaternions_and_optional_fields(
         after_edits: 0,
         promoted: Some(0),
         clips: vec![ClipPlane::new([0.0, 1.0, 0.0], 0.7), ClipPlane::new([0.0, -1.0, 0.0], -3.6)],
+        clip_limits: Vec::new(),
         local_edits: vec![Edit::carve(Shape::Sphere { radius: 0.12 }, [0.0, 1.8, 0.0], 0.02, Some(Material::Wood), 0.17)],
         author: None,
         params: Vec::new(),
@@ -928,7 +932,7 @@ fn carved_trunk_stays_solid_at_coarse_scale_and_tunnel_travels_when_chopped_and_
         stamp_size: 0.17,
         after_edits: 0,
         promoted: Some(0),
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: vec![local_tunnel],
         author: None,
         params: Vec::new(),
@@ -1009,7 +1013,7 @@ fn large_tree_carved_by_person_has_no_coarse_pass_or_winding_distortions() {
         stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: Some(0),
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: vec![local_carve],
         author: None,
         params: Vec::new(),
@@ -1124,7 +1128,7 @@ fn tiny_carving_person_scale_tree_at_grass_level_has_no_chunk_holes() {
         stamp_size: SIZES[1].1,
         after_edits: 0,
         promoted: Some(0),
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits,
         author: None,
         params: Vec::new(),

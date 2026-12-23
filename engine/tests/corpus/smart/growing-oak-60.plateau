@@ -1,4 +1,4 @@
-plateau-world 10
+plateau-world 14
 area Garden
 seed 1
 clock 60 5
@@ -7,7 +7,7 @@ life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"bo
 life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},"born":0,"since":0,"generation":1,"sequence":null,"refusal":null,"room":[[-1.56,-0.2,-1.53],[1.56,3.7,1.53]]}
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
-module elements/modules/growing-oak.wasm sha256 5ccdd4593dc27fbd6cc4b68999365c7796be99b30c50d6151572682450a6ddd4
+module elements/modules/growing-oak.wasm sha256 311561402bf4c6954516885987473478dbe678154c5ce462d4249d3b4f759edd
 water 1 level 0.1 seed 20 0.07 24
 water-basin 1 box 20 0.07 24 0.2 0.2 0.2 round 0 pad 0
 element 1 elements/modules/growing-oak.wasm seed 1 pos 20 0.07 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 1

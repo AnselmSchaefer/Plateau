@@ -9,17 +9,28 @@
 //! 3. When it keeps every law, Claude is shown its pictures and reach maps once (`pictures`), to
 //!    make it better.
 //!
-//! At most `MOST_FIXES` answers go back for fixing, of either kind, and one look. The last version
-//! that kept every law is the one kept. Claude is whatever `Writer` is given: `claude::Claude` in
-//! use (the Claude Code command line, with the owner's own login), stand-ins in the tests, which
-//! never call Claude (POC_PLAN.md, "Tests").
+//! At most `MOST_FIXES` answers go back for fixing, of either kind, and one look, whose answer may be
+//! put right once more. The last version that kept every law is the one kept. Claude is whatever
+//! `Writer` is given: `claude::Claude` in use (the Claude Code command line, with the owner's own
+//! login), `Scripted` in the tests, which never call Claude (POC_PLAN.md, "Tests").
+//!
+//! An element or a character is made in `workshop`, by a brief agreed on first (`brief`); what is
+//! written is built in `compile`; what was made is kept, found again and given to what is placed in
+//! `gallery`.
 
+pub mod blueprint;
+pub mod brief;
 pub mod claude;
+pub mod compile;
+pub mod design;
+pub mod gallery;
+pub mod workshop;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
+
+pub use compile::Builder;
 
 use plateau_engine::atlas::{BorderProfile, CompiledAtlas, Side, TileSpec, tile_params};
 use plateau_engine::landscape::Landscape;
@@ -37,22 +48,66 @@ use plateau_engine::{Compiled, Description, Limits, PlayerState, Region, Size, W
 pub const SEED: u64 = 7;
 /// The most answers sent back for fixing, compiler's and laws' together.
 pub const MOST_FIXES: usize = 3;
-/// The most of the compiler's words sent back.
-const MOST_WORDS: usize = 12_000;
 
-/// What Claude answered: its words, what it is reckoned to have cost (the API's price for it: with
-/// a subscription, nothing is paid but the plan's usage) and how long it took.
+/// What Claude answered: its words, what they would have cost at the API's prices,
+/// how long it took, and how much of the plan is used, if it said.
 #[derive(Clone, Debug, Default)]
 pub struct Reply {
     pub text: String,
     pub cost: f64,
     pub seconds: f64,
+    pub plan: Option<String>,
+}
+
+impl Reply {
+    /// How the answer came, in words.
+    fn told(&self) -> String {
+        let plan = self.plan.as_ref().map_or(String::new(), |p| format!(" (of the plan, {p} is used)"));
+        format!("answered in {:.0} s, worth {}{plan}", self.seconds, price(self.cost))
+    }
+}
+
+/// What the API would have asked for something: not what was paid.
+pub(crate) fn price(cost: f64) -> String {
+    format!("${cost:.2} at the API's prices")
 }
 
 /// Whoever writes the area: asked one thing after another, in one conversation.
 pub trait Writer {
     /// The answer to `prompt`. With `pictures`, the writer may read the files in that folder.
     fn write(&mut self, prompt: &str, pictures: Option<&Path>) -> Result<Reply, String>;
+}
+
+/// A writer that asks no one: it gives the answers it was given, in turn, and keeps what it was
+/// asked. For the tests, and for going through the making without a model (`--writer script`).
+#[derive(Clone, Debug, Default)]
+pub struct Scripted {
+    pub answers: std::collections::VecDeque<String>,
+    pub asked: Vec<(String, Option<PathBuf>)>,
+    /// What each answer would have cost.
+    pub cost: f64,
+}
+
+impl Scripted {
+    pub fn new<S: Into<String>>(answers: impl IntoIterator<Item = S>) -> Scripted {
+        Scripted { answers: answers.into_iter().map(Into::into).collect(), ..Scripted::default() }
+    }
+
+    /// The answers in the files of the folder `dir`, in the order of their names.
+    pub fn of_folder(dir: &Path) -> Result<Scripted, String> {
+        let e = |e: std::io::Error| format!("{}: {e}", dir.display());
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map_err(e)?.flatten().map(|f| f.path()).filter(|p| p.is_file()).collect();
+        files.sort();
+        Ok(Scripted::new(files.iter().map(std::fs::read_to_string).collect::<Result<Vec<_>, _>>().map_err(e)?))
+    }
+}
+
+impl Writer for Scripted {
+    fn write(&mut self, prompt: &str, pictures: Option<&Path>) -> Result<Reply, String> {
+        self.asked.push((prompt.to_string(), pictures.map(Path::to_path_buf)));
+        let text = self.answers.pop_front().ok_or("the script has no more answers")?;
+        Ok(Reply { text, cost: self.cost, seconds: 0.0, plan: None })
+    }
 }
 
 /// How thoroughly an area is judged and pictured: thoroughly in use, quickly in the tests.
@@ -95,14 +150,18 @@ pub fn element_guide(repo: &Path) -> Result<String, String> {
     let read = |p: &str| std::fs::read_to_string(repo.join(p)).map_err(|e| format!("{p}: {e}"));
     Ok(format!(
         "{}\n\n# The SDK: `sdk/src/lib.rs`\n\n```rust\n{}```\n\n# The procedural mesh & scene workshop: `sdk/src/mesh.rs`\n\n```rust\n{}```\n\n# The world's interface: `sdk/wit/region.wit`\n\n```wit\n{}```\n\n\
+         # What an element with a life answers: `sdk/src/life.rs`\n\n```rust\n{}```\n\n\
          # Example interactive Scene element: `elements/lantern/element.rs`\n\n```rust\n{}```\n\n\
-         # Example carvable SDF element: `elements/hill/element.rs`\n\n```rust\n{}```\n",
+         # Example carvable SDF element: `elements/hill/element.rs`\n\n```rust\n{}```\n\n\
+         # Example element that lives and grows: `elements/growing-oak/element.rs`\n\n```rust\n{}```\n",
         read("make/ELEMENT_GUIDE.md")?,
         read("sdk/src/lib.rs")?,
         read("sdk/src/mesh.rs")?,
         read("sdk/wit/region.wit")?,
+        read("sdk/src/life.rs")?,
         read("elements/lantern/element.rs")?,
-        read("elements/hill/element.rs")?
+        read("elements/hill/element.rs")?,
+        read("elements/growing-oak/element.rs")?
     ))
 }
 
@@ -131,133 +190,18 @@ pub fn character_guide(repo: &Path) -> Result<String, String> {
     ))
 }
 
-/// The area's source in an answer: its last ```rust block.
+/// The source in an answer: its last ```rust block.
 pub fn source_of(text: &str) -> Option<String> {
-    let start = text.rfind("```rust")?;
-    let body = &text[start + "```rust".len()..];
+    block_of(text, "rust")
+}
+
+/// The last block of `language` in an answer.
+pub(crate) fn block_of(text: &str, language: &str) -> Option<String> {
+    let fence = format!("```{language}");
+    let start = text.rfind(&fence)?;
+    let body = &text[start + fence.len()..];
     let end = body.find("```")?;
     Some(body[..end].trim_start_matches('\n').to_string())
-}
-
-/// Builds areas to modules as `areas/build.sh` does: the repo's rustc, the SDK built once as one
-/// rlib, the area as one file, the same fixed flags.
-pub struct Builder {
-    repo: PathBuf,
-    sdk: PathBuf,
-}
-
-const FIXED: [&str; 11] =
-    ["--edition", "2024", "--target", "wasm32-unknown-unknown", "-O", "-C", "codegen-units=1", "-C", "panic=abort", "-C", "strip=debuginfo"];
-
-impl Builder {
-    /// The SDK built, into `work`.
-    pub fn new(repo: &Path, work: &Path) -> Result<Builder, String> {
-        std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
-        let sdk = work.join("libplateau_sdk.rlib");
-        let out = Command::new("rustc")
-            .current_dir(repo)
-            .args(FIXED)
-            .args(["--crate-type", "rlib", "--crate-name", "plateau_sdk", "--remap-path-prefix"])
-            .arg(format!("{}={}", repo.join("sdk").display(), "/sdk"))
-            .arg(repo.join("sdk/src/lib.rs"))
-            .arg("-o")
-            .arg(&sdk)
-            .output()
-            .map_err(|e| format!("rustc: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("the SDK does not build: {}", String::from_utf8_lossy(&out.stderr)));
-        }
-        Ok(Builder { repo: repo.to_path_buf(), sdk })
-    }
-
-    /// The module `source` builds to, built in `dir` (as `dir/area.rs`), or the compiler's words.
-    pub fn build(&self, source: &str, dir: &Path) -> Result<Vec<u8>, String> {
-        std::fs::create_dir_all(dir.join("build")).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("area.rs"), source).map_err(|e| e.to_string())?;
-        let out = Command::new("rustc")
-            .current_dir(&self.repo)
-            .args(["--crate-name", "area"])
-            .args(FIXED)
-            .args(["--crate-type", "cdylib", "-C", "link-arg=--max-memory=67108864", "-A", "warnings", "--remap-path-prefix"])
-            .arg(format!("{}=/area", dir.display()))
-            .arg("--extern")
-            .arg(format!("plateau_sdk={}", self.sdk.display()))
-            .arg(dir.join("area.rs"))
-            .arg("-o")
-            .arg(dir.join("build/area.wasm"))
-            .output()
-            .map_err(|e| format!("rustc: {e}"))?;
-        if !out.status.success() {
-            let mut words = String::from_utf8_lossy(&out.stderr).into_owned();
-            if words.len() > MOST_WORDS {
-                let cut = (0..=MOST_WORDS).rev().find(|&i| words.is_char_boundary(i)).unwrap_or(0);
-                words.truncate(cut);
-                words += "\n[... the rest left out]";
-            }
-            return Err(words);
-        }
-        std::fs::read(dir.join("build/area.wasm")).map_err(|e| e.to_string())
-    }
-
-    /// Builds a standalone element (`dir/element.rs`) to `dir/build/element.wasm`, returning the bytes
-    /// or the compiler's words.
-    pub fn build_element(&self, source: &str, dir: &Path) -> Result<Vec<u8>, String> {
-        std::fs::create_dir_all(dir.join("build")).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("element.rs"), source).map_err(|e| e.to_string())?;
-        let out = Command::new("rustc")
-            .current_dir(&self.repo)
-            .args(["--crate-name", "area"])
-            .args(FIXED)
-            .args(["--crate-type", "cdylib", "-C", "link-arg=--max-memory=67108864", "-A", "warnings", "--remap-path-prefix"])
-            .arg(format!("{}=/element", dir.display()))
-            .arg("--extern")
-            .arg(format!("plateau_sdk={}", self.sdk.display()))
-            .arg(dir.join("element.rs"))
-            .arg("-o")
-            .arg(dir.join("build/element.wasm"))
-            .output()
-            .map_err(|e| format!("rustc: {e}"))?;
-        if !out.status.success() {
-            let mut words = String::from_utf8_lossy(&out.stderr).into_owned();
-            if words.len() > MOST_WORDS {
-                let cut = (0..=MOST_WORDS).rev().find(|&i| words.is_char_boundary(i)).unwrap_or(0);
-                words.truncate(cut);
-                words += "\n[... the rest left out]";
-            }
-            return Err(words);
-        }
-        std::fs::read(dir.join("build/element.wasm")).map_err(|e| e.to_string())
-    }
-
-    /// Builds a player-made character (`dir/character.rs`) to `dir/build/character.wasm`, returning
-    /// the bytes or the compiler's words.
-    pub fn build_character(&self, source: &str, dir: &Path) -> Result<Vec<u8>, String> {
-        std::fs::create_dir_all(dir.join("build")).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("character.rs"), source).map_err(|e| e.to_string())?;
-        let out = Command::new("rustc")
-            .current_dir(&self.repo)
-            .args(["--crate-name", "character"])
-            .args(FIXED)
-            .args(["--crate-type", "cdylib", "-C", "link-arg=--max-memory=67108864", "-A", "warnings", "--remap-path-prefix"])
-            .arg(format!("{}=/character", dir.display()))
-            .arg("--extern")
-            .arg(format!("plateau_sdk={}", self.sdk.display()))
-            .arg(dir.join("character.rs"))
-            .arg("-o")
-            .arg(dir.join("build/character.wasm"))
-            .output()
-            .map_err(|e| format!("rustc: {e}"))?;
-        if !out.status.success() {
-            let mut words = String::from_utf8_lossy(&out.stderr).into_owned();
-            if words.len() > MOST_WORDS {
-                let cut = (0..=MOST_WORDS).rev().find(|&i| words.is_char_boundary(i)).unwrap_or(0);
-                words.truncate(cut);
-                words += "\n[... the rest left out]";
-            }
-            return Err(words);
-        }
-        std::fs::read(dir.join("build/character.wasm")).map_err(|e| e.to_string())
-    }
 }
 
 /// What an area was found to be: what it says it is, if it could be asked, and each law it broke,
@@ -269,6 +213,10 @@ pub struct Judged {
     /// What is not held against it, but told in the `look` round: how its materials go with its
     /// site, that it fits only its own opening.
     pub notes: Vec<String>,
+    /// How each of its tests went, if it was held to any.
+    pub tried: Vec<plateau_engine::trial::Tried>,
+    /// What came of it left alone, if something in it goes on by itself (`trial::left_alone`).
+    pub left: Option<plateau_engine::trial::Left>,
     pub seconds: f64,
 }
 
@@ -1023,7 +971,7 @@ pub fn site_pictures(site: &Site, module: Option<&[u8]>, into: &Path, settings: 
     Ok(shown)
 }
 
-fn write_png(path: &Path, pixels: &[[u8; 3]], width: usize, height: usize) -> Result<(), String> {
+pub(crate) fn write_png(path: &Path, pixels: &[[u8; 3]], width: usize, height: usize) -> Result<(), String> {
     let w = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?);
     let mut encoder = png::Encoder::new(w, width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgb);
@@ -1159,7 +1107,8 @@ fn a_size(size: f32) -> &'static str {
 /// One round of the making: what was asked, and what came of the answer.
 #[derive(Clone, Debug)]
 pub struct Round {
-    /// "write", "compile", "laws" or "look": what the round asked for.
+    /// "brief" (or "rebrief", put right), "write", "compile", "laws" or "look": what the round
+    /// asked for.
     pub asked: &'static str,
     pub reply: Reply,
     /// What came of it: "no source", "does not build", "breaks: ...", "keeps every law".
@@ -1175,6 +1124,8 @@ pub struct Made {
     pub fixes: usize,
     pub looked: bool,
     pub seconds: f64,
+    /// What was last said of what broke, if nothing was kept after it.
+    pub last: Option<String>,
 }
 
 impl Made {
@@ -1320,7 +1271,7 @@ pub fn make_on(
         None => None,
     };
     let sketch = sketch_info.as_ref().map(|(_, s)| s);
-    let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0 };
+    let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0, last: None };
     let mut prompt = first_prompt(words, sketch_info.as_ref().map(|(p, s)| (p.as_path(), s)), neighbors, land);
     let mut asked = "write";
     let mut rendered_kept = false;
@@ -1340,7 +1291,7 @@ pub fn make_on(
         let n = made.rounds.len() + 1;
         std::fs::write(rounds_dir.join(format!("{n}-{asked}-asked.md")), &prompt).ok();
         std::fs::write(rounds_dir.join(format!("{n}-{asked}-answer.md")), &reply.text).ok();
-        say(&format!("round {n}: answered in {:.0} s, reckoned at ${:.2}", reply.seconds, reply.cost));
+        say(&format!("round {n}: {}", reply.told()));
         if asked == "write" {
             pictures_for = None;
         }
@@ -1387,7 +1338,8 @@ pub fn make_on(
         made.rounds.push(Round { asked, reply, came });
         let Some((kind, words)) = next else { break };
         if kind != "look" {
-            if made.fixes >= MOST_FIXES {
+            if made.fixes >= MOST_FIXES + usize::from(made.looked) {
+                made.last = made.kept.is_none().then_some(words);
                 break;
             }
             made.fixes += 1;
@@ -1402,194 +1354,6 @@ pub fn make_on(
         let module = builder.build(source, &dir.join("build"))?;
         pictures_on(&module, land, &dir.join("pictures"), settings)?;
         seam_pictures(&module, neighbors, &dir.join("pictures"), settings)?;
-    }
-    made.seconds = started.elapsed().as_secs_f64();
-    Ok(made)
-}
-
-/// Makes a standalone composable `.wasm` element from `words` into `dir` (`dir/element.rs`,
-/// `dir/element.wasm`, `dir/rounds/...`), verifying it with `judge_element` and retrying up to
-/// `MOST_FIXES` rounds.
-pub fn make_element(
-    writer: &mut dyn Writer,
-    builder: &Builder,
-    words: &str,
-    dir: &Path,
-    settings: Settings,
-    say: &mut dyn FnMut(&str),
-) -> Result<Made, String> {
-    make_element_with(writer, builder, words, None, dir, settings, say)
-}
-
-/// Makes an element for `site`: Claude is given its measures and pictures of it (`dir/site/`), the
-/// element is held to the site's law of fitting too (`judge_element_at`), and, kept, Claude is shown
-/// it in its place (`dir/pictures/`) once, to make it better. The site's file goes beside the element
-/// (`dir/element.site`), so it can be placed and judged there again.
-pub fn make_element_at(
-    writer: &mut dyn Writer,
-    builder: &Builder,
-    words: &str,
-    site: &Site,
-    dir: &Path,
-    settings: Settings,
-    say: &mut dyn FnMut(&str),
-) -> Result<Made, String> {
-    make_element_with(writer, builder, words, Some(site), dir, settings, say)
-}
-
-/// The first prompt for an element made for a site.
-fn site_prompt(words: &str, site: &Site, dir: &Path, shown: &[(String, String)]) -> String {
-    let list: String = shown.iter().map(|(file, what)| format!("- `{}`: {what}\n", dir.join(file).display())).collect();
-    let law = match site.held_to() {
-        FitLaw::Cavity => {
-            "It is made **for this opening** and is held to it (\"Fitting an opening\" in your guide): its frame meets the wall all the way round, going a \
-             little into it; a leaf, if it has one, shuts it all, and `F` opens and shuts it; and whoever could walk in through the bare opening still can.\n\n"
-        }
-        FitLaw::Ground => "It is made **for this ground** and is held to it: it stands on the ground in every quarter of its footprint, where that is not water.\n\n",
-        FitLaw::Span => {
-            "It is made **to span this gap** and is held to it: its deck runs along its local x or z, both its ends rest on the ground on either side, \
-             there is a gap under its middle, and someone as tall as whoever measured the site walks across it from end to end.\n\n"
-        }
-        FitLaw::Wall => {
-            "It is made **for this wall** and is held to it: its back (its local -Z side, at z = 0) lies on the wall's face over at least three quarters \
-             of it, neither standing off it nor sunk into it.\n\n"
-        }
-        _ => "It is made to go here, at the frame's origin; nothing holds it to the site but sense.\n\n",
-    };
-    format!(
-        "Make this standalone composable Plateau element: {words}\n\n## Its site\n\n{}\n{law}Pictures of the site (read them with your Read tool before \
-         writing):\n\n{list}\nAnswer with the whole of `element.rs` in one ```rust block.",
-        site.context.describe_for_prompt()
-    )
-}
-
-/// What to say when a site's element keeps every law: look at it in its place.
-fn fitted_said(dir: &Path, shown: &[(String, String)], notes: &[String]) -> String {
-    let list: String = shown.iter().map(|(file, what)| format!("- `{}`: {what}\n", dir.join(file).display())).collect();
-    let noted: String = if notes.is_empty() {
-        String::new()
-    } else {
-        format!("Noted, not held against it:\n\n{}\n", notes.iter().map(|n| format!("- {n}\n")).collect::<String>())
-    };
-    format!(
-        "It builds, keeps every law, and fits. These are pictures of it in its place, as the engine draws its solid parts (read them with your Read tool; \
-         tints and what is not solid are not drawn):\n\n{list}\n{noted}Look at them as the one who asked for it would. Does it look like what was asked, and as if it \
-         had always been there? Is anything missing, wrong, or too plain? Then answer with the whole of `element.rs` again, made better, in one ```rust block, \
-         keeping every law. If it is already as good as you can make it, answer with it unchanged."
-    )
-}
-
-fn make_element_with(
-    writer: &mut dyn Writer,
-    builder: &Builder,
-    words: &str,
-    site: Option<&Site>,
-    dir: &Path,
-    settings: Settings,
-    say: &mut dyn FnMut(&str),
-) -> Result<Made, String> {
-    let started = Instant::now();
-    let rounds_dir = dir.join("rounds");
-    std::fs::create_dir_all(&rounds_dir).map_err(|e| e.to_string())?;
-    let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0 };
-    let mut pictures_for: Option<PathBuf> = None;
-    let mut prompt = match site {
-        None => format!(
-            "Make this standalone composable Plateau element: {words}\n\n\
-             Answer with the whole of `element.rs` in one ```rust block."
-        ),
-        Some(site) => {
-            site.context.save(&dir.join("element.site")).map_err(|e| format!("{e:#}"))?;
-            let folder = dir.join("site");
-            let shown = site_pictures(site, None, &folder, settings)?;
-            let prompt = site_prompt(words, site, &folder, &shown);
-            pictures_for = Some(folder);
-            prompt
-        }
-    };
-    let mut asked = "write";
-    loop {
-        say(&format!("round {}: asking Claude ({asked})", made.rounds.len() + 1));
-        let reply = match writer.write(&prompt, pictures_for.as_deref()) {
-            Ok(reply) => reply,
-            Err(e) if made.kept.is_some() => {
-                say(&format!("round {}: stopped ({e}); keeping the last valid version", made.rounds.len() + 1));
-                break;
-            }
-            Err(e) => return Err(e),
-        };
-        let n = made.rounds.len() + 1;
-        std::fs::write(rounds_dir.join(format!("{n}-{asked}-asked.md")), &prompt).ok();
-        std::fs::write(rounds_dir.join(format!("{n}-{asked}-answer.md")), &reply.text).ok();
-        say(&format!("round {n}: answered in {:.0} s, reckoned at ${:.2}", reply.seconds, reply.cost));
-        pictures_for = None;
-        if asked == "look" {
-            made.looked = true;
-        }
-
-        let (came, next): (String, Option<(&'static str, String)>) = match source_of(&reply.text) {
-            None => (
-                "no source".into(),
-                Some(("compile", "There is no ```rust block in your answer. Answer with the whole of `element.rs` in one ```rust block.".into())),
-            ),
-            Some(source) => {
-                std::fs::write(rounds_dir.join(format!("{n}.rs")), &source).ok();
-                match builder.build_element(&source, &dir.join("build")) {
-                    Err(words) => (
-                        "does not build".into(),
-                        Some((
-                            "compile",
-                            format!("It does not build. The compiler says:\n\n```\n{words}\n```\n\nAnswer with the whole of `element.rs` again, fixed, in one ```rust block."),
-                        )),
-                    ),
-                    Ok(module) => {
-                        let judged = match site {
-                            Some(site) => judge_element_at(&module, site, settings),
-                            None => judge_element(&module, settings),
-                        };
-                        if judged.kept() {
-                            std::fs::write(dir.join("element.rs"), &source).map_err(|e| e.to_string())?;
-                            std::fs::write(dir.join("element.wasm"), &module).map_err(|e| e.to_string())?;
-                            made.kept = Some(source);
-                            match site {
-                                Some(site) => {
-                                    let folder = dir.join("pictures");
-                                    let shown = site_pictures(site, Some(&module), &folder, settings)?;
-                                    if made.looked {
-                                        ("keeps every law".into(), None)
-                                    } else {
-                                        pictures_for = Some(folder.clone());
-                                        ("keeps every law".into(), Some(("look", fitted_said(&folder, &shown, &judged.notes))))
-                                    }
-                                }
-                                None => ("keeps every law".into(), None),
-                            }
-                        } else {
-                            let names: Vec<_> = judged.broken.iter().map(|b| b.0.clone()).collect();
-                            let list: String = judged.broken.iter().map(|(law, why)| format!("- **{law}**: {why}\n")).collect();
-                            (
-                                format!("breaks: {}", names.join(", ")),
-                                Some((
-                                    "laws",
-                                    format!("It builds, but it breaks:\n\n{list}\nAnswer with the whole of `element.rs` again, fixed, in one ```rust block."),
-                                )),
-                            )
-                        }
-                    }
-                }
-            }
-        };
-        say(&format!("round {n}: {came}"));
-        made.rounds.push(Round { asked, reply, came });
-        let Some((kind, words)) = next else { break };
-        if kind != "look" {
-            if made.fixes >= MOST_FIXES {
-                break;
-            }
-            made.fixes += 1;
-        }
-        asked = kind;
-        prompt = words;
     }
     made.seconds = started.elapsed().as_secs_f64();
     Ok(made)
@@ -1642,123 +1406,6 @@ pub fn judge_character(module: &[u8]) -> Judged {
     judged
 }
 
-/// Makes a player-made `.wasm` character (`plateau:character@0.2.0`) from `words` into `dir`
-/// (`dir/character.rs`, `dir/character.wasm`, `dir/rounds/...`), verifying it with `judge_character`.
-pub fn make_character(
-    writer: &mut dyn Writer,
-    builder: &Builder,
-    words: &str,
-    dir: &Path,
-    say: &mut dyn FnMut(&str),
-) -> Result<Made, String> {
-    let started = Instant::now();
-    let rounds_dir = dir.join("rounds");
-    std::fs::create_dir_all(&rounds_dir).map_err(|e| e.to_string())?;
-    let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0 };
-    let mut prompt = format!(
-        "Make this Plateau character (`plateau:character@0.2.0`): {words}\n\n\
-         Answer with the whole of `character.rs` in one ```rust block."
-    );
-    let mut asked = "write";
-    let mut pictures_for: Option<PathBuf> = None;
-    loop {
-        say(&format!("round {}: asking Claude ({asked})", made.rounds.len() + 1));
-        let reply = match writer.write(&prompt, pictures_for.as_deref()) {
-            Ok(reply) => reply,
-            Err(e) if made.kept.is_some() => {
-                say(&format!("round {}: stopped ({e}); keeping the last valid version", made.rounds.len() + 1));
-                break;
-            }
-            Err(e) => return Err(e),
-        };
-        let n = made.rounds.len() + 1;
-        std::fs::write(rounds_dir.join(format!("{n}-{asked}-asked.md")), &prompt).ok();
-        std::fs::write(rounds_dir.join(format!("{n}-{asked}-answer.md")), &reply.text).ok();
-        say(&format!("round {n}: answered in {:.0} s, reckoned at ${:.2}", reply.seconds, reply.cost));
-        if asked == "look" {
-            pictures_for = None;
-        }
-
-        let (came, next): (String, Option<(&'static str, String)>) = match source_of(&reply.text) {
-            None => (
-                "no source".into(),
-                Some(("compile", "There is no ```rust block in your answer. Answer with the whole of `character.rs` in one ```rust block.".into())),
-            ),
-            Some(source) => {
-                std::fs::write(rounds_dir.join(format!("{n}.rs")), &source).ok();
-                match builder.build_character(&source, &dir.join("build")) {
-                    Err(words) => (
-                        "does not build".into(),
-                        Some((
-                            "compile",
-                            format!("It does not build. The compiler says:\n\n```\n{words}\n```\n\nAnswer with the whole of `character.rs` again, fixed, in one ```rust block."),
-                        )),
-                    ),
-                    Ok(module) => {
-                        let judged = judge_character(&module);
-                        if judged.kept() {
-                            std::fs::write(dir.join("character.rs"), &source).map_err(|e| e.to_string())?;
-                            std::fs::write(dir.join("character.wasm"), &module).map_err(|e| e.to_string())?;
-                            made.kept = Some(source);
-                            let pics = dir.join("pictures");
-                            let sheet = character_sheet(&module, &pics.join("look.png"), 220);
-                            if sheet.is_ok() {
-                                std::fs::copy(pics.join("look.png"), dir.join("look.png")).ok();
-                            }
-                            match sheet {
-                                // Shown once, to make it better (as an area is shown its pictures).
-                                Ok(caption) if !made.looked => {
-                                    made.looked = true;
-                                    pictures_for = Some(pics.clone());
-                                    (
-                                        "keeps every character law".into(),
-                                        Some((
-                                            "look",
-                                            format!(
-                                                "It builds and keeps every law. This is its sheet, as the engine poses it and the game draws it: \
-                                                 `{}` (read it with your Read tool). {caption}\n\n\
-                                                 Look at it as a player would: are its proportions right, does it read as what was asked from \
-                                                 every side, has it a face (or the markings of its kind), do the joints overlap so no gap opens \
-                                                 as they turn, do its feet stand on the ground and stay flat while planted, does it sit well? \
-                                                 Make it better. Answer with the whole of `character.rs` again in one ```rust block.",
-                                                pics.join("look.png").display()
-                                            ),
-                                        )),
-                                    )
-                                }
-                                _ => ("keeps every character law".into(), None),
-                            }
-                        } else {
-                            let names: Vec<_> = judged.broken.iter().map(|b| b.0.clone()).collect();
-                            let list: String = judged.broken.iter().map(|(law, why)| format!("- **{law}**: {why}\n")).collect();
-                            (
-                                format!("breaks: {}", names.join(", ")),
-                                Some((
-                                    "laws",
-                                    format!("It builds, but it breaks:\n\n{list}\nAnswer with the whole of `character.rs` again, fixed, in one ```rust block."),
-                                )),
-                            )
-                        }
-                    }
-                }
-            }
-        };
-        say(&format!("round {n}: {came}"));
-        made.rounds.push(Round { asked, reply, came });
-        let Some((kind, words)) = next else { break };
-        if kind != "look" {
-            if made.fixes >= MOST_FIXES {
-                break;
-            }
-            made.fixes += 1;
-        }
-        asked = kind;
-        prompt = words;
-    }
-    made.seconds = started.elapsed().as_secs_f64();
-    Ok(made)
-}
-
 /// A character's sheet (`plateau_engine::look::sheet`): it standing, walking, running, jumping and
 /// sitting, from three sides, as `play` draws it, written to `out` as a PNG; what it shows, in words.
 pub fn character_sheet(module: &[u8], out: &Path, cell: usize) -> Result<String, String> {
@@ -1773,19 +1420,22 @@ pub fn character_sheet(module: &[u8], out: &Path, cell: usize) -> Result<String,
     Ok(format!("{} ({:.2} m tall): {}", spec.body.name, spec.body.height, plateau_engine::look::sheet_caption()))
 }
 
-/// The making in words, for `dir/log.md`.
+/// The making of an area in words, for `dir/log.md`.
 pub fn log(words: &str, made: &Made) -> String {
     let mut s = format!(
-        "# {words}\n\n{} after {} rounds ({} fixes, {}), {:.0} s, reckoned at ${:.2}.\n\n| Round | Asked | Took | Reckoned | Came |\n|---|---|---|---|---|\n",
+        "# {words}\n\n{} after {} rounds ({} fixes, {}), {:.0} s, worth {} (estimated, actual billing unknown).\n\n| Round | Asked | Took | At the API's prices | Came |\n|---|---|---|---|---|\n",
         if made.kept.is_some() { "Kept every law" } else { "Never kept every law" },
         made.rounds.len(),
         made.fixes,
         if made.looked { "one look" } else { "no look" },
         made.seconds,
-        made.cost()
+        price(made.cost())
     );
     for (i, r) in made.rounds.iter().enumerate() {
         s += &format!("| {} | {} | {:.0} s | ${:.2} | {} |\n", i + 1, r.asked, r.reply.seconds, r.reply.cost, r.came);
+    }
+    if let Some(last) = &made.last {
+        s += &format!("\n## What was last said of it\n\n{last}\n");
     }
     s
 }

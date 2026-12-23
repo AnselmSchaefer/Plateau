@@ -278,6 +278,15 @@ impl World {
         }
         let Some(place) = self.seat_place(id, seat) else { return Outcome::Denied(format!("{name} has no seat there")) };
         let what = format!("{name}'s {}", place.offer.name);
+        if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
+            let up = crate::compose::quat_rotate(pl.transform().rot, [0.0, 1.0, 0.0]);
+            if up[1] < 0.7 {
+                return Outcome::Denied(format!("{what} is tipped over and cannot be sat on"));
+            }
+            if !self.grounded().contains(&id) {
+                return Outcome::Denied(format!("{what} has no stable support"));
+            }
+        }
         if self.seat_of(actor.id) == Some((id, seat)) {
             return Outcome::Unchanged(format!("already in {what}"));
         }

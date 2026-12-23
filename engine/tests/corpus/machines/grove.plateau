@@ -1,4 +1,4 @@
-plateau-world 10
+plateau-world 14
 area Garden
 seed 1
 clock 119 5
@@ -8,7 +8,7 @@ life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
 module elements/modules/branch-platform.wasm sha256 4ce91f65b0bde38eae1a041b9b6e3340c4ed53676f1a263fd852a3e8fac5ddfe
-module elements/modules/growing-oak.wasm sha256 5ccdd4593dc27fbd6cc4b68999365c7796be99b30c50d6151572682450a6ddd4
+module elements/modules/growing-oak.wasm sha256 311561402bf4c6954516885987473478dbe678154c5ce462d4249d3b4f759edd
 module elements/modules/hanging-rope.wasm sha256 809f946c6062804b7657960805eae9bb708ce5c3bda3bcea444beaea196f3337
 module elements/modules/tiny-house.wasm sha256 2b4b0f6f696631ae646c957e53d2fce5d5434831a6a1d321c4864991aee86961
 water 1 level 0.1 seed 20 0.07 24

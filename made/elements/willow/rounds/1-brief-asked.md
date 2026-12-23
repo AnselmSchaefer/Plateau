@@ -1,0 +1,3 @@
+Someone asks for this Plateau element: A weeping willow that loves water. It is planted as a cutting and grows, first into a slender young tree and then into a full willow with long branches hanging almost to the ground, but only while its foot stands in water. In dry ground it waits. If it is sawn down low, its stump sprouts again while it is wet, and what was cut off is only wood. A tiny can climb its trunk.
+
+Do not write any Rust yet. First say what the element will do, for whoever asks to agree to: its brief, as "The brief" in your guide has it. Say under `cannot` what of the request nothing here can do. Answer with one ```json block.

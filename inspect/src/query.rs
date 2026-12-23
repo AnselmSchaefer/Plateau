@@ -77,7 +77,21 @@ pub fn why(conn: &Connection, id: i64) -> Result<Value> {
     steps.sort_by_key(|s| (s["seq"].as_i64().unwrap_or_default(), s.get("change").is_some() as i64));
     let node = format!("element:{id}");
     let now = rows(conn, "SELECT kind, from_node, to_node, data FROM relations WHERE role = 'end' AND (from_node = ?1 OR to_node = ?1)", &[&node])?;
-    Ok(json!({ "object": object, "lineage": lineage.iter().map(|(o, _)| *o).collect::<Vec<_>>(), "steps": steps, "now": now }))
+    Ok(json!({ "object": object, "lineage": lineage.iter().map(|(o, _)| *o).collect::<Vec<_>>(), "steps": steps, "now": now, "built_as": built_as(conn, id)? }))
+}
+
+/// The steps of the latest save's projects that an object is, put down by them or found standing.
+fn built_as(conn: &Connection, id: i64) -> Result<Vec<String>> {
+    let records = rows(conn, "SELECT record FROM projects WHERE role = (SELECT role FROM saves ORDER BY role = 'end' DESC LIMIT 1) ORDER BY id", &[])?;
+    let mut out = Vec::new();
+    for r in &records {
+        let p: Value = serde_json::from_str(r["record"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+        let done = p["completed"].as_array().into_iter().flatten();
+        for (step, _) in p["plan"]["steps"].as_array().into_iter().flatten().zip(done).filter(|(_, c)| c.as_i64() == Some(id)) {
+            out.push(format!("step {} of project #{}", step["name"].as_str().unwrap_or("?"), p["plan"]["id"]));
+        }
+    }
+    Ok(out)
 }
 
 /// A node as the text says it: `#3`, `the terrain`, `@local`, `edit 1`.
@@ -134,6 +148,10 @@ pub fn why_text(v: &Value) -> String {
     let lineage: Vec<String> = v["lineage"].as_array().into_iter().flatten().map(|x| format!("#{x}")).collect();
     if lineage.len() > 1 {
         out += &format!("descended from: {}\n", lineage.join(" → "));
+    }
+    let built: Vec<&str> = v["built_as"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !built.is_empty() {
+        out += &format!("it is {}\n", built.join(", "));
     }
     for s in v["steps"].as_array().into_iter().flatten() {
         let seq = s["seq"].as_i64().unwrap_or_default();

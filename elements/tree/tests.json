@@ -1,0 +1,23 @@
+{
+  "cases": [
+    {
+      "name": "a bite out of its trunk stays open",
+      "scale": 0.5,
+      "steps": [
+        { "expect": { "solid": [[0, 1, 0.2], [0, 1, 0]] } },
+        { "carve": { "at": [0, 1, 0.26], "radius": 0.12 } },
+        { "wait": 2 },
+        { "expect": { "open": [[0, 1, 0.2]], "solid": [[0, 1, 0]] } }
+      ]
+    },
+    {
+      "name": "it stands whole in wet ground",
+      "scale": 0.5,
+      "wet": true,
+      "steps": [
+        { "wait": 4 },
+        { "expect": { "solid": [[0, 0.5, 0], [0, 2, 0]], "tall": [3.5, 6], "can": ["solid"] } }
+      ]
+    }
+  ]
+}

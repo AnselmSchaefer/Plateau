@@ -253,7 +253,7 @@ impl World {
         if self.runtime.with_parts().is_empty() {
             return;
         }
-        let everything = matches!(action, A::Remove { .. } | A::Cut { .. } | A::Grab { .. } | A::Undo | A::Redo | A::Settle)
+        let everything = matches!(action, A::Remove { .. } | A::Cut { .. } | A::Grab { .. } | A::Undo | A::Redo | A::Settle | A::Upgrade { .. })
             || self.water.revision() != water_before
             || self.edits.len() < edits_before;
         if everything {

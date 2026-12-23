@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "name": "in dry ground it stays an old oak",
+      "scale": 0.5,
+      "steps": [
+        { "wait": 5 },
+        { "expect": { "form": "an old oak", "open": [[1.4, 1.83, 0]] } }
+      ]
+    },
+    {
+      "name": "over wet ground it puts out a bough",
+      "scale": 0.5,
+      "wet": true,
+      "steps": [
+        { "expect": { "form": "an old oak", "open": [[1.4, 1.83, 0]] } },
+        { "wait": 3 },
+        { "expect": { "form": "an oak with a new bough", "solid": [[1.4, 1.83, 0]] } }
+      ]
+    },
+    {
+      "name": "it grows on around a bite",
+      "scale": 0.5,
+      "wet": true,
+      "steps": [
+        { "carve": { "at": [0, 1, 0.26], "radius": 0.12 } },
+        { "wait": 3 },
+        { "expect": { "form": "an oak with a new bough", "open": [[0, 1, 0.2]], "solid": [[0, 1, 0]] } }
+      ]
+    }
+  ]
+}

@@ -485,16 +485,35 @@ along every axis, in world metres from the planting point. The room never
 moves as the body grows, and a rule changed later leaves it as it was. A
 planting whose first form leaves its room is refused. A growth step that
 would leave it is refused, and the body stops growing at once with no
-retry. Its owner is told why, for example *Growing oak would grow to
-3.7 m. Its room here is 3.69 m.* Players can still climb, cut or remove
+retry. So is one that would make what is solid of it longer than 4 m from end
+to end, roots and all. Its owner is told why and by which limit, for example
+*Growing oak would grow to 3.7 m. Its room here is 3.69 m, as far as this
+world lets a thing grow.* Players can still climb, cut or remove
 it. The owner may ask for a retry, which runs the same check.
+
+A player sees that room before planting, as a box about the ghost, with how
+tall, wide and deep the body may grow and what limits each. Your module need
+not stop by itself, but a body that ends in a form with no wake costs nothing
+once it is grown. `plateau gallery leave made/elements/NAME --minutes 60` leaves
+four copies alone in puddles for an hour of the world's clock and says what
+they came to, and `report.md` says it of ten minutes.
+
+An owner, of the body or of the land it stands on, can **pause** anything with a
+life (`Shift+0`). Nothing wakes it then and its time stands still: let go on, it
+has as long to its next wake as it had left, and `now.tick - now.last_commit`
+does not count the pause. Keep times in your state as how long is left, never as
+the tick something is due, which a pause does not move.
 
 On a growth step, request the next form and set `revise_body` to true.
 The host validates the next state with the incremented parameter and calls
 `describe_body` in a fresh guest. Return exactly the shape that `scene`
 builds for that seed and parameter. Only the anchor list may also be populated.
 Keep every previous solid instance and its mesh unchanged, in order, and
-append at least one new solid. Decorative foliage can change freely.
+append at least one new solid. Decorative foliage can change freely, until the
+body is sawn. A cut is kept against the instances there were when the body next
+grows: it trims whatever stands in one of those places of the list, new wood too.
+So a stump that sprouts keeps every instance it had, its leaves included (the cut
+has already taken them off), and adds the new wood and leaves after them all.
 Use static instances, no lights, switches, parts, seats, controls, commands
 or births. Holds to climb by are allowed: give each one's two anchors in
 `climb_anchors`, in the same order as `offers.climbs`, with its low and
@@ -503,7 +522,8 @@ high ends exactly at those anchors, and offer the same holds from
 span and 2,048 terrain probes per revision.
 
 The host checks the full solid bounds even when the guest's own point
-is clear, and the whole shape against its room first. It tests the added solids against the edited ground, checks
+is clear, and the whole shape against its room first. It tests the added solids against the edited ground
+(a box about each mesh, then, if that is not clear, about each piece of it that hangs together), checks
 placement rights, routes and stakes, and refuses growth on cut,
 carried or locked objects, during unsettled work or where materials
 are metered. A carved body grows with its edits kept: a notch or a
@@ -607,3 +627,132 @@ spends nothing. Every accepted event returns a single `SetLight` matching
 the declared light, with intensity zero when dark. The host checks the
 balance, deadline, form and command together. A failed wake suppresses
 the light while the host retries or parks the record.
+
+## The brief (`brief.json`)
+
+Asked for an element, you are first asked for its **brief** and no Rust: what it will do, for
+whoever asked to read, change and agree to. Afterwards you are given it back and asked for
+`element.rs`. The element is then held to every form, param and test in it, and you cannot change it.
+Answer with one ```` ```json ```` block:
+
+```json
+{
+  "does": "A cutting that grows into a willow while its foot is wet, and waits where it is dry.",
+  "params": [{ "name": "patience", "low": 1, "high": 60, "initial": 2, "means": "seconds between its steps" }],
+  "forms": [
+    { "name": "a cutting", "when": "planted" },
+    { "name": "a willow", "when": "its foot was wet for one step" }
+  ],
+  "cannot": [
+    { "asked": "weeps real tears", "why": "an element pours no water", "instead": "its leaves hang to the ground" }
+  ],
+  "tests": {
+    "cases": [
+      { "name": "in dry ground it waits", "scale": 0.5, "steps": [{ "wait": 9 }, { "expect": { "form": "a cutting" } }] },
+      { "name": "in a puddle it grows", "scale": 0.5, "wet": true,
+        "steps": [{ "wait": 3 }, { "expect": { "form": "a willow", "grew": [0.5, 3] } }] }
+    ]
+  }
+}
+```
+
+- **`does`**: three or four sentences, at most 600 bytes, on what whoever comes upon it sees. Not how
+  it is made. Every other text of a brief is as short: one sentence.
+- **`params`** and **`forms`**: only for an element with a life (`Lifecycle`), by exactly the names,
+  ranges and first values `describe-forms` will declare. Leave both out for anything else. Name the
+  forms the request is about; the element may have more. Do not list a growing body's
+  `body revision`, though a test may give it.
+- **`cannot`**: everything asked for that nothing here does. Never leave it out quietly, and never
+  write a test that only seems to show it. There is no heat or fire, no weather, seasons or decay, no
+  sound, no harm to players and no tool in a hand. An element takes or pours no water once it is
+  placed, makes no other elements, and knows others only by the relations it declares.
+- **`tests`**: as in the next section. Every form is come to in at least one, of these or of what it
+  is made from. Show the difference a rule makes: the same element where it holds and where it does not, for as long. Leave room in
+  every number for a shape you have not drawn yet.
+- Growth, wakes and charges go by the world's clock. Choose steps of seconds so they can be watched;
+  a test runs at most 600.
+
+## Tests it is held to (`tests.json`)
+
+What the element does is in `tests.json` beside `element.rs`. Each test runs in a world of its
+own when the element is made, checked and published, and again before anything placed is upgraded to
+it. One that breaks stops all of these. When yours breaks one, you are told what was seen after each
+step. (Asked for `element.rs` alone, answer with that alone.) Points, radii and heights are in the
+element's own metres, at scale one.
+
+```json
+{
+  "cases": [
+    {
+      "name": "over wet ground it puts out a bough",
+      "wet": true,
+      "scale": 0.5,
+      "steps": [
+        { "expect": { "form": "an old oak", "open": [[1.4, 1.83, 0]] } },
+        { "carve": { "at": [0, 1, 0.26], "radius": 0.12 } },
+        { "wait": 3 },
+        { "expect": { "form": "an oak with a new bough", "solid": [[1.4, 1.83, 0]] } }
+      ]
+    },
+    {
+      "name": "its stump sprouts, what was sawn off does not",
+      "wet": true,
+      "scale": 0.5,
+      "steps": [
+        { "cut": { "at": [0, 0.55, 0] } },
+        { "expect": { "piece": 1, "alive": false } },
+        { "take": 1 },
+        { "wait": 3 },
+        { "expect": { "form": "a sprouting stump", "grew": [0.01, 0.5] } }
+      ]
+    }
+  ]
+}
+```
+
+- **The site** is open ground, with a puddle about its foot if `wet`. `scale` is how large it is
+  placed (1), `size` how tall whoever tries it is (1.7), `params` what it is given, by name.
+- **Steps**, in order:
+  - `{ "wait": SECONDS }` of the world's clock.
+  - `{ "carve": { "at": POINT, "radius": R } }`: a ball out of it.
+  - `{ "cut": { "at": POINT } }`: sawn through there. What still stands is piece 0 and goes on being
+    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again. The saw
+    goes straight across the longest way of what is solid of it, and no nearer to either end than a
+    seventh of that length. A tree whose wood is wider than it is tall is sawn down its middle.
+  - `{ "take": N }`: that piece taken away. A trunk left lying on its stump keeps it from growing, and
+    so does each bough that came off as a piece of its own.
+  - `{ "press": ID }`: `F` on the instance of that id (`sc.spawn(ID, …)`), from within reach.
+  - `{ "guest": { "at": POINT, "size": METRES, "stay": SECONDS } }`: another player comes, stands
+    there that long and goes.
+  - `{ "block": { "at": POINT, "radius": R } }`: a ball of stone there, for it to grow against.
+  - `{ "refused": STEP }`: a `carve`, `cut`, `take`, `press` or `block` that is tried and must be
+    refused, as a tiny's saw on a thick trunk is (`"size": 0.017`). One that cannot be tried, such as
+    a press on an instance it does not show, breaks the test.
+  - `{ "expect": … }`, at least one.
+- **`expect`** any of: `form` (the name of the form it is in), `alive` (whether it has a life at all),
+  `solid` and `open` (points), `tall` (`[least, most]`, by its solids), `grew` (how much taller than
+  when it was placed, or last carved or cut), `lit` (whether it gives light) and `can` (what it
+  offers now: `carvable`, `climb`, `control`, `grows`, `lifecycle`, `light`, `moves`, `opens`,
+  `relations`, `seat`, `solid`, `use`). `"piece": N` asks one of its pieces.
+
+A growing element's whole room must fit in 4 m each way from where it stands, so test a large one
+at a scale it can be placed at.
+
+**A remix keeps what its parent did.** It is held to its parent's tests as well as its own. To
+change or leave out one of them, name it and say why. The reason is shown to whoever looks at the
+upgrade:
+
+```json
+{ "cases": [], "changed": [{ "name": "it stands whole in wet ground", "why": "it is a willow now, and leans" }] }
+```
+
+`plateau gallery review made/elements/NAME` shows what the remix changes and runs all of its tests.
+`plateau check-element NAME` builds it and runs them too, and leaves what was seen in `report.md`.
+
+A module is made of its one source file and the SDK. `include_str!`, `include_bytes!`, `include!` and
+`#[path]` are refused, and `env!` finds nothing.
+
+**To let a placed thing keep its carving,** draw its first form with the same solids, corner for
+corner and in the same order, as [the spreading oak](../elements/spreading-oak/element.rs) does with
+the oak's trunk. A version of another shape can only be given to a thing nobody carved, cut or tied
+anything to. Keep the module's file name too if it declares relations: they are named after it.

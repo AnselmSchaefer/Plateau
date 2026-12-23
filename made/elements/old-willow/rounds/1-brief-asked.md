@@ -1,0 +1,3 @@
+Someone asks for this Plateau element: An old weeping willow in full leaf, as a still, finished tree: it never grows, changes or needs water. A person can stand under its hanging branches, and its trunk and boughs are solid wood that can be sawn and carried.
+
+Do not write any Rust yet. First say what the element will do, for whoever asks to agree to: its brief, as "The brief" in your guide has it. Say under `cannot` what of the request nothing here can do. Answer with one ```json block.

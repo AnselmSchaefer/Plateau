@@ -423,7 +423,12 @@ impl Session {
         if !asked.action.is_finite() {
             return Some("the action carries a number that is not finite".into());
         }
-        if let Some(module) = asked.action.module_path() {
+        // A step of a project names what its plan does.
+        let planned = match &asked.action {
+            Action::BuildStep { project, step, .. } => self.world.planned(*project, step),
+            _ => None,
+        };
+        for module in planned.as_ref().unwrap_or(&asked.action).module_paths() {
             if !safe_module_path(module) {
                 return Some("the module path must lie under the world root".into());
             }
@@ -767,7 +772,7 @@ impl Replica {
         let find = |n: &Named| waiting.iter().find(|w| w.asked.tag == n.tag).and_then(|w| w.made.get(n.nth)).copied().or_else(|| made.find(n));
         let refused = if !action.is_finite() {
             Some(Outcome::Denied("the action carries a number that is not finite".into()))
-        } else if action.module_path().is_some_and(|module| !safe_module_path(module)) {
+        } else if action.module_paths().into_iter().any(|module| !safe_module_path(module)) {
             Some(Outcome::Denied("the module path must lie under the world root".into()))
         } else {
             name_truly(&mut action, &named, find).err().map(Outcome::Denied)

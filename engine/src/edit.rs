@@ -220,6 +220,10 @@ pub struct Edit {
     /// reserve, not into it): its shape is its own less the box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spare: Option<Spare>,
+    /// A partition mask removes only the part of its box on the discarded side of
+    /// this plane. It follows existing additions in the local log, before later strokes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<ClipPlane>,
 }
 
 /// A box an edit leaves as it was (`Edit::spare`).
@@ -257,11 +261,11 @@ impl Spare {
 
 impl Edit {
     pub fn add(shape: Shape, center: [f32; 3], blend: f32, material: Material, stamp_size: f32) -> Edit {
-        Edit { op: Op::Add, shape, center, blend, material: Some(material), stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None, spare: None }
+        Edit { op: Op::Add, shape, center, blend, material: Some(material), stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None, spare: None, cut: None }
     }
 
     pub fn carve(shape: Shape, center: [f32; 3], blend: f32, material: Option<Material>, stamp_size: f32) -> Edit {
-        Edit { op: Op::Carve, shape, center, blend, material, stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None, spare: None }
+        Edit { op: Op::Carve, shape, center, blend, material, stamp_size, tool: Tool::All, mode: WorldMode::Workshop, only: None, spare: None, cut: None }
     }
 
     pub fn with_tool(mut self, tool: Tool) -> Edit {
@@ -272,6 +276,15 @@ impl Edit {
     pub fn validate(&self) -> Result<()> {
         if self.only.is_some() && self.op != Op::Carve {
             bail!("only a carve can take only some materials");
+        }
+        if let Some(plane) = self.cut {
+            plane.validate()?;
+            if self.op != Op::Carve || !matches!(self.shape, Shape::Box { round: 0.0, .. })
+                || self.blend != 0.0 || self.only.is_some() || self.spare.is_some() || self.material.is_some()
+                || self.tool != Tool::All || self.mode != WorldMode::Workshop
+            {
+                bail!("invalid local cut mask");
+            }
         }
         self.shape.validate()?;
         if !self.center.iter().all(|c| c.is_finite()) {
@@ -320,6 +333,9 @@ impl Edit {
     /// never too long with one (an intersection's).
     pub fn distance(&self, p: [f32; 3]) -> f32 {
         let d = self.shape.distance([p[0] - self.center[0], p[1] - self.center[1], p[2] - self.center[2]]);
+        if let Some(plane) = self.cut {
+            return max_f32(d, crate::math::dot3(plane.normal, p) - plane.offset);
+        }
         match self.spare {
             Some(sp) => max_f32(d, -sp.distance(p)),
             None => d,
@@ -1448,10 +1464,12 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// The save file format's version: 2 named each module with its bytes' hash (`modules`); 3 gives
 /// tiles and plots named roles (`role`) where they had builders, the floor no tile takes away, the
 /// world's `cap`, and a thing's lock (` locked`). Version 6 added pending immersion checks.
-/// Version 7 added construction projects. Version 10 pins the samples a survey must preserve. It is
-/// the only one read: a save of another version is refused (no players yet, so none is kept
-/// working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 10;
+/// Version 7 added construction projects. Version 10 pins the samples a survey must preserve.
+/// Version 11 scoped clips to pre-growth meshes. Version 12 clips local additions in edit order.
+/// Version 13 keeps the tick a living thing was paused at. Version 14 keeps each operation of a
+/// construction project whole, and not its hash alone. It is the only one read: a save of another
+/// version is refused (no players yet, so none is kept working by a shim: AGENTS.md, "One contract").
+pub const SAVE_VERSION: u32 = 14;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1509,7 +1527,7 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 10`.
+/// Reads and writes `plateau-world 14`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
@@ -1846,6 +1864,9 @@ impl WorldSave {
                 body.basins.push(basin);
             } else if line.starts_with("sdf ") {
                 let (edit, author) = parse_sdf_line(line, line_no + 1)?;
+                if edit.cut.is_some() {
+                    bail!("a cut mask belongs to an element");
+                }
                 edit.validate()?;
                 if author.is_some() {
                     any_edit_author = true;
@@ -1910,6 +1931,9 @@ impl WorldSave {
                     .chain(returned.iter_mut().map(|(_, e)| e))
                     .find(|e| e.id == id)
                     .ok_or_else(|| wasmtime::format_err!("line {}: el-sdf references unknown element {id}", line_no + 1))?;
+                if edit.cut.is_some_and(|plane| !target.clips.contains(&plane)) {
+                    bail!("line {}: cut mask without matching element clip", line_no + 1);
+                }
                 target.local_edits.push(edit);
             } else if line.starts_with("relkind ") {
                 let d = crate::graph::Declaration::parse_record(line, line_no + 1)?;
@@ -1981,7 +2005,6 @@ impl WorldSave {
         }
         let clock = clock.unwrap_or(0);
         lives.validate(clock, &elements, &returned)?;
-        projects.validate_components()?;
         Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
     }
 
@@ -2018,8 +2041,13 @@ fn write_element_record(s: &mut String, prefix: &str, el: &PlacedElement) {
     if let Some(p) = el.promoted {
         s.push_str(&format!(" promoted {p}"));
     }
-    for c in &el.clips {
-        s.push_str(&format!(" clip {} {} {} {}", c.normal[0], c.normal[1], c.normal[2], c.offset));
+    for (i, c) in el.clips.iter().enumerate() {
+        let lim = el.clip_limits.get(i).copied().unwrap_or(0);
+        if lim > 0 {
+            s.push_str(&format!(" clip-at {} {} {} {} {lim}", c.normal[0], c.normal[1], c.normal[2], c.offset));
+        } else {
+            s.push_str(&format!(" clip {} {} {} {}", c.normal[0], c.normal[1], c.normal[2], c.offset));
+        }
     }
     if let Some(author) = &el.author {
         s.push_str(&format!(" author {author}"));
@@ -2153,6 +2181,10 @@ fn write_sdf_record(s: &mut String, prefix: &str, e: &Edit, author: Option<&str>
         Some(m) => format!("{tool} only {}", m.names()),
         None => tool,
     };
+    let tool = match e.cut {
+        Some(ClipPlane { normal: [x, y, z], offset }) => format!("{tool} cut {x} {y} {z} {offset}"),
+        None => tool,
+    };
     let tool = match e.spare {
         Some(Spare { lo, hi }) => format!("{tool} spare {} {} {} {} {} {}", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]),
         None => tool,
@@ -2275,6 +2307,7 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
     let mut author: Option<String> = None;
     let mut only: Option<Mask> = None;
     let mut spare: Option<Spare> = None;
+    let mut cut = None;
     let mut idx = tail + 6;
     while idx < tok.len() {
         match tok[idx] {
@@ -2302,6 +2335,13 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
                 only = Some(Mask::from_names(names).ok_or_else(|| wasmtime::format_err!("line {line_no}: unknown material in `only {names}`"))?);
                 idx += 2;
             }
+            "cut" => {
+                if cut.is_some() {
+                    bail!("line {line_no}: duplicate cut mask");
+                }
+                cut = Some(ClipPlane { normal: [pf(idx + 1)?, pf(idx + 2)?, pf(idx + 3)?], offset: pf(idx + 4)? });
+                idx += 5;
+            }
             "spare" => {
                 if spare.is_some() {
                     bail!("line {line_no}: duplicate `spare` in sdf record");
@@ -2321,7 +2361,7 @@ fn parse_sdf_line(line: &str, line_no: usize) -> Result<(Edit, Option<String>)> 
             other => bail!("line {line_no}: trailing token `{other}` in sdf record"),
         }
     }
-    Ok((Edit { op, shape, center, blend, material, stamp_size, tool: tool.unwrap_or(Tool::All), mode: mode.unwrap_or_default(), only, spare }, author))
+    Ok((Edit { op, shape, center, blend, material, stamp_size, tool: tool.unwrap_or(Tool::All), mode: mode.unwrap_or_default(), only, spare, cut }, author))
 }
 
 fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
@@ -2359,6 +2399,7 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
     let mut rot = None;
     let mut promoted = None;
     let mut clips = Vec::new();
+    let mut clip_limits = Vec::new();
     let mut author = None;
     let mut params = Vec::new();
     let mut locked = false;
@@ -2382,7 +2423,26 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
                 let normal = [pf(idx + 1)?, pf(idx + 2)?, pf(idx + 3)?];
                 let offset = pf(idx + 4)?;
                 clips.push(ClipPlane { normal, offset });
+                if !clip_limits.is_empty() {
+                    clip_limits.push(0);
+                }
                 idx += 5;
+            }
+            "clip-at" => {
+                let normal = [pf(idx + 1)?, pf(idx + 2)?, pf(idx + 3)?];
+                let offset = pf(idx + 4)?;
+                let lim = tok
+                    .get(idx + 5)
+                    .ok_or_else(|| wasmtime::format_err!("line {line_no}: missing clip-at limit"))?
+                    .parse::<u32>()
+                    .map_err(|e| wasmtime::format_err!("line {line_no}: bad clip-at limit: {e}"))?;
+                if lim == 0 {
+                    bail!("line {line_no}: clip-at limit must be nonzero");
+                }
+                clip_limits.resize(clips.len(), 0);
+                clips.push(ClipPlane { normal, offset });
+                clip_limits.push(lim);
+                idx += 6;
             }
             "locked" => {
                 locked = true;
@@ -2411,7 +2471,7 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
             other => bail!("line {line_no}: unknown element field `{other}`"),
         }
     }
-    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, local_edits: Vec::new(), author, params, locked })
+    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, clip_limits, local_edits: Vec::new(), author, params, locked })
 }
 
 fn material_from_name(name: &str) -> Option<Material> {

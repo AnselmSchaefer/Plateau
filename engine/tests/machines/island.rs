@@ -80,8 +80,9 @@ fn survivors(world: &mut World) {
         assert_eq!(world.graph.parent_of(id).map(|p| p.0), Some(parent));
         assert_eq!(world.owner_of(id), Some("ann"));
     }
+    // I3: each sawn half of bench #6 retains its 1 surviving seat.
     for half in [7, 8] {
-        assert!(world.runtime.affordances_of(half).unwrap().seats.is_empty());
+        assert_eq!(world.runtime.affordances_of(half).unwrap().seats.len(), 1);
     }
     cavity(world, true);
 }

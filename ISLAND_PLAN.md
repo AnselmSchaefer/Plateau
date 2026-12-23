@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-20 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-23 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -628,17 +628,16 @@ recordings replay unchanged.
   returned objects, inspector, checkpoints and network messages. Review element,
   character and save version changes together.
 
-[Half-dug house](docs/ISLAND_HOUSE.md) ·
-[Project 12](engine/tests/corpus/house/partial.json) ·
-[Sealed save](engine/tests/corpus/house/partial.plateau) ·
+[Half-dug house](docs/ISLAND_HOUSE.md#the-room-in-the-bank) ·
+[Project 12 in its save](engine/tests/corpus/house/partial.plateau) ·
 [Construction tests](engine/tests/construction.rs) ·
 [Costs and reader review](docs/ISLAND_REVIEW.md) ·
 [Measurement program](engine/examples/island_costs.rs)
 
 All four scripted routes finish with the same save within each policy. Dig
 the back half next. Keep the stone steps and the tiny home's reserved space.
-Survival still needs 900 labour ticks, six timber and seven stone, including
-five stone reserved for the post. The I0 bill now serves as the reference for the saved project.
+Survival still needs 956 labour ticks, six timber and seven stone, including
+six stone reserved for the post. The I0 bill was drawn up by hand. Since I4 the engine reckons it.
 The seed 1 house with real tools, occupants and hauling remains an I5 test.
 
 Two character changes account for 1,343,122 bytes of undo history in a
@@ -750,7 +749,7 @@ of the manual build. All four routes matched the reference after every step
 in both modes. A late join, duplicate delivery, rollback, undo and redo kept
 the same receipts and graph links. The [house guide](docs/ISLAND_HOUSE.md)
 shows how to inspect and replay the remaining work. Survey and design
-expansion still use fixtures. Labour ticks and materials are design units
+expansion used fixtures until I4. Labour ticks and materials are design units
 until the physical work in I5.
 
 **Local checks for the seed.** The session test starts at tick 59. Ann receives
@@ -1404,19 +1403,59 @@ Depends on I2. Implement one partition operation for `live/objects.rs` and
 `live/falls.rs`. Integrate `cut`, `support`, `live/declared`, graph, physics,
 water, carrying, ownership and history.
 
-- [ ] Exercise the complete trunk, branch, stump and root sequence. Reassign
+- [x] Exercise the complete trunk, branch, stump and root sequence. Reassign
   capabilities using retained anchors. Handle repeated cuts and an unanticipated
   split through a promoted object's local edit mask.
-- [ ] Preserve rigid shape, cuts, resource totals and ancestry. Apply owner,
+- [x] Preserve rigid shape, cuts, resource totals and ancestry. Apply owner,
   lock, quota and connection rules to each result. Validate fallback fragments.
-- [ ] Split a tree at its growth limit. Verify that felling still works, both
+- [x] Split a tree at its growth limit. Verify that felling still works, both
   pieces remain accounted for and the stump gains no extra growth allowance.
-- [ ] Teach the growing oak to resprout only from its viable rooted portion.
+- [x] Teach the growing oak to resprout only from its viable rooted portion.
   Prove the same protocol works for the lamp, whose detached casing cannot use
   the energy retained by its power source.
-- [ ] Build a support from felled timber. Dismantle, recover and reuse it.
+- [x] Build a support from felled timber. Dismantle, recover and reuse it.
   Distinguish releasing a joint from breaking a part. Check support, rights,
   remaining material and connections after replacement, undo and replay.
+
+**Done, 2026-12-21.** Both `World::cut` (`live/objects.rs`) and `World::split`
+(`live/falls.rs`) now route through one unified `World::partition_element`
+(`live/partition.rs`) on `plateau:region@0.15.0` and `plateau-world 12`.
+The save records which instances existed at the cut (`clip-at`). If an object
+already has local additions, a bounded `el-sdf` cut mask partitions those too.
+Later repair strokes can cross the plane. Undo, redo and reload preserve this order.
+
+- `ObjectPhysics::compute_edited` (`engine/src/cut.rs`) recomputes surviving mass,
+  volume, and tight bounds across local carves and component masks without
+  double-counting; `revalidate_affordances` checks seats (3-point hip footprint +
+  headroom clearance + upright/grounded check in `live/seats.rs`), controls
+  (remapped seat + non-cut part preservation for carved vehicles), and climbs
+  against surviving material. Occupied seats and controls block cuts, splits, and
+  carves (`seat_in_use`), including redo. Undoing the first carve restores the
+  original physics and seats immediately.
+- `World::partition_element` invokes the guest `partition` callback with surviving
+  anchors (using connected-component tie-breaking on mask splits for thin tips
+  such as roots), surviving mass, and support state, enforcing stock conservation,
+  inherited growth `room`, shape preservation, and switch/bulb presence, falling
+  back to inert fragments on any guest trap or invalid proposal. Staged forms must
+  agree with independent scene and affordance exports, inherit their grips and
+  place every declared anchor on the surviving piece.
+- `elements/growing-oak/element.rs` requires the root tip (`3`) and neck (`4`).
+  Short and tall stump and resprout forms (`4..=11`) distinguish which pieces
+  retain a climb. New wood must touch the edited stump and fit its inherited room.
+  `elements/lamp/element.rs` adds `describe-body` anchors and `partition`,
+  retaining settled remaining stock only on the fragment holding
+  the power source (`"powered base"`, form `3` when bulb/switch are severed).
+- [Descendants](engine/tests/descendants.rs) exercises the complete trunk, mask-split
+  branch, low stump, 2 cm hollow, root cut, re-sawn carried log, pond flotation,
+  two-size carrying, strength/permission root pulling, parked `growth-room` split,
+  lamp mid-stem and hood cuts, SDK-built `partition` guests with valid controls,
+  duplicated stock, unknown forms, traps, changed scenes, invalid grips and
+  misplaced anchors. It also covers severed `OnCut::Anchor` relations, occupied
+  seats, local additions and repairs, low root cuts, felled-timber `branch-platform/mount` dismantle/recover/reuse vs break,
+  and session disconnect during settling + undo/redo/reload replay. Updated the I0
+  bench control in [support.rs](engine/tests/support.rs) and the island recording
+  in [machines/island.rs](engine/tests/machines/island.rs) to assert surviving
+  seats and non-double-counted mass/displacement.
 
 **Exit tests.** Cut high, low, sideways and through a branch. Saw a carried log
 again after setting it down. Verify support, carrying at both sizes, flotation,
@@ -1429,25 +1468,284 @@ The children never restore the entire tree or share mutable state.
 Depends on I1–I3 for release. Begin indexing existing modules during I1. Extend
 `make/`, `engine/src/modules.rs`, `play/src/place.rs` and in-world inspection.
 
-- [ ] Import the current oak, fitted door and a character as search fixtures.
+- [x] Import the current oak, fitted door and a character as search fixtures.
   Resolve executable bytes by hash. Implement inspect, search, preview, configure,
   place, remix and private publication. Rebuild the index without losing entries.
-- [ ] Let the creator refine a character or an existing object in the Workshop.
+- [x] Let the creator refine a character or an existing object in the Workshop.
   Show the proposed changes, run inherited and new tests, preview a selected
   upgrade and commit or cancel it. Upgrade one carved static oak to a growing
   variant while a second stays static. Verify both after undo, redo and reload.
-- [ ] Implement the brief, scenario runner, build, judge, bounded repair and trial
+- [x] Implement the brief, scenario runner, build, judge, bounded repair and trial
   flow. Update [the authoring guide](make/ELEMENT_GUIDE.md). Keep a scripted
   writer for CI, following [the existing tests](make/tests/make.rs).
-- [ ] Preview the enforced bounds and run an unattended trial with abundant
+- [x] Preview the enforced bounds and run an unattended trial with abundant
   resources. Show which limit stopped growth and how to pause or remove the tree.
-- [ ] Run a real AI authoring trial for a water-loving willow and an independently
+- [x] Run a real AI authoring trial for a water-loving willow and an independently
   prompted non-growing variant. Retain the prompts with permission, sources,
   validation reports, repair count, elapsed time, cost and reproducible artifacts.
-- [ ] Capture a handmade staircase as a blueprint. Ask AI to design the
+- [x] Capture a handmade staircase as a blueprint. Ask AI to design the
   hillside house around it. Implement site preview, cost estimates, guided
   building, partial delegation and full local execution. Pause, finish a step
   by hand and resume offline. Compare a second build using the saved blueprint.
+
+**Local Gallery done, 2026-12-21.** No contract or save change: still
+`plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 12`.
+
+- `engine/src/gallery.rs` keeps an entry in `catalog/<sha256>/`: the module under its
+  own stem (so its relations keep their names), `source.rs`, `pictures/`, a private
+  prompt and `manifest.json`. The manifest keeps the author's `Authored` words apart
+  from `Observed`, which is made again from the bytes (`observe`: capabilities such as
+  `seat`, `climb`, `light`, `grows`, `carvable`; sizes, declared params, forms,
+  materials, bounds, mass, relations, a character's facts). `verify` finds a claim
+  edited by hand, and a tag never grants a capability. `revise` writes a new metadata
+  revision and keeps the old one in `revisions/`. Invalid metadata options leave
+  the entry untouched. Search compares `index.json` with the current entries, so it
+  recovers from stale metadata, damaged indexes and repaired modules. Broken
+  folders are reported and left out of the results.
+- **Pinned artifacts.** Every entry records its contract and stays `experimental`.
+  One built for another contract is listed as needing a rebuild and refused with that
+  message, so no old bytes are reinterpreted.
+- **Resolve by hash.** `modules::exact_bytes` serves saves, `ElementCatalog`,
+  `CharacterCatalog`, play's first tile and the server's file list. A module whose
+  folder was renamed, or whose path now holds other bytes, is read from the entry with
+  the recorded hash, never a later one. A missing entry names the hash it needs.
+  Gallery paths pin the executable even on first placement. Palette scans keep
+  the versions already loaded by the world, including unsaved placements.
+- `plateau gallery` (`make/src/gallery.rs`) can `import` (`--all` checks each carried
+  and made module), `publish` (private to this machine, with a `lineage.json` naming
+  the parent), `search`, `inspect`, `preview` (whole, tiny's eyes, person's eyes),
+  `configure` (by declared name, within range), `place`
+  (through `World::apply`, named `catalog/<sha256>/<stem>.wasm`), `remix` (only if
+  reuse allows and the source was kept), `describe`, `index` and `verify`.
+  Import and publication run the area laws with any saved sketch, neighbours and
+  landscape. Element previews load both SDF and scene geometry in a disposable world.
+  `make-element` and `make-character` offer a matching entry before asking a model
+  (`--new` makes one anyway). Characters use `plateau-play --character`. A remix
+  is offered only when the author allows it and the source is available.
+- In `plateau-play`, the palette also lists Gallery elements, deduplicated by hash.
+  `/` searches it, best first, and `Tab` cycles through the results. `Shift+I` names
+  the aimed element's entry, author, license, reuse and parent.
+- [make/tests/gallery.rs](make/tests/gallery.rs) covers fixtures found by light,
+  door, oak, kind, capability, size and license; private prompts; reimports; index
+  loss and corruption; prefix and ambiguity; tampered bytes and claims; a world reopened
+  after its door, badger and garden folders were renamed or replaced; configured
+  placement; a metadata revision and a fix that leave the placed oak on its hash; and
+  a remix built with the pinned toolchain and published with its parent, while
+  use-only and sourceless entries and failing drafts are refused. `play/src/place.rs`
+  tests that search and chat each handle their own Enter key.
+
+Surprises and gaps for the next items:
+
+- `picture` drew only solid geometry, so previews showed the oak's trunk without its
+  crown. The willow trial below put that right.
+- Only lifecycle elements name their parameters (`describe-forms`). Elements that read
+  free `params()`, such as the hobbit door's site params, cannot be configured by name
+  yet. Named params for every element is a contract change for the Workshop item.
+- Bytes alone do not tell an area from an element. `import` takes the kind from where
+  the module lies, and `publish` of a loose module assumes an element.
+- `net::files::is_character` still decides by folder. A Gallery character would be
+  offered to the server as an element. Fix it with server admission (I7) at the latest.
+- An entry records the repository's toolchain when it entered. Rebuilding its source
+  to the same hash is not yet checked. Do that before entries stop being experimental.
+
+**Selective upgrades done, 2026-12-22.** No contract or save change. One new action,
+`Action::Upgrade`, names the target, the hashes of both versions and the params.
+
+- **One thing changes** (`engine/src/live/upgrade.rs`). The owner gives a placement, or the
+  character they are, another version of its module. `World::try_upgrade` works out the
+  whole upgrade first and changes nothing. A version with the same solids keeps carving,
+  cuts, ties and owner. One of another shape is accepted only where nothing was carved,
+  cut, tied or rested on. A life is carried by form ID, and stock and room never grow.
+  A static thing that gains a life begins it at the upgrade. Anything that cannot be
+  carried over refuses the upgrade and leaves the world as it was.
+- **Undo** puts the earlier version back where the thing is by then. **Redo** works the
+  upgrade out again. Both check the recorded hashes. Replay, rollback, a guessing client
+  and a late joiner all come to the same world.
+- **What it changes** (`engine/src/revision.rs`) is told from the two modules' bytes:
+  properties, parts, actions and tests added, replaced or removed.
+- **Tests** (`engine/src/trial.rs`) are data in `tests.json`: a site, steps and what must
+  then be so. They are kept in the entry's authored metadata and run at publication and
+  before an upgrade. A remix is held to its parent's tests. It must name any it changes or
+  drops, with a reason that is shown with the change.
+- **A copy first.** `revision::propose` runs the tests, then opens a copy of the world, makes
+  the upgrade, watches it for 10 s, undoes it and redoes it. Only versions made from
+  what the thing is are offered.
+- `plateau gallery review` shows a remix's changes and test results before it is published.
+  `plateau gallery upgrade` shows a proposal for a saved world, with pictures of the copy
+  if asked, and writes the save only with `--commit`. In `plateau-play`, `L` looks at the
+  versions of the aimed thing and `Shift+L` at those of one's character. The proposal is
+  worked out beside the window, with the outcome as a ghost. `Enter` commits, `Esc` cancels.
+- **The plain player's template** is `characters/plain-person`. A test holds it to a player
+  without a character, bit for bit, at three heights.
+- `elements/spreading-oak` is a remix of the oak with the same trunk. In
+  [engine/tests/upgrades.rs](engine/tests/upgrades.rs) and
+  [make/tests/gallery.rs](make/tests/gallery.rs) one of two carved oaks becomes it and
+  grows a bough over wet ground. The other keeps its bytes, shape and mass. Both are
+  checked after undo, redo and reload.
+
+Surprises and limits:
+
+- **A growing oak cannot be full size.** Its room must fit in 4 m each way, so the oak's
+  own tests failed on the remix until they were run at half size. The change list now
+  shows the room a growing element asks for.
+- A relation is named after its module's file. A remix published under another name does
+  not know the old ties, so those must be ended first.
+- Landforms are not upgraded. They are part of the land and can be sculpted or placed again.
+- Undoing the change from static to growing loses what grew. Redo begins the life again.
+- A growing body has no moving pieces, so the spreading oak neither sways nor rustles.
+  The change list says so (`removes property moves`).
+- In a shared world only modules on the server's list can be used. The server does not list
+  unplaced Gallery entries yet (I7).
+- Tests could not press a switch, cut or bring a second player. The next item added that.
+
+**Brief, tests, repair and trial done, 2026-12-22.** No contract or save change. The test
+format gained steps and expectations. Those written before still read the same.
+
+- **Agree first** (`make/src/brief.rs`). `plateau make-element "<words>"` and
+  `make-character` ask for a brief and no Rust: what it will do, its params and forms by name,
+  what of the request nothing here can do, and tests. It is printed and left in the made folder
+  as `brief.json` and `tests.json` for whoever asked to change. `--brief NAME` goes on from
+  there, `--yes` does so at once. A brief is refused if a test expects what no element is ever
+  seen to do, or if no test, its own or inherited, comes to one of its forms.
+- **Scenario runner** (`engine/src/trial.rs`). Besides waiting and carving, a test can saw a
+  thing through and ask about each piece, take a piece away, press an instance, have another
+  player stand somewhere for a while, put a stone in the way and require that something is
+  refused. It can ask whether a piece is alive, how much it grew, whether it is lit and what it
+  offers in its present form. What was seen after each step is kept and told with whatever broke.
+  A step that could not be tried at all is not taken for a refusal.
+- **Build** (`make/src/compile.rs`). The compiler runs in the thing's own folder with an empty
+  environment and limits on time, memory and file size. A source that would have it read another
+  file is refused, first by its words and then by rustc's own list of what it read. That list is
+  checked after a failed build too, since an error message can quote a file.
+- **Repair** (`make/src/workshop.rs`). One loop now makes elements and characters. It judges by the
+  laws, the brief's names and the tests, and sends back what broke at most three times. If nothing
+  keeps the brief, the last draft stays in the folder with what was last said of it and no module,
+  so it can be neither placed nor published. `--brief NAME` goes on from it, or from what was
+  changed by hand. Nothing made or agreed to is begun over.
+- **A changed rule** is `--from REF|NAME`: the writer gets the entry's source and tests, and the
+  result is a remix that keeps its parent in `lineage.json` and is held to its tests. Made from a
+  draft that is not published yet, it takes over that draft's tests, since no entry keeps them.
+- **Trial.** `plateau-play --trial made/elements/NAME` sets the thing out in a world of its own: in
+  dry ground, in a puddle and, if it grows, under a stone, at the scale of its first test. Every tool
+  and both sizes are at hand. `,` and `.` slow and hurry the clock up to 64 times, `F9` begins
+  again, and what each copy is, what stops it and what became of it are told as it happens.
+- **Without a model.** `Scripted` answers from a list, and `--writer script --script FOLDER` from
+  files. [make/tests/workshop.rs](make/tests/workshop.rs) takes a request through a bad brief, a
+  brief changed by hand, a draft that grows in the dry, one that does not build and a right one,
+  then publishes it and offers it to the next request. A second draft fails until the limit and is
+  gone on with, a third is a remix, a fourth a character. CI runs these in a job of its own
+  (`making`).
+
+Surprises and limits:
+
+- A trunk left lying on its stump keeps it from sprouting, and after two tries it stops for good
+  until its owner asks again. A test takes the trunk away first (`take`).
+- The compiler is limited and watched, not shut in by the operating system. It runs nothing of what
+  it compiles.
+- Doors and other moving parts can be pressed, but a test cannot yet ask where a moved part is, sit
+  in a seat or work a control.
+- A free-standing element is shown to the writer in words only. The one look at pictures is for
+  areas, characters and elements made for a site.
+- A real model first went through it in the willow trial below.
+
+**Growth limits, pause and the unattended trial done, 2026-12-22.** `plateau-world 13`
+replaces version 12: a life keeps the tick it was paused at.
+
+- **Seen before planting.** Holding something that grows, a player sees the room it would be
+  planted with as a box about the ghost, and in words how tall, wide and deep it may grow and
+  which limit cuts each: the size its author gave it, this world's `growth-room` or the engine's
+  4 m (`live::room::Bounds`). `plateau gallery place` and `inspect` say the same. The box is the room
+  the engine goes on to hold it to.
+- **What stopped it.** A refused step now names its limit. The 4 m span of what is solid used to
+  be refused as "outside the local trial volume" and tried again. It is now a limit like the
+  others, told in plain words, and stops the body at once.
+- **Left alone.** `trial::left_alone` puts four copies in puddles with nobody by and runs the
+  clock. `plateau gallery leave REF --minutes 60` does an hour in half a second. Every living thing
+  made in the Workshop is left alone for ten minutes before it is kept, and `report.md` says what
+  it came to. [engine/tests/limits.rs](engine/tests/limits.rs) does this with a stalk that never decides
+  to stop: its author's size, a world's rule and the engine each stop it in turn, and an hour
+  later it has cost one call for each form and one refusal.
+- **Pause and remove.** `Action::Pause` holds a living thing as it is. Its owner asks, or an owner
+  of the land it stands on. Its time stands still, so an hour's pause is not an hour's growth. It
+  survives a save, a join, a rollback, a cut and an upgrade. `Shift+0` pauses and resumes in the
+  game. Every unattended trial also pauses one, lets it go on and takes all of them away, and fails
+  if anything is left.
+
+Limits: a pause holds one thing and what is cut from it. Pausing a whole lineage comes with
+reproduction (I5), as do limits on how many trees a tile may hold.
+
+**The hillside house done, 2026-12-23.** `plateau-world 14` replaces version 13: a project keeps
+its operations whole. A design is data under a contract of its own, `plateau:blueprint@1`. The
+[house document](docs/ISLAND_HOUSE.md) shows the trial and how to run it.
+
+- **A design** (`engine/src/blueprint.rs`) is steps in whole millimetres from an origin: survey, dig,
+  put down, place, fit to an opening, or build another design by its hash. It says what no step may
+  reach into and what must be so at the end, down to a walk through it. It is counted out whole before
+  anything is tried. A cycle, a missing piece and a size past the limits are refused then.
+- **Capture.** `plateau blueprint capture`, or `Shift+F2` in the window, keeps what a player built by
+  hand in a box as a design. Only what is wholly theirs goes in, and what was left out is said.
+- **Preview.** The design is built on a copy of the world as the player's own actions. That tells what
+  stands there already, what each step costs, whose things or rights are in the way, which checks are
+  kept and how it would look. The world is not touched.
+- **Building.** The owner says which steps may be done without them. A step they do in their own way
+  counts once what it asks for is there. A changed site stops the work until what is left is agreed
+  to anew. Given up, what is built stays. `plateau blueprint` does all of it on a save, and `F2` in the
+  window, there also one step after another at the pace of the work.
+- **The trial.** On the seed 1 island Ann builds eight strokes of stairs and a lantern. `plateau design`
+  showed a model the site and had it draw a house around them, in eleven rounds with five repairs:
+  1,177 s of its time, worth $4.64 at the API's prices on a subscription.
+  Actual charges are unknown. The house is 48 steps with twelve checks. Behind her stairs nine steps are there already
+  and the rest takes 208.5 s of work, 19 timber and 140 stone.
+- **Offline.** [make/tests/hillside.rs](make/tests/hillside.rs) replays all of it without a model or a
+  network. She keeps eleven steps for herself and the rest is done for her. It stops after twenty steps,
+  and the folder it was drawn up in and the Gallery's index are deleted. It goes on from the save. She
+  digs the bed's nook her own way, and it counts. The same design then builds a second house on
+  another hill. Captured again, the two are the same step by step, but for her nook and a hole that
+  was not needed in bare rock.
+- [engine/tests/blueprints.rs](engine/tests/blueprints.rs) and
+  [make/tests/blueprints.rs](make/tests/blueprints.rs) cover the rest: another's work left out of a
+  capture, a taken step revoked or changed halfway, a design from a scripted writer, and refusals.
+
+Surprises and limits:
+
+- Pictures and checks passed before anyone stood in the house. The window showed cuts that left a skin
+  as thin as paper across the window and the flue, lamps that burn five seconds, and lamplight drawn
+  too weakly to be seen by day. The estimate now tells the first two before anything is built. The
+  third was the viewer's, and is mended for every lamp.
+- Work and supplies are the project's own account. They are not paid from what a player carries and take
+  no time in the world. Hauling, tools and salvage are I5.
+- In a shared world nothing is built by a design from the window yet.
+- Ann is the test's player, moved by a script. Nobody at a keyboard has built with it yet.
+- A design cannot be stretched. It has no named dimensions to change in the preview, only its place,
+  its quarter turns and who does which step.
+
+**The willow trial done, 2026-12-23.** No contract or save change. The
+[willow document](docs/ISLAND_WILLOW.md) has the words, the records and how to see the trees.
+
+- **Three trees from words**, by a real model: a willow that grows only with its foot in water, an old one
+  that never grows, asked for on its own, and a remix of the first that grows in the dry as well. Eleven
+  rounds and four repairs took 933 s of the writer's time. Their estimated API price is $5.17. Actual charges are unknown.
+  The command checks the subscription before each request and stops when the CLI reports extra usage (`make/src/claude.rs`).
+- **Kept whole** in `made/elements/`: each question and answer, the brief, the tests, the reports and the
+  log. The sources are as the model wrote them, and build to the same modules again.
+- **Repairs.** Two rules about sawing were not in the guide and cost three of the four. A cut is kept
+  against places in the shape's list, so new wood goes after everything that was cut. The saw goes across
+  the longest way of a thing. The guide has both now.
+- **The grove** ([make/tests/willows.rs](make/tests/willows.rs)): asked for again, each is offered without a
+  model. Planted, saved, its folders renamed and the index deleted, the grove opens as the same world. When
+  the remix is published, the willows that stand keep their hash, and one of them alone is given the
+  changed rule and grows on.
+- **Pictures** draw what is seen but is not solid, with its shade, and have all of a thing in the frame.
+  What grows is pictured grown too (`grown.png`).
+
+Surprises and limits:
+
+- New wood was tried against the ground as one box about trunk and crown, so nothing with a crown grew on a
+  slope. Each piece that hangs together now has its own box.
+- An entry was described by its source's comment, and the words it was made from did not find it. Now its
+  brief describes it.
+- One run of each shows that the loop closes, not how often. No one but whoever looks judges how a
+  free-standing element looks: its writer is told what broke in words.
 
 **Exit tests.** A matching request reuses an entry without a model call. A changed
 rule produces a traceable remix. Run a deliberately broken draft through correction
@@ -1455,6 +1753,10 @@ and a permanently failing draft through the retry limit. Rename source folders,
 clear the index and reopen a saved grove offline. Publish a new revision and show
 that previously placed trees still use the old hash. Complete the local loop without
 hand-editing generated Rust or adding engine knowledge of willow trees.
+
+**Passed, 2026-12-23.** The [willow document](docs/ISLAND_WILLOW.md#the-exit-tests-of-i4) says where each is
+shown: [willows.rs](make/tests/willows.rs) for the grove and its sources, [workshop.rs](make/tests/workshop.rs)
+for a draft broken on purpose and one that never comes right. CI runs both, without a model.
 
 ### I5 · An ecosystem of independently authored objects
 
@@ -1601,7 +1903,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I2 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 10`. While the single-contract rule applies, replace
+I4 uses `plateau:region@0.15.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and `plateau-world 14`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

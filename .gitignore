@@ -16,3 +16,6 @@
 
 # Landscapes (`plateau landscape`): made again from the seed and reach a save names when missing.
 /landscapes/
+
+# The local Gallery (`plateau gallery`, ISLAND_PLAN.md I4): this machine's entries, kept by hash.
+/catalog/

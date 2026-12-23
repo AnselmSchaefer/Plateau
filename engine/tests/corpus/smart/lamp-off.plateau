@@ -1,11 +1,11 @@
-plateau-world 10
+plateau-world 14
 area Garden
 seed 1
 clock 90 3
 life 1 {"value":{"form":1,"state":[1,90,0],"last":90,"stock":210,"wake_at":null},"born":0,"since":90,"generation":3,"sequence":null,"refusal":null}
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
-module elements/modules/lamp.wasm sha256 b3d93a948da62cd742cac47049286505dffc30f7ce646e13decab5a711c3d546
+module elements/modules/lamp.wasm sha256 9d30a42d8ce5c5a6d7b6cd6f1375e18d866cf18217d6bf6de00e48ac31565232
 element 1 elements/modules/lamp.wasm seed 1 pos 27.2 0 48 yaw 0 scale 1 size 1.7 after 0 author ann
 rel rests_on 1 terrain
 rel owned_by 1 @ann

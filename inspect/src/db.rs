@@ -85,11 +85,15 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
         sql(tx.execute("INSERT INTO meta VALUES ('code', ?1)", params![path.display().to_string()]))?;
     }
     let has_end = inputs.end.is_some();
+    let mut plans = std::collections::BTreeMap::new();
     for (role, path) in [("start", &inputs.start), ("end", &inputs.end)] {
         if let Some(path) = path {
             let s = save::Save::parse(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
             sql(tx.execute("INSERT INTO saves VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![role, path.display().to_string(), s.version, s.area, s.seed as i64, s.edits as i64, s.elements.len() as i64]))?;
             for (id, project) in &s.projects {
+                if role == "start" {
+                    plans.insert(u64::from(*id), project["plan"].clone());
+                }
                 sql(tx.execute("INSERT INTO projects VALUES (?1, ?2, ?3)", params![role, id, project.to_string()]))?;
             }
             for r in &s.relations {
@@ -114,7 +118,8 @@ pub fn load(db: &Path, inputs: &Inputs) -> Result<String> {
         }
     }
     if let Some(path) = &inputs.log {
-        let lines = history::read_log(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut lines = history::read_log(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        history::resolve_steps(&mut lines, plans);
         for l in &lines {
             sql(tx.execute(
                 "INSERT INTO actions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -230,10 +235,20 @@ mod tests {
         let db = open(&path).unwrap();
         let p = crate::query::project(&db, 12).unwrap();
         let text = crate::query::project_text(&p);
-        assert!(text.contains("3/6 steps complete") && text.contains("next step back") && text.contains("5 stone reserved"), "{text}");
-        let door = crate::query::why_text(&crate::query::why(&db, 2).unwrap());
-        assert!(door.contains("hobbit-door.wasm") && door.contains("project #12, step door"), "{door}");
-        let _ = std::fs::remove_file(path);
+        assert!(text.contains("3/6 steps complete") && text.contains("next step back") && text.contains("6 stone reserved"), "{text}");
+        // The log names the step alone; what it puts down is in the plan, that of the save or of the log.
+        let why = |db: &Connection| crate::query::why_text(&crate::query::why(db, 2).unwrap());
+        let door = why(&db);
+        assert!(door.contains("hobbit-door.wasm") && door.contains("project #12, step entry.door"), "{door}");
+        load(&path, &Inputs { start: None, ..inputs.clone() }).unwrap();
+        assert_eq!(why(&open(&path).unwrap()), door);
+        // What stands for a step is told by the save, whether the step put it there or it was found.
+        let end = path.with_extension("plateau");
+        let half = std::fs::read_to_string(dir.join("partial.plateau")).unwrap();
+        std::fs::write(&end, half.replace("[null,null,null]", "[null,null,null,null,1,2]")).unwrap();
+        load(&path, &Inputs { end: Some(end.clone()), ..inputs }).unwrap();
+        assert!(why(&open(&path).unwrap()).contains("it is step entry.door of project #12"));
+        let _ = (std::fs::remove_file(path), std::fs::remove_file(end));
     }
 
     #[test]
@@ -259,7 +274,7 @@ mod tests {
         let db_path = dir.join("start-only.db");
         std::fs::write(
             &start,
-            "plateau-world 10\narea Test\nseed 1\nlife 7 {\"value\":{\"form\":1,\"wake_at\":120,\"stock\":210,\"last\":90},\"refusal\":\"Failed\"}\nelement 7 elements/modules/seed.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
+            "plateau-world 14\narea Test\nseed 1\nlife 7 {\"value\":{\"form\":1,\"wake_at\":120,\"stock\":210,\"last\":90},\"refusal\":\"Failed\"}\nelement 7 elements/modules/seed.wasm seed 1 pos 10 0 10 yaw 0 scale 1 size 1.7 after 0\n",
         )
         .unwrap();
         let inputs = Inputs { start: Some(start), ..Inputs::default() };

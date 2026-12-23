@@ -85,24 +85,24 @@ fn start(tick: u64, on: bool, left: u64) -> Result<Start, Failure> {
 
 impl Lifecycle for Lamp {
     fn describe_forms(&self) -> Definition {
-        let form = |id, name: &str| Form {
+        let form = |id, name: &str, use_item| Form {
             id,
             name: name.into(),
             events: Subscriptions {
-                use_item: true,
+                use_item,
                 ..Default::default()
             },
             probes: vec![],
         };
         Definition {
-            forms: vec![form(2, "lit"), form(1, "off")],
+            forms: vec![form(2, "lit", true), form(1, "off", true), form(3, "powered base", false)],
             parameters: vec![],
             mature: None,
         }
     }
 
     fn initial(&self, _: DefinitionInput, form: u16, now: Context) -> Result<Start, Failure> {
-        if now.stock != 300 {
+        if now.stock != 300 || !matches!(form, 1 | 2) {
             return Err(Failure::BadState);
         }
         start(now.tick, form == 2, now.stock)
@@ -110,12 +110,33 @@ impl Lifecycle for Lamp {
 
     fn validate_life(&self, _: DefinitionInput, current: Life) -> Result<(), Failure> {
         match (current.form_id, read_counter(1, &current.state)?) {
-            (1, 0..=300) | (2, 0..=299) => Ok(()),
+            (1 | 3, 0..=300) | (2, 0..=299) => Ok(()),
             _ => Err(Failure::BadState),
         }
     }
 
+    fn describe_body(&self, input: DefinitionInput, current: Life, _: u32) -> Result<Body, Failure> {
+        self.validate_life(input, current)?;
+        Ok(Body {
+            shape: self.scene(),
+            parts: vec![],
+            part_ids: vec![],
+            anchors: vec![
+                Anchor { id: 1, at: point(0.0, 0.11, 0.14), part_id: None },
+                Anchor { id: 2, at: point(0.0, 0.04, 0.0), part_id: None },
+                Anchor { id: 3, at: BULB, part_id: None },
+            ],
+            offers: Affordances { seats: vec![], controls: vec![], climbs: vec![] },
+            seat_anchors: vec![],
+            control_anchors: vec![],
+            climb_anchors: vec![],
+        })
+    }
+
     fn respond(&self, _: DefinitionInput, current: Life, event: Cause, now: Context) -> Result<Proposal, Failure> {
+        if current.form_id == 3 {
+            return Err(Failure::Unavailable);
+        }
         let lit = current.form_id == 2;
         let pressed = match event {
             Cause::UseItem(1) => true,
@@ -139,6 +160,34 @@ impl Lifecycle for Lamp {
             commands: vec![Command::SetLight(light(1, BULB, COLOUR, if on { POWER } else { 0.0 }, RANGE))],
             births: vec![],
         })
+    }
+
+    fn partition(&self, _: DefinitionInput, current: Life, _: Separation, pieces: Vec<Fragment>, now: Context) -> Result<Vec<Survivor>, Failure> {
+        if u64::from(read_counter(1, &current.state)?) + now.stock != 300 {
+            return Err(Failure::BadState);
+        }
+        let lit = current.form_id == 2;
+        let spend = if lit { (now.tick - now.last_commit).min(now.stock) } else { 0 };
+        let left = now.stock - spend;
+        let mut out = Vec::new();
+        for frag in pieces {
+            // Only the fragment holding the power source (anchor 2) retains the stored energy.
+            // A detached casing/bulb gets no energy and stays inert.
+            if !frag.anchors.contains(&2) {
+                continue;
+            }
+            if frag.anchors.contains(&1) && frag.anchors.contains(&3) {
+                let on = lit && left > 0;
+                out.push(Survivor { index: frag.index, next: start(now.tick, on, left)?, stock: left });
+            } else {
+                out.push(Survivor {
+                    index: frag.index,
+                    next: Start { value: Life { form_id: 3, state: counter(1, (300 - left) as u16) }, wake_at: None },
+                    stock: left,
+                });
+            }
+        }
+        Ok(out)
     }
 }
 element!(Lamp);

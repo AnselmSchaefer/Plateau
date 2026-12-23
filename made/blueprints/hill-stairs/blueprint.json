@@ -1,0 +1,193 @@
+{
+  "name": "hill-stairs",
+  "does": "Three stone steps up to a landing let into a slope, with a post lantern at its left and a low wall to sit on at its right, for a way in behind it.",
+  "builder": 1700,
+  "steps": [
+    {
+      "id": "dig-1",
+      "work": {
+        "dig": {
+          "box": {
+            "lo": [
+              -1100,
+              -200,
+              -2000
+            ],
+            "hi": [
+              1100,
+              2400,
+              100
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "dig-2",
+      "work": {
+        "dig": {
+          "box": {
+            "lo": [
+              -1000,
+              -800,
+              100
+            ],
+            "hi": [
+              1000,
+              1000,
+              2000
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "put-3",
+      "work": {
+        "add": {
+          "of": "stone",
+          "what": {
+            "box": {
+              "lo": [
+                -1100,
+                -700,
+                -2000
+              ],
+              "hi": [
+                1100,
+                0,
+                0
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "put-4",
+      "work": {
+        "add": {
+          "of": "stone",
+          "what": {
+            "box": {
+              "lo": [
+                -900,
+                -1300,
+                0
+              ],
+              "hi": [
+                900,
+                -200,
+                400
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "put-5",
+      "work": {
+        "add": {
+          "of": "stone",
+          "what": {
+            "box": {
+              "lo": [
+                -900,
+                -1300,
+                400
+              ],
+              "hi": [
+                900,
+                -400,
+                800
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "put-6",
+      "work": {
+        "add": {
+          "of": "stone",
+          "what": {
+            "box": {
+              "lo": [
+                -900,
+                -1300,
+                800
+              ],
+              "hi": [
+                900,
+                -600,
+                1200
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "put-7",
+      "work": {
+        "add": {
+          "of": "stone",
+          "what": {
+            "box": {
+              "lo": [
+                -700,
+                -1300,
+                1200
+              ],
+              "hi": [
+                700,
+                -800,
+                2000
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "put-8",
+      "work": {
+        "add": {
+          "of": "stone",
+          "what": {
+            "box": {
+              "lo": [
+                800,
+                0,
+                -1900
+              ],
+              "hi": [
+                1100,
+                450,
+                -100
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "lantern-9",
+      "work": {
+        "place": {
+          "module": "elements/modules/lantern.wasm",
+          "sha256": "830afbfecb2d944d8fde1895e5b48425199945e46b7db2de7723f8c89f4f16a4",
+          "at": [
+            -850,
+            0,
+            -300
+          ],
+          "turn": -21.244,
+          "seed": 3
+        }
+      }
+    }
+  ]
+}

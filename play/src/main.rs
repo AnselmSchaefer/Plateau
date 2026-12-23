@@ -8,10 +8,15 @@
 //! save names. The world itself (`plateau_engine::live::World`) is the engine's: this crate asks it
 //! for changes (`World::apply`) and shows what changed.
 //!
+//! `plateau-play --trial made/elements/NAME` sets a thing just made out in a world of its own, to be
+//! walked about before it is placed or published (`trial`).
+//!
 //! `plateau-play --connect host[:port] --player name [--password word]` comes in to a server's world
 //! instead (`plateau-server`), shared with whoever else is in it (`shared`).
 
 mod beside;
+mod bounds;
+mod build;
 mod carry;
 mod chunks;
 mod drive_tour;
@@ -21,6 +26,7 @@ mod flags;
 mod joins;
 mod hang;
 mod place;
+mod refine;
 mod replay;
 mod scene;
 mod sculpt;
@@ -28,6 +34,7 @@ mod shared;
 mod sides;
 mod surface;
 mod trace;
+mod trial;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,6 +125,8 @@ struct CliArgs {
     trace_arg: Option<PathBuf>,
     landscape_arg: Option<PathBuf>,
     wild_arg: Option<PathBuf>,
+    /// A thing just made, to be walked about in a world of its own (`trial`).
+    trial_arg: Option<PathBuf>,
     /// A server whose world is played in (`shared`), and the word it asks for.
     connect: Option<String>,
     password: String,
@@ -129,6 +138,7 @@ impl CliArgs {
         let asked = [
             (self.module_given || !self.extra_tiles.is_empty() || self.landscape_arg.is_some() || self.wild_arg.is_some(), "an area: the server has its own"),
             (self.save_arg.is_some(), "--save: the server keeps its world"),
+            (self.trial_arg.is_some(), "--trial: a thing is tried in a world of its own"),
             (self.mode_arg.is_some(), "--mode: U changes it, for everyone"),
             (!self.extra_elements.is_empty() || !self.extra_characters.is_empty(), "--element or --character: what may be placed is the server's"),
             (self.log_arg.is_some() || self.replay_arg.is_some(), "--log or --replay: plateau-server --log keeps one"),
@@ -165,6 +175,7 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
         trace_arg: None,
         landscape_arg: None,
         wild_arg: None,
+        trial_arg: None,
         connect: None,
         password: String::new(),
     };
@@ -217,6 +228,7 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
             "--trace" => cli.trace_arg = Some(PathBuf::from(need(&mut args, "--trace takes a file path")?)),
             "--landscape" => cli.landscape_arg = Some(PathBuf::from(need(&mut args, "--landscape takes a .landscape file (plateau landscape)")?)),
             "--wild" => cli.wild_arg = Some(PathBuf::from(need(&mut args, "--wild takes the .wasm the wilderness is made of")?)),
+            "--trial" => cli.trial_arg = Some(PathBuf::from(need(&mut args, "--trial takes a made folder or a .wasm path")?)),
             "--element" => cli.extra_elements.push(PathBuf::from(need(&mut args, "--element takes a .wasm path")?)),
             "--character" => cli.extra_characters.push(PathBuf::from(need(&mut args, "--character takes a .wasm path")?)),
             "--north" => cli.extra_tiles.push((Side::North.step(), PathBuf::from(need(&mut args, "--north takes a .wasm path")?))),
@@ -247,6 +259,9 @@ fn parse_cli(args: impl IntoIterator<Item = String>, default_module: PathBuf) ->
         }
     } else if !cli.password.is_empty() {
         return Err("--password is for --connect".into());
+    }
+    if cli.trial_arg.is_some() && (cli.module_given || cli.save_arg.is_some() || cli.landscape_arg.is_some() || !cli.extra_tiles.is_empty()) {
+        return Err("--trial sets the thing out in a world of its own: it takes no area, landscape or --save".into());
     }
     Ok(cli)
 }
@@ -305,7 +320,8 @@ fn open_own(cli: &mut CliArgs, here: &Path) -> (World, Vec<(u32, Scene)>, Option
         tiles
     });
     if save_tiles && let Some(t) = save.tiles.iter().find(|t| t.at == [0, 0]) {
-        *module = modules::locate(&t.module, here).unwrap_or_else(|e| panic!("{e:#}"));
+        // Where it lies, or (its folder renamed) the Gallery's entry with the bytes the save recorded.
+        *module = save.read_module(&t.module, here, *module_check).map(|read| read.path).unwrap_or_else(|e| panic!("{e:#}"));
     }
     let what = loaded.as_ref().map_or_else(|| module.display().to_string(), |(p, _)| p.display().to_string());
     let (world, area_scenes) =
@@ -333,6 +349,13 @@ fn main() {
     if let Some(path) = cli.trace_arg.take() {
         let _ = trace::TRACE_TO.set(path);
     }
+    let trial = cli.trial_arg.take().map(|path| {
+        let here = here.canonicalize().unwrap_or_else(|_| here.clone());
+        let (trial, save, character) = trial::set_out(&here, &path, &cli.player_id).unwrap_or_else(|e| give_up(&e, 1));
+        cli.save_arg = Some(save);
+        cli.extra_characters.extend(character);
+        trial
+    });
     let (mut world, area_scenes, came_in, toured_land) = match cli.connect.clone() {
         Some(server) => {
             let (shared, areas, body) = come_in(&cli, &server).unwrap_or_else(|e| give_up(&e, 1));
@@ -457,6 +480,8 @@ fn main() {
         })
         .insert_resource(Sculpt::new(player_id, save_path, world.default_tool()))
         .insert_resource(place_mode)
+        .insert_resource(refine::Refine::default())
+        .insert_resource(build::Build::default())
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
         .insert_resource(beside::Talk::default())
@@ -486,8 +511,11 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
+    if let Some(trial) = trial {
+        app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
+    }
     if let Some(folder) = tour {
         std::fs::create_dir_all(&folder).expect("the tour's folder");
         if world_is_shared {
@@ -760,8 +788,8 @@ fn setup(
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() }, Hud));
     let help = (
         Text::new(
-            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  0 retry a failed wake\n\
-             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot\n\
+            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
+             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design (Shift+F2 keep what you built as one)  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
         text(14.0),
@@ -856,6 +884,8 @@ struct EditCtx<'w> {
     preview: ResMut<'w, PreviewAssets>,
     sculpt: ResMut<'w, Sculpt>,
     place: ResMut<'w, PlaceMode>,
+    refine: ResMut<'w, refine::Refine>,
+    build: ResMut<'w, build::Build>,
     characters: ResMut<'w, CharacterPalette>,
     carry: ResMut<'w, CarryState>,
     carry_assets: Res<'w, CarryAssets>,
@@ -1020,6 +1050,35 @@ struct Asking<'a> {
     tool_active: bool,
 }
 
+/// What the Gallery (ISLAND_PLAN.md, I4) says of the element `id` is made of: its entry by the
+/// hash of its module's bytes, its author, license and where it came from; or that it is in none.
+fn gallery_line(world: &World, id: u32) -> String {
+    use plateau_engine::gallery::Gallery;
+    let Some(pl) = world.find(id) else { return format!("#{id} is gone") };
+    let Some(sha) = world.catalog.sha256_of(&pl.module) else { return format!("{} is not loaded", pl.module) };
+    match Gallery::at(&world.root).manifest(sha) {
+        Ok(m) => {
+            let from = match &m.lineage.parent {
+                Some(p) => {
+                    let parent = Gallery::at(&world.root).manifest(p).map_or_else(|_| p[..12].to_string(), |pm| pm.authored.name);
+                    format!(", a {} of {parent}", m.lineage.relation.name())
+                }
+                None => String::new(),
+            };
+            format!(
+                "Gallery: {} ({}) by {}, {}, reuse: {}{from}; `plateau gallery inspect {}`",
+                m.authored.name,
+                &sha[..12],
+                m.authored.author,
+                m.authored.license,
+                m.authored.reuse.name(),
+                &sha[..12]
+            )
+        }
+        Err(_) => format!("{} ({}) is not in the Gallery: `plateau gallery publish {}` keeps it", world.element_name(id), &sha[..12], pl.module),
+    }
+}
+
 /// Read the committed form without waking the element or interpreting its private state,
 /// and what the wake it waits for would do to the world as it is, `solo` (the window's player,
 /// where they stand) counted as the scheduler counts them (`World::reading`).
@@ -1031,6 +1090,7 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
         Next::Retry(t) => format!("retry at {t}"),
         Next::Stopped => "stopped".into(),
         Next::Wake(t) => format!("next wake at {t}"),
+        Next::Paused(t) => format!("paused since tick {t}: Shift+0 lets it go on"),
         Next::Watching => "watching water".into(),
         Next::Asleep => "asleep".into(),
     };
@@ -1067,8 +1127,8 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
         Some(Ok(stage)) if *stage == r.stage => reading.push_str(&format!(", then stays {stage}")),
         Some(Ok(stage)) => reading.push_str(&format!(", then {stage}")),
         // Parked, it waits for nothing: a step out of its room, or a second failure.
-        Some(Err(why)) if r.next == Next::Stopped => reading.push_str(&format!(", refused: {why}")),
-        Some(Err(why)) => reading.push_str(&format!(", waits: {why}")),
+        Some(Err(why)) if r.next == Next::Stopped => reading.push_str(&format!(", refused: {}", why.trim_end_matches('.'))),
+        Some(Err(why)) => reading.push_str(&format!(", waits: {}", why.trim_end_matches('.'))),
         None => {}
     }
     if let Ok(anchors) = world.body_anchors(id) {
@@ -1081,17 +1141,23 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
             n => reading.push_str(&format!(", {n} anchors")),
         }
     }
+    if let Some(bounds) = world.bounds(id) {
+        reading.push_str(&format!(", {}", bounds.told()));
+    }
     Some(reading)
 }
 
-/// `I` measures a site and saves it. `Shift+I` only reads the element at the crosshair.
+/// `I` measures a site and saves it. `Shift+I` only reads the element at the crosshair: its state,
+/// and its Gallery entry.
 fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let Asking { keys, ctrl, pivot, dir, psize, .. } = *a;
     if !ctrl && keys.just_pressed(KeyCode::KeyI) {
         if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
             let me = ctx.sculpt.player_id.clone();
-            let reading = aimed_element(ctx, a, a.reach * 10.0).and_then(|(id, _)| element_reading(&mut ctx.world.0, id, Some((&me, &player.body))));
-            return player.say(reading.as_deref().unwrap_or("aim at an element with a saved state (Shift+I)"));
+            let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else { return player.say("aim at an element to read it (Shift+I)") };
+            let reading = element_reading(&mut ctx.world.0, id, Some((&me, &player.body)));
+            let entry = gallery_line(&ctx.world.0, id);
+            return player.say(reading.map_or(entry.clone(), |r| format!("{r}\n{entry}")));
         }
         ctx.world.0.finish_all_falls(None);
         let reach = a.reach * 45.0;
@@ -1138,8 +1204,8 @@ fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                     .join("sites");
                 let site_path = sites_dir.join(format!("{stem}-{since}.site"));
                 let world_path = site_path.with_extension("plateau");
-                let root = ctx.world.0.root.clone();
-                match (site.save(&site_path), ctx.world.0.to_save().save_sealed(&world_path, &root)) {
+                let snapshot = ctx.world.0.sealed_save().and_then(|save| save.save(&world_path));
+                match (site.save(&site_path), snapshot) {
                     (Ok(()), Ok(())) => {
                         println!("site: {summary}");
                         for line in &site.near {
@@ -1462,18 +1528,24 @@ fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, 
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
 }
 
-/// `0`: ask for a retry of the failed wake on the placement in view.
+/// `0`: ask for a retry of the failed wake on the placement in view. `Shift+0`: hold what lives there
+/// as it is, or let it go on.
 fn retry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if a.ctrl || !a.keys.just_pressed(KeyCode::Digit0) || ctx.carry.is_carrying() {
         return;
     }
     let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else {
-        return player.say("aim at an element you own to retry a failed wake (0)");
+        return player.say("aim at an element you own to retry a failed wake (0), or to pause it (Shift+0)");
     };
     let Some(record) = ctx.world.0.life(id) else {
         return player.say("this element has no scheduled behaviour");
     };
-    ctx.apply(player, live::Action::Reactivate { id, generation: record.generation });
+    let action = if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        live::Action::Pause { id, paused: record.paused.is_none() }
+    } else {
+        live::Action::Reactivate { id, generation: record.generation }
+    };
+    ctx.apply(player, action);
 }
 
 /// `6`: what is aimed at, one's own, locked or let be (V): locked, no one else moves, carries or
@@ -2047,6 +2119,8 @@ fn look_and_ask(
     place_input(&mut ctx, &mut player, &asking);
     chop_input(&mut ctx, &mut player, &asking);
     tie_input(&mut ctx, &mut player, &asking);
+    refine::refine_input(&mut ctx, &mut player, &asking);
+    build::build_input(&mut ctx, &mut player, &asking);
     beside::plot_input(&mut ctx, &mut player, &asking);
     beside::role_input(&mut ctx, &mut player, &asking);
     retry_input(&mut ctx, &mut player, &asking);
@@ -2180,7 +2254,7 @@ fn apply_side_effects(player: &mut Player, applied: &Applied) {
 }
 
 /// The runtime plugins (all base area tiles + placed elements) ticked and the body moved on in steps.
-fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>, replay: Option<Res<replay::Replay>>) {
+fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>, sculpt: Res<Sculpt>, mut world: NonSendMut<Live>, replay: Option<Res<replay::Replay>>, trial: Option<Res<trial::Trial>>) {
     hang::at("elements and walking (step)");
     let held = &mut world.0;
     if let Some(shared) = held.shared_mut() {
@@ -2248,7 +2322,9 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
         // The scripts run on the world's clock; what they ask of solids (the raft) is moved by the
         // world, carrying the body if it stands on it (`live::moves`).
         // A replay advances the clock from its log, even during long render frames.
-        if dt > 0.0 && !replaying {
+        // A trial's clock goes as fast as it is asked to.
+        let times = trial.as_ref().map_or(1, |t| t.times());
+        for _ in (0..times).filter(|_| dt > 0.0 && !replaying) {
             for eff in world.tick_with_presses(
                 dt, live::Actor { id: &sculpt.player_id, body: &mut player.body }, &ps_world, gaze.hit, &mut live.switch_presses,
             ) {
@@ -2554,6 +2630,9 @@ fn hud(
     visuals: Res<SceneVisuals>,
     sculpt: Res<Sculpt>,
     place: Res<PlaceMode>,
+    refine: Res<refine::Refine>,
+    build: Res<build::Build>,
+    trial: Option<Res<trial::Trial>>,
     carry: Res<CarryState>,
     diagnostics: Res<DiagnosticsStore>,
     area: Res<Area>,
@@ -2643,6 +2722,9 @@ fn hud(
         feet[1],
         feet[2]
     );
+    if let Some(trial) = trial {
+        s += &format!("\n{}", trial.lines(world.clock));
+    }
     if let Some(shared) = shared {
         s += &format!("\n{}", shared.standing());
         s += &beside::plots_near(world, &sculpt.player_id, feet);
@@ -2718,13 +2800,22 @@ fn hud(
                 let sc = place.placement_scale(b.size);
                 let deg = (place.yaw.to_degrees().rem_euclid(360.0)).round() as i32;
                 s += &format!(
-                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, R/T rotate, Wheel scale, Ctrl+R rescan)",
+                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, / find, R/T rotate, Wheel scale, Ctrl+R rescan)",
                     el.name
                 );
             }
         } else {
             s += "\nPLACE: (no .wasm elements found — run ./elements/build.sh or plateau make-element)";
         }
+        if let Some(line) = bounds::told(world, &place, b.size) {
+            s += &format!("\n{line}: the box about it");
+        }
+        if let Some(line) = place.search_line() {
+            s += &format!("\n{line}");
+        }
+    }
+    for lines in refine.lines().into_iter().chain(build.lines(world)) {
+        s += &format!("\n{lines}");
     }
     for (name, size, at) in &area.places {
         let far = ((at[0] - feet[0]).powi(2) + (at[1] - feet[1]).powi(2) + (at[2] - feet[2]).powi(2)).sqrt();
@@ -3416,6 +3507,8 @@ mod tests {
         assert!(err.contains("unknown option"), "{err}");
 
         // Invalid --tile syntax must fail cleanly.
+        assert_eq!(parse(&["--trial", "made/elements/oak"]).unwrap().trial_arg, Some(PathBuf::from("made/elements/oak")));
+        assert!(parse(&["--trial", "made/elements/oak", "--save", "mine.plateau"]).unwrap_err().contains("a world of its own"));
         assert!(parse(&["--tile", "bad"]).is_err());
     }
 
@@ -3492,7 +3585,7 @@ mod tests {
             world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 4 });
         }
         let reading = element_reading(&mut world, 1, None).unwrap();
-        assert!(reading.starts_with("Growing oak - sapling since tick 60, 120 ticks old, stopped, now wet, now space clear, refused: Growing oak would grow to 3.7 m. Its room here is 3.69 m."), "{reading}");
+        assert!(reading.starts_with("Growing oak - sapling since tick 60, 120 ticks old, stopped, now wet, now space clear, refused: Growing oak would grow to 3.7 m. Its room here is 3.69 m, the room it was planted with, anchor"), "{reading}");
     }
 
     #[test]

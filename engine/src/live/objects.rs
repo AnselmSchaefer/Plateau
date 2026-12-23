@@ -2,15 +2,16 @@
 //! piloting what floats.
 
 use super::action::{Actor, Outcome, Summary};
+use super::partition::PartitionCut;
 use super::{World, WorldAction};
 use crate::Material;
 use crate::compose::{PlacementTransform, quat_rotate};
+use crate::cut::{CarryDecision, check_carry_with_strength, check_cut_with_tool, choose_cut_plane, format_mass};
 use crate::graph::Relation;
-use crate::cut::{CarryDecision, check_carry_with_strength, check_cut_with_tool, choose_cut_plane, clip_scene, format_mass};
 use crate::math;
+use crate::math::Exact;
 use crate::physics::{BuoyancyState, Tool, WorldMode, step_floating_move};
 use crate::rules::Action as Rule;
-use crate::math::Exact;
 
 /// How hard the ground holds back what is shoved across it (a sliding friction coefficient).
 pub const SHOVE_FRICTION: f32 = 0.6;
@@ -57,69 +58,29 @@ impl World {
         }
         let orig_tf = original.transform();
         let Some(plane) = choose_cut_plane(&phys, orig_tf.world_to_local_point(hit)) else { return Outcome::Denied("too small to cut cleanly".into()) };
-        let Some(scene) = self.runtime.local_scene_of(id).cloned() else { return Outcome::Denied(format!("{name} cannot be cut")) };
-        if clip_scene(&scene, &[plane.flipped()]).instances.is_empty() || clip_scene(&scene, &[plane]).instances.is_empty() {
-            return Outcome::Denied("cut plane missed solid geometry — aim nearer the middle".into());
-        }
-        let lower_id = self.alloc_id();
-        let mut lower = original.clone();
-        lower.id = lower_id;
-        lower.clips.push(plane.flipped());
-        let upper_id = self.alloc_id();
-        let mut upper = original.clone();
-        upper.id = upper_id;
-        upper.clips.push(plane);
         let upright = !is_rot_horizontal(orig_tf.rot);
-        if !upright {
+        let nudge = if !upright {
             // Lying, the pieces are nudged apart along the cut, so it is seen.
             let wn = orig_tf.local_to_world_dir(plane.normal);
-            let gap = (0.14 * upper.scale).most(0.01);
-            upper.set_transform(PlacementTransform::with_rot([0, 1, 2].map(|a| orig_tf.pos[a] + wn[a] * gap), orig_tf.rot, orig_tf.scale));
-        }
-        let owner = self.owner_of(id).map(str::to_string);
-        let uprooted = self.graph.contains(&Relation::uprooted(id));
-        // Its declared relations, carried to its pieces as each kind says (phase O).
-        let declared = self.declared_of_element(id);
-        let node = crate::graph::Node::Element(id);
-        let prev_rels: Vec<Relation> = self.graph.touching(&node);
-        self.shaken(id);
-        self.unrelate_leaving(id);
-        // While the pieces' carvings are made, each shows the original's cut as it lies.
-        self.runtime.show_meanwhile(id, lower_id, plane.flipped());
-        self.runtime.show_meanwhile(id, upper_id, plane);
-        self.remove_placed(id);
-        let spawned = self.spawn_placed(lower.clone(), Some(&mut *actor.body)).and_then(|_| self.spawn_placed(upper.clone(), Some(&mut *actor.body)));
-        if let Err(e) = spawned {
-            self.remove_placed(lower_id);
-            self.remove_placed(upper_id);
-            let _ = self.spawn_placed(original, Some(&mut *actor.body));
-            for r in prev_rels {
-                self.relate(r);
-            }
-            return Outcome::Denied(format!("chop failed: {e}"));
-        }
-        for (piece, clip) in [(lower_id, plane.flipped()), (upper_id, plane)] {
-            self.relate(Relation::derived_from(piece, id, clip));
-            if let Some(owner) = &owner {
-                self.relate(Relation::owned_by(piece, owner));
-            }
-            // Pieces of what was uprooted have no roots either.
-            if uprooted {
-                self.relate(Relation::uprooted(piece));
-            }
-            self.settle_relations(piece);
+            let gap = (0.14 * original.scale).most(0.01);
+            Some([wn[0] * gap, wn[1] * gap, wn[2] * gap])
+        } else {
+            None
+        };
+        let res = match self.partition_element(id, PartitionCut::Plane { plane, nudge }, false, Some(&mut *actor.body)) {
+            Ok(res) => res,
+            Err(why) => return Outcome::Denied(why),
+        };
+        let (lower_id, upper_id) = (res.lower_id, res.upper_id);
+        for piece in [lower_id, upper_id] {
             self.pending.reshaped.insert(piece);
             self.pending.unsteady.insert(piece);
         }
-        let clips = [lower.clips.clone(), upper.clips.clone()];
-        self.carry_declared_through_cut(id, &declared, &[lower_id, upper_id], &|a| super::declared::by_clips(&[&clips[0], &clips[1]], a));
         if upright {
             let flen = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt();
             let (fx, fz) = if flen > 1e-3 { (dir[0] / flen, dir[2] / flen) } else { (-math::sin(actor.body.yaw), -math::cos(actor.body.yaw)) };
             self.pending.pushed.insert(upper_id, ([fx, fz], None));
         }
-        let upper = self.find(upper_id).cloned().unwrap_or(upper);
-        self.history.push(WorldAction::CutElement { original: Box::new(original), lower: Box::new(lower), upper: Box::new(upper) });
         let mut summary = self.summary(format!("chopped {name} — press G to carry"));
         summary.added = vec![lower_id, upper_id];
         summary.removed = vec![id];

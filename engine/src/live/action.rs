@@ -54,8 +54,20 @@ pub enum SculptTarget {
 pub enum Action {
     /// Bind an immutable preview to the actor and site.
     StartProject { plan: Arc<super::projects::Plan> },
-    /// A survey (no action), one terrain carve or one placement.
-    BuildStep { project: u32, step: String, delegated: bool, action: Option<Box<Action>> },
+    /// The step `step` of a project, as its plan has it: done now, or, `found`, looked for where the
+    /// owner made it by hand, and nothing done.
+    BuildStep {
+        project: u32,
+        step: String,
+        delegated: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        found: bool,
+    },
+    /// The steps of a project that are not done yet changed to those of `plan`: what they do, what
+    /// they cost, and which are to be done without the owner.
+    ReviseProject { plan: Arc<super::projects::Plan> },
+    /// A project given up: what it held is free again, and what was built stays.
+    CancelProject { project: u32 },
     /// One brush stamp, `edit` in world space, made at `hit` (where the tool meets the surface)
     /// with `tool`.
     Sculpt { edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget },
@@ -110,6 +122,19 @@ pub enum Action {
     },
     /// The player is themself again, no character (phase L), as tall as before they became one.
     Unbecome,
+    /// The player's own placed element `id`, or the character they are (`None`), given the version
+    /// `module` of it (`upgrade`), and nothing else changed. `from` and `to` are the SHA-256 of the
+    /// bytes it is and would be, as they were shown: refused if either is another by now. `params`:
+    /// what the new version is given (empty: what it had, by name).
+    Upgrade {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        module: String,
+        from: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        params: Vec<f32>,
+    },
     /// The loose element `id` shoved along `way` (across the ground) by a character with a shove
     /// ability (phase L): slid as far as its weight against the shove lets it, through the one
     /// move (phase P).
@@ -167,6 +192,9 @@ pub enum Action {
     Advance { ticks: u32 },
     /// The owner asks for one more scheduled attempt on this parked generation.
     Reactivate { id: u32, generation: u64 },
+    /// The living element `id` held as it is, its time standing still, or let go on
+    /// (`lives::pause`): by its owner, or an owner of the land it stands on.
+    Pause { id: u32, paused: bool },
     /// The player is where their line says, as their window walked them (R3): going as fast as
     /// `velocity`, standing on `on`, looking at what `gaze` says. Nothing else of theirs changes.
     Walk {
@@ -225,15 +253,12 @@ pub enum Action {
 }
 
 impl Action {
-    /// Sessions apply their module allowlist to project placements too.
-    pub(crate) fn module_path(&self) -> Option<&str> {
-        let action = match self {
-            Self::BuildStep { action, .. } => action.as_deref()?,
-            _ => self,
-        };
-        match action {
-            Self::Place { module, .. } | Self::Become { module, .. } => Some(module),
-            _ => None,
+    /// Every module it names, those of a project's plan too: sessions apply their allowlist to them.
+    pub(crate) fn module_paths(&self) -> Vec<&str> {
+        match self {
+            Self::StartProject { plan } | Self::ReviseProject { plan } => plan.steps.iter().filter_map(|s| s.work.action()).flat_map(Self::module_paths).collect(),
+            Self::Place { module, .. } | Self::Become { module, .. } | Self::Upgrade { module, .. } => vec![module],
+            _ => Vec::new(),
         }
     }
 
@@ -241,6 +266,8 @@ impl Action {
         match self {
             Action::StartProject { .. } => "start_project",
             Action::BuildStep { .. } => "build_step",
+            Action::ReviseProject { .. } => "revise_project",
+            Action::CancelProject { .. } => "cancel_project",
             Action::Sculpt { .. } => "sculpt",
             Action::Place { .. } => "place",
             Action::Remove { .. } => "remove",
@@ -255,6 +282,7 @@ impl Action {
             Action::SetMode { .. } => "set_mode",
             Action::Become { .. } => "become",
             Action::Unbecome => "unbecome",
+            Action::Upgrade { .. } => "upgrade",
             Action::Shove { .. } => "shove",
             Action::Sit { .. } => "sit",
             Action::Work { .. } => "work",
@@ -269,6 +297,7 @@ impl Action {
             Action::BeginTick => "begin_tick",
             Action::Advance { .. } => "advance",
             Action::Reactivate { .. } => "reactivate",
+            Action::Pause { .. } => "pause",
             Action::Walk { .. } => "walk",
             Action::Press { .. } => "press",
             Action::Stake { .. } => "stake",
@@ -319,10 +348,12 @@ impl Action {
             | Action::Cut { id, .. }
             | Action::Grab { id }
             | Action::Pilot { id: Some(id) }
+            | Action::Upgrade { id: Some(id), .. }
             | Action::Shove { id, .. }
             | Action::Sit { id, .. }
             | Action::Work { id, .. }
             | Action::Reactivate { id, .. }
+            | Action::Pause { id, .. }
             | Action::Lock { id, .. }
             | Action::Notice { id, .. }
             | Action::SendBack { id }
@@ -347,9 +378,10 @@ impl Action {
                 crate::edit::Shape::Cylinder { radius, half_height, round } => radius.is_finite() && half_height.is_finite() && round.is_finite(),
             };
             shape && f3(&e.center) && e.blend.is_finite() && e.stamp_size.is_finite()
+                && e.cut.is_none_or(|plane| f3(&plane.normal) && plane.offset.is_finite())
         };
         match self {
-            Action::BuildStep { action: Some(a), .. } => a.is_finite(),
+            Action::StartProject { plan } | Action::ReviseProject { plan } => plan.steps.iter().filter_map(|s| s.work.action()).all(Action::is_finite),
             Action::Sculpt { edit, hit, .. } => edit_ok(edit) && f3(hit),
             Action::Place { pos, yaw, rot, scale, opening, params, .. } => {
                 f3(pos)
@@ -364,7 +396,7 @@ impl Action {
             Action::Steer { forward, turn, dt } => forward.is_finite() && turn.is_finite() && dt.is_finite(),
             Action::Interact { at } => f3(at),
             Action::Move { moves } => moves.iter().all(|m| m.to.pos.iter().chain(&m.to.rot).chain(&m.to.scale).all(|c| c.is_finite())),
-            Action::Become { params, .. } => params.iter().all(|p| p.is_finite()),
+            Action::Become { params, .. } | Action::Upgrade { params, .. } => params.iter().all(|p| p.is_finite()),
             Action::Shove { way, .. } => way.iter().all(|c| c.is_finite()),
             Action::Work { inputs, dt, .. } => dt.is_finite() && inputs.axes.iter().all(|a| a.is_finite()),
             Action::Relate { values, from_at, to_at, .. } => {
@@ -389,7 +421,9 @@ impl Action {
         };
         let fix3 = |v: &mut [f32; 3]| v.iter_mut().for_each(fix);
         match self {
-            Action::BuildStep { action: Some(a), .. } => a.sanitize_non_finite(),
+            Action::StartProject { plan } | Action::ReviseProject { plan } => {
+                Arc::make_mut(plan).steps.iter_mut().filter_map(|s| s.work.action_mut()).for_each(Action::sanitize_non_finite);
+            }
             Action::Sculpt { edit, hit, .. } => {
                 match &mut edit.shape {
                     crate::edit::Shape::Sphere { radius } => fix(radius),
@@ -406,6 +440,10 @@ impl Action {
                 fix3(&mut edit.center);
                 fix(&mut edit.blend);
                 fix(&mut edit.stamp_size);
+                if let Some(plane) = &mut edit.cut {
+                    fix3(&mut plane.normal);
+                    fix(&mut plane.offset);
+                }
                 fix3(hit);
             }
             Action::Place { pos, yaw, rot, scale, opening, params, .. } => {
@@ -443,7 +481,7 @@ impl Action {
                     fix3(&mut m.to.scale);
                 }
             }
-            Action::Become { params, .. } => params.iter_mut().for_each(fix),
+            Action::Become { params, .. } | Action::Upgrade { params, .. } => params.iter_mut().for_each(fix),
             Action::Shove { way, .. } => way.iter_mut().for_each(fix),
             Action::Work { inputs, dt, .. } => {
                 fix(dt);
@@ -685,16 +723,17 @@ impl World {
         // support and history paths. The log retains the whole request.
         let request = action;
         let prepared = self.prepare_project(actor, &request);
-        let action = match (&request, &prepared) {
-            (Action::BuildStep { action: Some(native), .. }, Ok(_)) => native.as_ref(),
-            _ => &request,
+        let planned = match (&request, &prepared) {
+            (Action::BuildStep { project, step, found: false, .. }, Ok(_)) => self.planned(*project, step),
+            _ => None,
         };
+        let action = planned.as_ref().unwrap_or(&request);
         let planned_carve = matches!(request, Action::BuildStep { .. });
         // A protected edit and all it sets in motion commit together. Keep
         // the initiating actor through continuations, including delegated cuts.
         let physical = matches!(
             action,
-            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. }
+            Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. } | Action::Unrelate { .. } | Action::Upgrade { id: Some(_), .. }
         );
         let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
         let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
@@ -711,7 +750,7 @@ impl World {
         });
         let mut refused = None;
         let mut outcome = match action {
-            Action::StartProject { .. } | Action::BuildStep { .. } => match &prepared {
+            Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } => match &prepared {
                 Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
                 Err(Refused::Denied(why)) => Outcome::Denied(why.clone()),
                 Ok(_) => {
@@ -735,6 +774,7 @@ impl World {
             Action::SetMode { mode } => self.set_mode(actor, *mode),
             Action::Become { module, params, seed } => self.become_character(actor, module, params, *seed),
             Action::Unbecome => self.unbecome(actor),
+            Action::Upgrade { id, module, from, to, params } => self.upgrade(actor, *id, module, from, to, params),
             Action::Shove { id, way } => self.shove(actor, *id, *way),
             Action::Sit { id, seat } => self.sit(actor, *id, *seat),
             Action::Work { id, control, inputs, dt } => self.work(actor, *id, *control, inputs, *dt),
@@ -753,6 +793,7 @@ impl World {
             Action::TakeBack { at } => self.take_back(actor, *at),
             Action::Rule { land, change } => self.rule_land(actor, *land, change),
             Action::Reactivate { id, generation } => self.reactivate(actor, *id, *generation),
+            Action::Pause { id, paused } => self.pause(actor, *id, *paused),
             Action::Lock { id, locked } => self.lock(actor, *id, *locked),
             Action::Notice { id, given } => self.give_notice(actor, *id, *given),
             Action::SendBack { id } => self.send_back(actor, *id),
@@ -802,12 +843,12 @@ impl World {
         // A move, paddle stroke, or character swap settles only what it left or dropped.
         let moving = matches!(
             action,
-            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
+            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Upgrade { .. } | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
         );
         if refused.is_none() && outcome.is_done()
             && !matches!(
                 action,
-                Action::StartProject { .. } | Action::BuildStep { .. } | Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
+                Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } | Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Pause { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
             )
             && (!moving || self.pending.any())
         {
@@ -867,7 +908,7 @@ impl World {
         self.pending = Default::default();
         // What changed about a body of parts wakes it (phase N).
         if outcome.is_done()
-            && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
+            && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Pause { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
         {
             self.wake_after(action, &outcome, edits_before, water_before);
         }
@@ -990,6 +1031,9 @@ impl World {
     }
 
     fn sculpt(&mut self, actor: &mut Actor<'_>, mut edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget, planned: bool) -> Outcome {
+        if edit.cut.is_some() {
+            return Outcome::Denied("a cut mask can only be made by a split".into());
+        }
         if let Err(e) = edit.validate() {
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
@@ -1066,8 +1110,8 @@ impl World {
                     Ok(BrushCheck::Ok { yield_kg }) => carve_yield = yield_kg,
                     // A reduced stroke is useful by hand, but cannot earn a
                     // receipt for the entire approved excavation.
-                    Ok(BrushCheck::Shrunk { .. } | BrushCheck::Masked { .. }) if planned => {
-                        return Outcome::Denied("tool cannot complete the project cut".into());
+                    Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked, .. }) if planned => {
+                        return Outcome::Denied(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
                     }
                     Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
                         stroke = shrunk;
@@ -1177,6 +1221,9 @@ impl World {
     /// Sculpts the element `id` itself: `edit` in world space, `local_edit` the same in its frame.
     fn sculpt_element(&mut self, actor: &Actor<'_>, id: u32, edit: Edit, local_edit: Edit) -> Outcome {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} to sculpt")) };
+        if let Some(why) = self.in_use(id, actor.id).or_else(|| self.seat_in_use(id)) {
+            return Outcome::Denied(why);
+        }
         {
             let _span = info_span!("rules").entered();
             let check = Rule::SculptElement { at: edit.center, player_size: actor.body.size, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) };
@@ -1373,6 +1420,7 @@ impl World {
             after_edits: self.edits.len(),
             promoted: None,
             clips: Vec::new(),
+            clip_limits: Vec::new(),
             local_edits: Vec::new(),
             author: Some(actor.id.to_string()),
             params: params.to_vec(),
@@ -1724,6 +1772,7 @@ impl World {
                 self.restore_placed(before);
                 "undo refit".into()
             }
+            WorldAction::Upgrade { before, from, life, .. } => self.undo_upgrade(&before, &from, life.as_deref(), body)?,
             WorldAction::Become { player, before, before_size, .. } => {
                 self.switch_character(&player, body, before, before_size).map_err(|why| Refused::Unchanged(format!("cannot undo the change of character: {why}")))?;
                 "undo character".into()
@@ -1879,8 +1928,9 @@ impl World {
                 "redo putting back".into()
             }
             WorldAction::CutElement { original, lower, upper } => {
-                self.remove_placed(original.id);
                 let pieces = [lower.id, upper.id];
+                self.check_cut_charge(&original, pieces).map_err(|e| Refused::Unchanged(format!("{e:#}")))?;
+                self.remove_placed(original.id);
                 if let Err(e) = self.spawn_placed(*lower, Some(&mut *body)).and_then(|_| self.spawn_placed(*upper, Some(&mut *body))) {
                     for id in pieces {
                         self.remove_placed(id);
@@ -1904,6 +1954,7 @@ impl World {
                 self.restore_placed(after);
                 "redo refit".into()
             }
+            WorldAction::Upgrade { after, to, .. } => self.redo_upgrade(author, body.size, &after, &to)?,
             WorldAction::Become { player, after, after_size, .. } => {
                 let name = after.as_ref().map_or_else(|| "yourself".to_string(), |a| a.spec.body.name.clone());
                 self.switch_character(&player, body, after, after_size).map_err(|why| Refused::Unchanged(format!("cannot redo the change of character: {why}")))?;

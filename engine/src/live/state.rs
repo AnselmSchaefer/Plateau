@@ -198,7 +198,7 @@ impl State {
 /// Whether `a` and `b` are the same thing in the same form, wherever each is and whatever its
 /// record says of when it was placed: its layer need not be made again.
 pub(super) fn same_form(a: &PlacedElement, b: &PlacedElement) -> bool {
-    a.module == b.module && a.seed == b.seed && a.params == b.params && a.scale == b.scale && a.clips == b.clips && a.promoted == b.promoted && a.local_edits == b.local_edits
+    a.module == b.module && a.seed == b.seed && a.params == b.params && a.scale == b.scale && a.clips == b.clips && a.clip_limits == b.clip_limits && a.promoted == b.promoted && a.local_edits == b.local_edits
 }
 
 impl World {
@@ -336,8 +336,8 @@ impl World {
         out
     }
 
-    /// Ordinary saves and checkpoints must name the same module bytes.
-    pub(super) fn sealed_save(&self) -> Result<WorldSave> {
+    /// A snapshot pinned to the bytes actually loaded, for saves, checkpoints and site exports.
+    pub fn sealed_save(&self) -> Result<WorldSave> {
         let mut save = self.to_save();
         // Seal using the hashes of the modules actually loaded in memory rather than re-reading
         // disk (which could stall on I/O or pick up files rebuilt mid-session).

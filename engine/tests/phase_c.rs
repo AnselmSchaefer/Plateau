@@ -51,7 +51,7 @@ fn placed(id: u32, element: &CompiledElement, tf: PlacementTransform, size: f32)
         stamp_size: size,
         after_edits: 0,
         promoted: None,
-        clips: Vec::new(),
+        clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
         author: None,
         params: Vec::new(),

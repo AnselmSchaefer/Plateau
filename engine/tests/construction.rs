@@ -1,187 +1,61 @@
-//! I1 project records and native operations, checked against the I0 reference build.
-use std::collections::BTreeMap;
-use std::path::Path;
+//! Construction projects in the live world, checked against what a player's own hand did there
+//! before any of this existed (`corpus/house/by-hand.jsonl`, I0).
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use plateau_engine::body::{self, Body};
-use plateau_engine::compose::CompiledElement;
-use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave, surface_normal};
-use plateau_engine::fit::fit_to_site;
-use plateau_engine::graph::{Node, Opening, Relation};
+use plateau_engine::blueprint::{self, Builder, Designs, Estimate, How, Site};
+use plateau_engine::body::Body;
+use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
+use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Reuse};
+use plateau_engine::graph::Node;
 use plateau_engine::live::{Action, ActionLog, Actor, Outcome, SculptTarget, World, projects, replay};
 use plateau_engine::modules::{ModuleCheck, sha256_hex};
 use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::rules::AreaPolicy;
-use plateau_engine::site::{SiteContext, SiteProbe};
 use plateau_engine::{Limits, Material, Region, SIZES};
-use serde::{Deserialize, Serialize};
 
 const HOUSE: &[u8] = include_bytes!("corpus/house/house.json");
 const ENTRY: &[u8] = include_bytes!("corpus/house/entry.json");
-const PARTIAL: &[u8] = include_bytes!("corpus/house/partial.json");
 const PERSON: f32 = SIZES[1].1;
-type Mm = [i32; 3];
+const STEPS: [&str; 6] = ["stairs", "passage", "front", "back", "entry.post", "entry.door"];
+/// What the engine reckons each of them takes.
+const COSTS: [projects::Cost; 6] = [
+    projects::Cost { ticks: 0, timber: 0, stone: 0 },
+    projects::Cost { ticks: 349, timber: 0, stone: 0 },
+    projects::Cost { ticks: 655, timber: 0, stone: 0 },
+    projects::Cost { ticks: 655, timber: 0, stone: 0 },
+    projects::Cost { ticks: 192, timber: 0, stone: 6 },
+    projects::Cost { ticks: 109, timber: 6, stone: 1 },
+];
 type Checked<T> = Result<T, &'static str>;
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
 }
 
-#[derive(Clone, Copy, Deserialize)]
-struct Volume {
-    lo: Mm,
-    hi: Mm,
-}
-
-impl Volume {
-    fn overlaps(self, other: Self) -> bool {
-        (0..3).all(|a| self.lo[a] < other.hi[a] && other.lo[a] < self.hi[a])
-    }
-
-    fn cubic_mm(self) -> Checked<u64> {
-        (0..3).try_fold(1u64, |v, a| {
-            let width = i64::from(self.hi[a]) - i64::from(self.lo[a]);
-            if width <= 0 {
-                return Err("invalid box");
-            }
-            v.checked_mul(width as u64).ok_or("volume")
-        })
-    }
-}
-
-#[derive(Clone, Deserialize)]
-enum Work {
-    Reuse,
-    Dig(Volume),
-    Place { at: Mm, module: String, sha256: String },
-    Fit { from: Mm, module: String, sha256: String },
-}
-
-#[derive(Clone, Deserialize)]
-struct Step {
-    id: String,
-    after: Option<String>,
-    work: Work,
-    ticks: u32,
-    timber: u32,
-    stone: u32,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Design {
-    #[serde(default)]
-    preserve: BTreeMap<String, Volume>,
-    steps: Vec<Step>,
-    #[serde(default)]
-    include: Vec<String>,
-}
-
-#[derive(Default)]
-struct Plan {
-    steps: Vec<Step>,
-    protected: Vec<Volume>,
-    designs: usize,
-    volume: u64,
-    ticks: u32,
-    units: u32,
-}
-
-// Every occurrence costs its full expansion, including empty designs.
-// This first design has one shared local frame and globally unique step IDs.
-fn expand<'a>(key: &'a str, library: &'a BTreeMap<String, Design>, path: &mut Vec<&'a str>, plan: &mut Plan) -> Checked<()> {
-    if path.contains(&key) {
-        return Err("cycle");
-    }
-    if path.len() == 4 || plan.designs == 16 {
-        return Err("nesting");
-    }
-    let design = library.get(key).ok_or("missing dependency")?;
-    plan.designs += 1;
-    path.push(key);
-    plan.protected.extend(design.preserve.values().copied());
-    for step in &design.steps {
-        if plan.steps.len() == 32 {
-            return Err("steps");
+/// The house and the post and door it builds, from a Gallery that has only them.
+fn designs() -> &'static Designs {
+    static DESIGNS: OnceLock<Designs> = OnceLock::new();
+    DESIGNS.get_or_init(|| {
+        let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join("house-gallery");
+        std::fs::remove_dir_all(&dir).ok();
+        for (name, bytes) in [("entry", ENTRY), ("house", HOUSE)] {
+            let authored = Authored { name: name.into(), description: "The I0 house.".into(), tags: vec![], author: "ann".into(), license: "CC0-1.0".into(), reuse: Reuse::Remix, tests: Default::default() };
+            let intake = Intake { kind: Kind::Blueprint, stem: name.into(), authored, lineage: Lineage::NEW, source: None, pictures: vec![], prompt: None, imported_from: None, toolchain: "by hand".into() };
+            Gallery::at(&dir).add(bytes, intake).unwrap();
         }
-        if plan.steps.iter().any(|s| s.id == step.id) || step.after.as_ref() != plan.steps.last().map(|s| &s.id) {
-            return Err("prerequisite");
-        }
-        if let Work::Dig(bounds) = step.work {
-            plan.volume = plan.volume.checked_add(bounds.cubic_mm()?).ok_or("volume")?;
-            if plan.volume > 32_000_000_000 {
-                return Err("volume");
-            }
-        }
-        plan.ticks = plan.ticks.checked_add(step.ticks).ok_or("cost")?;
-        plan.units = plan.units.checked_add(step.timber).and_then(|n| n.checked_add(step.stone)).ok_or("cost")?;
-        if plan.ticks > 3600 || plan.units > 64 {
-            return Err("cost");
-        }
-        plan.steps.push(step.clone());
-    }
-    for child in &design.include {
-        expand(child, library, path, plan)?;
-    }
-    path.pop();
-    Ok(())
+        Designs::read(&dir, &sha256_hex(HOUSE)).unwrap()
+    })
 }
 
-fn preview(key: &str, library: &BTreeMap<String, Design>) -> Checked<Plan> {
-    let mut plan = Plan::default();
-    expand(key, library, &mut Vec::new(), &mut plan)?;
-    for step in &plan.steps {
-        match &step.work {
-            Work::Dig(b) if plan.protected.iter().any(|keep| keep.overlaps(*b)) => return Err("protected"),
-            Work::Place { module, sha256, .. } | Work::Fit { module, sha256, .. } => {
-                let bytes = match module.as_str() {
-                    "pillar" => include_bytes!("../../elements/modules/pillar.wasm").as_slice(),
-                    "hobbit-door" => include_bytes!("../../elements/modules/hobbit-door.wasm").as_slice(),
-                    _ => return Err("missing module"),
-                };
-                if &sha256_hex(bytes) != sha256 {
-                    return Err("wrong module");
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(plan)
-}
-
-fn library() -> BTreeMap<String, Design> {
-    [HOUSE, ENTRY].into_iter().map(|bytes| (sha256_hex(bytes), serde_json::from_slice(bytes).unwrap())).collect()
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Project {
-    id: u32,
-    owner: String,
-    blueprint: String,
-    origin: Mm,
-    approved: Vec<String>,
-    completed: Vec<String>,
-    spent_ticks: u32,
-    timber: u32,
-    stone: u32,
-    reserved_timber: u32,
-    reserved_stone: u32,
-    members: BTreeMap<String, u32>,
-}
-
-#[derive(Deserialize)]
-struct Assembly {
-    project: u32,
-    members: BTreeMap<String, u32>,
-    replaceable: String,
-    requires: Vec<String>,
-    recover_timber: u32,
-    recover_stone: u32,
-    waste_timber: u32,
-}
-
-fn partial() -> Project {
-    serde_json::from_slice(PARTIAL).unwrap()
+/// What the house would come to on `hill`, reckoned once.
+fn estimate() -> &'static Estimate {
+    static ESTIMATE: OnceLock<Estimate> = OnceLock::new();
+    ESTIMATE.get_or_init(|| {
+        let body = Body { feet: [32.0, 0.0, 51.0], ..Body::of_size(PERSON) };
+        let by = Builder { root: root(), who: "ann", body: &body };
+        blueprint::estimate(hill(WorldMode::World).to_save(), &by, designs(), &sha256_hex(HOUSE), Site::at([32.0, 0.6, 49.0], 0), None, &mut |_| {}).unwrap()
+    })
 }
 
 fn open(save: WorldSave) -> World {
@@ -215,58 +89,6 @@ fn stairs(world: &mut World) -> Checked<()> {
     Ok(())
 }
 
-fn fit(world: &mut World, from: [f32; 3], module: &str) -> Action {
-    let mut area = world.combined();
-    // Probe the right jamb a metre in. Aiming through the passage at
-    // the back wall can instead measure the much wider room.
-    let inside = [from[0] - 0.3, from[1], from[2] - 4.7];
-    let hit = body::look(&mut area, inside.map(f64::from), [1.0, 0.0, 0.0], PERSON, 1.0).unwrap().unwrap();
-    let normal = surface_normal(&mut area, hit, PERSON).unwrap();
-    let site = SiteContext::measure(&mut area, &SiteProbe { target: hit.map(|v| v as f32), normal, from: Some(from), size: PERSON }).unwrap();
-    assert!(site.cavity.as_ref().is_some_and(|c| c.walkable), "{}", site.summary());
-    let bytes = std::fs::read(root().join(module)).unwrap();
-    let door = CompiledElement::load(module, &bytes, Limits::default()).unwrap();
-    let fitted = fit_to_site(&mut world.region, &world.scene, &site, &door, 7).unwrap().unwrap();
-    assert!((fitted.tf.pos[2] - 49.0).abs() < 0.25, "{:?}", fitted.tf);
-    assert!((fitted.params[plateau_engine::site::P_WIDTH] - 1.2).abs() < 0.05);
-    let opening = Opening { target: site.target, normal: site.normal, size: site.size };
-    Action::Place {
-        module: module.into(), pos: fitted.tf.pos, yaw: 0.0, rot: Some(fitted.tf.rot), scale: fitted.tf.scale,
-        fitted: true, opening: Some(opening), seed: Some(7), params: fitted.params,
-    }
-}
-
-impl Project {
-    fn at(&self, local: Mm) -> [f32; 3] {
-        [0, 1, 2].map(|i| (self.origin[i] + local[i]) as f32 / 1000.0)
-    }
-
-    fn action(&self, world: &mut World, step: &Step) -> Option<Action> {
-        Some(match &step.work {
-            Work::Reuse => return None,
-            Work::Dig(b) => {
-                let (lo, hi) = (self.at(b.lo), self.at(b.hi));
-                let center = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
-                let half = [0, 1, 2].map(|i| (hi[i] - lo[i]) * 0.5);
-                let edit = Edit::carve(Shape::Box { half, round: 0.0 }, center, 0.0, None, PERSON);
-                Action::Sculpt { edit, hit: center, tool: Tool::Shovel, target: SculptTarget::Terrain { aimed: None } }
-            }
-            Work::Place { at, module, .. } => Action::Place {
-                module: format!("elements/modules/{module}.wasm"), pos: self.at(*at), yaw: 0.0, rot: None, scale: 1.0,
-                fitted: false, opening: None, seed: Some(7), params: vec![],
-            },
-            Work::Fit { from, module, .. } => fit(world, self.at(*from), &format!("elements/modules/{module}.wasm")),
-        })
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Route {
-    Manual,
-    Guided,
-    Delegated,
-}
-
 fn apply(world: &mut World, owner: &str, action: Action) -> Checked<Vec<u32>> {
     let mut body = Body::of_size(PERSON);
     body.feet = [32.0, 0.0, 51.0];
@@ -275,84 +97,6 @@ fn apply(world: &mut World, owner: &str, action: Action) -> Checked<Vec<u32>> {
         Outcome::Denied(_) => Err("denied"),
         other => panic!("unexpected outcome {other:?}"),
     }
-}
-
-impl Project {
-    // All three requests resolve to the same native operation. A guided
-    // request additionally checks the player's choice against the preview.
-    fn finish(&mut self, world: &mut World, step: &Step, route: Route) -> Checked<()> {
-        if self.completed.contains(&step.id) {
-            return Ok(());
-        }
-        if self.completed.last() != step.after.as_ref() {
-            return Err("prerequisite");
-        }
-        if route == Route::Delegated && !self.approved.contains(&step.id) {
-            return Err("outside approval");
-        }
-        stairs(world)?;
-        let mut next = self.clone();
-        if world.mode == WorldMode::World {
-            next.timber = self.timber.checked_sub(step.timber).ok_or("timber")?;
-            next.stone = self.stone.checked_sub(step.stone).ok_or("stone")?;
-            next.spent_ticks += step.ticks;
-            if self.approved.contains(&step.id) {
-                next.reserved_timber -= step.timber;
-                next.reserved_stone -= step.stone;
-            }
-        }
-        let action = match route {
-            Route::Delegated => self.action(world, step),
-            Route::Manual | Route::Guided => {
-                let input = recorded_action(&step.id);
-                if route == Route::Guided && input != self.action(world, step) {
-                    return Err("changed site");
-                }
-                input
-            }
-        };
-        if let Some(action) = action {
-            let added = apply(world, &self.owner, action.clone())?;
-            match action {
-                Action::Sculpt { edit, .. } => {
-                    let mut out = Vec::new();
-                    world.region.sample(&[edit.center], PERSON, &mut out).unwrap();
-                    assert!(out[0].distance > 0.0);
-                    assert!(added.is_empty());
-                }
-                Action::Place { opening, .. } => {
-                    let [id]: [u32; 1] = added.try_into().unwrap();
-                    assert!(world.is_held_up(id));
-                    if let Some(o) = opening {
-                        assert!(world.graph.contains(&Relation::fills(id, Node::Terrain, o)));
-                        assert_eq!(world.graph.attached_of(id), [Node::Terrain]);
-                    }
-                    next.members.insert(step.id.clone(), id);
-                }
-                _ => unreachable!(),
-            }
-        }
-        next.completed.push(step.id.clone());
-        *self = next;
-        Ok(())
-    }
-}
-
-fn start(mode: WorldMode, approved: &[&str]) -> Project {
-    let mut p = partial();
-    p.completed.clear();
-    p.spent_ticks = 0;
-    p.approved = approved.iter().map(|s| s.to_string()).collect();
-    p.reserved_stone = 0;
-    if mode == WorldMode::World {
-        for step in preview(&p.blueprint, &library()).unwrap().steps {
-            if p.approved.contains(&step.id) {
-                p.reserved_timber += step.timber;
-                p.reserved_stone += step.stone;
-            }
-        }
-    }
-    p
 }
 
 fn corpus(name: &str) -> std::path::PathBuf {
@@ -365,44 +109,15 @@ fn recorded_action(id: &str) -> Option<Action> {
     if id == "stairs" {
         return None;
     }
-    let index = ["passage", "front", "back", "post", "door"].iter().position(|name| *name == id).expect("missing manual input");
+    let index = STEPS[1..].iter().position(|name| *name == id).expect("missing manual input");
     let log = ActionLog::read(&corpus("by-hand.jsonl")).unwrap();
     Some(log[index].action.clone())
 }
 
-const MIXED: &[&str] = &["passage", "front", "back", "post"];
+const MIXED: &[&str] = &["passage", "front", "back", "entry.post"];
 
 fn proposal(approved: &[&str]) -> projects::Plan {
-    let p = partial();
-    let plan = preview(&p.blueprint, &library()).unwrap();
-    let steps = plan.steps.iter().map(|s| {
-        let hash = match &s.work {
-            Work::Place { sha256, .. } | Work::Fit { sha256, .. } => Some(sha256.as_str()),
-            _ => None,
-        };
-        let work = match recorded_action(&s.id) {
-            Some(a) => projects::Work::resolved(&a, hash).unwrap(),
-            None => projects::Work::Survey {
-                probes: (0..3).flat_map(|i| {
-                    let (y, z) = (-200 * i, 350 + 400 * i);
-                    [
-                        projects::Probe { offset: [0, y - 20, z], material: Some(Material::Stone) },
-                        projects::Probe { offset: [0, y + 20, z], material: None },
-                    ]
-                }).collect(),
-            },
-        };
-        projects::Step {
-            name: s.id.clone(),
-            delegated: approved.contains(&s.id.as_str()),
-            cost: projects::Cost { ticks: s.ticks, timber: s.timber, stone: s.stone },
-            work,
-        }
-    }).collect();
-    projects::Plan {
-        id: p.id, blueprint: p.blueprint, origin: p.origin, size_mm: 1700,
-        timber: p.timber, stone: p.stone, steps,
-    }
+    projects::Plan { id: 12, ..estimate().approved(|step| approved.contains(&step)) }
 }
 
 fn begin(plan: projects::Plan) -> Action {
@@ -410,7 +125,7 @@ fn begin(plan: projects::Plan) -> Action {
 }
 
 fn build(name: &str, delegated: bool) -> Action {
-    Action::BuildStep { project: 12, step: name.into(), delegated, action: recorded_action(name).map(Box::new) }
+    Action::BuildStep { project: 12, step: name.into(), delegated, found: false }
 }
 
 fn ask(world: &mut World, who: &str, action: Action) -> Outcome {
@@ -432,20 +147,20 @@ fn sealed(world: &World) -> String {
     saved.to_text()
 }
 
+fn costs(steps: &[usize]) -> projects::Cost {
+    steps.iter().fold(projects::Cost::default(), |t, &i| projects::Cost { ticks: t.ticks + COSTS[i].ticks, timber: t.timber + COSTS[i].timber, stone: t.stone + COSTS[i].stone })
+}
+
+/// The running project is read only from the ordinary save.
 fn check_half(world: &World) {
-    // The I0 bill is an independent expectation. The running project is
-    // read only from the ordinary save.
     let p = world.project(12).unwrap();
-    let expected = partial();
-    assert_eq!(p.owner, expected.owner);
-    assert_eq!(p.plan.blueprint, sha256_hex(HOUSE));
-    assert_eq!(p.plan.origin, expected.origin);
-    assert_eq!(p.plan.steps.iter().filter(|s| s.delegated).map(|s| &s.name).collect::<Vec<_>>(), expected.approved.iter().collect::<Vec<_>>());
-    assert_eq!(p.plan.steps[..p.completed()].iter().map(|s| &s.name).collect::<Vec<_>>(), expected.completed.iter().collect::<Vec<_>>());
+    assert_eq!((p.owner.as_str(), &p.plan.blueprint, p.plan.origin), ("ann", &sha256_hex(HOUSE), [32000, 600, 49000]));
+    assert_eq!(p.plan.steps.iter().filter(|s| s.delegated).map(|s| &s.name).collect::<Vec<_>>(), MIXED);
+    assert_eq!(p.plan.steps[..p.completed()].iter().map(|s| &s.name).collect::<Vec<_>>(), &STEPS[..3]);
     assert_eq!(p.next_step().unwrap().name, "back");
-    assert_eq!(p.spent(), projects::Cost { ticks: expected.spent_ticks, timber: 0, stone: 0 });
-    assert_eq!((p.reserved().timber, p.reserved().stone), (expected.reserved_timber, expected.reserved_stone));
-    assert_eq!((p.plan.timber, p.plan.stone), (expected.timber, expected.stone));
+    assert_eq!(p.spent(), costs(&[0, 1, 2]));
+    assert_eq!(p.reserved(), costs(&[3, 4]));
+    assert_eq!((p.plan.timber, p.plan.stone), (6, 7));
     assert_eq!(world.inventory("ann").get(Material::Soil), 23407.934);
 }
 
@@ -453,12 +168,12 @@ fn check_finished(world: &World) {
     let p = world.project(12).unwrap();
     assert!(p.next_step().is_none());
     assert_eq!(p.reserved(), projects::Cost::default());
-    let charged = projects::Cost { ticks: 1860, timber: 6, stone: 7 };
+    let charged = costs(&[0, 1, 2, 3, 4, 5]);
     assert_eq!(p.spent(), if world.mode == WorldMode::World { charged } else { projects::Cost::default() });
     assert_eq!(world.edits.len(), 7);
     assert_eq!(world.placed.len(), 2);
-    assert_eq!(world.project_member(12, "post"), Some(1));
-    assert_eq!(world.project_member(12, "door"), Some(2));
+    assert_eq!(world.project_member(12, "entry.post"), Some(1));
+    assert_eq!(world.project_member(12, "entry.door"), Some(2));
     assert!(world.is_held_up(1));
     for kind in [plateau_engine::graph::Kind::Fills, plateau_engine::graph::Kind::AttachedTo] {
         assert!(world.graph.get(kind, &Node::Element(2), &Node::Terrain).is_some());
@@ -482,8 +197,8 @@ fn the_half_dug_room_and_the_resolved_actions_replay_offline() {
     }
     check_half(&trial);
     let saved = sealed(&trial);
-    for name in ["back", "post", "door"] {
-        let step = build(name, name == "post");
+    for name in &STEPS[3..] {
+        let step = build(name, *name == "entry.post");
         apply(&mut trial, "ann", step.clone()).unwrap();
         retry(&mut trial, step);
     }
@@ -534,7 +249,7 @@ fn the_ledger_follows_undo_redo_and_rollback_and_never_reuses_a_missing_member()
     let mut w = open(WorldSave::load(&corpus("partial.plateau")).unwrap());
     let state = w.state();
     let before = w.hash();
-    for name in ["back", "post", "door"] {
+    for name in &STEPS[3..] {
         let old = sealed(&w);
         let step = build(name, false);
         apply(&mut w, "ann", step.clone()).unwrap();
@@ -549,216 +264,141 @@ fn the_ledger_follows_undo_redo_and_rollback_and_never_reuses_a_missing_member()
     let mut joined = w.checkpoint().unwrap().open(root(), Limits::default()).unwrap();
     assert_eq!(joined.hash(), w.hash());
     apply(&mut joined, "ann", Action::Undo).unwrap();
-    assert_eq!(joined.project(12).unwrap().next_step().unwrap().name, "door");
+    assert_eq!(joined.project(12).unwrap().next_step().unwrap().name, "entry.door");
     apply(&mut w, "ann", Action::Remove { id: 2 }).unwrap();
     let mut cold = open(WorldSave::from_text(&sealed(&w)).unwrap());
-    retry(&mut cold, build("door", false));
-    assert_eq!(apply(&mut cold, "ann", recorded_action("door").unwrap()).unwrap(), [3]);
-    assert_eq!(cold.project_member(12, "door"), None);
-    assert_eq!(cold.project_member(12, "post"), Some(1));
+    retry(&mut cold, build("entry.door", false));
+    assert_eq!(apply(&mut cold, "ann", recorded_action("entry.door").unwrap()).unwrap(), [3]);
+    assert_eq!(cold.project_member(12, "entry.door"), None);
+    assert_eq!(cold.project_member(12, "entry.post"), Some(1));
     w.restore(&state).unwrap();
     assert_eq!(w.hash(), before);
     check_half(&w);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Route {
+    /// The next step asked for by its name alone: the save has all it takes, without the design.
+    Named,
+    /// The next step as the design says it, by its owner.
+    Guided,
+    Delegated,
+}
+
+/// The four ways a house is built come to one house and one bill, and it is the house the player's
+/// own hand built with no project at all.
 #[test]
 fn the_same_house_by_hand_with_guidance_by_delegation_and_across_a_restart() {
     use Route::*;
-    let plan = preview(&partial().blueprint, &library()).unwrap();
-    assert_eq!((plan.steps.len(), plan.ticks, plan.units), (6, 1860, 13));
+    let hash = sha256_hex(HOUSE);
+    let e = estimate();
+    assert_eq!(e.trouble, Vec::<String>::new());
+    assert_eq!(e.kept.len(), 3);
+    assert_eq!(e.steps.iter().map(|s| (s.name.as_str(), s.cost)).collect::<Vec<_>>(), STEPS.into_iter().zip(COSTS).collect::<Vec<_>>());
+    // What the design comes to on the site is what the player's hand did there, to the last bit.
+    for (step, i) in e.steps.iter().zip(0..) {
+        assert_eq!(step.action, recorded_action(STEPS[i]), "{}", step.name);
+    }
     for mode in [WorldMode::Workshop, WorldMode::World] {
-        let mut baseline = None;
+        let mut manual = hill(mode);
+        for step in &STEPS[1..] {
+            apply(&mut manual, "ann", recorded_action(step).unwrap()).unwrap();
+        }
         for (approved, routes) in [
-            (&[][..], [Manual; 6]),
+            (&[][..], [Named; 6]),
             (&[][..], [Guided; 6]),
-            (&["stairs", "passage", "front", "back", "post", "door"][..], [Delegated; 6]),
-            (&["passage", "front", "back", "post"][..], [Manual, Delegated, Delegated, Manual, Delegated, Manual]),
+            (&STEPS[..], [Delegated; 6]),
+            (MIXED, [Named, Delegated, Delegated, Named, Delegated, Guided]),
         ] {
-            let mut world = hill(mode);
-            let mut p = start(mode, approved);
             let mut live = hill(mode);
             apply(&mut live, "ann", begin(proposal(approved))).unwrap();
-            for (step, route) in plan.steps.iter().zip(routes) {
-                p.finish(&mut world, step, route).unwrap();
+            for (i, route) in routes.into_iter().enumerate() {
                 stairs(&mut live).unwrap();
-                let action = if route == Delegated { p.action(&mut live, step) } else { recorded_action(&step.id) };
-                let request = Action::BuildStep { project: 12, step: step.id.clone(), delegated: route == Delegated, action: action.map(Box::new) };
+                let request = match route {
+                    Named => build(STEPS[i], false),
+                    Guided => blueprint::next(&mut live, root(), designs(), 12, How::ByHand).unwrap(),
+                    Delegated => blueprint::next(&mut live, root(), designs(), 12, How::Delegated).unwrap(),
+                };
+                assert_eq!(request, build(STEPS[i], route == Delegated));
                 apply(&mut live, "ann", request).unwrap();
-                let ledger = live.project(12).unwrap();
-                let spent = ledger.spent();
-                assert_eq!((ledger.plan.timber - spent.timber, ledger.plan.stone - spent.stone, spent.ticks), (p.timber, p.stone, p.spent_ticks));
-                assert_eq!((ledger.reserved().stone, ledger.reserved().timber), (p.reserved_stone, p.reserved_timber));
-                let mut actual = live.to_save();
-                actual.projects = Default::default();
-                assert_eq!(actual, world.to_save());
-                if step.id == "front" && routes[1] != routes[3] {
-                    if mode == WorldMode::World {
-                        assert_eq!(p, partial());
-                    }
-                    let text = world.to_save().to_text();
-                    world = open(WorldSave::from_text(&text).unwrap());
+                let p = live.project(12).unwrap();
+                let world = |c: projects::Cost| if mode == WorldMode::World { c } else { projects::Cost::default() };
+                assert_eq!(p.spent(), world(costs(&(0..=i).collect::<Vec<_>>())));
+                assert_eq!(p.reserved(), world(costs(&(i + 1..6).filter(|&k| approved.contains(&STEPS[k])).collect::<Vec<_>>())));
+                if i == 2 && approved == MIXED {
+                    // Taken up again from the save.
                     live = open(WorldSave::from_text(&live.to_save().to_text()).unwrap());
                     retry(&mut live, build("front", true));
-                    let before = (world.to_save(), p.clone());
-                    p.finish(&mut world, step, route).unwrap();
-                    assert_eq!(p.finish(&mut world, &plan.steps[5], Manual), Err("prerequisite"));
-                    assert_eq!((world.to_save(), p.clone()), before);
+                    let before = live.to_save();
+                    assert!(matches!(ask(&mut live, "ann", build("entry.door", false)), Outcome::Denied(_)));
+                    assert_eq!(live.to_save(), before);
                 }
             }
+            assert_eq!(live.project(12).unwrap().plan.blueprint, hash);
+            assert_eq!(blueprint::next(&mut live, root(), designs(), 12, How::ByHand), Err("every step of it is done".into()));
             check_finished(&live);
-            stairs(&mut world).unwrap();
-            assert_eq!(world.edits.len(), 7);
-            assert_eq!((p.reserved_stone, p.reserved_timber), (0, 0));
-            let bill = (p.timber, p.stone, p.spent_ticks);
-            if mode == WorldMode::World {
-                assert_eq!(bill, (0, 0, 1860));
-                assert!(world.inventory("ann").get(Material::Soil) > 0.0);
-            } else {
-                assert_eq!(bill, (6, 7, 0));
-                assert!(world.inventory("ann").is_empty());
-            }
-            let text = world.to_save().to_text();
-            assert_eq!(&text, baseline.get_or_insert_with(|| text.clone()));
+            let mut physical = live.to_save();
+            physical.projects = Default::default();
+            assert_eq!(physical, manual.to_save());
+            assert_eq!(live.inventory("ann").is_empty(), mode == WorldMode::Workshop);
         }
     }
 }
 
 #[test]
-fn approval_cannot_override_a_changed_staircase_or_revoked_build_rights() {
-    let plan = preview(&partial().blueprint, &library()).unwrap();
-    for mode in [WorldMode::Workshop, WorldMode::World] {
-        let mut world = hill(mode);
-        let mut p = start(mode, &["stairs", "passage", "front", "back", "post"]);
-        let mut missing = world.to_save();
-        missing.edits.pop();
-        let mut damaged = open(missing);
-        let before = (p.clone(), damaged.to_save());
-        assert_eq!(p.finish(&mut damaged, &plan.steps[0], Route::Delegated), Err("changed stairs"));
-        assert_eq!((p.clone(), damaged.to_save()), before);
+fn a_changed_site_and_a_revoked_right_stop_the_next_step() {
+    let next = |w: &mut World, how| blueprint::next(w, root(), designs(), 12, how);
+    let mut damaged = hill(WorldMode::World).to_save();
+    damaged.edits.pop();
+    let mut damaged = open(damaged);
+    apply(&mut damaged, "ann", begin(proposal(&STEPS))).unwrap();
+    let before = damaged.to_save();
+    assert_eq!(next(&mut damaged, How::Delegated), Err("the site has changed since \"stairs\" was approved: the site has nothing at [0, -420, 1150], where it needs stone".into()));
+    assert_eq!(damaged.to_save(), before);
 
-        for step in &plan.steps[..4] {
-            p.finish(&mut world, step, Route::Delegated).unwrap();
-        }
-        world.rules.set_area(AreaPolicy::owned([0, 0], "bea"));
-        let before = (p.clone(), world.to_save());
-        for route in [Route::Manual, Route::Guided, Route::Delegated] {
-            assert_eq!(p.finish(&mut world, &plan.steps[4], route), Err("denied"));
-            assert_eq!((p.clone(), world.to_save()), before);
-        }
+    let mut w = hill(WorldMode::World);
+    apply(&mut w, "ann", begin(proposal(MIXED))).unwrap();
+    for (i, step) in STEPS[..4].iter().enumerate() {
+        let request = next(&mut w, if i == 0 { How::ByHand } else { How::Delegated }).unwrap();
+        assert_eq!(request, build(step, i > 0));
+        apply(&mut w, "ann", request).unwrap();
     }
+    w.rules.set_area(AreaPolicy::owned([0, 0], "bea"));
+    let before = w.to_save();
+    for how in [How::ByHand, How::Delegated] {
+        let request = next(&mut w, how).unwrap();
+        assert!(matches!(ask(&mut w, "ann", request), Outcome::Denied(_)));
+        assert_eq!(w.to_save(), before);
+    }
+    w.rules.set_area(AreaPolicy::owned([0, 0], "ann"));
+    let request = next(&mut w, How::Delegated).unwrap();
+    apply(&mut w, "ann", request).unwrap();
+    // The door she kept for herself.
+    assert_eq!(next(&mut w, How::Delegated), Err("the next step, \"entry.door\", is yours to do".into()));
+    let door = next(&mut w, How::ByHand).unwrap();
+    apply(&mut w, "ann", door).unwrap();
+    check_finished(&w);
 }
 
 #[test]
 fn the_door_can_be_replaced_without_rebuilding_the_room() {
-    let a: Assembly = serde_json::from_slice(include_bytes!("corpus/house/assembly.json")).unwrap();
-    let mut p = start(WorldMode::World, &["passage", "front", "back", "post"]);
-    let plan = preview(&p.blueprint, &library()).unwrap();
-    let mut world = hill(WorldMode::World);
-    for step in &plan.steps[..5] {
-        p.finish(&mut world, step, Route::Manual).unwrap();
+    let mut w = open(WorldSave::load(&corpus("partial.plateau")).unwrap());
+    for step in &STEPS[3..] {
+        apply(&mut w, "ann", build(step, false)).unwrap();
     }
-    let door = &plan.steps[5];
-    let before = (p.clone(), world.to_save());
-    assert_eq!(p.finish(&mut world, door, Route::Delegated), Err("outside approval"));
-    p.timber -= 1;
-    assert_eq!(p.finish(&mut world, door, Route::Manual), Err("timber"));
-    p.timber += 1;
-    assert_eq!((p.clone(), world.to_save()), before);
-    p.finish(&mut world, door, Route::Manual).unwrap();
-    assert_eq!(a.project, p.id);
-    assert_eq!(a.members, p.members);
-    let old = p.members[&a.replaceable];
-    let post = world.find(p.members["post"]).unwrap().clone();
-    let edits = world.to_save().edits;
-    let check_joint = |w: &World, id| {
-        for name in &a.requires {
-            let kind = plateau_engine::graph::Kind::from_name(name).unwrap();
-            assert!(w.graph.get(kind, &Node::Element(id), &Node::Terrain).is_some());
-        }
-    };
-    check_joint(&world, old);
-    apply(&mut world, &p.owner, Action::Remove { id: old }).unwrap();
-    assert!(world.graph.touching(&Node::Element(old)).is_empty());
-    assert_eq!(p.members.remove(&a.replaceable), Some(old));
-    assert_eq!(p.completed.pop().as_ref(), Some(&a.replaceable));
-    p.timber += a.recover_timber;
-    p.stone += a.recover_stone;
-    assert_eq!((p.timber + a.waste_timber, p.stone), (door.timber, door.stone));
-    assert_eq!(apply(&mut world, &p.owner, Action::Remove { id: old }), Err("denied"));
-    assert_eq!(p.finish(&mut world, door, Route::Manual), Err("timber"));
-    p.timber += 1;
-    p.finish(&mut world, door, Route::Guided).unwrap();
-    let new = p.members["door"];
+    let (post, old) = (w.project_member(12, "entry.post").unwrap(), w.project_member(12, "entry.door").unwrap());
+    let joined = |w: &World, id| [plateau_engine::graph::Kind::Fills, plateau_engine::graph::Kind::AttachedTo].iter().all(|&k| w.graph.get(k, &Node::Element(id), &Node::Terrain).is_some());
+    assert!(joined(&w, old));
+    let (standing, edits) = (w.find(post).unwrap().clone(), w.to_save().edits);
+    apply(&mut w, "ann", Action::Remove { id: old }).unwrap();
+    assert!(w.graph.touching(&Node::Element(old)).is_empty());
+    assert_eq!(apply(&mut w, "ann", Action::Remove { id: old }), Err("denied"));
+    // The project gives no second door: what it did is done. Another is hung by hand.
+    retry(&mut w, build("entry.door", false));
+    let [new]: [u32; 1] = apply(&mut w, "ann", recorded_action("entry.door").unwrap()).unwrap().try_into().unwrap();
     assert_ne!(new, old);
-    check_joint(&world, new);
-    assert_eq!(world.find(post.id), Some(&post));
-    assert_eq!(world.to_save().edits, edits);
-    assert_eq!((p.timber, p.stone, p.spent_ticks), (0, 0, 1980));
-}
-
-#[test]
-fn expanded_costs_dependencies_and_protected_volumes_are_checked_before_work() {
-    // Synthetic graphs exercise the expander independently of content hashing.
-    let key = sha256_hex(HOUSE);
-    let entry = sha256_hex(ENTRY);
-    let check = |lib: &BTreeMap<String, Design>| preview(&key, lib).map(|_| ());
-    let mut lib = library();
-    lib.remove(&entry);
-    assert_eq!(check(&lib), Err("missing dependency"));
-    let mut lib = library();
-    lib.get_mut(&entry).unwrap().include.push(key.clone());
-    assert_eq!(check(&lib), Err("cycle"));
-    let mut lib = library();
-    let Work::Fit { sha256, .. } = &mut lib.get_mut(&entry).unwrap().steps[1].work else { unreachable!() };
-    sha256.clear();
-    assert_eq!(check(&lib), Err("wrong module"));
-    let mut lib = library();
-    let Work::Dig(b) = &mut lib.get_mut(&key).unwrap().steps[2].work else { unreachable!() };
-    b.hi[0] = 2000;
-    assert_eq!(check(&lib), Err("protected"));
-    let mut lib = library();
-    lib.get_mut(&entry).unwrap().steps[0].ticks = u32::MAX;
-    assert_eq!(check(&lib), Err("cost"));
-    let mut lib = library();
-    let last = &mut lib.get_mut(&entry).unwrap().steps[1];
-    last.ticks += 3600 - 1860;
-    last.timber += 64 - 13;
-    assert_eq!(check(&lib), Ok(()));
-    lib.get_mut(&entry).unwrap().steps[1].stone += 1;
-    assert_eq!(check(&lib), Err("cost"));
-
-    let empty = Design { steps: vec![], preserve: BTreeMap::new(), include: vec![] };
-    let mut lib = library();
-    lib.insert("leaf".into(), empty.clone());
-    lib.get_mut(&entry).unwrap().include = vec!["leaf".into(); 14];
-    assert_eq!(check(&lib), Ok(()));
-    lib.get_mut(&entry).unwrap().include.push("leaf".into());
-    assert_eq!(check(&lib), Err("nesting"));
-    let mut lib = library();
-    let mut parent = entry.clone();
-    for depth in 3..=5 {
-        let child = depth.to_string();
-        lib.get_mut(&parent).unwrap().include.push(child.clone());
-        lib.insert(child.clone(), empty.clone());
-        assert_eq!(check(&lib), if depth == 5 { Err("nesting") } else { Ok(()) });
-        parent = child;
-    }
-
-    let mut lib = library();
-    for i in 7..=33 {
-        let steps = &mut lib.get_mut(&entry).unwrap().steps;
-        let after = Some(steps.last().unwrap().id.clone());
-        steps.push(Step { id: i.to_string(), after, work: Work::Reuse, ticks: 0, timber: 0, stone: 0 });
-        assert_eq!(check(&lib), if i > 32 { Err("steps") } else { Ok(()) });
-    }
-    let mut lib = library();
-    let design = lib.get_mut(&key).unwrap();
-    design.steps.truncate(2);
-    design.include.clear();
-    design.steps[1].work = Work::Dig(Volume { lo: [0; 3], hi: [4000, 4000, 2000] });
-    assert_eq!(check(&lib), Ok(()));
-    lib.get_mut(&key).unwrap().steps[1].work = Work::Dig(Volume { lo: [0; 3], hi: [4000, 4000, 2001] });
-    assert_eq!(check(&lib), Err("volume"));
+    assert!(joined(&w, new));
+    assert_eq!((w.find(post), w.to_save().edits), (Some(&standing), edits));
 }
 
 #[test]
@@ -771,26 +411,25 @@ fn the_owner_can_only_advance_the_exact_next_operation_and_only_on_permitted_lan
         assert_eq!((w.to_save(), w.next_id), before);
     };
     refused(&mut w, "bea", build("back", true));
-    refused(&mut w, "ann", build("post", true));
+    refused(&mut w, "ann", build("entry.post", true));
     refused(&mut w, "ann", begin(proposal(&[])));
-    for action in [None, recorded_action("passage"), Some(Action::Undo), Some(build("back", true))] {
-        refused(&mut w, "ann", Action::BuildStep { project: 12, step: "back".into(), delegated: true, action: action.map(Box::new) });
-    }
+    refused(&mut w, "ann", Action::BuildStep { project: 12, step: "back".into(), delegated: true, found: true });
     apply(&mut w, "ann", build("back", true)).unwrap();
     w.rules.set_area(AreaPolicy::owned([0, 0], "bea"));
-    refused(&mut w, "ann", build("post", true));
-    assert_eq!(w.project(12).unwrap().reserved().stone, 5);
+    refused(&mut w, "ann", build("entry.post", true));
+    assert_eq!(w.project(12).unwrap().reserved(), COSTS[4]);
     w.rules.set_area(AreaPolicy::owned([0, 0], "ann"));
-    apply(&mut w, "ann", build("post", true)).unwrap();
-    refused(&mut w, "ann", build("door", true));
-    apply(&mut w, "ann", build("door", false)).unwrap();
+    apply(&mut w, "ann", build("entry.post", true)).unwrap();
+    refused(&mut w, "ann", build("entry.door", true));
+    apply(&mut w, "ann", build("entry.door", false)).unwrap();
     check_finished(&w);
 }
 
 #[test]
 fn reject_bad_plans_and_corrupt_receipts_before_resuming() {
     let mut w = hill(WorldMode::World);
-    for change in 0..9 {
+    let place = recorded_action("entry.post").unwrap();
+    for change in 0..13 {
         let mut plan = proposal(MIXED);
         match change {
             0 => plan.blueprint.clear(),
@@ -798,10 +437,15 @@ fn reject_bad_plans_and_corrupt_receipts_before_resuming() {
             2 => plan.steps[2].name = "stairs".into(),
             3 => plan.stone = 4,
             4 => plan.steps[3].cost.ticks = u32::MAX,
-            5 => plan.steps = vec![plan.steps[0].clone(); 33],
+            5 => plan.steps = (0..=projects::MAX_STEPS).map(|i| projects::Step { name: format!("s{i}"), ..plan.steps[0].clone() }).collect(),
             6 => plan.steps[0].work = projects::Work::Survey { probes: vec![] },
             7 => plan.steps[0].work = projects::Work::Survey { probes: vec![projects::Probe { offset: [0; 3], material: None }; 65] },
-            _ => plan.steps[0].work = projects::Work::Survey { probes: vec![projects::Probe { offset: [i32::MIN, 0, 0], material: None }] },
+            8 => plan.steps[0].work = projects::Work::Survey { probes: vec![projects::Probe { offset: [i32::MIN, 0, 0], material: None }] },
+            // Only a stroke on the ground or a placement is ever a step's.
+            9 => plan.steps[1].work = projects::Work::Stroke { action: Box::new(Action::Undo) },
+            10 => plan.steps[1].work = projects::Work::Stroke { action: Box::new(build("back", true)) },
+            11 => plan.steps[1].work = projects::Work::Stroke { action: Box::new(place.clone()) },
+            _ => plan.steps[4].work = projects::Work::Place { action: Box::new(place.clone()), module_sha256: "no hash".into() },
         }
         let before = w.to_save();
         assert!(matches!(ask(&mut w, "ann", begin(plan)), Outcome::Denied(_)));
@@ -818,11 +462,11 @@ fn reject_bad_plans_and_corrupt_receipts_before_resuming() {
     let mut poor = proposal(MIXED);
     poor.timber = 5;
     apply(&mut w, "ann", begin(poor)).unwrap();
-    for step in ["stairs", "passage", "front", "back", "post"] {
+    for step in &STEPS[..5] {
         apply(&mut w, "ann", build(step, false)).unwrap();
     }
     let before = w.to_save();
-    let out = ask(&mut w, "ann", build("door", false));
+    let out = ask(&mut w, "ann", build("entry.door", false));
     assert_eq!(out.said(), Some("insufficient unreserved project supplies"));
     assert_eq!(w.to_save(), before);
 }
@@ -835,10 +479,10 @@ fn replicas_replay_project_receipts_and_the_session_checks_the_wrapped_module() 
     let mut ann = Replica::join("ann", &session.join("ann").unwrap(), root(), Limits::default()).unwrap();
     let mut body = Body::of_size(PERSON);
     body.feet = [32.0, 0.0, 51.0];
-    for (name, allow) in [("back", true), ("post", false), ("post", true), ("post", true), ("door", true)] {
+    for (name, allow) in [("back", true), ("entry.post", false), ("entry.post", true), ("entry.post", true), ("entry.door", true)] {
         session.modules = (!allow).then(Default::default);
         let at = session.seq();
-        let request = ann.act(&mut body, build(name, name != "door")).0;
+        let request = ann.act(&mut body, build(name, name != "entry.door")).0;
         session.submit(request.clone()).unwrap();
         assert!(session.submit(request).is_none());
         let lines = session.since(at).unwrap();
@@ -865,9 +509,8 @@ fn a_partial_shovel_stroke_cannot_earn_a_full_excavation_receipt() {
     apply(&mut world, "ann", begin(plan)).unwrap();
     apply(&mut world, "ann", build("stairs", false)).unwrap();
     let before = world.to_save();
-    let request = Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(dig.clone())) };
-    let outcome = ask(&mut world, "ann", request);
-    assert_eq!(outcome.said(), Some("tool cannot complete the project cut"));
+    let outcome = ask(&mut world, "ann", build("passage", true));
+    assert_eq!(outcome.said(), Some("the Shovel does not dig the stone that is there, and it is all to be dug"));
     assert_eq!(world.to_save(), before);
     apply(&mut world, "ann", dig).unwrap();
     assert_eq!(world.edits.edits().last().unwrap().only, Some(Tool::Shovel.may_carve()));
@@ -885,7 +528,7 @@ fn a_rebuilt_module_cannot_silently_replace_a_project_dependency() {
         apply(&mut w, "ann", build(step, false)).unwrap();
     }
     let before = w.to_save();
-    let out = ask(&mut w, "ann", build("post", true));
+    let out = ask(&mut w, "ann", build("entry.post", true));
     assert_eq!(out.said(), Some("project module changed"));
     assert_eq!(w.to_save(), before);
 }
@@ -922,7 +565,7 @@ fn the_live_project_rechecks_the_stairs_before_and_after_work() {
     apply(&mut w, "ann", begin(plan)).unwrap();
     apply(&mut w, "ann", build("stairs", false)).unwrap();
     let before = w.hash();
-    let out = ask(&mut w, "ann", Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(cut.clone())) });
+    let out = ask(&mut w, "ann", build("passage", true));
     assert_eq!(out.said(), Some("changed stairs"));
     assert_eq!(w.hash(), before);
     stairs(&mut w).unwrap();
@@ -960,7 +603,7 @@ fn a_cut_under_another_builders_tiny_house_earns_no_receipt() {
     apply(&mut w, "ann", build("stairs", false)).unwrap();
     let before = w.hash();
     w.take_changes();
-    for request in [Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(cut.clone())) }, cut] {
+    for request in [build("passage", true), cut] {
         let out = ask(&mut w, "ann", request);
         assert!(matches!(&out, Outcome::Denied(s) if s.contains("bea's Tiny house")), "{out:?}");
         assert_eq!(w.hash(), before);
@@ -1009,12 +652,12 @@ fn the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home() {
 
         // The fixed plan, each step by Ann's own hand through the project.
         apply(&mut w, "ann", begin(proposal(&[]))).unwrap();
-        for step in ["stairs", "passage", "front", "back", "post", "door"] {
+        for step in &STEPS {
             apply(&mut w, "ann", build(step, false)).unwrap();
         }
         let p = w.project(12).unwrap();
         assert!(p.next_step().is_none());
-        let (post, door) = (w.project_member(12, "post").unwrap(), w.project_member(12, "door").unwrap());
+        let (post, door) = (w.project_member(12, "entry.post").unwrap(), w.project_member(12, "entry.door").unwrap());
         let soil = w.inventory("ann").get(Material::Soil);
         let kept = |w: &mut World| {
             stairs(w).unwrap();
@@ -1083,7 +726,7 @@ fn the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home() {
 fn a_survey_sees_inside_a_solid_post_on_the_first_tread() {
     let mut w = hill(WorldMode::Workshop);
     let mut plan = proposal(MIXED);
-    let mut post = recorded_action("post").unwrap();
+    let mut post = recorded_action("entry.post").unwrap();
     let Action::Place { pos, scale, .. } = &mut post else { unreachable!() };
     *pos = [32.0, 0.6, 49.35];
     *scale = 0.25;
@@ -1097,7 +740,7 @@ fn a_survey_sees_inside_a_solid_post_on_the_first_tread() {
     // inside the base of the new pillar, away from every triangle.
     let before = w.hash();
     w.take_changes();
-    let out = ask(&mut w, "ann", Action::BuildStep { project: 12, step: "post".into(), delegated: false, action: Some(Box::new(post.clone())) });
+    let out = ask(&mut w, "ann", build("entry.post", false));
     assert_eq!(out.said(), Some("changed stairs"));
     assert_eq!(w.hash(), before);
     assert!(w.take_changes().is_empty());
@@ -1151,7 +794,7 @@ fn a_builder_role_cannot_override_a_house_lock_when_excavating() {
     plan.steps[1].work = projects::Work::resolved(&cut, None).unwrap();
     apply(&mut w, "ann", begin(plan)).unwrap();
     apply(&mut w, "ann", build("stairs", false)).unwrap();
-    let step = Action::BuildStep { project: 12, step: "passage".into(), delegated: true, action: Some(Box::new(cut.clone())) };
+    let step = build("passage", true);
     apply(&mut w, "ann", step.clone()).unwrap();
     assert!(w.find(id).unwrap().pos[1] < 3.61);
     apply(&mut w, "ann", Action::Undo).unwrap();

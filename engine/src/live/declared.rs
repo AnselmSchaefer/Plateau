@@ -28,17 +28,21 @@ fn margin(clips: &[ClipPlane], p: [f32; 3]) -> f32 {
     clips.iter().map(|c| c.normal[0] * p[0] + c.normal[1] * p[1] + c.normal[2] * p[2] - c.offset).fold(f32::INFINITY, f32::least)
 }
 
-/// Which of the pieces (each its clips, in the original's own frame) keeps the point `p` by the
-/// most: its place among them; ties to the first.
-pub(super) fn by_clips(pieces: &[&[ClipPlane]], p: [f32; 3]) -> usize {
-    let mut best = (0, f32::NEG_INFINITY);
+/// Which of the pieces (each its clips, in the original's own frame) strictly keeps the point `p`:
+/// `None` if the cut passes right through `p` (ambiguous) or neither piece keeps it.
+#[allow(dead_code)]
+pub(super) fn by_clips(pieces: &[&[ClipPlane]], p: [f32; 3]) -> Option<usize> {
+    const EPS: f32 = 1e-4;
+    let mut found = None;
     for (k, clips) in pieces.iter().enumerate() {
-        let m = margin(clips, p);
-        if m > best.1 {
-            best = (k, m);
+        if margin(clips, p) > EPS {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(k);
         }
     }
-    best.0
+    found
 }
 
 impl World {
@@ -293,7 +297,7 @@ impl World {
     /// the piece holding its anchor on that end keeps it (`holder`: the place among `pieces` of the
     /// one holding a point of the original's own frame: by its clips for a cut, by its cells for a
     /// masked split), or it ends. One the cut would break a law of is not carried.
-    pub(super) fn carry_declared_through_cut(&mut self, original: u32, taken: &[Relation], pieces: &[u32], holder: &dyn Fn([f32; 3]) -> usize) {
+    pub(super) fn carry_declared_through_cut(&mut self, original: u32, taken: &[Relation], pieces: &[u32], holder: &dyn Fn([f32; 3]) -> Option<usize>) {
         let node = Node::Element(original);
         for r in taken {
             let Some(d) = self.graph.declaration(r.kind).copied() else { continue };
@@ -313,7 +317,7 @@ impl World {
                 OnCut::Anchor => {
                     let v = r.data.declared();
                     let anchor = if is_from { v.from_at } else { v.to_at };
-                    anchor.and_then(|a| pieces.get(holder(a)).copied()).into_iter().collect()
+                    anchor.and_then(holder).and_then(|k| pieces.get(k).copied()).into_iter().collect()
                 }
             };
             for piece in keepers {

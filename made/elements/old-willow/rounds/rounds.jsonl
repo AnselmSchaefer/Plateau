@@ -1,0 +1,4 @@
+{"asked":"brief","cost":0.6780049,"seconds":22.384171534,"came":"a brief with 4 tests"}
+{"asked":"write","cost":0.26922920000000006,"seconds":93.851556629,"came":"breaks: the test \"its trunk can be sawn through and the tree carried off\""}
+{"asked":"laws","cost":0.23546599999999995,"seconds":52.205570569,"came":"breaks: the test \"its trunk can be sawn through and the tree carried off\""}
+{"asked":"laws","cost":0.22522419999999999,"seconds":59.467987216,"came":"keeps every law and 4 tests"}

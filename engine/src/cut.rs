@@ -101,6 +101,31 @@ pub struct ObjectPhysics {
     pub material_mask: u16,
 }
 
+/// What a scene's solids weigh at `scale`, by what they are of: as `ObjectPhysics::compute` weighs
+/// them, mesh by mesh.
+pub fn mass_by_material(scene: &Scene, scale: f32) -> Vec<(Material, f32)> {
+    let mut out: Vec<(Material, f32)> = Vec::new();
+    for inst in &scene.instances {
+        let Some(mesh) = scene.meshes.get(inst.mesh as usize).filter(|m| inst.solid && !m.indices.is_empty()) else { continue };
+        for m in Material::ALL {
+            // The mesh with only the triangles of this material, closed or not: each a wedge to the origin.
+            let of = |tri: &[u32; 3]| mesh.vertices[tri[0] as usize].material == m;
+            let indices: Vec<u32> = mesh.indices.as_chunks::<3>().0.iter().filter(|t| of(t)).flatten().copied().collect();
+            if indices.is_empty() {
+                continue;
+            }
+            let part = crate::MeshData { vertices: mesh.vertices.clone(), indices };
+            let alone = Scene { meshes: vec![part], instances: vec![crate::Instance { mesh: 0, ..*inst }], lights: Vec::new() };
+            let kg = ObjectPhysics::compute(&alone, scale).world_mass_kg;
+            match out.iter_mut().find(|(o, _)| *o == m) {
+                Some((_, sum)) => *sum += kg,
+                None => out.push((m, kg)),
+            }
+        }
+    }
+    out
+}
+
 impl ObjectPhysics {
     /// Computes deterministic physical properties from a (possibly clipped) element-local `Scene`
     /// and its uniform world placement `scale`.
@@ -254,6 +279,140 @@ impl ObjectPhysics {
         let hy = (self.local_hi[1] - self.local_lo[1]) * 0.5 * scale;
         let hz = (self.local_hi[2] - self.local_lo[2]) * 0.5 * scale;
         (hx * hx + hy * hy + hz * hz).sqrt()
+    }
+
+    /// Recomputes deterministic physical properties for a promoted/carved/masked element from its
+    /// clipped mesh `base` physics, its exact local `MeshSdf`, and its element-local `edits`.
+    /// Preserves exact mesh calibration when no material is removed, and avoids double-counting
+    /// mass or displacement when mask boxes or carves remove material from a piece (I3).
+    pub fn compute_edited(base: ObjectPhysics, sdf: &crate::mesh_sdf::MeshSdf, edits: &[Edit], scale: f32) -> ObjectPhysics {
+        if edits.is_empty() {
+            return base;
+        }
+        let mut box_lo = base.local_lo;
+        let mut box_hi = base.local_hi;
+        for e in edits {
+            if e.op == Op::Add {
+                let (elo, ehi) = e.influence_bounds();
+                for a in 0..3 {
+                    box_lo[a] = min_f32(box_lo[a], elo[a]);
+                    box_hi[a] = max_f32(box_hi[a], ehi[a]);
+                }
+            }
+        }
+        let Some(grid) = crate::support::Grid::over(box_lo, box_hi, 32) else {
+            return base;
+        };
+        let cell = grid.cell;
+        let cell_vol = cell * cell * cell;
+        let mut base_cells = 0u32;
+        let mut kept_base = 0u32;
+        let mut added_cells = 0u32;
+        let mut added_mass_unit = 0.0f32;
+        let mut elo = [f32::INFINITY; 3];
+        let mut ehi = [f32::NEG_INFINITY; 3];
+        let mut mat_mask = base.material_mask;
+
+        // Hierarchical 4x4x4 block skip for speed without losing determinism.
+        const BLOCK: usize = 4;
+        let block_reach = 0.866_025_4 * (BLOCK as f32) * cell;
+        let add_boxes: Vec<([f32; 3], [f32; 3])> = edits.iter().filter(|e| e.op == Op::Add).map(|e| e.influence_bounds()).collect();
+        for bz in (0..grid.dims[2]).step_by(BLOCK) {
+            let z_end = (bz + BLOCK).min(grid.dims[2]);
+            for by in (0..grid.dims[1]).step_by(BLOCK) {
+                let y_end = (by + BLOCK).min(grid.dims[1]);
+                for bx in (0..grid.dims[0]).step_by(BLOCK) {
+                    let x_end = (bx + BLOCK).min(grid.dims[0]);
+                    let mid = [
+                        grid.lo[0] + (bx + x_end) as f32 * 0.5 * cell,
+                        grid.lo[1] + (by + y_end) as f32 * 0.5 * cell,
+                        grid.lo[2] + (bz + z_end) as f32 * 0.5 * cell,
+                    ];
+                    let blo = [grid.lo[0] + bx as f32 * cell, grid.lo[1] + by as f32 * cell, grid.lo[2] + bz as f32 * cell];
+                    let bhi = [grid.lo[0] + x_end as f32 * cell, grid.lo[1] + y_end as f32 * cell, grid.lo[2] + z_end as f32 * cell];
+                    let near_add = add_boxes.iter().any(|(alo, ahi)| (0..3).all(|a| ahi[a] >= blo[a] && alo[a] <= bhi[a]));
+                    if !near_add {
+                        if let Some(a) = sdf.sample(mid, block_reach + cell) {
+                            if a.distance > block_reach {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
+                    }
+                    for z in bz..z_end {
+                        let pz = grid.lo[2] + (z as f32 + 0.5) * cell;
+                        for y in by..y_end {
+                            let py = grid.lo[1] + (y as f32 + 0.5) * cell;
+                            for x in bx..x_end {
+                                let p = [grid.lo[0] + (x as f32 + 0.5) * cell, py, pz];
+                                let base_ans = sdf.sample(p, f32::INFINITY).unwrap_or_else(|| crate::Answer::new(1e9, base.dominant_material));
+                                let base_in = base_ans.distance <= 0.0 && base_ans.material.is_solid();
+                                let edit_ans = edits.iter().fold(base_ans, |a, e| e.apply(p, a));
+                                let edit_in = edit_ans.distance <= 0.0 && edit_ans.material.is_solid();
+                                if base_in {
+                                    base_cells += 1;
+                                    if edit_in {
+                                        kept_base += 1;
+                                    }
+                                } else if edit_in {
+                                    added_cells += 1;
+                                    added_mass_unit += cell_vol * material_density(edit_ans.material);
+                                    let mi = edit_ans.material as usize;
+                                    if mi < Material::ALL.len() {
+                                        mat_mask |= 1u16 << mi;
+                                    }
+                                }
+                                if edit_in {
+                                    for a in 0..3 {
+                                        elo[a] = min_f32(elo[a], p[a] - 0.5 * cell);
+                                        ehi[a] = max_f32(ehi[a], p[a] + 0.5 * cell);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if base_cells < 8 && added_cells == 0 {
+            return base;
+        }
+        if kept_base == base_cells && added_cells == 0 {
+            return base;
+        }
+        if kept_base == 0 && added_cells == 0 {
+            return ObjectPhysics {
+                local_volume_m3: 0.0,
+                world_mass_kg: 0.0,
+                ..base
+            };
+        }
+        let ratio = if base_cells > 0 { kept_base as f32 / base_cells as f32 } else { 0.0 };
+        let s3 = scale * scale * scale;
+        let local_volume_m3 = base.local_volume_m3 * ratio + added_cells as f32 * cell_vol;
+        let world_mass_kg = base.world_mass_kg * ratio + added_mass_unit * s3;
+        // Tight surviving voxel bounds (each cell already spans `±0.5 * cell` around its center),
+        // clamped to `box_lo..box_hi`. `rooted` stays from the clipped mesh; `roots_hold` +
+        // `Uprooted` tracks whether a promoted/masked piece's roots still reach terrain.
+        let local_lo = [0, 1, 2].map(|a| max_f32(elo[a], box_lo[a]));
+        let local_hi = [0, 1, 2].map(|a| min_f32(ehi[a], box_hi[a]));
+        let local_lo = [0, 1, 2].map(|a| min_f32(local_lo[a], local_hi[a]));
+        let local_center = [(local_lo[0] + local_hi[0]) * 0.5, (local_lo[1] + local_hi[1]) * 0.5, (local_lo[2] + local_hi[2]) * 0.5];
+        let ext = [local_hi[0] - local_lo[0], local_hi[1] - local_lo[1], local_hi[2] - local_lo[2]];
+        let local_span = max_f32(ext[0], max_f32(ext[1], ext[2]));
+        ObjectPhysics {
+            local_lo,
+            local_hi,
+            local_center,
+            local_volume_m3,
+            world_mass_kg,
+            world_span: local_span * scale,
+            rooted: base.rooted,
+            solid_triangles: base.solid_triangles,
+            dominant_material: base.dominant_material,
+            material_mask: mat_mask,
+        }
     }
 }
 
@@ -535,33 +694,57 @@ pub fn placement_pos_for_aim(phys: &ObjectPhysics, aim_world: [f32; 3], rot: [f3
 /// commands referencing mesh indices continue to match seamlessly; instances whose clipped mesh
 /// becomes empty are omitted.
 pub fn clip_scene(scene: &Scene, planes: &[ClipPlane]) -> Scene {
+    clip_scene_scoped(scene, planes, &[])
+}
+
+/// Like [`clip_scene`], except `limits[i] > 0` restricts `planes[i]` to instances `0..limits[i]`
+/// (instances added after an earlier cut, such as a stump's resprout, stay unclipped by older
+/// planes while later planes with limit `0` clip everything).
+pub fn clip_scene_scoped(scene: &Scene, planes: &[ClipPlane], limits: &[u32]) -> Scene {
     if planes.is_empty() {
         return scene.clone();
     }
+    let scoped = limits.iter().any(|&l| l > 0);
 
     // Track whether a mesh index has already been written into `out_meshes` at its original index
-    // with the same instance transform. For distinct transforms sharing a mesh, allocate a new slot.
-    type TransformKey = ([u32; 3], [u32; 4], [u32; 3]);
+    // with the same instance transform and active clip mask. For distinct transforms or scopes
+    // sharing a mesh, allocate a new slot.
+    type TransformKey = ([u32; 3], [u32; 4], [u32; 3], u64);
     let mut out_meshes: Vec<MeshData> = vec![MeshData::default(); scene.meshes.len()];
     let mut mesh_used_by: Vec<Option<TransformKey>> = vec![None; scene.meshes.len()];
     let mut out_instances = Vec::with_capacity(scene.instances.len());
 
-    let tf_key = |inst: &Instance| {
+    let tf_key = |inst: &Instance, mask: u64| {
         (
             [inst.pos[0].to_bits(), inst.pos[1].to_bits(), inst.pos[2].to_bits()],
             [inst.rot[0].to_bits(), inst.rot[1].to_bits(), inst.rot[2].to_bits(), inst.rot[3].to_bits()],
             [inst.scale[0].to_bits(), inst.scale[1].to_bits(), inst.scale[2].to_bits()],
+            mask,
         )
     };
 
-    for &inst in &scene.instances {
+    for (idx, &inst) in scene.instances.iter().enumerate() {
         let Some(orig_mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
-        let local_planes: Vec<ClipPlane> = planes.iter().map(|&p| plane_to_instance_local(p, &inst)).collect();
-        let clipped = clip_mesh_planes(orig_mesh, &local_planes, inst.solid);
+        let mut mask = 0u64;
+        let mut local_planes = Vec::with_capacity(planes.len());
+        for (i, &p) in planes.iter().enumerate() {
+            let lim = if scoped { limits.get(i).copied().unwrap_or(0) } else { 0 };
+            if lim == 0 || (idx as u32) < lim {
+                if i < 64 {
+                    mask |= 1u64 << i;
+                }
+                local_planes.push(plane_to_instance_local(p, &inst));
+            }
+        }
+        let clipped = if local_planes.is_empty() {
+            orig_mesh.clone()
+        } else {
+            clip_mesh_planes(orig_mesh, &local_planes, inst.solid)
+        };
         if clipped.indices.is_empty() {
             continue;
         }
-        let key = tf_key(&inst);
+        let key = tf_key(&inst, mask);
         let target_idx = match mesh_used_by[inst.mesh as usize] {
             None => {
                 out_meshes[inst.mesh as usize] = clipped;
@@ -570,9 +753,9 @@ pub fn clip_scene(scene: &Scene, planes: &[ClipPlane]) -> Scene {
             }
             Some(prev) if prev == key => inst.mesh,
             Some(_) => {
-                let idx = out_meshes.len() as u32;
+                let slot = out_meshes.len() as u32;
                 out_meshes.push(clipped);
-                idx
+                slot
             }
         };
         out_instances.push(Instance { mesh: target_idx, ..inst });
@@ -582,14 +765,127 @@ pub fn clip_scene(scene: &Scene, planes: &[ClipPlane]) -> Scene {
         .lights
         .iter()
         .copied()
-        .filter(|l| planes.iter().all(|p| dot3(p.normal, l.pos) >= p.offset - 1e-4))
+        .filter(|l| {
+            planes.iter().enumerate().all(|(i, p)| {
+                let lim = if scoped { limits.get(i).copied().unwrap_or(0) } else { 0 };
+                lim > 0 || dot3(p.normal, l.pos) >= p.offset - 1e-4
+            })
+        })
         .collect();
 
     Scene { meshes: out_meshes, instances: out_instances, lights: out_lights }
 }
 
+/// Whether `p` (in element-local coordinates) lies strictly on the kept side of every full-scene
+/// clip plane in `clips` by at least `margin`.
+pub(crate) fn kept_by_clips(p: [f32; 3], clips: &[ClipPlane], limits: &[u32], margin: f32) -> bool {
+    clips.iter().enumerate().all(|(i, c)| {
+        let lim = limits.get(i).copied().unwrap_or(0);
+        lim > 0 || dot3(c.normal, p) >= c.offset + margin
+    })
+}
+
+/// Samples a piece's surviving solid (`sdf` with `edits` applied) at local point `p`.
+pub(crate) fn sample_surviving_solid(
+    p: [f32; 3],
+    sdf: &crate::mesh_sdf::MeshSdf,
+    edits: &[Edit],
+) -> Option<crate::Answer> {
+    let base = sdf.sample(p, f32::INFINITY)?;
+    Some(edits.iter().fold(base, |a, e| e.apply(p, a)))
+}
+
+/// Revalidates an element's declared affordances (seats, controls, climbs) against the material
+/// that actually survived all `clips`, `limits` and `edits` (I3). An uncut, unedited element keeps
+/// its declared affordances verbatim; a cut or edited piece keeps only affordances whose supporting
+/// material and clearance remain intact.
+pub fn revalidate_affordances(
+    raw: &crate::Affordances,
+    clips: &[ClipPlane],
+    limits: &[u32],
+    sdf: Option<&crate::mesh_sdf::MeshSdf>,
+    edits: &[Edit],
+    has_parts: bool,
+) -> crate::Affordances {
+    if clips.is_empty() && edits.is_empty() {
+        return raw.clone();
+    }
+    let mut out = crate::Affordances::default();
+    let mut seat_map = vec![None; raw.seats.len()];
+    for (i, seat) in raw.seats.iter().enumerate() {
+        let side = [crate::math::cos(seat.facing), 0.0, -crate::math::sin(seat.facing)];
+        let foot_ok = [-0.08f32, 0.0, 0.08].iter().all(|&off| {
+            let p = [seat.at[0] + side[0] * off, seat.at[1] - 0.025, seat.at[2] + side[2] * off];
+            if !kept_by_clips(p, clips, limits, 0.002) {
+                return false;
+            }
+            match sdf {
+                Some(s) => sample_surviving_solid(p, s, edits).is_some_and(|a| a.distance <= 0.01 && a.material.is_solid()),
+                None => false,
+            }
+        });
+        let above = [seat.at[0], seat.at[1] + 0.12, seat.at[2]];
+        let clear = match sdf {
+            Some(s) => sample_surviving_solid(above, s, edits).is_none_or(|a| a.distance > 0.0 || !a.material.is_solid()),
+            None => true,
+        };
+        if foot_ok && clear {
+            seat_map[i] = Some(out.seats.len() as u32);
+            out.seats.push(seat.clone());
+        }
+    }
+    // Controls that drive articulated `parts` are disabled only when the body is cut apart
+    // (`!clips.is_empty()`, where `parts` are stripped); a carved-but-unsplit vehicle keeps its parts.
+    if !has_parts || clips.is_empty() {
+        for ctrl in &raw.controls {
+            let seat = match ctrl.seat {
+                Some(s) => match seat_map.get(s as usize).copied().flatten() {
+                    Some(mapped) => Some(mapped),
+                    None => continue,
+                },
+                None => None,
+            };
+            if !kept_by_clips(ctrl.at, clips, limits, 0.002) {
+                continue;
+            }
+            // Reject controls whose location was directly carved or masked away, and solid-mounted
+            // controls whose underlying support disappeared.
+            let carved_away = edits
+                .iter()
+                .any(|e| e.op == Op::Carve && e.apply(ctrl.at, crate::Answer::new(-1.0, Material::Wood)).distance > 0.0);
+            if carved_away {
+                continue;
+            }
+            if let Some(s) = sdf
+                && let Some(base) = s.sample(ctrl.at, 0.16)
+                && base.distance <= 0.15
+                && !sample_surviving_solid(ctrl.at, s, edits).is_some_and(|a| a.distance <= 0.15)
+            {
+                continue;
+            }
+            out.controls.push(crate::ControlOffer { seat, ..ctrl.clone() });
+        }
+    }
+    for climb in &raw.climbs {
+        let mid = [0, 1, 2].map(|a| (climb.low[a] + climb.high[a]) * 0.5);
+        let intact = [climb.low, mid, climb.high].iter().all(|&p| {
+            if !kept_by_clips(p, clips, limits, 0.002) {
+                return false;
+            }
+            match sdf {
+                Some(s) => sample_surviving_solid(p, s, edits).is_some_and(|a| a.distance <= 0.025 && a.material.is_solid()),
+                None => false,
+            }
+        });
+        if intact {
+            out.climbs.push(climb.clone());
+        }
+    }
+    out
+}
+
 pub(crate) fn masks_decoration(e: &Edit) -> bool {
-    e.op == Op::Carve && e.blend == 0.0 && matches!(e.shape, Shape::Box { .. })
+    e.cut.is_none() && e.op == Op::Carve && e.blend == 0.0 && matches!(e.shape, Shape::Box { .. })
 }
 
 /// Removes triangles from non-solid (`solid: false`) decorative meshes (e.g. leaves, bridge rails)
@@ -700,7 +996,7 @@ fn clip_mesh_one_plane(mesh: &MeshData, plane: ClipPlane, cap: bool) -> MeshData
 
 /// Partitions triangle index triples into vertex-connected components (welding vertices within
 /// 0.1 mm, deterministic order of first appearance).
-fn split_mesh_components(mesh: &MeshData) -> Vec<Vec<[u32; 3]>> {
+pub(crate) fn split_mesh_components(mesh: &MeshData) -> Vec<Vec<[u32; 3]>> {
     let tris = mesh.indices.as_chunks::<3>().0;
     let n = tris.len();
     if n <= 1 {

@@ -1,0 +1,258 @@
+{
+  "cases": [
+    {
+      "name": "in dry ground the cutting waits",
+      "scale": 0.5,
+      "steps": [
+        {
+          "expect": {
+            "form": "a cutting",
+            "tall": [
+              0.1,
+              0.7
+            ]
+          }
+        },
+        {
+          "wait": 12.0
+        },
+        {
+          "expect": {
+            "form": "a cutting",
+            "alive": true,
+            "tall": [
+              0.1,
+              0.7
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "with its foot in water it grows into a young willow, then a weeping willow",
+      "wet": true,
+      "scale": 0.5,
+      "steps": [
+        {
+          "expect": {
+            "form": "a cutting",
+            "tall": [
+              0.1,
+              0.7
+            ]
+          }
+        },
+        {
+          "wait": 3.0
+        },
+        {
+          "expect": {
+            "form": "a young willow",
+            "tall": [
+              0.8,
+              2.3
+            ],
+            "can": [
+              "climb",
+              "solid"
+            ]
+          }
+        },
+        {
+          "wait": 3.0
+        },
+        {
+          "expect": {
+            "form": "a weeping willow",
+            "tall": [
+              2.4,
+              3.9
+            ],
+            "can": [
+              "climb",
+              "solid"
+            ]
+          }
+        },
+        {
+          "wait": 6.0
+        },
+        {
+          "expect": {
+            "form": "a weeping willow",
+            "tall": [
+              2.4,
+              3.9
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a young willow in dry ground grows no further",
+      "scale": 0.5,
+      "params": {
+        "body revision": 1.0
+      },
+      "steps": [
+        {
+          "expect": {
+            "form": "a young willow",
+            "can": [
+              "climb"
+            ]
+          }
+        },
+        {
+          "wait": 12.0
+        },
+        {
+          "expect": {
+            "form": "a young willow",
+            "tall": [
+              0.8,
+              2.3
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sawn low and wet, its stump sprouts and what was cut off is only wood",
+      "wet": true,
+      "scale": 0.5,
+      "params": {
+        "body revision": 2.0
+      },
+      "steps": [
+        {
+          "expect": {
+            "form": "a weeping willow"
+          }
+        },
+        {
+          "cut": {
+            "at": [
+              0.0,
+              0.3,
+              0.0
+            ]
+          }
+        },
+        {
+          "expect": {
+            "form": "a willow stump",
+            "alive": true
+          }
+        },
+        {
+          "expect": {
+            "piece": 1,
+            "alive": false
+          }
+        },
+        {
+          "take": 1
+        },
+        {
+          "wait": 4.0
+        },
+        {
+          "expect": {
+            "form": "a sprouting stump",
+            "grew": [
+              0.05,
+              1.5
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sawn low in dry ground, its stump waits",
+      "scale": 0.5,
+      "params": {
+        "body revision": 2.0
+      },
+      "steps": [
+        {
+          "cut": {
+            "at": [
+              0.0,
+              0.3,
+              0.0
+            ]
+          }
+        },
+        {
+          "expect": {
+            "form": "a willow stump",
+            "alive": true
+          }
+        },
+        {
+          "expect": {
+            "piece": 1,
+            "alive": false
+          }
+        },
+        {
+          "take": 1
+        },
+        {
+          "wait": 4.0
+        },
+        {
+          "expect": {
+            "form": "a willow stump"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the young willow sawn down sprouts from its stump while wet",
+      "wet": true,
+      "scale": 0.5,
+      "params": {
+        "body revision": 1.0
+      },
+      "steps": [
+        {
+          "cut": {
+            "at": [
+              0.0,
+              0.15,
+              0.0
+            ]
+          }
+        },
+        {
+          "expect": {
+            "form": "a willow stump"
+          }
+        },
+        {
+          "expect": {
+            "piece": 1,
+            "alive": false
+          }
+        },
+        {
+          "take": 1
+        },
+        {
+          "wait": 4.0
+        },
+        {
+          "expect": {
+            "form": "a sprouting stump",
+            "grew": [
+              0.05,
+              1.5
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
