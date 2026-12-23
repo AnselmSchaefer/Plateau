@@ -264,12 +264,19 @@ fn fragment(
     var in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let orig_world_pos = pbr_input.world_position;
-    // While a chunk fades out (`mode < -0.5`), `NotShadowCaster` excludes it from the shadow map
-    // (`chunks.rs`) so only the incoming chunk casts shadows. Lift the outgoing mesh toward the
-    // sun: by `1.25 * voxel` on flat terrain (clearing 3-6 cm LOD ground-detail height differences
-    // so incoming bumps never cast dark stippled shadows onto outgoing grass), and capped to 4 cm
-    // on vertical walls (so shadows under overhangs like wall copings never flash off during a fade).
     @if(VERTEX_UVS_B) {
+        // The last shadow cascade leaves dark contour lines across coarse, sunlit ground
+        // seen from above. Bevy scales the shadow bias by world_normal and the cascade's
+        // texel size. Keep the lighting normal (N) and the bias on walls and props intact.
+        let coarse = smoothstep(0.25, 1.0, in.uv_b.y * surface.fade_mode.w);
+        let ground = smoothstep(0.7, 0.95, in.world_normal.y);
+        pbr_input.world_normal *= 1.0 + 2.0 * coarse * ground;
+
+        // While a chunk fades out (`mode < -0.5`), `NotShadowCaster` excludes it from the shadow map
+        // (`chunks.rs`) so only the incoming chunk casts shadows. Lift the outgoing mesh toward the
+        // sun: by `1.25 * voxel` on flat terrain (clearing 3-6 cm LOD ground-detail height differences
+        // so incoming bumps never cast dark stippled shadows onto outgoing grass), and capped to 4 cm
+        // on vertical walls (so shadows under overhangs like wall copings never flash off during a fade).
         if mode < -0.5 && lights.n_directional_lights > 0u {
             let flat_w = smoothstep(0.3, 0.7, abs(in.world_normal.y));
             let lift = mix(min(abs(in.uv_b.y), 0.04), abs(in.uv_b.y) * 1.25, flat_w) * surface.fade_mode.w;
