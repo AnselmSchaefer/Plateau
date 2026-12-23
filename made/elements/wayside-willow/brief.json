@@ -1,0 +1,35 @@
+{
+  "asked": "It grows in dry ground as well as in wet: it no longer waits for water. All else stays as it is, how fast it grows and what becomes of it when it is sawn.",
+  "does": "A weeping willow planted as a cutting that grows in dry ground just as it does with its foot in water. Every `patience` seconds it grows one stage: first a slender young willow, then a full weeping willow about 3.2 m tall, whose long leafy strands hang almost to the ground and can be walked through. The tiny can climb the trunk of the young and the full willow. Sawn down low, its rooted stump puts up fresh shoots after the next step, wet or dry, and the piece sawn off is only wood.",
+  "params": [
+    {
+      "name": "patience",
+      "low": 1.0,
+      "high": 60.0,
+      "initial": 2.0,
+      "means": "seconds between its growth steps"
+    }
+  ],
+  "forms": [
+    {
+      "name": "a cutting",
+      "when": "planted"
+    },
+    {
+      "name": "a young willow",
+      "when": "a cutting has grown one step"
+    },
+    {
+      "name": "a weeping willow",
+      "when": "a young willow has grown one step"
+    },
+    {
+      "name": "a willow stump",
+      "when": "a young or weeping willow is sawn down low; the rooted piece left standing becomes this"
+    },
+    {
+      "name": "a sprouting stump",
+      "when": "a willow stump has grown one step"
+    }
+  ]
+}

@@ -166,7 +166,7 @@ whoever asked to read, change and agree to. Afterwards you are given it back and
 }
 ```
 
-`does` is a few sentences on what whoever meets it sees. `cannot` names everything asked for that no
+`does` is a few sentences, at most 600 bytes, on what whoever meets it sees. `cannot` names everything asked for that no
 character here does, so that it is never left out quietly. The tests are those of the next section. Leave
 room in every number.
 

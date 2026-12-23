@@ -9,18 +9,20 @@
 //! 3. When it keeps every law, Claude is shown its pictures and reach maps once (`pictures`), to
 //!    make it better.
 //!
-//! At most `MOST_FIXES` answers go back for fixing, of either kind, and one look. The last version
-//! that kept every law is the one kept. Claude is whatever `Writer` is given: `claude::Claude` in
-//! use (the Claude Code command line, with the owner's own login), `Scripted` in the tests, which
-//! never call Claude (POC_PLAN.md, "Tests").
+//! At most `MOST_FIXES` answers go back for fixing, of either kind, and one look, whose answer may be
+//! put right once more. The last version that kept every law is the one kept. Claude is whatever
+//! `Writer` is given: `claude::Claude` in use (the Claude Code command line, with the owner's own
+//! login), `Scripted` in the tests, which never call Claude (POC_PLAN.md, "Tests").
 //!
 //! An element or a character is made in `workshop`, by a brief agreed on first (`brief`); what is
 //! written is built in `compile`; what was made is kept, found again and given to what is placed in
 //! `gallery`.
 
+pub mod blueprint;
 pub mod brief;
 pub mod claude;
 pub mod compile;
+pub mod design;
 pub mod gallery;
 pub mod workshop;
 
@@ -47,13 +49,27 @@ pub const SEED: u64 = 7;
 /// The most answers sent back for fixing, compiler's and laws' together.
 pub const MOST_FIXES: usize = 3;
 
-/// What Claude answered: its words, what it is reckoned to have cost (the API's price for it: with
-/// a subscription, nothing is paid but the plan's usage) and how long it took.
+/// What Claude answered: its words, what they would have cost at the API's prices,
+/// how long it took, and how much of the plan is used, if it said.
 #[derive(Clone, Debug, Default)]
 pub struct Reply {
     pub text: String,
     pub cost: f64,
     pub seconds: f64,
+    pub plan: Option<String>,
+}
+
+impl Reply {
+    /// How the answer came, in words.
+    fn told(&self) -> String {
+        let plan = self.plan.as_ref().map_or(String::new(), |p| format!(" (of the plan, {p} is used)"));
+        format!("answered in {:.0} s, worth {}{plan}", self.seconds, price(self.cost))
+    }
+}
+
+/// What the API would have asked for something: not what was paid.
+pub(crate) fn price(cost: f64) -> String {
+    format!("${cost:.2} at the API's prices")
 }
 
 /// Whoever writes the area: asked one thing after another, in one conversation.
@@ -68,7 +84,7 @@ pub trait Writer {
 pub struct Scripted {
     pub answers: std::collections::VecDeque<String>,
     pub asked: Vec<(String, Option<PathBuf>)>,
-    /// What each answer is reckoned at.
+    /// What each answer would have cost.
     pub cost: f64,
 }
 
@@ -90,7 +106,7 @@ impl Writer for Scripted {
     fn write(&mut self, prompt: &str, pictures: Option<&Path>) -> Result<Reply, String> {
         self.asked.push((prompt.to_string(), pictures.map(Path::to_path_buf)));
         let text = self.answers.pop_front().ok_or("the script has no more answers")?;
-        Ok(Reply { text, cost: self.cost, seconds: 0.0 })
+        Ok(Reply { text, cost: self.cost, seconds: 0.0, plan: None })
     }
 }
 
@@ -134,14 +150,18 @@ pub fn element_guide(repo: &Path) -> Result<String, String> {
     let read = |p: &str| std::fs::read_to_string(repo.join(p)).map_err(|e| format!("{p}: {e}"));
     Ok(format!(
         "{}\n\n# The SDK: `sdk/src/lib.rs`\n\n```rust\n{}```\n\n# The procedural mesh & scene workshop: `sdk/src/mesh.rs`\n\n```rust\n{}```\n\n# The world's interface: `sdk/wit/region.wit`\n\n```wit\n{}```\n\n\
+         # What an element with a life answers: `sdk/src/life.rs`\n\n```rust\n{}```\n\n\
          # Example interactive Scene element: `elements/lantern/element.rs`\n\n```rust\n{}```\n\n\
-         # Example carvable SDF element: `elements/hill/element.rs`\n\n```rust\n{}```\n",
+         # Example carvable SDF element: `elements/hill/element.rs`\n\n```rust\n{}```\n\n\
+         # Example element that lives and grows: `elements/growing-oak/element.rs`\n\n```rust\n{}```\n",
         read("make/ELEMENT_GUIDE.md")?,
         read("sdk/src/lib.rs")?,
         read("sdk/src/mesh.rs")?,
         read("sdk/wit/region.wit")?,
+        read("sdk/src/life.rs")?,
         read("elements/lantern/element.rs")?,
-        read("elements/hill/element.rs")?
+        read("elements/hill/element.rs")?,
+        read("elements/growing-oak/element.rs")?
     ))
 }
 
@@ -195,6 +215,8 @@ pub struct Judged {
     pub notes: Vec<String>,
     /// How each of its tests went, if it was held to any.
     pub tried: Vec<plateau_engine::trial::Tried>,
+    /// What came of it left alone, if something in it goes on by itself (`trial::left_alone`).
+    pub left: Option<plateau_engine::trial::Left>,
     pub seconds: f64,
 }
 
@@ -1269,7 +1291,7 @@ pub fn make_on(
         let n = made.rounds.len() + 1;
         std::fs::write(rounds_dir.join(format!("{n}-{asked}-asked.md")), &prompt).ok();
         std::fs::write(rounds_dir.join(format!("{n}-{asked}-answer.md")), &reply.text).ok();
-        say(&format!("round {n}: answered in {:.0} s, reckoned at ${:.2}", reply.seconds, reply.cost));
+        say(&format!("round {n}: {}", reply.told()));
         if asked == "write" {
             pictures_for = None;
         }
@@ -1316,7 +1338,7 @@ pub fn make_on(
         made.rounds.push(Round { asked, reply, came });
         let Some((kind, words)) = next else { break };
         if kind != "look" {
-            if made.fixes >= MOST_FIXES {
+            if made.fixes >= MOST_FIXES + usize::from(made.looked) {
                 made.last = made.kept.is_none().then_some(words);
                 break;
             }
@@ -1401,13 +1423,13 @@ pub fn character_sheet(module: &[u8], out: &Path, cell: usize) -> Result<String,
 /// The making of an area in words, for `dir/log.md`.
 pub fn log(words: &str, made: &Made) -> String {
     let mut s = format!(
-        "# {words}\n\n{} after {} rounds ({} fixes, {}), {:.0} s, reckoned at ${:.2}.\n\n| Round | Asked | Took | Reckoned | Came |\n|---|---|---|---|---|\n",
+        "# {words}\n\n{} after {} rounds ({} fixes, {}), {:.0} s, worth {} (estimated, actual billing unknown).\n\n| Round | Asked | Took | At the API's prices | Came |\n|---|---|---|---|---|\n",
         if made.kept.is_some() { "Kept every law" } else { "Never kept every law" },
         made.rounds.len(),
         made.fixes,
         if made.looked { "one look" } else { "no look" },
         made.seconds,
-        made.cost()
+        price(made.cost())
     );
     for (i, r) in made.rounds.iter().enumerate() {
         s += &format!("| {} | {} | {:.0} s | ${:.2} | {} |\n", i + 1, r.asked, r.reply.seconds, r.reply.cost, r.came);

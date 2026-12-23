@@ -8,8 +8,9 @@ physical objects across scales, and walk seamlessly from one area to the next.
 
 - `CONCEPT.md`: the idea, the engine and the programs, the laws, and what it does not solve.
 - `POC_PLAN.md`: the proof of concept, Steps 0–10.
-- [Island plan](ISLAND_PLAN.md) and [half-dug house trial](docs/ISLAND_HOUSE.md).
-  Inspect a saved construction project and replay its remaining steps offline.
+- [Island plan](ISLAND_PLAN.md), [the houses in the hill](docs/ISLAND_HOUSE.md) (a staircase built by
+  hand, the house Claude designed about it, and how both are built again without a model) and
+  [willows from words](docs/ISLAND_WILLOW.md) (three trees Claude wrote, what had to be mended, and a grove of them).
 - `POC_FINDINGS.md`: Step 10 summary — answers to the two PoC questions, full numbers, and next-stage architecture.
 - `AGENTS.md`: core architectural invariants (Hybrid Layer Ownership, strict WASM sandboxing, bit-exact determinism).
 - `docs/architecture.html` / `docs/architecture.png`: system architecture overview.
@@ -32,6 +33,8 @@ physical objects across scales, and walk seamlessly from one area to the next.
   keeps them. `plateau gallery` keeps what was made in the local Gallery (`catalog/<sha256>/`):
   import, publish, search, inspect, preview, configure, place, remix and revise entries by hash,
   review what a remix changes and run its tests, and upgrade one placed thing or a character to it.
+  `plateau blueprint` keeps what was built by hand as a design and tries, begins, builds and goes on
+  with one in a saved world; `plateau design` has one drawn up for a site.
 - `play/`: Bevy desktop client — multi-area walking at three sizes (`1`/`2`/`3`, `Q`/`E`), live
   multi-scale SDF sculpting (`B`), element placement (`P`, `/` to search the Gallery), chopping (`K`), carrying & rotating
   (`G`, `H`, `R`/`T`, wheel), undo/redo (`Z`/`Y`), and save/reload (`Ctrl+S`/`Ctrl+L`).
@@ -46,6 +49,14 @@ physical objects across scales, and walk seamlessly from one area to the next.
   The [cotton wick](elements/wick/element.rs) reacts when its tip gets wet or dries.
   Leave it in water for one second to soak it through.
   If an element you own stops after two failed wakes, aim at it and press `0` to retry once.
+  `Shift+0` pauses what lives, yours or on your land, and lets it go on.
+  Holding something that grows (`P`), you see the most it may ever grow to as a box, and what limits it.
+  `F2` builds by one of the Gallery's designs, first what you are building already (`Tab`: the next).
+  Point at where it goes, `R` turns it, `O` puts it where you have built some of it by hand. `Enter`
+  tries it on a copy of the world and says what it takes; `Enter` again begins it. Then `Enter` does the
+  next step, `F4` looks whether you made it your own way, `F3` has all that is left done one step after
+  another (and stops it again), and `Shift+F3` gives it up; what is built stays. `F2` leaves it, and what
+  goes on by itself goes on. `Shift+F2` at something you built keeps all of it as a design of your own.
 - `net/`: playing together — `plateau-server` (one world for everyone who comes in), the window's side
   of it (`plateau-play --connect`), and `plateau-bot` (a player no one plays).
 - `areas/`: carried hand-written areas (`areas/garden/area.rs`, built via `areas/build.sh`).
@@ -60,6 +71,10 @@ physical objects across scales, and walk seamlessly from one area to the next.
   makes the five again).
 - `sketches/`: paint palette (`plateau.gpl`) and example sketches (`headland.png`, `pond.png`).
 - `spike/`: Step 0 spike and benchmarks (`spike/RESULTS.md`).
+
+The Workshop checks for a Claude subscription before each prompt. To restrict spending to the plan,
+[disable usage credits in Claude Settings → Usage](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans).
+A warning from Claude Code can arrive after a charge. Workshop logs show estimates at API prices.
 
 ```bash
 ./areas/build.sh && ./elements/build.sh                                    # rebuild carried areas & elements
@@ -92,6 +107,13 @@ cargo run --release -p plateau-make --bin plateau -- gallery inspect lantern
 cargo run --release -p plateau-make --bin plateau -- gallery remix tree --name my-oak
 cargo run --release -p plateau-make --bin plateau -- gallery review made/elements/my-oak
 cargo run --release -p plateau-make --bin plateau -- gallery upgrade my-oak --save WORLD.plateau --element 3 [--commit]
+# Designs (docs/ISLAND_HOUSE.md): one drawn up in words for a site, around what stands there already, then
+# (no model) what it comes to at another place, begun there, and built step by step
+cargo run --release -p plateau-make --bin plateau -- design "<words>" --save WORLD.plateau --at X,Y,Z --turn 1 [--around hill-stairs] --name NAME
+cargo run --release -p plateau-make --bin plateau -- blueprint preview made/blueprints/hillside-house --save WORLD.plateau --at X,Y,Z --turn 1 --pictures DIR
+cargo run --release -p plateau-make --bin plateau -- gallery publish made/blueprints/hillside-house
+cargo run --release -p plateau-make --bin plateau -- blueprint start made/blueprints/hillside-house --save WORLD.plateau --at X,Y,Z --turn 1 --delegate all
+cargo run --release -p plateau-make --bin plateau -- blueprint build --save WORLD.plateau --project 1 [--steps K]
 ```
 
 ## Playing together at home

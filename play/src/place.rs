@@ -375,9 +375,12 @@ pub fn clear_preview_cache(assets: &mut PreviewAssets) {
 }
 
 /// Positions, rotates, and scales the translucent element preview ghost at the player's aim point.
+#[allow(clippy::too_many_arguments)]
 pub fn place_ghost(
     place: Res<PlaceMode>,
     refine: Res<crate::refine::Refine>,
+    build: Res<crate::build::Build>,
+    world: NonSend<crate::Live>,
     player: Res<crate::Player>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -389,6 +392,9 @@ pub fn place_ghost(
         // A version looked at, where the thing stands: a hair larger, so it is seen over it.
         let stf = PlacementTransform { scale: stf.scale * 1.004, ..stf };
         Some((mesh, stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
+    } else if let Some((module, stf)) = build.ghost(&world.0) {
+        let elem = place.palette.iter().find(|e| e.module == module);
+        elem.map(|e| (preview_mesh_for(e, &mut meshes, &mut assets), stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
     } else {
         place.aimed(player.body.size).filter(|_| place.active).map(|(elem, stf)| {
             let snapped = place.fitted.as_ref().is_some_and(|s| s.module == elem.module);

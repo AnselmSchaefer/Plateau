@@ -34,6 +34,15 @@
 //! - `plateau measure [--out FILE.site]`: a site measured and printed, nothing made.
 //! - `plateau gallery …`: the local Gallery (ISLAND_PLAN.md, I4; `gallery.rs`): modules kept by
 //!   their hash, found by what they are, inspected, pictured, configured, placed and remixed.
+//! - `plateau blueprint …`: something built by hand kept as a design, and a design tried at a site,
+//!   approved, built there and gone on with (`blueprint.rs`). None of it asks a model.
+//! - `plateau design "<words>" --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--around REF]`: a
+//!   design of the words for that site (`design.rs`), into `made/blueprints/NAME/`. Unless `--new`,
+//!   what the Gallery has is offered first. `--around` a design that stands there already, such as
+//!   one captured from what was built by hand: Claude is told it, and must leave it as it is. What it
+//!   draws up is built on a copy of the world, and what cannot be goes back to it. Nothing is built:
+//!   that is `plateau blueprint start`. `--on NAME` judges what is in the folder, changed by hand or
+//!   not, and goes on from it.
 //! - `plateau inspect …`: the inspector (`inspect/`, `WORLD_PLAN.md` phase K): `gen` makes the code
 //!   map; `load`, `why ID`, `trace SEQ`, `owns MODULE`, `serve` are `plateau-inspect`'s.
 //!
@@ -43,7 +52,8 @@
 //! tall). `--fit auto|cavity|ground|span|wall|none` says which law of fitting it is held to; `--place` puts the
 //! element made into `--save`'s world, where it was made to go.
 //!
-//! Claude is asked through the Claude Code command line with the owner's own login (`claude -p`).
+//! Claude is asked through the Claude Code command line with the owner's own login (`claude -p`), and
+//! only with a verified subscription. Account settings govern paid usage credits (`claude.rs`).
 //! `--writer agy` asks another; `--writer script --script FOLDER` asks no one, and answers with the
 //! files in the folder, in order.
 
@@ -56,7 +66,7 @@ use plateau_engine::live::{Action, Actor, Outcome, World};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::edit::{WorldSave, surface_normal};
 use plateau_engine::sketch::Sketch;
-use plateau_engine::{Limits, OpenWorld, SiteContext, SiteProbe, Size, Wasm, laws};
+use plateau_engine::{Limits, OpenWorld, SiteContext, SiteProbe, Wasm, laws};
 use plateau_engine::gallery::{Gallery, Kind};
 use plateau_engine::trial::Tests;
 use plateau_make::brief::Brief;
@@ -208,7 +218,7 @@ fn main() {
             }
             // Every area of the test set made so far, by this run or another.
             let mut results = String::from(
-                "# The test set\n\n| Area | Request | Kept every law | Rounds | Fixes | Look | Took | Reckoned |\n|---|---|---|---|---|---|---|---|\n",
+                "# The test set\n\n| Area | Request | Kept every law | Rounds | Fixes | Look | Took | At the API's prices |\n|---|---|---|---|---|---|---|---|\n",
             );
             for (name, _) in TEST_SET {
                 results += &std::fs::read_to_string(repo.join("made").join(name).join("row.md")).unwrap_or_default();
@@ -252,7 +262,9 @@ fn main() {
             }
         }),
         Some("inspect") => inspect(&repo, &args[1..]),
-        Some("gallery") => plateau_make::gallery::run(&repo, &args[1..]).map(|out| print!("{out}")),
+        Some("gallery") => plateau_make::gallery::run(&repo, &args[1..]).map(|out| println!("{}", out.trim_end())),
+        Some("blueprint") => plateau_make::blueprint::run(&repo, &args[1..]).map(|out| println!("{}", out.trim_end())),
+        Some("design") => design(&repo, &args),
         _ => usage(),
     };
     if let Err(e) = result {
@@ -343,6 +355,9 @@ fn usage() -> ! {
          plateau landscape [--seed N] [--reach TILES] [--shape mainland|island] [--out FILE.landscape] [--picture PIXELS]\n\
          plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
          plateau gallery import|publish|search|inspect|preview|configure|place|remix|describe|index|verify …  (`plateau gallery` alone says more)\n\
+         plateau design \"<words>\" --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--around REF] [--name NAME] [--size tiny|person|METRES] [--player P] [--new]\n\
+         plateau design --on NAME\n\
+         plateau blueprint check|capture|survey|preview|start|build|step|look|approve|cancel|status …  (`plateau blueprint` alone says more)\n\
          SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|METRES]"
     );
     std::process::exit(2)
@@ -484,13 +499,7 @@ fn site_of(repo: &Path, args: &[String]) -> Result<Option<Site>, String> {
     let Some(at) = flag(args, "--at") else { return Ok(None) };
     let target = point(&at)?;
     let from = flag(args, "--from").map(|f| point(&f)).transpose()?;
-    let size = match flag(args, "--size") {
-        None => Size::Person.height(),
-        Some(s) => match Size::ALL.into_iter().find(|z| z.name() == s) {
-            Some(z) => z.height(),
-            None => s.parse().map_err(|e| format!("--size {s}: {e}"))?,
-        },
-    };
+    let size = plateau_make::design::size_of(flag(args, "--size").as_deref())?;
     let world = open(save.as_deref(), size)?.ok_or("--at needs the world it is in: --save WORLD.plateau and/or --area AREA")?;
     let mut region = world.solid().map_err(e)?;
     let normal = surface_normal(&mut region, target.map(|c| c as f64), size).map_err(e)?;
@@ -619,6 +628,50 @@ fn make_thing(repo: &Path, kind: Kind, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// `plateau design`: a blueprint drawn up of the words for a site in a saved world, or gone on with
+/// (`--on NAME`). The world is not touched.
+fn design(repo: &Path, args: &[String]) -> Result<(), String> {
+    use plateau_make::design::{Asked, Job, asked_in, begin, blueprint_guide};
+    let (name, asked) = match flag(args, "--on") {
+        Some(name) => {
+            let asked = asked_in(&remix_dir(repo, Kind::Blueprint, &name))?;
+            (name, asked)
+        }
+        None => {
+            let words = args.get(1).filter(|w| !w.starts_with("--")).cloned().unwrap_or_else(|| usage());
+            if !args.iter().any(|a| a == "--new")
+                && let Some(offer) = plateau_make::gallery::offer(repo, &words, Kind::Blueprint)
+            {
+                print!("{offer}");
+                return Ok(());
+            }
+            let name = flag(args, "--name").unwrap_or_else(|| slug(&words));
+            let asked = Asked::from_args(repo, &words, args)?;
+            let save = flag(args, "--save").ok_or("in which world? --save WORLD.plateau")?;
+            begin(repo, &name, &asked, Path::new(&save))?;
+            (name, asked)
+        }
+    };
+    let dir = remix_dir(repo, Kind::Blueprint, &name);
+    let work = work_dir(repo, Kind::Blueprint, &name);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let guide = work.join("guide.md");
+    std::fs::write(&guide, blueprint_guide(repo)?).map_err(|e| format!("{}: {e}", guide.display()))?;
+    let mut writer = make_writer(&guide, &dir, args)?;
+    let made = Job::open(repo, &dir, &asked)?.work(&mut *writer, &mut |line| eprintln!("{name}: {line}"))?;
+    println!("{}", std::fs::read_to_string(dir.join("log.md")).unwrap_or_default());
+    let dir = dir.display();
+    if made.kept.is_none() {
+        return Err(format!("{name} cannot be built there after {} fixes. Its last draft is {dir}/draft.json: change it, or go on from it as it is, with `plateau design --on {name}`", made.fixes));
+    }
+    let [x, y, z] = asked.origin.map(|c| f64::from(c) / 1000.0);
+    println!(
+        "It can be built {}: {dir}/report.md\n  keep it:   plateau gallery publish {dir}\n  begin it:  plateau blueprint start {} --save WORLD.plateau --at {x},{y},{z} --turn {} --player {}",
+        asked.told(), dir, asked.turn, asked.player
+    );
+    Ok(())
+}
+
 /// Where what is asked for goes, if it is an element made for a site.
 fn element_site(repo: &Path, kind: Kind, args: &[String]) -> Result<Option<Site>, String> {
     if kind != Kind::Element {
@@ -696,6 +749,9 @@ fn judged(repo: &Path, kind: Kind, name: &str, dir: &Path, site: Option<&Site>, 
     }
     for t in &judged.tried {
         println!("{}", t.told().join("\n"));
+    }
+    for line in judged.left.iter().flat_map(|l| l.lines()) {
+        println!("{line}");
     }
     Ok(judged)
 }

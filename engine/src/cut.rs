@@ -101,6 +101,31 @@ pub struct ObjectPhysics {
     pub material_mask: u16,
 }
 
+/// What a scene's solids weigh at `scale`, by what they are of: as `ObjectPhysics::compute` weighs
+/// them, mesh by mesh.
+pub fn mass_by_material(scene: &Scene, scale: f32) -> Vec<(Material, f32)> {
+    let mut out: Vec<(Material, f32)> = Vec::new();
+    for inst in &scene.instances {
+        let Some(mesh) = scene.meshes.get(inst.mesh as usize).filter(|m| inst.solid && !m.indices.is_empty()) else { continue };
+        for m in Material::ALL {
+            // The mesh with only the triangles of this material, closed or not: each a wedge to the origin.
+            let of = |tri: &[u32; 3]| mesh.vertices[tri[0] as usize].material == m;
+            let indices: Vec<u32> = mesh.indices.as_chunks::<3>().0.iter().filter(|t| of(t)).flatten().copied().collect();
+            if indices.is_empty() {
+                continue;
+            }
+            let part = crate::MeshData { vertices: mesh.vertices.clone(), indices };
+            let alone = Scene { meshes: vec![part], instances: vec![crate::Instance { mesh: 0, ..*inst }], lights: Vec::new() };
+            let kg = ObjectPhysics::compute(&alone, scale).world_mass_kg;
+            match out.iter_mut().find(|(o, _)| *o == m) {
+                Some((_, sum)) => *sum += kg,
+                None => out.push((m, kg)),
+            }
+        }
+    }
+    out
+}
+
 impl ObjectPhysics {
     /// Computes deterministic physical properties from a (possibly clipped) element-local `Scene`
     /// and its uniform world placement `scale`.
@@ -971,7 +996,7 @@ fn clip_mesh_one_plane(mesh: &MeshData, plane: ClipPlane, cap: bool) -> MeshData
 
 /// Partitions triangle index triples into vertex-connected components (welding vertices within
 /// 0.1 mm, deterministic order of first appearance).
-fn split_mesh_components(mesh: &MeshData) -> Vec<Vec<[u32; 3]>> {
+pub(crate) fn split_mesh_components(mesh: &MeshData) -> Vec<Vec<[u32; 3]>> {
     let tris = mesh.indices.as_chunks::<3>().0;
     let n = tris.len();
     if n <= 1 {

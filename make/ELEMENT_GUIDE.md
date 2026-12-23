@@ -485,16 +485,35 @@ along every axis, in world metres from the planting point. The room never
 moves as the body grows, and a rule changed later leaves it as it was. A
 planting whose first form leaves its room is refused. A growth step that
 would leave it is refused, and the body stops growing at once with no
-retry. Its owner is told why, for example *Growing oak would grow to
-3.7 m. Its room here is 3.69 m.* Players can still climb, cut or remove
+retry. So is one that would make what is solid of it longer than 4 m from end
+to end, roots and all. Its owner is told why and by which limit, for example
+*Growing oak would grow to 3.7 m. Its room here is 3.69 m, as far as this
+world lets a thing grow.* Players can still climb, cut or remove
 it. The owner may ask for a retry, which runs the same check.
+
+A player sees that room before planting, as a box about the ghost, with how
+tall, wide and deep the body may grow and what limits each. Your module need
+not stop by itself, but a body that ends in a form with no wake costs nothing
+once it is grown. `plateau gallery leave made/elements/NAME --minutes 60` leaves
+four copies alone in puddles for an hour of the world's clock and says what
+they came to, and `report.md` says it of ten minutes.
+
+An owner, of the body or of the land it stands on, can **pause** anything with a
+life (`Shift+0`). Nothing wakes it then and its time stands still: let go on, it
+has as long to its next wake as it had left, and `now.tick - now.last_commit`
+does not count the pause. Keep times in your state as how long is left, never as
+the tick something is due, which a pause does not move.
 
 On a growth step, request the next form and set `revise_body` to true.
 The host validates the next state with the incremented parameter and calls
 `describe_body` in a fresh guest. Return exactly the shape that `scene`
 builds for that seed and parameter. Only the anchor list may also be populated.
 Keep every previous solid instance and its mesh unchanged, in order, and
-append at least one new solid. Decorative foliage can change freely.
+append at least one new solid. Decorative foliage can change freely, until the
+body is sawn. A cut is kept against the instances there were when the body next
+grows: it trims whatever stands in one of those places of the list, new wood too.
+So a stump that sprouts keeps every instance it had, its leaves included (the cut
+has already taken them off), and adds the new wood and leaves after them all.
 Use static instances, no lights, switches, parts, seats, controls, commands
 or births. Holds to climb by are allowed: give each one's two anchors in
 `climb_anchors`, in the same order as `offers.climbs`, with its low and
@@ -503,7 +522,8 @@ high ends exactly at those anchors, and offer the same holds from
 span and 2,048 terrain probes per revision.
 
 The host checks the full solid bounds even when the guest's own point
-is clear, and the whole shape against its room first. It tests the added solids against the edited ground, checks
+is clear, and the whole shape against its room first. It tests the added solids against the edited ground
+(a box about each mesh, then, if that is not clear, about each piece of it that hangs together), checks
 placement rights, routes and stakes, and refuses growth on cut,
 carried or locked objects, during unsettled work or where materials
 are metered. A carved body grows with its edits kept: a notch or a
@@ -636,7 +656,8 @@ Answer with one ```` ```json ```` block:
 }
 ```
 
-- **`does`**: a few sentences on what whoever comes upon it sees. Not how it is made.
+- **`does`**: three or four sentences, at most 600 bytes, on what whoever comes upon it sees. Not how
+  it is made. Every other text of a brief is as short: one sentence.
 - **`params`** and **`forms`**: only for an element with a life (`Lifecycle`), by exactly the names,
   ranges and first values `describe-forms` will declare. Leave both out for anything else. Name the
   forms the request is about; the element may have more. Do not list a growing body's
@@ -695,8 +716,11 @@ element's own metres, at scale one.
   - `{ "wait": SECONDS }` of the world's clock.
   - `{ "carve": { "at": POINT, "radius": R } }`: a ball out of it.
   - `{ "cut": { "at": POINT } }`: sawn through there. What still stands is piece 0 and goes on being
-    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again.
-  - `{ "take": N }`: that piece taken away. A trunk left lying on its stump keeps it from growing.
+    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again. The saw
+    goes straight across the longest way of what is solid of it, and no nearer to either end than a
+    seventh of that length. A tree whose wood is wider than it is tall is sawn down its middle.
+  - `{ "take": N }`: that piece taken away. A trunk left lying on its stump keeps it from growing, and
+    so does each bough that came off as a piece of its own.
   - `{ "press": ID }`: `F` on the instance of that id (`sc.spawn(ID, …)`), from within reach.
   - `{ "guest": { "at": POINT, "size": METRES, "stay": SECONDS } }`: another player comes, stands
     there that long and goes.

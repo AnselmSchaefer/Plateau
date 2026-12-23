@@ -54,8 +54,20 @@ pub enum SculptTarget {
 pub enum Action {
     /// Bind an immutable preview to the actor and site.
     StartProject { plan: Arc<super::projects::Plan> },
-    /// A survey (no action), one terrain carve or one placement.
-    BuildStep { project: u32, step: String, delegated: bool, action: Option<Box<Action>> },
+    /// The step `step` of a project, as its plan has it: done now, or, `found`, looked for where the
+    /// owner made it by hand, and nothing done.
+    BuildStep {
+        project: u32,
+        step: String,
+        delegated: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        found: bool,
+    },
+    /// The steps of a project that are not done yet changed to those of `plan`: what they do, what
+    /// they cost, and which are to be done without the owner.
+    ReviseProject { plan: Arc<super::projects::Plan> },
+    /// A project given up: what it held is free again, and what was built stays.
+    CancelProject { project: u32 },
     /// One brush stamp, `edit` in world space, made at `hit` (where the tool meets the surface)
     /// with `tool`.
     Sculpt { edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget },
@@ -180,6 +192,9 @@ pub enum Action {
     Advance { ticks: u32 },
     /// The owner asks for one more scheduled attempt on this parked generation.
     Reactivate { id: u32, generation: u64 },
+    /// The living element `id` held as it is, its time standing still, or let go on
+    /// (`lives::pause`): by its owner, or an owner of the land it stands on.
+    Pause { id: u32, paused: bool },
     /// The player is where their line says, as their window walked them (R3): going as fast as
     /// `velocity`, standing on `on`, looking at what `gaze` says. Nothing else of theirs changes.
     Walk {
@@ -238,15 +253,12 @@ pub enum Action {
 }
 
 impl Action {
-    /// Sessions apply their module allowlist to project placements too.
-    pub(crate) fn module_path(&self) -> Option<&str> {
-        let action = match self {
-            Self::BuildStep { action, .. } => action.as_deref()?,
-            _ => self,
-        };
-        match action {
-            Self::Place { module, .. } | Self::Become { module, .. } | Self::Upgrade { module, .. } => Some(module),
-            _ => None,
+    /// Every module it names, those of a project's plan too: sessions apply their allowlist to them.
+    pub(crate) fn module_paths(&self) -> Vec<&str> {
+        match self {
+            Self::StartProject { plan } | Self::ReviseProject { plan } => plan.steps.iter().filter_map(|s| s.work.action()).flat_map(Self::module_paths).collect(),
+            Self::Place { module, .. } | Self::Become { module, .. } | Self::Upgrade { module, .. } => vec![module],
+            _ => Vec::new(),
         }
     }
 
@@ -254,6 +266,8 @@ impl Action {
         match self {
             Action::StartProject { .. } => "start_project",
             Action::BuildStep { .. } => "build_step",
+            Action::ReviseProject { .. } => "revise_project",
+            Action::CancelProject { .. } => "cancel_project",
             Action::Sculpt { .. } => "sculpt",
             Action::Place { .. } => "place",
             Action::Remove { .. } => "remove",
@@ -283,6 +297,7 @@ impl Action {
             Action::BeginTick => "begin_tick",
             Action::Advance { .. } => "advance",
             Action::Reactivate { .. } => "reactivate",
+            Action::Pause { .. } => "pause",
             Action::Walk { .. } => "walk",
             Action::Press { .. } => "press",
             Action::Stake { .. } => "stake",
@@ -338,6 +353,7 @@ impl Action {
             | Action::Sit { id, .. }
             | Action::Work { id, .. }
             | Action::Reactivate { id, .. }
+            | Action::Pause { id, .. }
             | Action::Lock { id, .. }
             | Action::Notice { id, .. }
             | Action::SendBack { id }
@@ -365,7 +381,7 @@ impl Action {
                 && e.cut.is_none_or(|plane| f3(&plane.normal) && plane.offset.is_finite())
         };
         match self {
-            Action::BuildStep { action: Some(a), .. } => a.is_finite(),
+            Action::StartProject { plan } | Action::ReviseProject { plan } => plan.steps.iter().filter_map(|s| s.work.action()).all(Action::is_finite),
             Action::Sculpt { edit, hit, .. } => edit_ok(edit) && f3(hit),
             Action::Place { pos, yaw, rot, scale, opening, params, .. } => {
                 f3(pos)
@@ -405,7 +421,9 @@ impl Action {
         };
         let fix3 = |v: &mut [f32; 3]| v.iter_mut().for_each(fix);
         match self {
-            Action::BuildStep { action: Some(a), .. } => a.sanitize_non_finite(),
+            Action::StartProject { plan } | Action::ReviseProject { plan } => {
+                Arc::make_mut(plan).steps.iter_mut().filter_map(|s| s.work.action_mut()).for_each(Action::sanitize_non_finite);
+            }
             Action::Sculpt { edit, hit, .. } => {
                 match &mut edit.shape {
                     crate::edit::Shape::Sphere { radius } => fix(radius),
@@ -705,10 +723,11 @@ impl World {
         // support and history paths. The log retains the whole request.
         let request = action;
         let prepared = self.prepare_project(actor, &request);
-        let action = match (&request, &prepared) {
-            (Action::BuildStep { action: Some(native), .. }, Ok(_)) => native.as_ref(),
-            _ => &request,
+        let planned = match (&request, &prepared) {
+            (Action::BuildStep { project, step, found: false, .. }, Ok(_)) => self.planned(*project, step),
+            _ => None,
         };
+        let action = planned.as_ref().unwrap_or(&request);
         let planned_carve = matches!(request, Action::BuildStep { .. });
         // A protected edit and all it sets in motion commit together. Keep
         // the initiating actor through continuations, including delegated cuts.
@@ -731,7 +750,7 @@ impl World {
         });
         let mut refused = None;
         let mut outcome = match action {
-            Action::StartProject { .. } | Action::BuildStep { .. } => match &prepared {
+            Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } => match &prepared {
                 Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
                 Err(Refused::Denied(why)) => Outcome::Denied(why.clone()),
                 Ok(_) => {
@@ -774,6 +793,7 @@ impl World {
             Action::TakeBack { at } => self.take_back(actor, *at),
             Action::Rule { land, change } => self.rule_land(actor, *land, change),
             Action::Reactivate { id, generation } => self.reactivate(actor, *id, *generation),
+            Action::Pause { id, paused } => self.pause(actor, *id, *paused),
             Action::Lock { id, locked } => self.lock(actor, *id, *locked),
             Action::Notice { id, given } => self.give_notice(actor, *id, *given),
             Action::SendBack { id } => self.send_back(actor, *id),
@@ -828,7 +848,7 @@ impl World {
         if refused.is_none() && outcome.is_done()
             && !matches!(
                 action,
-                Action::StartProject { .. } | Action::BuildStep { .. } | Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
+                Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } | Action::Undo | Action::Redo | Action::TakeBack { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Pause { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. } | Action::Join
             )
             && (!moving || self.pending.any())
         {
@@ -888,7 +908,7 @@ impl World {
         self.pending = Default::default();
         // What changed about a body of parts wakes it (phase N).
         if outcome.is_done()
-            && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
+            && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Pause { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
         {
             self.wake_after(action, &outcome, edits_before, water_before);
         }
@@ -1090,8 +1110,8 @@ impl World {
                     Ok(BrushCheck::Ok { yield_kg }) => carve_yield = yield_kg,
                     // A reduced stroke is useful by hand, but cannot earn a
                     // receipt for the entire approved excavation.
-                    Ok(BrushCheck::Shrunk { .. } | BrushCheck::Masked { .. }) if planned => {
-                        return Outcome::Denied("tool cannot complete the project cut".into());
+                    Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked, .. }) if planned => {
+                        return Outcome::Denied(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
                     }
                     Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
                         stroke = shrunk;

@@ -6,9 +6,10 @@
 
 use crate::cut::{local_edit_to_world, world_edit_to_local};
 use crate::edit::Edit;
+use crate::Region;
 use crate::fit::cavity_fit;
 use crate::graph::{Data, Kind, Node, Opening};
-use crate::scene::Combined;
+use crate::scene::{Combined, SceneWorld};
 use crate::site::{SiteContext, SiteProbe};
 
 use super::World;
@@ -39,61 +40,42 @@ impl World {
             let before = self.find(id).cloned().ok_or_else(|| format!("missing fitted element #{id}"))?;
             let element = self.catalog.get_or_load(&before.module).map_err(|e| format!("cannot refit #{id}: {e:#}"))?;
             let name = self.element_name(id);
-            // Measured, and judged, as if it were not there (in the SDF, if a stroke promoted it, as
-            // in the scene): only what it is fitted to.
-            let mut without = self.scene.clone();
-            without.remove_layer(id);
-            let bare = self.composed_without(&[id]);
-            let kept = std::mem::replace(&mut self.region.log, bare);
-            let probe = SiteProbe { target: o.target, normal: o.normal, from: None, size: o.size };
-            let measured = SiteContext::measure(&mut Combined { region: &mut self.region, world: &without }, &probe);
-            let site = match measured {
-                Ok(site) if site.cavity.is_some() => site,
-                Ok(_) => {
-                    self.region.log = kept;
-                    return Err(format!("{name} fills no opening now: there is none where it was"));
+            let strokes = self.edits.len();
+            let after = self.without(&[id], |region, without| {
+                let probe = SiteProbe { target: o.target, normal: o.normal, from: None, size: o.size };
+                let site = match SiteContext::measure(&mut Combined { region: &mut *region, world: without }, &probe) {
+                    Ok(site) if site.cavity.is_some() => site,
+                    Ok(_) => return Err(format!("{name} fills no opening now: there is none where it was")),
+                    Err(e) => return Err(format!("{name}: its opening could not be measured again: {e:#}")),
+                };
+                // Made for its site's params, it is made again for the site as it is now, where it is
+                // now. What was carved into it stays where it was made (I2: a hole through the door is
+                // still a hole): each of its strokes, in its new frame, after the stroke that changed
+                // the opening, so that stroke does not cut it too. A stroke that cannot be carried so
+                // leaves it as it was.
+                let mut after = before.clone();
+                if element.definition.forms.is_empty() && !before.params.is_empty() && before.clips.is_empty() {
+                    after.params = site.params();
+                    after.set_transform(site.frame);
+                    let (old, new) = (before.transform(), after.transform());
+                    let carried: Option<Vec<Edit>> = before
+                        .local_edits
+                        .iter()
+                        .map(|e| {
+                            let moved = world_edit_to_local(&local_edit_to_world(e, old), new);
+                            moved.validate().ok().map(|()| moved)
+                        })
+                        .collect();
+                    let edits = carried.ok_or_else(|| format!("{name} cannot carry its carving into the new opening"))?;
+                    after.promoted = (!edits.is_empty()).then_some(strokes);
+                    after.local_edits = edits;
                 }
-                Err(e) => {
-                    self.region.log = kept;
-                    return Err(format!("{name}: its opening could not be measured again: {e:#}"));
+                match cavity_fit(region, without, &site, &element, after.seed, &after.params, after.transform()) {
+                    Ok(Ok(_)) => Ok(after),
+                    Ok(Err(why)) => Err(format!("{name} no longer fits its opening: {why}")),
+                    Err(e) => Err(format!("{name}: it could not be held to its opening: {e:#}")),
                 }
-            };
-            // Made for its site's params, it is made again for the site as it is now, where it is
-            // now. What was carved into it stays where it was made (I2: a hole through the door is
-            // still a hole): each of its strokes, in its new frame, after the stroke that changed
-            // the opening, so that stroke does not cut it too. A stroke that cannot be carried so
-            // leaves it as it was.
-            let mut after = before.clone();
-            if element.definition.forms.is_empty() && !before.params.is_empty() && before.clips.is_empty() {
-                after.params = site.params();
-                after.set_transform(site.frame);
-                let (old, new) = (before.transform(), after.transform());
-                let carried: Option<Vec<Edit>> = before
-                    .local_edits
-                    .iter()
-                    .map(|e| {
-                        let moved = world_edit_to_local(&local_edit_to_world(e, old), new);
-                        moved.validate().ok().map(|()| moved)
-                    })
-                    .collect();
-                match carried {
-                    Some(edits) => {
-                        after.promoted = (!edits.is_empty()).then(|| self.edits.len());
-                        after.local_edits = edits;
-                    }
-                    None => {
-                        self.region.log = kept;
-                        return Err(format!("{name} cannot carry its carving into the new opening"));
-                    }
-                }
-            }
-            let verdict = cavity_fit(&mut self.region, &without, &site, &element, after.seed, &after.params, after.transform());
-            self.region.log = kept;
-            match verdict {
-                Ok(Ok(_)) => {}
-                Ok(Err(why)) => return Err(format!("{name} no longer fits its opening: {why}")),
-                Err(e) => return Err(format!("{name}: it could not be held to its opening: {e:#}")),
-            }
+            })?;
             if after != before {
                 self.restore_placed(after.clone());
                 if self.find(id) != Some(&after) {
@@ -103,5 +85,20 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// What `look` says of the world as if the elements `ids` were not there, in the scene nor, if a
+    /// stroke promoted one, in the SDF: what an opening is measured by, and what fills it judged by.
+    pub(crate) fn without<T>(&mut self, ids: &[u32], look: impl FnOnce(&mut dyn Region, &SceneWorld) -> T) -> T {
+        if ids.is_empty() {
+            return look(&mut self.region, &self.scene);
+        }
+        let mut scene = self.scene.clone();
+        ids.iter().for_each(|&id| scene.remove_layer(id));
+        let bare = self.composed_without(ids);
+        let kept = std::mem::replace(&mut self.region.log, bare);
+        let seen = look(&mut self.region, &scene);
+        self.region.log = kept;
+        seen
     }
 }

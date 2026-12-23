@@ -5,7 +5,7 @@
 //!
 //! - `<stem>.wasm`: the module. Its SHA-256 is the folder's name, and is checked on every read. Its
 //!   file keeps the stem it was made under, so the relations it declares keep their names
-//!   (`compose::namespace_of`).
+//!   (`compose::namespace_of`). A blueprint (`blueprint`) is data and no module: `<stem>.json`.
 //! - `manifest.json` (`Manifest`): what its author says of it (`Authored`, with the tests it is
 //!   held to: `trial`) apart from what was observed of its bytes (`Observed`), its lineage, contract
 //!   and visibility. Only the authored part is revised (`Gallery::revise`); each earlier revision is
@@ -57,6 +57,8 @@ pub enum Kind {
     Character,
     /// An area (`plateau:region`), a tile of a world.
     Area,
+    /// How something is built, step by step (`blueprint`).
+    Blueprint,
 }
 
 impl Kind {
@@ -65,11 +67,17 @@ impl Kind {
             Kind::Element => "element",
             Kind::Character => "character",
             Kind::Area => "area",
+            Kind::Blueprint => "blueprint",
         }
     }
 
+    /// What the file an entry of this kind is ends in.
+    fn ending(self) -> &'static str {
+        if self == Kind::Blueprint { ".json" } else { ".wasm" }
+    }
+
     pub fn from_name(s: &str) -> Option<Kind> {
-        [Kind::Element, Kind::Character, Kind::Area].into_iter().find(|k| k.name() == s)
+        [Kind::Element, Kind::Character, Kind::Area, Kind::Blueprint].into_iter().find(|k| k.name() == s)
     }
 }
 
@@ -206,6 +214,10 @@ pub struct Observed {
     /// The kinds of relation it declares (`rope/tether`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<String>,
+    /// What a blueprint cannot be built without: the hashes of the modules it sets down and of the
+    /// blueprints it builds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<CharacterFacts>,
 }
@@ -248,7 +260,7 @@ impl Manifest {
 
     /// The name its module's file was made under.
     pub fn stem(&self) -> &str {
-        self.module.trim_end_matches(".wasm")
+        self.module.trim_end_matches(self.kind.ending())
     }
 
     /// The contract this engine runs for its kind.
@@ -256,6 +268,7 @@ impl Manifest {
         match kind {
             Kind::Character => crate::character::HOST,
             Kind::Element | Kind::Area => crate::check::HOST,
+            Kind::Blueprint => crate::blueprint::CONTRACT,
         }
     }
 
@@ -498,7 +511,7 @@ impl Gallery {
         if m.sha256 != sha256 {
             bail!("entry {sha256}: its manifest names {}", m.sha256);
         }
-        if !plain_file(&m.module) || !m.module.ends_with(".wasm") {
+        if !plain_file(&m.module) || !m.module.ends_with(m.kind.ending()) {
             bail!("entry {sha256}: its module is named {:?}", m.module);
         }
         Ok(m)
@@ -551,7 +564,7 @@ impl Gallery {
         let part = self.dir.join(format!(".{sha256}.part"));
         std::fs::remove_dir_all(&part).ok();
         std::fs::create_dir_all(part.join("pictures")).map_err(|e| format_err!("{}: {e}", part.display()))?;
-        let module = format!("{}.wasm", intake.stem);
+        let module = format!("{}{}", intake.stem, intake.kind.ending());
         let write = |name: &Path, data: &[u8]| std::fs::write(part.join(name), data).map_err(|e| format_err!("{}: {e}", name.display()));
         write(Path::new(&module), bytes)?;
         let source = match &intake.source {
@@ -741,7 +754,9 @@ impl Gallery {
     pub fn search(&self, query: &Query) -> Result<Vec<Hit>> {
         let index = self.index()?;
         let mut hits: Vec<Hit> = index.rows.iter().filter_map(|r| query.score(r)).collect();
-        hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.matched.len().cmp(&a.matched.len())).then(a.row.name.cmp(&b.row.name)));
+        // Of two that answer it as well, the one called that and nothing else.
+        let called = |h: &Hit| words(&h.row.name).len();
+        hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.matched.len().cmp(&a.matched.len())).then(called(a).cmp(&called(b))).then(a.row.name.cmp(&b.row.name)));
         Ok(hits)
     }
 
@@ -786,6 +801,11 @@ impl Gallery {
             )),
             Ok(_) => {}
             Err(e) => wrong.push(format!("its bytes cannot be run as a {}: {e:#}", m.kind.name())),
+        }
+        if m.kind == Kind::Blueprint
+            && let Err(why) = crate::blueprint::Designs::of(self.dir.parent().unwrap_or(&self.dir), &bytes)
+        {
+            wrong.push(why);
         }
         if let Some(parent) = &m.lineage.parent
             && !self.entry_dir(parent).is_dir()
@@ -953,7 +973,46 @@ pub fn observe(bytes: &[u8], kind: Kind, stem: &str) -> Result<Observed> {
                 bounds,
                 mass_kg,
                 relations,
+                needs: Vec::new(),
                 character: None,
+            })
+        }
+        Kind::Blueprint => {
+            use crate::blueprint::{Blueprint, Work};
+            let design = Blueprint::parse(bytes).map_err(|why| format_err!("{why}"))?;
+            let (mut capabilities, mut materials, mut needs) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+            for step in &design.steps {
+                match &step.work {
+                    Work::Survey(_) => {}
+                    Work::Dig(_) => drop(capabilities.insert("digs")),
+                    Work::Add { of, .. } => {
+                        capabilities.insert("fills");
+                        materials.insert(of.clone());
+                    }
+                    Work::Place { sha256, .. } => {
+                        capabilities.insert("places");
+                        needs.insert(sha256.clone());
+                    }
+                    Work::Fit { sha256, .. } => {
+                        capabilities.insert("fits");
+                        needs.insert(sha256.clone());
+                    }
+                    Work::Build { blueprint, .. } => {
+                        capabilities.insert("nests");
+                        needs.insert(blueprint.clone());
+                    }
+                }
+            }
+            let h = design.builder as f32 / 1000.0;
+            let apart = |size: f32| if size > h { size / h } else { h / size };
+            let fits = SIZES.iter().min_by(|a, b| apart(a.1).total_cmp(&apart(b.1))).map(|(s, _)| vec![s.name().to_string()]).unwrap_or_default();
+            Ok(Observed {
+                name: design.name,
+                capabilities: capabilities.into_iter().map(String::from).collect(),
+                fits,
+                materials: materials.into_iter().collect(),
+                needs: needs.into_iter().collect(),
+                ..Observed::default()
             })
         }
     }

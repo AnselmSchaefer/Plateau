@@ -1,0 +1,11 @@
+{"asked":"write","cost":1.8428465000000003,"seconds":617.706063794,"came":"it cannot be built there: say what it does (`does`) in 1 to 600 bytes"}
+{"asked":"mend","cost":0.23175200000000018,"seconds":23.411717896,"came":"it cannot be built there: it digs and fills more than 256 m³"}
+{"asked":"mend","cost":0.20803539999999998,"seconds":79.265695829,"came":"it cannot be built there: the chimney draws through a stone stack: there is nothing at [-2620, 4200, -6600], not stone"}
+{"asked":"mend","cost":0.17856020000000017,"seconds":35.624010746,"came":"it can be built there: 38 steps, 8 checks kept"}
+{"asked":"look","cost":0.36219920000000005,"seconds":76.629024348,"came":"it cannot be built there: the step \"bank-left\": a volume is rounded by at most half its thinnest side, and let in over no more than that side"}
+{"asked":"write","cost":0.22183429999999998,"seconds":27.294416171,"came":"it would not look as it is meant to: the step \"window\": it stops at [1650, 1250, -2000], level with the open beyond, and leaves a skin there: dig through that side"}
+{"asked":"mend","cost":0.2487584,"seconds":28.813667913,"came":"it can be built there: 42 steps, 9 checks kept"}
+{"asked":"look","cost":0.3579354,"seconds":113.818902123,"came":"it can be built there: 45 steps, 10 checks kept"}
+{"asked":"write","cost":0.3042408,"seconds":48.966616081,"came":"it can be built there: 45 steps, 10 checks kept"}
+{"asked":"look","cost":0.2667069999999999,"seconds":76.872089525,"came":"it cannot be built there: the hall lantern has its niche: there is nothing at [-850, 850, -4100], not solid"}
+{"asked":"mend","cost":0.4216704,"seconds":48.642697941,"came":"it can be built there: 48 steps, 12 checks kept"}

@@ -121,15 +121,20 @@ pub struct Record {
     /// A growing body's room, fixed at planting (`room`). Only a staged body has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub room: Option<Room>,
+    /// The tick it was paused at (`Action::Pause`): nothing wakes it, and its time stands still,
+    /// until it is let go on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<u64>,
 }
 
-/// What a new record keeps of the life it continues: when that life and its form began, and
-/// its room.
+/// What a new record keeps of the life it continues: when that life and its form began, its room,
+/// and whether it is paused.
 #[derive(Clone, Copy)]
 pub(super) struct Kept {
     pub(super) born: u64,
     pub(super) since: u64,
     pub(super) room: Option<Room>,
+    pub(super) paused: Option<u64>,
 }
 
 /// Last delivered level and the first tick that needs a fresh comparison.
@@ -166,6 +171,8 @@ pub enum Next {
     Wake(u64),
     Retry(u64),
     Stopped,
+    /// Held as it is by its owner, or the land's, since this tick.
+    Paused(u64),
     Watching,
     Asleep,
 }
@@ -179,11 +186,22 @@ pub enum Refusal {
 }
 
 impl Record {
-    fn kept(&self) -> Kept {
-        Kept { born: self.born, since: self.since, room: self.room }
+    /// Move the last commit and deadline together so callbacks see only active time.
+    pub(super) fn shift_deadlines(&mut self, by: u64) -> Result<()> {
+        let shift = |tick: u64| tick.checked_add(by).ok_or_else(|| format_err!("clock exhausted"));
+        self.value.wake_at = self.value.wake_at.map(shift).transpose()?;
+        self.value.last = shift(self.value.last)?;
+        Ok(())
+    }
+
+    pub(super) fn kept(&self) -> Kept {
+        Kept { born: self.born, since: self.since, room: self.room, paused: self.paused }
     }
 
     fn key(&self, id: u32) -> Option<Wake> {
+        if self.paused.is_some() {
+            return None;
+        }
         let check = self.immersion.and_then(|i| i.check_at);
         let due = self.value.wake_at.into_iter().chain(check).min()?;
         Some((due, id, self.sequence.unwrap_or(0)))
@@ -236,8 +254,10 @@ impl Lives {
                 || v.wake_at.is_some_and(|at| at <= v.last)
                 || v.wake_at.is_some() != r.sequence.is_some()
                 || r.immersion.and_then(|i| i.check_at).is_some_and(|at| {
-                    at == 0 || at > clock + 1 || r.refusal.is_some()
+                    at == 0 || at > clock + 1 || r.refusal.is_some() || r.paused.is_some()
                 })
+                // Paused after whatever it did last.
+                || r.paused.is_some_and(|at| at > clock || at < v.last)
             {
                 bail!("invalid lifecycle record for #{id}");
             }
@@ -308,7 +328,7 @@ impl Lives {
         if sequence == Some(u64::MAX) {
             bail!("wake sequence exhausted");
         }
-        let Kept { born, since, room } = kept;
+        let Kept { born, since, room, paused } = kept;
         Ok(Record {
             value,
             born,
@@ -318,6 +338,7 @@ impl Lives {
             refusal,
             immersion,
             room,
+            paused,
         })
     }
 }
@@ -330,7 +351,7 @@ impl World {
         if let Some(key) = record.key(id) {
             self.wakes.insert(key, self.graph.owner_of(id));
         }
-        if record.refusal.is_none() && record.immersion.is_some_and(|i| i.check_at.is_none())
+        if record.refusal.is_none() && record.paused.is_none() && record.immersion.is_some_and(|i| i.check_at.is_none())
             && let Some(pl) = self.find(id)
             && let Some(el) = self.catalog.get(&pl.module)
             && let Ok(form) = el.definition.form(record.value.form)
@@ -385,6 +406,29 @@ impl World {
         self.lives.get(id)
     }
 
+    /// Whether the element `id` gives light now.
+    pub fn is_lit(&self, id: u32) -> bool {
+        self.scene.lights.iter().any(|(k, l)| k.0 == id && l.intensity > 0.0)
+    }
+
+    /// Of the elements `ids` that live and give light, those whose light goes out by itself within
+    /// `seconds`, each with after how many. The clock runs on meanwhile, `actor` standing by: it is
+    /// asked of a copy of a world.
+    pub fn going_out(&mut self, actor: Actor<'_>, ids: &[u32], seconds: u32) -> Vec<(u32, u32)> {
+        let mut lit: Vec<u32> = ids.iter().copied().filter(|&id| self.life(id).is_some() && self.is_lit(id)).collect();
+        let mut out = Vec::new();
+        for second in 1..=seconds {
+            if lit.is_empty() {
+                break;
+            }
+            for _ in 0..super::TICK_HZ as u32 / super::MOST_TICKS {
+                self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Advance { ticks: super::MOST_TICKS });
+            }
+            out.extend(lit.extract_if(.., |id| !self.is_lit(*id)).map(|id| (id, second)));
+        }
+        out
+    }
+
     /// Read the element `id`'s life without waking it, its private state left
     /// to its module. The answer to a wake now is the scheduler's own check
     /// run on the world as it is, so it names the reason a step would wait.
@@ -400,7 +444,7 @@ impl World {
         let due = |r: &Reading| match r.next {
             Next::Wake(at) | Next::Retry(at) => Some(at),
             Next::Stopped => Some(self.clock + 1),
-            Next::Watching | Next::Asleep => None,
+            Next::Watching | Next::Asleep | Next::Paused(_) => None,
         };
         if let Some(r) = &mut reading
             && let Some(Ok(_)) = &r.then
@@ -427,6 +471,7 @@ impl World {
             Err(_) => form.probes.iter().map(|p| (p.occupied, None)).collect(),
         };
         let next = match (record.refusal, record.value.wake_at) {
+            _ if record.paused.is_some() => Next::Paused(record.paused.unwrap_or_default()),
             (Some(_), Some(t)) => Next::Retry(t),
             (Some(_), None) => Next::Stopped,
             (None, Some(t)) => Next::Wake(t),
@@ -438,7 +483,7 @@ impl World {
             Next::Wake(at) | Next::Retry(at) => Some(at),
             Next::Stopped => Some(self.clock + 1),
             Next::Watching => None,
-            Next::Asleep => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then: None }),
+            Next::Asleep | Next::Paused(_) => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then: None }),
         };
         let then = match self.propose(id, None, due) {
             Ok(None) => None,
@@ -523,7 +568,7 @@ impl World {
             // sequence, even if it is overdue by the time the object returns.
             let generation = previous.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
             let mut site = previous.immersion;
-            if let Some(i) = &mut site && previous.refusal.is_none() {
+            if let Some(i) = &mut site && previous.refusal.is_none() && previous.paused.is_none() {
                 // The field may have changed while this object was gone.
                 i.check_at = Some(self.clock + 1);
             }
@@ -551,12 +596,12 @@ impl World {
                 let room = super::room::planted(pl, mature, self.rules.growth_room);
                 let body = el.proposed_body(pl.seed, &pl.params, &value)?;
                 let reach = super::room::reach(pl, &body.scene).ok_or_else(|| format_err!("a growing body needs a shape"))?;
-                super::room::fits(&el.name, &room, &reach)?;
+                super::room::fits(&el.name, &super::room::Bounds::of(pl.transform(), mature, room, self.rules.growth_room), &reach)?;
                 Some(room)
             }
             None => None,
         };
-        let kept = Kept { born: value.last, since: value.last, room };
+        let kept = Kept { born: value.last, since: value.last, room, paused: None };
         self.lives.stage(value, kept, 1, None, site)
     }
 
@@ -576,8 +621,8 @@ impl World {
     pub(super) fn show_life(&mut self, id: u32) {
         let Some(record) = self.life(id) else { return };
         let Some(switch) = self.switch(id) else { return };
-        // A failed callback cannot keep an unpaid light burning indefinitely.
-        let light = switch.output(record.refusal.is_none() && record.value.form == switch.lit);
+        // A failed callback cannot keep an unpaid light burning indefinitely, nor can a pause.
+        let light = switch.output(record.refusal.is_none() && record.paused.is_none() && record.value.form == switch.lit);
         self.runtime.set_life_light(id, light, &mut self.scene);
     }
 
@@ -604,6 +649,9 @@ impl World {
         if old.generation != generation {
             return Outcome::Denied("the element has changed since that request".into());
         }
+        if old.paused.is_some() {
+            return Outcome::Denied(format!("{} is paused: let it go on first", self.element_name(id)));
+        }
         if let Some(at) = old.value.wake_at {
             return Outcome::Denied(format!("a wake is already scheduled for tick {at}"));
         }
@@ -628,6 +676,46 @@ impl World {
         };
         self.commit_life(id, record);
         Outcome::Done(self.summary(format!("{} queued for retry at tick {at}", self.element_name(id))))
+    }
+
+    /// `Action::Pause`: the living element `id` held as it is, or let go on. Nothing wakes it while it
+    /// is held and its time stands still, so it goes on with as long to its next step as it had left,
+    /// through the same checks as ever. It is its owner's to ask, or an owner's of the land it stands
+    /// on. What anyone may do to it (climb, cut, take it away) is not changed.
+    pub(super) fn pause(&mut self, actor: &Actor<'_>, id: u32, paused: bool) -> Outcome {
+        let Some((old, pl)) = self.life(id).cloned().zip(self.find(id)) else {
+            return Outcome::Denied(format!("nothing living is #{id} here: there is nothing to pause"));
+        };
+        let (name, at) = (self.element_name(id), pl.pos);
+        let owner = self.owner_of(id);
+        if owner != Some(actor.id) && self.landlord_at(actor.id, "", at).is_none() && (owner.is_some() || self.shared()) {
+            let whose = owner.map_or_else(|| format!("{name} is no one's"), |o| format!("{name} is {o}'s"));
+            return Outcome::Denied(format!("{whose}: its owner may pause it, or whoever owns the land it stands on"));
+        }
+        if old.paused.is_some() == paused {
+            return Outcome::Unchanged(format!("{name} is {} already", if paused { "paused" } else { "going on" }));
+        }
+        let mut record = old;
+        match record.paused.take() {
+            None => {
+                record.paused = Some(self.clock);
+                // What it would have been told of is read again when it goes on.
+                record.immersion = record.immersion.map(|i| Immersion { check_at: None, ..i });
+            }
+            Some(since) => {
+                if let Err(why) = record.shift_deadlines(self.clock - since) {
+                    return Outcome::Denied(why.to_string());
+                }
+                if record.refusal.is_none() {
+                    record.immersion = record.immersion.map(|i| Immersion { check_at: Some(self.clock + 1), ..i });
+                }
+            }
+        }
+        self.lives.records.insert(id, record);
+        self.requeue(id);
+        self.show_life(id);
+        self.dirty = true;
+        Outcome::Done(self.summary(if paused { format!("{name} is paused: it stays as it is until it is let go on") } else { format!("{name} goes on") }))
     }
 
     /// A scheduled slot compares the latest level before delivering a
@@ -696,6 +784,9 @@ impl World {
         let Some(switch) = self.switch(id) else {
             return Outcome::Denied("no switch".into());
         };
+        if self.life(id).is_some_and(|r| r.paused.is_some()) {
+            return Outcome::Denied(format!("{} is paused", self.element_name(id)));
+        }
         let Some(instance) = self.scene.dynamic.get(&hit).filter(|i| i.visible && anchor == switch.light.id) else {
             return Outcome::Denied("aim at the switch".into());
         };

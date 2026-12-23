@@ -8,6 +8,8 @@
 //!
 //! - **`,`** and **`.`**: the world's clock slower, to a stop, and faster, up to 64 times. Who walks
 //!   there goes at their own pace. What grows is set out with the clock stopped: `.` begins it.
+//! - A box about each that grows shows how far it may ever reach (`bounds`). `Shift+0` holds the one
+//!   aimed at as it is, and lets it go on.
 //! - What each of them is now, what keeps it from going on, and what became of anything there since
 //!   are told in the corner, with when. `Shift+I` says more of the one aimed at.
 use std::collections::{BTreeMap, VecDeque};
@@ -42,6 +44,8 @@ pub struct Trial {
     /// The clock when it was set out, and when it was last asked.
     began: Option<u64>,
     clock: u64,
+    /// How far each may grow, in words, if they do.
+    bounds: Option<String>,
     /// What each living thing was when last asked, once they were.
     was: Option<BTreeMap<u32, String>>,
     now: Vec<String>,
@@ -72,11 +76,16 @@ pub fn set_out(here: &Path, path: &Path, who: &str) -> Result<(Trial, PathBuf, O
     save.save_sealed(&file, here).map_err(|e| format!("{}: {e:#}", file.display()))?;
     // What grows waits to be watched.
     let speed = usize::from(!stands.iter().any(|s| s.set == "under a stone"));
-    let trial = Trial { name, stands, speed, began: None, clock: 0, was: None, now: Vec::new(), happened: VecDeque::new(), asked: None };
+    let trial = Trial { name, stands, speed, began: None, clock: 0, bounds: None, was: None, now: Vec::new(), happened: VecDeque::new(), asked: None };
     Ok((trial, file, (kind == Kind::Character).then_some(whole)))
 }
 
 impl Trial {
+    /// What is set out.
+    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.stands.iter().map(|s| s.id)
+    }
+
     /// How many times the clock runs on in a frame.
     pub fn times(&self) -> u32 {
         SPEEDS[self.speed]
@@ -103,6 +112,7 @@ impl Trial {
             is.insert(id, match (r.next, r.then) {
                 (Next::Stopped, Some(Err(why))) => format!("{}, stopped: {why}", r.stage),
                 (Next::Stopped, _) => format!("{}, stopped", r.stage),
+                (Next::Paused(_), _) => format!("{}, paused", r.stage),
                 (_, Some(Err(why))) => format!("{}, waits: {why}", r.stage),
                 _ => r.stage,
             });
@@ -122,6 +132,7 @@ impl Trial {
                 self.happened.pop_front();
             }
         }
+        self.bounds = self.stands.iter().find_map(|s| world.bounds(s.id)).map(|b| b.told());
         self.now = self
             .stands
             .iter()
@@ -142,6 +153,9 @@ impl Trial {
         };
         let gone = clock.saturating_sub(self.began.unwrap_or(clock)) as f32 / HZ;
         let mut out = format!("TRIAL of {}: {gone:.1} s, the clock {pace}  (, slower  . faster  Q and E tiny and person  F9 begins again)", self.name);
+        if let Some(bounds) = &self.bounds {
+            out += &format!("\n  each {bounds}: the box about it\n  aim at one: Shift+0 pauses it and lets it go on; P, then X takes it away");
+        }
         for l in self.now.iter().chain(&self.happened) {
             out += &format!("\n  {l}");
         }
@@ -201,7 +215,7 @@ mod tests {
         assert!(world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Cut { id: wet, hit, dir: [1.0, 0.0, 0.0], tool, material: None }).is_done());
         trial.ask(&mut world);
         let lines = trial.lines(world.clock);
-        for said in ["TRIAL of growing-oak: 4.0 s, the clock stopped", "in a puddle: gone", ": oak stump", "in a puddle: lives no more, it was mature oak"] {
+        for said in ["TRIAL of growing-oak: 4.0 s, the clock stopped", "each may grow to 3.7 m tall, 1.56 m out and 0.2 m deep, the size its author gave it", "in a puddle: gone", ": oak stump", "in a puddle: lives no more, it was mature oak"] {
             assert!(lines.contains(said), "no {said:?} in\n{lines}");
         }
         // Set out again, nothing has happened yet.
@@ -213,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_clock_is_slowed_to_a_stop_and_hurried() {
-        let mut trial = Trial { name: String::new(), stands: vec![], speed: 1, began: None, clock: 0, was: None, now: vec![], happened: VecDeque::new(), asked: None };
+        let mut trial = Trial { name: String::new(), stands: vec![], speed: 1, began: None, clock: 0, bounds: None, was: None, now: vec![], happened: VecDeque::new(), asked: None };
         let mut turned = |faster: bool, n: usize| {
             (0..n).for_each(|_| trial.turn(faster));
             trial.times()

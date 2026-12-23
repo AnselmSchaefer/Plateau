@@ -1,13 +1,28 @@
 {
-  "preserve": {
-    "stairs":{"lo":[-800,-600,150],"hi":[800,0,1350]},
-    "tiny_home":{"lo":[1900,-200,-3800],"hi":[2400,600,-3100]}
+  "name": "A room in a bank",
+  "does": "One room and a passage dug into a soil bank behind three stone steps that are there already, with a post and a door. A neighbour's hollow beside the room is left alone.",
+  "builder": 1700,
+  "keep": {
+    "stairs": {"lo": [-800, -600, 150], "hi": [800, 0, 1350]},
+    "tiny home": {"lo": [1900, -200, -3800], "hi": [2400, 600, -3100]}
   },
   "steps": [
-    {"id":"stairs","after":null,"work":"Reuse","ticks":0,"timber":0,"stone":0},
-    {"id":"passage","after":"stairs","work":{"Dig":{"lo":[-600,0,-2100],"hi":[600,2200,100]}},"ticks":360,"timber":0,"stone":0},
-    {"id":"front","after":"passage","work":{"Dig":{"lo":[-1600,0,-3550],"hi":[1600,2200,-2000]}},"ticks":600,"timber":0,"stone":0},
-    {"id":"back","after":"front","work":{"Dig":{"lo":[-1600,0,-5000],"hi":[1600,2200,-3450]}},"ticks":600,"timber":0,"stone":0}
+    {"id": "stairs", "work": {"survey": [
+      {"at": [0, -20, 350], "is": "stone"}, {"at": [0, 20, 350], "is": "open"},
+      {"at": [0, -220, 750], "is": "stone"}, {"at": [0, -180, 750], "is": "open"},
+      {"at": [0, -420, 1150], "is": "stone"}, {"at": [0, -380, 1150], "is": "open"}
+    ]}},
+    {"id": "passage", "work": {"dig": {"box": {"lo": [-600, 0, -2100], "hi": [600, 2200, 100]}}}},
+    {"id": "front", "work": {"dig": {"box": {"lo": [-1600, 0, -3550], "hi": [1600, 2200, -2000]}}}},
+    {"id": "back", "work": {"dig": {"box": {"lo": [-1600, 0, -5000], "hi": [1600, 2200, -3450]}}}},
+    {"id": "entry", "work": {"build": {"blueprint": "e69f37485a0288ad29d52d7414ad8b5962dba85dd8349d83ade244764b657f7f", "at": [0, 0, 0]}}}
   ],
-  "include":["b786cefa87858ccaae78a2b69adf11922c02da472d8184646ae7e36b5f41b186"]
+  "checks": [
+    {"name": "the room is clear and has soil about it", "is": [
+      {"at": [0, 1100, -4600], "is": "open"}, {"at": [1200, 100, -2600], "is": "open"},
+      {"at": [0, -100, -3000], "is": "soil"}, {"at": [-1800, 1100, -3500], "is": "soil"}, {"at": [0, 2400, -3500], "is": "soil"}
+    ]},
+    {"name": "a person walks up the steps, in at the door and to the back wall", "walk": {"size": 1700, "through": [[0, -600, 2300], [0, 0, 300], [0, 0, -1500], [400, 0, -4400]]}},
+    {"name": "a tiny walks from inside the door to the back wall", "walk": {"size": 17, "through": [[300, 0, -400], [300, 0, -1500], [400, 0, -4400]]}}
+  ]
 }

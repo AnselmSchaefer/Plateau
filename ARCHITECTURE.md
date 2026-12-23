@@ -165,13 +165,18 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   A switched light uses the same transition for a wake and a player press. The
   engine checks the switch in the live scene and validates the debit, deadline
   and local light before committing. See [ISLAND_PLAN.md](ISLAND_PLAN.md).
-- **Construction projects** ([live::projects](engine/src/live/projects.rs), I1).
-  `StartProject` binds a blueprint hash to an owner, an origin and a builder size.
-  Each step pins a resolved operation and its price. `BuildStep` checks the next
-  step and runs the normal sculpt or placement path. A receipt joins that
-  operation's undo entry. Spent costs and outstanding reservations follow
-  from the completed prefix. A placement receipt names its element ID.
-  The live graph records the actual connections. See the [house trial](docs/ISLAND_HOUSE.md).
+- **Building by a design** (`blueprint`, `live::projects`; I1, I4; the [house trial](docs/ISLAND_HOUSE.md)).
+  A blueprint is data: steps in whole millimetres from an origin (survey, dig, put down, place, fit,
+  build another by its hash) and what must be so at the end. `blueprint::estimate` builds it on a copy
+  of the world as the player's own actions, and answers with a `Plan` that pins every operation and its
+  price, and with what is wrong. `StartProject` begins the approved plan for its owner at a site;
+  `BuildStep` checks the next step and runs the normal sculpt or placement path, or finds the step done
+  by hand (`found`); `ReviseProject` agrees anew to what is left when the site has changed, and
+  `CancelProject` gives it up. A receipt joins its operation's undo entry. Spent costs and what is held
+  follow from the completed prefix. A placement's receipt names its element ID, and the live graph
+  records the actual connections. `blueprint::capture` goes the other way: what a player built by hand in
+  a box of the world, as a design without who or where they were. `make/src/design.rs` has a model draw
+  one up for a site; nothing after that asks a model.
 - **Another version of one thing** (`live::upgrade`, I4). `Action::Upgrade` gives one placement of the
   actor's, or the character they are, another version of its module, by the hashes of both.
   `World::try_upgrade` works the whole of it out first and changes nothing. A version with the same
@@ -301,6 +306,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Test, case | What an entry's author says it does, as data that is run: a site, steps taken there and what must then be so. A remix is held to its parent's tests too, unless it names one and says why not | `engine::trial`, `revision::inherit`, `tests.json` |
 | Trial | A thing just made, set out in a world no other knows of: tried by its tests, or walked about with the clock to stop and hurry | `engine::trial`, `play/src/trial.rs` |
 | Upgrade | One thing given another version of its module, made from the one it is; every other thing keeps its own | `live::upgrade`, `engine::revision`, `play/src/refine.rs` |
+| Blueprint, project | How something is built, as steps from a site's origin, kept in the Gallery by its hash; and one being built somewhere: its approved plan, whose it is, and a receipt for each step done | `engine::blueprint`, `live::projects`, `make/src/blueprint.rs`, `make/src/design.rs`, `play/src/build.rs` |
 | Ground | The area a new world is made of: rolling ground from the seed and the tile's place, grass over soil over stone | `areas/ground` |
 | Landscape, window | The world's large shape over many tiles, made from a seed and saved as hashed data; a tile's window is the part about its square it is given (`land()`) | `engine::landscape`, `plateau_sdk::Land` |
 | Course, channel | A line of the landscape (a river: points, width, depth, bank, a falling level) carried across tiles; carved by `plateau_sdk::Channel`, as `elements/river` is | `landscape::Course`, `plateau_sdk::Channel` |
@@ -319,7 +325,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 12`: clock and wake sequence (`clock`), durable element records with when each life and its form began and a growing body's room (`life`), construction plans and receipts (`project`), mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow`, `growth-room` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (`locked` if their owner locked them, `clip-at` to limit a cut to earlier instances, `el-sdf` with `cut` to split earlier additions in edit order), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), and how long each has played (`played`) | `edit::WorldSave`, `modules` |
+| World save | `plateau-world 14`: clock and wake sequence (`clock`), durable element records with when each life and its form began, a growing body's room and when it was paused (`life`), construction plans and receipts (`project`), mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow`, `growth-room` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (`locked` if their owner locked them, `clip-at` to limit a cut to earlier instances, `el-sdf` with `cut` to split earlier additions in edit order), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), and how long each has played (`played`) | `edit::WorldSave`, `modules` |
 | Declared kind | A kind of relation a module (`rope/tether`) or the rule book (`world/...`) declares: properties the engine keeps (ends, cardinality, holds up, moves with, acyclic, on cut, on removal, on move, numbers), never code | `graph::Declaration`, `live::declared` |
 | World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |

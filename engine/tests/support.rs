@@ -868,8 +868,9 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    save, the SDF and the chunks the same, and the log replayed onto that same save. The save's
     //    made again 2026-12-14 (V): `plateau-world 4` heads it; the log, the SDF and the chunks the
     //    same. I1 and I2 bumped the save header; I3 (`plateau-world 12`) computes surviving edited
-    //    bounds and mass for carved/masked descendants, keeping the action log identical.
-    const KEPT_SAVE_SHA: &str = "90c9e92b53a475ea6a5a66f11bb4a8a4c027a3732da6b13ef3a8e0f79d25d721";
+    //    bounds and mass for carved/masked descendants, keeping the action log identical. I4 bumped
+    //    the header twice (`plateau-world 14`), and with the old one the save's hash is the old one.
+    const KEPT_SAVE_SHA: &str = "f5f46061bf921ae0a1569da3d1effbc7cab434e800cc7d67d63f1cb29567fd74";
     const KEPT_LOG_SHA: &str = "c8675407d17a2a97ea3e98c97e43f91dd2126ae341e752ac076163b736fd5ea8";
     const KEPT_SDF: [u64; 8] = [
         0x32c1_d54e_4e47_c675,

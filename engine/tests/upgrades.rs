@@ -294,7 +294,7 @@ fn what_cannot_be_carried_over_is_refused_and_changes_nothing() {
     // A full-size oak has no room to grow in, and what is felled has no life to begin.
     done(&mut w, place(TREE, [36.0, Y, 24.0], 1.0));
     let why = refused(&mut w, "ann", 3, SPREADING);
-    assert!(why.starts_with("Spreading oak would grow to ") && why.ends_with(" Its room here is 4 m."), "{why}");
+    assert!(why.starts_with("Spreading oak would grow to ") && why.ends_with(" Its room here is 4 m, as far as anything may grow."), "{why}");
     let tf = w.find(3).unwrap().transform();
     done(&mut w, Action::Cut { id: 3, hit: tf.local_to_world_point([0.0, 1.0, 0.0]), dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) });
     let stump = w.placed.iter().map(|p| p.id).find(|&id| id > 3).unwrap();

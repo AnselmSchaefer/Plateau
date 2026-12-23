@@ -1,6 +1,13 @@
 //! Construction projects. The approved plan pins resolved native operations.
 //! A prefix of receipts is the sole source of progress, expenditure and holds.
 //! Placements keep their normal graph nodes, ownership and physical behaviour.
+//!
+//! A step is done by its own operation, whoever asks for it, or is found done:
+//! what its owner made by hand, however they went about it, is looked at and earns
+//! the receipt if it is what the step would have made, or what the strokes after it
+//! leave of that (`World::found`). Of the steps still to do, the owner may change
+//! the operations, the costs and who does them (`Action::ReviseProject`), or give
+//! all of them up (`Action::CancelProject`). What was done stays as it is either way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -10,14 +17,29 @@ use wasmtime::{Result, bail};
 
 use super::action::Refused;
 use super::{Action, Actor, SculptTarget, World};
-use crate::edit::Op;
-use crate::modules::sha256_hex;
+use crate::edit::{Edit, Op, Shape};
+use crate::math::Exact;
 use crate::physics::WorldMode;
 
 const MAX_PROJECTS: usize = 64;
-const MAX_STEPS: usize = 32;
+pub const MAX_STEPS: usize = 64;
 const MAX_PROBES: usize = 64;
-const MAX_RECORD: usize = 16 * 1024;
+const MAX_RECORD: usize = 64 * 1024;
+/// The most labour (ticks) and supplies (timber and stone together) one plan may ask for.
+pub const MAX_TICKS: u32 = 36_000;
+pub const MAX_UNITS: u32 = 256;
+/// How near what was made by hand must come to what a step asks for, as a share of the builder's
+/// height: ten centimetres for a person.
+pub const NEAR: f32 = 0.06;
+/// The most points a volume made by hand is looked at in.
+const MAX_LOOKED: usize = 4096;
+/// How much of what shows of something put down may be of something else: a tuft of the ground it was
+/// put on.
+const OTHER: f32 = 0.25;
+/// What is thinner is not drawn whole, and how near two surfaces are one, as shares of the builder's
+/// height.
+const THIN: f32 = 0.04;
+const LEVEL: f32 = 0.005;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,35 +58,69 @@ pub struct Probe {
     pub material: Option<crate::Material>,
 }
 
-/// Only a survey, a single terrain carve or a placement can earn a receipt.
-/// Pin the entire resolved action, including the measured opening and parameters.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Only a survey, a single terrain stroke or a placement can earn a receipt.
+/// The resolved action is kept whole, with the measured opening and parameters:
+/// what was agreed to is what is done, and the save needs no design to do it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Work {
     Survey { probes: Vec<Probe> },
-    Carve { action: String },
-    Place { action: String, module_sha256: String },
+    Stroke { action: Box<Action> },
+    Place { action: Box<Action>, module_sha256: String },
 }
 
 impl Work {
     pub fn resolved(action: &Action, module_sha256: Option<&str>) -> Result<Self> {
-        if !action.is_finite() {
+        let work = match module_sha256 {
+            None => Self::Stroke { action: Box::new(action.clone()) },
+            Some(hash) => Self::Place { action: Box::new(action.clone()), module_sha256: hash.into() },
+        };
+        if !work.valid() {
             bail!("invalid project operation");
         }
-        let digest = || sha256_hex(&serde_json::to_vec(action).expect("finite native operation"));
-        match (action, module_sha256) {
-            (Action::Sculpt { edit, target: SculptTarget::Terrain { aimed: None }, .. }, None) if edit.op == Op::Carve => {
-                Ok(Self::Carve { action: digest() })
-            }
-            (Action::Place { seed: Some(_), .. }, Some(hash)) if valid_hash(hash) => {
-                Ok(Self::Place { action: digest(), module_sha256: hash.into() })
-            }
-            _ => bail!("invalid project operation"),
+        Ok(work)
+    }
+
+    fn valid(&self) -> bool {
+        match self {
+            Self::Survey { probes } => !probes.is_empty(),
+            Self::Stroke { action } => action.is_finite() && matches!(**action, Action::Sculpt { target: SculptTarget::Terrain { aimed: None }, .. }),
+            Self::Place { action, module_sha256 } => action.is_finite() && matches!(**action, Action::Place { seed: Some(_), .. }) && valid_hash(module_sha256),
+        }
+    }
+
+    /// What it asks of the world. `None`: it only looks.
+    pub fn action(&self) -> Option<&Action> {
+        match self {
+            Self::Survey { .. } => None,
+            Self::Stroke { action } | Self::Place { action, .. } => Some(action),
+        }
+    }
+
+    pub(crate) fn action_mut(&mut self) -> Option<&mut Action> {
+        match self {
+            Self::Survey { .. } => None,
+            Self::Stroke { action } | Self::Place { action, .. } => Some(action),
+        }
+    }
+
+    /// The stroke it makes on the ground, if it makes one.
+    pub fn stroke(&self) -> Option<&Edit> {
+        match self.action() {
+            Some(Action::Sculpt { edit, .. }) => Some(edit),
+            _ => None,
+        }
+    }
+
+    pub fn module_sha256(&self) -> Option<&str> {
+        match self {
+            Self::Place { module_sha256, .. } => Some(module_sha256),
+            _ => None,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     pub name: String,
@@ -74,19 +130,22 @@ pub struct Step {
 }
 
 /// The order is the prerequisite chain. Coordinates and size are millimetres.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub id: u32,
     pub blueprint: String,
     pub origin: [i32; 3],
+    /// Quarter turns of the design about its origin.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turn: u8,
     pub size_mm: u32,
     pub timber: u32,
     pub stone: u32,
     pub steps: Vec<Step>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub plan: Arc<Plan>,
@@ -97,6 +156,10 @@ pub struct Project {
     completed: Vec<Option<u32>>,
 }
 
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
 fn valid_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
@@ -104,7 +167,7 @@ fn valid_hash(s: &str) -> bool {
 impl Project {
     fn validate(&self) -> Result<()> {
         let p = &self.plan;
-        if p.id == 0 || !valid_hash(&p.blueprint) || p.size_mm == 0 || p.steps.is_empty() || p.steps.len() > MAX_STEPS
+        if p.id == 0 || !valid_hash(&p.blueprint) || p.turn > 3 || p.size_mm == 0 || p.steps.is_empty() || p.steps.len() > MAX_STEPS
             || self.completed.len() > p.steps.len() || !crate::session::valid_player_id(&self.owner)
         {
             bail!("invalid project or site");
@@ -125,12 +188,12 @@ impl Project {
                         bail!("survey exceeds site or sample limit");
                     }
                 }
-                Work::Carve { action } if valid_hash(action) => {}
-                Work::Place { action, module_sha256 } if valid_hash(action) && valid_hash(module_sha256) => {}
+                work @ (Work::Stroke { .. } | Work::Place { .. }) if work.valid() => {}
                 _ => bail!("invalid project work"),
             }
             if let Some(component) = self.completed.get(i)
-                && component.is_some() != matches!(step.work, Work::Place { .. })
+                && (component.is_some() != matches!(step.work, Work::Place { .. })
+                    || component.is_some_and(|id| id == 0 || id >= crate::scene::AREA_OWNER_BASE - 1 || self.completed[..i].contains(component)))
             {
                 bail!("invalid project receipt");
             }
@@ -141,7 +204,7 @@ impl Project {
         if serde_json::to_vec(self)?.len() + 11 * (p.steps.len() - self.completed.len()) > MAX_RECORD {
             bail!("oversized project");
         }
-        if ticks > 3600 || units > 64 || u64::from(p.timber) + u64::from(p.stone) > 64 {
+        if ticks > u64::from(MAX_TICKS) || units > u64::from(MAX_UNITS) || u64::from(p.timber) + u64::from(p.stone) > u64::from(MAX_UNITS) {
             bail!("project cost exceeds limit");
         }
         if !self.affords(Cost::default()) {
@@ -192,7 +255,7 @@ impl Project {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Projects(BTreeMap<u32, Arc<Project>>);
 
 impl Projects {
@@ -200,10 +263,14 @@ impl Projects {
         self.0.get(&id).map(Arc::as_ref)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &Project> {
+        self.0.values().map(Arc::as_ref)
+    }
+
     pub(crate) fn write(&self, text: &mut String) {
         for p in self.0.values() {
             text.push_str("project ");
-            text.push_str(&serde_json::to_string(p).expect("integer project record"));
+            text.push_str(&serde_json::to_string(p).expect("finite project record"));
             text.push('\n');
         }
     }
@@ -220,31 +287,340 @@ impl Projects {
         Ok(())
     }
 
-    pub(crate) fn validate_components(&self) -> Result<()> {
-        let mut ids = BTreeSet::new();
-        for id in self.0.values().flat_map(|p| p.components().map(|(_, id)| id)) {
-            if id == 0 || id >= crate::scene::AREA_OWNER_BASE - 1 || !ids.insert(id) {
-                bail!("invalid or duplicate project component");
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn next_id(&self) -> u32 {
         self.0.values().flat_map(|p| p.components().map(|(_, id)| id)).max().unwrap_or(0) + 1
     }
+}
+
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = [0, 1, 2].map(|k| a[k] - b[k]);
+    crate::math::dot3(d, d).sqrt()
 }
 
 /// Attached to the same history entry as the native edit or placement.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change {
     Start(Arc<Project>),
-    Step { id: u32, index: usize, component: Option<u32> },
+    /// `found`: its result was there already, made by hand.
+    Step {
+        id: u32,
+        index: usize,
+        component: Option<u32>,
+        found: bool,
+    },
+    Revise { from: Arc<Plan>, to: Arc<Plan> },
+    Cancel(Arc<Project>),
+}
+
+/// What of a step's result is not there, and where.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Missing {
+    pub at: [f32; 3],
+    /// To be ended with where.
+    pub what: String,
+}
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [x, y, z] = self.at;
+        write!(f, "{} at ({x:.2}, {y:.2}, {z:.2})", self.what)
+    }
+}
+
+/// The points `near` outside the nearest sides of `edit`'s shape, straight out from `p` within it.
+fn ways_out(edit: &Edit, p: [f32; 3], near: f32) -> Vec<[f32; 3]> {
+    let deep = -edit.distance(p);
+    let along = |n: [f32; 3]| [0, 1, 2].map(|a| p[a] + n[a] * (deep + near));
+    let axes = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    // A ball's or a column's nearest side is along no axis.
+    let e = 0.1 * near;
+    let slope = [0, 1, 2].map(|a| {
+        let step = |by: f32| edit.distance([0, 1, 2].map(|k| p[k] + if k == a { by } else { 0.0 }));
+        step(e) - step(-e)
+    });
+    let long = crate::math::dot3(slope, slope).sqrt();
+    let steepest = (long > e).then(|| slope.map(|c| c / long));
+    axes.into_iter().chain(steepest).map(along).filter(|&q| edit.distance(q) > 0.5 * near).collect()
+}
+
+/// Points of `edit`'s shape at least `near` within it, a quarter of a metre apart or as finely as
+/// `MAX_LOOKED` lets them be.
+fn points_within(edit: &Edit, near: f32) -> Vec<[f32; 3]> {
+    let half = edit.shape.half_extents();
+    // A shape thinner than twice that is looked at along its middle.
+    let reach = half.map(|h| (h - near).most(0.0));
+    let mut step = 0.25f32.least(0.5 * half[0].least(half[1]).least(half[2]).most(1e-3)).most(1e-3);
+    let count = |r: f32, step: f32| 2 * (r / step).ceil() as usize + 1;
+    while reach.iter().map(|&r| count(r, step)).try_fold(1usize, |n, c| n.checked_mul(c)).is_none_or(|n| n > MAX_LOOKED) {
+        step *= 1.26;
+    }
+    let [nx, ny, nz] = reach.map(|r| count(r, step));
+    let along = |i: usize, n: usize, r: f32| if n == 1 { 0.0 } else { r * (2.0 * i as f32 / (n - 1) as f32 - 1.0) };
+    let mut out = Vec::new();
+    for i in 0..nx {
+        for j in 0..ny {
+            for k in 0..nz {
+                let d = [along(i, nx, reach[0]), along(j, ny, reach[1]), along(k, nz, reach[2])];
+                let p = [0, 1, 2].map(|a| edit.center[a] + d[a]);
+                if edit.distance(p) <= -(near.least(half[0].least(half[1]).least(half[2]) * 0.5)) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(edit.center);
+    }
+    out
 }
 
 impl World {
     pub fn project(&self, id: u32) -> Option<&Project> {
         self.projects.get(id)
+    }
+
+    /// Every project, in the order of their ids.
+    pub fn projects(&self) -> impl Iterator<Item = &Project> {
+        self.projects.iter()
+    }
+
+    /// An id no project has yet.
+    pub fn next_project_id(&self) -> u32 {
+        self.projects.iter().map(|p| p.plan.id).max().unwrap_or(0) + 1
+    }
+
+    /// What is at each of `points`, seen by someone `size` tall: the ground as it is carved and
+    /// built up, and within whatever stands there.
+    pub fn survey_points(&mut self, points: &[[f32; 3]], size: f32) -> Result<Vec<crate::Answer>> {
+        let mut out = Vec::new();
+        crate::chunk::sample(&mut self.region, points, size, &mut out)
+            .and_then(|()| self.scene.survey_solids(points, &mut out, |owner, mesh| {
+                self.runtime.local_scene_of(owner)?.meshes.get(mesh as usize)
+            }))?;
+        Ok(out)
+    }
+
+    /// Whether what `action` would make is there already, by `who`'s hand or, for the ground, by
+    /// anyone's, near enough (`NEAR`): the component it is, for a placement. Where one of the
+    /// strokes `after` it reaches, what that makes is as good: a hole dug and then filled is there
+    /// when it is full. The ground is looked at without what stands on it. `Err`: what is not so.
+    pub fn found(&mut self, who: &str, size: f32, action: &Action, module_sha256: Option<&str>, after: &[Edit]) -> Result<Option<u32>, Missing> {
+        match action {
+            Action::Sculpt { edit, target: SculptTarget::Terrain { .. }, .. } => self.found_ground(size, edit, after).map(|()| None),
+            Action::Place { module, pos, yaw, rot, scale, opening, seed, params, .. } => {
+                let near = NEAR * size;
+                let missing = |what: String| Missing { at: *pos, what };
+                let sha = module_sha256.ok_or_else(|| missing("no module is named for what stands".into()))?;
+                let el = self.catalog.get_or_load(module).map_err(|e| missing(format!("{e:#}")))?;
+                let name = &el.name;
+                let params = el.definition.parameters(params).map_err(|e| missing(format!("{e:#}")))?;
+                let turned = rot.unwrap_or_else(|| crate::compose::euler_quat(*yaw, 0.0, 0.0));
+                let mine: Vec<u32> = self.placed.iter()
+                    .filter(|p| p.clips.is_empty() && self.owner_of(p.id) == Some(who) && self.catalog.sha256_of(&p.module) == Some(sha))
+                    .map(|p| p.id)
+                    .collect();
+                let there = mine.into_iter().find(|&id| {
+                    let Some(p) = self.find(id) else { return false };
+                    // Fitted to an opening, it is the one there wherever its sides were measured, a
+                    // third of a metre in or out for a person.
+                    if opening.is_some() {
+                        let node = crate::graph::Node::Element(id);
+                        return apart(p.pos, *pos) <= 3.0 * near && self.graph.out_of(&node).any(|r| r.kind == crate::graph::Kind::Fills);
+                    }
+                    // Ordinary placements pin both inputs. A fitted piece above is
+                    // identified by the opening it fills, measured by its builder.
+                    if p.params != params || seed.is_some_and(|s| p.seed != s) {
+                        return false;
+                    }
+                    let tf = p.transform();
+                    let dot = (0..4).map(|k| tf.rot[k] * turned[k]).sum::<f32>().abs();
+                    // Within ten degrees of its turn.
+                    apart(p.pos, *pos) <= near && (p.scale / scale - 1.0).abs() <= 0.02 && dot >= 0.99619
+                });
+                match (there, opening) {
+                    (None, Some(_)) => Err(missing(format!("no {name} of yours fills the opening"))),
+                    (None, None) => Err(missing(format!("no {name} of yours stands"))),
+                    (Some(id), _) if !self.stands(id) => Err(missing(format!("nothing holds the {name} up"))),
+                    (Some(id), _) => Ok(Some(id)),
+                }
+            }
+            _ => Err(Missing { at: [0.0; 3], what: "only a stroke on the ground or a placement is found done, not what is asked".into() }),
+        }
+    }
+
+    /// The ground at `points`, about `edit`, by someone `size` tall: without what is carved there,
+    /// which is in the field the ground is asked of and is not ground.
+    fn ground_about(&mut self, edit: &Edit, size: f32, points: &[[f32; 3]]) -> Result<Vec<crate::Answer>, Missing> {
+        let (lo, hi) = edit.influence_bounds();
+        let carved: Vec<u32> = self.sdf_entries_near(lo, hi, None).iter().filter(|e| e.placed.is_promoted()).map(|e| e.placed.id).collect();
+        let mut seen = Vec::new();
+        self.without(&carved, |region, _| crate::chunk::sample(region, points, size, &mut seen)).map_err(|e| Missing { at: edit.center, what: format!("the ground cannot be asked ({e:#})") })?;
+        Ok(seen)
+    }
+
+    /// Which of `points` within `edit` are seen: those within an open side of it, unless a stroke of
+    /// `after` opened that.
+    fn seen_of(&mut self, edit: &Edit, size: f32, points: &[[f32; 3]], after: &[Edit]) -> Result<Vec<usize>, Missing> {
+        let near = NEAR * size;
+        let (mut beyond, mut from) = (Vec::new(), Vec::new());
+        for (i, &p) in points.iter().enumerate() {
+            for q in ways_out(edit, p, near) {
+                if !after.iter().any(|a| a.op == Op::Carve && a.distance(q) < near + a.blend) {
+                    beyond.push(q);
+                    from.push(i);
+                }
+            }
+        }
+        let open = self.ground_about(edit, size, &beyond)?;
+        let mut shows: Vec<usize> = from.iter().zip(&open).filter(|(_, s)| s.distance > 0.0).map(|(&i, _)| i).collect();
+        shows.dedup();
+        Ok(shows)
+    }
+
+    /// `found`, of a stroke on the ground. What is dug must be open. What is put down must be solid, and
+    /// of what was put down where that shows.
+    fn found_ground(&mut self, size: f32, edit: &Edit, after: &[Edit]) -> Result<(), Missing> {
+        // Looked at as near its sides as it takes to see what the strokes after it leave of it, if they
+        // leave any: a flue's walls are thinner than a doorstep may be out of line.
+        let near = NEAR * size;
+        let reached = |p: [f32; 3], by: f32| after.iter().any(|a| a.distance(p) < by + a.blend);
+        let looks = [1.0, 0.5, 0.25, 0.125].map(|k| k * near);
+        let near = looks.into_iter().find(|&by| points_within(edit, by).iter().any(|&p| !reached(p, by))).unwrap_or(near);
+        let points = points_within(edit, near);
+        let seen = self.ground_about(edit, size, &points)?;
+        // Well within what was to be dug, on a surface is not open; unless a later stroke put that there.
+        let level = (LEVEL * size).most(5e-4);
+        let made = |p: [f32; 3], s: &crate::Answer| match edit.op {
+            Op::Carve => s.distance > if -edit.distance(p) > 2.0 * level { level } else { 0.0 },
+            Op::Add => s.distance < 0.0 && Some(s.material) == edit.material,
+        };
+        let later = |p: [f32; 3], s: &crate::Answer| after.iter().any(|a| a.distance(p) < near + a.blend && match a.op {
+            Op::Carve => s.distance > 0.0,
+            Op::Add => s.distance < level && (s.distance >= 0.0 || Some(s.material) == a.material),
+        });
+        let wrong: Vec<usize> = (0..points.len()).filter(|&i| !made(points[i], &seen[i]) && !later(points[i], &seen[i])).collect();
+        let Some(&first) = wrong.first() else {
+            // Two cuts that meet level leave a skin between them: it is dug when that is gone.
+            return match if edit.op == Op::Carve { self.skin_within(size, edit, &points, &seen, after)? } else { None } {
+                Some(at) => Err(Missing { at, what: "there is still a skin of what was dug".into() }),
+                None => Ok(()),
+            };
+        };
+        let of = edit.material.map_or("what was asked for", |m| m.name());
+        let missing = |i: usize| Missing {
+            at: points[i],
+            what: match edit.op {
+                Op::Carve => format!("there is still {}", seen[i].material.name()),
+                Op::Add if seen[i].distance >= 0.0 => format!("there is nothing instead of {of}"),
+                Op::Add => format!("there is {} instead of {of}", seen[i].material.name()),
+            },
+        };
+        if edit.op == Op::Carve {
+            return Err(missing(first));
+        }
+        if let Some(&i) = wrong.iter().find(|&&i| seen[i].distance >= 0.0) {
+            return Err(missing(i));
+        }
+        let shows = self.seen_of(edit, size, &points, after)?;
+        let other: Vec<usize> = shows.iter().copied().filter(|i| wrong.contains(i)).collect();
+        if other.len() as f32 > OTHER * shows.len() as f32 {
+            return Err(missing(other[0]));
+        }
+        if wrong.len() == points.len() { Err(missing(first)) } else { Ok(()) }
+    }
+
+    /// Before `edit` is put down, whether it will show. Where the ground is solid already, and no less
+    /// deep in it than in the stroke, a stroke leaves it as it was. Level with it, the rounding of the
+    /// place would decide which of the two is seen, so that is not told apart from under it.
+    pub(crate) fn will_show(&mut self, size: f32, edit: &Edit) -> Result<(), Missing> {
+        let near = NEAR * size;
+        let points = points_within(edit, near);
+        let now = self.ground_about(edit, size, &points)?;
+        let hides = |i: usize| now[i].distance < edit.distance(points[i]) + 0.1 * near && Some(now[i].material) != edit.material;
+        let shows = self.seen_of(edit, size, &points, &[])?;
+        let hidden: Vec<usize> = shows.iter().copied().filter(|&i| hides(i)).collect();
+        let at = match hidden.first() {
+            Some(&i) if hidden.len() as f32 > OTHER * shows.len() as f32 => i,
+            _ if (0..points.len()).all(hides) => 0,
+            _ => return Ok(()),
+        };
+        let of = edit.material.map_or("what is put", |m| m.name());
+        Err(Missing { at: points[at], what: format!("{of} put into solid {} is not seen, and nothing digs that out first", now[at].material.name()) })
+    }
+
+    /// Where something too thin to be drawn is left within `edit`, all of `points` in it being open, as
+    /// they were `seen`: nearer to one of them than the sides of what was dug are, and open again behind.
+    fn skin_within(&mut self, size: f32, edit: &Edit, points: &[[f32; 3]], seen: &[crate::Answer], after: &[Edit]) -> Result<Option<[f32; 3]>, Missing> {
+        let (thin, level) = (THIN * size, (LEVEL * size).most(5e-4));
+        let near: Vec<([f32; 3], f32)> = points.iter().zip(seen).filter(|(p, s)| s.distance > 0.0 && s.distance < -edit.distance(**p) - level).map(|(p, s)| (*p, s.distance)).collect();
+        // Which way it lies is told by how the ground comes nearer.
+        let step = |d: f32| level.least(0.5 * d);
+        let moved = |p: [f32; 3], a: usize, by: f32| [0, 1, 2].map(|k| p[k] + if k == a { by } else { 0.0 });
+        let about: Vec<[f32; 3]> = near.iter().flat_map(|&(p, d)| [0, 1, 2].into_iter().flat_map(move |a| [moved(p, a, step(d)), moved(p, a, -step(d))])).collect();
+        let about = self.ground_about(edit, size, &about)?;
+        let along = |p: [f32; 3], n: [f32; 3], by: f32| [0, 1, 2].map(|a| p[a] - n[a] * by);
+        let mut to: Vec<([f32; 3], [f32; 3])> = near.iter().zip(about.as_chunks::<6>().0).filter_map(|(&(p, d), s)| {
+            let slope = [0, 1, 2].map(|a| s[2 * a].distance - s[2 * a + 1].distance);
+            let long = crate::math::dot3(slope, slope).sqrt();
+            let n = slope.map(|c| c / long);
+            (long > step(d)).then(|| (along(p, n, d), n))
+        }).collect();
+        // Where two cuts overlap, the ground says it is nearer than it is: it is gone to, and is there or not.
+        let there = self.ground_about(edit, size, &to.iter().map(|t| t.0).collect::<Vec<_>>())?;
+        to.iter_mut().zip(&there).for_each(|((p, n), s)| *p = along(*p, *n, s.distance));
+        to.retain(|(p, _)| edit.distance(*p) < -level && !after.iter().any(|a| a.distance(*p) < -level));
+        let asked: Vec<[f32; 3]> = to.iter().flat_map(|&(p, n)| [p, along(p, n, thin)]).collect();
+        let seen = self.ground_about(edit, size, &asked)?;
+        Ok(to.iter().zip(seen.as_chunks::<2>().0).find(|(_, s)| s[0].distance < 0.3 * level && s[1].distance > 0.0).map(|((p, _), _)| *p))
+    }
+
+    /// Before `edit` is dug, where it would leave a skin: on a flat side of it that stops level with the
+    /// ground's own surface, or so little short of it that what is left is too thin to be drawn, with
+    /// the open beyond. It is told from the lip a cut leaves on a slope by its being as wide as it is
+    /// high. Not where a stroke of `after` reaches.
+    pub(crate) fn skin_left(&mut self, size: f32, edit: &Edit, after: &[Edit]) -> Result<Option<[f32; 3]>, Missing> {
+        let (thin, level) = (THIN * size, (LEVEL * size).most(5e-4));
+        let half = edit.shape.half_extents();
+        let sides: &[usize] = match edit.shape {
+            Shape::Box { .. } => &[0, 1, 2],
+            Shape::Cylinder { .. } => &[1],
+            Shape::Sphere { .. } => &[],
+        };
+        // An eighth of the builder's height apart, one in the middle, and three at least across a
+        // narrow side.
+        let count = |a: usize| ((2.0 * half[a] / (0.12 * size)).ceil() as usize).clamp(3, 17) | 1;
+        for (&a, out) in sides.iter().flat_map(|a| [(a, -1.0f32), (a, 1.0)]) {
+            let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+            let (across, up) = (count(u), count(v));
+            let along = |i: usize, n: usize| (2 * i + 1) as f32 / n as f32 - 1.0;
+            let mut on = Vec::new();
+            for i in 0..across * up {
+                let mut p = edit.center;
+                p[u] += along(i % across, across) * half[u];
+                p[v] += along(i / across, up) * half[v];
+                p[a] += out * half[a];
+                // Its edges may be rounded off there.
+                if edit.distance(p) < level && !after.iter().any(|e| e.distance(p) < -level) {
+                    on.push((i, p));
+                }
+            }
+            let asked: Vec<[f32; 3]> = on.iter().flat_map(|&(_, p)| [-thin, 0.0, thin].map(|by| {
+                let mut q = p;
+                q[a] += out * by;
+                q
+            })).collect();
+            let seen = self.ground_about(edit, size, &asked)?;
+            let skin: BTreeMap<usize, [f32; 3]> = on.into_iter().zip(seen.as_chunks::<3>().0)
+                .filter(|(_, s)| s[0].distance < 0.0 && s[1].distance < level && s[2].distance > 0.0)
+                .map(|(on, _)| on)
+                .collect();
+            let patch = |i: usize| i % across + 1 < across && [i + 1, i + across, i + across + 1].iter().all(|k| skin.contains_key(k));
+            if skin.keys().any(|&i| patch(i)) {
+                let mean = [0, 1, 2].map(|k| skin.values().map(|p| p[k]).sum::<f32>() / skin.len() as f32);
+                return Ok(skin.into_values().reduce(|best, p| if apart(p, mean) < apart(best, mean) { p } else { best }));
+            }
+        }
+        Ok(None)
     }
 
     /// Resolve a live assembly slot through the world. The graph remains
@@ -263,12 +639,7 @@ impl World {
             let points: Vec<_> = probes.iter().map(|q| {
                 [0, 1, 2].map(|i| (i64::from(p.origin[i]) + i64::from(q.offset[i])) as f32 / 1000.0)
             }).collect();
-            let mut out = Vec::new();
-            crate::chunk::sample(&mut self.region, &points, p.size_mm as f32 / 1000.0, &mut out)
-                .and_then(|()| self.scene.survey_solids(&points, &mut out, |owner, mesh| {
-                    self.runtime.local_scene_of(owner)?.meshes.get(mesh as usize)
-                }))
-                .map_err(|e| format!("cannot verify {}: {e}", step.name))?;
+            let out = self.survey_points(&points, p.size_mm as f32 / 1000.0).map_err(|e| format!("cannot verify {}: {e}", step.name))?;
             if out.len() != probes.len() || !out.iter().zip(probes).all(|(s, q)| match q.material {
                 Some(m) => s.material == m && s.distance < 0.0,
                 None => s.distance > 0.0,
@@ -298,7 +669,33 @@ impl World {
                 p.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                 Ok(Some(Change::Start(Arc::new(p))))
             }
-            Action::BuildStep { project, step, delegated, action } => {
+            Action::ReviseProject { plan } => {
+                let p = self.projects.0.get(&plan.id).cloned().ok_or_else(|| deny("unknown project"))?;
+                if p.owner != actor.id {
+                    return Err(deny("only the project owner can change it"));
+                }
+                if p.plan == *plan {
+                    return Err(Refused::Unchanged("the project is that already".into()));
+                }
+                let done = p.completed();
+                let same = (&p.plan.blueprint, p.plan.origin, p.plan.turn, p.plan.size_mm) == (&plan.blueprint, plan.origin, plan.turn, plan.size_mm);
+                if !same || plan.steps.len() < done || plan.steps[..done] != p.plan.steps[..done] {
+                    return Err(deny("only what is not done yet can be changed"));
+                }
+                if !same_size(plan) {
+                    return Err(deny("project mode or builder size changed"));
+                }
+                Project { plan: plan.clone(), ..(*p).clone() }.validate().map_err(|e| Refused::Denied(e.to_string()))?;
+                Ok(Some(Change::Revise { from: p.plan.clone(), to: plan.clone() }))
+            }
+            Action::CancelProject { project } => {
+                let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
+                if p.owner != actor.id {
+                    return Err(deny("only the project owner can give it up"));
+                }
+                Ok(Some(Change::Cancel(p)))
+            }
+            Action::BuildStep { project, step, delegated, found } => {
                 let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
                 if p.owner != actor.id {
                     return Err(deny("only the project owner can build"));
@@ -317,30 +714,44 @@ impl World {
                 if self.mode != p.mode || !same_size(&p.plan) {
                     return Err(deny("project mode or builder size changed"));
                 }
+                // Physical work always takes at least one tick. A zero estimate
+                // only authorizes a receipt for work already present.
+                if !found && s.work.action().is_some() && s.cost.ticks == 0 {
+                    return Err(deny("work counted as already present must be found or estimated again"));
+                }
                 // Delegated costs are already held, even when completed by hand.
                 if p.mode == WorldMode::World && !s.delegated && !p.affords(s.cost) {
                     return Err(deny("insufficient unreserved project supplies"));
                 }
-                let hash = match &s.work {
-                    Work::Place { module_sha256, .. } => Some(module_sha256.as_str()),
-                    _ => None,
-                };
-                match action.as_deref() {
-                    None if matches!(s.work, Work::Survey { .. }) => {}
-                    Some(a) if Work::resolved(a, hash).map_err(|e| Refused::Denied(e.to_string()))? == s.work => {}
-                    _ => return Err(deny("operation differs from project")),
-                }
-                if let (Some(module_sha256), Some(Action::Place { module, .. })) = (hash, action.as_deref()) {
+                if let (Some(module_sha256), Some(Action::Place { module, .. })) = (s.work.module_sha256(), s.work.action()) {
                     let element = self.catalog.get_or_load(module).map_err(|e| Refused::Denied(e.to_string()))?;
                     if element.sha256 != module_sha256 {
                         return Err(deny("project module changed"));
                     }
                 }
                 self.check_surveys(*project, index).map_err(Refused::Denied)?;
-                Ok(Some(Change::Step { id: *project, index, component: None }))
+                let component = if *found { self.found_step(&p, index).map_err(Refused::Denied)? } else { None };
+                Ok(Some(Change::Step { id: *project, index, component, found: *found }))
             }
             _ => Ok(None),
         }
+    }
+
+    /// What the step `index` of `p` would make, found there, made by hand: the component it is.
+    fn found_step(&mut self, p: &Project, index: usize) -> Result<Option<u32>, String> {
+        let work = &p.plan.steps[index].work;
+        let Some(action) = work.action() else { return Err("a survey is made, not found".into()) };
+        let after: Vec<Edit> = p.plan.steps[index + 1..].iter().filter_map(|s| s.work.stroke().copied()).collect();
+        let component = self.found(&p.owner, p.plan.size_mm as f32 / 1000.0, action, work.module_sha256(), &after).map_err(|m| m.to_string())?;
+        if component.is_some() && p.completed[..index].contains(&component) {
+            return Err("that is another step's already".into());
+        }
+        Ok(component)
+    }
+
+    /// What is asked of the world for the step `step` of the project `id`, if it is to be done now.
+    pub(crate) fn planned(&self, id: u32, step: &str) -> Option<Action> {
+        self.project(id)?.plan.steps.iter().find(|s| s.name == step)?.work.action().cloned()
     }
 
     /// The project and its recorded operations belong to the same builder
@@ -349,15 +760,23 @@ impl World {
         if !self.project_matches(change, true) {
             return Err("project has changed".into());
         }
-        let p = match change {
-            Change::Start(p) => p.as_ref(),
-            Change::Step { id, .. } => self.project(*id).ok_or("unknown project")?,
+        let plan = match change {
+            Change::Start(p) | Change::Cancel(p) => &p.plan,
+            Change::Revise { to, .. } => to,
+            Change::Step { id, .. } => &self.project(*id).ok_or("unknown project")?.plan,
         };
-        if size != p.plan.size_mm as f32 / 1000.0 {
+        if size != plan.size_mm as f32 / 1000.0 && !matches!(change, Change::Cancel(_)) {
             return Err("project mode or builder size changed".into());
         }
-        if let Change::Step { id, index, .. } = change {
+        if let Change::Step { id, index, component, found } = change {
             self.check_surveys(*id, *index)?;
+            // What was made by hand is looked at again: undone by itself, it may be gone.
+            if *found {
+                let p = self.projects.0.get(id).cloned().ok_or("unknown project")?;
+                if self.found_step(&p, *index)? != *component {
+                    return Err("what was built by hand is not there any more".into());
+                }
+            }
         }
         Ok(())
     }
@@ -366,6 +785,12 @@ impl World {
         match change {
             Change::Start(p) if forward => self.mode == p.mode && self.project(p.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
             Change::Start(p) => self.project(p.plan.id) == Some(p),
+            Change::Revise { from, to } => {
+                let has = if forward { from } else { to };
+                self.project(has.id).is_some_and(|p| p.plan == *has)
+            }
+            Change::Cancel(p) if forward => self.project(p.plan.id) == Some(p),
+            Change::Cancel(p) => self.project(p.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
             Change::Step { id, index, .. } => self.project(*id).is_some_and(|p| {
                 (!forward || self.mode == p.mode) && p.completed() == index + usize::from(!forward)
             }),
@@ -377,6 +802,12 @@ impl World {
         match change {
             Change::Start(p) if forward => { self.projects.0.insert(p.plan.id, p.clone()); }
             Change::Start(p) => { self.projects.0.remove(&p.plan.id); }
+            Change::Cancel(p) if forward => { self.projects.0.remove(&p.plan.id); }
+            Change::Cancel(p) => { self.projects.0.insert(p.plan.id, p.clone()); }
+            Change::Revise { from, to } => {
+                let plan = if forward { to } else { from };
+                Arc::make_mut(self.projects.0.get_mut(&plan.id).expect("checked project")).plan = plan.clone();
+            }
             Change::Step { id, component, .. } => {
                 let p = Arc::make_mut(self.projects.0.get_mut(id).expect("checked project"));
                 if forward {

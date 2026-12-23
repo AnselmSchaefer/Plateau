@@ -75,7 +75,7 @@ use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
 use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy};
 use crate::rules::RuleBook;
-use crate::scene::{Combined, SceneWorld};
+use crate::scene::{Combined, SceneWorld, ray_aabb};
 use crate::water::{WaterLog, bounds_affect_chunk};
 use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chunk, math};
 
@@ -1791,29 +1791,6 @@ fn nlerp_quat(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
     let s = if dot < 0.0 { -1.0 } else { 1.0 };
     quat_normalize([0, 1, 2, 3].map(|i| a[i] + (b[i] * s - a[i]) * t))
-}
-
-fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) -> Option<f32> {
-    let (mut tmin, mut tmax) = (0.0f32, max_t);
-    for a in 0..3 {
-        if rd[a].abs() < 1e-6 {
-            if ro[a] < lo[a] || ro[a] > hi[a] {
-                return None;
-            }
-        } else {
-            let inv = 1.0 / rd[a];
-            let (mut t0, mut t1) = ((lo[a] - ro[a]) * inv, (hi[a] - ro[a]) * inv);
-            if t0 > t1 {
-                std::mem::swap(&mut t0, &mut t1);
-            }
-            tmin = tmin.most(t0);
-            tmax = tmax.least(t1);
-            if tmin > tmax {
-                return None;
-            }
-        }
-    }
-    Some(tmin)
 }
 
 /// The bounds of the promoted `pl` whose solid's are `solid`: grown by what is added to it.

@@ -5,7 +5,8 @@
 //!
 //! - `import PATH… | --all`: modules as they lie in this repository (`elements/modules/X.wasm`,
 //!   `made/elements/X/`, `characters/modules/X.wasm`, `made/characters/X/`, `areas/modules/X.wasm`,
-//!   `made/X/area.wasm`), with their source, pictures and (kept private) prompt.
+//!   `made/X/area.wasm`), with their source, pictures and (kept private) prompt. And blueprints
+//!   (`made/blueprints/X/blueprint.json`), which are built by `plateau blueprint` (`blueprint`).
 //! - `publish PATH [--name N] [--description D] [--tag T …] [--license L] [--reuse remix|use] [--author A]`:
 //!   one module, judged first and held to its tests; a failing one is not published. A
 //!   `lineage.json` beside its source (left by `remix`) says what it came from, whose tests it is
@@ -14,9 +15,13 @@
 //! - `inspect REF`: what its author says, apart from what was observed of its bytes, its lineage,
 //!   parameters, pictures, and anything wrong with it. REF is a hash, six or more of its first
 //!   digits, or a name only one entry has.
-//! - `preview REF [--area AREA]`: pictures of it at both sizes, kept with it.
+//! - `preview REF [--area AREA]`: pictures of it whole and at both sizes, and grown if it grows, kept
+//!   with it.
 //! - `configure REF [NAME=VALUE …]`: the params a placement is given.
-//! - `place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]`.
+//! - `place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]`: and, of
+//!   what grows, how far it may, and what limits it there.
+//! - `leave REF|PATH [--minutes N]`: copies of it left alone where they want for nothing, for ten
+//!   minutes of the world's clock or as many as asked: what they come to, and which limit stops them.
 //! - `remix REF --name NEW`: its source into `made/elements/NEW/` (or `made/characters/NEW/`) to be
 //!   changed, checked (`plateau check-element NEW`) and published as a new entry naming it.
 //! - `review REF|PATH`: what an entry, or a made folder not published yet, changes of what it was
@@ -31,6 +36,7 @@
 
 use std::path::{Path, PathBuf};
 
+use plateau_engine::blueprint::{Blueprint, Designs};
 use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Manifest, Query, Relation, Reuse, configure, is_sha256};
 use plateau_engine::live::{Action, Actor, Outcome, World};
 use plateau_engine::body::Body;
@@ -40,11 +46,14 @@ use plateau_engine::revision;
 use plateau_engine::trial::{TESTS, Tests};
 use plateau_engine::world::OpenWorld;
 
-use plateau_engine::compose::{PlacedElement, PlacementTransform};
+use plateau_engine::compose::{CompiledElement, PlacedElement, PlacementTransform};
+use plateau_engine::live::room::Bounds;
 use plateau_engine::picture::{Camera, picture};
 use plateau_engine::sketch::Sketch;
 use plateau_engine::{Limits, SIZES, Size};
 
+use crate::brief::Brief;
+use crate::workshop::LEFT_ALONE;
 use crate::{SEED, Settings, judge_character, judge_element};
 
 /// Who a module carried in this repository is by.
@@ -55,6 +64,8 @@ const UNSPECIFIED: &str = "unspecified";
 /// Where a remix's lineage is left for `publish`: its parent by hash, or, for a carried module
 /// made from another, by that one's path under the root.
 pub const LINEAGE: &str = "lineage.json";
+/// A made folder's design, if it is one.
+pub const BLUEPRINT: &str = "blueprint.json";
 
 /// A module as it lies in the repository: its bytes and what it enters the Gallery with.
 pub struct Found {
@@ -143,20 +154,23 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
     let path = if path.is_relative() && !path.exists() { root.join(path) } else { path.to_path_buf() };
     // A made folder: its module inside.
     let (module, folder) = if path.is_dir() {
-        let inside = ["element.wasm", "character.wasm", "area.wasm"].into_iter().map(|f| path.join(f)).find(|p| p.is_file());
-        (inside.ok_or_else(|| format!("{}: no element.wasm, character.wasm or area.wasm in it", path.display()))?, Some(path.clone()))
+        let inside = ["element.wasm", "character.wasm", "area.wasm", BLUEPRINT].into_iter().map(|f| path.join(f)).find(|p| p.is_file());
+        (inside.ok_or_else(|| format!("{}: no element.wasm, character.wasm, area.wasm or {BLUEPRINT} in it", path.display()))?, Some(path.clone()))
     } else {
         (path.clone(), None)
     };
     let bytes = std::fs::read(&module).map_err(|e| format!("{}: {e}", module.display()))?;
     let file = module.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-    let stem = file.trim_end_matches(".wasm").to_string();
+    let stem = file.trim_end_matches(".wasm").trim_end_matches(".json").to_string();
     let dir = module.parent().unwrap_or(Path::new(".")).to_path_buf();
     let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
     let parent_name = dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or_default().to_string();
-    let made = folder.is_some() || ["element", "character", "area"].contains(&stem.as_str());
+    let made = folder.is_some() || ["element", "character", "area", "blueprint"].contains(&stem.as_str());
+    let design = if file.ends_with(".json") { Some(Blueprint::parse(&bytes).map_err(|why| format!("{}: {why}", module.display()))?) } else { None };
     // Carried modules lie in `<kind>s/modules/<name>.wasm`, their source in `<kind>s/<name>/`.
-    let (kind, name, source, pictures, prompt_dir) = if made {
+    let (kind, name, source, pictures, prompt_dir) = if let Some(d) = &design {
+        (Kind::Blueprint, d.name.clone(), dir.join(BLUEPRINT), pngs_in(&dir.join("pictures")), made.then(|| dir.clone()))
+    } else if made {
         let kind = match stem.as_str() {
             "character" => Kind::Character,
             "area" => Kind::Area,
@@ -176,7 +190,7 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
         let source = own.join(match kind {
             Kind::Character => "character.rs",
             Kind::Area => "area.rs",
-            Kind::Element => "element.rs",
+            _ => "element.rs",
         });
         (kind, stem.clone(), source, pngs_in(&own), None)
     } else if plateau_engine::character::check_character(&bytes).is_ok() {
@@ -185,11 +199,15 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
         (Kind::Element, stem.clone(), module.with_extension("rs"), Vec::new(), None)
     };
     let beside = source.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let source = std::fs::read_to_string(&source).ok();
+    // A design is its own source.
+    let source = if design.is_some() { None } else { std::fs::read_to_string(&source).ok() };
     let prompt = prompt_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("log.md")).ok()).and_then(|l| prompt_of(&l));
     let lineage = lineage_in(root, &beside)?;
     let tests = Tests::beside(&beside)?.unwrap_or_default();
-    let description = source.as_deref().map(doc_summary).filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{} {}", kind.name(), name));
+    // What was agreed that it does, before what its source says of itself.
+    let agreed = Brief::load(&beside)?.map(|b| b.does);
+    let said = design.map(|d| d.does).or(agreed).or_else(|| source.as_deref().map(doc_summary));
+    let description = said.filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{} {}", kind.name(), name));
     let carried = !made && dir_name == "modules";
     let imported_from = plateau_engine::modules::relative_to_root(&module.to_string_lossy(), root);
     Ok(Found {
@@ -217,8 +235,9 @@ pub fn find(root: &Path, path: &Path) -> Result<Found, String> {
     })
 }
 
-/// Judge the executable itself, with the same area inputs as `plateau check`.
-fn judge(found: &Found) -> Result<String, String> {
+/// Judge the executable itself, with the same area inputs as `plateau check`. A design is counted out
+/// and everything it builds with is looked for.
+fn judge(root: &Path, found: &Found) -> Result<String, String> {
     let kind = found.intake.kind;
     let bytes = &found.bytes;
     let judged = match kind {
@@ -231,6 +250,7 @@ fn judge(found: &Found) -> Result<String, String> {
             let land = dir.map(crate::load_land).transpose()?.flatten();
             crate::judge_on(bytes, sketch.as_ref(), &neighbors, land.as_ref(), Settings::default())
         }
+        Kind::Blueprint => return crate::blueprint::whole(root, bytes).map(|(sha, designs)| designs.lines(&sha).unwrap_or_default().iter().map(|l| format!("{l}\n")).collect()),
     };
     let mut report = String::new();
     for (law, why) in &judged.broken {
@@ -275,7 +295,7 @@ fn tested(root: &Path, bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> R
 pub fn take_in(root: &Path, gallery: &Gallery, mut found: Found) -> Result<(Manifest, bool), String> {
     let name = found.intake.authored.name.clone();
     let refused = |what: &str, why: String| format!("{name} was not published: {what}\n{why}");
-    judge(&found).map_err(|why| refused("it broke a law", why))?;
+    judge(root, &found).map_err(|why| refused("it broke a law", why))?;
     let tests = held_to(gallery, &found)?;
     tested(root, &found.bytes, found.intake.kind, &found.intake.stem, &tests).map_err(|why| refused("it broke a test", why))?;
     found.intake.authored.tests = tests.clone();
@@ -337,7 +357,7 @@ pub fn everything(root: &Path) -> Vec<PathBuf> {
         found.sort();
         paths.extend(found);
     }
-    for (folder, file) in [("made/elements", "element.wasm"), ("made/characters", "character.wasm"), ("made", "area.wasm")] {
+    for (folder, file) in [("made/elements", "element.wasm"), ("made/characters", "character.wasm"), ("made", "area.wasm"), ("made/blueprints", BLUEPRINT)] {
         let mut found: Vec<PathBuf> = std::fs::read_dir(root.join(folder))
             .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.join(file).is_file()).collect())
             .unwrap_or_default();
@@ -348,7 +368,7 @@ pub fn everything(root: &Path) -> Vec<PathBuf> {
 }
 
 /// `--flag VALUE`.
-fn flag(args: &[String], name: &str) -> Result<Option<String>, String> {
+pub(crate) fn flag(args: &[String], name: &str) -> Result<Option<String>, String> {
     match args.iter().position(|a| a == name) {
         Some(i) => args.get(i + 1).cloned().map(Some).ok_or_else(|| format!("{name} needs a value")),
         None => Ok(None),
@@ -356,7 +376,7 @@ fn flag(args: &[String], name: &str) -> Result<Option<String>, String> {
 }
 
 /// The arguments that are neither flags nor their values.
-fn plain(args: &[String], valued: &[&str]) -> Vec<String> {
+pub(crate) fn plain(args: &[String], valued: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -383,7 +403,7 @@ fn settings(args: &[String]) -> Result<Vec<(String, f32)>, String> {
         .collect()
 }
 
-fn point(s: &str) -> Result<[f32; 3], String> {
+pub(crate) fn point(s: &str) -> Result<[f32; 3], String> {
     let v: Vec<f32> = s.split(',').map(|c| c.trim().parse::<f32>().map_err(|e| format!("{s}: {e}"))).collect::<Result<_, _>>()?;
     <[f32; 3]>::try_from(v).map_err(|_| format!("{s}: expected X,Y,Z"))
 }
@@ -414,7 +434,7 @@ fn authored_from(args: &[String], a: &mut Authored) -> Result<(), String> {
 }
 
 /// What an entry is, in words: its authored claims apart from what was observed.
-pub fn describe(gallery: &Gallery, m: &Manifest) -> String {
+pub fn describe(root: &Path, gallery: &Gallery, m: &Manifest) -> String {
     let a = &m.authored;
     let o = &m.observed;
     let mut s = format!("{} — {} {}{}\n", a.name, m.kind.name(), m.sha256, if m.experimental { " (experimental)" } else { "" });
@@ -445,8 +465,31 @@ pub fn describe(gallery: &Gallery, m: &Manifest) -> String {
     if let Some(kg) = o.mass_kg {
         s += &format!("  mass {kg:.3} kg\n");
     }
+    if o.capabilities.iter().any(|c| c == "grows")
+        && let Some((_, bytes)) = gallery.fetch(&m.sha256)
+        && let Ok(el) = CompiledElement::load(m.module.as_str(), &bytes, Limits::default())
+        && let Some(b) = Bounds::if_planted(&el, PlacementTransform::new([0.0; 3], 0.0, 1.0), None)
+    {
+        s += &format!("  {} at scale one\n", b.told());
+    }
     if !o.relations.is_empty() {
         s += &format!("  declares {}\n", o.relations.join(", "));
+    }
+    if m.kind == Kind::Blueprint {
+        match Designs::of(root, &gallery.fetch(&m.sha256).map(|(_, b)| b).unwrap_or_default()) {
+            Ok((sha, designs)) => {
+                designs.lines(&sha).unwrap_or_default().iter().skip(1).for_each(|l| s += &format!("  {l}\n"));
+                let modules = designs.modules();
+                let called = |sha: &String| match designs.get(sha) {
+                    Some(d) => d.name.clone(),
+                    None => modules.iter().find(|(_, s)| s == sha).map_or(String::new(), |(m, _)| plateau_engine::compose::namespace_of(m).to_string()),
+                };
+                if !o.needs.is_empty() {
+                    s += &format!("  needs {}\n", o.needs.iter().map(|n| format!("{} ({})", called(n), &n[..12])).collect::<Vec<_>>().join(", "));
+                }
+            }
+            Err(why) => s += &format!("  it cannot be built: {why}\n"),
+        }
     }
     if let Some(c) = &o.character {
         s += &format!(
@@ -470,7 +513,7 @@ pub fn describe(gallery: &Gallery, m: &Manifest) -> String {
     if let Some(from) = &m.imported_from {
         s += &format!("  taken in from {from}\n");
     }
-    s += &format!("  source {}\n", if m.source.is_some() { "kept (source.rs)" } else { "not kept: it cannot be remixed" });
+    s += &format!("  source {}\n", if m.source.is_some() { "kept (source.rs)" } else if m.kind == Kind::Blueprint { "itself" } else { "not kept: it cannot be remixed" });
     if !m.pictures.is_empty() {
         s += &format!("\nPictures\n  {}\n", m.pictures.iter().map(|p| gallery.entry_dir(&m.sha256).join(p).display().to_string()).collect::<Vec<_>>().join("\n  "));
     }
@@ -487,22 +530,36 @@ pub fn describe(gallery: &Gallery, m: &Manifest) -> String {
 
 /// Picture a disposable placement through the same two layers as a saved world.
 /// The Gallery directory is the module root, including for a standalone Gallery.
-fn preview_world(gallery: &Gallery, m: &Manifest, area: &Path, ground: [f32; 3], size: f32) -> plateau_engine::Result<OpenWorld> {
+fn preview_world(gallery: &Gallery, m: &Manifest, area: &Path, ground: [f32; 3], size: f32, params: Vec<f32>) -> plateau_engine::Result<OpenWorld> {
     let module = format!("{}/{}", m.sha256, m.module);
     let placed = PlacedElement {
         id: 1, module: module.clone(), seed: SEED, pos: ground, yaw: 0.0, rot: None, scale: 1.0,
         stamp_size: size, after_edits: 0, promoted: None, clips: Vec::new(), clip_limits: Vec::new(),
-        local_edits: Vec::new(), author: None, params: Vec::new(), locked: false,
+        local_edits: Vec::new(), author: None, params, locked: false,
     };
     let mut save = WorldSave::with_elements("", SEED, Vec::new(), vec![placed]);
     save.modules.push(SavedModule { path: module, sha256: m.sha256.clone() });
     OpenWorld::open(save, gallery.dir(), Some(area), size, Limits::default())
 }
 
+/// How wide a picture of a thing sees, in degrees. It is nine sixteenths as high.
+const SEES: f32 = 50.0;
+
+/// Someone `size` tall who looks along `-along` (a unit long) at the box from `lo` to `hi`, from so
+/// far off that all of it is in the picture.
+fn seen_whole((lo, hi): ([f32; 3], [f32; 3]), along: [f32; 3], size: f32) -> Camera {
+    let at = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
+    let radius = (0.5 * (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt()).max(1e-3);
+    let far = 1.04 * radius / ((0.5 * SEES.to_radians()).tan() * 9.0 / 16.0).atan().sin();
+    Camera { eye: [0, 1, 2].map(|k| at[k] + far * along[k]), at, fov: SEES, size }
+}
+
 /// Pictures of an element or a character at both sizes, kept with its entry. An element stands on
 /// `area`'s ground at its middle, as it was made (at scale one): seen whole (`whole.png`), then from
-/// a tiny's and a person's eyes (`tiny.png`, `person.png`), as each would come upon it.
-pub fn preview(gallery: &Gallery, m: &Manifest, area: &Path) -> Result<Vec<String>, String> {
+/// a tiny's and a person's eyes (`tiny.png`, `person.png`), as each would come upon it. What grows
+/// is seen whole once more, as it is after it was left alone in a puddle on `root`'s open ground
+/// (`grown.png`).
+pub fn preview(root: &Path, gallery: &Gallery, m: &Manifest, area: &Path) -> Result<Vec<String>, String> {
     if let Some(why) = m.refusal() {
         return Err(why);
     }
@@ -517,6 +574,7 @@ pub fn preview(gallery: &Gallery, m: &Manifest, area: &Path) -> Result<Vec<Strin
             pictures.push(("look.png".to_string(), std::fs::read(&out).map_err(|e| e.to_string())?));
         }
         Kind::Area => return Err("an area is pictured by `plateau check`, not here".into()),
+        Kind::Blueprint => return Err("a blueprint is pictured where it is to be built: plateau blueprint preview REF --save WORLD.plateau --at X,Y,Z --pictures DIR".into()),
         Kind::Element => {
             let e = |e: plateau_engine::Error| format!("{e:#}");
             let area = &area.canonicalize().map_err(|e| format!("{}: {e}", area.display()))?;
@@ -527,12 +585,7 @@ pub fn preview(gallery: &Gallery, m: &Manifest, area: &Path) -> Result<Vec<Strin
             // Seen whole by the size nearer its own, then from each size's own eyes, as it was made:
             // at scale one, standing at the area's middle.
             let overview = if radius < 0.2 { Size::Tiny } else { Size::Person };
-            let mut views: Vec<(String, Size, Camera)> = Vec::new();
             let (w, h) = (Settings::default().view_width, Settings::default().view_width * 9 / 16);
-            let fov = 50.0_f32;
-            for (name, size) in [("whole", overview)].into_iter().chain(Size::ALL.map(|s| (s.name(), s))) {
-                views.push((name.to_string(), size, Camera { eye: [0.0; 3], at: [0.0; 3], fov, size: size.height() }));
-            }
             let world = OpenWorld::bare(area, SEED, overview.height(), Limits::default()).map_err(e)?;
             let ground = {
                 let mut region = world.solid().map_err(e)?;
@@ -541,32 +594,34 @@ pub fn preview(gallery: &Gallery, m: &Manifest, area: &Path) -> Result<Vec<Strin
                     .ok_or_else(|| format!("{}: no ground under its middle", area.display()))?
                     .map(|c| c as f32)
             };
-            let placed = preview_world(gallery, m, area, ground, overview.height()).map_err(e)?;
             let at = |p: [f32; 3]| [ground[0] + p[0], ground[1] + p[1], ground[2] + p[2]];
-            for (name, size, camera) in &mut views {
-                let s = size.height();
-                if name == "whole" {
-                    let far = 1.5 * radius / (0.5 * fov.to_radians()).tan();
-                    let along = [0.55, 0.42, 0.72];
-                    camera.at = at(middle);
-                    camera.eye = at([middle[0] + far * along[0], middle[1] + far * along[1], middle[2] + far * along[2]]);
-                } else {
-                    // A tiny viewer's usual distance can put the eye inside a hill.
-                    // Stand beyond its near edge, on the ground at that point.
-                    let far = (2.5 * radius).clamp(4.0 * s, 60.0 * s).max(hi[2] - middle[2] + 4.0 * s);
-                    let [x, y, z] = at([middle[0], 0.0, middle[2] + far]);
-                    let floor = plateau_engine::body::look(&mut world.solid().map_err(e)?, [x as f64, 200.0, z as f64], [0.0, -1.0, 0.0], s, 400.0)
-                        .map_err(e)?.map_or(y, |p| p[1] as f32);
-                    camera.eye = [x, floor + 0.94 * s, z];
-                    camera.at = at([middle[0], (0.5 * hi[1]).clamp(0.5 * s, far * 0.5), middle[2]]);
-                }
-            }
-            for (name, _, camera) in &views {
-                let pixels = picture(&|| placed.solid(), camera, w, h).map_err(e)?;
-                let file = format!("{name}.png");
+            // All that is seen of it, or, of a landform, what it says it takes up.
+            let whole = |world: &OpenWorld, size: Size| seen_whole(world.scene.seen_box(1).unwrap_or((at(lo), at(hi))), [0.55, 0.42, 0.72], size.height());
+            let mut take = |file: &str, world: &OpenWorld, camera: &Camera| -> Result<(), String> {
+                let pixels = picture(&|| world.solid(), camera, w, h).map_err(e)?;
                 std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-                crate::write_png(&work.join(&file), &pixels, w, h)?;
-                pictures.push((file.clone(), std::fs::read(work.join(&file)).map_err(|e| e.to_string())?));
+                crate::write_png(&work.join(file), &pixels, w, h)?;
+                pictures.push((file.to_string(), std::fs::read(work.join(file)).map_err(|e| e.to_string())?));
+                Ok(())
+            };
+            let placed = preview_world(gallery, m, area, ground, overview.height(), Vec::new()).map_err(e)?;
+            take("whole.png", &placed, &whole(&placed, overview))?;
+            if m.observed.capabilities.iter().any(|c| c == "grows") {
+                let (_, bytes) = gallery.fetch(&m.sha256).ok_or_else(|| format!("entry {} is not whole", m.sha256))?;
+                let left = revision::leave(root, &bytes, m.stem(), &m.authored.tests, LEFT_ALONE)?;
+                let grown = preview_world(gallery, m, area, ground, Size::Person.height(), left.grown.into_iter().collect()).map_err(e)?;
+                take("grown.png", &grown, &whole(&grown, Size::Person))?;
+            }
+            for size in Size::ALL {
+                let s = size.height();
+                // A tiny viewer's usual distance can put the eye inside a hill.
+                // Stand beyond its near edge, on the ground at that point.
+                let far = (2.5 * radius).clamp(4.0 * s, 60.0 * s).max(hi[2] - middle[2] + 4.0 * s);
+                let [x, y, z] = at([middle[0], 0.0, middle[2] + far]);
+                let floor = plateau_engine::body::look(&mut world.solid().map_err(e)?, [x as f64, 200.0, z as f64], [0.0, -1.0, 0.0], s, 400.0)
+                    .map_err(e)?.map_or(y, |p| p[1] as f32);
+                let looks_at = at([middle[0], (0.5 * hi[1]).clamp(0.5 * s, far * 0.5), middle[2]]);
+                take(&format!("{}.png", size.name()), &placed, &Camera { eye: [x, floor + 0.94 * s, z], at: looks_at, fov: SEES, size: s })?;
             }
         }
     }
@@ -577,8 +632,9 @@ pub fn preview(gallery: &Gallery, m: &Manifest, area: &Path) -> Result<Vec<Strin
 }
 
 /// Places `m` into the world saved at `save_path`, through the world's own `apply` (so it is
-/// owned, checked against the rules and kept in its log), and saves it: the new element's ID.
-pub fn place(root: &Path, m: &Manifest, save_path: &Path, tf: PlacementTransform, params: Vec<f32>, player: &str) -> Result<u32, String> {
+/// owned, checked against the rules and kept in its log), and saves it: the new element's ID, and how
+/// far it may grow there, if it does.
+pub fn place(root: &Path, m: &Manifest, save_path: &Path, tf: PlacementTransform, params: Vec<f32>, player: &str) -> Result<(u32, Option<String>), String> {
     if m.kind != Kind::Element {
         return Err(format!("{} is a {}: only an element is placed", m.authored.name, m.kind.name()));
     }
@@ -596,7 +652,31 @@ pub fn place(root: &Path, m: &Manifest, save_path: &Path, tf: PlacementTransform
         other => return Err(format!("not placed: {other:?}")),
     };
     world.save(save_path).map_err(|e| format!("{}: {e:#}", save_path.display()))?;
-    Ok(id)
+    Ok((id, world.bounds(id).map(|b| b.told())))
+}
+
+/// `leave`: what comes of `reference` (an entry, or a module or made folder) left alone for `minutes`.
+fn leave(root: &Path, gallery: &Gallery, reference: &str, minutes: f32) -> Result<String, String> {
+    let on_disk = [PathBuf::from(reference), root.join(reference)].into_iter().find(|p| p.exists());
+    let (name, kind, stem, bytes, tests) = match on_disk {
+        Some(path) => {
+            let i = find(root, &path)?;
+            (i.intake.authored.name, i.intake.kind, i.intake.stem, i.bytes, i.intake.authored.tests)
+        }
+        None => {
+            let m = gallery.resolve(reference).map_err(|e| format!("{e:#}"))?;
+            let (_, bytes) = gallery.fetch(&m.sha256).ok_or_else(|| format!("entry {} is not whole", m.sha256))?;
+            (m.authored.name.clone(), m.kind, m.stem().to_string(), bytes, m.authored.tests)
+        }
+    };
+    if kind != Kind::Element {
+        return Err(format!("{name} is a {}: only an element is left alone", kind.name()));
+    }
+    if !(0.0..=1440.0).contains(&minutes) {
+        return Err("--minutes: from 0 to 1440, a day of the world's clock".into());
+    }
+    let left = revision::leave(root, &bytes, &stem, &tests, 60.0 * minutes)?;
+    Ok(left.lines().iter().fold(format!("{name}\n"), |out, l| out + &format!("  {l}\n")))
 }
 
 /// What `upgrade` is asked to do.
@@ -678,13 +758,10 @@ pub fn upgrade(root: &Path, m: &Manifest, asked: &Asked<'_>) -> Result<String, S
 fn picture_of(world: &mut World, id: u32, dir: &Path, file: &str) -> Result<String, String> {
     let e = |e: plateau_engine::Error| format!("{e:#}");
     let pl = world.find(id).cloned().ok_or("it is gone")?;
-    let (lo, hi) = world.physics_of(id).map_or(([-0.5; 3], [0.5; 3]), |p| (p.local_lo, p.local_hi));
-    let at = pl.transform().local_to_world_point([0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k])));
-    let radius = (0.5 * (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt() * pl.scale).max(0.05);
-    let far = 2.4 * radius;
-    let camera = Camera { eye: [at[0] + 0.55 * far, at[1] + 0.25 * far, at[2] + 0.8 * far], at, fov: 50.0, size: SIZES[1].1 };
     let (w, h) = (Settings::default().view_width, Settings::default().view_width * 9 / 16);
     let copy = OpenWorld::open(world.to_save(), &world.root, None, SIZES[1].1, Limits::default()).map_err(e)?;
+    let about = copy.scene.seen_box(id).unwrap_or((pl.pos.map(|c| c - 0.5 * pl.scale), pl.pos.map(|c| c + 0.5 * pl.scale)));
+    let camera = seen_whole(about, [0.55, 0.25, 0.8], SIZES[1].1);
     let pixels = picture(&|| copy.solid(), &camera, w, h).map_err(e)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(file);
@@ -706,6 +783,7 @@ pub fn remix_dir(root: &Path, kind: Kind, name: &str) -> PathBuf {
         Kind::Character => root.join("made/characters").join(name),
         Kind::Element => root.join("made/elements").join(name),
         Kind::Area => root.join("made").join(name),
+        Kind::Blueprint => root.join("made/blueprints").join(name),
     }
 }
 
@@ -715,8 +793,10 @@ pub fn remix(root: &Path, gallery: &Gallery, m: &Manifest, name: &str) -> Result
     if m.authored.reuse != Reuse::Remix {
         return Err(format!("{}'s author allows it to be used, not remixed (reuse: {})", m.authored.name, m.authored.reuse.name()));
     }
-    let Some(source) = &m.source else {
-        return Err(format!("{} kept no source: it can be configured and placed, not remixed", m.authored.name));
+    let source = match (&m.source, m.kind) {
+        (_, Kind::Blueprint) => &m.module,
+        (Some(source), _) => source,
+        (None, _) => return Err(format!("{} kept no source: it can be configured and placed, not remixed", m.authored.name)),
     };
     named(name)?;
     let dir = remix_dir(root, m.kind, name);
@@ -729,6 +809,7 @@ pub fn remix(root: &Path, gallery: &Gallery, m: &Manifest, name: &str) -> Result
         Kind::Character => "character.rs",
         Kind::Element => "element.rs",
         Kind::Area => "area.rs",
+        Kind::Blueprint => BLUEPRINT,
     };
     std::fs::write(dir.join(file), text).map_err(|e| e.to_string())?;
     let lineage = Lineage { relation: Relation::Remix, parent: Some(m.sha256.clone()) };
@@ -763,6 +844,7 @@ pub fn offer(root: &Path, words: &str, kind: Kind) -> Option<String> {
         Kind::Element => format!("plateau gallery place {short} --save WORLD.plateau --at X,Y,Z [NAME=VALUE …]"),
         Kind::Character => format!("cargo run --release -p plateau-play -- --character {}", m.placed_path()),
         Kind::Area => format!("cargo run --release -p plateau-play -- {}", m.placed_path()),
+        Kind::Blueprint => format!("plateau blueprint preview {short} --save WORLD.plateau --at X,Y,Z"),
     };
     let mut out = format!(
         "The Gallery has {} ({short}, {}): {}{params}\n\
@@ -770,12 +852,12 @@ pub fn offer(root: &Path, words: &str, kind: Kind) -> Option<String> {
          look first:       plateau gallery inspect {short}\n",
         m.authored.name, m.kind.name(), m.authored.description
     );
-    if m.kind != Kind::Area {
+    if matches!(m.kind, Kind::Element | Kind::Character) {
         out += &format!("pictures:         plateau gallery preview {short}\n");
     }
-    if m.authored.reuse == Reuse::Remix && m.source.is_some() {
+    if m.authored.reuse == Reuse::Remix && (m.source.is_some() || m.kind == Kind::Blueprint) {
         out += &format!("change it:        plateau gallery remix {short} --name NEW\n");
-        if m.kind != Kind::Area {
+        if matches!(m.kind, Kind::Element | Kind::Character) {
             out += &format!("have it changed:  plateau make-{} \"<what to change>\" --from {short} --name NEW\n", m.kind.name());
         }
     }
@@ -834,7 +916,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
             let valued = ["--kind", "--capability", "--size", "--license"];
             let query = Query {
                 words: plain(rest, &valued).join(" "),
-                kind: flag(rest, "--kind")?.map(|k| Kind::from_name(&k).ok_or(format!("--kind {k}: expected element, character or area"))).transpose()?,
+                kind: flag(rest, "--kind")?.map(|k| Kind::from_name(&k).ok_or(format!("--kind {k}: expected element, character, area or blueprint"))).transpose()?,
                 capability: flag(rest, "--capability")?,
                 size: flag(rest, "--size")?,
                 license: flag(rest, "--license")?,
@@ -857,11 +939,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
                 })
                 .collect())
         }
-        Some("inspect") => Ok(describe(&gallery, &entry(rest, &[])?)),
+        Some("inspect") => Ok(describe(root, &gallery, &entry(rest, &[])?)),
         Some("preview") => {
             let m = entry(rest, &["--area"])?;
             let area = flag(rest, "--area")?.map(PathBuf::from).unwrap_or_else(|| root.join("areas/modules/ground.wasm"));
-            let names = preview(&gallery, &m, &area)?;
+            let names = preview(root, &gallery, &m, &area)?;
             Ok(format!("{} pictures of {} in {}\n  {}\n", names.len(), m.authored.name, gallery.entry_dir(&m.sha256).join("pictures").display(), names.join("\n  ")))
         }
         Some("configure") => {
@@ -878,8 +960,14 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
             let scale = flag(rest, "--scale")?.map(|s| s.parse::<f32>().map_err(|e| format!("--scale {s}: {e}"))).transpose()?.unwrap_or(1.0);
             let player = flag(rest, "--player")?.unwrap_or_else(|| "local".into());
             let params = configure(&m, &settings(rest)?).map_err(e)?;
-            let id = place(root, &m, Path::new(&save), PlacementTransform::new(at, yaw, scale), params, &player)?;
-            Ok(format!("placed {} ({}) as element {id} in {save}\n", m.authored.name, &m.sha256[..12]))
+            let (id, bounds) = place(root, &m, Path::new(&save), PlacementTransform::new(at, yaw, scale), params, &player)?;
+            let bounds = bounds.map_or(String::new(), |b| format!("  it {b}\n"));
+            Ok(format!("placed {} ({}) as element {id} in {save}\n{bounds}", m.authored.name, &m.sha256[..12]))
+        }
+        Some("leave") => {
+            let named = plain(rest, &["--minutes"]);
+            let minutes = flag(rest, "--minutes")?.map(|m| m.parse::<f32>().map_err(|e| format!("--minutes {m}: {e}"))).transpose()?.unwrap_or(10.0);
+            leave(root, &gallery, named.first().ok_or("leave what alone? name an entry, a module or a made folder")?, minutes)
         }
         Some("review") => {
             let named = plain(rest, &[]);
@@ -908,6 +996,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
                 Kind::Character => format!("plateau check-character {name}"),
                 Kind::Element => format!("plateau check-element {name}"),
                 Kind::Area => format!("plateau check {name}"),
+                Kind::Blueprint => format!("plateau blueprint check {}", dir.display()),
             };
             let kept = match m.authored.tests.cases.len() {
                 0 => String::new(),
@@ -959,9 +1048,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
 
 pub const USAGE: &str = "plateau gallery import PATH… | --all\n\
      plateau gallery publish PATH [--name N] [--description D] [--tag T …] [--license L] [--reuse remix|use] [--author A]\n\
-     plateau gallery search [WORDS] [--kind element|character|area] [--capability C] [--size tiny|person] [--license L]\n\
+     plateau gallery search [WORDS] [--kind element|character|area|blueprint] [--capability C] [--size tiny|person] [--license L]\n\
      plateau gallery inspect REF | preview REF [--area AREA] | configure REF [NAME=VALUE …]\n\
      plateau gallery place REF --save WORLD.plateau --at X,Y,Z [--yaw DEGREES] [--scale S] [NAME=VALUE …]\n\
+     plateau gallery leave REF|PATH [--minutes N]: what it comes to left alone, and which limit stops it\n\
      plateau gallery review REF|PATH: what it changes of what it was made from, and its tests run\n\
      plateau gallery upgrade REF --save WORLD.plateau --element ID | --character [--player P] [NAME=VALUE …] [--pictures DIR] [--commit]\n\
      plateau gallery remix REF --name NEW | describe REF [--name …] [--tag …] … | index | verify [REF]\n\
@@ -985,10 +1075,49 @@ mod tests {
         };
         let size = Size::Person.height();
         let ground = surface(&OpenWorld::bare(&area, SEED, size, Limits::default()).unwrap(), size);
-        let preview = preview_world(&gallery, &m, &area, [0.0, ground, 0.0], size).unwrap();
+        let preview = preview_world(&gallery, &m, &area, [0.0, ground, 0.0], size, Vec::new()).unwrap();
         for viewer in Size::ALL {
             assert!(surface(&preview, viewer.height()) > ground + 1.5, "{viewer:?}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn all_of_a_thing_is_in_its_picture() {
+        let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f32>();
+        for (lo, hi) in [([-0.1, 0.0, -0.1], [0.1, 7.0, 0.1]), ([-3.0, 0.0, -3.0], [3.0, 0.2, 3.0]), ([4.0, 5.0, 6.0], [5.0, 6.0, 7.0])] {
+            for along in [[0.55, 0.42, 0.72], [0.55, 0.25, 0.8]] {
+                let c = seen_whole((lo, hi), along, 1.7);
+                let long = dot(along, along).sqrt();
+                let ahead = along.map(|a| -a / long);
+                let flat = (ahead[0] * ahead[0] + ahead[2] * ahead[2]).sqrt();
+                let right = [-ahead[2] / flat, 0.0, ahead[0] / flat];
+                let up = [right[1] * ahead[2] - right[2] * ahead[1], right[2] * ahead[0] - right[0] * ahead[2], right[0] * ahead[1] - right[1] * ahead[0]];
+                let half = (0.5 * SEES.to_radians()).tan();
+                for corner in 0..8 {
+                    let p = [0, 1, 2].map(|k| if corner >> k & 1 == 0 { lo[k] } else { hi[k] } - c.eye[k]);
+                    let deep = dot(p, ahead);
+                    assert!(dot(p, right).abs() < deep * half && dot(p, up).abs() < deep * half * 9.0 / 16.0, "{lo:?} to {hi:?}, corner {corner}");
+                }
+            }
+        }
+    }
+
+    /// An oak planted as an acorn is seen as the acorn it is, and as the tree it comes to.
+    #[test]
+    fn what_grows_is_pictured_as_it_is_once_it_has_grown() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dir = std::env::temp_dir().join(format!("plateau-oak-preview-{}", std::process::id()));
+        let gallery = Gallery::in_dir(&dir);
+        let ground = root.join("areas/modules/ground.wasm");
+        let seen = |name: &str| {
+            let (m, _) = take_in(root, &gallery, find(root, &root.join(format!("elements/modules/{name}.wasm"))).unwrap()).unwrap();
+            let names = preview(root, &gallery, &m, &ground).unwrap();
+            assert!(names.iter().all(|n| gallery.entry_dir(&m.sha256).join("pictures").join(n).exists()), "{names:?}");
+            names
+        };
+        assert_eq!(seen("growing-oak"), ["whole.png", "grown.png", "tiny.png", "person.png"]);
+        assert_eq!(seen("pillar"), ["whole.png", "tiny.png", "person.png"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

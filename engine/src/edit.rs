@@ -1465,10 +1465,11 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// tiles and plots named roles (`role`) where they had builders, the floor no tile takes away, the
 /// world's `cap`, and a thing's lock (` locked`). Version 6 added pending immersion checks.
 /// Version 7 added construction projects. Version 10 pins the samples a survey must preserve.
-/// Version 11 scoped clips to pre-growth meshes. Version 12 clips local additions in edit order. It is
-/// the only one read: a save of another version is refused (no players yet, so none is kept
-/// working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 12;
+/// Version 11 scoped clips to pre-growth meshes. Version 12 clips local additions in edit order.
+/// Version 13 keeps the tick a living thing was paused at. Version 14 keeps each operation of a
+/// construction project whole, and not its hash alone. It is the only one read: a save of another
+/// version is refused (no players yet, so none is kept working by a shim: AGENTS.md, "One contract").
+pub const SAVE_VERSION: u32 = 14;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1526,7 +1527,7 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 12`.
+/// Reads and writes `plateau-world 14`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
@@ -2004,7 +2005,6 @@ impl WorldSave {
         }
         let clock = clock.unwrap_or(0);
         lives.validate(clock, &elements, &returned)?;
-        projects.validate_components()?;
         Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
     }
 

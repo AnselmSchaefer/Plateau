@@ -150,13 +150,13 @@ impl MeshBounds {
         hit
     }
 
-    /// Returns nearest `(t, material)` strictly less than `best_t` along ray `(ro, rd)`, pruned by BVH.
-    fn raycast_local(&self, ro: [f32; 3], rd: [f32; 3], mut best_t: f32) -> Option<(f32, Material)> {
+    /// Returns nearest `(t, triangle)` strictly less than `best_t` along ray `(ro, rd)`, pruned by BVH.
+    fn raycast_local(&self, ro: [f32; 3], rd: [f32; 3], mut best_t: f32) -> Option<(f32, SceneTri)> {
         if self.bvh.is_empty() {
             return None;
         }
         ray_aabb(ro, rd, self.bvh[0].lo, self.bvh[0].hi, best_t)?;
-        let mut hit: Option<(f32, Material)> = None;
+        let mut hit: Option<(f32, SceneTri)> = None;
         let mut stack = [0usize; 64];
         let mut sp = 1usize;
         stack[0] = 0;
@@ -169,10 +169,10 @@ impl MeshBounds {
             if node.count > 0 {
                 let start = node.first as usize;
                 let end = start + node.count as usize;
-                for &(ta, tb, tc, mat) in &self.tris[start..end] {
-                    if let Some(t) = ray_triangle(ro, rd, ta, tb, tc, best_t) {
+                for &tri in &self.tris[start..end] {
+                    if let Some(t) = ray_triangle(ro, rd, tri.0, tri.1, tri.2, best_t) {
                         best_t = t;
-                        hit = Some((t, mat));
+                        hit = Some((t, tri));
                     }
                 }
             } else {
@@ -1142,7 +1142,7 @@ impl SceneWorld {
             } else {
                 max_t
             };
-            if let Some((local_best, local_mat)) = b.raycast_local(ro, rd, limit) {
+            if let Some((local_best, (.., local_mat))) = b.raycast_local(ro, rd, limit) {
                 if live.instance.solid && best_solid.is_none_or(|(_, bt, _)| local_best < bt) {
                     best_solid = Some((owner, local_best, local_mat));
                 }
@@ -1171,6 +1171,40 @@ impl SceneWorld {
         let (owner, t, mat) = best_solid.or(best_any)?;
         let p = [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
         Some((owner, t, p, mat))
+    }
+
+    /// The box about all that is seen of the placed element `owner`, solid or not, in the world.
+    pub fn seen_box(&self, owner: u32) -> Option<([f32; 3], [f32; 3])> {
+        let still = [&self.solid_static, &self.placed_static].into_iter().filter_map(|kept| kept.get(&owner)).flatten();
+        let moving = self.dynamic.range((owner, 0)..=(owner, u32::MAX)).map(|(_, live)| live);
+        still.chain(moving).filter(|live| live.visible).map(|live| (live.world_lo, live.world_hi)).reduce(|(lo, hi), (a, b)| {
+            ([0, 1, 2].map(|i| lo[i].least(a[i])), [0, 1, 2].map(|i| hi[i].most(b[i])))
+        })
+    }
+
+    /// What a ray from `origin` along `dir` (a unit long) first meets, nearer than `far`, of what is
+    /// seen here and is not solid: a placed element's leaves, or anything that moves and can be walked
+    /// through. How far off it is, which way it faces (towards where the ray comes from) and what it is
+    /// of. An area's own reeds and grasses that never move are not kept here.
+    pub fn raycast_unsolid(&self, origin: [f32; 3], dir: [f32; 3], far: f32) -> Option<(f32, [f32; 3], Material)> {
+        let mut best: Option<(f32, SceneTri, &LiveInstance)> = None;
+        for live in self.placed_static.values().flatten().chain(self.dynamic.values()) {
+            let most = best.map_or(far, |b| b.0);
+            if live.instance.solid || !live.visible || ray_aabb(origin, dir, live.world_lo, live.world_hi, most).is_none() {
+                continue;
+            }
+            let Some(b) = self.bounds.get(&live.owner).and_then(|v| v.get(live.instance.mesh as usize)) else { continue };
+            if let Some((t, tri)) = b.raycast_local(world_to_local(origin, &live.instance), world_dir_to_local(dir, &live.instance), most) {
+                best = Some((t, tri, live));
+            }
+        }
+        let (t, (a, b, c, material), live) = best?;
+        let [a, b, c] = [a, b, c].map(|p| instance_local_to_world(p, &live.instance));
+        let (u, v) = ([0, 1, 2].map(|i| b[i] - a[i]), [0, 1, 2].map(|i| c[i] - a[i]));
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let long = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().most(1e-20);
+        let toward = if n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2] > 0.0 { -1.0 } else { 1.0 };
+        Some((t, n.map(|c| toward * c / long), material))
     }
 
     /// Returns the `placement_id` of the solid placed element directly supporting a player's `feet`
@@ -1314,7 +1348,8 @@ fn aabb_distance(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
     s.sqrt()
 }
 
-fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) -> Option<f32> {
+/// How far along `rd` from `ro` the box is met, if it is within `max_t`: 0 from inside it.
+pub(crate) fn ray_aabb(ro: [f32; 3], rd: [f32; 3], lo: [f32; 3], hi: [f32; 3], max_t: f32) -> Option<f32> {
     let (mut tmin, mut tmax) = (0.0f32, max_t);
     for a in 0..3 {
         if rd[a].abs() < 1e-6 {

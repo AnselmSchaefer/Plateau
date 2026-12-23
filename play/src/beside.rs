@@ -127,7 +127,7 @@ impl Beside {
 }
 
 /// A point of the world, as it is drawn.
-fn drawn_at(player: &Player, p: [f64; 3]) -> Vec3 {
+pub(crate) fn drawn_at(player: &Player, p: [f64; 3]) -> Vec3 {
     let scale = f64::from(DRAWN_AS / player.body.size);
     Vec3::from_array([0, 1, 2].map(|k| ((p[k] - player.origin[k]) * scale) as f32))
 }
@@ -380,7 +380,7 @@ pub fn reserves(
                 let e = commands
                     .spawn((Reserve, placed, Visibility::Visible))
                     .with_children(|r| {
-                        r.spawn((Mesh3d(meshes.add(edges_of(half))), MeshMaterial3d(edge), bevy::light::NotShadowCaster));
+                        r.spawn((Mesh3d(meshes.add(edges_of(half, (0.03 * half.max_element()).max(0.006)))), MeshMaterial3d(edge), bevy::light::NotShadowCaster));
                         r.spawn((Mesh3d(meshes.add(Cuboid::from_size(2.0 * half))), MeshMaterial3d(fill), bevy::light::NotShadowCaster));
                     })
                     .id();
@@ -390,9 +390,8 @@ pub fn reserves(
     }
 }
 
-/// The twelve edges of a box of half-size `half` about its middle, as bars.
-fn edges_of(half: Vec3) -> Mesh {
-    let thick = (0.03 * half.max_element()).max(0.006);
+/// The twelve edges of a box of half-size `half` about its middle, as bars `thick` to each side.
+pub(crate) fn edges_of(half: Vec3, thick: f32) -> Mesh {
     let mut bars = Bars::default();
     let corner = |i: u32| Vec3::new(if i & 1 == 0 { -half.x } else { half.x }, if i & 2 == 0 { -half.y } else { half.y }, if i & 4 == 0 { -half.z } else { half.z });
     for i in 0..8u32 {

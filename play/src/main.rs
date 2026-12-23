@@ -15,6 +15,8 @@
 //! instead (`plateau-server`), shared with whoever else is in it (`shared`).
 
 mod beside;
+mod bounds;
+mod build;
 mod carry;
 mod chunks;
 mod drive_tour;
@@ -479,6 +481,7 @@ fn main() {
         .insert_resource(Sculpt::new(player_id, save_path, world.default_tool()))
         .insert_resource(place_mode)
         .insert_resource(refine::Refine::default())
+        .insert_resource(build::Build::default())
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
         .insert_resource(beside::Talk::default())
@@ -508,7 +511,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(trial) = trial {
         app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
@@ -785,8 +788,8 @@ fn setup(
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() }, Hud));
     let help = (
         Text::new(
-            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake\n\
-             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F12 shot\n\
+            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
+             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design (Shift+F2 keep what you built as one)  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
         text(14.0),
@@ -882,6 +885,7 @@ struct EditCtx<'w> {
     sculpt: ResMut<'w, Sculpt>,
     place: ResMut<'w, PlaceMode>,
     refine: ResMut<'w, refine::Refine>,
+    build: ResMut<'w, build::Build>,
     characters: ResMut<'w, CharacterPalette>,
     carry: ResMut<'w, CarryState>,
     carry_assets: Res<'w, CarryAssets>,
@@ -1086,6 +1090,7 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
         Next::Retry(t) => format!("retry at {t}"),
         Next::Stopped => "stopped".into(),
         Next::Wake(t) => format!("next wake at {t}"),
+        Next::Paused(t) => format!("paused since tick {t}: Shift+0 lets it go on"),
         Next::Watching => "watching water".into(),
         Next::Asleep => "asleep".into(),
     };
@@ -1122,8 +1127,8 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
         Some(Ok(stage)) if *stage == r.stage => reading.push_str(&format!(", then stays {stage}")),
         Some(Ok(stage)) => reading.push_str(&format!(", then {stage}")),
         // Parked, it waits for nothing: a step out of its room, or a second failure.
-        Some(Err(why)) if r.next == Next::Stopped => reading.push_str(&format!(", refused: {why}")),
-        Some(Err(why)) => reading.push_str(&format!(", waits: {why}")),
+        Some(Err(why)) if r.next == Next::Stopped => reading.push_str(&format!(", refused: {}", why.trim_end_matches('.'))),
+        Some(Err(why)) => reading.push_str(&format!(", waits: {}", why.trim_end_matches('.'))),
         None => {}
     }
     if let Ok(anchors) = world.body_anchors(id) {
@@ -1135,6 +1140,9 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
             }
             n => reading.push_str(&format!(", {n} anchors")),
         }
+    }
+    if let Some(bounds) = world.bounds(id) {
+        reading.push_str(&format!(", {}", bounds.told()));
     }
     Some(reading)
 }
@@ -1520,18 +1528,24 @@ fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, 
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
 }
 
-/// `0`: ask for a retry of the failed wake on the placement in view.
+/// `0`: ask for a retry of the failed wake on the placement in view. `Shift+0`: hold what lives there
+/// as it is, or let it go on.
 fn retry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if a.ctrl || !a.keys.just_pressed(KeyCode::Digit0) || ctx.carry.is_carrying() {
         return;
     }
     let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else {
-        return player.say("aim at an element you own to retry a failed wake (0)");
+        return player.say("aim at an element you own to retry a failed wake (0), or to pause it (Shift+0)");
     };
     let Some(record) = ctx.world.0.life(id) else {
         return player.say("this element has no scheduled behaviour");
     };
-    ctx.apply(player, live::Action::Reactivate { id, generation: record.generation });
+    let action = if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        live::Action::Pause { id, paused: record.paused.is_none() }
+    } else {
+        live::Action::Reactivate { id, generation: record.generation }
+    };
+    ctx.apply(player, action);
 }
 
 /// `6`: what is aimed at, one's own, locked or let be (V): locked, no one else moves, carries or
@@ -2106,6 +2120,7 @@ fn look_and_ask(
     chop_input(&mut ctx, &mut player, &asking);
     tie_input(&mut ctx, &mut player, &asking);
     refine::refine_input(&mut ctx, &mut player, &asking);
+    build::build_input(&mut ctx, &mut player, &asking);
     beside::plot_input(&mut ctx, &mut player, &asking);
     beside::role_input(&mut ctx, &mut player, &asking);
     retry_input(&mut ctx, &mut player, &asking);
@@ -2616,6 +2631,7 @@ fn hud(
     sculpt: Res<Sculpt>,
     place: Res<PlaceMode>,
     refine: Res<refine::Refine>,
+    build: Res<build::Build>,
     trial: Option<Res<trial::Trial>>,
     carry: Res<CarryState>,
     diagnostics: Res<DiagnosticsStore>,
@@ -2791,11 +2807,14 @@ fn hud(
         } else {
             s += "\nPLACE: (no .wasm elements found — run ./elements/build.sh or plateau make-element)";
         }
+        if let Some(line) = bounds::told(world, &place, b.size) {
+            s += &format!("\n{line}: the box about it");
+        }
         if let Some(line) = place.search_line() {
             s += &format!("\n{line}");
         }
     }
-    if let Some(lines) = refine.lines() {
+    for lines in refine.lines().into_iter().chain(build.lines(world)) {
         s += &format!("\n{lines}");
     }
     for (name, size, at) in &area.places {
@@ -3566,7 +3585,7 @@ mod tests {
             world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 4 });
         }
         let reading = element_reading(&mut world, 1, None).unwrap();
-        assert!(reading.starts_with("Growing oak - sapling since tick 60, 120 ticks old, stopped, now wet, now space clear, refused: Growing oak would grow to 3.7 m. Its room here is 3.69 m."), "{reading}");
+        assert!(reading.starts_with("Growing oak - sapling since tick 60, 120 ticks old, stopped, now wet, now space clear, refused: Growing oak would grow to 3.7 m. Its room here is 3.69 m, the room it was planted with, anchor"), "{reading}");
     }
 
     #[test]

@@ -13,7 +13,8 @@
 //!   answered in each.
 //!
 //! What goes back to the writer is what broke: the compiler's words, the laws', or what a test saw
-//! step by step up to where it was not so. At most `MOST_FIXES` answers go back in one go.
+//! step by step up to where it was not so. At most `MOST_FIXES` answers go back in one go, and one
+//! more of what was made better at the look.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -32,8 +33,13 @@ use crate::{
 
 /// The most answers sent back for a brief that is none.
 pub const MOST_BRIEF_FIXES: usize = 2;
+/// How long what lives is left alone before it is kept (seconds of the world's clock).
+pub(crate) const LEFT_ALONE: f32 = 600.0;
 /// The rounds of a folder, a line each, over every time it was gone on with.
 const ROUNDS: &str = "rounds/rounds.jsonl";
+
+/// A source that was not kept: what that is called, what is asked next, and in what words.
+type SentBack = (String, &'static str, String);
 
 /// The file of a `kind`'s source and module, without its ending.
 fn stem(kind: Kind) -> &'static str {
@@ -41,6 +47,7 @@ fn stem(kind: Kind) -> &'static str {
         Kind::Element => "element",
         Kind::Character => "character",
         Kind::Area => "area",
+        Kind::Blueprint => "blueprint",
     }
 }
 
@@ -63,11 +70,13 @@ fn ask(writer: &mut dyn Writer, dir: &Path, asked: &str, prompt: &str, pictures:
     let n = rounds_of(dir).len() + 1;
     let kept = dir.join("rounds");
     std::fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
-    std::fs::write(kept.join(format!("{n}-{asked}-asked.md")), prompt).ok();
+    // What is kept does not say where on this machine it was made.
+    let here = dir.ancestors().find(|a| a.join("made").is_dir()).map(|root| format!("{}/", root.display()));
+    std::fs::write(kept.join(format!("{n}-{asked}-asked.md")), here.map_or_else(|| prompt.to_string(), |root| prompt.replace(&root, ""))).ok();
     say(&format!("round {n}: asking ({asked})"));
     let reply = writer.write(prompt, pictures)?;
     std::fs::write(kept.join(format!("{n}-{asked}-answer.md")), &reply.text).ok();
-    say(&format!("round {n}: answered in {:.0} s, reckoned at ${:.2}", reply.seconds, reply.cost));
+    say(&format!("round {n}: {}", reply.told()));
     Ok((reply, n))
 }
 
@@ -257,11 +266,72 @@ pub struct Job<'a> {
     pub settings: Settings,
 }
 
-/// What came of one source.
-enum Came {
-    Kept(Judged),
-    /// What to call it, what is asked next, and what is said.
-    Broke(String, &'static str, String),
+/// What came of one answer.
+pub(crate) enum Came {
+    /// It keeps everything. What is said of it, and, where one look is still to be had, its pictures
+    /// and what is asked with them.
+    Kept { source: String, said: String, look: Option<(PathBuf, String)> },
+    /// What it is called, what is asked next, and in what words. What was written is kept to be gone
+    /// on with, if anything was.
+    Broke { source: Option<String>, said: String, next: &'static str, words: String },
+}
+
+/// Asks for `first`, and goes on asking with what `judge` says of each answer (its round, and whether
+/// the one look was had), until one keeps everything and was looked at, or `MOST_FIXES` were sent
+/// back. What was made better at the look and broke may be put right once more, however many there
+/// were. What was kept is in `made`; what is returned is the last that was not, if none was.
+pub(crate) fn go_round(
+    writer: &mut dyn Writer, dir: &Path, first: (String, Option<PathBuf>), made: &mut Made, judge: &mut dyn FnMut(&str, usize, bool) -> Result<Came, String>, say: &mut dyn FnMut(&str),
+) -> Result<Option<String>, String> {
+    let (mut prompt, mut pictures) = first;
+    let mut asked = "write";
+    let mut draft = None;
+    loop {
+        let (reply, n) = match ask(writer, dir, asked, &prompt, pictures.as_deref(), say) {
+            Ok(answered) => answered,
+            Err(e) if made.kept.is_some() => {
+                say(&format!("stopped ({e}); keeping the last version that kept everything"));
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        pictures = None;
+        if asked == "look" {
+            made.looked = true;
+        }
+        let (came, next) = match judge(&reply.text, n, made.looked)? {
+            Came::Kept { source, said, look } => {
+                (made.kept, made.last) = (Some(source), None);
+                (said, look.map(|(folder, words)| {
+                    pictures = Some(folder);
+                    ("look", words)
+                }))
+            }
+            Came::Broke { source, said, next, words } => {
+                draft = source.or(draft);
+                made.last = Some(words.clone());
+                (said, Some((next, words)))
+            }
+        };
+        say(&format!("round {n}: {came}"));
+        let round = Round { asked, reply, came };
+        note(dir, &round)?;
+        made.rounds.push(round);
+        let Some((kind, words)) = next else { break };
+        if kind != "look" {
+            if made.fixes >= MOST_FIXES + usize::from(made.looked) {
+                break;
+            }
+            made.fixes += 1;
+        }
+        asked = kind;
+        prompt = words;
+    }
+    if made.kept.is_some() {
+        made.last = None;
+        return Ok(None);
+    }
+    Ok(draft)
 }
 
 impl Job<'_> {
@@ -284,11 +354,13 @@ impl Job<'_> {
         if !judged.kept() {
             return judged;
         }
-        if let Some(brief) = self.brief {
-            match observe(module, self.kind, stem(self.kind)) {
-                Ok(is) => judged.broken.extend(brief.unkept(&is)),
-                Err(e) => judged.broken.push(("being observed".into(), format!("{e:#}"))),
+        let mut lives = false;
+        match observe(module, self.kind, stem(self.kind)) {
+            Ok(is) => {
+                lives = !is.forms.is_empty();
+                judged.broken.extend(self.brief.map(|b| b.unkept(&is)).unwrap_or_default());
             }
+            Err(e) => judged.broken.push(("being observed".into(), format!("{e:#}"))),
         }
         match revision::try_tests(self.root, module, self.kind, stem(self.kind), &self.tests) {
             Ok(tried) => judged.tried = tried,
@@ -300,23 +372,32 @@ impl Job<'_> {
                 judged.broken.push((format!("the test {:?}", t.name), format!("{why}. What was seen on the way:{saw}")));
             }
         }
+        // Whatever it would go on to do, the engine stops it: how, whoever asked for it is told.
+        if lives && judged.kept() {
+            match revision::leave(self.root, module, stem(self.kind), &self.tests, LEFT_ALONE) {
+                Ok(left) => judged.left = Some(left),
+                Err(why) => judged.broken.push(("being left alone".into(), why)),
+            }
+        }
         judged.seconds = started.elapsed().as_secs_f64();
         judged
     }
 
-    /// `source` built and judged, and kept in the folder if it is to be.
-    fn try_source(&self, builder: &Builder, source: &str) -> Result<Came, String> {
+    /// `source` built and judged, and kept in the folder if it is to be: how it was judged, or what
+    /// goes back to the writer.
+    fn try_source(&self, builder: &Builder, source: &str) -> Result<Result<Box<Judged>, SentBack>, String> {
         let file = format!("{}.rs", stem(self.kind));
         let build = self.dir.join("build");
         let built = match self.kind {
             Kind::Character => builder.build_character(source, &build),
             _ => builder.build_element(source, &build),
         };
+        std::fs::remove_dir_all(&build).ok();
         let module = match built {
             Ok(module) => module,
             Err(words) => {
                 let said = format!("It does not build. The compiler says:\n\n```\n{words}\n```\n\nAnswer with the whole of `{file}` again, fixed, in one ```rust block.");
-                return Ok(Came::Broke("does not build".into(), "compile", said));
+                return Ok(Err(("does not build".into(), "compile", said)));
             }
         };
         let judged = self.judge(&module);
@@ -324,12 +405,12 @@ impl Job<'_> {
             write(&self.source(), source.to_string())?;
             std::fs::write(self.module(), &module).map_err(|e| format!("{}: {e}", self.module().display()))?;
             write(&self.dir.join("report.md"), report(&module, &judged, self.brief))?;
-            return Ok(Came::Kept(judged));
+            return Ok(Ok(Box::new(judged)));
         }
         let names: Vec<_> = judged.broken.iter().map(|b| b.0.clone()).collect();
         let list: String = judged.broken.iter().map(|(law, why)| format!("- **{law}**: {why}\n")).collect();
         let said = format!("It builds, but it breaks:\n\n{list}\nAnswer with the whole of `{file}` again, fixed, in one ```rust block.");
-        Ok(Came::Broke(format!("breaks: {}", names.join(", ")), "laws", said))
+        Ok(Err((format!("breaks: {}", names.join(", ")), "laws", said)))
     }
 
     /// What is asked for first, with where its pictures are, if it is given any.
@@ -401,17 +482,17 @@ impl Job<'_> {
         // What is there is what `begin` left to begin from, or a draft since.
         let written = rounds_of(self.dir).iter().any(|r| !r.asked.ends_with("brief"));
         let there = source_in(self.kind, self.dir);
-        let (from, mut draft) = if written { (None, there) } else { (there, None) };
+        let (from, draft) = if written { (None, there) } else { (there, None) };
         let mut begun = None;
         if let Some(source) = &draft {
             match self.try_source(builder, source)? {
-                Came::Kept(_) => {
+                Ok(_) => {
                     say("what is there keeps every law and every test");
                     made.kept = Some(source.clone());
                     made.seconds = started.elapsed().as_secs_f64();
                     return Ok(made);
                 }
-                Came::Broke(came, _, words) => {
+                Err((came, _, words)) => {
                     say(&format!("what is there {came}: going on from it"));
                     // No longer what its source builds to.
                     std::fs::remove_file(self.module()).ok();
@@ -419,76 +500,29 @@ impl Job<'_> {
                 }
             }
         }
-        let (mut prompt, mut pictures) = self.first(from.as_deref(), begun.as_deref())?;
-        let mut asked = "write";
-        loop {
-            let (reply, n) = match ask(writer, self.dir, asked, &prompt, pictures.as_deref(), say) {
-                Ok(answered) => answered,
-                Err(e) if made.kept.is_some() => {
-                    say(&format!("stopped ({e}); keeping the last version that kept everything"));
-                    break;
-                }
-                Err(e) => return Err(e),
+        let first = self.first(from.as_deref(), begun.as_deref())?;
+        let mut judge = |answer: &str, n: usize, looked: bool| {
+            let Some(source) = source_of(answer) else {
+                let words = format!("There is no ```rust block in your answer. Answer with the whole of `{}.rs` in one ```rust block.", stem(self.kind));
+                return Ok(Came::Broke { source: None, said: "no source".into(), next: "compile", words });
             };
-            pictures = None;
-            if asked == "look" {
-                made.looked = true;
-            }
-            let came = match source_of(&reply.text) {
-                None => {
-                    let said = format!("There is no ```rust block in your answer. Answer with the whole of `{}.rs` in one ```rust block.", stem(self.kind));
-                    Came::Broke("no source".into(), "compile", said)
-                }
-                Some(source) => {
-                    std::fs::write(self.dir.join(format!("rounds/{n}.rs")), &source).ok();
-                    let came = self.try_source(builder, &source)?;
-                    match &came {
-                        Came::Kept(_) => made.kept = Some(source),
-                        Came::Broke(..) => draft = Some(source),
-                    }
-                    came
-                }
-            };
-            let (came, next) = match came {
-                Came::Kept(judged) => {
-                    made.last = None;
-                    let came = match judged.tried.len() {
+            std::fs::write(self.dir.join(format!("rounds/{n}.rs")), &source).ok();
+            Ok(match self.try_source(builder, &source)? {
+                Ok(judged) => {
+                    let said = match judged.tried.len() {
                         0 => "keeps every law".to_string(),
                         t => format!("keeps every law and {}", tests(t)),
                     };
-                    let look = if made.looked { None } else { self.look(&judged)? };
-                    (came, look.map(|(folder, words)| {
-                        pictures = Some(folder);
-                        ("look", words)
-                    }))
+                    Came::Kept { source, said, look: if looked { None } else { self.look(&judged)? } }
                 }
-                Came::Broke(came, next, words) => {
-                    made.last = Some(words.clone());
-                    (came, Some((next, words)))
-                }
-            };
-            say(&format!("round {n}: {came}"));
-            let round = Round { asked, reply, came };
-            note(self.dir, &round)?;
-            made.rounds.push(round);
-            let Some((kind, words)) = next else { break };
-            if kind != "look" {
-                if made.fixes >= MOST_FIXES {
-                    break;
-                }
-                made.fixes += 1;
-            }
-            asked = kind;
-            prompt = words;
-        }
-        match (&made.kept, draft) {
-            (Some(_), _) => made.last = None,
-            // Nothing kept everything: the last draft is there to be gone on with, and no module.
-            (None, Some(draft)) => write(&self.source(), draft)?,
-            (None, None) => {}
+                Err((said, next, words)) => Came::Broke { source: Some(source), said, next, words },
+            })
+        };
+        // Nothing kept everything: the last draft is there to be gone on with, and no module.
+        if let Some(last) = go_round(writer, self.dir, first, &mut made, &mut judge, say)?.or(draft).filter(|_| made.kept.is_none()) {
+            write(&self.source(), last)?;
         }
         made.seconds = started.elapsed().as_secs_f64();
-        std::fs::remove_dir_all(self.dir.join("build")).ok();
         Ok(made)
     }
 }
@@ -508,7 +542,7 @@ fn tests(n: usize) -> String {
     if n == 1 { "1 test".into() } else { format!("{n} tests") }
 }
 
-fn write(path: &Path, text: String) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: String) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -529,6 +563,13 @@ pub fn report(module: &[u8], judged: &Judged, brief: Option<&Brief>) -> String {
     for n in &judged.notes {
         s += &format!("- noted: {n}\n");
     }
+    if let Some(left) = &judged.left {
+        s += "\n## Left alone\n\n";
+        for line in left.lines() {
+            s += &format!("- {line}\n");
+        }
+        s += "\nIn the game, `Shift+0` pauses the one aimed at and lets it go on, and `P`, then `X`, takes it away.\n";
+    }
     if !judged.tried.is_empty() {
         s += "\n## Tests\n";
     }
@@ -547,10 +588,10 @@ pub fn log(words: &str, dir: &Path, state: &str, last: Option<&str>) -> String {
     let rounds = rounds_of(dir);
     let total = |of: fn(&Kept) -> f64| rounds.iter().map(of).sum::<f64>();
     let mut s = format!(
-        "# {words}\n\n{state}, after {} rounds, {:.0} s of the writer's, reckoned at ${:.2}.\n\n| Round | Asked | Took | Reckoned | Came |\n|---|---|---|---|---|\n",
+        "# {words}\n\n{state}, after {} rounds, {:.0} s of the writer's, worth {} (estimated, actual billing unknown).\n\n| Round | Asked | Took | At the API's prices | Came |\n|---|---|---|---|---|\n",
         rounds.len(),
         total(|r| r.seconds),
-        total(|r| r.cost)
+        crate::price(total(|r| r.cost))
     );
     for (i, r) in rounds.iter().enumerate() {
         s += &format!("| {} | {} | {:.0} s | ${:.2} | {} |\n", i + 1, r.asked, r.seconds, r.cost, r.came.replace('|', "\\|").replace('\n', " "));
@@ -596,8 +637,8 @@ fn fitted_said(dir: &Path, shown: &[(String, String)], notes: &[String]) -> Stri
         format!("Noted, not held against it:\n\n{}\n", notes.iter().map(|n| format!("- {n}\n")).collect::<String>())
     };
     format!(
-        "It builds, keeps every law, and fits. These are pictures of it in its place, as the engine draws its solid parts (read them with your Read tool; \
-         tints and what is not solid are not drawn):\n\n{list}\n{noted}Look at them as the one who asked for it would. Does it look like what was asked, and as if it \
+        "It builds, keeps every law, and fits. These are pictures of it in its place, as the engine draws it (read them with your Read tool; its \
+         tints are not drawn):\n\n{list}\n{noted}Look at them as the one who asked for it would. Does it look like what was asked, and as if it \
          had always been there? Is anything missing, wrong, or too plain? Then answer with the whole of `element.rs` again, made better, in one ```rust block, \
          keeping every law. If it is already as good as you can make it, answer with it unchanged."
     )

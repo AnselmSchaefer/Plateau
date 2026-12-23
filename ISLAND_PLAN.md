@@ -1,6 +1,6 @@
 # Plateau — The island of Smart Elements
 
-**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-21 · Proposed implementation plan**
+**Successor to [WORLD_PLAN.md](WORLD_PLAN.md) · Updated 2026-12-23 · Proposed implementation plan**
 
 A player finds a strange tree on the island, climbs it, takes a cutting and follows its
 Gallery link. They ask AI for a variety whose roots hold a riverbank and whose branches
@@ -628,17 +628,16 @@ recordings replay unchanged.
   returned objects, inspector, checkpoints and network messages. Review element,
   character and save version changes together.
 
-[Half-dug house](docs/ISLAND_HOUSE.md) ·
-[Project 12](engine/tests/corpus/house/partial.json) ·
-[Sealed save](engine/tests/corpus/house/partial.plateau) ·
+[Half-dug house](docs/ISLAND_HOUSE.md#the-room-in-the-bank) ·
+[Project 12 in its save](engine/tests/corpus/house/partial.plateau) ·
 [Construction tests](engine/tests/construction.rs) ·
 [Costs and reader review](docs/ISLAND_REVIEW.md) ·
 [Measurement program](engine/examples/island_costs.rs)
 
 All four scripted routes finish with the same save within each policy. Dig
 the back half next. Keep the stone steps and the tiny home's reserved space.
-Survival still needs 900 labour ticks, six timber and seven stone, including
-five stone reserved for the post. The I0 bill now serves as the reference for the saved project.
+Survival still needs 956 labour ticks, six timber and seven stone, including
+six stone reserved for the post. The I0 bill was drawn up by hand. Since I4 the engine reckons it.
 The seed 1 house with real tools, occupants and hauling remains an I5 test.
 
 Two character changes account for 1,343,122 bytes of undo history in a
@@ -750,7 +749,7 @@ of the manual build. All four routes matched the reference after every step
 in both modes. A late join, duplicate delivery, rollback, undo and redo kept
 the same receipts and graph links. The [house guide](docs/ISLAND_HOUSE.md)
 shows how to inspect and replay the remaining work. Survey and design
-expansion still use fixtures. Labour ticks and materials are design units
+expansion used fixtures until I4. Labour ticks and materials are design units
 until the physical work in I5.
 
 **Local checks for the seed.** The session test starts at tick 59. Ann receives
@@ -1479,12 +1478,12 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
 - [x] Implement the brief, scenario runner, build, judge, bounded repair and trial
   flow. Update [the authoring guide](make/ELEMENT_GUIDE.md). Keep a scripted
   writer for CI, following [the existing tests](make/tests/make.rs).
-- [ ] Preview the enforced bounds and run an unattended trial with abundant
+- [x] Preview the enforced bounds and run an unattended trial with abundant
   resources. Show which limit stopped growth and how to pause or remove the tree.
-- [ ] Run a real AI authoring trial for a water-loving willow and an independently
+- [x] Run a real AI authoring trial for a water-loving willow and an independently
   prompted non-growing variant. Retain the prompts with permission, sources,
   validation reports, repair count, elapsed time, cost and reproducible artifacts.
-- [ ] Capture a handmade staircase as a blueprint. Ask AI to design the
+- [x] Capture a handmade staircase as a blueprint. Ask AI to design the
   hillside house around it. Implement site preview, cost estimates, guided
   building, partial delegation and full local execution. Pause, finish a step
   by hand and resume offline. Compare a second build using the saved blueprint.
@@ -1537,8 +1536,8 @@ Depends on I1–I3 for release. Begin indexing existing modules during I1. Exten
 
 Surprises and gaps for the next items:
 
-- `picture` draws only solid geometry, so previews show the oak's trunk without its
-  crown. Previews need the scene's non-solid meshes.
+- `picture` drew only solid geometry, so previews showed the oak's trunk without its
+  crown. The willow trial below put that right.
 - Only lifecycle elements name their parameters (`describe-forms`). Elements that read
   free `params()`, such as the hobbit door's site params, cannot be configured by name
   yet. Named params for every element is a contract change for the Workshop item.
@@ -1647,7 +1646,106 @@ Surprises and limits:
   in a seat or work a control.
 - A free-standing element is shown to the writer in words only. The one look at pictures is for
   areas, characters and elements made for a site.
-- The flow has not been run with a real model yet. That is the authoring trial below.
+- A real model first went through it in the willow trial below.
+
+**Growth limits, pause and the unattended trial done, 2026-12-22.** `plateau-world 13`
+replaces version 12: a life keeps the tick it was paused at.
+
+- **Seen before planting.** Holding something that grows, a player sees the room it would be
+  planted with as a box about the ghost, and in words how tall, wide and deep it may grow and
+  which limit cuts each: the size its author gave it, this world's `growth-room` or the engine's
+  4 m (`live::room::Bounds`). `plateau gallery place` and `inspect` say the same. The box is the room
+  the engine goes on to hold it to.
+- **What stopped it.** A refused step now names its limit. The 4 m span of what is solid used to
+  be refused as "outside the local trial volume" and tried again. It is now a limit like the
+  others, told in plain words, and stops the body at once.
+- **Left alone.** `trial::left_alone` puts four copies in puddles with nobody by and runs the
+  clock. `plateau gallery leave REF --minutes 60` does an hour in half a second. Every living thing
+  made in the Workshop is left alone for ten minutes before it is kept, and `report.md` says what
+  it came to. [engine/tests/limits.rs](engine/tests/limits.rs) does this with a stalk that never decides
+  to stop: its author's size, a world's rule and the engine each stop it in turn, and an hour
+  later it has cost one call for each form and one refusal.
+- **Pause and remove.** `Action::Pause` holds a living thing as it is. Its owner asks, or an owner
+  of the land it stands on. Its time stands still, so an hour's pause is not an hour's growth. It
+  survives a save, a join, a rollback, a cut and an upgrade. `Shift+0` pauses and resumes in the
+  game. Every unattended trial also pauses one, lets it go on and takes all of them away, and fails
+  if anything is left.
+
+Limits: a pause holds one thing and what is cut from it. Pausing a whole lineage comes with
+reproduction (I5), as do limits on how many trees a tile may hold.
+
+**The hillside house done, 2026-12-23.** `plateau-world 14` replaces version 13: a project keeps
+its operations whole. A design is data under a contract of its own, `plateau:blueprint@1`. The
+[house document](docs/ISLAND_HOUSE.md) shows the trial and how to run it.
+
+- **A design** (`engine/src/blueprint.rs`) is steps in whole millimetres from an origin: survey, dig,
+  put down, place, fit to an opening, or build another design by its hash. It says what no step may
+  reach into and what must be so at the end, down to a walk through it. It is counted out whole before
+  anything is tried. A cycle, a missing piece and a size past the limits are refused then.
+- **Capture.** `plateau blueprint capture`, or `Shift+F2` in the window, keeps what a player built by
+  hand in a box as a design. Only what is wholly theirs goes in, and what was left out is said.
+- **Preview.** The design is built on a copy of the world as the player's own actions. That tells what
+  stands there already, what each step costs, whose things or rights are in the way, which checks are
+  kept and how it would look. The world is not touched.
+- **Building.** The owner says which steps may be done without them. A step they do in their own way
+  counts once what it asks for is there. A changed site stops the work until what is left is agreed
+  to anew. Given up, what is built stays. `plateau blueprint` does all of it on a save, and `F2` in the
+  window, there also one step after another at the pace of the work.
+- **The trial.** On the seed 1 island Ann builds eight strokes of stairs and a lantern. `plateau design`
+  showed a model the site and had it draw a house around them, in eleven rounds with five repairs:
+  1,177 s of its time, worth $4.64 at the API's prices on a subscription.
+  Actual charges are unknown. The house is 48 steps with twelve checks. Behind her stairs nine steps are there already
+  and the rest takes 208.5 s of work, 19 timber and 140 stone.
+- **Offline.** [make/tests/hillside.rs](make/tests/hillside.rs) replays all of it without a model or a
+  network. She keeps eleven steps for herself and the rest is done for her. It stops after twenty steps,
+  and the folder it was drawn up in and the Gallery's index are deleted. It goes on from the save. She
+  digs the bed's nook her own way, and it counts. The same design then builds a second house on
+  another hill. Captured again, the two are the same step by step, but for her nook and a hole that
+  was not needed in bare rock.
+- [engine/tests/blueprints.rs](engine/tests/blueprints.rs) and
+  [make/tests/blueprints.rs](make/tests/blueprints.rs) cover the rest: another's work left out of a
+  capture, a taken step revoked or changed halfway, a design from a scripted writer, and refusals.
+
+Surprises and limits:
+
+- Pictures and checks passed before anyone stood in the house. The window showed cuts that left a skin
+  as thin as paper across the window and the flue, lamps that burn five seconds, and lamplight drawn
+  too weakly to be seen by day. The estimate now tells the first two before anything is built. The
+  third was the viewer's, and is mended for every lamp.
+- Work and supplies are the project's own account. They are not paid from what a player carries and take
+  no time in the world. Hauling, tools and salvage are I5.
+- In a shared world nothing is built by a design from the window yet.
+- Ann is the test's player, moved by a script. Nobody at a keyboard has built with it yet.
+- A design cannot be stretched. It has no named dimensions to change in the preview, only its place,
+  its quarter turns and who does which step.
+
+**The willow trial done, 2026-12-23.** No contract or save change. The
+[willow document](docs/ISLAND_WILLOW.md) has the words, the records and how to see the trees.
+
+- **Three trees from words**, by a real model: a willow that grows only with its foot in water, an old one
+  that never grows, asked for on its own, and a remix of the first that grows in the dry as well. Eleven
+  rounds and four repairs took 933 s of the writer's time. Their estimated API price is $5.17. Actual charges are unknown.
+  The command checks the subscription before each request and stops when the CLI reports extra usage (`make/src/claude.rs`).
+- **Kept whole** in `made/elements/`: each question and answer, the brief, the tests, the reports and the
+  log. The sources are as the model wrote them, and build to the same modules again.
+- **Repairs.** Two rules about sawing were not in the guide and cost three of the four. A cut is kept
+  against places in the shape's list, so new wood goes after everything that was cut. The saw goes across
+  the longest way of a thing. The guide has both now.
+- **The grove** ([make/tests/willows.rs](make/tests/willows.rs)): asked for again, each is offered without a
+  model. Planted, saved, its folders renamed and the index deleted, the grove opens as the same world. When
+  the remix is published, the willows that stand keep their hash, and one of them alone is given the
+  changed rule and grows on.
+- **Pictures** draw what is seen but is not solid, with its shade, and have all of a thing in the frame.
+  What grows is pictured grown too (`grown.png`).
+
+Surprises and limits:
+
+- New wood was tried against the ground as one box about trunk and crown, so nothing with a crown grew on a
+  slope. Each piece that hangs together now has its own box.
+- An entry was described by its source's comment, and the words it was made from did not find it. Now its
+  brief describes it.
+- One run of each shows that the loop closes, not how often. No one but whoever looks judges how a
+  free-standing element looks: its writer is told what broke in words.
 
 **Exit tests.** A matching request reuses an entry without a model call. A changed
 rule produces a traceable remix. Run a deliberately broken draft through correction
@@ -1655,6 +1753,10 @@ and a permanently failing draft through the retry limit. Rename source folders,
 clear the index and reopen a saved grove offline. Publish a new revision and show
 that previously placed trees still use the old hash. Complete the local loop without
 hand-editing generated Rust or adding engine knowledge of willow trees.
+
+**Passed, 2026-12-23.** The [willow document](docs/ISLAND_WILLOW.md#the-exit-tests-of-i4) says where each is
+shown: [willows.rs](make/tests/willows.rs) for the grove and its sources, [workshop.rs](make/tests/workshop.rs)
+for a draft broken on purpose and one that never comes right. CI runs both, without a model.
 
 ### I5 · An ecosystem of independently authored objects
 
@@ -1801,7 +1903,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I3 uses `plateau:region@0.15.0`, `plateau:character@0.2.0` and `plateau-world 12`. While the single-contract rule applies, replace
+I4 uses `plateau:region@0.15.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and `plateau-world 14`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

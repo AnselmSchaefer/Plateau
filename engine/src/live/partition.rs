@@ -378,6 +378,13 @@ impl World {
         parent_anchors: &BTreeMap<u16, [f32; 3]>,
         parent_samples: &[Option<bool>],
     ) -> Result<()> {
+        // Both the host balance and the guest must account for the same active time.
+        // Survivors start their own pause at the tick of the cut.
+        let mut parent = parent_rec.clone();
+        if let Some(at) = parent.paused {
+            parent.shift_deadlines(self.clock - at)?;
+        }
+        let parent_rec = &parent;
         let parent_form = el.definition.form(parent_rec.value.form)?;
         let available_stock = if let Some(switch) = el.definition.switch {
             switch.settled_stock(&parent_rec.value, self.clock)?
@@ -467,7 +474,8 @@ impl World {
 
             let immersion = self.baseline(&piece_pl, parent_form, parent_samples, form)?;
             let since = if life.form == parent_rec.value.form { parent_rec.since } else { self.clock };
-            let kept = Kept { born: parent_rec.born, since, room: parent_rec.room };
+            // What was held as it was stays held, in each piece that lives on.
+            let kept = Kept { born: parent_rec.born, since, room: parent_rec.room, paused: parent_rec.paused.map(|_| self.clock) };
             validated.push((piece_id, survivor_params, life, kept, immersion, stage));
         }
 

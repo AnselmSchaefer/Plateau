@@ -28,6 +28,7 @@ pub struct Line {
 }
 
 impl Line {
+    /// What it did: for a step of a project, its own operation (`resolve_steps`).
     pub fn operation(&self) -> (&str, &Value) {
         if self.name == "buildstep" {
             let native = &self.fields["action"];
@@ -187,6 +188,32 @@ pub fn read_log(text: &str) -> Result<Vec<Line>, String> {
         });
     }
     Ok(out)
+}
+
+/// Gives each step that was built (`BuildStep`) the operation its project had for it, as
+/// `fields["action"]`: the log names the step, and what it is stands whole in the line that began or
+/// last changed the project, or in the save the log began with (`plans`, by the project's id). A
+/// step that was found done, made by hand, did nothing itself. An undone change of a plan is not
+/// followed: its line says that something was undone, not what.
+pub fn resolve_steps(lines: &mut [Line], mut plans: BTreeMap<u64, Value>) {
+    for l in lines.iter_mut().filter(|l| l.outcome == "done") {
+        match l.name.as_str() {
+            "startproject" | "reviseproject" => {
+                if let Some(id) = l.fields["plan"]["id"].as_u64() {
+                    plans.insert(id, l.fields["plan"].clone());
+                }
+            }
+            "buildstep" if l.fields["found"] != true => {
+                let plan = l.fields["project"].as_u64().and_then(|id| plans.get(&id));
+                let step = plan.and_then(|p| p["steps"].as_array()?.iter().find(|s| s["name"] == l.fields["step"]));
+                let action = step.and_then(|s| s["work"].as_object()?.values().next()?.get("action").cloned());
+                if let Some(action) = action {
+                    l.fields["action"] = action;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// An enum as serde writes it (`"Undo"`, `{"Cut": {…}}`): its name in lower case, and its fields.

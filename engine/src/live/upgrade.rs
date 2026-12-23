@@ -194,7 +194,8 @@ impl World {
                 let body = clip_scene_scoped(&next, &after.clips, &after.clip_limits);
                 let room = life.room.ok_or("a growing body has no room")?;
                 let reach = super::room::reach(&after, &body).ok_or("a growing body needs a shape")?;
-                super::room::fits(&new.name, &room, &reach).map_err(|e| e.0)?;
+                let mature = new.definition.mature.ok_or("a growing body has no size")?;
+                super::room::fits(&new.name, &super::room::Bounds::of(after.transform(), mature, room, self.rules.growth_room), &reach).map_err(|e| e.0)?;
                 if same_shape && self.footing(id) != Some(Footing::Rooted) {
                     notes.push("it is not rooted here: it will not grow".into());
                 } else if before.locked {
@@ -281,7 +282,7 @@ impl World {
             // The same point watched: an edge not told yet is told by the next tick.
             let old = self.find(pl.id).and_then(|p| self.catalog.get(&p.module)).and_then(|c| c.definition.form(r.value.form).ok());
             match (r.immersion, old) {
-                (Some(was), Some(f)) if f.immersion && f.probes[0].at == form.probes[0].at => Immersion { wet: was.wet, check_at: refusal.is_none().then_some(self.clock + 1) },
+                (Some(was), Some(f)) if f.immersion && f.probes[0].at == form.probes[0].at => Immersion { wet: was.wet, check_at: (refusal.is_none() && r.paused.is_none()).then_some(self.clock + 1) },
                 _ => now,
             }
         });
@@ -291,13 +292,14 @@ impl World {
             && start.form == value.form
             && let Some(at) = start.wake_at
         {
-            value.wake_at = Some(at);
+            // Paused, as long after it is let go on.
+            value.wake_at = Some(r.paused.map_or(at, |since| since + (at - self.clock)));
         }
         if let Some(switch) = el.definition.switch {
             switch.check_balance(&value, refusal.is_some()).map_err(words)?;
         }
         let generation = r.generation.checked_add(1).ok_or("generation exhausted")?;
-        self.lives.stage(value, Kept { born: r.born, since: r.since, room }, generation, refusal, immersion).map_err(words)
+        self.lives.stage(value, Kept { room, ..r.kept() }, generation, refusal, immersion).map_err(words)
     }
 
     /// The first life of `pl`, until now without one: in the first form of `el` that has the solids
@@ -488,8 +490,7 @@ impl World {
                     Err(why) if was.value.stock > 0 => return Err(keep(why)),
                     Err(_) => {
                         let generation = self.life(id).map_or(was.generation, |r| r.generation).checked_add(1).ok_or_else(|| keep("generation exhausted".into()))?;
-                        let kept = Kept { born: was.born, since: was.since, room: was.room };
-                        self.lives.stage(was.value.clone(), kept, generation, was.refusal, was.immersion).map_err(|e| keep(format!("{e:#}")))?
+                        self.lives.stage(was.value.clone(), was.kept(), generation, was.refusal, was.immersion).map_err(|e| keep(format!("{e:#}")))?
                     }
                 })
             }

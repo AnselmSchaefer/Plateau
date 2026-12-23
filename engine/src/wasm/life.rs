@@ -822,7 +822,14 @@ impl Bytes<'_> {
                 "over-budget",
                 "trapped",
             ];
-            bail!("lifecycle refused: {}", failures.get(code as usize).unwrap_or(&"invalid failure code"));
+            // A player reads what they can do something about, its author the code.
+            match *failures.get(code as usize).unwrap_or(&"invalid failure code") {
+                "occupied" => bail!("something is in its way (occupied)"),
+                "unavailable" => bail!("it cannot tell what is about it (unavailable)"),
+                "exhausted" => bail!("it has used up what it had (exhausted)"),
+                "forbidden" => bail!("it may not do that here (forbidden)"),
+                code => bail!("its module refused: {code}"),
+            }
         }
         Ok(())
     }

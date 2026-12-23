@@ -21,7 +21,7 @@ use crate::compose::CompiledElement;
 use crate::edit::WorldSave;
 use crate::gallery::{Gallery, Kind, Manifest, observe};
 use crate::live::World;
-use crate::trial::{Case, Outlook, Tests, Tried, on_copy, run};
+use crate::trial::{Case, Left, Outlook, Tests, Tried, left_alone, on_copy, run};
 use crate::{Limits, Region, Result, Scene};
 
 /// The seed a version is looked at with, as it is judged.
@@ -178,6 +178,19 @@ pub fn facts(bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<Fact
             }
         }
         Kind::Area => {}
+        Kind::Blueprint => {
+            let design = crate::blueprint::Blueprint::parse(bytes).map_err(|why| wasmtime::format_err!("{why}"))?;
+            put(Property, "builder".into(), format!("{} mm tall", design.builder));
+            for (what, b) in &design.keep {
+                put(Property, format!("keeps {what}"), format!("{:?} to {:?}", b.lo, b.hi));
+            }
+            for (i, step) in design.steps.iter().enumerate() {
+                put(Part, format!("step {}", step.id), format!("{}, {}", i + 1, serde_json::to_string(&step.work).unwrap_or_default()));
+            }
+            for c in &design.checks {
+                put(Test, format!("{:?}", c.name), serde_json::to_string(c).unwrap_or_default());
+            }
+        }
     }
     for case in &tests.cases {
         put(Test, format!("{:?}", case.name), serde_json::to_string(case).unwrap_or_default());
@@ -272,6 +285,14 @@ impl Proposal {
 /// How each test went, in lines.
 pub fn told(tried: &[Tried]) -> Vec<String> {
     tried.iter().flat_map(Tried::told).collect()
+}
+
+/// `trial::left_alone` on `root`'s open ground: copies of the element `bytes`, with the params of its
+/// first test, left to themselves for `seconds`.
+pub fn leave(root: &Path, bytes: &[u8], stem: &str, tests: &Tests, seconds: f32) -> std::result::Result<Left, String> {
+    let path = root.join(GROUND);
+    let ground = std::fs::read(&path).map_err(|e| format!("it is left alone on open ground: {}: {e}", path.display()))?;
+    left_alone(&ground, bytes, stem, tests.cases.first(), seconds)
 }
 
 /// `to`'s tests run on `root`'s open ground.

@@ -1,0 +1,5 @@
+{"asked":"brief","cost":0.7377937999999999,"seconds":36.81721013,"came":"no brief: say what it does (`does`) in 1 to 600 bytes"}
+{"asked":"rebrief","cost":0.08601139999999996,"seconds":15.57603203,"came":"a brief with 6 tests"}
+{"asked":"write","cost":0.7387573999999999,"seconds":299.051978815,"came":"breaks: the test \"sawn low and wet, its stump sprouts and what was cut off is only wood\", the test \"the young willow sawn down sprouts from its stump while wet\""}
+{"asked":"laws","cost":0.6643593999999999,"seconds":159.444500622,"came":"breaks: the test \"sawn low and wet, its stump sprouts and what was cut off is only wood\", the test \"the young willow sawn down sprouts from its stump while wet\""}
+{"asked":"laws","cost":0.4635962,"seconds":116.559762171,"came":"keeps every law and 6 tests"}

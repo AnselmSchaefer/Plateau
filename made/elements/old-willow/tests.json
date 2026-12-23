@@ -1,0 +1,189 @@
+{
+  "cases": [
+    {
+      "name": "it stands whole, with room for a person under its boughs",
+      "steps": [
+        {
+          "expect": {
+            "alive": false,
+            "solid": [
+              [
+                0.0,
+                1.0,
+                0.0
+              ]
+            ],
+            "open": [
+              [
+                2.2,
+                0.9,
+                0.0
+              ],
+              [
+                2.2,
+                1.8,
+                0.0
+              ],
+              [
+                -2.2,
+                1.8,
+                0.0
+              ],
+              [
+                0.0,
+                1.8,
+                2.2
+              ],
+              [
+                0.0,
+                1.8,
+                -2.2
+              ]
+            ],
+            "tall": [
+              5.0,
+              10.0
+            ],
+            "can": [
+              "solid"
+            ]
+          }
+        },
+        {
+          "guest": {
+            "at": [
+              2.2,
+              0.0,
+              0.0
+            ],
+            "size": 1.7,
+            "stay": 5.0
+          }
+        },
+        {
+          "expect": {
+            "solid": [
+              [
+                0.0,
+                1.0,
+                0.0
+              ]
+            ],
+            "tall": [
+              5.0,
+              10.0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "on dry ground it never changes",
+      "steps": [
+        {
+          "wait": 60.0
+        },
+        {
+          "expect": {
+            "alive": false,
+            "solid": [
+              [
+                0.0,
+                1.0,
+                0.0
+              ]
+            ],
+            "tall": [
+              5.0,
+              10.0
+            ],
+            "grew": [
+              -0.01,
+              0.01
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "in a puddle it never changes either",
+      "wet": true,
+      "steps": [
+        {
+          "wait": 60.0
+        },
+        {
+          "expect": {
+            "alive": false,
+            "solid": [
+              [
+                0.0,
+                1.0,
+                0.0
+              ]
+            ],
+            "tall": [
+              5.0,
+              10.0
+            ],
+            "grew": [
+              -0.01,
+              0.01
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "its trunk can be sawn through and the tree carried off",
+      "steps": [
+        {
+          "cut": {
+            "at": [
+              0.0,
+              0.6,
+              0.0
+            ]
+          }
+        },
+        {
+          "expect": {
+            "piece": 1,
+            "alive": false,
+            "can": [
+              "solid"
+            ]
+          }
+        },
+        {
+          "take": 1
+        },
+        {
+          "wait": 5.0
+        },
+        {
+          "expect": {
+            "solid": [
+              [
+                0.0,
+                0.3,
+                0.0
+              ]
+            ],
+            "open": [
+              [
+                0.0,
+                2.5,
+                0.0
+              ]
+            ],
+            "tall": [
+              0.3,
+              1.5
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

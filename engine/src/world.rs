@@ -13,7 +13,7 @@ use crate::edit::{EditLog, Edited, MaskField, SavedTile, WorldSave};
 use crate::modules::ModuleCheck;
 use crate::scene::{Combined, SceneWorld};
 use crate::water::WaterLog;
-use crate::{Answer, Compiled, Description, Instance, Limits, Region, Result, Wasm};
+use crate::{Answer, Compiled, Description, Instance, Limits, Material, Region, Result, Wasm};
 
 /// A world's areas, what was done to them, and their solid procedural geometry.
 pub struct OpenWorld {
@@ -120,5 +120,9 @@ impl<R: Region> Region for Solids<R> {
 
     fn describe(&mut self) -> Result<Description> {
         self.region.describe()
+    }
+
+    fn unsolid(&self, origin: [f32; 3], dir: [f32; 3], far: f32) -> Option<(f32, [f32; 3], Material)> {
+        self.world.raycast_unsolid(origin, dir, far)
     }
 }

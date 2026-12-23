@@ -12,6 +12,9 @@
 //! `stands` sets a thing out in such a world to be walked about: dry, in a puddle, and, if it
 //! grows, under a stone (`plateau-play --trial`).
 //!
+//! `left_alone` leaves copies of it to themselves where each wants for nothing, for as long as is
+//! asked: what they come to, and which limit keeps them there, whatever the module would go on to do.
+//!
 //! `on_copy` opens a copy of a save, makes one upgrade in it, runs its clock on, and undoes and
 //! redoes it, so that its owner sees what would come of it before anything is changed.
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,8 +44,14 @@ const LONGEST_NAME: usize = 80;
 /// Who tries it, and who else comes by.
 const TRIER: &str = "trier";
 const GUEST: &str = "guest";
+/// Whose the clock is while no one is by.
+const NOBODY: &str = "clock";
+/// How many are left alone together.
+const COPIES: usize = 4;
 /// The ticks a frame runs, as a window's does at its slowest.
 const FRAME: f32 = 4.0 / 60.0;
+/// The ground's module, in a trial's own folder.
+const GROUND: &str = "ground.area.wasm";
 /// Where the dry site and the wet one are on the ground they are tried on.
 const DRY: [f32; 2] = [16.0, 32.0];
 const WET: [f32; 2] = [48.0, 32.0];
@@ -272,6 +281,9 @@ impl Tests {
     /// Whether these can be a `kind`'s tests: few enough, each named once, asking only what a
     /// `kind` can be asked, and each asking something.
     pub fn check(&self, kind: Kind) -> Result<(), String> {
+        if kind == Kind::Blueprint && !self.is_empty() {
+            return Err("a blueprint is held to the checks in it, tried where it is built".into());
+        }
         if self.cases.len() > MOST_CASES || self.changed.len() > MOST_CASES {
             return Err(format!("an entry has at most {MOST_CASES} tests"));
         }
@@ -384,6 +396,16 @@ impl Room {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Room(dir))
     }
+
+    /// One with the ground (`GROUND`) and the module to be tried in it: the module's path.
+    fn with(ground: &[u8], bytes: &[u8], stem: &str) -> Result<(Room, String), String> {
+        let room = Room::new()?;
+        let module = format!("{stem}.wasm");
+        for (name, data) in [(GROUND, ground), (module.as_str(), bytes)] {
+            std::fs::write(room.0.join(name), data).map_err(|e| format!("{name}: {e}"))?;
+        }
+        Ok((room, module))
+    }
 }
 
 impl Drop for Room {
@@ -437,12 +459,8 @@ pub fn run(ground: &[u8], bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -
         return Err("an area has no tests: `plateau check` judges it".into());
     }
     let is = crate::gallery::observe(bytes, kind, stem).map_err(words)?;
-    let room = Room::new()?;
-    let module = format!("{stem}.wasm");
-    for (name, data) in [("ground.area.wasm", ground), (module.as_str(), bytes)] {
-        std::fs::write(room.0.join(name), data).map_err(|e| format!("{name}: {e}"))?;
-    }
-    let (save, sites) = grounds(&room.0, "ground.area.wasm", &[WET], &[DRY, WET])?;
+    let (room, module) = Room::with(ground, bytes, stem)?;
+    let (save, sites) = grounds(&room.0, GROUND, &[WET], &[DRY, WET])?;
     let mut world = open(save, &room.0)?;
     let start = world.state();
     let mut tried = Vec::new();
@@ -485,10 +503,8 @@ pub fn stands(root: &Path, ground: &str, module: &str, kind: Kind, like: Option<
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("element");
     let is = crate::gallery::observe(&bytes, Kind::Element, stem).map_err(words)?;
     let el = crate::compose::CompiledElement::load(module, &bytes, Limits::default()).map_err(words)?;
-    let scale = like.map_or(1.0, |c| c.scale);
-    let [lo, hi] = is.bounds.unwrap_or([[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]]);
-    let grown = el.definition.mature.unwrap_or((lo, hi));
-    let wide = [0, 2].iter().fold(0.25f32, |w, &k| w.most(-grown.0[k]).most(grown.1[k])) * scale;
+    let scale = planted_at(&el, like);
+    let Spread { hi, grown, wide } = spread(&is, &el, scale);
     let apart = (2.0 * wide + 1.5).least(24.0);
     let far = (START[1] as f32 - 2.5 * wide - 3.0).most(6.0);
     let mid = START[0] as f32;
@@ -506,8 +522,8 @@ pub fn stands(root: &Path, ground: &str, module: &str, kind: Kind, like: Option<
     for (&(set, _), at) in sets.iter().zip(&sites) {
         if set == "under a stone" {
             // Its lowest point a third of the way from its top now to its top grown.
-            let radius = 0.3 * (grown.1[1] - hi[1]).most(0.1) * scale;
-            let low = at[1] + (hi[1] + 0.34 * (grown.1[1] - hi[1])) * scale;
+            let radius = 0.3 * (grown[1] - hi[1]).most(0.1) * scale;
+            let low = at[1] + (hi[1] + 0.34 * (grown[1] - hi[1])) * scale;
             put_stone(&mut world, Actor { id: who, body: &mut body }, [at[0], low + radius, at[2]], radius)?;
         }
         let params = like.map_or(Ok(Vec::new()), |c| given(&is, c))?;
@@ -516,6 +532,171 @@ pub fn stands(root: &Path, ground: &str, module: &str, kind: Kind, like: Option<
         out.push(Stand { id: id.ok_or("it was placed, but nothing was added")?, set });
     }
     Ok((world.to_save(), out))
+}
+
+/// The scale a thing is set out at: its own, as whoever plants it would, or, if it could not grow
+/// as far as its author lets it there, the scale it is tested at.
+fn planted_at(el: &crate::compose::CompiledElement, like: Option<&Case>) -> f32 {
+    let most = crate::live::room::MOST_ROOM;
+    let fits = el.definition.mature.is_none_or(|(lo, hi)| (0..3).all(|k| -most <= lo[k] && hi[k] <= most));
+    if fits { 1.0 } else { like.map_or(1.0, |c| c.scale) }
+}
+
+/// How much ground a thing takes up.
+struct Spread {
+    /// Its highest corner as it is, and grown as far as it is let, in its own metres.
+    hi: [f32; 3],
+    grown: [f32; 3],
+    /// How far out it then stands, in the world's.
+    wide: f32,
+}
+
+fn spread(is: &Observed, el: &crate::compose::CompiledElement, scale: f32) -> Spread {
+    let [lo, hi] = is.bounds.unwrap_or([[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]]);
+    let most = crate::live::room::MOST_ROOM / scale;
+    let (low, grown) = el.definition.mature.map_or((lo, hi), |(lo, hi)| (lo.map(|v| v.most(-most)), hi.map(|v| v.least(most))));
+    let wide = [0, 2].iter().fold(0.25f32, |w, &k| w.most(-low[k]).most(grown[k])) * scale;
+    Spread { hi, grown, wide }
+}
+
+/// What came of copies of a thing left alone where each wants for nothing: a puddle about each
+/// foot, room between them, and no one by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Left {
+    pub seconds: f32,
+    pub copies: usize,
+    /// How far each may ever grow and what limits that, if it grows (`live::room::Bounds`).
+    pub bounds: Option<String>,
+    /// What they came to and what keeps them there, each with how many did.
+    pub came_to: Vec<(String, usize)>,
+    /// The body revision the first of them grew to, if it grows: its first param.
+    pub grown: Option<f32>,
+    /// How many still have something to do.
+    pub going: usize,
+    /// How often the one woken most was woken.
+    pub wakes: u64,
+}
+
+impl Left {
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!("{} left alone in puddles for {} min, no one by and no two of one seed", self.copies, self.seconds / 60.0)];
+        out.extend(self.bounds.iter().map(|b| format!("each {b}")));
+        out.extend(self.came_to.iter().map(|(what, n)| format!("{n} came to {what}")));
+        out.push(match self.going {
+            0 => format!("none of them goes on, after at most {} wakes each", self.wakes),
+            n => format!("{n} of them go on, after at most {} wakes each", self.wakes),
+        });
+        out.push("held as it was while it was paused, and gone without a trace when taken away".into());
+        out
+    }
+}
+
+/// Copies of the element `bytes`, whose file is named `stem`, no two of one seed, placed on `ground`
+/// (`run`) at its own scale (`planted_at`) and otherwise as `like` places it, and left alone for
+/// `seconds`. Then one is paused, let go on, and all are taken away: `Err` if they cannot be, or
+/// something of them is left.
+pub fn left_alone(ground: &[u8], bytes: &[u8], stem: &str, like: Option<&Case>, seconds: f32) -> Result<Left, String> {
+    let is = crate::gallery::observe(bytes, Kind::Element, stem).map_err(words)?;
+    let (room, module) = Room::with(ground, bytes, stem)?;
+    let el = crate::compose::CompiledElement::load(module.as_str(), bytes, Limits::default()).map_err(words)?;
+    let scale = planted_at(&el, like);
+    let half = (spread(&is, &el, scale).wide + 0.75).least(14.0);
+    let mid = START[0] as f32;
+    let at: Vec<[f32; 2]> = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]].map(|[x, z]| [mid + half * x, mid + half * z]).into_iter().take(COPIES).collect();
+    let (save, sites) = grounds(&room.0, GROUND, &at, &at)?;
+    let mut world = open(save, &room.0)?;
+    let mut body = Body::standing(&mut world.combined(), [START[0], sites[0][1] as f64 + 40.0, START[1]], person()).map_err(words)?;
+    let params = like.map_or(Ok(Vec::new()), |c| given(&is, c))?;
+    let mut ids = Vec::new();
+    for (pos, seed) in sites.into_iter().zip(SEED..) {
+        let place = Action::Place { module: module.clone(), pos, yaw: 0.0, rot: None, scale, fitted: false, opening: None, seed: Some(seed), params: params.clone() };
+        ids.push(done(world.apply_settled(Actor { id: TRIER, body: &mut body }, place))?.added.first().copied().ok_or("it was placed, but nothing was added")?);
+    }
+    done(world.apply_settled(Actor { id: TRIER, body: &mut body }, Action::Depart))?;
+    // Whose window runs the clock is nowhere near.
+    let mut away = Body::of_size(person());
+    away.feet = [2.0, 90.0, 2.0];
+    pass(&mut world, NOBODY, &mut away, seconds);
+
+    let mut ends: Vec<(End, Vec<f32>)> = Vec::new();
+    let (mut going, mut wakes) = (0, 0);
+    for &id in &ids {
+        let end = end_of(&mut world, id);
+        going += usize::from(end.goes);
+        wakes = wakes.max(world.life(id).map_or(0, |r| r.generation - 1));
+        let tall = world.find(id).zip(world.physics_of(id)).map_or(0.0, |(pl, p)| p.local_hi[1] * pl.scale);
+        match ends.iter_mut().find(|(e, _)| *e == end) {
+            Some((_, all)) => all.push(tall),
+            None => ends.push((end, vec![tall])),
+        }
+    }
+    let came_to = ends.into_iter().map(|(end, tall)| {
+        let (low, high) = tall.iter().fold((f32::INFINITY, 0.0f32), |(a, b), &t| (a.least(t), b.most(t)));
+        let (low, high) = (format!("{low:.2}"), format!("{high:.2}"));
+        let tall_ = if low == high { low } else { format!("{low} to {high}") };
+        (format!("{}, {tall_} m tall{}", end.stage, end.why), tall.len())
+    }).collect();
+    let grown = world.find(ids[0]).filter(|_| el.definition.mature.is_some()).and_then(|pl| pl.params.first().copied());
+    let left = Left { seconds, copies: ids.len(), bounds: world.bounds(ids[0]).map(|b| b.told()), came_to, grown, going, wakes };
+
+    let mut ask = |world: &mut World, action: Action, what: &str| done(world.apply_settled(Actor { id: TRIER, body: &mut body }, action)).map(|_| ()).map_err(|why| format!("it could not be {what}: {why}"));
+    if let Some(&id) = ids.iter().find(|&&id| world.life(id).is_some()) {
+        ask(&mut world, Action::Pause { id, paused: true }, "paused")?;
+        let held = world.life(id).cloned();
+        pass(&mut world, NOBODY, &mut away, 5.0);
+        if world.life(id).cloned() != held {
+            return Err("paused, it went on all the same".into());
+        }
+        ask(&mut world, Action::Pause { id, paused: false }, "let go on")?;
+    }
+    for &id in &ids {
+        ask(&mut world, Action::Remove { id }, "taken away")?;
+    }
+    if !world.placed.is_empty() || ids.iter().any(|&id| world.life(id).is_some()) {
+        return Err("taken away, something of it was left".into());
+    }
+    Ok(left)
+}
+
+/// After how many seconds the light goes out that an element `bytes`, whose file is named `stem`,
+/// gives where it is set down on `ground` and left alone. `None`: it gives none, or it is lit after
+/// `MOST_SECONDS` still.
+pub fn goes_out(ground: &[u8], bytes: &[u8], stem: &str) -> Result<Option<u32>, String> {
+    let (room, module) = Room::with(ground, bytes, stem)?;
+    let (save, sites) = grounds(&room.0, GROUND, &[], &[DRY])?;
+    let mut world = open(save, &room.0)?;
+    let mut body = Body::of_size(person());
+    body.feet = [START[0], f64::from(sites[0][1]), START[1]];
+    let place = Action::Place { module, pos: sites[0], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(SEED), params: Vec::new() };
+    let ids = done(world.apply_settled(Actor { id: TRIER, body: &mut body }, place))?.added;
+    Ok(world.going_out(Actor { id: TRIER, body: &mut body }, &ids, MOST_SECONDS as u32).first().map(|&(_, after)| after))
+}
+
+/// What an element has come to and what keeps it there, in words, and whether it goes on.
+#[derive(PartialEq)]
+struct End {
+    stage: String,
+    why: String,
+    goes: bool,
+}
+
+fn end_of(world: &mut World, id: u32) -> End {
+    if world.find(id).is_none() {
+        return End { stage: "nothing: it is gone".into(), why: String::new(), goes: false };
+    }
+    let Some(r) = world.reading(id, None) else {
+        return End { stage: "stand as they were placed".into(), why: String::new(), goes: false };
+    };
+    let (why, goes) = match (r.next, r.then) {
+        (Next::Stopped, Some(Err(why))) => (format!("stopped: {why}"), false),
+        (Next::Stopped, _) => ("stopped after a failed step".into(), false),
+        (Next::Paused(_), _) => ("paused".into(), false),
+        (Next::Asleep, _) => ("at rest: it asks for nothing more".into(), false),
+        (Next::Watching, _) => ("waiting for the water to change".into(), false),
+        (Next::Wake(_) | Next::Retry(_), Some(Err(why))) => (format!("waiting: {why}"), true),
+        (Next::Wake(_) | Next::Retry(_), _) => ("still going on".into(), true),
+    };
+    End { stage: format!("{:?}", r.stage), why: format!(", {why}"), goes }
 }
 
 /// The params `case` gives what `is`, in the order it declares them.
@@ -765,6 +946,7 @@ impl<'w> Trier<'w> {
                     Some(r) => match (r.next, r.then) {
                         (Next::Stopped, Some(Err(why))) => format!("{:?} (stopped: {why})", r.stage),
                         (Next::Stopped, _) => format!("{:?} (stopped)", r.stage),
+                        (Next::Paused(_), _) => format!("{:?} (paused)", r.stage),
                         (_, Some(Err(why))) => format!("{:?} (waits: {why})", r.stage),
                         _ => format!("{:?}", r.stage),
                     },
@@ -773,7 +955,7 @@ impl<'w> Trier<'w> {
                 if let Some(top) = self.top(&pl) {
                     said += &format!(", {top:.3} m tall");
                 }
-                if self.lit(pl.id) {
+                if self.world.is_lit(pl.id) {
                     said += ", lit";
                 }
                 if k == 0 { said } else { format!("piece {k} {said}") }
@@ -794,10 +976,6 @@ impl<'w> Trier<'w> {
         }
         out.sort();
         out
-    }
-
-    fn lit(&self, id: u32) -> bool {
-        self.world.scene.lights.iter().any(|(k, l)| k.0 == id && l.intensity > 0.0)
     }
 
     /// How far each of `points` (in `pl`'s own metres, as the answers are) is from what is solid
@@ -850,7 +1028,7 @@ impl<'w> Trier<'w> {
             return Err(if alive { "it has no life" } else { "it is alive" }.into());
         }
         if let Some(lit) = e.lit
-            && lit != self.lit(id)
+            && lit != self.world.is_lit(id)
         {
             return Err(if lit { "it gives no light" } else { "it gives light" }.into());
         }
@@ -936,10 +1114,12 @@ pub fn on_copy(save: WorldSave, root: &Path, who: &str, mut body: Body, id: Opti
     if let Some(id) = id {
         let Some(pl) = world.find(id).cloned() else { return Err(format!("in the copy it was gone after {seconds} s")) };
         if let Some(r) = world.reading(id, None) {
-            let wrong = match world.life(id).and_then(|l| l.refusal) {
-                Some(Refusal::OutOfRoom) => ", stopped where its room ends",
-                Some(_) => ", stopped: its last step failed",
-                None => "",
+            let wrong = match (world.life(id).and_then(|l| l.refusal), r.next, r.then) {
+                (Some(Refusal::OutOfRoom), ..) => ", stopped where its room ends".into(),
+                (_, Next::Stopped, Some(Err(why))) => format!(", stopped: {why}"),
+                (_, Next::Stopped, _) => ", stopped after a failed step".into(),
+                (Some(_), _, Some(Err(why))) => format!(", waits: {why}"),
+                _ => String::new(),
             };
             seen.push(format!("{seconds} s on it is {}{wrong}", r.stage));
         } else if was.as_ref().is_some_and(|w| w.pos != pl.pos || w.rot != pl.rot) {

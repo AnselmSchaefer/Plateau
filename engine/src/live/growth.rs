@@ -15,7 +15,7 @@ use crate::math::{Exact, dot3};
 use crate::wasm::life::{Anchors, Life};
 use super::history::{Done, When};
 use std::collections::{BTreeMap, BTreeSet};
-use crate::{Region, Result, Scene};
+use crate::{Instance, MeshData, Region, Result, Scene};
 use wasmtime::{bail, format_err};
 
 impl World {
@@ -36,6 +36,20 @@ impl World {
             || self.region.log.sdf_elements.iter().any(|entry| {
                 entry.placed.id != id && !riders.contains(&entry.placed.id) && entry.placed.is_promoted() && overlaps((entry.world_lo, entry.world_hi))
             })
+    }
+
+    /// How far the growing element `id` may ever reach from where it was planted, and what limits it
+    /// (`room`). `None`: it does not grow.
+    pub fn bounds(&self, id: u32) -> Option<super::room::Bounds> {
+        let pl = self.find(id)?;
+        let mature = self.catalog.get(&pl.module)?.definition.mature?;
+        Some(super::room::Bounds::of(pl.transform(), mature, self.life(id)?.room?, self.rules.growth_room))
+    }
+
+    /// The same of `el`, were it planted at `tf` in this world now: what a player is shown before
+    /// they plant it. It reserves nothing.
+    pub fn bounds_if_planted(&self, el: &crate::compose::CompiledElement, tf: crate::compose::PlacementTransform) -> Option<super::room::Bounds> {
+        super::room::Bounds::if_planted(el, tf, self.rules.growth_room)
     }
 
     /// What the whole shape of the growing body `id` reaches now from where it was planted,
@@ -391,9 +405,9 @@ impl World {
         }
         let clipped = crate::cut::clip_scene_scoped(&body.scene, &pl.clips, &pl.clip_limits);
         // Its room first: a hard limit, which no retry would change.
-        let room = self.life(id).and_then(|r| r.room).ok_or_else(|| format_err!("a growing body has no room"))?;
+        let bounds = self.bounds(id).ok_or_else(|| format_err!("a growing body has no room"))?;
         let reach = super::room::reach(&pl, &clipped).ok_or_else(|| format_err!("a growing body needs a shape"))?;
-        super::room::fits(&el.name, &room, &reach)?;
+        super::room::fits(&el.name, &bounds, &reach)?;
         let mut solids = added_solids(&old_raw, &body.scene, &pl)?;
         if self.graph.parent_of(id).is_some() {
             // A dormant stump can be cut or carved again before its wake.
@@ -422,7 +436,8 @@ impl World {
         anchors.retain(|_, p| !reached.iter().any(|&b| penetrates(b, (*p, *p))));
         let physics = ObjectPhysics::compute(&clipped, pl.scale);
         let (lo, hi) = corners_box(pl.transform(), physics.local_lo, physics.local_hi);
-        if !physics.rooted || !physics.world_mass_kg.is_finite() || !(0.0..=4.0).contains(&physics.world_span)
+        super::room::spans(&el.name, physics.world_span)?;
+        if !physics.rooted || !physics.world_mass_kg.is_finite() || physics.world_span < 0.0
             || (0..3).any(|i| !lo[i].is_finite() || !hi[i].is_finite() || lo[i] < pl.pos[i] - 4.0 || hi[i] > pl.pos[i] + 4.0)
         {
             bail!("growth outside the local trial volume");
@@ -443,8 +458,20 @@ impl World {
         if assemblies_cross(&movement.iter().map(|&(k, (_, _, sweep))| (k, sweep)).collect::<Vec<_>>()) {
             bail!("blocked anchor motion");
         }
-        solids.added.extend(movement.iter().map(|&(_, (_, _, sweep))| sweep));
-        self.clear_ground(&pl, &moving, solids.added)?;
+        let sweeps: Vec<Box3> = movement.iter().map(|&(_, (_, _, sweep))| sweep).collect();
+        let whole = solids.added.len();
+        solids.added.extend(&sweeps);
+        if let Err(why) = self.clear_ground(&pl, &moving, solids.added) {
+            // One box about a trunk and its crown is low and wide where neither is: what hangs
+            // together is looked at by itself.
+            let kept = old_raw.instances.iter().filter(|i| i.solid).count();
+            let mut pieces = solid_pieces(&body.scene, kept, &pl);
+            if pieces.len() == whole {
+                return Err(why);
+            }
+            pieces.extend(sweeps);
+            self.clear_ground(&pl, &moving, pieces)?;
+        }
         let moves = movement.into_iter().map(|(_, (m, pose, _))| (m, pose)).collect();
         Ok(Growth { placed: pl, local: clipped, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
     }
@@ -604,21 +631,35 @@ fn added_solids(old: &Scene, shape: &Scene, pl: &PlacedElement) -> Result<Solids
         } else {
             &mut boxes.added
         };
-        let world = pl.transform().transform_instance(*inst);
-        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for &i in &mesh.indices {
-            let p = crate::scene::instance_local_to_world(mesh.vertices[i as usize].pos, &world);
-            for k in 0..3 {
-                lo[k] = lo[k].least(p[k]);
-                hi[k] = hi[k].most(p[k]);
-            }
-        }
-        target.push((lo, hi));
+        target.push(box_of(mesh, &mesh.indices, inst, pl));
     }
     if previous.next().is_some() || boxes.added.is_empty() {
         bail!("growth must retain every solid and add at least one");
     }
     Ok(boxes)
+}
+
+/// The world box of the triangles `indices` of `mesh`, one of `pl`'s instances.
+fn box_of(mesh: &MeshData, indices: &[u32], inst: &Instance, pl: &PlacedElement) -> Box3 {
+    let world = pl.transform().transform_instance(*inst);
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for &i in indices {
+        let p = crate::scene::instance_local_to_world(mesh.vertices[i as usize].pos, &world);
+        for k in 0..3 {
+            lo[k] = lo[k].least(p[k]);
+            hi[k] = hi[k].most(p[k]);
+        }
+    }
+    (lo, hi)
+}
+
+/// A box about each connected piece of the solids past the first `kept`.
+fn solid_pieces(shape: &Scene, kept: usize, pl: &PlacedElement) -> Vec<Box3> {
+    let added = shape.instances.iter().filter(|i| i.solid).skip(kept);
+    added.flat_map(|inst| {
+        let mesh = &shape.meshes[inst.mesh as usize];
+        crate::cut::split_mesh_components(mesh).into_iter().map(move |piece| box_of(mesh, piece.as_flattened(), inst, pl))
+    }).collect()
 }
 
 #[cfg(test)]

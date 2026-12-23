@@ -673,6 +673,17 @@ impl World {
         self.graph.out_of(&node).any(|r| self.graph.holds_up(r.kind))
     }
 
+    /// Whether the element `id` stays where it was set down: something holds it up, its roots are in
+    /// something, or it needs neither.
+    pub fn stands(&mut self, id: u32) -> bool {
+        let Some(tf) = self.find(id).map(|p| p.transform()) else { return false };
+        self.is_held_up(id) || match self.footing(id) {
+            Some(Footing::Rooted) => self.roots_hold(id) || !self.contacts_at(id, tf).is_empty(),
+            Some(Footing::Ground | Footing::Floating | Footing::Body) => true,
+            Some(Footing::Loose | Footing::Held) | None => false,
+        }
+    }
+
     /// The graph of a save written without one (by hand, or by a test): each element owned by
     /// whoever placed it, and every loose one resting on what it touches.
     pub(super) fn derive_graph(&mut self) {

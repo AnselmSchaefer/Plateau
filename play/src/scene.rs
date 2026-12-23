@@ -528,11 +528,17 @@ pub fn build_merged_mesh(scene: &Scene, static_only: bool) -> Option<(Mesh, usiz
     acc.finish(f64::INFINITY, true).map(|b| (b.mesh, b.triangles))
 }
 
+/// How much a light shows. The picture is exposed for the day, at which a lantern drawn at its true
+/// lumens adds less than a hundredth of what the sky gives in the shade: no lamp would light a room.
+/// What is drawn is this many times the middle between what a light gives and how far it says it
+/// reaches, `√lumens · metres`, which grows with a lamp's size as its lumens do.
+const LAMPS: f32 = 480.0;
+
 fn light_components(l: &Light, eye: [f64; 3], scale: f64) -> (PointLight, Transform) {
     let s = scale as f32;
     let pl = PointLight {
         color: Color::srgb(l.color[0], l.color[1], l.color[2]),
-        intensity: (l.intensity * s * s).min(1e9),
+        intensity: (LAMPS * l.intensity.sqrt() * l.radius * s * s).min(1e9),
         range: (l.radius * s).max(0.05),
         shadow_maps_enabled: false,
         ..default()
@@ -865,8 +871,8 @@ pub fn sync(
             if left <= 0.0 {
                 continue;
             }
-            l.intensity *= left as f32;
-            let (next_pl, next_tf) = light_components(&l, origin, scale);
+            let (mut next_pl, next_tf) = light_components(&l, origin, scale);
+            next_pl.intensity *= left as f32;
             if *tf != next_tf {
                 *tf = next_tf;
             }
@@ -888,6 +894,17 @@ pub fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lantern a step away gives about as much as the sky does in the shade, and less than the sun;
+    /// and one a tenth as big gives as much a tenth of a step away.
+    #[test]
+    fn a_lamp_shows_by_day_at_every_size() {
+        let lantern = Light { id: 1, pos: [0.0; 3], color: [1.0; 3], intensity: 85.0, radius: 9.0 };
+        let small = Light { intensity: 0.85, radius: 0.9, ..lantern };
+        let lux = |l: &Light, away: f32| light_components(l, [0.0; 3], 1.0).0.intensity / (4.0 * std::f32::consts::PI * away * away);
+        assert!((1500.0..9000.0).contains(&lux(&lantern, 1.0)), "{}", lux(&lantern, 1.0));
+        assert!((lux(&small, 0.1) / lux(&lantern, 1.0) - 1.0).abs() < 1e-3);
+    }
 
     fn visuals() -> SceneVisuals {
         SceneVisuals {

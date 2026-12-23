@@ -80,6 +80,15 @@ fn work(script: &mut Scripted, root: &Path, kind: Kind, dir: &Path) -> Made {
     make(script, builder(), root, kind, dir, None, Settings::default(), &mut |_| {}).unwrap()
 }
 
+/// A model asked for something that grows is shown how that is written: it can open no file.
+#[test]
+fn the_guide_shows_what_a_life_is_and_one_that_grows() {
+    let guide = plateau_make::element_guide(repo()).unwrap();
+    for said in ["pub trait Lifecycle {", "impl Lifecycle for Oak {", "record definition-input", "## The brief (`brief.json`)", "MatureSize"] {
+        assert!(guide.contains(said), "{said}");
+    }
+}
+
 #[test]
 fn what_is_asked_for_is_agreed_on_then_made_and_mended_until_it_does_it() {
     let root = root("oak");
@@ -120,9 +129,14 @@ fn what_is_asked_for_is_agreed_on_then_made_and_mended_until_it_does_it() {
     assert_eq!(std::fs::read(dir.join("element.wasm")).unwrap(), std::fs::read(repo().join("elements/modules/growing-oak.wasm")).unwrap());
 
     let log = std::fs::read_to_string(dir.join("log.md")).unwrap();
-    assert!(log.starts_with(&format!("# {WORDS}\n\nKeeps everything it is held to, after 5 rounds, 0 s of the writer's, reckoned at $0.75.")), "{log}");
+    assert!(log.starts_with(&format!("# {WORDS}\n\nKeeps everything it is held to, after 5 rounds, 0 s of the writer's, worth $0.75 at the API's prices (estimated, actual billing unknown).")), "{log}");
     let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
     assert!(report.contains("### its stump sprouts and its trunk does not: kept") && report.contains("piece 1 without life") && !report.contains(WORDS), "{report}");
+    // Left alone where it wants for nothing, it is told how far it may grow and what it came to.
+    assert!(report.contains("## Left alone\n\n- 4 left alone in puddles for 10 min") && report.contains("each may grow to 3.7 m tall, 1.56 m out and 0.2 m deep, the size its author gave it") && report.contains("4 came to \"mature oak\", 3.00 m tall, at rest"), "{report}");
+
+    let left = gallery::run(&root, &["leave".into(), dir.display().to_string(), "--minutes".into(), "1".into()]).unwrap();
+    assert!(left.contains("4 left alone in puddles for 1 min") && left.contains("none of them goes on"), "{left}");
 
     // Published, it is what the next one who asks for as much is offered.
     let said = gallery::run(&root, &["publish".into(), dir.display().to_string()]).unwrap();
@@ -165,7 +179,7 @@ fn a_draft_that_never_keeps_its_brief_is_left_private_to_be_gone_on_with() {
     assert!(!dir.join("element.wasm").exists(), "a module that is no longer its source's is not left there");
     std::fs::write(dir.join("element.rs"), &oak).unwrap();
     let made = work(&mut Scripted::default(), &root, Kind::Element, &dir);
-    assert!(made.rounds.is_empty() && made.kept.is_some() && dir.join("element.wasm").exists());
+    assert!(made.rounds.is_empty() && made.kept.is_some() && dir.join("element.wasm").exists() && !dir.join("build").exists());
 
     // A brief that never comes is given up on too.
     let dir = begin(&root, Kind::Element, "nothing", None).unwrap();
