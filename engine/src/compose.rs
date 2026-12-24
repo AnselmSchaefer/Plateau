@@ -404,6 +404,8 @@ pub struct CompiledElement {
     pub scatter: Arc<Vec<crate::Scatter>>,
     /// The kinds of relation it declares (phase O), named after it (`rope/tether`).
     pub kinds: Vec<crate::graph::Declaration>,
+    /// What it does with other things, given no params (ISLAND_PLAN.md, I5).
+    pub workings: crate::workings::Workings,
     /// Its bounds for each set of params asked (by their bits).
     bounds_by_params: std::sync::Mutex<HashMap<Vec<u32>, Option<ElementBounds>>>,
 }
@@ -433,11 +435,13 @@ impl CompiledElement {
         // made of that moves it (phase N).
         probe.affordances()?;
         probe.parts()?;
+        let workings = probe.workings()?;
         // The kinds of relation it declares, named after it (phase O).
         let kinds = probe.declares(&namespace_of(&module))?;
         let mut definition = compiled.definition()?;
         definition.bind_switch(&preview_scene)?;
-        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
+        definition.bind_seeding(&workings)?;
+        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, workings, bounds_by_params: Default::default() }))
     }
 
     /// Its bounds in the SDF layer for a placement given `params`: an element with params may grow
@@ -483,6 +487,22 @@ fn decorated(placed: &PlacedElement, scene: Scene, physics: &ObjectPhysics, stag
     }
     let local = cull_non_solid_by_mask(&scene, &placed.local_edits, physics.local_lo, physics.local_hi);
     (local, staged.then(|| Box::new(scene)))
+}
+
+/// What of `raw` the element `placed` still does: a piece cut from it only burns; carved, a grip or
+/// a stroke whose place is no longer in or on its solid is gone with it.
+fn surviving_workings(raw: &crate::workings::Workings, placed: &PlacedElement, solid: Option<&MeshSdf>) -> crate::workings::Workings {
+    if !placed.clips.is_empty() || placed.local_edits.iter().any(|e| e.cut.is_some()) {
+        return raw.of_a_piece();
+    }
+    let Some(solid) = solid.filter(|_| !placed.local_edits.is_empty()) else { return raw.clone() };
+    let left = |p: [f32; 3], within: f32| {
+        solid.sample(p, f32::INFINITY).is_some_and(|a| placed.local_edits.iter().fold(a, |a, e| e.apply(p, a)).distance <= within)
+    };
+    let mut out = raw.clone();
+    out.grips.retain(|g| left(g.at, 0.25 * g.across));
+    out.strokes.retain(|s| left(s.at, 0.25 * s.radius));
+    out
 }
 
 type PromotedKey = (String, u64, Vec<u32>, Vec<[u32; 4]>, Vec<u32>);
@@ -1246,6 +1266,10 @@ struct LiveElement {
     /// What it is made of that moves it (`Region::parts`, phase N), in its own frame: nothing once
     /// it is cut apart or masked (half a car is no car).
     parts: crate::Parts,
+    /// What it does with other things (`Region::workings`, ISLAND_PLAN.md I5): a piece cut from it
+    /// only burns, and what is carved away of a grip or an edge is gone.
+    raw_workings: crate::workings::Workings,
+    workings: crate::workings::Workings,
     held: bool,
     /// When true for a promoted element (viewer size > `scale * PROMOTED_SDF_MAX_SIZE_RATIO`),
     /// keeps its solid mesh collidable in `SceneWorld` as a macro-scale proxy (the coarse SDF
@@ -1530,6 +1554,23 @@ impl ElementRuntime {
     }
 
     /// What the element `id` offers a character (phase M), in its own frame.
+    pub fn workings_of(&self, id: u32) -> Option<&crate::workings::Workings> {
+        let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
+        Some(&self.live[i].workings)
+    }
+
+    /// The elements for which `want` of their workings holds, in order of id.
+    pub fn working(&self, want: impl Fn(&crate::workings::Workings) -> bool) -> Vec<u32> {
+        self.live.iter().filter(|l| want(&l.workings)).map(|l| l.placed.id).collect()
+    }
+
+    /// What `id` is made of that moves it, held or fitted to something or not (`parts_of` answers only
+    /// for what stands in the world).
+    pub fn made_of(&self, id: u32) -> Option<&crate::Parts> {
+        let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
+        Some(&self.live[i].parts)
+    }
+
     pub fn affordances_of(&self, id: u32) -> Option<&crate::Affordances> {
         self.live.iter().find(|l| l.placed.id == id && !l.held).map(|l| &l.affordances)
     }
@@ -1542,7 +1583,7 @@ impl ElementRuntime {
 
     /// The placed elements made of parts (phase N), by id, in order.
     pub fn with_parts(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.live.iter().filter(|l| !l.held && !l.parts.is_empty()).map(|l| l.placed.id).collect();
+        let mut ids: Vec<u32> = self.live.iter().filter(|l| !l.held && l.parts.moves()).map(|l| l.placed.id).collect();
         ids.sort_unstable();
         ids
     }
@@ -1695,6 +1736,7 @@ impl ElementRuntime {
         }
         let raw_affordances = wasm.affordances()?;
         let raw_parts = wasm.parts()?;
+        let raw_workings = wasm.workings()?;
         let raw_has_parts = !raw_parts.is_empty();
         let has_mask_or_clip = !placed.clips.is_empty() || !placed.local_edits.is_empty();
         // Articulated vehicle `parts` survive local carving (`a_carved_car_still_drives_taking_its_carving_along`)
@@ -1720,6 +1762,7 @@ impl ElementRuntime {
             &placed.local_edits,
             raw_has_parts,
         );
+        let workings = surviving_workings(&raw_workings, &placed, mesh_sdf.as_deref());
         let (local_scene, unmasked) = decorated(&placed, clipped, &base_physics, staged);
         let carving = carving.filter(|_| placed.is_promoted());
         let solid_proxy = placed.is_promoted() && viewer_size > placed.scale * PROMOTED_SDF_MAX_SIZE_RATIO;
@@ -1756,6 +1799,8 @@ impl ElementRuntime {
             raw_has_parts,
             affordances,
             parts,
+            raw_workings,
+            workings,
             held: false,
             solid_proxy,
         };
@@ -1893,6 +1938,7 @@ impl ElementRuntime {
                 l.raw_has_parts,
             );
             world.set_holds(pl.id, &l.affordances.climbs);
+            l.workings = surviving_workings(&l.raw_workings, &l.placed, l.mesh_sdf.as_deref());
         }
         let carving = carving.filter(|_| l.placed.is_promoted());
         let same = match (&l.carving, &carving) {
@@ -1979,6 +2025,17 @@ impl ElementRuntime {
             world.relocate_layer_fast(record.id, &l.local_scene, tf, l.skip_solid());
         }
         Some(transform_scene(&l.drawn_scene, tf))
+    }
+
+    /// Whether anything is.
+    pub fn any_held(&self) -> bool {
+        self.live.iter().any(|l| l.held)
+    }
+
+    /// What `id` draws, at `tf`, held or not.
+    pub fn drawn_at(&self, id: u32, tf: PlacementTransform) -> Option<Scene> {
+        let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
+        Some(transform_scene(&self.live[i].drawn_scene, tf))
     }
 
     /// The elements in someone's hands, by id, in order.

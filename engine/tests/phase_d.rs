@@ -84,7 +84,7 @@ fn a_sealed_save_names_its_modules_relative_to_the_root_with_their_hashes() {
     assert_eq!(save.recorded_hash(GARDEN), Some(garden_hash.as_str()));
 
     let text = save.to_text();
-    assert!(text.starts_with("plateau-world 14\n"), "{text}");
+    assert!(text.starts_with("plateau-world 15\n"), "{text}");
     assert!(text.contains(&format!("module {GARDEN} sha256 {garden_hash}\n")), "{text}");
     assert!(!text.contains(&root.to_string_lossy().into_owned()), "no absolute paths left: {text}");
     let again = WorldSave::from_text(&text).unwrap();
@@ -153,7 +153,7 @@ fn a_save_carried_elsewhere_still_opens() {
 
 #[test]
 fn only_the_present_version_loads_and_an_unsealed_one_is_sealed_when_written() {
-    let now = "plateau-world 14
+    let now = "plateau-world 15
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
@@ -168,7 +168,7 @@ tile 0 0 areas/modules/garden.wasm seed 7
     let mut again = save;
     again.seal(&repo_root()).unwrap();
     let text = again.to_text();
-    assert!(text.starts_with("plateau-world 14
+    assert!(text.starts_with("plateau-world 15
 "));
     assert!(text.contains(&format!("module {GARDEN} sha256 ")));
 
@@ -183,8 +183,8 @@ module {GARDEN} sha256 {hash}
 ")).is_err());
     // Any other version is refused, saying which it reads.
     for v in [7, 10, 11, 12, 13] {
-        let e = WorldSave::from_text(&now.replace("plateau-world 14", &format!("plateau-world {v}"))).expect_err("another version");
-        assert!(format!("{e:#}").contains("reads only `plateau-world 14`"), "{e:#}");
+        let e = WorldSave::from_text(&now.replace("plateau-world 15", &format!("plateau-world {v}"))).expect_err("another version");
+        assert!(format!("{e:#}").contains("reads only `plateau-world 15`"), "{e:#}");
     }
 }
 

@@ -14,6 +14,7 @@ use crate::compose::PlacementTransform;
 use crate::cut::{check_carry_with_strength, format_mass};
 use crate::edit::SavedCharacter;
 use crate::graph::{Kind, Node, Relation};
+use crate::math::Exact;
 use crate::modules::relative_to_root;
 use crate::physics::{BuoyancyState, compute_buoyancy};
 use crate::rules::{RuleBook, tile_of_point};
@@ -170,7 +171,7 @@ impl World {
     /// What `actor`, about to be `height` tall with `strength` kg of carrying and `mass` kg, can
     /// no longer keep: a seat it no longer fits (it stands), what it carries (set down at its
     /// feet), a boat it would sink (it lets go). What the player is told.
-    fn refit_to(&mut self, actor: &mut Actor<'_>, height: f32, strength: f32, mass: f32, name: &str) -> Vec<String> {
+    fn refit_to(&mut self, actor: &mut Actor<'_>, height: f32, strength: f32, mass: f32, name: &str, hands: &[crate::character::Hand]) -> Vec<String> {
         let mut notes = Vec::new();
         // An element's seat it no longer fits, or a control it can no longer work, it leaves.
         if let Some((id, k)) = self.seat_of(actor.id)
@@ -220,6 +221,12 @@ impl World {
                 notes.push(format!("dropped {what} (too heavy for {name})"));
             }
         }
+        // What their hands will not hold.
+        let dropped = self.unfit_hands(actor.id, hands, strength);
+        if !dropped.is_empty() {
+            let _ = self.empty_hands(actor, |h| dropped.contains(&h));
+            notes.push(format!("put down what {name} cannot hold"));
+        }
         if let Some(boat_id) = self.piloting.get(actor.id).copied()
             && let (Some(pl), Some(phys)) = (self.find(boat_id).cloned(), self.runtime.physics_of(boat_id))
         {
@@ -231,6 +238,15 @@ impl World {
             }
         }
         notes
+    }
+
+    /// Which of `player`'s hands hold what they could not with `hands` and `strength`.
+    pub(super) fn unfit_hands(&self, player: &str, hands: &[crate::character::Hand], strength: f32) -> Vec<u16> {
+        let fits = |hand: u16, grip: u16, id: u32| {
+            let (Some(h), Some(g), Some(pl)) = (hands.iter().find(|h| h.id == hand), self.workings_of(id).and_then(|w| w.grip(grip)), self.find(id)) else { return false };
+            g.across * pl.scale <= h.opening && self.loaded_kg(id) <= h.load.least(strength)
+        };
+        self.in_hands(player).into_iter().filter(|&(hand, grip, id)| !fits(hand, grip, id)).map(|(hand, ..)| hand).collect()
     }
 
     /// The character `module` as `actor` would be it where they stand: loaded and checked, held to
@@ -273,7 +289,7 @@ impl World {
         };
         let spec = after.spec.clone();
         let clamped = *spec != *after.raw;
-        let mut notes = self.refit_to(actor, spec.body.height, spec.capabilities.strength, spec.body.mass, &spec.body.name);
+        let mut notes = self.refit_to(actor, spec.body.height, spec.capabilities.strength, spec.body.mass, &spec.body.name, &spec.hands);
         self.take_on(actor, after);
         let mut msg = format!("became {} ({:.2} m, carry {})", spec.body.name, spec.body.height, format_mass(spec.capabilities.strength));
         if clamped {
@@ -297,7 +313,7 @@ impl World {
             Err(e) => return Outcome::Denied(format!("room check failed: {e:#}")),
         }
         let strength = crate::cut::max_carry_mass_kg(size);
-        let notes = self.refit_to(actor, size, strength, crate::physics::player_mass_kg(size), "you");
+        let notes = self.refit_to(actor, size, strength, crate::physics::player_mass_kg(size), "you", &[]);
         let before_size = actor.body.size;
         actor.body.reset_to_size(size);
         self.characters.remove(actor.id);

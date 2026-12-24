@@ -362,6 +362,58 @@ fn interact(&mut self, p: &PlayerState, _now: &Now) -> Vec<Command> {
 A world's rule book may let a declared kind joining an element to a character count as owning it
 (`grant world/lent_to`): who it is lent to may then cut, carry and tie it where only its owner may.
 
+## What it does with other things: `workings` (optional; I5)
+
+`fn workings(&self) -> Workings` says what an element does with things its author never met: a tool in a
+hand, a part that comes off, a tank, a fire, a wheel in a stream, a mill, seeds. It is **data**, asked once
+at load beside `affordances`. The engine does the work and measures it against the world, so a claim here
+never says what is dug, burnt or cut, only how. Metres, kilograms, joules and ticks (1/60 s) at scale 1.
+Leave out what it has not:
+
+```rust
+fn workings(&self) -> Workings {
+    Workings {
+        grips: vec![Grip::new(4, "handle", point(0.0, 0.92, 0.0), point(0.0, -1.0, 0.0), 0.032)],
+        strokes: vec![Stroke::new(1, "dig", Deed::Dig, point(0.0, 0.0, 0.0), 0.1, 0.3, 30).wears(2, 40)],
+        ..Workings::default()
+    }
+}
+```
+
+IDs are yours, never nought, each its own among its kind, and **kept for good**: a later version is matched
+to what is placed by them. A grip or a worn part whose ID is gone after an upgrade is dropped, with its wear.
+
+| Field | What it says | What the engine does |
+|---|---|---|
+| `grips` | where a hand closes, which way the working end is from there, how thick it is there | a character with a hand that opens that wide, reaches it and bears its weight holds it (`Shift+G`) |
+| `strokes` | `Dig` (soil, sand, moss: a shovel), `Hew` (stone too: a pick), `Saw` (wood) or `Kindle` (sets alight): the working end, a radius, how far it reaches and how often | at each stroke, what is there is taken if its material, its owner and the rule book allow. At most 0.15 m a stroke within 1.2 m by hand |
+| `.wears(part, n)` | the part of it that lasts `n` strokes | a stroke that does nothing wears nothing; a worn part makes no more strokes, and everything else goes on |
+| `.worked(control, joules)` | a machine's stroke, made by whoever works that control and paid from its `tank` | up to 0.6 m within 4 m, for at least 100 kJ a cubic metre |
+| `sockets` | a place a part fits: the word it `fits`, the heaviest it bears, and which of its `parts` a motor there `drives` | whatever has a `plug` with that word, the same scale and no more weight can be fitted (`Shift+F`) and taken off, by whoever may move both |
+| `plug` | the word it fits, and where on it | it goes where its host goes; its weight, tank, strokes and motor are the host's while it is on, and its own again after |
+| `tank` | how much it holds, what it is made with, and which materials fill it | parts with a `Motor` and worked strokes draw on it, and stop at nought. It is filled by feeding it something made of those |
+| `hearth` | watts at a point, felt as far as `reach`; `.while_lit()` for only while its light is on | warms what is near, by how near. Wood dries, then takes fire |
+| `tinder` | what it takes fire at, how damp it is made, how much is left | without it, what is made of wood, leaf or moss burns as that does, and nothing else does |
+| `water_wheel` | its middle, axle, radius and width | running water through it turns it, by how far the water falls. Still water does not |
+| `shaft` | where power goes in or out, and how far it reaches | two shafts whose reaches meet can be coupled (`3`, then `3`) |
+| `mill` | a bed, which materials it takes, the length of a piece, the `kerf` each cut wastes and the work of it | whatever of those materials lies in the bed is cut into pieces while its shaft is turned. It never asks what the thing was |
+| `seeding` | see *Seeding* below | |
+
+Say no more than is true of its shape. A grip is on the solid it is held by, a working end at the end of
+it. `across` is the shaft's thickness there. A person's hand opens some 4.5 cm and holds some 25 kg. A tiny's
+opens a hundredth of that, so a shovel for the tiny is the same module placed at scale 0.01.
+
+What fits what is a **word**: `Socket::new(1, "engine mount", "engine/small", …)` takes any plug that
+says `engine/small`, whoever made it. Use a word another maker would guess, and say it in the brief. What
+is taken off a vehicle leaves it whole: draw the chassis complete without its engine, give the socket
+`drives` with the places of the wheels in `parts`, and put the `Motor` in the engine's own `parts`.
+
+See the [shovel](../elements/shovel/element.rs), its [shaft](../elements/shovel-shaft/element.rs) and
+[blade](../elements/shovel-blade/element.rs) apart, the [torch](../elements/torch/element.rs), the
+[roadster's chassis](../elements/roadster-chassis/element.rs) and its [engine](../elements/roadster-engine/element.rs),
+the [excavator](../elements/excavator/element.rs), the [water wheel](../elements/water-wheel/element.rs) and the
+[saw bench](../elements/saw-bench/element.rs).
+
 ## Skeleton
 
 ```rust
@@ -455,6 +507,49 @@ Scene and player bounds are conservative, so a clear point can flag as
 occupied near an irregular shape. An immersion subscription still requires
 one wet probe alone.
 
+### Asking what the place is like (I5)
+
+Beside `Wet` and `Occupied`, a probe may ask for a number. It arrives in `measure`, with `value` `None`:
+
+| `Fact` | Unit | What it is |
+|---|---|---|
+| `Season` | 0 to 1 | how far through the year: 0 the first of spring, 0.25 summer, 0.5 autumn, 0.75 winter |
+| `Warmth` | degrees | the air there: 0 in midwinter, 24 in midsummer, colder higher up |
+| `Light` | 0 to 1 | how strong the sun is, by how much of the sky the point sees. 0.65 in the open in spring; next to nothing under a roof |
+| `Moisture` | 0 to 1 | how near water is in the ground, and the season's rain. 0.1 to 0.3 away from water, 1 at its edge |
+| `Kin` | a count | other living things within 8 m in a form **of the same name** as this one is in, whoever made them |
+
+They are asked only when it wakes, at that moment, so ask as seldom as will do: a plant that looks every
+five seconds is quick. A year is 48 minutes unless the world says otherwise. Keep what must last between
+wakes in your state (the shadow passed; the other flower has faded). `Kin` is how a flower is pollinated:
+call the form `flowering`, and any plant with a form of that name counts, and is counted.
+
+### Seeding (I5)
+
+A staged element may let children go. Declare what the family costs and how far it goes in `workings`:
+
+```rust
+seeding: Some(Seeding::new(child_form, spread_m, costs, holds).ends_in(last_form)),
+```
+
+The engine, not the module, fills its reserve: a hundred a second in full light on wet ground, less with
+less of either, up to `holds`. It is `now.stock`. To let children go, return their `births` (each the child
+form, a place in this one's own frame and `stock` 0) and `spend` exactly `costs` times how many. A child
+comes to stand on the ground there, a little above or below. **One that finds no place costs nothing**: it is
+unspent, so do not count your children, count your chances, and stop after some number of them.
+
+A child is refused if there is no room for its whole `mature` size, no earth, another's land, a lock, a route
+or a claim in the way, or if its tile, its family or the share of the ground that wild growth may cover is
+full (`grove`, `family` and `grove-room` in the rule book). None stands farther than `spread` from the first
+of the family, however many generations on. In a world several play in, nothing seeds unless its rule book
+says so. Its parent's owner owns it, if they still may plant there when it is born.
+
+**Let it end.** A form with no wake costs nothing, and still takes its room. `ends_in(form)` says that in
+that form it is spent, and the world clears it away: the ground is free for the next.
+
+The [wildflower](../elements/wildflower/element.rs) and the [clover](../elements/clover/element.rs) are of
+different makers, take each other for kin, and race for the same ground.
+
 ### Growing a rooted element (I2 trial)
 
 The [growing oak](../elements/growing-oak/element.rs) has three forms. Try
@@ -514,8 +609,8 @@ body is sawn. A cut is kept against the instances there were when the body next
 grows: it trims whatever stands in one of those places of the list, new wood too.
 So a stump that sprouts keeps every instance it had, its leaves included (the cut
 has already taken them off), and adds the new wood and leaves after them all.
-Use static instances, no lights, switches, parts, seats, controls, commands
-or births. Holds to climb by are allowed: give each one's two anchors in
+Use static instances, no lights, switches, parts, seats, controls or commands,
+and no births unless it declares `seeding`. Holds to climb by are allowed: give each one's two anchors in
 `climb_anchors`, in the same order as `offers.climbs`, with its low and
 high ends exactly at those anchors, and offer the same holds from
 `affordances` for the same parameters. The trial permits 24,576 indices across instances, a 4 m solid
@@ -663,9 +758,12 @@ Answer with one ```` ```json ```` block:
   forms the request is about; the element may have more. Do not list a growing body's
   `body revision`, though a test may give it.
 - **`cannot`**: everything asked for that nothing here does. Never leave it out quietly, and never
-  write a test that only seems to show it. There is no heat or fire, no weather, seasons or decay, no
-  sound, no harm to players and no tool in a hand. An element takes or pours no water once it is
-  placed, makes no other elements, and knows others only by the relations it declares.
+  write a test that only seems to show it. There is no
+  sound and no harm to players. What heats, burns, digs, saws, mills, is held or runs on a tank does it
+  by its `workings` alone, as the engine measures it, and is told nothing of it: no blade spins because a
+  shaft turns. Weather is the season's, and no day differs from the next. An element takes or pours no
+  water once it is placed, makes no other elements but its own seedlings (`seeding`), and knows others
+  only by the relations it declares.
 - **`tests`**: as in the next section. Every form is come to in at least one, of these or of what it
   is made from. Show the difference a rule makes: the same element where it holds and where it does not, for as long. Leave room in
   every number for a shape you have not drawn yet.
@@ -732,8 +830,9 @@ element's own metres, at scale one.
 - **`expect`** any of: `form` (the name of the form it is in), `alive` (whether it has a life at all),
   `solid` and `open` (points), `tall` (`[least, most]`, by its solids), `grew` (how much taller than
   when it was placed, or last carved or cut), `lit` (whether it gives light) and `can` (what it
-  offers now: `carvable`, `climb`, `control`, `grows`, `lifecycle`, `light`, `moves`, `opens`,
-  `relations`, `seat`, `solid`, `use`). `"piece": N` asks one of its pieces.
+  offers now: `burns`, `carvable`, `climb`, `control`, `dig`, `grip`, `grows`, `heat`, `hew`, `kindle`,
+  `lifecycle`, `light`, `mill`, `moves`, `opens`, `plug`, `relations`, `saw`, `seat`, `seeds`, `shaft`,
+  `socket`, `solid`, `tank`, `use`, `water-wheel`). `"piece": N` asks one of its pieces.
 
 A growing element's whole room must fit in 4 m each way from where it stands, so test a large one
 at a scale it can be placed at.

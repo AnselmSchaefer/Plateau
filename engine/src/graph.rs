@@ -18,10 +18,13 @@
 //! | `plays_as` | a player → the character module they are | `Become` (phase L) | — |
 //! | `seated_in` | a player → the element they sit in | `Sit`; ended by `Leave`, by the element cut apart, carried or removed, or the character no longer fitting (phase M) | which of its seats |
 //! | `works` | a player → the element whose control they work | `Work`; ended as `seated_in` is, and by `Leave` (phase M) | which of its controls |
+//! | `holds` | a player → the element in their hand | `Hold`; ended by `Release`, by leaving the world, by the element cut, burnt or gone, by a character without that hand (I5) | the hand and the grip |
+//! | `fitted_to` | an element → the one it is fitted on and goes with | `Fit`, and an upgrade that parts it; ended by `Unfit` (I5) | the socket |
+//! | `turns` | an element → the one its shaft turns | `Couple`; ended by `Uncouple`, or either end gone or moved off (I5) | — |
 //!
 //! The graph changes only by `World::apply`: each change is a `GraphDelta` (relations added and
 //! removed), reported in the action's `Summary` and kept with its undo, which reverts it. Saved as
-//! `rel <kind> <from> <to> [data]` lines in `plateau-world 14`, where `3` is element 3, `terrain`
+//! `rel <kind> <from> <to> [data]` lines in `plateau-world 15`, where `3` is element 3, `terrain`
 //! the terrain, `@name` a player, `edit:4` the terrain's fifth edit, `water:2` water body 2, and
 //! `obj:0:100` the object 100 of the first area's own scene (the pond's raft).
 
@@ -140,6 +143,12 @@ pub enum Kind {
     SeatedIn,
     /// A player works one of an element's controls (phase M).
     Works,
+    /// A player holds an element in a hand, by one of its grips (ISLAND_PLAN.md, I5).
+    Holds,
+    /// An element fits on another, its plug in one of the other's sockets, and is carried by it (I5).
+    FittedTo,
+    /// An element's shaft turns another's (I5).
+    Turns,
     /// A kind declared by a module or a rule book (phase O): what it means is its `Declaration`.
     Declared(KindName),
 }
@@ -158,7 +167,7 @@ impl<'de> Deserialize<'de> for Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 14] = [
         Kind::DerivedFrom,
         Kind::RestsOn,
         Kind::OwnedBy,
@@ -170,6 +179,9 @@ impl Kind {
         Kind::PlaysAs,
         Kind::SeatedIn,
         Kind::Works,
+        Kind::Holds,
+        Kind::FittedTo,
+        Kind::Turns,
     ];
 
     pub fn name(&self) -> &str {
@@ -186,6 +198,9 @@ impl Kind {
             Kind::PlaysAs => "plays_as",
             Kind::SeatedIn => "seated_in",
             Kind::Works => "works",
+            Kind::Holds => "holds",
+            Kind::FittedTo => "fitted_to",
+            Kind::Turns => "turns",
         }
     }
 
@@ -227,7 +242,8 @@ impl Kind {
             Kind::FloodedBy => matches!((from, to), (Node::Water(_), Node::Edit(_))),
             Kind::Uprooted => matches!((from, to), (Node::Element(_), Node::Terrain)),
             Kind::PlaysAs => matches!((from, to), (Node::Player(_), Node::Character(_))),
-            Kind::SeatedIn | Kind::Works => matches!((from, to), (Node::Player(_), Node::Element(_))),
+            Kind::SeatedIn | Kind::Works | Kind::Holds => matches!((from, to), (Node::Player(_), Node::Element(_))),
+            Kind::FittedTo | Kind::Turns => matches!((from, to), (Node::Element(a), Node::Element(b)) if a != b),
             // Its declaration says (`Graph::check`); only its ends' sorts are asked here.
             Kind::Declared(_) => Ends::of(from) != 0 && Ends::of(to) != 0 && from != to,
         }
@@ -619,6 +635,10 @@ pub enum Data {
     Seat(u32),
     /// Which of an element's controls (`works`, phase M).
     Control(u32),
+    /// Which hand holds it, and by which of its grips (`holds`, I5): their modules' own ids.
+    Grip { hand: u16, grip: u16 },
+    /// Which of the other's sockets it is in (`fitted_to`, I5).
+    Socket(u16),
     /// A declared relation's numbers and anchors (phase O).
     Declared(Values),
 }
@@ -714,6 +734,18 @@ impl Relation {
         Relation { kind: Kind::Works, from: Node::Player(player.to_string()), to: Node::Element(id), data: Data::Control(control) }
     }
 
+    pub fn holds(player: &str, id: u32, hand: u16, grip: u16) -> Relation {
+        Relation { kind: Kind::Holds, from: Node::Player(player.to_string()), to: Node::Element(id), data: Data::Grip { hand, grip } }
+    }
+
+    pub fn fitted_to(id: u32, host: u32, socket: u16) -> Relation {
+        Relation { kind: Kind::FittedTo, from: Node::Element(id), to: Node::Element(host), data: Data::Socket(socket) }
+    }
+
+    pub fn turns(driver: u32, driven: u32) -> Relation {
+        Relation::new(Kind::Turns, Node::Element(driver), Node::Element(driven))
+    }
+
     pub fn plays_as(player: &str, module: &str) -> Relation {
         Relation::new(Kind::PlaysAs, Node::Player(player.to_string()), Node::Character(module.to_string()))
     }
@@ -733,6 +765,10 @@ impl Relation {
             (Kind::Fills, Data::Opening(o)) => o.validate(),
             (Kind::Fills, _) => bail!("a `fills` relation needs its opening"),
             (Kind::SeatedIn, Data::Seat(_)) | (Kind::Works, Data::Control(_)) => Ok(()),
+            (Kind::Holds, Data::Grip { hand, grip }) if hand != 0 && grip != 0 => Ok(()),
+            (Kind::FittedTo, Data::Socket(k)) if k != 0 => Ok(()),
+            (Kind::Holds, _) => bail!("a `holds` relation needs its hand and its grip"),
+            (Kind::FittedTo, _) => bail!("a `fitted_to` relation needs its socket"),
             (Kind::SeatedIn, _) => bail!("a `seated_in` relation needs its seat"),
             (Kind::Works, _) => bail!("a `works` relation needs its control"),
             (Kind::Declared(_), Data::Declared(v)) => v.validate().map_err(|e| format_err!("`{}`: {e}", self.kind.name())),
@@ -754,6 +790,8 @@ impl Relation {
             Data::Split => s.push_str(" split"),
             Data::Seat(k) => s.push_str(&format!(" seat {k}")),
             Data::Control(k) => s.push_str(&format!(" control {k}")),
+            Data::Grip { hand, grip } => s.push_str(&format!(" hand {hand} grip {grip}")),
+            Data::Socket(k) => s.push_str(&format!(" socket {k}")),
             Data::Declared(v) => {
                 if v.n > 0 {
                     s.push_str(" values");
@@ -789,6 +827,11 @@ impl Relation {
             ["split"] => Data::Split,
             ["seat", k] => Data::Seat(k.parse().map_err(|e| format_err!("line {line_no}: bad seat `{k}`: {e}"))?),
             ["control", k] => Data::Control(k.parse().map_err(|e| format_err!("line {line_no}: bad control `{k}`: {e}"))?),
+            ["hand", h, "grip", g] => {
+                let id = |s: &str| s.parse::<u16>().map_err(|e| format_err!("line {line_no}: bad id `{s}`: {e}"));
+                Data::Grip { hand: id(h)?, grip: id(g)? }
+            }
+            ["socket", k] => Data::Socket(k.parse().map_err(|e| format_err!("line {line_no}: bad socket `{k}`: {e}"))?),
             rest if matches!(kind, Kind::Declared(_)) => {
                 let (mut values, mut from_at, mut to_at) = (Vec::new(), None, None);
                 let mut rest = rest;
@@ -832,6 +875,9 @@ impl std::fmt::Display for Relation {
             Kind::PlaysAs => "plays as",
             Kind::SeatedIn => "sits in",
             Kind::Works => "works",
+            Kind::Holds => "holds",
+            Kind::FittedTo => "is fitted to",
+            Kind::Turns => "turns",
         };
         write!(f, "{} {verb} {}", self.from, self.to)
     }
@@ -1332,7 +1378,7 @@ impl Graph {
             .filter(|r| match self.declaration(r.kind) {
                 Some(d) => (r.from == node || r.to == node) && d.on_remove == Lasting::Ends,
                 None if matches!(r.kind, Kind::Declared(_)) => r.from == node || r.to == node,
-                None => r.from == node || (r.to == node && Graph::rests_on_host(r.kind)),
+                None => r.from == node || (r.to == node && (Graph::rests_on_host(r.kind) || matches!(r.kind, Kind::Holds | Kind::FittedTo | Kind::Turns))),
             })
             .collect()
     }

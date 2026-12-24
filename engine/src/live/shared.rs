@@ -88,6 +88,7 @@ impl World {
                     self.reach_into(a, out);
                 }
             }
+            WorldAction::Worked { .. } => {}
             WorldAction::Become { .. } | WorldAction::Related => {}
         }
     }
@@ -128,6 +129,15 @@ impl World {
                     return Some(format!("you are carrying {}: set it down before undoing", self.element_name(id)));
                 }
                 return Some(format!("{who} is carrying {}: it cannot be undone now", self.element_name(id)));
+            }
+            // What a hand holds is undone only as it is held: the strokes made with it, not where it
+            // came from.
+            if let Some(h) = self.holder_of(id)
+                && !matches!(&done.action, WorldAction::Worked { .. })
+                && !(matches!(&done.action, WorldAction::Many(_)) && only_worked(&done.action, id))
+            {
+                let whose = if h.player == caller { "you are holding".into() } else { format!("{} is holding", h.player) };
+                return Some(format!("{whose} {}: put it down first", self.element_name(id)));
             }
             if let Some((who, _)) = self.piloting.iter().find(|(p, b)| **b == id && **p != caller) {
                 return Some(format!("{who} is paddling {}: it cannot be undone now", self.element_name(id)));
@@ -194,7 +204,7 @@ impl World {
             }
             WorldAction::Many(all) => all.iter().find_map(|a| self.staked_off_action(who, a, skip_settled)),
             WorldAction::Fell { .. } | WorldAction::Refit { .. } if skip_settled => None,
-            WorldAction::Become { .. } | WorldAction::Related => None,
+            WorldAction::Become { .. } | WorldAction::Related | WorldAction::Worked { .. } => None,
             other => {
                 let mut reach = Reach::default();
                 self.reach_into(other, &mut reach);
@@ -379,6 +389,9 @@ impl World {
             WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
             // An upgrade is worked out again as it is redone, its owner asked first (`upgrade`).
             WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
+            WorldAction::Worked { spent, .. } => spent
+                .filter(|(id, j)| self.tank_left(*id).unwrap_or(0) < *j)
+                .map(|(id, _)| format!("{} has not enough left in its tank", self.element_name(id))),
         }
     }
 
@@ -630,6 +643,7 @@ impl World {
                 said.push(format!("returned {}", self.element_name(held.id)));
             }
         }
+        said.extend(self.empty_hands(actor, |_| true));
         if self.seat_of(actor.id).is_some() || self.work_of(actor.id).is_some() {
             let _ = self.leave(actor);
             said.push("got up".into());
@@ -644,6 +658,15 @@ impl World {
         }
         said.push("left the world".into());
         super::Outcome::Done(self.summary(said.join("; ")))
+    }
+}
+
+/// Whether all that `action` says of the element `id` is that it was worked with.
+fn only_worked(action: &WorldAction, id: u32) -> bool {
+    match action {
+        WorldAction::Many(all) => all.iter().all(|a| only_worked(a, id)),
+        WorldAction::Worked { .. } => true,
+        other => !other.elements().contains(&id),
     }
 }
 

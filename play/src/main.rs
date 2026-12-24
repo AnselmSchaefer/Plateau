@@ -24,6 +24,7 @@ mod far;
 mod figure;
 mod flags;
 mod joins;
+mod hands;
 mod hang;
 mod place;
 mod refine;
@@ -481,6 +482,7 @@ fn main() {
         .insert_resource(Sculpt::new(player_id, save_path, world.default_tool()))
         .insert_resource(place_mode)
         .insert_resource(refine::Refine::default())
+        .insert_resource(hands::Swing::default())
         .insert_resource(build::Build::default())
         .insert_resource(char_palette)
         .insert_resource(CarryState::default())
@@ -511,7 +513,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, hands::draw, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(trial) = trial {
         app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
@@ -754,6 +756,7 @@ fn setup(
     joins::spawn(&mut commands, &mut meshes, &mut materials, &world.broken_joins);
     sculpt::spawn_ghost(&mut commands, &mut meshes, &mut materials);
     place::spawn_ghost(&mut commands, &mut meshes, &mut materials);
+    commands.insert_resource(hands::Held::new(surface_opaque.clone()));
     commands.insert_resource(beside::Beside::new(surface_opaque.clone()));
     carry::spawn_visuals(&mut commands, &mut meshes, &mut materials, surface_opaque);
     let sun = Vec3::new(0.48, 0.70, 0.53).normalize();
@@ -788,7 +791,7 @@ fn setup(
     commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() }, Hud));
     let help = (
         Text::new(
-            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
+            "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)  /  Shift+G hold in your hand (left button uses it)  /  Shift+F fit, take off, fill a tank\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design (Shift+F2 keep what you built as one)  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
@@ -890,6 +893,7 @@ struct EditCtx<'w> {
     carry: ResMut<'w, CarryState>,
     carry_assets: Res<'w, CarryAssets>,
     live: ResMut<'w, LiveScene>,
+    swing: ResMut<'w, hands::Swing>,
     world: NonSendMut<'w, Live>,
 }
 
@@ -1113,6 +1117,29 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
             (all, n) => reading.push_str(&format!(", now {n} of {all} {yes}")),
         }
     }
+    // And what it measures of the air, the ground and its kin.
+    for (fact, much) in &r.measures {
+        let what = fact.name();
+        match (what, much) {
+            (_, None) => reading.push_str(&format!(", {what} unread")),
+            ("warmth", Some(v)) => reading.push_str(&format!(", {v:.0} degrees")),
+            ("kin", Some(v)) => reading.push_str(&format!(", {v:.0} of its kin near")),
+            (_, Some(v)) => reading.push_str(&format!(", {what} {v:.2}")),
+        }
+    }
+    if let Some(f) = record.family {
+        let kin = world.family_of(f.first).len();
+        reading.push_str(&format!(", generation {} of a family of {kin}, reserve {}", f.generation, record.value.stock));
+        if let Some(why) = world.unborn(id) {
+            reading.push_str(&format!(", its last seed came to nothing: {why}"));
+        }
+    }
+    if let Some(how) = record.ended {
+        reading.push_str(match how {
+            plateau_engine::live::Ended::Dead => ", dead",
+            plateau_engine::live::Ended::Withered => ", spent",
+        });
+    }
     let unread = r.probes.iter().filter(|p| p.1.is_none()).count();
     if unread > 0 {
         reading.push_str(&format!(", {unread} unread"));
@@ -1147,6 +1174,41 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
     Some(reading)
 }
 
+/// What has come of the thing `id` in the world: worn, filled, damp, hot, burnt, and what it is on or
+/// turns. Nothing of a thing nothing happened to.
+fn thing_reading(world: &World, id: u32) -> Option<String> {
+    let t = world.thing(id);
+    let mut out = Vec::new();
+    if let Some(w) = world.workings_of(id) {
+        for (part, lasts) in w.wearing() {
+            out.push(format!("part {part}: {} of {lasts} strokes worn", t.worn.get(&part).copied().unwrap_or(0)));
+        }
+    }
+    if let Some(left) = world.tank_left(id) {
+        out.push(format!("{:.2} MJ in its tank", left as f32 * 1e-6));
+    }
+    if t.burning {
+        out.push(format!("burning, {:.0} of 100 parts gone", t.burnt as f32 * 1e-4));
+    } else if t.burnt > 0 {
+        out.push(format!("charred, {:.0} of 100 parts gone", t.burnt as f32 * 1e-4));
+    } else if t.hot > 0 {
+        out.push(format!("{:.0} degrees", world.find(id).map_or(12.0, |p| world.warmth(p.pos)) + t.hot as f32 * 1e-3));
+    }
+    if t.damp.is_some() {
+        out.push(format!("damp {:.0} in 100", world.damp_of(id) as f32 * 0.1));
+    }
+    if t.cuts > 0 {
+        out.push(format!("{} cuts made, {} wasted", t.cuts, plateau_engine::cut::format_mass(t.waste as f32 * 1e-6)));
+    }
+    if let Some((host, _)) = world.fitted_to(id) {
+        out.push(format!("fitted on {}", world.element_name(host)));
+    }
+    for (_, on) in world.fitted_on(id) {
+        out.push(format!("{} is fitted on it", world.element_name(on)));
+    }
+    (!out.is_empty()).then(|| format!("{}: {}", world.element_name(id), out.join(", ")))
+}
+
 /// `I` measures a site and saves it. `Shift+I` only reads the element at the crosshair: its state,
 /// and its Gallery entry.
 fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
@@ -1157,7 +1219,8 @@ fn measure_site(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             let Some((id, _)) = aimed_element(ctx, a, a.reach * 10.0) else { return player.say("aim at an element to read it (Shift+I)") };
             let reading = element_reading(&mut ctx.world.0, id, Some((&me, &player.body)));
             let entry = gallery_line(&ctx.world.0, id);
-            return player.say(reading.map_or(entry.clone(), |r| format!("{r}\n{entry}")));
+            let told: Vec<String> = [reading, thing_reading(&ctx.world.0, id), Some(entry)].into_iter().flatten().collect();
+            return player.say(told.join("\n"));
         }
         ctx.world.0.finish_all_falls(None);
         let reach = a.reach * 45.0;
@@ -1541,7 +1604,7 @@ fn retry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         return player.say("this element has no scheduled behaviour");
     };
     let action = if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-        live::Action::Pause { id, paused: record.paused.is_none() }
+        live::Action::Pause { id, paused: record.paused.is_none(), family: a.keys.pressed(KeyCode::AltLeft) }
     } else {
         live::Action::Reactivate { id, generation: record.generation }
     };
@@ -1631,6 +1694,10 @@ fn tie_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if shift {
         ctx.carry.tying = None;
         let Some((id, _)) = aimed else { return player.say("aim at what to untie (Shift+3)") };
+        if let Some(action) = hands::uncouples(&ctx.world.0, id) {
+            ctx.apply(player, action);
+            return;
+        }
         let node = plateau_engine::graph::Node::Element(id);
         let first = ctx.world.0.graph.declared_of(&node).next();
         match first {
@@ -1665,6 +1732,10 @@ fn tie_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                     }
                 }
             };
+            if let Some(action) = to.clone().element().and_then(|to| hands::couples(&ctx.world.0, from, to)) {
+                ctx.apply(player, action);
+                return;
+            }
             match ctx.world.0.tie(&from_node, from_at, &to, to_at) {
                 Some(action) => {
                     ctx.apply(player, action);
@@ -1764,14 +1835,15 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 item.pitch = (item.pitch - 10.0f32.to_radians()).clamp(-50.0f32.to_radians(), 50.0f32.to_radians());
             }
         }
-        if keys.just_pressed(KeyCode::KeyG) || (grabbed && buttons.just_pressed(MouseButton::Left)) {
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        if (keys.just_pressed(KeyCode::KeyG) && !shift) || (grabbed && buttons.just_pressed(MouseButton::Left)) {
             if let Some(target_aim) = ctx.carry.held.as_ref().and_then(|h| h.aim) {
                 ctx.drop_carried_at(target_aim, player);
             }
         } else if (grabbed && buttons.just_pressed(MouseButton::Right)) || keys.just_pressed(KeyCode::KeyX) {
             ctx.cancel_carry(player, true);
         }
-    } else if keys.just_pressed(KeyCode::KeyG) {
+    } else if keys.just_pressed(KeyCode::KeyG) && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
         ctx.sculpt.active = false;
         ctx.sculpt.aim = None;
         ctx.place.active = false;
@@ -2071,7 +2143,8 @@ fn look_and_ask(
     if ctx.world.0.unsettled() {
         ctx.apply(&mut player, live::Action::Settle);
     }
-    if keys.just_pressed(KeyCode::KeyF) || (!tool_active && buttons.just_pressed(MouseButton::Right)) {
+    let shifted = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if (keys.just_pressed(KeyCode::KeyF) && !shifted) || (!tool_active && buttons.just_pressed(MouseButton::Right)) {
         let near = ctx.world.0.controls_near(player.body.feet, 0.9 * player.body.size);
         if ctx.live.working.is_some() {
             // Let go of the handle.
@@ -2118,6 +2191,7 @@ fn look_and_ask(
     sculpt_input(&mut ctx, &mut player, &asking);
     place_input(&mut ctx, &mut player, &asking);
     chop_input(&mut ctx, &mut player, &asking);
+    hands::hands_input(&mut ctx, &mut player, &asking);
     tie_input(&mut ctx, &mut player, &asking);
     refine::refine_input(&mut ctx, &mut player, &asking);
     build::build_input(&mut ctx, &mut player, &asking);
@@ -2747,6 +2821,9 @@ fn hud(
     if world.counts_material_in(here) && !inv.is_empty() {
         let pace = (world.carry_speed_factor(&sculpt.player_id, b.size) * 100.0).round() as i32;
         s += &format!("\nPACK: {} (pace {pace}%) — {}", format_mass(inv.total_mass_kg()), inv.summary());
+    }
+    if let Some(hand) = hands::line(world, &sculpt.player_id) {
+        s += &format!("\n{hand}");
     }
     let grabbed = cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None);
     if let Some(item) = &carry.held {

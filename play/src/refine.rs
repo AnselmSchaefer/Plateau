@@ -133,7 +133,7 @@ impl Refine {
         }
         let up = proposal.outlook.as_ref().map_err(String::clone)?.upgrade.clone();
         let module = shown.offers[shown.at].placed_path();
-        let action = Action::Upgrade { id: shown.id, module, from: up.from, to: up.to, params: up.params };
+        let action = Action::Upgrade { id: shown.id, module, from: up.from, to: up.to, params: up.params, parted: Vec::new() };
         self.0 = None;
         Ok(action)
     }

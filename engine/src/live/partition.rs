@@ -23,7 +23,7 @@ use crate::edit::Edit;
 use crate::graph::{Data, Graph, Kind, Node, Relation};
 use crate::mesh_sdf::MeshSdf;
 use crate::support::Grid;
-use crate::wasm::life::{Fragment, Separation, Survivor};
+use crate::wasm::life::{Fragment, Sensed, Separation, Survivor};
 use crate::{Region, Result, Scene};
 
 /// How an element is being parted into two pieces (`[lower/rest, upper/part]`).
@@ -32,6 +32,8 @@ pub(super) enum PartitionCut {
         plane: ClipPlane,
         /// Optional world translation nudging the upper piece apart (e.g. a horizontal saw cut).
         nudge: Option<[f32; 3]>,
+        /// How much of its length the cut wastes, off the upper piece, in its own metres.
+        kerf: f32,
     },
     Mask {
         for_rest: Vec<Edit>,
@@ -142,7 +144,7 @@ impl World {
         }
 
         let (sep, rest_rel, part_rel, mut lower, mut upper, masked, mask_owner) = match cut {
-            PartitionCut::Plane { plane, nudge } => {
+            PartitionCut::Plane { plane, nudge, kerf } => {
                 if original.clips.len() >= MAX_CLIPS {
                     return Err("cannot cut further: clip limit reached".into());
                 }
@@ -154,13 +156,15 @@ impl World {
                 }
                 let mut lower = original.clone();
                 lower.push_clip(plane.flipped());
+                // What the saw wastes is the upper piece's.
+                let above = ClipPlane { offset: plane.offset + kerf, ..plane };
                 let mut upper = original.clone();
-                upper.push_clip(plane);
+                upper.push_clip(above);
                 if let Some(shift) = nudge {
                     let tf = original.transform();
                     upper.set_transform(PlacementTransform::with_rot([0, 1, 2].map(|a| tf.pos[a] + shift[a]), tf.rot, tf.scale));
                 }
-                (Separation::Plane, Data::Cut(plane.flipped()), Data::Cut(plane), lower, upper, false, None)
+                (Separation::Plane, Data::Cut(plane.flipped()), Data::Cut(above), lower, upper, false, None)
             }
             PartitionCut::Mask { for_rest, for_part, grid, labels, part } => {
                 if for_rest.is_empty() || for_part.is_empty() {
@@ -180,6 +184,11 @@ impl World {
             }
         };
 
+        // Taken apart, what is fitted on it or it is fitted to would be nowhere.
+        if let Some(&(_, on)) = self.fitted_on(id).first() {
+            return Err(format!("{} is fitted on {}: take it off first", self.element_name(on), self.element_name(id)));
+        }
+        let was = self.thing(id).of_a_piece();
         let owner = self.owner_of(id).map(str::to_string);
         let uprooted = self.graph.contains(&Relation::uprooted(id));
         let parent_life = self.life(id).cloned();
@@ -277,6 +286,7 @@ impl World {
             if uprooted {
                 self.relate(Relation::uprooted(piece));
             }
+            self.change_thing(piece, |t| t.clone_from(&was));
         }
         for r in hung {
             self.relate(Relation { from: Node::Element(lower_id), ..r });
@@ -410,7 +420,7 @@ impl World {
         piece_ids: [u32; 2],
         parent_raw_scene: &Scene,
         parent_anchors: &BTreeMap<u16, [f32; 3]>,
-        parent_samples: &[Option<bool>],
+        parent_samples: &[Option<Sensed>],
     ) -> Result<()> {
         // Both the host balance and the guest must account for the same active time.
         // Survivors start their own pause at the tick of the cut.
@@ -490,14 +500,14 @@ impl World {
                 if life.form == switch.lit || form.use_item {
                     check_light_fragment(&piece_pl, parent_raw_scene, switch.light.id)?;
                 }
-            } else if life.stock != 0 {
+            } else if life.stock != 0 && el.definition.seeding.is_none() {
                 bail!("unexpected survivor stock");
             }
 
             let immersion = self.baseline(&piece_pl, parent_form, parent_samples, form)?;
             let since = if life.form == parent_rec.value.form { parent_rec.since } else { self.clock };
             // What was held as it was stays held, in each piece that lives on.
-            let kept = Kept { born: parent_rec.born, since, room: parent_rec.room, paused: parent_rec.paused.map(|_| self.clock) };
+            let kept = Kept { born: parent_rec.born, since, room: parent_rec.room, paused: parent_rec.paused.map(|_| self.clock), family: parent_rec.family };
             validated.push((piece_id, survivor_params, life, kept, immersion, stage));
         }
 

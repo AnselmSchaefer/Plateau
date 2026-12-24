@@ -46,6 +46,7 @@ use crate::{Instance, Limits, Result};
 #[derive(Clone)]
 pub struct State {
     lives: super::lives::Lives,
+    things: BTreeMap<u32, super::Thing>,
     projects: super::projects::Projects,
     edits: Arc<EditLog>,
     edit_authors: Arc<Vec<Option<String>>>,
@@ -134,6 +135,7 @@ impl Checkpoint {
         }
         let state = State {
             lives: world.lives.clone(),
+            things: world.things.clone(),
             projects: world.projects.clone(),
             // As opened: its masks and bricks made again from the same strokes.
             edits: world.edits.clone(),
@@ -237,6 +239,7 @@ impl World {
         let _span = tracing::info_span!("state").entered();
         State {
             lives: self.lives.clone(),
+            things: self.things.clone(),
             projects: self.projects.clone(),
             edits: self.edits.clone(),
             edit_authors: self.edit_authors.clone(),
@@ -276,6 +279,9 @@ impl World {
         serde_json::to_writer(&mut h, &live).expect("what a world knows is written as JSON");
         if !self.history.dormant.is_empty() {
             serde_json::to_writer(&mut h, &self.history.dormant).expect("dormant lives");
+        }
+        if !self.history.dormant_things.is_empty() {
+            serde_json::to_writer(&mut h, &self.history.dormant_things).expect("dormant things");
         }
         for d in &self.history.undo {
             serde_json::to_writer(&mut h, &(None::<&String>, &d.author, d.continues, d.action.terrain_edit(), d.action.elements()))
@@ -446,12 +452,14 @@ impl World {
 
         // What is carried is out of the world; what no longer is, in it again.
         let live = &state.live;
-        if !live.held.is_empty() || !self.held.is_empty() {
-            let carried: BTreeSet<u32> = live.held.values().map(|h| h.id).collect();
+        self.held.clone_from(&live.held);
+        let carried = self.all_held();
+        if !carried.is_empty() || self.runtime.any_held() {
             let carried_now: BTreeSet<u32> = self.runtime.held_ids().into_iter().collect();
             for &id in carried_now.symmetric_difference(&carried) {
                 bounds.extend(self.find(id).and_then(|pl| sdf_at(self, pl)));
                 let held = carried.contains(&id);
+                self.fitted_shown.remove(&id);
                 let scene = self.runtime.set_held(id, held, &mut self.scene);
                 self.changes.layers.push(match scene {
                     Some(scene) if !held => LayerChange::Spawn { owner: id, scene },
@@ -459,7 +467,7 @@ impl World {
                 });
             }
         }
-        self.held.clone_from(&live.held);
+        self.follow_fitted();
 
         // What the world knows of each, and of who plays in it.
         let meshes: BTreeMap<(u32, u32), u32> = self.scene.dynamic.iter().map(|(&k, l)| (k, l.instance.mesh)).collect();
@@ -482,6 +490,7 @@ impl World {
         self.clock = live.clock;
         self.tick_open = live.tick_open;
         self.lives.clone_from(&state.lives);
+        self.things.clone_from(&state.things);
         self.projects.clone_from(&state.projects);
         // Rebuilding the field below restores the snapshot. Its pending
         // checks already describe exactly what needs to be sampled.

@@ -82,7 +82,7 @@ pub fn pace_near_tiny(world: &crate::shared::Held, me: &Body) -> f32 {
 /// How wide the ring is, in pixels.
 const MARK_WIDE: f32 = 22.0;
 
-/// Custom procedural character mesh (`plateau:character@0.2.0`) shown in place of `Figure` when
+/// Custom procedural character mesh (`plateau:character@0.3.0`) shown in place of `Figure` when
 /// the player adopts a character via `Action::Become`. Its mesh parts hang from `CustomJoint`
 /// child entities, turned every frame by the same pose as the figure's `Bone`s.
 #[derive(Component)]
@@ -418,7 +418,15 @@ impl Figured {
         let h = b.size;
         let g = &self.gait;
         let build = self.mesh.build.as_ref().unwrap_or(&PERSON);
-        let pose = pose::pose(build, &g.motion);
+        let mut pose = pose::pose(build, &g.motion);
+        // An arm that holds something is bent before the hip, where the engine has the hand
+        // (`World::held_pose`), whatever the legs do.
+        for (hand, ..) in world.in_hands(seen.who) {
+            let limb = world.hands_of(seen.who).iter().find(|h| h.id == hand).map_or(1, |h| h.limb as usize);
+            if limb < build.arms && limb < pose.shoulder.len() {
+                (pose.shoulder[limb], pose.elbow[limb], pose.inward[limb], pose.wrist[limb]) = ([0.35, pose.shoulder[limb][1]], 0.85, 0.0, 0.0);
+            }
+        }
 
         // Where: the body's feet (or the seat) from where the world is drawn about, in the renderer's
         // units, the player's own figure always a person's height.

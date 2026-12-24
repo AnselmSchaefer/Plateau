@@ -1,0 +1,11 @@
+{
+  "asked": "A low timber wagon a person pushes by a handle, on four wheels, with a flat open bed two metres long and a small lip on each side, so that a log laid across or along it stays on it while it is pushed over grass.",
+  "does": "A low timber wagon: a flat open bed of planks two metres long and about a metre wide, at knee height on four spoked wheels. A raised lip runs along each side and across each end, so a log laid along or across the bed is held in. A person standing at its T-handle pushes or pulls it over grass at a walking pace and turns it by leaning on the handle. A log can also be lashed to the bed (3, then 3), and then goes wherever the wagon goes.",
+  "cannot": [
+    {
+      "asked": "a log stays on it whatever it is pushed over",
+      "why": "a loose log rests only by its weight, and the engine moves it, so a hard jolt or a steep tip can slide it off",
+      "instead": "lips on all four sides hold it in, and a lashed log goes with the wagon"
+    }
+  ]
+}

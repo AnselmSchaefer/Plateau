@@ -1,7 +1,7 @@
-# Writing a Plateau character (`plateau:character@0.2.0`)
+# Writing a Plateau character (`plateau:character@0.3.0`)
 
 A Plateau **character** is a single Rust file (`character.rs`) that compiles to a standalone
-sandboxed `.wasm` module (`plateau:character@0.2.0`). What a character can do is **bounded data**
+sandboxed `.wasm` module (`plateau:character@0.3.0`). What a character can do is **bounded data**
 the engine reads; what it does with it is the engine's physics, never the module's.
 
 ## Structure
@@ -93,6 +93,33 @@ Every field must be finite and within engine limits (an area's `RuleBook` may ca
 | `reach` | `0.5*h ..= 6.0*h` m | Standard: `3.0 * h`. |
 | `grip` | `0.0 ..= 1.0` | `0.0` normal slopes; `>= 0.5` climbs steep walls (`0.95` near-vertical). |
 | `abilities` | `<= 8` named abilities | `Verb::Climb(0..=1)`, `Verb::Shove(0..=10*h/1.7)`, `Verb::Leap(1..=2)`. |
+
+| `hands` | `<= 4`, each with an ID of its own, not nought | `opening` `0.001*h ..= 0.1*h`, `reach` `0.01*h ..= 1.5*h`, `load` at most its `strength`. None unless you give some; see below. |
+
+## Hands (what it can hold; I5)
+
+A character carries a thing in its arms (`G`) without any of this. To **hold** a tool and use it, it needs a
+hand:
+
+```rust
+fn hands(&self) -> Vec<Hand> {
+    let s = self.height / 1.7; // its height over a person's
+    vec![Hand {
+        id: 7,
+        name: "right hand".into(),
+        limb: 1,                                                       // the elbow it ends: `elbow(1)`
+        at: CharacterPoint { x: 0.24 * s, y: 0.98 * s, z: -0.30 * s }, // its palm as it holds something
+        opening: 0.045 * s,                                            // the thickest grip it closes about
+        reach: 1.3 * s,                                                // how far from the palm it takes one up
+        load: 25.0 * s * s * s,                                        // the most it holds, in kg
+    }]
+}
+```
+
+Put the palm before the hip, where a bent arm brings it: the engine draws the arm of `limb` bent to it and
+the tool in it. Any tool with a grip no thicker than `opening` and no heavier than `load` is held by it,
+whoever made either, and the tool alone says what it does. The `id` is for good: after an upgrade the hand of
+the same ID goes on holding what it held. See the [digger](../characters/digger/character.rs).
 
 ## Articulated parts (limbs that really move)
 

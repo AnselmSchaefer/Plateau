@@ -38,6 +38,7 @@ pub mod character_bindings;
 pub mod land;
 pub mod mesh;
 pub mod life;
+pub mod workings;
 #[doc(hidden)]
 pub mod rt;
 
@@ -46,8 +47,10 @@ use std::ops::{Add, Div, Mul, Neg, Sub};
 pub use bindings::plateau::region::types::{
     Affordances, Answer, Borders, Cardinality, Climb, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Inputs, Instance, Light, Material,
     MeshData, OnCut, Part, PartInput, PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex, WayKind,
+    Deed, Grip, Hearth, Mill, Plug, Seeding, Shaft, Socket, Stroke, Tank, Tinder, WaterWheel, Workings,
 };
 pub use land::{Channel, Land, RiversAt, Way, WaysAt, land};
+pub use workings::materials;
 pub use mesh::{MeshBuilder, Quat, SceneBuilder, instance, light};
 
 /// How wide an area is, along x and along z, in metres.
@@ -134,6 +137,10 @@ pub trait Area: 'static {
     /// Asked once. An area's are not used: an area does not move.
     fn parts(&self) -> Vec<Part> {
         Vec::new()
+    }
+    /// What it does with other things (`Workings`; ISLAND_PLAN.md I5). Asked once. An area's are not used.
+    fn workings(&self) -> Workings {
+        Workings::default()
     }
     /// The kinds of relation it declares (`RelationKind`; WORLD_PLAN.md phase O). Asked once. An area's are not used.
     fn declares(&self) -> Vec<RelationKind> {
@@ -239,6 +246,12 @@ pub trait Element: 'static {
     /// (`Command::Drive`). Asked once for each placement, after `new`.
     fn parts(&self) -> Vec<Part> {
         Vec::new()
+    }
+    /// What it does with other things (ISLAND_PLAN.md, I5): the grips a hand holds it by, the strokes
+    /// it makes held or worked, what fits on it and what it fits, what it runs on, the heat it gives
+    /// off, how it burns, what it mills, how it seeds. Asked once for each placement, after `new`.
+    fn workings(&self) -> Workings {
+        Workings::default()
     }
     /// The kinds of relation it declares (WORLD_PLAN.md, phase O): what it may be tied, fixed or
     /// joined to, each by its bare name (`tether`; the engine names it `rope/tether`, after the
@@ -585,6 +598,9 @@ macro_rules! element {
             fn parts(&self) -> ::std::vec::Vec<$crate::Part> {
                 <$ty as $crate::Element>::parts(&self.0)
             }
+            fn workings(&self) -> $crate::Workings {
+                <$ty as $crate::Element>::workings(&self.0)
+            }
             fn declares(&self) -> ::std::vec::Vec<$crate::RelationKind> {
                 <$ty as $crate::Element>::declares(&self.0)
             }
@@ -707,6 +723,10 @@ macro_rules! area {
                     with(|a| $crate::Area::parts(a))
                 }
 
+                fn workings() -> $crate::Workings {
+                    with(|a| $crate::Area::workings(a))
+                }
+
                 fn declares() -> ::std::vec::Vec<$crate::RelationKind> {
                     with(|a| $crate::Area::declares(a))
                 }
@@ -793,6 +813,9 @@ pub mod native {
         fn parts(&self) -> Vec<crate::Part> {
             Vec::new()
         }
+        fn workings(&self) -> crate::Workings {
+            crate::Workings::default()
+        }
         fn declares(&self) -> Vec<crate::RelationKind> {
             Vec::new()
         }
@@ -831,6 +854,9 @@ pub mod native {
         }
         fn parts(&self) -> Vec<crate::Part> {
             Area::parts(self)
+        }
+        fn workings(&self) -> crate::Workings {
+            Area::workings(self)
         }
         fn declares(&self) -> Vec<crate::RelationKind> {
             Area::declares(self)

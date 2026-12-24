@@ -839,8 +839,10 @@ fn sizes_between(shortest: f32, tallest: f32) -> Vec<Size> {
 }
 
 /// All an element may be observed to offer or do (`observe`).
-pub const ELEMENT_CAPABILITIES: [&str; 12] =
-    ["carvable", "climb", "control", "grows", "lifecycle", "light", "moves", "opens", "relations", "seat", "solid", "use"];
+pub const ELEMENT_CAPABILITIES: [&str; 26] = [
+    "burns", "carvable", "climb", "control", "dig", "grip", "grows", "heat", "hew", "kindle", "lifecycle", "light", "mill",
+    "moves", "opens", "plug", "relations", "saw", "seat", "seeds", "shaft", "socket", "solid", "tank", "use", "water-wheel",
+];
 
 /// What `bytes` are as a `kind`, made from them alone with this engine (`Observed`).
 pub fn observe(bytes: &[u8], kind: Kind, stem: &str) -> Result<Observed> {
@@ -854,6 +856,9 @@ pub fn observe(bytes: &[u8], kind: Kind, stem: &str) -> Result<Observed> {
                 if have > 0.0 {
                     capabilities.push(name.into());
                 }
+            }
+            if !spec.hands.is_empty() {
+                capabilities.push("hold".into());
             }
             let abilities: Vec<String> = spec.abilities.iter().map(|a| a.name.to_lowercase()).collect();
             capabilities.extend(abilities.iter().flat_map(|a| words(a)));
@@ -937,6 +942,25 @@ pub fn observe(bytes: &[u8], kind: Kind, stem: &str) -> Result<Observed> {
             }
             if !el.kinds.is_empty() {
                 capabilities.insert("relations");
+            }
+            // What it does with other things (ISLAND_PLAN.md, I5), each by the word one would look for.
+            let w = &el.workings;
+            capabilities.extend(w.strokes.iter().map(|s| s.deed.name()));
+            for (has, word) in [
+                (!w.grips.is_empty(), "grip"),
+                (!w.sockets.is_empty(), "socket"),
+                (w.plug.is_some(), "plug"),
+                (w.tank.is_some(), "tank"),
+                (w.hearth.is_some(), "heat"),
+                (w.water_wheel.is_some(), "water-wheel"),
+                (w.shaft.is_some(), "shaft"),
+                (w.mill.is_some(), "mill"),
+                (w.tinder.is_some(), "burns"),
+                (w.seeding.is_some(), "seeds"),
+            ] {
+                if has {
+                    capabilities.insert(word);
+                }
             }
             let mut fits: Vec<String> = if heights.is_empty() {
                 Size::ALL.iter().map(|s| s.name().to_string()).collect()

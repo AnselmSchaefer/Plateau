@@ -26,12 +26,14 @@
 //! them, and saved.
 
 pub mod action;
+mod births;
 mod buried;
 pub mod characters;
 pub mod clock;
 mod declared;
 mod falls;
 mod growth;
+pub mod hands;
 pub mod features;
 pub mod history;
 mod land;
@@ -51,8 +53,11 @@ pub mod room;
 pub mod shared;
 pub mod stakes;
 pub mod state;
+pub mod things;
+pub mod toil;
 pub mod upgrade;
 pub mod vehicles;
+pub mod weather;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -83,7 +88,10 @@ pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
 pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
 pub use land::{Keeping, Notice};
-pub use lives::Refusal;
+pub use births::{BIRTHS_PER_TICK, Family, Grove};
+pub use lives::{Ended, Refusal};
+pub use things::{Holder, Thing};
+pub use toil::TOIL_EVERY;
 pub use rights::{Land, RuleChange};
 pub use stakes::{LEAST_STAKE, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
 pub use state::{Checkpoint, State};
@@ -92,7 +100,7 @@ pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, ver
 pub use falls::{FALL_LIMIT, MAX_ROUNDS, MOST_FALLS_OF_ONE, SETTLE_BUDGET};
 pub use moves::{Asked, MOVE_TOLERANCE, Moved, Mover, Pose, TICK_HZ, TICKS_PER_FRAME};
 pub use seats::{ControlPlace, SeatPlace};
-pub use upgrade::Upgrade;
+pub use upgrade::{Parted, Upgrade};
 pub use vehicles::{DRIVE_BUDGET, Driven, MOST_DRIVE_TICKS, SETTLE_AT_ONCE, SETTLE_TICKS, Vehicle};
 
 /// A scene element as a brush meets it alone (`World::element_brush`): where it stands, its exact
@@ -346,6 +354,14 @@ pub struct World {
     /// Between BeginTick and the first scheduler pass of Tick or Advance.
     pub(crate) tick_open: bool,
     lives: lives::Lives,
+    /// What came of each thing: worn, used, warmed, burnt (`things`).
+    things: BTreeMap<u32, Thing>,
+    /// What is fitted to something no one holds, and so is drawn though it is out of the solids.
+    fitted_shown: std::collections::BTreeSet<u32>,
+    /// Births the tick under way has let happen, and why each parent's last child came to nothing (to
+    /// be read; no part of the world).
+    births_this_tick: u32,
+    unborn: BTreeMap<u32, String>,
     projects: projects::Projects,
     wakes: lives::WakeQueue,
     clock_owed: f32,
@@ -358,7 +374,7 @@ pub struct World {
     unsolid: moves::Unsolid,
     /// Active player-made characters (`WORLD_PLAN.md`, phase L), keyed by player id.
     pub characters: BTreeMap<String, ActiveCharacter>,
-    /// Compiled cache & hash checker for `plateau:character@0.2.0` `.wasm` modules.
+    /// Compiled cache & hash checker for `plateau:character@0.3.0` `.wasm` modules.
     pub char_catalog: CharacterCatalog,
     /// Bodies made of parts the world steps (`vehicles`, phase N), by id: how each moves, what its
     /// parts were asked, whether it is awake. Not saved: a body saved is at rest.
@@ -541,6 +557,10 @@ impl World {
             clock: save.clock,
             tick_open: false,
             lives,
+            things: save.things.clone(),
+            fitted_shown: Default::default(),
+            births_this_tick: 0,
+            unborn: BTreeMap::new(),
             projects: save.projects.clone(),
             wakes: lives::WakeQueue::default(),
             clock_owed: 0.0,
@@ -572,11 +592,16 @@ impl World {
             if let Some(record) = world.lives.records.remove(&pl.id) {
                 world.history.dormant.insert(pl.id, record);
             }
+            if let Some(thing) = world.things.remove(&pl.id) {
+                world.history.dormant_things.insert(pl.id, thing);
+            }
         }
         world.keep_from_save(&save.notices, &save.returned, &save.lapses, &save.played);
         for pl in save.elements {
             world.spawn_layer_for(pl)?;
         }
+        world.check_joints()?;
+        world.sync_held();
         world.commit(Invalidation::All);
         world.refresh_all_buoyancy();
         world.restore_bodies(&save.bodies);
@@ -595,6 +620,7 @@ impl World {
         let mut save = WorldSave::with_elements(self.area_name.clone(), self.seed, self.edits.edits().to_vec(), self.placed.clone());
         save.clock = self.clock;
         save.lives = self.lives.clone();
+        save.things = self.things.clone();
         save.projects = self.projects.clone();
         save.mode = self.mode;
         save.tiles = self.tiles.clone();
@@ -613,6 +639,9 @@ impl World {
         for (_, pl) in &save.returned {
             if let Some(record) = self.history.dormant.get(&pl.id) {
                 save.lives.records.insert(pl.id, record.clone());
+            }
+            if let Some(thing) = self.history.dormant_things.get(&pl.id) {
+                save.things.insert(pl.id, thing.clone());
             }
         }
         save
@@ -663,6 +692,9 @@ impl World {
         self.tick_open = false;
         self.wakes = lives::WakeQueue::default();
         self.lives = lives;
+        self.things = saved.things.clone();
+        self.fitted_shown.clear();
+        self.unborn.clear();
         self.projects = saved.projects.clone();
         self.clock_owed = 0.0;
         self.float_time = 0.0;
@@ -718,7 +750,12 @@ impl World {
             if let Some(record) = self.lives.records.remove(&pl.id) {
                 self.history.dormant.insert(pl.id, record);
             }
+            if let Some(thing) = self.things.remove(&pl.id) {
+                self.history.dormant_things.insert(pl.id, thing);
+            }
         }
+        self.check_joints()?;
+        self.sync_held();
         self.keep_from_save(&kept.0, &kept.1, &kept.2, &kept.3);
         self.commit(Invalidation::All);
         self.refresh_all_buoyancy();
@@ -852,7 +889,7 @@ impl World {
     /// Movement speed multiplier in `[0.35..=1.0]` accounting for both any held object and carried
     /// bulk materials in `world` mode (`WORLD_PLAN.md`, phase H & L).
     pub fn carry_speed_factor(&self, player: &str, player_size: f32) -> f32 {
-        let obj_kg = self.held.get(player).and_then(|h| self.physics_of(h.id)).map_or(0.0, |p| p.world_mass_kg);
+        let obj_kg = self.held.get(player).map_or(0.0, |h| self.loaded_kg(h.id)) + self.in_hands(player).into_iter().map(|(_, _, id)| self.loaded_kg(id)).sum::<f32>();
         let total = obj_kg + self.carried_pack_kg(player);
         if total <= 0.0 {
             return 1.0;
@@ -883,6 +920,8 @@ impl World {
         if self.graph.contains(&Relation::uprooted(id)) {
             phys.rooted = false;
         }
+        // With all that is fitted on it, and less what has burnt of it.
+        phys.world_mass_kg = self.loaded_kg(id);
         Some(phys)
     }
 
@@ -1286,6 +1325,10 @@ impl World {
         let _span = info_span!("spawn_placed", id = pl.id).entered();
         let record = if init_life { self.start_life(&mut pl)? } else { None };
         let compiled = self.spawn_layer_for(pl.clone())?;
+        // Put back as it was (an undo, sent back and put down again), it is as worn and as full.
+        if let Some(thing) = self.history.dormant_things.remove(&pl.id) {
+            self.things.insert(pl.id, thing);
+        }
         if let Some(record) = record {
             self.history.dormant.remove(&pl.id);
             self.commit_life(pl.id, record);
@@ -1321,6 +1364,10 @@ impl World {
         if let Some(record) = self.lives.records.remove(&id) {
             self.history.dormant.insert(id, record);
         }
+        if let Some(thing) = self.things.remove(&id) {
+            self.history.dormant_things.insert(id, thing);
+        }
+        self.fitted_shown.remove(&id);
         let sdf_bounds = self.sdf_bounds_of(&removed);
         self.runtime.remove(id, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
@@ -1481,13 +1528,20 @@ impl World {
     }
 
     /// Whether anyone carries the element `id`.
+    /// in arms, in a hand (`hands`), or by what it is fitted to.
     pub fn is_held(&self, id: u32) -> bool {
+        use crate::graph::Kind;
+        let node = Node::Element(id);
         self.held.values().any(|h| h.id == id)
+            || self.graph.to_node(Kind::Holds, &node).next().is_some()
+            || self.graph.from_node(Kind::FittedTo, &node).next().is_some()
     }
 
     /// Every element carried, by anyone (in order of who carries it).
     pub fn held_ids(&self) -> Vec<u32> {
-        self.held.values().map(|h| h.id).collect()
+        let mut out: Vec<u32> = self.held.values().map(|h| h.id).collect();
+        out.extend(self.all_held().into_iter().filter(|id| !self.held.values().any(|h| h.id == *id)));
+        out
     }
 
     /// `player` picks the element `id` up: out of collisions, its layer away, out of the SDF.

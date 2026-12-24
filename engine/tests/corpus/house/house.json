@@ -15,7 +15,7 @@
     {"id": "passage", "work": {"dig": {"box": {"lo": [-600, 0, -2100], "hi": [600, 2200, 100]}}}},
     {"id": "front", "work": {"dig": {"box": {"lo": [-1600, 0, -3550], "hi": [1600, 2200, -2000]}}}},
     {"id": "back", "work": {"dig": {"box": {"lo": [-1600, 0, -5000], "hi": [1600, 2200, -3450]}}}},
-    {"id": "entry", "work": {"build": {"blueprint": "e69f37485a0288ad29d52d7414ad8b5962dba85dd8349d83ade244764b657f7f", "at": [0, 0, 0]}}}
+    {"id": "entry", "work": {"build": {"blueprint": "083505592189217a417c09415099e14287d1c46ca17fab7e6900a6ef3d0d0f11", "at": [0, 0, 0]}}}
   ],
   "checks": [
     {"name": "the room is clear and has soil about it", "is": [

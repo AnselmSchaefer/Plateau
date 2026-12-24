@@ -20,7 +20,8 @@ use std::sync::Arc;
 use super::action::{Actor, Outcome, Refused};
 use super::lives::{Immersion, Kept, Record};
 use super::moves::InTheWay;
-use super::{Footing, Invalidation, LayerChange, World, WorldAction};
+use super::{Footing, Invalidation, LayerChange, Thing, World, WorldAction};
+use crate::workings::Workings;
 use crate::{Region, Scene};
 use crate::body::Body;
 use crate::compose::{CompiledElement, PlacedElement};
@@ -51,25 +52,78 @@ pub struct Upgrade {
     pub notes: Vec<String>,
 }
 
+/// What the old version had as part of itself and the new one has as a thing of its own, fitted in the
+/// new version's socket `socket` (ISLAND_PLAN.md, I5): its module, by the bytes it was shown with.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Parted {
+    pub socket: u16,
+    pub module: String,
+    pub sha256: String,
+}
+
 /// A checked upgrade of a placement, ready to be made.
 struct Planned {
     before: PlacedElement,
     after: PlacedElement,
     life: Option<Record>,
+    /// What becomes of its wear and its tank, and of each parted piece's.
+    kept: Thing,
+    parts: Vec<Thing>,
     says: Upgrade,
+}
+
+/// How much what is parted may weigh more or less than the whole it was part of, as a share of it.
+const SAME_WEIGHT: f32 = 0.05;
+
+/// What was kept of a thing, `was`, whose version did `old`, shared out over the version `new` and what
+/// is parted from it, `parts` (what each does): the wear of each part goes with that part, by its id, and
+/// what is in the tank goes to the one that has a tank now, once. What no one has a place for refuses.
+fn share_out(name: &str, was: &Thing, had_tank: Option<u64>, new: &Workings, parts: &[&Workings]) -> Result<(Thing, Vec<Thing>), String> {
+    let mut kept = Thing { worn: Default::default(), left: None, ..was.clone() };
+    let mut given = vec![Thing::default(); parts.len()];
+    for (&part, &n) in &was.worn {
+        let has = |w: &Workings| w.wearing().iter().any(|p| p.0 == part);
+        if has(new) {
+            kept.worn.insert(part, n);
+        } else if let Some(k) = parts.iter().position(|w| has(w)) {
+            given[k].worn.insert(part, n);
+            given[k].ready = was.ready;
+        } else {
+            return Err(format!("part {part} of {name} has made {n} strokes, which the new version would forget"));
+        }
+    }
+    if let Some(left) = had_tank {
+        let mut tanks = std::iter::once((new.tank, &mut kept)).chain(parts.iter().map(|w| w.tank).zip(given.iter_mut())).filter_map(|(t, thing)| t.map(|t| (t, thing)));
+        match tanks.next() {
+            Some((t, thing)) if left <= t.holds as u64 => thing.left = Some(left),
+            Some((t, _)) => return Err(format!("{name} holds {left} J, and the new version's tank only {:.0}", t.holds)),
+            None if left == 0 => {}
+            None => return Err(format!("{name} still holds {left} J, which the new version has no tank for")),
+        }
+        for (_, thing) in tanks {
+            thing.left = Some(0);
+        }
+    }
+    Ok((kept, given))
 }
 
 impl World {
     /// What `Action::Upgrade` would do for `actor`, changing nothing, or why it would be refused.
     /// `id`: a placement of theirs, or `None` for the character they are.
     pub fn try_upgrade(&mut self, actor: &Actor<'_>, id: Option<u32>, module: &str, params: &[f32]) -> Result<Upgrade, String> {
+        self.try_upgrade_parted(actor, id, module, params, &[])
+    }
+
+    /// The same, with what the new version has as things of their own.
+    pub fn try_upgrade_parted(&mut self, actor: &Actor<'_>, id: Option<u32>, module: &str, params: &[f32], parted: &[Parted]) -> Result<Upgrade, String> {
         match id {
-            Some(id) => self.plan_upgrade(actor.id, actor.body.size, id, module, params).map(|p| p.says),
+            Some(id) => self.plan_upgrade(actor.id, actor.body.size, id, module, params, parted).map(|p| p.says),
             None => self.plan_character(actor, module, params).map(|(_, says)| says),
         }
     }
 
-    pub(super) fn upgrade(&mut self, actor: &mut Actor<'_>, id: Option<u32>, module: &str, from: &str, to: &str, params: &[f32]) -> Outcome {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn upgrade(&mut self, actor: &mut Actor<'_>, id: Option<u32>, module: &str, from: &str, to: &str, params: &[f32], parted: &[Parted]) -> Outcome {
         let checked = |says: &Upgrade| {
             if says.from != from {
                 return Err(format!("{} has been changed since: look at it again", says.names.0));
@@ -85,7 +139,7 @@ impl World {
         };
         match id {
             Some(id) => {
-                let plan = match self.plan_upgrade(actor.id, actor.body.size, id, module, params).and_then(|p| checked(&p.says).map(|()| p)) {
+                let plan = match self.plan_upgrade(actor.id, actor.body.size, id, module, params, parted).and_then(|p| checked(&p.says).map(|()| p)) {
                     Ok(plan) => plan,
                     Err(why) => return Outcome::Denied(why),
                 };
@@ -93,14 +147,22 @@ impl World {
                 if let Err(why) = self.change_version(plan.after.clone(), plan.life, plan.says.same_shape) {
                     return Outcome::Denied(why);
                 }
+                self.change_thing(id, |t| t.clone_from(&plan.kept));
+                let pieces: Vec<(u32, Parted)> = parted.iter().map(|p| (self.alloc_id(), p.clone())).collect();
                 self.history.push(WorldAction::Upgrade {
-                    before: Box::new(plan.before),
-                    after: Box::new(plan.after),
+                    before: Box::new(plan.before.clone()),
+                    after: Box::new(plan.after.clone()),
                     from: plan.says.from.clone(),
                     to: plan.says.to.clone(),
                     life: was.map(Box::new),
+                    parted: pieces.clone(),
                 });
-                Outcome::Done(self.summary(said(&plan.says)))
+                for ((piece, p), thing) in pieces.iter().zip(plan.parts) {
+                    self.part_off(actor.id, &plan.after, *piece, p, thing);
+                }
+                let mut summary = self.summary(said(&plan.says));
+                summary.added = pieces.into_iter().map(|p| p.0).collect();
+                Outcome::Done(summary)
             }
             None => match self.plan_character(actor, module, params).and_then(|(c, says)| checked(&says).map(|()| (c, says))) {
                 Ok((character, says)) => {
@@ -112,13 +174,83 @@ impl World {
         }
     }
 
-    fn plan_upgrade(&mut self, who: &str, size: f32, id: u32, module: &str, given: &[f32]) -> Result<Planned, String> {
+    /// Puts what was part of `whole` in the world as a thing of its own, `id`, where it was, and fits it
+    /// there: checked already (`plan_parted`).
+    fn part_off(&mut self, owner: &str, whole: &PlacedElement, id: u32, part: &Parted, thing: Thing) {
+        let pl = PlacedElement {
+            id,
+            module: part.module.clone(),
+            seed: crate::math::mix(whole.seed ^ u64::from(part.socket)),
+            params: Vec::new(),
+            after_edits: self.edits.len(),
+            promoted: None,
+            clips: Vec::new(),
+            clip_limits: Vec::new(),
+            local_edits: Vec::new(),
+            author: Some(owner.to_string()),
+            locked: false,
+            ..whole.clone()
+        };
+        if let Err(e) = self.spawn_placed(pl.clone(), None) {
+            tracing::warn!(id, %e, "a parted piece could not be put there");
+            return;
+        }
+        self.relate(crate::graph::Relation::owned_by(id, owner));
+        self.history.push(WorldAction::PlaceElement(pl));
+        self.join(id, whole.id, part.socket);
+        self.change_thing(id, |t| t.clone_from(&thing));
+    }
+
+    /// Checks what is to be parted from `whole`, of the new version `new`: each fits a socket that is
+    /// free, and all together weigh what the whole did. What each does.
+    fn plan_parted(&mut self, name: &str, whole: &PlacedElement, new: &CompiledElement, parted: &[Parted]) -> Result<Vec<Workings>, String> {
+        let mut out = Vec::new();
+        let mut kg = kg_of(new, whole)?;
+        for (i, p) in parted.iter().enumerate() {
+            let el = self.catalog.get_or_load(&p.module).map_err(|e| format!("{}: {e:#}", p.module))?;
+            if el.sha256 != p.sha256 {
+                return Err(format!("{} is not the version that was shown", p.module));
+            }
+            if el.is_sdf() || !el.definition.forms.is_empty() {
+                return Err(format!("{} is not a part of anything", el.name));
+            }
+            let socket = new.workings.socket(p.socket).ok_or_else(|| format!("the new version has no socket {}", p.socket))?;
+            let plug = el.workings.plug.as_ref().ok_or_else(|| format!("{} fits on nothing", el.name))?;
+            if plug.fits != socket.fits {
+                return Err(format!("{} fits a {}, and the {} takes a {}", el.name, plug.fits, socket.name, socket.fits));
+            }
+            if parted[..i].iter().any(|q| q.socket == p.socket) || self.fitted_on(whole.id).iter().any(|(s, _)| *s == p.socket) {
+                return Err(format!("the {} is taken", socket.name));
+            }
+            let part = kg_of(&el, &PlacedElement { params: Vec::new(), ..whole.clone() })?;
+            if part > socket.heaviest * whole.scale * whole.scale * whole.scale {
+                return Err(format!("{} is too heavy for the {}", el.name, socket.name));
+            }
+            kg += part;
+            out.push(el.workings.clone());
+        }
+        let was = self.weight_of(whole.id);
+        if !parted.is_empty() && (kg - was).abs() > SAME_WEIGHT * was {
+            return Err(format!("{name} weighs {was:.2} kg, and the new version with what is parted from it {kg:.2} kg: it would gain or lose something"));
+        }
+        Ok(out)
+    }
+
+    /// What the parts of `id` that are no mesh weigh (an engine block): kg.
+    pub(super) fn part_kg(&self, id: u32) -> f32 {
+        let s = self.find(id).map_or(1.0, |pl| pl.scale);
+        self.runtime.made_of(id).map_or(0.0, |p| p.parts.iter().map(|p| p.mass).sum::<f32>()) * s * s * s
+    }
+
+    fn plan_upgrade(&mut self, who: &str, size: f32, id: u32, module: &str, given: &[f32], parted: &[Parted]) -> Result<Planned, String> {
         let before = self.find(id).cloned().ok_or_else(|| format!("no element #{id} here"))?;
         let name = self.element_name(id);
         if self.owner_of(id) != Some(who) {
             return Err(format!("only its owner can upgrade {name}"));
         }
-        if let Some(why) = self.in_use(id, who).or_else(|| self.seat_in_use(id)) {
+        // In one's own hand it may be given another version, as long as that hand can still hold it.
+        let held = self.holder_of(id).filter(|h| h.root == id && h.player == who);
+        if let Some(why) = self.in_use(id, who).filter(|_| held.is_none()).or_else(|| self.seat_in_use(id)) {
             return Err(why);
         }
         if self.piloting.values().any(|&b| b == id) {
@@ -137,6 +269,9 @@ impl World {
             return Err(format!("the new version means something else by `{}` than this world does", d.name));
         }
         self.at_rest(id, &name)?;
+        self.joints_kept(id, &name, &new, held.as_ref())?;
+        let pieces = self.plan_parted(&name, &before, &new, parted)?;
+        let (kept, parts) = share_out(&name, &self.thing(id), self.tank_left(id), &new.workings, &pieces.iter().collect::<Vec<_>>())?;
 
         let mut notes = Vec::new();
         let mut after = before.clone();
@@ -180,7 +315,7 @@ impl World {
                 notes.push("what was carved and cut of it stays".into());
             }
         } else {
-            self.may_reshape(who, &name, &before, &after)?;
+            self.may_reshape(who, &name, &before, &after, held.is_some())?;
             notes.push("it is another shape, set where it stood".into());
         }
         self.ties_kept(id, &name, &old, &new, &after, life.as_ref())?;
@@ -209,6 +344,11 @@ impl World {
                 }
             }
         }
+        for (p, w) in parted.iter().zip(&parts) {
+            let part = self.catalog.get(&p.module).map_or_else(|| p.module.clone(), |c| c.name.clone());
+            let wear: u32 = w.worn.values().sum();
+            notes.push(if wear > 0 { format!("{part} is a thing of its own now, {wear} strokes worn") } else { format!("{part} is a thing of its own now") });
+        }
         if old.sha256 == new.sha256 && after.params == before.params {
             return Err(format!("{name} is that version already"));
         }
@@ -220,7 +360,37 @@ impl World {
             same_shape,
             notes,
         };
-        Ok(Planned { before, after, life, says })
+        Ok(Planned { before, after, life, kept, parts, says })
+    }
+
+    /// Refuses a version that would leave the hand that holds `id`, or what is fitted on it or it is
+    /// fitted to, or a shaft it is joined by, with nothing to hold on to.
+    fn joints_kept(&self, id: u32, name: &str, new: &CompiledElement, held: Option<&super::Holder>) -> Result<(), String> {
+        let scale = self.find(id).map_or(1.0, |pl| pl.scale);
+        if let Some(h) = held {
+            let hand = self.hands_of(&h.player).iter().find(|x| x.id == h.hand).ok_or("you have no such hand")?;
+            let grip = new.workings.grip(h.grip).ok_or_else(|| format!("you hold {name} by a grip the new version has not: put it down first"))?;
+            if grip.across * scale > hand.opening {
+                return Err(format!("the new version's {} is too thick for your {}: put it down first", grip.name, hand.name));
+            }
+        }
+        for (s, on) in self.fitted_on(id) {
+            let plug = self.workings_of(on).and_then(|w| w.plug.clone());
+            if !matches!((new.workings.socket(s), plug), (Some(a), Some(b)) if a.fits == b.fits) {
+                return Err(format!("{} is fitted on {name} where the new version has no place for it: take it off first", self.element_name(on)));
+            }
+        }
+        if let Some((host, s)) = self.fitted_to(id) {
+            let socket = self.workings_of(host).and_then(|w| w.socket(s).cloned());
+            if !matches!((&new.workings.plug, socket), (Some(a), Some(b)) if a.fits == b.fits) {
+                return Err(format!("the new version does not fit on {}: take it off first", self.element_name(host)));
+            }
+        }
+        let me = Node::Element(id);
+        if self.graph.touching(&me).iter().any(|r| r.kind == Kind::Turns) && new.workings.shaft.is_none() {
+            return Err(format!("the new version has no shaft: uncouple {name} first"));
+        }
+        Ok(())
     }
 
     /// Refuses a thing moving, or with a solid out of its place (a door standing open): made again,
@@ -263,9 +433,12 @@ impl World {
         let form = el.definition.form(r.value.form).map_err(words)?;
         let mut value = r.value.clone();
         el.validate_life(pl.seed, &pl.params, &value).map_err(|e| format!("the other version cannot read its state: {e:#}"))?;
-        if el.definition.switch.is_none() && value.stock > 0 {
-            return Err(format!("it still holds {} mJ, which the other version has no place for", value.stock));
+        let holds = el.definition.switch.map_or(el.definition.seeding.map_or(0, |s| s.holds), |_| u64::MAX);
+        if value.stock > holds {
+            return Err(format!("it still holds {} of its reserve, which the other version has no place for", value.stock));
         }
+        // Its family is as it was; what did not seed before begins one of its own.
+        let family = el.definition.seeding.map(|s| r.family.unwrap_or_else(|| super::Family::begun_by(pl, s)));
         let room = match el.definition.mature {
             None => None,
             Some(mature) => {
@@ -305,7 +478,7 @@ impl World {
             switch.check_balance(&value, refusal.is_some()).map_err(words)?;
         }
         let generation = r.generation.checked_add(1).ok_or("generation exhausted")?;
-        self.lives.stage(value, Kept { room, ..r.kept() }, generation, refusal, immersion).map_err(words)
+        self.lives.stage(value, Kept { room, family, ..r.kept() }, generation, refusal, immersion).map_err(words)
     }
 
     /// The first life of `pl`, until now without one: in the first form of `el` that has the solids
@@ -313,7 +486,7 @@ impl World {
     fn first_life(&mut self, pl: &mut PlacedElement, el: &CompiledElement, shape: &Scene) -> Result<Record, String> {
         let words = |e: wasmtime::Error| format!("{e:#}");
         if !el.definition.staged {
-            return self.new_life(pl, el, el.definition.forms[0].id).map_err(words);
+            return self.new_life(pl, el, el.definition.forms[0].id, first_stock(el)).map_err(words);
         }
         let asked = pl.params[0];
         let mut why = None;
@@ -322,7 +495,7 @@ impl World {
             if !raw_scene(el, pl).is_ok_and(|s| same_solids(shape, &s)) {
                 continue;
             }
-            match self.new_life(pl, el, form.id) {
+            match self.new_life(pl, el, form.id, 0) {
                 Ok(record) => return Ok(record),
                 Err(e) => why = why.or(Some(words(e))),
             }
@@ -331,17 +504,21 @@ impl World {
             return Err(why);
         }
         pl.params[0] = asked;
-        self.new_life(pl, el, el.definition.forms[asked as usize].id).map_err(words)
+        self.new_life(pl, el, el.definition.forms[asked as usize].id, 0).map_err(words)
     }
 
     /// Why `before` may not become the other shape `after`, if it may not: something was made of
     /// what it is now, or the new shape may not stand there.
-    fn may_reshape(&mut self, who: &str, name: &str, before: &PlacedElement, after: &PlacedElement) -> Result<(), String> {
+    fn may_reshape(&mut self, who: &str, name: &str, before: &PlacedElement, after: &PlacedElement, held: bool) -> Result<(), String> {
         let id = before.id;
         if before.is_promoted() || !before.clips.is_empty() || !before.local_edits.is_empty() || self.graph.parent_of(id).is_some() {
             return Err(format!("{name} has been carved or cut, and the new version is another shape: what was made of it would be lost"));
         }
         self.nothing_joined(id, name)?;
+        // In a hand it stands nowhere.
+        if held {
+            return Ok(());
+        }
         if let Some(why) = self.drop_refused(who, after, after.pos).or_else(|| self.staked_off_at(who, after)) {
             return Err(why);
         }
@@ -383,7 +560,8 @@ impl World {
     fn nothing_joined(&self, id: u32, name: &str) -> Result<(), String> {
         let me = Node::Element(id);
         let Some(r) = self.graph.touching(&me).into_iter().find(|r| match r.kind {
-            Kind::OwnedBy | Kind::DerivedFrom | Kind::Uprooted | Kind::CarvedInto => false,
+            // Hands, sockets and shafts are asked of the new version itself (`joints_kept`).
+            Kind::OwnedBy | Kind::DerivedFrom | Kind::Uprooted | Kind::CarvedInto | Kind::Holds | Kind::FittedTo | Kind::Turns => false,
             Kind::RestsOn => r.to == me,
             _ => true,
         }) else {
@@ -486,7 +664,7 @@ impl World {
     /// Undoes an upgrade: the version `before` was, put back where the thing now is and as it has
     /// been carved, with its life as it has gone on if that version can go on with it, else as it
     /// was (`was`).
-    pub(super) fn undo_upgrade(&mut self, before: &PlacedElement, from: &str, was: Option<&Record>, body: &mut Body) -> Result<String, Refused> {
+    pub(super) fn undo_upgrade(&mut self, before: &PlacedElement, from: &str, was: Option<&Record>, parted: &[(u32, Parted)], body: &mut Body) -> Result<String, Refused> {
         let keep = |why: String| Refused::Unchanged(format!("cannot undo the upgrade: {why}"));
         let id = before.id;
         let cur = self.find(id).cloned().ok_or_else(|| Refused::Unchanged("nothing to undo".into()))?;
@@ -524,7 +702,25 @@ impl World {
             self.clear_of_players(&cur, &back, None).map_err(keep)?;
         }
         let lift = (back.scale * 3.0) as f64 + body.size as f64;
+        // The wear and the fuel of what was parted from it are its own again, as they are by now.
+        let mut whole = self.thing(id);
+        for (p, _) in parted {
+            let part = self.history.dormant_things.get(p).cloned().unwrap_or_default();
+            for (k, n) in part.worn {
+                *whole.worn.entry(k).or_default() += n;
+            }
+            if let Some(left) = part.left {
+                whole.left = Some(whole.left.unwrap_or(0) + left);
+            }
+        }
+        let mine = el.workings.wearing();
+        whole.worn.retain(|k, _| mine.iter().any(|m| m.0 == *k));
+        match el.workings.tank {
+            Some(t) => whole.left = whole.left.map(|l| l.min(t.holds as u64)),
+            None => whole.left = None,
+        }
         self.change_version(back, life, same_shape).map_err(keep)?;
+        self.change_thing(id, |t| *t = whole);
         if !same_shape {
             let _ = body.surface_from_solid(&mut self.combined(), lift);
         }
@@ -532,12 +728,17 @@ impl World {
     }
 
     /// Redoes an upgrade to `after`, of the bytes `to`, worked out again as the thing now is.
-    pub(super) fn redo_upgrade(&mut self, author: &str, size: f32, after: &PlacedElement, to: &str) -> Result<String, Refused> {
+    pub(super) fn redo_upgrade(&mut self, author: &str, size: f32, after: &PlacedElement, to: &str, parted: &[(u32, Parted)]) -> Result<String, Refused> {
         let keep = |why: String| Refused::Unchanged(format!("cannot redo the upgrade: {why}"));
         self.version(&after.module, to).map_err(keep)?;
-        let plan = self.plan_upgrade(author, size, after.id, &after.module, &after.params).map_err(keep)?;
+        let pieces: Vec<Parted> = parted.iter().map(|p| p.1.clone()).collect();
+        let plan = self.plan_upgrade(author, size, after.id, &after.module, &after.params, &pieces).map_err(keep)?;
         let name = plan.says.names.1;
         self.change_version(plan.after, plan.life, plan.says.same_shape).map_err(keep)?;
+        self.change_thing(after.id, |t| *t = plan.kept);
+        for ((p, _), thing) in parted.iter().zip(plan.parts) {
+            self.history.dormant_things.insert(*p, thing);
+        }
         Ok(format!("redo upgrade ({name})"))
     }
 
@@ -577,6 +778,11 @@ impl World {
             return Err("let go of the helm first".into());
         }
         let spec = next.spec.clone();
+        // A hand that holds something stays, as strong and as wide as that needs.
+        if let Some(&hand) = self.unfit_hands(actor.id, &spec.hands, spec.capabilities.strength).first() {
+            let what = self.in_hands(actor.id).into_iter().find(|h| h.0 == hand).map_or_else(String::new, |h| self.element_name(h.2));
+            return Err(format!("{} could not hold {what} in that hand: put it down first", spec.body.name));
+        }
         if let Some(held) = self.held_by(actor.id) {
             let can = self.carry_physics(held.id).is_some_and(|phys| {
                 let landform = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
@@ -603,6 +809,19 @@ impl World {
         };
         Ok((next, says))
     }
+}
+
+/// What a light's life begins with; nothing else begins with any.
+fn first_stock(el: &CompiledElement) -> u64 {
+    el.definition.switch.map_or(0, |_| crate::wasm::life::SwitchedLight::CAPACITY)
+}
+
+/// What `el` weighs placed as `pl` is, its parts that are no mesh with it (kg).
+fn kg_of(el: &CompiledElement, pl: &PlacedElement) -> Result<f32, String> {
+    let scene = raw_scene(el, pl)?;
+    let parts = el.compiled.instantiate_with(pl.seed, &pl.params).and_then(|mut w| w.parts()).map_err(|e| format!("{e:#}"))?;
+    let s = pl.scale;
+    Ok(crate::cut::ObjectPhysics::compute(&scene, s).world_mass_kg + parts.parts.iter().map(|p| p.mass).sum::<f32>() * s * s * s)
 }
 
 /// The scene `el` makes for `pl`, before anything is cut of it.

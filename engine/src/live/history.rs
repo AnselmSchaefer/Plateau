@@ -53,6 +53,9 @@ pub enum WorldAction {
         to: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         life: Option<Box<super::lives::Record>>,
+        /// What was parted from it, each a thing placed and fitted by the changes after this one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parted: Vec<(u32, super::Parted)>,
     },
     /// A player became a character, or themself again (`None`), phase L: what they were and are,
     /// and their body's height before and after, so undo and redo restore `Body` cleanly.
@@ -68,6 +71,10 @@ pub enum WorldAction {
     /// A declared relation begun or ended (phase O): only the graph changed (its delta, kept with
     /// it, is undone and redone).
     Related,
+    /// What a stroke or a filled tank changed of the things themselves (ISLAND_PLAN.md, I5): the parts
+    /// worn, by element and part, and by how many strokes; joules drawn from a tank, and put in one. Undone and
+    /// redone as differences, so what the clock used meanwhile stays used.
+    Worked { worn: Vec<(u32, u16, u32)>, spent: Option<(u32, u64)>, filled: Option<(u32, u64)> },
 }
 
 /// Whether a pose an action names is where the element stood before it, or stands after it.
@@ -113,7 +120,7 @@ impl WorldAction {
                     a.renumber_edits(to);
                 }
             }
-            WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+            WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related | WorldAction::Worked { .. } => {}
         }
     }
 
@@ -160,7 +167,7 @@ impl WorldAction {
                 f(*id, &mut after.pos, When::After);
             }
             WorldAction::Many(all) => all.iter_mut().for_each(|a| a.visit_poses(f)),
-            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::Become { .. } | WorldAction::Related | WorldAction::Worked { .. } => {}
         }
     }
 
@@ -199,11 +206,15 @@ impl WorldAction {
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => out.push(pl.id),
             WorldAction::CutElement { original, lower, upper } => out.extend([original.id, lower.id, upper.id]),
             WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => out.extend([before.id, after.id]),
-            WorldAction::Upgrade { before, .. } => out.push(before.id),
+            WorldAction::Upgrade { before, parted, .. } => out.extend(std::iter::once(before.id).chain(parted.iter().map(|p| p.0))),
             WorldAction::Many(all) => {
                 for a in all {
                     a.elements_into(out);
                 }
+            }
+            WorldAction::Worked { worn, spent, filled } => {
+                out.extend(worn.iter().map(|w| w.0));
+                out.extend(spent.iter().chain(filled).map(|t| t.0));
             }
             WorldAction::Become { .. } | WorldAction::Related => {}
         }
@@ -217,9 +228,12 @@ impl WorldAction {
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => vec![pl],
             WorldAction::CutElement { original, lower, upper } => vec![original, lower, upper],
             WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => vec![before, after],
-            WorldAction::Upgrade { before, after, .. } => vec![before, after],
+            WorldAction::Upgrade { before, after, parted, .. } => {
+                out.extend(parted.iter().map(|p| p.1.module.clone()));
+                vec![before, after]
+            }
             WorldAction::Many(all) => return all.iter().for_each(|a| a.modules_into(out)),
-            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => vec![],
+            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related | WorldAction::Worked { .. } => vec![],
         };
         out.extend(all.into_iter().map(|pl| pl.module.clone()));
     }
@@ -290,7 +304,7 @@ impl Done {
                         retarget_action(a, shift);
                     }
                 }
-                WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+                WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related | WorldAction::Worked { .. } => {}
             }
         }
         retarget_action(&mut self.action, &shift);
@@ -308,11 +322,17 @@ pub struct History {
     /// Removed lives stay dormant while they can be undone or put back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) dormant: BTreeMap<u32, super::lives::Record>,
+    /// And what was kept of each thing itself (`things`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) dormant_things: BTreeMap<u32, super::things::Thing>,
     pub undo: Vec<Arc<Done>>,
     pub redo: BTreeMap<String, Vec<Arc<Done>>>,
     /// Changes pushed, ever: so `World::apply` knows whether the action it applied pushed one, to
     /// give it the action's graph delta.
     pub pushed: u64,
+    /// Nothing is kept while it is (`Action::Toil`).
+    #[serde(skip)]
+    pub(super) muted: bool,
 }
 
 impl History {
@@ -320,6 +340,9 @@ impl History {
     /// action is done (`World::apply`), and what of others' undoing it overlaps is no longer
     /// redone then.
     pub fn push(&mut self, action: WorldAction) {
+        if self.muted {
+            return;
+        }
         self.undo.push(Arc::new(Done { project: None, action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new() }));
         self.pushed += 1;
     }
@@ -429,6 +452,40 @@ impl History {
                 }
             }
         }
+    }
+
+    /// Every change that names the element `id`, and what settled further after it, gone from what may
+    /// be undone and redone: what the clock used up cannot be brought back in pieces.
+    pub(super) fn forget(&mut self, id: u32) {
+        fn drop_named(stack: &mut Vec<Arc<Done>>, id: u32, of_one: bool) {
+            let named: Vec<bool> = stack.iter().map(|d| d.action.elements().contains(&id) || d.graph.elements().contains(&id)).collect();
+            if !named.contains(&true) {
+                return;
+            }
+            let mut out = named.clone();
+            // An author's change and what continues it go together, whichever of them names it.
+            for (i, d) in stack.iter().enumerate() {
+                if d.continues
+                    && let Some(j) = (0..i).rev().find(|&j| of_one || stack[j].author == d.author)
+                {
+                    out[i] |= out[j];
+                }
+            }
+            for (i, d) in stack.iter().enumerate().rev() {
+                if d.continues && out[i]
+                    && let Some(j) = (0..i).rev().find(|&j| of_one || stack[j].author == d.author)
+                {
+                    out[j] = true;
+                }
+            }
+            let mut keep = out.into_iter().map(|o| !o);
+            stack.retain(|_| keep.next().unwrap_or(true));
+        }
+        drop_named(&mut self.undo, id, false);
+        for stack in self.redo.values_mut() {
+            drop_named(stack, id, true);
+        }
+        self.redo.retain(|_, s| !s.is_empty());
     }
 
     /// Whether `player` has anything to undo.

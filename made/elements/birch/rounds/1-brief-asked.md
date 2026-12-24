@@ -1,0 +1,3 @@
+Someone asks for this Plateau element: A birch tree with a straight, slender trunk that reaches from the ground well up into a small crown, so that a person can saw it off low down and use the trunk as a long round piece of timber. Four metres tall.
+
+Do not write any Rust yet. First say what the element will do, for whoever asks to agree to: its brief, as "The brief" in your guide has it. Say under `cannot` what of the request nothing here can do. Answer with one ```json block.

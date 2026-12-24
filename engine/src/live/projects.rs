@@ -19,7 +19,7 @@ use super::action::Refused;
 use super::{Action, Actor, SculptTarget, World};
 use crate::edit::{Edit, Op, Shape};
 use crate::math::Exact;
-use crate::physics::WorldMode;
+use crate::physics::{Tool, WorldMode};
 
 const MAX_PROJECTS: usize = 64;
 pub const MAX_STEPS: usize = 64;
@@ -39,6 +39,8 @@ const OTHER: f32 = 0.25;
 /// What is thinner is not drawn whole, and how near two surfaces are one, as shares of the builder's
 /// height.
 const THIN: f32 = 0.04;
+/// How far off a machine may stand from what it digs for a project (metres).
+const MACHINE_BY: f32 = 8.0;
 const LEVEL: f32 = 0.005;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +156,46 @@ pub struct Project {
     // One entry per completed step. Only a placement has a component ID.
     // Removal leaves its receipt intact so a retry cannot recreate it.
     completed: Vec<Option<u32>>,
+    /// Begun where tools and materials are real (`RuleBook::real_tools`): what is built is made of what
+    /// was brought (`Action::Supply`), dug with a tool or a machine that is there, and takes its time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    real: bool,
+    /// Grams of timber and of stone brought, and of each used.
+    #[serde(default, skip_serializing_if = "is_none_of")]
+    brought: [u64; 2],
+    #[serde(default, skip_serializing_if = "is_none_of")]
+    used: [u64; 2],
+    /// The tick the work under way is done.
+    #[serde(default, skip_serializing_if = "is_no_tick")]
+    busy: u64,
+}
+
+fn is_none_of(v: &[u64; 2]) -> bool {
+    *v == [0, 0]
+}
+
+fn is_no_tick(v: &u64) -> bool {
+    *v == 0
+}
+
+/// What a unit of timber and one of stone weigh, in grams.
+pub const UNIT_G: [u64; 2] = [75_000, 500_000];
+
+/// What is brought to a project: of what one carries, or a thing taken apart for its wood and stone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Supplied {
+    Pack { material: crate::Material, kg: f32 },
+    Thing { id: u32 },
+}
+
+/// How a step is dug: with what, in how many strokes, and what that takes of the clock and the tank.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Digging {
+    pub with: u32,
+    pub stroke: u16,
+    pub strokes: u32,
+    pub ticks: u64,
+    pub joules: u64,
 }
 
 fn is_zero(v: &u8) -> bool {
@@ -210,7 +252,32 @@ impl Project {
         if !self.affords(Cost::default()) {
             bail!("insufficient project supplies");
         }
+        if (0..2).any(|k| self.used[k] > self.brought[k]) || (!self.real && (self.brought, self.used, self.busy) != ([0; 2], [0; 2], 0)) {
+            bail!("a project uses what was brought to it, and no more");
+        }
         Ok(())
+    }
+
+    /// Whether what it builds is made of what was brought, with tools that are there (`real_tools`).
+    pub fn is_real(&self) -> bool {
+        self.real
+    }
+
+    /// Grams of timber and of stone brought and not yet used.
+    pub fn in_store(&self) -> [u64; 2] {
+        [0, 1].map(|k| self.brought[k] - self.used[k])
+    }
+
+    /// Grams of timber and of stone still to be brought for all that is left of it.
+    pub fn wants(&self) -> [u64; 2] {
+        let left = self.plan.steps[self.completed()..].iter().fold([0u64; 2], |n, s| [n[0] + u64::from(s.cost.timber), n[1] + u64::from(s.cost.stone)]);
+        let store = self.in_store();
+        [0, 1].map(|k| if self.real { (left[k] * UNIT_G[k]).saturating_sub(store[k]) } else { 0 })
+    }
+
+    /// The tick the work under way is done: nothing further is built for its owner before.
+    pub fn busy_until(&self) -> u64 {
+        self.busy
     }
 
     fn affords(&self, extra: Cost) -> bool {
@@ -307,7 +374,14 @@ pub enum Change {
         index: usize,
         component: Option<u32>,
         found: bool,
+        /// Grams of what was brought it used, and the ticks its work was and is done at.
+        #[serde(default, skip_serializing_if = "is_none_of")]
+        used: [u64; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<(u64, u64)>,
     },
+    /// Grams of timber and of stone brought.
+    Supply { id: u32, brings: [u64; 2] },
     Revise { from: Arc<Plan>, to: Arc<Plan> },
     Cancel(Arc<Project>),
 }
@@ -665,7 +739,7 @@ impl World {
                 if self.projects.0.len() >= MAX_PROJECTS || !same_size(plan) {
                     return Err(deny("project limit or wrong builder size"));
                 }
-                let p = Project { owner: actor.id.into(), mode: self.mode, plan: plan.clone(), completed: vec![] };
+                let p = Project { owner: actor.id.into(), mode: self.mode, plan: plan.clone(), completed: vec![], real: self.mode == WorldMode::World && self.rules.real_tools.unwrap_or(0) > 0, brought: [0; 2], used: [0; 2], busy: 0 };
                 p.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                 Ok(Some(Change::Start(Arc::new(p))))
             }
@@ -731,10 +805,145 @@ impl World {
                 }
                 self.check_surveys(*project, index).map_err(Refused::Denied)?;
                 let component = if *found { self.found_step(&p, index).map_err(Refused::Denied)? } else { None };
-                Ok(Some(Change::Step { id: *project, index, component, found: *found }))
+                let (mut used, mut busy) = ([0; 2], None);
+                if p.real && !found {
+                    if self.clock < p.busy {
+                        return Err(Refused::Denied(format!("the step before it is still being worked on: {:.0} s more", (p.busy - self.clock) as f32 / super::TICK_HZ)));
+                    }
+                    used = [u64::from(s.cost.timber) * UNIT_G[0], u64::from(s.cost.stone) * UNIT_G[1]];
+                    let store = p.in_store();
+                    for (k, what) in ["timber", "stone"].into_iter().enumerate() {
+                        if used[k] > store[k] {
+                            return Err(Refused::Denied(format!("{step} takes {} kg of {what}, and {} kg are there: bring {} kg more", used[k] / 1000, store[k] / 1000, (used[k] - store[k]).div_ceil(1000))));
+                        }
+                    }
+                    let ticks = match s.work.action() {
+                        Some(Action::Sculpt { edit, tool, .. }) if edit.op == Op::Carve => self.digging(actor.id, edit, *tool).map_err(Refused::Denied)?.ticks,
+                        _ => u64::from(s.cost.ticks),
+                    };
+                    busy = Some((p.busy, self.clock + ticks));
+                }
+                Ok(Some(Change::Step { id: *project, index, component, found: *found, used, busy }))
+            }
+            Action::Supply { project, what } => {
+                let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
+                if !p.real {
+                    return Err(deny("what this project builds is not made of what is brought"));
+                }
+                let brings = self.worth(actor, what).map_err(Refused::Denied)?;
+                Ok(Some(Change::Supply { id: *project, brings }))
             }
             _ => Ok(None),
         }
+    }
+
+    /// On a copy: everything may be built of nothing, as in a world without real tools.
+    pub(crate) fn reckon_freely(&mut self) {
+        self.rules.real_tools = None;
+        for p in self.projects.0.values_mut() {
+            let p = Arc::make_mut(p);
+            (p.real, p.brought, p.used, p.busy) = (false, [0; 2], [0; 2], 0);
+        }
+    }
+
+    /// How `who` would dig `edit` away as planned for `tool`: with the quickest tool in their hands or machine of theirs that
+    /// digs what is there, is by it, has the strokes left in it and the fuel for them. A stroke takes a ball out of the ground;
+    /// so many as the whole of it holds.
+    pub fn digging(&self, who: &str, edit: &Edit, tool: Tool) -> Result<Digging, String> {
+        let (lo, hi) = edit.influence_bounds();
+        let volume = edit.shape.volume_m3();
+        let mut out: Option<Digging> = None;
+        let mut why = "digging here takes a tool in your hand, or a machine beside it".to_string();
+        let mut ids: Vec<u32> = self.in_hands(who).into_iter().flat_map(|(_, _, root)| self.assembly_of(root)).collect();
+        ids.extend(self.runtime.working(|w| w.strokes.iter().any(|s| s.control.is_some())).into_iter().filter(|&id| self.owner_of(id) == Some(who) && !self.is_held(id)));
+        for id in ids {
+            let (Some(w), Some(at), Some(pl)) = (self.workings_of(id), self.place_of(id), self.find(id)) else { continue };
+            for s in w.strokes.iter().filter(|s| matches!(s.deed, crate::workings::Deed::Dig | crate::workings::Deed::Hew)) {
+                // What breaks stone digs earth as well (`Tool::can_carve`), and not the other way round.
+                if s.deed.tool() != tool && s.deed.tool() != Tool::Pickaxe {
+                    why = format!("there is stone there, and {} digs earth: it takes a pick, or a machine that hews", self.element_name(id));
+                    continue;
+                }
+                let r = s.radius * pl.scale;
+                let strokes = (volume / (4.18879 * r * r * r)).ceil().most(1.0) as u32;
+                let away = (0..3).map(|a| (lo[a] - at.pos[a]).most(at.pos[a] - hi[a]).most(0.0)).fold(0.0f32, f32::most);
+                let name = self.element_name(id);
+                if away > MACHINE_BY {
+                    why = format!("{name} is {away:.0} m from what is to be dug: bring it within {MACHINE_BY:.0} m");
+                    continue;
+                }
+                let made = self.thing(id).worn.get(&s.part).copied().unwrap_or(0);
+                if s.lasts > 0 && strokes > s.lasts.saturating_sub(made) {
+                    why = format!("it takes {strokes} strokes with {name}, and it has {} left in it", s.lasts.saturating_sub(made));
+                    continue;
+                }
+                let joules = u64::from(strokes) * s.spends as u64;
+                if s.spends > 0.0 && self.tank_left(id).unwrap_or(0) < joules {
+                    why = format!("it takes {:.1} MJ with {name}, and its tank holds {:.1}", joules as f32 * 1e-6, self.tank_left(id).unwrap_or(0) as f32 * 1e-6);
+                    continue;
+                }
+                let d = Digging { with: id, stroke: s.id, strokes, ticks: u64::from(strokes) * u64::from(s.every), joules };
+                if out.is_none_or(|o| d.ticks < o.ticks) {
+                    out = Some(d);
+                }
+            }
+        }
+        out.ok_or(why)
+    }
+
+    /// Wears and fuels what dug a step of a project, as its strokes would have.
+    pub(super) fn pay_digging(&mut self, d: Digging) {
+        let part = self.workings_of(d.with).and_then(|w| w.stroke(d.stroke)).map(|s| s.part).filter(|p| *p != 0);
+        let change = super::WorldAction::Worked { worn: part.map(|p| (d.with, p, d.strokes)).into_iter().collect(), spent: (d.joules > 0).then_some((d.with, d.joules)), filled: None };
+        self.redo_worked(&change);
+        self.history.push(change);
+    }
+
+    /// What `what` brings, in grams of timber and of stone, or why it brings nothing.
+    fn worth(&mut self, actor: &Actor<'_>, what: &Supplied) -> Result<[u64; 2], String> {
+        use crate::Material;
+        let grams = |timber: f32, stone: f32| [(timber * 1000.0) as u64, (stone * 1000.0) as u64];
+        let out = match *what {
+            Supplied::Pack { material, kg } => {
+                if !(kg.is_finite() && kg > 0.0) {
+                    return Err("how much?".into());
+                }
+                self.inventory(actor.id).take(material, kg)?;
+                match material {
+                    Material::Wood => grams(kg, 0.0),
+                    Material::Stone => grams(0.0, kg),
+                    m => return Err(format!("nothing is built of {}", m.name())),
+                }
+            }
+            Supplied::Thing { id } => {
+                let name = self.element_name(id);
+                if self.owner_of(id) != Some(actor.id) {
+                    return Err(format!("{name} is not yours to take apart"));
+                }
+                if self.life(id).is_some_and(|r| r.ended.is_none()) {
+                    return Err(format!("{name} lives: fell it first"));
+                }
+                if let Some(p) = self.projects.iter().find(|p| p.components().any(|(_, c)| c == id)) {
+                    return Err(format!("{name} is part of what {} builds", p.owner));
+                }
+                let scale = self.find(id).ok_or_else(|| format!("no element #{id} here"))?.scale;
+                let feet = actor.body.feet.map(|c| c as f32);
+                let far = self.world_box(id).is_some_and(|(lo, hi)| (0..3).any(|a| feet[a] < lo[a] - actor.body.reach_distance() || feet[a] > hi[a] + actor.body.reach_distance()));
+                if far {
+                    return Err(format!("{name} is out of reach"));
+                }
+                let made = self.runtime.local_scene_of(id).map(|s| crate::cut::mass_by_material(s, scale)).unwrap_or_default();
+                let all: f32 = made.iter().map(|m| m.1).sum();
+                // Carved and burnt, it is so much less.
+                let left = (self.weight_of(id) / all.most(1e-9)).least(1.0);
+                let of = |m: Material| made.iter().find(|x| x.0 == m).map_or(0.0, |x| x.1 * left);
+                grams(of(Material::Wood), of(Material::Stone))
+            }
+        };
+        if out == [0, 0] {
+            return Err("there is no timber and no stone in it".into());
+        }
+        Ok(out)
     }
 
     /// What the step `index` of `p` would make, found there, made by hand: the component it is.
@@ -764,11 +973,12 @@ impl World {
             Change::Start(p) | Change::Cancel(p) => &p.plan,
             Change::Revise { to, .. } => to,
             Change::Step { id, .. } => &self.project(*id).ok_or("unknown project")?.plan,
+            Change::Supply { .. } => return Ok(()),
         };
         if size != plan.size_mm as f32 / 1000.0 && !matches!(change, Change::Cancel(_)) {
             return Err("project mode or builder size changed".into());
         }
-        if let Change::Step { id, index, component, found } = change {
+        if let Change::Step { id, index, component, found, .. } = change {
             self.check_surveys(*id, *index)?;
             // What was made by hand is looked at again: undone by itself, it may be gone.
             if *found {
@@ -791,9 +1001,12 @@ impl World {
             }
             Change::Cancel(p) if forward => self.project(p.plan.id) == Some(p),
             Change::Cancel(p) => self.project(p.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
-            Change::Step { id, index, .. } => self.project(*id).is_some_and(|p| {
+            Change::Step { id, index, used, .. } => self.project(*id).is_some_and(|p| {
                 (!forward || self.mode == p.mode) && p.completed() == index + usize::from(!forward)
+                    && (0..2).all(|k| if forward { p.in_store()[k] >= used[k] } else { p.used[k] >= used[k] })
             }),
+            // Taken back, only what nothing was made of yet.
+            Change::Supply { id, brings } => self.project(*id).is_some_and(|p| forward || (0..2).all(|k| p.in_store()[k] >= brings[k])),
         }
     }
 
@@ -808,12 +1021,24 @@ impl World {
                 let plan = if forward { to } else { from };
                 Arc::make_mut(self.projects.0.get_mut(&plan.id).expect("checked project")).plan = plan.clone();
             }
-            Change::Step { id, component, .. } => {
+            Change::Step { id, component, used, busy, .. } => {
                 let p = Arc::make_mut(self.projects.0.get_mut(id).expect("checked project"));
                 if forward {
                     p.completed.push(*component);
                 } else {
                     p.completed.pop();
+                }
+                for (total, by) in p.used.iter_mut().zip(used) {
+                    *total = if forward { *total + by } else { *total - by };
+                }
+                if let Some((was, is)) = busy {
+                    p.busy = if forward { *is } else { *was };
+                }
+            }
+            Change::Supply { id, brings } => {
+                let p = Arc::make_mut(self.projects.0.get_mut(id).expect("checked project"));
+                for (total, by) in p.brought.iter_mut().zip(brings) {
+                    *total = if forward { *total + by } else { *total - by };
                 }
             }
         }

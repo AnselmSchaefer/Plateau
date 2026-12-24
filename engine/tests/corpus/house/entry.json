@@ -3,7 +3,7 @@
   "does": "A stone post on the finished floor, and a round-topped door made to the measure of the passage.",
   "builder": 1700,
   "steps": [
-    {"id": "post", "work": {"place": {"module": "elements/modules/pillar.wasm", "sha256": "f673763eb252b2b4d3fa5472b9deee972676a150cbc96530a5d2595e7045ea74", "at": [-1200, 0, -4100], "seed": 7}}},
-    {"id": "door", "work": {"fit": {"module": "elements/modules/hobbit-door.wasm", "sha256": "df36356a6e1cd84129947e1bfdf932bc24c55e034df7fd14b86df86e9bd3fad2", "from": [300, 1600, 3700], "in": [0, 1600, -1000], "seed": 7}}}
+    {"id": "post", "work": {"place": {"module": "elements/modules/pillar.wasm", "sha256": "258682123f91bf56793d4288f7e0dd1ac965aa78dd087f75d7c3341ca35c585a", "at": [-1200, 0, -4100], "seed": 7}}},
+    {"id": "door", "work": {"fit": {"module": "elements/modules/hobbit-door.wasm", "sha256": "349f17739d46e929cf9fc733a2f66d5f10d7d9af75236dd86f9e57d7109c6384", "from": [300, 1600, 3700], "in": [0, 1600, -1000], "seed": 7}}}
   ]
 }

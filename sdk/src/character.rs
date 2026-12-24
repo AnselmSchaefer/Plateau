@@ -1,8 +1,8 @@
 //! Player-made characters (`WORLD_PLAN.md`, phase L): a sandboxed `.wasm` module
-//! (`plateau:character@0.2.0`) declaring its body, bounded capabilities, and abilities as data.
+//! (`plateau:character@0.3.0`) declaring its body, bounded capabilities, and abilities as data.
 
 pub use crate::character_bindings::plateau::character::types::{
-    Ability, Ball, BodySpec, Capabilities, Joint as CharacterJoint, Material as CharacterMaterial, MeshData as CharacterMeshData,
+    Ability, Ball, BodySpec, Capabilities, Hand, Joint as CharacterJoint, Material as CharacterMaterial, MeshData as CharacterMeshData,
     Part as CharacterPart, Point as CharacterPoint, Shape, Verb, Vertex as CharacterVertex,
 };
 
@@ -18,9 +18,13 @@ pub trait Character: 'static {
     fn abilities(&self) -> Vec<Ability> {
         Vec::new()
     }
+    /// The hands it holds things with (optional, default none: it carries, but holds no tool).
+    fn hands(&self) -> Vec<Hand> {
+        Vec::new()
+    }
 }
 
-/// Pure-data customisation parameters passed to a character (`plateau:character/host@0.2.0`).
+/// Pure-data customisation parameters passed to a character (`plateau:character/host@0.3.0`).
 pub fn character_params() -> Vec<f32> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -138,7 +142,7 @@ impl std::ops::DerefMut for PartsBuilder {
     }
 }
 
-/// Exports a type implementing `Character` as a standalone sandboxed `plateau:character@0.2.0`
+/// Exports a type implementing `Character` as a standalone sandboxed `plateau:character@0.3.0`
 /// `.wasm` module (`character!(NimbleTiny);`).
 #[macro_export]
 macro_rules! character {
@@ -174,6 +178,10 @@ macro_rules! character {
 
                 fn abilities() -> ::std::vec::Vec<$crate::character::Ability> {
                     with(|c| $crate::character::Character::abilities(c))
+                }
+
+                fn hands() -> ::std::vec::Vec<$crate::character::Hand> {
+                    with(|c| $crate::character::Character::hands(c))
                 }
             }
 

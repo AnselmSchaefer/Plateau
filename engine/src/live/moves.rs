@@ -1122,6 +1122,11 @@ impl World {
         if ran.ticks > 0 && self.vehicles_awake() {
             self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Drive { ticks: ran.ticks });
         }
+        // Heat, fire and mills, each half second there is any (`toil`), logged.
+        let steps = (self.clock / super::TOIL_EVERY).saturating_sub((self.clock - u64::from(ran.ticks).min(self.clock)) / super::TOIL_EVERY) as u32;
+        if steps > 0 && self.toils() {
+            self.apply(Actor { id: actor.id, body: &mut *actor.body }, super::Action::Toil { steps: steps.min(super::toil::MOST_TOILS) });
+        }
         // What the scripts asked of their relations (phase O), as the actor's.
         let refused = self.ask_ties(Actor { id: actor.id, body: &mut *actor.body }, ran.ties);
         if let Some(why) = refused.into_iter().next() {

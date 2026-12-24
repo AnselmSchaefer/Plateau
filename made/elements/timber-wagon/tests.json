@@ -1,0 +1,70 @@
+{
+  "cases": [
+    {
+      "name": "it stands as a low open wagon that can be pushed",
+      "steps": [
+        {
+          "expect": {
+            "solid": [
+              [
+                0.0,
+                0.52,
+                0.0
+              ]
+            ],
+            "open": [
+              [
+                0.0,
+                0.95,
+                0.0
+              ]
+            ],
+            "tall": [
+              0.5,
+              1.4
+            ],
+            "can": [
+              "solid",
+              "moves",
+              "control",
+              "relations"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "it is the same wagon placed small for the tiny",
+      "size": 0.017,
+      "scale": 0.01,
+      "steps": [
+        {
+          "wait": 2.0
+        },
+        {
+          "expect": {
+            "solid": [
+              [
+                0.0,
+                0.52,
+                0.0
+              ]
+            ],
+            "open": [
+              [
+                0.0,
+                0.95,
+                0.0
+              ]
+            ],
+            "can": [
+              "solid",
+              "moves",
+              "control"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

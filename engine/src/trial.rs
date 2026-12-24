@@ -641,13 +641,13 @@ pub fn left_alone(ground: &[u8], bytes: &[u8], stem: &str, like: Option<&Case>, 
 
     let mut ask = |world: &mut World, action: Action, what: &str| done(world.apply_settled(Actor { id: TRIER, body: &mut body }, action)).map(|_| ()).map_err(|why| format!("it could not be {what}: {why}"));
     if let Some(&id) = ids.iter().find(|&&id| world.life(id).is_some()) {
-        ask(&mut world, Action::Pause { id, paused: true }, "paused")?;
+        ask(&mut world, Action::Pause { id, paused: true, family: false }, "paused")?;
         let held = world.life(id).cloned();
         pass(&mut world, NOBODY, &mut away, 5.0);
         if world.life(id).cloned() != held {
             return Err("paused, it went on all the same".into());
         }
-        ask(&mut world, Action::Pause { id, paused: false }, "let go on")?;
+        ask(&mut world, Action::Pause { id, paused: false, family: false }, "let go on")?;
     }
     for &id in &ids {
         ask(&mut world, Action::Remove { id }, "taken away")?;
@@ -1111,7 +1111,7 @@ pub fn on_copy(save: WorldSave, root: &Path, who: &str, mut body: Body, id: Opti
         Outcome::Done(_) => Ok(()),
         other => Err(format!("in the copy it could not be {what}: {}", other.said().map_or_else(|| format!("{other:?}"), str::to_string))),
     };
-    let asked = Action::Upgrade { id, module: module.into(), from: upgrade.from.clone(), to: upgrade.to.clone(), params: upgrade.params.clone() };
+    let asked = Action::Upgrade { id, module: module.into(), from: upgrade.from.clone(), to: upgrade.to.clone(), params: upgrade.params.clone(), parted: Vec::new() };
     act(&mut world, &mut body, asked, "made")?;
     if kept(&world) != others {
         return Err("in the copy it changed something else too".into());

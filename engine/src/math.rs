@@ -9,6 +9,13 @@
 
 pub const PI: f32 = std::f32::consts::PI;
 pub const TAU: f32 = std::f32::consts::TAU;
+/// A number of its own for each `x` (splitmix64's last steps).
+pub fn mix(x: u64) -> u64 {
+    let x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
 const LN_2: f32 = std::f32::consts::LN_2;
 const LOG10_2: f32 = std::f32::consts::LOG10_2;
 

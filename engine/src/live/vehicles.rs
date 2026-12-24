@@ -64,6 +64,9 @@ pub const PEN_MOST: f32 = 0.012;
 /// slipping out from under a log it left at a bar rides its stern's corner 1.6 % into the log, and
 /// stuck there below this. A body deeper already may go any way that takes it no deeper.
 const PEN_HARD: f32 = 0.019;
+/// How far, as a share of its size, a body lodged past `MOVE_TOLERANCE` is moved out in a tick (`prise`):
+/// a car's length in seven seconds.
+const PRISED: f32 = 0.0025;
 /// A point within this share of its size of something is touching it: its step is not shortened
 /// for it (its contact holds it).
 const NEAR: f32 = 0.01;
@@ -190,8 +193,28 @@ struct Ctx<'a> {
     /// this drive, in the world (they stand still while it is stepped): it is not let into them
     /// as they are not let into it. A boat's bow went 7 cm into the amphibious car between the
     /// car's points, the car stopped at its own (movers line 320, I0).
-    solid: Option<Arc<crate::mesh_sdf::MeshSdf>>,
+    solid: Option<Own>,
     others: Vec<([f32; 3], f32)>,
+}
+
+/// A body's own solid, in its frame: its meshes', or (carved) what its carving leaves of them.
+enum Own {
+    Whole(Arc<crate::mesh_sdf::MeshSdf>),
+    /// At its scale, about its own origin.
+    Carved(super::falls::Solid, f32),
+}
+
+impl Own {
+    /// How far each of `pts` is from it, in its frame, if within `far`.
+    fn sample(&self, pts: &[[f32; 3]], far: f32) -> Vec<Option<f32>> {
+        match self {
+            Own::Whole(mesh) => pts.iter().map(|&p| mesh.sample(p, far).map(|a| a.distance)).collect(),
+            Own::Carved(solid, by) => {
+                let home: Vec<[f32; 3]> = pts.iter().map(|&p| scale(p, *by)).collect();
+                solid.distances(&home).into_iter().map(|d| Some(d / by.most(1e-4)).filter(|d| *d <= far)).collect()
+            }
+        }
+    }
 }
 
 /// The four corners of a tetrahedron about a point, for its distance and the way it falls off.
@@ -202,7 +225,7 @@ impl World {
     /// and is not a landform. Carved (promoted), it is one still: it takes its carves along as it
     /// goes, and touches by what of it is left.
     pub fn is_vehicle(&self, id: u32) -> bool {
-        self.runtime.parts_of(id).is_some() && !self.is_held(id) && self.find(id).is_some_and(|pl| !self.is_sdf_element(pl))
+        self.runtime.parts_of(id).is_some_and(crate::Parts::moves) && !self.is_held(id) && self.find(id).is_some_and(|pl| !self.is_sdf_element(pl))
     }
 
     /// The body `id` as the world steps it, if it is one.
@@ -397,6 +420,49 @@ impl World {
         vehicle::MUSCLE_W_PER_KG * mass * strength * (r * r)
     }
 
+    /// The parts of `id` as they are driven now: a motor whose tank is empty gives nothing, and each
+    /// socket that drives parts is a motor as strong as what is fitted there (nothing, if nothing is).
+    /// Also which motors draw on whose tank: its place in the parts, and the element.
+    fn motored(&self, id: u32, own: &Parts) -> (Parts, Vec<(usize, u32)>) {
+        let mut parts = own.clone();
+        let mut runs_on = Vec::new();
+        let dry = |e: u32| self.tank_left(e) == Some(0);
+        for (k, p) in parts.parts.iter_mut().enumerate().filter(|(_, p)| p.kind == PartKind::Motor) {
+            if self.tank_left(id).is_some() {
+                runs_on.push((k, id));
+            }
+            if dry(id) {
+                p.power = 0.0;
+            }
+        }
+        let sockets = self.workings_of(id).map(|w| w.sockets.clone()).unwrap_or_default();
+        for s in sockets.iter().filter(|s| s.drives != 0) {
+            let on = self.fitted_on(id).into_iter().find(|(k, _)| *k == s.id).map(|(_, e)| e);
+            let power = on.filter(|e| !dry(*e)).and_then(|e| self.runtime.made_of(e)).map_or(0.0, |p| p.parts.iter().filter(|m| m.kind == PartKind::Motor).map(|m| m.power).sum());
+            if let Some(e) = on
+                && self.tank_left(e).is_some()
+            {
+                runs_on.push((parts.parts.len(), e));
+            }
+            parts.parts.push(crate::PartSpec { kind: PartKind::Motor, at: s.at, axis: [0.0, 1.0, 0.0], size: [0.0; 3], mass: 0.0, power, drives: s.drives, steers: 0.0, brakes: false });
+        }
+        (parts, runs_on)
+    }
+
+    /// What the motors `runs_on` used of their tanks over `ticks` ticks: their power, as hard as the
+    /// parts they drive were worked.
+    fn burn_fuel(&mut self, runs_on: &[(usize, u32)], parts: &Parts, inputs: &[PartInput], ticks: u32) {
+        for &(k, e) in runs_on {
+            let m = &parts.parts[k];
+            let hard = inputs.iter().filter(|i| i.part < 32 && m.drives >> i.part & 1 == 1).map(|i| i.throttle.abs()).fold(0.0f32, f32::most);
+            let used = (m.power * hard * ticks as f32 / TICK_HZ).ceil() as u64;
+            if used > 0 {
+                let left = self.tank_left(e).unwrap_or(0);
+                self.draw_tank(e, used.min(left));
+            }
+        }
+    }
+
     /// What `id`'s parts are asked now: as last asked while someone works it; with no one, nothing
     /// driven and what brakes, braked.
     fn inputs_of(&self, id: u32, parts: &Parts) -> Vec<PartInput> {
@@ -416,9 +482,10 @@ impl World {
     }
 
     /// The ground's height at `(x, z)` (the terrain and the SDF elements on it, through water and
-    /// cloud), looked for from 30 m above to 30 m below nought.
+    /// cloud), looked for from 30 m above to 30 m below the land's own height there (nought without land).
     pub fn ground_height(&mut self, x: f32, z: f32) -> Option<f32> {
-        let first = self.ground_below(&[[x, 30.0, z]], 60.0, 1.7, &[])[0]?;
+        let about = self.atlas.land().map_or(0.0, |l| l.landscape.height(x, z));
+        let first = self.ground_below(&[[x, about + 30.0, z]], 60.0, 1.7, &[])[0]?;
         self.ground_below(&[[x, first + 1.0, z]], 1.2, 0.2, &[])[0]
     }
 
@@ -565,6 +632,9 @@ impl World {
                     0.0
                 }
             };
+            // Sunk past its hub it stands on nothing: pressed no harder than to there. (Without end, a car
+            // put 25 m deep in a hill was thrown 33 m up out of it.)
+            let depth = depth.least(r);
             contacts.insert(k, Contact { depth, normal, point, grip: grip * ctx.strengths.grip });
         }
         // What the cells, the driven parts, the terrain under contacts, and the middle are in.
@@ -606,7 +676,12 @@ impl World {
     fn others_in(ctx: &Ctx<'_>, tf: &PlacementTransform) -> Vec<f32> {
         let Some(solid) = &ctx.solid else { return Vec::new() };
         let inv = 1.0 / tf.scale.most(1e-4);
-        ctx.others.iter().map(|&(p, r)| solid.sample(tf.world_to_local_point(p), r * inv).map_or(0.0, |a| (a.distance * tf.scale - r).least(0.0))).collect()
+        if ctx.others.is_empty() {
+            return Vec::new();
+        }
+        let local: Vec<[f32; 3]> = ctx.others.iter().map(|&(p, _)| tf.world_to_local_point(p)).collect();
+        let far = ctx.others.iter().map(|o| o.1).fold(0.0f32, f32::most) * inv;
+        solid.sample(&local, far).into_iter().zip(&ctx.others).map(|(d, &(_, r))| d.map_or(0.0, |d| (d * tf.scale - r).least(0.0))).collect()
     }
 
     /// Which way a body at `tf` faces at the world point `p` (in it, or near it): out of it.
@@ -615,13 +690,13 @@ impl World {
         let local = tf.world_to_local_point(p);
         let h = (0.01 * ctx.build.span / tf.scale.most(1e-4)).most(1e-3);
         let far = 4.0 * h + ctx.build.span;
-        let at = |q: [f32; 3]| solid.sample(q, far).map(|a| a.distance);
-        let d0 = at(local)?;
-        let g = [0, 1, 2].map(|a| {
-            let mut q = local;
-            q[a] += h;
-            at(q).map_or(0.0, |d| d - d0)
-        });
+        let mut asked = [local; 4];
+        for a in 0..3 {
+            asked[a + 1][a] += h;
+        }
+        let d = solid.sample(&asked, far);
+        let d0 = d[0]?;
+        let g = [1, 2, 3].map(|a| d[a].map_or(0.0, |d| d - d0));
         (len(g) > 1e-9).then(|| tf.local_to_world_dir(unit(g)))
     }
 
@@ -893,6 +968,57 @@ impl World {
         (gave, spent)
     }
 
+    /// Moves a body lodged past `MOVE_TOLERANCE` of its size in what does not move (put there, or
+    /// loaded so from an old save) a little way out of it, once a tick: what presses on it bears it
+    /// up as any contact does, and a step that would take its deepest point deeper is not taken, so
+    /// by itself it would come to rest where it is (ISLAND_PLAN.md, I5: a quadcopter 8 cm in a stone
+    /// ledge slept there). It goes straight out by the deepest point, or by all it touches with
+    /// together, or up: whichever first leaves it less deep, and in nothing else deeper. No faster
+    /// for it: what it moved the other way with is taken away. (Two bodies in each other come apart
+    /// as they are stepped; moved out here, a boat pressed on by its crew shoved a parked car along.)
+    /// What it is in gave it the height it gains (joules); and the points it asked.
+    fn prise(&mut self, ctx: &Ctx<'_>, state: &mut State, q: &mut Option<Query>, h: f32) -> (f32, usize) {
+        let b = ctx.build;
+        let mut spent = 0;
+        let now = q.take().unwrap_or_else(|| {
+            let (now, n) = self.query(ctx, state, h);
+            spent += n;
+            now
+        });
+        let least = -super::moves::MOVE_TOLERANCE * b.span;
+        let stuck = |w: &World, q: &Query| {
+            let fixed = (0..q.d.len()).filter(|&i| q.d[i] < least && !q.wet[i] && !q.nodes[i].clone().element().is_some_and(|e| w.is_vehicle(e)));
+            fixed.map(|i| (q.d[i], i)).fold((0.0f32, usize::MAX), |a, b| if b.0 < a.0 { b } else { a })
+        };
+        let deepest = |q: &Query| q.d.iter().zip(&q.wet).filter(|(_, wet)| !**wet).map(|(d, _)| *d).chain(q.others.iter().copied()).fold(0.0f32, f32::least);
+        let (depth, at) = stuck(self, &now);
+        if at == usize::MAX {
+            *q = Some(now);
+            return (0.0, spent);
+        }
+        let first = now.normals.get(&at).map(|n| n.0);
+        let all = now.normals.iter().filter(|(i, _)| now.d[**i] < 0.0).fold([0.0f32; 3], |sum, (i, n)| add(sum, scale(n.0, -now.d[*i])));
+        let ways = [first, (len(all) > 1e-9).then(|| unit(all)), Some([0.0, 1.0, 0.0])];
+        let way = PRISED * b.span;
+        for n in ways.into_iter().flatten() {
+            let next = State { com: add(state.com, scale(n, way)), ..*state };
+            let (then, asked) = self.query(ctx, &next, h);
+            spent += asked;
+            if stuck(self, &then).0 > depth + 0.1 * way && deepest(&then) >= deepest(&now) {
+                let lifted = ctx.mass * ctx.strengths.gravity * (next.com[1] - state.com[1]);
+                *state = next;
+                let against = dot(state.v, n);
+                if against < 0.0 {
+                    state.v = sub(state.v, scale(n, against));
+                }
+                *q = Some(then);
+                return (lifted.most(0.0), spent);
+            }
+        }
+        *q = Some(now);
+        (0.0, spent)
+    }
+
     /// `Action::Drive { ticks }`: every body awake (or owed ticks) stepped `ticks` ticks of the
     /// world's clock and what it was owed, in order of id, within `DRIVE_BUDGET`; what rides each
     /// goes with it. The actor's body is in the way of those it does not ride.
@@ -987,7 +1113,8 @@ impl World {
             self.take_carves(id);
         }
         let Some(empty) = self.build_of(id) else { return 0 };
-        let Some(parts) = self.runtime.parts_of(id).cloned() else { return 0 };
+        let Some(own) = self.runtime.parts_of(id).cloned() else { return 0 };
+        let (parts, runs_on) = self.motored(id, &own);
         let Some(from) = self.find(id).map(|p| p.transform()) else { return 0 };
         let who = actor.as_ref().map(|a| (a.id.to_string(), a.body.feet, a.body.size));
         let rides_seat = who.as_ref().is_some_and(|(w, ..)| self.seat_of(w).is_some_and(|(e, _)| e == id));
@@ -1005,6 +1132,12 @@ impl World {
         if stands && let Some((w, feet, size)) = &who {
             let middle = [feet[0] as f32, feet[1] as f32 + 0.55 * size, feet[2] as f32];
             load.push((self.player_mass_kg(w, *size), from.world_to_local_point(middle)));
+        }
+        // What is fitted on it weighs where it is.
+        for part in self.assembly_of(id).into_iter().skip(1) {
+            if let (Some(p), Some(pl)) = (self.physics_of(part), self.find(part)) {
+                load.push((self.weight_of(part), from.world_to_local_point(pl.transform().local_to_world_point(p.local_center))));
+            }
         }
         for p in &others_standing {
             if let Some(pb) = self.players.get(p) {
@@ -1041,11 +1174,10 @@ impl World {
         } else {
             Vec::new()
         };
-        // The other bodies of parts it may reach in `n` ticks, by their points (carved, its own
-        // solid is its cells, not a mesh's: those it is not yet kept out of).
-        let solid = self.find(id).filter(|pl| !pl.is_promoted()).cloned().and_then(|pl| self.catalog.mesh_sdf_of(&pl).ok().flatten());
+        // The other bodies of parts it may reach in `n` ticks, by their points; and what of itself it
+        // is not let over them with: its meshes', or what its carving leaves of them.
         let mut others = Vec::new();
-        if solid.is_some() {
+        {
             let t = n as f32 / TICK_HZ;
             let g = self.rules.strengths_at(state.com).gravity.abs();
             let reach = 2.0 * b.span + (len(state.v) + len(state.w) * b.span + 4.0 * g * t) * t;
@@ -1058,6 +1190,14 @@ impl World {
                 others.extend(local.iter().zip(&radii).map(|(&p, &r)| (tf.local_to_world_point(p), r)).filter(|(p, _)| len(sub(*p, state.com)) < reach));
             }
         }
+        let own = self.find(id).filter(|_| !others.is_empty()).cloned();
+        let solid = own.and_then(|pl| {
+            if pl.is_promoted() {
+                self.own_solid(&pl).map(|(solid, ..)| Own::Carved(solid, pl.scale))
+            } else {
+                self.catalog.mesh_sdf_of(&pl).ok().flatten().map(Own::Whole)
+            }
+        });
         let ctx = Ctx {
             solid,
             others,
@@ -1092,6 +1232,9 @@ impl World {
                 break;
             }
             let began = (state.com, state.rot);
+            let (lifted, used) = self.prise(&ctx, &mut state, &mut q, h);
+            gave_medium += lifted;
+            *spent += used;
             for _ in 0..vehicle::STEPS_PER_TICK {
                 let ((p, m), used) = self.advance(&ctx, &mut state, &mut q, h);
                 gave_parts += p;
@@ -1161,6 +1304,7 @@ impl World {
         let to = Self::transform_of(&b, &state);
         // Asleep, it is owed nothing.
         let undone = if asleep { 0 } else { n - done };
+        self.burn_fuel(&runs_on, &parts, &inputs, done);
         if done > 0 {
             let within = Medium::of(q.as_ref().map_or(Answer::new(1.0, Material::Soil), |q| q.middle)).name().to_string();
             summary.driven.push(Driven { id, ticks: done, gained: e1 - e0, parts: gave_parts, medium: gave_medium, mass: ctx.mass, within });

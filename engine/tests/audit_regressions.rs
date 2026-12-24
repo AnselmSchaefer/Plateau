@@ -208,13 +208,13 @@ fn water_log_recompute_preserves_masked_carves_and_save_preserves_water() {
     assert!(WorldSave::from_text(&dup_water).is_err(), "duplicate water ID should be rejected");
 
     // Reject duplicate element IDs.
-    let dup_el = "plateau-world 14\narea X\nseed 1\n\
+    let dup_el = "plateau-world 15\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         element 1 b.wasm seed 1 pos 1 0 0 yaw 0 scale 1 size 1.7 after 0\n";
     assert!(WorldSave::from_text(dup_el).is_err(), "duplicate element ID should be rejected");
 
     // Reject el-sdf with `only`.
-    let bad_el_sdf = "plateau-world 14\narea X\nseed 1\n\
+    let bad_el_sdf = "plateau-world 15\narea X\nseed 1\n\
         element 1 a.wasm seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\n\
         el-sdf 1 carve sphere 0 0 0 0.2 blend 0 mat none size 1.7 only wood\n";
     assert!(WorldSave::from_text(bad_el_sdf).is_err(), "el-sdf with `only` should be rejected");
@@ -224,8 +224,8 @@ fn water_log_recompute_preserves_masked_carves_and_save_preserves_water() {
 fn malicious_character_negative_ret_and_nan_light_are_rejected() {
     // 1. Character WASM calling `params(-4)` must return Err, never panic or wrap negative i32!
     let bad_char_wat = r#"(module
-      (import "plateau:character/host@0.2.0" "seed" (func $seed (result i64)))
-      (import "plateau:character/host@0.2.0" "params" (func $params (param i32)))
+      (import "plateau:character/host@0.3.0" "seed" (func $seed (result i64)))
+      (import "plateau:character/host@0.3.0" "params" (func $params (param i32)))
       (memory (export "memory") 1 1)
       (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024))
       (func (export "body") (result i32)
@@ -235,6 +235,8 @@ fn malicious_character_negative_ret_and_nan_light_are_rejected() {
       (func (export "capabilities") (result i32) (i32.const 64))
       (func (export "abilities") (result i32) (i32.const 64))
       (func (export "cabi_post_abilities") (param i32))
+      (func (export "hands") (result i32) (i32.const 64))
+      (func (export "cabi_post_hands") (param i32))
     )"#;
     let wasm_bytes = wat::parse_str(bad_char_wat).unwrap();
     let compiled = CompiledCharacter::load("bad-char", &wasm_bytes, Limits::default()).unwrap();
@@ -321,6 +323,7 @@ fn capability_caps_deny_climb_checks_grip_and_pose_turn_bounds_limbs() {
             ..Capabilities::standard(1.7)
         },
         abilities: Vec::new(),
+        hands: Vec::new(),
     };
     assert!(caps.check_spec(&spec).is_err(), "grip > 0.49 must be rejected when climb is denied");
     spec.capabilities.grip = 0.4;

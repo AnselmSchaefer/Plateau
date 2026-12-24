@@ -1,0 +1,3 @@
+Someone asks for this Plateau element: A low timber wagon a person pushes by a handle, on four wheels, with a flat open bed two metres long and a small lip on each side, so that a log laid across or along it stays on it while it is pushed over grass.
+
+Do not write any Rust yet. First say what the element will do, for whoever asks to agree to: its brief, as "The brief" in your guide has it. Say under `cannot` what of the request nothing here can do. Answer with one ```json block.

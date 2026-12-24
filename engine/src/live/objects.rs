@@ -67,7 +67,7 @@ impl World {
         } else {
             None
         };
-        let res = match self.partition_element(id, PartitionCut::Plane { plane, nudge }, false, Some(&mut *actor.body)) {
+        let res = match self.partition_element(id, PartitionCut::Plane { plane, nudge, kerf: 0.0 }, false, Some(&mut *actor.body)) {
             Ok(res) => res,
             Err(why) => return Outcome::Denied(why),
         };

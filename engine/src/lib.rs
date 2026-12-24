@@ -54,6 +54,7 @@ pub mod trial;
 pub mod vehicle;
 pub mod wasm;
 pub mod water;
+pub mod workings;
 pub mod world;
 
 pub use atlas::{Atlas, AtlasTile, BorderProfile, BorderSample, CompiledAtlas, SEAM_HALF, Side, TileSpec};
@@ -137,6 +138,10 @@ pub trait Region {
     fn parts(&mut self) -> Result<Parts> {
         Ok(Parts::default())
     }
+    /// What it does with other things (`Workings`, ISLAND_PLAN.md I5): asked once.
+    fn workings(&mut self) -> Result<workings::Workings> {
+        Ok(workings::Workings::default())
+    }
     /// What an element takes away from what it is placed on (WORLD_PLAN.md
     /// phase S): fills `out` with how far each of `points` is from the space it opens (negative
     /// inside) and says so, or says it opens nothing (`false`, `out` as it was).
@@ -204,6 +209,10 @@ impl<R: Region + ?Sized> Region for &mut R {
         (**self).parts()
     }
 
+    fn workings(&mut self) -> Result<workings::Workings> {
+        (**self).workings()
+    }
+
     fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
         (**self).opens(points, size, out)
     }
@@ -255,6 +264,10 @@ impl<R: Region + ?Sized> Region for Box<R> {
 
     fn parts(&mut self) -> Result<Parts> {
         (**self).parts()
+    }
+
+    fn workings(&mut self) -> Result<workings::Workings> {
+        (**self).workings()
     }
 
     fn opens(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<f32>) -> Result<bool> {
@@ -758,6 +771,12 @@ impl Parts {
             }
         }
         Ok(())
+    }
+
+    /// Whether it is a body that moves by itself: it has a part that pushes, rolls or floats. A motor
+    /// alone, an engine lying on the ground, is a thing like others.
+    pub fn moves(&self) -> bool {
+        self.parts.iter().any(|p| p.kind != PartKind::Motor)
     }
 
     /// The motors that drive part `k`.

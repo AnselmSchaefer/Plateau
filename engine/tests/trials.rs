@@ -85,7 +85,7 @@ fn a_test_that_can_ask_nothing_is_not_run() {
         ("{\"expect\": {\"tall\": [2, 1]}}", "it expects what no number can be"),
         ("{\"carve\": {\"at\": [0, 1, 0], \"radius\": 0}}, {\"expect\": {\"form\": \"an old oak\"}}", "it carves or puts a stone where it cannot"),
         ("{\"expect\": {\"piece\": 1}}", "it expects nothing"),
-        ("{\"expect\": {\"can\": [\"fly\"]}}", "no element is ever seen to `fly` (it may be or have: carvable"),
+        ("{\"expect\": {\"can\": [\"fly\"]}}", "no element is ever seen to `fly` (it may be or have: burns, carvable"),
         ("{\"guest\": {\"at\": [0, 0, 0], \"size\": 9, \"stay\": 1}}, {\"expect\": {\"form\": \"an old oak\"}}", "0.0085 to 4 m tall"),
         ("{\"refused\": {\"wait\": 1}}, {\"expect\": {\"form\": \"an old oak\"}}", "can be refused, not that 1 s pass"),
         ("{\"expect\": {\"colour\": \"red\"}}", "unknown field `colour`"),
@@ -230,4 +230,29 @@ fn inert_pieces_do_not_offer_their_parents_lifecycle() {
         {"expect": {"can": ["use"]}}
     ]"#);
     assert!(base.broke.unwrap().starts_with("step 3: it has no `use`"));
+}
+
+/// What a thing does with others is seen in its bytes, and found by (ISLAND_PLAN.md, I5).
+#[test]
+fn what_a_tool_an_engine_and_a_hand_can_do_is_seen_in_them() {
+    use plateau_engine::gallery::{Kind, observe};
+    let of = |kind: Kind, folder: &str, name: &str| {
+        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../{folder}/modules/{name}.wasm"))).unwrap();
+        observe(&bytes, kind, name).unwrap().capabilities
+    };
+    for (name, has) in [
+        ("shovel", vec!["dig", "grip"]),
+        ("shovel-shaft", vec!["grip", "socket"]),
+        ("excavator", vec!["dig", "seat", "tank"]),
+        ("saw-bench", vec!["mill", "shaft"]),
+        ("torch", vec!["grip", "heat", "kindle"]),
+        ("wildflower", vec!["burns", "grows", "seeds"]),
+    ] {
+        let seen = of(Kind::Element, "elements", name);
+        assert!(has.iter().all(|h| seen.contains(&h.to_string())), "{name}: {seen:?}");
+        let said = plateau_engine::gallery::ELEMENT_CAPABILITIES;
+        assert!(seen.iter().all(|s| said.contains(&s.as_str()) || s.contains(' ')), "{name}: {seen:?}");
+    }
+    assert!(of(Kind::Character, "characters", "digger").contains(&"hold".to_string()));
+    assert!(!of(Kind::Character, "characters", "plain-person").contains(&"hold".to_string()));
 }

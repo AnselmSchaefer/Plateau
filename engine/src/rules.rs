@@ -611,6 +611,25 @@ pub struct RuleBook {
     /// is planted: changing it later moves no room. `None`: the engine's limit alone. Saved as
     /// `growth-room <cm>`.
     pub growth_room: Option<u32>,
+    /// How long a year is, in minutes of the world's clock (ISLAND_PLAN.md, I5; `live::weather`);
+    /// `None`: 48. Saved as `year <minutes>`.
+    pub year: Option<u32>,
+    /// Whether what lives may seed others by itself (I5): 1 yes, 0 no; `None`: only in a world played
+    /// alone. Saved as `seeding <n>`.
+    pub seeding: Option<u32>,
+    /// How many things grown from seed may stand on one tile, how many of one family, and what share
+    /// of a tile, in hundredths, the rooms of all of them together may cover: the rest is the
+    /// players'. `None`: `USUAL_GROVE`, `USUAL_FAMILY`, `USUAL_GROVE_ROOM`. Saved as `grove <n>`,
+    /// `family <n>`, `grove-room <percent>`.
+    pub grove: Option<u32>,
+    pub family: Option<u32>,
+    pub grove_room: Option<u32>,
+    /// Whether fire takes hold of things and goes from one to another (I5): 0 no; `None` or 1 yes,
+    /// where the owner of what burns might cut what it would burn. Saved as `fire <n>`.
+    pub fire: Option<u32>,
+    /// Whether digging, breaking and sawing need a tool in the hand or a machine (I5): 1 yes; `None`
+    /// or 0: the tools of the belt do. Saved as `real-tools <n>`.
+    pub real_tools: Option<u32>,
     /// What claiming a tile costs in world mode, where material is counted: so many kilograms of a
     /// material, from the claimer's pack. Saved as `claim-cost <material> <kg>`.
     pub claim_cost: Option<(crate::Material, u32)>,
@@ -618,6 +637,11 @@ pub struct RuleBook {
 
 /// How many things one may have placed in the wilderness, if the rule book does not say.
 pub const USUAL_WILD: u32 = 32;
+/// Things grown from seed on one tile, and of one family, and the share of a tile their rooms may
+/// cover (hundredths), if the rule book does not say.
+pub const USUAL_GROVE: u32 = 48;
+pub const USUAL_FAMILY: u32 = 24;
+pub const USUAL_GROVE_ROOM: u32 = 50;
 /// How many tiles one may claim, if the rule book does not say.
 pub const USUAL_CLAIMS: u32 = 4;
 /// How long a notice runs, in seconds of the world's clock, if the rule book does not say: as long
@@ -630,7 +654,12 @@ impl RuleBook {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none() && self.wild.is_none() && self.grow.is_none() && self.growth_room.is_none() && self.claim_cost.is_none()
+        self.areas.is_empty() && self.plots.is_empty() && self.caps.is_empty() && !self.economy && self.strengths.is_default() && self.tile_strengths.is_empty() && self.grants.is_empty() && self.cap.is_none() && self.claims.is_none() && self.lapse.is_none() && self.notice_for.is_none() && self.wild.is_none() && self.grow.is_none() && self.growth_room.is_none() && self.claim_cost.is_none() && self.counts().iter().all(|(_, n)| n.is_none())
+    }
+
+    /// I5's counted rules, by the name each is saved under.
+    fn counts(&self) -> [(&'static str, Option<u32>); 7] {
+        [("year", self.year), ("seeding", self.seeding), ("grove", self.grove), ("family", self.family), ("grove-room", self.grove_room), ("fire", self.fire), ("real-tools", self.real_tools)]
     }
 
     /// Inserts or replaces capability caps for `tile` (removing the entry if `caps.is_empty()`).
@@ -929,6 +958,11 @@ impl RuleBook {
         if let Some(cm) = self.growth_room {
             out.push_str(&format!("growth-room {cm}\n"));
         }
+        for (name, n) in self.counts() {
+            if let Some(n) = n {
+                out.push_str(&format!("{name} {n}\n"));
+            }
+        }
         if let Some((m, kg)) = self.claim_cost {
             out.push_str(&format!("claim-cost {} {kg}\n", m.name()));
         }
@@ -985,12 +1019,24 @@ impl RuleBook {
             "wild" => &mut self.wild,
             "grow" => &mut self.grow,
             "growth-room" => &mut self.growth_room,
+            "year" => &mut self.year,
+            "seeding" => &mut self.seeding,
+            "grove" => &mut self.grove,
+            "family" => &mut self.family,
+            "grove-room" => &mut self.grove_room,
+            "fire" => &mut self.fire,
+            "real-tools" => &mut self.real_tools,
             other => bail!("line {line_no}: unknown record `{other}`"),
         };
         if slot.replace(n).is_some() {
             bail!("line {line_no}: `{kw}` written twice");
         }
         Ok(())
+    }
+
+    /// Whether `keyword` begins a record `parse_count_line` reads.
+    pub fn is_count(keyword: &str) -> bool {
+        matches!(keyword, "claims" | "lapse" | "notice-for" | "wild" | "grow" | "growth-room" | "claim-cost") || RuleBook::default().counts().iter().any(|(n, _)| *n == keyword)
     }
 
     /// How many tiles one player may claim, having played `played` seconds.
@@ -1079,6 +1125,18 @@ impl RuleBook {
 
 pub fn tile_of_point(p: [f32; 3]) -> [i32; 2] {
     [(p[0] / WIDTH).floor() as i32, (p[2] / WIDTH).floor() as i32]
+}
+
+/// Every tile the box from `lo` to `hi` reaches, in order; at most nine.
+pub(crate) fn tiles_touched(lo: [f32; 3], hi: [f32; 3]) -> Vec<[i32; 2]> {
+    let (a, b) = (tile_of_point(lo), tile_of_point(hi));
+    let mut out = Vec::new();
+    for x in a[0]..=b[0].min(a[0] + 2) {
+        for z in a[1]..=b[1].min(a[1] + 2) {
+            out.push([x, z]);
+        }
+    }
+    out
 }
 
 pub(crate) fn size_allowed(max: Option<Size>, player_size: f32) -> bool {
