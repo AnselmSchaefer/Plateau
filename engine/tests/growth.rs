@@ -444,6 +444,37 @@ fn the_deck_follows_its_anchor_across_a_restart() {
     assert_eq!(late.find(2), cold.find(2));
 }
 
+/// The window's `O` places by a rotation, the rest by a yaw, and a deck may be turned (`R`) first.
+/// A lift turns nothing, so what is stored of the deck's orientation is kept to the bit.
+#[test]
+fn a_deck_set_down_at_any_turn_rises_as_it_lay() {
+    use plateau_engine::compose::yaw_quat;
+    use plateau_engine::graph::Node;
+    let yaws = (0..24).map(|k| k as f32 * std::f32::consts::PI / 12.0);
+    let turns = yaws.flat_map(|yaw| [(yaw, None), (0.0, Some(yaw_quat(yaw)))]);
+    let mut left = Vec::new();
+    for (yaw, rot) in turns {
+        let mut w = open(garden(), 1.7);
+        apply(&mut w, plant(20.0, vec![1.0]));
+        let pos = w.body_anchors(1).unwrap()[&7];
+        apply(&mut w, Action::Place {
+            module: "elements/modules/branch-platform.wasm".into(), pos, yaw, rot, scale: 1.0,
+            fitted: false, opening: None, seed: Some(5), params: vec![],
+        });
+        let tie = w.tie(&Node::Element(2), pos, &Node::Element(1), [20.0, 0.22, 24.0]).unwrap();
+        apply(&mut w, tie);
+        let lay = w.find(2).unwrap().transform();
+        advance(&mut w, 60, 4);
+        if w.find(1).unwrap().params != [2.0] {
+            left.push((yaw, rot, w.life(1).unwrap().refusal));
+            continue;
+        }
+        let deck = w.find(2).unwrap().transform();
+        assert_eq!((deck.pos, deck.rot, deck.scale), ([pos[0], Y + 1.125, pos[2]], lay.rot, lay.scale), "{yaw} {rot:?}");
+    }
+    assert!(left.is_empty(), "{} not lifted: {left:#?}", left.len());
+}
+
 #[test]
 fn a_stone_only_in_the_middle_of_the_lift_stalls_both_layers() {
     use plateau_engine::edit::Edit;

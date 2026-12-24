@@ -478,7 +478,7 @@ fn main() {
             flags,
             initial_area_scenes: area_scenes,
         })
-        .insert_resource(Sculpt::new(player_id, save_path, world.default_tool()))
+        .insert_resource(Sculpt::new(player_id, save_path, world.mode))
         .insert_resource(place_mode)
         .insert_resource(refine::Refine::default())
         .insert_resource(build::Build::default())
@@ -1927,10 +1927,9 @@ fn look_and_ask(
             ctx.apply(&mut player, live::Action::SetMode { mode: next_mode });
         }
     }
-    let tool = ctx.world.0.tool_where(&ctx.sculpt.player_id, feet, ctx.sculpt.tool);
-    if tool != ctx.sculpt.tool {
-        ctx.sculpt.tool = tool;
-        player.say(format!("{} mode here — tool: {}", ctx.world.0.mode_where(&ctx.sculpt.player_id, feet).name(), tool.name()));
+    let mode = ctx.world.0.mode_where(&ctx.sculpt.player_id, feet);
+    if ctx.sculpt.enter(mode) {
+        player.say(format!("{} mode here — tool: {}", mode.name(), ctx.sculpt.tool.name()));
     }
 
     // Seats and controls (phase M): what the player sits in, and what they work: the control of the
