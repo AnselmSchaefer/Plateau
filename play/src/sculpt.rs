@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use plateau_engine::edit::{Edit, Op, Shape};
-use plateau_engine::physics::Tool;
+use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::picture::colour;
 use plateau_engine::Material;
 
@@ -76,6 +76,8 @@ pub struct Sculpt {
     pub preset: BrushPreset,
     /// Active material-aware tool governing cutting (`K`) and carving (`B`).
     pub tool: Tool,
+    /// The mode one built in when last asked (`enter`).
+    mode: WorldMode,
     pub material_idx: usize,
     /// Brush radius as a multiple of `player.body.size`.
     pub radius_mult: f32,
@@ -92,11 +94,12 @@ pub struct Sculpt {
 }
 
 impl Sculpt {
-    pub fn new(player_id: String, save_path: PathBuf, tool: Tool) -> Sculpt {
+    pub fn new(player_id: String, save_path: PathBuf, mode: WorldMode) -> Sculpt {
         Sculpt {
             active: false,
             preset: BrushPreset::HillSphere,
-            tool,
+            tool: mode.default_tool(),
+            mode,
             material_idx: 0, // Soil
             radius_mult: 0.75,
             player_id,
@@ -105,6 +108,18 @@ impl Sculpt {
             hold_timer: 0.0,
             last_stamp: None,
         }
+    }
+
+    /// One builds in `mode` where one stands now (`U`, or a step onto another tile): entered from
+    /// the other, it brings its own tool, and a tool it does not have is put away. Whether the tool
+    /// is another now.
+    pub fn enter(&mut self, mode: WorldMode) -> bool {
+        let was = self.tool;
+        if mode != self.mode || !mode.tools().contains(&was) {
+            self.tool = mode.default_tool();
+        }
+        self.mode = mode;
+        self.tool != was
     }
 
     pub fn material(&self) -> Material {
@@ -235,9 +250,26 @@ mod tests {
         assert_eq!(BrushPreset::SmoothBox.next(), BrushPreset::HillSphere);
     }
 
+    /// Seen in the window (2026-12-23): `U` said "tool: Any" and left the saw in the hand, which then
+    /// refused the soil.
+    #[test]
+    fn another_mode_brings_its_own_tool_and_the_same_one_leaves_it() {
+        let mut s = Sculpt::new("local".into(), PathBuf::from("world.plateau"), WorldMode::World);
+        assert_eq!(s.tool, Tool::Hands);
+        s.tool = Tool::Saw;
+        assert!(!s.enter(WorldMode::World));
+        assert_eq!(s.tool, Tool::Saw);
+        assert!(s.enter(WorldMode::Workshop));
+        assert_eq!(s.tool, Tool::All);
+        s.tool = Tool::Saw;
+        assert!(!s.enter(WorldMode::Workshop), "chosen there, it is kept");
+        assert!(s.enter(WorldMode::World));
+        assert_eq!(s.tool, Tool::Hands);
+    }
+
     #[test]
     fn sculpt_radius_clamps_and_builds_expected_edit() {
-        let mut s = Sculpt::new("local".into(), PathBuf::from("world.plateau"), Tool::Shovel);
+        let mut s = Sculpt::new("local".into(), PathBuf::from("world.plateau"), WorldMode::World);
         s.adjust_radius(100.0);
         assert!((s.radius_mult - 2.5).abs() < 1e-6);
         s.adjust_radius(0.001);

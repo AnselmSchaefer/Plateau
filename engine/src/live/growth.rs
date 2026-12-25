@@ -2,7 +2,6 @@
 //! everything riding it, follows that support as one assembly after the
 //! complete translation of every member has been checked.
 use super::{Footing, LayerChange, World};
-use super::moves::{Mover, Pose};
 use super::shared::{Box3, corners_box};
 use crate::compose::{Composed, Marked, PlacedElement};
 use crate::edit::Op;
@@ -326,7 +325,7 @@ impl World {
     /// new solids underneath it. No partial move or change of orientation.
     /// Each member's sweep is checked against the old and new wood, terrain,
     /// other solids, players, claims, routes and stakes.
-    fn plan_lift(&self, host: u32, lift: &Assembly, moving: &[u32], anchors: &Anchors, solids: &Solids, reached: &[Box3]) -> Result<Vec<(u32, Pose, Box3)>> {
+    fn plan_lift(&self, host: u32, lift: &Assembly, moving: &[u32], anchors: &Anchors, solids: &Solids, reached: &[Box3]) -> Result<Vec<(u32, [f32; 3], Box3)>> {
         let child = lift.members[0];
         let seat = self.find(child).expect("checked rider").pos;
         let &at = anchors.get(&lift.key).ok_or_else(|| format_err!("an edit reaches anchor {}", lift.key))?;
@@ -344,14 +343,6 @@ impl World {
             let from = pl.transform();
             let mut to = from;
             to.pos = if m == child { at } else { [0, 1, 2].map(|i| from.pos[i] + delta[i]) };
-            // set_pose normalizes a quaternion and may convert it back to yaw.
-            // Never check one orientation and install a slightly different one.
-            let pose = Pose::of_transform(to);
-            let mut moved = pl.clone();
-            moved.set_transform(pose.transform());
-            if moved.transform() != to {
-                bail!("lift would change the rider's orientation");
-            }
             // What is added to a carved rider reaches beyond what its module made.
             let (mut local_lo, mut local_hi) = (p.local_lo, p.local_hi);
             for (lo, hi) in pl.local_edits.iter().filter(|e| e.op == Op::Add).map(|e| e.influence_bounds()) {
@@ -380,7 +371,7 @@ impl World {
                 bail!("blocked anchor motion");
             }
             self.growth_rights(pl, sweep)?;
-            plan.push((m, pose, sweep));
+            plan.push((m, to.pos, sweep));
         }
         Ok(plan)
     }
@@ -482,8 +473,25 @@ impl World {
             pieces.extend(sweeps);
             self.clear_ground(&pl, &moving, pieces)?;
         }
-        let moves = movement.into_iter().map(|(_, (m, pose, _))| (m, pose)).collect();
+        let moves = movement.into_iter().map(|(_, (m, to, _))| (m, to)).collect();
         Ok(Growth { placed: pl, local: clipped, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
+    }
+
+    /// Raise the element `id` to `at` as it lies: turned as it was checked, to the bit. Setting a
+    /// transform reads a yaw back from its quaternion, which may be another in its last place.
+    fn lift_placed(&mut self, id: u32, at: [f32; 3]) {
+        let i = self.index_of(id).expect("checked member");
+        let (yaw, rot) = (self.placed[i].yaw, self.placed[i].rot);
+        let mut tf = self.placed[i].transform();
+        tf.pos = at;
+        if self.placed[i].is_promoted() || self.is_sdf_element(&self.placed[i]) {
+            self.relocate_placed(id, tf, None);
+        } else {
+            self.relocate_placed_fast(id, tf);
+        }
+        self.placed[i].yaw = yaw;
+        self.placed[i].rot = rot;
+        self.dirty = true;
     }
 
     /// Install a planned revision: lift its riders, replace the one layer
@@ -492,11 +500,10 @@ impl World {
         let Growth { placed: pl, local, climbs, physics, moves, solid } = growth;
         let id = pl.id;
         let mut lifted = BTreeMap::new();
-        for (m, pose) in moves {
+        for (m, to) in moves {
             let from = self.find(m).expect("checked member").pos;
-            let to = pose.transform().pos;
             lifted.insert(m, (from, [0, 1, 2].map(|i| to[i] - from[i])));
-            self.set_pose(Mover::Element(m), pose);
+            self.lift_placed(m, to);
         }
         self.lift_history(id, lifted);
         let (sdf, old) = solid;
@@ -607,7 +614,7 @@ pub(super) struct Growth {
     local: Scene,
     climbs: Vec<ClimbOffer>,
     physics: ObjectPhysics,
-    moves: Vec<(u32, Pose)>,
+    moves: Vec<(u32, [f32; 3])>,
     /// Its new solid, built off the commit path, and the bounds of a carved body's old one.
     solid: (Arc<MeshSdf>, Option<ElementBounds>),
 }
