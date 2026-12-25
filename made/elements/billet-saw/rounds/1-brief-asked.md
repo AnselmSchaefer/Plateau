@@ -1,0 +1,3 @@
+Someone asks for this Plateau element: A billet saw: a sturdy waist-high wooden trestle bed in which someone lays any piece of wood lengthwise, up to two and a half metres long, and which cuts it into billets forty centimetres long while a turning shaft drives it. It has no engine of its own: its shaft is to be coupled to whatever turns, such as a water wheel standing up to two metres away.
+
+Do not write any Rust yet. First say what the element will do, for whoever asks to agree to: its brief, as "The brief" in your guide has it. Say under `cannot` what of the request nothing here can do. Answer with one ```json block.

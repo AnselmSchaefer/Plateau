@@ -190,6 +190,18 @@ Older phases whose new things were driven by tests or tours, and not yet tried b
 - [ ] **Q, detail at the viewer's size** (2026-11-29): the tiny among the meadow's blades sees them
       at full height in every ring.
 
+## Island I5, 2026-12-23: what things do with each other
+
+Every one is kept by a test without a window (`docs/ISLAND_WORKS.md`). What a hand at the keys would add:
+
+- [ ] **A shovel in the hand** (`J` to Digger, `Shift+G`, left button): seen before the eyes and from behind
+      (`V`), as a person and as a tiny with a tiny shovel; the swing meets the ground where the hole comes.
+- [ ] **Take the blade off** (`Shift+F` on the shaft) while someone else watches; put it back.
+- [ ] **An engine out of the roadster**, another in, and a drive with each.
+- [ ] **A log into the saw bench** by the cart, the wheel in a river; part the shafts halfway (`Shift+3`).
+- [ ] **A meadow left alone** for a year of its clock (48 minutes) and looked at each season.
+- [ ] **The house with real tools** (`real-tools 1` in the save's rules, `F2`, `F6`), as slow as it is.
+
 ## Measured on mains, not on battery
 
 The GTX 1650 is held to 20 W on battery, and every frame rate there is about a third of what it is.

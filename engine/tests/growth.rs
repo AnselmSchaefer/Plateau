@@ -1053,7 +1053,7 @@ fn reading_a_tree_names_its_stage_water_next_wake_and_what_stops_it() {
     apply(&mut w, plant(26.0, vec![2.0]));
     let before = w.to_save().to_text();
     let read = |stage: &str, since, updated, wet: Option<bool>, next, then: Option<Result<&str, &str>>| Reading {
-        stage: stage.into(), born: 0, since, updated, probes: wet.map_or(vec![], |wet| vec![(false, Some(wet)), (true, Some(false))]), next,
+        stage: stage.into(), born: 0, since, updated, probes: wet.map_or(vec![], |wet| vec![(false, Some(wet)), (true, Some(false))]), measures: vec![], next,
         then: then.map(|t| t.map(str::to_owned).map_err(str::to_owned)),
     };
     assert_eq!(w.reading(1, None), Some(read("acorn", 0, 0, Some(true), Next::Wake(60), Some(Ok("sapling")))));

@@ -460,6 +460,14 @@ fn a_landscape_is_made_the_same_on_every_machine() {
 
 #[path = "machines/island.rs"]
 mod island;
+#[path = "machines/works.rs"]
+mod works;
+
+/// I5: held tools, fitted parts, a mill, a fire and generations of flowers, on the world's clock.
+#[test]
+fn what_things_do_with_each_other_on_every_machine() {
+    holds("works", works::ABOUT, works::record);
+}
 
 // Minimal saves from I0's movers lines 320 and 880, the bodies in contact alone. The recorded
 // approaches stop short of these poses since I2 (`docs/ISLAND_BASELINE.md`); they are kept as
@@ -467,8 +475,11 @@ mod island;
 
 /// Each body's depth in solids at each of `drives` drives of four ticks, from the save `name`.
 fn driven_from(name: &str, ids: &[u32], drives: usize) -> (World, Vec<Vec<f32>>) {
+    driven(open(WorldSave::load(&kept(name)).unwrap()), ids, drives)
+}
+
+fn driven(mut world: World, ids: &[u32], drives: usize) -> (World, Vec<Vec<f32>>) {
     use plateau_engine::live::{Actor, Mover};
-    let mut world = open(WorldSave::load(&kept(name)).unwrap());
     let mut body = Body::of_size(PERSON);
     body.feet = [10.0, 0.0, 10.0];
     let mut depths = Vec::new();
@@ -493,15 +504,40 @@ fn the_rowboat_and_the_amphibious_car_come_apart() {
     assert_eq!(laws::body_penetrations(&mut world).count(), 0, "{:?}", depths.last());
 }
 
-/// The quadcopter 8 cm into a stone ledge (I0), where it went a little deeper each step. Put there,
-/// it goes no deeper; it is not yet freed (I5).
+/// Carved (a notch in its far side), the car asks what is left of it about the boat's points, as it
+/// asks its meshes whole: until I5 a carved vehicle was let over what its own points missed.
 #[test]
-fn the_quadcopter_goes_no_deeper_into_terrain() {
-    let (_, depths) = driven_from("copter.plateau", &[6], 40);
-    assert!((depths[0][0] - 0.07947185).abs() < 1e-6, "{:?}", depths[0]);
+fn the_rowboat_and_a_carved_car_come_apart() {
+    use plateau_engine::laws;
+    let mut save = WorldSave::load(&kept("boat-car.plateau")).unwrap();
+    let car = save.elements.iter_mut().find(|p| p.id == 4).unwrap();
+    car.promoted = Some(0);
+    car.local_edits.push(Edit::carve(Shape::Sphere { radius: 0.05 }, [0.0, 0.5, 1.2], 0.0, None, PERSON));
+    let (mut world, depths) = driven(open(save), &[1, 4], 40);
+    assert!(depths[0][0] > 0.05, "{:?}", depths[0]);
     for (k, d) in depths.iter().enumerate().skip(1) {
-        assert!(d[0] <= depths[0][0], "drive {k}: {d:?}, from {:?}", depths[0]);
+        assert!(d[0] <= depths[0][0] && d[1] <= depths[0][1], "drive {k}: {d:?}, from {:?}", depths[0]);
     }
+    assert_eq!(laws::body_penetrations(&mut world).count(), 0, "{:?}", depths.last());
+}
+
+/// The quadcopter 8 cm into a stone ledge (I0), where it went a little deeper each step, and since I2
+/// came to rest as deep as it was. Now it is moved out of it as it is stepped, at no step deeper than
+/// before, until it rests as anything does; and it is not thrown out: it comes to rest beside where
+/// it was.
+#[test]
+fn the_quadcopter_is_freed_from_the_terrain() {
+    use plateau_engine::laws;
+    let (mut world, depths) = driven_from("copter.plateau", &[6], 40);
+    assert!((depths[0][0] - 0.07947185).abs() < 1e-6, "{:?}", depths[0]);
+    for (k, d) in depths.windows(2).enumerate() {
+        assert!(d[1][0] <= d[0][0], "drive {k}: {d:?}");
+    }
+    assert_eq!(laws::body_penetrations(&mut world).count(), 0, "{:?}", depths.last());
+    let (at, was) = (world.find(6).unwrap().pos, [44.037937, 3.2860548, 54.112038f32]);
+    assert!((0..3).all(|a| (at[a] - was[a]).abs() < 0.1), "{at:?}");
+    let v = world.vehicle(6).unwrap();
+    assert!(!v.awake && v.v == [0.0; 3], "{v:?}");
 }
 
 /// I2. Open one tick before the trunk grows. The tiny steps out after

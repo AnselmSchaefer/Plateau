@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 use wasmtime::{bail, format_err};
 
 use super::{Actor, Invalidation, Outcome, World};
+use super::births::Family;
 use super::room::{OutOfRoom, Room};
 use crate::{Region, Result};
 use crate::compose::{Composed, ElementCatalog, Marked, PlacedElement};
 use crate::edit::WorldSave;
-use crate::wasm::life::{Event, Form, Life, MOST_STATE, PROBE_RADIUS, SwitchedLight};
+use crate::wasm::life::{Event, Fact, Form, Life, MOST_STATE, PROBE_RADIUS, Response, Sensed, SwitchedLight};
 
 /// A delayed wake keeps its original key, ahead of any newer work.
 pub const WAKES_PER_TICK: usize = 16;
@@ -125,6 +126,21 @@ pub struct Record {
     /// until it is let go on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<u64>,
+    /// The family it is of (`births`): of what seeds, from the first of them on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family: Option<Family>,
+    /// It has come to its end: nothing wakes it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+}
+
+/// How a life ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ended {
+    /// Spent, in the form its module ends in: it goes back into the ground with the clock's next toil.
+    Withered,
+    /// Burnt too far to live: its wood stands, and grows no more.
+    Dead,
 }
 
 /// What a new record keeps of the life it continues: when that life and its form began, its room,
@@ -135,6 +151,7 @@ pub(super) struct Kept {
     pub(super) since: u64,
     pub(super) room: Option<Room>,
     pub(super) paused: Option<u64>,
+    pub(super) family: Option<Family>,
 }
 
 /// Last delivered level and the first tick that needs a fresh comparison.
@@ -145,9 +162,18 @@ pub struct Immersion {
     pub check_at: Option<u64>,
 }
 
+/// Everything a wake or a press would commit, checked and not yet done.
+struct Proposed {
+    record: Record,
+    growth: Option<super::growth::Growth>,
+    births: Vec<crate::wasm::life::Birth>,
+    /// It has come to the form its module ends in.
+    withers: bool,
+}
+
 /// What a living element shows a player who reads it, as in a trial: its
 /// committed facts and what a wake now would do. Reading commits nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
     pub stage: String,
     /// The tick its life began: its age is the clock less this.
@@ -160,6 +186,8 @@ pub struct Reading {
     /// Its stage's probes as they read now, in order: whether each senses
     /// occupancy (or else water), and its value (`None`: unavailable).
     pub probes: Vec<(bool, Option<bool>)>,
+    /// What its stage's other probes measure now (`weather`), in order.
+    pub measures: Vec<(Fact, Option<f32>)>,
     pub next: Next,
     /// A wake now: the stage it would commit, or why it would be refused.
     /// `None` if it would not run at all: no water edge and no deadline.
@@ -195,11 +223,11 @@ impl Record {
     }
 
     pub(super) fn kept(&self) -> Kept {
-        Kept { born: self.born, since: self.since, room: self.room, paused: self.paused }
+        Kept { born: self.born, since: self.since, room: self.room, paused: self.paused, family: self.family }
     }
 
     fn key(&self, id: u32) -> Option<Wake> {
-        if self.paused.is_some() {
+        if self.paused.is_some() || self.ended.is_some() {
             return None;
         }
         let check = self.immersion.and_then(|i| i.check_at);
@@ -258,6 +286,8 @@ impl Lives {
                 })
                 // Paused after whatever it did last.
                 || r.paused.is_some_and(|at| at > clock || at < v.last)
+                || r.family.is_some_and(|f| !f.check(id))
+                || (r.ended.is_some() && v.wake_at.is_some())
             {
                 bail!("invalid lifecycle record for #{id}");
             }
@@ -304,8 +334,11 @@ impl Lives {
                     let mut guest = el.compiled.instantiate_with(pl.seed, &pl.params)?;
                     super::partition::check_light_fragment(pl, &guest.scene()?, switch.light.id)?;
                 }
-            } else if r.value.stock != 0 {
+            } else if r.value.stock > el.definition.seeding.map_or(0, |s| s.holds) {
                 bail!("unexpected balance on #{}", pl.id);
+            }
+            if el.definition.seeding.is_some() != r.family.is_some() {
+                bail!("invalid family on #{}", pl.id);
             }
             if el.definition.staged != r.room.is_some() {
                 bail!("invalid growth room on #{}", pl.id);
@@ -323,7 +356,7 @@ impl Lives {
         if sequence == Some(u64::MAX) {
             bail!("wake sequence exhausted");
         }
-        let Kept { born, since, room, paused } = kept;
+        let Kept { born, since, room, paused, family } = kept;
         Ok(Record {
             value,
             born,
@@ -334,6 +367,8 @@ impl Lives {
             immersion,
             room,
             paused,
+            family,
+            ended: None,
         })
     }
 }
@@ -443,7 +478,7 @@ impl World {
         };
         if let Some(r) = &mut reading
             && let Some(Ok(_)) = &r.then
-            && let Some(Ok(Some((_, Some(growth))))) = due(r).map(|at| self.propose(id, None, Some(at)))
+            && let Some(Ok(Some(Proposed { growth: Some(growth), .. }))) = due(r).map(|at| self.propose(id, None, Some(at)))
             && let Err(e) = self.carved_members_rest(&growth)
         {
             r.then = Some(Err(format!("{e:#}")));
@@ -461,12 +496,16 @@ impl World {
         let pl = self.find(id)?;
         let el = self.catalog.get(&pl.module)?;
         let form = el.definition.form(record.value.form).ok()?;
-        let probes = match self.observations(pl, form) {
-            Ok(samples) => form.probes.iter().zip(samples).map(|(p, v)| (p.occupied, v)).collect(),
-            Err(_) => form.probes.iter().map(|p| (p.occupied, None)).collect(),
-        };
+        let samples = self.observations(pl, form).unwrap_or_else(|_| vec![None; form.probes.len()]);
+        let asked = || form.probes.iter().zip(&samples);
+        let probes = asked().filter(|(p, _)| !p.fact.is_measured()).map(|(p, v)| (p.fact == Fact::Occupied, v.and_then(Sensed::yes))).collect();
+        let measures: Vec<(Fact, Option<f32>)> = asked()
+            .filter(|(p, _)| p.fact.is_measured())
+            .map(|(p, v)| (p.fact, v.and_then(|v| if let Sensed::Much(x) = v { Some(x) } else { None })))
+            .collect();
         let next = match (record.refusal, record.value.wake_at) {
             _ if record.paused.is_some() => Next::Paused(record.paused.unwrap_or_default()),
+            _ if record.ended.is_some() => Next::Asleep,
             (Some(_), Some(t)) => Next::Retry(t),
             (Some(_), None) => Next::Stopped,
             (None, Some(t)) => Next::Wake(t),
@@ -478,66 +517,75 @@ impl World {
             Next::Wake(at) | Next::Retry(at) => Some(at),
             Next::Stopped => Some(self.clock + 1),
             Next::Watching => None,
-            Next::Asleep | Next::Paused(_) => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then: None }),
+            Next::Asleep | Next::Paused(_) => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, measures, next, then: None }),
         };
         let then = match self.propose(id, None, due) {
             Ok(None) => None,
-            Ok(Some((next, _))) => Some(Ok(el.definition.form(next.value.form).map_or_else(|e| e.to_string(), |f| f.name.clone()))),
+            Ok(Some(Proposed { record: next, .. })) => Some(Ok(el.definition.form(next.value.form).map_or_else(|e| e.to_string(), |f| f.name.clone()))),
             Err(error) => Some(Err(format!("{error:#}"))),
         };
-        Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then })
+        Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, measures, next, then })
     }
 
     /// Sample once in ID order, at the placement's scale and logical pose.
     /// The edited water field excludes the sensing element itself. An atlas
     /// with no wilderness normally extrapolates beyond its edge for rendering,
     /// but those points cannot supply an observation.
-    pub(super) fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<bool>>> {
+    pub(super) fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<Sensed>>> {
         if form.probes.is_empty() {
             return Ok(Vec::new());
         }
         let tf = pl.transform();
         let mut samples = vec![None; form.probes.len()];
-        let mut points = Vec::new();
-        let mut slots = Vec::new();
-        for (i, probe) in form.probes.iter().enumerate() {
+        let mut points = Vec::with_capacity(form.probes.len());
+        for probe in &form.probes {
             let offset = probe.at.map(|v| v * tf.scale);
             if crate::math::dot3(offset, offset) > PROBE_RADIUS * PROBE_RADIUS {
-                bail!("water probe {} exceeds world radius", probe.id);
+                bail!("probe {} exceeds world radius", probe.id);
             }
             let point = tf.local_to_world_point(probe.at);
             if !point.iter().all(|v| v.is_finite()) {
                 bail!("invalid world probe position");
             }
-            if self.atlas.land().is_none() && self.region.region.tile_index_at(point[0].into(), point[2].into()).is_none() {
-                continue;
-            }
             points.push(point);
-            slots.push(i);
         }
-        if !points.is_empty() {
-            let atlas = self.atlas.for_probes(&self.region.region, &points)?;
-            let mut field = Composed::new(atlas, self.composed());
-            let mut marked = Marked { skip: &[pl.id], water: true, who: Vec::new() };
-            let mut answers = Vec::new();
-            field.sample_marked(&points, pl.stamp_size.clamp(crate::SMALLEST, crate::LARGEST), &mut answers, &mut marked)?;
-            for (slot, a) in slots.into_iter().zip(answers) {
-                if a.distance.is_finite() && a.water.is_finite() {
-                    samples[slot] = Some(if form.probes[slot].occupied {
-                        let p = tf.local_to_world_point(form.probes[slot].at);
-                        (a.material.is_solid() && a.distance <= 0.0) || self.occupied(pl.id, p, p)
-                    } else {
-                        a.material == crate::Material::Water && a.distance < 0.0
-                    });
-                }
-            }
+        let answers = self.field_at(pl.id, &points, pl.stamp_size)?;
+        for (((sample, probe), p), a) in samples.iter_mut().zip(&form.probes).zip(points).zip(answers) {
+            let Some(a) = a else { continue };
+            *sample = Some(match probe.fact {
+                Fact::Occupied => Sensed::Is((a.material.is_solid() && a.distance <= 0.0) || self.occupied(pl.id, p, p)),
+                Fact::Wet => Sensed::Is(a.material == crate::Material::Water && a.distance < 0.0),
+                fact => Sensed::Much(self.measured(pl, form, fact, p)?),
+            });
         }
         Ok(samples)
     }
 
+    /// The world's field at each of `points` without the element `id`, water in it, as one `size` tall
+    /// sees it; none where there is no world.
+    pub(super) fn field_at(&self, id: u32, points: &[[f32; 3]], size: f32) -> Result<Vec<Option<crate::Answer>>> {
+        let mut out = vec![None; points.len()];
+        let slots: Vec<usize> = (0..points.len())
+            .filter(|&i| self.atlas.land().is_some() || self.region.region.tile_index_at(points[i][0].into(), points[i][2].into()).is_some())
+            .collect();
+        if slots.is_empty() {
+            return Ok(out);
+        }
+        let asked: Vec<[f32; 3]> = slots.iter().map(|&i| points[i]).collect();
+        let atlas = self.atlas.for_probes(&self.region.region, &asked)?;
+        let mut field = Composed::new(atlas, self.composed());
+        let mut marked = Marked { skip: &[id], water: true, who: Vec::new() };
+        let mut answers = Vec::new();
+        field.sample_marked(&asked, size.clamp(crate::SMALLEST, crate::LARGEST), &mut answers, &mut marked)?;
+        for (slot, a) in slots.into_iter().zip(answers) {
+            out[slot] = Some(a).filter(|a| a.distance.is_finite() && a.water.is_finite());
+        }
+        Ok(out)
+    }
+
     /// A newly subscribed site starts at its actual level. Reuse the
     /// callback's sample when its new form watches the same point.
-    pub(super) fn baseline(&self, pl: &PlacedElement, form: &Form, samples: &[Option<bool>], next: &Form) -> Result<Option<Immersion>> {
+    pub(super) fn baseline(&self, pl: &PlacedElement, form: &Form, samples: &[Option<Sensed>], next: &Form) -> Result<Option<Immersion>> {
         if !next.immersion {
             return Ok(None);
         }
@@ -546,7 +594,7 @@ impl World {
         } else {
             self.observations(pl, next)?[0]
         };
-        Ok(Some(Immersion { wet: wet.ok_or_else(|| format_err!("immersion probe unavailable"))?, check_at: None }))
+        Ok(Some(Immersion { wet: wet.and_then(Sensed::yes).ok_or_else(|| format_err!("immersion probe unavailable"))?, check_at: None }))
     }
 
     pub(super) fn start_life(&mut self, pl: &mut PlacedElement) -> Result<Option<Record>> {
@@ -575,13 +623,16 @@ impl World {
         }
         pl.params = el.definition.parameters(&pl.params)?;
         let form = if el.definition.staged { &el.definition.forms[pl.params[0] as usize] } else { form };
-        self.new_life(pl, &el, form.id).map(Some)
+        {
+            let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
+            self.new_life(pl, &el, form.id, stock).map(Some)
+        }
     }
 
     /// A life for `pl` that begins now, in the form `form` of `el` its params are for.
-    pub(super) fn new_life(&self, pl: &PlacedElement, el: &crate::compose::CompiledElement, form: u16) -> Result<Record> {
+    /// It begins with `stock`: a light's charge, or what a seed was given.
+    pub(super) fn new_life(&self, pl: &PlacedElement, el: &crate::compose::CompiledElement, form: u16, stock: u64) -> Result<Record> {
         let form = el.definition.form(form)?;
-        let stock = el.definition.switch.map_or(0, |_| SwitchedLight::CAPACITY);
         let samples = self.observations(pl, form)?;
         let value = el.initial(pl.seed, &pl.params, form.id, self.clock, stock, &samples)?;
         let site = self.baseline(pl, form, &samples, el.definition.form(value.form)?)?;
@@ -596,7 +647,8 @@ impl World {
             }
             None => None,
         };
-        let kept = Kept { born: value.last, since: value.last, room, paused: None };
+        let family = el.definition.seeding.map(|s| Family::begun_by(pl, s));
+        let kept = Kept { born: value.last, since: value.last, room, paused: None, family };
         self.lives.stage(value, kept, 1, None, site)
     }
 
@@ -647,6 +699,9 @@ impl World {
         if old.paused.is_some() {
             return Outcome::Denied(format!("{} is paused: let it go on first", self.element_name(id)));
         }
+        if old.ended.is_some() {
+            return Outcome::Denied(format!("{} lives no longer", self.element_name(id)));
+        }
         if let Some(at) = old.value.wake_at {
             return Outcome::Denied(format!("a wake is already scheduled for tick {at}"));
         }
@@ -677,7 +732,29 @@ impl World {
     /// is held and its time stands still, so it goes on with as long to its next step as it had left,
     /// through the same checks as ever. It is its owner's to ask, or an owner's of the land it stands
     /// on. What anyone may do to it (climb, cut, take it away) is not changed.
-    pub(super) fn pause(&mut self, actor: &Actor<'_>, id: u32, paused: bool) -> Outcome {
+    /// With `family`, all of its family that the actor may ask it of.
+    pub(super) fn pause(&mut self, actor: &Actor<'_>, id: u32, paused: bool, family: bool) -> Outcome {
+        let kin = match self.life(id).and_then(|r| r.family).filter(|_| family) {
+            Some(f) => self.family_of(f.first),
+            None => return self.pause_one(actor, id, paused),
+        };
+        let mut done = 0;
+        let mut why = Outcome::Unchanged(format!("the family of {} is so already", self.element_name(id)));
+        for id in kin {
+            match self.pause_one(actor, id, paused) {
+                Outcome::Done(_) => done += 1,
+                refused @ Outcome::Denied(_) => why = refused,
+                Outcome::Unchanged(_) => {}
+            }
+        }
+        if done == 0 {
+            return why;
+        }
+        let name = self.element_name(id);
+        Outcome::Done(self.summary(if paused { format!("{done} of the family of {name} are paused") } else { format!("{done} of the family of {name} go on") }))
+    }
+
+    fn pause_one(&mut self, actor: &Actor<'_>, id: u32, paused: bool) -> Outcome {
         let Some((old, pl)) = self.life(id).cloned().zip(self.find(id)) else {
             return Outcome::Denied(format!("nothing living is #{id} here: there is nothing to pause"));
         };
@@ -717,17 +794,47 @@ impl World {
     /// deadline. An edge replaces the old wake in the same commit. A check
     /// that finds no edge and no deadline runs no lifecycle guest.
     fn transition(&mut self, id: u32, pressed: Option<u16>) -> Result<Option<Record>> {
-        let Some((record, growth)) = self.propose(id, pressed, None)? else { return Ok(None) };
+        let Some(Proposed { mut record, growth, births, withers }) = self.propose(id, pressed, None)? else { return Ok(None) };
         if let Some(growth) = growth {
             self.carved_members_rest(&growth)?;
             self.commit_growth(growth);
         }
+        let seeding = self.find(id).and_then(|pl| self.catalog.get(&pl.module)).and_then(|el| el.definition.seeding);
+        if let Some(seeding) = seeding
+            && !births.is_empty()
+        {
+            // The parent's own record first: the children are counted with it, and take their wakes'
+            // sequences after its own.
+            self.commit_life(id, record.clone());
+            let (_, back) = self.bear(id, seeding, &births);
+            record.value.stock = (record.value.stock + back).min(seeding.holds);
+            record.sequence = record.value.wake_at.map(|_| self.lives.next);
+        }
+        if withers {
+            // What it was stays its form until it is gone.
+            let was = self.life(id).expect("a life that answered").value.form;
+            record.value.form = was;
+            (record.value.wake_at, record.sequence, record.ended) = (None, None, Some(Ended::Withered));
+            record.value.state.clone_from(&self.life(id).expect("a life that answered").value.state);
+        }
         Ok(Some(record))
+    }
+
+    /// `id`'s life ended: nothing wakes it again.
+    pub(super) fn end_life(&mut self, id: u32, how: Ended) {
+        if let Some(r) = self.lives.records.get_mut(&id) {
+            r.ended = Some(how);
+            r.value.wake_at = None;
+            r.sequence = None;
+            r.immersion = r.immersion.map(|i| Immersion { check_at: None, ..i });
+            self.requeue(id);
+            self.dirty = true;
+        }
     }
 
     /// Everything `transition` would commit, changing nothing. `due`: as the
     /// wake due at that tick would find the world as it is now.
-    fn propose(&self, id: u32, pressed: Option<u16>, due: Option<u64>) -> Result<Option<(Record, Option<super::growth::Growth>)>> {
+    fn propose(&self, id: u32, pressed: Option<u16>, due: Option<u64>) -> Result<Option<Proposed>> {
         let mut old = self.life(id).ok_or_else(|| format_err!("missing life"))?.clone();
         let tick = due.map_or(self.clock, |at| at.max(self.clock));
         if due.is_some() {
@@ -736,11 +843,18 @@ impl World {
         let pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?;
         let el = self.catalog.get(&pl.module).ok_or_else(|| format_err!("missing definition"))?;
         let form = el.definition.form(old.value.form)?;
+        if self.things.get(&id).is_some_and(|t| t.burning) {
+            bail!("it is burning");
+        }
+        let seeding = el.definition.seeding;
+        if let Some(s) = seeding {
+            old.value.stock = self.earned(pl, s, old.value.stock, old.value.last, tick)?;
+        }
         let samples = self.observations(pl, form)?;
         let event = if let Some(anchor) = pressed {
             Event::Use(anchor)
         } else if let Some(site) = old.immersion {
-            let wet = samples[0].ok_or_else(|| format_err!("immersion probe unavailable"))?;
+            let wet = samples[0].and_then(Sensed::yes).ok_or_else(|| format_err!("immersion probe unavailable"))?;
             if wet != site.wet {
                 Event::Immersion(wet)
             } else if old.value.wake_at.is_some_and(|at| at <= tick) {
@@ -752,7 +866,8 @@ impl World {
             Event::Wake
         };
         let generation = old.generation.checked_add(1).ok_or_else(|| format_err!("generation exhausted"))?;
-        let next = el.respond(pl.seed, &pl.params, &old.value, tick, event, &samples)?;
+        let Response { life: next, births } = el.respond(pl.seed, &pl.params, &old.value, tick, event, &samples)?;
+        let withers = seeding.is_some_and(|s| s.ends == Some(next.form));
         let after = el.definition.form(next.form)?;
         let site = if pressed.is_some() && old.refusal.is_none() && form.immersion && after.immersion && form.probes[0].at == after.probes[0].at {
             // A press on a subscribed switch does not consume its pending edge.
@@ -765,11 +880,11 @@ impl World {
         let record = self.lives.stage(next, Kept { since, ..old.kept() }, generation, None, site)?;
         // Last fallible operation. The immutable inputs, queue slot and state have
         // all passed validation before replacing the one affected layer.
-        let growth = match el.definition.staged && record.value.form != old.value.form {
+        let growth = match el.definition.staged && record.value.form != old.value.form && !withers {
             true => Some(self.plan_growth(id, &record.value)?),
             false => None,
         };
-        Ok(Some((record, growth)))
+        Ok(Some(Proposed { record, growth, births, withers }))
     }
 
     /// The client identifies a switch. Use the actual instance in the world
@@ -821,6 +936,7 @@ impl World {
             self.begin_tick();
         }
         self.tick_open = false;
+        self.births_this_tick = 0;
         // A successful press has already replaced or cancelled its old key.
         // Select only now, so a cancelled wake spends no slot in either budget.
         let mut batch = self.wakes.due(self.clock);

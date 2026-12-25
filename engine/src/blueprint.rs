@@ -1110,6 +1110,8 @@ pub struct Builder<'a> {
 pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &str, site: Site, project: Option<u32>, look: &mut dyn FnMut(&mut World)) -> Result<Estimate, String> {
     let (root, who) = (by.root, by.who);
     let (mut world, _) = World::open(save, None, root, Limits::default(), ModuleCheck::Strict, by.body.size).map_err(|e| format!("the copy could not be opened: {e:#}"))?;
+    // What it comes to is reckoned without what has been brought for it, or with what it is dug.
+    world.reckon_freely();
     let prior = match project {
         Some(id) => Some(world.project(id).cloned().ok_or_else(|| format!("there is no project {id} here"))?),
         None => None,

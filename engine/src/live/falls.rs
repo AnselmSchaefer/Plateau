@@ -156,13 +156,13 @@ struct Shown {
 
 /// An element's solid alone, as the world's SDF has it: its meshes (clipped), its own carving, and
 /// the terrain's carves since it was promoted.
-struct Solid {
+pub(super) struct Solid {
     log: Arc<ComposedLog>,
     size: f32,
 }
 
 impl Solid {
-    fn distances(&self, pts: &[[f32; 3]]) -> Vec<f32> {
+    pub(super) fn distances(&self, pts: &[[f32; 3]]) -> Vec<f32> {
         let mut out = Vec::new();
         match Composed::new(Nothing, self.log.clone()).sample(pts, self.size, &mut out) {
             Ok(()) => out.iter().map(|a| a.distance).collect(),
@@ -449,7 +449,7 @@ impl World {
     /// The element `pl` as its own solid in its own frame (placed at the origin, unturned, at its
     /// scale), with the terrain's carves since it was promoted that reach where it stands, brought
     /// into that frame; and what that solid is made of (`pl` so placed, and those carves).
-    fn own_solid(&mut self, pl: &PlacedElement) -> Option<(Solid, PlacedElement, Vec<Edit>)> {
+    pub(super) fn own_solid(&mut self, pl: &PlacedElement) -> Option<(Solid, PlacedElement, Vec<Edit>)> {
         if self.is_sdf_element(pl) {
             return None;
         }
@@ -922,7 +922,7 @@ impl World {
     fn split(&mut self, id: u32, parting: Parting, settled: &mut Settled) -> Option<(u32, u32)> {
         let _span = tracing::info_span!("split").entered();
         let cut = match parting {
-            Parting::Plane(plane) => PartitionCut::Plane { plane, nudge: None },
+            Parting::Plane(plane) => PartitionCut::Plane { plane, nudge: None, kerf: 0.0 },
             Parting::Mask { for_rest, for_part, grid, labels, part } => PartitionCut::Mask { for_rest, for_part, grid, labels, part },
         };
         let res = self.partition_element(id, cut, true, None).ok()?;

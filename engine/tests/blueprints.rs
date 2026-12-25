@@ -167,8 +167,9 @@ fn a_staircase_built_by_hand_is_kept_as_a_design_and_found_again_where_it_stands
     assert_eq!(design.builder, 1700);
     let Work::Dig(Volume::Box { lo, hi, .. }) = design.steps[0].work else { panic!("{:?}", design.steps[0]) };
     assert_eq!((lo, hi), ([-900, -300, -1200], [900, 2200, 100]));
-    // Nothing says whose it is or where; what was left out is said, with why.
-    let text = design.to_json();
+    // Nothing says whose it is or where; what was left out is said, with why. (A module's hash may
+    // hold any digits.)
+    let text: String = design.to_json().lines().filter(|l| !l.contains("sha256")).collect();
     for private in ["ann", "bea", "garden", "49", "32"] {
         assert!(!text.contains(private), "{private:?} is in {text}");
     }

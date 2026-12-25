@@ -1,9 +1,9 @@
-plateau-world 14
+plateau-world 15
 area The walled garden
 seed 7
 tile 0 0 areas/modules/garden.wasm seed 7
-module areas/modules/garden.wasm sha256 b8595f0edae17e5f173e728fc0a32a3078e069126ad2a866d98de891bfc3e1ad
-module elements/modules/tree.wasm sha256 faf32495d128217adc3e2229e19b358a29e4a7130fe7abc7259ec5a5470a45fa
+module areas/modules/garden.wasm sha256 90b41e27bcb2231a11df350316205a66215e8004684df80556b813eae0e21456
+module elements/modules/tree.wasm sha256 36a262a0776d81db54a9fd5dd14c2a70b0a31ea4efa5ce6abceb7b65c089e946
 sdf carve sphere 41.22249 0.045734316 45.62129 0.012750001 blend 0.0044625 mat none size 0.017 author local
 element 1 elements/modules/tree.wasm seed 218 pos 41.54997 0.03409601 45.74954 yaw 0 scale 1 size 1.7 after 0 promoted 0 author local
 el-sdf 1 carve sphere -0.31669998 0.008746274 -0.122089386 0.012750001 blend 0.0044625 mat none size 0.017

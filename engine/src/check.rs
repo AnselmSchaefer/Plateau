@@ -14,7 +14,7 @@ pub const MOST_MEMORY: usize = (MOST_PAGES as usize) << 16;
 /// Where an area's imports come from: the world's `host`, as the interface is now. There is one
 /// interface: a module built for any other is refused, and is built again from its source (no
 /// players yet, so nothing made is kept working by a shim: AGENTS.md, "One contract").
-pub const HOST: &str = "plateau:region/host@0.15.0";
+pub const HOST: &str = "plateau:region/host@0.16.0";
 
 type Signature = (&'static str, &'static [ValType], &'static [ValType]);
 
@@ -31,13 +31,15 @@ const EXPORTS: [Signature; 5] = [
 ];
 /// Exports an area or element may leave out: the engine asks only what is there (an area made by
 /// the SDK gives them all; one written by hand, in the tests, may give only what it must).
-const OPTIONAL_EXPORTS: [Signature; 30] = [
+const OPTIONAL_EXPORTS: [Signature; 32] = [
     ("opens", &[I32, I32, F32], &[I32]),
     ("cabi_post_opens", &[I32], &[]),
     ("declares", &[], &[I32]),
     ("cabi_post_declares", &[I32], &[]),
     ("parts", &[], &[I32]),
     ("cabi_post_parts", &[I32], &[]),
+    ("workings", &[], &[I32]),
+    ("cabi_post_workings", &[I32], &[]),
     ("affordances", &[], &[I32]),
     ("cabi_post_affordances", &[I32], &[]),
     ("control", &[I32], &[I32]),

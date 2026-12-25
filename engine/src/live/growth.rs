@@ -30,7 +30,12 @@ impl World {
             let [x, y, z] = body.feet.map(|p| p as f32);
             let r = body.radius();
             overlaps(([x - r, y, z - r], [x + r, y + body.size, z + r]))
-        }) || !self.scene.area_solids_overlapping(lo, hi, &[]).is_empty()
+        }) || self.solid_boxes_in(id, riders, lo, hi)
+    }
+
+    fn solid_boxes_in(&self, id: u32, riders: &[u32], lo: [f32; 3], hi: [f32; 3]) -> bool {
+        let overlaps = |(a, b): Box3| (0..3).all(|k| a[k] <= hi[k] && b[k] >= lo[k]);
+        !self.scene.area_solids_overlapping(lo, hi, &[]).is_empty()
             || self.runtime.solid_bounds_except(id, riders).any(overlaps)
             || self.region.log.sdf_elements.iter().any(|entry| {
                 entry.placed.id != id && !riders.contains(&entry.placed.id) && entry.placed.is_promoted() && overlaps((entry.world_lo, entry.world_hi))

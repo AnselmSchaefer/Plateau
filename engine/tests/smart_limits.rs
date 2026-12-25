@@ -92,7 +92,7 @@ fn traps_excess_outputs_and_bad_proposals_cannot_change_a_life() {
         let el = CompiledElement::load("fixture", &module(statement), Limits::default()).unwrap();
         let initial = el.initial(1, &[], 1, 0, 0, &[]).unwrap();
         assert!(el.respond(1, &[], &initial, 1, Event::Wake, &[]).is_err(), "{statement}");
-        let next = el.respond(1, &[], &initial, 2, Event::Wake, &[]).unwrap();
+        let next = el.respond(1, &[], &initial, 2, Event::Wake, &[]).unwrap().life;
         assert_eq!(next.last, 2);
         assert_eq!(next.wake_at, None);
         assert_eq!(initial.wake_at, Some(1));
@@ -104,7 +104,7 @@ fn the_state_limit_is_inclusive_and_out_of_bounds_bytes_are_refused() {
     let at_limit = module("(i32.store (i32.const 528) (i32.const 4096))");
     let el = CompiledElement::load("fixture", &at_limit, Limits::default()).unwrap();
     let life = el.initial(1, &[], 1, 0, 0, &[]).unwrap();
-    assert_eq!(el.respond(1, &[], &life, 1, Event::Wake, &[]).unwrap().state.len(), 4096);
+    assert_eq!(el.respond(1, &[], &life, 1, Event::Wake, &[]).unwrap().life.state.len(), 4096);
     let outside = module("(i32.store (i32.const 524) (i32.const -1)) (i32.store (i32.const 528) (i32.const 1))");
     let el = CompiledElement::load("fixture", &outside, Limits::default()).unwrap();
     assert!(el.respond(1, &[], &life, 1, Event::Wake, &[]).is_err());
@@ -219,7 +219,7 @@ fn the_host_checks_spend_light_and_deadline_even_when_the_guest_accepts_everythi
         assert!(err.to_string().contains(reason), "{tick}: {err}");
     }
     assert_eq!(original.stock, 300);
-    let valid = el.respond(1, &[], &original, 64, Event::Wake, &[]).unwrap();
+    let valid = el.respond(1, &[], &original, 64, Event::Wake, &[]).unwrap().life;
     assert_eq!((valid.stock, valid.wake_at), (236, Some(124)));
 }
 
@@ -332,9 +332,9 @@ fn immersion_needs_one_required_wet_site_and_a_matching_cause() {
     assert!(load(&(probes(1) + required + "(i32.store8 (i32.const 269) (i32.const 2))")).is_err());
     for (decl, subscribed) in [(probes(1) + required + watch, true), (probes(1) + required, false)] {
         let el = load(&decl).unwrap();
-        let life = el.initial(1, &[], 1, 0, 0, &[Some(false)]).unwrap();
-        assert_eq!(el.respond(1, &[], &life, 1, Event::Immersion(true), &[Some(true)]).is_ok(), subscribed);
-        assert!(el.respond(1, &[], &life, 1, Event::Immersion(true), &[Some(false)]).is_err());
+        let life = el.initial(1, &[], 1, 0, 0, &[Some(false.into())]).unwrap();
+        assert_eq!(el.respond(1, &[], &life, 1, Event::Immersion(true), &[Some(true.into())]).is_ok(), subscribed);
+        assert!(el.respond(1, &[], &life, 1, Event::Immersion(true), &[Some(false.into())]).is_err());
         assert!(el.respond(1, &[], &life, 1, Event::Immersion(false), &[None]).is_err());
     }
 }
@@ -345,10 +345,10 @@ fn an_optional_missing_value_is_distinct_from_a_dry_reading() {
         (if (i32.ne (local.get 13) (i32.const 2)) (then unreachable))
         (if (i32.ne (local.get 14) (i32.const 1)) (then unreachable))
         (if (i32.ne (i32.load (local.get 12)) (i32.const 0x00000001)) (then unreachable))
-        (if (i32.ne (i32.load offset=4 (local.get 12)) (i32.const 0x00010002)) (then unreachable))
+        (if (i32.ne (i32.load offset=12 (local.get 12)) (i32.const 0x00010002)) (then unreachable))
     "#;
     let el = CompiledElement::load("fixture", &with_declaration(&probes(2), check), Limits::default()).unwrap();
-    let values = [None, Some(false)];
+    let values = [None, Some(false.into())];
     let life = el.initial(1, &[], 1, 0, 0, &values).unwrap();
     el.respond(1, &[], &life, 1, Event::Wake, &values).unwrap();
 }
@@ -360,13 +360,13 @@ fn validate_even_omitted_probes_and_reserve_slots_for_required_readings() {
         (if (i32.ne (local.get 13) (i32.const 16)) (then unreachable))
         (if (i32.ne (local.get 14) (i32.const 1)) (then unreachable))
         (if (i32.ne (i32.load (local.get 12)) (i32.const 0x00010001)) (then unreachable))
-        (if (i32.ne (i32.load offset=56 (local.get 12)) (i32.const 0x0001000f)) (then unreachable))
-        (if (i32.ne (i32.load offset=60 (local.get 12)) (i32.const 0x01010011)) (then unreachable))
+        (if (i32.ne (i32.load offset=168 (local.get 12)) (i32.const 0x0001000f)) (then unreachable))
+        (if (i32.ne (i32.load offset=180 (local.get 12)) (i32.const 0x01010011)) (then unreachable))
     "#;
     for n in [17, 32] {
         let el = load(&probes(n), check).unwrap();
-        let mut values = [Some(false); 16];
-        values[15] = Some(true);
+        let mut values = [Some(false.into()); 16];
+        values[15] = Some(true.into());
         let life = el.initial(1, &[], 1, 0, 0, &values).unwrap();
         el.respond(1, &[], &life, 1, Event::Wake, &values).unwrap();
         values[15] = None;
@@ -385,7 +385,7 @@ fn validate_even_omitted_probes_and_reserve_slots_for_required_readings() {
         "(i32.store (i32.const 4116) (i32.const 15))",
         "(f32.store (i32.const 4120) (f32.const nan))",
         "(f32.store (i32.const 4120) (f32.const 4.001))",
-        "(i32.store8 (i32.const 4132) (i32.const 3))",
+        "(i32.store8 (i32.const 4132) (i32.const 8))",
         "(i32.store8 (i32.const 4133) (i32.const 2))",
     ] {
         assert!(load(&(probes(17) + bad), "nop").is_err(), "{bad}");

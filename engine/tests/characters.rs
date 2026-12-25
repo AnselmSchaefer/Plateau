@@ -1,4 +1,4 @@
-//! Phase L integration tests (`WORLD_PLAN.md`): player-made characters (`plateau:character@0.2.0`),
+//! Phase L integration tests (`WORLD_PLAN.md`): player-made characters (`plateau:character@0.3.0`),
 //! wall climbing, slow/strong carrying, mid-session swaps, room checks, `RuleBook` capability caps,
 //! world graph `plays_as` + `owned_by`, save/reload SHA-256 verification, and bit-for-bit log replay.
 
@@ -56,7 +56,7 @@ fn carried_characters_pass_check_bounds_and_nans_unseen() {
         assert!(laws::character_nans_unseen(&bytes, SEED, &[]).unwrap().is_ok(), "{rel} failed nans_unseen");
     }
 
-    // Disallowed import (wasi / host outside plateau:character/host@0.2.0) must be refused.
+    // Disallowed import (wasi / host outside plateau:character/host@0.3.0) must be refused.
     let bad_wasm = wat_bytes_importing("env", "forbidden");
     assert!(check_character(&bad_wasm).is_err(), "module with unknown import must be rejected");
 }
@@ -539,6 +539,7 @@ fn quadruped_balls_character_fits_open_ground_and_refuses_tiny_cave() {
         },
         capabilities: Capabilities::standard(0.40),
         abilities: Vec::new(),
+        hands: Vec::new(),
     };
     assert!((badger.body.shape.radius() - 0.15).abs() < 1e-5, "quadruped radius should be max ball radius, not nose-to-tail length");
 

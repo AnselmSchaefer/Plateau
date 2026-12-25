@@ -13,12 +13,79 @@ const MOST_PROBES: usize = 32;
 /// Bound both the authored offset and its reach after placement scaling.
 pub(crate) const PROBE_RADIUS: f32 = 4.0;
 
+/// What a probe asks about its point (`region.wit`'s `fact`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fact {
+    Wet,
+    Occupied,
+    Light,
+    Moisture,
+    Warmth,
+    Season,
+    Kin,
+}
+
+impl Fact {
+    /// By the interface's number; `supported` (0) is not yet answered.
+    fn from_number(n: u8) -> Option<Fact> {
+        Some(match n {
+            1 => Fact::Wet,
+            2 => Fact::Occupied,
+            3 => Fact::Light,
+            4 => Fact::Moisture,
+            5 => Fact::Warmth,
+            6 => Fact::Season,
+            7 => Fact::Kin,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Fact::Wet => "wet",
+            Fact::Occupied => "occupied",
+            Fact::Light => "light",
+            Fact::Moisture => "moisture",
+            Fact::Warmth => "warmth",
+            Fact::Season => "season",
+            Fact::Kin => "kin",
+        }
+    }
+
+    /// Whether it is answered by a number, not by yes or no.
+    pub fn is_measured(self) -> bool {
+        !matches!(self, Fact::Wet | Fact::Occupied)
+    }
+}
+
+/// What a probe found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sensed {
+    Is(bool),
+    Much(f32),
+}
+
+impl From<bool> for Sensed {
+    fn from(b: bool) -> Sensed {
+        Sensed::Is(b)
+    }
+}
+
+impl Sensed {
+    pub fn yes(self) -> Option<bool> {
+        match self {
+            Sensed::Is(b) => Some(b),
+            Sensed::Much(_) => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Probe {
     pub id: u16,
     pub at: [f32; 3],
     pub required: bool,
-    pub occupied: bool,
+    pub fact: Fact,
 }
 
 #[derive(Debug)]
@@ -48,6 +115,28 @@ pub struct Definition {
     pub(crate) switch: Option<SwitchedLight>,
     /// The room a staged body asks for: local `lo` and `hi`, before its placement's scale and turn.
     pub(crate) mature: Option<([f32; 3], [f32; 3])>,
+    /// How it seeds others (`Workings::seeding`), if it does.
+    pub(crate) seeding: Option<crate::workings::Seeding>,
+}
+
+/// The most children one answer lets go.
+pub const MOST_BIRTHS: usize = 4;
+
+/// A child a living thing lets go: the form it begins in, where in its parent's frame, and what of
+/// the parent's reserve it is given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Birth {
+    pub form: u16,
+    pub at: [f32; 3],
+    pub stock: u64,
+}
+
+/// What a life answered an event with, checked: what it is next, and the children it lets go, each
+/// already paid for in its stock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Response {
+    pub life: Life,
+    pub births: Vec<Birth>,
 }
 
 /// I1's fixed-body use binding. The light and the switch share a local ID.
@@ -141,6 +230,23 @@ impl Definition {
         };
         switch.check_scene(scene)?;
         self.switch = Some(switch);
+        Ok(())
+    }
+
+    /// Only what lives and grows seeds others, in a form of its own.
+    pub(crate) fn bind_seeding(&mut self, workings: &crate::workings::Workings) -> Result<()> {
+        let Some(s) = workings.seeding else { return Ok(()) };
+        if !self.staged || self.switch.is_some() {
+            bail!("only a body that grows seeds others");
+        }
+        self.form(s.child)?;
+        if let Some(end) = s.ends {
+            self.form(end)?;
+            if end == s.child {
+                bail!("a child cannot begin in the form it ends in");
+            }
+        }
+        self.seeding = Some(s);
         Ok(())
     }
 
@@ -257,12 +363,8 @@ impl Compiled {
                 if !at.iter().all(|v| v.is_finite()) || crate::math::dot3(at, at) > PROBE_RADIUS * PROBE_RADIUS {
                     bail!("probe {id} outside local radius");
                 }
-                let occupied = match d.slice(ptr + 16, 1, 1)?[0] {
-                    1 => false,
-                    2 => true,
-                    _ => bail!("unavailable probe {id}"),
-                };
-                probes.push(Probe { id, at, occupied, required: d.flag(ptr + 17)? });
+                let fact = Fact::from_number(d.slice(ptr + 16, 1, 1)?[0]).ok_or_else(|| format_err!("unavailable probe {id}"))?;
+                probes.push(Probe { id, at, fact, required: d.flag(ptr + 17)? });
             }
             probes.sort_unstable_by_key(|p| p.id);
             if probes.windows(2).any(|w| w[0].id == w[1].id) {
@@ -273,7 +375,7 @@ impl Compiled {
             let required = probes.iter().filter(|p| p.required).count();
             // The boolean event refers to one unambiguous point. A missing
             // reading can never stand in for leaving the water.
-            if immersion && (count != 1 || required != 1 || probes[0].occupied) {
+            if immersion && (count != 1 || required != 1 || probes[0].fact != Fact::Wet) {
                 bail!("immersion needs one required wet probe on form {id}");
             }
             let Some(mut left) = MOST_OBSERVATIONS.checked_sub(required) else {
@@ -339,7 +441,7 @@ impl Compiled {
 
 impl crate::compose::CompiledElement {
     /// Stage a new life. The caller supplies the host balance, never the guest.
-    pub fn initial(&self, seed: u64, params: &[f32], form: u16, tick: u64, stock: u64, samples: &[Option<bool>]) -> Result<Life> {
+    pub fn initial(&self, seed: u64, params: &[f32], form: u16, tick: u64, stock: u64, samples: &[Option<Sensed>]) -> Result<Life> {
         let declaration = self.definition.form(form)?;
         let params = self.definition.parameters(params)?;
         let mut guest = self.compiled.instantiate_with(seed, &params)?;
@@ -377,12 +479,12 @@ impl crate::compose::CompiledElement {
 
     /// Do not expose a partial result if an effect is
     /// unsupported, the debit fails or a second, clean guest rejects the bytes.
-    pub fn respond(&self, seed: u64, params: &[f32], life: &Life, tick: u64, event: Event, samples: &[Option<bool>]) -> Result<Life> {
+    pub fn respond(&self, seed: u64, params: &[f32], life: &Life, tick: u64, event: Event, samples: &[Option<Sensed>]) -> Result<Response> {
         self.validate_life(seed, params, life)?;
         let (cause, arg) = match event {
             Event::Wake if life.wake_at.is_some_and(|t| t <= tick) => (0u32, 0u32),
             Event::Use(id) if id != 0 && self.definition.form(life.form)?.use_item => (1, u32::from(id)),
-            Event::Immersion(wet) if self.definition.form(life.form)?.immersion && samples == [Some(wet)] => (2, u32::from(wet)),
+            Event::Immersion(wet) if self.definition.form(life.form)?.immersion && samples == [Some(Sensed::Is(wet))] => (2, u32::from(wet)),
             _ => bail!("unexpected lifecycle event"),
         };
         if tick < life.last {
@@ -418,10 +520,34 @@ impl crate::compose::CompiledElement {
         d.slice(ret, 1, 72)?;
         let switch = self.definition.switch;
         let revise = d.flag(ret + 48)?;
-        if (revise && !self.definition.staged) || d.u32(ret + 56)? != u32::from(switch.is_some()) || d.u32(ret + 64)? != 0 {
+        if (revise && !self.definition.staged) || d.u32(ret + 56)? != u32::from(switch.is_some()) || (d.u32(ret + 64)? != 0 && self.definition.seeding.is_none()) {
             bail!("unavailable lifecycle effect");
         }
-        let stock = life.stock.checked_sub(d.long(ret + 40)?).ok_or_else(|| format_err!("exhausted"))?;
+        let spend = d.long(ret + 40)?;
+        let stock = life.stock.checked_sub(spend).ok_or_else(|| format_err!("exhausted"))?;
+        // Children: a form, a place, what each is given (24 bytes), paid for in full by what is spent.
+        let mut births = Vec::new();
+        if let Some(seeding) = self.definition.seeding {
+            let (ptr, n) = (d.u32(ret + 60)?, d.u32(ret + 64)? as usize);
+            if n > MOST_BIRTHS {
+                bail!("{n} children at once, at most {MOST_BIRTHS}");
+            }
+            d.slice(ptr, n, 24)?;
+            let mut cost = 0u64;
+            for i in 0..n as u32 {
+                let row = ptr + 24 * i;
+                let birth = Birth { form: d.id(row)?, at: [d.f32(row + 4)?, d.f32(row + 8)?, d.f32(row + 12)?], stock: d.long(row + 16)? };
+                let reach = seeding.spread;
+                if birth.form != seeding.child || !birth.at.iter().all(|v| v.is_finite() && v.abs() <= reach) || birth.stock > seeding.holds {
+                    bail!("a child outside what it declares");
+                }
+                cost = seeding.costs.checked_add(birth.stock).and_then(|c| c.checked_add(cost)).ok_or_else(|| format_err!("exhausted"))?;
+                births.push(birth);
+            }
+            if cost != spend {
+                bail!("its children cost {cost}, and it spends {spend}");
+            }
+        }
         let next = guest.read_start(ret, tick, stock)?;
         if let Some(switch) = switch {
             // A guest cannot extend the burn time, light another instance or
@@ -454,7 +580,7 @@ impl crate::compose::CompiledElement {
             params[0] = revision as f32;
         }
         self.validate_life(seed, &params, &next)?;
-        Ok(next)
+        Ok(Response { life: next, births })
     }
 
     /// The proposed body's shape must also be reproducible by scene(seed, params)
@@ -519,7 +645,7 @@ impl crate::compose::CompiledElement {
         cut: Separation,
         pieces: &[Fragment],
         tick: u64,
-        samples: &[Option<bool>],
+        samples: &[Option<Sensed>],
     ) -> Result<Vec<Survivor>> {
         if self.compiled.module.get_export("partition").is_none() {
             bail!("module does not export partition");
@@ -698,23 +824,30 @@ impl Wasm {
         Ok((ptr, pieces.len() as u32))
     }
 
-    /// Canonical list<observation>: u16 id, option tag, bool payload.
-    fn observations(&mut self, form: &Form, samples: &[Option<bool>]) -> Result<(u32, u32, u32)> {
+    /// Canonical list<observation>, 12 bytes each: its id, an option of a bool (its tag and it), an
+    /// option of a number (its tag, then 4 bytes on, it).
+    fn observations(&mut self, form: &Form, samples: &[Option<Sensed>]) -> Result<(u32, u32, u32)> {
         if samples.len() != form.probes.len() {
             bail!("wrong number of observations");
         }
-        let mut bytes = [0; MOST_OBSERVATIONS * 4];
+        let mut bytes = [0; MOST_OBSERVATIONS * 12];
         let mut incomplete = form.truncated;
-        for ((probe, sample), row) in form.probes.iter().zip(samples).zip(bytes.as_chunks_mut::<4>().0) {
+        for ((probe, sample), row) in form.probes.iter().zip(samples).zip(bytes.as_chunks_mut::<12>().0) {
             row[..2].copy_from_slice(&probe.id.to_le_bytes());
             match sample {
-                Some(wet) => row[2..].copy_from_slice(&[1, u8::from(*wet)]),
-                None if probe.required && probe.occupied => bail!("required occupancy probe {} unavailable", probe.id),
-                None if probe.required => bail!("required water probe {} unavailable", probe.id),
+                Some(Sensed::Is(yes)) if !probe.fact.is_measured() => row[2..4].copy_from_slice(&[1, u8::from(*yes)]),
+                Some(Sensed::Much(x)) if probe.fact.is_measured() && x.is_finite() => {
+                    row[4] = 1;
+                    row[8..].copy_from_slice(&x.to_le_bytes());
+                }
+                Some(_) => bail!("probe {} was answered otherwise than it asks", probe.id),
+                None if probe.required && probe.fact == Fact::Occupied => bail!("required occupancy probe {} unavailable", probe.id),
+                None if probe.required && probe.fact == Fact::Wet => bail!("required water probe {} unavailable", probe.id),
+                None if probe.required => bail!("required {} probe {} unavailable", probe.fact.name(), probe.id),
                 None => incomplete = true,
             }
         }
-        let ptr = self.life_bytes(&bytes[..samples.len() * 4], 2)?;
+        let ptr = self.life_bytes(&bytes[..samples.len() * 12], 4)?;
         Ok((ptr, samples.len() as u32, u32::from(incomplete)))
     }
 

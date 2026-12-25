@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.15.0;
+package plateau:region@0.16.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -245,6 +245,152 @@ interface types {
         seats: list<seat>,
         controls: list<control>,
         climbs: list<climb>,
+    }
+
+    /// A shaft or handle a character's hand closes about (ISLAND_PLAN.md, I5), in the element's own
+    /// metres. A character holds it only with a hand of its own that is wide and strong enough; a
+    /// thing with no grip can be carried, never held.
+    record grip {
+        /// Its name for good: a later version of the element keeps it, and so the hand its hold.
+        id: u16,
+        name: string,
+        /// Where the hand closes, and which way the working end is from there.
+        at: point,
+        along: point,
+        /// How thick it is there (metres).
+        across: f32,
+        /// How many strokes made by it wear out what it is on (0: it does not wear).
+        lasts: u32,
+    }
+
+    /// What a stroke with a tool is. The engine makes the change, as it makes a player's own.
+    enum deed {
+        /// Digs earth (soil, sand, mud, grass, moss).
+        dig,
+        /// Breaks stone and earth.
+        hew,
+        /// Cuts a placed thing of wood through.
+        saw,
+        /// Holds fire to a placed thing.
+        kindle,
+    }
+
+    /// One thing an element does in a hand, or at one of its controls. The module says what a stroke
+    /// is; where it lands, what is there, whose it is and what may be taken are the engine's to find.
+    record stroke {
+        id: u16,
+        name: string,
+        deed: deed,
+        /// The control it is worked from (its place in `controls`), or none: held by a grip, its own
+        /// or that of what it is fitted to.
+        control: option<u32>,
+        /// The working end.
+        at: point,
+        /// How much one stroke takes (a radius), and how far from the working end it reaches (metres).
+        radius: f32,
+        length: f32,
+        /// The clock's ticks (1/60 s) from one stroke to the next.
+        every: u32,
+        /// The part that wears, and how many strokes it lasts (0 for both: nothing wears).
+        part: u16,
+        lasts: u32,
+        /// What a stroke draws from the element's tank (joules; 0: the arm that makes it).
+        spends: f32,
+    }
+
+    /// A place another element fits on (a blade's on a handle, an engine's in a car): what has a
+    /// `plug` that `fits` the same goes on it, turned as this element is, and is then carried by it.
+    record socket {
+        id: u16,
+        name: string,
+        fits: string,
+        at: point,
+        /// The heaviest that goes on it (kg, at scale 1).
+        heaviest: f32,
+        /// The parts (`parts`) a motor fitted here drives, one bit each.
+        drives: u32,
+    }
+    record plug { id: u16, fits: string, at: point }
+
+    /// What it burns or runs on. With one, its motors and strokes stop when it is empty.
+    record tank {
+        /// The most it holds, and what it is made with (joules).
+        holds: f32,
+        begins: f32,
+        /// The materials it is filled with again, one bit each (`scatter::on`).
+        burns: u32,
+    }
+
+    /// Heat it gives off (a hearth, a torch): at most `watts`, less with distance, none past `reach`.
+    record hearth {
+        at: point,
+        watts: f32,
+        reach: f32,
+        /// Only while its light is lit.
+        lit: bool,
+    }
+
+    /// How it takes fire. Without one the engine goes by what it is mostly made of.
+    record tinder {
+        /// How hot it must be (degrees Celsius).
+        ignites: f32,
+        /// How damp it is made (0 to 1).
+        damp: f32,
+        /// The share of it that does not burn, and is left.
+        keeps: f32,
+    }
+
+    /// A wheel turned by water running past it. The water's fall across it is the engine's to measure.
+    record water-wheel { at: point, axis: point, radius: f32, width: f32 }
+
+    /// Where a shaft joins it to another element: what turns one end turns the other.
+    record shaft { id: u16, at: point, reach: f32 }
+
+    /// A machine that cuts what lies in its bed across its length into shorter pieces while power
+    /// reaches it by a shaft. What it cuts it knows by material and size alone.
+    record mill {
+        id: u16,
+        name: string,
+        /// The middle of its bed, and half its extents.
+        at: point,
+        half: point,
+        /// The materials it cuts, one bit each.
+        takes: u32,
+        /// How long the pieces are, and how much of the length each cut wastes (metres).
+        piece: f32,
+        kerf: f32,
+        /// The work of a square metre of cut (joules).
+        work: f32,
+    }
+
+    /// How a living element seeds others of its own module.
+    record seeding {
+        /// The form a child begins in.
+        child: u16,
+        /// How far from the first of its family any may stand (metres).
+        spread: f32,
+        /// The reserve it builds, a hundred a second in full light on wet ground: the most it holds, and
+        /// what one child costs of it.
+        holds: u64,
+        costs: u64,
+        /// The form in which it is spent, and goes back into the ground.
+        ends: option<u16>,
+    }
+
+    /// What an element does with other things (ISLAND_PLAN.md, I5), all of it data: every list at
+    /// most 8 long, every id its own among its kind and never nought.
+    record workings {
+        grips: list<grip>,
+        strokes: list<stroke>,
+        sockets: list<socket>,
+        plug: option<plug>,
+        tank: option<tank>,
+        hearth: option<hearth>,
+        tinder: option<tinder>,
+        water-wheel: option<water-wheel>,
+        shaft: option<shaft>,
+        mill: option<mill>,
+        seeding: option<seeding>,
     }
 
     /// What a character working a control asks of it: which control, each axis (-1 to 1, as many
@@ -494,7 +640,12 @@ interface types {
         unknown-form, bad-state, bad-reference, unavailable, bad-deadline,
         exhausted, occupied, forbidden, over-budget, trapped,
     }
-    enum fact { supported, wet, occupied }
+    /// What a probe asks about its point. The first three are answered yes or no (`value`), the rest
+    /// by a number (`measure`): `light`, 0 in the dark to 1 in full summer sun; `moisture` of the
+    /// ground there, 0 to 1; `warmth` of the air, in degrees; `season`, 0 to 1 through the year from
+    /// the first of spring; `kin`, how many other living things within 8 m stand in a form of the
+    /// same name as this one's.
+    enum fact { supported, wet, occupied, light, moisture, warmth, season, kin }
     record probe { id: u16, at: point, need: fact, required: bool }
     record subscriptions { use-item: bool, immersion: bool, support: bool, attach: bool, detach: bool }
     record form {
@@ -532,7 +683,7 @@ interface types {
         attach(u16),
         detach(u16),
     }
-    record observation { probe-id: u16, value: option<bool> }
+    record observation { probe-id: u16, value: option<bool>, measure: option<f32> }
     record context {
         tick: u64,
         last-commit: u64,
@@ -542,6 +693,8 @@ interface types {
         incomplete: bool,
     }
     record start { value: life, wake-at: option<u64> }
+    /// A child it lets go: where, in its own frame. The engine sets it on the ground there if there is
+    /// room, right and reserve for it; one it does not costs nothing.
     record birth { form-id: u16, at: point, stock: u64 }
     record proposal {
         next: start,
@@ -591,7 +744,7 @@ interface host {
 }
 
 world region {
-    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter, affordances, inputs, part, relation-kind};
+    use types.{point, answer, description, scene, player-state, command, element-bounds, scatter, affordances, inputs, part, relation-kind, workings};
 
     import host;
 
@@ -639,6 +792,10 @@ world region {
     /// parts is a body the engine steps, moved only by gravity, contact, what it is in, and what
     /// its parts do there (its `propel` is then not heeded). Asked once, for each placement.
     export parts: func() -> list<part>;
+
+    /// What it does with other things: how it is held, what it does held or worked, what fits on it,
+    /// what it runs on, how it burns, mills and seeds. Asked once, for each placement.
+    export workings: func() -> workings;
 
     /// The kinds of relation it declares (WORLD_PLAN.md, phase O): at most 8. Asked once, when
     /// the module is loaded.

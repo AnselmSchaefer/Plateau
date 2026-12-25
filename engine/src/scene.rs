@@ -640,6 +640,33 @@ impl SceneWorld {
         out
     }
 
+    /// World bounding boxes of the areas' own solid instances overlapping `(lo, hi)`.
+    pub fn area_solid_boxes_overlapping(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<([f32; 3], [f32; 3])> {
+        let overlaps = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| b[i] >= lo[i] && a[i] <= hi[i]);
+        let mut out = Vec::new();
+        for (&owner, list) in &self.solid_static {
+            if !is_area_owner(owner) {
+                continue;
+            }
+            if let Some(&(olo, ohi)) = self.solid_static_bounds.get(&owner)
+                && !overlaps(olo, ohi)
+            {
+                continue;
+            }
+            for l in list {
+                if overlaps(l.world_lo, l.world_hi) {
+                    out.push((l.world_lo, l.world_hi));
+                }
+            }
+        }
+        for (&(owner, _), l) in &self.dynamic {
+            if is_area_owner(owner) && l.visible && l.instance.solid && overlaps(l.world_lo, l.world_hi) {
+                out.push((l.world_lo, l.world_hi));
+            }
+        }
+        out
+    }
+
     /// Whether all of the area's solid `s` gives way to a solid moving through it (a lily pad of
     /// leaf): a move passes through it, as through the same in an area's `sample`; a body stands on
     /// it and what falls rests on it.

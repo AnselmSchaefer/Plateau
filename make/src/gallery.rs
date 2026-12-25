@@ -758,7 +758,7 @@ pub fn upgrade(root: &Path, m: &Manifest, asked: &Asked<'_>) -> Result<String, S
         return Ok(format!("{out}nothing was changed: --commit makes it so\n"));
     }
     let up = shown.outlook?.upgrade;
-    let action = Action::Upgrade { id: asked.id, module: m.placed_path(), from: up.from, to: up.to, params: up.params };
+    let action = Action::Upgrade { id: asked.id, module: m.placed_path(), from: up.from, to: up.to, params: up.params, parted: Vec::new() };
     match world.apply_settled(Actor { id: asked.player, body: &mut body }, action) {
         Outcome::Done(s) => out += &format!("{}\n", s.said.unwrap_or_default()),
         other => return Err(format!("{out}not upgraded: {other:?}")),

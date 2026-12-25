@@ -575,7 +575,7 @@ and exercise proposed changes in reference models. I1 starts the live implementa
 [Final save](engine/tests/corpus/machines/island-final.plateau)
 
 The headless tests reproduce today's failures. Resolve shared collision faults
-before I2 and any vehicle-specific remainder in I5. I2 must check the composed
+before I2 and any vehicle-specific remainder in I5 (both done). I2 must check the composed
 surface, swept space, attachments and neighbouring claims. Preserve work and
 occupants or refuse the whole change.
 
@@ -638,7 +638,7 @@ All four scripted routes finish with the same save within each policy. Dig
 the back half next. Keep the stone steps and the tiny home's reserved space.
 Survival still needs 956 labour ticks, six timber and seven stone, including
 six stone reserved for the post. The I0 bill was drawn up by hand. Since I4 the engine reckons it.
-The seed 1 house with real tools, occupants and hauling remains an I5 test.
+The seed 1 house was built in I4 and, with real tools and materials, in I5.
 
 Two character changes account for 1,343,122 bytes of undo history in a
 1,368,989-byte checkpoint. Measure compact history before adding upgrade
@@ -649,7 +649,8 @@ returned modules pinned. Neither fix changes a contract or the save format.
 ran in the release player. Clock lines had moved the camera to the origin.
 After the [viewer fix](play/src/replay.rs) the last view stayed beside the
 split bench. The green door appeared above all three treads. The pack still
-held 38.7 tonnes of excavated soil. Cover hauling and storage in I5.
+held 38.7 tonnes of excavated soil. Since I5 a world with `real-tools` leaves lying
+what a pack cannot carry.
 
 **Local checks.** All 69 non-player workspace targets completed across resumed
 runs (550 passed, four ignored). The release player passed 23 tests. The
@@ -750,7 +751,7 @@ in both modes. A late join, duplicate delivery, rollback, undo and redo kept
 the same receipts and graph links. The [house guide](docs/ISLAND_HOUSE.md)
 shows how to inspect and replay the remaining work. Survey and design
 expansion used fixtures until I4. Labour ticks and materials are design units
-until the physical work in I5.
+until the physical work in I5, where a world asks for it (`real-tools`).
 
 **Local checks for the seed.** The session test starts at tick 59. Ann receives
 the tick twice, Bea joins through the older checkpoint and its subsequent lines,
@@ -1301,9 +1302,8 @@ ignored. Engine and net Clippy passed with warnings denied. No contract,
 module or save format changed. Interactive play and other machines remain
 unconfirmed.
 
-Open. A lodged body is not freed (I5). The reverse check covers mesh
-vehicles; a carved vehicle's own solid is its cells, so other vehicles'
-points are not yet asked of it. Non-vehicle elements are kept out of
+Closed in I5: a lodged body is moved out a little each tick, and other vehicles'
+points are asked of a carved vehicle's cells too. Open: non-vehicle elements are kept out of
 vehicles only by the vehicle's own points, as the law asks.
 
 **Preservation follow-up, 2026-12-20.** The original room trial checked
@@ -1671,8 +1671,8 @@ replaces version 12: a life keeps the tick it was paused at.
   game. Every unattended trial also pauses one, lets it go on and takes all of them away, and fails
   if anything is left.
 
-Limits: a pause holds one thing and what is cut from it. Pausing a whole lineage comes with
-reproduction (I5), as do limits on how many trees a tile may hold.
+Limits: a pause holds one thing and what is cut from it. Pausing a whole lineage came with
+reproduction (I5), as did limits on how many trees a tile may hold.
 
 **The hillside house done, 2026-12-23.** `plateau-world 14` replaces version 13: a project keeps
 its operations whole. A design is data under a contract of its own, `plateau:blueprint@1`. The
@@ -1713,7 +1713,7 @@ Surprises and limits:
   too weakly to be seen by day. The estimate now tells the first two before anything is built. The
   third was the viewer's, and is mended for every lamp.
 - Work and supplies are the project's own account. They are not paid from what a player carries and take
-  no time in the world. Hauling, tools and salvage are I5.
+  no time in the world. Since I5 they are and do, where the rule book says `real-tools 1`.
 - In a shared world nothing is built by a design from the window yet.
 - Ann is the test's player, moved by a script. Nobody at a keyboard has built with it yet.
 - A design cannot be stretched. It has no named dimensions to change in the preview, only its place,
@@ -1763,27 +1763,27 @@ for a draft broken on purpose and one that never comes right. CI runs both, with
 Depends on I3 and I4. Use the Workshop for authoring trials. Introduce observations and physical
 interactions in small increments, each with a working producer and consumer.
 
-- [ ] Have different creators extend the plain character and decorative shovel
+- [x] Have different creators extend the plain character and decorative shovel
   through the I0 sequence. Implement hand attachment, tool and material data,
   and validated use. Show the held item in first and third person. Repeat with
   a different compatible tool without changing the character.
-- [ ] Close any vehicle-specific overlap cases from I0.
-- [ ] Refine a car into an assembly with a removable engine. Test drive,
+- [x] Close any vehicle-specific overlap cases from I0.
+- [x] Refine a car into an assembly with a removable engine. Test drive,
   detachment and compatible replacement. Check that the old engine's mass
   and fuel appear exactly once and that an incompatible swap leaves it intact.
-- [ ] Run the [Hobbit house demonstration](#the-hobbit-house) with the actual
+- [x] Run the [Hobbit house demonstration](#the-hobbit-house) with the actual
   shovel and a player-made machine. Compare creative and survival costs.
   Exhaust the timber supply, replenish it and finish without redoing work.
-- [ ] Add heat exposure, material consumption, extinguishing and damage policy.
+- [x] Add heat exposure, material consumption, extinguishing and damage policy.
   Then add environmental inputs needed for seasonal growth, decay and pollination.
   Define the source, units, sampling frequency and replay data for each.
-- [ ] Add limited reproduction within the same module. Validate a birth against
+- [x] Add limited reproduction within the same module. Validate a birth against
   the parent's resources, target site, owner, population cap and rule book. Make
   natural reproduction opt-in in shared worlds. Recheck on ownership changes.
-- [ ] Run a grove where every generation seeds the next. Race two families for
+- [x] Run a grove where every generation seeds the next. Race two families for
   the last space on a tile. Cut, transfer and reload at the limit. Verify the
   same winner, remaining capacity and paused descendants on a late joiner.
-- [ ] Have different creators make a tree, cart and processing machine using only
+- [x] Have different creators make a tree, cart and processing machine using only
   the shared documentation. First move a log on the cart. Then demonstrate a
   waterwheel driving the machine to turn timber into smaller useful pieces.
 
@@ -1795,6 +1795,54 @@ A tile boundary stops unauthorised damage and births. Two seeds competing for on
 site produce the same winner on every replica. Process an unusual log without
 checking its module name. Disconnect power and show the machine stops. Account
 for consumed and produced material, including waste.
+
+**Done, 2026-12-23.** `plateau:region@0.16.0`, `plateau:character@0.3.0` and `plateau-world 15` replace the
+versions before. [What things do with each other](docs/ISLAND_WORKS.md) has the rules, the keys, the units and
+sources of every input, and where each exit test is shown.
+
+- **Hands and tools** ([hands.rs](engine/src/live/hands.rs)). A character says what hands it has, a thing what
+  grips and strokes; `workings` is data, and the engine measures what comes of it. A worn shovel is taken apart
+  into shaft and blade in the hand that holds it. The pick, the saw and the torch work in the same hand.
+- **Assemblies** ([things.rs](engine/src/live/things.rs)). Plugs and sockets by a word, a scale and a weight.
+  Weight and fuel are kept once, by the part they are of.
+- **Fire** ([toil.rs](engine/src/live/toil.rs)) and **what a place is like** ([weather.rs](engine/src/live/weather.rs)).
+  Season, warmth, light, moisture and kin are worked out from the clock and the ground, and not logged.
+- **Births** ([births.rs](engine/src/live/births.rs)). Paid for by the parent, allowed by its owner's rights at
+  that moment, held to a family's, a tile's and a share's limit. Off in shared worlds unless the rule book says so.
+- **The house on seed 1**, all three rooms and 48 steps, where tools and materials are real
+  ([hillside.rs](make/tests/hillside.rs)): 23 minutes of the world's time, 15 MJ of a machine's wood, 70 t of stone
+  and 1.4 t of timber. It stops when the timber is out, is saved and opened, and goes on; no step is made twice.
+- **Four elements by a real model** from the shared guide alone: birch, timber wagon, billet saw, rock breaker. Two
+  rounds each, no repair. The first three were never told of each other, and a wheel in a river makes billets of
+  the birch ([mill.rs](engine/tests/mill.rs)). $2.99 in all at the API's prices, run on the subscription.
+- **From I0**: what is lodged is moved out, and a carved vehicle is asked about other vehicles' points.
+
+Surprises:
+
+- The trial and the big house found what the tests had not. The guide still said there was no fire and no tool in a
+  hand. A project asked for a shovel by name where a machine that breaks rock stood by. `ground_height` answered
+  31 m for a hill of 56 m. A car put deep in the ground was thrown 33 m up out of it. A thing set down at one's
+  own feet was held to rest on whoever stood there. All are mended.
+- A recorded world changed only in its save's header and its modules' hashes: walks, cuts and drives replay to the
+  same bits.
+- The network test drew what its players place from all there is, so one more element in `made/` failed it. It now goes
+  on until each has done something.
+- Counting strokes instead of a unit of effort was enough. Time between strokes is what a tool costs.
+
+Limits:
+
+- The shovel, the character's hand, the roadster and the grove were written by one author, from the same contract but
+  not by strangers. Only the four elements above were.
+- What is held or fitted touches nothing itself: a held torch passes through a wall.
+- Nothing carries water to a fire. Ash is reported and not left lying. No blade turns because its shaft does.
+- There is no pollen in the wind and no weather from day to day.
+- A birth looks at every life in the world. That is for I8.
+- A house's supplies were set out by the test. No one hauled them, and nobody has played any of this at the keys yet:
+  [MANUAL_CHECKS.md](MANUAL_CHECKS.md) lists what to try. Other machines are CI's to confirm.
+
+**For what follows.** I6 has grips, sockets and strokes to name in an imported model. I7 races an upgrade against a
+pickup with `Hold` and `Upgrade { parted }`, both checked by hash, and must decide who may light a fire in a shared
+world (`fire 0` turns it off). I8 starts with the births' scan and the half-second toil.
 
 ### I6 · Optional Blender workflow
 
@@ -1903,7 +1951,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I4 uses `plateau:region@0.15.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and `plateau-world 14`. While the single-contract rule applies, replace
+I5 uses `plateau:region@0.16.0`, `plateau:character@0.3.0`, `plateau:blueprint@1` and `plateau-world 15`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

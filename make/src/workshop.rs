@@ -418,7 +418,7 @@ impl Job<'_> {
         let file = format!("{}.rs", stem(self.kind));
         let mut pictures = None;
         let mut prompt = match (self.kind, self.site) {
-            (Kind::Character, _) => format!("Make this Plateau character (`plateau:character@0.2.0`): {}\n\n", self.words),
+            (Kind::Character, _) => format!("Make this Plateau character (`plateau:character@0.3.0`): {}\n\n", self.words),
             (_, None) => format!("Make this standalone composable Plateau element: {}\n\n", self.words),
             (_, Some(site)) => {
                 site.context.save(&self.dir.join("element.site")).map_err(|e| format!("{e:#}"))?;

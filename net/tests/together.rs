@@ -164,6 +164,77 @@ fn a_switch_press_on_the_first_server_tick_precedes_its_wake() {
     server.stop().unwrap();
 }
 
+/// I5, over real sockets: Ann holds a shovel and digs with it while flowers she sowed seed themselves up
+/// to the one place there is, and Bea comes in after. Her copy has the same shovel in the same hand, as
+/// worn, the same child, and no room for another.
+#[test]
+fn a_held_worn_tool_and_a_full_grove_are_the_same_for_one_who_comes_late() {
+    use plateau_engine::Limits;
+    use plateau_engine::live::{Actor, World};
+    use plateau_engine::modules::ModuleCheck;
+
+    let dir = scratch("works");
+    let mut save = garden();
+    save.rules.set_area(AreaPolicy { visitor_policy: RolePolicy::full(), border_guard: 0.0, spawn_guard: 0.0, ..AreaPolicy::owned([0, 0], "ann") });
+    (save.rules.seeding, save.rules.grove) = (Some(1), Some(1));
+    let (mut world, _) = World::open(save, None, &repo(), Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+    let mut body = Body::standing(&mut world.combined(), [30.0, 3.0, 44.0], 1.7).unwrap();
+    assert!(world.apply(Actor { id: "ann", body: &mut body }, Action::Join).is_done());
+    let mut put = |module: &str, at: [f32; 2], up: f32| {
+        let pos = [at[0], world.ground_height(at[0], at[1]).unwrap() + up, at[1]];
+        let place = Action::Place { module: format!("elements/modules/{module}.wasm"), pos, yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: vec![] };
+        match world.apply_settled(Actor { id: "ann", body: &mut body }, place) {
+            Outcome::Done(s) => s.added[0],
+            o => panic!("{module}: {o:?}"),
+        }
+    };
+    let shovel = put("shovel", [30.0, 43.7], 0.01);
+    let flowers = [put("wildflower", [31.0, 36.0], 0.0), put("wildflower", [32.2, 36.0], 0.0)];
+    // Until they are in seed: a look more, and one lets a child go.
+    while flowers.iter().all(|&f| world.life(f).is_some_and(|l| l.value.form < 3)) {
+        assert!(world.clock < 20_000, "{:?}", flowers.map(|f| world.life(f).map(|l| l.value.form)));
+        world.apply(Actor { id: "ann", body: &mut body }, Action::Advance { ticks: 4 });
+    }
+    assert_eq!(world.grove_on([0, 0]).count, 0);
+    let server = Server::start(server::Options { save: world.to_save(), ..options(&dir) }).unwrap();
+
+    // Beside the shovel's handle, wherever it came to lie.
+    let handle = world.find(shovel).unwrap().transform().local_to_world_point([0.0, 0.92, 0.0]);
+    let mut ann = Playing::join(who(server.at, &dir, "ann"), [f64::from(handle[0]), f64::from(handle[2]) + 0.4], 1, false);
+    // One who comes in is stood clear of others: she walks the rest.
+    let [x, z] = [f64::from(handle[0]), f64::from(handle[2]) + 0.3];
+    let ground = ann.online.replica.world.ground_height(x as f32, z as f32).unwrap();
+    ann.body.feet = [x, f64::from(ground) + 0.02, z];
+    let act = |ann: &mut Playing, action: Action| {
+        let out = ann.online.act(&mut ann.body, action);
+        assert!(!matches!(out, None | Some(Outcome::Denied(_))), "{out:?}");
+        settle(&mut [ann]);
+    };
+    act(&mut ann, Action::Become { module: "characters/modules/digger.wasm".into(), params: vec![1.7], seed: None });
+    act(&mut ann, Action::Hold { id: shovel, hand: 7, grip: 4 });
+    let eye = ann.body.eye().map(|c| c as f32);
+    let (x, z) = (eye[0] + 0.3, eye[2] - 0.8);
+    let ground = ann.online.replica.world.ground_height(x, z).unwrap();
+    act(&mut ann, Action::Use { id: shovel, stroke: 1, aim: [x - eye[0], ground - eye[1], z - eye[2]] });
+    let began = Instant::now();
+    while ann.online.replica.world.grove_on([0, 0]).count == 0 {
+        assert!(began.elapsed() < Duration::from_secs(60), "{:?}", flowers.map(|f| ann.online.replica.world.unborn(f).map(str::to_string)));
+        ann.frame(false);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut bea = Playing::join(who(server.at, &dir, "bea"), [34.0, 44.0], 2, false);
+    settle(&mut [&mut ann, &mut bea]);
+    all_same(&server, &mut [&mut ann, &mut bea]);
+    let hers = &bea.online.replica.world;
+    assert_eq!(hers.in_hands("ann"), [(7, 4, shovel)]);
+    assert_eq!(hers.thing(shovel).worn.get(&2), Some(&1));
+    assert_eq!((hers.grove_on([0, 0]).count, hers.edits.len()), (1, 1));
+    // What Ann holds is not Bea's to take.
+    let out = bea.online.act(&mut bea.body, Action::Grab { id: shovel });
+    assert!(matches!(out, Some(Outcome::Denied(_))), "{out:?}");
+    server.stop().unwrap();
+}
+
 /// The plan's "done when", in one process but over real sockets: two build and drive in one world, a
 /// third comes late and sees the same; stopped and started again, the world is still there.
 #[test]
@@ -175,6 +246,14 @@ fn players_build_and_drive_in_one_world_and_one_comes_late() {
     play(&mut [&mut ann, &mut bea], 12.0);
     let mut cal = Playing::join(who(server.at, &dir, "cal"), [40.0, 46.0], 35, true);
     play(&mut [&mut ann, &mut bea, &mut cal], 8.0);
+    // What each tries is drawn from all that may be placed, so with every element made the draws are
+    // others, and some are refused: they go on until each has done something.
+    for _ in 0..10 {
+        if [&ann, &bea, &cal].iter().all(|p| p.wanderer.done >= 1) {
+            break;
+        }
+        play(&mut [&mut ann, &mut bea, &mut cal], 3.0);
+    }
     all_same(&server, &mut [&mut ann, &mut bea, &mut cal]);
     let done = [&ann, &bea, &cal].map(|p| p.wanderer.done);
     eprintln!("done {done:?}, counts {:?}", [&ann, &bea, &cal].map(|p| p.online.replica.counts()));

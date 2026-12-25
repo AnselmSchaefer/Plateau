@@ -5,12 +5,18 @@ placement 31 at grip 4. She has just dug once. Her shovel can dig again at
 tick 90. Adding wear now gives it zero damage and keeps that deadline. Bea's
 shovel 32 still uses the same definition Ann started with.
 
+**Since I5 the live game does this**, with real modules: see [what things do with each other](ISLAND_WORKS.md) and
+[hands.rs](../engine/tests/hands.rs). This page is the review that came first. Three things came out otherwise.
+Effort units were dropped: a tool's time between strokes is what holds it back, and its wear. A blade's
+material is not adjustable by its author. A spare is not consumed from a count: another blade, a thing of
+its own, is fitted.
+
 Run `cargo test --locked --release -p plateau-engine --test redefinitions`.
 The [tests](../engine/tests/redefinitions.rs) use a small Rust model for
 the proposed equipment and upgrade rules. They open the real garden WASM,
 cast a ray, apply native terrain actions, check the resulting surface and
 compare saves after a restart. The character and tool declarations are data
-fixtures. The live game has no equip or upgrade action yet.
+fixtures.
 
 ## Which pairs work?
 

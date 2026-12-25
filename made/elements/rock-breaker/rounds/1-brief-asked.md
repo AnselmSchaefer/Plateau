@@ -1,0 +1,3 @@
+Someone asks for this Plateau element: A rock breaker: a small sturdy machine on four wheels that one person sits in and drives slowly over rough grass, with a heavy steel pick on an arm at its front that hews rooms out of solid rock, half a metre at a stroke, about a stroke a second. It burns wood from a tank of its own, big enough for a whole cellar.
+
+Do not write any Rust yet. First say what the element will do, for whoever asks to agree to: its brief, as "The brief" in your guide has it. Say under `cannot` what of the request nothing here can do. Answer with one ```json block.

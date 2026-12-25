@@ -139,7 +139,7 @@ world's own answer. It ends in a plan that pins every operation, and in what is 
 | `ReviseProject` | Agrees anew to what is left, once the site has changed. What is done stays as it was approved. |
 | `CancelProject` | Gives up the rest and what was held for it. What is built stays. |
 
-The save (`plateau-world 14`) keeps each whole operation with the module's hash, so what was agreed to is
+The save (`plateau-world 15`) keeps each whole operation with the module's hash, so what was agreed to is
 what is done, and the engine needs no design to do it. The design is asked again only to see whether the
 site has changed since. A step its owner did in their own way counts once what it asks for is there, to
 within ten centimetres for a person. Ordinary placements also match the seed and resolved settings.
@@ -151,9 +151,13 @@ hangs a second door.
 at most 64 steps, 256 m³ of strokes, 36,000 ticks and 256 units of timber and stone, all within 64 m of
 its origin. A world keeps 64 projects, each a record of at most 64 KiB with at most 64 survey points.
 
-**Not yet.** In a shared world nothing is built by a design from the window. Labour and supplies are the
-project's own account: they are not paid from what a player carries, take no time in the world, and
-nothing of them is won back from what is taken down. That, hauling and tools are I5.
+**Real tools and materials** (I5). Unless a world's rule book says `real-tools 1`, labour and supplies are the
+project's own account: they are not paid from what a player carries and take no time in the world. With it a
+dig takes a held tool or a machine, and its time and fuel, and timber and stone are brought
+([how](ISLAND_WORKS.md#a-house-of-real-things)).
+
+**Not yet.** In a shared world nothing is built by a design from the window. Nothing is won back from what is
+taken down but the thing itself, which can be brought to another project.
 
 ## The room in the bank
 

@@ -145,7 +145,7 @@ fn plant(module: &str, pos: [f32; 3], params: Vec<f32>) -> Action {
 }
 
 fn pause(id: u32, paused: bool) -> Action {
-    Action::Pause { id, paused }
+    Action::Pause { id, paused, family: false }
 }
 
 /// `n` ticks of the clock, no one doing anything.

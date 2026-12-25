@@ -908,3 +908,19 @@ fn a_placed_vehicle_settles_within_budget_and_finishes_on_the_clock() {
     assert_eq!(again.rot.map(f32::to_bits), at.rot.map(f32::to_bits));
     laws_hold(&mut world);
 }
+
+/// Put deep in the ground (a hill's height guessed wrong), a car is pressed out no harder than when it
+/// lies in it to its hubs: it used to be thrown as far up as it had been down, and further.
+#[test]
+fn a_car_buried_deep_is_not_shot_out_of_the_ground() {
+    let mut world = open(garden());
+    let at = [38.0f32, 50.0];
+    let ground = world.ground_height(at[0], at[1]).unwrap();
+    for deep in [1.0f32, 5.0, 15.0] {
+        let mut body = Body::standing(&mut world.combined(), [30.0, 3.0, 50.0], PERSON).unwrap();
+        let car = place(&mut world, &mut body, "elements/modules/car.wasm", [at[0], ground - deep, at[1]], 0.0);
+        let y = world.find(car).unwrap().pos[1];
+        assert!(y < ground + 0.3 && y > ground - deep - 0.5, "{deep} m down, it came to {:.1} m over the ground", y - ground);
+        laws_hold(&mut world);
+    }
+}

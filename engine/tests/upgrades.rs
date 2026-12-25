@@ -95,7 +95,7 @@ fn shown(w: &mut World, who: &str, id: Option<u32>, module: &str, params: &[f32]
 
 /// The upgrade as it was shown, asked for.
 fn asked(shown: &Upgrade, id: Option<u32>, module: &str) -> Action {
-    Action::Upgrade { id, module: module.into(), from: shown.from.clone(), to: shown.to.clone(), params: shown.params.clone() }
+    Action::Upgrade { id, module: module.into(), from: shown.from.clone(), to: shown.to.clone(), params: shown.params.clone(), parted: Vec::new() }
 }
 
 fn upgrade(w: &mut World, id: u32, module: &str) -> String {

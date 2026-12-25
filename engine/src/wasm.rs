@@ -6,6 +6,7 @@
 //! checking every pointer, length and number the area gives back.
 
 pub mod life;
+mod workings;
 
 use wasmtime::error::Context;
 use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, format_err};
@@ -164,6 +165,10 @@ impl Compiled {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
         };
+        let workings = match (instance.get_typed_func(&mut store, "workings"), instance.get_typed_func(&mut store, "cabi_post_workings")) {
+            (Ok(f), Ok(p)) => Some((f, p)),
+            _ => None,
+        };
         let declares = match (instance.get_typed_func(&mut store, "declares"), instance.get_typed_func(&mut store, "cabi_post_declares")) {
             (Ok(f), Ok(p)) => Some((f, p)),
             _ => None,
@@ -187,6 +192,7 @@ impl Compiled {
             affordances,
             control,
             parts,
+            workings,
             declares,
             opens,
             store,
@@ -412,6 +418,7 @@ pub struct Wasm {
     affordances: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     control: Option<(TypedFunc<u32, u32>, TypedFunc<u32, ()>)>,
     parts: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
+    workings: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     declares: Option<(TypedFunc<(), u32>, TypedFunc<u32, ()>)>,
     /// What it opens (`opens`): none for a module that does not give it.
     #[allow(clippy::type_complexity)]
@@ -992,6 +999,10 @@ impl Region for Wasm {
         out.check()?;
         post.call(&mut self.store, ret)?;
         Ok(out)
+    }
+
+    fn workings(&mut self) -> Result<crate::workings::Workings> {
+        self.read_workings()
     }
 
     fn scatter(&mut self) -> Result<Vec<Scatter>> {

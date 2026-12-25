@@ -10,7 +10,8 @@ use plateau_engine::blueprint::{Blueprint, Designs, Site, Work};
 use plateau_engine::body::Body;
 use plateau_engine::edit::{Edit, SavedLandscape, SavedTile, Shape, WorldSave};
 use plateau_engine::landscape::{Landscape, Shape as LandShape, Spec};
-use plateau_engine::live::{Action, Actor, SculptTarget, World};
+use plateau_engine::live::projects::Supplied;
+use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::rules::AreaPolicy;
@@ -262,4 +263,168 @@ fn written(work: &Work) -> String {
         Work::Place { module, at, turn, scale, seed, .. } => format!("place {module} {at:?} {turn:.2} {scale} {seed}"),
         _ => serde_json::to_string(work).unwrap(),
     }
+}
+
+/// Ann in a world of her own: where she stands, and what she does there.
+struct Works {
+    w: World,
+    body: Body,
+}
+
+impl Works {
+    /// She stands at `p`, in the design's metres.
+    fn go(&mut self, p: [f32; 3]) {
+        let [x, y, z] = LANDING.to_world(p).map(f64::from);
+        self.body = Body::standing(&mut self.w.combined(), [x, y + 1.0, z], PERSON).unwrap();
+        let _ = self.act(Action::Walk { velocity: [0.0; 3], on: None, gaze: Default::default() });
+    }
+
+    fn act(&mut self, action: Action) -> Outcome {
+        self.w.apply_settled(Actor { id: "ann", body: &mut self.body }, action)
+    }
+
+    fn done(&mut self, action: Action) -> Option<u32> {
+        let told = format!("{action:?}");
+        match self.act(action) {
+            Outcome::Done(s) => s.added.first().copied(),
+            other => panic!("{}: {other:?}", &told[..told.len().min(300)]),
+        }
+    }
+
+    fn put(&mut self, module: &str, p: [f32; 3], up: f32) -> u32 {
+        let [x, _, z] = LANDING.to_world(p);
+        let y = self.w.ground_height(x, z).unwrap() + up;
+        self.done(Action::Place { module: module.into(), pos: [x, y, z], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: vec![] }).unwrap()
+    }
+
+    fn wait(&mut self, mut ticks: u64) {
+        while ticks > 0 {
+            let some = ticks.min(4);
+            self.act(Action::Advance { ticks: some as u32 });
+            ticks -= some;
+        }
+    }
+
+    fn project(&self) -> &plateau_engine::live::projects::Project {
+        self.w.project(1).unwrap()
+    }
+
+    /// The house gone on with, step by step, until nothing of it is left or something it needs is not
+    /// there: what is said then.
+    fn build(&mut self) -> Result<(), String> {
+        while let Some(step) = self.project().next_step().map(|s| s.name.clone()) {
+            let ask = |found| Action::BuildStep { project: 1, step: step.clone(), delegated: true, found };
+            // What is there already is not made again.
+            if !self.act(ask(true)).is_done() {
+                match self.act(ask(false)) {
+                    Outcome::Done(_) => {}
+                    other => return Err(format!("{step}: {}", other.said().unwrap_or("?"))),
+                }
+            }
+            let left = self.project().busy_until().saturating_sub(self.w.clock);
+            self.wait(left);
+        }
+        Ok(())
+    }
+}
+
+/// The plan's demonstration (I5), on the hill it asks for: the same three rooms where tools and materials
+/// are real. A machine a player had made from words breaks them out of the rock on its own wood. Stone and
+/// timber are brought, run out halfway, are brought again, and nothing is made twice. Then a pick in her
+/// hand goes on in the bedroom's wall, and a shovel in the turf before the house.
+#[test]
+fn the_house_is_built_of_real_things_with_a_machine_a_player_had_made() {
+    let home = Home::new("real");
+    const BREAKER: &str = "made/elements/rock-breaker/element.wasm";
+    const PILLAR: &str = "elements/modules/pillar.wasm";
+    const LOG: &str = "elements/modules/log.wasm";
+    const DIGGER: &str = "characters/modules/digger.wasm";
+    for file in [BREAKER, PILLAR, LOG, DIGGER, "elements/modules/pick.wasm", "elements/modules/shovel.wasm"] {
+        home.bring(file);
+    }
+    let mut save = WorldSave::load(&home.save).unwrap();
+    save.rules.real_tools = Some(1);
+    save.save(&home.save).unwrap();
+    let sha = plateau_engine::modules::sha256_hex(read(HOUSE).as_bytes());
+    let said = home.did(&format!("start {sha} SAVE {} --delegate all", at(LANDING)));
+    assert!(said.contains("in all 208.5 s of work, 19 timber, 140 stone"), "{said}");
+
+    let mut ann = Works { w: home.open(), body: Body::of_size(PERSON) };
+    ann.body.feet = LANDING.to_world([0.0, 0.0, 1.0]).map(f64::from);
+    ann.done(Action::Join);
+    ann.go([0.0, 0.0, -1.0]);
+    let why = ann.build().unwrap_err();
+    assert!(why.starts_with("porch-mouth: ") && why.contains("takes a tool in your hand, or a machine"), "{why}");
+
+    let machine = ann.put(BREAKER, [-3.0, 0.0, 1.0], 0.05);
+    ann.wait(120);
+    let tank = ann.w.tank_left(machine).unwrap();
+    let (mut asked, mut brought, mut opened) = (vec![], [0u64; 2], false);
+    while let Err(why) = ann.build() {
+        assert!(asked.len() < 40 && why.contains(" bring "), "{why}");
+        let of = usize::from(why.contains("kg of stone"));
+        let at = ann.project().completed();
+        // The timber is out: put away and opened again, what stands stands, and the same is asked for.
+        if of == 0 && !opened {
+            opened = true;
+            ann.w.save(&home.save).unwrap();
+            let (was, had) = (ann.project().clone(), ann.w.tank_left(machine));
+            ann.w = home.open();
+            ann.done(Action::Join);
+            assert_eq!((ann.project(), ann.w.tank_left(machine)), (&was, had));
+            assert_eq!(ann.build().unwrap_err(), why);
+        }
+        asked.push(at);
+        // Three at a time, laid out before the landing and taken apart where they lie.
+        ann.go([0.0, 0.0, 3.0]);
+        for k in 0..3 {
+            let id = ann.put([LOG, PILLAR][of], [-2.0 + 2.0 * k as f32, 0.0, 5.0], 0.05);
+            brought[of] += (ann.w.weight_of(id) * 1000.0) as u64;
+            ann.done(Action::Supply { project: 1, what: Supplied::Thing { id } });
+        }
+        ann.go([0.0, 0.0, 1.0]);
+    }
+    assert!(opened && asked.windows(2).all(|w| w[0] <= w[1]), "{asked:?}");
+    let (p, used) = (ann.project(), tank - ann.w.tank_left(machine).unwrap());
+    assert_eq!((p.completed(), p.spent().ticks, p.spent().timber, p.spent().stone), (48, 12_508, 19, 140), "each step once");
+    // What was brought is in the house or in its store.
+    let store = p.in_store();
+    assert!((0..2).all(|k| brought[k].abs_diff(store[k] + [19 * 75_000, 140 * 500_000][k]) < 100), "{brought:?} brought, {store:?} left");
+    assert!((10_000_000..25_000_000).contains(&used), "{used} J");
+    assert!(ann.w.clock > 12_508 + 60 * 60, "digging took its time: {} s", ann.w.clock / 60);
+    ann.w.save(&home.save).unwrap();
+    let again = home.did(&format!("preview {sha} SAVE {}", at(LANDING)));
+    assert_eq!((count(&again, "there "), count(&again, "CANNOT")), (47, 0), "{again}");
+
+    // Her own hands go on where the design ends. In the bedroom's back wall, the pick.
+    ann.done(Action::Become { module: DIGGER.into(), params: vec![PERSON], seed: Some(1) });
+    let mut works = |tool: &str, at: [f32; 3], toward: [f32; 3], every: u64| {
+        ann.go(at);
+        // Stood beside her: on the bedroom's floor there is a hill over it.
+        let [x, _, z] = LANDING.to_world([at[0] + 0.5, at[1], at[2]]);
+        let y = ann.body.feet[1] as f32 + 0.02;
+        let id = ann.done(Action::Place { module: format!("elements/modules/{tool}.wasm"), pos: [x, y, z], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: vec![] }).unwrap();
+        ann.done(Action::Hold { id, hand: 7, grip: ann.w.workings_of(id).unwrap().grips[0].id });
+        let (mut strokes, edits) = (0, ann.w.edits.len());
+        for k in 0..9 {
+            let to = LANDING.to_world([toward[0] + 0.12 * (k % 3) as f32, toward[1] + 0.12 * (k / 3) as f32, toward[2]]);
+            let eye = ann.body.eye();
+            let out = ann.act(Action::Use { id, stroke: 1, aim: [0, 1, 2].map(|a| to[a] - eye[a] as f32) });
+            match out {
+                Outcome::Done(_) => strokes += 1,
+                // The shelf is of wood.
+                other => assert!(other.said().is_some_and(|why| why.contains("cannot carve wood")), "{other:?}"),
+            }
+            ann.wait(every);
+        }
+        assert_eq!(ann.w.edits.len(), edits + strokes);
+        let feet = ann.body.feet.map(|c| c as f32);
+        ann.done(Action::Release { hand: 7, pos: [feet[0], feet[1] + 0.05, feet[2]], rot: [0.0, 0.0, 0.0, 1.0] });
+        strokes
+    };
+    let hewn = works("pick", [0.0, 0.0, -8.0], [0.0, 0.9, -9.05], 45);
+    let dug = works("shovel", [0.0, 0.0, 3.2], [-0.1, -0.9, 2.6], 30);
+    assert_eq!((hewn, dug), (6, 9), "all but where the shelf is, and all of the turf");
+    assert_eq!(ann.project().completed(), 48);
+    plateau_engine::laws::world_graph(&mut ann.w).unwrap().unwrap();
 }

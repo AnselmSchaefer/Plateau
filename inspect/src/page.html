@@ -176,9 +176,9 @@ async function object() {
 async function graphView() {
   const last = index.actions.length ? index.actions[index.actions.length - 1].seq : 0;
   $('#view').innerHTML = `<div class="card"><h2 id="gseq"></h2><input type="range" id="seq" min="0" max="${last}" value="${last}"><div class="legend" id="kinds"></div></div>`;
-  const kinds = ['derived_from', 'rests_on', 'owned_by', 'attached_to', 'fills', 'carved_into', 'flooded_by', 'uprooted', 'seated_in', 'works', 'plays_as', 'declared'];
+  const kinds = ['derived_from', 'rests_on', 'owned_by', 'attached_to', 'fills', 'carved_into', 'flooded_by', 'uprooted', 'seated_in', 'works', 'plays_as', 'holds', 'fitted_to', 'turns', 'declared'];
   // One colour a kind, mid-toned to read on light and dark alike.
-  const palette = ['#3a78b5', '#3c9a5f', '#b5483a', '#8a5cc2', '#c28a2e', '#7a8089', '#2e9a9a', '#b0447e', '#4c8c74', '#b57b3a', '#6b6cc2', '#5b8a3a'];
+  const palette = ['#3a78b5', '#3c9a5f', '#b5483a', '#8a5cc2', '#c28a2e', '#7a8089', '#2e9a9a', '#b0447e', '#4c8c74', '#b57b3a', '#6b6cc2', '#a05a5a', '#4a90a4', '#9a8a2e', '#5b8a3a'];
   const kc = k => {
     const i = kinds.indexOf(k);
     return i >= 0 ? palette[i] : (k.includes('/') ? palette[palette.length - 1] : '#7a8089');

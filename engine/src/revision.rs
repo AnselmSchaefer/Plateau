@@ -138,6 +138,9 @@ pub fn facts(bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<Fact
                     AbilityVerb::Leap(v) => format!("leaps {v:.2} times as high"),
                 });
             }
+            for h in &spec.hands {
+                put(Part, format!("hand {}", h.id), format!("{}, holds {:.1} kg at most, a grip of {:.3} m at most, {:.3} m away at most", h.name, h.load, h.opening, h.reach));
+            }
         }
         Kind::Element => {
             if let Some(kg) = seen.mass_kg {
@@ -175,6 +178,39 @@ pub fn facts(bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<Fact
             }
             for c in &offers.climbs {
                 put(Action, format!("climb: {}", c.name), tall(c.shortest, c.tallest));
+            }
+            let w = &el.workings;
+            for g in &w.grips {
+                put(Part, format!("grip {}", g.id), format!("{}, {:.3} m thick at {:.3?}{}", g.name, g.across, g.at, if g.lasts > 0 { format!(", lasts {} strokes", g.lasts) } else { String::new() }));
+            }
+            for s in &w.strokes {
+                let by = if s.control.is_some() { format!(", from its controls, {:.0} J a stroke", s.spends) } else { String::new() };
+                let wears = if s.lasts > 0 { format!(", wears part {} out in {}", s.part, s.lasts) } else { String::new() };
+                put(Action, format!("{}: {}", s.deed.name(), s.name), format!("{:.3} m within {:.3} m of {:.3?}, every {} ticks{by}{wears}", s.radius, s.length, s.at, s.every));
+            }
+            for s in &w.sockets {
+                put(Part, format!("socket {}", s.id), format!("{}, takes a {} of {:.1} kg at most at {:.3?}", s.name, s.fits, s.heaviest, s.at));
+            }
+            if let Some(p) = &w.plug {
+                put(Part, "plug".into(), format!("fits a {} at {:.3?}", p.fits, p.at));
+            }
+            if let Some(t) = w.tank {
+                put(Property, "tank".into(), format!("{:.0} J, made with {:.0}, filled with {}", t.holds, t.begins, crate::edit::Mask(t.burns as u16).names()));
+            }
+            if let Some(h) = w.hearth {
+                put(Property, "gives heat".into(), format!("{:.0} W within {:.2} m{}", h.watts, h.reach, if h.lit { ", while lit" } else { "" }));
+            }
+            if let Some(t) = w.tinder {
+                put(Property, "burns".into(), format!("at {:.0} degrees, made {:.2} damp, {:.2} of it left", t.ignites, t.damp, t.keeps));
+            }
+            if let Some(m) = &w.mill {
+                put(Action, format!("mill: {}", m.name), format!("into {:.2} m, wasting {:.3} m a cut, {:.0} J a square metre, of {}", m.piece, m.kerf, m.work, crate::edit::Mask(m.takes as u16).names()));
+            }
+            if let Some(x) = w.water_wheel {
+                put(Property, "water wheel".into(), format!("{:.2} m by {:.2} m", x.radius, x.width));
+            }
+            if let Some(s) = w.seeding {
+                put(Property, "seeds".into(), format!("{} each of {} at most, within {:.1} m of the first of its family{}", s.costs, s.holds, s.spread, s.ends.map_or_else(String::new, |f| format!(", ends in form {f}"))));
             }
         }
         Kind::Area => {}

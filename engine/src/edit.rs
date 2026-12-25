@@ -1469,7 +1469,7 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// Version 13 keeps the tick a living thing was paused at. Version 14 keeps each operation of a
 /// construction project whole, and not its hash alone. It is the only one read: a save of another
 /// version is refused (no players yet, so none is kept working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 14;
+pub const SAVE_VERSION: u32 = 15;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1527,11 +1527,13 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 14`.
+/// Reads and writes `plateau-world 15`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
     pub lives: crate::live::lives::Lives,
+    /// What came of things in the world, by element (`thing <id> <json>`; `live::things`).
+    pub things: std::collections::BTreeMap<u32, crate::live::things::Thing>,
     pub projects: crate::live::projects::Projects,
     pub area: String,
     pub seed: u64,
@@ -1596,6 +1598,7 @@ impl WorldSave {
         WorldSave {
             clock: 0,
             lives: Default::default(),
+            things: Default::default(),
             projects: Default::default(),
             area: area.into(),
             seed,
@@ -1625,6 +1628,7 @@ impl WorldSave {
         WorldSave {
             clock: 0,
             lives: Default::default(),
+            things: Default::default(),
             projects: Default::default(),
             area: area.into(),
             seed,
@@ -1662,6 +1666,9 @@ impl WorldSave {
             for (id, record) in &self.lives.records {
                 s.push_str(&format!("life {id} {}\n", serde_json::to_string(record).expect("integer life record")));
             }
+        }
+        for (id, thing) in &self.things {
+            s.push_str(&format!("thing {id} {}\n", serde_json::to_string(thing).expect("whole numbers")));
         }
         if self.mode == WorldMode::World {
             s.push_str("mode world\n");
@@ -1744,6 +1751,7 @@ impl WorldSave {
         let mut version = None;
         let mut clock = None;
         let mut lives = crate::live::lives::Lives::default();
+        let mut things = std::collections::BTreeMap::new();
         let mut projects = crate::live::projects::Projects::default();
         let mut area = String::new();
         let mut seed = None;
@@ -1798,6 +1806,11 @@ impl WorldSave {
                 if json.len() > 4 * crate::wasm::life::MOST_STATE + 512 || lives.records.insert(id.parse()?, serde_json::from_str(json)?).is_some() {
                     bail!("oversized or duplicate life record");
                 }
+            } else if let Some(rest) = line.strip_prefix("thing ") {
+                let Some((id, json)) = rest.split_once(' ') else { bail!("invalid thing record") };
+                if json.len() > 1024 || things.insert(id.parse()?, serde_json::from_str(json)?).is_some() {
+                    bail!("oversized or duplicate thing record");
+                }
             } else if let Some(rest) = line.strip_prefix("mode ") {
                 mode = WorldMode::from_name(rest.trim())
                     .ok_or_else(|| wasmtime::format_err!("line {}: unknown mode `{}`", line_no + 1, rest.trim()))?;
@@ -1840,7 +1853,7 @@ impl WorldSave {
                 if rules.cap.replace(RuleBook::parse_cap_line(line, line_no + 1)?).is_some() {
                     bail!("line {}: `cap` written twice", line_no + 1);
                 }
-            } else if line.starts_with("claims ") || line.starts_with("lapse ") || line.starts_with("notice-for ") || line.starts_with("wild ") || line.starts_with("grow ") || line.starts_with("growth-room ") || line.starts_with("claim-cost ") {
+            } else if line.split_once(' ').is_some_and(|(k, _)| RuleBook::is_count(k)) {
                 rules.parse_count_line(line, line_no + 1)?;
             } else if line.starts_with("policy ") {
                 rules.set_area(RuleBook::parse_policy_line(line, line_no + 1)?);
@@ -2005,7 +2018,9 @@ impl WorldSave {
         }
         let clock = clock.unwrap_or(0);
         lives.validate(clock, &elements, &returned)?;
-        Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
+        let save = WorldSave { clock, lives, things, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played };
+        crate::live::World::check_things(&save.things, &save)?;
+        Ok(save)
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).

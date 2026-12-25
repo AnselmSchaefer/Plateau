@@ -2,7 +2,7 @@
 package plateau:life-draft@0.0.0;
 
 interface lifecycle {
-    use plateau:region/types@0.15.0.{point, scene, part, affordances, command};
+    use plateau:region/types@0.16.0.{point, scene, part, affordances, command};
 
     enum failure {
         unknown-form, bad-state, bad-reference, unavailable, bad-deadline,

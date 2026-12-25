@@ -1,0 +1,7 @@
+plateau-world 15
+area Works
+seed 3
+tile 0 0 areas/modules/ground.wasm seed 3
+module areas/modules/ground.wasm sha256 6176194b0b5df8d0ff8ffd5ad4a9d10c54adf47fc3c180bc2b400f6f256e4ccf
+seeding 1
+policy 0 0 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea,cal

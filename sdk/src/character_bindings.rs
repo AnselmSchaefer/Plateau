@@ -5,6 +5,7 @@
 pub type BodySpec = plateau::character::types::BodySpec;
 pub type Capabilities = plateau::character::types::Capabilities;
 pub type Ability = plateau::character::types::Ability;
+pub type Hand = plateau::character::types::Hand;
 #[doc(hidden)]
 #[allow(non_snake_case, unused_unsafe)]
 pub unsafe fn _export_body_cabi<T_: Guest>() -> *mut u8 {
@@ -352,6 +353,100 @@ pub unsafe fn __post_return_abilities<T_: Guest>(arg0: *mut u8) {
         );
     }
 }
+#[doc(hidden)]
+#[allow(non_snake_case, unused_unsafe)]
+pub unsafe fn _export_hands_cabi<T_: Guest>() -> *mut u8 {
+    unsafe {
+        #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+        let result0 = { T_::hands() };
+        let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+        let vec5 = result0;
+        let len5 = vec5.len();
+        let layout5 = _rt::alloc::Layout::from_size_align(
+                vec5.len() * (24 + 4 * ::core::mem::size_of::<*const u8>()),
+                ::core::mem::size_of::<*const u8>(),
+            )
+            .unwrap();
+        let (result5, _cleanup5) = crate::rt::Cleanup::new(layout5);
+        if let Some(cleanup) = _cleanup5 {
+            cleanup.forget();
+        }
+        for (i, e) in vec5.into_iter().enumerate() {
+            let base = result5.add(i * (24 + 4 * ::core::mem::size_of::<*const u8>()));
+            {
+                let plateau::character::types::Hand {
+                    id: id2,
+                    name: name2,
+                    limb: limb2,
+                    at: at2,
+                    opening: opening2,
+                    reach: reach2,
+                    load: load2,
+                } = e;
+                *base.add(0).cast::<u16>() = (_rt::as_i32(id2)) as u16;
+                let vec3 = (name2.into_bytes()).into_boxed_slice();
+                let ptr3 = vec3.as_ptr().cast::<u8>();
+                let len3 = vec3.len();
+                ::core::mem::forget(vec3);
+                *base.add(2 * ::core::mem::size_of::<*const u8>()).cast::<usize>() = len3;
+                *base.add(::core::mem::size_of::<*const u8>()).cast::<*mut u8>() = ptr3
+                    .cast_mut();
+                *base.add(3 * ::core::mem::size_of::<*const u8>()).cast::<i32>() = _rt::as_i32(
+                    limb2,
+                );
+                let plateau::character::types::Point { x: x4, y: y4, z: z4 } = at2;
+                *base.add(4 + 3 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    x4,
+                );
+                *base.add(8 + 3 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    y4,
+                );
+                *base.add(12 + 3 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    z4,
+                );
+                *base.add(16 + 3 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    opening2,
+                );
+                *base.add(20 + 3 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    reach2,
+                );
+                *base.add(24 + 3 * ::core::mem::size_of::<*const u8>()).cast::<f32>() = _rt::as_f32(
+                    load2,
+                );
+            }
+        }
+        *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len5;
+        *ptr1.add(0).cast::<*mut u8>() = result5;
+        ptr1
+    }
+}
+#[doc(hidden)]
+#[allow(non_snake_case)]
+pub unsafe fn __post_return_hands<T_: Guest>(arg0: *mut u8) {
+    unsafe {
+        let l0 = *arg0.add(0).cast::<*mut u8>();
+        let l1 = *arg0.add(::core::mem::size_of::<*const u8>()).cast::<usize>();
+        let base4 = l0;
+        let len4 = l1;
+        for i in 0..len4 {
+            let base = base4.add(i * (24 + 4 * ::core::mem::size_of::<*const u8>()));
+            {
+                let l2 = *base
+                    .add(::core::mem::size_of::<*const u8>())
+                    .cast::<*mut u8>();
+                let l3 = *base
+                    .add(2 * ::core::mem::size_of::<*const u8>())
+                    .cast::<usize>();
+                _rt::cabi_dealloc(l2, l3, 1);
+            }
+        }
+        _rt::cabi_dealloc(
+            base4,
+            len4 * (24 + 4 * ::core::mem::size_of::<*const u8>()),
+            ::core::mem::size_of::<*const u8>(),
+        );
+    }
+}
 pub trait Guest {
     /// The character's physical body and mesh. Asked once on load.
     #[allow(async_fn_in_trait)]
@@ -362,6 +457,9 @@ pub trait Guest {
     /// Named abilities built from the engine's verbs. Asked once on load.
     #[allow(async_fn_in_trait)]
     fn abilities() -> _rt::Vec<Ability>;
+    /// The hands it holds things with. Asked once on load.
+    #[allow(async_fn_in_trait)]
+    fn hands() -> _rt::Vec<Hand>;
 }
 #[doc(hidden)]
 #[macro_export]
@@ -378,7 +476,11 @@ macro_rules! __export_world_character_cabi {
         { unsafe { $($path_to_types)*:: _export_abilities_cabi::<$ty > () } } #[unsafe
         (export_name = "cabi_post_abilities")] unsafe extern "C" fn
         _post_return_abilities(arg0 : * mut u8,) { unsafe { $($path_to_types)*::
-        __post_return_abilities::<$ty > (arg0) } } };
+        __post_return_abilities::<$ty > (arg0) } } #[unsafe (export_name = "hands")]
+        unsafe extern "C" fn export_hands() -> * mut u8 { unsafe { $($path_to_types)*::
+        _export_hands_cabi::<$ty > () } } #[unsafe (export_name = "cabi_post_hands")]
+        unsafe extern "C" fn _post_return_hands(arg0 : * mut u8,) { unsafe {
+        $($path_to_types)*:: __post_return_hands::<$ty > (arg0) } } };
     };
 }
 #[doc(hidden)]
@@ -408,7 +510,7 @@ pub mod plateau {
             pub fn seed() -> u64 {
                 unsafe {
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:character/host@0.2.0")]
+                    #[link(wasm_import_module = "plateau:character/host@0.3.0")]
                     unsafe extern "C" {
                         #[link_name = "seed"]
                         fn wit_import0() -> i64;
@@ -439,7 +541,7 @@ pub mod plateau {
                     );
                     let ptr0 = ret_area.0.as_mut_ptr().cast::<u8>();
                     #[cfg(target_arch = "wasm32")]
-                    #[link(wasm_import_module = "plateau:character/host@0.2.0")]
+                    #[link(wasm_import_module = "plateau:character/host@0.3.0")]
                     unsafe extern "C" {
                         #[link_name = "params"]
                         fn wit_import1(_: *mut u8);
@@ -787,6 +889,40 @@ pub mod plateau {
                         .finish()
                 }
             }
+            /// A hand it holds things with (at most 4). Without one a character can carry, never hold: a tool
+            /// works only in a hand. What a hand holds it by is the thing's own `grip`; what the two make of
+            /// each other is the engine's.
+            #[derive(Clone)]
+            pub struct Hand {
+                /// Its name for good: a later version of the character keeps it, and what it holds.
+                pub id: u16,
+                pub name: _rt::String,
+                /// Which limb it ends: the index of its `shoulder` and `elbow`.
+                pub limb: u32,
+                /// The middle of its palm as it holds something, in character-local metres.
+                pub at: Point,
+                /// The thickest grip it closes about, how far from the palm it reaches for one (metres), and
+                /// the most it holds (kg).
+                pub opening: f32,
+                pub reach: f32,
+                pub load: f32,
+            }
+            impl ::core::fmt::Debug for Hand {
+                fn fmt(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.debug_struct("Hand")
+                        .field("id", &self.id)
+                        .field("name", &self.name)
+                        .field("limb", &self.limb)
+                        .field("at", &self.at)
+                        .field("opening", &self.opening)
+                        .field("reach", &self.reach)
+                        .field("load", &self.load)
+                        .finish()
+                }
+            }
         }
     }
 }
@@ -914,13 +1050,13 @@ macro_rules! __export_character_impl {
         $($path_to_types_root)*:: __export_world_character_cabi!($ty with_types_in
         $($path_to_types_root)*); const _ : () = { #[rustfmt::skip] #[cfg(target_arch =
         "wasm32")] #[unsafe (link_section =
-        "component-type:wit-bindgen:0.63.0:plateau:character@0.2.0:character:imports and exports")]
+        "component-type:wit-bindgen:0.63.0:plateau:character@0.3.0:character:imports and exports")]
         #[doc(hidden)] #[allow(clippy::octal_escapes)] pub static
-        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 998] = *
+        __WIT_BINDGEN_COMPONENT_TYPE : [u8; 1090] = *
         b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe6\x06\x01A\x02\x01\
-A\x11\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x1cplateau:character/host@0.2.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc2\x07\x01A\x02\x01\
+A\x16\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
+\x02\x03\0\x1cplateau:character/host@0.3.0\x05\0\x01B\x1e\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
@@ -934,13 +1070,15 @@ s\x09\x04\0\x04part\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\
 \x01r\x07\x04walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\
 \0\x0ccapabilities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01\
 v\0\x04\0\x04verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\
-\x1a\x03\0\x1dplateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\
-\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\
-\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x01@\0\0\x03\x04\0\x04\
-body\x01\x08\x01@\0\0\x05\x04\0\x0ccapabilities\x01\x09\x01p\x07\x01@\0\0\x0a\x04\
-\0\x09abilities\x01\x0b\x04\0!plateau:character/character@0.2.0\x04\0\x0b\x0f\x01\
-\0\x09character\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\
-\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+\x1a\x01r\x07\x02id{\x04names\x04limby\x02at\x01\x07openingv\x05reachv\x04loadv\x04\
+\0\x04hand\x03\0\x1c\x03\0\x1dplateau:character/types@0.3.0\x05\x01\x02\x03\0\x01\
+\x09body-spec\x03\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0c\
+capabilities\x03\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x02\x03\
+\0\x01\x04hand\x03\0\x04hand\x03\0\x08\x01@\0\0\x03\x04\0\x04body\x01\x0a\x01@\0\
+\0\x05\x04\0\x0ccapabilities\x01\x0b\x01p\x07\x01@\0\0\x0c\x04\0\x09abilities\x01\
+\x0d\x01p\x09\x01@\0\0\x0e\x04\0\x05hands\x01\x0f\x04\0!plateau:character/charac\
+ter@0.3.0\x04\0\x0b\x0f\x01\0\x09character\x03\0\0\0G\x09producers\x01\x0cproces\
+sed-by\x02\x0dwit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
         };
     };
 }
@@ -949,14 +1087,14 @@ pub use __export_character_impl as export;
 #[rustfmt::skip]
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.63.0:plateau:character@0.2.0:character-with-all-of-its-exports-removed:encoded world"
+    link_section = "component-type:wit-bindgen:0.63.0:plateau:character@0.3.0:character-with-all-of-its-exports-removed:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1004] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xcc\x06\x01A\x02\x01\
-A\x0a\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
-\x02\x03\0\x1cplateau:character/host@0.2.0\x05\0\x01B\x1c\x01r\x03\x01xv\x01yv\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1078] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x96\x07\x01A\x02\x01\
+A\x0c\x01B\x05\x01@\0\0w\x04\0\x04seed\x01\0\x01pv\x01@\0\0\x01\x04\0\x06params\x01\
+\x02\x03\0\x1cplateau:character/host@0.3.0\x05\0\x01B\x1e\x01r\x03\x01xv\x01yv\x01\
 zv\x04\0\x05point\x03\0\0\x01m\x09\x04soil\x05grass\x04sand\x03mud\x05stone\x04w\
 ood\x04leaf\x04moss\x05water\x04\0\x08material\x03\0\x02\x01r\x06\x03pos\x01\x06\
 normal\x01\x08material\x03\x06tint-r}\x06tint-g}\x06tint-b}\x04\0\x06vertex\x03\0\
@@ -970,12 +1108,14 @@ s\x09\x04\0\x04part\x03\0\x0a\x01p\x0b\x01r\x01\x05parts\x0c\x04\0\x09mesh-data\
 \x01r\x07\x04walkv\x03runv\x04swimv\x04jumpv\x08strengthv\x05reachv\x04gripv\x04\
 \0\x0ccapabilities\x03\0\x16\x01q\x03\x05climb\x01v\0\x05shove\x01v\0\x04leap\x01\
 v\0\x04\0\x04verb\x03\0\x18\x01r\x02\x04names\x04verb\x19\x04\0\x07ability\x03\0\
-\x1a\x03\0\x1dplateau:character/types@0.2.0\x05\x01\x02\x03\0\x01\x09body-spec\x03\
-\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0ccapabilities\x03\
-\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x04\0Aplateau:charact\
-er/character-with-all-of-its-exports-removed@0.2.0\x04\0\x0b/\x01\0)character-wi\
-th-all-of-its-exports-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0d\
-wit-component\x070.262.0\x10wit-bindgen-rust\x060.63.0";
+\x1a\x01r\x07\x02id{\x04names\x04limby\x02at\x01\x07openingv\x05reachv\x04loadv\x04\
+\0\x04hand\x03\0\x1c\x03\0\x1dplateau:character/types@0.3.0\x05\x01\x02\x03\0\x01\
+\x09body-spec\x03\0\x09body-spec\x03\0\x02\x02\x03\0\x01\x0ccapabilities\x03\0\x0c\
+capabilities\x03\0\x04\x02\x03\0\x01\x07ability\x03\0\x07ability\x03\0\x06\x02\x03\
+\0\x01\x04hand\x03\0\x04hand\x03\0\x08\x04\0Aplateau:character/character-with-al\
+l-of-its-exports-removed@0.3.0\x04\0\x0b/\x01\0)character-with-all-of-its-export\
+s-removed\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.\
+262.0\x10wit-bindgen-rust\x060.63.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

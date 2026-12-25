@@ -9,8 +9,9 @@ physical objects across scales, and walk seamlessly from one area to the next.
 - `CONCEPT.md`: the idea, the engine and the programs, the laws, and what it does not solve.
 - `POC_PLAN.md`: the proof of concept, Steps 0–10.
 - [Island plan](ISLAND_PLAN.md), [the houses in the hill](docs/ISLAND_HOUSE.md) (a staircase built by
-  hand, the house Claude designed about it, and how both are built again without a model) and
-  [willows from words](docs/ISLAND_WILLOW.md) (three trees Claude wrote, what had to be mended, and a grove of them).
+  hand, the house Claude designed about it, and how both are built again without a model),
+  [willows from words](docs/ISLAND_WILLOW.md) (three trees Claude wrote, what had to be mended, and a grove of them) and
+  [what things do with each other](docs/ISLAND_WORKS.md) (tools in hands, engines in cars, fire, mills and flowers that seed).
 - `POC_FINDINGS.md`: Step 10 summary — answers to the two PoC questions, full numbers, and next-stage architecture.
 - `AGENTS.md`: core architectural invariants (Hybrid Layer Ownership, strict WASM sandboxing, bit-exact determinism).
 - `docs/architecture.html` / `docs/architecture.png`: system architecture overview.
@@ -50,20 +51,23 @@ physical objects across scales, and walk seamlessly from one area to the next.
   Leave it in water for one second to soak it through.
   If an element you own stops after two failed wakes, aim at it and press `0` to retry once.
   `Shift+0` pauses what lives, yours or on your land, and lets it go on.
+  Characters with a hand (`J`: Digger) hold tools (`Shift+G`) and use them (left button). `Shift+F` fits a part
+  on a thing, takes one off or fills its tank, and `3` joins two shafts.
+  [What things do with each other](docs/ISLAND_WORKS.md#try-it) has the rest.
   Holding something that grows (`P`), you see the most it may ever grow to as a box, and what limits it.
   `F2` builds by one of the Gallery's designs, first what you are building already (`Tab`: the next).
   Point at where it goes, `R` turns it, `O` puts it where you have built some of it by hand. `Enter`
   tries it on a copy of the world and says what it takes; `Enter` again begins it. Then `Enter` does the
   next step, `F4` looks whether you made it your own way, `F3` has all that is left done one step after
   another (and stops it again), and `Shift+F3` gives it up; what is built stays. `F2` leaves it, and what
-  goes on by itself goes on. `Shift+F2` at something you built keeps all of it as a design of your own.
+  goes on by itself goes on. Where materials are real, `F6` brings it wood and stone. `Shift+F2` at something you built keeps all of it as a design of your own.
 - `net/`: playing together — `plateau-server` (one world for everyone who comes in), the window's side
   of it (`plateau-play --connect`), and `plateau-bot` (a player no one plays).
 - `areas/`: carried hand-written areas (`areas/garden/area.rs`, built via `areas/build.sh`).
 - `elements/`: carried standalone composable `.wasm` elements (`tree`, `bridge`, `lantern`, `hill`,
   `boat`, `pillar`, `sign`, and `hobbit-door`, which makes itself for any opening from its site's
   params), built via `elements/build.sh`.
-- `characters/`: carried characters (`nimble-tiny`, `strong-person`, and `plain-person`, which moves
+- `characters/`: carried characters (`nimble-tiny`, `strong-person`, `digger`, who has a hand to hold tools with, and `plain-person`, which moves
   exactly as a player without a character does and is there to begin a character from), built via
   `characters/build.sh`.
 - `made/`: Claude-generated areas (`pond-sketched` and `forest-beside-pond`, which the engine tests

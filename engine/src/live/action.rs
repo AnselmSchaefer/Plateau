@@ -66,6 +66,9 @@ pub enum Action {
     /// The steps of a project that are not done yet changed to those of `plan`: what they do, what
     /// they cost, and which are to be done without the owner.
     ReviseProject { plan: Arc<super::projects::Plan> },
+    /// Timber or stone brought to a project whose world makes things of what there is
+    /// (`RuleBook::real_tools`): out of the pack, or a thing of the actor's taken apart for it.
+    Supply { project: u32, what: super::projects::Supplied },
     /// A project given up: what it held is free again, and what was built stays.
     CancelProject { project: u32 },
     /// One brush stamp, `edit` in world space, made at `hit` (where the tool meets the surface)
@@ -134,7 +137,28 @@ pub enum Action {
         to: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         params: Vec<f32>,
+        /// What the new version has as things of their own that the old had as parts of itself: each put
+        /// in the socket its new version has for it, with the wear and the fuel the part had.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parted: Vec<super::Parted>,
     },
+    /// The thing `id` taken in the actor's hand `hand` by its grip `grip` (ISLAND_PLAN.md, I5: `hands`).
+    Hold { id: u32, hand: u16, grip: u16 },
+    /// What the hand `hand` holds set down at `pos`, turned by `rot`.
+    Release { hand: u16, pos: [f32; 3], rot: [f32; 4] },
+    /// One stroke `stroke` of `id` (held, fitted to what is held, or worked), made the way `aim` looks:
+    /// where it lands and what it does there the world finds.
+    Use { id: u32, stroke: u16, aim: [f32; 3] },
+    /// `id` put in the socket `socket` of `to`, and taken off again.
+    Fit { id: u32, to: u32, socket: u16 },
+    Unfit { id: u32 },
+    /// The shaft of `from` joined (`on`) to turn that of `to`, or parted from it.
+    Couple { from: u32, to: u32, on: bool },
+    /// At most `kg` of the actor's `material` put in the tank of `id`.
+    Fill { id: u32, material: Material, kg: f32 },
+    /// What works by itself done for `steps` half seconds of the clock (`toil`): heat, fire, mills. The
+    /// clock's, as `Drive` is.
+    Toil { steps: u32 },
     /// The loose element `id` shoved along `way` (across the ground) by a character with a shove
     /// ability (phase L): slid as far as its weight against the shove lets it, through the one
     /// move (phase P).
@@ -194,7 +218,13 @@ pub enum Action {
     Reactivate { id: u32, generation: u64 },
     /// The living element `id` held as it is, its time standing still, or let go on
     /// (`lives::pause`): by its owner, or an owner of the land it stands on.
-    Pause { id: u32, paused: bool },
+    Pause {
+        id: u32,
+        paused: bool,
+        /// And all of its family (`births`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        family: bool,
+    },
     /// The player is where their line says, as their window walked them (R3): going as fast as
     /// `velocity`, standing on `on`, looking at what `gaze` says. Nothing else of theirs changes.
     Walk {
@@ -257,7 +287,8 @@ impl Action {
     pub(crate) fn module_paths(&self) -> Vec<&str> {
         match self {
             Self::StartProject { plan } | Self::ReviseProject { plan } => plan.steps.iter().filter_map(|s| s.work.action()).flat_map(Self::module_paths).collect(),
-            Self::Place { module, .. } | Self::Become { module, .. } | Self::Upgrade { module, .. } => vec![module],
+            Self::Place { module, .. } | Self::Become { module, .. } => vec![module],
+            Self::Upgrade { module, parted, .. } => std::iter::once(module.as_str()).chain(parted.iter().map(|p| p.module.as_str())).collect(),
             _ => Vec::new(),
         }
     }
@@ -268,6 +299,7 @@ impl Action {
             Action::BuildStep { .. } => "build_step",
             Action::ReviseProject { .. } => "revise_project",
             Action::CancelProject { .. } => "cancel_project",
+            Action::Supply { .. } => "supply",
             Action::Sculpt { .. } => "sculpt",
             Action::Place { .. } => "place",
             Action::Remove { .. } => "remove",
@@ -283,6 +315,14 @@ impl Action {
             Action::Become { .. } => "become",
             Action::Unbecome => "unbecome",
             Action::Upgrade { .. } => "upgrade",
+            Action::Hold { .. } => "hold",
+            Action::Release { .. } => "release",
+            Action::Use { .. } => "use",
+            Action::Fit { .. } => "fit",
+            Action::Unfit { .. } => "unfit",
+            Action::Couple { .. } => "couple",
+            Action::Fill { .. } => "fill",
+            Action::Toil { .. } => "toil",
             Action::Shove { .. } => "shove",
             Action::Sit { .. } => "sit",
             Action::Work { .. } => "work",
@@ -321,7 +361,7 @@ impl Action {
     /// Whether it is the world's own, asked by whoever runs its clock (a window playing alone, a
     /// session): never by a player of a session.
     pub fn is_the_clocks(&self) -> bool {
-        matches!(self, Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Drive { .. } | Action::Move { .. } | Action::Draw | Action::Settle)
+        matches!(self, Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Drive { .. } | Action::Toil { .. } | Action::Move { .. } | Action::Draw | Action::Settle)
     }
 
     /// Whether a client may make it at once and take it back (`session`): it runs no script, whose
@@ -350,6 +390,11 @@ impl Action {
             | Action::Pilot { id: Some(id) }
             | Action::Upgrade { id: Some(id), .. }
             | Action::Shove { id, .. }
+            | Action::Supply { what: super::projects::Supplied::Thing { id }, .. }
+            | Action::Hold { id, .. }
+            | Action::Use { id, .. }
+            | Action::Unfit { id }
+            | Action::Fill { id, .. }
             | Action::Sit { id, .. }
             | Action::Work { id, .. }
             | Action::Reactivate { id, .. }
@@ -358,6 +403,14 @@ impl Action {
             | Action::Notice { id, .. }
             | Action::SendBack { id }
             | Action::Clear { id } => to(id),
+            Action::Fit { id, to: host, .. } => {
+                to(id);
+                to(host);
+            }
+            Action::Couple { from, to: other, .. } => {
+                to(from);
+                to(other);
+            }
             Action::Relate { from, to: other, .. } | Action::Unrelate { from, to: other, .. } => {
                 node(from, to);
                 node(other, to);
@@ -392,7 +445,10 @@ impl Action {
                     && params.iter().all(|p| p.is_finite())
             }
             Action::Cut { hit, dir, .. } => f3(hit) && f3(dir),
-            Action::Drop { pos, rot } => f3(pos) && rot.iter().all(|c| c.is_finite()),
+            Action::Drop { pos, rot } | Action::Release { pos, rot, .. } => f3(pos) && rot.iter().all(|c| c.is_finite()),
+            Action::Supply { what: super::projects::Supplied::Pack { kg, .. }, .. } => kg.is_finite(),
+            Action::Use { aim, .. } => f3(aim),
+            Action::Fill { kg, .. } => kg.is_finite(),
             Action::Steer { forward, turn, dt } => forward.is_finite() && turn.is_finite() && dt.is_finite(),
             Action::Interact { at } => f3(at),
             Action::Move { moves } => moves.iter().all(|m| m.to.pos.iter().chain(&m.to.rot).chain(&m.to.scale).all(|c| c.is_finite())),
@@ -464,7 +520,10 @@ impl Action {
                 fix3(hit);
                 fix3(dir);
             }
-            Action::Drop { pos, rot } => {
+            Action::Supply { what: super::projects::Supplied::Pack { kg, .. }, .. } => fix(kg),
+            Action::Use { aim, .. } => fix3(aim),
+            Action::Fill { kg, .. } => fix(kg),
+            Action::Drop { pos, rot } | Action::Release { pos, rot, .. } => {
                 fix3(pos);
                 rot.iter_mut().for_each(fix);
             }
@@ -719,6 +778,8 @@ impl World {
         self.inv_journal.clear();
         self.pending = Default::default();
         let pushed = self.history.pushed;
+        // What the clock uses up or cuts is no one's to undo, nor what falls of it (nor returning a carried item).
+        self.history.muted = matches!(action, Action::Toil { .. } | Action::Return);
         // Run the resolved action through the ordinary dispatch, refit,
         // support and history paths. The log retains the whole request.
         let request = action;
@@ -727,13 +788,25 @@ impl World {
             (Action::BuildStep { project, step, found: false, .. }, Ok(_)) => self.planned(*project, step),
             _ => None,
         };
-        let action = planned.as_ref().unwrap_or(&request);
+        // A stroke becomes the ordinary change it makes, under the same guards.
+        let struck = match &request {
+            Action::Use { id, stroke, aim } => Some(self.aim_stroke(actor, *id, *stroke, *aim)),
+            _ => None,
+        };
+        // What a step of a project is dug with, found before the ground is changed.
+        let digs = match (&request, &planned) {
+            (Action::BuildStep { project, .. }, Some(Action::Sculpt { edit, tool, .. })) if edit.op == Op::Carve && self.project(*project).is_some_and(|p| p.is_real()) => self.digging(actor.id, edit, *tool).ok(),
+            _ => None,
+        };
+        let struck_action = struck.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.action.clone());
+        let action = planned.as_ref().or(struck_action.as_ref()).unwrap_or(&request);
         let planned_carve = matches!(request, Action::BuildStep { .. });
         // A protected edit and all it sets in motion commit together. Keep
         // the initiating actor through continuations, including delegated cuts.
         let physical = matches!(
             action,
             Action::Sculpt { .. } | Action::Cut { .. } | Action::Remove { .. } | Action::Grab { .. } | Action::Place { .. } | Action::Drop { .. } | Action::Shove { .. } | Action::PutBack { .. } | Action::Unrelate { .. } | Action::Upgrade { id: Some(_), .. }
+                | Action::Hold { .. } | Action::Release { .. } | Action::Fit { .. } | Action::Unfit { .. }
         );
         let terrain = matches!(action, Action::Sculpt { target: SculptTarget::Terrain { .. }, .. });
         let excavation = terrain && matches!(action, Action::Sculpt { edit, .. } if edit.op == Op::Carve)
@@ -749,7 +822,9 @@ impl World {
             (self.state(), self.dirty, (c.composed.len(), c.layers.len(), c.said.len(), c.told.len(), c.falls.len()))
         });
         let mut refused = None;
+        let belt = self.belt_refused(&request);
         let mut outcome = match action {
+            _ if belt.is_some() => Outcome::Denied(belt.unwrap_or_default()),
             Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } => match &prepared {
                 Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
                 Err(Refused::Denied(why)) => Outcome::Denied(why.clone()),
@@ -757,6 +832,16 @@ impl World {
                     self.history.push(WorldAction::Related);
                     Outcome::Done(self.summary("project recorded"))
                 }
+            },
+            Action::Supply { what, .. } => match (&prepared, what) {
+                (Err(Refused::Unchanged(why)), _) => Outcome::Unchanged(why.clone()),
+                (Err(Refused::Denied(why)), _) => Outcome::Denied(why.clone()),
+                (Ok(_), super::projects::Supplied::Pack { material, kg }) => {
+                    self.record_inventory(actor.id, *material, -kg);
+                    self.history.push(WorldAction::Related);
+                    Outcome::Done(self.summary(format!("brought {} of {}", crate::cut::format_mass(*kg), material.name())))
+                }
+                (Ok(_), super::projects::Supplied::Thing { id }) => self.remove(actor, *id),
             },
             Action::Sculpt { edit, hit, tool, target } => self.sculpt(actor, *edit, *hit, *tool, *target, planned_carve),
             Action::Place { module, pos, yaw, rot, scale, fitted, opening, seed, params } => {
@@ -774,7 +859,26 @@ impl World {
             Action::SetMode { mode } => self.set_mode(actor, *mode),
             Action::Become { module, params, seed } => self.become_character(actor, module, params, *seed),
             Action::Unbecome => self.unbecome(actor),
-            Action::Upgrade { id, module, from, to, params } => self.upgrade(actor, *id, module, from, to, params),
+            Action::Upgrade { id, module, from, to, params, parted } => self.upgrade(actor, *id, module, from, to, params, parted),
+            Action::Hold { id, hand, grip } => self.hold(actor, *id, *hand, *grip),
+            Action::Release { hand, pos, rot } => self.release(actor, *hand, *pos, *rot),
+            Action::Use { .. } => match &struck {
+                Some(Err(why)) => Outcome::Denied(why.clone()),
+                Some(Ok(s)) => match s.kindles {
+                    Some(target) => {
+                        let scale = self.find(s.id).map_or(1.0, |pl| pl.scale);
+                        let watts = self.workings_of(s.id).and_then(|w| w.hearth).map_or(2_000.0, |h| h.watts) * scale * scale;
+                        self.kindle(actor.id, target, watts * s.stroke.every as f32 / super::TICK_HZ)
+                    }
+                    None => Outcome::Denied("nothing to do".into()),
+                },
+                None => unreachable!("a stroke is aimed before it is made"),
+            },
+            Action::Fit { id, to, socket } => self.fit(actor, *id, *to, *socket),
+            Action::Unfit { id } => self.unfit(actor, *id),
+            Action::Couple { from, to, on } => self.couple(actor, *from, *to, *on),
+            Action::Fill { id, material, kg } => self.fill(actor, *id, *material, *kg),
+            Action::Toil { steps } => self.toil(*steps),
             Action::Shove { id, way } => self.shove(actor, *id, *way),
             Action::Sit { id, seat } => self.sit(actor, *id, *seat),
             Action::Work { id, control, inputs, dt } => self.work(actor, *id, *control, inputs, *dt),
@@ -793,7 +897,7 @@ impl World {
             Action::TakeBack { at } => self.take_back(actor, *at),
             Action::Rule { land, change } => self.rule_land(actor, *land, change),
             Action::Reactivate { id, generation } => self.reactivate(actor, *id, *generation),
-            Action::Pause { id, paused } => self.pause(actor, *id, *paused),
+            Action::Pause { id, paused, family } => self.pause(actor, *id, *paused, *family),
             Action::Lock { id, locked } => self.lock(actor, *id, *locked),
             Action::Notice { id, given } => self.give_notice(actor, *id, *given),
             Action::SendBack { id } => self.send_back(actor, *id),
@@ -808,6 +912,12 @@ impl World {
                 None => Outcome::Unchanged("nothing to settle".into()),
             },
         };
+        if let (Some(Ok(struck)), Outcome::Done(_)) = (&struck, &outcome) {
+            self.pay_stroke(struck);
+        }
+        if let (Some(d), Outcome::Done(_)) = (digs, &outcome) {
+            self.pay_digging(d);
+        }
         // Capture the placement before settling can add unrelated pieces.
         let project_change = if let (Ok(Some(mut change)), Outcome::Done(summary)) = (prepared, &outcome) {
             if let super::projects::Change::Step { component, .. } = &mut change && matches!(action, Action::Place { .. }) {
@@ -829,6 +939,14 @@ impl World {
         {
             refused = Some(why);
         }
+        // What comes to rest settles about them where they are now: set down at their own feet, a thing
+        // lifted them onto itself, and was held to lie on who had stood there.
+        let stood = guard.and_then(|_| self.players.get(&id).cloned());
+        if let Some(b) = self.players.get_mut(&id)
+            && b.feet != actor.body.feet
+        {
+            b.feet = actor.body.feet;
+        }
         // What rested on the actor is shaken if they moved, changed size, or left: a walk that
         // stepped out from under something has done something, which settles.
         if refused.is_none() && !matches!(outcome, Outcome::Denied(_))
@@ -843,8 +961,9 @@ impl World {
         // A move, paddle stroke, or character swap settles only what it left or dropped.
         let moving = matches!(
             action,
-            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Upgrade { .. } | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Draw | Action::Walk { .. }
+            Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Upgrade { .. } | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Toil { .. } | Action::Draw | Action::Walk { .. } | Action::Couple { .. } | Action::Fill { .. }
         );
+        let mut settled_any = false;
         if refused.is_none() && outcome.is_done()
             && !matches!(
                 action,
@@ -852,6 +971,7 @@ impl World {
             )
             && (!moving || self.pending.any())
         {
+            settled_any = true;
             let settled = self.settle_support(guard).unwrap_or_else(|why| {
                 refused = Some(why);
                 Default::default()
@@ -887,6 +1007,7 @@ impl World {
             self.finish_all_falls(None);
             refused = self.check_surveys(*id, *index).err();
         }
+        let rolled_back = refused.is_some();
         if let Some(why) = refused {
             let (state, dirty, (composed, layers, said, told, falls)) = rollback.expect("checked changes keep their starting state");
             if let Err(e) = self.restore(&state) {
@@ -900,12 +1021,36 @@ impl World {
                 self.changes.falls.truncate(falls);
                 self.dirty = dirty;
             }
-            if let Some(body) = self.players.get(&id) {
+            if let Some(body) = stood {
                 *actor.body = body.clone();
+                self.players.insert(id.clone(), body);
             }
             outcome = Outcome::Denied(why);
         }
         self.pending = Default::default();
+        // What is held and fitted, and what no longer is.
+        let may_change_held = !matches!(
+            action,
+            Action::Walk { .. }
+                | Action::Fill { .. }
+                | Action::Couple { .. }
+                | Action::Pause { .. }
+                | Action::Lock { .. }
+                | Action::Rule { .. }
+                | Action::SetMode { .. }
+                | Action::Stake { .. }
+                | Action::Unstake { .. }
+                | Action::Welcome { .. }
+                | Action::Notice { .. }
+                | Action::Claim { .. }
+                | Action::Unclaim { .. }
+                | Action::Join
+                | Action::Reactivate { .. }
+        );
+        if (may_change_held || settled_any) && (outcome.is_done() || rolled_back) {
+            self.sync_held();
+        }
+        self.history.muted = false;
         // What changed about a body of parts wakes it (phase N).
         if outcome.is_done()
             && !matches!(action, Action::Drive { .. } | Action::Work { .. } | Action::SetMode { .. } | Action::Rule { .. } | Action::Reactivate { .. } | Action::Pause { .. } | Action::Lock { .. } | Action::Notice { .. } | Action::Claim { .. } | Action::Unclaim { .. })
@@ -960,11 +1105,25 @@ impl World {
         }
         // A move that moved nothing changed nothing: a script asking its raft into the shelf it
         // rests against again and again is not logged each time.
-        let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. } | Action::Draw) && !outcome.is_done();
+        let unlogged = matches!(action, Action::Move { .. } | Action::Drive { .. } | Action::Toil { .. } | Action::Draw) && !outcome.is_done();
         if !unlogged && self.within.is_none() {
             self.write_log(&id, (feet, size, yaw), clock, &request, &outcome, before);
         }
         outcome
+    }
+
+    /// Why `asked` may not be done with the tools of the belt, if the rule book asks for real ones
+    /// (`RuleBook::real_tools`): what digs, breaks or saws is a tool in a hand or a machine.
+    fn belt_refused(&self, asked: &Action) -> Option<String> {
+        if self.rules.real_tools.unwrap_or(0) == 0 {
+            return None;
+        }
+        let deed = match asked {
+            Action::Sculpt { edit, .. } if edit.op == Op::Carve => "digging",
+            Action::Cut { .. } => "sawing",
+            _ => return None,
+        };
+        Some(format!("{deed} here takes a tool in your hand, or a machine"))
     }
 
     /// Writes down what was asked and what came of it, if a log is open.
@@ -1179,11 +1338,19 @@ impl World {
         };
         if let Outcome::Done(summary) = &mut outcome {
             if self.counts_material_in(mode) {
+                let share = if edit.op == Op::Carve { self.share_kept(actor, carve_yield.iter().sum()) } else { 0.0 };
                 for m in Material::ALL {
-                    let kg = carve_yield[m as usize];
+                    let kg = carve_yield[m as usize] * share;
                     if edit.op == Op::Carve && kg > 0.0 {
                         self.record_inventory(actor.id, m, kg);
                     }
+                }
+                if edit.op == Op::Carve && share < 1.0 {
+                    let left = carve_yield.iter().sum::<f32>() * (1.0 - share);
+                    summary.said = Some(match summary.said.take() {
+                        Some(s) if !s.is_empty() => format!("{s}; {} left lying: your pack is full", crate::cut::format_mass(left)),
+                        _ => format!("{} left lying: your pack is full", crate::cut::format_mass(left)),
+                    });
                 }
                 if let Some((mat, kg)) = add_cost {
                     // Taken as far as the pack holds (the check allowed a rounding's slack).
@@ -1198,6 +1365,16 @@ impl World {
             }
         }
         outcome
+    }
+
+    /// How much of `dug` kilograms the actor's pack takes, 0 to 1: all of it, but where tools are real
+    /// (`RuleBook::real_tools`), only as much as they can carry beside what they have.
+    fn share_kept(&self, actor: &Actor<'_>, dug: f32) -> f32 {
+        if self.rules.real_tools.unwrap_or(0) == 0 || dug <= 0.0 {
+            return 1.0;
+        }
+        let room = self.player_strength_kg(actor.id, actor.body.size) - self.inventory_mass_kg(actor.id);
+        (room / dug).clamp(0.0, 1.0)
     }
 
     /// Whether any placed SDF element reaches within the grid a carve's field would cover (its
@@ -1473,6 +1650,9 @@ impl World {
         if let Some(why) = self.in_use(id, actor.id) {
             return Outcome::Denied(why);
         }
+        if let Some((_, on)) = self.fitted_on(id).first() {
+            return Outcome::Denied(format!("{} is fitted on {}: take it off first", self.element_name(*on), self.element_name(id)));
+        }
         if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
@@ -1666,6 +1846,13 @@ impl World {
                 self.change_project(change, false);
             }
             self.revert_graph(&done.graph, false);
+            for r in &done.graph.removed {
+                if r.kind == crate::graph::Kind::FittedTo
+                    && let Some(part) = r.from.clone().element()
+                {
+                    self.rest_on(part, &[]);
+                }
+            }
             self.revert_inventory(&done.inventory, false);
             // A stroke taken out from among others: the graph names those after it one place down.
             if let Some(gone) = self.gone_edit.take() {
@@ -1772,10 +1959,14 @@ impl World {
                 self.restore_placed(before);
                 "undo refit".into()
             }
-            WorldAction::Upgrade { before, from, life, .. } => self.undo_upgrade(&before, &from, life.as_deref(), body)?,
+            WorldAction::Upgrade { before, from, life, parted, .. } => self.undo_upgrade(&before, &from, life.as_deref(), &parted, body)?,
             WorldAction::Become { player, before, before_size, .. } => {
                 self.switch_character(&player, body, before, before_size).map_err(|why| Refused::Unchanged(format!("cannot undo the change of character: {why}")))?;
                 "undo character".into()
+            }
+            WorldAction::Worked { .. } => {
+                self.undo_worked(&action).map_err(Refused::Unchanged)?;
+                "undo work".into()
             }
             WorldAction::Related => "undo relation".into(),
             WorldAction::Many(actions) => {
@@ -1802,10 +1993,13 @@ impl World {
             return Outcome::Denied(why);
         }
         let excavation = done.action.excavates();
-        let refused = self.redo_refused(&author, body.size, &done.action).or_else(|| {
-            let further = self.history.redo[&author].iter().rev().take_while(|d| d.continues);
-            std::iter::once(&done).chain(further).find_map(|d| self.redo_falls_refused(&author, body.size, &d.action, excavation))
-        });
+        let refused = self
+            .redo_refused(&author, body.size, &done.action, &done.graph)
+            .or_else(|| self.redo_graph_refused(&author, &done))
+            .or_else(|| {
+                let further = self.history.redo[&author].iter().rev().take_while(|d| d.continues);
+                std::iter::once(&done).chain(further).find_map(|d| self.redo_falls_refused(&author, body.size, &d.action, excavation))
+            });
         if let Some(why) = refused {
             self.history.redo_of(&author).push(done);
             return Outcome::Denied(why);
@@ -1828,6 +2022,21 @@ impl World {
             self.change_project(change, true);
         }
         self.revert_graph(&done.graph, true);
+        if matches!(done.action, WorldAction::Related) {
+            for r in &done.graph.removed {
+                if r.kind == crate::graph::Kind::FittedTo
+                    && let Some(part) = r.from.clone().element()
+                    && let Some(from) = self.find(part).map(|pl| pl.transform())
+                {
+                    let feet = body.feet.map(|c| c as f32);
+                    let [fx, fz] = body.forward();
+                    let h = body.size;
+                    let beside = crate::compose::PlacementTransform::with_rot([feet[0] - fz * 0.6 * h, feet[1], feet[2] + fx * 0.6 * h], from.rot, from.scale);
+                    let tf = self.lifted_clear(part, beside);
+                    self.held.insert(redo_author.to_string(), super::Held { id: part, from: tf });
+                }
+            }
+        }
         self.revert_inventory(&done.inventory, true);
         self.trim_others_redo(&done);
         self.history.undo.push(done);
@@ -1954,11 +2163,15 @@ impl World {
                 self.restore_placed(after);
                 "redo refit".into()
             }
-            WorldAction::Upgrade { after, to, .. } => self.redo_upgrade(author, body.size, &after, &to)?,
+            WorldAction::Upgrade { after, to, parted, .. } => self.redo_upgrade(author, body.size, &after, &to, &parted)?,
             WorldAction::Become { player, after, after_size, .. } => {
                 let name = after.as_ref().map_or_else(|| "yourself".to_string(), |a| a.spec.body.name.clone());
                 self.switch_character(&player, body, after, after_size).map_err(|why| Refused::Unchanged(format!("cannot redo the change of character: {why}")))?;
                 format!("redo character ({name})")
+            }
+            WorldAction::Worked { .. } => {
+                self.redo_worked(&action);
+                "redo work".into()
             }
             WorldAction::Related => "redo relation".into(),
             WorldAction::Many(actions) => {

@@ -43,14 +43,17 @@ The words were written for this trial and are kept with leave, as is every
 
 | | Rounds | Repairs | The writer's time | Worth | Tests | Module |
 |---|---:|---:|---:|---:|---:|---|
-| [Willow](../made/elements/willow/log.md) | 5 | 2 | 627 s | $2.69 | [6 kept](../made/elements/willow/report.md) | `90653daf06c3`, 84 kB |
-| [Old willow](../made/elements/old-willow/log.md) | 4 | 2 | 228 s | $1.41 | [4 kept](../made/elements/old-willow/report.md) | `78b02bcdb305`, 69 kB |
-| [Wayside willow](../made/elements/wayside-willow/log.md) | 2 | 0 | 78 s | $1.07 | [7 kept](../made/elements/wayside-willow/report.md) | `de12293ef313`, 83 kB |
+| [Willow](../made/elements/willow/log.md) | 5 | 2 | 627 s | $2.69 | [6 kept](../made/elements/willow/report.md) | `8b14cd94e933`, 86 kB |
+| [Old willow](../made/elements/old-willow/log.md) | 4 | 2 | 228 s | $1.41 | [4 kept](../made/elements/old-willow/report.md) | `b797d6d671bf`, 72 kB |
+| [Wayside willow](../made/elements/wayside-willow/log.md) | 2 | 0 | 78 s | $1.07 | [7 kept](../made/elements/wayside-willow/report.md) | `5ddf49670fe0`, 86 kB |
 
 *Worth* is what the calls come to at the API's prices, $5.17 in all. The calls used a subscription.
 The logs do not establish the actual charge. A round is one question, so the brief counts, and so does the willow's first one, which
 was refused for being too long. The sources are the model's last answers byte for byte, and the test builds
 them again to the same modules.
+
+I5 changed the contract, so all three were built again from the same sources on 2026-12-23, and keep all their
+tests. The hashes above are of these.
 
 The wayside willow is the willow but for its rule: the probe at its foot is gone and every step is a
 growing one. Of its parent's six tests it keeps three and names the other three, all about waiting in dry

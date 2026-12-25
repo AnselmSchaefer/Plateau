@@ -9,6 +9,9 @@
 //!   whether one has made it already, one's own way. **`F3`** has all that is left done, one step
 //!   after another, each as long as it takes, wherever one goes meanwhile; and stops it again.
 //!   **`Shift+F3`** gives it up: what is built stays.
+//! - Where materials are real (`real-tools`), **`F6`** brings it what one aims at, taken apart for its wood
+//!   and stone, or, aiming at nothing of one's own, what it wants of what is in the pack. Its digging
+//!   takes a tool in the hand or a machine beside it, and the next step waits until it is done.
 //! - **`Shift+F2`** keeps what one built, all that hangs together with what one points at, as a design
 //!   of one's own: where one points is where it is set down by, and the way one looks is into it.
 //!
@@ -22,11 +25,12 @@ use plateau_engine::blueprint::{self, Builder, Designs, Does, Estimate, How, Lai
 use plateau_engine::body::{self, Body};
 use plateau_engine::compose::{PlacementTransform, euler_quat};
 use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Query, Reuse};
-use plateau_engine::live::projects::Project;
+use plateau_engine::live::projects::{Project, Supplied};
+use plateau_engine::Material;
 use plateau_engine::live::{Action, World};
 
 use crate::bounds::{Boxed, Tint};
-use crate::{Asking, EditCtx, Player};
+use crate::{Asking, EditCtx, Player, aimed_element};
 
 /// How far off one may point at where a design goes, in one's own heights.
 const REACH: f32 = 14.0;
@@ -250,7 +254,11 @@ impl Build {
             return Ok((!same).then(|| Action::ReviseProject { plan: plan.into() }));
         }
         let Some((id, left)) = &mut self.going else { return Ok(None) };
-        *left -= dt;
+        // Work that is real takes the world's own time: what is under way is waited out.
+        match world.project(*id).filter(|p| p.is_real()) {
+            Some(p) => *left = seconds(p.busy_until().saturating_sub(world.clock) as u32),
+            None => *left -= dt,
+        }
         if *left > 0.0 {
             return Ok(None);
         }
@@ -268,6 +276,10 @@ impl Build {
             Action::ReviseProject { .. } => {
                 self.tried = None;
                 None
+            }
+            Action::Supply { project, .. } => {
+                let [timber, stone] = world.project(*project)?.wants();
+                Some(if (timber, stone) == (0, 0) { "it has all it takes".into() } else { format!("it wants {} kg of timber and {} kg of stone yet", timber.div_ceil(1000), stone.div_ceil(1000)) })
             }
             Action::CancelProject { project } => {
                 self.going = self.going.filter(|(id, _)| id != project);
@@ -376,6 +388,14 @@ impl Build {
         let name = choice.as_ref().map_or_else(|_| format!("project {id}"), |c| c.name.clone());
         let mut s = format!("BUILD: {name}, {at} of {all} steps done");
         let Some(next) = p.next_step() else { return Some(s + ": it is finished") };
+        if p.is_real() {
+            let ([timber, stone], [wood, rock]) = (p.in_store(), p.wants());
+            s += &format!("\n  {} kg of timber and {} kg of stone lie ready; {} and {} more are wanted (F6 brings what you aim at, or what is in your pack)", timber / 1000, stone / 1000, wood.div_ceil(1000), rock.div_ceil(1000));
+            let left = p.busy_until().saturating_sub(world.clock);
+            if left > 0 {
+                s += &format!("\n  being worked on: {:.0} s more", seconds(left as u32).ceil());
+            }
+        }
         let says = choice.ok().and_then(|c| Some(c.designs.steps(&c.sha256).ok()?.get(at)?.says())).unwrap_or_default();
         let going = self.going.filter(|(of, _)| *of == id);
         s += &match going {
@@ -533,6 +553,9 @@ fn input(build: &mut Build, ctx: &mut EditCtx<'_>, player: &mut Player, a: &Aski
             build.go(&ctx.world.0, &who, &player.body, id)?;
             return Ok(None);
         }
+        if pressed(KeyCode::F6) {
+            return bring(ctx, &who, a, id).map(Some);
+        }
         if pressed(KeyCode::F4) {
             return build.step(&mut ctx.world.0, &who, &player.body, id, How::Found);
         }
@@ -543,6 +566,30 @@ fn input(build: &mut Build, ctx: &mut EditCtx<'_>, player: &mut Player, a: &Aski
         }
     }
     build.go_on(&mut ctx.world.0, &who, &player.body, a.time.delta_secs())
+}
+
+/// `F6`: what is brought to the project `id`: the thing aimed at, if it is one's own and loose, or as much
+/// as it wants yet of what is in the pack.
+fn bring(ctx: &EditCtx<'_>, who: &str, a: &Asking<'_>, id: u32) -> Result<Action, String> {
+    let w = &ctx.world.0;
+    let p = w.project(id).ok_or("it is not being built any more")?;
+    if !p.is_real() {
+        return Err("what this builds is not made of what is brought: Enter does the next of it".into());
+    }
+    if let Some((thing, _)) = aimed_element(ctx, a, a.reach * 4.0)
+        && w.owner_of(thing) == Some(who)
+        && p.components().all(|(_, c)| c != thing)
+    {
+        return Ok(Action::Supply { project: id, what: Supplied::Thing { id: thing } });
+    }
+    let pack = w.inventory(who);
+    for (material, wants) in [(Material::Wood, p.wants()[0]), (Material::Stone, p.wants()[1])] {
+        let kg = pack.get(material).min(wants.div_ceil(1000) as f32);
+        if kg > 0.0 {
+            return Ok(Action::Supply { project: id, what: Supplied::Pack { material, kg } });
+        }
+    }
+    Err("aim at wood or stone of your own, within reach, or have some of what it wants in your pack".into())
 }
 
 /// Where the `+` is on something.

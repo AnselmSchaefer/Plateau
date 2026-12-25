@@ -151,6 +151,7 @@ pub fn element_guide(repo: &Path) -> Result<String, String> {
     Ok(format!(
         "{}\n\n# The SDK: `sdk/src/lib.rs`\n\n```rust\n{}```\n\n# The procedural mesh & scene workshop: `sdk/src/mesh.rs`\n\n```rust\n{}```\n\n# The world's interface: `sdk/wit/region.wit`\n\n```wit\n{}```\n\n\
          # What an element with a life answers: `sdk/src/life.rs`\n\n```rust\n{}```\n\n\
+         # What an element does with other things: `sdk/src/workings.rs`\n\n```rust\n{}```\n\n\
          # Example interactive Scene element: `elements/lantern/element.rs`\n\n```rust\n{}```\n\n\
          # Example carvable SDF element: `elements/hill/element.rs`\n\n```rust\n{}```\n\n\
          # Example element that lives and grows: `elements/growing-oak/element.rs`\n\n```rust\n{}```\n",
@@ -159,6 +160,7 @@ pub fn element_guide(repo: &Path) -> Result<String, String> {
         read("sdk/src/mesh.rs")?,
         read("sdk/wit/region.wit")?,
         read("sdk/src/life.rs")?,
+        read("sdk/src/workings.rs")?,
         read("elements/lantern/element.rs")?,
         read("elements/hill/element.rs")?,
         read("elements/growing-oak/element.rs")?
@@ -1359,7 +1361,7 @@ pub fn make_on(
     Ok(made)
 }
 
-/// Verifies a player-made character `.wasm` module (`plateau:character@0.2.0`): static sandbox
+/// Verifies a player-made character `.wasm` module (`plateau:character@0.3.0`): static sandbox
 /// check, body/capability/ability bounds, and `character_nans_unseen`.
 pub fn judge_character(module: &[u8]) -> Judged {
     let started = Instant::now();

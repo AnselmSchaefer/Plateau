@@ -194,6 +194,9 @@ impl World {
         if let Some((who, _)) = self.players.iter().find(|(_, b)| b.seat.is_some_and(|s| s.element.is_some_and(|(e, _)| e == id))) {
             return Some(format!("{who} sits in {name}: it cannot be sent back now"));
         }
+        if let Some((_, on)) = self.fitted_on(id).first() {
+            return Some(format!("{} is fitted on {name}: take it off first", self.element_name(*on)));
+        }
         self.others_rest_on(player, id)
     }
 
@@ -274,6 +277,9 @@ impl World {
         let owner = self.owner_of(id).unwrap_or_default().to_string();
         if self.landlord_at(player, &owner, pl.pos).is_none() {
             return Some(format!("{owner}'s {} is no longer on land of yours", self.element_name(id)));
+        }
+        if let Some((_, on)) = self.fitted_on(id).first() {
+            return Some(format!("{} is fitted on {}: take it off first", self.element_name(*on), self.element_name(id)));
         }
         self.in_use(id, player).or_else(|| self.others_rest_on(player, id))
     }
