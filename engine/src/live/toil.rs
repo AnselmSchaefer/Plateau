@@ -77,7 +77,7 @@ impl World {
         self.lives.records.values().any(|r| r.ended == Some(Ended::Withered))
             || self.things.values().any(|t| t.hot > 0 || t.burning)
             || self.graph.of_kind(Kind::Turns).next().is_some()
-            || self.runtime.working(|w| w.hearth.is_some()).into_iter().any(|id| self.gives_heat(id))
+            || self.runtime.hearths().iter().copied().any(|id| self.gives_heat(id))
     }
 
     /// Whether `id` gives heat now: it burns, or has a hearth that is lit, or needs no lighting.
@@ -90,7 +90,7 @@ impl World {
         if steps == 0 || steps > MOST_TOILS {
             return Outcome::Denied(format!("a toil is 1 to {MOST_TOILS} steps"));
         }
-        let before = (self.things.clone(), self.placed.len(), self.next_id);
+        let before = (self.things_rev, self.placed.len(), self.next_id);
         let mut summary = self.summary("");
         summary.said = None;
         let (mut said, mut gone, mut made) = (Vec::new(), Vec::new(), Vec::new());
@@ -99,7 +99,7 @@ impl World {
             self.pass_heat(&mut gone, &mut said);
             self.mill(&mut gone, &mut made, &mut said);
         }
-        if before == (self.things.clone(), self.placed.len(), self.next_id) && gone.is_empty() {
+        if before == (self.things_rev, self.placed.len(), self.next_id) && gone.is_empty() {
             return Outcome::Unchanged(String::new());
         }
         summary.removed = gone;
@@ -199,19 +199,25 @@ impl World {
     }
 
     /// Whether the middle of `id` is in water.
-    fn in_water(&self, id: u32) -> bool {
+    fn in_water(&mut self, id: u32) -> bool {
         let (Some(tf), Some(p)) = (self.place_of(id), self.physics_of(id)) else { return false };
         self.wet_at(id, tf.local_to_world_point(p.local_center))
     }
 
-    fn wet_at(&self, id: u32, p: [f32; 3]) -> bool {
-        self.field_at(id, &[p], crate::SIZES[1].1).ok().and_then(|a| a[0]).is_some_and(|a| a.material == Material::Water && a.distance < 0.0)
+    fn wet_at(&mut self, id: u32, p: [f32; 3]) -> bool {
+        if self.atlas.land().is_none() && self.region.region.tile_index_at(p[0].into(), p[2].into()).is_none() {
+            return false;
+        }
+        let mut marked = crate::compose::Marked { skip: &[id], water: true, who: Vec::new() };
+        let mut out = Vec::new();
+        self.region.sample_marked(&[p], crate::SIZES[1].1, &mut out, &mut marked).is_ok()
+            && out.first().is_some_and(|a| a.material == Material::Water && a.distance < 0.0)
     }
 
     /// One step of heat: from everything that gives it to what is near, then what came of each.
     fn pass_heat(&mut self, gone: &mut Vec<u32>, said: &mut Vec<String>) {
         // What gives heat: where, how much, how far, and whose.
-        let mut sources: Vec<u32> = self.runtime.working(|w| w.hearth.is_some()).into_iter().filter(|&id| self.gives_heat(id)).collect();
+        let mut sources: Vec<u32> = self.runtime.hearths().iter().copied().filter(|&id| self.gives_heat(id)).collect();
         sources.extend(self.things.iter().filter(|(_, t)| t.burning).map(|(id, _)| *id));
         sources.sort_unstable();
         sources.dedup();
@@ -269,7 +275,9 @@ impl World {
     /// What a step of `joules` from about it comes to for `id`: soaked, cooled, warmed, burning on.
     fn heat_one(&mut self, id: u32, joules: f32, gone: &mut Vec<u32>, said: &mut Vec<String>) {
         let Some(pl) = self.find(id).cloned() else {
-            self.things.remove(&id);
+            if self.things.remove(&id).is_some() {
+                self.things_rev = self.things_rev.wrapping_add(1);
+            }
             return;
         };
         let name = self.element_name(id);
@@ -288,7 +296,7 @@ impl World {
         }
         let (skin, air) = (self.skin_of(id), self.warmth(pl.pos));
         if self.thing(id).burning {
-            let whole = self.physics_of(id).map_or(0.0, |p| p.world_mass_kg) * (1.0 - self.keeps(id));
+            let whole = (self.physics_of(id).map_or(0.0, |p| p.world_mass_kg) + self.part_kg(id)) * (1.0 - self.keeps(id));
             let dry = 1.0 - self.damp_of(id) as f32 * 1e-3;
             let eaten = BURNS * skin * dry.most(0.0) * DT / whole.most(1e-9);
             let refused = self.rules.fire == Some(0);
@@ -397,33 +405,46 @@ impl World {
         (self.rules.strengths_at(at).gravity / crate::body::GRAVITY).clamp(0.0, 10.0)
     }
 
-    /// The power that reaches the mill `id` by its shaft now, and what turns it.
-    pub fn mill_power(&mut self, id: u32) -> Option<(u32, f32)> {
+    /// The power that reaches the mill `id` by its shaft now, what turns it, and whether it draws from a tank.
+    fn mill_drive(&mut self, id: u32) -> Option<(u32, f32, bool)> {
         let driver = self.graph.to_node(Kind::Turns, &Node::Element(id)).next().and_then(|r| r.from.element())?;
         if !self.shafts_meet(driver, id) {
-            return Some((driver, 0.0));
+            return Some((driver, 0.0, false));
         }
         let watts = self.wheel_power(driver);
         if watts > 0.0 {
-            return Some((driver, watts));
+            return Some((driver, watts, false));
         }
         let motor: f32 = self.runtime.made_of(driver).map_or(0.0, |p| p.parts.iter().filter(|m| m.kind == crate::PartKind::Motor).map(|m| m.power).sum());
         let runs = motor > 0.0 && self.tank_left(driver).is_some_and(|left| left as f32 >= motor * DT);
-        Some((driver, if runs { motor } else { 0.0 }))
+        Some((driver, if runs { motor } else { 0.0 }, runs))
+    }
+
+    /// The power that reaches the mill `id` by its shaft now, and what turns it.
+    pub fn mill_power(&mut self, id: u32) -> Option<(u32, f32)> {
+        self.mill_drive(id).map(|(driver, watts, _)| (driver, watts))
     }
 
     /// One step of every mill a shaft turns.
     fn mill(&mut self, gone: &mut Vec<u32>, made: &mut Vec<u32>, said: &mut Vec<String>) {
-        let mills: Vec<u32> = self.graph.of_kind(Kind::Turns).filter_map(|r| r.to.element()).collect();
+        let mills: Vec<(u32, u32)> = self
+            .graph
+            .of_kind(Kind::Turns)
+            .filter_map(|r| Some((r.from.element()?, r.to.element()?)))
+            .collect();
         let mut cuts = 0;
-        for id in mills {
+        for (driver, id) in mills {
             let (Some(m), Some(tf)) = (self.workings_of(id).and_then(|w| w.mill.clone()), self.find(id).map(|pl| pl.transform())) else { continue };
-            let Some((driver, watts)) = self.mill_power(id).filter(|(_, w)| *w > 0.0) else { continue };
+            if !self.shafts_meet(driver, id) {
+                continue;
+            }
+            // Check whether anything lies in the bed before sampling the stream for wheel power.
             let Some((log, plane, area, waste)) = self.next_cut(id, driver, &m, tf) else { continue };
+            let Some((_, watts, from_tank)) = self.mill_drive(id).filter(|(_, w, _)| *w > 0.0) else { continue };
             // Something to cut: the work it is given is kept toward it.
             let cost = (m.work * area).ceil().most(1.0) as u64;
             let given = (watts * DT) as u64;
-            if self.runtime.made_of(driver).is_some_and(|p| p.parts.iter().any(|m| m.kind == crate::PartKind::Motor)) && self.wheel_power(driver) <= 0.0 {
+            if from_tank {
                 self.draw_tank(driver, given);
             }
             self.change_thing(id, |t| t.fed = (t.fed + given).min(2 * cost));
@@ -488,7 +509,7 @@ impl World {
             let across = (ext[(axis + 1) % 3] * ext[(axis + 2) % 3]) * pl.scale * pl.scale;
             // A log is round, more or less, and what is hollow is less: by what it holds of its box.
             let filled = (p.local_volume_m3 / (ext[0] * ext[1] * ext[2]).most(1e-9)).clamp(0.05, 1.0);
-            let waste = p.world_mass_kg * (kerf / ext[axis].most(1e-6)).least(1.0);
+            let waste = self.weight_of(n) * (kerf / ext[axis].most(1e-6)).least(1.0);
             let may = match &owner {
                 _ if !self.shared() => true,
                 Some(o) => {

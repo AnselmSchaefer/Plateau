@@ -190,3 +190,65 @@ fn an_empty_tank_stands_and_wood_fills_it() {
     // What has run since cannot be had back.
     assert!(matches!(act(&mut w, ANN, Action::Undo), Outcome::Unchanged(why) if why.contains("run on it since")));
 }
+
+#[test]
+fn unfit_into_arms_return_undo_redo_and_remove_with_fitted_refused() {
+    let mut w = open(garden());
+    let body = stand(&mut w, AT[0], AT[1], PERSON);
+    let y = body.feet[1] as f32;
+    join(&mut w, ANN, body);
+    let shaft = place(&mut w, ANN, "shovel-shaft", [AT[0], y + 0.02, AT[1] - 0.5], 1.0);
+    let blade = place(&mut w, ANN, "shovel-blade", [AT[0] + 0.4, y + 0.02, AT[1] - 0.5], 1.0);
+    let socket = w.workings_of(shaft).unwrap().sockets[0].id;
+    done(&mut w, ANN, Action::Fit { id: blade, to: shaft, socket });
+    // Cannot remove a host while a part is fitted on it.
+    let why = refused(&mut w, ANN, Action::Remove { id: shaft });
+    assert!(why.contains("take it off first"), "{why}");
+    // Light part comes off into arms; Undo refused while carried; Return grounds it cleanly.
+    w.take_changes();
+    done(&mut w, ANN, Action::Unfit { id: blade });
+    assert!(
+        w.take_changes().layers.iter().any(|l| matches!(l, plateau_engine::live::LayerChange::Despawn { owner } if *owner == blade)),
+        "unfitting a drawn fitted part into arms must despawn its host-attached layer"
+    );
+    assert!(w.held_by(ANN).is_some_and(|h| h.id == blade), "blade is carried in arms");
+    assert!(matches!(act(&mut w, ANN, Action::Undo), Outcome::Denied(_)));
+    done(&mut w, ANN, Action::Return);
+    assert!(w.held_by(ANN).is_none() && !w.graph.supports_of(blade).is_empty());
+    laws_hold(&mut w);
+    // Undo refits blade back onto shaft (clearing its rests_on); Redo puts it back in arms.
+    done(&mut w, ANN, Action::Undo);
+    assert_eq!(w.fitted_to(blade), Some((shaft, socket)));
+    laws_hold(&mut w);
+    w.take_changes();
+    done(&mut w, ANN, Action::Redo);
+    assert!(
+        w.take_changes().layers.iter().any(|l| matches!(l, plateau_engine::live::LayerChange::Despawn { owner } if *owner == blade)),
+        "redoing an in-arms unfit must despawn its host-attached layer"
+    );
+    assert!(w.fitted_to(blade).is_none() && w.held_by(ANN).is_some_and(|h| h.id == blade));
+    laws_hold(&mut w);
+    done(&mut w, ANN, Action::Return);
+    laws_hold(&mut w);
+}
+
+#[test]
+fn heavy_unfit_refused_into_anothers_staked_plot() {
+    let save = free_for_all(garden());
+    let (mut w, car) = with_car(save, "roadster");
+    let engine = make_over(&mut w, car);
+    let p = w.find(car).unwrap().pos;
+    // Bea stakes a plot east of Ann's car covering where Ann (`yaw = 0`, `beside` is east) would set the engine down.
+    let bea = stand(&mut w, p[0] + 5.0, p[2], PERSON);
+    join(&mut w, "bea", bea);
+    done(&mut w, "bea", Action::Stake { at: [p[0] + 4.5, p[1], p[2]], half: 2.5 });
+    // Ann already carries something in her arms, so `Unfit` must set the engine down beside her (into Bea's plot) -> refused.
+    let box_id = place(&mut w, ANN, "shovel", [p[0] + 1.4, p[1] + 0.02, p[2] + 0.4], 1.0);
+    walk_to(&mut w, ANN, p[0] + 1.6, p[2]);
+    done(&mut w, ANN, Action::Grab { id: box_id });
+    let why = refused(&mut w, ANN, Action::Unfit { id: engine });
+    assert!(!why.is_empty());
+    assert_eq!(w.fitted_to(engine), Some((car, 1)), "refused unfit leaves engine fitted");
+    done(&mut w, ANN, Action::Return);
+    laws_hold(&mut w);
+}

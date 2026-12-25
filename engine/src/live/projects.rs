@@ -193,6 +193,7 @@ pub enum Supplied {
 pub struct Digging {
     pub with: u32,
     pub stroke: u16,
+    pub grip: Option<(u32, u16)>,
     pub strokes: u32,
     pub ticks: u64,
     pub joules: u64,
@@ -852,19 +853,37 @@ impl World {
     pub fn digging(&self, who: &str, edit: &Edit, tool: Tool) -> Result<Digging, String> {
         let (lo, hi) = edit.influence_bounds();
         let volume = edit.shape.volume_m3();
+        let size = self.players.get(who).map_or(crate::math::PERSON_HEIGHT, |b| b.size);
         let mut out: Option<Digging> = None;
         let mut why = "digging here takes a tool in your hand, or a machine beside it".to_string();
-        let mut ids: Vec<u32> = self.in_hands(who).into_iter().flat_map(|(_, _, root)| self.assembly_of(root)).collect();
-        ids.extend(self.runtime.working(|w| w.strokes.iter().any(|s| s.control.is_some())).into_iter().filter(|&id| self.owner_of(id) == Some(who) && !self.is_held(id)));
-        for id in ids {
+        let mut candidates: Vec<(u32, Option<(u32, u16)>)> = Vec::new();
+        for (_, grip, root) in self.in_hands(who) {
+            for id in self.assembly_of(root) {
+                candidates.push((id, Some((root, grip))));
+            }
+        }
+        for &id in self.runtime.worked() {
+            if self.owner_of(id) == Some(who) && !self.is_held(id) {
+                candidates.push((id, None));
+            }
+        }
+        for (id, grip) in candidates {
             let (Some(w), Some(at), Some(pl)) = (self.workings_of(id), self.place_of(id), self.find(id)) else { continue };
-            for s in w.strokes.iter().filter(|s| matches!(s.deed, crate::workings::Deed::Dig | crate::workings::Deed::Hew)) {
+            for s in w.strokes.iter().filter(|s| {
+                matches!(s.deed, crate::workings::Deed::Dig | crate::workings::Deed::Hew)
+                    && (grip.is_some() == s.control.is_none())
+            }) {
                 // What breaks stone digs earth as well (`Tool::can_carve`), and not the other way round.
-                if s.deed.tool() != tool && s.deed.tool() != Tool::Pickaxe {
+                if s.deed.tool() != tool && !(tool == Tool::Shovel && s.deed == crate::workings::Deed::Hew) {
                     why = format!("there is stone there, and {} digs earth: it takes a pick, or a machine that hews", self.element_name(id));
                     continue;
                 }
-                let r = s.radius * pl.scale;
+                let most = if s.control.is_some() {
+                    crate::workings::Workings::MOST_WORKED_RADIUS
+                } else {
+                    crate::workings::Workings::MOST_RADIUS * size / crate::math::PERSON_HEIGHT
+                };
+                let r = (s.radius * pl.scale).least(most);
                 let strokes = (volume / (4.18879 * r * r * r)).ceil().most(1.0) as u32;
                 let away = (0..3).map(|a| (lo[a] - at.pos[a]).most(at.pos[a] - hi[a]).most(0.0)).fold(0.0f32, f32::most);
                 let name = self.element_name(id);
@@ -877,12 +896,23 @@ impl World {
                     why = format!("it takes {strokes} strokes with {name}, and it has {} left in it", s.lasts.saturating_sub(made));
                     continue;
                 }
+                if let Some((root, g_id)) = grip
+                    && let Some(g) = self.workings_of(root).and_then(|w| w.grip(g_id))
+                    && g.lasts > 0
+                {
+                    let grip_made = self.thing(root).worn.get(&g_id).copied().unwrap_or(0);
+                    let grip_left = g.lasts.saturating_sub(grip_made);
+                    if strokes > grip_left {
+                        why = format!("it takes {strokes} strokes with {}, and its {} has {grip_left} left in it", self.element_name(root), g.name);
+                        continue;
+                    }
+                }
                 let joules = u64::from(strokes) * s.spends as u64;
                 if s.spends > 0.0 && self.tank_left(id).unwrap_or(0) < joules {
                     why = format!("it takes {:.1} MJ with {name}, and its tank holds {:.1}", joules as f32 * 1e-6, self.tank_left(id).unwrap_or(0) as f32 * 1e-6);
                     continue;
                 }
-                let d = Digging { with: id, stroke: s.id, strokes, ticks: u64::from(strokes) * u64::from(s.every), joules };
+                let d = Digging { with: id, stroke: s.id, grip, strokes, ticks: u64::from(strokes) * u64::from(s.every), joules };
                 if out.is_none_or(|o| d.ticks < o.ticks) {
                     out = Some(d);
                 }
@@ -893,8 +923,16 @@ impl World {
 
     /// Wears and fuels what dug a step of a project, as its strokes would have.
     pub(super) fn pay_digging(&mut self, d: Digging) {
-        let part = self.workings_of(d.with).and_then(|w| w.stroke(d.stroke)).map(|s| s.part).filter(|p| *p != 0);
-        let change = super::WorldAction::Worked { worn: part.map(|p| (d.with, p, d.strokes)).into_iter().collect(), spent: (d.joules > 0).then_some((d.with, d.joules)), filled: None };
+        let mut worn = Vec::new();
+        if let Some(p) = self.workings_of(d.with).and_then(|w| w.stroke(d.stroke)).map(|s| s.part).filter(|p| *p != 0) {
+            worn.push((d.with, p, d.strokes));
+        }
+        if let Some((root, g)) = d.grip
+            && self.workings_of(root).and_then(|w| w.grip(g)).is_some_and(|g| g.lasts > 0)
+        {
+            worn.push((root, g, d.strokes));
+        }
+        let change = super::WorldAction::Worked { worn, spent: (d.joules > 0).then_some((d.with, d.joules)), filled: None };
         self.redo_worked(&change);
         self.history.push(change);
     }

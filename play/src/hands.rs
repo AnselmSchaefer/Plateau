@@ -42,6 +42,20 @@ fn holds(world: &World, me: &str, id: u32) -> Vec<Action> {
     hands.iter().flat_map(|&hand| grips.iter().map(move |&grip| Action::Hold { id, hand, grip })).collect()
 }
 
+/// The free hand and the grip that go together best for `id`: the first of each the world admits,
+/// or the last candidate so the engine reports a refusal when none is allowed.
+fn choose_hold(world: &mut World, me: &str, body: &body::Body, id: u32) -> Action {
+    let asked = holds(world, me, id);
+    asked
+        .iter()
+        .find(|a| match a {
+            Action::Hold { id, hand, grip } => world.hold_refused(me, body, *id, *hand, *grip).is_none(),
+            _ => false,
+        })
+        .cloned()
+        .unwrap_or_else(|| asked.into_iter().last().expect("holds returns at least one candidate"))
+}
+
 /// `Shift+G`. Whether it was pressed: then `G` alone is not.
 fn hold_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let me = ctx.sculpt.player_id.clone();
@@ -50,16 +64,10 @@ fn hold_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let held = ctx.world.0.in_hands(&me);
     let takes = aimed.filter(|&id| carried.is_some() || held.is_empty() || ctx.world.0.workings_of(id).is_some_and(|w| !w.grips.is_empty()));
     if let Some(id) = takes {
-        let asked = holds(&ctx.world.0, &me, id);
-        let last = asked.len() - 1;
-        for (i, action) in asked.into_iter().enumerate() {
-            // Only the last refusal is said.
-            let done = if i == last { ctx.apply(player, action).is_done() } else { ctx.world.0.apply(plateau_engine::live::Actor { id: &me, body: &mut player.body }, action).is_done() };
-            if done {
-                ctx.carry.held = None;
-                (ctx.sculpt.active, ctx.place.active) = (false, false);
-                return;
-            }
+        let action = choose_hold(&mut ctx.world.0, &me, &player.body, id);
+        if ctx.apply(player, action).is_done() {
+            ctx.carry.held = None;
+            (ctx.sculpt.active, ctx.place.active) = (false, false);
         }
         return;
     }
@@ -265,5 +273,43 @@ pub fn draw(
         } else {
             commands.entity(*e).insert(t);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use plateau_engine::edit::{SavedTile, WorldSave};
+    use plateau_engine::live::Actor;
+    use plateau_engine::modules::ModuleCheck;
+    use plateau_engine::rules::AreaPolicy;
+    use plateau_engine::Limits;
+
+    #[test]
+    fn choose_hold_selects_valid_hand_without_mutating_world() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut save = WorldSave::new("Garden", 7, vec![]);
+        save.tiles.push(SavedTile { at: [0, 0], module: "areas/modules/garden.wasm".into(), seed: 7 });
+        save.rules.set_area(AreaPolicy::owned([0, 0], "ann"));
+        let (mut world, _) = World::open(save, None, root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
+        let y = world.ground_height(30.0, 44.0).unwrap();
+        let mut b = body::Body { feet: [30.0, f64::from(y), 44.0], ..body::Body::of_size(1.7) };
+        world.apply(Actor { id: "ann", body: &mut b }, Action::Join);
+        world.apply(Actor { id: "ann", body: &mut b }, Action::Become { module: "characters/modules/digger.wasm".into(), params: vec![1.7], seed: None });
+        let out = world.apply(
+            Actor { id: "ann", body: &mut b },
+            Action::Place { module: "elements/modules/shovel.wasm".into(), pos: [30.0, y + 0.02, 43.4], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: None, params: vec![] },
+        );
+        let id = match out {
+            plateau_engine::live::Outcome::Done(s) => s.added[0],
+            other => panic!("place failed: {other:?}"),
+        };
+        let hash_before = world.hash();
+        let chosen = choose_hold(&mut world, "ann", &b, id);
+        assert_eq!(world.hash(), hash_before, "choose_hold must not mutate the world");
+        assert!(world.in_hands("ann").is_empty());
+        assert!(matches!(chosen, Action::Hold { id: got, .. } if got == id));
+        assert!(world.apply(Actor { id: "ann", body: &mut b }, chosen).is_done());
     }
 }

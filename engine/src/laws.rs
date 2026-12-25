@@ -2139,6 +2139,7 @@ pub fn graph_and_contacts(world: &mut crate::live::World) -> Result<Verdict> {
             .and_then(|_| objects_clear(world))
             .and_then(|_| characters_within_caps(world))
             .and_then(|_| seats_hold(world))
+            .and_then(|_| joints_hold(world))
             .and_then(|_| declared_relations_hold(world));
     if verdict.is_err() {
         return Ok(verdict);
@@ -2218,6 +2219,91 @@ pub fn seats_hold(world: &crate::live::World) -> Verdict {
                     && world.seat_of(p) != Some((*id, s))
                 {
                     return Err(format!("{p} works #{id}'s {} without sitting in its seat {s}", c.offer.name));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// I5 law, kept by every world: every `holds` is a valid hand and grip (one thing per hand, one
+/// hand per thing, not also carried in arms or fitted); every `fitted_to` matches plug to socket
+/// (one part per socket, one host per part, acyclic within the depth limit, not carried in arms or
+/// resting on something); and every `turns` pairs at most one driver with one mill.
+pub fn joints_hold(world: &crate::live::World) -> Verdict {
+    use crate::graph::{Data, Kind, Node};
+    use std::collections::BTreeSet;
+    let (mut hands, mut held_ids) = (BTreeSet::new(), BTreeSet::new());
+    let (mut fitted_parts, mut sockets) = (BTreeSet::new(), BTreeSet::new());
+    let (mut drivers, mut mills) = (BTreeSet::new(), BTreeSet::new());
+    let carried: BTreeSet<u32> = world.held.values().map(|h| h.id).collect();
+    for r in world.graph.relations() {
+        match (r.kind, &r.from, &r.to, r.data) {
+            (Kind::Holds, Node::Player(p), Node::Element(id), Data::Grip { hand, grip }) => {
+                if world.characters.get(p).is_none_or(|c| c.spec.hand(hand).is_none()) {
+                    return Err(format!("{p} holds #{id} in missing hand {hand}"));
+                }
+                if world.workings_of(*id).is_none_or(|w| w.grip(grip).is_none()) {
+                    return Err(format!("{p} holds #{id} by missing grip {grip}"));
+                }
+                if !hands.insert((p.clone(), hand)) {
+                    return Err(format!("{p}'s hand {hand} holds two things"));
+                }
+                if !held_ids.insert(*id) {
+                    return Err(format!("#{id} is held in two hands"));
+                }
+                if carried.contains(id) {
+                    return Err(format!("#{id} is both in a hand and carried in arms"));
+                }
+                if world.fitted_to(*id).is_some() {
+                    return Err(format!("#{id} is both in a hand and fitted to something"));
+                }
+            }
+            (Kind::FittedTo, Node::Element(part), Node::Element(host), Data::Socket(s)) => {
+                if part == host {
+                    return Err(format!("#{part} is fitted to itself"));
+                }
+                if !fitted_parts.insert(*part) {
+                    return Err(format!("#{part} is fitted to two hosts"));
+                }
+                if !sockets.insert((*host, s)) {
+                    return Err(format!("two things are fitted in socket {s} of #{host}"));
+                }
+                let plug = world.workings_of(*part).and_then(|w| w.plug.as_ref());
+                let sock = world.workings_of(*host).and_then(|w| w.socket(s));
+                if !matches!((plug, sock), (Some(p), Some(sock)) if p.fits == sock.fits) {
+                    return Err(format!("#{part} does not fit socket {s} of #{host}"));
+                }
+                if carried.contains(part) {
+                    return Err(format!("#{part} is both fitted and carried in arms"));
+                }
+                if !world.graph.supports_of(*part).is_empty() {
+                    return Err(format!("#{part} is fitted and still has rests_on"));
+                }
+                let mut at = *host;
+                for _ in 0..=4 {
+                    if at == *part {
+                        return Err(format!("#{part} is in a fitted_to cycle"));
+                    }
+                    match world.fitted_to(at) {
+                        Some((next, _)) => at = next,
+                        None => break,
+                    }
+                }
+                if world.fitted_to(at).is_some() {
+                    return Err(format!("#{part} exceeds fitted_to depth limit"));
+                }
+            }
+            (Kind::Turns, Node::Element(from), Node::Element(to), _) => {
+                if from == to {
+                    return Err(format!("#{from} turns itself"));
+                }
+                if !drivers.insert(*from) {
+                    return Err(format!("#{from} turns two mills"));
+                }
+                if !mills.insert(*to) {
+                    return Err(format!("#{to} is turned by two drivers"));
                 }
             }
             _ => {}
@@ -2313,7 +2399,17 @@ pub fn character_nans_unseen(bytes: &[u8], seed: u64, params: &[f32]) -> Result<
         && a.capabilities.strength.to_bits() == b.capabilities.strength.to_bits()
         && a.capabilities.reach.to_bits() == b.capabilities.reach.to_bits()
         && a.capabilities.grip.to_bits() == b.capabilities.grip.to_bits()
-        && same_abilities;
+        && same_abilities
+        && a.hands.len() == b.hands.len()
+        && a.hands.iter().zip(&b.hands).all(|(x, y)| {
+            x.id == y.id
+                && x.name == y.name
+                && x.limb == y.limb
+                && x.at.map(f32::to_bits) == y.at.map(f32::to_bits)
+                && x.opening.to_bits() == y.opening.to_bits()
+                && x.reach.to_bits() == y.reach.to_bits()
+                && x.load.to_bits() == y.load.to_bits()
+        });
     if same {
         Ok(Ok(()))
     } else {

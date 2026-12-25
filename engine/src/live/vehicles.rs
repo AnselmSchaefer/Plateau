@@ -502,7 +502,8 @@ impl World {
         }
         let wet = out.iter().any(|a| a.material == Material::Water && a.distance < 0.0);
         let most: f32 = b.cells.iter().map(|c| c.volume).sum::<f32>() * WATER_DENSITY;
-        wet && b.mass + load > most
+        let fitted: f32 = self.assembly_of(id).into_iter().skip(1).map(|e| self.weight_of(e)).sum();
+        wet && b.mass + fitted + load > most
     }
 
     /// The state of `id` as the world keeps it: where its middle is, its turn, and how it moves.

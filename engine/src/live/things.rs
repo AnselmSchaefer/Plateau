@@ -108,13 +108,18 @@ impl World {
 
     /// Changes what is kept of `id`; nothing is kept of a thing nothing happened to.
     pub(super) fn change_thing(&mut self, id: u32, f: impl FnOnce(&mut Thing)) {
-        let mut t = self.thing(id);
+        let old = self.thing(id);
+        let mut t = old.clone();
         f(&mut t);
+        if t == old {
+            return;
+        }
         if t.is_empty() {
             self.things.remove(&id);
         } else {
             self.things.insert(id, t);
         }
+        self.things_rev = self.things_rev.wrapping_add(1);
         self.dirty = true;
     }
 
@@ -195,8 +200,19 @@ impl World {
         out
     }
 
-    /// How deep `id` stands in what it is fitted to, for the limit on it.
-    pub(super) fn depth_under(&self, id: u32) -> usize {
+    /// How many hosts sit above `id` in the fitted chain.
+    pub(super) fn depth_above(&self, id: u32) -> usize {
+        let mut depth = 0;
+        let mut at = id;
+        while let Some((host, _)) = self.fitted_to(at).filter(|_| depth <= DEEPEST) {
+            at = host;
+            depth += 1;
+        }
+        depth
+    }
+
+    /// How many levels of fitted parts hang below `id`.
+    pub(super) fn depth_below(&self, id: u32) -> usize {
         let mut depth = 0;
         let mut row = vec![id];
         while depth <= DEEPEST {
@@ -204,11 +220,6 @@ impl World {
             if row.is_empty() {
                 break;
             }
-            depth += 1;
-        }
-        let mut at = id;
-        while let Some((host, _)) = self.fitted_to(at).filter(|_| depth <= DEEPEST) {
-            at = host;
             depth += 1;
         }
         depth
@@ -294,17 +305,18 @@ impl World {
     }
 
     /// Whether `id` is drawn where it stands though it is held: fitted to something no player holds.
-    fn drawn_fitted(&self, id: u32) -> bool {
+    fn drawn_fitted(&self, id: u32, carried_roots: &BTreeSet<u32>) -> bool {
         let root = self.root_of(id);
-        root != id && !self.held.values().any(|h| h.id == root) && self.graph.to_node(Kind::Holds, &Node::Element(root)).next().is_none()
+        root != id && !carried_roots.contains(&root) && self.graph.to_node(Kind::Holds, &Node::Element(root)).next().is_none()
     }
 
     /// The solids of the world as what is held, fitted and set free now says, and what is fitted
     /// where what it is on has gone. Asked after every action, it finds nothing to do unless one of
     /// those changed.
     pub(super) fn sync_held(&mut self) {
-        let has = self.graph.of_kind(Kind::Holds).next().is_some() || self.graph.of_kind(Kind::FittedTo).next().is_some();
-        if !has && self.fitted_shown.is_empty() && self.held.is_empty() && !self.runtime.any_held() {
+        let has_holds = self.graph.of_kind(Kind::Holds).next().is_some();
+        let has_fitted = self.graph.of_kind(Kind::FittedTo).next().is_some();
+        if !has_holds && !has_fitted && self.fitted_shown.is_empty() && self.held.is_empty() && !self.runtime.any_held() {
             return;
         }
         let want = self.all_held();
@@ -332,12 +344,20 @@ impl World {
                 self.wake(id);
             }
         }
-        self.follow_fitted();
+        if has_fitted || !self.fitted_shown.is_empty() {
+            self.follow_fitted();
+        }
     }
 
     /// Everything fitted where what it is fitted to now is.
     pub(super) fn follow_fitted(&mut self) {
         let fitted: Vec<u32> = self.graph.of_kind(Kind::FittedTo).filter_map(|r| r.from.element()).collect();
+        let stale: Vec<u32> = self.fitted_shown.iter().copied().filter(|id| !fitted.contains(id)).collect();
+        for id in stale {
+            self.fitted_shown.remove(&id);
+            self.changes.layers.push(LayerChange::Despawn { owner: id });
+        }
+        let carried_roots: BTreeSet<u32> = self.held.values().map(|h| h.id).collect();
         for id in fitted {
             let root = self.root_of(id);
             let Some(at) = self.find(root).map(|pl| pl.transform()) else { continue };
@@ -349,7 +369,7 @@ impl World {
                 self.runtime.relocate_fast(id, to, &mut self.scene);
                 self.dirty = true;
             }
-            if self.drawn_fitted(id) {
+            if self.drawn_fitted(id, &carried_roots) {
                 if self.fitted_shown.insert(id) {
                     if let Some(scene) = self.runtime.drawn_at(id, to) {
                         self.changes.layers.push(LayerChange::Spawn { owner: id, scene });
@@ -389,7 +409,7 @@ impl World {
             let (Some(id), Some(host), Data::Socket(s)) = (r.from.clone().element(), r.to.clone().element(), r.data) else { continue };
             let plug = self.workings_of(id).and_then(|w| w.plug.clone());
             let socket = self.workings_of(host).and_then(|w| w.socket(s).cloned());
-            if !matches!((plug, socket), (Some(p), Some(s)) if p.fits == s.fits) || self.depth_under(id) > DEEPEST {
+            if !matches!((plug, socket), (Some(p), Some(s)) if p.fits == s.fits) || self.depth_above(id) + self.depth_below(id) > DEEPEST {
                 bail!("`{}`: it does not fit there", r.to_record());
             }
         }
@@ -404,12 +424,24 @@ impl World {
     /// Everything known of `id` gone with it (used up on the clock, or in pieces), and no change that
     /// names it to be undone or redone: what is burnt or milled does not come back.
     pub(super) fn use_up(&mut self, id: u32) {
+        let fitted: Vec<u32> = self.fitted_on(id).into_iter().map(|(_, e)| e).collect();
         self.shaken(id);
         self.unrelate_leaving(id);
         self.remove_placed(id);
-        self.things.remove(&id);
+        if self.things.remove(&id).is_some() {
+            self.things_rev = self.things_rev.wrapping_add(1);
+        }
         self.history.dormant.remove(&id);
         self.history.dormant_things.remove(&id);
         self.history.forget(id);
+        if !fitted.is_empty() {
+            self.sync_held();
+            for part in fitted {
+                if self.find(part).is_some() {
+                    self.pending.mend.insert(part);
+                    self.pending.unsteady.insert(part);
+                }
+            }
+        }
     }
 }

@@ -84,6 +84,22 @@ fn a_wheel_turns_in_a_river_and_stands_in_still_water_and_on_dry_land() {
     let mut g = open(garden());
     let body = stand(&mut g, 32.0, 50.0, PERSON);
     join(&mut g, ANN, body);
+    let pond_spot = (14..30)
+        .flat_map(|ix| (36..48).map(move |iz| (ix as f32, iz as f32)))
+        .find_map(|(x, z)| {
+            let mut out = Vec::new();
+            let pts: Vec<[f32; 3]> = (-20..=20).map(|k| [x, k as f32 * 0.05, z]).collect();
+            plateau_engine::Region::sample(&mut g.region, &pts, PERSON, &mut out).ok()?;
+            out.iter()
+                .zip(&pts)
+                .rev()
+                .find(|(a, _)| a.material == plateau_engine::Material::Water && a.distance < 0.0)
+                .map(|(_, p)| *p)
+        })
+        .expect("water in garden pond");
+    let still = place(&mut g, ANN, "water-wheel", [pond_spot[0], pond_spot[1] + 0.5, pond_spot[2]], 1.0);
+    assert_eq!(g.wheel_power(still), 0.0, "standing pond water turns no wheel");
+    laws_hold(&mut g);
     laws_hold(&mut w);
 }
 
@@ -293,4 +309,36 @@ fn what_three_made_apart_works_together() {
     let mut again = reopened(&w);
     assert_eq!(again.sealed_save().unwrap().to_text(), w.sealed_save().unwrap().to_text());
     laws_hold(&mut again);
+}
+
+#[test]
+fn milling_a_partially_burnt_log_conserves_mass() {
+    let mut w = river();
+    let wheel = wheel_at(&mut w, 30.0);
+    let bench = bench_by(&mut w, wheel);
+    let bed = w.find(bench).unwrap().pos;
+    let log = place(&mut w, ANN, "log", [bed[0], bed[1] + 0.72, bed[2]], 1.0);
+    // Mark the log half burnt, reopen, then let the mill cut it.
+    let mut save = w.to_save();
+    save.modules.clear();
+    save.things.entry(log).or_default().burnt = 500_000;
+    let her = w.body_of(ANN).cloned().unwrap();
+    let mut w = open(save);
+    join(&mut w, ANN, her);
+    let before = w.weight_of(log);
+    assert!(before < w.physics_of(log).unwrap().world_mass_kg * 0.6, "burnt log weighs less");
+    for _ in 0..400 {
+        if w.thing(bench).cuts > 0 {
+            break;
+        }
+        wait(&mut w, ANN, 30);
+    }
+    assert!(w.thing(bench).cuts > 0, "bench cut the burnt log");
+    let waste = w.thing(bench).waste as f32 * 1e-6;
+    let left = wood(&w, &[wheel, bench]);
+    assert!(
+        (left + waste - before).abs() < 0.02 * before,
+        "pieces ({left} kg) + waste ({waste} kg) must match burnt input ({before} kg)"
+    );
+    laws_hold(&mut w);
 }

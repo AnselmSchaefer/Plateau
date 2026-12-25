@@ -287,3 +287,45 @@ fn an_excavator_is_worked_from_its_seat_and_asks_as_a_shovel_does() {
     done(&mut w, ANN, still);
     assert!(refused(&mut w, ANN, a).contains("not enough left in its tank"));
 }
+
+#[test]
+fn digging_clamps_scaled_machine_and_charges_grip_wear() {
+    let mut w = open(bank(WorldMode::World, true));
+    before_it(&mut w);
+    let y = w.ground_height(33.5, 51.0).unwrap();
+    let edit = Edit::carve(Shape::Sphere { radius: 0.8 }, [32.0, y, 50.0], 0.0, None, PERSON);
+    // An oversized excavator's stroke radius is clamped to MOST_WORKED_RADIUS (same as live Aim/Use).
+    let big = place(&mut w, ANN, "excavator", [33.5, y + 0.02, 51.0], 2.0);
+    let dig = w.digging(ANN, &edit, Tool::Shovel).unwrap();
+    let cap = plateau_engine::workings::Workings::MOST_WORKED_RADIUS;
+    let min_strokes = (edit.shape.volume_m3() / (4.18879 * cap * cap * cap)).ceil() as u32;
+    assert_eq!(dig.with, big);
+    assert!(dig.strokes >= min_strokes, "got {} strokes, expected at least {min_strokes}", dig.strokes);
+    done(&mut w, ANN, Action::Remove { id: big });
+
+    // A held assembled shovel checks and records grip wear on the shaft as well as blade wear.
+    become_as(&mut w, ANN, DIGGER, PERSON);
+    let feet = w.body_of(ANN).unwrap().feet.map(|c| c as f32);
+    let shaft = place(&mut w, ANN, "shovel-shaft", [feet[0], feet[1] + 0.02, feet[2] - 0.4], 1.0);
+    let blade = place(&mut w, ANN, "shovel-blade", [feet[0] + 0.4, feet[1] + 0.02, feet[2] - 0.4], 1.0);
+    let socket = w.workings_of(shaft).unwrap().sockets[0].id;
+    let grip_id = w.workings_of(shaft).unwrap().grips[0].id;
+    let grip_lasts = w.workings_of(shaft).unwrap().grips[0].lasts;
+    done(&mut w, ANN, Action::Fit { id: blade, to: shaft, socket });
+    done(&mut w, ANN, Action::Hold { id: shaft, hand: 7, grip: grip_id });
+    let small = Edit::carve(Shape::Sphere { radius: 0.25 }, [feet[0], feet[1], feet[2] - 0.8], 0.0, None, PERSON);
+    let dig = w.digging(ANN, &small, Tool::Shovel).unwrap();
+    assert_eq!(dig.with, blade);
+    assert_eq!(dig.grip, Some((shaft, grip_id)));
+    if grip_lasts > 0 {
+        // Wear the shaft's grip out and confirm digging is refused.
+        let mut save = w.to_save();
+        save.modules.clear();
+        save.things.entry(shaft).or_default().worn.insert(grip_id, grip_lasts);
+        let her = w.body_of(ANN).cloned().unwrap();
+        let mut w = open(save);
+        join(&mut w, ANN, her);
+        let err = w.digging(ANN, &small, Tool::Shovel).unwrap_err();
+        assert!(err.contains("left in it"), "{err}");
+    }
+}

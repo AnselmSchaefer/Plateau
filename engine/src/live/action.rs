@@ -778,8 +778,8 @@ impl World {
         self.inv_journal.clear();
         self.pending = Default::default();
         let pushed = self.history.pushed;
-        // What the clock uses up or cuts is no one's to undo, nor what falls of it.
-        self.history.muted = matches!(action, Action::Toil { .. });
+        // What the clock uses up or cuts is no one's to undo, nor what falls of it (nor returning a carried item).
+        self.history.muted = matches!(action, Action::Toil { .. } | Action::Return);
         // Run the resolved action through the ordinary dispatch, refit,
         // support and history paths. The log retains the whole request.
         let request = action;
@@ -866,7 +866,8 @@ impl World {
                 Some(Err(why)) => Outcome::Denied(why.clone()),
                 Some(Ok(s)) => match s.kindles {
                     Some(target) => {
-                        let watts = self.workings_of(s.id).and_then(|w| w.hearth).map_or(2_000.0, |h| h.watts);
+                        let scale = self.find(s.id).map_or(1.0, |pl| pl.scale);
+                        let watts = self.workings_of(s.id).and_then(|w| w.hearth).map_or(2_000.0, |h| h.watts) * scale * scale;
                         self.kindle(actor.id, target, watts * s.stroke.every as f32 / super::TICK_HZ)
                     }
                     None => Outcome::Denied("nothing to do".into()),
@@ -940,7 +941,7 @@ impl World {
         }
         // What comes to rest settles about them where they are now: set down at their own feet, a thing
         // lifted them onto itself, and was held to lie on who had stood there.
-        let stood = self.players.get(&id).cloned();
+        let stood = guard.and_then(|_| self.players.get(&id).cloned());
         if let Some(b) = self.players.get_mut(&id)
             && b.feet != actor.body.feet
         {
@@ -962,6 +963,7 @@ impl World {
             action,
             Action::Steer { .. } | Action::Move { .. } | Action::Become { .. } | Action::Unbecome | Action::Upgrade { .. } | Action::Sit { .. } | Action::Work { .. } | Action::Leave | Action::Drive { .. } | Action::Toil { .. } | Action::Draw | Action::Walk { .. } | Action::Couple { .. } | Action::Fill { .. }
         );
+        let mut settled_any = false;
         if refused.is_none() && outcome.is_done()
             && !matches!(
                 action,
@@ -969,6 +971,7 @@ impl World {
             )
             && (!moving || self.pending.any())
         {
+            settled_any = true;
             let settled = self.settle_support(guard).unwrap_or_else(|why| {
                 refused = Some(why);
                 Default::default()
@@ -1004,6 +1007,7 @@ impl World {
             self.finish_all_falls(None);
             refused = self.check_surveys(*id, *index).err();
         }
+        let rolled_back = refused.is_some();
         if let Some(why) = refused {
             let (state, dirty, (composed, layers, said, told, falls)) = rollback.expect("checked changes keep their starting state");
             if let Err(e) = self.restore(&state) {
@@ -1025,7 +1029,27 @@ impl World {
         }
         self.pending = Default::default();
         // What is held and fitted, and what no longer is.
-        self.sync_held();
+        let may_change_held = !matches!(
+            action,
+            Action::Walk { .. }
+                | Action::Fill { .. }
+                | Action::Couple { .. }
+                | Action::Pause { .. }
+                | Action::Lock { .. }
+                | Action::Rule { .. }
+                | Action::SetMode { .. }
+                | Action::Stake { .. }
+                | Action::Unstake { .. }
+                | Action::Welcome { .. }
+                | Action::Notice { .. }
+                | Action::Claim { .. }
+                | Action::Unclaim { .. }
+                | Action::Join
+                | Action::Reactivate { .. }
+        );
+        if (may_change_held || settled_any) && (outcome.is_done() || rolled_back) {
+            self.sync_held();
+        }
         self.history.muted = false;
         // What changed about a body of parts wakes it (phase N).
         if outcome.is_done()
@@ -1626,6 +1650,9 @@ impl World {
         if let Some(why) = self.in_use(id, actor.id) {
             return Outcome::Denied(why);
         }
+        if let Some((_, on)) = self.fitted_on(id).first() {
+            return Outcome::Denied(format!("{} is fitted on {}: take it off first", self.element_name(*on), self.element_name(id)));
+        }
         if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
             return Outcome::Denied(denial.reason);
         }
@@ -1819,6 +1846,13 @@ impl World {
                 self.change_project(change, false);
             }
             self.revert_graph(&done.graph, false);
+            for r in &done.graph.removed {
+                if r.kind == crate::graph::Kind::FittedTo
+                    && let Some(part) = r.from.clone().element()
+                {
+                    self.rest_on(part, &[]);
+                }
+            }
             self.revert_inventory(&done.inventory, false);
             // A stroke taken out from among others: the graph names those after it one place down.
             if let Some(gone) = self.gone_edit.take() {
@@ -1959,10 +1993,13 @@ impl World {
             return Outcome::Denied(why);
         }
         let excavation = done.action.excavates();
-        let refused = self.redo_refused(&author, body.size, &done.action).or_else(|| {
-            let further = self.history.redo[&author].iter().rev().take_while(|d| d.continues);
-            std::iter::once(&done).chain(further).find_map(|d| self.redo_falls_refused(&author, body.size, &d.action, excavation))
-        });
+        let refused = self
+            .redo_refused(&author, body.size, &done.action, &done.graph)
+            .or_else(|| self.redo_graph_refused(&author, &done))
+            .or_else(|| {
+                let further = self.history.redo[&author].iter().rev().take_while(|d| d.continues);
+                std::iter::once(&done).chain(further).find_map(|d| self.redo_falls_refused(&author, body.size, &d.action, excavation))
+            });
         if let Some(why) = refused {
             self.history.redo_of(&author).push(done);
             return Outcome::Denied(why);
@@ -1985,6 +2022,21 @@ impl World {
             self.change_project(change, true);
         }
         self.revert_graph(&done.graph, true);
+        if matches!(done.action, WorldAction::Related) {
+            for r in &done.graph.removed {
+                if r.kind == crate::graph::Kind::FittedTo
+                    && let Some(part) = r.from.clone().element()
+                    && let Some(from) = self.find(part).map(|pl| pl.transform())
+                {
+                    let feet = body.feet.map(|c| c as f32);
+                    let [fx, fz] = body.forward();
+                    let h = body.size;
+                    let beside = crate::compose::PlacementTransform::with_rot([feet[0] - fz * 0.6 * h, feet[1], feet[2] + fx * 0.6 * h], from.rot, from.scale);
+                    let tf = self.lifted_clear(part, beside);
+                    self.held.insert(redo_author.to_string(), super::Held { id: part, from: tf });
+                }
+            }
+        }
         self.revert_inventory(&done.inventory, true);
         self.trim_others_redo(&done);
         self.history.undo.push(done);

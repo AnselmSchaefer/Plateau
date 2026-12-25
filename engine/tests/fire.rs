@@ -186,3 +186,50 @@ fn a_tree_burnt_too_far_is_dead_and_what_is_paused_or_stone_takes_no_harm() {
     assert!(w.thing(stone).burnt == 0 && !w.thing(stone).burning);
     assert_eq!(w.physics_of(stone).unwrap().dominant_material, Material::Stone);
 }
+
+#[test]
+fn burning_host_drops_fitted_part_and_tiny_torch_scales_watts() {
+    // Iron blade fitted on wooden shaft: when the shaft burns up, the iron blade settles cleanly.
+    let mut w = open(garden());
+    let body = stand(&mut w, FIRE[0], FIRE[1] + 3.0, PERSON);
+    join(&mut w, ANN, body);
+    let y = w.ground_height(FIRE[0], FIRE[1]).unwrap();
+    let shaft = place(&mut w, ANN, "shovel-shaft", [FIRE[0] + 0.7, y + 0.02, FIRE[1]], 1.0);
+    let blade = place(&mut w, ANN, "shovel-blade", [FIRE[0] + 1.1, y + 0.02, FIRE[1]], 1.0);
+    let socket = w.workings_of(shaft).unwrap().sockets[0].id;
+    done(&mut w, ANN, Action::Fit { id: blade, to: shaft, socket });
+    place(&mut w, ANN, "campfire", [FIRE[0], y, FIRE[1]], 1.0);
+    until(&mut w, 2400, |w| w.find(shaft).is_none()).expect("wooden shaft burns up");
+    assert!(w.find(blade).is_some() && w.fitted_to(blade).is_none());
+    laws_hold(&mut w);
+
+    // A tiny (0.2x) torch delivers scale^2 (4%) of a full-size torch's kindling energy.
+    let kindle_once = |scale: f32| {
+        let mut w = open(garden());
+        let body = stand(&mut w, FIRE[0], FIRE[1], PERSON);
+        let y = body.feet[1] as f32;
+        join(&mut w, ANN, body);
+        become_as(&mut w, ANN, DIGGER, PERSON);
+        let torch = place(&mut w, ANN, "torch", [FIRE[0], y + 0.02, FIRE[1] - 0.3], scale);
+        let log = place(&mut w, ANN, "log", [FIRE[0], y + 0.05, FIRE[1] - 0.9], 1.0);
+        // Dry log so heat goes straight into temperature rise (`thing.hot`).
+        let mut save = w.to_save();
+        save.modules.clear();
+        save.things.entry(log).or_default().damp = Some(0);
+        let her = w.body_of(ANN).cloned().unwrap();
+        let mut w = open(save);
+        join(&mut w, ANN, her);
+        let grip_at = w.workings_of(torch).unwrap().grips[0].at;
+        let p = w.find(torch).unwrap().transform().local_to_world_point(grip_at);
+        walk_to(&mut w, ANN, p[0], p[2] + 0.25);
+        done(&mut w, ANN, Action::Hold { id: torch, hand: 7, grip: 1 });
+        let q = w.find(log).unwrap().pos;
+        walk_to(&mut w, ANN, q[0], q[2] + 0.5);
+        let aim = toward(&w, ANN, [q[0], q[1] + 0.2, q[2]]);
+        done(&mut w, ANN, Action::Use { id: torch, stroke: 1, aim });
+        w.thing(log).hot
+    };
+    let full_hot = kindle_once(1.0);
+    let small_hot = kindle_once(0.2);
+    assert!(full_hot > 0 && small_hot > 0 && small_hot * 10 < full_hot, "full={full_hot}, small={small_hot}");
+}

@@ -160,13 +160,28 @@ impl World {
     /// Puts what `player` carries back where it was picked up.
     pub(super) fn return_held(&mut self, player: &str) -> Outcome {
         let Some(held) = self.held_by(player) else { return Outcome::Unchanged(String::new()) };
+        let needs_settle = self.graph.supports_of(held.id).is_empty();
         if let Some(mut pl) = self.find(held.id).cloned() {
             pl.set_transform(held.from);
             if let Some(why) = self.staked_off_at(player, &pl) {
                 return Outcome::Denied(why);
             }
+            if needs_settle {
+                let size = self.players.get(player).map_or(crate::math::PERSON_HEIGHT, |b| b.size);
+                if let Err(denial) = self.check_rule(player, &Rule::PlaceElement { at: held.from.pos, player_size: size }) {
+                    return Outcome::Denied(denial.reason);
+                }
+                if let Some(why) = self.drop_refused(player, &pl, held.from.pos) {
+                    return Outcome::Denied(why);
+                }
+            }
         }
         self.release_held(player, held.from, false, None);
+        if needs_settle && self.footing(held.id) == Some(super::relations::Footing::Loose) {
+            self.settle_relations(held.id);
+            self.pending.mend.insert(held.id);
+            self.pending.unsteady.insert(held.id);
+        }
         let name = self.element_name(held.id);
         Outcome::Done(self.summary(format!("returned {name}")))
     }
@@ -272,7 +287,7 @@ impl World {
             return Outcome::Denied(format!("{name} is out of reach to shove"));
         }
         let strength = self.player_strength_kg(actor.id, actor.body.size).most(1e-6);
-        let mass = phys.world_mass_kg.most(1e-6);
+        let mass = self.loaded_kg(id).most(1e-6);
         if mass > 2.0 * strength {
             return Outcome::Denied(format!("{name} ({}) is too heavy to shove", format_mass(mass)));
         }

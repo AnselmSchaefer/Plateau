@@ -305,3 +305,22 @@ fn an_idle_world_asks_nothing_of_the_clock() {
     let out = act(&mut w, ANN, Action::Toil { steps: 1 });
     assert!(matches!(out, Outcome::Unchanged(_)), "{out:?}");
 }
+
+#[test]
+fn cutting_a_first_generation_seeding_plant_reopens_cleanly() {
+    let mut w = with_ann(garden(), LAWN);
+    let d = damp(&mut w);
+    let first = sow(&mut w, ANN, "wildflower", d[0], d[1]);
+    // Wait until it flowers so it is tall enough to cut cleanly.
+    for _ in 0..30 {
+        if w.reading(first, None).is_some_and(|r| r.stage == "flowering") {
+            break;
+        }
+        wait(&mut w, ANN, 300);
+    }
+    let p = w.find(first).unwrap().pos;
+    done(&mut w, ANN, Action::Cut { id: first, hit: [p[0], p[1] + 0.2, p[2]], dir: [1.0, 0.0, 0.0], tool: plateau_engine::Tool::All, material: None });
+    // Surviving fragments inherit `first` with `generation: 0` even though `id != first`; save must reopen.
+    let again = reopened(&w);
+    assert_eq!(again.placed.len(), w.placed.len());
+}

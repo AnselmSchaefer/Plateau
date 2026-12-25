@@ -429,3 +429,62 @@ fn what_is_put_where_one_stands_lies_on_no_one() {
         }
     }
 }
+
+#[test]
+fn release_hold_undo_cannot_put_two_things_in_one_hand_and_redo_release_works() {
+    let (mut w, a) = with_shovel(garden(), "shovel", true, PERSON);
+    let y = w.body_of(ANN).unwrap().feet[1] as f32;
+    let b = place(&mut w, ANN, "shovel", [AT[0] + 0.35, y + 0.02, AT[1] - 0.5], 1.0);
+    done(&mut w, ANN, hold(a));
+    let pos = [AT[0] - 0.35, y + 0.05, AT[1] - 0.6];
+    done(&mut w, ANN, Action::Release { hand: HAND, pos, rot: [0.0, 0.0, 0.0, 1.0] });
+    // Now hold B in the same hand: undoing A's release must be refused so hand 7 never holds two things.
+    done(&mut w, ANN, hold(b));
+    let why = refused(&mut w, ANN, Action::Undo);
+    assert!(why.contains("put it down first"), "{why}");
+    laws_hold(&mut w);
+    // Putting B down, undoing B's release puts B back in hand 7, and redoing sets B back down.
+    let pos_b = [AT[0] + 0.45, y + 0.05, AT[1] - 0.6];
+    done(&mut w, ANN, Action::Release { hand: HAND, pos: pos_b, rot: [0.0, 0.0, 0.0, 1.0] });
+    done(&mut w, ANN, Action::Undo);
+    assert_eq!(w.in_hands(ANN), vec![(HAND, GRIP, b)]);
+    laws_hold(&mut w);
+    done(&mut w, ANN, Action::Redo);
+    assert!(w.in_hands(ANN).is_empty());
+    laws_hold(&mut w);
+}
+
+#[test]
+fn fill_refused_while_another_holds_and_tiny_amount_refused() {
+    let mut save = survival();
+    let mut pack = plateau_engine::Inventory::new();
+    pack.add(Material::Wood, 2.0);
+    save.inventories.insert(ANN.into(), pack);
+    save.inventories.insert(BEA.into(), pack);
+    let mut w = open(save);
+    let body = stand(&mut w, AT[0], AT[1], PERSON);
+    let y = body.feet[1] as f32;
+    join(&mut w, ANN, body);
+    with_bea(&mut w);
+    let engine = place(&mut w, ANN, "steam-engine", [AT[0] + 0.5, y + 0.05, AT[1] - 0.5], 1.0);
+    // Drain tank partially so there is room.
+    let mut save = w.to_save();
+    save.modules.clear();
+    save.things.entry(engine).or_default().left = Some(0);
+    let ann_b = w.body_of(ANN).cloned().unwrap();
+    let bea_b = w.body_of(BEA).cloned().unwrap();
+    let mut w = open(save);
+    join(&mut w, ANN, ann_b);
+    join(&mut w, BEA, bea_b);
+    // Tiny amount rounding to 0 J must be refused without deducting inventory.
+    let before = w.inventory(ANN).get(Material::Wood);
+    let why = refused(&mut w, ANN, Action::Fill { id: engine, material: Material::Wood, kg: 1e-10 });
+    assert!(why.contains("too little"), "{why}");
+    assert_eq!(w.inventory(ANN).get(Material::Wood), before);
+    // While Ann carries the engine, Bea cannot fill it.
+    done(&mut w, ANN, Action::Grab { id: engine });
+    let why = refused(&mut w, BEA, Action::Fill { id: engine, material: Material::Wood, kg: 0.5 });
+    assert!(why.contains("someone else has"), "{why}");
+    done(&mut w, ANN, Action::Return);
+    laws_hold(&mut w);
+}

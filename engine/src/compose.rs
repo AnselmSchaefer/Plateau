@@ -1303,6 +1303,10 @@ pub struct ElementRuntime {
     meanwhile: HashMap<u32, Scene>,
     /// Where the viewer's eyes are and how tall they are (`set_view`).
     view: Option<([f64; 3], f32)>,
+    /// Placed elements whose surviving workings have a hearth (by id).
+    hearths: BTreeSet<u32>,
+    /// Placed elements whose surviving workings have a control-operated stroke (by id).
+    worked: BTreeSet<u32>,
 }
 
 /// Viewer heights away within which a carved element is drawn at its finest; each doubling of that
@@ -1564,6 +1568,29 @@ impl ElementRuntime {
         self.live.iter().filter(|l| want(&l.workings)).map(|l| l.placed.id).collect()
     }
 
+    /// Placed elements with a hearth, in order of id.
+    pub fn hearths(&self) -> &BTreeSet<u32> {
+        &self.hearths
+    }
+
+    /// Placed elements with a control-operated stroke, in order of id.
+    pub fn worked(&self) -> &BTreeSet<u32> {
+        &self.worked
+    }
+
+    fn index_workings(hearths: &mut BTreeSet<u32>, worked: &mut BTreeSet<u32>, id: u32, w: &crate::workings::Workings) {
+        if w.hearth.is_some() {
+            hearths.insert(id);
+        } else {
+            hearths.remove(&id);
+        }
+        if w.strokes.iter().any(|s| s.control.is_some()) {
+            worked.insert(id);
+        } else {
+            worked.remove(&id);
+        }
+    }
+
     /// What `id` is made of that moves it, held or fitted to something or not (`parts_of` answers only
     /// for what stands in the world).
     pub fn made_of(&self, id: u32) -> Option<&crate::Parts> {
@@ -1806,12 +1833,15 @@ impl ElementRuntime {
         };
         Self::draw(&mut self.carver, &mut self.worker, &mut self.generations, &mut l, meanwhile, self.view);
         let world_scene = transform_scene(&l.drawn_scene, tf);
+        Self::index_workings(&mut self.hearths, &mut self.worked, l.placed.id, &l.workings);
         self.live.insert(self.live.partition_point(|o| o.placed.id < l.placed.id), l);
         Ok(world_scene)
     }
 
     /// The element `id` taken out, its script kept if scripts are (`keep_scripts`): what it drew.
     fn take_live(&mut self, id: u32) -> Option<Scene> {
+        self.hearths.remove(&id);
+        self.worked.remove(&id);
         let i = self.live.binary_search_by_key(&id, |l| l.placed.id).ok()?;
         let l = self.live.remove(i);
         if let (Some(kept), Some(wasm)) = (&mut self.kept, l.wasm) {
@@ -1939,6 +1969,7 @@ impl ElementRuntime {
             );
             world.set_holds(pl.id, &l.affordances.climbs);
             l.workings = surviving_workings(&l.raw_workings, &l.placed, l.mesh_sdf.as_deref());
+            Self::index_workings(&mut self.hearths, &mut self.worked, pl.id, &l.workings);
         }
         let carving = carving.filter(|_| l.placed.is_promoted());
         let same = match (&l.carving, &carving) {
@@ -2119,6 +2150,8 @@ impl ElementRuntime {
     /// Removes all placed elements and clears their layers from `world`.
     pub fn clear(&mut self, world: &mut SceneWorld) {
         self.meanwhile.clear();
+        self.hearths.clear();
+        self.worked.clear();
         for l in self.live.drain(..) {
             world.remove_layer(l.placed.id);
             world.set_holds(l.placed.id, &[]);

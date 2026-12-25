@@ -158,6 +158,10 @@ impl World {
         if let Some(why) = self.staked_off_action(caller, &done.action, false) {
             return Some(why);
         }
+        // Re-adding a removed joint relation must keep one item per hand, one part per socket, and one driver per mill.
+        if let Some(why) = self.restore_joints_refused(&done.action, false, &done.graph.removed, &done.graph.added, false) {
+            return Some(why);
+        }
         let taking_back = caller != done.author;
         for j in at + 1..self.history.undo.len() {
             if group.contains(&j) {
@@ -289,10 +293,151 @@ impl World {
         }
     }
 
+    /// Whether `action` (undone when `!redo`, redone when `redo`) will spawn element `id` into `self.placed`.
+    fn action_spawns(action: &WorldAction, redo: bool, id: u32) -> bool {
+        match action {
+            WorldAction::Many(all) => all.iter().any(|a| Self::action_spawns(a, redo, id)),
+            WorldAction::PlaceElement(pl) => redo && pl.id == id,
+            WorldAction::PutBack { pl, .. } => redo && pl.id == id,
+            WorldAction::RemoveElement(pl) => !redo && pl.id == id,
+            WorldAction::SendBack { pl, .. } => !redo && pl.id == id,
+            WorldAction::CutElement { original, lower, upper } => {
+                if redo { lower.id == id || upper.id == id } else { original.id == id }
+            }
+            WorldAction::Upgrade { parted, .. } => redo && parted.iter().any(|(pid, _)| *pid == id),
+            _ => false,
+        }
+    }
+
+    /// Why re-adding the joint relations in `to_add` (while removing `to_remove`) would break a
+    /// joint invariant (`Holds`, `FittedTo`, `Turns`), if it would.
+    pub(super) fn restore_joints_refused(
+        &self,
+        action: &WorldAction,
+        redo: bool,
+        to_add: &[crate::graph::Relation],
+        to_remove: &[crate::graph::Relation],
+        check_shafts: bool,
+    ) -> Option<String> {
+        use crate::graph::Data;
+        for r in to_add {
+            match (r.kind, &r.from, &r.to, r.data) {
+                (Kind::Holds, Node::Player(p), Node::Element(id), Data::Grip { hand, grip }) => {
+                    let spawned = Self::action_spawns(action, redo, *id);
+                    if !spawned && self.find(*id).is_none() {
+                        return Some(format!("{} is gone", self.element_name(*id)));
+                    }
+                    let freed = to_remove.iter().any(|x| x.kind == Kind::Holds && x.from == r.from && matches!(x.data, Data::Grip { hand: h, .. } if h == hand));
+                    if !freed && self.in_hands(p).into_iter().any(|(k, _, other)| k == hand && other != *id) {
+                        return Some("that hand holds something else already: put it down first".into());
+                    }
+                    let taken_off = to_remove.iter().any(|x| (x.kind == Kind::Holds && x.to == r.to) || (x.kind == Kind::FittedTo && x.from == r.to));
+                    if !taken_off && self.is_held(*id) {
+                        return Some(format!("{} is held or fitted already", self.element_name(*id)));
+                    }
+                    if self.characters.get(p).is_none_or(|c| c.spec.hand(hand).is_none())
+                        || (!spawned && self.workings_of(*id).is_none_or(|w| w.grip(grip).is_none()))
+                    {
+                        return Some(format!("{} can no longer be held that way", self.element_name(*id)));
+                    }
+                }
+                (Kind::FittedTo, Node::Element(part), Node::Element(host), Data::Socket(socket)) => {
+                    if *part == *host {
+                        return Some("cannot fit a thing on itself".into());
+                    }
+                    let part_spawned = Self::action_spawns(action, redo, *part);
+                    let host_spawned = Self::action_spawns(action, redo, *host);
+                    let freed_socket = to_remove.iter().any(|x| x.kind == Kind::FittedTo && x.to == r.to && x.data == Data::Socket(socket));
+                    if !host_spawned && !freed_socket && self.fitted_on(*host).into_iter().any(|(s, other)| s == socket && other != *part) {
+                        return Some(format!("something else is already fitted on {}", self.element_name(*host)));
+                    }
+                    let freed_part = to_remove.iter().any(|x| (x.kind == Kind::FittedTo && x.from == r.from) || (x.kind == Kind::Holds && x.to == r.from));
+                    if !part_spawned && !freed_part && (self.fitted_to(*part).is_some() || self.holder_of(*part).is_some() || self.held.values().any(|h| h.id == *part)) {
+                        return Some(format!("{} is held or fitted already", self.element_name(*part)));
+                    }
+                    if part_spawned || host_spawned {
+                        continue;
+                    }
+                    let (Some(pl), Some(on)) = (self.find(*part), self.find(*host)) else {
+                        return Some("one of them is gone".into());
+                    };
+                    if !pl.clips.is_empty() || !on.clips.is_empty() {
+                        return Some("a piece cut from something fits nothing any more".into());
+                    }
+                    let plug = self.workings_of(*part).and_then(|w| w.plug.as_ref());
+                    let sock = self.workings_of(*host).and_then(|w| w.socket(socket));
+                    if !matches!((plug, sock), (Some(p), Some(s)) if p.fits == s.fits) {
+                        return Some(format!("{} no longer fits on {}", self.element_name(*part), self.element_name(*host)));
+                    }
+                    if self.assembly_of(*part).contains(host) || self.depth_above(*host) + 1 + self.depth_below(*part) > Self::MOST_DEEP {
+                        return Some("too much is fitted on one thing already".into());
+                    }
+                }
+                (Kind::Turns, Node::Element(from), Node::Element(to), _) => {
+                    if *from == *to {
+                        return Some("a thing cannot turn itself".into());
+                    }
+                    let freed_from = to_remove.iter().any(|x| x.kind == Kind::Turns && x.from == r.from);
+                    if !freed_from && self.graph.from_node(Kind::Turns, &r.from).any(|x| x.to != r.to) {
+                        return Some(format!("{} turns something else already", self.element_name(*from)));
+                    }
+                    let freed_to = to_remove.iter().any(|x| x.kind == Kind::Turns && x.to == r.to);
+                    if !freed_to && self.graph.to_node(Kind::Turns, &r.to).any(|x| x.from != r.from) {
+                        return Some(format!("{} is turned by something else already", self.element_name(*to)));
+                    }
+                    if check_shafts && self.find(*from).is_some() && self.find(*to).is_some() && !self.shafts_meet(*from, *to) {
+                        return Some(format!("the shafts of {} and {} no longer meet", self.element_name(*from), self.element_name(*to)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Why `author` may not redo the graph changes recorded on `done`, if they may not.
+    pub(super) fn redo_graph_refused(&mut self, author: &str, done: &Done) -> Option<String> {
+        use crate::rules::Action as Rule;
+        if let Some(why) = self.restore_joints_refused(&done.action, true, &done.graph.added, &done.graph.removed, true) {
+            return Some(why);
+        }
+        for r in &done.graph.removed {
+            match (r.kind, &r.from, &r.to) {
+                (Kind::FittedTo, Node::Element(part), Node::Element(host)) => {
+                    if !self.graph.contains(r) {
+                        return Some(format!("{} is no longer fitted on {}", self.element_name(*part), self.element_name(*host)));
+                    }
+                    if matches!(done.action, WorldAction::Related) && self.held_by(author).is_some() {
+                        return Some("you are carrying something: set it down before redoing".into());
+                    }
+                    if self.held.iter().any(|(p, h)| h.id == self.root_of(*part) && p != author)
+                        || self.holder_of(*part).is_some_and(|h| h.player != author)
+                    {
+                        return Some(format!("someone else has {}", self.element_name(*host)));
+                    }
+                    let at = self.find(*host).map_or([0.0; 3], |pl| pl.pos);
+                    for e in [*part, *host] {
+                        if let Err(denial) = self.check_rule(author, &Rule::CutOrCarry { at, owner: self.owner_of(e), given: &self.given_of(e), locked: self.is_locked(e) }) {
+                            return Some(denial.reason);
+                        }
+                    }
+                    if let Some(why) = self.staked_off_thing(author, *host) {
+                        return Some(why);
+                    }
+                }
+                (Kind::Holds, Node::Player(p), Node::Element(id)) if !self.graph.contains(r) => {
+                    return Some(format!("{} is no longer held by {p}", self.element_name(*id)));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Why `author` (of height `size`) may not redo `action` under the world's current rules and
     /// wilderness state, if they may not. A piece the same change made (a cut's, split again as it
     /// settled) is not in the world yet: what it came of is asked, once.
-    pub(super) fn redo_refused(&mut self, author: &str, size: f32, action: &WorldAction) -> Option<String> {
+    pub(super) fn redo_refused(&mut self, author: &str, size: f32, action: &WorldAction, graph: &crate::graph::GraphDelta) -> Option<String> {
         use crate::rules::Action as Rule;
         if !matches!(action, WorldAction::Many(_))
             && let Some(why) = self.staked_off_action(author, action, true)
@@ -344,6 +489,9 @@ impl World {
             }
             WorldAction::RemoveElement(pl) => {
                 self.find(pl.id)?;
+                if let Some((_, on)) = self.fitted_on(pl.id).first() {
+                    return Some(format!("{} is fitted on {}: take it off first", self.element_name(*on), self.element_name(pl.id)));
+                }
                 if let Some(why) = self.in_use(pl.id, author).or_else(|| self.anothers_kept(author, pl.id)).or_else(|| self.others_rest_on(author, pl.id)).or_else(|| self.buries(super::buried::Change::Lift(pl.id), &[])) {
                     return Some(why);
                 }
@@ -353,6 +501,9 @@ impl World {
             }
             WorldAction::CutElement { original, .. } => {
                 self.find(original.id)?;
+                if let Some((_, on)) = self.fitted_on(original.id).first() {
+                    return Some(format!("{} is fitted on {}: take it off first", self.element_name(*on), self.element_name(original.id)));
+                }
                 if let Some(why) = self.in_use(original.id, author).or_else(|| self.seat_in_use(original.id)).or_else(|| self.others_rest_on(author, original.id)) {
                     return Some(why);
                 }
@@ -363,7 +514,12 @@ impl World {
             }
             WorldAction::RelocateElement { id, before, after, dropped } => {
                 let mut pl = self.find(*id)?.clone();
-                if let Some(why) = self.in_use(*id, author).or_else(|| self.others_rest_on(author, *id)) {
+                let releasing = graph.removed.iter().any(|r| {
+                    (r.kind == Kind::Holds && r.to == Node::Element(*id) && r.from == Node::Player(author.to_string()))
+                        || (r.kind == Kind::FittedTo && r.from == Node::Element(*id))
+                });
+                let blocked = if releasing { None } else { self.in_use(*id, author) };
+                if let Some(why) = blocked.or_else(|| self.others_rest_on(author, *id)) {
                     return Some(why);
                 }
                 // Taken up, or shoved, where it was; and set down, if it was, where it went.
@@ -386,7 +542,7 @@ impl World {
                 }
                 self.put_back_refused(author, size, pl)
             }
-            WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
+            WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a, graph)),
             // An upgrade is worked out again as it is redone, its owner asked first (`upgrade`).
             WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
             WorldAction::Worked { spent, .. } => spent

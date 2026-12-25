@@ -356,6 +356,8 @@ pub struct World {
     lives: lives::Lives,
     /// What came of each thing: worn, used, warmed, burnt (`things`).
     things: BTreeMap<u32, Thing>,
+    /// Incremented whenever `things` changes, so `Toil` detects changes without cloning `things`.
+    things_rev: u64,
     /// What is fitted to something no one holds, and so is drawn though it is out of the solids.
     fitted_shown: std::collections::BTreeSet<u32>,
     /// Births the tick under way has let happen, and why each parent's last child came to nothing (to
@@ -558,6 +560,7 @@ impl World {
             tick_open: false,
             lives,
             things: save.things.clone(),
+            things_rev: 0,
             fitted_shown: Default::default(),
             births_this_tick: 0,
             unborn: BTreeMap::new(),
@@ -1321,6 +1324,7 @@ impl World {
         // Put back as it was (an undo, sent back and put down again), it is as worn and as full.
         if let Some(thing) = self.history.dormant_things.remove(&pl.id) {
             self.things.insert(pl.id, thing);
+            self.things_rev = self.things_rev.wrapping_add(1);
         }
         if let Some(record) = record {
             self.history.dormant.remove(&pl.id);
@@ -1359,6 +1363,7 @@ impl World {
         }
         if let Some(thing) = self.things.remove(&id) {
             self.history.dormant_things.insert(id, thing);
+            self.things_rev = self.things_rev.wrapping_add(1);
         }
         self.fitted_shown.remove(&id);
         let sdf_bounds = self.sdf_bounds_of(&removed);

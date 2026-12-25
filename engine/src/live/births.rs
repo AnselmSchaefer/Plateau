@@ -55,7 +55,7 @@ impl Family {
     }
 
     pub(crate) fn check(&self, id: u32) -> bool {
-        self.first != 0 && self.at.iter().all(|v| v.is_finite()) && self.spread.is_finite() && self.spread > 0.0 && (self.generation == 0) == (self.first == id)
+        self.first != 0 && self.at.iter().all(|v| v.is_finite()) && self.spread.is_finite() && self.spread > 0.0 && (self.first != id || self.generation == 0)
     }
 }
 

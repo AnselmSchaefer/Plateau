@@ -116,58 +116,71 @@ impl World {
         out
     }
 
-    /// `Hold { id, hand, grip }`: the actor takes `id` by its grip `grip` in their hand `hand`.
-    pub(super) fn hold(&mut self, actor: &mut Actor<'_>, id: u32, hand: u16, grip: u16) -> Outcome {
-        let deny = |why: String| Outcome::Denied(why);
-        let Some(pl) = self.find(id).cloned() else { return deny("aim at a thing within reach to hold it".into()) };
+    /// Why `player` (whose body is `body`) may not hold `id` by `grip` in `hand`, if they may not.
+    /// Returns `None` if holding would succeed or is already held in that hand.
+    pub fn hold_refused(&mut self, player: &str, body: &Body, id: u32, hand: u16, grip: u16) -> Option<String> {
+        let Some(pl) = self.find(id).cloned() else { return Some("aim at a thing within reach to hold it".into()) };
         let name = self.element_name(id);
-        let Some(h) = self.hands_of(actor.id).iter().find(|h| h.id == hand).cloned() else {
-            return deny(if self.hands_of(actor.id).is_empty() {
+        let Some(h) = self.hands_of(player).iter().find(|h| h.id == hand).cloned() else {
+            return Some(if self.hands_of(player).is_empty() {
                 format!("you have no hand to hold {name} with: carry it (G), or be a character with hands")
             } else {
                 "you have no such hand".into()
             });
         };
-        if let Some((_, _, other)) = self.in_hands(actor.id).into_iter().find(|(k, ..)| *k == hand) {
-            return if other == id { Outcome::Unchanged(format!("already holding {name}")) } else { deny(format!("your {} holds {}: put it down first", h.name, self.element_name(other))) };
+        if let Some((_, _, other)) = self.in_hands(player).into_iter().find(|(k, ..)| *k == hand) {
+            return (other != id).then(|| format!("your {} holds {}: put it down first", h.name, self.element_name(other)));
         }
         let Some(g) = self.workings_of(id).and_then(|w| w.grip(grip)).cloned() else {
-            return deny(format!("{name} has no grip to hold it by"));
+            return Some(format!("{name} has no grip to hold it by"));
         };
-        let carried = self.held_by(actor.id).is_some_and(|c| c.id == id);
+        let carried = self.held_by(player).is_some_and(|c| c.id == id);
         if !carried && self.is_held(id) {
-            return deny(match self.fitted_to(id) {
+            return Some(match self.fitted_to(id) {
                 Some((host, _)) => format!("{name} is fitted to {}: hold that, or take it off", self.element_name(host)),
                 None => format!("{name} is in someone's hand already"),
             });
         }
         let s = pl.scale;
         if g.across * s > h.opening {
-            return deny(format!("the {} of {name} is {} thick, and your {} closes about {}", g.name, length(g.across * s), h.name, length(h.opening)));
+            return Some(format!("the {} of {name} is {} thick, and your {} closes about {}", g.name, length(g.across * s), h.name, length(h.opening)));
         }
         let kg = self.loaded_kg(id);
         // What is in the pack is on their back: a full one leaves a hand for the shovel that filled it.
-        let strength = self.player_strength_kg(actor.id, actor.body.size);
+        let strength = self.player_strength_kg(player, body.size);
         if kg > h.load.least(strength) {
-            return deny(format!("{name} weighs {}, and your {} holds {}", format_mass(kg), h.name, format_mass(h.load.least(strength).most(0.0))));
+            return Some(format!("{name} weighs {}, and your {} holds {}", format_mass(kg), h.name, format_mass(h.load.least(strength).most(0.0))));
         }
         if self.carry_physics(id).is_none_or(|p| p.rooted) {
-            return deny(format!("{name} is fast in the ground"));
+            return Some(format!("{name} is fast in the ground"));
         }
         if !carried {
-            if let Err(denial) = self.check_rule(actor.id, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
-                return deny(denial.reason);
+            if let Err(denial) = self.check_rule(player, &Rule::CutOrCarry { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
+                return Some(denial.reason);
             }
-            if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.others_rest_on(actor.id, id)).or_else(|| self.common_crossing(id)).or_else(|| self.seat_in_use(id)) {
-                return deny(why);
+            if let Some(why) = self.staked_off_thing(player, id).or_else(|| self.others_rest_on(player, id)).or_else(|| self.common_crossing(id)).or_else(|| self.seat_in_use(id)) {
+                return Some(why);
             }
-            let Some(palm) = self.palm(actor.id, actor.body, hand) else { return deny("you have no such hand".into()) };
+            let Some(palm) = self.palm(player, body, hand) else { return Some("you have no such hand".into()) };
             let away = far(palm, pl.transform().local_to_world_point(g.at));
             if away > h.reach {
-                return deny(format!("{name} is out of reach of your {} ({} away): come closer", h.name, length(away)));
+                return Some(format!("{name} is out of reach of your {} ({} away): come closer", h.name, length(away)));
             }
         }
-        if carried {
+        None
+    }
+
+    /// `Hold { id, hand, grip }`: the actor takes `id` by its grip `grip` in their hand `hand`.
+    pub(super) fn hold(&mut self, actor: &mut Actor<'_>, id: u32, hand: u16, grip: u16) -> Outcome {
+        if let Some(why) = self.hold_refused(actor.id, actor.body, id, hand, grip) {
+            return Outcome::Denied(why);
+        }
+        let name = self.element_name(id);
+        if self.in_hands(actor.id).into_iter().any(|(k, _, other)| k == hand && other == id) {
+            return Outcome::Unchanged(format!("already holding {name}"));
+        }
+        let grip_name = self.workings_of(id).and_then(|w| w.grip(grip)).map(|g| g.name.clone()).unwrap_or_default();
+        if self.held_by(actor.id).is_some_and(|c| c.id == id) {
             self.held.remove(actor.id);
         }
         self.unseat_from(id);
@@ -175,7 +188,7 @@ impl World {
         self.relate(Relation::holds(actor.id, id, hand, grip));
         self.sync_held();
         self.dirty = true;
-        Outcome::Done(self.summary(format!("holding {name} by its {}", g.name)))
+        Outcome::Done(self.summary(format!("holding {name} by its {grip_name}")))
     }
 
     /// `Release { hand, pos, rot }`: what the actor's hand holds set down at `pos`, turned by `rot`.
@@ -427,7 +440,7 @@ impl World {
         if kg > most {
             return Some(format!("{name} weighs {}, and the {} of {host} holds {}", format_mass(kg), s.name, format_mass(most)));
         }
-        if self.depth_under(id) + 1 + self.depth_under(to) > Self::MOST_DEEP {
+        if self.depth_above(to) + 1 + self.depth_below(id) > Self::MOST_DEEP {
             return Some("too much is fitted on one thing already".into());
         }
         if !on.clips.is_empty() || !pl.clips.is_empty() {
@@ -513,22 +526,31 @@ impl World {
         let kg = self.loaded_kg(id);
         let spare = self.player_strength_kg(actor.id, actor.body.size) - self.carried_pack_kg(actor.id);
         let into_arms = self.held_by(actor.id).is_none() && kg <= spare;
-        self.unrelate(&Relation::fitted_to(id, host, socket));
-        self.fitted_shown.remove(&id);
-        // Undone, it is back where it was.
-        self.history.push(WorldAction::Related);
-        self.wake(root);
-        if into_arms {
-            let from = self.find(id).map(|pl| pl.transform()).expect("a fitted thing is in the world");
-            self.held.insert(actor.id.to_string(), Held { id, from });
-            self.sync_held();
-            return Outcome::Done(self.summary(format!("took {name} off {on}: you carry it")));
-        }
         let from = self.find(id).map(|pl| pl.transform()).expect("a fitted thing is in the world");
         let [fx, fz] = actor.body.forward();
         let h = actor.body.size;
         let beside = PlacementTransform::with_rot([feet[0] - fz * 0.6 * h, feet[1], feet[2] + fx * 0.6 * h], from.rot, from.scale);
         let tf = self.lifted_clear(id, beside);
+        if !into_arms {
+            if let Err(denial) = self.check_rule(actor.id, &Rule::PlaceElement { at: tf.pos, player_size: actor.body.size }) {
+                return Outcome::Denied(denial.reason);
+            }
+            if let Some(mut pl) = self.find(id).cloned() {
+                pl.set_transform(tf);
+                if let Some(why) = self.drop_refused(actor.id, &pl, from.pos).or_else(|| self.staked_off_at(actor.id, &pl)) {
+                    return Outcome::Denied(why);
+                }
+            }
+        }
+        self.unrelate(&Relation::fitted_to(id, host, socket));
+        self.wake(root);
+        if into_arms {
+            // Undone, it is back where it was.
+            self.history.push(WorldAction::Related);
+            self.held.insert(actor.id.to_string(), Held { id, from: tf });
+            self.sync_held();
+            return Outcome::Done(self.summary(format!("took {name} off {on}: you carry it")));
+        }
         self.sync_held();
         self.let_go(actor.id, id, tf, None);
         Outcome::Done(self.summary(format!("took {name} off {on}, and set it down")))
@@ -599,6 +621,10 @@ impl World {
             return Outcome::Denied("how much?".into());
         }
         let Some(at) = self.place_of(id).map(|tf| tf.pos) else { return Outcome::Denied(format!("{name} is gone")) };
+        let root = self.root_of(id);
+        if self.held.iter().any(|(p, h)| (h.id == id || h.id == root) && p != actor.id) || self.holder_of(id).is_some_and(|h| h.player != actor.id) {
+            return Outcome::Denied(format!("someone else has {name}"));
+        }
         if let Some(why) = self.locked_off(actor.id, id).or_else(|| self.staked_off_thing(actor.id, id)) {
             return Outcome::Denied(why);
         }
@@ -613,6 +639,10 @@ impl World {
         }
         let counted = self.counts_material_in(self.mode_where(actor.id, at));
         let kg = kg.least(room as f32 / per_kg);
+        let added = ((kg * per_kg) as u64).min(room);
+        if added == 0 {
+            return Outcome::Denied("too little to add to the tank".into());
+        }
         if counted {
             let mut pack = self.inventory(actor.id);
             if let Err(why) = pack.take(material, kg) {
@@ -620,7 +650,7 @@ impl World {
             }
             self.record_inventory(actor.id, material, -kg);
         }
-        let change = WorldAction::Worked { worn: Vec::new(), spent: None, filled: Some((id, ((kg * per_kg) as u64).min(room))) };
+        let change = WorldAction::Worked { worn: Vec::new(), spent: None, filled: Some((id, added)) };
         self.redo_worked(&change);
         self.history.push(change);
         Outcome::Done(self.summary(format!("put {} of {} in {name}", format_mass(kg), material.name())))

@@ -63,8 +63,32 @@ impl World {
         for (b, a) in blocked.iter_mut().zip(self.field_at(id, &points, crate::SIZES[1].1)?) {
             *b = a.is_some_and(|a| a.material.is_solid() && a.distance <= 0.0);
         }
-        for (b, p) in blocked.iter_mut().zip(&points) {
-            *b = *b || self.shaded_by_solid(id, *p);
+        if !points.is_empty() {
+            let (mut rlo, mut rhi) = (points[0], points[0]);
+            for p in &points[1..] {
+                for a in 0..3 {
+                    rlo[a] = rlo[a].least(p[a]);
+                    rhi[a] = rhi[a].most(p[a]);
+                }
+            }
+            let overlaps = |(a, b): ([f32; 3], [f32; 3])| (0..3).all(|k| a[k] <= rhi[k] && b[k] >= rlo[k]);
+            let mut boxes = self.scene.area_solid_boxes_overlapping(rlo, rhi);
+            boxes.extend(self.runtime.solid_bounds_except(id, &[]).filter(|&b| overlaps(b)));
+            boxes.extend(
+                self.region
+                    .log
+                    .sdf_elements
+                    .iter()
+                    .filter(|e| e.placed.id != id && e.placed.is_promoted() && overlaps((e.world_lo, e.world_hi)))
+                    .map(|e| (e.world_lo, e.world_hi)),
+            );
+            if !boxes.is_empty() {
+                for (b, p) in blocked.iter_mut().zip(&points) {
+                    if !*b && boxes.iter().any(|&(lo, hi)| (0..3).all(|k| lo[k] <= p[k] && hi[k] >= p[k])) {
+                        *b = true;
+                    }
+                }
+            }
         }
         Ok(blocked
             .chunks(RAYS.len() * ALONG.len())

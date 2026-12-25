@@ -33,11 +33,6 @@ impl World {
         }) || self.solid_boxes_in(id, riders, lo, hi)
     }
 
-    /// Whether anything solid but `id` stands at `p`, by its box: what keeps the light from there.
-    pub(super) fn shaded_by_solid(&self, id: u32, p: [f32; 3]) -> bool {
-        self.solid_boxes_in(id, &[], p, p)
-    }
-
     fn solid_boxes_in(&self, id: u32, riders: &[u32], lo: [f32; 3], hi: [f32; 3]) -> bool {
         let overlaps = |(a, b): Box3| (0..3).all(|k| a[k] <= hi[k] && b[k] >= lo[k]);
         !self.scene.area_solids_overlapping(lo, hi, &[]).is_empty()
