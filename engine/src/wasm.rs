@@ -69,7 +69,6 @@ impl Default for Limits {
 /// An area's module checked and compiled, ready to be instantiated: once for each thread that
 /// samples it.
 pub struct Compiled {
-    engine: Engine,
     module: Module,
     limits: Limits,
     /// Whether it opens what it is placed on (`opens`, phase S), once asked.
@@ -92,7 +91,7 @@ impl Compiled {
         config.wasm_simd(false);
         let engine = Engine::new(&config)?;
         let module = Module::new(&engine, bytes)?;
-        Ok(Compiled { engine, module, limits, opens: std::sync::OnceLock::new() })
+        Ok(Compiled { module, limits, opens: std::sync::OnceLock::new() })
     }
 
     /// Whether an element of it takes away from what it is placed on (its `opens`, WORLD_PLAN.md phase S), asked once at its middle (whatever its params: the
@@ -122,18 +121,26 @@ impl Compiled {
     /// host's `landscape`, WORLD_PLAN.md phase T), if it lies in one.
     pub fn instantiate_in(&self, seed: u64, params: &[f32], land: Option<std::sync::Arc<crate::landscape::Window>>) -> Result<Wasm> {
         check_params(params)?;
-        let ctx = Ctx { seed, params: params.to_vec(), relations: Vec::new(), land, limits: StoreLimitsBuilder::new().memory_size(self.limits.memory).instances(1).build() };
-        let mut store = Store::new(&self.engine, ctx);
+        Wasm::make(&self.module, self.limits, Given { seed, params: params.to_vec(), relations: Vec::new(), land })
+    }
+}
+
+impl Wasm {
+    /// An instance of `module` that has not run yet, given `given`.
+    fn make(module: &Module, limits: Limits, given: Given) -> Result<Wasm> {
+        let engine = module.engine();
+        let ctx = Ctx { given, limits: StoreLimitsBuilder::new().memory_size(limits.memory).instances(1).build() };
+        let mut store = Store::new(engine, ctx);
         store.limiter(|ctx| &mut ctx.limits);
-        if self.limits.fuel_per_sample.is_some() {
+        if limits.fuel_per_sample.is_some() {
             store.set_fuel(FUEL_PER_CALL)?;
         }
-        let mut linker = Linker::new(&self.engine);
-        linker.func_wrap(HOST, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
+        let mut linker = Linker::new(engine);
+        linker.func_wrap(HOST, "seed", |caller: Caller<'_, Ctx>| caller.data().given.seed as i64)?;
         linker.func_wrap(HOST, "params", give_params)?;
         linker.func_wrap(HOST, "relations", give_relations)?;
         linker.func_wrap(HOST, "landscape", give_landscape)?;
-        let instance = linker.instantiate(&mut store, &self.module)?;
+        let instance = linker.instantiate(&mut store, module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
             (Ok(f), Ok(p)) => Some((f, p)),
@@ -191,20 +198,28 @@ impl Compiled {
             opens,
             store,
             memory,
-            fuel_per_sample: self.limits.fuel_per_sample,
+            module: module.clone(),
+            limits,
+            fuel_per_sample: limits.fuel_per_sample,
             stopped: false,
             spent: 0,
         })
     }
 }
 
-struct Ctx {
+/// What an instance is made with, besides its module.
+#[derive(Clone)]
+struct Given {
     seed: u64,
     params: Vec<f32>,
     /// What `host.relations` answers: those of declared kinds it is an end of (`Wasm::see_relations`).
     relations: Vec<crate::Related>,
     /// What `host.landscape` answers: the part of the landscape the area lies in, if any.
     land: Option<std::sync::Arc<crate::landscape::Window>>,
+}
+
+struct Ctx {
+    given: Given,
     limits: StoreLimits,
 }
 
@@ -222,7 +237,7 @@ pub fn check_params(params: &[f32]) -> Result<()> {
 /// `host.params`: the list written into room the module gives (its `cabi_realloc`, as the
 /// canonical ABI lowers a list it is to own), its pointer and length at `ret`.
 fn give_params(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
-    let params = caller.data().params.clone();
+    let params = caller.data().given.params.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let at = if params.is_empty() {
         // An empty list owns nothing: any pointer aligned for f32 will do.
@@ -250,7 +265,7 @@ fn give_params(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
 /// kind, whether it is the `from`, the other end, its numbers) and each string and list in room the
 /// module gives (its `cabi_realloc`), the list's pointer and length at `ret`.
 fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
-    let relations = caller.data().relations.clone();
+    let relations = caller.data().given.relations.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let realloc = caller
         .get_export("cabi_realloc")
@@ -300,7 +315,7 @@ fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()>
 /// ways'), each list in room the module gives, as
 /// the canonical ABI lays them out for a 32-bit module.
 fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
-    let land = caller.data().land.clone();
+    let land = caller.data().given.land.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let Some(land) = land else {
         let data = memory.data_mut(&mut caller);
@@ -396,6 +411,9 @@ type Tick = TypedFunc<(f32, f32, u32, u32), u32>;
 /// An area's module, made and running. After an error (a trap, fuel run out, an answer the engine
 /// cannot read) it is not to be asked again: its memory may be anything.
 pub struct Wasm {
+    /// What it was made of, to make it anew (`set_memory`).
+    module: Module,
+    limits: Limits,
     instance: wasmtime::Instance,
     store: Store<Ctx>,
     memory: Memory,
@@ -550,8 +568,16 @@ impl Wasm {
     }
 
     /// Goes on from `kept`, another instance's of the same module, seed and params.
+    ///
+    /// A memory only ever grows, by the most it was asked at once, and how much that was depends on
+    /// who asked: a world opened from a save asks more at once than one played on. So where this
+    /// one's is already the larger, it is made anew first. (Left larger, the two would not grow
+    /// alike from here on.)
     pub fn set_memory(&mut self, kept: &ScriptMemory) -> Result<()> {
         const PAGE: usize = 1 << 16;
+        if self.memory.data_size(&self.store) > kept.len {
+            *self = Wasm::make(&self.module, self.limits, self.store.data().given.clone())?;
+        }
         let len = self.memory.data_size(&self.store);
         if kept.len > len {
             self.memory.grow(&mut self.store, (kept.len - len).div_ceil(PAGE) as u64)?;
@@ -597,7 +623,7 @@ impl Wasm {
 
     /// What `host.relations` answers from now on: the relations of declared kinds it is an end of.
     pub fn see_relations(&mut self, relations: Vec<crate::Related>) {
-        self.store.data_mut().relations = relations;
+        self.store.data_mut().given.relations = relations;
     }
 
     /// The kinds of relation it declares (WORLD_PLAN.md phase O), each

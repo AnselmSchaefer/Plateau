@@ -13,12 +13,12 @@ use plateau_engine::character::CapabilityCaps;
 use plateau_engine::compose::euler_quat;
 use plateau_engine::cut::placement_pos_for_aim;
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
-use plateau_engine::live::{Action, ActionLog, Gaze, LoggedPlayer, Outcome, SculptTarget, Told, World, replay};
+use plateau_engine::live::{Action, ActionLog, Actor, Checkpoint, Gaze, LoggedPlayer, Outcome, SculptTarget, Told, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::rules::AreaPolicy;
 use plateau_engine::session::{DivergedKind, Joining, Line, MOST_GUESSED, MOST_KEPT, Replica, Session, Submission};
-use plateau_engine::{Inputs, Limits, laws};
+use plateau_engine::{Inputs, Limits, Material, laws};
 
 const PERSON: f32 = 1.7;
 const NAMES: [&str; 3] = ["ann", "bea", "cal"];
@@ -715,6 +715,63 @@ fn reconnect_and_depart_reject_stale_and_replayed_submissions() {
         assert!(net.session.submit(bad).is_none(), "invalid player id {bad_id:?} must be ignored");
     }
     assert_eq!(net.session.seq(), seq_before);
+}
+
+/// Whoever comes in is let in after every change made, however long the world was played before
+/// (docs/HAND_FINDINGS.md, G63: no one was, once a player had dug). The world they come into is
+/// the session's, and stays it as both go on.
+#[test]
+fn one_can_come_in_after_every_change() {
+    let mut world = open(WorldSave { mode: WorldMode::World, ..garden() });
+    let mut ann = standing(&mut world, 33.9, 46.5);
+    let change = |world: &mut World, body: &mut Body, a: Action| {
+        let what = a.name();
+        let o = world.apply_settled(Actor { id: "ann", body }, a);
+        assert!(matches!(o, Outcome::Done(_)), "{what}: {o:?}");
+        o
+    };
+    let comes_in = |world: &World, after: &str| {
+        let wire = serde_json::to_vec(&world.checkpoint().unwrap()).unwrap();
+        let there: Checkpoint = serde_json::from_slice(&wire).unwrap();
+        let late = there.open(&repo(), Limits::default()).unwrap_or_else(|e| panic!("no one can come in after {after}: {e:#}"));
+        same(&late, world, after);
+        late
+    };
+    let dig = |at: [f32; 3], radius: f32, blend: f32| Action::Sculpt {
+        edit: Edit::carve(Shape::Sphere { radius }, at, blend, None, PERSON),
+        hit: at,
+        tool: Tool::Shovel,
+        target: SculptTarget::Terrain { aimed: None },
+    };
+    // What G63 was seen after, in its order: an oak, felled, and a hole in the lawn as wide as a
+    // person digs; then things that keep scripts of their own.
+    let oak = [36.745_45, -0.088_869_58, 45.258_087];
+    change(&mut world, &mut ann, place(OAK, oak, 0.0));
+    comes_in(&world, "an oak placed");
+    let id = world.placed[0].id;
+    let cut = Action::Cut { id, hit: [36.492_573, 0.928_782_05, 45.236_56], dir: [0.572_372_44, -0.797_113_4, 0.192_354], tool: Tool::Saw, material: Some(Material::Wood) };
+    change(&mut world, &mut ann, cut);
+    comes_in(&world, "the oak felled");
+    for (i, at) in [[30.142_809, -0.072_569_69, 46.588_413], [32.250_63, -0.048_774_015, 51.202_27], [36.0, -0.05, 52.0]].into_iter().enumerate() {
+        change(&mut world, &mut ann, dig(at, 1.275, 0.446_25));
+        comes_in(&world, &format!("hole {i}"));
+    }
+    for (module, x) in [(LANTERN, 40.0), (COPTER, 44.0), (LOG, 48.0)] {
+        change(&mut world, &mut ann, place(module, [x, 0.05, 50.0], 0.0));
+        comes_in(&world, module);
+    }
+    let mut late = comes_in(&world, "all of it");
+    let mut ann_there = ann.clone();
+    for step in 0..5 {
+        let at = [38.0 + step as f32, -0.05, 56.0];
+        let a = dig(at, 0.6, 0.1);
+        assert_eq!(change(&mut world, &mut ann, a.clone()), change(&mut late, &mut ann_there, a));
+        for _ in 0..20 {
+            let tick = Action::Advance { ticks: 3 };
+            assert_eq!(world.apply(Actor { id: "ann", body: &mut ann }, tick.clone()), late.apply(Actor { id: "ann", body: &mut ann_there }, tick));
+        }
+        same(&late, &world, "going on");
+    }
 }
 
 /// Falling past `MOST_KEPT` forces a checkpoint rejoin; joining from a cached checkpoint + tail
