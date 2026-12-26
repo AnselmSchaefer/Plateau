@@ -75,6 +75,8 @@ pub struct Build {
     laid: Option<(String, Site, Vec<Laid>)>,
     /// What is being built by itself, and how many seconds until the next of it is done.
     going: Option<(u32, f32)>,
+    /// Why what is being built by itself waits, if it does: its builder is another size meanwhile.
+    waits: Option<String>,
 }
 
 /// The designs of the Gallery that this engine can build.
@@ -197,6 +199,9 @@ impl Build {
     /// The next step of the project `id`, done as `how` says. If it is no longer what was agreed to,
     /// what is left is worked out again.
     fn step(&mut self, world: &mut World, who: &str, body: &Body, id: u32, how: How) -> Result<Option<Action>, String> {
+        if let Some(why) = world.project_waits(id, body.size) {
+            return Err(why);
+        }
         let root = world.root.clone();
         let designs = &self.choice_of(world, id)?.designs;
         match blueprint::next(world, &root, designs, id, how) {
@@ -222,6 +227,9 @@ impl Build {
         if self.tried.is_some() {
             return Err("finish reviewing the estimate first, or press Esc to dismiss it".into());
         }
+        if let Some(why) = world.project_waits(id, body.size) {
+            return Err(why);
+        }
         let p = world.project(id).ok_or("it is not being built any more")?;
         if p.plan.steps[p.completed()..].iter().all(|s| s.delegated) {
             self.going = p.next_step().map(|s| (id, seconds(s.cost.ticks)));
@@ -231,8 +239,14 @@ impl Build {
         self.work_out(world, who, body, Site { origin: p.plan.origin, turn: p.plan.turn }, Some(id), true)
     }
 
-    /// What goes on by itself, `dt` later: what is asked of the world for it now, if anything.
+    /// What goes on by itself, `dt` later: what is asked of the world for it now, if anything. While
+    /// its builder is another size than it was planned for it waits (said once), and goes on after.
     fn go_on(&mut self, world: &mut World, who: &str, body: &Body, dt: f32) -> Result<Option<Action>, String> {
+        let on = self.going.map(|(id, _)| id).or_else(|| self.tried.as_ref().filter(|t| t.go)?.project);
+        let waited = std::mem::replace(&mut self.waits, on.and_then(|id| world.project_waits(id, body.size)));
+        if let Some(why) = &self.waits {
+            return if waited.is_some() { Ok(None) } else { Err(format!("the building waits: {why}")) };
+        }
         // F3 authorizes changing who works, but never a different operation or price.
         if let Some(id) = self.tried.as_ref().filter(|t| t.go).and_then(|t| t.project)
             && let Some(e) = self.agreed()
@@ -379,6 +393,7 @@ impl Build {
         let says = choice.ok().and_then(|c| Some(c.designs.steps(&c.sha256).ok()?.get(at)?.says())).unwrap_or_default();
         let going = self.going.filter(|(of, _)| *of == id);
         s += &match going {
+            Some(_) if self.waits.is_some() => format!("\n  it waits at {}, {says}: {}", next.name, self.waits.as_deref().unwrap_or_default()),
             Some((_, left)) => format!("\n  being done: {}, {says}, {:.0} s more\n  (F3 stops after it{})", next.name, left.max(0.0).ceil(), if self.open { ", F2 leaves it to go on" } else { "; F2 shows it" }),
             None => format!(
                 "\n  next: {}, {says} ({:.0} s of work)\n  (Enter does it, F4 looks whether you made it, F3 has all that is left done, Shift+F3 gives it up, Tab the next, F2 leaves)",
@@ -674,6 +689,13 @@ mod tests {
         let revision = build.enter(&mut world, "ann", &me).unwrap().unwrap();
         take(&mut build, &mut world, revision);
         build.go(&world, "ann", &me, 1).unwrap();
+        // While she is tiny it waits, says so once, and is not given up (G55).
+        let tiny = Body::of_size(SIZES[0].1);
+        let why = "this was planned for a person 1.70 m tall: grow to that size to go on";
+        assert_eq!(build.go_on(&mut world, "ann", &tiny, 60.0), Err(format!("the building waits: {why}")));
+        assert_eq!(build.go_on(&mut world, "ann", &tiny, 60.0), Ok(None));
+        assert!(build.going.is_some() && build.lines(&world).unwrap().contains(why), "{:?}", build.lines(&world));
+        assert_eq!(build.step(&mut world, "ann", &tiny, 1, How::Delegated), Err(why.into()));
         build.open = false;
         let mut said = Vec::new();
         for _ in 0..600 {

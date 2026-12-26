@@ -684,12 +684,13 @@ impl Player {
         }
     }
 
-    /// Begins growing or shrinking to `to`, the chunks held as they are shown (`seen`).
-    fn begin_change(&mut self, to: f32) {
+    /// Begins growing or shrinking to `to`, the chunks held as they are shown (`seen`); if there is no
+    /// room for it any more, it is said (`step`).
+    fn begin_change(&mut self, area: &mut dyn Region, to: f32) {
         let s = self.body.size.min(to);
         // Growing, the chunks shown until now, about the eye they are shown about.
         self.held = Some(if s == self.body.size { (s, self.eye.unwrap_or(self.body.eye())) } else { (s, self.eye_at(s)) });
-        self.body.grow_to(to);
+        self.body.grow_to(area, to).expect("the area asked");
     }
 
     fn looking(&self) -> Vec3 {
@@ -921,6 +922,8 @@ impl EditCtx<'_> {
             pitch: 0.0,
             flat: CarriedItem::is_rot_horizontal(pl.transform().rot),
             aim: None,
+            there: Ok(Vec3::ZERO),
+            asked: None,
             mesh,
         });
     }
@@ -1346,10 +1349,11 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             ctx.place.fitted = None;
         }
         if scroll.delta.y > 0.0 || keys.just_pressed(KeyCode::BracketRight) {
-            ctx.place.adjust_scale(1.15);
+            ctx.place.adjust_scale(1.15, psize);
         } else if scroll.delta.y < 0.0 || keys.just_pressed(KeyCode::BracketLeft) {
-            ctx.place.adjust_scale(1.0 / 1.15);
+            ctx.place.adjust_scale(1.0 / 1.15, psize);
         }
+        ctx.place.ask_most(&ctx.world.0);
         let reach = a.reach * 45.0;
         let aim_hit = {
             let mut combined = ctx.world.0.combined();
@@ -1764,6 +1768,11 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 item.pitch = (item.pitch - 10.0f32.to_radians()).clamp(-50.0f32.to_radians(), 50.0f32.to_radians());
             }
         }
+        if let Some(held) = ctx.world.0.held_by(&ctx.sculpt.player_id)
+            && let Some(item) = &mut ctx.carry.held
+        {
+            item.ask(&mut ctx.world.0, held.id);
+        }
         if keys.just_pressed(KeyCode::KeyG) || (grabbed && buttons.just_pressed(MouseButton::Left)) {
             if let Some(target_aim) = ctx.carry.held.as_ref().and_then(|h| h.aim) {
                 ctx.drop_carried_at(target_aim, player);
@@ -2147,8 +2156,7 @@ fn look_and_ask(
         match ctx.world.0.active_character(&ctx.sculpt.player_id) {
             Some(c) => player.say(format!("you are {} ({:.2} m): J changes character, back to yourself after the last", c.spec.body.name, c.spec.body.height)),
             None => {
-                let mut combined = ctx.world.0.combined();
-                change_size(&mut player, &mut combined, to);
+                change_size(&mut player, &mut ctx.world.0.walking(&ctx.sculpt.player_id), to);
             }
         }
     }
@@ -2205,7 +2213,6 @@ fn look_and_ask(
     }
 }
 
-/// Starts growing or shrinking to `to`, keeping in view the point looked at.
 /// `J`: the next in the ring of characters (yourself, each module, yourself again).
 fn character_input(ctx: &mut EditCtx<'_>, player: &mut Player) {
     if ctx.characters.modules.is_empty() {
@@ -2225,11 +2232,22 @@ fn character_input(ctx: &mut EditCtx<'_>, player: &mut Player) {
     }
 }
 
+/// What one is told who has no room to be `size` tall.
+fn no_space(size: f32) -> String {
+    let to = if size == SIZES[1].1 { "normal size".into() } else { size_name(size) };
+    format!("not enough space to grow to {to}")
+}
+
 /// Asks to grow or shrink to `to`, keeping in view the point looked at. It begins once the chunks
 /// of that size are made (`draw`, `GATHER_AT_MOST`).
 fn change_size(player: &mut Player, area: &mut dyn Region, to: f32) {
     if to == player.body.size && player.body.change.is_none() {
         player.gathering = None;
+        return;
+    }
+    // Asked before anything is made ready for it: it grows to that, or not at all.
+    if player.body.room_for(area, &Body::of_size(to)).expect("the area asked").is_none() {
+        player.say(no_space(to));
         return;
     }
     let (eye, size) = (player.body.eye(), player.body.size);
@@ -2368,7 +2386,7 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
     }
     if player.body.blocked {
         player.body.blocked = false;
-        player.say("no room to grow here");
+        player.say(no_space(SIZES[1].1));
     }
     // A character walked into another area is held to that area's caps (`World::hold_to_caps`); in a
     // shared world as they are told to have walked there.
@@ -2459,6 +2477,7 @@ fn draw(
     mut visuals: ResMut<SceneVisuals>,
     mut player: ResMut<Player>,
     mut world: NonSendMut<Live>,
+    sculpt: Res<Sculpt>,
     mut open_cache: Local<OpenCache>,
     mut transforms: Placed,
     mut static_q: Query<
@@ -2552,7 +2571,7 @@ fn draw(
         && (chunks.gathered() || g.since.elapsed() >= GATHER_AT_MOST)
     {
         player.gathering = None;
-        player.begin_change(g.to);
+        player.begin_change(&mut world.walking(&sculpt.player_id), g.to);
     }
     {
         let _span = bevy::log::info_span!("chunks_place").entered();
@@ -2759,6 +2778,9 @@ fn hud(
             format_mass(item.physics.world_mass_kg),
             speed_pct
         );
+        if let Err(why) = &item.there {
+            s += &format!("\n{why}");
+        }
     } else if sculpt.active {
         let r = sculpt.radius(b.size);
         let r_str = plateau_engine::laws::length(r);
@@ -2797,9 +2819,10 @@ fn hud(
                 );
             } else {
                 let sc = place.placement_scale(b.size);
+                let most = if place.is_most(b.size) { ", as large as it may be" } else { "" };
                 let deg = (place.yaw.to_degrees().rem_euclid(360.0)).round() as i32;
                 s += &format!(
-                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, / find, R/T rotate, Wheel scale, Ctrl+R rescan)",
+                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x{most}  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, / find, R/T rotate, Wheel scale, Ctrl+R rescan)",
                     el.name
                 );
             }

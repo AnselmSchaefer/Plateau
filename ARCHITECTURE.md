@@ -140,6 +140,11 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   with the next action. One element falls, or runs out of budget falling, at most `MOST_FALLS_OF_ONE`
   times by one change, however often it settles further (`Action::Settle`), and then stays. A chop (`K`) is a cut and a push the way the player faces: no scripted
   topple.
+- **Whether it fits** is asked before anything changes, of the thing as it will be, where it will be: the
+  nearest place it is whole in and in nothing solid, with a free way there, or why there is none. Of a
+  body that is to grow or become a character: `Body::room_for` (no sizes in between: the size asked for,
+  or the one it had). Of a thing set down: `World::place_to_set_down` (`live::setting`), which the window
+  asks for the ghost, too. The law over all of it: `engine/tests/fits.rs`.
 - **One way things move** (`live::moves`, phase P): every solid that moves goes through
   `World::move_solid` — a script's `SetTransform` of a solid (an area's raft), a boat paddled, and
   what rides either. It is swept from where it is toward where it is asked against everything solid

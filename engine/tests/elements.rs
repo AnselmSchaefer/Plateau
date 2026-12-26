@@ -131,11 +131,11 @@ fn placed_sdf_hill_carves_tiny_cave_and_preserves_chronological_order() {
     // A tiny person stands inside the carved cave and cannot grow into a person (blocked by hill rock roof!).
     let mut tiny = Body::standing(&mut composed, [cave_room[0] as f64, cave_room[1] as f64 + 0.01, cave_room[2] as f64], SIZES[0].1).unwrap();
     assert!(tiny.on.is_some(), "tiny should stand on cave floor inside placed hill");
-    tiny.grow_to(SIZES[1].1);
+    tiny.grow_to(&mut composed, SIZES[1].1).unwrap();
     for _ in 0..80 {
         tiny.step(&mut composed, Intent::default(), 1.0 / 120.0).unwrap();
     }
-    assert!(tiny.size < 0.10, "tiny inside carved hill cave should be blocked from growing, reached {}", tiny.size);
+    assert!(tiny.size == SIZES[0].1, "tiny inside carved hill cave should be blocked from growing, reached {}", tiny.size);
 
     // A person stands ON TOP of the placed hill (well above original lawn y = 0).
     let person = Body::standing(&mut composed, [32.0, 6.0, 48.0], SIZES[1].1).unwrap();
@@ -508,11 +508,11 @@ fn lazy_scene_to_sdf_promotion_carves_tiny_home_inside_oak_tree_while_keeping_ca
     // Tiny player stands inside the carved oak tree room and cannot grow into a person!
     let mut tiny = Body::standing(&mut composed, [32.0, 0.52, 48.0], SIZES[0].1).unwrap();
     assert!(tiny.on.is_some(), "tiny should stand on the carved wood floor inside the oak trunk");
-    tiny.grow_to(SIZES[1].1);
+    tiny.grow_to(&mut composed, SIZES[1].1).unwrap();
     for _ in 0..80 {
         tiny.step(&mut composed, Intent::default(), 1.0 / 120.0).unwrap();
     }
-    assert!(tiny.size < 0.15, "tiny inside hollowed oak trunk must be blocked from growing, reached {}", tiny.size);
+    assert!(tiny.size == SIZES[0].1, "tiny inside hollowed oak trunk must be blocked from growing, reached {}", tiny.size);
 
     // 4. Save & reload round-trip produces bit-identical chunk mesh of the carved tree!
     let save = WorldSave::with_elements("The walled garden", 7, edits.edits().to_vec(), vec![pl.clone()]);

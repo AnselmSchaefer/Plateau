@@ -771,7 +771,7 @@ fn project_redo_requires_the_original_builder_size() {
         let mut tiny = Body::of_size(SIZES[0].1);
         tiny.feet = [32.0, 0.0, 51.0];
         let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Redo);
-        assert_eq!(out.said(), Some("project mode or builder size changed"));
+        assert_eq!(out.said(), Some("this was planned for a person 1.70 m tall: grow to that size to go on"));
         assert_eq!(w.to_save(), before);
         apply(&mut w, "ann", Action::Redo).unwrap();
     }

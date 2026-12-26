@@ -51,6 +51,30 @@ impl World {
         super::room::Bounds::if_planted(el, tf, self.rules.growth_room)
     }
 
+    /// The seed the next thing placed gets, if none is asked for.
+    pub fn next_seed(&self) -> u64 {
+        self.seed_for(self.next_id)
+    }
+
+    pub(super) fn seed_for(&self, id: u32) -> u64 {
+        self.seed.wrapping_mul(31).wrapping_add(id as u64)
+    }
+
+    /// The largest scale at which `el` could be planted next, turned by `yaw`, in this world as it is
+    /// now, wherever it stands: larger, it would begin outside the room anything may have (`room`).
+    /// `None`: it does not grow, and may be any size.
+    pub fn most_scale(&self, el: &crate::compose::CompiledElement, yaw: f32) -> Option<f32> {
+        let mature = el.definition.mature?;
+        let params = el.definition.parameters(&[]).ok()?;
+        let form = el.definition.forms.first()?;
+        let form = if el.definition.staged { el.definition.forms.get(*params.first()? as usize)? } else { form };
+        let stock = el.definition.switch.map_or(0, |_| crate::wasm::life::SwitchedLight::CAPACITY);
+        // As in the open: dry, and nothing in its way.
+        let value = el.initial(self.next_seed(), &params, form.id, self.clock, stock, &vec![Some(false); form.probes.len()]).ok()?;
+        let body = el.proposed_body(self.next_seed(), &params, &value).ok()?;
+        super::room::most_scale(&body.scene, yaw, mature, self.rules.growth_room)
+    }
+
     /// What the whole shape of the growing body `id` reaches now from where it was planted,
     /// solid or not, as its room is measured (`room`).
     pub fn reach(&self, id: u32) -> Result<super::room::Room> {

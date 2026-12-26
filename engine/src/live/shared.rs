@@ -599,8 +599,8 @@ impl World {
     }
 
     /// `Action::Depart`: the actor leaves the world. What they carry is put down where they are and
-    /// falls as anything falls (or returned to where they picked it up if putting it down here is
-    /// refused by rules or a route); they get up from their seat and let go of what they work (a
+    /// falls as anything falls (or returned to where they picked it up if there is no room for it here,
+    /// or rules or a route refuse it); they get up from their seat and let go of what they work (a
     /// vehicle they drive stops where it is); they let go of a helm. Nothing they made changes
     /// hands.
     pub(super) fn depart(&mut self, actor: &mut super::Actor<'_>) -> super::Outcome {
@@ -608,8 +608,10 @@ impl World {
         if let Some(held) = self.held_by(actor.id) {
             let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
             let at = actor.body.feet.map(|c| c as f32);
-            let tf = self.lifted_clear(held.id, crate::compose::PlacementTransform::with_rot(at, held.from.rot, scale));
-            let may_drop = self.check_rule(actor.id, &crate::rules::Action::PlaceElement { at: tf.pos, player_size: actor.body.size }).is_ok()
+            let there = self.place_to_set_down(held.id, crate::compose::PlacementTransform::with_rot(at, held.from.rot, scale)).ok();
+            let tf = there.unwrap_or(held.from);
+            let may_drop = there.is_some()
+                && self.check_rule(actor.id, &crate::rules::Action::PlaceElement { at: tf.pos, player_size: actor.body.size }).is_ok()
                 && self.find(held.id).cloned().is_none_or(|mut pl| {
                     pl.set_transform(tf);
                     self.drop_refused(actor.id, &pl, held.from.pos).or_else(|| self.staked_off_at(actor.id, &pl)).is_none()

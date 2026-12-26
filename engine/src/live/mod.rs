@@ -41,6 +41,7 @@ mod routes;
 pub mod log;
 pub mod moves;
 mod seats;
+mod setting;
 mod near;
 mod objects;
 mod partition;

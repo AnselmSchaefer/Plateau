@@ -11,9 +11,12 @@
 //! - **Mouse wheel** or **`[` / `]`**: tilt pitch (-10° / +10°) to bridge uneven banks or make ramps
 //! - **`RMB` or `X`**: cancel carry and return object to where it was picked up
 
+use std::time::{Duration, Instant};
+
 use bevy::prelude::*;
 use plateau_engine::compose::{PlacementTransform, euler_quat, quat_rotate};
 use plateau_engine::cut::{ObjectPhysics, placement_pos_for_aim};
+use plateau_engine::live::World;
 
 use crate::surface::SurfaceMaterial;
 
@@ -25,6 +28,14 @@ pub struct HeldVisual;
 #[derive(Component)]
 pub struct CarryGhost;
 
+/// How often at most the world is asked whether what is in the hand has room where it is aimed: and
+/// no more than a tenth of the time, for among many things it can take 30 ms.
+const ASKED_AGAIN: Duration = Duration::from_millis(80);
+
+/// The ghost's colours, its light among them: where there is room, and where there is none.
+const ROOM: (Color, LinearRgba) = (Color::srgba(0.95, 0.80, 0.38, 0.38), LinearRgba::rgb(0.32, 0.24, 0.08));
+const NO_ROOM: (Color, LinearRgba) = (Color::srgba(0.95, 0.22, 0.16, 0.42), LinearRgba::rgb(0.42, 0.05, 0.03));
+
 /// Active object currently carried by the player.
 pub struct CarriedItem {
     pub name: String,
@@ -35,6 +46,10 @@ pub struct CarriedItem {
     pub pitch: f32,
     pub flat: bool,
     pub aim: Option<[f64; 3]>,
+    /// What the world says of setting it down where it is aimed (`World::place_to_set_down`): how far
+    /// from there it comes to stand, or why it cannot; and what was asked, and when it is asked again.
+    pub there: Result<Vec3, String>,
+    pub asked: Option<(PlacementTransform, Instant)>,
     pub mesh: Handle<Mesh>,
 }
 
@@ -51,6 +66,18 @@ impl CarriedItem {
         let aim32 = [aim_world[0] as f32, aim_world[1] as f32, aim_world[2] as f32];
         let pos = placement_pos_for_aim(&self.physics, aim32, rot, self.scale);
         PlacementTransform::with_rot(pos, rot, self.scale)
+    }
+
+    /// Asks `world` whether it, the element `id`, has room where it is aimed, if that has not been asked
+    /// yet, at most every `ASKED_AGAIN`.
+    pub fn ask(&mut self, world: &mut World, id: u32) {
+        let Some(tf) = self.aim.map(|aim| self.target_transform(aim)) else { return };
+        let now = Instant::now();
+        if self.asked.is_some_and(|(of, again)| now < if of == tf { again + 10 * ASKED_AGAIN } else { again }) {
+            return;
+        }
+        self.there = world.place_to_set_down(id, tf).map(|there| Vec3::from_array(there.pos) - Vec3::from_array(tf.pos));
+        self.asked = Some((tf, Instant::now() + (10 * now.elapsed()).max(ASKED_AGAIN)));
     }
 
     /// Detects whether `rot` is already roughly horizontal (local +Y tipped sideways).
@@ -78,6 +105,9 @@ impl CarryState {
 #[derive(Resource)]
 pub struct CarryAssets {
     pub fallback: Handle<Mesh>,
+    ghost: Handle<StandardMaterial>,
+    /// Whether the ghost is shown as having no room.
+    red: bool,
 }
 
 pub fn spawn_visuals(
@@ -88,8 +118,8 @@ pub fn spawn_visuals(
 ) {
     let fallback = meshes.add(Cuboid::new(0.4, 0.4, 0.4));
     let ghost_mat = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.95, 0.80, 0.38, 0.38),
-        emissive: LinearRgba::rgb(0.32, 0.24, 0.08),
+        base_color: ROOM.0,
+        emissive: ROOM.1,
         alpha_mode: AlphaMode::Blend,
         unlit: true,
         double_sided: true,
@@ -105,12 +135,12 @@ pub fn spawn_visuals(
     ));
     commands.spawn((
         Mesh3d(fallback.clone()),
-        MeshMaterial3d(ghost_mat),
+        MeshMaterial3d(ghost_mat.clone()),
         Transform::default(),
         Visibility::Hidden,
         CarryGhost,
     ));
-    commands.insert_resource(CarryAssets { fallback });
+    commands.insert_resource(CarryAssets { fallback, ghost: ghost_mat, red: false });
 }
 
 /// Positions the in-hand carried mesh and the 1:1 translucent landing ghost each frame.
@@ -118,6 +148,8 @@ pub fn spawn_visuals(
 pub fn sync_visuals(
     carry: Res<CarryState>,
     player: Res<crate::Player>,
+    mut assets: ResMut<CarryAssets>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut held_q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d), (With<HeldVisual>, Without<CarryGhost>)>,
     mut ghost_q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d), (With<CarryGhost>, Without<HeldVisual>)>,
 ) {
@@ -165,7 +197,17 @@ pub fn sync_visuals(
         if ghost_mesh.0 != item.mesh {
             ghost_mesh.0 = item.mesh.clone();
         }
-        let tf = item.target_transform(aim);
+        let mut tf = item.target_transform(aim);
+        // Where it will stand: a little out of what it is held in. Red where it has no room.
+        if let Ok(out) = &item.there {
+            tf.pos = (Vec3::from_array(tf.pos) + *out).to_array();
+        }
+        if assets.red != item.there.is_err()
+            && let Some(mut mat) = materials.get_mut(&assets.ghost)
+        {
+            assets.red = !assets.red;
+            (mat.base_color, mat.emissive) = if assets.red { NO_ROOM } else { ROOM };
+        }
         ghost_tf.translation = Vec3::new(
             ((tf.pos[0] as f64 - eye[0]) * draw_scale) as f32,
             ((tf.pos[1] as f64 - eye[1]) * draw_scale) as f32,

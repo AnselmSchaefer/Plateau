@@ -113,13 +113,13 @@ fn the_tiny_in_the_cave_cannot_grow_and_grow_in_the_open() {
     let mut garden = garden();
     let cave = cave(&mut garden);
     let mut tiny = place(&mut garden, [cave[0], cave[2]], TINY, EAST);
-    tiny.grow_to(PERSON);
+    tiny.grow_to(&mut garden, PERSON).unwrap();
     walk(&mut garden, &mut tiny, Intent::default(), 1.5);
-    // The cave is 24 cm high: they grow until their head is at its roof.
-    assert!(tiny.blocked && tiny.size < 0.27, "the tiny grew to {} m in the cave", tiny.size);
+    // The cave is 24 cm high: no room for a person, so they stay as they are, no size in between (G54).
+    assert!(tiny.blocked && tiny.size == TINY, "the tiny grew to {} m in the cave", tiny.size);
     // In the open, they grow to a person.
     let mut tiny = Body::standing(&mut garden, [START[0], 5.0, START[1]], TINY).unwrap();
-    tiny.grow_to(PERSON);
+    tiny.grow_to(&mut garden, PERSON).unwrap();
     walk(&mut garden, &mut tiny, Intent::default(), 1.5);
     assert!(!tiny.blocked && tiny.size == PERSON, "a tiny in the open grew to {} m", tiny.size);
 }
