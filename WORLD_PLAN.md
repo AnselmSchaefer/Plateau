@@ -1149,7 +1149,7 @@ the raft came to rest 5 cm inside the stone of the mossy rock's shelf. Investiga
 | A script's `SetTransform` (areas and elements) | nothing | nothing |
 | A boat paddled (`Steer`, `physics::step_floating_move`) | water depth and one probe at the bow, the terrain alone | its pilot alone |
 | Falls and tips (`live/falls`) | the terrain and placed elements, not an area's own solids | nothing moves along; what rested on it falls after |
-| Set down (`Drop`, `lifted_clear`) | the terrain and SDF elements; scene meshes only roughly (1–6 cm overlap open) | — |
+| Set down (`Drop`, `World::place_to_set_down`) | everything solid: pushed out the nearest free way, or it stays in the hand | — |
 | Bobbing (`animate`) | shown only | — |
 
 So "nothing enters a solid" and "what stands on a thing goes with it" hold in some paths and not

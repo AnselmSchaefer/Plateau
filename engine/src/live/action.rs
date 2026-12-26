@@ -1411,7 +1411,7 @@ impl World {
         let pl = PlacedElement {
             id,
             module: module.to_string(),
-            seed: seed.unwrap_or_else(|| self.seed.wrapping_mul(31).wrapping_add(id as u64)),
+            seed: seed.unwrap_or_else(|| self.seed_for(id)),
             pos,
             yaw,
             rot,

@@ -63,7 +63,7 @@ const MAX_SPLITS: usize = 8;
 /// What a body stands on: its points within this share of its size of what is beneath.
 const STAND_TOLERANCE: f32 = 0.015;
 /// A fall stops this share of the body's size short of what it meets.
-const STOP: f32 = 0.01;
+pub(super) const STOP: f32 = 0.01;
 /// The most a body tips at once before it is asked again how it stands.
 const MAX_TIP: f32 = std::f32::consts::FRAC_PI_2;
 const MIN_TIP_STEP: f32 = 0.004;
@@ -215,7 +215,7 @@ impl Cells {
     }
 }
 
-fn bounds(pts: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
+pub(super) fn bounds(pts: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for p in pts {
         for a in 0..3 {
@@ -284,6 +284,18 @@ impl World {
         let pts = solid_points(&scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
         let n = pts.len();
         (n > 0).then(|| (pts, vec![0.0; n]))
+    }
+
+    /// The element `id`'s solid as balls in its own frame, for what it meets: on its surface (its
+    /// carving, too) if it is made into cells, else its meshes' points.
+    pub(super) fn balls_of(&mut self, id: u32) -> Option<(Vec<[f32; 3]>, Vec<f32>)> {
+        if let Some(c) = self.cells_of(id).filter(|c| !c.solid.is_empty()) {
+            return Some(c.body());
+        }
+        let scene = self.runtime.local_scene_of(id)?.clone();
+        let pts = solid_points(&scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
+        let n = pts.len();
+        Some((pts, vec![0.0; n]))
     }
 
     /// The elements held up by what reaches the ground: SDF landforms, rooted, afloat or carried
@@ -1235,39 +1247,6 @@ impl World {
         // No point goes further into anything than it is.
         let clear = field.iter().zip(&now).zip(radii).all(|((&d, &n), &r)| d - r >= -stop || d >= n - 0.5 * stop);
         clear.then_some([u[0] * step, u[1] * step])
-    }
-
-    /// The element `id` at `tf`, lifted straight up out of what it was set into (the terrain, every
-    /// SDF element; a scene element's meshes say no more than how far they are, not whether it is in
-    /// them), a few times, as far as it went in: set down where the carried ghost was, a log was
-    /// left 7 cm into a wall (played by hand, 2026-11-28). No higher than twice its size.
-    pub(super) fn lifted_clear(&mut self, id: u32, tf: PlacementTransform) -> PlacementTransform {
-        let _span = tracing::info_span!("lifted_clear").entered();
-        let (Some(phys), Some(scene)) = (self.physics_of(id), self.runtime.local_scene_of(id).cloned()) else { return tf };
-        let span = phys.world_span.most(1e-4);
-        let size = span.clamp(SMALLEST, LARGEST);
-        let stop = (STOP * span).most(1e-4);
-        let (local, radii) = match self.cells_of(id) {
-            Some(c) if !c.solid.is_empty() => c.body(),
-            _ => {
-                let pts = solid_points(&scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
-                let n = pts.len();
-                (pts, vec![0.0; n])
-            }
-        };
-        let mut out = tf;
-        for _ in 0..4 {
-            let pts: Vec<[f32; 3]> = local.iter().map(|&p| out.local_to_world_point(p)).collect();
-            // Signed: the fields, every placed element's exact solid and the areas' objects (a
-            // scene element's meshes alone say how far, not whether it is in them).
-            let (field, _) = self.solid_distances(&pts, size, span + 4.0 * stop, &super::moves::Except::one(id), &[]);
-            let into = field.iter().zip(&radii).map(|(d, r)| r - d).fold(0.0f32, f32::most);
-            if into <= stop || out.pos[1] - tf.pos[1] > 2.0 * span {
-                break;
-            }
-            out.pos[1] += into + stop;
-        }
-        out
     }
 
     /// Lets the element `id` fall, if it is loose, to where it comes to rest: down to what is beneath

@@ -811,7 +811,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   named Red Oak, comes first for "red oak".
 - **Seen beside it (G22 again):** what `Shift+L` says was wiped by `F12` in `1798225612.png`.
 
-### G54. Growing stops half way, at a size nobody asked for — open, important, see R3
+### G54. Growing stops half way, at a size nobody asked for — fixed 2026-12-26, see R3
 
 - **Step:** beside 9.8. **Seen:** 2026-12-26, pictures `1798274904.png` (in the gap) and `1798274918.png` (walking about outside, 39.6 cm
   tall); `target/hand/9-2.jsonl`, seq 7618 to 7637. A tiny of 17 mm in the gap between the stairs and the hill asked to be a person and
@@ -833,8 +833,14 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   (`engine/tests/walking.rs:112`) asks for today's behaviour (grown to the cave's roof, under 27 cm) and has to ask for 17 mm instead.
 - **Already assumed elsewhere:** the check of what each size can reach in an area counts "growing where the larger fits"
   (`engine/src/reach.rs:16`), which is the rule wanted, not what the body does.
+- **Fixed:** `Body::grow_to` asks `Body::room_for` first: the nearest place, up to its own height above or three of its radii aside, where
+  the body of the size asked for is clear, with a free way there. It is carried there as it grows; without one nothing changes and the window
+  says "not enough space to grow to normal size". If the room is taken while it grows and there is no other, it is as small again as it was.
+  Becoming a character, and being oneself again, ask the same. Tests: `engine/tests/fits.rs` (this gap, with and without a lid; walled in
+  while growing; many places and sizes), and the cave of `engine/tests/walking.rs` asks for 17 mm. In the replay the tiny is 1.7 m tall, over
+  the gap.
 
-### G55. Changing size stops the building, with words nobody understands — open, small
+### G55. Changing size stops the building, with words nobody understands — fixed 2026-12-26
 
 - **Step:** 9.8. **Seen:** 2026-12-26, `target/hand/9-2.jsonl`, seq 5926. While `F3` built, the tester became tiny; the next step (`hall-floor`)
   was refused with "project mode or builder size changed" and the building stopped at 35 of 48. The panel was closed, so the `BUILD:` lines went too.
@@ -842,8 +848,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Not lost:** as a person again it goes on (tried by replay: `hall-floor` and `hearthstone` done).
 - **Fix wanted:** say "this was planned for a person of 1.7 m: grow back to go on", and keep it paused rather than ended. Whether what is done
   by itself needs its owner's size at all is to be decided.
+- **Fixed:** it says "this was planned for a person 1.70 m tall: grow to that size to go on". What is built by itself waits meanwhile
+  (said once, and in the panel), and goes on by itself once the size is right again. Test:
+  `what_was_built_by_hand_is_kept_and_built_again_some_by_hand_and_the_rest_by_itself` (`play/src/build.rs`). Still to be decided: whether
+  it needs its owner's size at all.
 
-### G56. A lamp set down where it does not fit goes up through the ceiling into the rock — open, important, see R3
+### G56. A lamp set down where it does not fit goes up through the ceiling into the rock — fixed 2026-12-26, see R3
 
 - **Step:** beside 9.12. **Seen:** 2026-12-26, picture `1798275382.png` (the shelf, no lamp); `target/hand/9-2.jsonl`, seq 22482. The largest
   lamp in the house (the bed's, 0.45x) was set down on the shelf and was gone. "placed Post Lantern down" was all that was said. The tester dug
@@ -858,6 +868,15 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   before one lets go. The same for all who call `lifted_clear` (also `characters.rs:209` and `shared.rs:611`).
 - **Tests:** this shelf; a log 7 cm in a wall still comes out; and every carried element of the Gallery set down at many places in a room:
   it is where it was asked for (but for a small lift) and in nothing, or still in the hand.
+- **Fixed:** `lifted_clear` is gone. `World::place_to_set_down` (`engine/src/live/setting.rs`) pushes the thing out of what it is in the
+  nearest way, aside or up, and takes that only if it is then in nothing and got there without going through anything. Else it says "no
+  room for Post Lantern there: 94.0 cm high, it needs 1.02 m", and the thing stays in the hand. The ghost stands where the thing
+  will, and is red with those words where there is no room. Who leaves a shared world with something in the hand where there is no room
+  for it: it goes back to where it was picked up. Tests: `engine/tests/fits.rs` (this shelf; the log 7 cm in a wall; everything in
+  `elements/modules` that can be carried, at twelve places in a low room each).
+- **Replayed:** the lamp stays in the hand. Of the 49 times something was set down in `2.jsonl`, `3.jsonl`, `7b.jsonl` and
+  `g63-all.jsonl` none is refused now, and all but two came out where they did before: one 33 cm lower and one 3 cm aside, both nearer to
+  where it was asked for.
 
 ### G57. The stone over the door is missing from 10 m away and appears as one comes closer — open, important
 
@@ -917,7 +936,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** the server sends the entries (name, tags, what it does) of the elements it offers, and the search is the same alone and
   together. With G53 it is one thing: every name a thing has counts, shown or not. Test: "seed" has the same first answer in both.
 
-### G62. The Spreading oak is offered at a size at which it can never be placed — open, low priority
+### G62. The Spreading oak is offered at a size at which it can never be placed — fixed 2026-12-26
 
 - **Step:** 10.3. **Seen:** 2026-12-26, picture `1798277066.png`; `target/hand/10.jsonl`, seq 13279 to 13696: five tries in five places, each "Spreading oak would
   grow to 6.384 m. Its room here is 4 m, as far as anything may grow."
@@ -925,6 +944,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   while aiming, the window says only that it "may grow to 4 m".
 - **Fix wanted:** say it while aiming, and what would do ("too large at 1.00x: at most 0.62x"); better, no element passes the check
   whose own size can't be placed by a person.
+- **Fixed:** whatever grows is offered no larger than it could be planted (`World::most_scale`), and the line says "scale 0.61x, as large
+  as it may be". The exact number is the tree's own, with the seed it would get. The tree itself and the check are left as they were: at a
+  smaller scale it can be planted. Test: `what_grows_is_shown_its_room_where_it_is_aimed_and_nothing_else_is` (`play/src/bounds.rs`).
 
 ### G63. Once someone has dug in a shared world, no one can come in any more — fixed 2026-12-26
 
@@ -1029,7 +1051,7 @@ to the same work: what happens to a pile when one thing in it changes.
   without such a bearing. And a test that saws a felled tree at random twenty times and then looks for anything in the air.
 - **Cost:** the kept hashes change where something now falls that hung before. The work must stay with what an action touches.
 
-### R3. Whether a thing fits is not asked of the thing as it will be, where it will be
+### R3. Whether a thing fits is not asked of the thing as it will be, where it will be — fixed 2026-12-26
 
 **G54** (a body stops growing at a size nobody asked for) and **G56** (a lamp goes through the ceiling) are one fault: the engine starts,
 and takes whatever comes out.
@@ -1039,6 +1061,8 @@ and takes whatever comes out.
   numbers. Without a place nothing changes.
 - **What keeps it so:** a law checked in the tests after every such action, on all kept recordings: what was moved or grown is in
   nothing solid deeper than the usual tolerance, and has the size asked for or the one it had.
+- **Fixed:** `Body::room_for` for bodies, `World::place_to_set_down` for things. The law is in `engine/tests/fits.rs`, over many places,
+  sizes and elements made there, since the recordings are not in git. See G54 and G56.
 
 ## Mistakes in the hand-test document
 

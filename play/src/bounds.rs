@@ -121,6 +121,7 @@ pub fn show(
 mod tests {
     use super::*;
     use plateau_engine::edit::{SavedTile, WorldSave};
+    use plateau_engine::live::{Action, Actor};
     use plateau_engine::modules::ModuleCheck;
     use plateau_engine::{Limits, SIZES};
     use std::path::Path;
@@ -146,7 +147,26 @@ mod tests {
         let [(middle, half, ROOM)] = rooms[..] else { panic!("{rooms:?}") };
         assert!((middle[1] - (0.1 + 1.4)).abs() < 1e-6 && (half.y - 1.6).abs() < 1e-6, "{middle:?} {half:?}");
         assert_eq!(told(&world, &place, size).unwrap(), "Growing oak may grow to 3 m tall (as far as this world lets a thing grow), 1.56 m out (the size its author gave it) and 0.2 m deep (the size its author gave it)");
+        // One too large at the size asked for to be planted anywhere is offered at one it can be (G62).
+        aim_at(&mut place, "spreading-oak.wasm");
+        assert_eq!(place.placement_scale(size), 1.0);
+        place.ask_most(&world);
+        let (el, tf) = place.aimed(size).map(|(e, tf)| (e.clone(), tf)).unwrap();
+        assert!(place.is_most(size) && (0.4..0.6).contains(&tf.scale), "{}", tf.scale);
+        let plant = |world: &mut World, scale: f32| {
+            let mut body = plateau_engine::body::Body::of_size(size);
+            body.feet = [30.0, 0.0, 24.0];
+            let plant = Action::Place { module: el.module.clone(), pos: tf.pos, yaw: place.yaw, rot: None, scale, fitted: false, opening: None, seed: None, params: vec![] };
+            world.apply(Actor { id: "ann", body: &mut body }, plant)
+        };
+        assert!(!plant(&mut world, 1.01 * tf.scale).is_done());
+        let planted = plant(&mut world, tf.scale);
+        assert!(planted.is_done(), "{planted:?}");
+        place.adjust_scale(0.9, size);
+        assert!((place.placement_scale(size) - 0.9 * tf.scale).abs() < 1e-4, "smaller goes on from what is shown");
+        place.adjust_scale(100.0, size);
         aim_at(&mut place, "lantern.wasm");
+        assert_eq!(place.placement_scale(size), 4.0, "what does not grow is as large as asked for");
         assert!(super::rooms(&world, &place, None, size).is_empty() && told(&world, &place, size).is_none());
         aim_at(&mut place, "growing-oak.wasm");
         place.active = false;

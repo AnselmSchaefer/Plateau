@@ -84,7 +84,61 @@ pub struct Change {
     pub from: f32,
     pub to: f32,
     pub done: f32,
+    /// The size it goes back to if the room it grows into is taken meanwhile: the last it had whole.
+    pub back: f32,
+    /// How it is still to be carried to where it has room when it is grown.
+    pub way: Way,
 }
+
+/// The way a body is carried to where it has room, in metres: up, across the ground (x, z), then
+/// down. All nought: it stays where it stands.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct Way {
+    pub up: f64,
+    pub across: [f64; 2],
+    pub down: f64,
+}
+
+impl Way {
+    /// Where it leads from `at`.
+    pub fn from(&self, at: [f64; 3]) -> [f64; 3] {
+        [at[0] + self.across[0], at[1] + self.up - self.down, at[2] + self.across[1]]
+    }
+
+    fn length(&self) -> f64 {
+        self.up + self.level() + self.down
+    }
+
+    fn level(&self) -> f64 {
+        (self.across[0] * self.across[0] + self.across[1] * self.across[1]).sqrt()
+    }
+
+    /// Goes `share` (0 to 1) of what is left of it: how far that leads.
+    fn go(&mut self, share: f64) -> [f64; 3] {
+        let before = self.from([0.0; 3]);
+        let mut left = share * self.length();
+        let up = left.least(self.up);
+        self.up -= up;
+        left -= up;
+        let level = self.level();
+        if level > 0.0 && left > 0.0 {
+            let part = (left / level).least(1.0);
+            self.across = self.across.map(|c| c * (1.0 - part));
+            left -= part * level;
+        }
+        self.down -= left.most(0.0).least(self.down);
+        let after = self.from([0.0; 3]);
+        [0, 1, 2].map(|a| before[a] - after[a])
+    }
+}
+
+/// How far aside a growing body looks for room, in radii of the body it is to be, nearest first.
+const ASIDE: [f64; 5] = [0.5, 1.0, 1.5, 2.0, 3.0];
+/// A body is taken where nothing is within this much of its radius (as `reach::ROOM`): more than it is
+/// left with (`Body::room`), so what it then touches does not push it into something else.
+const FITS: f64 = 0.9;
+/// A growing body that ends this much of its height higher, or less, climbs that by itself.
+const CLIMBS: f64 = 0.1;
 
 /// Sitting: where (the seat's top), and where the body stood before, to stand up again.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -368,18 +422,127 @@ impl Body {
         [-math::sin(self.yaw), -math::cos(self.yaw)]
     }
 
-    /// Starts growing or shrinking to `size`, over `CHANGE_SECONDS`. A body that is a made
-    /// character (`profile`) keeps the character's height: it changes size by becoming another
-    /// (`World::apply`'s `Become`), which the world checks, caps and logs; it is `blocked` here.
-    pub fn grow_to(&mut self, size: f32) {
-        if self.profile.is_some() {
-            self.change = None;
-            self.blocked = true;
-            return;
-        }
+    /// Starts growing or shrinking to `size`, over `CHANGE_SECONDS`, if a body that size has room
+    /// here or a little aside (`room_for`); else nothing changes and it is `blocked`. Whether it
+    /// has. A body that is a made character (`profile`) keeps the character's height: it changes
+    /// size by becoming another (`World::apply`'s `Become`), which the world checks, caps and logs.
+    pub fn grow_to(&mut self, area: &mut dyn Region, size: f32) -> Result<bool> {
         let to = size.clamp(SMALLEST, LARGEST);
-        self.blocked = false;
-        self.change = (to != self.size).then_some(Change { from: self.size, to, done: 0.0 });
+        let way = if self.profile.is_some() { None } else { self.room_for(area, &Body::of_size(to))? };
+        self.blocked = way.is_none();
+        let Some(way) = way else { return Ok(false) };
+        // Turned about half way, what it goes back to is still a size it was whole.
+        let back = self.change.map_or(self.size, |c| c.from.least(c.to));
+        self.change = (to != self.size).then_some(Change { from: self.size, to, done: 0.0, back, way });
+        Ok(true)
+    }
+
+    /// Where, as near as can be to where this body stands (or would stand up), it has room whole as
+    /// `to` (its size and shape; where that is and what it does is not asked), and the way there
+    /// free for it as it is now. Straight up out of a hole first, as far as `to` is tall; else a
+    /// little aside. `None`: nowhere. A body no larger any way than this one has room where it is.
+    ///
+    /// The one question for growing and for becoming a character (`World::become_character`): the
+    /// sizes on the way are not asked, only what it is to be.
+    pub fn room_for(&self, area: &mut dyn Region, to: &Body) -> Result<Option<Way>> {
+        let balls = |b: &Body| matches!(&b.profile, Some(BodyProfile { shape: BodyShape::Balls(_), .. }));
+        if to.size <= self.size + 1e-4 && to.radius() <= self.radius() + 1e-4 && !balls(to) {
+            return Ok(Some(Way::default()));
+        }
+        let from = self.seat.map_or(self.feet, |s| s.stood);
+        let mut now = Body { feet: from, seat: None, ..self.clone() };
+        let mut then = Body { yaw: self.yaw, seat: None, on: None, change: None, ..to.clone() };
+        let (h, r) = (then.size as f64, then.radius() as f64);
+        let step = STEP as f64 * h;
+        // In the ground itself (one who sank in a little as another, larger), it starts from on it.
+        let raise = STEP as f64 * now.size as f64;
+        while now.inside_at(area, &[(STEP + RADIUS) * now.size])? && now.feet[1] - from[1] < CLIMBS * h {
+            now.feet[1] += raise;
+        }
+        let out = now.feet[1] - from[1];
+        let out = if out > 0.0 { out + raise } else { 0.0 };
+        let start = [from[0], from[1] + out, from[2]];
+        // No higher than it may rise as it is: under a roof, nothing over the roof is asked.
+        let rises = out + now.free_along(area, start, UP, h)?;
+        let mut spots: Vec<(f64, [f64; 2], f64)> = Vec::new();
+        for lift in (0..).map(|k| k as f64 * step).take_while(|l| *l <= rises.least(h - step)) {
+            spots.push((lift, [0.0; 2], lift));
+            for aside in ASIDE {
+                for [dx, dz] in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0f64]] {
+                    let k = aside * r / (dx * dx + dz * dz).sqrt();
+                    // Lifting is nearer than going aside by as much: it comes out where it went in.
+                    spots.push((2.0 * aside * r + lift, [dx * k, dz * k], lift));
+                }
+            }
+        }
+        spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, across, lift) in spots {
+            let here = across == [0.0; 2];
+            then.feet = [from[0] + across[0], from[1] + lift, from[2] + across[1]];
+            let below = if lift > 0.0 { 0.0 } else if here { CLIMBS * h } else { step };
+            let y = match then.ground(area, below as f32)? {
+                // Every ray began in something.
+                Some((y, _)) if y >= then.feet[1] + step => continue,
+                Some((y, _)) if here => y.most(from[1]),
+                Some((y, m)) => y + sinks(m, then.size) as f64,
+                None if here && lift == 0.0 => from[1],
+                None => continue,
+            };
+            if y - from[1] > rises {
+                continue;
+            }
+            then.feet[1] = y;
+            if !then.clear_within(area, FITS)? {
+                continue;
+            }
+            let over = y.most(start[1]);
+            for clear in [0.0, 0.5 * step] {
+                let level = over + if here { 0.0 } else { clear };
+                let way = Way { up: level - from[1], across, down: level - y };
+                if !now.way_free(area, start, &Way { up: way.up - out, ..way })? {
+                    continue;
+                }
+                // What it climbs by itself as it grows, it is not carried up, and may walk meanwhile.
+                if here && y - from[1] <= CLIMBS * h {
+                    then.feet[1] = from[1];
+                    if then.clear_within(area, FITS)? {
+                        return Ok(Some(Way::default()));
+                    }
+                }
+                return Ok(Some(way));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether this body can be carried along `way` from `from` and meets nothing solid.
+    fn way_free(&self, area: &mut dyn Region, from: [f64; 3], way: &Way) -> Result<bool> {
+        let over = [from[0], from[1] + way.up, from[2]];
+        let beyond = [over[0] + way.across[0], over[1], over[2] + way.across[1]];
+        let level = way.level();
+        for (at, along, length) in [(from, UP, way.up), (over, [way.across[0] / level.most(1e-9), 0.0, way.across[1] / level.most(1e-9)], level), (beyond, DOWN, way.down)] {
+            if length > 0.0 && self.free_along(area, at, along, length)? < length {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// How far, up to `length`, this body standing at `feet` can go `along` before it meets something
+    /// solid: rays from the middle of each of its spheres and from most of its radius about it.
+    fn free_along(&self, area: &mut dyn Region, feet: [f64; 3], along: [f64; 3], length: f64) -> Result<f64> {
+        let mut rays = Vec::new();
+        for (m, r) in self.collision_spheres_at(feet) {
+            let r = 0.7 * r;
+            for [x, y, z] in [[0.0; 3], [r, 0.0, 0.0], [-r, 0.0, 0.0], [0.0, 0.0, r], [0.0, 0.0, -r], [0.0, r, 0.0]] {
+                rays.push(Ray { from: [m[0] + x, m[1] + y, m[2] + z], along, length });
+            }
+        }
+        Ok(self.cast(area, &rays)?.into_iter().fold(length, |far, hit| match hit {
+            Hit::At(t, _) => far.least(t),
+            Hit::Inside(_) => 0.0,
+            Hit::Miss => far,
+        }))
     }
 
     /// The body moved on by `dt` seconds, as the player asks.
@@ -393,7 +556,9 @@ impl Body {
             self.feet = seat.stood;
             self.seat = None;
         }
-        self.change_size(area, dt)?;
+        if self.change_size(area, dt)? {
+            return Ok(());
+        }
         let [fx, fz] = self.forward();
         let (rx, rz) = (-fz, fx);
         let mut wish = [fx * intent.forward + rx * intent.right, fz * intent.forward + rz * intent.right];
@@ -789,8 +954,13 @@ impl Body {
 
     /// Whether the spheres above the step are clear of anything solid within most of their radius.
     fn room(&self, area: &mut dyn Region) -> Result<bool> {
+        self.clear_within(area, 0.7)
+    }
+
+    /// Whether they are within `share` of their radius.
+    fn clear_within(&self, area: &mut dyn Region, share: f64) -> Result<bool> {
         let spheres = self.collision_spheres_at(self.feet);
-        Ok(self.touching_spheres(area, &spheres, 0.7)?.iter().all(Option::is_none))
+        Ok(self.touching_spheres(area, &spheres, share)?.iter().all(Option::is_none))
     }
 
     /// Public check that the body is clear of solids at its current feet and dimensions.
@@ -851,23 +1021,46 @@ impl Body {
         Ok(false)
     }
 
-    /// A change of size carried on: growing or shrinking evenly in proportion, eased in and out;
-    /// growing stops where there is no room to.
-    fn change_size(&mut self, area: &mut dyn Region, dt: f32) -> Result<()> {
-        let Some(mut change) = self.change else { return Ok(()) };
+    /// A change of size carried on: growing or shrinking evenly in proportion, eased in and out. A
+    /// body that grows is asked at each step whether it still has the room it is to have (it walks,
+    /// others move), and looks for it again if not; where there is none any more, it is again as
+    /// tall as it was. Whether it is carried this step, and so neither walks nor falls: on its way
+    /// to that room, or where a size on the way has none.
+    fn change_size(&mut self, area: &mut dyn Region, dt: f32) -> Result<bool> {
+        let Some(mut change) = self.change else { return Ok(false) };
+        let eased = |done: f32| done * done * (3.0 - 2.0 * done);
+        let was = eased(change.done);
         change.done = (change.done + dt / CHANGE_SECONDS).least(1.0);
-        let t = change.done * change.done * (3.0 - 2.0 * change.done);
-        let before = self.size;
+        let t = eased(change.done);
         let next = if change.done >= 1.0 { change.to } else { change.from * math::pow(change.to / change.from, t) };
-        self.size = next;
-        if self.size > before && !self.room(area)? {
-            self.size = before;
-            self.change = None;
-            self.blocked = true;
-            return Ok(());
+        let mut carried = false;
+        if change.to > change.from {
+            let then = Body { feet: change.way.from(self.feet), ..Body::of_size(change.to) };
+            if !then.room(area)? {
+                // Asked as the size it had whole: at one on the way it may be in something.
+                let whole = Body { size: change.back, ..self.clone() };
+                match whole.room_for(area, &then)? {
+                    Some(way) => change.way = way,
+                    None => {
+                        self.size = change.back;
+                        self.change = None;
+                        self.blocked = true;
+                        return Ok(false);
+                    }
+                }
+            }
+            self.size = next;
+            carried = change.way != Way::default() || !self.room(area)?;
+            if carried {
+                let share = if change.done >= 1.0 { 1.0 } else { ((t - was) / (1.0 - was)) as f64 };
+                let by = change.way.go(share);
+                self.feet = [0, 1, 2].map(|a| self.feet[a] + by[a]);
+                self.velocity = [0.0; 3];
+            }
         }
+        self.size = next;
         self.change = (change.done < 1.0).then_some(change);
-        Ok(())
+        Ok(carried && self.change.is_some())
     }
 
     /// Sits on the nearest seat within reach, if there is one: a surface at about knee height, with

@@ -65,7 +65,7 @@ impl World {
     pub fn try_upgrade(&mut self, actor: &Actor<'_>, id: Option<u32>, module: &str, params: &[f32]) -> Result<Upgrade, String> {
         match id {
             Some(id) => self.plan_upgrade(actor.id, actor.body.size, id, module, params).map(|p| p.says),
-            None => self.plan_character(actor, module, params).map(|(_, says)| says),
+            None => self.plan_character(actor, module, params).map(|(_, _, says)| says),
         }
     }
 
@@ -102,9 +102,10 @@ impl World {
                 });
                 Outcome::Done(self.summary(said(&plan.says)))
             }
-            None => match self.plan_character(actor, module, params).and_then(|(c, says)| checked(&says).map(|()| (c, says))) {
-                Ok((character, says)) => {
-                    self.take_on(actor, character);
+            None => match self.plan_character(actor, module, params).and_then(|(c, way, says)| checked(&says).map(|()| (c, way, says))) {
+                Ok((character, way, says)) => {
+                    let from = actor.body.feet;
+                    self.take_on(actor, character, way, from);
                     Outcome::Done(self.summary(said(&says)))
                 }
                 Err(why) => Outcome::Denied(why),
@@ -562,11 +563,11 @@ impl World {
 
     /// The character `actor` is, as another version of it: what they would be, refused where what
     /// they hold, sit in or stand under could not stay as it is.
-    fn plan_character(&mut self, actor: &Actor<'_>, module: &str, params: &[f32]) -> Result<(super::ActiveCharacter, Upgrade), String> {
+    fn plan_character(&mut self, actor: &Actor<'_>, module: &str, params: &[f32]) -> Result<(super::ActiveCharacter, crate::body::Way, Upgrade), String> {
         let was = self.characters.get(actor.id).cloned().ok_or("you are no character: become one first")?;
         let name = was.spec.body.name.clone();
         let params = if params.is_empty() { &was.params } else { params };
-        let next = self.eval_character(actor, module, params, Some(was.seed))?;
+        let (next, way) = self.eval_character(actor, module, params, Some(was.seed))?;
         if next.sha256 == was.sha256 && next.params == was.params {
             return Err(format!("you are that version of {name} already"));
         }
@@ -601,7 +602,7 @@ impl World {
             same_shape: spec.body.height == was.spec.body.height && spec.body.shape == was.spec.body.shape,
             notes,
         };
-        Ok((next, says))
+        Ok((next, way, says))
     }
 }
 

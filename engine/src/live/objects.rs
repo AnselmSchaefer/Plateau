@@ -130,8 +130,11 @@ impl World {
             return Outcome::Denied(denial.reason);
         }
         let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
-        // Set down out of whatever the ghost was in, on it.
-        let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(pos, rot, scale));
+        // Set down out of whatever the ghost was in, on it or beside it; else it stays in the hand.
+        let tf = match self.place_to_set_down(held.id, PlacementTransform::with_rot(pos, rot, scale)) {
+            Ok(tf) => tf,
+            Err(why) => return Outcome::Denied(why),
+        };
         // In the wilderness, within the quota (if brought in from outside) and out of every route (R1);
         // nowhere in another's plot (R6).
         if let Some(mut pl) = self.find(held.id).cloned() {

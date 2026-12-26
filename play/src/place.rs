@@ -79,7 +79,12 @@ pub struct PlaceMode {
     pub typing: Option<String>,
     pub searched: String,
     pub found: Vec<String>,
+    /// The largest scale at which what is selected could be planted (`World::most_scale`), and what
+    /// that was asked for: the element, the turn, the seed, the world's own limit.
+    pub most: Option<(Asked, Option<f32>)>,
 }
+
+type Asked = (String, f32, u64, Option<u32>);
 
 /// The longest search typed.
 const MOST_TYPED: usize = 60;
@@ -102,6 +107,7 @@ impl PlaceMode {
             typing: None,
             searched: String::new(),
             found: Vec::new(),
+            most: None,
         }
     }
 
@@ -211,8 +217,10 @@ impl PlaceMode {
         }
     }
 
-    pub fn adjust_scale(&mut self, factor: f32) {
-        self.scale_mult = (self.scale_mult * factor).clamp(0.25, 4.0);
+    pub fn adjust_scale(&mut self, factor: f32, player_size: f32) {
+        // From the scale it is shown at, which may be less than was asked for.
+        let shown = self.placement_scale(player_size) / (player_size / PERSON_HEIGHT);
+        self.scale_mult = (self.scale_mult.min(shown) * factor).clamp(0.25, 4.0);
         self.fitted = None;
     }
 
@@ -224,9 +232,30 @@ impl PlaceMode {
         site.exists().then_some(site)
     }
 
-    /// World placement scale for the player's current height (`1.0` at person height with `scale_mult = 1.0`).
+    /// World placement scale for the player's current height (`1.0` at person height with
+    /// `scale_mult = 1.0`), no larger than what is selected could be planted at all.
     pub fn placement_scale(&self, player_size: f32) -> f32 {
-        ((player_size / PERSON_HEIGHT) * self.scale_mult).clamp(0.002, 50.0)
+        let asked = ((player_size / PERSON_HEIGHT) * self.scale_mult).clamp(0.002, 50.0);
+        self.most_scale().map_or(asked, |most| asked.min(most))
+    }
+
+    /// Whether it is shown smaller than asked for, since larger it could be planted nowhere.
+    pub fn is_most(&self, player_size: f32) -> bool {
+        self.most_scale().is_some_and(|most| self.placement_scale(player_size) == most)
+    }
+
+    fn most_scale(&self) -> Option<f32> {
+        let ((module, ..), most) = self.most.as_ref()?;
+        most.filter(|_| self.current().is_some_and(|e| e.module == *module))
+    }
+
+    /// Asks `world` how large what is selected could be planted, if that is not known yet.
+    pub fn ask_most(&mut self, world: &World) {
+        let Some(elem) = self.current() else { return };
+        let of = (elem.module.clone(), self.yaw, world.next_seed(), world.rules.growth_room);
+        if self.most.as_ref().is_none_or(|(asked, _)| *asked != of) {
+            self.most = Some((of, world.most_scale(elem, self.yaw)));
+        }
     }
 }
 
@@ -449,12 +478,13 @@ mod tests {
             typing: None,
             searched: String::new(),
             found: Vec::new(),
+            most: None,
         };
         assert!((pm.placement_scale(PERSON_HEIGHT) - 1.0).abs() < 1e-5);
         assert!((pm.placement_scale(SIZES[0].1) - (SIZES[0].1 / PERSON_HEIGHT)).abs() < 1e-5);
-        pm.adjust_scale(100.0);
+        pm.adjust_scale(100.0, PERSON_HEIGHT);
         assert!((pm.scale_mult - 4.0).abs() < 1e-6);
-        pm.adjust_scale(0.001);
+        pm.adjust_scale(0.001, PERSON_HEIGHT);
         assert!((pm.scale_mult - 0.25).abs() < 1e-6);
         assert!(pm.placement_scale(0.0001) >= 0.002);
         pm.next_element(); // empty palette must not panic
@@ -512,6 +542,7 @@ mod tests {
             typing: None,
             searched: String::new(),
             found: Vec::new(),
+            most: None,
         };
         let mut talk = crate::beside::Talk::default();
         let mut key = |pm: &mut PlaceMode, c: &str| talk.route(pm, true, &Key::Character(c.into()), Some(c), false);

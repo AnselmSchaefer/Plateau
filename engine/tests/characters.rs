@@ -621,7 +621,7 @@ fn a_character_does_not_change_size_by_itself() {
     let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], SIZES[1].1).unwrap();
     assert!(world.apply(Actor { id: LOCAL_PLAYER, body: &mut body }, Action::Become { module: nimble_path().into(), params: Vec::new(), seed: None }).is_done());
     let strength = body.strength_kg();
-    body.grow_to(SIZES[1].1);
+    body.grow_to(&mut world.combined(), SIZES[1].1).unwrap();
     assert!(body.change.is_none() && body.blocked, "growing is refused");
     for _ in 0..60 {
         body.step(&mut world.combined(), Intent::default(), 1.0 / 30.0).unwrap();

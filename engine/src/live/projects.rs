@@ -18,8 +18,10 @@ use wasmtime::{Result, bail};
 use super::action::Refused;
 use super::{Action, Actor, SculptTarget, World};
 use crate::edit::{Edit, Op, Shape};
+use crate::laws::length;
 use crate::math::Exact;
 use crate::physics::WorldMode;
+use crate::{SIZES, Size};
 
 const MAX_PROJECTS: usize = 64;
 pub const MAX_STEPS: usize = 64;
@@ -374,6 +376,22 @@ fn points_within(edit: &Edit, near: f32) -> Vec<[f32; 3]> {
     out
 }
 
+/// Why one who is `size` tall now cannot go on with `plan`, if they cannot: each step was measured
+/// at the size it was planned for, and is done at that.
+fn wrong_size(plan: &Plan, size: f32) -> Option<String> {
+    let for_size = plan.size_mm as f32 / 1000.0;
+    let who = SIZES.iter().find(|(_, h)| *h == for_size).map_or("someone", |(s, _)| match s {
+        Size::Tiny => "a tiny",
+        Size::Person => "a person",
+    });
+    let change = if size < for_size { "grow" } else { "shrink" };
+    (size != for_size).then(|| format!("this was planned for {who} {} tall: {change} to that size to go on", length(for_size)))
+}
+
+fn wrong_mode(of: WorldMode) -> String {
+    format!("this was begun in {} mode, and can only go on in it", of.name())
+}
+
 impl World {
     pub fn project(&self, id: u32) -> Option<&Project> {
         self.projects.get(id)
@@ -652,7 +670,7 @@ impl World {
 
     pub(super) fn prepare_project(&mut self, actor: &Actor<'_>, request: &Action) -> Result<Option<Change>, Refused> {
         let deny = |why: &str| Refused::Denied(why.into());
-        let same_size = |plan: &Plan| actor.body.size == plan.size_mm as f32 / 1000.0;
+        let wrong_size = |plan: &Plan| wrong_size(plan, actor.body.size).map_or(Ok(()), |why| Err(Refused::Denied(why)));
         match request {
             Action::StartProject { plan } => {
                 if let Some(old) = self.project(plan.id) {
@@ -662,9 +680,10 @@ impl World {
                         deny("project id in use")
                     });
                 }
-                if self.projects.0.len() >= MAX_PROJECTS || !same_size(plan) {
-                    return Err(deny("project limit or wrong builder size"));
+                if self.projects.0.len() >= MAX_PROJECTS {
+                    return Err(deny("too much is being built already: finish something, or give it up"));
                 }
+                wrong_size(plan)?;
                 let p = Project { owner: actor.id.into(), mode: self.mode, plan: plan.clone(), completed: vec![] };
                 p.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                 Ok(Some(Change::Start(Arc::new(p))))
@@ -682,9 +701,7 @@ impl World {
                 if !same || plan.steps.len() < done || plan.steps[..done] != p.plan.steps[..done] {
                     return Err(deny("only what is not done yet can be changed"));
                 }
-                if !same_size(plan) {
-                    return Err(deny("project mode or builder size changed"));
-                }
+                wrong_size(plan)?;
                 Project { plan: plan.clone(), ..(*p).clone() }.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                 Ok(Some(Change::Revise { from: p.plan.clone(), to: plan.clone() }))
             }
@@ -711,9 +728,10 @@ impl World {
                 if *delegated && !s.delegated {
                     return Err(deny("outside approval"));
                 }
-                if self.mode != p.mode || !same_size(&p.plan) {
-                    return Err(deny("project mode or builder size changed"));
+                if self.mode != p.mode {
+                    return Err(Refused::Denied(wrong_mode(p.mode)));
                 }
+                wrong_size(&p.plan)?;
                 // Physical work always takes at least one tick. A zero estimate
                 // only authorizes a receipt for work already present.
                 if !found && s.work.action().is_some() && s.cost.ticks == 0 {
@@ -735,6 +753,11 @@ impl World {
             }
             _ => Ok(None),
         }
+    }
+
+    /// Why the project `id` cannot go on while its builder is `size` tall, if it cannot: it waits.
+    pub fn project_waits(&self, id: u32, size: f32) -> Option<String> {
+        wrong_size(&self.project(id)?.plan, size)
     }
 
     /// What the step `index` of `p` would make, found there, made by hand: the component it is.
@@ -765,8 +788,8 @@ impl World {
             Change::Revise { to, .. } => to,
             Change::Step { id, .. } => &self.project(*id).ok_or("unknown project")?.plan,
         };
-        if size != plan.size_mm as f32 / 1000.0 && !matches!(change, Change::Cancel(_)) {
-            return Err("project mode or builder size changed".into());
+        if let Some(why) = wrong_size(plan, size).filter(|_| !matches!(change, Change::Cancel(_))) {
+            return Err(why);
         }
         if let Change::Step { id, index, component, found } = change {
             self.check_surveys(*id, *index)?;
