@@ -1,0 +1,67 @@
+# Plan for fixing what the hand test found
+
+The findings are in [HAND_FINDINGS.md](HAND_FINDINGS.md) (G1–G67, common causes R1–R3). This file says in which order they are
+fixed, and what "done" means. One session per group, one after another: many of the fixes touch the same files of the engine.
+
+**To start a session:** "Do group 1 of `docs/FIX_PLAN.md`."
+
+## Order
+
+| Group | What | Findings | State |
+|---|---|---|---|
+| 0 | No one can come in after a dig | G63 | done 2026-12-26 |
+| 1 | **R3**, whether a thing fits | G54, G56; beside them G55, G62 | open |
+| 2 | **R2**, what really holds a thing up | G48, G46, G8, G33, G42, G21; beside them G2, G3 | open |
+| 3 | **R1**, what is fastened to what; doors | G7, G39, G44, G6, G40; beside them G36, G37, G38 | open, design to be agreed first |
+| 4 | Building by design | G57, G59, G60, G58; `BUILD_BY_DESIGN.md`, "What is still missing" | open, to be talked over first |
+| 5 | Shared worlds | G64, G65, G66, G67, G61, G53 | open |
+| 6 | Other important ones | G51, G24, G31, G25, G28, G49, G20, G32, G43, G18, G19; beside them G27, G30 | open, may take two sessions |
+| 7 | Small ones, and the hand test itself | G1, G4, G5, G9–G17, G22, G23, G26, G29, G34, G35, G41, G45, G47, G50, G52, Q1, S2–S6, D1–D29 | open |
+
+Why so:
+
+- **1 before 2 and 3:** the smallest of the common causes, and what is wanted is decided. A thing set down in a free place is
+  also what the other two start from.
+- **2 before 3:** 3 changes what is cut and what falls. It is easier to tell right from wrong once falling is right.
+- **3 changes the contract** (`plateau:region`): every module is built again. So everything that needs a new contract goes in here.
+- **5 changes the save format** for G66 and G67. Both in one change.
+
+## Decided by the user
+
+- A cause that several findings share is solved at the cause, for every element, with a check that keeps it solved. No single cases.
+- **G54:** no sizes in between. One grows to the size asked for, or not at all: "not enough space to grow to normal size".
+- **G40:** what was made keeps its shape. Only what flows, as a lake, adapts.
+- **G44:** hanging leaves point down, however the wood lies.
+- **G66:** a fence and its guests are still there after a restart of the server. There are two kinds, one for a while and one for good; the
+  player chooses.
+- **G67:** everyone comes back where they last stood.
+- **I2:** things are built by a design of steps that can be approved, reversed, adjusted and refined, which the AI drives alone. Not by
+  digging with `B`.
+
+## Still to be decided, before the group is begun
+
+- **3:** the proposal under R1: what an element says of its parts, and what the engine then does. And G38: which way a door opens.
+- **4:** what the rough design looks like that the player approves.
+- **5:** the key for a fence for good, how it looks different, and how it is let go.
+- **6:** G31, three ways for the trunk to reach the ground, the first of them recommended.
+- **7:** G16, whether oars and rotor blades may pass through things.
+
+## How a group is done
+
+1. Work on the branch `hand-test-fixes`. The other checkout, `plateau-oak`, belongs to other work.
+2. For each finding, first see it fail: replay the recording named there. What is not named is in `target/hand/keep/`: the `.rs` files
+   are examples to be copied to `engine/examples/zz_<name>.rs`, run with
+   `cargo run --release -p plateau-engine --example zz_<name>`, and removed again.
+3. Write a test that does what the tester did and fails. Then the fix. The test needs nothing from `target/`.
+4. Replay the recording with the fix. What comes out otherwise must be what was meant to.
+5. A change of the contract or the save format goes by `AGENTS.md`, "One contract".
+
+**Never `cargo clean`** until group 7 is done: recordings and pictures are in `target/hand` and `target/shots`, and not in git.
+
+## A group is done when
+
+- all tests pass (`cargo test --release --workspace --exclude plateau-play`), and clippy as in CI;
+- the game and the server are built again (`cargo build --release -p plateau-play -p plateau-net`);
+- its findings say **fixed**, with how, and the table above says **done**;
+- it is committed on `hand-test-fixes`, not pushed;
+- the user has a short list of what to try by hand. The next group begins after that.

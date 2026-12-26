@@ -1,0 +1,1173 @@
+# Findings of the hand test (I0–I4)
+
+What was found while going through `docs/HAND_TEST.pdf`, kept so that any session can pick it up.
+
+- **Tested:** `main` at `807cebf` (PRs #53 and #54 in), release build of 2026-12-24.
+- **Agreed:** nothing is fixed until the test round is over. It was over on 2026-12-26. In which order
+  things are fixed: [FIX_PLAN.md](FIX_PLAN.md).
+- **Evidence:** recordings in `target/hand/<session>.jsonl`, pictures in `target/shots/`. Neither is
+  in git: no `cargo clean` before the findings are dealt with.
+- **Machine:** laptop with touchpad (two-finger click is the right button), Spanish keyboard.
+- `island-i5` was begun before this test and has the same code where a finding says so.
+
+Status: **open**, **fixed** (with the commit), or **no fault**.
+
+## Faults in the game
+
+### G1. The shovel eats into stone, a little more with each stroke — open
+
+- **Step:** 1.11. **Seen:** 2026-12-24, pictures `1798111186.png` and `1798111344.png`; strokes in
+  `target/hand/1.jsonl`, seq 54521 to 57678.
+- **Expected:** soil is taken, the stone 0.7 m down is laid bare and left whole. The game says so
+  too: "Shovel leaves the stone and takes the rest".
+- **Measured** by replaying the strokes (all 54 outcomes the same) against an untouched garden: stone
+  taken up to 0.71 m deep, 22.5 m³. In one spot, 8 strokes take 0.76 m (brush 1.275 m) or 1.68 m
+  (2.19 m). The first stroke takes only 0.02 to 0.07 m.
+- **Cause:** `Edit::apply_masked` (`engine/src/edit.rs:380`) blends the masked stroke with
+  `smooth_cut` over the edit's `blend`. Where the stone is already bare, the ground's surface and the
+  mask's edge lie together, and the blend takes about a quarter of its width beyond both. With
+  `blend: 0`, 8 strokes take 0.05 to 0.06 m at most. `island-i5` has the same code.
+- **Fix wanted:** round edges in the soil as now, but nothing beyond the mask. A test that repeats
+  overlapping strokes over a stone layer, with both brush sizes. Recorded hashes may change
+  (`engine/tests/machines.rs`, `PLATEAU_KEEP=1`), as may kept saves with masked strokes.
+
+### G2. A felled oak is on the ground at once instead of tipping over — open
+
+- **Step:** 2.6. **Seen:** 2026-12-24, picture `1798112193.png` (the end only); `target/hand/2.jsonl`,
+  seq 9332 to 9336.
+- **Expected:** the crown tips over the stump's edge, faster and faster, in a little over a second.
+- **Measured** by replaying the cut: it begins a fall shown for 1.12 s, turning by about 87 degrees. The
+  fall costs more than one action may ask (`SETTLE_BUDGET`), so the window sends `Action::Settle` in the
+  next frames. The first `Settle`, one tick later, ends the shown fall, and only the small rest is
+  eased: 0.73 s begun and ended the same way, then 0.83 s for the last 27 cm down.
+- **Cause:** `World::make` (`engine/src/live/action.rs:697`) calls `finish_all_falls` before every
+  action, `Settle` too, so that a world replayed without frames comes out the same. `show_falls`
+  (`engine/src/live/falls.rs`) then begins again from where the first fall ended. Where the result
+  is does not change, only what is shown. `island-i5` has the same call.
+- **Fix wanted:** a `Settle` carries on the fall being shown, from where it is drawn to the new end,
+  without touching what the world holds or the log. A test that cuts an oak, settles it as the
+  window does and asks that it is still shown near upright after a tick or two.
+
+### G3. A crown laid in the pond stands stiffly on one bough, its trunk in the air — open
+
+- **Step:** 2.10. **Seen:** 2026-12-24, picture `1798112370.png`; `target/hand/2.jsonl`, seq 20169.
+- **Expected:** it lies in the water as far as the pond lets it, trunk down in or on the water.
+- **Measured** by replaying it: water at -0.30 m, bed under it at -0.98 m (0.7 m of water). The crown
+  (346 kg, 0.58 m3 of wood) should be 60 % of its 3.0 m height under water, 1.8 m, so it cannot float
+  free: it is let down until its lowest bough tip meets the bed. There it stays, the sawn end 0.6 to
+  1.1 m **above** the water. The game still counts it as afloat.
+- **Cause:** `settle_buoyancy_for` (`engine/src/live/mod.rs:1641`) only sets the height. Nothing in the
+  water tips a body, as a fall on land does (`falls.rs`), even where it touches at one point.
+  For comparison, a 51 kg piece sawn from the same crown floats as it should, lying in the water
+  (seq 25500, picture `1798112450.png`): what fails is only a body too big for the depth.
+  Leaves are not solid: they reach 1 m into the bed and hold nothing up. `island-i5`: not looked at.
+- **Fix wanted, to be decided:** let what touches the bed tip as on land, with the water bearing its
+  share; perhaps also turn what floats free to lie at rest. Bigger than G1 and G2.
+
+### G4. On floating wood, a tiny's figure bobs twice as far as the wood — open
+
+- **Step:** beside 2.10 to 2.13 (not in the list). **Seen:** 2026-12-24, pictures `1798112726.png` and
+  `1798112729.png` (above the wood), `1798112727.png` (waist deep in it); `target/hand/2.jsonl`, seq
+  41650 to 43150.
+- **Expected:** the feet stay on the wood as it goes up and down.
+- **Measured** with the same wood in the same place: the wood goes up and down by 13 mm, the body with it
+  to a tenth of a millimetre, but the figure is **drawn** 26 mm up and down. A tiny is 17 mm tall. A
+  person has the same fault, too small to see.
+- **Cause:** the bob is counted twice. `animate_with_load` (`engine/src/live/mod.rs`) already moves the
+  body's feet with the wood; `riding` (`play/src/main.rs:1018`) then shifts figure and eye again, from
+  where the wood rests to where it is drawn. `island-i5` has the same code.
+- **Fix wanted:** shift the figure only by what the body has not been moved by already. Falls and what
+  the clock moves need the shift as it is; only bobbing is doubled. A test with a tiny on a bobbing log.
+
+### G5. A tiny walking over water to floating wood sinks under it — open
+
+- **Step:** as G4. **Seen:** 2026-12-24, pictures `1798112751.png`, `1798112752.png`, `1798112755.png`;
+  `target/hand/2.jsonl`, seq 43210 to 44170 and earlier (from 37321, down to 15 cm deep).
+- **Expected:** the water holds a tiny up as far as the wood, which it then steps onto or stops at.
+- **Measured** by walking a tiny there: at 3 cm from the wood the water stops holding it, and it comes to
+  rest under the wood, 3.3 cm below the surface.
+- **Cause:** `Combined::sample` (`engine/src/scene.rs:1244`): at a point in water, a solid within
+  `(size * 0.08).most(0.03)` answers **instead of** the water. The 3 cm least is nearly two heights of a
+  tiny, so all about the wood there is neither water nor wood. It is there so that a person wading
+  stands on a sunken deck. `island-i5` has the same line.
+- **Fix wanted:** for who floats, keep the water unless the solid is really nearer (or go by size
+  without the 3 cm). A test that walks a tiny from open water to a log, and one that a person still
+  stands on a sunken deck. Look also at lily pads, piers and boats, which the same line serves.
+  Movement changes, so recorded hashes may too.
+
+### G6. `K` on a bough saws the whole tree through at that height — open
+
+- **Step:** 2.14. **Seen:** 2026-12-24, picture `1798112944.png`; `target/hand/2.jsonl`, seq 54117 and
+  54783: aimed at boughs half a metre from the trunk, 3.1 m up; both cuts are level planes through all.
+- **Expected:** the bough aimed at comes down, the tree stays (also an exit test of I3 in
+  `ISLAND_PLAN.md`: "cut high, low, sideways and through a branch").
+- **Cause:** `choose_cut_plane` (`engine/src/cut.rs:606`) always cuts across the longest side of the
+  **whole** element, wherever one aims. The I3 test of a branch
+  (`the_complete_trunk_branch_stump_and_root_sequence_and_resprouting`) carves with the brush instead,
+  with a box no window offers, so it never met this. `island-i5` has the same function.
+- **The brush as a way round:** the saw with `B` does take a bough off with a brush of 15 cm (all 5 of
+  this oak's boughs, tried outside the window), but a person's smallest is 34 cm: at 35 cm a piece came
+  down from 1 of 5, else the brush ate the bough or left nothing that fell.
+- **Fix wanted, to be decided:** cut across the part aimed at (the bough's own direction, only what
+  hangs on it), and a smaller brush for a person. A test that aims `K` at a bough as the window does.
+
+### G7. Leaves below a cut stay hanging in the air — open, important, see R1
+
+- **Step:** 2.14. **Seen:** as G6: a flat green disc beside the bare trunk, with its shadow on the lawn.
+- **Expected:** leaves go with the wood they grow on, or fall.
+- **Cause:** the leaves are one mesh that is not solid, cut by the same plane as the wood. The underside
+  of a leaf cluster that hangs below the plane stays with the stump, though the bough that bore it has
+  gone. Nothing asks whether leaves still touch wood of their piece.
+- **Fix wanted:** give each cluster of leaves to the piece that holds the wood nearest to it, and drop
+  what has none near. A test with a cut just under the crown.
+- **Seen again, far plainer, at 7.2 (2026-12-25):** picture `1798222144.png`; `target/hand/7-2.jsonl`, seq 13330: a willow
+  sawn at 0.86 m. Its strands hang nearly to the ground, so the lower end of 91 strands, all below the cut, stays with
+  the stump: a ring of green blades in the air, up to 1.36 m from its wood, their upper parts gone with the crown.
+  **So this is important now**, and must go by what a leaf hangs from (its upper end), not by the wood
+  nearest to it: a strand cut in two is no use to either piece. Whole strands go with the crown. Replay:
+  `target/hand/keep/g43-aim-and-leaves.rs` with `g42-willow.jsonl`.
+
+### G8. A sawn piece is held up by the person standing on it, and stays up when they leave — open
+
+- **Step:** 2.21. **Seen:** 2026-12-24, pictures `1798113403.png` (before), `1798113457.png` (after the
+  cut, a person of 1.7 m on the piece), `1798113554.png` (after a restart, nobody on it);
+  `target/hand/2.jsonl`, cut at seq 83775, `Settle` at 83777, 83779, 83781. The list says to saw from
+  the bank; the user stood on the trunk.
+- **Expected:** both halves drop into the ditch, whoever stands on them.
+- **Measured (replay):** half 24 (113 kg) lies on the ditch floor, right. Half 25 (144 kg) touches the
+  ground only at the bank (x 45.93 to 46.17) while its middle is at x 45.51, over the ditch; its sawn
+  end hangs about 50 cm above the floor. The same cut made from the bank: its middle comes to rest
+  29 cm lower (-0.01 m, not 0.28 m).
+- **Cause:** the graph has `RestsOn(25, Player("local"))`: the body on top counts as a support. The rule
+  against this in `engine/src/live/relations.rs:399` (a point counts only if, let down, it is no
+  further from the body) lets some points through here; which ones was not looked at.
+- **It does not drop on stepping off:** in the replay it hangs on while only `Advance` lines follow, and
+  falls with the next other action (a `Walk` was tried). `World::shake_off` is called from `make`
+  only, which `Advance` does not pass through (`engine/src/live/action.rs:640`). The save keeps the
+  place but not the relation to the player, so after a restart nothing is left to shake it.
+- **Fix wanted:** someone standing on a piece never holds it up; and what did rest on a body is shaken
+  when the body moves on a clock step too. A test that saws a trunk over a ditch while standing on it,
+  and one that steps out from under a piece with only `Advance` after. `island-i5` not looked at.
+
+### G9. Pebbles stay hanging in the air where the shovel lowered the lawn — open
+
+- **Step:** 2.22, as a tiny at the edge of the ditch. **Seen:** 2026-12-24, picture `1798113554.png`: three
+  pebbles over the lawn, each with its shadow below it. A tuft of grass at the edge of the ditch seems to
+  hover too (not measured).
+- **Expected:** a pebble goes with the soil it lies in, or lies on the lowered ground.
+- **Measured (`2.plateau`, a square of 30 cm at 44.67, 39.67, at the size of the tiny):** no lump over air
+  without the ditch, three with it, all stone, with 2.5 to 5.5 mm of air under them.
+- **Cause:** the garden's pebbles (`ground`, `areas/garden/area.rs:221`) are stone in the terrain itself, 4
+  to 12 mm in radius, half sunk. The shovel takes soil and leaves stone (`Edit::only`), so the soft rim of
+  the brush (`blend`, here 32 cm wide) lowers the lawn under them. Loose terrain does not fall.
+- **Fix wanted, to be decided:** a shovel takes stones much smaller than its brush along with the soil.
+  To be done together with G1: once the shovel leaves stone whole, more and larger pebbles would hang.
+
+### G10. Sitting, the thighs come through the t-shirt — open, low priority
+
+- **Step:** 3.1. **Seen:** 2026-12-24, picture `1798113927.png`, a person on the garden bench: the hem hangs
+  straight down as when standing, runs in between the thighs, and the jeans stick out through it. The
+  hands also hover over the seat and the thigh instead of resting on them.
+- **Expected:** the hem lies on the lap.
+- **Cause, likely (not checked in the model):** the lower edge of the shirt follows the trunk only, not the
+  thighs, in the skin weights of `play/src/figure.glb` (made by `play/figure/make_figure.py`).
+- **Fix wanted:** give the hem part of the thighs' weights, or a shape for sitting. Only looks: nothing in
+  the world's state changes.
+
+### G11. A bench placed on uneven lawn hovers at one end and is sunk in at the other — open
+
+- **Step:** 3.1. **Seen:** 2026-12-24, picture `1798113983.png` (left end, from the front);
+  `target/hand/3.jsonl`, `Place` at seq 4090, yaw 0, at 33.633, -0.072, 44.261.
+- **Expected:** it stands on its legs: leaning with the lawn, or level with no leg in the air.
+- **Measured (replay):** the legs at the end seen on the left (x 34.31) end 6.2 cm (front) and 4.4 cm (back)
+  above the lawn, those at the other end (x 32.95) are 7 cm in it. The lawn falls 13 cm along the bench.
+- **Cause:** an element is placed upright with its origin at the point aimed at (`World::place`,
+  `engine/src/live/action.rs:1379`), whatever is under its feet, and placing asks no support: `Settle`
+  has nothing to do. So it `rests_on` the terrain by the end that is sunk in.
+- **Fix wanted, to be decided:** set down what is unrooted on the ground under its feet: turned to the
+  slope where that is gentle, else on its highest foot, then let fall as a dropped thing is. The ghost
+  shows the same. A test that places a bench on a slope and measures under each leg.
+
+### G12. A cut level with a face leaves that face on the other piece as a flat sheet, which weighs 27 kg — open
+
+- **Step:** 3.3. **Seen:** 2026-12-24, picture `1798114096.png`; `target/hand/3.jsonl`, second cut at seq
+  14727 (`Settle` to 14735): bench sawn through the middle, then one half (2) sawn again, aimed at the seat.
+- **Expected:** the seat stays with its legs; the other piece is the back alone.
+- **Measured (replay):** the cut is level at 0.46 m, exactly the top of the seat. The lower piece 4 (seat
+  and legs) is right, 11.81 kg. Piece 5 is the back **and** the top faces of the three planks, 0.30 m²
+  without any thickness. It says 31.53 kg; the half was 16.17 kg, so it should be about 4.4 kg. Piece 5
+  lies through the seat of piece 4: the sheet passes through it, and 0.1 litre of real wood is shared too.
+  Pieces 3 and 4 only look crossed: they share nothing.
+- **Cause:**
+  - The plane: `choose_cut_plane` cuts through the point aimed at, across the longest side. The half is
+    taller (0.91 m) than long (0.77 m), so the cut is level (as in G6), and any aim at a flat top gives a
+    plane in that face.
+  - The sheet: `clip_component_one_plane` (`engine/src/cut.rs:1053`) keeps a triangle whose three corners
+    lie in the plane, for both pieces, also when nothing of that part is beyond the plane
+    (`has_strict_inside` only guards the cap).
+  - The weight: `ObjectPhysics::compute` (`engine/src/cut.rs:132`) sums volumes from the origin, which holds
+    for closed meshes only: 0.30 m² x 0.46 m / 3 x 600 kg/m³ = 27 kg too much.
+- **In the window too (3.5):** carried, piece 5 reads 32 kg and piece 4 12 kg (`Grab` at seq 19751 and 21566),
+  together 44 instead of 16. Pictures `1798114175.png` (the sheet from the side, seen by a tiny) and
+  `1798114250.png` (the pieces side by side).
+- **This is the fault suspected as S1** (33 to 35 kg from a half of 17 kg).
+- **Fix wanted:** keep nothing of a part that has nothing beyond the plane, and faces in the plane only
+  with the piece they close. A test that cuts a box in its top face, and one that the pieces of any cut
+  weigh together what the whole did. Then look again whether the pieces still end up in each other.
+
+### G13. Sitting on a low seat, the feet go through the floor (boat, tipped bench) — open
+
+- **Step:** 3.4. **Seen:** 2026-12-24, pictures `1798114336.png` (one foot in the lawn) and
+  `1798114347.png` (both), a person on each half of the sawn bench. A half has two legs left and lies
+  tipped on its sawn end, which is right; its seat is then only about 20 cm above the lawn.
+- **Again at 3.6, where it always shows:** picture `1798114521.png`, on the rowboat's rower's seat: both
+  shoes are gone through the floor boards. The seat is 0.475 m high, the floor 0.22 m
+  (`elements/boat/element.rs`), so 25 cm; the pose sits as on the bench (46 cm). The hands are not on the
+  oars either (standing still; not looked at while rowing).
+- **Expected:** the feet stay on the ground, the knees bend more.
+- **Cause:** the figure leans with its seat (`play/src/figure.rs:431`), and its feet are fitted to the ground
+  only when it does not sit (`b.seat.is_none()`, `play/src/figure.rs:546`).
+- **Fix wanted:** fit the feet to the ground when sitting too. Only looks. Can go with G10.
+
+### G14. `C` always takes the board on the ground, never the seat on legs next to it — open, low priority
+
+- **Step:** after 3.5. **Seen:** 2026-12-24, picture `1798114423.png`: seat piece 4 sawn again (seq 32683)
+  into 6 (two legs with a strip of seat 19.5 cm wide, 5 kg) and 7 (a board 57 cm wide, no legs).
+  `Sit` at seq 33035 and 33478 both went to 7; at 33478 the person stood **on** piece 6, 1.6 m from there.
+- **Cause, two things:**
+  - The bench declares two seats, each one point. A piece keeps a seat only if it holds that point
+    (`revalidate_affordances`, `engine/src/cut.rs:802`); the point (x -0.38) is on the board. So piece 6
+    offers no seat, as made.
+  - `C` first tries every offered seat within 1.7 m of the feet (`play/src/main.rs:2182`), and only if there
+    is none sits down on what is at knee height. Neither the aim nor what one stands at counts.
+- **To be decided:** whether so narrow a strip should be a seat. Whichever way, `C` should prefer what is
+  aimed at, or nearest in front, and not carry the player 1.6 m to a board behind them.
+
+### G15. The pond stands inside the amphibious car, and in the rowboat when it tips — open
+
+- **Step:** 3.6. **Seen:** 2026-12-24, picture `1798114568.png`; `target/hand/3.jsonl`, `Place` at seq 48345,
+  nobody in it. The rowboat beside it is dry.
+- **Expected:** a hull that floats is dry inside.
+- **Measured (replay):** at rest the water stands at 0.566 m of the car's own height, inside as outside; its
+  floor is at 0.46 m. So 10 cm of water over the floor, more with a driver.
+- **Cause:** the pond's surface goes on through whatever floats in it; nothing takes the water out of a hull.
+  Its weight is right: it floats by its `Part::hull` (`elements/amphibian/element.rs:114`), closed, so it does
+  not fill or sink. The rowboat only looks dry because its floor boards were laid above its water line
+  (0.22 m against 0.14 m, `elements/boat/element.rs:65`).
+- **The rowboat too:** picture `1798114615.png`, the person standing in the bow: it dips, as it should, and
+  the pond covers the floor there. The floor has 8 cm to spare, so about 3 degrees of tilt are enough.
+- **Fix wanted, to be decided:** take the water out of what a hull encloses, for drawing and for `sample` (a
+  passenger wades else), which serves every boat a player makes; or only lift this car's floor over its
+  water line, which is quick but helps neither the tipped rowboat nor the next hull.
+
+### G16. Oars and rotor blades pass through things — made so, to be decided, low priority
+
+- **Step:** 3.7. **Seen:** 2026-12-24, picture `1798114615.png`: the port oar's blade reaches into the
+  stern of the amphibious car.
+- **Cause:** oars are shown only, "never solid" (`elements/boat/element.rs`, meshes 2 and 3), as are the
+  car's wheels and propeller. Only the hulls bump. The copter's rotor blades go through the garden wall in
+  the same way (3.10, `1798115070.png`).
+- **To be decided:** leave it, or let an oar lift or fold where something is in its way (only looks).
+
+### G17. A boat that runs into another craft stops dead and does not move it — open
+
+- **Step:** 3.7. **Seen:** 2026-12-24, picture `1798114690.png`; `target/hand/3.jsonl`, rowing from about seq
+  61094: the boat reaches the side of the amphibious car at about seq 61700 and stands still at
+  20.19, 36.60 from then on, though rowed on. No line after that moves the car (element 9).
+- **Expected:** the hit car, afloat with nobody in it, is pushed off and drifts; the boat loses speed.
+- **By the masses in the log** (boat with rower 611 kg, car 941 kg): stuck together, both would go on
+  with 0.39 of the boat's speed, about 0.2 m/s from 0.6.
+- **Cause, made so:** a step that would go into another body "is not taken, and what it was moving into it
+  with is taken away" (`engine/src/live/vehicles.rs:16`). It goes nowhere: the other body is a wall, and is
+  not even woken. `push_vehicle` (`:307`) exists, but only `Shove` uses it (`engine/src/live/objects.rs:282`).
+- **What holds here:** the boat's bow does not go through the car (but see G18, the other way round).
+- **Fix wanted:** hand the push taken away to the other body by their masses, at the point of contact (so it
+  turns too), and wake it; the same for what floats and is no craft (a log). It changes what recordings
+  give: `engine/tests/machines.rs` is recorded again. Whose craft it is may matter in shared worlds (V).
+
+### G18. The amphibious car driven into the rowboat is stuck in it for good — open, important
+
+- **Step:** 3.8. **Seen:** 2026-12-24, picture `1798114909.png`; `target/hand/3.jsonl`, full ahead into the
+  boat's side from about seq 90622; the car last moved at seq 90741. Reverse at 90807, 90967, 91195, 94394
+  and more does nothing, without the brake.
+- **Expected:** it stops, or pushes the boat (G17), and reverse takes it away.
+- **Measured (replay, the same place to the millimetre):** the car's nose is 6 degrees down and in the boat's
+  side: the lower edge of the boat's side is up to 11 cm inside the car's bow, the car's bow up to 4 cm
+  inside the boat. So the hulls do go into each other here, against 3.7 and I0.
+- **What frees it (replay):** reverse for 10 s does not; getting out, waiting and trying again does not;
+  rowing the boat away, back or on, does; removing the boat does.
+- **Cause, as far as seen:** each `Drive` from then on gives `parts` 0 and `medium` 0, so no step is taken at
+  all (`World::advance`, `engine/src/live/vehicles.rs:812`). A step is taken whole or not: the water pushes
+  the ducked nose up into the boat, that part of the step is refused, and the way back with it. Not looked
+  at: how it got 11 cm deep past `PEN_HARD` (1.9 % of its size, 6 cm). Perhaps the bodies' points (`others`)
+  are too few along the boat's lower edge.
+- **To reproduce:** `target/hand/keep/g18-stuck.jsonl` (the lines up to the stuck place) and `g18-stuck.rs`
+  (put it in `engine/examples/` and give it the file). `target/` is not in git: make a test of it first.
+- **Fix wanted:** a body in another can always leave the way it takes no deeper, sliding along what it
+  touches; the edge asked densely enough that it does not get so deep. With G17.
+
+### G19. The copter hangs in the air from one arm caught in the top of the garden wall — open, important
+
+- **Step:** 3.10. **Seen:** 2026-12-24, pictures `1798115108.png` and `1798115120.png` (hanging),
+  `1798115070.png` and `1798115091.png` (first touches); `target/hand/3.jsonl`, still at 37.40, 1.52, 8.19
+  from seq 115052 on. The top line says 0.6 to 1.1 m/s meanwhile, though it does not move.
+- **Expected:** touching the wall, it stops or slides along it; with the lever down it tips off and falls.
+- **Measured (replay, the same place):** the hub at the end of one arm (local 1.25, 0.94, -1.25) is 4.4 cm in
+  the stone of the wall's top, nothing else touches. Held for 6 s each: `S`, both arrows, turning and
+  getting out move it by 0 to 20 cm at most and it hangs again; `W` lifts it off within 3 s.
+- **Cause:** as G18: the step is refused whole (`parts` 0, `medium` 0 in each `Drive`), so one small part of
+  it in something holds all of it, against its weight too. The list calls "one that is wedged in may stay
+  wedged" no fault; hanging in the air from 4 cm is one.
+- **To reproduce:** `target/hand/keep/g19-copter.jsonl` and `g19-copter.rs`, as in G18 (here with the
+  `Advance` lines: the copter's lever reads the clock).
+- **Fix wanted:** with G18. Speed shown should be nought when no step is taken.
+
+### G20. After the island recording the person walks at a tiny's pace — open, important
+
+- **Step:** 3.11. **Seen:** 2026-12-24, picture `1798115457.png`; `target/hand/r1.jsonl` from seq 403 on: with
+  the keys held, 5.8 cm a second. The person looks stuck.
+- **Expected:** the Strong Person (1.85 m) walks at 1.02 m/s and runs at 2.68 m/s.
+- **Cause (confirmed by replaying with one body, as the window does):** the window has one body for all the
+  players of a recording. In line 2 bea becomes the Nimble Tiny, which gives that body the tiny's profile;
+  `follow` (`play/src/replay.rs:61`) then puts back only ann's place, size and yaw. The body handed over is
+  1.85 m tall with the tiny's walk (2.1 cm/s), run (5.8 cm/s) and radius (2.4 mm instead of 33 cm), so it
+  may also slip into gaps. Only a recording with several characters does this: the hill house one does not.
+- **Way round:** `J` twice (Badger, then yourself, 1.70 m): walks 1.36 m/s, checked from the same spot.
+- **Fix wanted:** while replaying, give the body the profile of the line's own player each time
+  (`World::sync_body_profile`, `engine/src/live/characters.rs:95`), with a test on this recording.
+
+### G21. A felled crown stays up on one bough after the piece it leaned on is carried off — open, important
+
+- **Step:** 3.12. **Seen:** 2026-12-24, picture `1798115703.png`: the island's oak, its short trunk level in
+  the air.
+- **Expected:** with the middle piece of the trunk gone, the crown tips until its trunk is on the ground.
+- **Measured (replay of `engine/tests/corpus/machines/island.jsonl`):** crown 5 (325 kg) touches the ground
+  with one bough tip only, at x 1355.35; its middle is at x 1354.07, 1.28 m to the trunk's side of that. The
+  sawn end is 47 to 78 cm up. Leaves are not solid and reach 67 cm into the ground. Settling 12 times
+  more changes nothing. Picked up and put down at the same place it does tip: sawn end 1 to 23 cm up.
+- **Cause:** after the second cut (line 8) it leaned, 2.8 cm off, against the middle piece 4, which lay on the
+  stump. The graph only has 4 resting on 5, not 5 leaning on 4. Piece 4 is then carried 36 m off (lines 9 to
+  11). `drop_held` (`engine/src/live/objects.rs:143`) moves it with `release_held` first and calls
+  `shaken` after, and `shaken` (`falls.rs:345`) looks for neighbours around the piece's **new** place. So what
+  leaned on it at the old place is never asked again. `depart` (`shared.rs:618`) has the same order.
+- **To reproduce:** `target/hand/keep/g21-crown.rs`.
+- **Fix wanted:** ask the neighbours of the old place, best already when the piece is picked up. A test on
+  this recording: after line 11 the crown stands on more than one point under its middle. The fix changes
+  what the recording comes to, so its kept hash must be replayed and pinned again.
+
+### G22. Taking a picture wipes the line one wanted to picture — open, low priority
+
+- **Step:** 4.1. **Seen:** 2026-12-24, picture `1798121544.png`: only `screenshot: …` at the top left.
+- **Cause:** `F12` tells its path with `player.say` (`play/src/main.rs:2854`), and there is room for one
+  message only, so it replaces the reading of `Shift+I`, which stays 4 s, before the picture is taken.
+- **Fix wanted:** print the path to the terminal, or say it after the picture is taken, under the other line.
+- **Seen again at 7.3 (2026-12-25):** `Shift+I` at the willow, then `F12`: picture `1798222331.png` shows no reading.
+
+### G23. A wick taken out of the pond goes on soaking while it is carried — open, low priority
+
+- **Step:** 4.8. **Seen:** in the recording only, `target/hand/4.jsonl`, wick 11: placed at tick 35471, picked
+  up half a second later (35502), put down on the lawn at 35577.
+- **Expected:** taken out before a second is over, it dries without having soaked (`elements/wick/element.rs`).
+- **Measured (replay):** at tick 35532, in the hands, it becomes "soaked" (count 1). On the lawn it reads
+  "dry", so only the count shows it.
+- **Cause:** what is carried stays at its old place for the engine until it is set down. G21 has to do with
+  the same: what leaned on it hears of it only then.
+- **Fix wanted, to be decided:** a carried thing senses nothing, or senses where it is held.
+
+### G24. With the stone dug away the oak still does not grow: "growth probe budget exceeded" — open, important
+
+- **Step:** 5.5 and 5.6. **Seen:** 2026-12-24, picture `1798123683.png`; `target/hand/5.jsonl`, two strokes of
+  1.08 m (seq 12488 and 12584), then `0` six times, refused each time.
+- **Expected:** the stone gone, the sapling grows up after `0`, as step 5.6 says.
+- **Measured (replay):** no stone is left at any of 588,000 points, 4 cm apart. But where it was the world's
+  distance to the nearest surface is as little as 3.1 cm, in clear air. The same with a stroke of 1.3 m or
+  more: at least 5.7 cm, and it grows.
+- **Cause:** `clear_ground` (`engine/src/live/growth.rs:522`) proves the new wood's boxes free by that distance,
+  halving each box it is not sure of, 2,048 askings at most. Where an added thing is carved away
+  again the distance stays small although nothing is there, so the boxes get tiny and the askings run out.
+- **Fix wanted:** a carve that leaves nothing of a thing should not leave its trace in the distance; or the
+  small boxes are asked for being inside, not for how far. And words a player understands instead of
+  "growth probe budget exceeded". A test: the trial's stone taken away by these two strokes, then the oak grows.
+- **To reproduce:** `target/hand/keep/g24-trial.plateau`, `g24-trial.jsonl`, `g24-stone.rs`.
+
+### G25. Undoing a stroke empties the trial's puddles — open, important
+
+- **Step:** 5.5, found while looking into G24 (replay, not seen by hand).
+- **Measured:** one `Undo` of a carve in the air leaves no water body in the world (2 before, 0 after). Both
+  puddles are gone, and the sapling waits for water for ever, with no reason shown.
+- **Cause:** undo works all water out again from the edits (`WaterLog::recompute_from_edits`,
+  `engine/src/water.rs:428`, called at `engine/src/live/action.rs:1512`). Water that no edit made, such as
+  the puddles the trial writes into its world, is forgotten. Ponds of an area are not kept there.
+- **Fix wanted:** begin from the water the world was opened with. A test: carve and undo in a trial.
+
+### G26. Dug beside a puddle on a slope, the water spreads and stands above the lawn like a block — open
+
+- **Step:** 5.7. **Seen:** 2026-12-24, picture `1798124144.png`; `target/hand/5.jsonl`, seq 128337: a stroke of
+  34 cm meant for the oak's trunk met the ground at the puddle's edge.
+- **Expected:** water fills the hole up to its lowest rim, and no more.
+- **Measured:** the puddle's level is 0.113 m. The lawn about the hole is at -0.056 to -0.088 m, so the water
+  stands 17 to 20 cm above it with upright sides. It reaches 51 cm from the hole's middle, the hole 34 cm.
+- **Cause:** what is dug by water becomes a basin at that water's level (`WaterLog::flood_from_seed`,
+  `engine/src/water.rs`), its shape the stroke's widened by its blend and 15 % of its radius (`from_edit`), to
+  close the seam in a level pond. Nothing asks whether the ground about it is as high as the water. In
+  `WORLD_PLAN.md`: "water flows nowhere today". The trial's puddles show the same from the start (S3):
+  a level box set into a slope.
+- **Fix wanted:** a basin holds water only up to the lowest ground on its rim. Not looked into: whether an
+  outlet dug from the garden's pond down a slope does the same.
+
+### G27. For a second a trial says "growth needs a rooted body" of an oak that is rooted — open, low priority
+
+- **Step:** 5.8. **Seen:** 2026-12-24, picture `1798124220.png`: at 2376.7 s the sapling under the stone, as the
+  *other* oak was felled; 1.2 s later its true reason is back.
+- **Cause:** `plan_growth` (`engine/src/live/growth.rs:376`) gives the one reason for several things, among
+  them that the world is still settling (`unsettled`).
+- **Fix wanted:** no reason shown while the world settles, or its own.
+
+### G28. `F9` in a trial begins again, but keeps the clock running, and as fast as before — open, important
+
+- **Step:** 5.9. **Seen:** 2026-12-24, `target/hand/5.jsonl`, `F9` at seq 179768, 200812, 207974, 209309 and 209513.
+  With the clock at 4x the oak was full grown half a second after it, and the tester tried again and again.
+- **Worse at 64x** (picture `1798124928.png`): `F9` then seems dead. By the log it began again each of more than ten
+  times, but at 3,840 ticks a second the oak is full grown within a few frames.
+- **Expected:** as when the trial is opened: set out afresh, the clock stopped, so nothing is missed.
+- **Cause:** the speed is set when the trial is opened only (`play/src/trial.rs:78`). `F9` puts the world back, and
+  `ask` (line 100) clears what was told, but not `speed`. `.` then goes one step faster still.
+- **Fix wanted:** beginning again sets the speed to what it is on opening.
+
+### G29. `R` after `O` does not turn the platform, it loses its fit — open, low priority
+
+- **Step:** 5.14. **Seen:** 2026-12-24, pictures `1798124711.png` and `1798124928.png`, both decks alike;
+  `target/hand/5.jsonl`, the second placed at seq 217386 without any turn.
+- **Later** the tester did turn it by `R`, `R`, `O`, click (seq 970698).
+- **Not known:** what was pressed the first time, keys are not in the log. By the code `R`, `R`, `O`, click turns it; `R` before `P` or after the click
+  does nothing to it, and `R` after `O` throws the fit away (`play/src/main.rs:1340`).
+- **Fix wanted:** `R` and `T` turn a fitted deck about its anchor, and the line says by how much. Fitted, it does not
+  show the turn now.
+
+### G30. The oak does not grow while anyone stands anywhere under its crown to be — open, low priority
+
+- **Step:** 5.15. **Seen:** 2026-12-24, pictures `1798125478.png` to `1798125609.png`; `target/hand/5.jsonl`: `0` at
+  seq 980473, 0.64 m from the trunk's middle, refused ("growth space occupied"); at seq 980839, 2.98 m off, it grew.
+- **Right in it:** it never grew through the tester, tiny or person.
+- **Measured:** a person must be 1.05 to 1.15 m from the trunk's middle, 1.35 to 1.5 m on a diagonal; a tiny 0.8 to
+  0.9 m, on a diagonal 1.05 to 1.15 m. The ground under the boughs stays free, so nearer would do.
+- **Cause:** `occupied_except` (`engine/src/live/growth.rs:27`) asks for one box about the whole grown oak, from root
+  to crown.
+- **Fix wanted:** ask piece by piece, as `clear_ground` does with `solid_pieces`. And say who or what is in the way:
+  "growth space occupied" does not tell the tester to step back. The words go once there is room (at 101.8 s in the
+  trial), but nothing says to press `0` then.
+
+### G31. The grown oak's trunk hangs above the ground on its thin root, and a tiny cannot climb it — open, important
+
+- **Step:** 5.16 and 5.18, `grove.plateau`. **Seen:** 2026-12-24 (two pictures in the chat, none in `target/shots/`).
+  Known since 2026-12-21, thread "Audit Main and Assess Next Steps"; its mending was begun there, never finished.
+- **Cause:** the grown trunk, 34 cm wide, begins 5.5 cm above the planting point (`elements/growing-oak/element.rs:99`),
+  on the acorn's knob of about 8 cm. On a slope the gap is wider downhill. A tiny can touch only the knob, and meets
+  the trunk's underside above it. It begins there because growth may not push new wood into the ground ("growth
+  meets terrain", `engine/src/live/growth.rs:542`); begun at ground level it ran out of probes (see G24).
+- **Begun, not finished:** the checkout `/home/anselm/Projects/plateau-oak`, branch `oak-trunk-reaches-ground`, on the
+  old `fb59111`, **uncommitted**. It helps only the sapling (a flare a tiny can climb from the ground); the grown
+  trunk is as it was. By that thread 42 of 44 growth tests pass, and `engine/tests/growth.rs` there still has
+  leftovers (`rand_print`, `TRACE`). Its patch still applies to `main` (checked, not applied), but the module and
+  both saves must be built and pinned again.
+- **To be decided, asked on 2026-12-21 and not answered:** (1, recommended) a rooted tree may grow into the solid
+  ground beneath it, never into a tunnel, a body or another thing; (2) a tiny may climb a hold within reach without
+  touching the wood; (3) bury the full trunk's foot from the planting on.
+- **Test wanted:** a tiny on the ground climbs the grown trunk.
+
+### G32. A tiny has to meet a rope to about a millimetre, or slides past it — open, important
+
+- **Step:** 5.18, in `target/hand/rope.plateau` (sapling with deck, rope and house, the oak paused). **Seen by hand:**
+  2026-12-24, `target/hand/5c.jsonl`: at the rope from about tick 1500, on it for good only at tick 6982: some 90
+  seconds and 16 slips (one from 8 cm up), then up in 14 s and on to the deck.
+- **Measured** with the engine: a tiny set 5 cm from the rope, `W` held, never turned. Straight at it, it is on the deck after 18 s. From the
+  east, 1 mm to the side is already too much; from 45 degrees and from the side 1 mm works, 2 mm does not.
+  It slides round the rope and walks on, though the rope offers its hold there (`holding`). From under the deck
+  (west) it climbs and stops beneath it.
+- **Cause, as far as read:** the hold reaches 1 cm, but climbing also needs the body pressed against something solid,
+  and a round rope 4 mm thick turns the body aside (`engine/src/body.rs`, about line 425). Not looked into further.
+- **Fix wanted:** whoever walks towards a hold within its reach is drawn to it and climbs. This touches option 2
+  of G31, but keep to holds, so that nobody climbs air.
+
+### G33. A sawn oak stays standing on its stump, held by the 44 g deck on its bough — open, important
+
+- **Step:** 5.20, done in `target/hand/rope.plateau` after the oak had grown. **Seen:** 2026-12-24, picture
+  `1798126605.png`; `target/hand/5c.jsonl`, seq 14295 and 14582: sawn through at 0.45 and 0.82 m, both times it stands.
+- **Expected:** a sawn tree goes over the way one faces (`WORLD_PLAN.md:407`), and what rests on it with it.
+- **Measured (replay):** the top, 68 kg, leans 0.9 degrees and stops; after the second cut (56 kg) 6 degrees. With
+  rope and house taken off before the cut it is the same; with the deck off too, it falls right over (83 degrees). In
+  `grove.plateau`, sawn from eight sides at 0.5 m: from five it falls, facing +x, -x and (-x, +z) it stops at 11, 2
+  and 4 degrees.
+- **Then for good:** with the deck taken away afterwards the top still stands. The push of a cut is given
+  once, and at rest on its broad cut it does not lean over its edge.
+- **Cause:** `fall` (`engine/src/live/falls.rs:1277`) turns the tree alone, and its `tip` stops at the first thing it
+  meets, whatever that weighs. The deck lies on the bough: if that end rises, it meets the deck at once. Growth moves
+  such riders along (`assemblies`), a fall does not.
+- **Also:** the message says "Growing oak fell" of a lean of 1 degree.
+- **Fix wanted, to be decided:** what rests on or is tied to a falling thing goes with it, or at least is pushed aside
+  if it is light; and a push that was stopped is kept until what stopped it has gone. Test: the oak
+  with deck, rope and house sawn from eight sides, down from each.
+- **To reproduce:** `target/hand/keep/g33-saw.rs` (with `rope.plateau` and `g33-saw.jsonl` there) and
+  `g33-eight-ways.rs`.
+
+### G34. A lake placed on a slope leaves the turf hanging over its bank like a roof — open
+
+- **Step:** 6.2, as a tiny. **Seen:** 2026-12-25, pictures `1798218585.png` and `1798218607.png`;
+  `target/hand/6.jsonl`, seq 17968: a lake at 0.01x at 34.461, 46.199.
+- **Expected:** the bank is cut back up to the grass, open to the sky.
+- **Measured** (lawn level bare, before the lake): the bank is cut to 3.2 cm above the water, the lawn on the
+  upper side stands 3.5 to 4.9 cm above it. What is left is a roof up to 1.5 cm thick over a gap up to 2.9 cm
+  high, 69 cm² in all. The lake before it (seq 15283), on flatter lawn, has none. Laid at 0.01x at six places
+  in the garden, three have such a roof.
+- **Cause:** placed by hand a lake gets no params (`play/src/main.rs:1484`, `World::lay_open`,
+  `engine/src/live/features.rs:61`), so its `bank` is always the element's 4 m times its scale, less the blend.
+  Only `World::lake_at`, which the game does not call, measures how high the bank must be (`bank_to_ground`).
+  The tinier the lake, the more often it shows, as small lumps of the lawn are then steep hills to it.
+  The same can happen at full size where the ground rises more than 3.2 m; not seen or measured apart.
+- **Tried in a replay:** the same lake with `bank` 6, 8 or 12 has no roof at all.
+- **Fix wanted:** `lay_open` measures the bank as `lake_at` does, at the lake's scale (`bank_to_ground` steps by
+  1 m and knows no scale) and turn. Where even the highest bank (12) does not reach the grass: refuse. A test:
+  a lake at 0.01x on sloping lawn, no ground above air about it.
+- **To try again:** `target/hand/keep/g34-lake.rs` and `g34-lake.jsonl`.
+
+### G35. A gap runs all round a lake between its water and its sand — open
+
+- **Step:** beside 6.3, as a tiny. **Seen:** 2026-12-25, pictures `1798219209.png` and `1798219258.png`: the
+  water ends in an upright side, a dark crack between it and the sand (lake at 0.25x, seq 27781).
+- **Expected:** the water reaches the sand.
+- **Measured** across the straight side: at the water's level the water ends 6 cm (for a lake at 1x) short of
+  the sand; the gap narrows downward and closes about 10 cm down. The same at 1x, 0.25x and 0.01x, times the
+  scale: 1.5 cm wide and 2.5 cm deep at the lake seen, nearly as wide as a tiny is tall.
+- **Cause:** `elements/lake/element.rs`: the water stops exactly at the rim (`outside_rim`), but where the
+  basin meets the bank what is opened is rounded (`smooth_union`, `JOIN_ROUND` 0.3) and so reaches farther
+  out than the rim; the sand (`SAND_PROUD`, 3 cm) fills only part of that.
+- **Fix wanted:** let the water run out past the rim into the sand, which it is cut by anyway (`with_water`);
+  not tried. Rivers have their own shape (`channel.exact`), not measured: look at them too. A test: at the water's level, no air
+  between water and shore.
+- **To try again:** `target/hand/keep/g35-gap.rs`.
+
+### G36. The ghost of a fitted door shows the door as it is for no hole: too small, not where it will be — open
+
+- **Step:** 6.7. **Seen:** 2026-12-25, pictures `1798219624.png` and `1798219639.png` (ghost),
+  `1798219644.png` (placed); `target/hand/6.jsonl`, seq 59664, 60989 and 61750.
+- **Expected:** the ghost fills the hole just as the door will.
+- **Measured:** the hole is 3.18 m wide, the door placed fills it. The ghost is the door made for no hole:
+  frame 2.26 m wide, standing on the sill, so it hangs low in the hole with a wide gap above.
+- **Cause:** known (`WORLD_PLAN.md`, "Still open in I"). `preview_mesh_for` (`play/src/place.rs:357`) shows
+  `CompiledElement::preview_scene`, the scene given no params, kept by module alone. The snap knows the
+  right ones (`FittedSnap::params`), but only the click uses them. `island-i5` is the same.
+- **Fix wanted:** make the ghost's scene with the snap's params, once per fit (`O`), kept until the fit
+  changes. The bridge and all else that takes params gain by it. The document says a green ghost: a fitted
+  one is yellow, see D18.
+
+### G37. Where in the hole one aims decides how deep and how turned the door is fitted — open, to be looked into
+
+- **Step:** 6.7. **Seen:** `target/hand/6.jsonl`: one round hole, tried three times from the same place.
+- **Measured:** aimed at the roof on the right (seq 59664) and at the left side (61750): door at the front (z 37.5),
+  facing out. Aimed at the right side (60989; picture `1798219624.png`): 1.5 m farther in (z 36.0) and
+  turned by 39 degrees, "1.30 m deep, you do not fit in". The tester took that one back.
+- **Perhaps:** the hole was carved with two spheres; where they meet there is a narrower place inside, which
+  is also a rim. Not looked into.
+- **Wanted, to be decided:** the rim nearest the player, or facing them, first.
+
+### G38. Opened from outside, the round door swings into the soil beside the hole — open, to be decided
+
+- **Step:** 6.8. **Seen:** 2026-12-25, pictures `1798219910.png` (part of the way) and `1798219913.png`
+  (open); `target/hand/6.jsonl`, seq 76258 to 77970.
+- **The tester's view:** better that it opens through the soil than that it is blocked, but not perfect.
+  So: never let the door just refuse to open.
+- **Measured** (the leaf turned by hand in a replay, its surface against the soil): inwards it touches the soil from
+  about 10 degrees on; 13 % of it is in the soil at 45 degrees, 76 % at 90, 89 % when open (100 degrees), up to 74 cm
+  deep. **Outwards nothing is in the soil at any angle.**
+- **Cause:** made so. The door always swings away from who opens it (`interact`, `elements/hobbit-door/element.rs`),
+  and the leaf is not solid while it swings, so that it shoves nobody and never sticks (`make/GUIDE.md`,
+  "A solid that moves"). Nobody asks whether there is room on that side. The leaf is 3 m wide, the hole a ball.
+- **Fix wanted, to be decided:** (1, recommended) swing away from who opens it if there is room, else to the other
+  side, and only if neither has room through the soil as now. The door sees nothing of the world but its
+  params: `P_DEPTH` alone may do (hole 2.84 m deep, leaf 3 m: outwards), but does not tell that a hole is round;
+  better a measure of the room on each side given with the params. (2) leave it: with a room dug behind the
+  door (6.13) it may have the room it needs.
+- **To try again:** `target/hand/keep/g38-door.rs` and `g38-door.jsonl`.
+
+### G39. A door carved with the saw never opens again; carved open, it is suddenly shut and plain — open, important, see R1
+
+- **Step:** 6.10. **Seen:** 2026-12-25, pictures `1798220125.png` and `1798220164.png`: the door stood open, one
+  stroke at its frame, and it is shut, a plain green disc with no planks, hinges or knob ("not the
+  original door"). `target/hand/6.jsonl`, seq 89466.
+- **Expected:** a notch where one carved, all else as it was: open, with its trim, and `F` still works.
+- **Measured** in a replay, with the door's script run:
+  - Before: leaf and trim both turned 100 degrees, the doorway free. After the stroke: the doorway filled, the trim still
+    turned 100 degrees (out of sight in the soil, see G38). That is why the door looks plain.
+  - `F` afterwards says "The door swings open" and "shut", but only the trim swings. The leaf stays in
+    the doorway, however often one presses. **The same if the door is carved while shut**, so 6.12 fails as well.
+  - Undo brings the old door back, shut. If leaf and trim are then apart, one `F` puts them together.
+- **Cause:** the first carve makes one solid of all the solid parts (`set_promoted`, `CompiledElement::build_mesh_sdf_scoped`,
+  `engine/src/compose.rs`), taken from the scene as the element was made: the leaf shut. Its moving instance
+  is gone from the scene, so the script's `SetTransform` for it finds nothing. What is not solid (the trim)
+  keeps its place (`readd_layer`). So it goes for every scripted thing with a solid moving part.
+- **Fix wanted:** a carve belongs to the part it hits and turns with it: each moving solid part keeps a solid of
+  its own, at its own place, the carves in the part's frame. Till then at least: refuse to carve a thing with solid moving parts,
+  and say why (vehicles' `parts` are treated apart already). Tests: carve an open door, it stays open;
+  carve a shut one, `F` frees the doorway.
+- **Look also at:** the shovel or "Any" beside a door. A terrain carve that reaches it promotes it too
+  (`promote_overlapping_scene_elements`), by which it would stop working in the same way. Not tried.
+- **To try again:** `target/hand/keep/g39-saw-door.rs` and `g39-saw-door.jsonl`.
+
+### G40. A door changes its shape by itself when one digs beside it — works as made, but **not wanted** (decided 2026-12-25)
+
+- **Step:** 6.11. **Seen:** 2026-12-25, picture `1798220373.png`; `target/hand/6.jsonl`, seq 103624 to 103836.
+- **Decided by the user:** fitting again by itself makes sense for a lake or other material that flows, **not for
+  doors**. A made thing keeps the shape it was given.
+- **Measured** in a replay: `X` was held for 4 s, which carved 26 times: 11 strokes met the soil, 15 the door
+  (the crosshair was on it). After each stroke in the soil the door was made again for the new outline: from 3.18 m
+  wide to 3.76 m, moved by up to 26 cm down and 18 cm sideways, its edge going into every bay of the digging (radii 1.59 m all
+  round before, 1.40 to 2.36 m after). New wood came from nothing. The strokes in the door stayed holes.
+- **Where:** `World::refit_openings` (`engine/src/live/refit.rs`), called after every terrain sculpt
+  (`engine/src/live/action.rs:828`); the lines on "Fitting again" in `WORLD_PLAN.md` (phase I) and
+  `ISLAND_PLAN.md` (I2, "Refit") describe it as wanted: change them with it.
+- **Fix wanted:**
+  - A thing is fitted once, when it is placed. Digging beside it leaves its shape and place alone, and a gap is
+    a gap. The stroke is not refused either because the door "no longer fits".
+  - What no longer touches anything falls, as other things do. (Not looked into: whether an `attached_to` door
+    does so now.)
+  - To be decided: fitting again when **asked**, by aiming at the door and pressing `O`.
+  - The tests that hold the old way (`widening_a_doorway_keeps_the_hole_carved_in_its_door`, `engine/tests/fit_params.rs`) change with it.
+  - Not in this decision, to be asked: a bridge whose bank is dug away. The same rule seems right.
+- **Lakes, the other half of the wish:** a placed lake does not follow the ground today. Its bank and level are set once
+  (G34). Digging at its edge should let the water into the hole as far as its level reaches (see G26).
+- **Brush:** held `X` carves about six times a second, going from soil to door and back as the crosshair does. In the workshop
+  nothing holds it back. Perhaps a stroke begun in the soil should leave made things alone until the key is let go.
+- **To try again:** `target/hand/keep/g40-refit.rs` with `g40-refit.jsonl` as its argument.
+
+### G41. After a sign is hung on a wall with `O`, its ghost stays there and no longer follows the cursor — open, small
+
+- **Step:** 6.14. **Seen:** 2026-12-25, pictures `1798220684.png` and `1798220689.png`; `target/hand/6.jsonl`, seq
+  120586 and 122250.
+- **Expected:** as after a fitted door: once placed, the ghost follows the cursor again.
+- **Cause** (read in the code): `place_input` (`play/src/main.rs:1481` to 1487) lets go of the snap after a click only
+  `if was_fitted`, and that is `opening.is_some()`. A thing hung on a wall is a snap without an opening
+  (`FittedSnap { opening: None, .. }`), so it is kept. A second click would place a second sign in the same place.
+  The same for a thing snapped to a site of its own that has no opening. `island-i5` has the same lines.
+- **It has happened:** seq 128076 put a second sign (13) in exactly the place of the one before (12), one inside
+  the other, and nothing refused it.
+- **Till then:** `R` then `T`, or the wheel, let go of it. The tester found `O` a second time does too: that hangs it anew
+  where one now aims, and lets go only where nothing can hang.
+- **Fix wanted:** let go of any snap once it is placed. A test beside those of `PlaceMode`.
+
+### G42. Sawn low, the willow stays upright on its stump and bits of its crown fall off instead — open, important
+
+- **Step:** 7.2. **Seen:** 2026-12-25, picture `1798221963.png`; `target/hand/7-2.jsonl`, seq 882 and 2278 (sawn at 0.48
+  and 0.47 m: fails), 1578 and 2022 (0.78 and 0.71 m: falls right over).
+- **Expected:** a sawn tree goes over as one, wherever it is sawn.
+- **Measured (replay):** sawn at 0.47 m: a stump of 18 kg, 104 kg of trunk and crown standing upright on it (0 degrees),
+  and two bits of the crown of 1 and 3 kg loose. At 0.40 to 0.99 m in steps of 1 cm: 56 of 60 cuts fell it, the four at 0.47,
+  0.48, 0.49 and 0.52 m did not. Higher up also at 1.57, 1.92 and 1.99 m (steps of 7 cm).
+- **Cause, two faults together:**
+  1. **Whole wood seen as broken.** After a cut the piece is made into cells to see whether it still holds together
+     (`support::Grid`, 48 cells along the longest side: about 7 cm each). The limbs' ends are 3 to 5 cm thick.
+     Whether the row of cells through them is unbroken depends on where the grid begins, and that on the height of the cut.
+  2. **The push goes to the wrong piece.** A cut pushes the upper piece over (`pushed`, `engine/src/live/objects.rs:82`).
+     If that comes apart first, `settle_support` hands the push to the part that came off
+     (`pushed.insert(part, p)`, `engine/src/live/falls.rs:1508`): a twig of 1 kg. The trunk gets none and stands on its
+     level cut. `island-i5` has the same lines.
+- **Fix wanted:** the push goes on to both, or to the heavier one; and thin wood is joined by its own mesh or finer
+  cells where it is thinner than a cell. Test: willow and oak sawn at every centimetre from 0.3 to 1.5 m: two pieces, the
+  upper one down. G33 has the same look (it stands on its cut) from another cause.
+- **To try again:** `target/hand/keep/g42-willow.rs` (with `sweep` as argument for the heights) and `g42-willow.jsonl`.
+
+### G43. After a tree came apart, `K` aimed at the trunk saws a twig elsewhere instead — open, important
+
+- **Step:** 7.2, after G42. **Seen:** in the recording, 2026-12-25: `target/hand/7-2.jsonl`, seq 2443, and six more from 8191 to 9658. The
+  tester aimed at the standing trunk (104 kg, #24); each time the twig #23 (1.4 kg, high in the crown) was cut and
+  "chopped Weeping willow" said. They could not saw that trunk any more.
+- **Measured (replay):** the ray of seq 8191 goes to the trunk at 0.77 m; `raycast_placed_sdf` gives #23, whose wood is at 3.2 m.
+- **Cause:** a piece parted by masks keeps its whole parent's shape and box (`sdf_bounds_of`), and `raycast_placed_sdf`
+  (`engine/src/live/mod.rs:1021`) takes the piece whose **box** the ray meets first, not the one whose wood it meets.
+  Both pieces have nearly the same box. `K` (`chop_input`, `play/src/main.rs:1690`) asks it which piece, and asks
+  the world only for the point. Carrying, removing and shoving (`raycast_placed_hit`) ask it as well.
+- **Fix wanted:** go along the ray to the wood itself and tell whose it is. A test: two pieces parted by masks, each aimed
+  at, each found.
+
+### G44. The strands of a felled willow stick out sideways, stiff, instead of hanging down — open, important
+
+- **Step:** 7.2, after the cut. **Seen:** 2026-12-25, pictures `1798222188.png` and `1798222331.png`; `target/hand/7-2.jsonl`,
+  seq 13330. The trunk lies beside its stump and all its strands lie level with it, like the teeth of a comb.
+- **Expected (the user):** the leaves follow gravity, however the tree lies.
+- **Cause:** the strands are one mesh, made pointing down in the tree's own frame, and turned with the tree as
+  one stiff thing. Nothing in the contract says that a mesh hangs, nor from where (`Instance`, `engine/src/lib.rs:435`:
+  mesh, place, turn, size, solid or not). The same must happen when a willow is carried or placed tilted.
+- **Fix wanted:** not for the willow alone, see R1 below.
+
+### G45. A trial says "in a puddle: gone" of a tree whose stump still stands in the puddle — open, small
+
+- **Step:** 7.3. **Seen:** 2026-12-25, picture `1798222331.png`: "in a puddle: gone", while further down
+  "Weeping willow #42: a willow stump, stopped: unsupported attachment" tells of the same tree's stump.
+- **Cause:** a cut makes new things with new numbers. `Trial::ask` (`play/src/trial.rs:140`) knows only the number of what was set out
+  and calls it gone; the pieces are told by number, not by where they stand. A test there wants it so.
+- **Fix wanted:** follow what was set out into its pieces: "in a puddle: sawn, its stump is a willow stump, stopped: ...".
+
+### G46. A trunk laid with one end over a puddle floats on it, in the air — open, important
+
+- **Step:** 7.5. **Seen:** in the recording only, 2026-12-25; `target/hand/7-2.jsonl`, seq 56950. The tester laid the willow's trunk
+  with its crown (88 kg, about 4 m long) back beside the stump; the trial's puddle there is 1 m wide and 11 cm deep.
+- **Expected:** it comes down until it lies on the ground, the puddle's edge or the stump.
+- **Measured (replay):** it counts as floating: its nearest wood is 4 cm above the ground and 6 cm from the stump, it
+  rests on nothing, and stays so. Small here, but it hangs at whatever height the sum below gives.
+- **Cause:** `compute_buoyancy` (`engine/src/physics.rs:799`) looks for water at five points of the thing's box. **One** wet point
+  is enough, and all of it floats as if all of it lay in water deep enough. That most of it is over dry ground, and what
+  of its wood is under water, is not asked. A floating thing is then not asked what it rests on.
+- **Fix wanted:** count only the water its wood is really in; if that does not carry its weight it lies on what is
+  under it, wet or not. Look at **G3** with it (a crown standing stiffly in the pond), perhaps the same sum.
+  Tests: a trunk half over a puddle lies down; a log in the pond floats as before.
+- Replay: `target/hand/keep/g46-puddle-float.rs` with `g46-willow.jsonl`.
+
+### G47. `F` at a lamp that cannot shine, or beside its switch, does nothing and says nothing — open, small
+
+- **Step:** 7.7. **Seen:** 2026-12-25, picture `1798223465.png`; `target/hand/7b.jsonl`. The tester pressed `F` many times on four lamps cut
+  in two (first at seq 6198) and thought the lamps broken. No word came.
+- **What happens (replay, `target/hand/keep/g47-lamp.rs`):** the cut parts base and bulb. The base keeps the energy as a
+  "powered base" and can never light again, the top has none. Made so (`elements/lamp/element.rs`, `partition`), and right:
+  the wire is cut. But the red switch is still on it and looks as if it worked.
+- **The same with a whole lamp:** at seq 2739 to 3117 `F` was pressed five times at lamp 2, switched off with 174 mJ left, and
+  nothing came of it: four of the five were aimed about 9 cm beside the switch, at the post. At the switch itself
+  it goes on again ("on, 174 mJ left").
+- **Seen beside it:** a cut at the switch's height leaves half a red switch on both pieces. Solved by R1 (a part goes whole).
+- **Fix wanted:** `F` always answers: "its bulb is cut off", "no energy in this part", "aim at the red switch". Not
+  for the lamp alone: whatever is used and cannot do anything says why. A lamp may also take `F` anywhere on it.
+
+### G48. A sawn log hangs in the air, held up by two small pieces that hang on it — open, important, see R2
+
+- **Step:** 7.10, sawing the felled oak again and again. **Seen:** 2026-12-25, picture `1798223690.png`; `target/hand/7b.jsonl`, cuts at seq
+  23575 to 25065.
+- **Expected:** the log tips off its stump and lies on the ground.
+- **Measured (replay):** log 29 (169 kg, 1.7 m) touches the stump only at its edge, at z 43.5, with its middle at z 42.8:
+  70 cm beyond it. At its free end hang two pieces, 35 (22 kg) and 39 (2.4 kg), 75 cm and more above the ground.
+  They touch nothing but the log and each other. For the game the log rests on stump, 35 and 39; 35 on the log and 39;
+  39 on the log and 35. **So each holds the others up.** With 35 and 39 taken away the log falls at once.
+- **Cause:** (1) `grounded` (`engine/src/live/falls.rs:295`) asks only whether some way through "rests on" leads to the
+  ground, not whether what holds a thing is itself held without it; `fall` then takes all it touches as places
+  to stand on. (2) `touching` (`engine/src/live/relations.rs:305`) takes a slanting sawn face for one to rest on: 35 touches
+  the log at 1.00 to 1.11 m, near its own top, above its middle (0.91 m).
+- **Beside it:** piece 38 of the crown (40 kg) is left with nothing under it in the graph and no longer falls,
+  after nine `Settle` in a row had moved it. Perhaps the most one thing may fall (`MOST_FALLS_OF_ONE`); not looked into. It is so in the save as well
+  (`target/hand/7.plateau`), where 36 still "rests on" the player, who has long gone: G8.
+- Replay: `target/hand/keep/g48-logs.rs` with `g48-logs.jsonl`.
+
+### G49. After a change of the contract the Gallery no longer knows its entries by name — open, important
+
+- **Step:** 8.1, found before the tester got there, 2026-12-25. `plateau gallery inspect willow` says "2 Gallery entries answer to
+  "willow": name one by its hash"; the same for `leave`, `review wayside-willow` and `remix tree`. Three of the five
+  commands of 8.1 and the remix before 8.11 fail as printed.
+- **Cause:** `catalog/` keeps the old build of each thing beside the new one; the old is "needs rebuilding" and cannot be used,
+  but `resolve` (`engine/src/gallery.rs:727`) counts it for a name as well, and does not say which of the two is which.
+- **Fix wanted:** a name means the entry that can be used, if there is only one; the old one is found by its hash. A test with
+  an entry that is refused beside one that is not.
+
+### G50. A review says "kept test" of tests it has just called new — open, small
+
+- **Step:** 8.1. **Seen:** the tester's terminal, 2026-12-25: `plateau gallery review de12293ef313` lists four tests under "adds test" and
+  the same four again under "kept test", beside three "removes test".
+- **Cause:** "kept" is meant as "the thing passes it", but beside "adds" and "removes" it reads as "was there before".
+- **Fix wanted:** "passes test", or "passes all 7 of its tests" in one line; the window (8.2) says it so already.
+
+### G51. A plant placed in water stands on the water, not in it, and so never grows — open, important
+
+- **Step:** 8.7 to 8.9. **Seen:** 2026-12-25, pictures `1798224912.png` and `1798224956.png`; `target/hand/8b.jsonl`, seq 11783. A
+  half-size oak was placed in the middle of the trial's puddle and made a Spreading oak. Two minutes later, part of them
+  at 4x, it was still "an old oak".
+- **Expected:** its foot on the puddle's floor, in the water; after a second "an oak with a new bough".
+- **Measured (replay):** its foot is at 0.181 m, the water's surface at 0.175. The oak asks for water just above its
+  foot and finds none. Put on the puddle's floor instead (0.125 m, where the trial's own tree stood), all else the same, the bough
+  grows after 1 s.
+- **Cause:** what is placed goes where the look meets something (`place_input`, `play/src/main.rs:1354`, `body::look`), and that
+  meets the water's surface. Right for a boat or a log, wrong for what is planted.
+- **No reason is given:** "an old oak", nothing more. The module answers a dry foot with "stay as you are", not with "waits
+  for water" (`elements/spreading-oak/element.rs`, `respond`); on the copy too: "10 s on it is an old oak".
+- **Fix wanted:** what is rooted goes to the floor under the water, and its ghost shows it there; what floats stays on top. For
+  everything rooted, not by name. And a growing thing that waits says what for. Tests: a plant placed in a puddle and in the
+  pond has a wet foot; a log placed there floats.
+- Replay: `target/hand/keep/g51-oak-on-water.rs` with `g51-oak.jsonl`; the oak set right: `g51-oak-in-water.plateau`.
+
+### G52. A new version that differs in colour only cannot be told from the old one before `Enter` — open
+
+- **Step:** 8.12. **Seen:** 2026-12-25, picture `1798225488.png`: "VERSION 1 of 2: Oak Tree to my-oak", and the tester looks for the
+  rusty top in vain.
+- **Cause:** the version looked at is drawn as a see-through green ghost, 0.4 % larger, over the old tree, which stays
+  (`play/src/place.rs:391`): the ghost has none of the colours of the thing. And the review lists only the changed
+  name; that its shape or colours changed is said nowhere, there nor in `plateau gallery review`.
+- **Fix wanted:** while a version is looked at, the thing itself is shown as it would be, in its colours, with the old one
+  hidden (and a sign that it is only looked at). The review says "looks different: colours" or "shape" when the meshes are not the same.
+
+### G53. Searched by the very name it shows, a thing does not come first — open
+
+- **Step:** 8.13. **Seen:** 2026-12-25, pictures `1798225575.png` and `1798225594.png`; `target/hand/8c.jsonl`, seq 16412 to 18102. "red oak" finds
+  6; the first, chosen at once, is "Growing oak". The tester placed four of them, took the acorns for the Red Oak and
+  wondered that it was a seedling.
+- **Cause:** the search reads the entry's own name (`my-oak`), tags, what it can do and its description, but not the name the thing
+  calls itself (`Query::score`, `engine/src/gallery.rs:420`). So nothing answers "red", all oaks are equal for "oak", and
+  the alphabet decides: growing-oak before my-oak. The window shows only "Red Oak", never "my-oak".
+- **Fix wanted:** the name shown counts as much as the entry's name, and one that answers all the words comes before one that
+  answers a part. The place line also says when the first answer lacks a word ("no thing is called red oak"). Test: my-oak,
+  named Red Oak, comes first for "red oak".
+- **Seen beside it (G22 again):** what `Shift+L` says was wiped by `F12` in `1798225612.png`.
+
+### G54. Growing stops half way, at a size nobody asked for — open, important, see R3
+
+- **Step:** beside 9.8. **Seen:** 2026-12-26, pictures `1798274904.png` (in the gap) and `1798274918.png` (walking about outside, 39.6 cm
+  tall); `target/hand/9-2.jsonl`, seq 7618 to 7637. A tiny of 17 mm in the gap between the stairs and the hill asked to be a person and
+  became 39.6 cm tall. It stayed so until it asked again in the open (seq 8519).
+- **Decided by the tester (2026-12-26):** no sizes in between. One grows to the size asked for, or not at all and is told "not enough space
+  to grow to normal size". Where the person would outgrow the hole and there is space above it, growing is right.
+- **Cause:** `change_size` (`engine/src/body.rs:856`) asks for room at each size on the way and stops at the first that has none, keeping
+  the size it had got to. Nobody asks beforehand whether the size wanted has room.
+- **Measured** (`target/hand/keep/g54-grow.rs`, with `g54-hill.plateau` and `g54-grow.jsonl`): the gap is about 27 cm deep, 10 cm wide and
+  open above. A person 1.7 m tall **has** room on that very spot (it stands over the gap); one of 40 cm has not, it would have to be
+  11 cm higher. So by the rule above this is a case where growing should have gone all the way.
+- **Fix wanted, one rule for every change of size:** before it begins, look for where the body of the size *asked for* has room: where it
+  stands, else lifted or moved a little, with a clear way there. If there is such a place, it grows all the way and is carried
+  there; if there is none, nothing changes and it says so. Sizes on the way never decide. `Q`/`E` ask for a size too, so the same rule
+  holds. Becoming a character asks for its full size already (`room_for`, `engine/src/live/characters.rs:134`): one
+  check for both. If the way closes while it grows, it goes back to the size it had.
+- **Tests:** this gap (grows to 1.7 m); a covered cave (stays 17 mm, is told so); and over many places and sizes: after a change of size
+  the body has either the old size or the one asked for. `the_tiny_in_the_cave_cannot_grow_and_grow_in_the_open`
+  (`engine/tests/walking.rs:112`) asks for today's behaviour (grown to the cave's roof, under 27 cm) and has to ask for 17 mm instead.
+- **Already assumed elsewhere:** the check of what each size can reach in an area counts "growing where the larger fits"
+  (`engine/src/reach.rs:16`), which is the rule wanted, not what the body does.
+
+### G55. Changing size stops the building, with words nobody understands — open, small
+
+- **Step:** 9.8. **Seen:** 2026-12-26, `target/hand/9-2.jsonl`, seq 5926. While `F3` built, the tester became tiny; the next step (`hall-floor`)
+  was refused with "project mode or builder size changed" and the building stopped at 35 of 48. The panel was closed, so the `BUILD:` lines went too.
+- **Cause:** a step is only done at the size it was planned for (`engine/src/live/projects.rs:686`); that is meant, but not said so.
+- **Not lost:** as a person again it goes on (tried by replay: `hall-floor` and `hearthstone` done).
+- **Fix wanted:** say "this was planned for a person of 1.7 m: grow back to go on", and keep it paused rather than ended. Whether what is done
+  by itself needs its owner's size at all is to be decided.
+
+### G56. A lamp set down where it does not fit goes up through the ceiling into the rock — open, important, see R3
+
+- **Step:** beside 9.12. **Seen:** 2026-12-26, picture `1798275382.png` (the shelf, no lamp); `target/hand/9-2.jsonl`, seq 22482. The largest
+  lamp in the house (the bed's, 0.45x) was set down on the shelf and was gone. "placed Post Lantern down" was all that was said. The tester dug
+  26 holes after it, some from the top of the hill down through ceiling and floor.
+- **Measured** (`target/hand/keep/g56-lamp.rs`, with `g54-hill.plateau` and `g56-lamp.jsonl`): from the shelf (57.50) to the ceiling (58.44) are
+  94 cm; the lamp stands about 1.02 m above its foot. Asked for at 57.57, it was put at **59.64**: 1.2 m above the ceiling, wholly inside the
+  rock, the turf at 61.3. `Ctrl+Z` brings it back.
+- **Cause:** `lifted_clear` (`engine/src/live/falls.rs:1244`) lifts what is set into something straight up by as far as it is in, four times, up to twice
+  its size. It is meant for a log a few centimetres in a wall. It never asks whether the way up is free, nor whether the thing is clear at
+  the end: here it stopped after four tries, still in the rock. `drop_held` (`engine/src/live/objects.rs:134`) takes what it gets.
+- **Fix wanted:** see R3. Here: "no room for the lamp there: 94 cm, it needs 1.02 m", it stays in the hand, and the ghost is red
+  before one lets go. The same for all who call `lifted_clear` (also `characters.rs:209` and `shared.rs:611`).
+- **Tests:** this shelf; a log 7 cm in a wall still comes out; and every carried element of the Gallery set down at many places in a room:
+  it is where it was asked for (but for a small lift) and in nothing, or still in the hand.
+
+### G57. The stone over the door is missing from 10 m away and appears as one comes closer — open, important
+
+- **Step:** 9.11. **Seen:** 2026-12-26, pictures `1798275299.png` (10.4 m from the front: no lintel) and `1798275301.png` (6.9 m: there).
+- **Cause, measured** (`target/hand/keep/g57-lintel.rs`): land and strokes are drawn in cells that double in width with the distance. The
+  lintel is 20 cm high and stands 15 cm out of the wall. In cells of 6 and 12.5 cm it is there (out to x -248.36); in cells of 25 cm it is
+  gone (the wall's face, -248.50), falling between their corners. The window sill, 15 cm, survives by luck of where it lies.
+- **Why so near:** the 12.5 cm cells reach 12 m on average, but their block moves in steps of 8 m. Seen from x -238.0 it ended at x -248,
+  40 cm before the lintel; from -241.5 it ends at -256. So the change to 25 cm comes anywhere from about 8 to 16 m (`engine/src/rings.rs`).
+- **Seen beside it:** from afar the corners of the two front walls are ragged, and even out, too, as one comes closer.
+- **Fix wanted, for all strokes:** nothing a player built may vanish while it is still plainly to be seen. Either a chunk with strokes
+  thinner than two of its cells is made in finer cells (detail goes where something small was built), or a stroke is drawn at least a cell
+  thick for a far viewer, as areas already do with their thin things (`chunk::level_size`). The first keeps the shape and is to be tried
+  first; its cost is to be measured on the kept recordings. Carved things (a niche, a slit) need the same.
+- **Tests:** this lintel at every level up to where it is a few pixels high; and beams, slabs and slits of many sizes laid at
+  many places on the grid: each is there at every distance at which it is larger than some pixels.
+
+### G58. How exact a block must be that one sets by hand changes with where it stands — open, small
+
+- **Step:** found while 9.19 was tried beforehand without a window, 2026-12-26 (`target/hand/keep/g58-blocks.rs`). The rule is 10 cm for a person (`NEAR`).
+  A block of 58 cm set 11 to 14 cm too low is refused, but one 15 or 17 cm too low counts; sideways up to 17 cm counts. From 20 cm on all are refused.
+- **Cause, likely:** `points_within` (`engine/src/live/projects.rs:348`) keeps the points that lie at least `near` inside the shape. The outermost
+  ones lie at exactly `near`, so rounding decides whether they are asked, and then the next ones further in are the outermost.
+- **Fix wanted:** keep those points whatever the rounding (a hair's allowance). Test: one block at many places on the grid is
+  taken up to 10 cm off, and refused beyond, in every direction alike.
+
+### G59. A design cannot take away wood — open, important
+
+- **Step:** none; found 2026-12-26 while trying how a finished house can be changed (`docs/BUILD_BY_DESIGN.md`). A design that takes down the
+  wooden shelf and puts it up lower is refused: "no one tool digs through wood: dig each in a step of its own", though there is only wood.
+- **Cause:** `tool_for` (`engine/src/blueprint.rs:999`) tries the shovel and the pickaxe, and any tool only in the workshop. The saw is never tried,
+  though `make/BLUEPRINT_GUIDE.md` says the game chooses it for wood.
+- **Fix wanted:** try the saw as well. Test: a design in World mode that takes away a wooden shelf and nothing else.
+
+### G60. A design kept with `Shift+F2` goes into the ground when it is built again — open, important
+
+- **Step:** 9.18, 9.19. **Seen:** 2026-12-26, picture `1798276143.png` (the three blocks); `target/hand/9b.jsonl`, seq 7473 and 7994. The tester kept
+  three stacked blocks as a design and began it on the lawn. The first step was "there already, and counts", nothing was to be seen, and they
+  "didn't get an outcome".
+- **Cause:** the design's origin is the very point the `+` is on when it is kept (`keep`, `play/src/build.rs:427`), here 1.4 m above the grass on the
+  second block. When it is built, that point is laid on the ground aimed at. So the first block lay from 2.05 to 0.93 m under the lawn, wholly in
+  rock, which counts as stone that is there.
+- **Measured** (`target/hand/keep/g60-keep.rs`, with `g60-blocks.jsonl`): kept with the `+` at the foot of the lowest block, the same three stand on
+  the lawn as they should, and none is there already.
+- **Fix wanted:** the origin of a kept design is on the ground it stands on, under its middle, wherever one aimed. And for every design: a step that
+  puts something down and is wholly hidden in the ground is told in the estimate ("put-1 would be wholly underground"), not passed as "there
+  already" without a word. Tests: the same thing kept from its foot, its side and its top gives the same design.
+- **Seen beside it:** kept twice, it is there twice (`local-1`, `local-2`), the same but for the name. The second time again two were kept
+  (`local-3`, `local-4`), so what `Shift+F2` says is easily missed; the same thing kept again should say that it is kept already.
+
+### G61. In a shared world the search does not know the Gallery: "nothing answers seed" — open
+
+- **Step:** 10.6. **Seen:** 2026-12-26, picture `1798277278.png`. Bea searched "seed"; the seed is there, but it calls itself "Sleeping
+  acorn". Alone, the same search finds it, by its entry's name in the Gallery.
+- **Cause:** a joined window has a folder of its own with only the files the server sent (`of_world`, `net/src/files.rs:64`), and the Gallery's
+  entries are not among them. So the search is left with the names things show (`PlaceMode::search`, `play/src/place.rs`).
+- **Fix wanted:** the server sends the entries (name, tags, what it does) of the elements it offers, and the search is the same alone and
+  together. With G53 it is one thing: every name a thing has counts, shown or not. Test: "seed" has the same first answer in both.
+
+### G62. The Spreading oak is offered at a size at which it can never be placed — open, low priority
+
+- **Step:** 10.3. **Seen:** 2026-12-26, picture `1798277066.png`; `target/hand/10.jsonl`, seq 13279 to 13696: five tries in five places, each "Spreading oak would
+  grow to 6.384 m. Its room here is 4 m, as far as anything may grow."
+- **Cause:** at scale 1 it is larger than anything may grow, wherever it stands. The message says "here", so the tester tried elsewhere;
+  while aiming, the window says only that it "may grow to 4 m".
+- **Fix wanted:** say it while aiming, and what would do ("too large at 1.00x: at most 0.62x"); better, no element passes the check
+  whose own size can't be placed by a person.
+
+### G63. Once someone has dug in a shared world, no one can come in any more — fixed 2026-12-26
+
+- **Step:** 10.7. **Seen:** 2026-12-26, bea's terminal: "plateau-play: a script's memory is 2031616 bytes, not 2097152", and no window.
+- **Measured (replay, `target/hand/keep/g63-join.rs` with `g63-start.plateau`, `g63-all.jsonl`):** joining works until bea's first dig (seq 18464) and at no
+  time after it. The garden's module holds 31 pages of 64 KiB on the server, 32 in a world newly opened from the same save.
+- **Cause:** who joins opens the world from the save, and only then gives each module the memory it has on the server. Opening asks the
+  garden for more points at once than the server ever did, so its memory is already the larger, and a module's memory can grow but not
+  shrink: `set_memory` (`engine/src/wasm.rs:553`) refuses. It can happen with every module with a script, areas and elements alike.
+- **Fix wanted:** the memory is given to a module made anew, which starts small, never to one that has already worked. Just accepting the
+  larger one is not enough: the two copies could then grow differently and come apart.
+- **Tests:** in a world played on for a while (dig, cut, place, each at least once), someone can come in after every single action.
+- **Fixed:** `set_memory` makes the module anew where its memory is already the larger. Test: `one_can_come_in_after_every_change`
+  (`engine/tests/session.rs`), which failed before with this very message. In the replay of the whole recording someone can come in
+  at every point looked at, and every outcome is the same as before.
+
+### G64. With something lying near, the same dig makes a hole half as wide — open
+
+- **Step:** 10.7. **Seen:** 2026-12-26, picture `1798277431.png`; `target/hand/10.jsonl`, seq 30773. Ann's hole is smaller than the ball shown.
+- **Cause:** there is stone 0.8 m under the lawn. Where nothing lies near, the shovel takes everything but the stone; with a thing in
+  reach, here the pieces of willow, the whole brush is shrunk until it touches no stone: from 1.28 m to 0.64 m (`may_mask`, `engine/src/live/action.rs`, about line 1106).
+- **Measured** (`target/hand/keep/g64-brush.rs`): the same stroke with nothing near is 1.28 m wide and stops at the stone.
+- **Why nobody knows:** the reason is one line for a moment, and the ball shown stays 1.28 m. Digging by hand weighs less now (I2).
+- **Fix wanted:** what lies near does not decide the size of a hole; and the ball shown is the hole one gets.
+
+### G65. What is done while the server is gone is promised to be sent, and is lost when the server was started again — open
+
+- **Step:** 10.8. **Seen:** 2026-12-26, picture `1798277737.png`: "THE SERVER IS LOST, looked for since 42 s: what you do is sent once it is back". Ann had
+  dug meanwhile: her window has 3 strokes, the world kept by the server 2 (`target/hand/keep/g63-stopped.plateau`).
+- **Cause:** a server started again does not know who was in, so it answers "you were gone too long: come in again" (`net/src/client.rs:501`),
+  and the window starts anew with what the server has. What was not yet answered goes with the old window. The promise only holds
+  for a short break of the line, with the same server.
+- **Seen beside it:** after 60 s without a server the window closes, and all it says is in the terminal. The tester, who had been told that it
+  comes back by itself, could not know that it was still waiting.
+- **Fix wanted:** a window that comes in again sends what was not answered, or, where that can't be, says what is lost ("1 stroke was not kept").
+  And without a server the window stays, says so, and offers to try again.
+
+### G66. A plot is gone when the server was started again — works as made, but **not wanted** (decided 2026-12-26)
+
+- **Step:** 10.8. **Seen:** 2026-12-26, picture `1798277794.png`: Ann is back, her holes, logs and willow are there, her fence is not.
+- **Cause:** plots are left out of the save on purpose, "as the clock they run by is not" in it (`engine/src/live/stakes.rs`, top). Since then the
+  clock is saved (`clock`, format `plateau-world 14`), so the reason is gone.
+- **Why it matters:** after a restart anyone may dig in what was protected a minute before, and nothing tells its holder.
+- **Decided by the user, 2026-12-26:** a fence and its guests are still there after a restart. And there are two kinds, as the player chooses:
+  one for a while, as now, and one for good.
+- **How:** plots for a while are saved with their guests and run on by the saved clock (a change of the save format). For good there is already
+  the rule book's `Plot` (`engine/src/rules.rs`), which is saved; what is missing is a key that makes one of the plot held, a fence that
+  looks different, and a way to let it go.
+
+### G67. After a restart of the server everyone stands at the gate again, not where they were — open, low priority
+
+- **Step:** 10.8. **Seen:** 2026-12-26, `target/hand/10b.jsonl`, `10c.jsonl`: Ann left at (31.8, 51.6) and Bea at (33.4, 51.0), both by the holes; they came
+  back at (32.0, 63.2) and (33.1, 58.9), outside the wall.
+- **Decided by the user, 2026-12-26:** everyone comes back where they last stood.
+- **How:** the save keeps where each player stood and how large they were; if that place is no longer free, the nearest that is.
+
+## Common causes
+
+The user, 2026-12-25: these are to be solved **in a lasting way, not one by one**. So where findings share
+a cause, solve the cause. What follows is a proposal, to be worked out before any of it is coded.
+
+### R1. The engine does not know what is fastened to what
+
+An element is a bag of meshes, some solid. When it is cut, carved, felled or turned, the engine guesses from
+planes and boxes what belongs together. Hence **G7** (lower halves of leaves stay behind), **G44** (strands stiff)
+and **G39** (the door's leaf becomes one with its frame, its trim stays behind).
+
+- **What an element would say:** of each part that is not the main body, **where it is fastened** (a point on a
+  solid part) and **how**: *stiff* (moss, trim, knots, round leaf clusters), *hanging* (strands, tassels,
+  loose rope ends) or *moving* (a door's leaf on its hinge). Many alike, such as strands, each have a point of their own.
+- **What the engine would do, alone and for every element:**
+  1. A part goes, whole, with the piece that keeps the point it is fastened at. It is never cut in two by a
+     plane that only passes through its leaves.
+  2. If that point is cut or carved away, the part goes too. Nothing is left in the air.
+  3. A hanging part points down in the world, however its piece lies, is carried or falls. Where the ground is
+     nearer than its length it lies along the ground, not through it. For looks only: it
+     bears nothing, and play does not depend on it (`ISLAND_PLAN.md`, "Presentation").
+  4. A moving part keeps its own solid and is carved in its own frame, so it goes on moving.
+- **What keeps it so:** `plateau check-element` tries it on every element: sawn at many heights, laid on its
+  side, carved. It fails if a part is left without wood, a strand is cut from its upper end, or a hanging one does
+  not point down. A part that says nothing of where it is fastened is refused, so new elements cannot bring it back.
+- **Cost:** a change of the contract (SDK, `region.wit`, engine, drawing, guide), so by `AGENTS.md` a new version,
+  every module built again and the elements with leaves or trim changed. One piece of work, not a small one.
+- **Helped by it, but needing work of their own:** **G6** (a bough known as a part can be sawn across by itself) and
+  **G42** (what holds what is known, not read off 7 cm cells; the push is a fault apart). **G43** is not
+  solved by it: aiming must go by the wood, not the box.
+
+### R2. "Held up" is asked of one thing at a time, by touch alone
+
+Whether a thing stands is told from what it touches, not from what really bears it. Hence **G48** (pieces hold each other
+up), **G46** (one wet point carries a whole trunk) and **G8** (the person on top holds the log). **G33** (a 44 g
+deck stops a falling tree), **G42** (the push goes to the wrong piece) and **G21** (what leaned is not asked again) belong
+to the same work: what happens to a pile when one thing in it changes.
+
+- **One rule for every loose thing:** a touch bears it only if
+  1. it is from below, on a face not too steep to lie on;
+  2. what it touches is borne by the ground **without it** (counted from the ground up, never in a ring);
+  3. water bears only what is in it, and a body on top bears nothing.
+
+  With its middle not over such touches, it falls. Two things leaning on each other, each with a foot on the ground, still stand.
+- **What keeps it so:** a law checked after every settling in the tests, on all kept recordings: no loose thing at rest
+  without such a bearing. And a test that saws a felled tree at random twenty times and then looks for anything in the air.
+- **Cost:** the kept hashes change where something now falls that hung before. The work must stay with what an action touches.
+
+### R3. Whether a thing fits is not asked of the thing as it will be, where it will be
+
+**G54** (a body stops growing at a size nobody asked for) and **G56** (a lamp goes through the ceiling) are one fault: the engine starts,
+and takes whatever comes out.
+
+- **One question for all:** "where, as near as can be to here, does this fit whole, and is the way there free?" Asked of a body that changes
+  size or character, and of a thing set down, before anything changes. The answer is a place, or a reason in words with the
+  numbers. Without a place nothing changes.
+- **What keeps it so:** a law checked in the tests after every such action, on all kept recordings: what was moved or grown is in
+  nothing solid deeper than the usual tolerance, and has the size asked for or the one it had.
+
+## Mistakes in the hand-test document
+
+To be put right in `docs/HAND_TEST.html` and printed to the PDF again.
+
+- **D1, step 1.9:** `J` goes through **five**: Nimble Tiny, Plain Person, Strong Person, **Badger**
+  (`made/characters/badger`), yourself. The Badger stays in the game.
+- **D2, step 8.14:** after the first `J`, **four** more to be yourself again, not three.
+- **D3, touchpad:** the list assumes a mouse. Say: left click is one finger, right click two fingers,
+  the wheel two fingers sliding; `X` also carves while the brush is on.
+- **D4, function keys:** `F2`, `F3`, `F4`, `F5`, `F9` and `F12` may need `Fn` on a laptop. The first
+  `F12` in step 1.6 made no picture; soon after, the Windows key was dead. On some HP Victus models a
+  plain `F12` (or `F10`) is the key's lock, so that press probably turned it on (not confirmed). The
+  list should warn of it, and name `Print` as another way to take a picture.
+- **D5, step 1.14:** plain `Z` / `Y` work only while the brush (`B`), placing (`P`) or carrying is on;
+  `Ctrl+Z` / `Ctrl+Y` always do. The step should say so. See Q1.
+- **D6, keyboard layout:** the search key is the *character* `/` (`Shift+7` on a Spanish keyboard).
+  The brush-size keys `[` `]` are *places* on the keyboard: the two keys right of `P`.
+
+- **D7, step 2.12:** the log weighs 89 kg, not 93. The halves came to 46.3 and 42.9 kg, exactly the
+  whole log's 89.3 kg: the game is right.
+- **D9, steps 2.19 and 2.20:** a ditch 2 m wide is too wide for the 2 m log and barely narrower than a
+  trunk piece. Say about 1.2 m, which with a 60 cm brush also stays above the stone.
+- **D8, step 2.14:** as printed it cannot come true (G6). Leave it out until that is fixed.
+- **D10, step 3.7:** "They bump and come apart" promises more than the game does: the boat stops (G17).
+- **D11, step 3.9:** "Let go and it holds about its height" is wrong. `W` and `S` move a lever that stays where
+  it is left (`elements/copter/element.rs`): let go after `W`, it goes on climbing until the lever is put
+  back with `S`. By hand it went to 28 m and then to 130 m. To be decided too: whether a copter should hold
+  its height when let go, as most would expect.
+
+- **D12, step 4.5:** "In the pond its marks are coloured" is wrong: the gauge looks the same wet and dry
+  (`elements/water-gauge/element.rs`), only `Shift+I` tells.
+- **D13, steps 4.5 and 4.7:** at the very edge both read "dry", rightly: the gauge's lowest mark is 5 cm above its
+  foot, the wick's tip 12 cm. Seen by hand: gauge 4 and wick 8 in the recording. Say "where the water is
+  at least 20 cm deep".
+
+- **D14, step 5.5:** until G24 is fixed, say: brush of about 1.5 m, two strokes; and no `Ctrl+Z` in a trial (G25).
+
+- **D15, step 5.7:** a person's smallest brush is 34 cm in radius and the trunk about 20 cm thick, so the stroke
+  fells the oak (seen: seq 127024, "Growing oak fell"; the same 40 and 80 cm up in a replay). Say: as a tiny
+  (`1`), whose brushes are 3 mm to 4 cm. A stroke of 3.4 mm left the oak standing in a replay.
+
+- **D16, steps 5.9, 5.14, 5.15 and 7.5:** until G28 is fixed, say: press `,` until the line says `the clock stopped`,
+  *then* `F9`, then `.` once.
+
+- **D17, step 5.18:** cannot be done in `grove.plateau`. The grown trunk cannot be climbed from the ground (G31), and the
+  rope is 19.5 cm long and hangs from the raised deck: its foot is about 95 cm up. Use a world with the
+  sapling, where the rope reaches the grass: `target/hand/rope.plateau` was made for it (not in git; should
+  go beside the other saves).
+
+- **D18, step 6.7:** it says a round **green** ghost. The ghost of a fitted thing is yellow (`place_ghost`,
+  `play/src/place.rs`); green is one not fitted. The door in it is green, though.
+
+- **D19, step 6.9:** aimed at the frame itself, the shovel says `Shovel cannot dig wood — switch to Saw` (seq 87577), which is
+  right and clearer. `Shovel stopped at wood inside brush …` comes when one aims at the soil beside it and
+  the brush reaches the frame (seq 87686). The step must say where to aim, and name both.
+
+- **D20, step 6.11:** says "one stroke", but not that a held `X` goes on carving; and what it calls right (the frame
+  grows by itself) is no longer wanted (G40). The step goes, or becomes "the door stays as it is".
+- **D21, steps 7.6 and 7.7:** 7.7 says one piece may shine, "the one with the base". Neither can: wherever the post is cut, the
+  bulb is parted from the energy. The tester tried five lamps for it. It should say "neither shines any more". And 7.6
+  should say to aim at the **red switch**.
+- **D22, steps 8.1 and 8.11:** the names in the commands do not work here (G49). With hashes they do, tried 2026-12-25:
+  `willow` is `90653daf06c3`, `wayside-willow` `de12293ef313`, `tree` `faf32495d128`. The list was printed without the
+  commands having been run on this machine's `catalog/`.
+- **D23, step 8.4:** the willow in the puddle is full grown by then, so pausing it shows nothing but the word "paused"; the tester
+  was not sure it had worked. Better on a cutting that is still growing (with the clock slowed).
+- **D24, steps 8.13 and 8.14:** 8.13 should say to press `Tab` until the place line says "Red Oak" (G53). 8.14 does not say what
+  `Shift+L` is for: other versions of the character one is, as `L` is for a thing; the tester had to ask.
+- **D25, session 8 as a whole:** the tester found it "a bit confusing". It jumps between terminal and window, and has four worlds
+  and three trees of nearly one name (Oak Tree, Spreading oak, Red Oak, and the Growing oak found by mistake). Better one thing taken
+  through all of it: find, look at, try, upgrade, undo, then make one's own; and say first what the session is about.
+- **D26, step 9.1:** says "three stone steps"; there are four and a landing (picture `1798274377.png`).
+- **D27, steps 9.16 to 9.19:** "about 60 cm" is not what the window shows: it shows the radius, 34 cm at the smallest, which makes a block of
+  58 cm. And with `F2` off (9.19) the outline is gone, so it can't be built "where the outline showed it": say on which side of the first block it goes.
+- **D28, step 9.17:** "aim at one of them" gives a buried design (G60). Until that is fixed: aim at the foot of the lowest block, where it meets the grass.
+- **D29, step 10.6:** asks for a "seed", which the window calls "Sleeping acorn" (G61), and for growing in the pond, which can't happen (G51); the
+  first of three willows, "Old Weeping Willow", never grows at all. Take a lamp instead: both windows see it go out at the same time.
+
+## Open questions
+
+- **Q1, plain `Z` / `Y`:** the bottom help line says "Z/Y undo/redo" without "only with a tool out",
+  which misled the tester. Either say it there, or let plain `Z` / `Y` always work. Still to be
+  confirmed: that plain `Z` does work with the SCULPT line showing (`play/src/main.rs:1814`).
+
+## Ideas and questions from the test
+
+- **I1, plants that clone themselves (2026-12-24, at 4.1):** a strawberry sends out runners, each roots as a
+  new plant, and one clone could cover the whole floor. Read in `island-i5` (not merged), not tried:
+  - Bounded: 24 living of one family, 32 m at most from its first, 48 seeded things on a tile, half the
+    tile's ground, 4 births a tick (`engine/src/live/births.rs`, `rules.rs`, `workings.rs`). Nothing seeds
+    where several play unless the rule book says `seeding 1`. Endless generations are tested.
+  - Missing: a runner that joins mother and child. A birth is a thing of its own, with no relation between.
+  - To check: `grove_on` and `family_of` leave out what has `ended`. A burnt plant's wood stands on (`Dead`)
+    and a cut one's pieces lie on, uncounted, so burn-and-regrow may pile up things. The plan says occupied
+    space stays charged until it is freed (`ISLAND_PLAN.md`, "Repeated effects").
+  - A floor covered by one clone would need ground cover kept as a patch per tile, not a thing per plant (I8).
+
+- **I2, building by design is the way to build (decided by the user, 2026-12-26):** in predefined steps that can be approved, reversed, adjusted and
+  refined, as the hillside house was. Not by hand with `B`, except in special cases to be defined much later. How it was done, what works
+  and what is missing: `docs/BUILD_BY_DESIGN.md`. Findings about digging by hand (G1, G9 and others) weigh less after this.
+
+## Suspected before the test, to be confirmed by it
+
+- **S1, step 3.5:** a sawn bench half, sawn again, may give a piece heavier than itself (33 to 35 kg
+  from about 17 kg). Seen only without a window. **Confirmed at 3.3: G12.**
+- **S2, step 2.2:** the degree sign after "yaw" shows as a box. **Confirmed:** picture `1798114250.png`, after yaw and tilt. The `PACK`
+  line has the same box for its long dash (`play/src/main.rs:2748`), picture `1798115917.png` (3.14).
+- **S3:** the trial's puddle looks like a blue slab lying on the ground (`engine/src/trial.rs:429`). See G26.
+- **S4:** the white text at the top left is hard to read over pale rock.
+- **S5:** fine slanting stripes on the shaded facets of an oak's leaves, seen in picture
+  `1798112450.png` (2026-12-24), much like the shadow lines PR #53 cleared from coarse ground. Not
+  looked into.
+- **S6:** from under water, a tiny sees the pond's surface as a grid of dark tiles with torn strips
+  hanging between them, pictures `1798112751.png` and `1798112755.png`, and in the trial's
+  puddle `1798125478.png` and `1798125493.png`. Perhaps the edges (skirts) of
+  the water's chunks. Not looked into.
+
+## Progress
+
+| Session | State |
+|---|---|
+| 1 | done 2026-12-24; 1.14 to 1.18 also seen in the recording and the save (`F9` took back 2 strokes, 4 came back after a restart) |
+| 2 | done 2026-12-24; 2.22 went well (all was where it had been after the restart). 2.19 to 2.21 done, see G8; 2.15 to 2.18 seen in the recording and pictures (hole 2.5 cm wide, closed and opened again, a tiny 12 mm down in it, grown back on top of the stump, 0 mm in the wood). Walking out of the hole not tried |
+| 3 | done 2026-12-24; 3.13 and 3.14 ok (`r2.jsonl`: up the steps, door opened at seq 865, in and out, PACK 38.7 t at 35 %); 3.12 the crown see G21, nothing else reported; 3.11 plays and hands over, but see G20; 3.10 see G19; 3.9 flies, see D11; 3.8 swims, leaves the water, drives on the lawn and back (seq 81240 to 90622), but see G18; 3.7 the boat stops at the car, see G16 and G17; 3.6 ok (boat), see G13 and G15; 3.4 one seat on each half (seq 29649 and 30355), see G13; 3.5 done, see G12; 3.1 see G10 and G11, 3.2 refused as it should, 3.3 halves of 16.17 and 17.18 kg (right), the second cut see G12 |
+| 4 | done 2026-12-24; 4.10 went well (`4b.jsonl`); 4.1 to 4.9 done and right by replaying the recording (`4.jsonl`, `4-2.jsonl`): seed after 60 ticks; lamp 2 out after 300 ticks, lamp 3 300 in all over several presses; gauge 7 wet to dry within 18 ticks of being set down; wick 9 soaked after 60 ticks; lamp 12 saved with 240 left, out 300 ticks after it was placed. 4.6 only wet to lawn, not dry to pond; 4.8 see G23. Not looked into: placed in the shallows, the gauge is called "floating - step aboard" |
+| 5 | done 2026-12-24; 5.19 right (the save: deck, rope and house in their places, the tie kept); 5.20 fails: G33; the paused oak of `rope.plateau`, let go on, grew and lifted deck, rope and house 93.75 cm, right; 5.18 right on the rope (in `rope.plateau`; stood on the deck), but see G32, and G31 for the trunk; 5.15 right: the sapling waited, then grew once the tester stood clear, see G30; 5.14 right the second time (seq 970698: turned 30 degrees, lifted 93.75 cm, the turn the same to the last figure; picture `1798125217.png`), the first see G29; 5.10 to 5.13 right: deck on anchor 7, waits until tied, then the oak grows to full size with it (picture `1798124711.png`); 5.9 see G28; 5.8 right: the top (73 kg) lies 5 m off and never sprouts, picture `1798124220.png`; the stump "lives no more", rightly, as the 34 cm stroke of 5.7 had cut it from its root (0.1 kg left in the ground, the stump 8.1 kg loose). The same cut on an oak nobody dug at gives a living "oak stump" (replay). 5.7 itself not done as a tiny, see D15 and G26; 5.6 fails: G24; 5.1 to 5.3 right by the `TRIAL` lines (puddle: mature oak at 2.1 s; dry: acorn; stone: stopped at 3.2 s) |
+| 6 | done 2026-12-25; 6.1 right (hill refused three times, "would bury Garden Bench", then placed farther off, seq 8003 to 8745); 6.2 right: grown to a person at the lake twice (seq 19397, 25664), free to walk off, never shut in, but see G34 for the overhang; 6.3 right: lake at 0.25x (seq 27781, water 40 cm deep), the pillar (2540 kg) on the bed, the log (75 kg) floats, goes down about 20 cm under the person each time they stand on it and comes up again when they step off (three times, seq 28402 to 29344); beside it G35; 6.4 to 6.6 right (soil block seq 53507, hole seq 56517 and 57263); 6.7 fits, but see G36 and G37; 6.8 right: door placed (seq 61750), opens and shuts, but see G38. 6.9 right, both messages seen, see D19; 6.10 fails: G39. 6.11 does as it was made to (frame grown, notch kept), but the user does not want it: G40; 6.12 left out, fails by G39. 6.13 done otherwise: the 27 strokes were not undone; the tester cut their way through the door and dug a room behind it in the workshop (seq 114042 to 114904), said nothing against it; walking in through a working door, and the door opening outwards, not tried. 6.14 right: signs flat on the garden wall (seq 120586, 122250, 129554; 128076 is a double), but see G41. 6.15 right: five undone and made again in the same steps (seq 136902 to 137682); the save is what the recording gives when replayed, and opened and saved again it is the same to the letter (door with 26 cuts, 21 strokes, three signs with the double one, lakes, log, pillar). Thin pale edges on the right of the frame in `1798219644.png` are the stones round it, most of them inside the soil: looks only |
+| 7 | done 2026-12-25; 7.1 nothing reported against it; 7.2 right at 0.71, 0.78 and 0.86 m, but leaves stay in the air: G7, and those of the felled crown stick out stiffly: G44; fails at 0.47: G42 and G43; 7.3 right (the stump "stopped: unsupported attachment", picture `1798222144.png`); 7.4 right: the trunk carried 4.5 m off (seq 54319), `0` at the stump (seq 55004), a sprouting stump within 0.1 s, the trunk stayed dead (replay); 7.5 right: laid back beside the stump (seq 56950), then `F9` began the trial again and the window went on, but see G46; 7.6 right (`7b.jsonl`, seq 3365: "Saw cannot cut stone — switch to Pickaxe"); 7.7 right: two pieces each time, neither shines, nothing doubled, but see G47 and D21; 7.8 done several times with undo between (seq 21140 to 23575): the second time the oak came to rest on stump, ground and bench (seq 21793), nothing reported against it; 7.9 right by the recording: stood on stump and log as a person (seq 29600 to 30400) and as a tiny (30000, 30600 to 31600), never fell through; 7.10 sawn into many pieces, see G48; pieces stacked (`7b.jsonl`, seq 42313: 39 on 35); 7.11 right: small pieces pulled from the hanging log and it fell (35968 to 35984), log pulled away and the piece on it fell (47396); 7.12 eight times `Ctrl+Z`, right (48217 to 48396), no `Ctrl+Y` in the recording: not tried here, was right at 6.15; 7.13 right: all 20 things where the replayed recording has them, and the same after the restart (`7b-2.jsonl`) |
+| 8 | done 2026-12-25; 8.1 right with hashes (the tester's terminal), see G49, G50 and D22; the commands of 8.11 up to `review` tried beforehand outside the window: right; 8.2 right (`1798224432.png`); 8.3 right: upgraded (`8.jsonl`, seq 6074), a weeping willow in dry ground about 3 s later; 8.4 right: paused, let go on, paused again (seq 7161, 7697, 8470, `1798224527.png`), see D23; 8.5 the willow taken away (seq 9905), nothing reported left behind; 8.6 not in the recording (a refusal leaves no line), nothing reported against it; 8.7 the oak stands on the water: G51; 8.8 right (seq 13763); 8.9 fails by G51, upgraded with the notch kept (seq 15311), no bough; right with the oak in the water (replay), and by hand in `target/hand/8b-oak.plateau` (`8d.jsonl`, seq 1200: the bough came "a second or two" after `Enter`, no fault: the module waits 60 ticks, the work itself is 0.1 s for the upgrade and 0.03 s for the bough in the replay); 8.10 the old oak came back with `Ctrl+Z` (seq 33355), making it anew not tried; 8.11 right by the tester's terminal (2 tests kept, "Oak Tree -> Red Oak", published as `0b214d4dc4ae`); 8.12 `my-oak` is offered first (`1798225488.png`), see G52; no upgrade in the recording by seq 23490; 8.13 fails: G53; 8.14 became Nimble Tiny (seq 18774), what `Shift+L` said is not in the picture, yourself again at seq 25068; 8.13 then the Red Oak found and placed by `Tab` (seq 31887); the tester says ok. Not in any recording: `Enter` for the Red Oak in 8.12, and `Ctrl+Y` of an upgrade (8.10; right in the replay of 8.9). `made/elements/my-oak` still there |
+| 9 | done 2026-12-26; 9.1, 9.2 and 9.5 right (`9.jsonl`, seq 5696; `1798274377.png`): 48 steps, laid exactly on the site's own origin and turn (-246.0, 56.04, 724.0; 1), 0 of 48 done, the nine steps of the stairs at no cost; 9.3 seen by its outcome only; the lines of the estimate (9.4) not pictured; 9.6 and 9.7 right (seq 11078 to 13314, nine steps found, then built); 9.8 right as far as it went, see G55; 9.9 right (saved at 13 edits, closed, `9-2.jsonl` went on at `lintel`); see also G54; 9.10 right (48 of 48, seq 15732, the last 13 with `Enter`); 9.11 right from near (`1798275242.png`, `1798275301.png`), from afar see G57; 9.12 right (door opened, in the room at seq 16652); 9.13 sat on the bench, light leaks not yet reported; 9.14 lamps moved and three niches dug (seq 20746 to 23582), see G56; 9.15 right: saved at 10:00 with 66 strokes and 7 things, all there after the restart (`9-3.jsonl`), the lamp of G56 still in the rock; 9.16 to 9.18 tried beforehand without a window up to the keeping of the design: right, but by hand see G60 (`9b.jsonl`); kept again from its foot all is right: outline on the lawn (`1798276421.png`), first block with `Enter`, the rest with `F3` (seq 17681 to 18473, `1798276444.png`), a second project given up after one block, which stays (seq 20907, `1798276500.png`); 9.19 left out: building by hand is no longer the way (I2); 9.13 no light leaks reported |
+| 10 | done 2026-12-26; after the last restart bea placed a car and ann saw it (both windows: 12 elements) (`10.jsonl`); 10.1 right (pictures `1798276950.png`, `1798276954.png`); 10.2 right (seq 7142, 8.50 m); 10.3 right: digging and placing refused inside (seq 9256 to 10648), placed outside (11089), the oak refused to be felled into the plot (14972, 15974) and felled the other way (16220), see G62; 10.4 right: allowed (17975), bea dug (18464), taken back (19581), refused (19720); 10.5 right: locked (21255), let go and carried by bea (22068), locked again, `G` and `K` refused (22774, 23129); 10.6 see G61 and D29; bea left (27937), ann felled a log and a willow and dug (29441, 30077, 30773), see G64; bea could not come in again: 10.7 fails by G63; 10.8 the server stopped and kept the world, ann's window waited as it should (`1798277737.png`), see G65; ann back in the restarted world (`10b.jsonl`), all there but the plot: G66; bea in too (seq 1669), so 10.7 right after a restart; 10.6 right with a lamp: lit at tick 62652, out at 62952, 300 ticks, in both windows at once by the tester; 10.8 right the second time (`10c.jsonl`): both windows came back by themselves in the same world at the same tick, 65565, see G67; 10.9 no window ever said its copy came apart (none of the terminals shown) |
