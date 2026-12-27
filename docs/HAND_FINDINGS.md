@@ -850,7 +850,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** while a version is looked at, the thing itself is shown as it would be, in its colours, with the old one
   hidden (and a sign that it is only looked at). The review says "looks different: colours" or "shape" when the meshes are not the same.
 
-### G53. Searched by the very name it shows, a thing does not come first — open
+### G53. Searched by the very name it shows, a thing does not come first — fixed 2026-12-27
 
 - **Step:** 8.13. **Seen:** 2026-12-25, pictures `1798225575.png` and `1798225594.png`; `target/hand/8c.jsonl`, seq 16412 to 18102. "red oak" finds
   6; the first, chosen at once, is "Growing oak". The tester placed four of them, took the acorns for the Red Oak and
@@ -862,6 +862,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   answers a part. The place line also says when the first answer lacks a word ("no thing is called red oak"). Test: my-oak,
   named Red Oak, comes first for "red oak".
 - **Seen beside it (G22 again):** what `Shift+L` says was wiped by `F12` in `1798225612.png`.
+- **Fixed:** the name a thing shows counts as much as its entry's, and what answers every word comes before what answers a part
+  (`Query::rank`, `engine/src/gallery.rs`; `plateau gallery search` and the offer before something new is made go by the same). Where nothing
+  answers all of the words the place line says so, and which word the first answer lacks. Tests: `the_fixtures_are_found_by_what_they_are_and_what_they_do`
+  (`make/tests/gallery.rs`), `the_palette_is_searched_through_the_gallery` (`play/src/place.rs`).
 
 ### G54. Growing stops half way, at a size nobody asked for — fixed 2026-12-26, see R3
 
@@ -992,7 +996,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   NAME" and is not kept twice. Tests: `what_is_kept_stands_on_the_ground_wherever_on_it_one_points`, `what_is_dug_into_a_hill_is_set_down_by_the_hill`,
   and the play test of building.
 
-### G61. In a shared world the search does not know the Gallery: "nothing answers seed" — open
+### G61. In a shared world the search does not know the Gallery: "nothing answers seed" — fixed 2026-12-27
 
 - **Step:** 10.6. **Seen:** 2026-12-26, picture `1798277278.png`. Bea searched "seed"; the seed is there, but it calls itself "Sleeping
   acorn". Alone, the same search finds it, by its entry's name in the Gallery.
@@ -1000,6 +1004,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   entries are not among them. So the search is left with the names things show (`PlaceMode::search`, `play/src/place.rs`).
 - **Fix wanted:** the server sends the entries (name, tags, what it does) of the elements it offers, and the search is the same alone and
   together. With G53 it is one thing: every name a thing has counts, shown or not. Test: "seed" has the same first answer in both.
+- **Fixed:** the server sends what its Gallery says of what may be placed (`files::rows_of`), and the window searches that as it searches its own.
+  Test: `what_may_be_placed_is_found_by_the_same_words_together` (`net/tests/together.rs`).
 
 ### G62. The Spreading oak is offered at a size at which it can never be placed — fixed 2026-12-26
 
@@ -1028,7 +1034,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   (`engine/tests/session.rs`), which failed before with this very message. In the replay of the whole recording someone can come in
   at every point looked at, and every outcome is the same as before.
 
-### G64. With something lying near, the same dig makes a hole half as wide — open
+### G64. With something lying near, the same dig makes a hole half as wide — fixed 2026-12-27
 
 - **Step:** 10.7. **Seen:** 2026-12-26, picture `1798277431.png`; `target/hand/10.jsonl`, seq 30773. Ann's hole is smaller than the ball shown.
 - **Cause:** there is stone 0.8 m under the lawn. Where nothing lies near, the shovel takes everything but the stone; with a thing in
@@ -1036,8 +1042,14 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Measured** (`target/hand/keep/g64-brush.rs`): the same stroke with nothing near is 1.28 m wide and stops at the stone.
 - **Why nobody knows:** the reason is one line for a moment, and the ball shown stays 1.28 m. Digging by hand weighs less now (I2).
 - **Fix wanted:** what lies near does not decide the size of a hole; and the ball shown is the hole one gets.
+- **Fixed:** a tool leaves what it may not cut, whole, and takes the rest: stone in the ground as before, and now also a log or a bench beside the
+  hole (`World::beside`, `engine/src/live/action.rs`). The hole is as large as the ball, whatever lies near; what is left hanging over it falls. If
+  that would be another's, digging is refused ("would remove support from bea's Tiny house"), where before the shovel took a smaller
+  bite. Only beside a placed hill or lake whose ground the tool can't dig is a stroke still made smaller, and then the ball shown is that small and
+  the line says so: the window asks the engine for the very stroke it would make (`World::stroke_shown`). Test:
+  `what_lies_near_does_not_decide_how_large_a_hole_is` (`engine/tests/tools.rs`).
 
-### G65. What is done while the server is gone is promised to be sent, and is lost when the server was started again — open
+### G65. What is done while the server is gone is promised to be sent, and is lost when the server was started again — fixed 2026-12-27
 
 - **Step:** 10.8. **Seen:** 2026-12-26, picture `1798277737.png`: "THE SERVER IS LOST, looked for since 42 s: what you do is sent once it is back". Ann had
   dug meanwhile: her window has 3 strokes, the world kept by the server 2 (`target/hand/keep/g63-stopped.plateau`).
@@ -1048,8 +1060,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   comes back by itself, could not know that it was still waiting.
 - **Fix wanted:** a window that comes in again sends what was not answered, or, where that can't be, says what is lost ("1 stroke was not kept").
   And without a server the window stays, says so, and offers to try again.
+- **Fixed:** the window stays however long the server is gone, and looks for it by itself. Coming in again, it asks once more for what was not
+  answered, and for what the server had answered and lost as it broke down before it saved; each from where the player stood, by the rules, and never on
+  another thing that goes by the same number now. Then it says how much of it is there and what is not, and why (`net/src/left.rs`). Test:
+  `a_server_started_again_has_the_plots_the_players_and_what_was_done_meanwhile` (`net/tests/together.rs`).
 
-### G66. A plot is gone when the server was started again — works as made, but **not wanted** (decided 2026-12-26)
+### G66. A plot is gone when the server was started again — works as made, but **not wanted** (decided 2026-12-26); fixed 2026-12-27
 
 - **Step:** 10.8. **Seen:** 2026-12-26, picture `1798277794.png`: Ann is back, her holes, logs and willow are there, her fence is not.
 - **Cause:** plots are left out of the save on purpose, "as the clock they run by is not" in it (`engine/src/live/stakes.rs`, top). Since then the
@@ -1060,13 +1076,21 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **How:** plots for a while are saved with their guests and run on by the saved clock (a change of the save format). For good there is already
   the rule book's `Plot` (`engine/src/rules.rs`), which is saved; what is missing is a key that makes one of the plot held, a fence that
   looks different, and a way to let it go.
+- **Decided by the user, 2026-12-27:** `Shift` with the fence key makes the plot one stands in one for good, its posts look different, and the
+  same key from inside lets it go.
+- **Fixed:** the save keeps the plots with their guests (`stake`, format `plateau-world 16`), and those for a while run on by its clock. `Shift+4` in one's
+  plot fences it for good, at most four of them; `Shift+4` twice in it lets it go. Not by the rule book's `Plot`, as proposed above: that one says who owns
+  the land and gives rights, a fence only keeps others out, and whoever owns the land may still end it. Tests: `a_plot_is_there_when_the_world_is_opened_again`,
+  `a_few_plots_are_held_for_good_and_one_while_building` (`engine/tests/stakes.rs`), and the one of G65.
 
-### G67. After a restart of the server everyone stands at the gate again, not where they were — open, low priority
+### G67. After a restart of the server everyone stands at the gate again, not where they were — fixed 2026-12-27
 
 - **Step:** 10.8. **Seen:** 2026-12-26, `target/hand/10b.jsonl`, `10c.jsonl`: Ann left at (31.8, 51.6) and Bea at (33.4, 51.0), both by the holes; they came
   back at (32.0, 63.2) and (33.1, 58.9), outside the wall.
 - **Decided by the user, 2026-12-26:** everyone comes back where they last stood.
 - **How:** the save keeps where each player stood and how large they were; if that place is no longer free, the nearest that is.
+- **Fixed:** so (`stood` in the save, `engine/src/live/stood.rs`). It holds for whoever left and comes back, too, and for a game alone.
+  Tests: `who_comes_back_stands_where_they_last_stood` (`engine/tests/stakes.rs`), and the one of G65.
 
 ## Common causes
 

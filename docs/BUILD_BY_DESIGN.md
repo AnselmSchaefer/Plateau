@@ -19,7 +19,7 @@ wanted, and can approve, reverse, adjust and refine. They set no stroke and writ
 | Look at what was built, and mend it | AI | `/` and `Enter` at the building, with words or without; it sees pictures of the finished building |
 
 This file says exactly how the house was made, taken from the records that were kept, and how to make the next one the same way. The
-house was made before there was a rough design. What does not work yet is said in [What is still missing](#what-is-still-missing).
+house was made before there was a rough design. What is left to do is said in [What is still missing](#what-is-still-missing).
 
 - The design itself: [blueprint.json](../made/blueprints/hillside-house/blueprint.json)
 - What it costs: [report.md](../made/blueprints/hillside-house/report.md)
@@ -330,13 +330,19 @@ The sizes to keep to (ways, doors, steps, the thinnest wall) are in [BLUEPRINT_G
 Nobody has to write a number. `blueprint.json` can still be changed by hand: copy its folder first and give it a new `name`, then preview
 it, or have a building changed into it (`plateau blueprint change`).
 
+## In a shared world
+
+All of it works the same there. A design is tried on a copy of that world, by its rules, and its steps are asked of the server like
+everything else one does. Two things are different:
+
+- **What may be set down is what the server has.** A design that sets down something else says so before it is begun, and which
+  step it is. Leave that out, or say what is to be there instead.
+- **One's own designs come along.** `F2` brings them into the folder of that world, and what is drawn up or kept there is
+  brought back, so that it is there alone as well (`play/src/workshop.rs`).
+
+What is drawn up is drawn up on the machine of whoever asked, by their own subscription, never by the server.
+
 ## What is still missing
 
-Both come with the change of the save format in group 5 of [FIX_PLAN.md](FIX_PLAN.md):
-
-1. **A step that takes away** something set down. A design can dig, put, set down and fit. It takes away wood and stone, but not a
-   bench that is there.
-2. **Shared worlds:** nothing is built by a design from the window there yet.
-
-And one question for the plan: `ISLAND_PLAN.md` has digging with a shovel as a main part of I5. That is to be looked at again in the
-light of this decision.
+Nothing that was planned. One question for the plan is left: `ISLAND_PLAN.md` has digging with a shovel as a main part of
+I5. That is to be looked at again in the light of this decision.

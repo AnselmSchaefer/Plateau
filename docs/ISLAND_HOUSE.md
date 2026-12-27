@@ -140,7 +140,7 @@ world's own answer. It ends in a plan that pins every operation, and in what is 
 | `ReviseProject` | Agrees anew to what is left, once the site has changed. What is done stays as it was approved. |
 | `CancelProject` | Gives up the rest and what was held for it. What is built stays. |
 
-The save (`plateau-world 15`) keeps each whole operation with the module's hash, so what was agreed to is
+The save (`plateau-world 16`) keeps each whole operation with the module's hash, so what was agreed to is
 what is done, and the engine needs no design to do it. The design is asked again only to see whether the
 site has changed since. A step its owner did in their own way counts once what it asks for is there, to
 within ten centimetres for a person. Ordinary placements also match the seed and resolved settings.

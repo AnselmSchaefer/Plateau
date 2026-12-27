@@ -1909,7 +1909,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-The engine gives `plateau:region@0.16.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and reads `plateau-world 15`. While the single-contract rule applies, replace
+The engine gives `plateau:region@0.16.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and reads `plateau-world 16`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

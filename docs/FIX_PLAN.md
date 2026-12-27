@@ -14,7 +14,7 @@ fixed, and what "done" means. One session per group, one after another: many of 
 | 2 | **R2**, what really holds a thing up | G48, G46, G8, G33, G42, G21; beside them G2, G3 | done 2026-12-27 |
 | 3 | **R1**, what is fastened to what; doors | G7, G39, G44, G6, G40; beside them G36, G37, G38 | done 2026-12-27 |
 | 4 | Building by design | G57, G59, G60, G58; `BUILD_BY_DESIGN.md`, "What is still missing" | done 2026-12-27 |
-| 5 | Shared worlds | G64, G65, G66, G67, G61, G53 | open |
+| 5 | Shared worlds | G64, G65, G66, G67, G61, G53; left over from 4: a step that takes away, designs in a shared world | done 2026-12-27 |
 | 6 | Other important ones | G51, G24, G31, G25, G28, G49, G20, G32, G43, G18, G19; beside them G27, G30 | open, may take two sessions |
 | 7 | Small ones, and the hand test itself | G1, G4, G5, G9–G17, G22, G23, G26, G29, G34, G35, G41, G45, G47, G50, G52, Q1, S2–S6, D1–D29 | open |
 
@@ -36,7 +36,7 @@ Why so:
 - **R1:** as proposed there: an element says where each of its parts is fastened and how, and the engine goes by it.
 - **G38:** a door swings away from who opens it if there is room, else to the other side, and only if neither side is free through the soil.
 - **G66:** a fence and its guests are still there after a restart of the server. There are two kinds, one for a while and one for good; the
-  player chooses.
+  player chooses: `Shift` with the fence key makes it one for good, its posts look different, and the same key from inside lets it go.
 - **G67:** everyone comes back where they last stood.
 - **I2:** things are built by a design of steps that can be approved, reversed, adjusted and refined, which the AI drives alone. Not by
   digging with `B`.
@@ -45,7 +45,6 @@ Why so:
 
 ## Still to be decided, before the group is begun
 
-- **5:** the key for a fence for good, how it looks different, and how it is let go.
 - **6:** G31, three ways for the trunk to reach the ground, the first of them recommended.
 - **7:** G16, whether oars and rotor blades may pass through things.
 

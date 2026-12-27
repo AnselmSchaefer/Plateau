@@ -144,7 +144,9 @@ cargo run --release -p plateau-net --bin plateau-bot -- potato --name pi
 ```
 
 - `4` holds a plot about you, where no one else builds until ten minutes after you last did (`4` again
-  in it: larger; `Shift+4`: let it go); `5` lets whom you look at build in it, or no longer. In land
+  in it: larger). `Shift+4` in it fences it: it is yours for good (four at most), and `Shift+4` in it
+  twice more lets it go; `Shift+4` outside lets go of the one held for a while. `5` lets whom you look
+  at build in it, or no longer. The server keeps plots, and where each player was, as it is started again. In land
   of your own (your plot, or a plot or tile you own), `Shift+Z` takes back what another last changed
   where you aim. `6` locks a thing of yours, so no one else moves, carries or cuts it (`6` again
   lets it be). On a tile you own, `7` gives whom you look at its `builder` role (they build there as
@@ -165,5 +167,8 @@ cargo run --release -p plateau-net --bin plateau-bot -- potato --name pi
 - `--password <word>` asks for one (`plateau-play --connect … --password <word>`). What is sent is not
   encrypted: keep it to a network you trust, and do not open the port to the internet.
 - Only elements and characters the server has can be placed; after building new ones, start it again.
+  `F2` builds there as it does alone, and brings your own designs along.
+- If the server is gone, the window stays and looks for it. Once it is back, what you did meanwhile is
+  done there, and what could not be is said.
 - A name is kept by the first who comes with it: their key is in `~/.config/plateau/key`.
 - All options: the top of `net/src/bin/server.rs`.
