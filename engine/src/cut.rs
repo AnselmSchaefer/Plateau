@@ -630,7 +630,9 @@ fn transform_spare(sp: crate::edit::Spare, f: impl Fn([f32; 3]) -> [f32; 3]) -> 
 }
 
 /// Converts a world-space SDF `Edit` into an element's local coordinate frame so carved tunnels
-/// and notches travel and rotate with the element when it is chopped, toppled, or carried.
+/// and notches travel and rotate with the element when it is chopped, toppled, or carried. One that
+/// takes only some materials (`Edit::only`) shapes only things that are all of those where it
+/// reaches, so on a thing it is a carve like any.
 pub fn world_edit_to_local(edit: &Edit, tf: PlacementTransform) -> Edit {
     let inv = 1.0 / max_f32(tf.scale, 1e-5);
     let center = tf.world_to_local_point(edit.center);
@@ -642,7 +644,7 @@ pub fn world_edit_to_local(edit: &Edit, tf: PlacementTransform) -> Edit {
         }
     };
     let spare = edit.spare.map(|sp| transform_spare(sp, |p| tf.world_to_local_point(p)));
-    Edit { shape, center, blend: edit.blend * inv, stamp_size: edit.stamp_size * inv, spare, ..*edit }
+    Edit { shape, center, blend: edit.blend * inv, stamp_size: edit.stamp_size * inv, spare, only: None, ..*edit }
 }
 
 /// Converts an element-local `Edit` back to world space under `tf` (inverse of `world_edit_to_local`).

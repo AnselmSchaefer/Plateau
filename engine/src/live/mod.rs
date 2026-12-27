@@ -53,6 +53,7 @@ mod rights;
 pub mod room;
 pub mod shared;
 pub mod stakes;
+pub mod stood;
 pub mod state;
 mod taken;
 pub mod upgrade;
@@ -90,7 +91,8 @@ pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
 pub use land::{Keeping, Notice};
 pub use lives::Refusal;
 pub use rights::{Land, RuleChange};
-pub use stakes::{LEAST_STAKE, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
+pub use stakes::{LEAST_STAKE, MOST_FENCED, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
+pub use stood::Stood;
 pub use state::{Checkpoint, State};
 pub use history::{History, WorldAction};
 pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, verify_save_edits};
@@ -395,8 +397,10 @@ pub struct World {
     carried: BTreeMap<String, Carried>,
     /// What each player last said they look at (`Action::Walk`, `Action::Press`).
     gazes: BTreeMap<String, Gaze>,
-    /// The plots players hold while they build (`stakes`, R6), by whose they are.
-    stakes: BTreeMap<String, Stake>,
+    /// The plots players hold (`stakes`, R6), by whose they are.
+    stakes: BTreeMap<String, Vec<Stake>>,
+    /// Where each player who left stood last (`stood`).
+    stood: BTreeMap<String, Stood>,
     /// Notices on others' things, what was sent back to whom, when claimed tiles lapse (`land`).
     keeping: land::Keeping,
     /// What came of the actions applied as part of one other (`clock::together`), while it is.
@@ -572,6 +576,7 @@ impl World {
             carried: BTreeMap::new(),
             gazes: BTreeMap::new(),
             stakes: BTreeMap::new(),
+            stood: save.stood.iter().cloned().collect(),
             keeping: land::Keeping::default(),
             within: None,
             in_clock: false,
@@ -588,6 +593,7 @@ impl World {
                 world.history.dormant.insert(pl.id, record);
             }
         }
+        world.keep_stakes_from_save(&save.stakes);
         world.keep_from_save(&save.notices, &save.returned, &save.lapses, &save.played);
         for pl in save.elements {
             world.spawn_layer_for(pl)?;
@@ -625,6 +631,8 @@ impl World {
         save.characters = self.characters.iter().map(|(player, c)| c.saved(player)).collect();
         save.bodies = self.moving_bodies();
         (save.notices, save.returned, save.lapses, save.played) = self.saved_keeping();
+        save.stakes = self.stakes().map(|(p, s)| (p.to_string(), s.clone())).collect();
+        save.stood = self.stood.iter().map(|(p, s)| (p.clone(), *s)).collect();
         for (_, pl) in &save.returned {
             if let Some(record) = self.history.dormant.get(&pl.id) {
                 save.lives.records.insert(pl.id, record.clone());
@@ -639,7 +647,8 @@ impl World {
             wasmtime::bail!("finish the current tick before saving");
         }
         self.finish_all_falls(None);
-        let save = self.sealed_save()?;
+        let mut save = self.sealed_save()?;
+        save.stood = self.all_stood();
         save.save(path)?;
         self.modules = save.modules;
         self.dirty = false;
@@ -684,7 +693,8 @@ impl World {
         self.pending = falls::Pending::default();
         self.moved_bodies.clear();
         self.gazes.clear();
-        self.stakes.clear();
+        self.keep_stakes_from_save(&saved.stakes);
+        self.stood = saved.stood.iter().cloned().collect();
         self.carried.clear();
         self.gone_edit = None;
         self.inv_journal.clear();
@@ -968,9 +978,9 @@ impl World {
             let Ok(Some(sdf)) = self.catalog.mesh_sdf_of(&pl) else { continue };
             // What carves it now: its own strokes and the terrain's since it was promoted.
             let edits = if pl.is_promoted() { self.carving_of(&pl).map_or_else(|| pl.local_edits.clone(), |c| c.edits) } else { Vec::new() };
-            out.push(crate::physics::NearSolid { tf: pl.transform(), sdf, edits, promoted: pl.is_promoted() });
+            out.push(crate::physics::NearSolid { id, tf: pl.transform(), sdf, edits, promoted: pl.is_promoted() });
             for (_, (tf, sdf, edits, _)) in self.part_brushes(id, edit) {
-                out.push(crate::physics::NearSolid { tf, sdf, edits, promoted: false });
+                out.push(crate::physics::NearSolid { id, tf, sdf, edits, promoted: false });
             }
         }
         out
@@ -1184,6 +1194,21 @@ impl World {
         // bricks (`carved::Carving::clips`).
         let sdf = self.catalog.get_or_build_mesh_sdf(&pl.module, pl.seed, &pl.params, &[]).ok().flatten()?;
         Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &pl.params), sdf, clips: pl.clips.clone(), edits })
+    }
+
+    /// The ground's carves from the `from`th on that shape what stands in the box `about`, alone: one
+    /// that takes only some materials reached it only if its solid there is of those (else it leaves
+    /// it alone, `kept_from_next`), so it cuts that as any does.
+    pub(super) fn carves_since(&self, from: usize, about: &shared::Box3) -> Vec<Edit> {
+        let (blo, bhi) = about;
+        self.edits.edits()[from.min(self.edits.len())..]
+            .iter()
+            .filter(|e| {
+                let (lo, hi) = e.influence_bounds();
+                e.op == Op::Carve && (e.only.is_none() || (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a]))
+            })
+            .map(|e| Edit { only: None, ..*e })
+            .collect()
     }
 
     /// The edits that shape the promoted `pl`, in its own frame and in order: its own, then the
@@ -1427,17 +1452,19 @@ impl World {
         bounds_list
     }
 
-    /// Promotes every solid scene element `edit` reaches (and `aimed`), before it is applied at
+    /// Promotes every solid scene element `edit` reaches (and `aimed`, but none of `left`), before it is applied at
     /// `edit_idx`, so the carve cuts them: their ids, bounds, and names.
     pub fn promote_overlapping_scene_elements(
         &mut self,
         edit: &Edit,
         aimed: Option<u32>,
+        left: &[u32],
         edit_idx: usize,
     ) -> Promoted {
         let _span = info_span!("promote").entered();
         let (elo, ehi) = edit.influence_bounds();
         let mut candidates = self.scene.solid_placed_overlapping(elo, ehi);
+        candidates.retain(|id| !left.contains(id));
         if let Some(owner) = aimed
             && !candidates.contains(&owner)
         {

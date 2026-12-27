@@ -1503,7 +1503,7 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// Version 13 keeps the tick a living thing was paused at. Version 14 keeps each operation of a
 /// construction project whole, and not its hash alone. It is the only one read: a save of another
 /// version is refused (no players yet, so none is kept working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 15;
+pub const SAVE_VERSION: u32 = 16;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1561,7 +1561,7 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 15`.
+/// Reads and writes `plateau-world 16`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
@@ -1609,6 +1609,11 @@ pub struct WorldSave {
     /// How long each player has played in the world, its clock running (`played <player>
     /// <seconds>`, V: quotas grow with play).
     pub played: Vec<(String, f32)>,
+    /// The plots players hold (`stake <player> <the tick it lapses at|good> <low corner> <high corner>
+    /// <guest>…`, R6).
+    pub stakes: Vec<(String, crate::live::Stake)>,
+    /// Where each player last stood (`stood <player> <x> <y> <z> <yaw> <height>`).
+    pub stood: Vec<(String, crate::live::Stood)>,
 }
 
 /// A land's owner's notice on another's thing, with the seconds of the world's clock it has left.
@@ -1652,6 +1657,8 @@ impl WorldSave {
             returned: Vec::new(),
             lapses: Vec::new(),
             played: Vec::new(),
+            stakes: Vec::new(),
+            stood: Vec::new(),
         }
     }
 
@@ -1681,6 +1688,8 @@ impl WorldSave {
             returned: Vec::new(),
             lapses: Vec::new(),
             played: Vec::new(),
+            stakes: Vec::new(),
+            stood: Vec::new(),
         }
     }
 
@@ -1729,6 +1738,19 @@ impl WorldSave {
         }
         for (player, seconds) in &self.played {
             s.push_str(&format!("played {player} {seconds}\n"));
+        }
+        for (player, stake) in &self.stakes {
+            let ([ax, ay, az], [bx, by, bz]) = (stake.lo, stake.hi);
+            let until = stake.until.map_or("good".to_string(), |t| t.to_string());
+            s.push_str(&format!("stake {player} {until} {ax} {ay} {az} {bx} {by} {bz}"));
+            for guest in &stake.guests {
+                s.push_str(&format!(" {guest}"));
+            }
+            s.push('\n');
+        }
+        for (player, stood) in &self.stood {
+            let [x, y, z] = stood.feet;
+            s.push_str(&format!("stood {player} {x} {y} {z} {} {}\n", stood.yaw, stood.size));
         }
         for d in &self.kinds {
             s.push_str(&d.to_record());
@@ -1801,6 +1823,8 @@ impl WorldSave {
         let mut returned: Vec<(String, PlacedElement)> = Vec::new();
         let mut lapses: Vec<([i32; 2], f32)> = Vec::new();
         let mut played: Vec<(String, f32)> = Vec::new();
+        let mut stakes: Vec<(String, crate::live::Stake)> = Vec::new();
+        let mut stood: Vec<(String, crate::live::Stood)> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1943,6 +1967,21 @@ impl WorldSave {
                     bail!("line {}: `played {who}` written twice", line_no + 1);
                 }
                 played.push((who, seconds));
+            } else if line.starts_with("stake ") {
+                let (who, stake) = parse_stake_line(line).ok_or_else(|| wasmtime::format_err!("line {}: expected `stake <player> <tick|good> <low corner> <high corner> <guest>…`", line_no + 1))?;
+                if stake.until.is_some() && stakes.iter().any(|(p, s)| *p == who && s.until.is_some()) {
+                    bail!("line {}: {who} holds one plot for a while at a time", line_no + 1);
+                }
+                if stake.until.is_none() && stakes.iter().filter(|(p, s)| *p == who && s.until.is_none()).count() >= crate::live::MOST_FENCED {
+                    bail!("line {}: {who} holds more plots for good than one may", line_no + 1);
+                }
+                stakes.push((who, stake));
+            } else if line.starts_with("stood ") {
+                let (who, at) = parse_stood_line(line).ok_or_else(|| wasmtime::format_err!("line {}: expected `stood <player> <x> <y> <z> <yaw> <height>`", line_no + 1))?;
+                if stood.iter().any(|(p, _)| *p == who) {
+                    bail!("line {}: `stood {who}` written twice", line_no + 1);
+                }
+                stood.push((who, at));
             } else if line.starts_with("element ") {
                 let el = parse_element_line(line, line_no + 1)?;
                 el.validate()?;
@@ -2052,7 +2091,7 @@ impl WorldSave {
         }
         let clock = clock.unwrap_or(0);
         lives.validate(clock, &elements, &returned)?;
-        Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
+        Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played, stakes, stood })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).
@@ -2182,6 +2221,28 @@ fn parse_character_line(line: &str, line_no: usize) -> Result<SavedCharacter> {
         }
     }
     Ok(SavedCharacter { player, module, sha256, seed, params, own })
+}
+
+fn parse_stake_line(line: &str) -> Option<(String, crate::live::Stake)> {
+    let mut tok = line.split_whitespace().skip(1);
+    let who = tok.next()?.to_string();
+    let until = match tok.next()? {
+        "good" => None,
+        tick => Some(tick.parse().ok()?),
+    };
+    let mut c = [0.0f32; 6];
+    for v in &mut c {
+        *v = tok.next()?.parse().ok()?;
+    }
+    let stake = crate::live::Stake { lo: [c[0], c[1], c[2]], hi: [c[3], c[4], c[5]], until, guests: tok.map(str::to_string).collect() };
+    stake.is_sound().then_some((who, stake))
+}
+
+fn parse_stood_line(line: &str) -> Option<(String, crate::live::Stood)> {
+    let tok: Vec<&str> = line.split_whitespace().collect();
+    let [_, who, x, y, z, yaw, size] = tok.as_slice() else { return None };
+    let stood = crate::live::Stood { feet: [x.parse().ok()?, y.parse().ok()?, z.parse().ok()?], yaw: yaw.parse().ok()?, size: size.parse().ok()? };
+    stood.is_sound().then_some((who.to_string(), stood))
 }
 
 fn parse_body_line(line: &str, line_no: usize) -> Result<SavedBody> {

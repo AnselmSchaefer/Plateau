@@ -427,9 +427,9 @@ fn an_estimate_says_what_is_wrong_and_leaves_the_world_as_it_was() {
         e.trouble
     };
     let room = |lo, hi, checks| Blueprint { checks, ..design("a room", vec![dig("room", lo, hi)]) };
-    // Dug up to the floor of someone's locked house.
+    // Dug from under someone's locked house, which the shovel leaves standing on nothing.
     let trouble = try_(&w, &room([-1500, 0, -4500], [1500, 3200, 200], vec![]));
-    assert!(trouble.len() == 1 && trouble[0].starts_with("the step \"room\": once it is done, there is still soil at [") && trouble[0].contains("(Shovel stopped at wood"), "{trouble:?}");
+    assert_eq!(trouble, ["the step \"room\": would remove support from bea's Tiny house"]);
     // The way in is too low for a person, and nothing leads up to it.
     let way = walked("a person walks in", 1700, &[[0, -800, 2000], [0, 0, -2000]]);
     let trouble = try_(&w, &room([-1500, 0, -3500], [1500, 1500, 200], vec![way.clone()]));
@@ -1060,4 +1060,63 @@ fn a_design_is_seen_before_it_is_built() {
     let e = tried(&w, "ann", &designs, &sha, Site::at(LANDING, 0));
     let about = designs.about(&sha).unwrap();
     assert!(about.ticks > e.total().ticks && about.stone >= e.total().stone && about.timber > 0, "{}", about.told());
+}
+
+/// A design takes away something that stood there before anything of it, by the name it shows or that
+/// of its module, and only what is the builder's own. It is done where nothing of the kind stands, and
+/// what is taken down does not bring it back.
+#[test]
+fn a_design_takes_away_what_was_set_down() {
+    let mut w = bank(WorldMode::World);
+    let at = |x: f32| [x, 0.0, 52.0];
+    let own = done(&mut w, "ann", place(LANTERN, at(31.0), 0.0))[0];
+    let other = done(&mut w, "ann", place(LANTERN, at(33.0), 0.0))[0];
+    let beas = done(&mut w, "bea", place("elements/modules/bench.wasm", [36.0, 0.0, 52.0], 0.0))[0];
+    let site = Site { origin: [32_000, 0, 52_000], turn: 1 };
+    // Turned a quarter, what is at -X of the site is before it in the design.
+    let take = |what: &str, p: [f32; 3]| step("away", Work::Take { module: what.into(), at: site.of(p) });
+    let pad = step("pad", Work::Add { of: "stone".into(), what: Volume::Box { lo: [-300, -100, -1300], hi: [300, 100, -700], round: 0, blend: 0 } });
+    let name = w.element_name(own);
+    let shelf = Shelf::new("takes");
+    for called in [name.as_str(), "lantern", LANTERN] {
+        let (sha, designs) = shelf.design(&design("in its place", vec![take(called, [31.0, 0.2, 52.0]), pad.clone()]));
+        let e = tried(&w, "ann", &designs, &sha, site);
+        assert_eq!((e.trouble.clone(), e.notes.clone()), (vec![], vec![]), "{called}");
+        assert!(matches!(e.steps[0].action, Some(Action::Remove { id }) if id == own), "{:?}", e.steps[0]);
+        assert_eq!((e.steps[0].cost.timber, e.steps[0].cost.stone), (0, 0));
+    }
+    // Another's is not taken.
+    let (sha, designs) = shelf.design(&design("hers", vec![take("bench", [36.0, 0.2, 52.0])]));
+    let why = tried(&w, "ann", &designs, &sha, site).trouble;
+    assert!(why.len() == 1 && why[0].contains("bea"), "{why:?}");
+    // Where nothing of the kind is, there is nothing to do, and that is told.
+    let (sha, designs) = shelf.design(&design("nothing", vec![take("lantern", [32.0, 0.2, 55.0])]));
+    let e = tried(&w, "ann", &designs, &sha, site);
+    assert!(e.trouble.is_empty() && e.steps[0].there && e.notes.len() == 1, "{:#?}", e.lines());
+
+    let (sha, designs) = shelf.design(&design("in its place", vec![take("lantern", [31.0, 0.2, 52.0]), pad.clone()]));
+    let e = tried(&w, "ann", &designs, &sha, site);
+    let id = e.plan.id;
+    done(&mut w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+    let next = blueprint::next(&mut w, root(), &designs, id, How::Delegated).unwrap();
+    done(&mut w, "ann", next);
+    assert!(w.find(own).is_none() && w.find(other).is_some() && w.find(beas).is_some());
+    done(&mut w, "ann", Action::Undo);
+    assert!(w.find(own).is_some() && w.project(id).unwrap().completed() == 0);
+    done(&mut w, "ann", Action::Redo);
+    // Saved with it done, and gone on with.
+    let mut w = open(WorldSave::from_text(&w.to_save().to_text()).unwrap());
+    built(&mut w, "ann", &designs, id, How::Delegated);
+    let left = left_of(&w, "ann", &designs, id);
+    assert!(left.steps.iter().all(|s| s.done) && left.trouble.is_empty(), "{:#?}", left.lines());
+    let down = ask(&mut w, "ann", Action::TakeDown { project: id, steps: vec!["away".into(), "pad".into()], then: Then::Over });
+    assert_eq!(down.said(), Some("2 steps taken down; what was taken away stays away: away"));
+    assert!(w.find(own).is_none() && w.edits.len() == 1);
+
+    // Taken by hand meanwhile, it is as good as done.
+    let e = tried(&w, "ann", &shelf.design(&design("other", vec![take("lantern", [33.0, 0.2, 52.0])])).1, &shelf.design(&design("other", vec![take("lantern", [33.0, 0.2, 52.0])])).0, site);
+    done(&mut w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+    done(&mut w, "ann", Action::Remove { id: other });
+    let (_, designs) = shelf.design(&design("other", vec![take("lantern", [33.0, 0.2, 52.0])]));
+    assert!(matches!(blueprint::next(&mut w, root(), &designs, e.plan.id, How::Delegated), Ok(Action::BuildStep { found: true, .. })));
 }

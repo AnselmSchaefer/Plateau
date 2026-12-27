@@ -93,6 +93,10 @@ They are done in order, each on what the ones before it left.
   height. `in` is a point in the open middle of the way in, at half its height. It hangs in the
   outermost plane where there is wall all round: both sides, sill and top. A cut that is open to the
   sky has none.
+- **`take`**: `{ "module": NAME, "at": POINT }`, something taken away that stands there before anything
+  is built: by the name the site lists it by, with `at` in the middle of its box. Only what is their own
+  or no one's. It is not brought back when the building is taken down, so take away only what is in the
+  way, or what they said is to go.
 - **`build`**: `{ "blueprint": NAME, "at": POINT, "turn": QUARTERS }`, another blueprint built whole. Only
   one you are told of.
 

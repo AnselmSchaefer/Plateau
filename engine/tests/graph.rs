@@ -312,7 +312,8 @@ fn every_law_holds_on_the_showcase_and_saves_round_trip() {
     assert!(text.contains(&format!("rel derived_from {trunk} {tree} clip ")), "{text}");
     let mut again = open(WorldSave::load(&path).unwrap());
     assert_eq!(again.graph, world.graph);
-    assert_eq!(again.to_save().to_text(), world.to_save().to_text());
+    assert!(text.contains("\nstood local "), "{text}");
+    assert_eq!(again.to_save().to_text(), text);
     graph_holds(&mut again);
     // A piece's original is gone, but its id is not given out again.
     let next = place(&mut again, "local", &mut body, TREE, [LAWN[0], 0.0, LAWN[2] + 8.0]);
@@ -340,7 +341,7 @@ fn a_save_naming_what_is_not_there_is_refused() {
     save.relations = vec![Relation::rests_on(4, Node::Terrain)];
     let e = WorldSave::from_text(&save.to_text()).expect_err("no element 4");
     assert!(format!("{e:#}").contains("#4"), "{e:#}");
-    let twice = "plateau-world 15\nseed 1\nelement 1 m seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @a\nrel owned_by 1 @a\n";
+    let twice = "plateau-world 16\nseed 1\nelement 1 m seed 1 pos 0 0 0 yaw 0 scale 1 size 1.7 after 0\nrel owned_by 1 @a\nrel owned_by 1 @a\n";
     assert!(WorldSave::from_text(twice).is_err());
 }
 

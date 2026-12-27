@@ -129,6 +129,20 @@ fn the_fixtures_are_found_by_what_they_are_and_what_they_do() {
     let oak = g.search(&Query::words("oak")).unwrap();
     assert!(["tree", "oak-hollow-door", "growing-oak"].iter().all(|n| names(&oak).contains(n)), "{:?}", names(&oak));
 
+    // By the name it shows, as much as by its entry's; and first what answers every word.
+    let mut rows = g.index().unwrap().rows;
+    let mut mine = rows.iter().find(|r| r.name == "tree").unwrap().clone();
+    (mine.name, mine.shown) = ("my-oak".into(), "Red Oak".into());
+    rows.push(mine);
+    let red_oak = Query::words("red oak").rank(&rows);
+    assert_eq!(names(&red_oak).first(), Some(&"my-oak"), "{:?}", names(&red_oak));
+    assert!(red_oak.len() > 1 && red_oak[1].matched == ["oak"], "{red_oak:?}");
+    let mut plain = rows[0].clone();
+    (plain.name, plain.shown, plain.description) = ("wall".into(), "Wall".into(), "of red brick, by an oak".into());
+    rows.retain(|r| r.name != "my-oak");
+    rows.push(plain);
+    assert_eq!(names(&Query::words("red oak").rank(&rows)).first(), Some(&"wall"), "all the words, though only in passing");
+
     // By kind, capability, size and license.
     let characters = g.search(&Query { kind: Some(Kind::Character), ..Query::default() }).unwrap();
     assert_eq!(names(&characters), ["badger", "nimble-tiny"]);

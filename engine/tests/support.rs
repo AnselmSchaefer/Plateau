@@ -873,14 +873,15 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    the header twice (`plateau-world 14`), and with the old one the save's hash is the old one.
     //    Made again 2026-12-27 (hand test, group 2): pieces come to rest elsewhere, so all four
     //    differ (the SDF and the chunks are asked with the pieces in them); the lawn's stayed. Group 3 bumped the
-    //    header (`plateau-world 15`), and with the old one the save's hash is the old one.
-    const KEPT_SAVE_SHA: &str = "17874d37aa6849d048b13f9967a11d550691190147bc162dc8fdcda789e6350b";
+    //    header (`plateau-world 15`), and with the old one the save's hash is the old one. So did group 5
+    //    (`plateau-world 16`).
+    const KEPT_SAVE_SHA: &str = "93d60b1ae2f9f3106fca5cd5879c7d9819a24b7a18744df5c6b0daa6d49d7717";
     const KEPT_LOG_SHA: &str = "d1a101a572d542ce085f4fd0e633bead1636a32ad3f62dca29731788e0a82cd4";
     const KEPT_SDF: [u64; 8] = [
         0x32c1_d54e_4e47_c675,
         0x82f1_7464_6986_74ba,
-        0x092d_a5d6_b2a1_49e6,
-        0xabb5_0ba1_9237_404b,
+        0x3516_e82f_2e51_1482,
+        0xb5f4_58fc_dacb_46e3,
         0xad22_e1d9_c1a5_30a9,
         0x7730_4848_da99_720f,
         0xe870_93cc_06d6_c299,

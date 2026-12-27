@@ -295,6 +295,97 @@ fn a_shovel_never_cuts_a_thin_wooden_deck_it_reaches() {
     }
 }
 
+/// Found by hand (2026-12-26, G64): with a felled willow's pieces near, the same dig made a hole half as
+/// wide, for the stone deep under the lawn. What lies near has no part in how large a hole is: it is
+/// left as it is, and the hole is the one shown.
+#[test]
+fn what_lies_near_does_not_decide_how_large_a_hole_is() {
+    let ground = SculptTarget::Terrain { aimed: None };
+    let at = [LAWN[0], 0.0, LAWN[2]];
+    let dig = Edit::carve(Shape::Sphere { radius: 1.2 }, at, 0.2, None, PERSON);
+    let sculpt = |edit: Edit, tool: Tool, target: SculptTarget| Action::Sculpt { edit, hit: edit.center, tool, target };
+    let holed = |world: &mut World| -> Vec<bool> {
+        let pts: Vec<[f32; 3]> = (0..9 * 9 * 9).map(|i| [at[0] + (i % 9 - 4) as f32 * 0.3, (i / 9 % 9 - 8) as f32 * 0.15 + 0.02, at[2] + (i / 81 - 4) as f32 * 0.3]).collect();
+        let ids: Vec<u32> = world.placed.iter().map(|p| p.id).collect();
+        let mut out = Vec::new();
+        world.region.sample_marked(&pts, PERSON, &mut out, &mut plateau_engine::compose::Marked { skip: &ids, water: true, who: Vec::new() }).unwrap();
+        out.iter().map(|a| a.distance > 0.0).collect()
+    };
+
+    let mut alone = open(garden_save(WorldMode::World));
+    let mut body = person(&mut alone);
+    assert!(act(&mut alone, &mut body, sculpt(dig, Tool::Shovel, ground)).is_done());
+    let wanted = holed(&mut alone);
+
+    // The log whole, and one that a saw has been at (it is in the SDF layer then).
+    for sawn in [false, true] {
+        let mut world = open(garden_save(WorldMode::World));
+        let mut body = person(&mut world);
+        let log = match act(&mut world, &mut body, Action::Place {
+            module: "elements/modules/log.wasm".into(),
+            pos: [at[0] + 0.9, 0.0, at[2]],
+            yaw: 0.0,
+            rot: None,
+            scale: 1.0,
+            fitted: false,
+            opening: None,
+            seed: Some(1),
+            params: Vec::new(),
+        }) {
+            Outcome::Done(s) => s.added[0],
+            other => panic!("the log is placed: {other:?}"),
+        };
+        if sawn {
+            let (from, down) = ([at[0] + 0.9, 3.0, at[2]], [0.0, -1.0, 0.0]);
+            let (_, t) = world.scene.raycast_placed_owner(from, down, 6.0).expect("the log is under");
+            let top = [from[0], from[1] - t, from[2]];
+            let notch = Edit { tool: Tool::Saw, ..Edit::carve(Shape::Sphere { radius: 0.06 }, top, 0.0, None, PERSON) };
+            assert!(act(&mut world, &mut body, sculpt(notch, Tool::Saw, SculptTarget::Element(log))).is_done());
+            // And by a stroke on the ground, as a save may have it.
+            let more = Edit { center: [top[0], top[1], top[2] + 0.2], ..notch };
+            assert!(act(&mut world, &mut body, sculpt(more, Tool::Saw, SculptTarget::Terrain { aimed: Some(log) })).is_done());
+        }
+        let was = world.find(log).unwrap().clone();
+        let shape = world.carving_of(&was).map(|c| c.edits);
+        let shown = world.stroke_shown("local", PERSON, &dig, at, Tool::Shovel, ground).expect("it can be dug");
+        let done = act(&mut world, &mut body, sculpt(dig, Tool::Shovel, ground));
+        let Outcome::Done(s) = &done else { panic!("dug beside the log: {done:?}") };
+        assert!(s.said.as_deref().is_some_and(|w| w.contains("leaves the")), "{s:?}");
+        let made = *world.edits.edits().last().unwrap();
+        assert_eq!((made.shape, made.center), (dig.shape, dig.center), "whole");
+        assert_eq!((shown.shape, shown.center), (made.shape, made.center), "what is shown is what one gets");
+        assert_eq!(holed(&mut world), wanted, "the same hole as with nothing near (sawn: {sawn})");
+        let now = world.find(log).unwrap().clone();
+        assert_eq!(now.is_promoted(), sawn);
+        assert_eq!(world.carving_of(&now).map(|c| c.edits), shape, "the log is as it was (sawn: {sawn})");
+
+        // The same from its save, which a check of every tool passes; and undone and done again.
+        let mut probe = Vec::new();
+        for i in 0..4000 {
+            probe.push([at[0] - 1.5 + (i % 20) as f32 * 0.15, -1.2 + (i / 20 % 10) as f32 * 0.2, at[2] - 1.5 + (i / 200) as f32 * 0.15]);
+        }
+        let field = |world: &mut World| -> Vec<(u32, Material)> {
+            let mut out = Vec::new();
+            world.region.sample(&probe, PERSON, &mut out).unwrap();
+            out.iter().map(|a| (a.distance.to_bits(), a.material)).collect()
+        };
+        let after = field(&mut world);
+        let save = plateau_engine::edit::WorldSave::from_text(&world.to_save().to_text()).unwrap();
+        assert_eq!(verify_save_edits(&save, None, &repo_root(), Limits::default(), ModuleCheck::Strict).unwrap(), Ok(()));
+        assert!(field(&mut open(save)) == after, "the save opened answers otherwise (sawn: {sawn})");
+        assert!(act(&mut world, &mut body, Action::Undo).is_done());
+        let back = world.find(log).unwrap().clone();
+        assert_eq!((back.promoted, &back.local_edits), (was.promoted, &was.local_edits), "as it was before the dig");
+        assert!(act(&mut world, &mut body, Action::Redo).is_done());
+        assert!(field(&mut world) == after, "done again it is the same (sawn: {sawn})");
+        for _ in 0..if sawn { 3 } else { 1 } {
+            assert!(act(&mut world, &mut body, Action::Undo).is_done());
+        }
+        let plain = world.find(log).unwrap();
+        assert!(!plain.is_promoted() && plain.local_edits.is_empty(), "all of it undone: {plain:?}");
+    }
+}
+
 #[test]
 fn saw_cannot_raise_stone_and_world_mode_enforces_rules_and_economy() {
     let mut world = open(garden_save(WorldMode::World));
@@ -617,7 +708,7 @@ fn save_and_action_log_replay_check_every_edits_tool_and_round_trip_deterministi
 
 #[test]
 fn saves_without_tool_mode_or_inv_load_with_their_defaults() {
-    let bare = "plateau-world 15\narea The walled garden\nseed 7\n\
+    let bare = "plateau-world 16\narea The walled garden\nseed 7\n\
                 sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
                 sdf carve sphere 32 0.2 48 0.4 blend 0.1 mat none size 1.7 author local\n";
     let save = WorldSave::from_text(bare).unwrap();
@@ -630,7 +721,7 @@ fn saves_without_tool_mode_or_inv_load_with_their_defaults() {
 
     // Written back with an explicit `tool all`, which round-trips cleanly.
     let text = save.to_text();
-    assert!(text.starts_with("plateau-world 15\n"));
+    assert!(text.starts_with("plateau-world 16\n"));
     assert!(text.contains("tool all"));
     let again = WorldSave::from_text(&text).unwrap();
     assert_eq!(again.to_text(), text);

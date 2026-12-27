@@ -1,4 +1,4 @@
-plateau-world 15
+plateau-world 16
 area Garden
 seed 1
 clock 119 5
@@ -19,6 +19,7 @@ element 3 elements/modules/growing-oak.wasm seed 1 pos 26 0.07 24 yaw 0 scale 1 
 element 4 elements/modules/branch-platform.wasm seed 5 pos 20.3125 0.2575 24 yaw 0 scale 1 size 1.7 after 0 author ann
 element 5 elements/modules/hanging-rope.wasm seed 5 pos 20.3715 0.0765 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 0.195
 element 6 elements/modules/tiny-house.wasm seed 5 pos 20.2825 0.2715 24 yaw 0 scale 1 size 1.7 after 0 author ann
+stood ann 20 0 26 0 1.7
 relkind branch-platform/mount from element to element one_per_from holds_up moves_with acyclic cut ends remove ends move ends values 1
 rel rests_on 4 1
 rel rests_on 5 4

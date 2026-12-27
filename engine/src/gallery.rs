@@ -309,6 +309,8 @@ pub struct Row {
     pub sha256: String,
     pub kind: Kind,
     pub name: String,
+    /// What the thing calls itself, which is what a window shows (`Observed::name`).
+    pub shown: String,
     pub description: String,
     pub tags: Vec<String>,
     pub capabilities: Vec<String>,
@@ -336,6 +338,7 @@ impl Row {
             sha256: m.sha256.clone(),
             kind: m.kind,
             name: m.authored.name.clone(),
+            shown: m.observed.name.clone(),
             description: m.authored.description.clone(),
             tags: m.authored.tags.clone(),
             capabilities: m.observed.capabilities.clone(),
@@ -430,7 +433,7 @@ impl Query {
             return Some(Hit { row: row.clone(), score: 0, matched: Vec::new() });
         }
         let fields: [(u32, Vec<String>); 6] = [
-            (8, words(&row.name)),
+            (8, words(&row.name).into_iter().chain(words(&row.shown)).collect()),
             (6, row.tags.iter().flat_map(|t| words(t)).collect()),
             (5, row.capabilities.iter().flat_map(|c| words(c)).chain([row.kind.name().to_string()]).collect()),
             (2, row.description.split_whitespace().flat_map(words).collect()),
@@ -447,6 +450,24 @@ impl Query {
             }
         }
         (!matched.is_empty()).then(|| Hit { row: row.clone(), score, matched })
+    }
+
+    /// Those of `rows` that answer it, best first: what answers every word comes before what
+    /// answers only some of them, however well.
+    pub fn rank(&self, rows: &[Row]) -> Vec<Hit> {
+        let asked = terms(&self.words).len();
+        let mut hits: Vec<Hit> = rows.iter().filter_map(|r| self.score(r)).collect();
+        let lacks = |h: &Hit| h.matched.len() < asked;
+        // Of two that answer it as well, the one called that and nothing else.
+        let called = |h: &Hit| words(&h.row.name).len();
+        hits.sort_by(|a, b| {
+            (lacks(a).cmp(&lacks(b)))
+                .then(b.score.cmp(&a.score))
+                .then(b.matched.len().cmp(&a.matched.len()))
+                .then(called(a).cmp(&called(b)))
+                .then(a.row.name.cmp(&b.row.name))
+        });
+        hits
     }
 }
 
@@ -767,12 +788,7 @@ impl Gallery {
 
     /// The entries that answer `query`, best first.
     pub fn search(&self, query: &Query) -> Result<Vec<Hit>> {
-        let index = self.index()?;
-        let mut hits: Vec<Hit> = index.rows.iter().filter_map(|r| query.score(r)).collect();
-        // Of two that answer it as well, the one called that and nothing else.
-        let called = |h: &Hit| words(&h.row.name).len();
-        hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.matched.len().cmp(&a.matched.len())).then(called(a).cmp(&called(b))).then(a.row.name.cmp(&b.row.name)));
-        Ok(hits)
+        Ok(query.rank(&self.index()?.rows))
     }
 
     /// The entries made from the entry `sha256`, or from one made from it, and which this engine
@@ -1012,6 +1028,7 @@ pub fn observe(bytes: &[u8], kind: Kind, stem: &str) -> Result<Observed> {
                         capabilities.insert("fits");
                         needs.insert(sha256.clone());
                     }
+                    Work::Take { .. } => drop(capabilities.insert("takes")),
                     Work::Build { blueprint, .. } => {
                         capabilities.insert("nests");
                         needs.insert(blueprint.clone());

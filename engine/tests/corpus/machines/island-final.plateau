@@ -1,4 +1,4 @@
-plateau-world 15
+plateau-world 16
 area Oak by the sea
 seed 1
 clock 24 1
@@ -16,9 +16,11 @@ el-sdf 2 carve sphere 0 0.8450012 0 0.01 blend 0 mat none size 0.017 tool saw mo
 element 4 elements/modules/tree.wasm seed 5 pos 1387.0034 -24.038034 654.75 yaw 0 scale 1 size 1.85 after 0 rot 0.70710677 0 0 0.7071068 clip 0 1 0 0.8500004 clip -0 -1 -0 -1.6500444 author ann
 element 5 elements/modules/tree.wasm seed 5 pos 1351.5983 -23.19253 655.65295 yaw 0 scale 1 size 1.85 after 0 rot 0.29802087 0.18428238 -0.5044381 0.7891551 clip 0 1 0 0.8500004 clip 0 1 0 1.6500444 author ann
 element 7 elements/modules/bench.wasm seed 5 pos 1348.3192 -23.228748 659.96094 yaw 0 scale 1 size 1.85 after 0 rot 0.047447506 0.014700498 -0.315173 0.9477334 clip -1 -0 -0 -0 author ann
-element 8 elements/modules/bench.wasm seed 5 pos 1348.6143 -22.184109 660.14056 yaw 0 scale 1 size 1.85 after 0 rot 0.07431514 0.063528866 -0.6587784 0.7459573 clip 1 0 0 0 author ann
+element 8 elements/modules/bench.wasm seed 5 pos 1348.605 -22.19013 660.1197 yaw 0 scale 1 size 1.85 after 0 rot 0.060795147 0.054981623 -0.6550437 0.75113165 clip 1 0 0 0 author ann
 played ann 0.4
 played bea 0.4
+stood ann 1348 -22.940248768776655 661 0 1.85
+stood bea 1352 -22.024152755737305 656.030029296875 0 0.017
 rel derived_from 2 1 clip -0 -1 -0 -0.8500004
 rel derived_from 4 3 clip -0 -1 -0 -1.6500444
 rel derived_from 5 3 clip 0 1 0 1.6500444

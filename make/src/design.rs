@@ -187,9 +187,9 @@ pub fn survey(world: &mut World, site: Site, who: &str, size: f32) -> Result<Str
     out += "\nWhat stands there, each by the box about it:\n\n";
     for (id, [lo, hi]) in near {
         let whose = match world.owner_of(id) {
-            Some(o) if o == who => "their own".to_string(),
+            Some(o) if o == who => "their own, and `take` takes it away".to_string(),
             Some(_) => "someone else's: it stays as it is, and so does what it stands on".to_string(),
-            None => "no one's".to_string(),
+            None => "no one's, and `take` takes it away".to_string(),
         };
         out += &format!("- {}: {} to {}, {whose}\n", world.element_name(id), corner(lo), corner(hi));
     }
@@ -315,7 +315,7 @@ pub struct Wanted {
 /// What follows `plateau design` in `args`, kept in its folder: something new, what is said or agreed
 /// of one begun before, or a building to be looked at and mended.
 pub fn wanted(root: &Path, args: &[String]) -> Result<Wanted, String> {
-    const VALUED: &[&str] = &["--save", "--at", "--turn", "--player", "--around", "--from", "--name", "--size", "--on", "--project", "--writer", "--script", "--model"];
+    const VALUED: &[&str] = &["--save", "--at", "--turn", "--player", "--around", "--from", "--name", "--size", "--on", "--project", "--writer", "--script", "--model", "--root"];
     let words = plain(args, VALUED).into_iter().next().filter(|w| !w.trim().is_empty());
     if let Some(name) = flag(args, "--on")? {
         let dir = remix_dir(root, Kind::Blueprint, &name);

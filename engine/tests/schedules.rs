@@ -673,7 +673,9 @@ fn the_switch_and_drying_wick_cancel_both_deadlines_in_solo_replay_and_a_session
     world.set_log(None);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), include_str!("corpus/smart/wick-dry.jsonl"));
     replay(&mut replayed, &ActionLog::read(&log).unwrap()).unwrap();
-    assert_eq!(world.to_save().to_text(), replayed.to_save().to_text());
+    // (A save says besides where those in the world stood.)
+    let stood = replayed.to_save().stood;
+    assert_eq!(WorldSave { stood, ..world.to_save() }.to_text(), replayed.to_save().to_text());
     for w in [&world, &replayed, session.world()] {
         check_light(w, lamp, false, 240, None);
         let r = w.life(wick).unwrap();

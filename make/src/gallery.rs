@@ -837,7 +837,7 @@ pub fn best_offer(gallery: &Gallery, words: &str, kind: Kind) -> Option<plateau_
     let asked = plateau_engine::gallery::terms(words).len();
     let query = Query { words: words.to_string(), kind: Some(kind), ..Query::default() };
     gallery.search(&query).ok()?.into_iter().find(|hit| {
-        let own = plateau_engine::gallery::words(&format!("{} {}", hit.row.name, hit.row.tags.join(" ")));
+        let own = plateau_engine::gallery::words(&format!("{} {} {}", hit.row.name, hit.row.shown, hit.row.tags.join(" ")));
         hit.row.refused.is_none() && 2 * hit.matched.len() >= asked && hit.matched.iter().any(|m| own.iter().any(|w| plateau_engine::gallery::names(m, w)))
     })
 }

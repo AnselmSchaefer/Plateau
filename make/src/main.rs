@@ -632,9 +632,13 @@ fn make_thing(repo: &Path, kind: Kind, args: &[String]) -> Result<(), String> {
 }
 
 /// `plateau design`: a blueprint drawn up of the words for a site in a saved world, gone on with (`--on
-/// NAME`), or of what was built already (`--project N`). The world is not touched.
+/// NAME`), or of what was built already (`--project N`). The world is not touched. With `--root DIR` it is
+/// of the modules that are there, and kept there: a shared world's, whose server has no others.
 fn design(repo: &Path, args: &[String]) -> Result<(), String> {
     use plateau_make::design::{Asked, Job, blueprint_guide, wanted, whose};
+    let guide_text = blueprint_guide(repo)?;
+    let root = flag(args, "--root").map(PathBuf::from);
+    let repo = root.as_deref().unwrap_or(repo);
     let begun = args.iter().any(|a| ["--on", "--project", "--from", "--new"].contains(&a.as_str()));
     if !begun
         && let Some(words) = args.get(1).filter(|w| !w.starts_with("--"))
@@ -650,7 +654,7 @@ fn design(repo: &Path, args: &[String]) -> Result<(), String> {
     let work = work_dir(repo, Kind::Blueprint, name);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let guide = work.join("guide.md");
-    std::fs::write(&guide, blueprint_guide(repo)?).map_err(|e| format!("{}: {e}", guide.display()))?;
+    std::fs::write(&guide, guide_text).map_err(|e| format!("{}: {e}", guide.display()))?;
     let mut writer = make_writer(&guide, &dir, args)?;
     let made = Job::open(repo, &dir, &asked, wanted.built.as_ref())?.work(&mut *writer, &mut |line| eprintln!("{name}: {line}"))?;
     println!("{}", std::fs::read_to_string(dir.join("log.md")).unwrap_or_default());

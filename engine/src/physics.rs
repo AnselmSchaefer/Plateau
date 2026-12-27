@@ -111,7 +111,7 @@ impl Tool {
         }
     }
 
-    /// Stable lowercase token used in `plateau-world 15` save files (`tool <name>`).
+    /// Stable lowercase token used in `plateau-world 16` save files (`tool <name>`).
     pub fn save_name(self) -> &'static str {
         match self {
             Tool::All => "all",
@@ -447,6 +447,7 @@ impl BrushTarget<'_> {
 /// since it was promoted, as `World::carving_of` has them; none unless `promoted`). A promoted
 /// element is already in the SDF layer; an unpromoted one is not.
 pub struct NearSolid {
+    pub id: u32,
     pub tf: PlacementTransform,
     pub sdf: Arc<MeshSdf>,
     pub edits: Vec<crate::edit::Edit>,
@@ -454,6 +455,11 @@ pub struct NearSolid {
 }
 
 impl NearSolid {
+    /// The first material of it `edit` reaches, however little, that `tool` may not carve.
+    pub fn blocks(&self, tool: Tool, edit: &Edit) -> Option<Material> {
+        thin_blocked(tool, edit, |p| self.answer(p))
+    }
+
     /// Its solid at the world point `p`, as carved: a distance bound (exact if uncarved).
     pub fn answer(&self, p: [f32; 3]) -> Option<Answer> {
         let lp = self.tf.world_to_local_point(p);
@@ -584,7 +590,8 @@ pub fn carve_yield_kg(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<[f32;
 /// refuses the stroke with a message naming the blocking material. `edit` and `hit` are in
 /// `target`'s frame.
 ///
-/// With `may_mask` (a terrain stroke with nothing placed in its reach), a brush that hits a
+/// With `may_mask` (a terrain stroke, where nothing placed but what the tool may cut is in its
+/// reach), a brush that hits a
 /// disallowed solid is not shrunk: it takes everything else it reaches (`BrushCheck::Masked`).
 pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut BrushTarget<'_>, may_mask: bool) -> Result<BrushCheck> {
     if tool == Tool::Hands {
@@ -614,7 +621,7 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
     };
 
     // 3. Take what the tool may of what it reaches, if the stroke allows it.
-    if may_mask && matches!(target, BrushTarget::World { near, .. } if near.is_empty()) {
+    if may_mask && matches!(target, BrushTarget::World { .. }) {
         let only = tool.may_carve();
         let masked = Edit { only: Some(only), ..edit };
         let (_pts, out, total) = brush_cells(&masked, target)?;

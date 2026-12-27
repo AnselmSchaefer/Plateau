@@ -32,7 +32,7 @@ use crate::fit::fit_to_site;
 use crate::gallery::{Gallery, Kind};
 use crate::graph::Opening;
 use crate::laws::length;
-use crate::live::projects::{Cost, MAX_STEPS, MAX_TICKS, MAX_UNITS, Missing, Plan, Probe, Step as Approved, Then, Work as Pinned};
+use crate::live::projects::{Cost, MAX_STEPS, MAX_TICKS, MAX_UNITS, Missing, NEAR, NO_ONE, Plan, Probe, Step as Approved, Then, Work as Pinned};
 use crate::live::shared::Box3;
 use crate::live::{Action, Actor, Outcome, SculptTarget, World};
 use crate::math::Exact;
@@ -130,6 +130,12 @@ pub enum Work {
         within: Mm,
         #[serde(default = "first_seed", skip_serializing_if = "is_first_seed")]
         seed: u64,
+    },
+    /// Something of the builder's taken away that stands there: whatever of that kind has `at` in it.
+    Take {
+        /// What it is, by its module or by the name it shows.
+        module: String,
+        at: Mm,
     },
     /// Another blueprint, whole, its origin at `at`, turned this many quarters.
     Build {
@@ -301,6 +307,7 @@ impl Frame {
                 *from = self.point(*from)?;
                 *within = self.point(*within)?;
             }
+            Work::Take { at, .. } => *at = self.point(*at)?,
             Work::Build { at, turn, .. } => {
                 *at = self.point(*at)?;
                 *turn = (*turn + self.turn) % 4;
@@ -500,6 +507,7 @@ impl Blueprint {
                 Work::Fit { sha256, from, within, .. } => sha(sha256).and_then(|()| {
                     if near_enough(from) && near_enough(within) && (from[0], from[2]) != (within[0], within[2]) { Ok(()) } else { Err("an opening is measured from beside it, `from` one place towards another, `in` it".into()) }
                 }),
+                Work::Take { module, at } => text("what is taken away", module, 200).and_then(|()| if near_enough(at) { Ok(()) } else { Err("it is taken away within reach of the origin".into()) }),
                 Work::Build { blueprint, at, turn } => sha(blueprint).and_then(|()| if near_enough(at) && *turn < 4 { Ok(()) } else { Err("it is built within reach of the origin, turned 0 to 3 quarters".into()) }),
             }
             .map_err(|why| format!("the step {:?}: {why}", step.id)));
@@ -604,6 +612,7 @@ pub enum Does {
     Dig,
     Put,
     Set,
+    Take,
 }
 
 /// A step where its design would lie, before anything of it is worked out there.
@@ -697,7 +706,7 @@ impl Designs {
                     b.hi = b.hi.map(|c| c + pad);
                     (b, true)
                 }
-                Work::Place { at, .. } => (Block { lo: *at, hi: at.map(|c| c + 1) }, true),
+                Work::Place { at, .. } | Work::Take { at, .. } => (Block { lo: *at, hi: at.map(|c| c + 1) }, true),
                 _ => (Block { lo: [0; 3], hi: [0; 3] }, false),
             };
             if let Some((what, _)) = whole.keep.iter().find(|(_, k)| solid && k.overlaps(&b)) {
@@ -779,7 +788,7 @@ impl Designs {
             let (dug, put, piece) = match &work {
                 Work::Dig(_) => (volume, 0.0, None),
                 Work::Add { .. } => (0.0, volume, None),
-                Work::Place { .. } | Work::Fit { .. } => (0.0, 0.0, Some(0.0)),
+                Work::Place { .. } | Work::Fit { .. } | Work::Take { .. } => (0.0, 0.0, Some(0.0)),
                 Work::Survey(_) | Work::Build { .. } => continue,
             };
             sum.ticks += labour(dug, put, piece);
@@ -805,6 +814,7 @@ impl Designs {
                 Work::Survey(points) => (Does::Look, points.first().map_or([[0.0; 3]; 2], |p| about(p.at))),
                 Work::Place { at, .. } | Work::Build { at, .. } => (Does::Set, about(*at)),
                 Work::Fit { within, .. } => (Does::Set, about(*within)),
+                Work::Take { at, .. } => (Does::Take, about(*at)),
                 Work::Dig(_) | Work::Add { .. } => {
                     let (lo, hi) = s.stroke(&site, size).as_ref().map_or(([0.0; 3], [0.0; 3]), box_of);
                     (if matches!(s.work, Work::Dig(_)) { Does::Dig } else { Does::Put }, [lo, hi])
@@ -834,6 +844,7 @@ fn told(work: &Work) -> String {
         Work::Add { of, what } => format!("put down {of}, {}", what.told()),
         Work::Place { module, at, .. } => format!("set down {} at {at:?}", stem(module)),
         Work::Fit { module, within, .. } => format!("fit {} to the opening at {within:?}", stem(module)),
+        Work::Take { module, at } => format!("take away {} at {at:?}", stem(module)),
         Work::Build { blueprint, .. } => format!("build {}", &blueprint[..12]),
     }
 }
@@ -1003,6 +1014,26 @@ fn resolve(world_: &mut World, root: &Path, step: &Flat, site: &Site, size: f32,
             let tf = fitted.tf;
             let action = Action::Place { module: path, pos: tf.pos, yaw: 0.0, rot: Some(tf.rot), scale: tf.scale, fitted: true, opening: Some(opening), seed: Some(*seed), params: fitted.params };
             Ok(piece(blank, &el, action, sha256, tf.pos, tf.rot, tf.scale))
+        }
+        Work::Take { module, at: p } => {
+            let there = at(*p);
+            let near = NEAR * size;
+            let holds = |(lo, hi): ([f32; 3], [f32; 3])| (0..3).all(|k| there[k] >= lo[k] - near && there[k] <= hi[k] + near);
+            let plain = |name: &str| name.to_lowercase().replace([' ', '_'], "-");
+            let of = plain(&crate::compose::namespace_of(module));
+            // The one whose middle is nearest, where two of a kind stand side by side.
+            let far = |(lo, hi): ([f32; 3], [f32; 3])| (0..3).map(|k| 0.5 * (lo[k] + hi[k]) - there[k]).map(|d| d * d).sum::<f32>();
+            let found = world_.placed.iter().filter(|pl| plain(&crate::compose::namespace_of(&pl.module)) == of || plain(&world_.element_name(pl.id)) == of)
+                .filter_map(|pl| Some((pl.id, world_.world_box(pl.id).filter(|b| holds(*b))?)))
+                .min_by(|a, b| far(a.1).total_cmp(&far(b.1)));
+            // Nothing of the kind there, there is nothing to take: it is done.
+            let Some((id, (lo, hi))) = found else {
+                return Ok(Resolved { action: Some(Action::Remove { id: NO_ONE }), bounds: [there, there], ..blank });
+            };
+            let pl = world_.find(id).cloned().ok_or("it is gone")?;
+            let el = world_.catalog.get_or_load(&pl.module).map_err(words)?;
+            let kg: f32 = crate::cut::mass_by_material(&el.preview_scene, pl.scale).iter().map(|(_, k)| *k).sum();
+            Ok(Resolved { action: Some(Action::Remove { id }), sha256: Some(el.sha256.clone()), bounds: [lo, hi], cost: Cost { ticks: labour(0.0, 0.0, Some(kg)), ..Cost::default() }, ..blank })
         }
         Work::Build { .. } => Err("a blueprint within another is counted out before it is worked out".into()),
     }
@@ -1185,6 +1216,11 @@ fn of_ground(step: &str, of: Material) -> String {
     format!("the step {step:?}: it would lie wholly underground, in {} that is there already: nothing of it is seen", of.name())
 }
 
+/// What is said of a step that takes away what is not there.
+fn nothing_to_take(step: &str) -> String {
+    format!("the step {step:?}: nothing of that kind stands there, so nothing is taken away")
+}
+
 fn units(n: u32, of: &str) -> String {
     if n == 0 { String::new() } else { format!(", {n} {of}") }
 }
@@ -1251,6 +1287,9 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
             there = there || world.found(who, size, &action, r.sha256.as_deref(), &after).is_ok();
             if there {
                 r.cost = Cost::default();
+                if matches!(action, Action::Remove { .. }) {
+                    out.notes.push(nothing_to_take(&step.name));
+                }
                 if let Some(edit) = step.stroke(&site, size)
                     && let Some(of) = world.buried(size, &edit, &after).map_err(|m| m.to_string())?
                 {
@@ -1524,6 +1563,9 @@ pub fn change(save: WorldSave, by: &Builder<'_>, was: &Designs, now: &Designs, d
         if all.ticks > MAX_TICKS || all.timber + all.stone > MAX_UNITS {
             estimate.trouble.push(format!("with what is there already it takes {} ticks of work and {} units of timber and stone, and one project is given at most {MAX_TICKS} and {MAX_UNITS}", all.ticks, all.timber + all.stone));
         }
+        // What the project took away is gone because it did.
+        let taken: Vec<String> = left.iter().map(|&(_, j)| nothing_to_take(&new.steps[j].name)).collect();
+        estimate.notes.retain(|n| !taken.contains(n));
         estimate.notes.splice(0..0, notes);
         let looked = steps.iter().filter(|s| s.work.action().is_none()).map(|s| s.name.clone()).collect();
         let plan = Plan { id, blueprint: design.into(), timber: all.timber, stone: all.stone, steps: steps_now, ..estimate.plan.clone() };
@@ -1785,6 +1827,7 @@ fn same(a: &Work, b: &Work) -> bool {
             sha256 == s && near(at, p) && (0..4).map(|k| x[k] * y[k]).sum::<f32>().abs() > 0.9999 && (scale / c - 1.0).abs() < 1e-3 && seed == e && params == q
         }
         (Work::Fit { sha256, from, within, seed, .. }, Work::Fit { sha256: s, from: f, within: w, seed: e, .. }) => sha256 == s && near(from, f) && near(within, w) && seed == e,
+        (Work::Take { module, at }, Work::Take { module: m, at: p }) => module == m && near(at, p),
         (Work::Build { blueprint, at, turn }, Work::Build { blueprint: b, at: p, turn: t }) => blueprint == b && near(at, p) && turn == t,
         _ => false,
     }

@@ -72,11 +72,12 @@ impl World {
 
     /// The strokes `edit` (in the world) makes on the moving solids of the elements it reaches, each
     /// told of with its element: a stroke on the ground beside an open door reaches its leaf.
-    pub(super) fn part_strokes(&self, edit: &Edit) -> Vec<(u32, PartEdit)> {
+    /// Not on those of `left`, which it leaves alone.
+    pub(super) fn part_strokes(&self, edit: &Edit, left: &[u32]) -> Vec<(u32, PartEdit)> {
         let (lo, hi) = edit.influence_bounds();
         let mut out = Vec::new();
         for id in self.scene.solid_placed_overlapping(lo, hi) {
-            if edit.spare.is_some_and(|sp| self.world_box(id).is_some_and(|(blo, bhi)| sp.holds_grown(blo, bhi, edit.blend))) {
+            if left.contains(&id) || edit.spare.is_some_and(|sp| self.world_box(id).is_some_and(|(blo, bhi)| sp.holds_grown(blo, bhi, edit.blend))) {
                 continue;
             }
             out.extend(self.part_brushes(id, edit).into_iter().map(|(part, b)| (id, PartEdit { part, edit: world_edit_to_local(edit, b.0) })));

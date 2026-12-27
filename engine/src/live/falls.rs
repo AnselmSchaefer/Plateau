@@ -585,8 +585,8 @@ impl World {
             return None;
         }
         let mesh = self.catalog.mesh_sdf_of(pl).ok().flatten()?;
-        let carves: Vec<Edit> =
-            if pl.is_promoted() { self.edits.edits()[pl.sdf_after_edits().min(self.edits.len())..].iter().filter(|e| e.op == Op::Carve).copied().collect() } else { Vec::new() };
+        let about = pl.transform().world_bounds(self.sdf_bounds_of(pl).unwrap_or(mesh.bounds()));
+        let carves = if pl.is_promoted() { self.carves_since(pl.sdf_after_edits(), &about) } else { Vec::new() };
         let mut alone = pl.clone();
         alone.promoted = Some(0);
         let local = self.local_log(&alone, &mesh);
@@ -964,9 +964,14 @@ impl World {
 
     /// Whether each of the points `pts` may go on by `LOOK` stops along `ways` without coming into
     /// anything. `near` is its ball, and how far it is from anything (less its ball) and from any mesh.
+    /// Where the budget has no room to ask that of all of them (three times what a step asks), none is
+    /// known to: it goes on by its distance, and later, when there is room again.
     fn passes_by(&mut self, falling: &Falling, pts: &[[f32; 3]], ways: &[[f32; 3]], near: &[(f32, f32, f32)], stop: f32, size: f32) -> Vec<bool> {
         let g = LOOK * stop / LOOKS as f32;
         let on: Vec<[f32; 3]> = pts.iter().zip(ways).flat_map(|(p, w)| (1..=LOOKS).map(|n| [0, 1, 2].map(|a| p[a] + w[a] * n as f32 * g))).collect();
+        if self.settle_spent + on.len() > SETTLE_BUDGET {
+            return vec![false; pts.len()];
+        }
         let far = 2.0 * LOOK * stop + near.iter().map(|n| n.0).fold(0.0, f32::most);
         let (field, meshes, open) = self.obstacles_marked(falling, &on, size, far);
         // In the field it is no deeper there than it is here.
@@ -1262,7 +1267,7 @@ impl World {
 
     /// The element `pl` with the terrain's carves into it since it was promoted made its own (in its
     /// frame, so they go where it goes), entering the SDF after every edit there is now.
-    fn with_carves_taken(&self, pl: &PlacedElement) -> PlacedElement {
+    pub(super) fn with_carves_taken(&self, pl: &PlacedElement) -> PlacedElement {
         let mut out = pl.clone();
         if !pl.is_promoted() {
             return out;
@@ -1606,6 +1611,10 @@ impl World {
         // Only what something is near enough to can meet it.
         let near: Vec<usize> = (0..pts.len()).filter(|&i| now[i] - radii[i] <= step).collect();
         for k in 1..=LOOKS {
+            // Out of budget, it is not known to.
+            if self.settle_spent >= SETTLE_BUDGET {
+                return None;
+            }
             let along = step * k as f32 / LOOKS as f32;
             let moved: Vec<[f32; 3]> = near.iter().map(|&i| [pts[i][0] + u[0] * along, pts[i][1], pts[i][2] + u[1] * along]).collect();
             // No point goes further into anything than it is.
@@ -1792,14 +1801,14 @@ impl World {
                     // Up against something that would fall but for it, it is held by nothing: it gives way
                     // backwards (the halves of a trunk sawn over a ditch), or takes it along.
                     let mut d = self.slid(&falling, &pts, &radii, u, span, size);
-                    if d.is_none() {
+                    if d.is_none() && self.settle_spent < SETTLE_BUDGET {
                         let by = self.jammed(id, &falling, &local, &radii, tf, stand[k], u, span, size);
                         if !by.is_empty() {
                             // Once: come back there, it would go to and fro without end.
                             if gave_way.insert(id) {
                                 d = self.slid(&falling, &pts, &radii, u.map(|c| -c), span, size);
                             }
-                            if d.is_none() {
+                            if d.is_none() && self.settle_spent < SETTLE_BUDGET {
                                 by.into_iter().for_each(|other| self.falls_with(&mut falling, other));
                                 continue;
                             }

@@ -1,4 +1,4 @@
-plateau-world 15
+plateau-world 16
 area Garden
 seed 1
 clock 60 5
@@ -13,6 +13,7 @@ water-basin 1 box 20 0.07 24 0.2 0.2 0.2 round 0 pad 0
 element 1 elements/modules/growing-oak.wasm seed 1 pos 20 0.07 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 1
 element 2 elements/modules/growing-oak.wasm seed 1 pos 23 0.07 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 0
 element 3 elements/modules/growing-oak.wasm seed 1 pos 26 0.07 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 2
+stood ann 20 0 26 0 1.7
 rel owned_by 1 @ann
 rel owned_by 2 @ann
 rel owned_by 3 @ann

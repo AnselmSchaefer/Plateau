@@ -18,6 +18,17 @@ use crate::compose::{PartEdit, PlacedElement, PlacementTransform};
 use crate::edit::Edit;
 use crate::graph::GraphDelta;
 
+/// A promoted element that a carve of the ground left alone, since its tool may not cut it: the
+/// ground's carves into it before (`carves`, from the `from`th on) made its own then, after the first
+/// `own` of its own, so that it could enter the SDF after that carve.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub id: u32,
+    pub from: usize,
+    pub own: usize,
+    pub carves: Vec<Edit>,
+}
+
 /// One change, as undo and redo need it.
 #[allow(clippy::large_enum_variant)] // few are kept, each behind the `Arc` of what was done
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -25,7 +36,11 @@ pub enum WorldAction {
     /// A stamp on the terrain, made at `index` in the edit log, and the scene elements it promoted
     /// (id, edit index). A carve that takes only some materials keeps its field, to be done again.
     /// And what it did to the moving parts of elements it reached (id, stroke).
-    SdfEdit { edit: Edit, index: usize, promoted_ids: Vec<(u32, usize)>, mask: Option<Arc<crate::edit::MaskField>>, parts: Vec<(u32, PartEdit)> },
+    SdfEdit { edit: Edit, index: usize, promoted_ids: Vec<(u32, usize)>, mask: Option<Arc<crate::edit::MaskField>>, parts: Vec<(u32, PartEdit)>,
+        /// The promoted elements beside it that it left alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept: Vec<Kept>,
+    },
     /// A stamp on a placed element: on its body, in its frame, if it reached that, and whether it
     /// promoted it (at that edit index); and on each part its script moves that it reached.
     ElementSdfEdit { id: u32, edit: Option<Edit>, newly_promoted: Option<usize>, parts: Vec<PartEdit> },
@@ -125,8 +140,9 @@ impl WorldAction {
             pl.renumber_edits(to);
         }
         match self {
-            WorldAction::SdfEdit { index, promoted_ids, .. } => {
+            WorldAction::SdfEdit { index, promoted_ids, kept, .. } => {
                 *index = to(Place::Stroke, *index);
+                kept.iter_mut().for_each(|k| k.from = to(Place::Stroke, k.from));
                 for (_, i) in promoted_ids {
                     *i = to(Place::Stroke, *i);
                 }
@@ -305,8 +321,9 @@ impl Done {
         }
         fn retarget_action(action: &mut WorldAction, shift: &impl Fn(usize) -> usize) {
             match action {
-                WorldAction::SdfEdit { index, promoted_ids, .. } => {
+                WorldAction::SdfEdit { index, promoted_ids, kept, .. } => {
                     *index = shift(*index);
+                    kept.iter_mut().for_each(|k| k.from = shift(k.from));
                     for (_, i) in promoted_ids {
                         *i = shift(*i);
                     }

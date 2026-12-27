@@ -42,8 +42,14 @@ impl World {
     /// cannot be, some of it perhaps done.
     pub(super) fn take_down(&mut self, actor: &Actor<'_>, p: &Project, steps: &[String]) -> std::result::Result<Outcome, String> {
         let (mut removed, mut stays, mut end) = (Vec::new(), Vec::new(), self.edits.len());
+        let mut away = Vec::new();
         for (i, step) in p.plan.steps[..p.completed()].iter().enumerate().rev().filter(|(_, s)| steps.contains(&s.name)) {
             if matches!(step.work, Work::Survey { .. }) {
+                continue;
+            }
+            // What a step took away was there before this, and is not kept for it.
+            if matches!(step.work, Work::Take { .. }) {
+                away.push(step.name.as_str());
                 continue;
             }
             // It cost nothing where it was there already: it was not built by this.
@@ -78,7 +84,8 @@ impl World {
             self.history.push(WorldAction::Related);
         }
         let stays = if stays.is_empty() { String::new() } else { stays.reverse(); format!("; what was there before, or was made by hand, stays: {}", stays.join(", ")) };
-        let mut summary = self.summary(format!("{} step{} taken down{stays}", steps.len(), if steps.len() == 1 { "" } else { "s" }));
+        let away = if away.is_empty() { String::new() } else { away.reverse(); format!("; what was taken away stays away: {}", away.join(", ")) };
+        let mut summary = self.summary(format!("{} step{} taken down{stays}{away}", steps.len(), if steps.len() == 1 { "" } else { "s" }));
         summary.removed = removed;
         Ok(Outcome::Done(summary))
     }

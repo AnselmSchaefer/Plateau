@@ -179,7 +179,10 @@ fn one_of_two_carved_oaks_becomes_one_that_grows() {
         assert!(w.physics_of(1).unwrap().world_mass_kg > mass);
         one(w);
     }
-    assert_eq!(cold.to_save().to_text(), w.to_save().to_text());
+    // (A save says besides where those in the world stood.)
+    let stood = cold.to_save().stood;
+    assert_eq!(stood.len(), 1);
+    assert_eq!(cold.to_save().to_text(), WorldSave { stood, ..w.to_save() }.to_text());
 
     // Undone now it is the static oak again, notch and all, whatever it has grown since; done
     // again, it begins again.

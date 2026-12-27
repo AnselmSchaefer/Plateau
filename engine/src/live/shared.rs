@@ -223,9 +223,7 @@ impl World {
             let w = crate::WIDTH;
             out.push(([tile[0] as f32 * w, f32::MIN, tile[1] as f32 * w], [(tile[0] + 1) as f32 * w, f32::MAX, (tile[1] + 1) as f32 * w]));
         }
-        if let Some(s) = self.stake_of(player)
-            && s.contains(at)
-        {
+        if let Some(s) = self.stakes_of(player).find(|s| s.contains(at)) {
             out.push((s.lo, s.hi));
         }
         out
@@ -490,7 +488,7 @@ impl World {
     /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a
     /// player given a role in a plot or a tile of theirs.
     pub(super) fn has_leave(&self, owner: &str, player: &str) -> bool {
-        self.stake_of(owner).is_some_and(|s| s.guests.contains(player))
+        self.stakes_of(owner).any(|s| s.guests.contains(player))
             || self.rules.plots.iter().any(|plot| plot.is_owner(owner) && (plot.is_owner(player) || plot.is_member(player)))
             || self.rules.areas.iter().any(|a| a.is_owner(owner) && (a.is_owner(player) || a.role_of(player) == crate::rules::Role::Member))
     }
@@ -669,6 +667,8 @@ impl World {
         if self.players.remove(actor.id).is_none() && said.is_empty() {
             return super::Outcome::Unchanged("not in the world".into());
         }
+        self.stood.insert(actor.id.to_string(), super::Stood::of(actor.body));
+        self.dirty = true;
         said.push("left the world".into());
         super::Outcome::Done(self.summary(said.join("; ")))
     }

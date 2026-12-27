@@ -141,7 +141,7 @@ impl World {
             Some((r, pl, log)) if *r == rev && *pl == entry.placed => log.clone(),
             _ => {
                 let from = entry.placed.sdf_after_edits().min(self.edits.len());
-                let carves: Vec<Edit> = self.edits.edits()[from..].iter().filter(|e| e.op == Op::Carve).copied().collect();
+                let carves = self.carves_since(from, &(entry.world_lo, entry.world_hi));
                 let mut first = entry.clone();
                 first.placed.after_edits = 0;
                 if first.placed.promoted.is_some() {
@@ -669,7 +669,7 @@ impl World {
     /// What the terrain carve `edit`, about to be the edit log's `index`th, carves into: the terrain
     /// if there was any within it, and every SDF element (landform or promoted) it reaches inside,
     /// with `promoted` (those it promotes now, not yet in the SDF).
-    pub(super) fn carved_by_edit(&mut self, edit: &Edit, promoted: &[u32]) -> Vec<Node> {
+    pub(super) fn carved_by_edit(&mut self, edit: &Edit, promoted: &[u32], left: &[u32]) -> Vec<Node> {
         if edit.op != Op::Carve {
             return Vec::new();
         }
@@ -682,7 +682,7 @@ impl World {
         }
         let (lo, hi) = edit.influence_bounds();
         for entry in self.sdf_entries_near(lo, hi, None) {
-            if edit.spare.is_some_and(|sp| sp.holds_grown(entry.world_lo, entry.world_hi, edit.blend)) {
+            if left.contains(&entry.placed.id) || edit.spare.is_some_and(|sp| sp.holds_grown(entry.world_lo, entry.world_hi, edit.blend)) {
                 continue;
             }
             if self.entry_distances(&entry, &[edit.center], size, None).is_some_and(|d| d[0] < reach) {

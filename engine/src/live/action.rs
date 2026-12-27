@@ -10,11 +10,12 @@ use crate::math::Exact;
 use serde::{Deserialize, Serialize};
 use tracing::info_span;
 
-use super::history::Done;
+use super::history::{Done, Kept};
 use super::shared::Box3;
 use super::{ActionLog, ElementBrush, Invalidation, World, WorldAction};
 use crate::body::Body;
-use crate::compose::{PartEdit, PlacedElement};
+use crate::atlas::Atlas;
+use crate::compose::{Composed, ComposedLog, Marked, PartEdit, PlacedElement, SdfSource};
 use crate::cut::{local_edit_to_world, world_edit_to_local};
 use crate::edit::{Edit, MaskField, Op};
 use crate::graph::{GraphDelta, Opening, Relation};
@@ -30,6 +31,38 @@ fn recorded_target<'a>(region: &'a mut dyn crate::Region, brush: Option<&'a Elem
     match brush {
         Some((tf, sdf, recorded, _)) => BrushTarget::Element { sdf, edits: recorded, scale: tf.scale },
         None => BrushTarget::World { region, near },
+    }
+}
+
+/// What lies beside a stroke on the ground: what it would cut with it, and what it leaves alone, since
+/// its tool may not cut that.
+#[derive(Default)]
+struct Beside {
+    cut: Vec<NearSolid>,
+    left: Vec<u32>,
+    /// The first material of those left alone.
+    of: Option<Material>,
+}
+
+/// What each stroke yields (kg of each material), and what to say of how they were made.
+type Checked = (Vec<[f32; Material::ALL.len()]>, Option<String>);
+
+/// The world's solids without the elements `skip`.
+struct Without<'a> {
+    region: &'a mut Composed<Atlas<crate::Wasm>, Arc<ComposedLog>>,
+    skip: &'a [u32],
+}
+
+impl crate::Region for Without<'_> {
+    fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<crate::Answer>) -> crate::Result<()> {
+        match self.skip {
+            [] => self.region.sample(points, size, out),
+            skip => self.region.sample_marked(points, size, out, &mut Marked { skip, water: true, who: Vec::new() }),
+        }
+    }
+
+    fn describe(&mut self) -> crate::Result<crate::Description> {
+        self.region.describe()
     }
 }
 
@@ -219,6 +252,9 @@ pub enum Action {
     /// The ground about `at`, `half` to each side, is the player's plot while they build (R6,
     /// `stakes`): no one else changes anything in it without their leave.
     Stake { at: [f32; 3], half: f32 },
+    /// The plot the player holds while they build, and stands in, is theirs for good: until they let it
+    /// go, or the land's owner ends it.
+    Fence,
     /// The player's plot let go; or another's (`whose`), on land the player owns.
     Unstake {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,6 +346,7 @@ impl Action {
             Action::Walk { .. } => "walk",
             Action::Press { .. } => "press",
             Action::Stake { .. } => "stake",
+            Action::Fence => "fence",
             Action::Unstake { .. } => "unstake",
             Action::Welcome { .. } => "welcome",
             Action::TakeBack { .. } => "take_back",
@@ -331,6 +368,11 @@ impl Action {
     /// session): never by a player of a session.
     pub fn is_the_clocks(&self) -> bool {
         matches!(self, Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Drive { .. } | Action::Move { .. } | Action::Draw | Action::Settle)
+    }
+
+    /// Whether it is about a building made by a design (`projects`).
+    pub fn is_building(&self) -> bool {
+        matches!(self, Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } | Action::TakeDown { .. })
     }
 
     /// Whether a client may make it at once and take it back (`session`): it runs no script, whose
@@ -817,6 +859,7 @@ impl World {
             Action::Walk { velocity, on, gaze } => self.walk(actor, *velocity, *on, *gaze),
             Action::Tick { .. } | Action::BeginTick | Action::Advance { .. } | Action::Press { .. } => Outcome::Denied("it is no part of another action".into()),
             Action::Stake { at, half } => self.stake(actor, *at, *half),
+            Action::Fence => self.fence(actor),
             Action::Unstake { whose } => self.unstake(actor, whose.as_deref()),
             Action::Welcome { who, may } => self.welcome(actor, who, *may),
             Action::TakeBack { at } => self.take_back(actor, *at),
@@ -1116,8 +1159,8 @@ impl World {
             return Outcome::Unchanged(String::new());
         }
         let near = match target {
-            SculptTarget::Terrain { aimed } => self.solids_near(&edit, aimed),
-            SculptTarget::Element(_) => Vec::new(),
+            SculptTarget::Terrain { aimed } => self.beside(tool, &edit, aimed),
+            SculptTarget::Element(_) => Beside::default(),
         };
 
         // Whole-brush tool check and material economy (`WORLD_PLAN.md`, phase H).
@@ -1127,50 +1170,15 @@ impl World {
         match edit.op {
             Op::Carve => {
                 let _span = info_span!("tool").entered();
-                // A terrain stroke with nothing placed in its reach may take only what the tool may
-                // (`Edit::only`): its field is then made of the areas and edits alone, as a save
-                // opened makes it again.
-                let may_mask = solids.is_empty() && near.is_empty() && !self.sdf_elements_near(&strokes[0]);
-                // Checked against each solid it reaches; made smaller for one, it is asked of the
-                // others again. (What it yields of an element is what that is carved to now, not only
-                // what was recorded.)
-                let mut left: Vec<usize> = (0..strokes.len()).collect();
-                let mut yields = vec![[0.0f32; Material::ALL.len()]; strokes.len()];
-                while let Some(k) = (!left.is_empty()).then(|| left.remove(0)) {
-                    let brush = solids.get(k).map(|(_, b)| b);
-                    let at = brush.map_or(hit, |(tf, ..)| tf.world_to_local_point(hit));
-                    let check = check_carve_brush(tool, strokes[k], at, &mut recorded_target(&mut self.region, brush, &near), may_mask);
-                    match check {
-                        Ok(BrushCheck::Ok { yield_kg }) => yields[k] = yield_kg,
-                        // A reduced stroke is useful by hand, but cannot earn a
-                        // receipt for the entire approved excavation.
-                        Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked, .. }) if planned => {
-                            return Outcome::Denied(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
-                        }
-                        Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
-                            strokes[k] = shrunk;
-                            yields[k] = yield_kg;
-                            if let Some((tf, ..)) = brush {
-                                let smaller = local_edit_to_world(&shrunk, *tf);
-                                for (o, (_, (to, ..))) in solids.iter().enumerate().filter(|&(o, _)| o != k) {
-                                    strokes[o] = world_edit_to_local(&smaller, *to);
-                                    if !left.contains(&o) {
-                                        left.push(o);
-                                    }
-                                }
-                            }
-                            let radius = brush.map_or(1.0, |(tf, ..)| tf.scale) * shrunk.shape.radius();
-                            shrink_note = Some(format!("{} stopped at {} — shrunk brush to {}", tool.short_name(), blocked.name(), length(radius)));
-                        }
-                        Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg }) => {
-                            strokes[k] = masked;
-                            yields[k] = yield_kg;
-                            shrink_note = Some(format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
-                        }
-                        Ok(BrushCheck::Refused { reason, .. }) => return Outcome::Denied(reason),
-                        Err(e) => return Outcome::Denied(format!("tool check failed: {e}")),
+                // (What it yields of an element is what that is carved to now, not only what was
+                // recorded.)
+                let mut yields = match self.check_carve(tool, &mut strokes, hit, &solids, &near, planned) {
+                    Ok((yields, note)) => {
+                        shrink_note = note;
+                        yields
                     }
-                }
+                    Err(why) => return Outcome::Denied(why),
+                };
                 if shrink_note.is_some() && self.is_duplicate_stamp(&solids, &strokes) {
                     return Outcome::Unchanged(String::new());
                 }
@@ -1198,7 +1206,7 @@ impl World {
                 if self.rules.economy {
                     let need = match solids.first() {
                         Some((_, (tf, sdf, _, carving))) => estimate_add_mass_kg(&strokes[0], mat, &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }),
-                        None => estimate_add_mass_kg(&strokes[0], mat, &mut recorded_target(&mut self.region, None, &near)),
+                        None => estimate_add_mass_kg(&strokes[0], mat, &mut recorded_target(&mut self.region, None, &near.cut)),
                     };
                     let need_kg = match need {
                         Ok(kg) => kg,
@@ -1224,7 +1232,7 @@ impl World {
                 let parts = solids.iter().zip(&strokes).filter_map(|((part, _), s)| part.map(|part| PartEdit { part, edit: *s })).collect();
                 self.sculpt_element(actor, id, world, of_body, parts)
             }
-            (SculptTarget::Terrain { aimed }, _) => self.sculpt_terrain(actor, strokes[0], aimed),
+            (SculptTarget::Terrain { aimed }, _) => self.sculpt_terrain(actor, strokes[0], aimed, &near.left),
             (SculptTarget::Element(id), None) => self.unsculptable(id),
         };
         if let Outcome::Done(summary) = &mut outcome {
@@ -1250,13 +1258,152 @@ impl World {
         outcome
     }
 
-    /// Whether any placed SDF element reaches within the grid a carve's field would cover (its
+    /// `strokes` (one on the ground, or one on each of `solids`) checked whole against what they
+    /// change, and made what `tool` may do of them: what they yield, and what to say of it. `near`
+    /// are the solids beside one on the ground that it would cut, without those left alone.
+    fn check_carve(&mut self, tool: Tool, strokes: &mut [Edit], hit: [f32; 3], solids: &[(Option<u32>, ElementBrush)], near: &Beside, planned: bool) -> std::result::Result<Checked, String> {
+        let mut note = None;
+        // A terrain stroke may take only what the tool may (`Edit::only`): its field is then made of
+        // the areas and edits alone, as a save opened makes it again. Not where a placed landform is
+        // the ground, nor where the thing aimed at is partly what the tool may not cut.
+        let may_mask = solids.is_empty() && !self.landforms_near(&strokes[0]) && !near.cut.iter().any(|n| n.blocks(tool, &strokes[0]).is_some());
+        // Checked against each solid it reaches; made smaller for one, it is asked of the others again.
+        let mut left: Vec<usize> = (0..strokes.len()).collect();
+        let mut yields = vec![[0.0f32; Material::ALL.len()]; strokes.len()];
+        while let Some(k) = (!left.is_empty()).then(|| left.remove(0)) {
+            let brush = solids.get(k).map(|(_, b)| b);
+            let at = brush.map_or(hit, |(tf, ..)| tf.world_to_local_point(hit));
+            let mut ground = Without { region: &mut self.region, skip: &near.left };
+            let check = check_carve_brush(tool, strokes[k], at, &mut recorded_target(&mut ground, brush, &near.cut), may_mask);
+            match check {
+                Ok(BrushCheck::Ok { yield_kg }) => yields[k] = yield_kg,
+                // A reduced stroke is useful by hand, but cannot earn a
+                // receipt for the entire approved excavation.
+                Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked, .. }) if planned => {
+                    return Err(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
+                }
+                Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
+                    strokes[k] = shrunk;
+                    yields[k] = yield_kg;
+                    if let Some((tf, ..)) = brush {
+                        let smaller = local_edit_to_world(&shrunk, *tf);
+                        for (o, (_, (to, ..))) in solids.iter().enumerate().filter(|&(o, _)| o != k) {
+                            strokes[o] = world_edit_to_local(&smaller, *to);
+                            if !left.contains(&o) {
+                                left.push(o);
+                            }
+                        }
+                    }
+                    let radius = brush.map_or(1.0, |(tf, ..)| tf.scale) * shrunk.shape.radius();
+                    note = Some(format!("{} stopped at {} — shrunk brush to {}", tool.short_name(), blocked.name(), length(radius)));
+                }
+                Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg }) => {
+                    strokes[k] = masked;
+                    yields[k] = yield_kg;
+                    note = Some(format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
+                }
+                Ok(BrushCheck::Refused { reason, .. }) => return Err(reason),
+                Err(e) => return Err(format!("tool check failed: {e}")),
+            }
+        }
+        if let Some(blocked) = near.of {
+            if planned {
+                return Err(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
+            }
+            note.get_or_insert_with(|| format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
+        }
+        Ok((yields, note))
+    }
+
+    /// What lies beside a stroke on the ground aimed at `aimed`. What `tool` may not cut, however thin (a
+    /// log by a shovel's hole), the stroke is made about, whole, and it does not decide how large that is;
+    /// but not the one aimed at, nor in the workshop, where all is cut.
+    fn beside(&mut self, tool: Tool, edit: &Edit, aimed: Option<u32>) -> Beside {
+        let mut out = Beside { cut: self.solids_near(edit, aimed), ..Beside::default() };
+        if edit.op == Op::Carve && tool != Tool::All {
+            for n in out.cut.iter().filter(|n| Some(n.id) != aimed) {
+                if let Some(m) = n.blocks(tool, edit) {
+                    out.of.get_or_insert(m);
+                    out.left.push(n.id);
+                }
+            }
+            out.left.dedup();
+            out.cut.retain(|n| !out.left.contains(&n.id));
+        }
+        out
+    }
+
+    /// The stroke that `Action::Sculpt` would make of `edit`: smaller where the tool may do no more,
+    /// `None` where it would do nothing. What a window shows before it is made, so that what is seen is
+    /// what one gets.
+    pub fn stroke_shown(&mut self, who: &str, size: f32, edit: &Edit, hit: [f32; 3], tool: Tool, target: SculptTarget) -> Option<Edit> {
+        if edit.op != Op::Carve || edit.validate().is_err() {
+            return Some(*edit);
+        }
+        let mut edit = Edit { tool, spare: None, ..*edit };
+        let (solids, near) = match target {
+            SculptTarget::Element(id) => match self.brushes(id, &edit, hit) {
+                none if none.is_empty() => return None,
+                all => (all, Beside::default()),
+            },
+            SculptTarget::Terrain { aimed } => {
+                edit.spare = self.spare_needed(who, size, &edit);
+                (Vec::new(), self.beside(tool, &edit, aimed))
+            }
+        };
+        let mut strokes: Vec<Edit> = if solids.is_empty() { vec![edit] } else { solids.iter().map(|(_, (tf, ..))| world_edit_to_local(&edit, *tf)).collect() };
+        let asked = strokes[0];
+        self.check_carve(tool, &mut strokes, hit, &solids, &near, false).ok()?;
+        Some(match solids.first() {
+            Some((_, (tf, ..))) if strokes[0] != asked => local_edit_to_world(&strokes[0], *tf),
+            Some(_) => edit,
+            None => strokes[0],
+        })
+    }
+
+    /// The promoted ones of `ids`, just before a carve of the ground that leaves them alone: what of
+    /// the ground's carves shapes each so far, which it takes along (`keep_from`).
+    fn kept_from_next(&self, ids: &[u32]) -> Vec<Kept> {
+        let end = self.edits.len();
+        ids.iter()
+            .filter_map(|&id| {
+                let pl = self.find(id)?;
+                let from = pl.promoted?.min(end);
+                let own = pl.local_edits.len();
+                Some(Kept { id, from, own, carves: self.with_carves_taken(pl).local_edits.split_off(own) })
+            })
+            .collect()
+    }
+
+    /// Those enter the SDF after the last edit, so that it does not cut them.
+    fn keep_from(&mut self, kept: &[Kept]) {
+        for k in kept {
+            let Some(i) = self.index_of(k.id).filter(|&i| self.placed[i].is_promoted()) else { continue };
+            self.placed[i].local_edits.extend(k.carves.iter().copied());
+            self.set_promoted(k.id, Some(self.edits.len()));
+        }
+    }
+
+    /// `keep_from` undone, just before the edit at `index` is taken out: where one is as that left it, the
+    /// ground's carves are the ground's again.
+    fn give_back(&mut self, kept: &[Kept], index: usize) {
+        for k in kept {
+            let Some(i) = self.index_of(k.id) else { continue };
+            let (pl, end) = (&mut self.placed[i], k.own + k.carves.len());
+            if pl.promoted == Some(index + 1) && pl.local_edits.get(k.own..end) == Some(&k.carves[..]) {
+                pl.local_edits.drain(k.own..end);
+                self.set_promoted(k.id, Some(k.from));
+            }
+        }
+    }
+
+    /// Whether any placed landform reaches within the grid a carve's field would cover (its
     /// bounds and a cell about them): the field is made without them, so it is not used there.
-    fn sdf_elements_near(&self, edit: &Edit) -> bool {
+    fn landforms_near(&self, edit: &Edit) -> bool {
         let (lo, hi) = edit.influence_bounds();
         let pad = (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::most) * 0.1;
         let log = self.composed();
-        log.sdf_elements.iter().any(|e| (0..3).all(|a| e.world_hi[a] + e.world_blend >= lo[a] - pad && e.world_lo[a] - e.world_blend <= hi[a] + pad))
+        log.sdf_elements.iter().any(|e| matches!(e.source, SdfSource::Wasm(_)) && (0..3).all(|a| e.world_hi[a] + e.world_blend >= lo[a] - pad && e.world_lo[a] - e.world_blend <= hi[a] + pad))
     }
 
     /// The field of a carve that takes only some materials (`MaskField::bake`), made from the areas
@@ -1320,7 +1467,8 @@ impl World {
         Outcome::Done(summary)
     }
 
-    fn sculpt_terrain(&mut self, actor: &mut Actor<'_>, edit: Edit, aimed: Option<u32>) -> Outcome {
+    /// Sculpts the ground, and what of the things beside it the stroke reaches, but `left` (`Beside`).
+    fn sculpt_terrain(&mut self, actor: &mut Actor<'_>, edit: Edit, aimed: Option<u32>, left: &[u32]) -> Outcome {
         let size = actor.body.size;
         let (lo, hi) = edit.influence_bounds();
         {
@@ -1359,10 +1507,10 @@ impl World {
         // Carving (never adding) beside a scene element promotes it, so the carve cuts it; and it
         // cuts what an element's script moves where that is now, in its own frame.
         let edit_idx = self.edits.len();
-        let parts = if edit.op == Op::Carve { self.part_strokes(&edit) } else { Vec::new() };
+        let parts = if edit.op == Op::Carve { self.part_strokes(&edit, left) } else { Vec::new() };
         let (promoted_ids, promo_bounds, promo_names) =
-            if edit.op == Op::Carve { self.promote_overlapping_scene_elements(&edit, aimed, edit_idx) } else { (Vec::new(), Vec::new(), Vec::new()) };
-        let carved = self.carved_by_edit(&edit, &promoted_ids.iter().map(|&(id, _)| id).collect::<Vec<_>>());
+            if edit.op == Op::Carve { self.promote_overlapping_scene_elements(&edit, aimed, left, edit_idx) } else { (Vec::new(), Vec::new(), Vec::new()) };
+        let carved = self.carved_by_edit(&edit, &promoted_ids.iter().map(|&(id, _)| id).collect::<Vec<_>>(), left);
         if let Some(why) = carved.iter().filter_map(|n| match n { crate::graph::Node::Element(id) => Some(*id), _ => None }).chain(parts.iter().map(|&(id, _)| id)).find_map(|id| self.others_rest_on(actor.id, id)) {
             self.water = water_before;
             let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
@@ -1395,10 +1543,12 @@ impl World {
             self.set_elements_promoted(&demote);
             return Outcome::Denied(format!("sculpt error: {e}"));
         }
+        let kept = self.kept_from_next(left);
         self.edits = Arc::new(next);
+        self.keep_from(&kept);
         self.record_edit_author(actor.id);
         self.dirty = true;
-        self.history.push(WorldAction::SdfEdit { edit, index: edit_idx, promoted_ids: promoted_ids.clone(), mask, parts: parts.clone() });
+        self.history.push(WorldAction::SdfEdit { edit, index: edit_idx, promoted_ids: promoted_ids.clone(), mask, parts: parts.clone(), kept });
         for what in carved.iter().cloned() {
             self.relate(Relation::carved_into(edit_idx as u32, what));
         }
@@ -1741,7 +1891,10 @@ impl World {
     /// Undoes one change (its graph is reverted by `undo`): what to say, or why it could not be.
     fn undo_one(&mut self, action: WorldAction, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, index, promoted_ids, parts, .. } => {
+            WorldAction::SdfEdit { edit, index, promoted_ids, parts, kept, .. } => {
+                if index < self.edits.len() {
+                    self.give_back(&kept, index);
+                }
                 let mut next = (*self.edits).clone();
                 let last = index + 1 == next.len();
                 if next.remove(index).is_none() {
@@ -1880,6 +2033,15 @@ impl World {
         }
         let retarget = done.action.terrain_edit().map(|old| (old, self.edits.len()));
         self.retarget_edit(Arc::make_mut(&mut done));
+        // What it leaves alone may have been carved otherwise since.
+        if let WorldAction::SdfEdit { kept, .. } = &done.action
+            && !kept.is_empty()
+        {
+            let now = self.kept_from_next(&kept.iter().map(|k| k.id).collect::<Vec<_>>());
+            if let WorldAction::SdfEdit { kept, .. } = &mut Arc::make_mut(&mut done).action {
+                *kept = now;
+            }
+        }
         let redo_author = if done.author.is_empty() { author.as_str() } else { done.author.as_str() };
         let mut said = match self.redo_one(done.action.clone(), redo_author, body) {
             Ok(said) => said,
@@ -1942,7 +2104,7 @@ impl World {
     /// world then as it was before.
     fn redo_one(&mut self, action: WorldAction, author: &str, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, promoted_ids, mask, parts, .. } => {
+            WorldAction::SdfEdit { edit, promoted_ids, mask, parts, kept, .. } => {
                 let repromote: Vec<_> = promoted_ids.iter().map(|&(id, idx)| (id, Some(idx))).collect();
                 let bounds = self.set_elements_promoted(&repromote);
                 let mut next = (*self.edits).clone();
@@ -1956,6 +2118,7 @@ impl World {
                     return Err(Refused::Denied(format!("redo failed: {e}")));
                 }
                 self.edits = Arc::new(next);
+                self.keep_from(&kept);
                 self.record_edit_author(author);
                 self.dirty = true;
                 let water = if edit.op == Op::Carve { self.rebuild_water() } else { None };

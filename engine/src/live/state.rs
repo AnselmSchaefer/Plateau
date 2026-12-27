@@ -97,7 +97,9 @@ struct Live {
     character_tiles: BTreeMap<String, [i32; 2]>,
     dynamics: Dynamics,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    stakes: BTreeMap<String, super::Stake>,
+    stakes: BTreeMap<String, Vec<super::Stake>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stood: BTreeMap<String, super::Stood>,
     #[serde(default, skip_serializing_if = "super::Keeping::is_empty")]
     keeping: super::Keeping,
 }
@@ -236,6 +238,7 @@ impl World {
             character_tiles: self.characters.iter().filter_map(|(p, c)| Some((p.clone(), c.tile?))).collect(),
             dynamics: self.scene.dynamics(&at_rest),
             stakes: self.stakes.clone(),
+            stood: self.stood.clone(),
             keeping: self.keeping.clone(),
         }
     }
@@ -507,6 +510,7 @@ impl World {
         self.gazes.clone_from(&live.gazes);
         self.carried.clone_from(&live.carried);
         self.stakes.clone_from(&live.stakes);
+        self.stood.clone_from(&live.stood);
         self.keeping.clone_from(&live.keeping);
         self.moved_bodies.clone_from(&live.moved_bodies);
         self.pending = Pending::default();

@@ -70,11 +70,17 @@ pub enum Work {
     Survey { probes: Vec<Probe> },
     Stroke { action: Box<Action> },
     Place { action: Box<Action>, module_sha256: String },
+    /// `module_sha256`: of what is taken away, if anything stood there (`NO_ONE`, if not).
+    Take { action: Box<Action>, module_sha256: Option<String> },
 }
+
+/// The id no element has: what a step takes away where nothing stood.
+pub const NO_ONE: u32 = 0;
 
 impl Work {
     pub fn resolved(action: &Action, module_sha256: Option<&str>) -> Result<Self> {
         let work = match module_sha256 {
+            of if matches!(action, Action::Remove { .. }) => Self::Take { action: Box::new(action.clone()), module_sha256: of.map(String::from) },
             None => Self::Stroke { action: Box::new(action.clone()) },
             Some(hash) => Self::Place { action: Box::new(action.clone()), module_sha256: hash.into() },
         };
@@ -89,6 +95,11 @@ impl Work {
             Self::Survey { probes } => !probes.is_empty(),
             Self::Stroke { action } => action.is_finite() && matches!(**action, Action::Sculpt { target: SculptTarget::Terrain { aimed: None }, .. }),
             Self::Place { action, module_sha256 } => action.is_finite() && matches!(**action, Action::Place { seed: Some(_), .. }) && valid_hash(module_sha256),
+            Self::Take { action, module_sha256 } => match (&**action, module_sha256) {
+                (Action::Remove { id }, Some(hash)) => *id != NO_ONE && valid_hash(hash),
+                (Action::Remove { id }, None) => *id == NO_ONE,
+                _ => false,
+            },
         }
     }
 
@@ -96,14 +107,14 @@ impl Work {
     pub fn action(&self) -> Option<&Action> {
         match self {
             Self::Survey { .. } => None,
-            Self::Stroke { action } | Self::Place { action, .. } => Some(action),
+            Self::Stroke { action } | Self::Place { action, .. } | Self::Take { action, .. } => Some(action),
         }
     }
 
     pub(crate) fn action_mut(&mut self) -> Option<&mut Action> {
         match self {
             Self::Survey { .. } => None,
-            Self::Stroke { action } | Self::Place { action, .. } => Some(action),
+            Self::Stroke { action } | Self::Place { action, .. } | Self::Take { action, .. } => Some(action),
         }
     }
 
@@ -118,6 +129,7 @@ impl Work {
     pub fn module_sha256(&self) -> Option<&str> {
         match self {
             Self::Place { module_sha256, .. } => Some(module_sha256),
+            Self::Take { module_sha256, .. } => module_sha256.as_deref(),
             _ => None,
         }
     }
@@ -131,6 +143,9 @@ pub struct Step {
     pub cost: Cost,
     pub work: Work,
 }
+
+/// Why a project is not begun whose number another has: two who began one at once.
+pub const ID_IN_USE: &str = "project id in use";
 
 /// The order is the prerequisite chain. Coordinates and size are millimetres.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -191,7 +206,7 @@ impl Project {
                         bail!("survey exceeds site or sample limit");
                     }
                 }
-                work @ (Work::Stroke { .. } | Work::Place { .. }) if work.valid() => {}
+                work @ (Work::Stroke { .. } | Work::Place { .. } | Work::Take { .. }) if work.valid() => {}
                 _ => bail!("invalid project work"),
             }
             if let Some(component) = self.completed.get(i)
@@ -499,7 +514,12 @@ impl World {
                     (Some(id), _) => Ok(Some(id)),
                 }
             }
-            _ => Err(Missing { at: [0.0; 3], what: "only a stroke on the ground or a placement is found done, not what is asked".into() }),
+            // What was to be taken away is, when it is there no more, whoever took it.
+            Action::Remove { id } => match self.find(*id) {
+                None => Ok(None),
+                Some(pl) => Err(Missing { at: pl.pos, what: format!("the {} still stands", self.element_name(*id)) }),
+            },
+            _ => Err(Missing { at: [0.0; 3], what: "only a stroke on the ground, a placement or a taking away is found done, not what is asked".into() }),
         }
     }
 
@@ -732,7 +752,7 @@ impl World {
                     return Err(if old.owner == actor.id && old.plan == *plan {
                         Refused::Unchanged("project already started".into())
                     } else {
-                        deny("project id in use")
+                        deny(ID_IN_USE)
                     });
                 }
                 if self.projects.0.len() >= MAX_PROJECTS {
@@ -833,6 +853,11 @@ impl World {
                     if element.sha256 != module_sha256 {
                         return Err(deny("project module changed"));
                     }
+                }
+                if let (false, Some(sha), Some(Action::Remove { id })) = (*found, s.work.module_sha256(), s.work.action())
+                    && self.find(*id).map(|pl| pl.module.clone()).is_some_and(|m| self.catalog.sha256_of(&m) != Some(sha))
+                {
+                    return Err(deny("what stands there is not what was to be taken away"));
                 }
                 self.check_surveys(*project, index).map_err(Refused::Denied)?;
                 let component = if *found { self.found_step(&p, index).map_err(Refused::Denied)? } else { None };

@@ -115,7 +115,9 @@ fn wet_and_dry_acorns_and_a_static_control_survive_restart() {
         assert_eq!(world.runtime.drawn_scene_of(2), Some(&dry));
         assert_eq!(world.runtime.drawn_scene_of(3), Some(&mature));
     }
-    assert_eq!(cold.to_save().to_text(), w.to_save().to_text());
+    // (A save says besides where those in the world stood.)
+    let stood = cold.to_save().stood;
+    assert_eq!(cold.to_save().to_text(), WorldSave { stood, ..w.to_save() }.to_text());
 }
 
 #[test]
