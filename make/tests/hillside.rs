@@ -221,17 +221,16 @@ fn the_house_is_built_by_her_and_for_her_offline_and_a_second_time_on_another_hi
     assert_eq!((count(&again, "there "), count(&again, "kept "), count(&again, "note "), count(&again, "CANNOT")), (47, 12, 0, 0), "{again}");
     assert!(again.contains("to do  whole-hill") && again.contains("in all 0.0 s of work"), "{again}");
 
-    // On another hill all of it is to be made, stairs and all, but for one: the rock is bare where the
-    // chimney goes, and a hole for stone in stone is as good as filled. It is made without a word from
-    // her or anyone.
+    // On another hill all of it is to be made, stairs and all: the rock is nearly bare where the chimney
+    // goes, but for the turf in one corner. It is made without a word from her or anyone.
     const OTHER: Site = Site { origin: [66_000, 126_100, 818_000], turn: 0 };
     let said = home.did(&format!("start {sha} SAVE {} --delegate all", at(OTHER)));
-    assert_eq!((count(&said, "to do "), count(&said, "kept "), count(&said, "note ")), (47, 12, 0), "{said}");
-    assert!(said.contains("there  chimney-hole") && said.contains("in all 239.5 s of work, 20 timber, 170 stone"), "{said}");
+    assert_eq!((count(&said, "to do "), count(&said, "kept "), count(&said, "note ")), (48, 12, 0), "{said}");
+    assert!(said.contains("to do  chimney-hole") && said.contains("in all 240.7 s of work, 20 timber, 170 stone"), "{said}");
     let said = home.did("build SAVE --project 2");
-    assert!(said.contains("chimney-hole: it is there already, and counts") && said.contains("48 of 48 steps done, it is finished; 239.5 s of work, 20 timber and 170 stone spent"), "{said}");
-    // Taken from the ground again, each in its own axes, the second is what was drawn, step by step but
-    // for that hole. So is the first, but for the nook she dug her own way. A survey leaves nothing.
+    assert!(said.contains("chimney-hole: done") && said.contains("48 of 48 steps done, it is finished; 240.7 s of work, 20 timber and 170 stone spent"), "{said}");
+    // Taken from the ground again, each in its own axes, the second is what was drawn, step by
+    // step. So is the first, but for the nook she dug her own way. A survey leaves nothing.
     let mut w = home.open();
     let mut taken = |site: Site| {
         let (a, b) = (site.to_world([-4.0, -2.0, -11.0]), site.to_world([4.0, 7.0, 3.0]));
@@ -246,7 +245,7 @@ fn the_house_is_built_by_her_and_for_her_offline_and_a_second_time_on_another_hi
         taken.iter().zip(&drawn).for_each(|(t, d)| assert_eq!(t, d));
         assert_eq!(taken.len(), drawn.len());
     };
-    same(taken(OTHER), drawn("chimney-hole"));
+    same(taken(OTHER), drawn(""));
     let mut first = taken(LANDING);
     let nook: Vec<String> = first.iter().filter(|w| !drawn("").contains(w)).cloned().collect();
     assert!(nook.len() == 2 && nook.iter().all(|w| w.starts_with("{\"dig\":")), "{nook:?}");

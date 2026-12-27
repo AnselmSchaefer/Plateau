@@ -86,7 +86,8 @@ prices. They used a subscription. Actual charges are unknown. Every
 
 One unit of timber is 75 kg and one of stone 500 kg, each step's last one whole. The one step found done
 on the other hill is the chimney's hole: the rock is bare there, and a hole for stone in stone is as good
-as filled.
+as filled. (Since
+2026-12-27 all sides of a stroke are looked at (G58), and the turf left in one corner of that hole is found: 48 steps, 240.7 s.)
 
 [The replay](../make/tests/hillside.rs) runs the whole of it on a machine with only the Gallery:
 
