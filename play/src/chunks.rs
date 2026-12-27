@@ -17,6 +17,7 @@ use plateau_engine::atlas::{Atlas, CompiledAtlas};
 use plateau_engine::chunk::{self, Key};
 use plateau_engine::compose::{Composed, ComposedLog, quat_rotate};
 use plateau_engine::live::Invalidation;
+use plateau_engine::lost::Finer;
 use plateau_engine::picture::colour;
 use plateau_engine::scatter::{Kind, Placed, Scatters};
 use plateau_engine::spent::Spent;
@@ -89,6 +90,8 @@ struct Jobs {
 struct Queue {
     jobs: Mutex<Jobs>,
     more: Condvar,
+    /// What chunks made of finer ones are made of (`plateau_engine::lost`).
+    finer: Finer,
 }
 
 struct Done {
@@ -182,7 +185,9 @@ impl Chunks {
         let queue = Arc::new(Queue {
             jobs: Mutex::new(Jobs { todo: Vec::new(), making: HashMap::new(), composed: drawn(&composed), stop: false }),
             more: Condvar::new(),
+            finer: Finer::default(),
         });
+        queue.finer.changed(composed.revision(), &|_, _| true);
         let (tell, done) = channel();
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(1);
         for k in 0..threads {
@@ -242,6 +247,7 @@ impl Chunks {
         self.composed_rev = rev;
         let in_flight: Vec<Slot> = {
             let mut jobs = self.queue.jobs.lock().unwrap();
+            self.queue.finer.changed(rev, &|key, shade| inv.affects(key, shade));
             jobs.composed = drawn(&composed);
             jobs.making
                 .iter()
@@ -855,7 +861,7 @@ fn work(queue: &Queue, tell: &Sender<Done>, atlas: &CompiledAtlas, scatters: &Sc
         }
         .and_then(|c| {
             let log = c.log.clone();
-            chunk::make_scattered(c, key.key, key.shade, scatters, Some(&log))
+            chunk::make_scattered(c, key.key, key.shade, scatters, Some(&log), Some(&queue.finer))
         })
         .map(|made| {
             // Build a single backface-culled Bevy mesh off-thread: solid terrain stays single-sided,

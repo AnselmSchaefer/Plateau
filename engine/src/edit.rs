@@ -1058,6 +1058,15 @@ impl EditLog {
         self.edits.iter().any(|e| e.affects_chunk(key, viewer))
     }
 
+    /// Whether the bounds of any edit come within the box from `lo` to `hi`.
+    pub fn any_within(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        let mut found = Vec::new();
+        (0..2).any(|kind| {
+            self.spatial.within(kind, lo, hi, 0..self.edits.len(), &mut found);
+            !found.is_empty()
+        })
+    }
+
     /// Applies all edits in chronological order to `(points, out)` (`apply_batch_range`).
     pub fn apply_batch(&self, points: &[[f32; 3]], out: &mut [Answer]) {
         self.apply_batch_range(0, self.edits.len(), points, out);
@@ -1416,6 +1425,10 @@ impl<R: Region, E: Borrow<EditLog>> Region for Edited<R, E> {
         self.region.sample(points, size, out)?;
         self.edits.borrow().apply_batch(points, out);
         Ok(())
+    }
+
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.edits.borrow().any_within(lo, hi)
     }
 
     fn describe(&mut self) -> Result<Description> {

@@ -752,3 +752,118 @@ fn a_placement_matches_its_seed_and_effective_parameters() {
     assert!(!matches(5, vec![3600.0]));
     assert!(!matches(6, vec![60.0]));
 }
+
+/// Three stones of a hand's breadth each, as one sets them with the brush: one on the lawn, one beside
+/// it, one on top (hand test, G60).
+fn stones(world: &mut World, who: &str, [x, y, z]: [f32; 3]) -> [Edit; 3] {
+    let (half, r) = ([0.289; 3], 0.34f32);
+    [[x, y + 0.65 * r, z], [x + 1.5 * r, y + 0.2, z], [x, y + 2.15 * r, z]].map(|at| {
+        let edit = Edit::add(Shape::Box { half, round: 0.02 }, at, 0.0, Material::Stone, PERSON);
+        assert!(ask(world, who, Action::Sculpt { edit, hit: at, tool: Tool::Pickaxe, target: SculptTarget::Terrain { aimed: None } }).is_done());
+        edit
+    })
+}
+
+/// What one built is the same design wherever on it one points, and it stands on the ground as high
+/// when it is built again (hand test, G60: its origin was the point aimed at, 1.4 m up, and it went
+/// into the ground by as much).
+#[test]
+fn what_is_kept_stands_on_the_ground_wherever_on_it_one_points() {
+    let mut w = bank(WorldMode::World);
+    let lawn = plateau_engine::body::look(&mut w.combined(), [32.0, 2.0, 53.0], [0.0, -1.0, 0.0], PERSON, 5.0).unwrap().unwrap()[1] as f32;
+    let [_, _, top] = stones(&mut w, "ann", [32.0, lawn, 53.0]);
+    let mut kept = |at: [f32; 3], turn: u8| {
+        let about = blueprint::together(&w, "ann", at, PERSON).unwrap();
+        let site = blueprint::standing(&mut w, "ann", about, PERSON, turn);
+        (blueprint::capture(&mut w, "ann", about, site, "stones").unwrap().design, site)
+    };
+    let foot = kept([32.0, lawn, 53.289], 0);
+    assert!((foot.1.origin[1] as f32 / 1000.0 - lawn).abs() < 0.01, "{foot:?} on the lawn at {lawn}");
+    for at in [[31.711, lawn + 0.3, 53.0], [32.0, top.center[1] + 0.289, 53.0], [32.79, lawn + 0.2, 53.1]] {
+        assert_eq!(kept(at, 0), foot, "from {at:?}");
+    }
+    // From another side it is into it the other way, and the same but for that.
+    let side = kept([31.711, lawn + 0.3, 53.0], 3).0;
+    assert!(side != foot.0 && side.alike(&foot.0) && foot.0.alike(&side));
+    let mut other = foot.0.clone();
+    other.steps.pop();
+    assert!(!other.alike(&foot.0));
+
+    // Built again on the lawn it is all there to be built, and stands as high.
+    let (sha, designs) = Shelf::new("stones").design(&foot.0);
+    let there = [26.0, plateau_engine::body::look(&mut w.combined(), [26.0, 2.0, 55.0], [0.0, -1.0, 0.0], PERSON, 5.0).unwrap().unwrap()[1] as f32, 55.0];
+    let e = tried(&w, "ann", &designs, &sha, Site::at(there, 1));
+    assert_eq!((e.trouble.len(), e.notes.len()), (0, 0), "{:#?}", e.lines());
+    assert!(e.steps.iter().all(|s| !s.there), "{:#?}", e.lines());
+    let (stands, stood) = (e.steps[2].bounds[1][1] - there[1], top.center[1] + 0.289 - lawn);
+    assert!((stands - stood).abs() < 0.02, "it stands {stands} m high, and stood {stood}");
+    // Dug into a hill, it is set down by the ground over it, and is as deep in another.
+    let rock = [32_000, -2_500, 58_000];
+    let e = tried(&w, "ann", &designs, &sha, Site { origin: rock, turn: 0 });
+    let told: Vec<&String> = e.notes.iter().filter(|n| n.contains("wholly underground")).collect();
+    let deep = e.steps.iter().filter(|s| s.there).count();
+    assert_eq!(told.len(), deep, "{:#?}", e.lines());
+    assert!(deep > 0 || !e.trouble.is_empty(), "a design in the rock is said to be as it should: {:#?}", e.lines());
+}
+
+/// What is dug into a hill keeps the ground above it for its origin, which was there before it.
+#[test]
+fn what_is_dug_into_a_hill_is_set_down_by_the_hill() {
+    let mut w = bank(WorldMode::World);
+    staircase(&mut w);
+    let about = blueprint::together(&w, "ann", [32.5, 0.6, 49.3], PERSON).unwrap();
+    // Its middle lies at the foot of the bank, whose front is at z = 49.
+    let site = blueprint::standing(&mut w, "ann", about, PERSON, 0);
+    let middle = 0.5 * (about.0[2] + about.1[2]);
+    let bank = if middle < 49.0 { 4.0 } else { 0.0 };
+    assert!((site.origin[1] as f32 / 1000.0 - bank).abs() < 0.12, "{site:?} of {about:?}");
+}
+
+/// A design in World mode that takes away a wooden shelf and nothing else: it is sawn (hand test, G59).
+#[test]
+fn a_design_takes_away_wood() {
+    let mut w = bank(WorldMode::World);
+    let shelf = Edit::add(Shape::Box { half: [0.6, 0.03, 0.2], round: 0.0 }, [32.0, 1.0, 53.0], 0.0, Material::Wood, PERSON);
+    let post = Edit::add(Shape::Box { half: [0.1, 0.6, 0.1], round: 0.0 }, [32.0, 0.5, 53.0], 0.0, Material::Wood, PERSON);
+    for edit in [post, shelf] {
+        assert!(ask(&mut w, "ann", Action::Sculpt { edit, hit: edit.center, tool: Tool::Saw, target: SculptTarget::Terrain { aimed: None } }).is_done());
+    }
+    let away = design("no shelf", vec![dig("shelf", [-650, 950, -250], [650, 1200, 250])]);
+    let (sha, designs) = Shelf::new("shelf").design(&away);
+    let e = tried(&w, "ann", &designs, &sha, Site { origin: [32_000, 0, 53_000], turn: 0 });
+    assert_eq!(e.trouble, Vec::<String>::new());
+    assert!(matches!(e.steps[0].action, Some(Action::Sculpt { tool: Tool::Saw, .. })), "{:?}", e.steps[0]);
+    done(&mut w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+    built(&mut w, "ann", &designs, e.plan.id, How::Delegated);
+    let seen = w.survey_points(&[[32.4, 1.0, 53.0], [32.0, 0.6, 53.0]], PERSON).unwrap();
+    assert!(seen[0].distance > 0.0 && seen[1].distance < 0.0 && seen[1].material == Material::Wood, "{seen:?}");
+}
+
+/// A block set by hand counts as the one asked for up to ten centimetres off, and not beyond, on every
+/// side alike and wherever on the grid it lies (hand test, G58).
+#[test]
+fn a_block_counts_as_near_as_the_rule_says_wherever_it_lies() {
+    use plateau_engine::live::projects::NEAR;
+    let near = NEAR * PERSON;
+    for k in 0..6 {
+        let mut w = bank(WorldMode::World);
+        let r = k as f32;
+        let at = [28.0 + 0.373 * r, 6.0 + 0.117 * r, 53.0 + 0.219 * r];
+        let half = [0.289, 0.289 - 0.02 * r, 0.289 + 0.05 * r];
+        let block = |at: [f32; 3]| {
+            let edit = Edit::add(Shape::Box { half, round: 0.02 }, at, 0.0, Material::Stone, PERSON);
+            Action::Sculpt { edit, hit: at, tool: Tool::Pickaxe, target: SculptTarget::Terrain { aimed: None } }
+        };
+        done(&mut w, "ann", block(at));
+        for a in 0..3 {
+            for way in [-1.0f32, 1.0] {
+                for off in [0.0f32, 0.3, 0.6, 0.9, 0.97, 1.05, 1.1, 1.2, 1.4, 1.6, 1.8, 2.5] {
+                    let mut asked = at;
+                    asked[a] += way * off * near;
+                    let found = w.found("ann", PERSON, &block(asked), None, &[]);
+                    assert_eq!(found.is_ok(), off < 1.0, "asked for {:.3} m off along {a} of {at:?}: {found:?}", way * off * near);
+                }
+            }
+        }
+    }
+}

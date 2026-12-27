@@ -1207,6 +1207,10 @@ impl<R: Region, L: Borrow<ComposedLog>> Region for Composed<R, L> {
         self.sample_in(points, size, out, &[], true, None)
     }
 
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.log.borrow().edits.any_within(lo, hi)
+    }
+
     fn describe(&mut self) -> Result<Description> {
         self.region.describe()
     }

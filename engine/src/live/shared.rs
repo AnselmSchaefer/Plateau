@@ -682,6 +682,10 @@ impl<R: crate::Region> crate::Region for AmongBodies<R> {
         Ok(())
     }
 
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.region.built(lo, hi)
+    }
+
     fn describe(&mut self) -> crate::Result<crate::Description> {
         self.region.describe()
     }

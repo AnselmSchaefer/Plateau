@@ -995,11 +995,11 @@ fn ground_in(world: &mut World, edit: &Edit, size: f32) -> Result<Vec<(Material,
 }
 
 /// The tool that digs all there is where `edit` digs: the one `agreed` on, else a shovel, else a
-/// pickaxe, else, in the workshop, any.
+/// pickaxe, else a saw, else, in the workshop, any.
 fn tool_for(world: &mut World, edit: &Edit, size: f32, agreed: Option<Tool>) -> Result<Tool, String> {
     let there = ground_in(world, edit, size)?;
     let digs = |t: &Tool| there.iter().all(|(m, _)| t.can_carve(*m).is_ok());
-    match agreed.into_iter().chain([Tool::Shovel, Tool::Pickaxe]).find(digs) {
+    match agreed.into_iter().chain([Tool::Shovel, Tool::Pickaxe, Tool::Saw]).find(digs) {
         Some(tool) => Ok(tool),
         None if world.mode == WorldMode::Workshop => Ok(Tool::All),
         None => Err(format!("no one tool digs through {}: dig each in a step of its own", there.iter().map(|(m, _)| m.name()).collect::<Vec<_>>().join(" and "))),
@@ -1093,6 +1093,11 @@ impl Estimate {
     }
 }
 
+/// What is said of a step that puts down what is ground there already, with nothing of it to be seen.
+fn of_ground(step: &str, of: Material) -> String {
+    format!("the step {step:?}: it would lie wholly underground, in {} that is there already: nothing of it is seen", of.name())
+}
+
 fn units(n: u32, of: &str) -> String {
     if n == 0 { String::new() } else { format!(", {n} {of}") }
 }
@@ -1156,6 +1161,11 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
             there = there || world.found(who, size, &action, r.sha256.as_deref(), &after).is_ok();
             if there {
                 r.cost = Cost::default();
+                if let Some(edit) = step.stroke(&site, size)
+                    && let Some(of) = world.buried(size, &edit, &after).map_err(|m| m.to_string())?
+                {
+                    out.notes.push(of_ground(&step.name, of));
+                }
             } else {
                 let mut hidden = false;
                 match &action {
@@ -1467,6 +1477,62 @@ pub fn together(world: &World, who: &str, at: [f32; 3], size: f32) -> Option<([f
         }
     }
     all
+}
+
+/// Where what `who` built within the box `lo`..`hi` (`together`) is set down by: on the ground it stands
+/// on, under its middle, whatever of it one points at. That is the ground as it was before they built,
+/// at its surface nearest the top of the box, so that the same thing has the same origin in the lawn, on
+/// a slope and dug into a hill, and stands as high wherever it is built again by a point on the ground.
+pub fn standing(world: &mut World, who: &str, (lo, hi): ([f32; 3], [f32; 3]), size: f32, turn: u8) -> Site {
+    let middle = |a: usize| 0.5 * (lo[a] + hi[a]);
+    let from = [middle(0), hi[1], middle(2)].map(|c| (f64::from(c) * 1000.0).round() / 1000.0);
+    let ground = world.before(who, |region| -> crate::Result<Option<f64>> {
+        let [x, mut y, z] = from;
+        let mut seen = Vec::new();
+        for _ in 0..256 {
+            region.sample(&[[x as f32, y as f32, z as f32]], size, &mut seen)?;
+            if seen[0].distance > 0.0 {
+                return Ok(body::look(region, [x, y, z], [0.0, -1.0, 0.0], size, y as f32 - lo[1] + 4.0 * size)?.map(|h| h[1]));
+            }
+            y += f64::from((-seen[0].distance).most(0.02 * size));
+        }
+        Ok(None)
+    });
+    let y = ground.ok().flatten().unwrap_or(f64::from(lo[1]));
+    Site::at([from[0] as f32, y as f32, from[2] as f32], turn)
+}
+
+/// How far apart, in millimetres, two places of designs may be that are the same: rounded once each.
+const SAME: i32 = 2;
+
+impl Blueprint {
+    /// Whether it builds the same as `other`, whatever each is called, a quarter turned or not.
+    pub fn alike(&self, other: &Blueprint) -> bool {
+        self.builder == other.builder && self.steps.len() == other.steps.len()
+            && (0..4).any(|turn| self.steps.iter().zip(&other.steps).all(|(a, b)| Frame { turn, at: [0; 3] }.work(&a.work).is_ok_and(|a| same(&a, &b.work))))
+    }
+}
+
+fn same(a: &Work, b: &Work) -> bool {
+    let near = |p: &Mm, q: &Mm| (0..3).all(|k| p[k].abs_diff(q[k]) <= SAME.unsigned_abs());
+    let volumes = |v: &Volume, w: &Volume| {
+        let (p, q) = (v.block(), w.block());
+        std::mem::discriminant(v) == std::mem::discriminant(w) && near(&p.lo, &q.lo) && near(&p.hi, &q.hi)
+    };
+    let points = |p: &[Point], q: &[Point]| p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p.is == q.is && near(&p.at, &q.at));
+    match (a, b) {
+        (Work::Survey(p), Work::Survey(q)) => points(p, q),
+        (Work::Dig(v), Work::Dig(w)) => volumes(v, w),
+        (Work::Add { of, what }, Work::Add { of: other, what: w }) => of == other && volumes(what, w),
+        (Work::Place { sha256, at, turn, rot, scale, seed, params, .. }, Work::Place { sha256: s, at: p, turn: t, rot: r, scale: c, seed: e, params: q, .. }) => {
+            let whole = |turn: f32, rot: &Option<[f32; 4]>| rot.unwrap_or_else(|| euler_quat(turn.to_radians(), 0.0, 0.0));
+            let (x, y) = (whole(*turn, rot), whole(*t, r));
+            sha256 == s && near(at, p) && (0..4).map(|k| x[k] * y[k]).sum::<f32>().abs() > 0.9999 && (scale / c - 1.0).abs() < 1e-3 && seed == e && params == q
+        }
+        (Work::Fit { sha256, from, within, seed, .. }, Work::Fit { sha256: s, from: f, within: w, seed: e, .. }) => sha256 == s && near(from, f) && near(within, w) && seed == e,
+        (Work::Build { blueprint, at, turn }, Work::Build { blueprint: b, at: p, turn: t }) => blueprint == b && near(at, p) && turn == t,
+        _ => false,
+    }
 }
 
 /// What was taken from the world as a design, and what was left out of it, with why.

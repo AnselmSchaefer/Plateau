@@ -930,7 +930,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   `g63-all.jsonl` none is refused now, and all but two came out where they did before: one 33 cm lower and one 3 cm aside, both nearer to
   where it was asked for.
 
-### G57. The stone over the door is missing from 10 m away and appears as one comes closer — open, important
+### G57. The stone over the door is missing from 10 m away and appears as one comes closer — fixed 2026-12-27
 
 - **Step:** 9.11. **Seen:** 2026-12-26, pictures `1798275299.png` (10.4 m from the front: no lintel) and `1798275301.png` (6.9 m: there).
 - **Cause, measured** (`target/hand/keep/g57-lintel.rs`): land and strokes are drawn in cells that double in width with the distance. The
@@ -945,8 +945,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   first; its cost is to be measured on the kept recordings. Carved things (a niche, a slit) need the same.
 - **Tests:** this lintel at every level up to where it is a few pixels high; and beams, slabs and slits of many sizes laid at
   many places on the grid: each is there at every distance at which it is larger than some pixels.
+- **Fixed 2026-12-27:** what a player built is not lost between the corners of a chunk's cells (`engine/src/lost.rs`, `chunk::make_or_finer`). A chunk
+  with strokes in it asks whether something they left, as thick as 0.4 of its cells or thicker, lies between its corners; if so it is made of
+  parts with cells half as wide, and those again, twice at most. That goes for what is put down and for what is carved (a slit, a niche). The parts
+  are kept, so a stroke makes only those it reaches again. The lintel and the sill are there, and as deep as they are, at every level out to
+  cells of 50 cm. Cost, on the kept hill with the house: 5 to 35 % more work for all chunks together. Tests: `engine/tests/lost.rs`.
 
-### G58. How exact a block must be that one sets by hand changes with where it stands — open, small
+### G58. How exact a block must be that one sets by hand changes with where it stands — fixed 2026-12-27
 
 - **Step:** found while 9.19 was tried beforehand without a window, 2026-12-26 (`target/hand/keep/g58-blocks.rs`). The rule is 10 cm for a person (`NEAR`).
   A block of 58 cm set 11 to 14 cm too low is refused, but one 15 or 17 cm too low counts; sideways up to 17 cm counts. From 20 cm on all are refused.
@@ -954,16 +959,19 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   ones lie at exactly `near`, so rounding decides whether they are asked, and then the next ones further in are the outermost.
 - **Fix wanted:** keep those points whatever the rounding (a hair's allowance). Test: one block at many places on the grid is
   taken up to 10 cm off, and refused beyond, in every direction alike.
+- **Fixed 2026-12-27:** a hair's allowance in `points_within`, so the outermost points are asked wherever the block lies. Up to 10 cm off counts, from
+  11 cm on none does, up, down and sideways alike. Test: `a_block_counts_as_near_as_the_rule_says_wherever_it_lies`.
 
-### G59. A design cannot take away wood — open, important
+### G59. A design cannot take away wood — fixed 2026-12-27
 
 - **Step:** none; found 2026-12-26 while trying how a finished house can be changed (`docs/BUILD_BY_DESIGN.md`). A design that takes down the
   wooden shelf and puts it up lower is refused: "no one tool digs through wood: dig each in a step of its own", though there is only wood.
 - **Cause:** `tool_for` (`engine/src/blueprint.rs:999`) tries the shovel and the pickaxe, and any tool only in the workshop. The saw is never tried,
   though `make/BLUEPRINT_GUIDE.md` says the game chooses it for wood.
 - **Fix wanted:** try the saw as well. Test: a design in World mode that takes away a wooden shelf and nothing else.
+- **Fixed 2026-12-27:** the saw is tried after the shovel and the pickaxe. Test: `a_design_takes_away_wood`.
 
-### G60. A design kept with `Shift+F2` goes into the ground when it is built again — open, important
+### G60. A design kept with `Shift+F2` goes into the ground when it is built again — fixed 2026-12-27
 
 - **Step:** 9.18, 9.19. **Seen:** 2026-12-26, picture `1798276143.png` (the three blocks); `target/hand/9b.jsonl`, seq 7473 and 7994. The tester kept
   three stacked blocks as a design and began it on the lawn. The first step was "there already, and counts", nothing was to be seen, and they
@@ -978,6 +986,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   already" without a word. Tests: the same thing kept from its foot, its side and its top gives the same design.
 - **Seen beside it:** kept twice, it is there twice (`local-1`, `local-2`), the same but for the name. The second time again two were kept
   (`local-3`, `local-4`), so what `Shift+F2` says is easily missed; the same thing kept again should say that it is kept already.
+- **Fixed 2026-12-27:** a kept design has its origin on the ground as it was before its owner built there, under its middle, wherever one aimed
+  (`blueprint::standing`). The estimate says of a step that would lie wholly in stone or earth that was there already that nothing of it is
+  seen; so a design drawn up by Claude is sent back with that, too. The same thing kept again, from any side, says "that is kept already, as
+  NAME" and is not kept twice. Tests: `what_is_kept_stands_on_the_ground_wherever_on_it_one_points`, `what_is_dug_into_a_hill_is_set_down_by_the_hill`,
+  and the play test of building.
 
 ### G61. In a shared world the search does not know the Gallery: "nothing answers seed" — open
 

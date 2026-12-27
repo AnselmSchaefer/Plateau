@@ -43,4 +43,23 @@ impl World {
         self.region.log = kept;
         seen
     }
+
+    /// What `look` says of the ground as it was before `who` built or placed anything, with all that
+    /// others made; without what only stands on it.
+    pub(crate) fn before<T>(&mut self, who: &str, look: impl FnOnce(&mut dyn Region) -> T) -> T {
+        let log = &self.region.log;
+        let theirs: Vec<bool> = self.edit_authors.iter().map(|a| a.as_deref() == Some(who)).collect();
+        let is_theirs = |i: usize| theirs.get(i).copied().unwrap_or(false);
+        let edits: Vec<_> = log.edits.edits().iter().enumerate().filter(|(i, _)| !is_theirs(*i)).map(|(_, e)| *e).collect();
+        let elements = log.sdf_elements.iter().filter(|e| !e.placed.is_promoted() && self.owner_of(e.placed.id) != Some(who)).cloned().map(|mut e| {
+            e.placed.after_edits -= (0..e.placed.after_edits).filter(|&i| is_theirs(i)).count();
+            e
+        }).collect();
+        let Ok(edits) = crate::edit::EditLog::from_edits(edits) else { return look(&mut self.region) };
+        let bare = crate::compose::ComposedLog::new_with_water(std::sync::Arc::new(edits), elements, log.water.clone(), log.revision());
+        let kept = std::mem::replace(&mut self.region.log, std::sync::Arc::new(bare));
+        let seen = look(&mut self.region);
+        self.region.log = kept;
+        seen
+    }
 }

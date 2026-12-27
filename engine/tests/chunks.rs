@@ -39,7 +39,7 @@ fn made(key: Key, making: Making) -> (Option<Mesh>, usize) {
 
 #[test]
 fn the_coarse_pass_makes_the_same_surface_asking_far_less() {
-    let plain = Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false };
+    let plain = Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false, finer: false };
     let (mut all, mut fewer, mut meshes) = (0, 0, 0);
     for key in chunks() {
         let (a, n) = made(key, plain);

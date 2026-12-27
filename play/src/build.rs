@@ -10,7 +10,8 @@
 //!   after another, each as long as it takes, wherever one goes meanwhile; and stops it again.
 //!   **`Shift+F3`** gives it up: what is built stays.
 //! - **`Shift+F2`** keeps what one built, all that hangs together with what one points at, as a design
-//!   of one's own: where one points is where it is set down by, and the way one looks is into it.
+//!   of one's own: it is set down by the ground under its middle, and the way one looks is into it.
+//!   What is kept already is not kept twice.
 //!
 //! What a design comes to (`plateau_engine::blueprint::estimate`) is worked out beside the window, which
 //! goes on meanwhile. No model is asked for any of it.
@@ -439,13 +440,17 @@ fn quarter(yaw: f32) -> u8 {
 }
 
 /// `Shift+F2`: all that `who` built and hangs together with what is at `at`, kept as a design with its
-/// origin there: in `made/blueprints/`, and in the Gallery. What to say.
+/// origin on the ground under it: in `made/blueprints/`, and in the Gallery. What to say.
 fn keep(world: &mut World, who: &str, size: f32, at: [f32; 3], turn: u8) -> Result<String, String> {
     let about = blueprint::together(world, who, at, size).ok_or("point at something you built, by hand or by a design")?;
+    let site = blueprint::standing(world, who, about, size, turn);
     let made = world.root.join("made/blueprints");
     let slug: String = who.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let name = (1..).map(|n| format!("{}-{n}", slug.trim_matches('-'))).find(|n| !made.join(n).exists()).ok_or("no name is left")?;
-    let taken = blueprint::capture(world, who, about, Site::at(at, turn), &name)?;
+    let taken = blueprint::capture(world, who, about, site, &name)?;
+    if let Some(c) = choices(world).iter().find(|c| c.designs.get(&c.sha256).is_some_and(|d| d.alike(&taken.design))) {
+        return Ok(format!("that is kept already, as {}", c.name));
+    }
     let text = taken.design.to_json();
     let dir = made.join(&name);
     std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("blueprint.json"), &text)).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -613,6 +618,8 @@ mod tests {
         let mut build = Build::default();
         assert!(build.open(&world, "ann", 0).unwrap().contains("no design in the Gallery yet"));
         assert_eq!(keep(&mut world, "ann", PERSON, [x, y + 0.2, z + 0.6], 0).unwrap(), "kept as ann-1, 3 steps");
+        // The same again, pointed at elsewhere and looked at from another side, is not kept twice.
+        assert_eq!(keep(&mut world, "ann", PERSON, [x + 0.8, y, z], 1).unwrap(), "that is kept already, as ann-1");
         assert!(keep(&mut world, "bea", PERSON, [x, y, z], 0).unwrap_err().contains("something you built"));
         assert_eq!(build.open(&world, "ann", 0), None);
         let lines = build.lines(&world).unwrap();
@@ -621,7 +628,7 @@ mod tests {
 
         // Shown where it is put, tried there, and begun.
         let me = Body::of_size(PERSON);
-        let site = Site::at([there[0], there[1] + 0.2, there[2]], 1);
+        let site = Site::at(there, 1);
         (build.turn, build.site) = (1, Some(site));
         build.lay(&world);
         assert_eq!(build.boxes(&world).len(), 3);
@@ -656,8 +663,8 @@ mod tests {
         assert_eq!(build.boxes(&world).len(), 2);
         assert!(build.step(&mut world, "ann", &me, 1, How::Found).unwrap_err().contains("there is nothing instead of stone"));
         assert!(build.tried.is_none(), "it is only looked for");
-        // A quarter turned, the slab lies along Z, behind where it was put.
-        take(&mut build, &mut world, stroke(Some(Material::Stone), [there[0] - 0.6, there[1] - 0.1, there[2]], [0.62, 0.32, 0.98]));
+        // A quarter turned, the slab lies along Z.
+        take(&mut build, &mut world, stroke(Some(Material::Stone), [there[0], there[1] - 0.1, there[2]], [0.62, 0.32, 0.98]));
         let found = build.step(&mut world, "ann", &me, 1, How::Found).unwrap().unwrap();
         assert!(matches!(found, Action::BuildStep { found: true, .. }), "{found:?}");
         assert_eq!(take(&mut build, &mut world, found).as_deref(), Some("put-2: it is there already, and counts"));

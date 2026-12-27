@@ -31,6 +31,7 @@ pub mod hanging;
 pub mod gait;
 pub mod pose;
 pub mod look;
+pub mod lost;
 pub mod graph;
 pub mod landscape;
 pub mod laws;
@@ -146,6 +147,11 @@ pub trait Region {
     fn opens(&mut self, _points: &[[f32; 3]], _size: f32, _out: &mut Vec<f32>) -> Result<bool> {
         Ok(false)
     }
+    /// Whether anything a player built or carved comes within the box from `lo` to `hi`: a stroke on
+    /// the ground, not an area's own shape nor an element's (`lost`).
+    fn built(&self, _lo: [f32; 3], _hi: [f32; 3]) -> bool {
+        false
+    }
     /// Whether it says nothing anywhere: every answer a billion metres off and dry. What an element
     /// opens in it opens nothing (`Composed` does not ask).
     fn empty(&self) -> bool {
@@ -166,6 +172,10 @@ impl<R: Region + ?Sized> Region for &mut R {
 
     fn empty(&self) -> bool {
         (**self).empty()
+    }
+
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        (**self).built(lo, hi)
     }
 
     fn describe(&mut self) -> Result<Description> {
@@ -219,6 +229,10 @@ impl<R: Region + ?Sized> Region for &mut R {
 impl<R: Region + ?Sized> Region for Box<R> {
     fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
         (**self).sample(points, size, out)
+    }
+
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        (**self).built(lo, hi)
     }
 
     fn describe(&mut self) -> Result<Description> {

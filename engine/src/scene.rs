@@ -1273,6 +1273,10 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
         Ok(())
     }
 
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.region.built(lo, hi)
+    }
+
     fn describe(&mut self) -> Result<Description> {
         self.region.describe()
     }

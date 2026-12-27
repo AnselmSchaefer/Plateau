@@ -364,7 +364,9 @@ fn points_within(edit: &Edit, near: f32) -> Vec<[f32; 3]> {
             for k in 0..nz {
                 let d = [along(i, nx, reach[0]), along(j, ny, reach[1]), along(k, nz, reach[2])];
                 let p = [0, 1, 2].map(|a| edit.center[a] + d[a]);
-                if edit.distance(p) <= -(near.least(half[0].least(half[1]).least(half[2]) * 0.5)) {
+                // The outermost of them lie at just that depth: a hair is left for the rounding, which
+                // would else drop a whole side of them.
+                if edit.distance(p) <= -0.99 * near.least(half[0].least(half[1]).least(half[2]) * 0.5) {
                     out.push(p);
                 }
             }
@@ -564,6 +566,24 @@ impl World {
         };
         let of = edit.material.map_or("what is put", |m| m.name());
         Err(Missing { at: points[at], what: format!("{of} put into solid {} is not seen, and nothing digs that out first", now[at].material.name()) })
+    }
+
+    /// Whether what `edit` puts down is ground that lay there before anyone built, all about it too, so
+    /// that nothing of it is ever seen: what it is of. Not where a stroke of `after` digs into it.
+    pub(crate) fn buried(&mut self, size: f32, edit: &Edit, after: &[Edit]) -> Result<Option<crate::Material>, Missing> {
+        let near = NEAR * size;
+        if edit.op != Op::Add || after.iter().any(|a| a.op == Op::Carve && (0..3).all(|k| (a.center[k] - edit.center[k]).abs() < a.shape.half_extents()[k] + edit.shape.half_extents()[k] + near)) {
+            return Ok(None);
+        }
+        let (lo, hi) = edit.bounds();
+        if self.edits.edits().iter().any(|e| {
+            let (l, h) = e.bounds();
+            e.op == Op::Add && (0..3).all(|k| l[k] < hi[k] && lo[k] < h[k])
+        }) {
+            return Ok(None);
+        }
+        let points = points_within(edit, near);
+        Ok(if self.seen_of(edit, size, &points, &[])?.is_empty() { edit.material } else { None })
     }
 
     /// Where something too thin to be drawn is left within `edit`, all of `points` in it being open, as
