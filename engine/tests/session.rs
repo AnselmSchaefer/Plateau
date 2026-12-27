@@ -1014,7 +1014,8 @@ fn walking_out_from_under_a_log_survives_another_players_rollback() {
     let ann = net.join("ann", 41.0, 51.0);
     let cal = net.join("cal", 45.0, 50.0);
     net.quiet();
-    net.act(ann, place(LOG, [44.4579, 0.0, 49.3168], 2.7007198));
+    // Laid on Cal's head from above.
+    net.act(ann, place(LOG, [45.0, 2.0, 50.0], 0.0));
     net.quiet();
     let on_cal = |w: &World| w.graph.supports_of(1).contains(&Node::Player("cal".into()));
     assert!(on_cal(net.session.world()));

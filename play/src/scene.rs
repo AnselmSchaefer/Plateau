@@ -271,7 +271,10 @@ impl SceneVisuals {
         for fall in told {
             // Guessed, and guessed again as a line came first: one fall.
             if paced.falls.get(&fall.id).is_none_or(|f| f.fall.end() != fall.end()) {
-                paced.falls.insert(fall.id, Fall { fall, began: paced.now, landed: false });
+                // Settled further, it goes on from where it began.
+                let same = paced.falls.get(&fall.id).filter(|f| (f.fall.from_pos, f.fall.from_rot) == (fall.from_pos, fall.from_rot));
+                let began = same.map_or(paced.now, |f| f.began);
+                paced.falls.insert(fall.id, Fall { fall, began, landed: false });
             }
         }
         let now = paced.now;
@@ -954,7 +957,7 @@ mod tests {
     #[test]
     fn a_fall_is_drawn_to_its_end_though_the_next_line_ends_it() {
         let mut v = visuals();
-        let fall = FallingElement { id: 5, from_pos: [0.0, 3.0, 0.0], from_rot: [0.0, 0.0, 0.0, 1.0], to_pos: [0.0; 3], to_rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, elapsed: 0.0, duration: 0.8, pivot: None };
+        let fall = FallingElement { id: 5, from_pos: [0.0, 3.0, 0.0], from_rot: [0.0, 0.0, 0.0, 1.0], to_pos: [0.0; 3], to_rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, elapsed: 0.0, duration: 0.8, pivot: None, with: None };
         v.falls_shown(vec![fall], &[fall], &|_| Some(fall.end()));
         let mut last = 3.0;
         for _ in 0..40 {

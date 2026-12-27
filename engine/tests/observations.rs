@@ -90,12 +90,12 @@ fn garden_gauges_keep_their_readings_across_a_restart() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), include_str!("corpus/smart/garden-gauges.plateau"));
     let mut cold = open(root, WorldSave::load(&path).unwrap(), 1.7);
     // Both gauges have settled on the bank or pond floor by the first
-    // wake. The bottom eight marks of the first are below the waterline.
+    // wake. The bottom seven marks of the first are below the waterline.
     for w in [&mut world, &mut cold] {
-        reading(w, 1, 60, 2, 0x00ff);
+        reading(w, 1, 60, 2, 0x007f);
         reading(w, 2, 60, 1, 0);
         frame(w, 1);
-        reading(w, 1, 120, 2, 0x00ff);
+        reading(w, 1, 120, 2, 0x007f);
         reading(w, 2, 120, 1, 0);
     }
     world.set_log(None);

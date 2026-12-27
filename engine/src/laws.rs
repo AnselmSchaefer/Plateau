@@ -27,6 +27,7 @@
 //! | `relations_are_whole` | Every relation joins things that are there (or, for history, were): elements, edits, water bodies; whatever fills an opening is attached to what it is in |
 //! | `rests_are_contacts` | Every `rests_on` is a real contact, within a tolerance of the smaller object's size, between things in the world |
 //! | `none_unsupported` | Every element is ground, rooted, afloat, carried, or rests on or is attached to something |
+//! | `nothing_falls_further` | Asked again how it stands, no loose element that has settled moves |
 //! | `cuts_are_derived` | Every piece made by a cut is `derived_from` what it was cut from, along the cut it carries |
 //! | `graph_round_trips` | The graph written to a save and read back is the same graph |
 
@@ -1961,7 +1962,8 @@ pub fn rests_are_contacts(world: &mut crate::live::World) -> Verdict {
             continue;
         }
         let tf = world.find(a).unwrap().transform();
-        if !world.contacts_at(a, tf).contains(&r.to) {
+        // Wedged between faces too steep to lie on, it rests on them all the same.
+        if !world.contacts_at(a, tf).contains(&r.to) && !world.touched_steeply(a).contains(&r.to) {
             return Err(format!("{r}, but {} does not touch it from above where it is ({}): it moved, or what held it up did", world.element_name(a), at(tf.pos, 1.7)));
         }
     }
@@ -1985,6 +1987,18 @@ pub fn none_unsupported(world: &crate::live::World) -> Verdict {
         }
     }
     Ok(())
+}
+
+/// What settled is at rest: every loose element asked again how it stands, wherever it is, stays
+/// where it is. (What was only ever placed is not asked as it is placed, and may yet go down.)
+pub fn nothing_falls_further(world: &mut crate::live::World) -> Verdict {
+    let was = world.state();
+    let went = world.ask_all_again();
+    world.restore(&was).map_err(|e| e.to_string())?;
+    match went.first() {
+        Some(&(id, d)) => Err(format!("{} (#{id}) asked again goes on by {d} m, and {} others", world.element_name(id), went.len() - 1)),
+        None => Ok(()),
+    }
 }
 
 /// Every piece made by a cut (an element carrying clips) is `derived_from` the element it was cut

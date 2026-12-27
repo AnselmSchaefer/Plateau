@@ -72,9 +72,6 @@ rel derived_from 37 27 clip 1 0 0 0.15906353
 rel rests_on 4 terrain
 rel rests_on 4 20
 rel rests_on 11 terrain
-rel rests_on 11 24
-rel rests_on 11 34
-rel rests_on 11 35
 rel rests_on 14 terrain
 rel rests_on 17 terrain
 rel rests_on 18 terrain

@@ -553,7 +553,18 @@ impl World {
             body.seat = kept.seat;
             body.velocity = kept.velocity;
         }
-        self.players.insert(id.to_string(), body.clone());
+        let was = self.players.insert(id.to_string(), body.clone());
+        // Gone from under it since, whatever they do now or if they only walked: it is asked with the
+        // next thing done, or settled further (hand test, G8: it hung there until something else was
+        // done near it).
+        if was.is_some_and(|w| (w.feet, w.size) != (body.feet, body.size)) {
+            let on = self.resting_on_player(id);
+            if !on.is_empty() {
+                let left = self.unsettled.get_or_insert_default();
+                left.mend.extend(&on);
+                left.unsteady.extend(on);
+            }
+        }
     }
 
     /// `player`'s body as the world knows it, if they are in it.

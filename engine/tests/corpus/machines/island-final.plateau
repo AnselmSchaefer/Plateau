@@ -13,20 +13,19 @@ module elements/modules/tree.wasm sha256 faf32495d128217adc3e2229e19b358a29e4a71
 policy 21 10 owners ann visitor none,none,none,own border 2 spawn 3 role builder person,person,person,any bea
 element 2 elements/modules/tree.wasm seed 5 pos 1352 -22.874153 656 yaw 0 scale 1 size 1.85 after 0 promoted 0 clip -0 -1 -0 -0.8500004 author ann
 el-sdf 2 carve sphere 0 0.8450012 0 0.01 blend 0 mat none size 0.017 tool saw mode world
-element 4 elements/modules/tree.wasm seed 5 pos 1387.0034 -24.038076 654.75 yaw 0 scale 1 size 1.85 after 0 rot 0.70710677 0 0 0.7071068 clip 0 1 0 0.8500004 clip -0 -1 -0 -1.6500063 author ann
-element 5 elements/modules/tree.wasm seed 5 pos 1351.1101 -22.246489 656 yaw 0 scale 1 size 1.85 after 0 rot 0 0 -0.64302343 0.76584655 clip 0 1 0 0.8500004 clip 0 1 0 1.6500063 author ann
-element 7 elements/modules/bench.wasm seed 5 pos 1348.4514 -22.922874 660 yaw 0 scale 1 size 1.85 after 0 rot 0 0 -0.051976576 0.9986483 clip -1 -0 -0 -0 author ann
-element 8 elements/modules/bench.wasm seed 5 pos 1348.1848 -23.232494 660.2285 yaw 0 scale 1 size 1.85 after 0 rot 0.050402198 0.011103393 0.25019604 0.96681863 clip 1 0 0 0 author ann
+element 4 elements/modules/tree.wasm seed 5 pos 1387.0034 -24.038034 654.75 yaw 0 scale 1 size 1.85 after 0 rot 0.70710677 0 0 0.7071068 clip 0 1 0 0.8500004 clip -0 -1 -0 -1.6500444 author ann
+element 5 elements/modules/tree.wasm seed 5 pos 1351.5983 -23.19253 655.65295 yaw 0 scale 1 size 1.85 after 0 rot 0.29802087 0.18428238 -0.5044381 0.7891551 clip 0 1 0 0.8500004 clip 0 1 0 1.6500444 author ann
+element 7 elements/modules/bench.wasm seed 5 pos 1348.3192 -23.228748 659.96094 yaw 0 scale 1 size 1.85 after 0 rot 0.047447506 0.014700498 -0.315173 0.9477334 clip -1 -0 -0 -0 author ann
+element 8 elements/modules/bench.wasm seed 5 pos 1348.6143 -22.184109 660.14056 yaw 0 scale 1 size 1.85 after 0 rot 0.07431514 0.063528866 -0.6587784 0.7459573 clip 1 0 0 0 author ann
 played ann 0.4
 played bea 0.4
 rel derived_from 2 1 clip -0 -1 -0 -0.8500004
-rel derived_from 4 3 clip -0 -1 -0 -1.6500063
-rel derived_from 5 3 clip 0 1 0 1.6500063
+rel derived_from 4 3 clip -0 -1 -0 -1.6500444
+rel derived_from 5 3 clip 0 1 0 1.6500444
 rel derived_from 7 6 clip -1 -0 -0 -0
 rel derived_from 8 6 clip 1 0 0 0
 rel rests_on 5 terrain
 rel rests_on 7 terrain
-rel rests_on 7 8
 rel rests_on 8 terrain
 rel owned_by 2 @ann
 rel owned_by 4 @ann

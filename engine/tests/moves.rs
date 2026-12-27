@@ -161,8 +161,8 @@ fn a_log_on_a_paddled_boat_goes_with_it_and_is_left_at_a_low_stone() {
     assert!(world.find(boat).unwrap().pos[1] < -0.3, "the boat floats");
     let at = world.find(boat).unwrap().pos;
     let (_, boat_top) = heights(&world, boat);
-    // Across the boat, let down onto it from above.
-    let log = place(&mut world, &mut body, "elements/modules/log.wasm", [at[0], boat_top + 0.6, at[2]], std::f32::consts::FRAC_PI_2);
+    // Across the boat behind who rows, let down onto it from above.
+    let log = place(&mut world, &mut body, "elements/modules/log.wasm", [at[0] - 0.6, boat_top + 0.6, at[2]], std::f32::consts::FRAC_PI_2);
     assert!(world.graph.contains(&Relation::rests_on(log, Node::Element(boat))), "the log rests on the boat: {:?}", world.graph.supports_of(log));
     let (log_low, log_top) = heights(&world, log);
     laws_hold(&mut world);

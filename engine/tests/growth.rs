@@ -1251,6 +1251,12 @@ fn carve_from_deck(w: &mut World, id: u32, at: f32, edit: plateau_engine::edit::
     out
 }
 
+/// `at` is `lift` above `from`, but for the rounding of what turned with its deck.
+fn raised_by(at: [f32; 3], from: [f32; 3], lift: f32) {
+    assert_eq!((at[0], at[2]), (from[0], from[2]));
+    assert!((at[1] - from[1] - lift).abs() < 1e-5, "{from:?} came to {at:?}");
+}
+
 #[test]
 fn undoing_a_notch_that_tipped_the_rope_puts_it_back_on_the_raised_deck() {
     use plateau_engine::edit::Edit;
@@ -1277,7 +1283,7 @@ fn undoing_a_notch_that_tipped_the_rope_puts_it_back_on_the_raised_deck() {
     assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
     assert!(w.contacts_at(3, back.transform()).contains(&Node::Element(2)));
     apply(&mut w, Action::Redo);
-    assert_eq!(w.find(3).unwrap().pos, [tipped.pos[0], tipped.pos[1] + lift, tipped.pos[2]]);
+    raised_by(w.find(3).unwrap().pos, tipped.pos, lift);
 }
 
 #[test]
@@ -1500,7 +1506,7 @@ fn redoing_a_notch_undone_before_growth_tips_the_rope_on_the_raised_deck() {
     for _ in 0..2 {
         apply(&mut w, Action::Redo);
         let after = w.find(3).unwrap().clone();
-        assert_eq!(after.pos, [tipped.pos[0], tipped.pos[1] + lift, tipped.pos[2]]);
+        raised_by(after.pos, tipped.pos, lift);
         assert_eq!(after.rot, tipped.rot);
         assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
         assert!(w.contacts_at(3, after.transform()).contains(&Node::Element(2)));

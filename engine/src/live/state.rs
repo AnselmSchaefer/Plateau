@@ -75,6 +75,12 @@ struct Live {
     held: BTreeMap<String, Held>,
     /// What floats (how it does is worked out again).
     floating: Vec<u32>,
+    /// What of it lies on the bottom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aground: Vec<u32>,
+    /// `World::fall_limit`, if it is not the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fall_limit: Option<usize>,
     piloting: BTreeMap<String, u32>,
     held_inputs: BTreeMap<String, crate::Inputs>,
     unsettled: Option<Pending>,
@@ -215,6 +221,8 @@ impl World {
             next_id: self.next_id,
             held: self.held.clone(),
             floating: self.floating.keys().copied().collect(),
+            aground: self.floating.iter().filter(|(_, c)| c.aground).map(|(&id, _)| id).collect(),
+            fall_limit: (self.fall_limit != super::FALL_LIMIT).then_some(self.fall_limit),
             piloting: self.piloting.clone(),
             held_inputs: self.held_inputs.clone(),
             unsettled: self.unsettled.clone(),
@@ -472,8 +480,9 @@ impl World {
         }
         self.objects = objects;
         self.unsolid = live.unsolid.iter().cloned().collect();
-        let stale = CachedBuoyancy { state: BuoyancyState::Dry { floor_y: 0.0 }, world_rev: u64::MAX, rider_kg: 0.0 };
-        self.floating = live.floating.iter().map(|&id| (id, stale)).collect();
+        let stale = |aground| CachedBuoyancy { state: BuoyancyState::Dry { floor_y: 0.0 }, aground, world_rev: u64::MAX, rider_kg: 0.0 };
+        self.fall_limit = live.fall_limit.unwrap_or(super::FALL_LIMIT);
+        self.floating = live.floating.iter().map(|&id| (id, stale(live.aground.contains(&id)))).collect();
         self.shown.retain(|id, _| live.floating.binary_search(id).is_ok());
         self.vehicles.clone_from(&live.vehicles);
         for v in self.vehicles.values_mut() {

@@ -240,6 +240,10 @@ pub struct Done {
     pub continues: bool,
     /// The player who made it (`World::apply` names it once the action is done); only they undo it.
     pub author: String,
+    /// What was still falling when it was made (undone, what was when it was undone): it falls on
+    /// once this is undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled: Option<super::falls::Pending>,
 }
 
 impl Done {
@@ -320,7 +324,7 @@ impl History {
     /// action is done (`World::apply`), and what of others' undoing it overlaps is no longer
     /// redone then.
     pub fn push(&mut self, action: WorldAction) {
-        self.undo.push(Arc::new(Done { project: None, action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new() }));
+        self.undo.push(Arc::new(Done { project: None, action, graph: GraphDelta::default(), inventory: Vec::new(), continues: false, author: String::new(), unsettled: None }));
         self.pushed += 1;
     }
 
@@ -336,9 +340,11 @@ impl History {
         let mut inventory = Vec::new();
         let mut continues = false;
         let mut author = String::new();
+        let mut unsettled = None;
         for (i, d) in tail.into_iter().map(Arc::unwrap_or_clone).enumerate() {
             if i == 0 {
                 continues = d.continues;
+                unsettled = d.unsettled;
             }
             if author.is_empty() && !d.author.is_empty() {
                 author = d.author;
@@ -347,7 +353,7 @@ impl History {
             graph.extend(d.graph);
             inventory.extend(d.inventory);
         }
-        self.undo.push(Arc::new(Done { project: None, action: WorldAction::Many(actions), graph, inventory, continues, author }));
+        self.undo.push(Arc::new(Done { project: None, action: WorldAction::Many(actions), graph, inventory, continues, author, unsettled }));
     }
 
     /// Where `player`'s last change is among every player's.

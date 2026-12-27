@@ -120,7 +120,11 @@ fn played(name: &str, start: WorldSave, log: &Path, about: [f32; 3]) -> String {
 fn check_graph(name: &str, seq: u64, world: &mut World) {
     use plateau_engine::laws;
     let before = world.hash();
-    if let Err(why) = laws::graph_and_contacts(world).unwrap() {
+    // A thing stays as it was placed until something near it changes, so only what settled is asked:
+    // not the crowd's pillar, the grove's rope, or the island once its bench is placed (line 20).
+    let only_placed = matches!(name, "crowd" | "grove") || (name == ISLAND && seq >= 20);
+    let settled = |world: &mut World| if only_placed { Ok(()) } else { laws::nothing_falls_further(world) };
+    if let Err(why) = laws::graph_and_contacts(world).unwrap().and_then(|_| settled(world)) {
         panic!("{name} line {seq}: {why}");
     }
     assert_eq!(world.hash(), before, "{name} line {seq}: checking the graph changed the replay");

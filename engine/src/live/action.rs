@@ -672,6 +672,12 @@ impl World {
                 self.write_log(actor.id, said, clock, &action, &outcome, before);
                 outcome
             }
+            Action::Settle => {
+                let falling = self.lay_down_falls();
+                let outcome = self.make(&mut actor, Action::Settle);
+                self.carry_on_falls(falling);
+                outcome
+            }
             action => self.make(&mut actor, action),
         };
         for (p, feet, yaw) in stood {
@@ -719,6 +725,11 @@ impl World {
         self.inv_journal.clear();
         self.pending = Default::default();
         let pushed = self.history.pushed;
+        // What was falling before it: undone, that falls on.
+        let mut left = self.unsettled.clone();
+        if let Some(held) = self.held_by(actor.id).filter(|h| h.falling) {
+            left.get_or_insert_default().unsteady.insert(held.id);
+        }
         // Run the resolved action through the ordinary dispatch, refit,
         // support and history paths. The log retains the whole request.
         let request = action;
@@ -818,11 +829,6 @@ impl World {
         } else {
             None
         };
-        // Undone or redone, what was left unsettled is left as it is (it went with what was undone,
-        // or is settled as it was when redone).
-        if matches!(action, Action::Undo | Action::Redo | Action::TakeBack { .. }) && outcome.is_done() {
-            self.unsettled = None;
-        }
         if refit && outcome.is_done()
             && let Some(edit) = self.edits.edits().last().copied()
             && let Err(why) = self.refit_openings(&edit)
@@ -938,6 +944,7 @@ impl World {
             done.project = project_change;
             done.graph = delta.clone();
             done.inventory = inv_delta.clone();
+            done.unsettled = left;
         }
         // Its change is the actor's (settling further, the change's it continues), and what of
         // others' undoing it meets is no longer redone (R1).
@@ -1648,7 +1655,8 @@ impl World {
         let mut undone = Vec::new();
         let mut refused = None;
         for g in group {
-            let done = self.history.undo.remove(g);
+            let mut done = self.history.undo.remove(g);
+            let latest = g == self.history.undo.len();
             self.gone_edit = None;
             said = match self.undo_one(done.action.clone(), body) {
                 Ok(said) => said,
@@ -1667,6 +1675,10 @@ impl World {
             }
             self.revert_graph(&done.graph, false);
             self.revert_inventory(&done.inventory, false);
+            // What was still falling when it was made falls on; what falls now goes with it.
+            if latest {
+                std::mem::swap(&mut self.unsettled, &mut Arc::make_mut(&mut done).unsettled);
+            }
             // A stroke taken out from among others: the graph names those after it one place down.
             if let Some(gone) = self.gone_edit.take() {
                 let to = super::history::without_edit(gone);
@@ -1829,6 +1841,7 @@ impl World {
         }
         self.revert_graph(&done.graph, true);
         self.revert_inventory(&done.inventory, true);
+        self.unsettled_again(&mut done);
         self.trim_others_redo(&done);
         self.history.undo.push(done);
         // And what settled further after it.
@@ -1849,11 +1862,24 @@ impl World {
             };
             self.revert_graph(&next.graph, true);
             self.revert_inventory(&next.inventory, true);
+            self.unsettled_again(&mut next);
             self.trim_others_redo(&next);
             self.history.undo.push(next);
         }
         self.history.redo.retain(|_, s| !s.is_empty());
         Outcome::Done(self.summary(said))
+    }
+
+    /// What `done`, redone, had left unsettled when it was undone is so again; else what is unsettled
+    /// now stays so (asked again, what stands does not move).
+    fn unsettled_again(&mut self, done: &mut Arc<Done>) {
+        let now = self.unsettled.clone();
+        if now != done.unsettled {
+            let left = std::mem::replace(&mut Arc::make_mut(done).unsettled, now);
+            if left.is_some() {
+                self.unsettled = left;
+            }
+        }
     }
 
     /// Redoes one change (its graph is redone by `redo`): what to say, or why it could not be, the

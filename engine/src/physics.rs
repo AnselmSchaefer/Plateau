@@ -726,8 +726,10 @@ pub enum BuoyancyState {
         water_y: f32,
         bed_y: f32,
         /// Resting `PlacementTransform::pos[1]` so the hull sits at its Archimedes draft
-        /// (clamped above `bed_y` in shallow water).
+        /// (clamped above `bed_y` in shallow water: `aground`).
         target_y: f32,
+        /// The bed is nearer than the water it needs to float free.
+        aground: bool,
         /// Fraction `[0.15, 0.92]` of the object's vertical height submerged beneath `water_y`.
         submerged_fraction: f32,
         /// Gentle deterministic bobbing amplitude proportional to object scale.
@@ -881,8 +883,11 @@ pub fn compute_buoyancy(
     let target_y = max_f32(float_y, seat_on_bed_y);
     let bob_amplitude = clamp_f32(0.014 * scale, 0.0005, 0.20);
 
-    Ok(BuoyancyState::Floating { water_y, bed_y, target_y, submerged_fraction, bob_amplitude })
+    Ok(BuoyancyState::Floating { water_y, bed_y, target_y, aground: seat_on_bed_y > float_y, submerged_fraction, bob_amplitude })
 }
+
+/// The least water a floating thing is paddled over, times its scale.
+pub const LEAST_DEPTH: f32 = 0.04;
 
 /// Advances a piloted floating object (e.g. a wooden rowboat or felled log raft) smoothly across
 /// water for one tick `dt`, turning by `turn_rate` (rad/s) and paddling forward at `forward_speed`
@@ -931,7 +936,7 @@ pub fn step_floating_move(
     let can_advance = match cand_buoy {
         BuoyancyState::Floating { water_y, bed_y, .. } => {
             // Require at least a shallow water cushion AND open space (no solid wall) at bow!
-            let enough_depth = (water_y - bed_y) >= 0.04 * scale;
+            let enough_depth = (water_y - bed_y) >= LEAST_DEPTH * scale;
             let bow_clear = if abs_f32(forward_speed) > 1e-4 {
                 let sign = if forward_speed >= 0.0 { 1.0 } else { -1.0 };
                 let bow_dist = max_f32((phys.local_hi[2] - phys.local_lo[2]) * 0.52 * scale, 0.25 * scale);
@@ -964,6 +969,8 @@ pub fn step_floating_move(
     candidate_pos[0] = final_xz[0];
     candidate_pos[2] = final_xz[1];
     candidate_pos[1] = match buoy {
+        // Over the bottom it scrapes along no lower than it lies.
+        BuoyancyState::Floating { target_y, aground: true, .. } => max_f32(target_y, cur_tf.pos[1]),
         BuoyancyState::Floating { target_y, bob_amplitude, .. } => {
             let bob = math::sin(elapsed_time * 2.2) * bob_amplitude;
             target_y + bob

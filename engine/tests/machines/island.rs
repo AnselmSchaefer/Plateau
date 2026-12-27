@@ -89,13 +89,13 @@ fn survivors(world: &mut World) {
 
 pub(super) fn check(world: &mut World, seq: u64) {
     match seq {
-        9 | 10 => assert_eq!(world.held_by("ann").unwrap().id, 4),
-        11 => assert!(world.floating.contains_key(&4)),
-        14..=17 => {
+        10 | 11 => assert_eq!(world.held_by("ann").unwrap().id, 4),
+        12 => assert!(world.floating.contains_key(&4)),
+        15..=18 => {
             assert_eq!(world.body_of("bea").unwrap().size, TINY);
-            cavity(world, seq == 15 || seq == 17);
+            cavity(world, seq == 16 || seq == 18);
         }
-        19 => assert_eq!(world.runtime.affordances_of(6).unwrap().seats.len(), 2),
+        20 => assert_eq!(world.runtime.affordances_of(6).unwrap().seats.len(), 2),
         _ => {}
     }
 }

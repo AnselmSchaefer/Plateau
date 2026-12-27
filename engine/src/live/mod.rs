@@ -26,6 +26,7 @@
 //! them, and saved.
 
 pub mod action;
+mod afloat;
 mod buried;
 pub mod characters;
 pub mod clock;
@@ -74,12 +75,13 @@ use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldS
 use crate::MeshSdf;
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
-use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy};
+use crate::physics::{BuoyancyState, Inventory, LEAST_DEPTH, Tool, WorldMode, compute_buoyancy};
 use crate::rules::RuleBook;
 use crate::scene::{Combined, SceneWorld, ray_aabb};
 use crate::water::{WaterLog, bounds_affect_chunk};
 use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chunk, math};
 
+use afloat::Afloat;
 pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
 pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
@@ -171,7 +173,7 @@ pub struct Changes {
     /// What scripts did to players while a session's clock ran (`clock`): each player's window does
     /// its own.
     pub told: Vec<Told>,
-    /// What began to fall. In a shared world the next line ends every fall (`finish_all_falls`), so a
+    /// What began to fall, or goes on falling further (from where it began). In a shared world the next line ends every fall (`finish_all_falls`), so a
     /// window there draws them by itself.
     pub falls: Vec<FallingElement>,
 }
@@ -195,6 +197,8 @@ pub struct FallingElement {
     pub elapsed: f32,
     pub duration: f32,
     pub pivot: Option<[f32; 3]>,
+    /// What it falls with, if not by itself.
+    pub with: Option<u32>,
 }
 
 impl FallingElement {
@@ -232,12 +236,20 @@ impl FallingElement {
 pub struct Held {
     pub id: u32,
     pub from: PlacementTransform,
+    /// It was still falling there: put back, it falls on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub falling: bool,
+    /// Something has changed there since: put back, it is asked how it stands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shaken: bool,
 }
 
 /// A floating element's buoyancy, kept while nothing about it changes, so still boats ask nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct CachedBuoyancy {
     pub state: BuoyancyState,
+    /// It lies on the bottom, in water it can be paddled off in: held up as anything loose is.
+    pub aground: bool,
     pub world_rev: u64,
     pub rider_kg: f32,
 }
@@ -1490,7 +1502,7 @@ impl World {
         let sdf_bounds = self.sdf_bounds_of(&pl);
         self.runtime.set_held(id, true, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
-        self.held.insert(player.to_string(), Held { id, from: pl.transform() });
+        self.held.insert(player.to_string(), Held { id, from: pl.transform(), falling: self.unsettled.as_ref().is_some_and(|p| p.unsteady.contains(&id)), shaken: false });
         // Carried, no one sits in it or works it (phase M), and it is no body the world steps.
         self.unseat_from(id);
         self.forget_vehicle(id);
@@ -1505,7 +1517,7 @@ impl World {
     /// Sets what `player` carries down at `tf`: back in collisions and the SDF, settled on water;
     /// the move recorded for undo if `undoable`; `body`, if given, lifted out of it.
     pub fn release_held(&mut self, player: &str, tf: PlacementTransform, undoable: bool, body: Option<&mut Body>) -> Option<u32> {
-        let Held { id, from } = self.held.remove(player)?;
+        let Held { id, from, .. } = self.held.remove(player)?;
         let sdf_bounds = self.find(id).and_then(|pl| self.sdf_bounds_of(pl));
         let scale = self.find(id).map_or(1.0, |pl| pl.scale);
         if let Some(pos) = self.index_of(id) {
@@ -1670,10 +1682,32 @@ impl World {
         {
             buoy = BuoyancyState::Dry { floor_y: old_tf.pos[1] };
         }
+        // Where the bottom or the bank is in its way, it is not afloat: it lies there, or falls.
+        let mut aground = false;
+        match &mut buoy {
+            BuoyancyState::Floating { target_y, aground: shallow, bob_amplitude, water_y, bed_y, .. } => match self.how_afloat(id, old_tf, *target_y, *shallow) {
+                Afloat::Free => {}
+                // In hardly any, it just lies there.
+                Afloat::Aground if *water_y - *bed_y < LEAST_DEPTH * old_tf.scale => buoy = BuoyancyState::Dry { floor_y: old_tf.pos[1] },
+                Afloat::Aground => (aground, *target_y, *bob_amplitude) = (true, old_tf.pos[1], 0.0),
+                Afloat::Not => {
+                    self.pending.mend.insert(id);
+                    self.pending.unsteady.insert(id);
+                    buoy = BuoyancyState::Dry { floor_y: old_tf.pos[1] };
+                }
+            },
+            // Lying on the bottom, it has sunk.
+            BuoyancyState::Sinking { target_y, .. } if !self.contacts_at(id, old_tf).is_empty() => *target_y = old_tf.pos[1],
+            _ => {}
+        }
         match buoy {
             BuoyancyState::Floating { target_y, .. } | BuoyancyState::Sinking { target_y, .. } => {
                 if buoy.is_floating() {
-                    self.floating.insert(id, CachedBuoyancy { state: buoy, world_rev, rider_kg: extra_load_kg });
+                    // Off the bottom, or on it, it rests on something else now.
+                    if self.floating.get(&id).is_some_and(|c| c.aground) != aground {
+                        self.pending.mend.insert(id);
+                    }
+                    self.floating.insert(id, CachedBuoyancy { state: buoy, aground, world_rev, rider_kg: extra_load_kg });
                 } else {
                     self.floating.remove(&id);
                     self.piloting.retain(|_, p| *p != id);
@@ -1740,14 +1774,13 @@ impl World {
             if phys.rooted {
                 continue;
             }
-            // Resting on another element (a log on a bridge over water), a rider's weight does not
-            // press it down through what holds it.
-            if !self.floating.contains_key(&id) && self.graph.supports_of(id).iter().any(|n| matches!(n, Node::Element(_))) {
-                continue;
-            }
             let rest = pl.transform();
             let load = if standing == Some(id) { rider_kg } else { 0.0 };
             let buoy = match self.floating.get(&id).copied() {
+                // Resting on something (the bottom, a bridge over water), a rider's weight does not
+                // press it down through what holds it.
+                None => Some(BuoyancyState::Dry { floor_y: rest.pos[1] }),
+                Some(c) if c.aground => Some(BuoyancyState::Dry { floor_y: rest.pos[1] }),
                 Some(c) if c.world_rev == world_rev && (c.rider_kg - load).abs() <= 1e-2 => Some(c.state),
                 _ => compute_buoyancy(&phys, rest, &mut self.region, load).ok(),
             };
@@ -1756,7 +1789,7 @@ impl World {
                 BuoyancyState::Floating { target_y, bob_amplitude, .. } => {
                     // Only what floats is kept so: showing it changes nothing the world knows.
                     if let Some(c) = self.floating.get_mut(&id) {
-                        *c = CachedBuoyancy { state: buoy, world_rev, rider_kg: load };
+                        *c = CachedBuoyancy { state: buoy, aground: false, world_rev, rider_kg: load };
                     }
                     (target_y + math::sin(self.float_time * 2.2 + id as f32 * 1.13) * bob_amplitude, 6.0)
                 }

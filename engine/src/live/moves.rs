@@ -376,12 +376,12 @@ impl World {
         }
     }
 
-    /// Signed distances from `pts` to the players' bodies in the world (`only` one, if named), as a
+    /// Signed distances from `pts` to the players' bodies in the world (of those asked for), as a
     /// body collides (`InTheWay::balls`): `far` where none is nearer, and whose is nearest.
-    pub(super) fn body_distances(&self, pts: &[[f32; 3]], only: Option<&str>, far: f32) -> (Vec<f32>, Vec<Option<String>>) {
+    pub(super) fn body_distances(&self, pts: &[[f32; 3]], whom: impl Fn(&str) -> bool, far: f32) -> (Vec<f32>, Vec<Option<String>>) {
         let mut d = vec![far; pts.len()];
         let mut whose = vec![None; pts.len()];
-        for (p, b) in self.players.iter().filter(|(p, _)| only.is_none_or(|o| o == p.as_str())) {
+        for (p, b) in self.players.iter().filter(|(p, _)| whom(p)) {
             let (balls, r) = InTheWay::of(b.feet, b.size).balls();
             for (i, &q) in pts.iter().enumerate() {
                 for c in &balls {
@@ -947,6 +947,7 @@ impl World {
                     let (moved, _) = self.slide(id, dir, far, None);
                     if !moved.is_empty() {
                         done.extend(moved);
+                        self.refloat(id);
                         self.settle_relations(id);
                         self.pending.mend.insert(id);
                         self.pending.unsteady.insert(id);

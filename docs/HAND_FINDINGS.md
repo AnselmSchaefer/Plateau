@@ -31,7 +31,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   overlapping strokes over a stone layer, with both brush sizes. Recorded hashes may change
   (`engine/tests/machines.rs`, `PLATEAU_KEEP=1`), as may kept saves with masked strokes.
 
-### G2. A felled oak is on the ground at once instead of tipping over — open
+### G2. A felled oak is on the ground at once instead of tipping over — fixed 2026-12-27
 
 - **Step:** 2.6. **Seen:** 2026-12-24, picture `1798112193.png` (the end only); `target/hand/2.jsonl`,
   seq 9332 to 9336.
@@ -47,8 +47,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** a `Settle` carries on the fall being shown, from where it is drawn to the new end,
   without touching what the world holds or the log. A test that cuts an oak, settles it as the
   window does and asks that it is still shown near upright after a tick or two.
+- **Fixed:** falls still being shown are laid down in the world before an action and carried on after it (`lay_down_falls`,
+  `carry_on_falls`), so a `Settle` goes on with the one fall, from where it is drawn. The log and the result are the same as before.
+  Test: `a_felled_oak_is_seen_to_tip_over` (`engine/tests/holds.rs`).
 
-### G3. A crown laid in the pond stands stiffly on one bough, its trunk in the air — open
+### G3. A crown laid in the pond stands stiffly on one bough, its trunk in the air — fixed 2026-12-27, see R2
 
 - **Step:** 2.10. **Seen:** 2026-12-24, picture `1798112370.png`; `target/hand/2.jsonl`, seq 20169.
 - **Expected:** it lies in the water as far as the pond lets it, trunk down in or on the water.
@@ -63,6 +66,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   Leaves are not solid: they reach 1 m into the bed and hold nothing up. `island-i5`: not looked at.
 - **Fix wanted, to be decided:** let what touches the bed tip as on land, with the water bearing its
   share; perhaps also turn what floats free to lie at rest. Bigger than G1 and G2.
+- **Fixed:** what cannot float free for want of depth is not afloat: it falls and tips as on land, the water bearing its share of the
+  weight (`engine/src/live/afloat.rs`). A log lying so in water can still be paddled off. What floats free is not turned. Tests:
+  `a_crown_laid_in_the_pond_does_not_stand_on_one_bough` (any way round), `a_log_aground_is_paddled_off`.
 
 ### G4. On floating wood, a tiny's figure bobs twice as far as the wood — open
 
@@ -127,7 +133,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   nearest to it: a strand cut in two is no use to either piece. Whole strands go with the crown. Replay:
   `target/hand/keep/g43-aim-and-leaves.rs` with `g42-willow.jsonl`.
 
-### G8. A sawn piece is held up by the person standing on it, and stays up when they leave — open
+### G8. A sawn piece is held up by the person standing on it, and stays up when they leave — fixed 2026-12-27, see R2
 
 - **Step:** 2.21. **Seen:** 2026-12-24, pictures `1798113403.png` (before), `1798113457.png` (after the
   cut, a person of 1.7 m on the piece), `1798113554.png` (after a restart, nobody on it);
@@ -148,6 +154,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** someone standing on a piece never holds it up; and what did rest on a body is shaken
   when the body moves on a clock step too. A test that saws a trunk over a ditch while standing on it,
   and one that steps out from under a piece with only `Advance` after. `island-i5` not looked at.
+- **Fixed:** someone standing on a thing holds none of it up; what falls onto someone rests on them, and is asked again when they move
+  or are gone, on a clock step too. Two more causes were behind it. The upright sawn faces of the halves counted as something to lie on;
+  how level a face is, is now asked. And a piece could slide into its neighbour, because only the ground was asked on the way. Tests:
+  `a_trunk_sawn_over_a_ditch_goes_down_with_who_stands_on_it`, `what_lay_on_someone_falls_as_they_walk_off`.
 
 ### G9. Pebbles stay hanging in the air where the shovel lowered the lawn — open
 
@@ -336,7 +346,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** while replaying, give the body the profile of the line's own player each time
   (`World::sync_body_profile`, `engine/src/live/characters.rs:95`), with a test on this recording.
 
-### G21. A felled crown stays up on one bough after the piece it leaned on is carried off — open, important
+### G21. A felled crown stays up on one bough after the piece it leaned on is carried off — fixed 2026-12-27, see R2
 
 - **Step:** 3.12. **Seen:** 2026-12-24, picture `1798115703.png`: the island's oak, its short trunk level in
   the air.
@@ -354,6 +364,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** ask the neighbours of the old place, best already when the piece is picked up. A test on
   this recording: after line 11 the crown stands on more than one point under its middle. The fix changes
   what the recording comes to, so its kept hash must be replayed and pinned again.
+- **Fixed:** what a thing held up, or was leaned on by, is asked again as soon as it is picked up. Picked up in the middle of its own fall
+  and undone, it falls on. Set back with `Return` it lies as it did, or, if something changed there
+  meanwhile, is asked again how it stands, from the nearest free place. Tests:
+  `put_back_it_lies_as_it_did_or_falls_if_what_held_it_has_gone`,
+  `a_felled_tree_sawn_to_pieces_leaves_nothing_hanging`, `taken_up_as_it_fell_and_undone_it_falls_on`; the kept `island.jsonl` is recorded again.
 
 ### G22. Taking a picture wipes the line one wanted to picture — open, low priority
 
@@ -489,7 +504,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** whoever walks towards a hold within its reach is drawn to it and climbs. This touches option 2
   of G31, but keep to holds, so that nobody climbs air.
 
-### G33. A sawn oak stays standing on its stump, held by the 44 g deck on its bough — open, important
+### G33. A sawn oak stays standing on its stump, held by the 44 g deck on its bough — fixed 2026-12-27, see R2
 
 - **Step:** 5.20, done in `target/hand/rope.plateau` after the oak had grown. **Seen:** 2026-12-24, picture
   `1798126605.png`; `target/hand/5c.jsonl`, seq 14295 and 14582: sawn through at 0.45 and 0.82 m, both times it stands.
@@ -509,6 +524,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   with deck, rope and house sawn from eight sides, down from each.
 - **To reproduce:** `target/hand/keep/g33-saw.rs` (with `rope.plateau` and `g33-saw.jsonl` there) and
   `g33-eight-ways.rs`.
+- **Fixed:** what only a loose thing on it, or beside it, would stop in its fall takes that along, if it does not stand without it. A push
+  that is stopped is not the end: the piece is asked again without it, so nothing stays leaning in the air. Test:
+  `a_sawn_oak_goes_over_with_what_lies_on_its_boughs`.
 
 ### G34. A lake placed on a slope leaves the turf hanging over its bank like a roof — open
 
@@ -654,7 +672,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   where one now aims, and lets go only where nothing can hang.
 - **Fix wanted:** let go of any snap once it is placed. A test beside those of `PlaceMode`.
 
-### G42. Sawn low, the willow stays upright on its stump and bits of its crown fall off instead — open, important
+### G42. Sawn low, the willow stays upright on its stump and bits of its crown fall off instead — fixed 2026-12-27, see R2
 
 - **Step:** 7.2. **Seen:** 2026-12-25, picture `1798221963.png`; `target/hand/7-2.jsonl`, seq 882 and 2278 (sawn at 0.48
   and 0.47 m: fails), 1578 and 2022 (0.78 and 0.71 m: falls right over).
@@ -674,6 +692,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   cells where it is thinner than a cell. Test: willow and oak sawn at every centimetre from 0.3 to 1.5 m: two pieces, the
   upper one down. G33 has the same look (it stands on its cut) from another cause.
 - **To try again:** `target/hand/keep/g42-willow.rs` (with `sweep` as argument for the heights) and `g42-willow.jsonl`.
+- **Fixed:** before a part is told to have come off, wood thinner than a cell is looked for between it and the rest, in finer cells
+  (`Grid::join_thin`, `engine/src/support.rs`); and the push goes on to both pieces. Test:
+  `a_tree_sawn_at_any_height_goes_over_in_one` (`PLATEAU_EVERY_CM=1` asks every centimetre).
 
 ### G43. After a tree came apart, `K` aimed at the trunk saws a twig elsewhere instead — open, important
 
@@ -706,7 +727,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   and calls it gone; the pieces are told by number, not by where they stand. A test there wants it so.
 - **Fix wanted:** follow what was set out into its pieces: "in a puddle: sawn, its stump is a willow stump, stopped: ...".
 
-### G46. A trunk laid with one end over a puddle floats on it, in the air — open, important
+### G46. A trunk laid with one end over a puddle floats on it, in the air — fixed 2026-12-27, see R2
 
 - **Step:** 7.5. **Seen:** in the recording only, 2026-12-25; `target/hand/7-2.jsonl`, seq 56950. The tester laid the willow's trunk
   with its crown (88 kg, about 4 m long) back beside the stump; the trial's puddle there is 1 m wide and 11 cm deep.
@@ -720,6 +741,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   under it, wet or not. Look at **G3** with it (a crown standing stiffly in the pond), perhaps the same sum.
   Tests: a trunk half over a puddle lies down; a log in the pond floats as before.
 - Replay: `target/hand/keep/g46-puddle-float.rs` with `g46-willow.jsonl`.
+- **Fixed:** the points of its wood are asked whether they are in water, not five of its box; water that does not carry all of it bears its
+  share, and the ground the rest (`engine/src/live/afloat.rs`). Tests: `a_trunk_half_over_a_puddle_lies_down`, `a_log_in_the_pond_floats`.
 
 ### G47. `F` at a lamp that cannot shine, or beside its switch, does nothing and says nothing — open, small
 
@@ -735,7 +758,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** `F` always answers: "its bulb is cut off", "no energy in this part", "aim at the red switch". Not
   for the lamp alone: whatever is used and cannot do anything says why. A lamp may also take `F` anywhere on it.
 
-### G48. A sawn log hangs in the air, held up by two small pieces that hang on it — open, important, see R2
+### G48. A sawn log hangs in the air, held up by two small pieces that hang on it — fixed 2026-12-27, see R2
 
 - **Step:** 7.10, sawing the felled oak again and again. **Seen:** 2026-12-25, picture `1798223690.png`; `target/hand/7b.jsonl`, cuts at seq
   23575 to 25065.
@@ -752,6 +775,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   after nine `Settle` in a row had moved it. Perhaps the most one thing may fall (`MOST_FALLS_OF_ONE`); not looked into. It is so in the save as well
   (`target/hand/7.plateau`), where 36 still "rests on" the player, who has long gone: G8.
 - Replay: `target/hand/keep/g48-logs.rs` with `g48-logs.jsonl`.
+- **Fixed:** by the rule under R2: a touch bears a thing only if what is touched stands without it (`borne_without`), and only on a face
+  not steeper than 60 degrees. Piece 38 beside it: a fall that brings a piece lower no longer counts toward the most it may fall. Test:
+  `a_felled_tree_sawn_to_pieces_leaves_nothing_hanging`; tried besides on two trees, 25 seeds of 20 cuts each: nothing left in the air.
 
 ### G49. After a change of the contract the Gallery no longer knows its entries by name — open, important
 
@@ -1034,7 +1060,7 @@ and **G39** (the door's leaf becomes one with its frame, its trim stays behind).
   **G42** (what holds what is known, not read off 7 cm cells; the push is a fault apart). **G43** is not
   solved by it: aiming must go by the wood, not the box.
 
-### R2. "Held up" is asked of one thing at a time, by touch alone
+### R2. "Held up" is asked of one thing at a time, by touch alone — fixed 2026-12-27
 
 Whether a thing stands is told from what it touches, not from what really bears it. Hence **G48** (pieces hold each other
 up), **G46** (one wet point carries a whole trunk) and **G8** (the person on top holds the log). **G33** (a 44 g
@@ -1050,6 +1076,11 @@ to the same work: what happens to a pile when one thing in it changes.
 - **What keeps it so:** a law checked after every settling in the tests, on all kept recordings: no loose thing at rest
   without such a bearing. And a test that saws a felled tree at random twenty times and then looks for anything in the air.
 - **Cost:** the kept hashes change where something now falls that hung before. The work must stay with what an action touches.
+- **Fixed:** by that rule (`engine/src/live/falls.rs`, `afloat.rs`, `relations.rs`). Two laws keep it so, `none_unsupported` and
+  `nothing_falls_further` (asked again how it stands, nothing that has settled moves; `engine/src/laws.rs`). They are asked in
+  `engine/tests/holds.rs` and over the recordings of `engine/tests/machines.rs`. The hashes were recorded and pinned again.
+- **Not in it:** a thing that is only *placed* stays as it was placed until something near it changes. Asked at once, a rope slid off its deck
+  and a lamp tipped over, since an element cannot say yet how it is fastened: that is R1.
 
 ### R3. Whether a thing fits is not asked of the thing as it will be, where it will be — fixed 2026-12-26
 

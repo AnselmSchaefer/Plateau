@@ -112,6 +112,9 @@ impl World {
             CarryDecision::Blocked(reason) => Outcome::Denied(reason),
             CarryDecision::Allowed { .. } => {
                 self.take_held(actor.id, id);
+                // What leaned on it, or lay on it, is asked now: once it is set down elsewhere, nothing
+                // near it says what it stood by (hand test, G21: a crown stayed up on one bough).
+                self.shaken(id);
                 let name = self.element_name(id);
                 Outcome::Done(self.summary(format!("carrying {name} ({}) — H flat, R/T turn, Wheel tilt, LMB/G place", format_mass(phys.world_mass_kg))))
             }
@@ -163,13 +166,20 @@ impl World {
     /// Puts what `player` carries back where it was picked up.
     pub(super) fn return_held(&mut self, player: &str) -> Outcome {
         let Some(held) = self.held_by(player) else { return Outcome::Unchanged(String::new()) };
+        // What it held up may lie there by now: then beside it, or on it.
+        let from = self.place_to_set_down(held.id, held.from).unwrap_or(held.from);
         if let Some(mut pl) = self.find(held.id).cloned() {
-            pl.set_transform(held.from);
+            pl.set_transform(from);
             if let Some(why) = self.staked_off_at(player, &pl) {
                 return Outcome::Denied(why);
             }
         }
-        self.release_held(player, held.from, false, None);
+        self.release_held(player, from, from != held.from, None);
+        // What held it there may have gone meanwhile. (With nothing changed there, it lies as it did.)
+        if held.falling || held.shaken || from != held.from {
+            self.pending.mend.insert(held.id);
+            self.pending.unsteady.insert(held.id);
+        }
         let name = self.element_name(held.id);
         Outcome::Done(self.summary(format!("returned {name}")))
     }
@@ -232,6 +242,7 @@ impl World {
         // what rests on it) carried.
         self.dirty = true;
         let moved = self.move_solid(super::Mover::Element(id), super::Pose::of_transform(new_tf), Some((actor.id, &mut *body)), true);
+        self.paddled(id, &buoy);
         Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), moved: moved.into_iter().collect(), ..Summary::default() })
     }
 
@@ -317,6 +328,7 @@ impl World {
             });
         }
         let after = self.find(id).map_or(before, |p| p.transform());
+        self.refloat(id);
         self.settle_relations(id);
         self.pending.mend.insert(id);
         self.pending.unsteady.insert(id);

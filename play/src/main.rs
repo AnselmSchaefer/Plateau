@@ -3554,7 +3554,7 @@ mod tests {
         let save = WorldSave::load(&root.join("engine/tests/corpus/smart/garden-gauges.plateau")).unwrap();
         let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
         let before = world.hash();
-        assert_eq!(element_reading(&mut world, 1, None).as_deref(), Some("Water gauge - wet since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now 8 of 16 wet, then stays wet"));
+        assert_eq!(element_reading(&mut world, 1, None).as_deref(), Some("Water gauge - wet since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now 7 of 16 wet, then stays wet"));
         assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Water gauge - dry since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now dry, then stays dry"));
         assert_eq!(element_reading(&mut world, 3, None), None);
         assert_eq!(world.hash(), before);

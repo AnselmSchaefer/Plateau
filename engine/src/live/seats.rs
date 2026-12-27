@@ -587,6 +587,7 @@ impl World {
             }
             let rider = rides.then_some((actor.id, &mut *actor.body));
             let moved = self.move_solid(Mover::Element(id), Pose::of_transform(new_tf), rider, true);
+            self.paddled(id, &buoy);
             return moved.into_iter().collect();
         }
         // On the ground: turned, then slid along its forward over the ground (`slide`).

@@ -11,7 +11,7 @@ fixed, and what "done" means. One session per group, one after another: many of 
 |---|---|---|---|
 | 0 | No one can come in after a dig | G63 | done 2026-12-26 |
 | 1 | **R3**, whether a thing fits | G54, G56; beside them G55, G62 | done 2026-12-26 |
-| 2 | **R2**, what really holds a thing up | G48, G46, G8, G33, G42, G21; beside them G2, G3 | open |
+| 2 | **R2**, what really holds a thing up | G48, G46, G8, G33, G42, G21; beside them G2, G3 | done 2026-12-27 |
 | 3 | **R1**, what is fastened to what; doors | G7, G39, G44, G6, G40; beside them G36, G37, G38 | open, design to be agreed first |
 | 4 | Building by design | G57, G59, G60, G58; `BUILD_BY_DESIGN.md`, "What is still missing" | open, to be talked over first |
 | 5 | Shared worlds | G64, G65, G66, G67, G61, G53 | open |
@@ -64,4 +64,4 @@ Why so:
 - the game and the server are built again (`cargo build --release -p plateau-play -p plateau-net`);
 - its findings say **fixed**, with how, and the table above says **done**;
 - it is committed on `hand-test-fixes`, not pushed;
-- the user has a short list of what to try by hand. The next group begins after that.
+- the user has a short list of what to try by hand. (Decided 2026-12-26: all of it is tried at the end, not between the groups.)

@@ -647,6 +647,16 @@ impl SceneWorld {
         self.bounds.get(&s.owner).and_then(|v| v.get(s.instance.mesh as usize)).is_some_and(|b| b.gives_way)
     }
 
+    /// Whether the area's solid `s` gives way to something `span` across let down on it: leaves, to what
+    /// is larger than they are (a lily pad carries a tiny's acorn, not a crown).
+    pub fn area_solid_gives_way_to(&self, s: &AreaSolid, span: f32) -> bool {
+        self.area_solid_gives_way(s)
+            && self.bounds.get(&s.owner).and_then(|v| v.get(s.instance.mesh as usize)).is_some_and(|b| {
+                let own = [0, 1, 2].map(|a| (b.hi[a] - b.lo[a]) * s.instance.scale[a].abs());
+                span > own[0].most(own[1]).most(own[2])
+            })
+    }
+
     /// Signed distance from `p` to the area's solid `s`, if nearer than `far` (or inside it).
     pub fn area_solid_distance(&self, s: &AreaSolid, p: [f32; 3], far: f32) -> Option<f32> {
         let sdf = self.area_sdfs.get(&(s.owner, s.instance.mesh))?;

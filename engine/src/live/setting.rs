@@ -36,6 +36,8 @@ struct Solid {
     pts: Vec<[f32; 3]>,
     radii: Vec<f32>,
     span: f32,
+    /// What is asked nothing of: the thing itself, and what is as if it were not there.
+    but: Except,
 }
 
 impl Solid {
@@ -63,17 +65,24 @@ impl World {
     /// Where the element `id` comes to stand, set down at `tf`: there, or as little raised or moved
     /// aside as gets it out of what it would be in. `Err`: there is no room for it, in words.
     pub fn place_to_set_down(&mut self, id: u32, tf: PlacementTransform) -> Result<PlacementTransform, String> {
+        self.place_among(id, tf, &[])
+    }
+
+    /// `place_to_set_down`, as if the elements `gone` were not there.
+    pub(super) fn place_among(&mut self, id: u32, tf: PlacementTransform, gone: &[u32]) -> Result<PlacementTransform, String> {
         let _span = tracing::info_span!("place_to_set_down").entered();
         let (Some(phys), Some((local, radii))) = (self.physics_of(id), self.balls_of(id)) else { return Ok(tf) };
-        let it = Solid { pts: local.iter().map(|&p| tf.local_to_world_point(p)).collect(), radii, span: phys.world_span.most(1e-4) };
+        let mut but = Except::one(id);
+        but.elements.extend(gone);
+        let it = Solid { pts: local.iter().map(|&p| tf.local_to_world_point(p)).collect(), radii, span: phys.world_span.most(1e-4), but };
         let stop = it.stop();
-        let (depth, deepest) = self.depths_of(id, &it, [0.0; 3]);
+        let (depth, deepest) = self.depths_of(&it, [0.0; 3]);
         let Some(first) = deepest.filter(|d| d.into > stop) else { return Ok(tf) };
         let far = |by: [f32; 3]| (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt();
         // The nearest way out; and straight up, onto what it is in, if that is nearer or the only one.
-        let mut out = self.pushed_out(id, &it, &depth, &first, false);
+        let mut out = self.pushed_out(&it, &depth, &first, false);
         if out.is_none_or(|by| by[0] != 0.0 || by[2] != 0.0) {
-            let up = self.pushed_out(id, &it, &depth, &first, true);
+            let up = self.pushed_out(&it, &depth, &first, true);
             out = match (out, up) {
                 (Some(out), Some(up)) => Some(if far(up) <= far(out) { up } else { out }),
                 (out, up) => out.or(up),
@@ -88,14 +97,14 @@ impl World {
     /// How far `it`, as deep in things as `depth` and `first` say, is to be moved to be in nothing: pushed
     /// out of each the nearest way, or straight `up`. `None`: it does not come out, or something is in the
     /// way.
-    fn pushed_out(&mut self, id: u32, it: &Solid, depth: &[f32], first: &Deepest, up: bool) -> Option<[f32; 3]> {
+    fn pushed_out(&mut self, it: &Solid, depth: &[f32], first: &Deepest, up: bool) -> Option<[f32; 3]> {
         let mut by = [0.0f32; 3];
         let (mut into, mut at) = (first.into, first.at);
         for _ in 0..PUSHES {
             let along = if up {
                 [0.0, 1.0, 0.0]
             } else {
-                let out = self.way_out_of(id, at, it.size(), it.stop());
+                let out = self.way_out_of(it, at);
                 let level = (out[0] * out[0] + out[2] * out[2]).sqrt();
                 if out[1] >= LEVEL {
                     [0.0, 1.0, 0.0]
@@ -110,9 +119,9 @@ impl World {
             if by[1] > RAISED * it.span || (by[0] * by[0] + by[2] * by[2]).sqrt() > ASIDE * it.span {
                 return None;
             }
-            let deepest = self.depths_of(id, it, by).1?;
+            let deepest = self.depths_of(it, by).1?;
             if deepest.into <= it.stop() {
-                return self.goes_free(id, it, by, depth, first.into).then_some(by);
+                return self.goes_free(it, by, depth, first.into).then_some(by);
             }
             (into, at) = (deepest.into, deepest.at);
         }
@@ -121,11 +130,11 @@ impl World {
 
     /// How deep each ball of `it`, moved `by`, is in something solid (less than nought: how far it is
     /// from it), and where that is deepest.
-    fn depths_of(&mut self, id: u32, it: &Solid, by: [f32; 3]) -> (Vec<f32>, Option<Deepest>) {
+    fn depths_of(&mut self, it: &Solid, by: [f32; 3]) -> (Vec<f32>, Option<Deepest>) {
         let pts = it.moved(by);
         // Signed: the fields, every placed element's exact solid and the areas' objects (a scene
         // element's meshes alone say how far, not whether it is in them).
-        let (field, who) = self.solid_distances(&pts, it.size(), it.span + 4.0 * it.stop(), &Except::one(id), &[]);
+        let (field, who) = self.solid_distances(&pts, it.size(), it.span + 4.0 * it.stop(), &it.but, &[]);
         let depth: Vec<f32> = field.iter().zip(&it.radii).map(|(d, r)| r - d).collect();
         let k = (0..depth.len()).fold(None, |best: Option<usize>, k| if best.is_none_or(|b| depth[k] > depth[b]) { Some(k) } else { best });
         let deepest = k.map(|k| Deepest { into: depth[k], at: pts[k], what: who[k].clone() });
@@ -133,7 +142,8 @@ impl World {
     }
 
     /// The way out of what is solid at `at`, of length one: where its distances grow the most.
-    fn way_out_of(&mut self, id: u32, at: [f32; 3], size: f32, eps: f32) -> [f32; 3] {
+    fn way_out_of(&mut self, it: &Solid, at: [f32; 3]) -> [f32; 3] {
+        let (size, eps) = (it.size(), it.stop());
         let probes: Vec<[f32; 3]> = (0..6)
             .map(|k| {
                 let mut p = at;
@@ -141,7 +151,7 @@ impl World {
                 p
             })
             .collect();
-        let (d, _) = self.solid_distances(&probes, size, 8.0 * eps, &Except::one(id), &[]);
+        let (d, _) = self.solid_distances(&probes, size, 8.0 * eps, &it.but, &[]);
         let g = [d[0] - d[1], d[2] - d[3], d[4] - d[5]];
         let l = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
         if l > 1e-3 * eps { g.map(|c| c / l) } else { [0.0, 1.0, 0.0] }
@@ -151,7 +161,7 @@ impl World {
     /// straight way `by`, and none of it goes deeper into anything than `held`, how deep it was held in
     /// something: a little of it may graze what the rest is in, not go through a ceiling because most of
     /// it is outside.
-    fn goes_free(&mut self, id: u32, it: &Solid, by: [f32; 3], depth: &[f32], held: f32) -> bool {
+    fn goes_free(&mut self, it: &Solid, by: [f32; 3], depth: &[f32], held: f32) -> bool {
         let stop = it.stop();
         let length = (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt();
         let along = by.map(|c| c / length.most(1e-9));
@@ -162,7 +172,7 @@ impl World {
         going.retain(|(_, t)| *t < length);
         while !going.is_empty() {
             let pts: Vec<[f32; 3]> = going.iter().map(|&(k, t)| [0, 1, 2].map(|a| it.pts[k][a] + along[a] * t)).collect();
-            let (field, _) = self.solid_distances(&pts, it.size(), length, &Except::one(id), &[]);
+            let (field, _) = self.solid_distances(&pts, it.size(), length, &it.but, &[]);
             let mut next = Vec::with_capacity(going.len());
             for (&(k, t), d) in going.iter().zip(&field) {
                 let gap = d - it.radii[k];
@@ -189,7 +199,7 @@ impl World {
         let tall = hi[1] - lo[1];
         // From where it was to stand, or its middle: up to what is over it and down to what is under.
         let foot = [0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])];
-        if let Some(high) = [0.5, 0.25, 0.1].into_iter().find_map(|k| self.headroom(id, [foot[0], foot[1] + k * tall, foot[2]], it, tall))
+        if let Some(high) = [0.5, 0.25, 0.1].into_iter().find_map(|k| self.headroom([foot[0], foot[1] + k * tall, foot[2]], it, tall))
             && high < tall
         {
             return format!("no room for {name} there: {} high, it needs {}", length(high), length(tall));
@@ -203,12 +213,12 @@ impl World {
 
     /// How high it is at `at`, from what is under it to what is over it, if it is in the open and
     /// both are within `far`.
-    fn headroom(&mut self, id: u32, at: [f32; 3], it: &Solid, far: f32) -> Option<f32> {
+    fn headroom(&mut self, at: [f32; 3], it: &Solid, far: f32) -> Option<f32> {
         let least = (0.002 * it.span).most(1e-5);
         let mut to = |way: f32| -> Option<f32> {
             let mut t = 0.0;
             while t <= far {
-                let (d, _) = self.solid_distances(&[[at[0], at[1] + way * t, at[2]]], it.size(), far, &Except::one(id), &[]);
+                let (d, _) = self.solid_distances(&[[at[0], at[1] + way * t, at[2]]], it.size(), far, &it.but, &[]);
                 if d[0] <= least {
                     return (t > 0.0).then_some(t);
                 }

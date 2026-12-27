@@ -4,7 +4,8 @@
 //! - **Cells**: an element's solid, sampled at the centres of a grid in its own frame, about
 //!   `CELLS` along its longest side, solid where the surface is within a quarter of a cell.
 //! - **Parts**: the grid's solid cells joined face to face (`Grid::parts`), numbered from the
-//!   lowest cell up, so every machine numbers them alike.
+//!   lowest cell up, so every machine numbers them alike. Before a part comes away, wood thinner
+//!   than a cell is looked for between it and the rest (`Grid::join_thin`).
 //! - **A plane between**: a part comes away as a new piece cut along a plane that has it on one side
 //!   and the rest on the other (`separating_plane`), so a piece is still its element with a clip.
 //!   Where no single plane parts them (interlocking, a ring cut round), `mask_boxes` covers the
@@ -17,12 +18,16 @@
 //!
 //! Only IEEE arithmetic (`+ - * /`, `sqrt`) and constants: the same bits on every machine.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::cut::ClipPlane;
 use crate::edit::{Edit, Shape};
 use crate::math::Exact;
 
 /// Cells along an element's longest side.
 pub const CELLS: usize = 48;
+/// Fine cells a side of a cell, where wood thinner than a cell is looked for (`Grid::join_thin`).
+const FINE: usize = 4;
 /// Most cells in a grid, whatever its shape.
 pub const MAX_CELLS: usize = 48 * 48 * 48;
 /// Most box carves one non-planar component mask may take (`mask_boxes`).
@@ -153,6 +158,98 @@ impl Grid {
             }
         }
         (label, count)
+    }
+
+    /// Joins the parts `of` (in `labels`, from `parts`) to whatever wood thinner than a cell joins them
+    /// to: the empty cells next to them that some wood is in are asked in `FINE` cells a side, and
+    /// those beyond, as far as that wood goes. `ask` gives the signed distances to the solid at points
+    /// in the element's frame, in its units. Parts joined take the lowest of their labels.
+    ///
+    /// (Whether a limb of 3 to 5 cm shows as an unbroken row of cells of 7 cm depends on where the grid
+    /// begins, and that on the height it was sawn at: hand test, G42.)
+    pub fn join_thin(&self, labels: &mut [u32], of: &[u32], mut ask: impl FnMut(&[[f32; 3]]) -> Vec<f32>) {
+        const ALL: usize = FINE * FINE * FINE;
+        let top = labels.iter().copied().max().unwrap_or(0) as usize;
+        // Whose is whose: the parts first, then the fine cells, as they are found.
+        let mut whose: Vec<usize> = (0..=top).collect();
+        fn root(whose: &mut [usize], mut i: usize) -> usize {
+            while whose[i] != i {
+                whose[i] = whose[whose[i]];
+                i = whose[i];
+            }
+            i
+        }
+        // The lower is the root, so a part is, of any that has one.
+        let join = |whose: &mut Vec<usize>, a: usize, b: usize| {
+            let (a, b) = (root(whose, a), root(whose, b));
+            whose[a.max(b)] = a.min(b);
+        };
+        let beside = |i: usize| {
+            let c = self.coords(i);
+            [(0usize, false), (0, true), (1, false), (1, true), (2, false), (2, true)].into_iter().filter_map(move |(a, up)| {
+                let mut n = c;
+                n[a] = if up { c[a] + 1 } else { c[a].checked_sub(1)? };
+                (n[a] < self.dims[a]).then(|| (a, up, self.index(n)))
+            })
+        };
+        let sub = |k: usize| [k % FINE, k / FINE % FINE, k / (FINE * FINE)];
+        let fine = self.cell / FINE as f32;
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut cells: BTreeMap<usize, [Option<usize>; ALL]> = BTreeMap::new();
+        let mut next: Vec<usize> = (0..labels.len()).filter(|&i| labels[i] != 0 && of.contains(&labels[i])).flat_map(beside).map(|(_, _, j)| j).filter(|&j| labels[j] == 0 && seen.insert(j)).collect();
+        while !next.is_empty() {
+            let centres: Vec<[f32; 3]> = next.iter().map(|&i| self.centre(i)).collect();
+            let near: Vec<usize> = next.iter().zip(ask(&centres)).filter(|(_, d)| *d <= 0.866_025_4 * self.cell).map(|(&i, _)| i).collect();
+            let pts: Vec<[f32; 3]> = near
+                .iter()
+                .flat_map(|&i| {
+                    let c = self.coords(i);
+                    (0..ALL).map(move |k| [0, 1, 2].map(|a| self.lo[a] + c[a] as f32 * self.cell + (sub(k)[a] as f32 + 0.5) * fine))
+                })
+                .collect();
+            let d = ask(&pts);
+            next = Vec::new();
+            for (n, &i) in near.iter().enumerate() {
+                let mut its = [None; ALL];
+                for (k, one) in its.iter_mut().enumerate() {
+                    if d[n * ALL + k] <= 0.25 * fine {
+                        *one = Some(whose.len());
+                        whose.push(whose.len());
+                    }
+                }
+                for k in 0..ALL {
+                    let Some(me) = its[k] else { continue };
+                    for (a, stride) in [(0, 1), (1, FINE), (2, FINE * FINE)] {
+                        if sub(k)[a] + 1 < FINE
+                            && let Some(other) = its[k + stride]
+                        {
+                            join(&mut whose, me, other);
+                        }
+                    }
+                }
+                for (a, up, j) in beside(i) {
+                    let stride = [1, FINE, FINE * FINE][a];
+                    let side = if up { FINE - 1 } else { 0 };
+                    let mut reaches = false;
+                    for k in (0..ALL).filter(|&k| sub(k)[a] == side) {
+                        let Some(me) = its[k] else { continue };
+                        reaches = true;
+                        if labels[j] != 0 {
+                            join(&mut whose, me, labels[j] as usize);
+                        } else if let Some(other) = cells.get(&j).and_then(|c| c[if up { k + stride - FINE * stride } else { k + FINE * stride - stride }]) {
+                            join(&mut whose, me, other);
+                        }
+                    }
+                    if reaches && labels[j] == 0 && seen.insert(j) {
+                        next.push(j);
+                    }
+                }
+                cells.insert(i, its);
+            }
+        }
+        for l in labels.iter_mut().filter(|l| **l != 0) {
+            *l = root(&mut whose, *l as usize) as u32;
+        }
     }
 }
 
@@ -467,6 +564,39 @@ mod tests {
         let plane = separating_plane(&g, &labels, top, [0.0, 1.0, 0.0]).unwrap();
         assert_eq!(plane.normal, [0.0, 1.0, 0.0]);
         assert!((1.9..2.2).contains(&plane.offset), "{plane:?}");
+    }
+
+    #[test]
+    fn wood_thinner_than_a_cell_joins_its_parts() {
+        // Two knobs and a rod between them, a third of a cell in radius and aslant, whole or with a gap.
+        let rod = |gap: f32| {
+            move |p: &[f32; 3]| {
+                let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                let (a, b) = ([0.4, 0.4, 0.4], [3.1, 1.5, 0.7]);
+                let to = |q: [f32; 3]| [0, 1, 2].map(|k| p[k] - q[k]);
+                let ab = [0, 1, 2].map(|k| b[k] - a[k]);
+                let t = ((to(a)[0] * ab[0] + to(a)[1] * ab[1] + to(a)[2] * ab[2]) / (len(ab) * len(ab))).clamp(0.0, 1.0);
+                let along = len(to([0, 1, 2].map(|k| a[k] + t * ab[k]))) - 0.07;
+                let gone = 0.5 * gap - (t - 0.5).abs() * len(ab);
+                (len(to(a)) - 0.35).least(len(to(b)) - 0.35).least(along.most(gone))
+            }
+        };
+        for (gap, whole) in [(0.0, true), (0.4, false)] {
+            let solid = rod(gap);
+            let mut g = Grid::over([0.0; 3], [3.5, 1.9, 1.1], 17).unwrap();
+            for i in 0..g.len() {
+                g.solid[i] = solid(&g.centre(i)) <= 0.0;
+            }
+            let (mut labels, n) = g.parts();
+            assert!(n > 1, "its cells alone say it is in {n} parts");
+            let of: Vec<u32> = (2..=n).collect();
+            g.join_thin(&mut labels, &of, |pts| pts.iter().map(&solid).collect());
+            let at = |p: [f32; 3]| labels[(0..g.len()).min_by(|&a, &b| {
+                let d = |i: usize| { let c = g.centre(i); (0..3).map(|k| (c[k] - p[k]) * (c[k] - p[k])).sum::<f32>() };
+                d(a).total_cmp(&d(b))
+            }).unwrap()];
+            assert_eq!(at([0.4, 0.4, 0.4]) == at([3.1, 1.5, 0.7]), whole, "with a gap of {gap}");
+        }
     }
 
     #[test]

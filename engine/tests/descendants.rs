@@ -63,6 +63,7 @@ fn act(world: &mut World, player: &str, body: &mut Body, action: Action) -> Outc
     world.apply_settled(Actor { id: player, body }, action)
 }
 
+#[track_caller]
 fn done(out: Outcome) -> Summary {
     match out {
         Outcome::Done(s) => s,
@@ -647,7 +648,7 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
 
     // Carry beam1, lay it horizontally as a timber support beam, lock it, and rest `deck` squarely on its top.
     let side = [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
-    let post_at = [LAWN[0], ground_y(&mut world, LAWN[0], LAWN[2]) + 0.35, LAWN[2]];
+    let post_at = [LAWN[0], ground_y(&mut world, LAWN[0], LAWN[2] + 5.0) + 0.35, LAWN[2] + 5.0];
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: beam1 }));
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: post_at, rot: side }));
     done(act(&mut world, "ann", &mut ann, Action::Lock { id: beam1, locked: true }));
@@ -742,7 +743,7 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
 
     // C. Replace with second timber beam, undo, redo, save, and replay!
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: beam2 }));
-    let rep_at = [reuse_at[0] + 2.0, ground_y(&mut world, reuse_at[0] + 2.0, reuse_at[2]) + 0.35, reuse_at[2]];
+    let rep_at = [reuse_at[0], ground_y(&mut world, reuse_at[0], reuse_at[2] + 4.0) + 0.35, reuse_at[2] + 4.0];
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: rep_at, rot: side }));
     let rep_top = top_of(&world, beam2);
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: deck }));
