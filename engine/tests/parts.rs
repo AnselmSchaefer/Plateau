@@ -385,3 +385,52 @@ fn what_hangs_hangs_down_however_its_tree_lies() {
     let highest = hung.iter().map(|h| plateau_engine::compose::quat_rotate(rot, h.at)[1]).fold(f32::NEG_INFINITY, f32::max);
     assert!(strands.vertices.iter().all(|v| plateau_engine::compose::quat_rotate(rot, v.pos)[1] <= highest + 0.2));
 }
+
+/// Two pieces a carve parts keep the box of what they were, and the aim took the one whose box it met
+/// first: `K` on the standing trunk sawed a twig in the crown (G43).
+#[test]
+fn of_two_pieces_carved_apart_the_one_aimed_at_is_found() {
+    let mut world = open();
+    let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+    let lawn = world.ground_height(42.0, 44.0).unwrap();
+    let grown = Action::Place { module: "elements/modules/growing-oak.wasm".into(), pos: [42.0, lawn, 44.0], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params: vec![2.0] };
+    let oak = done(act(&mut world, &mut body, grown)).added[0];
+    // Its trunk carved through under the crown.
+    let hit = world.find(oak).unwrap().transform().local_to_world_point([0.0, 0.9, 0.0]);
+    let edit = Edit::carve(Shape::Box { half: [0.4, 0.1, 0.4], round: 0.0 }, hit, 0.0, None, PERSON);
+    done(act(&mut world, &mut body, Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Element(oak) }));
+    // Seen to fall, till it lies.
+    (0..300).for_each(|_| world.tick_falling(1.0 / 30.0, &mut body));
+    let pieces: Vec<u32> = world.placed.iter().map(|p| p.id).collect();
+    assert!(pieces.len() >= 2, "{pieces:?}");
+    // How far a point is from the wood each piece has left.
+    let off = |world: &World, id: u32, p: [f32; 3]| {
+        let pl = world.find(id).unwrap();
+        let q = pl.transform().world_to_local_point(p);
+        let made = world.catalog.cached_mesh_sdf_of(pl).unwrap().sample(q, f32::INFINITY).unwrap();
+        pl.local_edits.iter().fold(made, |a, e| e.apply(q, a)).distance
+    };
+    let mut met = std::collections::BTreeMap::new();
+    for k in 0..12 {
+        let a = k as f32 * std::f32::consts::TAU / 12.0;
+        let eye = [42.0 + 3.0 * a.cos(), lawn + 1.6, 44.0 + 3.0 * a.sin()];
+        for (aside, up) in (-8..=8).flat_map(|i| (-14..8).map(move |j| (0.05 * i as f32, 0.06 * j as f32))) {
+            let to = [-a.cos() - aside * a.sin(), up, -a.sin() + aside * a.cos()];
+            let l = to.iter().map(|c| c * c).sum::<f32>().sqrt();
+            let dir = to.map(|c| c / l);
+            // As the window aims: what lies loose is drawn as it is cut, what stands is of the SDF.
+            let drawn = world.scene.raycast_placed_surface_material(eye, dir, 6.0);
+            if drawn.is_some_and(|(.., of)| of != Material::Wood) {
+                continue; // Its leaves.
+            }
+            let drawn = drawn.map(|(id, t, ..)| (id, t));
+            let field = world.raycast_placed_sdf(eye.map(f64::from), dir, PERSON, 6.0);
+            let Some((id, t)) = drawn.into_iter().chain(field).min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+            let at = [0, 1, 2].map(|i| eye[i] + t * dir[i]);
+            let far = off(&world, id, at);
+            assert!(far.abs() < 0.02, "#{id} is {far} from {at:?}, seen from {eye:?}");
+            *met.entry(id).or_insert(0) += 1;
+        }
+    }
+    assert!(pieces.iter().all(|id| met.get(id).is_some_and(|&n| n >= 10)), "{met:?} of {pieces:?}");
+}

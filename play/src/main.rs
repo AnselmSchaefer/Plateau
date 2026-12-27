@@ -904,6 +904,7 @@ struct EditCtx<'w> {
     carry: ResMut<'w, CarryState>,
     live: ResMut<'w, LiveScene>,
     world: NonSendMut<'w, Live>,
+    trial: Option<ResMut<'w, trial::Trial>>,
 }
 
 impl EditCtx<'_> {
@@ -1150,6 +1151,7 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
         }
     }
     match &r.then {
+        Some(Ok(_)) if r.thirsts => reading.push_str(&r.held().map_or(String::new(), |why| format!(", {why}"))),
         Some(Ok(stage)) if *stage == r.stage => reading.push_str(&format!(", then stays {stage}")),
         Some(Ok(stage)) => reading.push_str(&format!(", then {stage}")),
         // Parked, it waits for nothing: a step out of its room, or a second failure.
@@ -1376,13 +1378,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         }
         ctx.place.ask_most(&ctx.world.0);
         let reach = a.reach * 45.0;
-        let aim_hit = {
-            let mut combined = ctx.world.0.combined();
-            body::look(&mut combined, pivot, dir, psize, reach).ok().flatten().map(|h| {
-                let n = surface_normal(&mut combined, h, psize).unwrap_or([0.0, 1.0, 0.0]);
-                (h, n)
-            })
-        };
+        let aim_hit = ctx.place.current().cloned().and_then(|el| ctx.world.0.aimed_for(&el, pivot, dir, psize, reach));
         ctx.place.aim = aim_hit;
 
         // `O`: auto-fit / snap selected element to aimed carved opening (or its authored `element.site`).
@@ -1515,7 +1511,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         }
 
         if grabbed && (buttons.just_pressed(MouseButton::Right) || keys.just_pressed(KeyCode::KeyX)) {
-            match raycast_placed_id(ctx, pivot, dir, reach, false) {
+            match raycast_placed_id(ctx, pivot, dir, a.psize, reach, false) {
                 Some(id) => {
                     ctx.apply(player, live::Action::Remove { id });
                 }
@@ -1527,18 +1523,18 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 }
 
 /// Nearest placed element hit along `(pivot, dir)` within `reach`, checking both scene and SDF layers.
-fn raycast_placed_id(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: f32, exact_surface: bool) -> Option<u32> {
-    raycast_placed_hit(ctx, pivot, dir, reach, exact_surface).map(|(id, _)| id)
+fn raycast_placed_id(ctx: &mut EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], size: f32, reach: f32, exact_surface: bool) -> Option<u32> {
+    raycast_placed_hit(ctx, pivot, dir, size, reach, exact_surface).map(|(id, _)| id)
 }
 
-fn raycast_placed_hit(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: f32, exact_surface: bool) -> Option<(u32, f32)> {
+fn raycast_placed_hit(ctx: &mut EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], size: f32, reach: f32, exact_surface: bool) -> Option<(u32, f32)> {
     let piv32 = pivot.map(|c| c as f32);
     let scene_hit = if exact_surface {
         ctx.world.0.scene.raycast_placed_surface(piv32, dir, reach).map(|(o, t, _)| (o, t)).or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach))
     } else {
         ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach)
     };
-    let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach);
+    let sdf_hit = ctx.world.0.raycast_placed_sdf(pivot, dir, size, reach);
     match (scene_hit, sdf_hit) {
         (Some((x, tx)), Some((y, ty))) => Some(if tx <= ty { (x, tx) } else { (y, ty) }),
         (Some(h), None) | (None, Some(h)) => Some(h),
@@ -1547,9 +1543,9 @@ fn raycast_placed_hit(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: 
 }
 
 /// The placed element aimed at within `reach`, and where on it.
-fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, [f32; 3])> {
+fn aimed_element(ctx: &mut EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, [f32; 3])> {
     let piv32 = a.pivot.map(|c| c as f32);
-    let (id, t) = raycast_placed_hit(ctx, a.pivot, a.dir, reach, true)?;
+    let (id, t) = raycast_placed_hit(ctx, a.pivot, a.dir, a.psize, reach, true)?;
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
 }
 
@@ -1712,14 +1708,7 @@ fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let reach = a.reach * 10.0;
         let piv32 = pivot.map(|c| c as f32);
         let scene_hit = ctx.world.0.scene.raycast_placed_surface_material(piv32, dir, reach);
-        let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach).map(|(id, t)| {
-            let exact = {
-                let mut combined = ctx.world.0.combined();
-                body::look(&mut combined, pivot, dir, psize, reach).ok().flatten()
-            };
-            let hit_p = exact.map_or([piv32[0] + dir[0] * t, piv32[1] + dir[1] * t, piv32[2] + dir[2] * t], |h| [h[0] as f32, h[1] as f32, h[2] as f32]);
-            (id, t, hit_p, None)
-        });
+        let sdf_hit = ctx.world.0.raycast_placed_sdf(pivot, dir, psize, reach).map(|(id, t)| (id, t, [0, 1, 2].map(|k| piv32[k] + dir[k] * t), None));
         let target_hit = match (scene_hit, sdf_hit) {
             (Some((a, ta, pa, ma)), Some((b, tb, pb, mb))) => Some(if ta <= tb { (a, pa, Some(ma)) } else { (b, pb, mb) }),
             (Some((a, _, pa, ma)), None) => Some((a, pa, Some(ma))),
@@ -1749,7 +1738,7 @@ fn shove_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         return;
     }
     let reach = a.reach * 10.0;
-    match raycast_placed_id(ctx, pivot, dir, reach, true) {
+    match raycast_placed_id(ctx, pivot, dir, a.psize, reach, true) {
         Some(id) => {
             let way = [dir[0], dir[2]];
             ctx.apply(player, live::Action::Shove { id, way });
@@ -1808,7 +1797,7 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         ctx.place.aim = None;
         ctx.place.fitted = None;
         let reach = a.reach * 10.0;
-        match raycast_placed_id(ctx, pivot, dir, reach, true) {
+        match raycast_placed_id(ctx, pivot, dir, a.psize, reach, true) {
             Some(id) => {
                 if ctx.apply(player, live::Action::Grab { id }).is_done() {
                     ctx.take_up(player, id);
@@ -1875,6 +1864,9 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let path = ctx.sculpt.save_path.clone();
         let msg = match ctx.world.0.reload(&path) {
             Ok((edits_n, elems_n)) => {
+                if let Some(trial) = &mut ctx.trial {
+                    trial.again();
+                }
                 ctx.carry.held = None;
                 ctx.carry.tying = None;
                 ctx.live.working = None;

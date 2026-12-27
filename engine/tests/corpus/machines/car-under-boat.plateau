@@ -1,0 +1,13 @@
+plateau-world 16
+area The walled garden
+seed 7
+mode world
+tile 0 0 areas/modules/garden.wasm seed 7
+module areas/modules/garden.wasm sha256 5164d81a4c660af62020a071f8a679d172865d172d69a402a235ab29fb6efbb9
+module elements/modules/amphibian.wasm sha256 e58e6d9362d9e0be2633150a88e4dc3043d438f3153dce6c9af2b9330ed8709d
+module elements/modules/boat.wasm sha256 2e5759e47a245256989d061824ff99b054b2825d847017e5f0de26406b2c3ddb
+element 8 elements/modules/boat.wasm seed 225 pos 21.14783 -0.44258294 37.189114 yaw 0 scale 1 size 1.7 after 0 rot 0.009197072 0.83067745 0.01372847 -0.55650866 author local
+element 9 elements/modules/amphibian.wasm seed 226 pos 22.880533 -0.8663169 35.579506 yaw 0 scale 1 size 1.7 after 0 rot -0.06303315 -0.0008227852 -0.009309212 0.9979677 author local
+rel owned_by 8 @local
+rel owned_by 9 @local
+body 9 vel 0 0 0 spin 0 0 0

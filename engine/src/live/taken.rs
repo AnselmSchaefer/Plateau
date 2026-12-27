@@ -153,7 +153,7 @@ impl World {
         self.history.renumber_edits(&to, Some(Gone { at: index, parked: Some(parked) }));
         self.graph.renumber_edits(&|i| Some(down(Place::Stroke, i as usize) as u32));
         self.dirty = true;
-        let water = if edit.op == Op::Carve && !self.water.is_empty() { self.rebuild_water() } else { None };
+        let water = if edit.op == Op::Carve && !self.water.is_empty() { self.rebuild_water(&edit) } else { None };
         let bounds = self.set_elements_promoted(&next);
         self.commit(Invalidation::Some { edits: vec![edit], bounds, water });
         let parts = made.unwrap_or_default();
@@ -182,7 +182,7 @@ impl World {
         self.graph.renumber_edits(&|i| Some(to(Place::Stroke, i as usize) as u32));
         self.dirty = true;
         let bounds = self.set_elements_promoted(&out.promoted.iter().map(|&id| (id, Some(index))).collect::<Vec<_>>());
-        let water = if out.edit.op == Op::Carve { self.rebuild_water() } else { None };
+        let water = if out.edit.op == Op::Carve { self.rebuild_water(&out.edit) } else { None };
         self.commit(Invalidation::Some { edits: vec![out.edit], bounds, water });
         self.carve_parts_of(&out.parts);
         if water.is_some() || !self.floating.is_empty() {

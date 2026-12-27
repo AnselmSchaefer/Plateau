@@ -7,7 +7,7 @@ life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"bo
 life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},"born":0,"since":0,"generation":1,"sequence":null,"refusal":null,"room":[[-1.56,-0.2,-1.53],[1.56,3.7,1.53]]}
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 5164d81a4c660af62020a071f8a679d172865d172d69a402a235ab29fb6efbb9
-module elements/modules/growing-oak.wasm sha256 e7a825d175a41d8178949a44ff78f89fdf11f5208ad80534fcc8c078c3f6360b
+module elements/modules/growing-oak.wasm sha256 8944c0cb5cb564d5e071473a7faab2208bcac723314a43b00f3d4730f62c3f40
 water 1 level 0.1 seed 20 0.07 24
 water-basin 1 box 20 0.07 24 0.2 0.2 0.2 round 0 pad 0
 element 1 elements/modules/growing-oak.wasm seed 1 pos 20 0.07 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 1

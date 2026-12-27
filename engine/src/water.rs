@@ -423,10 +423,28 @@ impl WaterLog {
         }
     }
 
-    /// Recomputes water expansions deterministically from scratch given `base_region` and an
-    /// `EditLog` (used on undo/redo so undoing a pond breach cleanly recedes the water).
-    pub fn recompute_from_edits(base_region: &mut dyn Region, edits: &EditLog) -> Result<WaterLog> {
-        let mut water = WaterLog::new();
+    /// What of this water no stroke let in, if `edits` and `another` are those there were: what the
+    /// world was opened with, such as a trial's puddles. Basins a stroke made are its shape
+    /// (`WaterBasin::from_edit`).
+    pub fn given(&self, edits: &EditLog, another: &Edit) -> WaterLog {
+        let mut bodies = self.bodies.clone();
+        for body in &mut bodies {
+            body.basins.retain(|b| {
+                let made = |e: &Edit| e.op == Op::Carve && e.center == b.center && e.shape == b.shape && WaterBasin::from_edit(e) == *b;
+                !made(another) && !edits.edits().iter().any(made)
+            });
+        }
+        bodies.retain(|b| !b.basins.is_empty());
+        let mut log = WaterLog { bodies, bounds: Vec::new(), all_bounds: None, revision: self.revision + 1 };
+        log.rebuild_bounds();
+        log
+    }
+
+    /// Recomputes water expansions deterministically from the water no edit made (`given`), given
+    /// `base_region` and an `EditLog` (used on undo/redo so undoing a pond breach cleanly recedes
+    /// the water).
+    pub fn recompute_from_edits(base_region: &mut dyn Region, given: WaterLog, edits: &EditLog) -> Result<WaterLog> {
+        let mut water = given;
         let mut replay = EditLog::new();
         for (i, &edit) in edits.edits().iter().enumerate() {
             if edit.op == Op::Carve {

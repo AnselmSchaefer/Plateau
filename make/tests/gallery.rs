@@ -658,3 +658,38 @@ fn duplicate_bytes_keep_the_published_tests_until_explicitly_revised() {
     assert_eq!(changed.revision, entry.revision + 1);
     assert_eq!(changed.authored.tests, revised);
 }
+
+/// After a change of the contract an old build is kept beside the new one, and every command that named
+/// the thing asked for a hash (hand test, G49).
+#[test]
+fn a_name_means_the_entry_that_can_be_used_and_the_old_one_goes_by_its_hash() {
+    let root = imported("old-beside-new");
+    let g = Gallery::at(&root);
+    let old = g.resolve("lantern").unwrap();
+    // Built for another contract, as it was before the change.
+    let manifest = g.entry_dir(&old.sha256).join("manifest.json");
+    let then = std::fs::read_to_string(&manifest).unwrap().replacen(&old.contract, "plateau:region@0.1.0", 1);
+    std::fs::write(&manifest, then).unwrap();
+    std::fs::remove_file(g.dir().join("index.json")).unwrap();
+    // Alone it still goes by its name.
+    assert_eq!(g.resolve("lantern").unwrap().sha256, old.sha256);
+    assert!(g.resolve("lantern").unwrap().refusal().is_some());
+
+    // Built again to other bytes: here the same with a note (a custom section) after it.
+    let module = root.join("elements/modules/lantern.wasm");
+    let build = |note: u8| {
+        let bytes = [&std::fs::read(repo().join("elements/modules/lantern.wasm")).unwrap()[..], &[0, 3, 1, b'n', note]].concat();
+        std::fs::write(&module, bytes).unwrap();
+        gallery(&root, &["import", "elements/modules/lantern.wasm"]).unwrap();
+    };
+    build(1);
+    let new = g.resolve("lantern").unwrap();
+    assert!(new.sha256 != old.sha256 && new.refusal().is_none());
+    assert_eq!(g.resolve(&old.sha256[..12]).unwrap().sha256, old.sha256);
+    assert!(gallery(&root, &["inspect", "lantern"]).unwrap().contains(&new.sha256[..12]));
+
+    // Two that can be used are two, and only they are named.
+    build(2);
+    let why = g.resolve("lantern").unwrap_err().to_string();
+    assert!(why.contains("2 Gallery entries") && why.contains(&new.sha256[..12]) && !why.contains(&old.sha256[..12]), "{why}");
+}

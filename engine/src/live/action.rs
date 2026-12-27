@@ -1712,10 +1712,11 @@ impl World {
         authors.push(Some(author.to_string()));
     }
 
-    /// Water made again from the base areas and the edits, after an edit that may have flooded
-    /// was undone or redone: the bounds that changed.
-    pub(super) fn rebuild_water(&mut self) -> Option<([f32; 3], [f32; 3])> {
-        let rebuilt = WaterLog::recompute_from_edits(&mut self.region.region, &self.edits).ok()?;
+    /// Water made again from the base areas, the water the world was opened with and the edits,
+    /// after `edit`, which may have flooded, was undone or redone: the bounds that changed.
+    pub(super) fn rebuild_water(&mut self, edit: &Edit) -> Option<([f32; 3], [f32; 3])> {
+        let given = self.water.given(&self.edits, edit);
+        let rebuilt = WaterLog::recompute_from_edits(&mut self.region.region, given, &self.edits).ok()?;
         let diff = self.water.diff_bounds(&rebuilt);
         if rebuilt.bodies() != self.water.bodies() {
             self.water = Arc::new(rebuilt);
@@ -1912,7 +1913,7 @@ impl World {
                     self.gone_edit = Some(index);
                 }
                 self.dirty = true;
-                let water = if edit.op == Op::Carve && !self.water.is_empty() { self.rebuild_water() } else { None };
+                let water = if edit.op == Op::Carve && !self.water.is_empty() { self.rebuild_water(&edit) } else { None };
                 let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
                 let bounds = self.set_elements_promoted(&demote);
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });
@@ -2121,7 +2122,7 @@ impl World {
                 self.keep_from(&kept);
                 self.record_edit_author(author);
                 self.dirty = true;
-                let water = if edit.op == Op::Carve { self.rebuild_water() } else { None };
+                let water = if edit.op == Op::Carve { self.rebuild_water(&edit) } else { None };
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });
                 self.carve_parts_of(&parts);
                 if edit.op == Op::Add {

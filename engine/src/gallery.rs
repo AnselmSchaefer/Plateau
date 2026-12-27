@@ -762,7 +762,8 @@ impl Gallery {
     }
 
     /// The entry `reference` names: its whole hash, at least `SHORTEST_PREFIX` digits of it, or
-    /// its name, if only one entry has it.
+    /// its name, if only one entry has it. A name means the one this engine can run: an entry it
+    /// refuses goes by its name only while no other has it, and by its hash always.
     pub fn resolve(&self, reference: &str) -> Result<Manifest> {
         if is_sha256(reference) {
             return self.manifest(reference).map_err(|e| format_err!("no Gallery entry {reference} in {}: {e:#}", self.dir.display()));
@@ -775,13 +776,15 @@ impl Gallery {
             .iter()
             .filter(|r| if by_hash { r.sha256.starts_with(&lower) } else { r.name.to_lowercase() == lower })
             .collect();
+        let usable: Vec<&Row> = found.iter().copied().filter(|r| r.refused.is_none()).collect();
+        let found = if by_hash || usable.is_empty() { found } else { usable };
         match found.as_slice() {
             [one] => self.manifest(&one.sha256),
             [] => bail!("no Gallery entry is named {reference:?} in {}", self.dir.display()),
             many => bail!(
                 "{} Gallery entries answer to {reference:?}: name one by its hash ({})",
                 many.len(),
-                many.iter().map(|r| &r.sha256[..12]).collect::<Vec<_>>().join(", ")
+                many.iter().map(|r| format!("{}{}", &r.sha256[..12], if r.refused.is_some() { ", needs rebuilding" } else { "" })).collect::<Vec<_>>().join("; ")
             ),
         }
     }

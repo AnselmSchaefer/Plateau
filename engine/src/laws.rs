@@ -19,6 +19,7 @@
 //! | `sketch_materials` | Blue is water, grey is stone rock/cliff, brown is land (not water), within a tolerance |
 //! | `sketch_places` | Every orange mark is reached by the tiny alone |
 //! | `fastened` | Every part of an element that is not its body is fastened at a point inside its body, or inside the moving part it goes with, as it is made, and, what moves or hangs, as its script moves it; what hangs hangs below that point |
+//! | `foot_in_the_ground` | Whatever a growing element stands on, at every stage of its life, goes down into the ground: no trunk begins above it, to show its underside |
 //! | `borders_match` | Ground height, water level, and surface material are continuous along a shared edge with a neighbouring area |
 //!
 //! And those a live world's graph keeps (`WORLD_PLAN.md`, phase F; `world_graph` asks them all):
@@ -2283,6 +2284,47 @@ pub fn body_clear(area: &mut dyn Region, body: &crate::body::Body) -> Result<Ver
 
 /// How far inside a solid a fastening's point is to be, at least: more than a rounding.
 pub const FASTENED_WITHIN: f32 = 1e-4;
+
+/// Whatever stands over the point a growing element is planted at goes down into the ground at every
+/// stage of its life, at least half as deep as it is wide to one side, or 18 cm, so that on a slope too
+/// nothing shows under it and whoever is small meets its wood (hand test, G31). What begins inside older wood
+/// is that wood's to bear. What does not grow is not asked.
+pub fn foot_in_the_ground(element: &crate::compose::CompiledElement, seed: u64, params: &[f32]) -> Result<Verdict> {
+    use crate::mesh_sdf::MeshSdf;
+    if !element.definition.staged {
+        return Ok(Ok(()));
+    }
+    let mut params = element.definition.parameters(params)?;
+    for (revision, form) in element.definition.forms.iter().enumerate() {
+        params[0] = revision as f32;
+        let scene = element.compiled.instantiate_with(seed, &params)?.scene()?;
+        let solids: Vec<usize> = (0..scene.instances.len()).filter(|&k| scene.instances[k].solid).collect();
+        for &k in &solids {
+            let inst = &scene.instances[k];
+            let mesh = &scene.meshes[inst.mesh as usize];
+            // Of each of its pieces, what is lowest: the end of a trunk, the pole of a knob.
+            let points: Vec<[f32; 3]> = mesh.indices.iter().map(|&i| crate::scene::instance_local_to_world(mesh.vertices[i as usize].pos, inst)).collect();
+            let low = points.iter().fold(f32::INFINITY, |y, p| y.least(p[1]));
+            let end: Vec<[f32; 3]> = points.into_iter().filter(|p| p[1] < low + 0.01).collect();
+            let over = (0..3).step_by(2).all(|a| end.iter().any(|p| p[a] <= 0.0) && end.iter().any(|p| p[a] >= 0.0));
+            let wide = end.iter().fold(0.0f32, |r, p| r.most((p[0] * p[0] + p[2] * p[2]).sqrt()));
+            let deep = (0.5 * wide).least(0.18);
+            if !over || low <= -deep {
+                continue;
+            }
+            let others = crate::Scene { instances: solids.iter().filter(|&&o| o != k).map(|&o| scene.instances[o]).collect(), ..scene.clone() };
+            let borne = MeshSdf::from_all_solids(&others)
+                .is_some_and(|sdf| end.iter().all(|&p| sdf.sample(p, f32::INFINITY).is_some_and(|a| a.distance <= 0.001)));
+            if !borne {
+                return Ok(Err(format!(
+                    "as {}: the wood it stands on, {} wide, ends at y = {low:.3}, and on a slope its underside shows. Begin it in the ground, at y = {:.2} or lower: a growing body may grow into the solid ground under it",
+                    form.name, length(2.0 * wide), -deep
+                )));
+            }
+        }
+    }
+    Ok(Ok(()))
+}
 
 /// Every part of an element that is not its body is fastened inside what it says it is fastened to
 /// (`fastened`), given `params`, at every stage of its life if it has one, as it is made and after its

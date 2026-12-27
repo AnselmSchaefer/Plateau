@@ -321,7 +321,7 @@ fn pond_expansion_fills_carved_channel_supports_tiny_and_person_physics_and_resp
     // 6. Undoing the breach edit (`WaterLog::recompute_from_edits`) recedes the water cleanly!
     let mut edits_undone = edits.clone();
     edits_undone.pop(); // remove breach
-    let receded = WaterLog::recompute_from_edits(&mut base, &edits_undone).unwrap();
+    let receded = WaterLog::recompute_from_edits(&mut base, WaterLog::default(), &edits_undone).unwrap();
     assert!(receded.is_empty(), "undoing the pond breach must recede the expanded water");
 
     // 7. SDF distance laws still hold on the expanded pond!

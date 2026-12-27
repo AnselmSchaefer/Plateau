@@ -617,6 +617,17 @@ pub fn judge_element(module: &[u8], _settings: Settings) -> Judged {
     match plateau_engine::compose::CompiledElement::load("element", module, Limits::default()) {
         Ok(el) => {
             for seed in [SEED, 2, 77] {
+                match laws::foot_in_the_ground(&el, seed, &[]) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(why)) => {
+                        judged.broken.push(("foot in the ground".into(), format!("seed {seed}: {why}")));
+                        break;
+                    }
+                    Err(e) => {
+                        judged.broken.push(("foot in the ground".into(), format!("{e:#}")));
+                        break;
+                    }
+                }
                 match laws::fastened(&el, seed, &[]) {
                     Ok(Ok(())) => {}
                     Ok(Err(why)) => {

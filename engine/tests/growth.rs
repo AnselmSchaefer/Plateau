@@ -162,7 +162,7 @@ fn an_off_axis_obstacle_or_a_neighbours_plot_stops_the_same_revision() {
         let mut w = open(garden(), 1.7);
         apply(&mut w, plant(20.0, vec![]));
         if solid {
-            apply(&mut w, plant(20.5, vec![]));
+            apply(&mut w, plant(20.15, vec![]));
             apply(&mut w, Action::Lock { id: 2, locked: true });
         } else {
             w.rules.set_plot(Plot {
@@ -175,6 +175,28 @@ fn an_off_axis_obstacle_or_a_neighbours_plot_stops_the_same_revision() {
         assert_eq!((r.value.form, r.value.last, r.refusal), (2, 60, Some(Refusal::Failed)));
         assert_eq!(w.find(1).unwrap().params, [1.0]);
         assert_eq!(w.physics_of(1).unwrap().local_hi[1], 0.25);
+    }
+}
+
+/// The hand test, G30: a box about the whole oak, root to crown, was asked, so no one could stand
+/// anywhere under it.
+#[test]
+fn who_stands_under_the_crown_but_not_in_its_wood_does_not_stop_the_oak() {
+    // Off the trunk's middle, which is 0.17 m thick, one 1.2 m tall and so 0.18 m thick. (The lowest
+    // boughs are at the heads of the taller, up to a metre out.)
+    for (size, off, grows) in [(1.2, 0.6, true), (1.2, 0.3, false), (0.017, 0.25, true), (0.017, 0.12, false)] {
+        for way in [[1.0f64, 0.0], [0.8, 0.6], [0.0, -1.0]] {
+            let mut w = open(garden(), 1.7);
+            apply(&mut w, plant(20.0, vec![]));
+            // Another tree so low does not either, nor is it kept from growing itself later.
+            apply(&mut w, plant(19.5, vec![]));
+            advance(&mut w, 119, 4);
+            let mut body = Body::of_size(size);
+            body.feet = [20.0 + off * way[0], Y as f64, 24.0 + off * way[1]];
+            w.players.insert("bea".into(), body);
+            let read = w.reading(1, None).unwrap();
+            assert_eq!(read.then.is_some_and(|t| t.is_ok()), grows, "{size} m tall, {off} m off along {way:?}");
+        }
     }
 }
 
@@ -775,6 +797,37 @@ fn a_tiny_climbs_the_rope_onto_the_deck_and_a_person_finds_no_hold() {
     assert!(low.holding(&mut w.combined()).unwrap());
 }
 
+/// The hand test, G32: whoever walked at the rope a millimetre or two to its side slid past it.
+#[test]
+fn a_tiny_who_walks_towards_the_rope_a_little_beside_it_is_drawn_to_it_and_climbs() {
+    use plateau_engine::body::Intent;
+    let mut w = assembly(garden(), "ann");
+    let deck = w.find(2).unwrap().pos;
+    let rope = [deck[0] + 0.059, deck[2]];
+    let mut failed = Vec::new();
+    // From the open side: under the deck they climb and stop beneath it.
+    for k in -2..=2 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4 * 0.9;
+        for beside in [0.0f32, 0.001, 0.002, 0.004, 0.008, -0.002, -0.008] {
+            let (out, across) = ([a.cos(), a.sin()], [-a.sin(), a.cos()]);
+            let from = [0, 1].map(|i| rope[i] + 0.05 * out[i] + beside * across[i]);
+            let mut tiny = Body::standing(&mut w.combined(), [from[0].into(), 0.2, from[1].into()], 0.017).unwrap();
+            // Straight on, never turned.
+            tiny.yaw = out[0].atan2(out[1]);
+            let mut high = 0.0f32;
+            for _ in 0..1500 {
+                high = high.max(tiny.feet[1] as f32);
+                tiny.step(&mut w.combined(), Intent { forward: 1.0, ..Intent::default() }, 1.0 / 60.0).unwrap();
+            }
+            // From the side they may walk on past the deck once they are up.
+            if high < deck[1] {
+                failed.push(format!("from {:.0} degrees, {:.0} mm beside it: up to {high}, the deck at {}", a.to_degrees(), 1000.0 * beside, deck[1]));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 #[test]
 fn letting_go_halfway_up_the_rope_slides_down_at_walking_pace() {
     use plateau_engine::body::Intent;
@@ -859,7 +912,7 @@ fn a_carved_house_rises_on_the_deck_with_its_window() {
     assert!(out.is_done(), "{out:?}");
     // Standing on the deck, she holds none of it up: only her being in the way stops growth.
     assert!(w.graph.supports_of(4).iter().all(|n| !matches!(n, plateau_engine::graph::Node::Player(_))));
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("growth space occupied".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("someone stands where it will grow".into())));
     let mut person = Body::of_size(1.7);
     person.feet = [20.0, 0.0, 26.0];
     w.apply_settled(Actor { id: "ann", body: &mut person }, Action::Walk { velocity: [0.0; 3], on: Some(Material::Grass), gaze: Default::default() });
@@ -956,7 +1009,7 @@ fn the_trunk_offers_the_tiny_a_hold_that_rises_with_its_fork() {
         *hold
     };
     let sapling = trunk(&w);
-    assert_eq!(sapling.low, [20.0, Y + 0.04, 24.0]);
+    assert_eq!(sapling.low, [20.0, Y - 0.2, 24.0]);
     assert!((sapling.high[1] - Y - 0.1515).abs() < 1e-6);
     let tiny = climb(&mut w, 0.017, [20.03, 0.3, 24.0], 1.0, 6.0);
     assert!((tiny.feet[1] as f32) > Y + 0.1, "{tiny:?}");
@@ -970,6 +1023,88 @@ fn the_trunk_offers_the_tiny_a_hold_that_rises_with_its_fork() {
     assert_eq!(trunk(&open(w.to_save(), 0.017)), oak);
     w.restore(&state).unwrap();
     assert_eq!(trunk(&w), sapling);
+}
+
+/// The hand test, G31: the grown trunk began 5.5 cm over the planting point, and a tiny on the ground
+/// met only the acorn's knob under it.
+#[test]
+fn a_tiny_on_the_ground_climbs_the_grown_trunk_from_any_side_and_on_a_slope() {
+    use plateau_engine::body::Intent;
+    use plateau_engine::edit::Edit;
+    // On the lawn, and on the side of a mound where it falls by a half.
+    let slope = 0.5f32.atan();
+    let mound = Edit::add(Shape::Sphere { radius: 3.0 }, [20.0 - 3.0 * slope.sin(), Y + 0.3 - 3.0 * slope.cos(), 24.0], 0.0, Material::Soil, 1.7);
+    for (up, edits) in [(0.0, vec![]), (0.3, vec![mound])] {
+        let mut save = garden();
+        save.edits = edits;
+        save.water[0].level += up;
+        save.water[0].seed_point[1] += up;
+        save.water[0].basins[0].center[1] += up;
+        // Wet at its foot alone: a tiny floats, and would not get past the edge of a puddle that stands up.
+        save.water[0].basins[0].shape = Shape::Sphere { radius: 0.02 };
+        let mut w = open(save, 1.7);
+        apply(&mut w, Action::Place {
+            module: OAK.into(), pos: [20.0, Y + up, 24.0], yaw: 0.0, rot: None, scale: 1.0,
+            fitted: false, opening: None, seed: Some(1), params: vec![],
+        });
+        for revision in [1, 2] {
+            advance(&mut w, 60, 4);
+            let read = w.reading(1, None).unwrap();
+            assert_eq!(w.life(1).unwrap().value.form, revision + 1, "{up} m up: {read:?}");
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let off = [0.09, 0.24][usize::from(revision) - 1];
+                let from = [20.0 + off * a.cos(), 24.0 + off * a.sin()];
+                let over = Y + up + 0.06 - if up > 0.0 { 0.5 * off * a.cos() } else { 0.0 };
+                let mut tiny = Body::standing(&mut w.combined(), [from[0].into(), over.into(), from[1].into()], 0.017).unwrap();
+                let began = tiny.feet[1] as f32;
+                // Towards its middle: forward is (-sin, -cos) of the yaw.
+                tiny.yaw = a.cos().atan2(a.sin());
+                for _ in 0..1080 {
+                    tiny.step(&mut w.combined(), Intent { forward: 1.0, ..Intent::default() }, 1.0 / 60.0).unwrap();
+                }
+                assert!(tiny.feet[1] as f32 > began.max(Y + up) + 0.06, "{up} m up, stage {revision}, from side {k}, {began}: {tiny:?}");
+            }
+        }
+    }
+}
+
+/// So of everything that grows and is kept here, whoever made it.
+#[test]
+fn whatever_grows_stands_in_the_ground_at_every_stage() {
+    let modules = std::fs::read_dir(root().join("elements/modules")).unwrap().map(|e| e.unwrap().path());
+    let made = std::fs::read_dir(root().join("made/elements")).unwrap().map(|e| e.unwrap().path().join("element.wasm"));
+    let mut growing = 0;
+    for path in modules.chain(made).filter(|p| p.extension().is_some_and(|x| x == "wasm")) {
+        let el = plateau_engine::compose::CompiledElement::load(path.display().to_string(), &std::fs::read(&path).unwrap(), Limits::default()).unwrap();
+        growing += usize::from(el.grows());
+        for seed in [1, 2, 77] {
+            if let Err(why) = plateau_engine::laws::foot_in_the_ground(&el, seed, &[]).unwrap() {
+                panic!("{}, seed {seed}: {why}", path.display());
+            }
+        }
+    }
+    assert!(growing >= 3, "only {growing} grow");
+}
+
+/// Into the solid ground, but not into what was dug under it.
+#[test]
+fn an_oak_does_not_grow_into_a_tunnel_under_it() {
+    use plateau_engine::edit::Edit;
+    for (deep, grows) in [(0.13, false), (0.6, true)] {
+        let mut w = open(garden(), 1.7);
+        apply(&mut w, plant(20.0, vec![]));
+        advance(&mut w, 119, 4);
+        stage(&mut w, 1);
+        // Beside the acorn's root, which goes 20 cm down: a tiny's tunnel, 6 cm wide.
+        let tunnel = Edit::carve(Shape::Box { half: [0.6, 0.03, 0.03], round: 0.0 }, [20.0, Y - deep, 24.09], 0.0, None, 0.017);
+        apply(&mut w, Action::Sculpt { edit: tunnel, hit: tunnel.center, tool: plateau_engine::physics::Tool::All, target: plateau_engine::live::SculptTarget::Terrain { aimed: None } });
+        let read = w.reading(1, None).unwrap().then.unwrap();
+        assert_eq!(read.is_ok(), grows, "{deep} m deep: {read:?}");
+        if let Err(why) = read {
+            assert!(format!("{why:#}").contains("there is a hollow in the ground where it will grow"), "{why:#}");
+        }
+    }
 }
 
 #[test]
@@ -1061,7 +1196,7 @@ fn reading_a_tree_names_its_stage_water_next_wake_and_what_stops_it() {
     let before = w.to_save().to_text();
     let read = |stage: &str, since, updated, wet: Option<bool>, next, then: Option<Result<&str, &str>>| Reading {
         stage: stage.into(), born: 0, since, updated, probes: wet.map_or(vec![], |wet| vec![(false, Some(wet)), (true, Some(false))]), next,
-        then: then.map(|t| t.map(str::to_owned).map_err(str::to_owned)),
+        then: then.map(|t| t.map(str::to_owned).map_err(str::to_owned)), thirsts: wet == Some(false),
     };
     assert_eq!(w.reading(1, None), Some(read("acorn", 0, 0, Some(true), Next::Wake(60), Some(Ok("sapling")))));
     assert_eq!(w.reading(2, None), Some(read("acorn", 0, 0, Some(false), Next::Wake(60), Some(Ok("acorn")))));
@@ -1076,7 +1211,7 @@ fn reading_a_tree_names_its_stage_water_next_wake_and_what_stops_it() {
     let mut tiny = Body::of_size(0.017);
     tiny.feet = [20.1, 0.2, 24.0];
     w.players.insert("bea".into(), tiny);
-    let blocked = Some(Err("growth space occupied"));
+    let blocked = Some(Err("bea stands where it will grow"));
     assert_eq!(w.reading(1, None), Some(read("sapling", 60, 60, Some(true), Next::Wake(120), blocked)));
     advance(&mut w, 1, 1);
     assert_eq!(w.reading(1, None), Some(read("sapling", 60, 60, Some(true), Next::Retry(180), blocked)));
@@ -1238,7 +1373,7 @@ fn reading_counts_the_solo_window_s_body_as_the_scheduler_does() {
     assert!(w.players.is_empty());
     let before = w.hash();
     let reading = w.reading(1, Some(("ann", &tiny))).unwrap();
-    assert_eq!((reading.next, reading.then), (Next::Wake(120), Some(Err("growth space occupied".into()))));
+    assert_eq!((reading.next, reading.then), (Next::Wake(120), Some(Err("someone stands where it will grow".into()))));
     assert!(w.players.is_empty());
     assert_eq!(w.hash(), before);
     w.tick(4.0 / 60.0, Actor { id: "ann", body: &mut tiny }, &ps, 0, 0);
@@ -1319,7 +1454,7 @@ fn a_rope_whose_hook_is_carved_away_is_not_lifted() {
     let fallen = w.find(3).unwrap().pos;
     assert!(fallen[1] < Y + 0.05, "{fallen:?}");
     // It lies on the grass in the crown's way.
-    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("growth space occupied".into())));
+    assert_eq!(w.reading(1, None).unwrap().then, Some(Err("Hanging rope is where it will grow".into())));
     advance(&mut w, 60, 4);
     assert_eq!(w.find(3).unwrap().pos, fallen);
 

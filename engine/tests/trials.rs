@@ -231,3 +231,95 @@ fn inert_pieces_do_not_offer_their_parents_lifecycle() {
     ]"#);
     assert!(base.broke.unwrap().starts_with("step 3: it has no `use`"));
 }
+
+use plateau_engine::body::Body;
+use plateau_engine::edit::{Edit, Shape};
+use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World};
+use plateau_engine::physics::Tool;
+
+/// `module` set out as `--trial` sets it out, and where each of it stands.
+fn set_out(module: &str) -> (World, Vec<plateau_engine::trial::Stand>, Body) {
+    let name = Path::new(module).file_stem().unwrap().to_str().unwrap();
+    let tests = Tests::beside(&repo().join("elements").join(name)).unwrap();
+    let (save, stands) = stands(repo(), GROUND, module, Kind::Element, tests.as_ref().and_then(|t| t.cases.first()), "ann").unwrap();
+    let (world, _) = World::open(save, None, repo(), plateau_engine::Limits::default(), plateau_engine::modules::ModuleCheck::Strict, 1.7).unwrap();
+    let mut body = Body::of_size(1.7);
+    body.feet = [32.0, 5.0, 50.0];
+    (world, stands, body)
+}
+
+fn does(world: &mut World, body: &mut Body, action: Action) -> Outcome {
+    let out = world.apply_settled(Actor { id: "ann", body }, action);
+    assert!(out.is_done(), "{out:?}");
+    out
+}
+
+fn dig(world: &mut World, body: &mut Body, center: [f32; 3], radius: f32) {
+    let edit = Edit::carve(Shape::Sphere { radius }, center, 0.35 * radius, None, 1.7);
+    does(world, body, Action::Sculpt { edit, hit: center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+}
+
+fn pass(world: &mut World, body: &mut Body, seconds: u32) {
+    for _ in 0..15 * seconds {
+        does(world, body, Action::Advance { ticks: 4 });
+    }
+}
+
+/// The hand test, G25: a stroke taken back emptied the trial's puddles, which no stroke had made.
+#[test]
+fn undoing_a_stroke_leaves_the_puddles_it_did_not_make() {
+    let (mut world, oaks, mut body) = set_out("elements/modules/growing-oak.wasm");
+    let puddles = world.water.bodies().to_vec();
+    assert_eq!(puddles.len(), 2);
+    // In the air, then at the puddle's edge, which lets it into the hole.
+    let puddle = puddles[0].basins[0].center;
+    for (at, floods) in [([puddle[0], puddle[1] + 3.0, puddle[2]], false), ([puddle[0] + 0.5, puddle[1], puddle[2]], true)] {
+        dig(&mut world, &mut body, at, 0.2);
+        let dug = world.water.bodies().to_vec();
+        assert_eq!(dug != puddles, floods);
+        does(&mut world, &mut body, Action::Undo);
+        assert_eq!(world.water.bodies(), puddles);
+        does(&mut world, &mut body, Action::Redo);
+        assert_eq!(world.water.bodies(), dug);
+        does(&mut world, &mut body, Action::Undo);
+    }
+    // Saved with the hole full, and opened, the puddle is known from what the stroke let in.
+    dig(&mut world, &mut body, [puddle[0] + 0.5, puddle[1], puddle[2]], 0.2);
+    does(&mut world, &mut body, Action::Undo);
+    pass(&mut world, &mut body, 3);
+    assert_eq!(world.reading(oaks[1].id, None).unwrap().stage, "mature oak");
+}
+
+/// The hand test, G24: the trial's stone carved away in two strokes, by hand, left nothing solid, and
+/// the oak under it could still not tell that it had room.
+#[test]
+fn an_oak_grows_where_a_stone_was_carved_away_by_hand() {
+    let (mut world, oaks, mut body) = set_out("elements/modules/growing-oak.wasm");
+    let oak = oaks[2].id;
+    let stone = *world.edits.edits().last().unwrap();
+    pass(&mut world, &mut body, 4);
+    let under = world.reading(oak, None).unwrap();
+    assert_eq!((under.stage.as_str(), under.held().unwrap().as_str()), ("sapling", "stopped: something is in its way (occupied)"));
+    for from in [[-0.575, -0.045, 0.921], [-0.058, 0.113, -0.011]] {
+        dig(&mut world, &mut body, [0, 1, 2].map(|k| stone.center[k] + from[k]), 1.083);
+    }
+    let open = world.reading(oak, None).unwrap();
+    assert_eq!(open.held().as_deref(), Some("stopped, and nothing is in its way now: aim at it and press 0"));
+    let generation = world.life(oak).unwrap().generation;
+    does(&mut world, &mut body, Action::Reactivate { id: oak, generation });
+    pass(&mut world, &mut body, 1);
+    assert_eq!(world.reading(oak, None).unwrap().stage, "mature oak");
+}
+
+/// The hand test, G51: what grows and has a dry foot says so.
+#[test]
+fn what_waits_for_water_says_so() {
+    let (mut world, oaks, mut body) = set_out("elements/modules/spreading-oak.wasm");
+    pass(&mut world, &mut body, 2);
+    let said = |world: &mut World, k: usize| {
+        let r = world.reading(oaks[k].id, None).unwrap();
+        (r.stage.clone(), r.held())
+    };
+    assert_eq!(said(&mut world, 0), ("an old oak".into(), Some("waits: it grows with its foot in water, and that is dry".into())));
+    assert_eq!(said(&mut world, 1), ("an oak with a new bough".into(), None));
+}

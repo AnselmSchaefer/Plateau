@@ -1,0 +1,10 @@
+plateau-world 16
+area The walled garden
+seed 7
+mode world
+tile 0 0 areas/modules/garden.wasm seed 7
+module areas/modules/garden.wasm sha256 5164d81a4c660af62020a071f8a679d172865d172d69a402a235ab29fb6efbb9
+module elements/modules/copter.wasm sha256 b54a4026ae9a6ee8f707a53977ab0f0e2ebf3e342cc533591acab906ea08c995
+element 10 elements/modules/copter.wasm seed 227 pos 37.39508 1.5207036 8.190076 yaw 0 scale 1 size 1.7 after 0 rot -0.0037366997 -0.82491285 0.016753241 0.56499934 author local
+rel owned_by 10 @local
+body 10 vel 0.026193304 -0.19625568 0.009150116 spin -0.054974448 -0.007359299 0.023268815

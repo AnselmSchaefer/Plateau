@@ -593,7 +593,15 @@ impl Body {
         let holding = hold.is_some();
         let toward = hold.is_some_and(|[dx, dz]| {
             let (l, w) = ((dx * dx + dz * dz).sqrt(), (wish[0] * wish[0] + wish[1] * wish[1]).sqrt());
-            w > 0.0 && (l <= 1e-6 || (wish[0] * dx + wish[1] * dz) >= 0.5 * l * w)
+            if w <= 0.0 || l > 1e-6 && (wish[0] * dx + wish[1] * dz) < 0.5 * l * w {
+                return false;
+            }
+            // They are drawn to it: a rope is thinner than they can aim, and turned them aside to slide
+            // past it (hand test, G32).
+            if l > 1e-6 && intent.forward > 0.1 {
+                (self.velocity[0], self.velocity[2]) = (dx / l * w, dz / l * w);
+            }
+            true
         });
         let climb_grip = if toward { 1.0 } else { self.climb_grip() };
         let climb_speed = if climb_grip >= 0.5 && intent.forward > 0.1 {
@@ -1103,16 +1111,34 @@ impl Body {
 /// Where a ray from `from` along `dir` (of length one) first meets a surface, as a viewer `size`
 /// tall sees it, within `far` metres: the point a viewer is looking at.
 pub fn look(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, far: f32) -> Result<Option<[f64; 3]>> {
-    let mut t = 0.0f32;
     let mut out = Vec::new();
-    for _ in 0..300 {
-        let p = [0, 1, 2].map(|a| (from[a] + (dir[a] * t) as f64) as f32);
+    look_with(from, dir, size, far, false, &mut |p| {
         chunk::sample(area, &[p], size, &mut out)?;
-        let d = out[0].distance;
-        if d < 0.001 * size + 0.001 * t {
+        Ok(out[0])
+    })
+}
+
+/// `look`, through water (and cloud and mist) to what is solid behind it: the pond's floor, where one
+/// looks at the pond.
+pub fn look_through(area: &mut dyn Region, from: [f64; 3], dir: [f32; 3], size: f32, far: f32) -> Result<Option<[f64; 3]>> {
+    let mut out = Vec::new();
+    look_with(from, dir, size, far, true, &mut |p| {
+        chunk::sample(area, &[p], size, &mut out)?;
+        Ok(out[0])
+    })
+}
+
+/// `look`, or `look_through`, in what answers `at`.
+pub(crate) fn look_with(from: [f64; 3], dir: [f32; 3], size: f32, far: f32, through: bool, at: &mut dyn FnMut([f32; 3]) -> Result<Answer>) -> Result<Option<[f64; 3]>> {
+    let mut t = 0.0f32;
+    for _ in 0..300 {
+        let a = at([0, 1, 2].map(|a| (from[a] + (dir[a] * t) as f64) as f32))?;
+        // In the water, too, it is no nearer to anything than it says.
+        let passes = through && !a.material.is_solid();
+        if !passes && a.distance < 0.001 * size + 0.001 * t {
             return Ok(Some([0, 1, 2].map(|a| from[a] + (dir[a] * t) as f64)));
         }
-        t += d.most(0.0005 * size);
+        t += if passes { a.distance.abs().most(0.002 * size) } else { a.distance.most(0.0005 * size) };
         if t > far {
             break;
         }

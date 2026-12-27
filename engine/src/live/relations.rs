@@ -93,6 +93,38 @@ impl Region for Within<'_> {
 /// more across the faces (`moves::surface_points`), so a log whose only corners are at its ends
 /// still touches the gunwales it lies across (`WORLD_PLAN.md`, phase P).
 pub(super) fn solid_points(scene: &Scene, tf: PlacementTransform) -> Vec<[f32; 3]> {
+    let (pts, tris) = solid_faces(scene, tf);
+    if pts.len() >= CONTACT_POINTS {
+        let step = pts.len().div_ceil(CONTACT_POINTS);
+        return pts.into_iter().step_by(step).collect();
+    }
+    super::moves::surface_points(&tris, CONTACT_POINTS)
+}
+
+/// Points all over `scene`'s solid meshes, in its own frame, none of its corners, edges or faces
+/// further than about `gap` from one, at most `most` (wider apart, if that is too many): one in each
+/// cell half so wide, so that no edge is left bare between two.
+pub(super) fn skin_points(scene: &Scene, mut gap: f32, most: usize) -> Vec<[f32; 3]> {
+    let (_, tris) = solid_faces(scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
+    loop {
+        let cell = 0.5 * gap.most(1e-4);
+        let mut taken = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        super::moves::split_faces(&tris, gap, &mut |p| {
+            if taken.insert(p.map(|c| (c / cell).floor() as i32)) {
+                out.push(p);
+            }
+        });
+        if out.len() <= most {
+            return out;
+        }
+        gap *= 1.25;
+    }
+}
+
+/// The corners, and the faces, of `scene`'s solid meshes (all its meshes if none is solid) at `tf`.
+#[allow(clippy::type_complexity)]
+fn solid_faces(scene: &Scene, tf: PlacementTransform) -> (Vec<[f32; 3]>, Vec<[[f32; 3]; 3]>) {
     let has_solid = scene.instances.iter().any(|i| i.solid);
     let mut pts = Vec::new();
     let mut tris = Vec::new();
@@ -115,11 +147,7 @@ pub(super) fn solid_points(scene: &Scene, tf: PlacementTransform) -> Vec<[f32; 3
             }
         }
     }
-    if pts.len() >= CONTACT_POINTS {
-        let step = pts.len().div_ceil(CONTACT_POINTS);
-        return pts.into_iter().step_by(step).collect();
-    }
-    super::moves::surface_points(&tris, CONTACT_POINTS)
+    (pts, tris)
 }
 
 fn overlaps(lo: [f32; 3], hi: [f32; 3], blo: [f32; 3], bhi: [f32; 3]) -> bool {

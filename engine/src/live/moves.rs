@@ -294,13 +294,22 @@ pub(crate) fn surface_points(tris: &[[[f32; 3]; 3]], n: usize) -> Vec<[f32; 3]> 
             out.push(p);
         }
     };
-    for t in tris {
-        for c in t {
-            push(*c, &mut out);
-        }
-    }
     // Spacing so that about `n` points cover the surface; each face split at most so far.
     let h = (2.0 * total / n.max(1) as f32).sqrt().most(1e-6);
+    split_faces(tris, h, &mut |p| push(p, &mut out));
+    if out.len() > n {
+        let step = out.len().div_ceil(n);
+        out = out.into_iter().step_by(step).collect();
+    }
+    out
+}
+
+/// Gives `push` every corner of the triangles `tris`, then the corners of each split along its longest
+/// edge until no edge is longer than `h`.
+pub(crate) fn split_faces(tris: &[[[f32; 3]; 3]], h: f32, push: &mut dyn FnMut([f32; 3])) {
+    for t in tris {
+        t.iter().for_each(|c| push(*c));
+    }
     for t in tris {
         let mut stack = vec![(*t, 0u32)];
         while let Some((t, depth)) = stack.pop() {
@@ -312,16 +321,11 @@ pub(crate) fn surface_points(tris: &[[[f32; 3]; 3]], n: usize) -> Vec<[f32; 3]> 
             }
             let c = 3 - a - b;
             let mid = [0, 1, 2].map(|k| 0.5 * (t[a][k] + t[b][k]));
-            push(mid, &mut out);
+            push(mid);
             stack.push(([t[a], mid, t[c]], depth + 1));
             stack.push(([mid, t[b], t[c]], depth + 1));
         }
     }
-    if out.len() > n {
-        let step = out.len().div_ceil(n);
-        out = out.into_iter().step_by(step).collect();
-    }
-    out
 }
 
 /// Where something at `was`, tied at `from_at` (in its own frame; `None`, its middle) by a tie

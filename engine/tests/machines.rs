@@ -509,6 +509,102 @@ fn the_quadcopter_goes_no_deeper_into_terrain() {
     }
 }
 
+/// Someone in the seat of `id` in the save `name`, holding `axes` at its control (or, with none, out of
+/// it again) for `ticks` ticks of the clock: where it goes, and how deep in things it is, each tick.
+fn worked_from(name: &str, id: u32, axes: Option<[f32; 3]>, ticks: usize) -> (World, Vec<([f32; 3], f32)>) {
+    let mut world = open(WorldSave::load(&kept(name)).unwrap());
+    let went = work_on(&mut world, id, axes, ticks);
+    (world, went)
+}
+
+fn work_on(world: &mut World, id: u32, axes: Option<[f32; 3]>, ticks: usize) -> Vec<([f32; 3], f32)> {
+    use plateau_engine::live::{Actor, Mover};
+    let mut body = Body::of_size(PERSON);
+    body.feet = world.find(id).unwrap().pos.map(f64::from);
+    if axes.is_some() {
+        world.apply(Actor { id: "local", body: &mut body }, Action::Sit { id, seat: 0 });
+        assert!(world.seat_of("local").is_some_and(|s| s.0 == id), "no one in the seat of {id}");
+    } else {
+        body.feet = [10.0, 0.0, 10.0];
+        world.wake(id);
+    }
+    let mut went = Vec::new();
+    for _ in 0..ticks {
+        if let Some(axes) = axes {
+            let inputs = plateau_engine::Inputs { control: 0, axes: axes.to_vec(), buttons: 0 };
+            world.apply(Actor { id: "local", body: &mut body }, Action::Work { id, control: 0, inputs, dt: 1.0 / 60.0 });
+        }
+        world.apply(Actor { id: "local", body: &mut body }, Action::Advance { ticks: 1 });
+        world.apply(Actor { id: "local", body: &mut body }, Action::Drive { ticks: 1 });
+        went.push((world.find(id).unwrap().pos, world.depth_in_solids(Mover::Element(id)).unwrap().0));
+    }
+    went
+}
+
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()
+}
+
+/// The hand test, G18: the amphibious car driven under the rowboat's side stayed there for good.
+#[test]
+fn a_car_driven_into_a_rowboat_backs_out_of_it() {
+    let at = open(WorldSave::load(&kept("car-under-boat.plateau")).unwrap()).find(9).unwrap().pos;
+    let (mut world, went) = worked_from("car-under-boat.plateau", 9, Some([-1.0, 0.0, 0.0]), 600);
+    let (end, _) = *went.last().unwrap();
+    assert!(apart(at, end) > 1.0, "from {at:?} to {end:?} in ten seconds of reverse");
+    assert_eq!(plateau_engine::laws::body_penetrations(&mut world).count(), 0);
+}
+
+/// G18 again: rammed at full power for eight seconds, whichever way and however far off its middle.
+#[test]
+fn a_car_that_rams_a_rowboat_can_always_back_off() {
+    use plateau_engine::live::Actor;
+    let turn = std::f32::consts::TAU / 12.0;
+    for (yaw, off) in [(0.0, 0.0), (0.0, 0.5), (turn, 0.5), (3.0 * turn, 0.0)] {
+        let mut save = WorldSave::load(&kept("car-under-boat.plateau")).unwrap();
+        save.elements.clear();
+        save.relations.clear();
+        save.bodies.clear();
+        let mut world = open(save);
+        let mut body = Body::of_size(PERSON);
+        body.feet = [10.0, 0.0, 10.0];
+        let mut put = |world: &mut World, name: &str, pos: [f32; 3], yaw: f32| {
+            let mut act = place(name, pos, yaw);
+            if let Action::Place { seed, .. } = &mut act {
+                *seed = Some(5);
+            }
+            match world.apply_settled(Actor { id: "local", body: &mut body }, act) {
+                plateau_engine::live::Outcome::Done(step) => step.added[0],
+                out => panic!("{name}: {out:?}"),
+            }
+        };
+        let boat = put(&mut world, "boat", [22.0, -0.3, 36.0], 0.3);
+        let b = world.find(boat).unwrap().pos;
+        let ahead = [-yaw.sin(), -yaw.cos()];
+        let from = [b[0] - 3.4 * ahead[0] - off * ahead[1], -0.3, b[2] - 3.4 * ahead[1] + off * ahead[0]];
+        let car = put(&mut world, "amphibian", from, yaw);
+        let on = work_on(&mut world, car, Some([1.0, 0.0, 0.0]), 480);
+        let back = work_on(&mut world, car, Some([-1.0, 0.0, 0.0]), 480);
+        let (at, end) = (on.last().unwrap().0, back.last().unwrap().0);
+        assert!(apart(at, end) > 0.5, "yaw {yaw}, {off} m off: from {at:?} to {end:?} in eight seconds of reverse");
+    }
+}
+
+/// The hand test, G19: the copter hung in the air by the end of one arm, 4 cm in the wall's top.
+#[test]
+fn a_copter_caught_by_one_arm_tips_off_the_wall() {
+    let at = open(WorldSave::load(&kept("copter-on-wall.plateau")).unwrap()).find(10).unwrap().pos;
+    // Its lever down, its nose down and up, turned, and left alone.
+    for axes in [Some([-1.0, 0.0, 0.0]), Some([-1.0, 0.0, -1.0]), Some([-1.0, 0.0, 1.0]), Some([-1.0, 1.0, 0.0]), None] {
+        let (world, went) = worked_from("copter-on-wall.plateau", 10, axes, 360);
+        let (end, deep) = *went.last().unwrap();
+        assert!(end[1] < at[1] - 0.5, "{axes:?}: from {at:?} to {end:?} in six seconds, {deep} m in something, {:?}", world.vehicle(10));
+        for (k, (_, deep)) in went.iter().enumerate() {
+            assert!(*deep < 0.08, "{axes:?}, tick {k}: {deep} m deep");
+        }
+    }
+}
+
 /// I2. Open one tick before the trunk grows. The tiny steps out after
 /// the first attempt, leaving the same sapling to grow on the retry. A
 /// rope hooked over the deck and a house on it rise with the deck.

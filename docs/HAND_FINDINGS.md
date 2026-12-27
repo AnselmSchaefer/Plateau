@@ -302,7 +302,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   turns too), and wake it; the same for what floats and is no craft (a log). It changes what recordings
   give: `engine/tests/machines.rs` is recorded again. Whose craft it is may matter in shared worlds (V).
 
-### G18. The amphibious car driven into the rowboat is stuck in it for good — open, important
+### G18. The amphibious car driven into the rowboat is stuck in it for good — fixed 2026-12-27
 
 - **Step:** 3.8. **Seen:** 2026-12-24, picture `1798114909.png`; `target/hand/3.jsonl`, full ahead into the
   boat's side from about seq 90622; the car last moved at seq 90741. Reverse at 90807, 90967, 91195, 94394
@@ -322,8 +322,15 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   (put it in `engine/examples/` and give it the file). `target/` is not in git: make a test of it first.
 - **Fix wanted:** a body in another can always leave the way it takes no deeper, sliding along what it
   touches; the edge asked densely enough that it does not get so deep. With G17.
+- **Fixed:** a step refused is tried again with what goes into things taken away at all the points that stop it at once, so a body slides along what
+  it touches and can leave the way it came (`World::advance`). The other body's points are asked closer together (4 % of its size), and push
+  back like its own: the car was only kept from going deeper there, so the water pinned it on the boat's edge. And a point that is through more
+  than half of a thin hull is pushed back the way it came, not on through it (`met`, `engine/src/live/vehicles.rs`). 192 rams, a car and
+  a boat against the boat from all sides, all come free; the edge goes 9.4 cm in at the most, before 22 cm. Tests:
+  `a_car_driven_into_a_rowboat_backs_out_of_it` (the pose of this recording), `a_car_that_rams_a_rowboat_can_always_back_off`. That the other
+  craft gives way is G17, still open.
 
-### G19. The copter hangs in the air from one arm caught in the top of the garden wall — open, important
+### G19. The copter hangs in the air from one arm caught in the top of the garden wall — fixed 2026-12-27
 
 - **Step:** 3.10. **Seen:** 2026-12-24, pictures `1798115108.png` and `1798115120.png` (hanging),
   `1798115070.png` and `1798115091.png` (first touches); `target/hand/3.jsonl`, still at 37.40, 1.52, 8.19
@@ -338,8 +345,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **To reproduce:** `target/hand/keep/g19-copter.jsonl` and `g19-copter.rs`, as in G18 (here with the
   `Advance` lines: the copter's lever reads the clock).
 - **Fix wanted:** with G18. Speed shown should be nought when no step is taken.
+- **Fixed:** with G18: the copter tips off the wall and falls. When a body cannot move at all, its speed is nought, and so is what the top line says.
+  Test: `a_copter_caught_by_one_arm_tips_off_the_wall`, the lever down, turned, and left alone.
 
-### G20. After the island recording the person walks at a tiny's pace — open, important
+### G20. After the island recording the person walks at a tiny's pace — fixed 2026-12-27
 
 - **Step:** 3.11. **Seen:** 2026-12-24, picture `1798115457.png`; `target/hand/r1.jsonl` from seq 403 on: with
   the keys held, 5.8 cm a second. The person looks stuck.
@@ -352,6 +361,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Way round:** `J` twice (Badger, then yourself, 1.70 m): walks 1.36 m/s, checked from the same spot.
 - **Fix wanted:** while replaying, give the body the profile of the line's own player each time
   (`World::sync_body_profile`, `engine/src/live/characters.rs:95`), with a test on this recording.
+- **Fixed:** while replaying, the window's body is the line's player's own, with the character they play (`follow`, `play/src/replay.rs`). Test:
+  `the_window_is_each_player_of_a_recording_with_their_own_character`, on the island recording.
 
 ### G21. A felled crown stays up on one bough after the piece it leaned on is carried off — fixed 2026-12-27, see R2
 
@@ -396,7 +407,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   the same: what leaned on it hears of it only then.
 - **Fix wanted, to be decided:** a carried thing senses nothing, or senses where it is held.
 
-### G24. With the stone dug away the oak still does not grow: "growth probe budget exceeded" — open, important
+### G24. With the stone dug away the oak still does not grow: "growth probe budget exceeded" — fixed 2026-12-27
 
 - **Step:** 5.5 and 5.6. **Seen:** 2026-12-24, picture `1798123683.png`; `target/hand/5.jsonl`, two strokes of
   1.08 m (seq 12488 and 12584), then `0` six times, refused each time.
@@ -411,8 +422,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   small boxes are asked for being inside, not for how far. And words a player understands instead of
   "growth probe budget exceeded". A test: the trial's stone taken away by these two strokes, then the oak grows.
 - **To reproduce:** `target/hand/keep/g24-trial.plateau`, `g24-trial.jsonl`, `g24-stone.rs`.
+- **Fixed:** growing asks whether the new wood is in anything, not how far it is from it, so a carved-away stone leaves no trace
+  (`engine/src/live/clearance.rs`). In this recording the oak grows. The reasons are words a player understands. Test:
+  `an_oak_grows_where_a_stone_was_carved_away_by_hand`, the two strokes in the trial.
 
-### G25. Undoing a stroke empties the trial's puddles — open, important
+### G25. Undoing a stroke empties the trial's puddles — fixed 2026-12-27
 
 - **Step:** 5.5, found while looking into G24 (replay, not seen by hand).
 - **Measured:** one `Undo` of a carve in the air leaves no water body in the world (2 before, 0 after). Both
@@ -421,6 +435,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   `engine/src/water.rs:428`, called at `engine/src/live/action.rs:1512`). Water that no edit made, such as
   the puddles the trial writes into its world, is forgotten. Ponds of an area are not kept there.
 - **Fix wanted:** begin from the water the world was opened with. A test: carve and undo in a trial.
+- **Fixed:** undo and redo begin from the water that no stroke made (`WaterLog::given`, `engine/src/water.rs`). Test:
+  `undoing_a_stroke_leaves_the_puddles_it_did_not_make`.
 
 ### G26. Dug beside a puddle on a slope, the water spreads and stands above the lawn like a block — open
 
@@ -437,15 +453,16 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** a basin holds water only up to the lowest ground on its rim. Not looked into: whether an
   outlet dug from the garden's pond down a slope does the same.
 
-### G27. For a second a trial says "growth needs a rooted body" of an oak that is rooted — open, low priority
+### G27. For a second a trial says "growth needs a rooted body" of an oak that is rooted — fixed 2026-12-27
 
 - **Step:** 5.8. **Seen:** 2026-12-24, picture `1798124220.png`: at 2376.7 s the sapling under the stone, as the
   *other* oak was felled; 1.2 s later its true reason is back.
 - **Cause:** `plan_growth` (`engine/src/live/growth.rs:376`) gives the one reason for several things, among
   them that the world is still settling (`unsettled`).
 - **Fix wanted:** no reason shown while the world settles, or its own.
+- **Fixed:** while something falls or comes to rest, that is the reason it gives: "something is still falling or coming to rest" (`plan_growth`).
 
-### G28. `F9` in a trial begins again, but keeps the clock running, and as fast as before — open, important
+### G28. `F9` in a trial begins again, but keeps the clock running, and as fast as before — fixed 2026-12-27
 
 - **Step:** 5.9. **Seen:** 2026-12-24, `target/hand/5.jsonl`, `F9` at seq 179768, 200812, 207974, 209309 and 209513.
   With the clock at 4x the oak was full grown half a second after it, and the tester tried again and again.
@@ -455,6 +472,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Cause:** the speed is set when the trial is opened only (`play/src/trial.rs:78`). `F9` puts the world back, and
   `ask` (line 100) clears what was told, but not `speed`. `.` then goes one step faster still.
 - **Fix wanted:** beginning again sets the speed to what it is on opening.
+- **Fixed:** `F9` sets the clock's speed back to what it was when the trial was opened (`Trial::again`, `play/src/trial.rs`). Tested there.
 
 ### G29. `R` after `O` does not turn the platform, it loses its fit — open, low priority
 
@@ -466,7 +484,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** `R` and `T` turn a fitted deck about its anchor, and the line says by how much. Fitted, it does not
   show the turn now.
 
-### G30. The oak does not grow while anyone stands anywhere under its crown to be — open, low priority
+### G30. The oak does not grow while anyone stands anywhere under its crown to be — fixed 2026-12-27
 
 - **Step:** 5.15. **Seen:** 2026-12-24, pictures `1798125478.png` to `1798125609.png`; `target/hand/5.jsonl`: `0` at
   seq 980473, 0.64 m from the trunk's middle, refused ("growth space occupied"); at seq 980839, 2.98 m off, it grew.
@@ -478,8 +496,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** ask piece by piece, as `clear_ground` does with `solid_pieces`. And say who or what is in the way:
   "growth space occupied" does not tell the tester to step back. The words go once there is room (at 101.8 s in the
   trial), but nothing says to press `0` then.
+- **Fixed:** the new wood is asked for itself, not a box about it, so one may stand under the crown beside the trunk; and it says who or what is in the
+  way (`engine/src/live/clearance.rs`). Test: `who_stands_under_the_crown_but_not_in_its_wood_does_not_stop_the_oak`.
 
-### G31. The grown oak's trunk hangs above the ground on its thin root, and a tiny cannot climb it — open, important
+### G31. The grown oak's trunk hangs above the ground on its thin root, and a tiny cannot climb it — fixed 2026-12-27
 
 - **Step:** 5.16 and 5.18, `grove.plateau`. **Seen:** 2026-12-24 (two pictures in the chat, none in `target/shots/`).
   Known since 2026-12-21, thread "Audit Main and Assess Next Steps"; its mending was begun there, never finished.
@@ -497,8 +517,14 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   touching the wood; (3) bury the full trunk's foot from the planting on.
 - **Decided by the user, 2026-12-27:** (1).
 - **Test wanted:** a tiny on the ground climbs the grown trunk.
+- **Fixed:** as decided, (1): what is rooted may grow into the solid ground at its foot, never into a hollow, a body or another thing
+  (`engine/src/live/clearance.rs`). The oak's and both willows' trunks begin 19 cm under the ground at every stage, the sapling's shoot too, and their
+  hold reaches down to the ground. A new law asks it of everything that grows (`laws::foot_in_the_ground`, in `plateau check-element`). Tests:
+  `a_tiny_on_the_ground_climbs_the_grown_trunk_from_any_side_and_on_a_slope`, `whatever_grows_stands_in_the_ground_at_every_stage`,
+  `an_oak_does_not_grow_into_a_tunnel_under_it`. The modules are new: a save made with the old oak, as `target/hand/grove.plateau`, wants
+  `--accept-changed-modules`.
 
-### G32. A tiny has to meet a rope to about a millimetre, or slides past it — open, important
+### G32. A tiny has to meet a rope to about a millimetre, or slides past it — fixed 2026-12-27
 
 - **Step:** 5.18, in `target/hand/rope.plateau` (sapling with deck, rope and house, the oak paused). **Seen by hand:**
   2026-12-24, `target/hand/5c.jsonl`: at the rope from about tick 1500, on it for good only at tick 6982: some 90
@@ -511,6 +537,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   and a round rope 4 mm thick turns the body aside (`engine/src/body.rs`, about line 425). Not looked into further.
 - **Fix wanted:** whoever walks towards a hold within its reach is drawn to it and climbs. This touches option 2
   of G31, but keep to holds, so that nobody climbs air.
+- **Fixed:** who walks forward towards a hold within reach is drawn to it (`Body::step`), and climbs. Only to holds, so nobody climbs air. Test:
+  `a_tiny_who_walks_towards_the_rope_a_little_beside_it_is_drawn_to_it_and_climbs`.
 
 ### G33. A sawn oak stays standing on its stump, held by the 44 g deck on its bough — fixed 2026-12-27, see R2
 
@@ -720,7 +748,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   (`Grid::join_thin`, `engine/src/support.rs`); and the push goes on to both pieces. Test:
   `a_tree_sawn_at_any_height_goes_over_in_one` (`PLATEAU_EVERY_CM=1` asks every centimetre).
 
-### G43. After a tree came apart, `K` aimed at the trunk saws a twig elsewhere instead — open, important
+### G43. After a tree came apart, `K` aimed at the trunk saws a twig elsewhere instead — fixed 2026-12-27
 
 - **Step:** 7.2, after G42. **Seen:** in the recording, 2026-12-25: `target/hand/7-2.jsonl`, seq 2443, and six more from 8191 to 9658. The
   tester aimed at the standing trunk (104 kg, #24); each time the twig #23 (1.4 kg, high in the crown) was cut and
@@ -732,6 +760,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   the world only for the point. Carrying, removing and shoving (`raycast_placed_hit`) ask it as well.
 - **Fix wanted:** go along the ray to the wood itself and tell whose it is. A test: two pieces parted by masks, each aimed
   at, each found.
+- **Fixed:** the ray goes to the wood itself, and whose wood it meets first is the piece (`World::raycast_placed_sdf`); sawing, carrying, removing and
+  shoving all ask it. Test: `of_two_pieces_carved_apart_the_one_aimed_at_is_found`. (The recording itself comes out otherwise since G42.)
 
 ### G44. The strands of a felled willow stick out sideways, stiff, instead of hanging down — fixed 2026-12-27, see R1
 
@@ -806,7 +836,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   not steeper than 60 degrees. Piece 38 beside it: a fall that brings a piece lower no longer counts toward the most it may fall. Test:
   `a_felled_tree_sawn_to_pieces_leaves_nothing_hanging`; tried besides on two trees, 25 seeds of 20 cuts each: nothing left in the air.
 
-### G49. After a change of the contract the Gallery no longer knows its entries by name — open, important
+### G49. After a change of the contract the Gallery no longer knows its entries by name — fixed 2026-12-27
 
 - **Step:** 8.1, found before the tester got there, 2026-12-25. `plateau gallery inspect willow` says "2 Gallery entries answer to
   "willow": name one by its hash"; the same for `leave`, `review wayside-willow` and `remix tree`. Three of the five
@@ -815,6 +845,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   but `resolve` (`engine/src/gallery.rs:727`) counts it for a name as well, and does not say which of the two is which.
 - **Fix wanted:** a name means the entry that can be used, if there is only one; the old one is found by its hash. A test with
   an entry that is refused beside one that is not.
+- **Fixed:** a name means the entry that can be used, if there is only one; the old one goes by its hash, and is marked "needs rebuilding" where
+  several are named (`engine/src/gallery.rs`). Test: `a_name_means_the_entry_that_can_be_used_and_the_old_one_goes_by_its_hash`.
 
 ### G50. A review says "kept test" of tests it has just called new — open, small
 
@@ -823,7 +855,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Cause:** "kept" is meant as "the thing passes it", but beside "adds" and "removes" it reads as "was there before".
 - **Fix wanted:** "passes test", or "passes all 7 of its tests" in one line; the window (8.2) says it so already.
 
-### G51. A plant placed in water stands on the water, not in it, and so never grows — open, important
+### G51. A plant placed in water stands on the water, not in it, and so never grows — fixed 2026-12-27
 
 - **Step:** 8.7 to 8.9. **Seen:** 2026-12-25, pictures `1798224912.png` and `1798224956.png`; `target/hand/8b.jsonl`, seq 11783. A
   half-size oak was placed in the middle of the trial's puddle and made a Spreading oak. Two minutes later, part of them
@@ -840,6 +872,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   everything rooted, not by name. And a growing thing that waits says what for. Tests: a plant placed in a puddle and in the
   pond has a wet foot; a log placed there floats.
 - Replay: `target/hand/keep/g51-oak-on-water.rs` with `g51-oak.jsonl`; the oak set right: `g51-oak-in-water.plateau`.
+- **Fixed:** what is rooted is aimed at the floor under the water, its ghost too, and what floats at the water's top (`World::aimed_for`); for everything
+  rooted, not by name. And what grows and has a dry foot says so: "it grows with its foot in water, and that is dry". Tests:
+  `what_is_planted_in_water_stands_on_its_floor_and_what_floats_lies_on_it`, `what_waits_for_water_says_so`.
 
 ### G52. A new version that differs in colour only cannot be told from the old one before `Enter` — open
 

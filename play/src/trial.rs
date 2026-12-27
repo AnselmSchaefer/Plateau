@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use plateau_engine::gallery::{Gallery, Kind, is_sha256};
 use plateau_engine::live::World;
-use plateau_engine::live::lives::Next;
 use plateau_engine::modules::{relative_to_root, sha256_hex};
 use plateau_engine::revision::GROUND;
 use plateau_engine::trial::{Stand, Tests, stands};
@@ -41,9 +40,10 @@ pub struct Trial {
     name: String,
     stands: Vec<Stand>,
     speed: usize,
-    /// The clock when it was set out, and when it was last asked.
+    /// The speed it was set out with, and is again when it begins again.
+    first: usize,
+    /// The clock when it was set out.
     began: Option<u64>,
-    clock: u64,
     /// How far each may grow, in words, if they do.
     bounds: Option<String>,
     /// What each living thing was when last asked, once they were.
@@ -76,7 +76,7 @@ pub fn set_out(here: &Path, path: &Path, who: &str) -> Result<(Trial, PathBuf, O
     save.save_sealed(&file, here).map_err(|e| format!("{}: {e:#}", file.display()))?;
     // What grows waits to be watched.
     let speed = usize::from(!stands.iter().any(|s| s.set == "under a stone"));
-    let trial = Trial { name, stands, speed, began: None, clock: 0, bounds: None, was: None, now: Vec::new(), happened: VecDeque::new(), asked: None };
+    let trial = Trial { name, stands, speed, first: speed, began: None, bounds: None, was: None, now: Vec::new(), happened: VecDeque::new(), asked: None };
     Ok((trial, file, (kind == Kind::Character).then_some(whole)))
 }
 
@@ -95,27 +95,23 @@ impl Trial {
         self.speed = if faster { (self.speed + 1).min(SPEEDS.len() - 1) } else { self.speed.saturating_sub(1) };
     }
 
+    /// Set out again (`F9`): nothing has happened yet, and the clock goes as it did when it was first set
+    /// out, so nothing is missed (hand test, G28: it ran on at 64 times).
+    pub fn again(&mut self) {
+        self.speed = self.first;
+        (self.began, self.was, self.asked) = (None, None, None);
+        self.happened.clear();
+    }
+
     /// Asks every living thing what it is, and takes down what is otherwise than it was.
     fn ask(&mut self, world: &mut World) {
-        // Set out again (`F9`), it begins again.
-        if world.clock < self.clock {
-            (self.began, self.was) = (None, None);
-            self.happened.clear();
-        }
-        self.clock = world.clock;
         let began = *self.began.get_or_insert(world.clock);
         let at = (world.clock - began) as f32 / HZ;
         let living: Vec<u32> = world.placed.iter().map(|p| p.id).filter(|&id| world.life(id).is_some()).collect();
         let mut is = BTreeMap::new();
         for id in living {
             let Some(r) = world.reading(id, None) else { continue };
-            is.insert(id, match (r.next, r.then) {
-                (Next::Stopped, Some(Err(why))) => format!("{}, stopped: {why}", r.stage),
-                (Next::Stopped, _) => format!("{}, stopped", r.stage),
-                (Next::Paused(_), _) => format!("{}, paused", r.stage),
-                (_, Some(Err(why))) => format!("{}, waits: {why}", r.stage),
-                _ => r.stage,
-            });
+            is.insert(id, r.held().map_or_else(|| r.stage.clone(), |why| format!("{}, {why}", r.stage)));
         }
         let called = |id: u32| match self.stands.iter().find(|s| s.id == id) {
             Some(s) => s.set.to_string(),
@@ -196,7 +192,7 @@ mod tests {
         let mut world = World::open(save, None, &here, Limits::default(), ModuleCheck::Strict, SIZES[1].1).unwrap().0;
         let mut body = Body::standing(&mut world.combined(), [32.0, 60.0, 55.0], SIZES[1].1).unwrap();
         trial.ask(&mut world);
-        assert_eq!(trial.now, ["in dry ground: acorn", "in a puddle: acorn", "under a stone: acorn"]);
+        assert_eq!(trial.now, ["in dry ground: acorn, waits: it grows with its foot in water, and that is dry", "in a puddle: acorn", "under a stone: acorn"]);
         assert!(trial.happened.is_empty());
         let run = |world: &mut World, body: &mut Body, frames: usize| {
             for _ in 0..frames {
@@ -205,7 +201,7 @@ mod tests {
         };
         run(&mut world, &mut body, 60);
         trial.ask(&mut world);
-        assert_eq!(&trial.now[..2], ["in dry ground: acorn", "in a puddle: mature oak"]);
+        assert_eq!(&trial.now[..2], ["in dry ground: acorn, waits: it grows with its foot in water, and that is dry", "in a puddle: mature oak"]);
         assert!(trial.now[2].starts_with("under a stone: sapling, stopped: "), "{:?}", trial.now);
         assert!(trial.happened.iter().any(|h| h == "4.0 s  in a puddle: mature oak"), "{:?}", trial.happened);
         // Sawn through, what is left of it goes on under its own name.
@@ -218,16 +214,20 @@ mod tests {
         for said in ["TRIAL of growing-oak: 4.0 s, the clock stopped", "each may grow to 3.7 m tall, 1.56 m out and 0.2 m deep, the size its author gave it", "in a puddle: gone", ": oak stump", "in a puddle: lives no more, it was mature oak"] {
             assert!(lines.contains(said), "no {said:?} in\n{lines}");
         }
-        // Set out again, nothing has happened yet.
+        // Set out again, nothing has happened yet, and it waits as when it was first set out.
+        (0..9).for_each(|_| trial.turn(true));
+        assert_eq!(trial.times(), 64);
         let save = plateau_engine::edit::WorldSave::load(&here.join("target/trials/growing-oak.plateau")).unwrap();
         let mut world = World::open(save, None, &here, Limits::default(), ModuleCheck::Strict, SIZES[1].1).unwrap().0;
+        trial.again();
+        assert_eq!(trial.times(), 0);
         trial.ask(&mut world);
         assert!(trial.happened.is_empty() && trial.lines(world.clock).contains(": 0.0 s") && trial.now[1] == "in a puddle: acorn");
     }
 
     #[test]
     fn the_clock_is_slowed_to_a_stop_and_hurried() {
-        let mut trial = Trial { name: String::new(), stands: vec![], speed: 1, began: None, clock: 0, bounds: None, was: None, now: vec![], happened: VecDeque::new(), asked: None };
+        let mut trial = Trial { name: String::new(), stands: vec![], speed: 1, first: 1, began: None, bounds: None, was: None, now: vec![], happened: VecDeque::new(), asked: None };
         let mut turned = |faster: bool, n: usize| {
             (0..n).for_each(|_| trial.turn(faster));
             trial.times()

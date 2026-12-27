@@ -12,4 +12,4 @@ Keeps everything it is held to, after 5 rounds, 627 s of the writer's, worth $2.
 
 ## Adapted by hand
 
-2026-12-27, for `plateau:region@0.16.0`: each strand and cluster of leaves says which wood it is fastened in. Its young twigs, which leaves hang from, are solid now, and the full willow keeps them. All else is as the model wrote it (`rounds/`). The source is now `4cd737ee44bfc8e516e8fa534e28ffa29649236a7caa0743909cdc9081bd09a8`.
+2026-12-27, for `plateau:region@0.16.0`: each strand and cluster of leaves says which wood it is fastened in. Its young twigs, which leaves hang from, are solid now, and the full willow keeps them. Its trunks begin in the ground, 19 cm down, not over it, and the hold on them there too (hand test, G31). All else is as the model wrote it (`rounds/`). The source is now `e8ab93cedc6ffc22af3072674dedc0a8b1cdbdca08f0252ba0422b7189ca02dd`.

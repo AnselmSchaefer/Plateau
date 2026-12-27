@@ -419,3 +419,27 @@ fn put_back_it_lies_as_it_did_or_falls_if_what_held_it_has_gone() {
     assert!(fell > 0.5, "with the pillar gone it fell only {fell} m");
     everything_is_borne(&mut world, "put back in the air");
 }
+
+/// Aimed at water, what is rooted is put on its floor, where its foot is wet (G51: an oak stood on the
+/// puddle and waited for ever); what floats is put on it.
+#[test]
+fn what_is_planted_in_water_stands_on_its_floor_and_what_floats_lies_on_it() {
+    let mut world = open();
+    let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+    let puddle = world.lake_at(LAKE, 42.0, 44.0, [0.8, 0.8], 0.4).expect("ground under the puddle");
+    done(act(&mut world, &mut body, puddle));
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    for (x, z) in [(42.0f64, 44.0f64), (22.0, 36.0)] {
+        for (module, rooted) in [("tree", true), ("spreading-oak", true), ("growing-oak", true), ("log", false), ("boat", false)] {
+            let module = format!("elements/modules/{module}.wasm");
+            let el = plateau_engine::compose::CompiledElement::load(&module, &std::fs::read(root.join(&module)).unwrap(), Limits::default()).unwrap();
+            let l = 1.25f32.sqrt();
+            let (hit, up) = world.aimed_for(&el, [x + 1.0, 2.0, z], [-0.5 / l, -1.0 / l, 0.0], PERSON, 60.0).unwrap();
+            let on = hit.map(|c| c as f32);
+            let mut there = Vec::new();
+            plateau_engine::Region::sample(&mut world.combined(), &[[on[0], on[1] + 0.03, on[2]]], PERSON, &mut there).unwrap();
+            assert_eq!(there[0].material == Material::Water && there[0].distance < 0.0, rooted, "{module} aimed at ({x}, {z}) goes to {hit:?}");
+            assert!(up[1] > 0.5, "{module}: {up:?}");
+        }
+    }
+}

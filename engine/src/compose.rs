@@ -415,6 +415,9 @@ pub struct CompiledElement {
     pub sdf_bounds: Option<ElementBounds>,
     /// Its scene given no params, to show before it is placed.
     pub preview_scene: Scene,
+    /// It is rooted in what it stands on, given no params (`Footing::Rooted`): placed in water it stands
+    /// on the floor, not on the water.
+    pub rooted: bool,
     /// What it scatters over its own surface, a landform's (`Region::scatter`; phase Q).
     pub scatter: Arc<Vec<crate::Scatter>>,
     /// The kinds of relation it declares (phase O), named after it (`rope/tether`).
@@ -434,6 +437,11 @@ fn param_bits(params: &[f32]) -> Vec<u32> {
 }
 
 impl CompiledElement {
+    /// Whether its body grows, stage by stage.
+    pub fn grows(&self) -> bool {
+        self.definition.staged
+    }
+
     /// Verifies, compiles, and probes metadata (`describe`, `element_bounds`, `scene`) for `bytes`.
     pub fn load(module: impl Into<String>, bytes: &[u8], limits: Limits) -> Result<Arc<CompiledElement>> {
         let module = module.into();
@@ -453,7 +461,8 @@ impl CompiledElement {
         let kinds = probe.declares(&namespace_of(&module))?;
         let mut definition = compiled.definition()?;
         definition.bind_switch(&preview_scene)?;
-        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, scatter, kinds, bounds_by_params: Default::default() }))
+        let rooted = sdf_bounds.is_none() && ObjectPhysics::compute(&preview_scene, 1.0).rooted && probe.parts()?.parts.is_empty();
+        Ok(Arc::new(CompiledElement { definition, module, sha256, name: desc.name, compiled, sdf_bounds, preview_scene, rooted, scatter, kinds, bounds_by_params: Default::default() }))
     }
 
     /// Its bounds in the SDF layer for a placement given `params`: an element with params may grow
@@ -1597,9 +1606,9 @@ impl ElementRuntime {
 
     /// Logical bounds for occupancy checks, including solids hidden by a
     /// drawing proxy. A promoted object's edited bounds live in the SDF log.
-    pub(crate) fn solid_bounds_except<'a>(&'a self, id: u32, riders: &'a [u32]) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + 'a {
+    pub(crate) fn solid_bounds_except<'a>(&'a self, id: u32, riders: &'a [u32]) -> impl Iterator<Item = (u32, ([f32; 3], [f32; 3]))> + 'a {
         self.live.iter().filter(move |l| l.placed.id != id && !riders.contains(&l.placed.id) && !l.held && !l.placed.is_promoted() && l.physics.solid_triangles > 0)
-            .map(|l| l.placed.transform().world_bounds(ElementBounds { lo: l.physics.local_lo, hi: l.physics.local_hi, blend: 0.0 }))
+            .map(|l| (l.placed.id, l.placed.transform().world_bounds(ElementBounds { lo: l.physics.local_lo, hi: l.physics.local_hi, blend: 0.0 })))
     }
 
     /// Replace a stationary lifecycle layer and the holds it offers after all

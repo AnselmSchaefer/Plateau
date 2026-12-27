@@ -29,6 +29,7 @@ pub mod action;
 mod afloat;
 mod buried;
 pub mod characters;
+mod clearance;
 pub mod clock;
 mod declared;
 mod falls;
@@ -72,7 +73,7 @@ use crate::body::Body;
 use crate::carved::Carving;
 use crate::character::CharacterCatalog;
 use crate::compose;
-use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
+use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, Marked, NO_ELEMENT, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
 use crate::cut::{ObjectPhysics, check_carry_with_strength, world_edit_to_local};
 use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldSave};
 use crate::MeshSdf;
@@ -1045,19 +1046,38 @@ impl World {
         None
     }
 
-    /// The nearest placed SDF element (native or promoted) whose world bounds the ray meets.
-    pub fn raycast_placed_sdf(&self, origin: [f32; 3], dir: [f32; 3], max_dist: f32) -> Option<(u32, f32)> {
-        let mut best_t = max_dist;
-        let mut best_id = None;
-        for pl in &self.placed {
-            let Some(bounds) = self.sdf_bounds_of(pl) else { continue };
-            let (lo, hi) = pl.transform().world_bounds(bounds);
-            if let Some(t) = ray_aabb(origin, dir, lo, hi, best_t) {
-                best_t = t;
-                best_id = Some(pl.id);
-            }
-        }
-        best_id.map(|id| (id, best_t))
+    /// The placed SDF element (native, or carved: promoted) that is the first thing of the SDF a viewer
+    /// `size` tall sees from `from` along `dir`, and how far off: whose own the surface is, not whose
+    /// box is met first, which the pieces of a tree that came apart have in common (hand test, G43).
+    pub fn raycast_placed_sdf(&mut self, from: [f64; 3], dir: [f32; 3], size: f32, far: f32) -> Option<(u32, f32)> {
+        let from32 = from.map(|c| c as f32);
+        // Asked only where there is one to be met.
+        let meets = |pl: &PlacedElement| {
+            let (lo, hi) = pl.transform().world_bounds(self.sdf_bounds_of(pl)?);
+            ray_aabb(from32, dir, lo, hi, far)
+        };
+        self.placed.iter().find_map(meets)?;
+        let mut marked = Marked { skip: &[], water: true, who: Vec::new() };
+        let mut out = Vec::new();
+        let hit = crate::body::look_with(from, dir, size, far, false, &mut |p| {
+            self.region.sample_marked(&[p], size, &mut out, &mut marked)?;
+            Ok(out[0])
+        });
+        let hit = hit.ok().flatten()?;
+        let who = *marked.who.first().filter(|&&id| id != NO_ELEMENT)?;
+        let d = [0, 1, 2].map(|k| (hit[k] - from[k]) as f32);
+        Some((who, crate::math::dot3(d, d).sqrt()))
+    }
+
+    /// Where `el` is put by one `size` tall who aims from `from` along `dir`, up to `far` off, and the way
+    /// out of what is there. What is rooted stands on the floor of the water it is aimed at, where its
+    /// foot is wet; all else on the water (hand test, G51).
+    pub fn aimed_for(&mut self, el: &crate::compose::CompiledElement, from: [f64; 3], dir: [f32; 3], size: f32, far: f32) -> Option<([f64; 3], [f32; 3])> {
+        let mut all = self.combined();
+        let look = if el.rooted { crate::body::look_through } else { crate::body::look };
+        let hit = look(&mut all, from, dir, size, far).ok().flatten()?;
+        let normal = crate::edit::surface_normal(&mut all, hit, size).unwrap_or([0.0, 1.0, 0.0]);
+        Some((hit, normal))
     }
 
     /// The SDF as it is (the edits, water and every placed SDF element not carried or falling), but

@@ -6,19 +6,20 @@
 //! solid, so you walk through them; only the trunk and the full willow's limbs are solid. Sawn
 //! down low, the rooted stump keeps its root anchors and, at its next step, puts up fresh shoots
 //! from its side below the cut. The piece sawn off keeps no root, so it is only wood. The tiny
-//! can climb the trunk of the young and the full willow, from the root collar to its top.
+//! can climb the trunk of the young and the full willow, from the ground to its top.
 //!
 //! Each stage keeps every earlier instance, unchanged and in order, its leaves included, and adds
 //! its own after them. A stump's new shoots and their leaves come last of all, after every
-//! instance it had when it was sawn. New wood always lies above the ground; only the cutting's
-//! first form reaches below it.
+//! instance it had when it was sawn. The trunk grows into the ground,
+//! so that nothing shows under it on a slope.
 use plateau_sdk::{life::*, *};
 
 struct Willow(u64);
 
-/// The root's lowest point: its bottom cap's centre (anchor 3).
+/// The root's lowest point: its bottom cap's centre (anchor 3, and anchor 1, where the
+/// climb begins).
 const ROOT_TIP: Point = Point { x: 0.0, y: -0.2, z: 0.0 };
-/// The root collar: the root's top cap and the stem's foot (anchor 1, where the climb begins).
+/// The root collar: the root's top cap and the cutting's stem's foot.
 const COLLAR: Point = Point { x: 0.0, y: 0.03, z: 0.0 };
 /// The collar knot's bottom pole (anchor 4): a stump without it has lost its root.
 const NECK: Point = Point { x: 0.0, y: -0.03, z: 0.0 };
@@ -49,8 +50,8 @@ fn wakes(rev: u32) -> bool {
 
 fn trunk(rev: u32) -> Vec<Climb> {
     match rev {
-        1 => vec![Climb::new("trunk", COLLAR, YOUNG_TOP, 0.1, 0.0085, 0.1)],
-        2 => vec![Climb::new("trunk", COLLAR, FULL_TOP, 0.28, 0.0085, 0.1)],
+        1 => vec![Climb::new("trunk", ROOT_TIP, YOUNG_TOP, 0.1, 0.0085, 0.1)],
+        2 => vec![Climb::new("trunk", ROOT_TIP, FULL_TOP, 0.28, 0.0085, 0.1)],
         _ => vec![],
     }
 }
@@ -111,6 +112,7 @@ fn young_wood(seed: u64) -> MeshBuilder {
     m.tint(150, 138, 96);
     m.sweep_tube(
         &[
+            (point(0.0, -0.19, 0.0), 0.075),
             (point(0.0, 0.04, 0.0), 0.07),
             (point(0.006, 0.45, 0.004), 0.055),
             (point(-0.008, 0.9, 0.006), 0.042),
@@ -171,6 +173,7 @@ fn full_wood(seed: u64) -> MeshBuilder {
     m.tint(128, 112, 90);
     m.sweep_tube(
         &[
+            (point(0.0, -0.19, 0.0), 0.21),
             (point(0.0, 0.05, 0.0), 0.2),
             (point(0.0, 0.3, 0.0), 0.16),
             (point(0.0, 0.9, 0.0), 0.14),
@@ -447,7 +450,7 @@ impl Lifecycle for Willow {
         let climbs = trunk(revision);
         if let Some(c) = climbs.first() {
             let high = c.high;
-            anchors.push(Anchor { id: 1, at: COLLAR, part_id: None });
+            anchors.push(Anchor { id: 1, at: ROOT_TIP, part_id: None });
             anchors.push(Anchor { id: 2, at: high, part_id: None });
         }
         let climb_anchors = climbs.iter().map(|_| (1, 2)).collect();

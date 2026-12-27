@@ -551,10 +551,16 @@ body is sawn. A cut is kept against the instances there were when the body next
 grows: it trims whatever stands in one of those places of the list, new wood too.
 So a stump that sprouts keeps every instance it had, its leaves included (the cut
 has already taken them off), and adds the new wood and leaves after them all.
+A trunk stands in the ground: begin it at least half as deep under `y = 0` as it is
+wide to one side, or 18 cm (the oak's, 17 cm to each side, at -0.19), at every stage, or on a
+slope its underside shows and nobody small meets its wood; `check-element` asks that
+(`foot in the ground`). New wood may grow into the solid ground under the body, never
+into a tunnel there, into ground beside or above it, or into anyone or anything else.
 Use static instances, no lights, switches, parts, seats, controls, commands
 or births. Holds to climb by are allowed: give each one's two anchors in
 `climb_anchors`, in the same order as `offers.climbs`, with its low and
-high ends exactly at those anchors, and offer the same holds from
+high ends exactly at those anchors (a trunk's low end at its foot in the ground, to be
+taken from downhill too), and offer the same holds from
 `affordances` for the same parameters. The trial permits 24,576 indices across instances, a 4 m solid
 span and 2,048 terrain probes per revision.
 

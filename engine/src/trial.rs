@@ -687,15 +687,12 @@ fn end_of(world: &mut World, id: u32) -> End {
     let Some(r) = world.reading(id, None) else {
         return End { stage: "stand as they were placed".into(), why: String::new(), goes: false };
     };
-    let (why, goes) = match (r.next, r.then) {
-        (Next::Stopped, Some(Err(why))) => (format!("stopped: {why}"), false),
-        (Next::Stopped, _) => ("stopped after a failed step".into(), false),
-        (Next::Paused(_), _) => ("paused".into(), false),
-        (Next::Asleep, _) => ("at rest: it asks for nothing more".into(), false),
-        (Next::Watching, _) => ("waiting for the water to change".into(), false),
-        (Next::Wake(_) | Next::Retry(_), Some(Err(why))) => (format!("waiting: {why}"), true),
-        (Next::Wake(_) | Next::Retry(_), _) => ("still going on".into(), true),
-    };
+    let goes = matches!(r.next, Next::Wake(_) | Next::Retry(_));
+    let why = r.held().unwrap_or_else(|| match r.next {
+        Next::Asleep => "at rest: it asks for nothing more".into(),
+        Next::Watching => "waiting for the water to change".into(),
+        _ => "still going on".into(),
+    });
     End { stage: format!("{:?}", r.stage), why: format!(", {why}"), goes }
 }
 
@@ -943,13 +940,7 @@ impl<'w> Trier<'w> {
             .map(|k| {
                 let Ok(pl) = self.piece(k) else { return "gone".to_string() };
                 let mut said = match self.world.reading(pl.id, None) {
-                    Some(r) => match (r.next, r.then) {
-                        (Next::Stopped, Some(Err(why))) => format!("{:?} (stopped: {why})", r.stage),
-                        (Next::Stopped, _) => format!("{:?} (stopped)", r.stage),
-                        (Next::Paused(_), _) => format!("{:?} (paused)", r.stage),
-                        (_, Some(Err(why))) => format!("{:?} (waits: {why})", r.stage),
-                        _ => format!("{:?}", r.stage),
-                    },
+                    Some(r) => format!("{:?}{}", r.stage, r.held().map_or(String::new(), |why| format!(" ({why})"))),
                     None => "without life".to_string(),
                 };
                 if let Some(top) = self.top(&pl) {
@@ -1121,12 +1112,9 @@ pub fn on_copy(save: WorldSave, root: &Path, who: &str, mut body: Body, id: Opti
     if let Some(id) = id {
         let Some(pl) = world.find(id).cloned() else { return Err(format!("in the copy it was gone after {seconds} s")) };
         if let Some(r) = world.reading(id, None) {
-            let wrong = match (world.life(id).and_then(|l| l.refusal), r.next, r.then) {
-                (Some(Refusal::OutOfRoom), ..) => ", stopped where its room ends".into(),
-                (_, Next::Stopped, Some(Err(why))) => format!(", stopped: {why}"),
-                (_, Next::Stopped, _) => ", stopped after a failed step".into(),
-                (Some(_), _, Some(Err(why))) => format!(", waits: {why}"),
-                _ => String::new(),
+            let wrong = match world.life(id).and_then(|l| l.refusal) {
+                Some(Refusal::OutOfRoom) => ", stopped where its room ends".into(),
+                _ => r.held().map_or(String::new(), |why| format!(", {why}")),
             };
             seen.push(format!("{seconds} s on it is {}{wrong}", r.stage));
         } else if was.as_ref().is_some_and(|w| w.pos != pl.pos || w.rot != pl.rot) {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use plateau_engine::body::Body;
-use plateau_engine::live::{Action, Actor, Logged, TICK_HZ};
+use plateau_engine::live::{Action, Actor, Logged, TICK_HZ, World};
 
 use crate::chunks::Chunks;
 use crate::{Live, Player};
@@ -56,16 +56,23 @@ fn delay(action: &Action) -> f32 {
     }
 }
 
+// The window has one body for all the players of a recording: it is each one's own while they act,
+// with the character they play as, as `World::apply_as` makes it (hand test, G20: ann walked on at
+// the pace of the tiny bea had become).
 // Clock and settling lines have no new viewpoint. In a session log the
 // clock's placeholder feet can be kilometres from the last player.
-fn follow(body: &mut Body, line: &Logged) {
+fn follow(world: &World, body: &mut Body, line: &Logged) {
     if matches!(line.action, Action::BeginTick | Action::Tick { .. } | Action::Settle) {
         return;
+    }
+    if let Some(theirs) = world.body_of(&line.player.id) {
+        *body = theirs.clone();
     }
     body.feet = line.player.feet;
     body.size = line.player.size;
     body.yaw = line.player.yaw;
     body.velocity = [0.0; 3];
+    world.sync_body_profile(&line.player.id, body);
 }
 
 pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut world: NonSendMut<Live>, chunks: Res<Chunks>, time: Res<Time>, mut exit: MessageWriter<AppExit>) {
@@ -110,7 +117,7 @@ pub fn replay_log(mut replay: ResMut<Replay>, mut player: ResMut<Player>, mut wo
     replay.wait = delay(&line.action);
     replay.next += 1;
     let player = &mut *player;
-    follow(&mut player.body, &line);
+    follow(&world.0, &mut player.body, &line);
     let started = Instant::now();
     let outcome = world.0.apply(Actor { id: &line.player.id, body: &mut player.body }, line.action);
     let took = started.elapsed();
@@ -132,16 +139,29 @@ fn clock_lines_take_their_recorded_time_and_hand_back_the_clock_after_replay() {
 }
 
 #[test]
-fn the_island_clock_leaves_the_view_at_the_cut_bench() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/corpus/machines/island.jsonl");
-    let log = plateau_engine::live::ActionLog::read(&path).unwrap();
+fn the_window_is_each_player_of_a_recording_with_their_own_character() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let kept = here.join("engine/tests/corpus/machines");
+    let save = plateau_engine::edit::WorldSave::load(&kept.join("island.plateau")).unwrap();
+    let mut world = World::open(save, None, here, plateau_engine::Limits::default(), plateau_engine::modules::ModuleCheck::Strict, 1.7).unwrap().0;
+    let log = plateau_engine::live::ActionLog::read(&kept.join("island.jsonl")).unwrap();
+    let pace = |world: &World, who: &str| {
+        let own = plateau_engine::body::BodyProfile::from_spec(&world.active_character(who).unwrap().spec);
+        (own.walk, own.run, own.radius)
+    };
+    let of = |body: &Body| (body.walk_speed(), body.run_speed(), body.radius());
     let mut body = Body::of_size(1.7);
     for line in &log {
-        follow(&mut body, line);
+        follow(&world, &mut body, line);
+        world.apply(Actor { id: &line.player.id, body: &mut body }, line.action.clone());
         if line.seq == 15 {
-            assert_eq!(body.size, 0.017);
+            assert_eq!((body.size, of(&body)), (0.017, pace(&world, "bea")));
         }
     }
+    // Its last lines are the clock's: the view stays at the bench ann cut.
     let bench = &log[19].player;
     assert_eq!((body.feet, body.size, body.yaw), (bench.feet, bench.size, bench.yaw));
+    // The window's from here on: the Strong Person's pace and breadth, not the Nimble Tiny's.
+    assert_eq!(of(&body), pace(&world, "ann"));
+    assert!(body.walk_speed() > 1.0);
 }

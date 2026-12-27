@@ -246,7 +246,7 @@ fn a_crown_made_in_one_mesh_with_its_trunk_grows_on_a_slope() {
         assert_eq!(came_to, [
             ("a cutting".to_string(), None),
             ("a weeping willow".to_string(), None),
-            ("a cutting".to_string(), Some("growth meets terrain".to_string())),
+            ("a cutting".to_string(), Some("rock or earth is where it will grow".to_string())),
         ], "seed {seed}");
     }
 }

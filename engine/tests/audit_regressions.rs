@@ -187,7 +187,7 @@ fn water_log_recompute_preserves_masked_carves_and_save_preserves_water() {
     log.push_masked(masked_carve, std::sync::Arc::new(mask)).unwrap();
 
     // WaterLog::recompute_from_edits must replay using the stored mask, not unmasked push().
-    let _wl = WaterLog::recompute_from_edits(&mut base, &log).unwrap();
+    let _wl = WaterLog::recompute_from_edits(&mut base, WaterLog::default(), &log).unwrap();
 
     // WorldSave::to_text must preserve water bodies and from_text must reject duplicate IDs & el-sdf only.
     let mut save = WorldSave::new("BankPool", 7, log.edits().to_vec());

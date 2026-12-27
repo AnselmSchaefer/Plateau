@@ -58,6 +58,9 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// How many rows of points someone seated is touched by, from their head down to their chest.
+const ROWS: usize = 5;
+
 impl World {
     /// Seat `seat` of the element `id` as it is now, if it offers it (not carried, not cut apart).
     pub fn seat_place(&self, id: u32, seat: u32) -> Option<SeatPlace> {
@@ -73,12 +76,13 @@ impl World {
         })
     }
 
-    /// The outside of whoever sits in `id` (at scale `scale`), as points of its own frame
-    /// (unscaled): each sitter upright from their seat to the top of their head (`SITTING` of their
-    /// height), as wide as their body (`body::RADIUS`), the head's top and sides and the chest's
-    /// sides. A body of parts touches by them as by its own: an arch too low for its rower stops the
-    /// boat. `actor`, if they sit in it, is as tall as their body; others as the world keeps theirs.
-    pub(super) fn sitters_points(&self, id: u32, actor: Option<(&str, f32)>, scale: f32) -> Vec<[f32; 3]> {
+    /// The outside of whoever sits in `id` (at scale `scale`), as points of its own frame (unscaled),
+    /// each with the way it faces: each sitter upright from their seat to the top of their head
+    /// (`SITTING` of their height), as wide as their body (`body::RADIUS`), the head's top, and their
+    /// sides from there down to the chest, so close that no bar passes between two. A body of parts
+    /// touches by them as by its own: an arch too low for its rower stops the boat. `actor`, if they
+    /// sit in it, is as tall as their body; others as the world keeps theirs.
+    pub(super) fn sitters_points(&self, id: u32, actor: Option<(&str, f32)>, scale: f32) -> Vec<([f32; 3], [f32; 3])> {
         let Some(seats) = self.runtime.affordances_of(id).map(|a| &a.seats) else { return Vec::new() };
         let inv = 1.0 / scale.most(1e-6);
         let mut out = Vec::new();
@@ -92,10 +96,11 @@ impl World {
             let (h, w) = (size * inv, crate::body::RADIUS * size * inv);
             let top = seat.at[1] + SITTING * h;
             let (head, chest) = (top - w, seat.at[1] + 0.5 * (SITTING * h));
-            out.push([seat.at[0], top, seat.at[2]]);
-            for y in [head, chest] {
-                for (dx, dz) in [(w, 0.0), (-w, 0.0), (0.0, w), (0.0, -w)] {
-                    out.push([seat.at[0] + dx, y, seat.at[2] + dz]);
+            out.push(([seat.at[0], top, seat.at[2]], [0.0, 1.0, 0.0]));
+            for row in 0..ROWS {
+                let y = head + (chest - head) * row as f32 / (ROWS - 1) as f32;
+                for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    out.push(([seat.at[0] + x * w, y, seat.at[2] + z * w], [x, 0.0, z]));
                 }
             }
         }
