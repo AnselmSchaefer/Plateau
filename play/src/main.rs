@@ -1389,6 +1389,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let reach = a.reach * 45.0;
         let aim_hit = ctx.place.current().cloned().and_then(|el| ctx.world.0.aimed_for(&el, pivot, dir, psize, reach));
         ctx.place.aim = aim_hit;
+        ctx.place.ask_stand(&mut ctx.world.0, psize);
 
         // `O`: auto-fit / snap selected element to aimed carved opening (or its authored `element.site`).
         if !ctrl && keys.just_pressed(KeyCode::KeyO)
@@ -1506,8 +1507,10 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             let placement = if let Some(snap) = fitted_snap {
                 Some((snap.transform.pos, 0.0, Some(snap.transform.rot), snap.transform.scale, snap.opening, snap.params))
             } else {
-                ctx.place.aim.map(|(h, _)| {
-                    ([h[0] as f32, h[1] as f32, h[2] as f32], ctx.place.yaw, None, ctx.place.placement_scale(psize), None, Vec::new())
+                // As its ghost stands: turned with the ground, if it is.
+                ctx.place.aimed(psize).map(|(_, tf)| {
+                    let turned = !plateau_engine::compose::quat_is_yaw_only(tf.rot);
+                    (tf.pos, ctx.place.yaw, turned.then_some(tf.rot), tf.scale, None, Vec::new())
                 })
             };
             if let Some((at, yaw, rot, scale, opening, params)) = placement {

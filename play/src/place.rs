@@ -25,6 +25,7 @@ use plateau_engine::compose::{CompiledElement, ElementCatalog, PlacementTransfor
 use plateau_engine::gallery::{self, Gallery, Kind, Row, names, terms};
 use plateau_engine::graph::Opening;
 use plateau_engine::live::World;
+use plateau_engine::live::feet::Feet;
 use plateau_engine::site::SiteContext;
 use plateau_engine::{ElementBounds, Region, SIZES};
 
@@ -74,6 +75,10 @@ pub struct PlaceMode {
     pub yaw: f32,
     pub scale_mult: f32,
     pub aim: Option<([f64; 3], [f32; 3])>,
+    /// How what is selected stands where it is aimed (`World::stand`, G11), and what that was asked
+    /// of; and the feet it stands on, of what.
+    stands: Option<(Stood, Option<PlacementTransform>)>,
+    feet: Option<((String, u64), Option<Feet>)>,
     pub fitted: Option<FittedSnap>,
     pub last_site: Option<SiteContext>,
     /// Where the Gallery is looked in (the world's root).
@@ -92,6 +97,8 @@ pub struct PlaceMode {
     pub most: Option<(Asked, Option<f32>)>,
 }
 
+/// The element, where it is aimed, its turn, and its scale.
+type Stood = (String, [f64; 3], f32, f32);
 type Asked = (String, f32, u64, Option<u32>);
 
 /// The most ghosts kept made: each hole measured makes another of the same door.
@@ -111,6 +118,8 @@ impl PlaceMode {
             yaw: 0.0,
             scale_mult: 1.0,
             aim: None,
+            stands: None,
+            feet: None,
             fitted: None,
             last_site: None,
             root: world.root.clone(),
@@ -225,9 +234,32 @@ impl PlaceMode {
         let elem = self.current()?;
         let transform = match self.fitted.as_ref().filter(|s| s.module == elem.module) {
             Some(snap) => snap.transform,
-            None => PlacementTransform::with_rot(self.aim?.0.map(|c| c as f32), euler_quat(self.yaw, 0.0, 0.0), self.placement_scale(player_size)),
+            None => {
+                let (at, scale) = (self.aim?.0, self.placement_scale(player_size));
+                let stands = self.stands.as_ref().filter(|((module, p, yaw, s), _)| (module, p, yaw, s) == (&elem.module, &at, &self.yaw, &scale));
+                stands.and_then(|(_, tf)| *tf).unwrap_or_else(|| PlacementTransform::with_rot(at.map(|c| c as f32), euler_quat(self.yaw, 0.0, 0.0), scale))
+            }
         };
         Some((elem, transform))
+    }
+
+    /// Asks `world` how what is selected stands where it is aimed, if that is not known yet: what is
+    /// loose is put on its feet there, turned as the ground under them slopes.
+    pub fn ask_stand(&mut self, world: &mut World, player_size: f32) {
+        let (Some(elem), Some((at, normal))) = (self.current().cloned(), self.aim) else { return };
+        let of = (elem.module.clone(), world.next_seed());
+        if self.feet.as_ref().is_none_or(|(f, _)| *f != of) {
+            self.feet = Some((of, Feet::of(&elem, world.next_seed(), &[]).unwrap_or_default()));
+        }
+        let scale = self.placement_scale(player_size);
+        let asked = (elem.module.clone(), at, self.yaw, scale);
+        if self.stands.as_ref().is_some_and(|(a, _)| *a == asked) {
+            return;
+        }
+        // Aimed at a wall, it goes where it is aimed.
+        let feet = self.feet.as_ref().and_then(|(_, f)| f.as_ref()).filter(|_| normal[1] > 0.5);
+        let tf = feet.and_then(|f| world.stand(f, at.map(|c| c as f32), self.yaw, scale, player_size));
+        self.stands = Some((asked, tf));
     }
 
     /// What is given to what is aimed, to fit where it is snapped; else nothing.
@@ -527,6 +559,8 @@ mod tests {
             yaw: 0.0,
             scale_mult: 1.0,
             aim: None,
+            stands: None,
+            feet: None,
             fitted: None,
             last_site: None,
             root: PathBuf::new(),
@@ -576,7 +610,7 @@ mod tests {
     fn a_snap_is_turned_about_its_anchor_and_let_go_of_once_placed() {
         let snap = |turns| FittedSnap { module: "m".into(), transform: PlacementTransform::new([1.0, 2.0, 3.0], 0.0, 0.5), summary: String::new(), opening: None, params: vec![], turns };
         let mut pm = PlaceMode {
-            active: true, palette: Vec::new(), selected: 0, extra_paths: Vec::new(), yaw: 0.0, scale_mult: 1.0, aim: None, fitted: Some(snap(true)), last_site: None,
+            active: true, palette: Vec::new(), selected: 0, extra_paths: Vec::new(), yaw: 0.0, scale_mult: 1.0, aim: None, stands: None, feet: None, fitted: Some(snap(true)), last_site: None,
             root: PathBuf::new(), rows: None, typing: None, searched: String::new(), found: Vec::new(), lacks: Vec::new(), most: None,
         };
         (0..2).for_each(|_| pm.turn(15f32.to_radians()));
@@ -638,7 +672,7 @@ mod tests {
             extra_paths: Vec::new(),
             yaw: 0.0,
             scale_mult: 1.0,
-            aim: None,
+            aim: None, stands: None, feet: None,
             fitted: None,
             last_site: None,
             root: dir,

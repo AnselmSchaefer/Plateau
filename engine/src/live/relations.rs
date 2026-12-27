@@ -124,7 +124,7 @@ pub(super) fn skin_points(scene: &Scene, mut gap: f32, most: usize) -> Vec<[f32;
 
 /// The corners, and the faces, of `scene`'s solid meshes (all its meshes if none is solid) at `tf`.
 #[allow(clippy::type_complexity)]
-fn solid_faces(scene: &Scene, tf: PlacementTransform) -> (Vec<[f32; 3]>, Vec<[[f32; 3]; 3]>) {
+pub(super) fn solid_faces(scene: &Scene, tf: PlacementTransform) -> (Vec<[f32; 3]>, Vec<[[f32; 3]; 3]>) {
     let has_solid = scene.instances.iter().any(|i| i.solid);
     let mut pts = Vec::new();
     let mut tris = Vec::new();

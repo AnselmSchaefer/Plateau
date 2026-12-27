@@ -203,7 +203,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** give the hem part of the thighs' weights, or a shape for sitting. Only looks: nothing in
   the world's state changes.
 
-### G11. A bench placed on uneven lawn hovers at one end and is sunk in at the other — open
+### G11. A bench placed on uneven lawn hovers at one end and is sunk in at the other — fixed 2026-12-28
 
 - **Step:** 3.1. **Seen:** 2026-12-24, picture `1798113983.png` (left end, from the front);
   `target/hand/3.jsonl`, `Place` at seq 4090, yaw 0, at 33.633, -0.072, 44.261.
@@ -216,6 +216,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted, to be decided:** set down what is unrooted on the ground under its feet: turned to the
   slope where that is gentle, else on its highest foot, then let fall as a dropped thing is. The ghost
   shows the same. A test that places a bench on a slope and measures under each leg.
+- **Fixed:** what is loose is stood on its feet before it is placed (`World::stand`, `engine/src/live/feet.rs`):
+  turned as the ground under them slopes, up to 1 in 2; steeper, or where its weight would not be held,
+  upright on its highest foot, as it does not fall by itself. The ghost, the others' view of it and the
+  click all use it; aimed at water or a wall it goes where it is aimed. The `Place` says the turn, so
+  old recordings replay as they were. Tests `engine/tests/standing.rs`: the tester's bench on its four
+  legs (within 3.5 cm, was ±7), and every loose element on that slope, asked again, stays.
 
 ### G12. A cut level with a face leaves that face on the other piece as a flat sheet, which weighs 27 kg — fixed 2026-12-27
 

@@ -33,6 +33,7 @@ mod clearance;
 pub mod clock;
 mod declared;
 mod falls;
+pub mod feet;
 mod growth;
 pub mod features;
 pub mod history;
