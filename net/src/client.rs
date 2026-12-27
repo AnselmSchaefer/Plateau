@@ -4,8 +4,9 @@
 //!
 //! The connection is read and written by threads of their own, so no frame waits for it. Lost, it is
 //! sought again in the background; meanwhile the player goes on in their copy, and what they ask
-//! is sent once the server is back (`Session::resume`). Lost for too long, or the copy come apart
-//! from the server's world (it compares them), there is only to come in afresh: `poll` says so.
+//! is sent once the server is back (`Session::resume`), however long that takes. If it has let them
+//! go by then, or was started again, or the copy came apart from the server's world (it compares
+//! them), there is only to come in afresh: `poll` says so, and what was asked goes with them (`left`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -14,6 +15,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use plateau_engine::body::Body;
+use plateau_engine::gallery::Row;
 use plateau_engine::live::{Action, Gaze, Outcome};
 use plateau_engine::modules::sha256_hex;
 use plateau_engine::session::{Line, Replica, Submission};
@@ -21,6 +23,7 @@ use plateau_engine::{Limits, SIZES};
 use tungstenite::protocol::Role;
 
 use crate::files::{self, Cache};
+use crate::left::Things;
 use crate::shows::{self, Showing};
 use crate::talk::{self, Asked, Ear, Heard, Mouth, Told, written};
 
@@ -30,8 +33,8 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 const GIVES_WITHIN: Duration = Duration::from_secs(60);
 /// How often, at most, the others are shown what this player has in hand.
 const SHOWS_EVERY: Duration = Duration::from_millis(66);
-/// How long a lost server is sought before it is given up.
-const SOUGHT_FOR: Duration = Duration::from_secs(60);
+/// How often a lost server is looked for: at first, and once it has been gone for a minute.
+const SOUGHT_EVERY: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(4)];
 /// The most lines taken at once: more wait for the next frame.
 const MOST_AT_ONCE: usize = 64;
 /// The most messages heard and not yet taken.
@@ -92,6 +95,8 @@ struct Dialled {
     ear: Ear,
     mouth: Mouth,
     world: String,
+    life: String,
+    began: u64,
 }
 
 /// Why a server was not reached: for now, or for good (it said no).
@@ -127,8 +132,8 @@ fn dial(options: &Options, back: Option<(u64, u64)>) -> Result<Dialled, No> {
         tungstenite::client::client_with_config(format!("ws://{address}/"), stream, Some(talk::config(talk::MOST_TOLD))).map_err(|e| yet(&e))?;
     let mouth = Mouth::new(socket.get_ref(), Role::Client, written(&Asked::Here)).map_err(|e| yet(&e))?;
     let mut ear = Ear(socket);
-    let (id, world, salt) = match ear.word::<Told>().map_err(|e| yet(&e))? {
-        Told::Server { version, engine, id, world, salt, .. } if version == talk::VERSION && engine == talk::ENGINE => (id, world, salt),
+    let (id, life, began, world, salt) = match ear.word::<Told>().map_err(|e| yet(&e))? {
+        Told::Server { version, engine, id, life, began, world, salt, .. } if version == talk::VERSION && engine == talk::ENGINE => (id, life, began, world, salt),
         Told::Server { .. } => return Err(No::Never(format!("{address} runs another version of Plateau: build both from the same commit"))),
         Told::Over { why, .. } => return Err(No::Never(why)),
         _ => return Err(yet(&"it is no server of Plateau's")),
@@ -143,7 +148,7 @@ fn dial(options: &Options, back: Option<(u64, u64)>) -> Result<Dialled, No> {
         back,
     }));
     ear.0.get_ref().set_read_timeout(Some(GIVES_WITHIN)).map_err(|e| yet(&e))?;
-    Ok(Dialled { ear, mouth, world })
+    Ok(Dialled { ear, mouth, world, life, began })
 }
 
 /// What is heard of a server once one is in.
@@ -227,6 +232,15 @@ pub struct Online {
     pub root: PathBuf,
     /// The modules that may be placed, or become.
     pub placed: Vec<String>,
+    /// What the server's Gallery says of them: what is searched here as it is there.
+    pub rows: Vec<Row>,
+    /// Which start of the server this is a copy of, and where the world's clock stood then.
+    pub(crate) life: String,
+    pub(crate) began: u64,
+    /// What the last thing asked and answered came to.
+    pub(crate) came_to: Option<(u64, Outcome)>,
+    /// What the things were that the player's changes named, as they made them (`left`).
+    pub(crate) things: Things,
     options: Options,
     link: Option<Link>,
     sought: Option<Sought>,
@@ -259,8 +273,8 @@ impl Online {
                 other => return other,
             }
         };
-        let files = match word(&mut dialled.ear)? {
-            Heard::Word(Told::Files(files)) => files,
+        let (files, rows) = match word(&mut dialled.ear)? {
+            Heard::Word(Told::Files { files, rows }) => (files, rows),
             Heard::Word(other) => return Err(said(other, "its files")),
             Heard::Bytes(_) => return Err("the server sent a file no one asked for".into()),
         };
@@ -290,11 +304,11 @@ impl Online {
             Heard::Bytes(_) => return Err("the server sent a file no one asked for".into()),
         };
         // Heard while the world is opened, the lines wait.
-        let world = dialled.world.clone();
+        let (world, life, began) = (dialled.world.clone(), dialled.life.clone(), dialled.began);
         let link = Link::new(dialled)?;
         let replica = Replica::join(&options.name, &joining, &root, Limits::default()).map_err(|e| format!("{e:#}"))?;
         let placed = files.into_iter().filter(|f| f.placed).map(|f| f.path).collect();
-        Ok(Online { replica, world, root, placed, options, link: Some(link), sought: None, lines: VecDeque::new(), guessed: VecDeque::new(), answers: Vec::new(), standing: Standing::Here, shown: BTreeMap::new(), shows: None, heard: Vec::new(), spoke: VecDeque::new() })
+        Ok(Online { replica, world, root, placed, rows, life, began, came_to: None, things: Things::default(), options, link: Some(link), sought: None, lines: VecDeque::new(), guessed: VecDeque::new(), answers: Vec::new(), standing: Standing::Here, shown: BTreeMap::new(), shows: None, heard: Vec::new(), spoke: VecDeque::new() })
     }
 
     pub fn standing(&self) -> &Standing {
@@ -307,6 +321,7 @@ impl Online {
         if !action.is_finite() || !body.feet.iter().all(|c| c.is_finite()) {
             return Some(Outcome::Denied("no one can do that".into()));
         }
+        self.things.note(&self.replica.world, &action);
         let (asked, outcome) = self.replica.act(body, action);
         self.guessed.push_back((asked.tag, outcome.clone()));
         self.ask(asked);
@@ -374,6 +389,7 @@ impl Online {
     fn note_answers(&mut self, lines: &[Line]) {
         for line in lines.iter().filter(|l| l.player.id == self.replica.me() && l.epoch == self.replica.epoch()) {
             let Some(tag) = line.tag else { continue };
+            self.came_to = Some((tag, line.outcome.clone()));
             while self.guessed.front().is_some_and(|(t, _)| *t < tag) {
                 self.guessed.pop_front();
             }
@@ -448,9 +464,10 @@ impl Online {
             // Every line heard is taken first: from there on the server is to tell.
             if self.lines.is_empty() {
                 let (tell, sought) = channel();
-                let (options, back) = (self.options.clone(), (self.replica.epoch(), self.replica.seq()));
+                let (options, back, life) = (self.options.clone(), (self.replica.epoch(), self.replica.seq()), self.life.clone());
+                let after = SOUGHT_EVERY[usize::from(since.elapsed() > Duration::from_secs(60))];
                 std::thread::spawn(move || {
-                    let _ = tell.send(go_back(&options, back));
+                    let _ = tell.send(go_back(&options, back, &life, after));
                 });
                 self.sought = Some(sought);
             }
@@ -473,7 +490,6 @@ impl Online {
             }
             Ok(Err(No::Never(why))) => self.over(false, why),
             Ok(Err(No::Afresh(why))) => self.over(true, why),
-            Ok(Err(No::Yet(why))) if since.elapsed() >= SOUGHT_FOR => self.over(true, format!("the server is gone: {why}")),
             Ok(Err(No::Yet(_))) | Err(TryRecvError::Disconnected) => self.sought = None,
             Err(TryRecvError::Empty) => {}
         }
@@ -490,9 +506,12 @@ impl Online {
 
 /// One try at coming back as the connection `back` says one was (after a moment: a server that is
 /// starting, or a network coming up, is not hammered).
-fn go_back(options: &Options, back: (u64, u64)) -> Result<(Dialled, Vec<Line>), No> {
-    std::thread::sleep(Duration::from_millis(500));
+fn go_back(options: &Options, back: (u64, u64), life: &str, after: Duration) -> Result<(Dialled, Vec<Line>), No> {
+    std::thread::sleep(after);
     let mut dialled = dial(options, Some(back))?;
+    if dialled.life != life {
+        return Err(No::Afresh("the server was started again".into()));
+    }
     loop {
         match dialled.ear.word::<Told>().map_err(No::Yet)? {
             Told::Here => {}
@@ -503,12 +522,16 @@ fn go_back(options: &Options, back: (u64, u64)) -> Result<(Dialled, Vec<Line>), 
     }
 }
 
-/// Someone who has just come in, standing on the ground about `(x, z)`, a person tall, or as the world
-/// has them if they are still in it. Each name has its own place there (two may come at once, and
+/// Someone who has just come in: as the world has them if they are still in it, else where they last
+/// stood in it, else on the ground about `(x, z)`, a person tall. Each name has its own place there (two may come at once, and
 /// neither see the other yet), unless someone stands in it or it is up on something.
 pub fn stand(replica: &mut Replica, x: f64, z: f64) -> Body {
     if let Some(body) = replica.world.body_of(replica.me()) {
         return body.clone();
+    }
+    let me = replica.me().to_string();
+    if let Some(body) = replica.world.back_where_they_stood(&me) {
+        return body;
     }
     let size = SIZES[1].1;
     let first = replica.me().bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into())) % 16;

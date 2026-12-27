@@ -22,6 +22,7 @@ use bevy::input::keyboard::Key;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use plateau_engine::compose::{CompiledElement, ElementCatalog, PlacementTransform, euler_quat};
+use plateau_engine::gallery::{self, Gallery, Kind, Row, names, terms};
 use plateau_engine::graph::Opening;
 use plateau_engine::live::World;
 use plateau_engine::site::SiteContext;
@@ -74,11 +75,15 @@ pub struct PlaceMode {
     pub last_site: Option<SiteContext>,
     /// Where the Gallery is looked in (the world's root).
     pub root: PathBuf,
+    /// What the server's Gallery says of what may be placed, in a shared world: searched instead.
+    pub rows: Option<Vec<Row>>,
     /// The palette searched (`/`): what is typed, the words last searched for, and the modules
     /// found, best first; `Tab` goes through those alone while there are any.
     pub typing: Option<String>,
     pub searched: String,
     pub found: Vec<String>,
+    /// The words the first of them does not answer.
+    pub lacks: Vec<String>,
     /// The largest scale at which what is selected could be planted (`World::most_scale`), and what
     /// that was asked for: the element, the turn, the seed, the world's own limit.
     pub most: Option<(Asked, Option<f32>)>,
@@ -106,37 +111,51 @@ impl PlaceMode {
             fitted: None,
             last_site: None,
             root: world.root.clone(),
+            rows: None,
             typing: None,
             searched: String::new(),
             found: Vec::new(),
+            lacks: Vec::new(),
             most: None,
         }
     }
 
     /// The palette's elements that answer `words`, best first, and the first of them selected: those
     /// the Gallery finds (ISLAND_PLAN.md, I4: by name, tags, what they are observed to do), then
-    /// any others whose name has one of the words. Nothing found leaves the selection; empty words
+    /// any others whose name has one of the words; but first of all what answers every word. Nothing found leaves the selection; empty words
     /// end the search. How many were found.
     pub fn search(&mut self, words: &str) -> usize {
-        use plateau_engine::gallery::{Gallery, Kind, Query, names, terms};
         self.searched = words.trim().to_string();
         self.found.clear();
+        self.lacks.clear();
         if self.searched.is_empty() {
             return 0;
         }
-        let query = Query { words: self.searched.clone(), kind: Some(Kind::Element), ..Query::default() };
-        let hits = Gallery::at(&self.root).search(&query).unwrap_or_default();
-        for hit in &hits {
-            self.found.extend(self.palette.iter().filter(|e| e.sha256 == hit.row.sha256).map(|e| e.module.clone()));
-        }
+        let query = gallery::Query { words: self.searched.clone(), kind: Some(Kind::Element), ..Default::default() };
+        let hits = match &self.rows {
+            Some(rows) => query.rank(rows),
+            None => Gallery::at(&self.root).search(&query).unwrap_or_default(),
+        };
         let wanted = terms(&self.searched);
-        for e in &self.palette {
-            let named = plateau_engine::gallery::words(&e.name);
-            if !self.found.contains(&e.module) && wanted.iter().any(|t| named.iter().any(|w| names(t, w))) {
-                self.found.push(e.module.clone());
+        let lacking = |has: &dyn Fn(&String) -> bool| wanted.iter().filter(|&t| !has(t)).cloned().collect::<Vec<_>>();
+        // Each module that answers, and the words it does not.
+        let mut found: Vec<(String, Vec<String>)> = Vec::new();
+        for hit in &hits {
+            let lacks = lacking(&|t| hit.matched.contains(t));
+            for e in self.palette.iter().filter(|e| e.sha256 == hit.row.sha256) {
+                found.push((e.module.clone(), lacks.clone()));
             }
         }
-        self.found.dedup();
+        for e in &self.palette {
+            let named = gallery::words(&e.name);
+            let lacks = lacking(&|t| named.iter().any(|w| names(t, w)));
+            if lacks.len() < wanted.len() && !found.iter().any(|(m, _)| *m == e.module) {
+                found.push((e.module.clone(), lacks));
+            }
+        }
+        found.sort_by_key(|(_, lacks)| !lacks.is_empty());
+        self.lacks = found.first().map(|(_, lacks)| lacks.clone()).unwrap_or_default();
+        self.found = found.into_iter().map(|(m, _)| m).collect();
         if let Some(i) = self.found.first().and_then(|m| self.palette.iter().position(|e| &e.module == m)) {
             self.selected = i;
             self.fitted = None;
@@ -173,7 +192,8 @@ impl PlaceMode {
         }
         (!self.searched.is_empty()).then(|| match self.found.len() {
             0 => format!("nothing answers \"{}\" (/ to search again)", self.searched),
-            n => format!("{n} answer \"{}\": Tab goes through them (/ then Enter ends it)", self.searched),
+            n if self.lacks.is_empty() => format!("{n} answer \"{}\": Tab goes through them (/ then Enter ends it)", self.searched),
+            n => format!("nothing answers all of \"{}\"; {n} answer a part, the first not \"{}\": Tab goes through them", self.searched, self.lacks.join(" ")),
         })
     }
 
@@ -491,9 +511,11 @@ mod tests {
             fitted: None,
             last_site: None,
             root: PathBuf::new(),
+            rows: None,
             typing: None,
             searched: String::new(),
             found: Vec::new(),
+            lacks: Vec::new(),
             most: None,
         };
         assert!((pm.placement_scale(PERSON_HEIGHT) - 1.0).abs() < 1e-5);
@@ -578,9 +600,11 @@ mod tests {
             fitted: None,
             last_site: None,
             root: dir,
+            rows: None,
             typing: None,
             searched: String::new(),
             found: Vec::new(),
+            lacks: Vec::new(),
             most: None,
         };
         let mut talk = crate::beside::Talk::default();
@@ -609,11 +633,20 @@ mod tests {
 
         assert_eq!(pm.search("tree"), 1, "a name the Gallery has not is found by itself");
         assert_eq!(pm.current().unwrap().module, "elements/modules/tree.wasm");
+        assert_eq!(pm.search("gnarled tree"), 1);
+        assert!(pm.search_line().unwrap().contains("the first not \"gnarled\""), "{:?}", pm.search_line());
         assert_eq!(pm.search("spaceship"), 0);
         assert_eq!(pm.current().unwrap().module, "elements/modules/tree.wasm", "nothing found leaves it");
         pm.search("");
         pm.next_element();
         assert_eq!(pm.current().unwrap().module, "elements/modules/bench.wasm", "the whole palette again");
         assert!(pm.search_line().is_none());
+
+        // In a shared world there is no Gallery at its root, but what the server's says.
+        pm.root = pm.root.join("nothing here");
+        assert_eq!(pm.search("light"), 0);
+        pm.rows = Some(gallery.index().unwrap().rows);
+        assert_eq!(pm.search("light"), 2);
+        assert_eq!(pm.found, found, "the same answers alone and together");
     }
 }

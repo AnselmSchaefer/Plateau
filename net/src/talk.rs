@@ -13,11 +13,12 @@ use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 use crate::files::File;
+use plateau_engine::gallery::Row;
 use crate::shows::Showing;
 
 /// How this is spoken: both sides must speak the same, and their engines be the same too, or their
 /// worlds would come apart.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// How often each side says it is there, if it has nothing else to say.
 const HERE_EVERY: Duration = Duration::from_secs(2);
 /// How long a side hears nothing before the other is taken to be gone.
@@ -33,10 +34,12 @@ const MOST_WAITING: usize = 4096;
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Told {
     /// First of all: who it is (`id` stays its own from start to start), and something to mix a
-    /// password with.
-    Server { version: u32, engine: String, id: String, world: String, salt: String, password: bool },
-    /// Come in: these are the world's files.
-    Files(Vec<File>),
+    /// password with. `life` is this start's alone, and `began` is where the world's clock stood in the
+    /// save it began with: what was done after that in another life is not in it.
+    Server { version: u32, engine: String, id: String, life: String, began: u64, world: String, salt: String, password: bool },
+    /// Come in: these are the world's files, and what the Gallery there says of those that may be
+    /// placed or become.
+    Files { files: Vec<File>, rows: Vec<Row> },
     /// Everything there is, as of now.
     Joined(Box<Joining>),
     /// Taken up again where the connection was lost: the lines since.

@@ -37,6 +37,7 @@ mod sides;
 mod surface;
 mod trace;
 mod trial;
+mod workshop;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -410,6 +411,7 @@ fn main() {
     let save_path = save_arg.unwrap_or_else(|| here.join("target/saves").join(format!("{stem}-seed{seed}.plateau")));
 
     let mut place_mode = PlaceMode::new(extra_elements, &mut world);
+    place_mode.rows = world.shared().map(|s| s.online.rows.clone());
     // Asked of a copy: a shared world's own scripts run only as its server's do.
     let mut asked = world.atlas.instantiate().expect("the areas, opened once already");
     let tile_names: Vec<([i32; 2], String)> = asked.describe_tiles().expect("the areas described").into_iter().map(|(at, d)| (at, d.name)).collect();
@@ -428,7 +430,10 @@ fn main() {
         .or_else(|| described.places.iter().map(|p| p.at[1] as f64 + 10.0).reduce(f64::max))
         .unwrap_or(40.0)
         .max(40.0);
-    let mut body = came_in.unwrap_or_else(|| Body::standing(&mut world.combined(), [START[0], spawn_y, START[1]], SIZES[1].1).expect("the area asked"));
+    // Alone too one is where one was last; a tour, a trial and a picture begin where they always do.
+    let by_hand = tour.is_none() && trial.is_none() && replay_arg.is_none();
+    let back = if came_in.is_none() && by_hand { world.back_where_they_stood(&player_id) } else { None };
+    let mut body = came_in.or(back).unwrap_or_else(|| Body::standing(&mut world.combined(), [START[0], spawn_y, START[1]], SIZES[1].1).expect("the area asked"));
     let mut char_palette = CharacterPalette::discover(&root, &extra_characters);
     if let Some(shared) = world.shared() {
         let may = &shared.online.placed;
@@ -448,7 +453,10 @@ fn main() {
     } else if let Some(active) = world.active_character(&player_id).cloned() {
         body.apply_character(&active.spec);
     }
-    let came_to = world.shared().map(|s| (s.standing(), Instant::now() + Duration::from_secs(6)));
+    let came_to = world.shared_mut().map(|s| match s.taken_up.take() {
+        Some(said) => (said, Instant::now() + Duration::from_secs(20)),
+        None => (s.standing(), Instant::now() + Duration::from_secs(6)),
+    });
     let changed_note = came_to.or_else(|| (!world.changed_modules.is_empty())
         .then(|| (format!("changed since saved, loaded anyway: {}", world.changed_modules.join(", ")), Instant::now() + Duration::from_secs(10))));
 
@@ -506,6 +514,7 @@ fn main() {
             riding: None,
             gathering: None,
             held: None,
+            lets_go: None,
         })
         .insert_non_send(Live(world))
         .add_systems(Startup, setup)
@@ -629,6 +638,8 @@ struct Player {
     /// While the body changes size, the size the chunks are shown for and the eye they are about,
     /// as they were when it began (`seen`).
     held: Option<(f32, [f64; 3])>,
+    /// When they were told that a plot of theirs, held for good, is let go by the same key again.
+    lets_go: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -793,7 +804,7 @@ fn setup(
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
              1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design, or ask for one in words (Shift+F2 keep what you built as one)  /  F12 shot\n\
-             shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
+             shared worlds: 4 hold a plot (Shift+4 for good, again twice let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
         text(14.0),
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
@@ -1271,6 +1282,19 @@ fn sculpt_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             (hit, normal)
         };
         ctx.sculpt.aim = hit.zip(normal);
+        // Sculpting straight onto a placed scene element (promoted or not) keeps the stroke in its own
+        // frame, so a carved tunnel travels with it when it is chopped or carried; anything else goes on
+        // the terrain. Ask the exact surface at the point hit so a nearby piece's wider AABB (e.g. a
+        // fallen trunk behind a stump) never hijacks a stroke aimed at the stump or the grass beside it.
+        let h32 = hit.unwrap_or_default().map(|c| c as f32);
+        let target = match ctx.world.0.scene_element_at(h32, psize) {
+            Some(id) if hit.is_some() => SculptTarget::Element(id),
+            _ => SculptTarget::Terrain { aimed: None },
+        };
+        ctx.sculpt.carved = ctx.sculpt.aim.and_then(|(h, n)| {
+            let edit = ctx.sculpt.edit_on(target, Op::Carve, psize, h, n);
+            ctx.world.0.stroke_shown(&ctx.sculpt.player_id, psize, &edit, h32, ctx.sculpt.tool, target)
+        });
         let add_just = buttons.just_pressed(MouseButton::Left);
         let carve_just = buttons.just_pressed(MouseButton::Right) || keys.just_pressed(KeyCode::KeyX);
         let add_held = buttons.pressed(MouseButton::Left);
@@ -1309,22 +1333,7 @@ fn sculpt_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                         d2 >= min_step * min_step
                     });
                 if spacing_ok {
-                    // Sculpting straight onto a placed scene element (promoted or not) keeps the
-                    // stroke in its own frame, so a carved tunnel travels with it when it is
-                    // chopped or carried; anything else goes on the terrain. Ask the exact surface
-                    // at `h` so a nearby piece's wider AABB (e.g. a fallen trunk behind a stump)
-                    // never hijacks a stroke aimed at the stump or the grass beside it.
-                    let h32 = [h[0] as f32, h[1] as f32, h[2] as f32];
-                    let target = match ctx.world.0.scene_element_at(h32, psize) {
-                        Some(id) => SculptTarget::Element(id),
-                        None => SculptTarget::Terrain { aimed: None },
-                    };
-                    // Keep object carves crisp so `smooth_cut` matches the visible brush ghost
-                    // instead of melting a large fillet across a small trunk or stump.
-                    let mut edit = edit;
-                    if matches!(target, SculptTarget::Element(_)) && op == Op::Carve {
-                        edit.blend = edit.blend.min(ctx.sculpt.radius(psize) * 0.06);
-                    }
+                    let edit = ctx.sculpt.edit_on(target, op, psize, h, n);
                     let tool = ctx.sculpt.tool;
                     match ctx.apply(player, live::Action::Sculpt { edit, hit: h32, tool, target }) {
                         Outcome::Done(_) => {
@@ -1853,6 +1862,8 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let path = ctx.sculpt.save_path.clone();
         let world: &mut World = &mut ctx.world.0;
         world.finish_all_falls(Some(&mut player.body));
+        // They stand where they walked to since they last did anything.
+        world.players.insert(ctx.sculpt.player_id.clone(), player.body.clone());
         let msg = match world.save(&path) {
             Ok(()) => format!("saved {} edits & {} elements to {}", world.edits.len(), world.placed.len(), path.display()),
             Err(e) => format!("save failed: {e:#}"),
@@ -2051,6 +2062,7 @@ fn look_and_ask(
             player.say(format!("sculpt mode: {} / {}", ctx.sculpt.preset.name(), ctx.sculpt.material().name()));
         } else {
             ctx.sculpt.aim = None;
+            ctx.sculpt.carved = None;
             player.say("sculpt mode off");
         }
     }
@@ -2803,6 +2815,7 @@ fn hud(
         } else {
             ""
         };
+        let less = sculpt.carves_less(b.size).map(|r| format!("  [{} takes {} here]", sculpt.tool.short_name(), length(r))).unwrap_or_default();
         let mat = sculpt.material();
         let stock = if here == WorldMode::World {
             format!(" [have {}]", format_mass(inv.get(mat)))
@@ -2810,7 +2823,7 @@ fn hud(
             String::new()
         };
         s += &format!(
-            "\nSCULPT: {}  /  {}{stock}  /  radius {r_str}{hint}  (LMB add, RMB/X carve, Tab shape, R mat, Wheel size, Ctrl+S save)",
+            "\nSCULPT: {}  /  {}{stock}  /  radius {r_str}{less}{hint}  (LMB add, RMB/X carve, Tab shape, R mat, Wheel size, Ctrl+S save)",
             sculpt.preset.name(),
             mat.name()
         );

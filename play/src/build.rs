@@ -23,6 +23,9 @@
 //!   of one's own: it is set down by the ground under its middle, and the way one looks is into it.
 //!   What is kept already is not kept twice.
 //!
+//! In a shared world it is all the same: tried on a copy of that world, by its rules, from the modules its
+//! server has (`workshop`). What is asked of the server is guessed at once; the next is asked once that is
+//! answered, and if the server refuses, what goes on by itself stops.
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -33,12 +36,14 @@ use plateau_engine::blueprint::{self, Blueprint, Builder, Changed, Designs, Does
 use plateau_engine::body::{self, Body};
 use plateau_engine::compose::{PlacementTransform, euler_quat};
 use plateau_engine::gallery::{Gallery, Kind, Query};
-use plateau_engine::live::projects::{Project, Then};
+use plateau_engine::live::projects::{self, Project, Then};
 use plateau_engine::live::{Action, World};
 
 use crate::bounds::{Boxed, Tint};
 use crate::drawing::Drawing;
 use crate::ghost::{Seen, Set, Showing};
+use crate::shared::Held;
+use crate::workshop;
 use crate::{Asking, EditCtx, Player};
 
 /// How far off one may point at where a design goes, in one's own heights.
@@ -143,6 +148,8 @@ pub struct Build {
     going: Option<(u32, f32)>,
     /// Why what is being built by itself waits, if it does: its builder is another size meanwhile.
     waits: Option<String>,
+    /// Whether the world is a server's.
+    away: bool,
 }
 
 /// The designs of the Gallery that this engine can build.
@@ -275,11 +282,24 @@ impl Build {
     fn work_out(&mut self, world: &World, who: &str, body: &Body, site: Site, what: Trying, go: bool) {
         let (send, coming) = channel();
         let (root, save, who, body) = (world.root.clone(), world.to_save(), who.to_string(), body.clone());
+        let lacks = match &what {
+            Trying::Design { sha256, designs, out } if self.away => {
+                let left = designs.without(sha256, out, &[]).ok().filter(|_| !out.is_empty());
+                let (sha256, designs) = left.as_ref().map_or((sha256, designs), |(sha256, designs)| (sha256, designs));
+                workshop::lacks(world, designs, sha256)
+            }
+            Trying::Left { sha256, designs, .. } | Trying::Change { sha256, designs, .. } if self.away => workshop::lacks(world, designs, sha256),
+            _ => None,
+        };
         let project = match &what {
             Trying::Design { .. } => None,
             Trying::Left { id, .. } | Trying::Change { id, .. } => Some(*id),
         };
         std::thread::spawn(move || {
+            if let Some(why) = lacks {
+                let _ = send.send(Err(why));
+                return;
+            }
             let by = Builder { root: &root, who: &who, body: &body };
             let looks = &mut |_: &mut World| {};
             let answer = match what {
@@ -447,6 +467,11 @@ impl Build {
         self.left_of(world, who, body, id, true)
     }
 
+    /// `go_on`, once a server has answered all that was asked of it before.
+    fn goes_on(&mut self, world: &mut Held, who: &str, body: &Body, dt: f32) -> Result<Option<Action>, String> {
+        if world.awaits() { Ok(None) } else { self.go_on(world, who, body, dt) }
+    }
+
     /// What goes on by itself, `dt` later: what is asked of the world for it now, if anything. While
     /// its builder is another size than it was planned for it waits (said once), and goes on after.
     fn go_on(&mut self, world: &mut World, who: &str, body: &Body, dt: f32) -> Result<Option<Action>, String> {
@@ -478,6 +503,38 @@ impl Build {
         }
         let id = *id;
         self.step(world, who, body, id, How::Delegated).inspect_err(|_| self.going = None)
+    }
+
+    /// What the server refused of what was asked for a building: what goes on by itself stops. Begun by two
+    /// at once, both had the same number for it: whoever came second asks again with another.
+    fn refused(&mut self, world: &mut Held, who: &str) -> Option<Action> {
+        let mut again = None;
+        for (action, why) in world.shared_mut()?.take_refused() {
+            self.going = None;
+            if let Action::StartProject { plan } = action {
+                let id = world.next_project_id();
+                if why == projects::ID_IN_USE && id != plan.id {
+                    again = Some(Action::StartProject { plan: projects::Plan { id, ..(*plan).clone() }.into() });
+                }
+            }
+        }
+        // What is shown may not have been begun, or be another's by that number.
+        if let Some(Shown::Project(id)) = self.shown
+            && world.project(id).is_none_or(|p| p.owner != who)
+            && !world.awaits()
+        {
+            self.look_up(world, who);
+            let first = self.ring(world, who).first().copied().unwrap_or(Shown::New);
+            self.show(first);
+        }
+        again
+    }
+
+    /// Whatever was made in a server's world is one's own, and found alone too.
+    fn bring_back(&self, world: &World, player: &mut Player) {
+        if self.away && let Err(e) = workshop::bring_back(&world.root) {
+            player.say(format!("what was made stays in {}: {e}", world.root.display()));
+        }
     }
 
     /// Once `action` was done: what is shown, and what goes on, after it. What to say.
@@ -584,7 +641,7 @@ impl Build {
             let middle = [0, 1, 2].map(|k| 0.5 * (f64::from(lo[k]) + f64::from(hi[k])));
             let half = Vec3::from_array([0, 1, 2].map(|k| 0.5 * (hi[k] - lo[k])));
             let color = match l.does {
-                Does::Dig => [0.98, 0.50, 0.30],
+                Does::Dig | Does::Take => [0.98, 0.50, 0.30],
                 Does::Put => [0.62, 0.84, 0.98],
                 Does::Set | Does::Look => [0.60, 0.92, 0.72],
             };
@@ -973,11 +1030,18 @@ fn keep(world: &mut World, who: &str, size: f32, at: [f32; 3], turn: u8) -> Resu
 /// `F2` to `F4` and what goes with them, and what goes on by itself.
 pub fn build_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     let mut build = std::mem::take(&mut *ctx.build);
-    let what = input(&mut build, ctx, player, a);
+    build.away = ctx.world.0.shared().is_some();
+    let what = match build.refused(&mut ctx.world.0, &ctx.sculpt.player_id) {
+        Some(again) => Ok(Some(again)),
+        None => input(&mut build, ctx, player, a),
+    };
     match what {
         Ok(Some(action)) => {
             let who = ctx.sculpt.player_id.clone();
             let done = ctx.apply(player, action.clone()).is_done();
+            if matches!(action, Action::StartProject { .. }) {
+                build.bring_back(&ctx.world.0, player);
+            }
             if done && let Some(said) = build.after(&mut ctx.world.0, &who, &action) {
                 player.say(said);
             } else if !done {
@@ -987,8 +1051,10 @@ pub fn build_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         Ok(None) => {}
         Err(why) => player.say(why),
     }
-    if let Some(said) = build.drawn_up(&ctx.world.0, &ctx.sculpt.player_id, a.time.delta_secs()) {
+    let who = ctx.sculpt.player_id.clone();
+    if let Some(said) = build.drawn_up(&ctx.world.0, &who, a.time.delta_secs()) {
         player.say(said);
+        build.bring_back(&ctx.world.0, player);
     }
     build.lay(&ctx.world.0);
     *ctx.build = build;
@@ -1001,13 +1067,14 @@ fn input(build: &mut Build, ctx: &mut EditCtx<'_>, player: &mut Player, a: &Aski
     let size = player.body.size;
     let just_estimated = build.poll();
     if pressed(KeyCode::F2) {
-        if ctx.world.0.shared().is_some() {
-            return Err("in a shared world nothing is built by a design yet".into());
+        if build.away && !build.open {
+            workshop::set_up(&ctx.world.0.root).map_err(|e| format!("one's own designs could not be brought here: {e}"))?;
         }
         if shift {
             let hit = pointed(&mut ctx.world.0, a, size).ok_or("point at something you built")?;
             let said = keep(&mut ctx.world.0, &who, size, hit, quarter(player.body.yaw))?;
             build.choices = choices(&ctx.world.0);
+            build.bring_back(&ctx.world.0, player);
             return Err(said);
         }
         if build.open {
@@ -1026,7 +1093,7 @@ fn input(build: &mut Build, ctx: &mut EditCtx<'_>, player: &mut Player, a: &Aski
         (build.open, build.typing) = (false, None);
     }
     if !build.open {
-        return build.go_on(&mut ctx.world.0, &who, &player.body, a.time.delta_secs());
+        return build.goes_on(&mut ctx.world.0, &who, &player.body, a.time.delta_secs());
     }
     if let Some(words) = build.words.take() {
         return build.say(&ctx.world.0, &who, &player.body, &words).map(|()| None);
@@ -1064,6 +1131,9 @@ fn input(build: &mut Build, ctx: &mut EditCtx<'_>, player: &mut Player, a: &Aski
     }
     // Give the estimate a frame on screen before Enter can accept it.
     if !just_estimated && a.keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+        if ctx.world.0.awaits() {
+            return Err("the server has not answered yet: once more in a moment".into());
+        }
         return build.enter(&mut ctx.world.0, &who, &player.body);
     }
     if let Some(Shown::Project(id)) = build.shown {
@@ -1085,7 +1155,7 @@ fn input(build: &mut Build, ctx: &mut EditCtx<'_>, player: &mut Player, a: &Aski
             }
         }
     }
-    build.go_on(&mut ctx.world.0, &who, &player.body, a.time.delta_secs())
+    build.goes_on(&mut ctx.world.0, &who, &player.body, a.time.delta_secs())
 }
 
 /// Where the `+` is on something.
@@ -1394,6 +1464,102 @@ mod tests {
         take(&mut build, &mut world, down);
         assert_eq!((world.edits.len(), world.projects().count()), (bare, 0));
         assert_eq!(build.ring(&world, "ann"), [Shown::Wish(0)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Two in a server's world, whose folder has none of their designs: each brings the same one, both
+    /// begin it at once, and it is built twice, by itself; what the server has not is not begun.
+    #[test]
+    fn in_a_shared_world_each_builds_by_their_own_designs() {
+        use plateau_net::{client, files::Cache, server};
+        let (root, world, _) = yard("shared");
+        let home = root.join("home");
+        let lantern = plateau_engine::modules::sha256_hex(&std::fs::read(root.join(LANTERN)).unwrap());
+        let design = |name: &str, module: &str, sha256: &str| {
+            let text = format!(r#"{{ "name": "{name}", "does": "A stone foot with a lantern on it.", "builder": 1700, "steps": [
+                {{ "id": "foot", "work": {{ "add": {{ "of": "stone", "what": {{ "box": {{ "lo": [-600, -200, -300], "hi": [600, 200, 300] }} }} }} }} }},
+                {{ "id": "light", "work": {{ "place": {{ "module": "{module}", "sha256": "{sha256}", "at": [0, 200, 0], "scale": 0.4 }} }} }} ],
+                "checks": [{{ "name": "one walks by", "walk": {{ "size": 1700, "through": [[-1500, 0, 1200], [1500, 0, 1200]] }} }}] }}"#);
+            Gallery::at(&home).add_design(&text, "ann", None, None).unwrap().sha256
+        };
+        let (post, strange) = (design("a post", LANTERN, &lantern), design("a strange post", "made/elements/strange/element.wasm", &"ab".repeat(32)));
+
+        let mut save = world.to_save();
+        save.rules.set_area(plateau_engine::rules::AreaPolicy { visitor_policy: plateau_engine::rules::RolePolicy::full(), border_guard: 0.0, spawn_guard: 0.0, ..plateau_engine::rules::AreaPolicy::owned([0, 0], "cal") });
+        let options = server::Options { listen: "127.0.0.1:0".into(), cache: Cache(root.join("server")), ..server::Options::new(save, root.clone(), root.join("world.plateau")) };
+        let server = server::Server::start(options).unwrap();
+        let mut all: Vec<(&str, Held, Body, Build)> = ["ann", "bea"].into_iter().map(|name| {
+            let who = client::Options { server: server.at.to_string(), name: name.into(), password: String::new(), secret: format!("{name}'s own"), cache: Cache(root.join(name)) };
+            let (shared, body) = crate::shared::Shared::join(who).unwrap();
+            (name, Held::Shared(Box::new(shared)), body, Build { away: true, ..Build::default() })
+        }).collect();
+        // What each was told, and what they ask again by themselves.
+        let hear = |all: &mut Vec<(&str, Held, Body, Build)>, until: &mut dyn FnMut(&mut Vec<(&str, Held, Body, Build)>) -> bool| {
+            let began = std::time::Instant::now();
+            while !until(all) {
+                assert!(began.elapsed().as_secs() < 120, "it does not come to an end");
+                for (who, world, body, build) in all.iter_mut() {
+                    world.shared_mut().unwrap().poll(body);
+                    world.shared_mut().unwrap().news();
+                    if let Some(again) = build.refused(world, who) {
+                        assert!(world.apply(Actor { id: who, body }, again.clone()).is_done());
+                        build.after(world, who, &again);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        hear(&mut all, &mut |all| all.iter().all(|(_, w, ..)| !w.awaits() && w.players.len() == 2));
+
+        for (i, (who, world, body, build)) in all.iter_mut().enumerate() {
+            assert!(choices(world).is_empty(), "the server has none of their designs");
+            workshop::set_up_from(&home, &world.root).unwrap();
+            let x = body.feet[0] + if i == 0 { -5.0 } else { 5.0 };
+            let there = Body::standing(&mut world.combined(), [x, 60.0, body.feet[2]], PERSON).unwrap().feet.map(|c| c as f32);
+            build.open(world, who, 0);
+            let at = |build: &Build, sha256: &str| build.choices.iter().position(|c| c.sha256 == sha256).map(Shown::Design).unwrap();
+            for sha256 in [&strange, &post] {
+                build.show(at(build, sha256));
+                build.site = Some(Site::at(there, 0));
+                assert_eq!(build.enter(world, who, body), Ok(None));
+                worked_out(build, world);
+                let lines = build.lines(world).unwrap();
+                assert!(if *sha256 == strange { lines.contains("this server has no such thing") } else { lines.contains("Enter begins it there") }, "{lines}");
+            }
+        }
+        // Begun before either has heard of the other's: both are number 1.
+        for (who, world, body, build) in all.iter_mut() {
+            let begin = build.enter(world, who, body).unwrap().unwrap();
+            assert!(matches!(&begin, Action::StartProject { plan } if plan.id == 1), "{begin:?}");
+            assert!(world.apply(Actor { id: who, body }, begin.clone()).is_done());
+            build.after(world, who, &begin);
+        }
+        hear(&mut all, &mut |all| all.iter().all(|(_, w, ..)| !w.awaits() && w.projects().count() == 2));
+        for (who, world, body, build) in all.iter_mut() {
+            let Some(Shown::Project(id)) = build.shown else { panic!("{who} is shown {:?}", build.shown) };
+            assert_eq!(world.project(id).unwrap().owner, *who, "each is shown their own");
+            build.go(world, who, body, id).unwrap();
+            worked_out(build, world);
+        }
+        hear(&mut all, &mut |all| {
+            for (who, world, body, build) in all.iter_mut() {
+                if let Some(action) = build.goes_on(world, who, body, 1.0).unwrap() {
+                    assert!(world.apply(Actor { id: who, body }, action.clone()).is_done(), "{action:?}");
+                    build.after(world, who, &action);
+                }
+            }
+            all.iter().all(|(_, w, ..)| !w.awaits() && w.projects().count() == 2 && w.projects().all(|p| p.next_step().is_none()))
+        });
+        assert!(all.iter().all(|(_, w, ..)| w.placed.len() == 2 && w.edits.len() == 2));
+
+        // What is made there is found at home.
+        let made = all[0].1.root.join(FOLDER).join("ann-1");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join(BLUEPRINT), "{}").unwrap();
+        workshop::bring_designs(&all[0].1.root, &home).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(FOLDER).join("ann-1").join(BLUEPRINT)).unwrap(), "{}");
+        drop(all);
+        server.stop().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 

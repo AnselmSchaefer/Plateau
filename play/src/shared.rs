@@ -9,7 +9,8 @@
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -19,9 +20,12 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::PrimaryWindow;
 use plateau_engine::body::Body;
+use plateau_engine::live::projects::ID_IN_USE;
 use plateau_engine::live::{Action, Actor, Gaze, Outcome, Summary, World};
 use plateau_engine::{Inputs, START};
 use plateau_net::client::{Online, Options, Standing, stand};
+use plateau_net::files::Cache;
+use plateau_net::left::Left;
 
 use crate::{Live, Player};
 
@@ -30,6 +34,12 @@ use crate::{Live, Player};
 const TELLS: f32 = 1.0 / 15.0;
 /// How long what is worked is worked by one action, at most (`Action::Work`).
 const MOST_WORK: f32 = 0.25;
+
+/// Names, to the window that comes in after this one, the file of what this one had done that the server's
+/// world may lack (`plateau_net::left`).
+const LEFT: &str = "PLATEAU_LEFT";
+/// How long a window that comes in again goes on trying to.
+const COMES_BACK_WITHIN: Duration = Duration::from_secs(120);
 
 /// How long a window must have been in a world to come in again by itself.
 const ANEW_AFTER: Duration = Duration::from_secs(15);
@@ -102,15 +112,42 @@ pub struct Shared {
     /// How long ago the server was told where the player is.
     quiet: f32,
     came: Instant,
+    /// What came of what the window before this one left, to be told once.
+    pub taken_up: Option<String>,
+    /// What the server refused of what was asked for a building, and why.
+    refused: Vec<(Action, String)>,
+}
+
+/// What the window before this one left, if it left anything: read once.
+fn left_before() -> Option<Left> {
+    let path = std::env::var_os(LEFT)?;
+    Left::take_from(Path::new(&path)).inspect_err(|e| eprintln!("what was done before cannot be read: {e}")).ok()
 }
 
 impl Shared {
-    /// Comes in to a server's world; the player's body, where they stand in it.
+    /// Comes in to a server's world; the player's body, where they stand in it. What the window before
+    /// this one left is done once more.
     pub fn join(options: Options) -> Result<(Shared, Body), String> {
-        let mut online = Online::join(options, &mut |how| eprintln!("{how}"))?;
+        let left = left_before();
+        let since = Instant::now();
+        let mut online = loop {
+            match Online::join(options.clone(), &mut |how| eprintln!("{how}")) {
+                Ok(online) => break online,
+                // It was there a moment ago: what was left is not given up for one that starts slowly.
+                Err(why) if left.is_some() && since.elapsed() < COMES_BACK_WITHIN => {
+                    eprintln!("not in yet: {why}");
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                Err(why) => return Err(why),
+            }
+        };
         let mut body = stand(&mut online.replica, START[0], START[1]);
+        let taken_up = left.and_then(|left| online.take_up(left, &mut body));
+        if let Some(said) = &taken_up {
+            eprintln!("{said}");
+        }
         online.act(&mut body, Action::Join);
-        Ok((Shared { online, worked: None, quiet: 0.0, came: Instant::now() }, body))
+        Ok((Shared { online, worked: None, quiet: 0.0, came: Instant::now(), taken_up, refused: Vec::new() }, body))
     }
 
     fn apply(&mut self, body: &mut Body, action: Action) -> Outcome {
@@ -169,6 +206,14 @@ impl Shared {
                 let_go = true;
                 self.worked = None;
             }
+            if answer.action.is_building()
+                && let Outcome::Denied(why) = &answer.outcome
+            {
+                self.refused.push((answer.action.clone(), why.clone()));
+                if why == ID_IN_USE {
+                    continue;
+                }
+            }
             // Working it says nothing each time; that it cannot be is said.
             if (!worked || let_go)
                 && let Some(s) = answer.outcome.said().filter(|s| !s.is_empty())
@@ -177,6 +222,11 @@ impl Shared {
             }
         }
         (said, let_go)
+    }
+
+    /// What was refused of a building since it was last asked, and why.
+    pub fn take_refused(&mut self) -> Vec<(Action, String)> {
+        std::mem::take(&mut self.refused)
     }
 
     /// Who else is in the world, by name.
@@ -191,7 +241,7 @@ impl Shared {
         let with = if others.is_empty() { "alone here".to_string() } else { format!("with {}", others.join(", ")) };
         let how = match self.online.standing() {
             Standing::Here => String::new(),
-            Standing::Lost { since } => format!("  /  THE SERVER IS LOST, looked for since {} s: what you do is sent once it is back", since.elapsed().as_secs()),
+            Standing::Lost { since } => format!("  /  THE SERVER IS LOST, looked for again and again since {}: what you do is sent once it is back", lasted(since.elapsed())),
             Standing::Over { why, .. } => format!("  /  OVER: {why}"),
         };
         format!("{}: {with}{how}", self.online.world)
@@ -210,12 +260,29 @@ impl Shared {
 /// Whether the window is to come in again: the app ends, and `come_in_again` starts it anew.
 pub static AGAIN: AtomicBool = AtomicBool::new(false);
 
+/// Where the window that comes in after this one finds what this one left.
+static LEFT_AT: OnceLock<PathBuf> = OnceLock::new();
+
+fn lasted(time: Duration) -> String {
+    match time.as_secs() {
+        s @ 0..=99 => format!("{s} s"),
+        s => format!("{} min", s / 60),
+    }
+}
+
 /// Ends the app to come in again, when there is no going on as it is.
-pub fn seek_again(world: NonSend<Live>, mut exit: MessageWriter<AppExit>) {
+pub fn seek_again(world: NonSend<Live>, player: Res<Player>, mut exit: MessageWriter<AppExit>) {
     if let Some(why) = world.0.shared().and_then(Shared::starts_anew)
         && !AGAIN.swap(true, Relaxed)
     {
         eprintln!("coming in again: {why}");
+        if let Some(shared) = world.0.shared() {
+            let path = Cache::of_user().0.join(format!("left-{}.json", std::process::id()));
+            match Left::of(&shared.online, &player.body).keep_at(&path) {
+                Ok(()) => drop(LEFT_AT.set(path)),
+                Err(e) => eprintln!("what the server has not is lost: {}: {e}", path.display()),
+            }
+        }
         exit.write(AppExit::Success);
     }
 }
@@ -233,7 +300,7 @@ pub fn leave(mut exits: MessageReader<AppExit>, mut world: NonSendMut<Live>, mut
 }
 
 /// `--connect --tour folder`: a picture every two seconds, eight of them, of whoever is nearest. On the
-/// way the player holds a plot, says hello, lets them build in it and lets it go, by the keys anyone
+/// way the player holds a plot, says hello, lets them build in it and fences it for good, by the keys anyone
 /// would press.
 #[derive(Resource)]
 pub struct Watch {
@@ -305,7 +372,10 @@ pub fn come_in_again() -> ! {
     // A server that is starting is not hammered.
     std::thread::sleep(Duration::from_secs(1));
     let mut again = std::process::Command::new(std::env::current_exe().expect("the window's own program"));
-    again.args(std::env::args_os().skip(1));
+    again.args(std::env::args_os().skip(1)).env_remove(LEFT);
+    if let Some(path) = LEFT_AT.get() {
+        again.env(LEFT, path);
+    }
     #[cfg(unix)]
     {
         let why = std::os::unix::process::CommandExt::exec(&mut again);

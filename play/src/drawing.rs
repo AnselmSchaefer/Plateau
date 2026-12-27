@@ -25,9 +25,13 @@ pub struct Drawing {
 }
 
 /// The program that draws up: beside this one, or as it was last built.
-fn maker(root: &Path) -> Result<PathBuf, String> {
+fn maker() -> Result<PathBuf, String> {
+    // It asks a model, which costs whoever plays: no test ever begins it.
+    if cfg!(test) {
+        return Err("there is no one to draw it up in a test".into());
+    }
     let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("plateau")));
-    [beside, Some(root.join("target/release/plateau"))].into_iter().flatten().find(|p| p.is_file())
+    [beside, Some(crate::workshop::here().join("target/release/plateau"))].into_iter().flatten().find(|p| p.is_file())
         .ok_or_else(|| "there is no one to draw it up: build `plateau` first (cargo build --release -p plateau-make)".into())
 }
 
@@ -41,14 +45,14 @@ impl Drawing {
     /// Begins `plateau design` with `args` (its words first, if there are any), in the world `save` as it
     /// is now, if it needs one.
     pub fn begin(root: &Path, what: &str, args: Vec<String>, save: Option<WorldSave>) -> Result<Drawing, String> {
-        let maker = maker(root)?;
+        let maker = maker()?;
         let dir = root.join("target/plateau-make/window");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let own = |ending: &str| (1..).map(|n| dir.join(format!("{}-{n}.{ending}", std::process::id()))).find(|p| !p.exists());
         let log = own("log").ok_or("no name is left")?;
         let to = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let mut command = Command::new(maker);
-        command.arg("design").args(args).current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(to);
+        command.arg("design").args(args).arg("--root").arg(root).current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(to);
         let save = match save {
             Some(mut world) => {
                 let path = own("plateau").ok_or("no name is left")?;
