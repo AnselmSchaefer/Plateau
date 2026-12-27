@@ -17,6 +17,8 @@
 mod beside;
 mod bounds;
 mod build;
+mod drawing;
+mod ghost;
 mod carry;
 mod chunks;
 mod drive_tour;
@@ -511,7 +513,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show, ghost::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(trial) = trial {
         app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
@@ -790,7 +792,7 @@ fn setup(
     let help = (
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
-             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design (Shift+F2 keep what you built as one)  /  F12 shot\n\
+             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design, or ask for one in words (Shift+F2 keep what you built as one)  /  F12 shot\n\
              shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
         text(14.0),

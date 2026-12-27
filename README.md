@@ -51,12 +51,21 @@ physical objects across scales, and walk seamlessly from one area to the next.
   If an element you own stops after two failed wakes, aim at it and press `0` to retry once.
   `Shift+0` pauses what lives, yours or on your land, and lets it go on.
   Holding something that grows (`P`), you see the most it may ever grow to as a box, and what limits it.
-  `F2` builds by one of the Gallery's designs, first what you are building already (`Tab`: the next).
-  Point at where it goes, `R` turns it, `O` puts it where you have built some of it by hand. `Enter`
-  tries it on a copy of the world and says what it takes; `Enter` again begins it. Then `Enter` does the
-  next step, `F4` looks whether you made it your own way, `F3` has all that is left done one step after
-  another (and stops it again), and `Shift+F3` gives it up; what is built stays. `F2` leaves it, and what
-  goes on by itself goes on. `Shift+F2` at something you built keeps all of it as a design of your own.
+  `F2` builds by a design ([how things are built](docs/BUILD_BY_DESIGN.md)), first what you are building
+  already, then what you asked for, something new, and what the Gallery has (`Tab`: the next). It is
+  seen see-through where it is to stand, its steps listed beside it (`Up` and `Down` choose one).
+  Point at where something is to be, press `/`, say what you want and press `Enter`: Claude draws up a
+  rough design on your own subscription (build `plateau` beside the game for it). `Enter` agrees to it,
+  `/` and words say what is to be otherwise, of all of it or of the step chosen, and then it is drawn
+  up exactly.
+  `R` turns a design, `O` puts it where you have built some of it by hand, `Delete` leaves the step
+  chosen out. `Enter` tries it on a copy of the world and says what it takes; `Enter` again begins it.
+  Then `Enter` does the next step, `F4` looks whether you made it your own way, `F3` has all that is left
+  done one step after another (and stops it again), and `Shift+F3` gives it up; what is built stays.
+  `Delete` twice takes what is built down again from the step chosen on, `Shift+Delete` all of it, and
+  what it cost comes back. `/` and `Enter` have what is built looked at and mended, or made otherwise
+  in your words; only what differs is taken down and built again. `F2` leaves it, and what goes on by
+  itself goes on. `Shift+F2` at something you built keeps all of it as a design of your own.
 - `net/`: playing together — `plateau-server` (one world for everyone who comes in), the window's side
   of it (`plateau-play --connect`), and `plateau-bot` (a player no one plays).
 - `areas/`: carried hand-written areas (`areas/garden/area.rs`, built via `areas/build.sh`).
