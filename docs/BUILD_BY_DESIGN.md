@@ -7,18 +7,19 @@ development of the game.
 **Who does what (user, 2026-12-26):** the AI alone drives it: it measures the site, makes a rough design, then carries it out. The player says what is
 wanted, and can approve, reverse, adjust and refine. They set no stroke and write no number.
 
-| Stage | Who | Today |
+| Stage | Who | How |
 |---|---|---|
-| Say what is wanted, and where | player | in the terminal only |
-| Measure the site | AI | works: the ground, its layers and what stands there are measured and given to it |
-| Rough design: the main shapes, a picture, about what it costs | AI, then the player approves | **missing:** the AI goes straight to the exact design |
-| Exact design, tried on a copy and mended until every check holds | AI | works |
-| Approve | player | works, as a whole |
-| Build all steps | the game, by the approved design | works (`F3`, or `--delegate all`); no AI is needed for it any more |
-| Look at what was built, and mend it | AI | **missing:** it sees pictures of the trial only, not of the finished building |
+| Say what is wanted, and where | player | in the window: `F2`, point, `/` and words, `Enter`; or `plateau design` |
+| Measure the site | AI | the ground, its layers and what stands there are measured and given to it |
+| Rough design: the main shapes, about what it costs | AI | at most 16 steps, asked for once |
+| Approve it | player | sees it see-through where it is to stand, the steps listed beside it. `Enter` agrees; `/` and words say what is to be otherwise |
+| Exact design, tried on a copy and mended until every check holds | AI | once the rough one is agreed to |
+| Approve | player | what it takes, and every check. Single steps can be left out |
+| Build all steps | the game, by the approved design | `F3`, or `--delegate all`; no AI is needed for it |
+| Look at what was built, and mend it | AI | `/` and `Enter` at the building, with words or without; it sees pictures of the finished building |
 
-This file says exactly how the house was made, taken from the records that were kept, and how to make the next one the same way. What
-does not work yet is said in [What is still missing](#what-is-still-missing).
+This file says exactly how the house was made, taken from the records that were kept, and how to make the next one the same way. The
+house was made before there was a rough design. What does not work yet is said in [What is still missing](#what-is-still-missing).
 
 - The design itself: [blueprint.json](../made/blueprints/hillside-house/blueprint.json)
 - What it costs: [report.md](../made/blueprints/hillside-house/report.md)
@@ -30,11 +31,12 @@ does not work yet is said in [What is still missing](#what-is-still-missing).
 
 1. **Site.** Choose the place and measure the ground there.
 2. **Words.** Say in plain words what is wanted.
-3. **Design.** Claude writes the whole thing as a list of steps with exact numbers, and as checks that must hold at the end.
+3. **Design.** Claude draws it roughly, and the player agrees to that. Then Claude writes the whole thing as a list of steps with exact numbers, and as checks that must hold at the end.
 4. **Trial.** The game builds it on a copy of the world. What is wrong goes back in words, and the design is mended.
 5. **Look.** Once it can be built, pictures of it are looked at and the design is made better.
 6. **Approve.** The player sees the outline, the cost and the checks, and agrees or does not.
 7. **Build.** Step by step, by the player or by the game. Each step can be undone.
+8. **Make it better.** What is built is looked at, or the player says what is to be otherwise. Only what differs is built again.
 
 Nothing in the player's world changes before 7.
 
@@ -264,25 +266,45 @@ P="--at X,Y,Z --turn 0"          # the origin; 0 to 3 quarter turns
 # 1. The ground, in the design's own axes
 plateau blueprint survey $W $P
 
-# 2. The design. Add --around REF to build around something that is there.
+# 2. A rough design, about where it is to stand. Add --around REF to build around something that is there.
 plateau design "what is wanted, in plain words" $W $P --name my-house
+plateau design --on my-house "what is to be otherwise"          # as often as you like
+plateau design --on my-house --approve                          # agreed to: it is drawn up exactly
 
 # 3. What it comes to, with pictures. The world is not touched.
 plateau blueprint preview made/blueprints/my-house $W $P --pictures target/my-house
 
-# 4. Keep it in the Gallery, so that it is in the window under F2
+# 4. Keep it in the Gallery
 plateau gallery publish made/blueprints/my-house
 
 # 5. Begin it and build it (or do this in the window, below)
-plateau blueprint start made/blueprints/my-house $W $P --delegate all
+plateau blueprint start made/blueprints/my-house $W $P --delegate all      # --without STEP,STEP leaves some out
 plateau blueprint build $W --project 1 --steps 10     # again for the next ten; without --steps, all
 plateau blueprint status $W --project 1
+
+# 6. Make it better, or take it down
+plateau design --project 1 $W                          # looked at as it stands, and mended
+plateau design --project 1 $W "the shelf lower"        # or made otherwise in words
+plateau gallery publish made/blueprints/my-house       # the better version too
+plateau blueprint change made/blueprints/my-house $W --project 1          # what that takes; with --yes it is begun
+plateau blueprint down $W --project 1 --from shelf     # from that step on; without --from, all of it
 ```
 
-Never run these on a world that is open in the window.
+Never run these on a world that is open in the window. What is asked for in the window and what is asked for here are the same
+folders in `made/blueprints/`.
 
-In the window: `F2` shows the designs, `Tab` the next one, `R` turns it, `O` puts it where some of it stands already. `Enter` tries it, `Enter`
-again approves and begins it. Then `Enter` does one step and `F3` does the rest, or stops.
+In the window, `F2` shows what you are building, what you asked for, something new, the designs of the Gallery and what you built
+(`Tab`: the next).
+
+| Key | Does |
+|---|---|
+| `/`, words, `Enter` | asks for something new where you point, or for what is shown, or the step chosen, to be made otherwise |
+| `Enter` | agrees to a rough design; tries an exact one there, and then begins it; does the next step; has a building made into its better version |
+| `Up`, `Down` | choose a step, which is seen by its box |
+| `Delete` | leaves the step chosen out, or in again; of a building, pressed twice, takes it down from that step on (`Shift+Delete`: all of it) |
+| `R`, `O` | turn a design; put it where some of it stands already |
+| `F3`, `F4` | the game builds the rest, or stops; look whether you made the next step yourself |
+| `Shift+F3`, `Esc` | give the project up, and what is built stays; leave what was tried |
 
 ### The order that works
 
@@ -299,32 +321,22 @@ The sizes to keep to (ways, doors, steps, the thinnest wall) are in [BLUEPRINT_G
 
 ## Approve, reverse, adjust, refine
 
-Tried on copies of this house on 2026-12-26.
-
-| | What works today | Limits |
+| | How | Limits |
 |---|---|---|
-| **Approve** | Before anything is built, the preview shows the outline, the work, the materials, what is there already and every check. It is agreed to as a whole. If the site changes later, building stops until what is left is agreed to again. | Single steps cannot be left out or approved one by one. One can only choose who does them. |
-| **Reverse** | `Ctrl+Z` takes back one step at a time, `Ctrl+Y` does it again. 33 steps were taken back and done again: the counts of steps, strokes and things matched each time. | Only until the game is closed: after a restart there is nothing to undo. Giving a project up (`Shift+F3`) leaves standing what is built. |
-| **Adjust** | Before building: change numbers in `blueprint.json`, then preview it again. With the shelf 200 mm lower, all 12 checks were kept. While building: give the project up **before** the step to be changed, change the design, and begin it at the same place. What stands is found and costs nothing. | Not in the window, only in the file. What was built already and is different now is in the way. |
-| **Refine** | `plateau design --on my-house` tries the design again. If something is wrong, it goes back to Claude to be mended. | If the design is sound, it only says so: one cannot say in words what should be better. |
+| **Approve** | The rough design as a see-through ghost, then the exact one with the work, the materials, what is there already and every check. Single steps can be left out; a check that was only so with them is dropped, and it says so. If the site changes later, building stops until what is left is agreed to again. | A step of a design that is built within another cannot be left out alone. |
+| **Reverse** | `Ctrl+Z` takes back one step at a time, `Ctrl+Y` does it again. `Delete` takes the building down from a step on, or all of it, also after the game was closed. What it cost comes back. | What was there before, or was made by hand, is not the building's and stays. |
+| **Adjust, refine** | In words, at any stage: the rough design, the exact one, a single step, or the finished building. The design that stands is compared with the new one. What differs is taken down, with what rests on it, and built anew. The rest stays. | One thing is drawn up at a time. |
 
-To adjust a design, copy its folder first and give it a new `name`. The old one stays as it is.
+Nobody has to write a number. `blueprint.json` can still be changed by hand: copy its folder first and give it a new `name`, then preview
+it, or have a building changed into it (`plateau blueprint change`).
 
 ## What is still missing
 
-For this to be the way everything is built, these are needed. They are proposals, not yet planned or decided. First of all the two stages
-marked as missing in the table at the top: a rough design to approve before the exact one, and a look at the finished building. Then:
+Both come with the change of the save format in group 5 of [FIX_PLAN.md](FIX_PLAN.md):
 
-1. **Take back a whole project,** or everything from step N on, also after a restart and with the cost given back.
-2. **Change a finished building.** A changed design should be compared with the one that stands, and only the difference built: old
-   shelf away, new shelf in. Today the old shelf blocks the step `room`, and the new design is refused.
-3. **A step that takes away** something set down. Designs can only dig, put, set down and fit. They cannot take away wood either: in World mode the
-   saw is never tried (finding G59 in [HAND_FINDINGS.md](HAND_FINDINGS.md)).
-4. **Change it in the window:** choose a step, move it or change its size, see the outline and the new cost, approve.
-5. **Say in words what should be better** about a design that can be built already, and get a new version of it.
-6. **Start from words in the window,** without the terminal.
-7. **Leave out single steps** when approving.
-8. **Shared worlds:** nothing is built by a design from the window there yet.
+1. **A step that takes away** something set down. A design can dig, put, set down and fit. It takes away wood and stone, but not a
+   bench that is there.
+2. **Shared worlds:** nothing is built by a design from the window there yet.
 
 And one question for the plan: `ISLAND_PLAN.md` has digging with a shovel as a main part of I5. That is to be looked at again in the
 light of this decision.

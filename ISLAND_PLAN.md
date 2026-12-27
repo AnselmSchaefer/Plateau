@@ -1762,6 +1762,10 @@ for a draft broken on purpose and one that never comes right. CI runs both, with
 
 ### I5 · An ecosystem of independently authored objects
 
+**To be looked at again before it is begun (2026-12-26):** things are built by a design the AI draws up
+and the player approves and changes in words ([how](docs/BUILD_BY_DESIGN.md)), not dug by hand. What
+follows about excavating with a held shovel was planned before that decision.
+
 Depends on I3 and I4. Use the Workshop for authoring trials. Introduce observations and physical
 interactions in small increments, each with a working producer and consumer.
 

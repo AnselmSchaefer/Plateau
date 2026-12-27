@@ -13,7 +13,7 @@ fixed, and what "done" means. One session per group, one after another: many of 
 | 1 | **R3**, whether a thing fits | G54, G56; beside them G55, G62 | done 2026-12-26 |
 | 2 | **R2**, what really holds a thing up | G48, G46, G8, G33, G42, G21; beside them G2, G3 | done 2026-12-27 |
 | 3 | **R1**, what is fastened to what; doors | G7, G39, G44, G6, G40; beside them G36, G37, G38 | done 2026-12-27 |
-| 4 | Building by design | G57, G59, G60, G58; `BUILD_BY_DESIGN.md`, "What is still missing" | open, to be talked over first |
+| 4 | Building by design | G57, G59, G60, G58; `BUILD_BY_DESIGN.md`, "What is still missing" | done 2026-12-27 |
 | 5 | Shared worlds | G64, G65, G66, G67, G61, G53 | open |
 | 6 | Other important ones | G51, G24, G31, G25, G28, G49, G20, G32, G43, G18, G19; beside them G27, G30 | open, may take two sessions |
 | 7 | Small ones, and the hand test itself | G1, G4, G5, G9–G17, G22, G23, G26, G29, G34, G35, G41, G45, G47, G50, G52, Q1, S2–S6, D1–D29 | open |
@@ -24,7 +24,8 @@ Why so:
   also what the other two start from.
 - **2 before 3:** 3 changes what is cut and what falls. It is easier to tell right from wrong once falling is right.
 - **3 changes the contract** (`plateau:region`): every module is built again. So everything that needs a new contract goes in here.
-- **5 changes the save format** for G66 and G67. Both in one change.
+- **5 changes the save format** for G66 and G67. Both in one change. With them, left over from 4: a step of a design that takes away
+  something set down, and building by a design in a shared world.
 
 ## Decided by the user
 
@@ -39,10 +40,11 @@ Why so:
 - **G67:** everyone comes back where they last stood.
 - **I2:** things are built by a design of steps that can be approved, reversed, adjusted and refined, which the AI drives alone. Not by
   digging with `B`.
+- **The rough design** the player approves is a see-through ghost of the whole building where it is to stand, with its steps listed
+  beside it.
 
 ## Still to be decided, before the group is begun
 
-- **4:** what the rough design looks like that the player approves.
 - **5:** the key for a fence for good, how it looks different, and how it is let go.
 - **6:** G31, three ways for the trunk to reach the ground, the first of them recommended.
 - **7:** G16, whether oars and rotor blades may pass through things.
