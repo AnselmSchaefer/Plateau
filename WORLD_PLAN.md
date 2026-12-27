@@ -569,7 +569,7 @@ carried area keeps "materials go down".
 
 ### I. Parametric elements and general fit (one to one and a half weeks)
 
-One element fits every site it is made for, and keeps fitting.
+One element fits every site it is made for.
 
 - **`plateau:region@0.2.0`**: `host.params() -> list<f32>`, at most 64 values, validated as
   finite on load, given per placement and saved with it. `0.1.0` modules keep working (no params).
@@ -578,9 +578,8 @@ One element fits every site it is made for, and keeps fitting.
 - **Sites become params**: `SiteContext` gives a fixed, documented vector (opening width, height,
   roundness, depth, outline radii at 8 spokes, floor drop, wall thickness). `ELEMENT_GUIDE.md`
   teaches Claude to read it.
-- **Fitting again**: a `fills(element, opening)` edge; when an edit changes the opening, the site is
-  measured again and the element re-spawned with new params; if it no longer passes `cavity_fit`,
-  the player is told.
+- **What fills an opening**: a `fills(element, opening)` edge. (It was to be made again with new params
+  when an edit changed the opening. Decided otherwise on 2026-12-25, after playing it: see below.)
 - **More fit laws** (`engine/src/fit.rs`):
   - `span_fit`: a bridge's ends rest on both banks, and its deck carries each size it is meant for;
   - `wall_fit`: a shelf or sign meets a wall over its back face;
@@ -589,8 +588,7 @@ One element fits every site it is made for, and keeps fitting.
 - **`check-element`** judges an element over a range of params (the site's and others nearby), not
   one.
 
-**Done when** the hobbit door, made once, fits three different openings by params alone, and fits
-again after the cave is widened; a bridge passes `span_fit` across two gaps; `make/tests/make.rs`
+**Done when** the hobbit door, made once, fits three different openings by params alone; a bridge passes `span_fit` across two gaps; `make/tests/make.rs`
 covers param ranges.
 
 *Done 2026-11-28:*
@@ -608,7 +606,8 @@ covers param ranges.
     the made ones stay `0.1.0` and still load.
 - **Sites become params** (`SiteContext::params`, `site::P_*`): 58 numbers.
   - Width, height, middle, depth, through, wall, roundness, headroom and walkable, then all 48
-    outline radii.
+    outline radii. Since 2026-12-27 four more: how far a leaf hung at the left or right edge has
+    room to swing, inwards and outwards.
   - This departs from the planned 8 spokes: a square doorway's corners fall between 8 (or 16)
     spokes, and its frame then leaves a gap there.
   - `ELEMENT_GUIDE.md` ("Params") gives the table, and a test holds it to the constants. The
@@ -618,14 +617,11 @@ covers param ranges.
   - `fit::fit_to_site` first places an element where the site is, given the site's params. If that
     fits, it is placed so; otherwise it falls back to `fit_transform`, given no params.
   - Play's `O` and `make --place` give the params.
-- **Fitting again** (`live/refit.rs`): after a terrain sculpt, each element that `fills` an opening
-  the stroke reached is re-checked. The opening is measured again without the element, in both the
-  scene and the SDF.
-  - An element placed with params is given the new site's params where the new site is, and is
-    made again whole. Any carve the stroke promoted it for goes with the old opening.
-  - The refit is undone and redone with the stroke (`WorldAction::Refit`).
-  - Anything that then fails `cavity_fit` is told of in the outcome, for example a door fitted by
-    scale alone in an opening that outgrew it.
+- **Made once, it keeps its shape** (decided 2026-12-25; hand test, `docs/HAND_FINDINGS.md`, G40): it
+  is fitted when it is placed, and not again. Dug wider, the opening leaves it as it is and where it is,
+  and a gap is a gap. With nothing left that it touches, it falls as other things do
+  (`World::comes_off`, `live/falls.rs`). Until then each stroke beside a door made it again for the new
+  outline: it grew, moved, and took wood from nothing. Only what flows is to follow the ground.
 - **More fit laws** (`engine/src/fit.rs`):
   - `span_fit`: both ends rest on the banks, there is a gap under the middle (lower than the banks,
     or water), nothing rises through the deck, and each size walks across. The deck's width is
@@ -641,17 +637,15 @@ covers param ranges.
   opening alone. Notes (`Judged::notes`) go into the `look` round.
 - Tests: `engine/tests/params.rs`, `fit_params.rs`, `span.rs`, `wall.rs`, and a param-range test
   in `make/tests/make.rs`.
-  - One door fits a round tunnel, a square doorway and a tiny's low arch by params alone. It fits
-    each again once widened, and the old params no longer fit the widened one.
+  - One door fits a round tunnel, a square doorway and a tiny's low arch by params alone, and each of
+    them dug wider given that one's params; the old params no longer fit the widened one.
   - The bridge spans a person's ditch and a tiny's.
 
 *Still open in I:*
 
-- Refitting follows terrain sculpts only, not element sculpts or falls.
-- A cut element (with clips) is not made again.
-- Each stroke near a filled opening costs a measure and a `cavity_fit`.
+- Fitting a door again when asked (aim at it, `O`) is not decided.
 - The bridge takes no params: a ground site measures no gap to span.
-- Play's placement ghost still shows the element as it is given no params.
+- (Closed 2026-12-27: play's placement ghost shows the element as made for the opening.)
 - No browser host is in this repo; when one exists it must give `params` as `wasm.rs` does.
 
 *Played by hand 2026-11-28 (phases D–I; the session's log replayed headless to find causes):*
@@ -1395,7 +1389,7 @@ engine's physics, never the module's.
 - **The rule book caps capabilities** per area (`RuleBook`: most height, speed, strength, which
   abilities), as it caps sculpting today; a character beyond a cap is held to it there.
 - **Changing it later**: `Action::Become { character, params }`, logged and undone like any action.
-  Everything the character is part of is asked again, as a refit is (`live/refit.rs`): what it
+  Everything the character is part of is asked again (`World::refit_to`): what it
   carries it may no longer hold, a seat it may no longer fit; a body with no room to grow is
   refused, as today.
 - **In the graph**: players' nodes become characters' (`plays_as(player, character)`); ownership

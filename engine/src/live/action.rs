@@ -14,7 +14,7 @@ use super::history::Done;
 use super::shared::Box3;
 use super::{ActionLog, ElementBrush, Invalidation, World, WorldAction};
 use crate::body::Body;
-use crate::compose::PlacedElement;
+use crate::compose::{PartEdit, PlacedElement};
 use crate::cut::{local_edit_to_world, world_edit_to_local};
 use crate::edit::{Edit, MaskField, Op};
 use crate::graph::{GraphDelta, Opening, Relation};
@@ -26,7 +26,7 @@ use crate::Material;
 
 /// What a stroke is checked against when its tool is checked: the element as its save records it
 /// (what `verify_save_edits` checks again), or the world.
-fn recorded_target<'a>(region: &'a mut dyn crate::Region, brush: &'a Option<ElementBrush>, near: &'a [NearSolid]) -> BrushTarget<'a> {
+fn recorded_target<'a>(region: &'a mut dyn crate::Region, brush: Option<&'a ElementBrush>, near: &'a [NearSolid]) -> BrushTarget<'a> {
     match brush {
         Some((tf, sdf, recorded, _)) => BrushTarget::Element { sdf, edits: recorded, scale: tf.scale },
         None => BrushTarget::World { region, near },
@@ -752,8 +752,7 @@ impl World {
         let boundaries = physical && (self.stakes().any(|(p, s)| p != id && !s.guests.contains(id.as_str()))
             || self.rules.plots.iter().any(|p| !p.is_owner(&id))
             || self.rules.areas.iter().any(|a| a.policy_of(&id).is_some_and(|p| !crate::rules::size_allowed(p.place_max, size))));
-        let refit = terrain && self.graph.of_kind(crate::graph::Kind::Fills).next().is_some();
-        let guard = (boundaries || excavation || refit || (physical && planned_carve))
+        let guard = (boundaries || excavation || (physical && planned_carve))
             .then_some(super::falls::Guard { who: &id, size, excavation, boundaries });
         let rollback = guard.map(|_| {
             let c = &self.changes;
@@ -829,12 +828,6 @@ impl World {
         } else {
             None
         };
-        if refit && outcome.is_done()
-            && let Some(edit) = self.edits.edits().last().copied()
-            && let Err(why) = self.refit_openings(&edit)
-        {
-            refused = Some(why);
-        }
         // What rested on the actor is shaken if they moved, changed size, or left: a walk that
         // stepped out from under something has done something, which settles.
         if refused.is_none() && !matches!(outcome, Outcome::Denied(_))
@@ -1017,11 +1010,12 @@ impl World {
         Outcome::Done(self.summary(format!("mode: {} (tool: {})", mode.name(), mode.default_tool().short_name())))
     }
 
-    /// Whether `stroke` (in `target`'s frame: the world, or the element's own) is the stamp last made there.
-    fn is_duplicate_stamp(&self, target: SculptTarget, stroke: &Edit) -> bool {
-        match target {
-            SculptTarget::Terrain { .. } => self.edits.edits().last() == Some(stroke),
-            SculptTarget::Element(id) => self.find(id).is_some_and(|pl| pl.local_edits.last() == Some(stroke)),
+    /// Whether `strokes` are the stamp last made where they go: on the terrain, or (each in its own
+    /// frame) on every one of `solids` of an element.
+    fn is_duplicate_stamp(&self, solids: &[(Option<u32>, ElementBrush)], strokes: &[Edit]) -> bool {
+        match solids {
+            [] => self.edits.edits().last() == strokes.first(),
+            _ => solids.iter().zip(strokes).all(|((_, (_, _, recorded, _)), s)| recorded.last() == Some(s)),
         }
     }
 
@@ -1081,24 +1075,30 @@ impl World {
 
         // What the stroke is checked against: only what it changes. A stroke on an element carves
         // that element alone (in its own frame), so the ground under it neither yields nor refuses.
-        let brush = match target {
-            SculptTarget::Element(id) => match self.element_brush(id) {
-                Some(b) => Some(b),
-                None => return self.unsculptable(id),
+        // An element is several solids if its script moves some of it: the stroke is made on each it
+        // reaches, in that one's frame, the one aimed at first.
+        // (What is built onto it is built onto that one alone.)
+        let mut solids = match target {
+            SculptTarget::Element(id) => match self.brushes(id, &edit, hit) {
+                all if all.is_empty() => return self.unsculptable(id),
+                all => all,
             },
-            SculptTarget::Terrain { .. } => None,
+            SculptTarget::Terrain { .. } => Vec::new(),
         };
-        let (mut stroke, stroke_hit) = match &brush {
-            Some((tf, ..)) => (world_edit_to_local(&edit, *tf), tf.world_to_local_point(hit)),
-            None => (edit, hit),
+        if edit.op == Op::Add {
+            solids.truncate(1);
+        }
+        let mut strokes: Vec<Edit> = match solids.as_slice() {
+            [] => vec![edit],
+            all => all.iter().map(|(_, (tf, ..))| world_edit_to_local(&edit, *tf)).collect(),
         };
         // The same stamp as the last changes nothing but the log.
-        if self.is_duplicate_stamp(target, &stroke) {
+        if self.is_duplicate_stamp(&solids, &strokes) {
             return Outcome::Unchanged(String::new());
         }
-        let near = match (target, &brush) {
-            (SculptTarget::Terrain { aimed }, None) => self.solids_near(&edit, aimed),
-            _ => Vec::new(),
+        let near = match target {
+            SculptTarget::Terrain { aimed } => self.solids_near(&edit, aimed),
+            SculptTarget::Element(_) => Vec::new(),
         };
 
         // Whole-brush tool check and material economy (`WORLD_PLAN.md`, phase H).
@@ -1111,39 +1111,61 @@ impl World {
                 // A terrain stroke with nothing placed in its reach may take only what the tool may
                 // (`Edit::only`): its field is then made of the areas and edits alone, as a save
                 // opened makes it again.
-                let may_mask = brush.is_none() && near.is_empty() && !self.sdf_elements_near(&stroke);
-                let check = check_carve_brush(tool, stroke, stroke_hit, &mut recorded_target(&mut self.region, &brush, &near), may_mask);
-                match check {
-                    Ok(BrushCheck::Ok { yield_kg }) => carve_yield = yield_kg,
-                    // A reduced stroke is useful by hand, but cannot earn a
-                    // receipt for the entire approved excavation.
-                    Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked, .. }) if planned => {
-                        return Outcome::Denied(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
+                let may_mask = solids.is_empty() && near.is_empty() && !self.sdf_elements_near(&strokes[0]);
+                // Checked against each solid it reaches; made smaller for one, it is asked of the
+                // others again. (What it yields of an element is what that is carved to now, not only
+                // what was recorded.)
+                let mut left: Vec<usize> = (0..strokes.len()).collect();
+                let mut yields = vec![[0.0f32; Material::ALL.len()]; strokes.len()];
+                while let Some(k) = (!left.is_empty()).then(|| left.remove(0)) {
+                    let brush = solids.get(k).map(|(_, b)| b);
+                    let at = brush.map_or(hit, |(tf, ..)| tf.world_to_local_point(hit));
+                    let check = check_carve_brush(tool, strokes[k], at, &mut recorded_target(&mut self.region, brush, &near), may_mask);
+                    match check {
+                        Ok(BrushCheck::Ok { yield_kg }) => yields[k] = yield_kg,
+                        // A reduced stroke is useful by hand, but cannot earn a
+                        // receipt for the entire approved excavation.
+                        Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked, .. }) if planned => {
+                            return Outcome::Denied(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
+                        }
+                        Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
+                            strokes[k] = shrunk;
+                            yields[k] = yield_kg;
+                            if let Some((tf, ..)) = brush {
+                                let smaller = local_edit_to_world(&shrunk, *tf);
+                                for (o, (_, (to, ..))) in solids.iter().enumerate().filter(|&(o, _)| o != k) {
+                                    strokes[o] = world_edit_to_local(&smaller, *to);
+                                    if !left.contains(&o) {
+                                        left.push(o);
+                                    }
+                                }
+                            }
+                            let radius = brush.map_or(1.0, |(tf, ..)| tf.scale) * shrunk.shape.radius();
+                            shrink_note = Some(format!("{} stopped at {} — shrunk brush to {}", tool.short_name(), blocked.name(), length(radius)));
+                        }
+                        Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg }) => {
+                            strokes[k] = masked;
+                            yields[k] = yield_kg;
+                            shrink_note = Some(format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
+                        }
+                        Ok(BrushCheck::Refused { reason, .. }) => return Outcome::Denied(reason),
+                        Err(e) => return Outcome::Denied(format!("tool check failed: {e}")),
                     }
-                    Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
-                        stroke = shrunk;
-                        carve_yield = yield_kg;
-                        let radius = brush.as_ref().map_or(1.0, |(tf, ..)| tf.scale) * stroke.shape.radius();
-                        shrink_note = Some(format!("{} stopped at {} — shrunk brush to {}", tool.short_name(), blocked.name(), length(radius)));
-                        if self.is_duplicate_stamp(target, &stroke) {
-                            return Outcome::Unchanged(String::new());
+                }
+                if shrink_note.is_some() && self.is_duplicate_stamp(&solids, &strokes) {
+                    return Outcome::Unchanged(String::new());
+                }
+                for (k, y) in yields.iter_mut().enumerate() {
+                    if self.counts_material_in(mode)
+                        && let Some((_, (tf, sdf, _, carving))) = solids.get(k)
+                    {
+                        match carve_yield_kg(&strokes[k], &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }) {
+                            Ok(now) => *y = now,
+                            Err(e) => return Outcome::Denied(format!("tool check failed: {e}")),
                         }
                     }
-                    Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg }) => {
-                        stroke = masked;
-                        carve_yield = yield_kg;
-                        shrink_note = Some(format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
-                    }
-                    Ok(BrushCheck::Refused { reason, .. }) => return Outcome::Denied(reason),
-                    Err(e) => return Outcome::Denied(format!("tool check failed: {e}")),
-                }
-                // What an element yields is what it is carved to now, not only what was recorded.
-                if self.counts_material_in(mode)
-                    && let Some((tf, sdf, _, carving)) = &brush
-                {
-                    match carve_yield_kg(&stroke, &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }) {
-                        Ok(y) => carve_yield = y,
-                        Err(e) => return Outcome::Denied(format!("tool check failed: {e}")),
+                    for (all, kg) in carve_yield.iter_mut().zip(y) {
+                        *all += *kg;
                     }
                 }
             }
@@ -1155,9 +1177,9 @@ impl World {
                 }
                 // Without the economy, what is built is made out of nothing.
                 if self.rules.economy {
-                    let need = match &brush {
-                        Some((tf, sdf, _, carving)) => estimate_add_mass_kg(&stroke, mat, &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }),
-                        None => estimate_add_mass_kg(&stroke, mat, &mut recorded_target(&mut self.region, &brush, &near)),
+                    let need = match solids.first() {
+                        Some((_, (tf, sdf, _, carving))) => estimate_add_mass_kg(&strokes[0], mat, &mut BrushTarget::Element { sdf, edits: carving, scale: tf.scale }),
+                        None => estimate_add_mass_kg(&strokes[0], mat, &mut recorded_target(&mut self.region, None, &near)),
                     };
                     let need_kg = match need {
                         Ok(kg) => kg,
@@ -1176,12 +1198,14 @@ impl World {
             Op::Add => {}
         }
 
-        let mut outcome = match (target, &brush) {
-            (SculptTarget::Element(id), Some((tf, ..))) => {
-                let world = if stroke == world_edit_to_local(&edit, *tf) { edit } else { local_edit_to_world(&stroke, *tf) };
-                self.sculpt_element(actor, id, world, stroke)
+        let mut outcome = match (target, solids.first()) {
+            (SculptTarget::Element(id), Some((_, (tf, ..)))) => {
+                let world = if strokes[0] == world_edit_to_local(&edit, *tf) { edit } else { local_edit_to_world(&strokes[0], *tf) };
+                let of_body = solids.iter().zip(&strokes).find(|((part, _), _)| part.is_none()).map(|(_, s)| *s);
+                let parts = solids.iter().zip(&strokes).filter_map(|((part, _), s)| part.map(|part| PartEdit { part, edit: *s })).collect();
+                self.sculpt_element(actor, id, world, of_body, parts)
             }
-            (SculptTarget::Terrain { aimed }, _) => self.sculpt_terrain(actor, stroke, aimed),
+            (SculptTarget::Terrain { aimed }, _) => self.sculpt_terrain(actor, strokes[0], aimed),
             (SculptTarget::Element(id), None) => self.unsculptable(id),
         };
         if let Outcome::Done(summary) = &mut outcome {
@@ -1225,8 +1249,9 @@ impl World {
         Ok(Arc::new(MaskField::bake(&mut before, edit)?))
     }
 
-    /// Sculpts the element `id` itself: `edit` in world space, `local_edit` the same in its frame.
-    fn sculpt_element(&mut self, actor: &Actor<'_>, id: u32, edit: Edit, local_edit: Edit) -> Outcome {
+    /// Sculpts the element `id` itself: `edit` in world space, `local_edit` the same in its frame, on
+    /// its body (if it reaches that), and `parts` on the parts of it that move.
+    fn sculpt_element(&mut self, actor: &Actor<'_>, id: u32, edit: Edit, local_edit: Option<Edit>, parts: Vec<PartEdit>) -> Outcome {
         let Some(pl) = self.find(id).cloned() else { return Outcome::Denied(format!("no element #{id} to sculpt")) };
         if let Some(why) = self.in_use(id, actor.id).or_else(|| self.seat_in_use(id)) {
             return Outcome::Denied(why);
@@ -1249,21 +1274,19 @@ impl World {
         }
         let edit_idx = self.edits.len();
         let tf = pl.transform();
-        let newly_promoted = (!pl.is_promoted()).then_some(edit_idx);
+        let newly_promoted = (local_edit.is_some() && !pl.is_promoted()).then_some(edit_idx);
         let pos = self.index_of(id).unwrap();
-        {
-            let _span = info_span!("edit_log").entered();
-            self.placed[pos].local_edits.push(local_edit);
-        }
+        self.placed[pos].local_edits.extend(local_edit);
         self.dirty = true;
+        self.carve_parts_of(&parts.iter().map(|&p| (id, p)).collect::<Vec<_>>());
         if let Some(idx) = newly_promoted {
             self.set_promoted(id, Some(idx));
             let bounds = self.sdf_bounds_of(&self.placed[pos]).into_iter().map(|b| (tf, b)).collect();
             self.commit(Invalidation::Some { edits: vec![edit], bounds, water: None });
-        } else {
+        } else if local_edit.is_some() {
             self.commit(Invalidation::edit(edit));
         }
-        self.history.push(WorldAction::ElementSdfEdit { id, edit: local_edit, newly_promoted });
+        self.history.push(WorldAction::ElementSdfEdit { id, edit: local_edit, newly_promoted, parts });
         if edit.op == Op::Carve && self.worth_asking(id, edit.shape.radius() + edit.blend) {
             self.pending.reshaped.insert(id);
             self.shaken(id);
@@ -1314,12 +1337,14 @@ impl World {
             self.water = water_before;
             return Outcome::Denied("it would let water into another's plot".into());
         }
-        // Carving (never adding) beside a scene element promotes it, so the carve cuts it.
+        // Carving (never adding) beside a scene element promotes it, so the carve cuts it; and it
+        // cuts what an element's script moves where that is now, in its own frame.
         let edit_idx = self.edits.len();
+        let parts = if edit.op == Op::Carve { self.part_strokes(&edit) } else { Vec::new() };
         let (promoted_ids, promo_bounds, promo_names) =
             if edit.op == Op::Carve { self.promote_overlapping_scene_elements(&edit, aimed, edit_idx) } else { (Vec::new(), Vec::new(), Vec::new()) };
         let carved = self.carved_by_edit(&edit, &promoted_ids.iter().map(|&(id, _)| id).collect::<Vec<_>>());
-        if let Some(why) = carved.iter().filter_map(|n| match n { crate::graph::Node::Element(id) => Some(*id), _ => None }).find_map(|id| self.others_rest_on(actor.id, id)) {
+        if let Some(why) = carved.iter().filter_map(|n| match n { crate::graph::Node::Element(id) => Some(*id), _ => None }).chain(parts.iter().map(|&(id, _)| id)).find_map(|id| self.others_rest_on(actor.id, id)) {
             self.water = water_before;
             let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
             self.set_elements_promoted(&demote);
@@ -1354,7 +1379,7 @@ impl World {
         self.edits = Arc::new(next);
         self.record_edit_author(actor.id);
         self.dirty = true;
-        self.history.push(WorldAction::SdfEdit { edit, index: edit_idx, promoted_ids: promoted_ids.clone(), mask });
+        self.history.push(WorldAction::SdfEdit { edit, index: edit_idx, promoted_ids: promoted_ids.clone(), mask, parts: parts.clone() });
         for what in carved.iter().cloned() {
             self.relate(Relation::carved_into(edit_idx as u32, what));
         }
@@ -1365,6 +1390,7 @@ impl World {
             }
         }
         self.commit(Invalidation::Some { edits: vec![edit], bounds: promo_bounds, water: water_bounds });
+        self.carve_parts_of(&parts);
         if water_bounds.is_some() || !self.floating.is_empty() {
             self.refresh_all_buoyancy();
         }
@@ -1429,6 +1455,7 @@ impl World {
             clips: Vec::new(),
             clip_limits: Vec::new(),
             local_edits: Vec::new(),
+            part_edits: Vec::new(),
             author: Some(actor.id.to_string()),
             params: params.to_vec(),
             locked: false,
@@ -1692,7 +1719,7 @@ impl World {
     /// Undoes one change (its graph is reverted by `undo`): what to say, or why it could not be.
     fn undo_one(&mut self, action: WorldAction, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, index, promoted_ids, .. } => {
+            WorldAction::SdfEdit { edit, index, promoted_ids, parts, .. } => {
                 let mut next = (*self.edits).clone();
                 let last = index + 1 == next.len();
                 if next.remove(index).is_none() {
@@ -1717,23 +1744,27 @@ impl World {
                 let demote: Vec<_> = promoted_ids.iter().map(|&(id, _)| (id, None)).collect();
                 let bounds = self.set_elements_promoted(&demote);
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });
+                self.uncarve_parts_of(&parts);
                 if water.is_some() || !self.floating.is_empty() {
                     self.refresh_all_buoyancy();
                 }
                 format!("undo sculpt ({} edits)", self.edits.len())
             }
-            WorldAction::ElementSdfEdit { id, newly_promoted, .. } => {
+            WorldAction::ElementSdfEdit { id, edit, newly_promoted, parts } => {
                 let Some(pos) = self.index_of(id) else {
                     return Err(Refused::Unchanged("nothing to undo".into()));
                 };
-                let old_bounds = self.sdf_bounds_of(&self.placed[pos]);
-                let tf = self.placed[pos].transform();
-                self.placed[pos].local_edits.pop();
-                if newly_promoted.is_some() {
-                    self.set_promoted(id, None);
+                if edit.is_some() {
+                    let old_bounds = self.sdf_bounds_of(&self.placed[pos]);
+                    let tf = self.placed[pos].transform();
+                    self.placed[pos].local_edits.pop();
+                    if newly_promoted.is_some() {
+                        self.set_promoted(id, None);
+                    }
+                    self.dirty = true;
+                    self.commit(old_bounds.map_or(Invalidation::All, |b| Invalidation::element(tf, b)));
                 }
-                self.dirty = true;
-                self.commit(old_bounds.map_or(Invalidation::All, |b| Invalidation::element(tf, b)));
+                self.uncarve_parts_of(&parts.iter().map(|&p| (id, p)).collect::<Vec<_>>());
                 "undo object sculpt".into()
             }
             WorldAction::PlaceElement(pl) => {
@@ -1779,10 +1810,6 @@ impl World {
                 self.restore_placed(before);
                 let _ = self.settle_buoyancy_for(id, 0.0);
                 "undo fall".into()
-            }
-            WorldAction::Refit { before, .. } => {
-                self.restore_placed(before);
-                "undo refit".into()
             }
             WorldAction::Upgrade { before, from, life, .. } => self.undo_upgrade(&before, &from, life.as_deref(), body)?,
             WorldAction::Become { player, before, before_size, .. } => {
@@ -1886,7 +1913,7 @@ impl World {
     /// world then as it was before.
     fn redo_one(&mut self, action: WorldAction, author: &str, body: &mut Body) -> std::result::Result<String, Refused> {
         Ok(match action {
-            WorldAction::SdfEdit { edit, promoted_ids, mask, .. } => {
+            WorldAction::SdfEdit { edit, promoted_ids, mask, parts, .. } => {
                 let repromote: Vec<_> = promoted_ids.iter().map(|&(id, idx)| (id, Some(idx))).collect();
                 let bounds = self.set_elements_promoted(&repromote);
                 let mut next = (*self.edits).clone();
@@ -1904,6 +1931,7 @@ impl World {
                 self.dirty = true;
                 let water = if edit.op == Op::Carve { self.rebuild_water() } else { None };
                 self.commit(Invalidation::Some { edits: vec![edit], bounds, water });
+                self.carve_parts_of(&parts);
                 if edit.op == Op::Add {
                     let (_, hi) = edit.influence_bounds();
                     let max_lift = (hi[1] as f64 - body.feet[1]).most(0.0) + body.size as f64 * 2.0;
@@ -1911,20 +1939,23 @@ impl World {
                 }
                 format!("redo sculpt ({} edits)", self.edits.len())
             }
-            WorldAction::ElementSdfEdit { id, edit, newly_promoted } => {
+            WorldAction::ElementSdfEdit { id, edit, newly_promoted, parts } => {
                 let Some(pos) = self.index_of(id) else {
                     return Err(Refused::Unchanged("nothing to redo".into()));
                 };
-                let pl = self.placed[pos].clone();
-                let _ = self.catalog.mesh_sdf_of(&pl);
-                self.placed[pos].local_edits.push(edit);
-                if let Some(idx) = newly_promoted {
-                    self.set_promoted(id, Some(idx));
+                if let Some(edit) = edit {
+                    let pl = self.placed[pos].clone();
+                    let _ = self.catalog.mesh_sdf_of(&pl);
+                    self.placed[pos].local_edits.push(edit);
+                    if let Some(idx) = newly_promoted {
+                        self.set_promoted(id, Some(idx));
+                    }
+                    self.dirty = true;
+                    let tf = self.placed[pos].transform();
+                    let bounds = self.sdf_bounds_of(&self.placed[pos]);
+                    self.commit(bounds.map_or(Invalidation::All, |b| Invalidation::element(tf, b)));
                 }
-                self.dirty = true;
-                let tf = self.placed[pos].transform();
-                let bounds = self.sdf_bounds_of(&self.placed[pos]);
-                self.commit(bounds.map_or(Invalidation::All, |b| Invalidation::element(tf, b)));
+                self.carve_parts_of(&parts.iter().map(|&p| (id, p)).collect::<Vec<_>>());
                 "redo object sculpt".into()
             }
             WorldAction::PlaceElement(pl) => {
@@ -1975,10 +2006,6 @@ impl World {
                 self.restore_placed(after);
                 let _ = self.settle_buoyancy_for(id, 0.0);
                 "redo fall".into()
-            }
-            WorldAction::Refit { after, .. } => {
-                self.restore_placed(after);
-                "redo refit".into()
             }
             WorldAction::Upgrade { after, to, .. } => self.redo_upgrade(author, body.size, &after, &to)?,
             WorldAction::Become { player, after, after_size, .. } => {

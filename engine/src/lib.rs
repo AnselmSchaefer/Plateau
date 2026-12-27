@@ -24,14 +24,17 @@ pub mod chunk;
 pub mod compose;
 pub mod cut;
 pub mod edit;
+pub mod fastened;
 pub mod fit;
 pub mod gallery;
+pub mod hanging;
 pub mod gait;
 pub mod pose;
 pub mod look;
 pub mod graph;
 pub mod landscape;
 pub mod laws;
+pub mod limb;
 pub mod live;
 pub mod math;
 pub mod mesh_sdf;
@@ -428,6 +431,31 @@ pub struct Vertex {
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Where each part of it is fastened (`fastened`), in order; empty for what is an element's body.
+    pub fastened: Vec<Fastening>,
+}
+
+/// How a part of a mesh sits where it is fastened (`region.wit`'s `fixing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Fixing {
+    /// It goes with what it is fastened to, just as it is.
+    Stiff,
+    /// It hangs from there, down in the world however its element lies (`hang`).
+    Hanging,
+    /// The element's script moves it about there.
+    Moving,
+}
+
+/// Where a part of a mesh is fastened, and how (`region.wit`'s `fastening`): the part is the mesh's
+/// indices from `first` to the next part's.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Fastening {
+    pub first: u32,
+    /// A point inside the solid it is fastened to, in the mesh's own frame.
+    pub at: [f32; 3],
+    /// The moving solid instance it is fastened to, or 0 for the element's body.
+    pub to: u32,
+    pub how: Fixing,
 }
 
 /// One placed instance of a mesh (`id == 0` static, `id > 0` dynamic/controllable).

@@ -177,7 +177,7 @@ impl World {
             if reached > 0 && !(shape.instances.len() >= reached && same_first(&shape, &next, reached)) {
                 return Err(format!("{name} has been cut, and the new version is put together otherwise"));
             }
-            if !before.local_edits.is_empty() || !before.clips.is_empty() || before.is_promoted() {
+            if !before.local_edits.is_empty() || !before.part_edits.is_empty() || !before.clips.is_empty() || before.is_promoted() {
                 notes.push("what was carved and cut of it stays".into());
             }
         } else {
@@ -339,7 +339,7 @@ impl World {
     /// what it is now, or the new shape may not stand there.
     fn may_reshape(&mut self, who: &str, name: &str, before: &PlacedElement, after: &PlacedElement) -> Result<(), String> {
         let id = before.id;
-        if before.is_promoted() || !before.clips.is_empty() || !before.local_edits.is_empty() || self.graph.parent_of(id).is_some() {
+        if before.is_promoted() || !before.clips.is_empty() || !before.local_edits.is_empty() || !before.part_edits.is_empty() || self.graph.parent_of(id).is_some() {
             return Err(format!("{name} has been carved or cut, and the new version is another shape: what was made of it would be lost"));
         }
         self.nothing_joined(id, name)?;

@@ -1140,7 +1140,7 @@ pub fn on_copy(save: WorldSave, root: &Path, who: &str, mut body: Body, id: Opti
     look(&mut world, true);
     act(&mut world, &mut body, Action::Undo, "taken back")?;
     match (&was, id.and_then(|id| world.find(id))) {
-        (Some(was), Some(now)) if now.module != was.module || now.local_edits != was.local_edits || now.clips != was.clips => {
+        (Some(was), Some(now)) if now.module != was.module || now.local_edits != was.local_edits || now.part_edits != was.part_edits || now.clips != was.clips => {
             return Err("in the copy, taken back, it was not what it had been".into());
         }
         (Some(_), None) => return Err("in the copy, taken back, it was gone".into()),

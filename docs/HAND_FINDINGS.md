@@ -101,7 +101,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   stands on a sunken deck. Look also at lily pads, piers and boats, which the same line serves.
   Movement changes, so recorded hashes may too.
 
-### G6. `K` on a bough saws the whole tree through at that height — open
+### G6. `K` on a bough saws the whole tree through at that height — fixed 2026-12-27, see R1
 
 - **Step:** 2.14. **Seen:** 2026-12-24, picture `1798112944.png`; `target/hand/2.jsonl`, seq 54117 and
   54783: aimed at boughs half a metre from the trunk, 3.1 m up; both cuts are level planes through all.
@@ -116,8 +116,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   down from 1 of 5, else the brush ate the bough or left nothing that fell.
 - **Fix wanted, to be decided:** cut across the part aimed at (the bough's own direction, only what
   hangs on it), and a smaller brush for a person. A test that aims `K` at a bough as the window does.
+- **Fixed:** `K` asks first whether what one aims at (or what the leaves aimed at hang on) is a limb that comes off by itself
+  (`engine/src/limb.rs`, `World::limb_at`): it is sawn across where it leaves the wood that bears it, falls away from there, and the tree
+  stays as it is. The stem, or what holds the thing up, is sawn as before. A piece too small to be a thing is refused, in words. The
+  person's brush is as it was. Test: `sawing_a_bough_takes_the_bough_off_and_leaves_the_tree` (`engine/tests/parts.rs`), on three kinds of tree.
 
-### G7. Leaves below a cut stay hanging in the air — open, important, see R1
+### G7. Leaves below a cut stay hanging in the air — fixed 2026-12-27, see R1
 
 - **Step:** 2.14. **Seen:** as G6: a flat green disc beside the bare trunk, with its shadow on the lawn.
 - **Expected:** leaves go with the wood they grow on, or fall.
@@ -132,6 +136,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   **So this is important now**, and must go by what a leaf hangs from (its upper end), not by the wood
   nearest to it: a strand cut in two is no use to either piece. Whole strands go with the crown. Replay:
   `target/hand/keep/g43-aim-and-leaves.rs` with `g42-willow.jsonl`.
+- **Fixed:** each leaf cluster and each strand says where it is fastened, and goes whole with the piece that keeps that point, or goes
+  with the wood carved away there. Tests: `no_leaf_stays_in_the_air_when_its_tree_is_sawn`, and for every element
+  `whatever_is_cut_its_parts_stay_whole_with_the_piece_they_are_fastened_to` (`engine/tests/parts.rs`).
 
 ### G8. A sawn piece is held up by the person standing on it, and stays up when they leave — fixed 2026-12-27, see R2
 
@@ -564,7 +571,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   between water and shore.
 - **To try again:** `target/hand/keep/g35-gap.rs`.
 
-### G36. The ghost of a fitted door shows the door as it is for no hole: too small, not where it will be — open
+### G36. The ghost of a fitted door shows the door as it is for no hole: too small, not where it will be — fixed 2026-12-27
 
 - **Step:** 6.7. **Seen:** 2026-12-25, pictures `1798219624.png` and `1798219639.png` (ghost),
   `1798219644.png` (placed); `target/hand/6.jsonl`, seq 59664, 60989 and 61750.
@@ -577,8 +584,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** make the ghost's scene with the snap's params, once per fit (`O`), kept until the fit
   changes. The bridge and all else that takes params gain by it. The document says a green ghost: a fitted
   one is yellow, see D18.
+- **Fixed:** the ghost is made with the params of the fit (`preview_mesh_for`, `play/src/place.rs`), kept by module and params, and others
+  in a shared world see the same one. Test: `the_ghost_is_made_for_the_hole_it_fits` (`play/src/place.rs`).
 
-### G37. Where in the hole one aims decides how deep and how turned the door is fitted — open, to be looked into
+### G37. Where in the hole one aims decides how deep and how turned the door is fitted — fixed 2026-12-27
 
 - **Step:** 6.7. **Seen:** `target/hand/6.jsonl`: one round hole, tried three times from the same place.
 - **Measured:** aimed at the roof on the right (seq 59664) and at the left side (61750): door at the front (z 37.5),
@@ -587,8 +596,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Perhaps:** the hole was carved with two spheres; where they meet there is a narrower place inside, which
   is also a rim. Not looked into.
 - **Wanted, to be decided:** the rim nearest the player, or facing them, first.
+- **Found:** in a hole made of balls the opening was measured across the way one looked, so that aim turned it, and the narrow place between
+  two balls was taken for a rim.
+- **Fixed:** the opening is the hole's mouth, squared to the wall round it (`across_the_wall`, `engine/src/site.rs`), wherever in the hole
+  one aims. Test: `wherever_in_a_hole_one_aims_the_door_goes_to_its_mouth` (`engine/tests/fit_params.rs`).
 
-### G38. Opened from outside, the round door swings into the soil beside the hole — open, to be decided
+### G38. Opened from outside, the round door swings into the soil beside the hole — fixed 2026-12-27
 
 - **Step:** 6.8. **Seen:** 2026-12-25, pictures `1798219910.png` (part of the way) and `1798219913.png`
   (open); `target/hand/6.jsonl`, seq 76258 to 77970.
@@ -606,8 +619,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   better a measure of the room on each side given with the params. (2) leave it: with a room dug behind the
   door (6.13) it may have the room it needs.
 - **To try again:** `target/hand/keep/g38-door.rs` and `g38-door.jsonl`.
+- **Decided by the user (2026-12-27):** away from who opens it if there is room, else to the other side, and only if neither side is free
+  through the soil.
+- **Fixed:** the site measures how far a leaf has room to swing inwards and outwards, and gives it with the params (58 and 59,
+  `make/ELEMENT_GUIDE.md`); the round door goes by it. It is measured when the door is placed: a room dug behind it later changes
+  nothing. Test: `a_door_opens_to_the_side_that_has_room` (`engine/tests/parts.rs`).
 
-### G39. A door carved with the saw never opens again; carved open, it is suddenly shut and plain — open, important, see R1
+### G39. A door carved with the saw never opens again; carved open, it is suddenly shut and plain — fixed 2026-12-27, see R1
 
 - **Step:** 6.10. **Seen:** 2026-12-25, pictures `1798220125.png` and `1798220164.png`: the door stood open, one
   stroke at its frame, and it is shut, a plain green disc with no planks, hinges or knob ("not the
@@ -630,8 +648,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Look also at:** the shovel or "Any" beside a door. A terrain carve that reaches it promotes it too
   (`promote_overlapping_scene_elements`), by which it would stop working in the same way. Not tried.
 - **To try again:** `target/hand/keep/g39-saw-door.rs` and `g39-saw-door.jsonl`.
+- **Fixed:** a moving part keeps a solid of its own and is carved in its own frame (`part_edits`, `el-part` in a save), so the hole swings with
+  the leaf, and trim over the hole goes. Test: `a_carved_door_still_opens_and_shuts_and_its_hole_swings_with_it` (`engine/tests/parts.rs`).
 
-### G40. A door changes its shape by itself when one digs beside it — works as made, but **not wanted** (decided 2026-12-25)
+### G40. A door changes its shape by itself when one digs beside it — not wanted (decided 2026-12-25), fixed 2026-12-27
 
 - **Step:** 6.11. **Seen:** 2026-12-25, picture `1798220373.png`; `target/hand/6.jsonl`, seq 103624 to 103836.
 - **Decided by the user:** fitting again by itself makes sense for a lake or other material that flows, **not for
@@ -656,6 +676,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Brush:** held `X` carves about six times a second, going from soil to door and back as the crosshair does. In the workshop
   nothing holds it back. Perhaps a stroke begun in the soil should leave made things alone until the key is let go.
 - **To try again:** `target/hand/keep/g40-refit.rs` with `g40-refit.jsonl` as its argument.
+- **Fixed:** a thing is fitted once, when it is placed; `refit.rs` is gone, only lakes adapt. What was fitted and touches nothing any more
+  comes loose and falls (`World::comes_off`). Tests: `a_door_keeps_its_shape_and_place_when_its_doorway_is_widened`,
+  `widening_a_doorway_keeps_the_hole_carved_in_its_door`, `a_door_that_touches_nothing_any_more_falls` (`engine/tests/fit_params.rs`).
 
 ### G41. After a sign is hung on a wall with `O`, its ghost stays there and no longer follows the cursor — open, small
 
@@ -709,7 +732,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** go along the ray to the wood itself and tell whose it is. A test: two pieces parted by masks, each aimed
   at, each found.
 
-### G44. The strands of a felled willow stick out sideways, stiff, instead of hanging down — open, important
+### G44. The strands of a felled willow stick out sideways, stiff, instead of hanging down — fixed 2026-12-27, see R1
 
 - **Step:** 7.2, after the cut. **Seen:** 2026-12-25, pictures `1798222188.png` and `1798222331.png`; `target/hand/7-2.jsonl`,
   seq 13330. The trunk lies beside its stump and all its strands lie level with it, like the teeth of a comb.
@@ -718,6 +741,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   one stiff thing. Nothing in the contract says that a mesh hangs, nor from where (`Instance`, `engine/src/lib.rs:435`:
   mesh, place, turn, size, solid or not). The same must happen when a willow is carried or placed tilted.
 - **Fix wanted:** not for the willow alone, see R1 below.
+- **Fixed:** strands are *hanging* parts. However their wood lies, is carried or falls, they point down from where they are fastened, and lie
+  along the ground where it is nearer than their length (`engine/src/hanging.rs`; for looks only). So does a lantern's head.
+  Test: `what_hangs_hangs_down_however_its_tree_lies` (`engine/tests/parts.rs`).
 
 ### G45. A trial says "in a puddle: gone" of a tree whose stump still stands in the puddle — open, small
 
@@ -1034,7 +1060,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 The user, 2026-12-25: these are to be solved **in a lasting way, not one by one**. So where findings share
 a cause, solve the cause. What follows is a proposal, to be worked out before any of it is coded.
 
-### R1. The engine does not know what is fastened to what
+### R1. The engine does not know what is fastened to what — fixed 2026-12-27
 
 An element is a bag of meshes, some solid. When it is cut, carved, felled or turned, the engine guesses from
 planes and boxes what belongs together. Hence **G7** (lower halves of leaves stay behind), **G44** (strands stiff)
@@ -1059,6 +1085,10 @@ and **G39** (the door's leaf becomes one with its frame, its trim stays behind).
 - **Helped by it, but needing work of their own:** **G6** (a bough known as a part can be sawn across by itself) and
   **G42** (what holds what is known, not read off 7 cm cells; the push is a fault apart). **G43** is not
   solved by it: aiming must go by the wood, not the box.
+- **Fixed:** by that proposal, agreed 2026-12-27: contract `plateau:region@0.16.0`, saves `plateau-world 15`. An element says of each mesh that is not
+  its body `stiff`, `hanging` or `moving`, and where (`make/ELEMENT_GUIDE.md`, "What is fastened to what";
+  `engine/src/fastened.rs`). `check-element` refuses an element that does not say it, or whose parts are not fastened in its wood, and
+  `engine/tests/parts.rs` saws, carves and lays down every element.
 
 ### R2. "Held up" is asked of one thing at a time, by touch alone — fixed 2026-12-27
 
@@ -1079,8 +1109,11 @@ to the same work: what happens to a pile when one thing in it changes.
 - **Fixed:** by that rule (`engine/src/live/falls.rs`, `afloat.rs`, `relations.rs`). Two laws keep it so, `none_unsupported` and
   `nothing_falls_further` (asked again how it stands, nothing that has settled moves; `engine/src/laws.rs`). They are asked in
   `engine/tests/holds.rs` and over the recordings of `engine/tests/machines.rs`. The hashes were recorded and pinned again.
+- **Found since, sawing a felled tree at random sixty times over (group 3), and fixed:** a piece caught on a corner stayed there (it now goes
+  level off it); a sawn limb was not seen to be what jams another; a settling out of budget was taken for one at rest; and two that
+  jam each other went to and fro without end (the second time, the one takes the other along).
 - **Not in it:** a thing that is only *placed* stays as it was placed until something near it changes. Asked at once, a rope slid off its deck
-  and a lamp tipped over, since an element cannot say yet how it is fastened: that is R1.
+  and a lamp tipped over. R1 did not change that: an element says how its own parts are fastened, not how it is fastened to the world.
 
 ### R3. Whether a thing fits is not asked of the thing as it will be, where it will be — fixed 2026-12-26
 

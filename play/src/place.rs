@@ -86,6 +86,8 @@ pub struct PlaceMode {
 
 type Asked = (String, f32, u64, Option<u32>);
 
+/// The most ghosts kept made: each hole measured makes another of the same door.
+const MOST_GHOSTS: usize = 256;
 /// The longest search typed.
 const MOST_TYPED: usize = 60;
 
@@ -205,6 +207,12 @@ impl PlaceMode {
         Some((elem, transform))
     }
 
+    /// What is given to what is aimed, to fit where it is snapped; else nothing.
+    pub fn params(&self) -> &[f32] {
+        let Some(elem) = self.current() else { return &[] };
+        self.fitted.as_ref().filter(|s| s.module == elem.module).map_or(&[], |s| &s.params)
+    }
+
     pub fn next_element(&mut self) {
         let found: Vec<usize> = self.found.iter().filter_map(|m| self.palette.iter().position(|e| &e.module == m)).collect();
         if !found.is_empty() {
@@ -279,7 +287,8 @@ pub struct ElementGhost;
 
 #[derive(Resource)]
 pub struct PreviewAssets {
-    cache: HashMap<String, Handle<Mesh>>,
+    /// By the module, and the bits of the params it is given.
+    cache: HashMap<(String, Vec<u32>), Handle<Mesh>>,
     fallback_box: Handle<Mesh>,
     material: Handle<StandardMaterial>,
 }
@@ -307,9 +316,9 @@ pub fn spawn_ghost(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials
 
 /// Builds a quick translucent preview mesh for an SDF landform element (voxelized coarse surface
 /// inside `bounds.lo..bounds.hi` so the ghost shows the real silhouette of hills, arches, etc.).
-fn build_sdf_preview_mesh(elem: &CompiledElement, bounds: ElementBounds) -> Option<Mesh> {
+fn build_sdf_preview_mesh(elem: &CompiledElement, params: &[f32], bounds: ElementBounds) -> Option<Mesh> {
     const N: usize = 16;
-    let mut inst = elem.compiled.instantiate(1).ok()?;
+    let mut inst = elem.compiled.instantiate_with(1, params).ok()?;
     let span = [bounds.hi[0] - bounds.lo[0], bounds.hi[1] - bounds.lo[1], bounds.hi[2] - bounds.lo[2]];
     let step = [span[0] / N as f32, span[1] / N as f32, span[2] / N as f32];
     let mut pts = Vec::with_capacity((N + 1) * (N + 1) * (N + 1));
@@ -383,18 +392,25 @@ fn build_sdf_preview_mesh(elem: &CompiledElement, bounds: ElementBounds) -> Opti
     Some(out)
 }
 
-pub fn preview_mesh_for(elem: &CompiledElement, meshes: &mut Assets<Mesh>, assets: &mut PreviewAssets) -> Handle<Mesh> {
-    if let Some(handle) = assets.cache.get(&elem.module) {
+/// `elem`'s ghost, as it makes itself for `params`: a door fitted into a hole is seen as it will fill it
+/// (hand test, G36: it was seen as made for none, and hung low in it).
+pub fn preview_mesh_for(elem: &CompiledElement, params: &[f32], meshes: &mut Assets<Mesh>, assets: &mut PreviewAssets) -> Handle<Mesh> {
+    let key = (elem.module.clone(), params.iter().map(|p| p.to_bits()).collect::<Vec<u32>>());
+    if let Some(handle) = assets.cache.get(&key) {
         return handle.clone();
     }
-    let built = build_merged_mesh(&elem.preview_scene, false)
+    let fitted = if params.is_empty() { None } else { elem.compiled.instantiate_with(1, params).and_then(|mut made| made.scene()).ok() };
+    let built = build_merged_mesh(fitted.as_ref().unwrap_or(&elem.preview_scene), false)
         .map(|(m, _)| m)
-        .or_else(|| elem.sdf_bounds.and_then(|b| build_sdf_preview_mesh(elem, b)));
+        .or_else(|| elem.sdf_bounds_for(params).and_then(|b| build_sdf_preview_mesh(elem, params, b)));
     let handle = match built {
         Some(m) => meshes.add(m),
         None => assets.fallback_box.clone(),
     };
-    assets.cache.insert(elem.module.clone(), handle.clone());
+    if assets.cache.len() >= MOST_GHOSTS {
+        assets.cache.clear();
+    }
+    assets.cache.insert(key, handle.clone());
     handle
 }
 
@@ -421,9 +437,9 @@ pub fn place_ghost(
         // A version looked at, where the thing stands: a hair larger, so it is seen over it.
         let stf = PlacementTransform { scale: stf.scale * 1.004, ..stf };
         Some((mesh, stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
-    } else if let Some((module, stf)) = build.ghost(&world.0) {
+    } else if let Some((module, params, stf)) = build.ghost(&world.0) {
         let elem = place.palette.iter().find(|e| e.module == module);
-        elem.map(|e| (preview_mesh_for(e, &mut meshes, &mut assets), stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
+        elem.map(|e| (preview_mesh_for(e, params, &mut meshes, &mut assets), stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
     } else {
         place.aimed(player.body.size).filter(|_| place.active).map(|(elem, stf)| {
             let snapped = place.fitted.as_ref().is_some_and(|s| s.module == elem.module);
@@ -434,7 +450,7 @@ pub fn place_ghost(
             } else {
                 (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))
             };
-            (preview_mesh_for(elem, &mut meshes, &mut assets), stf, tint)
+            (preview_mesh_for(elem, place.params(), &mut meshes, &mut assets), stf, tint)
         })
     };
     let Some((handle, stf, (base_color, emissive))) = shown else {
@@ -488,6 +504,29 @@ mod tests {
         assert!((pm.scale_mult - 0.25).abs() < 1e-6);
         assert!(pm.placement_scale(0.0001) >= 0.002);
         pm.next_element(); // empty palette must not panic
+    }
+
+    /// A door fitted into a hole is seen as large as it will be there, not as made for none (G36).
+    #[test]
+    fn the_ghost_is_made_for_the_hole_it_fits() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let module = "elements/modules/hobbit-door.wasm";
+        let door = CompiledElement::load(module, &std::fs::read(root.join(module)).unwrap(), plateau_engine::Limits::default()).unwrap();
+        let params = SiteContext::load(&root.join("made/elements/oak-hollow-door/element.site")).unwrap().params();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut assets = PreviewAssets { cache: HashMap::new(), fallback_box: Handle::default(), material: Handle::default() };
+        let size = |mesh: &Mesh| {
+            let at = mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).unwrap();
+            [0, 1].map(|a| at.iter().map(|p| p[a]).fold(f32::NEG_INFINITY, f32::max) - at.iter().map(|p| p[a]).fold(f32::INFINITY, f32::min))
+        };
+        let (plain, fitted) = (preview_mesh_for(&door, &[], &mut meshes, &mut assets), preview_mesh_for(&door, &params, &mut meshes, &mut assets));
+        let placed = door.compiled.instantiate_with(1, &params).unwrap().scene().unwrap();
+        let as_placed = size(&build_merged_mesh(&placed, false).unwrap().0);
+        assert_eq!(size(meshes.get(&fitted).unwrap()), as_placed);
+        assert_ne!(size(meshes.get(&plain).unwrap()), as_placed);
+        // Made once for each.
+        assert_eq!(preview_mesh_for(&door, &params, &mut meshes, &mut assets), fitted);
+        assert_eq!(preview_mesh_for(&door, &[], &mut meshes, &mut assets), plain);
     }
 
     /// `/`, words, `Enter`: the palette goes to what the Gallery finds, and `Tab` through those alone.

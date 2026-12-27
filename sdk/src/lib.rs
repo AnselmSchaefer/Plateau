@@ -44,7 +44,7 @@ pub mod rt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 pub use bindings::plateau::region::types::{
-    Affordances, Answer, Borders, Cardinality, Climb, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Inputs, Instance, Light, Material,
+    Affordances, Answer, Borders, Cardinality, Climb, Command, Control, Course, CourseKind, CoursePoint, Description, Edge, ElementBounds, Fastening, Fixing, Inputs, Instance, Light, Material,
     MeshData, OnCut, Part, PartInput, PartKind, Place, PlayerState, Point, Relation, RelationKind, Scatter, Scene, Seat, Size, Tie, Vertex, WayKind,
 };
 pub use land::{Channel, Land, RiversAt, Way, WaysAt, land};

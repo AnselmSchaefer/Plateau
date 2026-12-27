@@ -21,7 +21,7 @@ use plateau_engine::gallery::{Gallery, Manifest};
 use plateau_engine::live::{Action, World};
 use plateau_engine::revision::{Change, Proposal, propose};
 
-use crate::scene::build_merged_mesh;
+use crate::scene::Posed;
 use crate::{Asking, EditCtx, Player, aimed_element};
 
 /// The most changes told at once.
@@ -186,7 +186,7 @@ impl Refine {
 /// `L`, `Enter` and `Esc`, and what was worked out since.
 pub fn refine_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if ctx.refine.is_showing() && ctx.refine.poll() && let Some(shown) = &mut ctx.refine.0 {
-        shown.mesh = shown.ghost.as_ref().and_then(|(scene, _)| build_merged_mesh(scene, false)).map(|(mesh, _)| ctx.meshes.add(mesh));
+        shown.mesh = shown.ghost.as_ref().and_then(|(scene, tf)| Posed::new(scene, tf.rot, &mut ctx.meshes)).map(|p| p.mesh);
     }
     // Gone, or another version by now: there is nothing to decide.
     let me = ctx.sculpt.player_id.clone();

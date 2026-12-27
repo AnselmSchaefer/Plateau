@@ -51,6 +51,7 @@ impl Car {
 /// A wheel about its own axle (x): a tyre, a hub, five spokes.
 fn wheel_mesh() -> MeshData {
     let mut w = MeshBuilder::new();
+    w.moving(point(0.0, 0.0, 0.0));
     w.tint(46, 42, 40);
     let mut tyre = Vec::new();
     for k in 0..=20 {
@@ -102,8 +103,14 @@ impl Element for Car {
             body.cuboid(point(side * SEAT_X, SEAT_Y - 0.08, SEAT_Z), point(0.24, 0.08, 0.24), Material::Wood);
             body.cuboid(point(side * SEAT_X, SEAT_Y + 0.22, SEAT_Z + 0.26), point(0.24, 0.26, 0.04), Material::Wood);
         }
-        // The steering wheel before the driver (shown only).
+        // Its axles, from hub to hub: what the wheels turn on.
+        body.tint(80, 74, 70);
+        for z in [FRONT_Z, REAR_Z] {
+            body.capsule(point(-TRACK, WHEEL, z), point(TRACK, WHEEL, z), 0.03, 6, Material::Wood);
+        }
+        // The steering wheel before the driver, its column up from the bonnet (shown only).
         let mut trim = MeshBuilder::new();
+        trim.stiff(point(-SEAT_X, 0.80, -0.70));
         trim.tint(60, 50, 44);
         let mut rim = Vec::new();
         for k in 0..=14 {
@@ -111,7 +118,7 @@ impl Element for Car {
             rim.push((point(-SEAT_X + 0.16 * cos(a), 0.92 + 0.16 * sin(a) * 0.8, -0.32 + 0.16 * sin(a) * 0.6), 0.018));
         }
         trim.sweep_tube(&rim, 5, false, Material::Wood);
-        trim.capsule(point(-SEAT_X, 0.92, -0.32), point(-SEAT_X, 0.70, -0.62), 0.02, 5, Material::Wood);
+        trim.capsule(point(-SEAT_X, 0.92, -0.32), point(-SEAT_X, 0.80, -0.70), 0.02, 5, Material::Wood);
 
         let mut sc = SceneBuilder::new();
         let m_body = sc.add_mesh(body.build());

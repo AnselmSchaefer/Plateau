@@ -42,6 +42,7 @@ fn wheel_at(k: u32) -> Point {
 
 fn wheel_mesh() -> MeshData {
     let mut w = MeshBuilder::new();
+    w.moving(point(0.0, 0.0, 0.0));
     w.tint(40, 40, 42);
     let mut tyre = Vec::new();
     for k in 0..=20 {
@@ -56,6 +57,7 @@ fn wheel_mesh() -> MeshData {
 
 fn propeller_mesh() -> MeshData {
     let mut p = MeshBuilder::new();
+    p.moving(point(0.0, 0.0, 0.0));
     p.tint(180, 150, 90);
     for k in 0..3 {
         let a = TAU * k as f32 / 3.0;
@@ -91,6 +93,13 @@ impl Element for Amphibian {
             tub.cuboid(point(side * SEAT_X, SEAT_Y - 0.08, SEAT_Z), point(0.24, 0.08, 0.24), Material::Wood);
             tub.cuboid(point(side * SEAT_X, SEAT_Y + 0.20, SEAT_Z + 0.26), point(0.24, 0.24, 0.04), Material::Wood);
         }
+        // Its axles, from hub to hub: what the wheels turn on.
+        tub.tint(80, 74, 70);
+        for z in [FRONT_Z, REAR_Z] {
+            tub.capsule(point(-TRACK, WHEEL, z), point(TRACK, WHEEL, z), 0.03, 6, Material::Wood);
+        }
+        // The propeller's shaft, out through the transom.
+        tub.capsule(point(0.0, PROP.y, 1.5), PROP, 0.025, 6, Material::Wood);
         let mut sc = SceneBuilder::new();
         let m_tub = sc.add_mesh(tub.build());
         let m_wheel = sc.add_mesh(wheel_mesh());

@@ -50,7 +50,7 @@ use bevy::pbr::{DistanceFog, FogFalloff, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{CursorGrabMode, CursorOptions, PresentMode, PrimaryWindow};
-use carry::{CarriedItem, CarryAssets, CarryGhost, CarryState, HeldVisual};
+use carry::{CarriedItem, CarryGhost, CarryState, HeldVisual};
 use chunks::Chunks;
 use place::{ElementGhost, FittedSnap, PlaceMode, PreviewAssets};
 use plateau_engine::atlas::{CompiledAtlas, Side};
@@ -511,7 +511,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(trial) = trial {
         app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
@@ -889,7 +889,6 @@ struct EditCtx<'w> {
     build: ResMut<'w, build::Build>,
     characters: ResMut<'w, CharacterPalette>,
     carry: ResMut<'w, CarryState>,
-    carry_assets: Res<'w, CarryAssets>,
     live: ResMut<'w, LiveScene>,
     world: NonSendMut<'w, Live>,
 }
@@ -911,8 +910,7 @@ impl EditCtx<'_> {
     fn take_up(&mut self, player: &Player, id: u32) {
         let world: &World = &self.world.0;
         let (Some(pl), Some(phys)) = (world.find(id), world.physics_of(id)) else { return };
-        let merged = world.runtime.drawn_scene_of(id).and_then(|sc| scene::build_merged_mesh(sc, false));
-        let mesh = merged.map_or_else(|| self.carry_assets.fallback.clone(), |(m, _)| self.meshes.add(m));
+        let posed = world.runtime.drawn_scene_of(id).and_then(|sc| scene::Posed::new(sc, pl.transform().rot, &mut self.meshes));
         self.carry.held = Some(CarriedItem {
             name: world.element_name(id),
             scale: pl.scale,
@@ -924,7 +922,7 @@ impl EditCtx<'_> {
             aim: None,
             there: Ok(Vec3::ZERO),
             asked: None,
-            mesh,
+            posed,
         });
     }
 
@@ -956,9 +954,21 @@ impl EditCtx<'_> {
 /// Shows a placed element's scene layer changes (`World::take_changes`): every layer is drawn
 /// whole (a promoted element's solid is in it, carved; the chunks do not draw it).
 fn show_layers(commands: &mut Commands, meshes: &mut Assets<Mesh>, visuals: &mut SceneVisuals, world: &SceneWorld, layers: Vec<LayerChange>) {
-    for change in layers {
+    // Where each stood as it was made: moved since, that says from where.
+    let since: Vec<_> = (0..layers.len())
+        .map(|k| match &layers[k] {
+            LayerChange::Spawn { owner, .. } => layers[k + 1..].iter().find_map(|c| match c {
+                LayerChange::Moved { owner: o, from, .. } if o == owner => Some(*from),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect();
+    for (change, since) in layers.into_iter().zip(since) {
         match change {
-            LayerChange::Spawn { owner, scene } => scene::spawn_layer(commands, meshes, visuals, owner, &scene, world),
+            LayerChange::Spawn { owner, scene } => {
+                scene::spawn_layer(commands, meshes, visuals, owner, &scene, world, since.or_else(|| world.layer_at(owner)));
+            }
             LayerChange::Despawn { owner } => scene::despawn_layer(commands, visuals, owner),
             LayerChange::DespawnAllPlaced => scene::despawn_placed_layers(commands, visuals),
             LayerChange::Moved { owner, from, to, ticked } => visuals.set_layer_reloc(owner, from, to, ticked),

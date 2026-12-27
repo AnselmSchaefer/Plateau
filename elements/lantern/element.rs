@@ -44,12 +44,15 @@ impl Element for PostLantern {
             true,
             Material::Stone,
         );
+        // The ring at the arm's end, that the lantern hangs in.
+        post.ellipsoid(PIVOT, point(0.034, 0.034, 0.034), 8, 6, Material::Stone);
         // Diagonal brace.
         post.tint(165, 145, 125);
         post.sweep_tube(&[(point(0.0, 1.65, 0.05), 0.038), (point(0.0, 2.12, 0.26), 0.034)], 6, true, Material::Wood);
 
         // Mesh 1: hanging lantern head centered at PIVOT (local origin = pivot so rotation swings naturally).
         let mut head = MeshBuilder::new();
+        head.hanging(point(0.0, 0.0, 0.0));
         // Chain link from pivot down to cap.
         head.tint(120, 120, 125);
         head.sweep_tube(&[(point(0.0, 0.0, 0.0), 0.014), (point(0.0, -0.13, 0.0), 0.014)], 6, true, Material::Stone);

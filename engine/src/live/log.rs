@@ -300,5 +300,20 @@ pub fn verify_save_edits(
             }
         }
     }
+    // 3. Each stroke on a part an element's script moves, in that part's frame, against it alone.
+    for pl in save.elements.iter().filter(|e| !e.part_edits.is_empty()) {
+        let element = world.catalog.get_or_load(&pl.module)?;
+        let made = crate::Region::scene(&mut element.compiled.instantiate_with(pl.seed, &pl.params)?)?;
+        for (li, le) in pl.part_edits.iter().enumerate() {
+            let part = made.instances.iter().find(|i| i.id == le.part && made.is_moving_solid(i)).and_then(|i| crate::fastened::part_alone(&made, i));
+            let Some((_, sdf)) = part else {
+                return Ok(Err(format!("element #{} has edits recorded on its part {}, and no such part that moves", pl.id, le.part)));
+            };
+            let before: Vec<Edit> = pl.part_edits[..li].iter().filter(|e| e.part == le.part).map(|e| e.edit).collect();
+            if let Err(why) = verify_edit_tool(&le.edit, &mut BrushTarget::Element { sdf: &sdf, edits: &before, scale: 1.0 })? {
+                return Ok(Err(format!("element #{} part {} edit #{li} ({} with {}): {why}", pl.id, le.part, le.edit.op.name(), le.edit.tool.save_name())));
+            }
+        }
+    }
     Ok(Ok(()))
 }

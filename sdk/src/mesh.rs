@@ -5,7 +5,7 @@
 //! `cylinder`, `cone`, `cuboid`) so an area can invent any plant, architecture, contraption, or
 //! tool from scratch, then instance it anywhere via `SceneBuilder`.
 
-use crate::{Instance, Light, Material, MeshData, PI, Point, Scene, TAU, Vertex, abs, cos, max, min, point, sin};
+use crate::{Fastening, Fixing, Instance, Light, Material, MeshData, PI, Point, Scene, TAU, Vertex, abs, cos, max, min, point, sin};
 
 /// A unit quaternion `(x, y, z, w)` for deterministic rotations in WASM.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +68,7 @@ fn norm(v: Point) -> Point {
 pub struct MeshBuilder {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    fastened: Vec<Fastening>,
     tint: [u8; 3],
 }
 
@@ -79,7 +80,7 @@ impl Default for MeshBuilder {
 
 impl MeshBuilder {
     pub fn new() -> MeshBuilder {
-        MeshBuilder { vertices: Vec::new(), indices: Vec::new(), tint: [255, 255, 255] }
+        MeshBuilder { vertices: Vec::new(), indices: Vec::new(), fastened: Vec::new(), tint: [255, 255, 255] }
     }
 
     /// Sets the RGB tint multiplier (0..255, default pure white 255) for subsequent vertices.
@@ -91,6 +92,45 @@ impl MeshBuilder {
     /// Resets the vertex tint back to pure material colour.
     pub fn clear_tint(&mut self) -> &mut Self {
         self.tint = [255, 255, 255];
+        self
+    }
+
+    /// What is built from here on (until the next such call) is one part, fastened stiffly at `at`, a
+    /// point *inside* the wood or stone it sits on: moss, trim, a cluster of leaves. When the element
+    /// is cut or carved the part goes, whole, with the piece that keeps that point; carved away there,
+    /// it is gone too. In an element, all that is not solid is some such part.
+    pub fn stiff(&mut self, at: Point) -> &mut Self {
+        self.fasten(at, Fixing::Stiff)
+    }
+
+    /// As `stiff`, for what hangs: built pointing down (-y) from `at`, it points down in the world
+    /// however its element lies. A strand of leaves, a tassel, a loose rope's end; each its own.
+    pub fn hanging(&mut self, at: Point) -> &mut Self {
+        self.fasten(at, Fixing::Hanging)
+    }
+
+    /// As `stiff`, for what the script moves about `at` (`SetTransform`): a door's leaf at its hinge,
+    /// a wheel at its axle. The whole mesh is this one part; solid, it is carved on its own.
+    pub fn moving(&mut self, at: Point) -> &mut Self {
+        self.fasten(at, Fixing::Moving)
+    }
+
+    /// The part begun last is fastened to the moving solid instance `id`, not to the element's body
+    /// (`trim.stiff(p).on(1)`: a plank on the leaf that is instance 1).
+    pub fn on(&mut self, id: u32) -> &mut Self {
+        if let Some(f) = self.fastened.last_mut() {
+            f.to = id;
+        }
+        self
+    }
+
+    fn fasten(&mut self, at: Point, how: Fixing) -> &mut Self {
+        let first = self.indices.len() as u32;
+        // Nothing was built of the part before: this one takes its place.
+        if self.fastened.last().is_some_and(|f| f.first == first) {
+            self.fastened.pop();
+        }
+        self.fastened.push(Fastening { first, at, to: 0, how });
         self
     }
 
@@ -500,8 +540,11 @@ impl MeshBuilder {
         self
     }
 
-    pub fn build(self) -> MeshData {
-        MeshData { vertices: self.vertices, indices: self.indices }
+    pub fn build(mut self) -> MeshData {
+        // A part nothing was built of is none.
+        let end = self.indices.len() as u32;
+        self.fastened.retain(|f| f.first < end);
+        MeshData { vertices: self.vertices, indices: self.indices, fastened: self.fastened }
     }
 
     /// What has been built so far, leaving an empty builder with the same tint.

@@ -39,11 +39,11 @@ pub const CONTOUR: usize = 48;
 /// The ground's heights are measured on a square grid of this many points a side.
 pub const GRID: usize = 7;
 /// Current site file format version.
-pub const SITE_VERSION: u32 = 1;
+pub const SITE_VERSION: u32 = 2;
 
 /// What a site gives an element placed for it (`SiteContext::params`, `host.params`): this many numbers, each at its index below, lengths in the frame's
 /// local metres (`ELEMENT_GUIDE.md`, "Params"). Without an opening, all but `P_OPENING` are 0.
-pub const PARAMS: usize = P_RADII + SPOKES;
+pub const PARAMS: usize = P_SWING + 4;
 /// 1 if there is an opening, else 0.
 pub const P_OPENING: usize = 0;
 /// Its outline's width and height.
@@ -68,6 +68,16 @@ pub const P_WALKABLE: usize = 9;
 /// points): fewer would cut a square doorway's corners.
 pub const P_RADII: usize = 10;
 pub const SPOKES: usize = CONTOUR;
+/// How far, in radians, a leaf that fills the opening can be swung before it goes into something, at
+/// most `SWING_MOST`: hung at its left edge (as seen from outside) and swung inwards, outwards, hung at
+/// its right edge and swung inwards, outwards.
+pub const P_SWING: usize = P_RADII + SPOKES;
+/// Farther than any door need open: a hundred and ten degrees.
+pub const SWING_MOST: f32 = 1.919_862_2;
+/// The steps it is swung in, and how much of the leaf may go into the wall, how deep (of the mean
+/// radius): what a leaf brushes by.
+const SWING_STEPS: usize = 22;
+const SWING_BRUSH: f32 = 0.04;
 
 /// Person height in metres: a site's local frame is scaled so whoever measured it is this tall.
 const PERSON: f32 = SIZES[1].1;
@@ -139,6 +149,8 @@ pub struct Cavity {
     pub material: Material,
     /// Whether a body of the measuring player's size gets in through it as it is.
     pub walkable: bool,
+    /// How far a leaf filling it can be swung (`P_SWING`): from its left edge in and out, from its right.
+    pub swing: [f32; 4],
 }
 
 /// A measured site: all an element needs to be made for it.
@@ -493,7 +505,7 @@ impl SiteContext {
         let normal = unit(probe.normal).unwrap_or([0.0, 1.0, 0.0]);
         let probe = SiteProbe { normal, ..*probe };
         let mut sight = Sight::new(area, h);
-        let cavity = cavity(&mut sight, &probe)?;
+        let cavity = outermost(&mut sight, &probe)?;
         let frame = match &cavity {
             Some(c) => {
                 let (right, up) = c.across();
@@ -552,6 +564,7 @@ impl SiteContext {
         for k in 0..SPOKES {
             p[P_RADII + k] = l(c.radii[k * n / SPOKES]);
         }
+        p[P_SWING..P_SWING + 4].copy_from_slice(&c.swing);
         if !p[P_WALL].is_finite() {
             p[P_WALL] = 0.0;
         }
@@ -773,7 +786,7 @@ impl SiteContext {
                 c.walkable as u8
             );
             let list = |v: &[f32]| v.iter().map(f32::to_string).collect::<Vec<_>>().join(" ");
-            s += &format!("contour {}\nmargin {}\n", list(&c.radii), list(&c.wall));
+            s += &format!("contour {}\nmargin {}\nswing {}\n", list(&c.radii), list(&c.wall), list(&c.swing));
         }
         for line in &self.near {
             s += &format!("near {}\n", line.replace(['\n', '\r'], " "));
@@ -872,7 +885,15 @@ impl SiteContext {
                     if !(0.99..=1.01).contains(&len) || depth <= 0.0 {
                         bail!("line {}: a cavity's axis is of length one and its depth more than nothing", f.line);
                     }
-                    cavity = Some(Cavity { center, axis, radii: Vec::new(), wall: Vec::new(), depth, through, headroom, material, walkable });
+                    cavity = Some(Cavity { center, axis, radii: Vec::new(), wall: Vec::new(), depth, through, headroom, material, walkable, swing: [-1.0; 4] });
+                }
+                "swing" => {
+                    let line = f.line;
+                    let c = cavity.as_mut().ok_or_else(|| wasmtime::format_err!("line {line}: `{word}` before `cavity`"))?;
+                    c.swing = [f.num()?, f.num()?, f.num()?, f.num()?];
+                    if !c.swing.iter().all(|r| (0.0..=SWING_MOST).contains(r)) {
+                        bail!("line {line}: a leaf swings 0 to {SWING_MOST}");
+                    }
                 }
                 "contour" | "margin" => {
                     let line = f.line;
@@ -913,6 +934,9 @@ impl SiteContext {
             && (c.radii.len() != CONTOUR || c.wall.len() != CONTOUR)
         {
             bail!("a site's cavity needs `contour` and `margin`, {CONTOUR} distances each");
+        }
+        if site.cavity.as_ref().is_some_and(|c| c.swing[0] < 0.0) {
+            bail!("a site's cavity needs `swing`");
         }
         Ok(site)
     }
@@ -989,6 +1013,81 @@ impl<'a> Fields<'a> {
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
 const DOWN: [f32; 3] = [0.0, -1.0, 0.0];
 
+/// The opening `probe` points into, at or beside: of several one behind another (a hole dug in two
+/// goes is narrower where they meet), the first there is on the way in from whoever looks, wherever in
+/// it they aim (hand test, G37).
+fn outermost(sight: &mut Sight, probe: &SiteProbe) -> Result<Option<Cavity>> {
+    let Some(mut found) = cavity(sight, probe)? else { return Ok(None) };
+    let Some(from) = probe.from else { return Ok(Some(found)) };
+    for _ in 0..4 {
+        let mean = found.mean_radius();
+        // Just outside it, on the way to whoever looks.
+        let before = add(found.center, scale(found.axis, 0.5 * mean));
+        let Some(back) = unit(sub(from, before)) else { break };
+        let Some(next) = cavity(sight, &SiteProbe { target: before, normal: found.axis, ..*probe })? else { break };
+        // It is before the one found, they are before it, and it is one they look in by.
+        let on = dot(sub(next.center, found.center), found.axis);
+        if on < 0.25 * mean || dot(sub(from, next.center), next.axis) <= 0.0 || dot(back, next.axis) < 0.2 {
+            break;
+        }
+        found = next;
+    }
+    // A ball is as round from every side: its hole in a wall is turned as one aims into it, but what is
+    // to fill it stands in the wall.
+    if let Some(axis) = across_the_wall(sight, &found)?
+        && let mean = found.mean_radius()
+        && let Some(inner) = sight.ring(add(found.center, scale(axis, -0.3 * mean)), axis, 24, FAR * probe.size)?
+        && let Some(squared) = mouth(sight, &inner, probe)?
+        && distance(squared.center, found.center) < 0.6 * mean
+    {
+        found = squared;
+    }
+    Ok(Some(found))
+}
+
+/// Which way the wall about `cavity` faces, if it is flat enough to say and the opening was found turned
+/// to it: seen a little beyond its outline, but for the ground at its foot.
+fn across_the_wall(sight: &mut Sight, cavity: &Cavity) -> Result<Option<[f32; 3]>> {
+    let (right, up) = cavity.across();
+    let mean = cavity.mean_radius();
+    let upright = cavity.upright();
+    let beside: Vec<[f32; 2]> = (0..CONTOUR)
+        .map(|k| {
+            let [x, y] = flat(&cavity.radii, k);
+            let out = 1.0 + 0.3 * mean / max(cavity.radii[k], 1e-6);
+            [x * out, y * out]
+        })
+        .filter(|[_, y]| !upright || *y > -0.4 * mean)
+        .collect();
+    let rays: Vec<Ray> = beside
+        .iter()
+        .map(|[x, y]| Ray { from: add(add(cavity.center, scale(cavity.axis, mean)), add(scale(right, *x), scale(up, *y))), along: scale(cavity.axis, -1.0), far: 2.0 * mean })
+        .collect();
+    let hits = sight.cast(&rays, false)?;
+    let seen: Vec<[f32; 3]> = beside.iter().zip(&hits).filter_map(|([x, y], h)| h.as_ref().filter(|h| h.t > 0.0).map(|h| [*x, *y, mean - h.t])).collect();
+    if seen.len() * 4 < beside.len() * 3 || seen.len() < 8 {
+        return Ok(None);
+    }
+    // The plane z = a x + b y + c nearest to them all.
+    let n = seen.len() as f32;
+    let m = [0, 1, 2].map(|a| seen.iter().map(|p| p[a]).sum::<f32>() / n);
+    let sum = |a: usize, b: usize| seen.iter().map(|p| (p[a] - m[a]) * (p[b] - m[b])).sum::<f32>();
+    let (xx, yy, xy, xz, yz) = (sum(0, 0), sum(1, 1), sum(0, 1), sum(0, 2), sum(1, 2));
+    let det = xx * yy - xy * xy;
+    if det <= 1e-3 * xx * yy {
+        return Ok(None);
+    }
+    let (a, b) = ((xz * yy - yz * xy) / det, (yz * xx - xz * xy) / det);
+    let off = seen.iter().map(|p| { let d = p[2] - m[2] - a * (p[0] - m[0]) - b * (p[1] - m[1]); d * d }).sum::<f32>() / n;
+    if off > (0.06 * mean) * (0.06 * mean) {
+        return Ok(None);
+    }
+    let faces = add(cavity.axis, add(scale(right, -a), scale(up, if upright { 0.0 } else { -b })));
+    let turned = unit(if upright { [faces[0], 0.0, faces[2]] } else { faces });
+    // Within three degrees it is across it as it is.
+    Ok(turned.filter(|t| { let c = dot(*t, cavity.axis); c < 0.9986 && c > 0.7 }))
+}
+
 /// The opening `probe` points into, at or beside, if there is one.
 fn cavity(sight: &mut Sight, probe: &SiteProbe) -> Result<Option<Cavity>> {
     let h = probe.size;
@@ -1014,6 +1113,14 @@ fn cavity(sight: &mut Sight, probe: &SiteProbe) -> Result<Option<Cavity>> {
             }
         }
     }
+    mouth(sight, &inner, probe)
+}
+
+/// The opening straight out from `inner`, a ring across it a little way in: its rim, and what there is
+/// about it.
+fn mouth(sight: &mut Sight, inner: &Ring, probe: &SiteProbe) -> Result<Option<Cavity>> {
+    let h = probe.size;
+    let far = FAR * h;
     let axis = inner.axis;
     let straight = outwards(sight, inner.center, axis, 0.06, 160, CONTOUR, far, false)?;
     if straight.is_empty() {
@@ -1066,9 +1173,47 @@ fn cavity(sight: &mut Sight, probe: &SiteProbe) -> Result<Option<Cavity>> {
     let up_down = sight.cast(&[Ray { from: within, along: UP, far: 6.0 * h }, Ray { from: within, along: DOWN, far: 6.0 * h }], false)?;
     let headroom = up_down.iter().map(|hit| hit.map_or(6.0 * h, |hit| hit.t)).sum();
     let material = ring.material();
-    let mut found = Cavity { center: ring.center, axis, radii: ring.radii, wall, depth, through, headroom, material, walkable: false };
+    let mut found = Cavity { center: ring.center, axis, radii: ring.radii, wall, depth, through, headroom, material, walkable: false, swing: [0.0; 4] };
+    found.swing = swing(sight, &found)?;
     found.walkable = passes(sight, &found)?.is_ok();
     Ok(Some(found))
+}
+
+/// How far a leaf that fills `cavity`, hung at one edge and the other, can be swung in and out before
+/// it goes into the solid (`P_SWING`).
+fn swing(sight: &mut Sight, cavity: &Cavity) -> Result<[f32; 4]> {
+    let (right, up) = cavity.across();
+    let mean = cavity.mean_radius();
+    let span = cavity.span();
+    // The leaf, as points of it: all over it, a little in from its edge.
+    let leaf: Vec<[f32; 2]> = (0..CONTOUR)
+        .step_by(2)
+        .flat_map(|k| [0.92f32, 0.6, 0.3].map(|r| { let [x, y] = flat(&cavity.radii, k); [r * x, r * y] }))
+        .collect();
+    let mut out = [0.0f32; 4];
+    for (n, far) in out.iter_mut().enumerate() {
+        let (left, inwards) = (n < 2, n % 2 == 0);
+        let edge = if left { 0.95 * span[0] } else { 0.95 * span[1] };
+        let points: Vec<[f32; 3]> = (1..=SWING_STEPS)
+            .flat_map(|j| {
+                let a = SWING_MOST * j as f32 / SWING_STEPS as f32;
+                let (c, s) = (cos_f32(a), sin_f32(a));
+                leaf.iter().map(move |&[x, y]| {
+                    let off = x - edge;
+                    let z = abs(off) * s * if inwards { -1.0 } else { 1.0 };
+                    add(add(cavity.center, scale(right, edge + off * c)), add(scale(up, y), scale(cavity.axis, z)))
+                })
+            })
+            .collect();
+        let answers = sight.ask(&points)?;
+        let free = answers.chunks(leaf.len()).take_while(|at| {
+            let within = at.iter().filter(|a| a.material.is_solid() && a.distance < -SWING_BRUSH * mean).count();
+            within * 25 <= leaf.len()
+        });
+        // The share first: free all the way, it is `SWING_MOST` to the last bit.
+        *far = SWING_MOST * (free.count() as f32 / SWING_STEPS as f32);
+    }
+    Ok(out)
 }
 
 /// A point within the opening `probe` points into, at or beside, and roughly the way out from there.

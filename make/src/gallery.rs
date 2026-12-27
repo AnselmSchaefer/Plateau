@@ -548,7 +548,7 @@ fn preview_world(gallery: &Gallery, m: &Manifest, area: &Path, ground: [f32; 3],
     let placed = PlacedElement {
         id: 1, module: module.clone(), seed: SEED, pos: ground, yaw: 0.0, rot: None, scale: 1.0,
         stamp_size: size, after_edits: 0, promoted: None, clips: Vec::new(), clip_limits: Vec::new(),
-        local_edits: Vec::new(), author: None, params, locked: false,
+        local_edits: Vec::new(), part_edits: Vec::new(), author: None, params, locked: false,
     };
     let mut save = WorldSave::with_elements("", SEED, Vec::new(), vec![placed]);
     save.modules.push(SavedModule { path: module, sha256: m.sha256.clone() });

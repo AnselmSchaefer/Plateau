@@ -42,6 +42,7 @@ impl Element for StonePillar {
 
         // Subtle moss cap detail on top (non-solid visual accent).
         let mut moss = MeshBuilder::new();
+        moss.stiff(point(0.04, 1.98, -0.02));
         moss.tint(160, 198, 128);
         moss.cuboid(point(0.04, 2.06, -0.02), point(0.24, 0.025, 0.22), Material::Moss);
 

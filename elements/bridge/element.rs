@@ -49,23 +49,23 @@ impl Element for TimberBridge {
         for side in [-1.0f32, 1.0] {
             let x = side * 0.76;
             // Curved lower stringer beam.
-            let mut stringer = Vec::new();
-            let mut rail = Vec::new();
-            for k in 0..=10 {
-                let z = mix(-2.35, 2.35, k as f32 / 10.0);
-                let y = arch_y(z);
-                stringer.push((point(x, y - 0.10, z), 0.085));
-                rail.push((point(x, y + 0.86, z), 0.048));
+            // In ten lengths, each with the rail above it, each fastened to the deck it runs along.
+            for k in 0..10 {
+                let (z0, z1) = (mix(-2.35, 2.35, k as f32 / 10.0), mix(-2.35, 2.35, (k + 1) as f32 / 10.0));
+                let middle = 0.5 * (z0 + z1);
+                let run = |up: f32, r: f32| [(point(x, arch_y(z0) + up, z0), r), (point(x, arch_y(z1) + up, z1), r)];
+                trim.stiff(point(x, arch_y(middle), middle));
+                trim.tint(175, 155, 135);
+                trim.sweep_tube(&run(-0.10, 0.085), 6, true, Material::Wood);
+                trim.tint(220, 200, 178);
+                trim.sweep_tube(&run(0.86, 0.048), 6, true, Material::Wood);
             }
-            trim.tint(175, 155, 135);
-            trim.sweep_tube(&stringer, 6, true, Material::Wood);
-            trim.tint(220, 200, 178);
-            trim.sweep_tube(&rail, 6, true, Material::Wood);
 
             // Five upright posts per side.
             for p in 0..5 {
                 let z = mix(-2.20, 2.20, p as f32 / 4.0);
                 let y = arch_y(z);
+                trim.stiff(point(x, y, z));
                 trim.tint(190, 172, 152);
                 trim.cuboid(point(x, y + 0.44, z), point(0.055, 0.50, 0.055), Material::Wood);
                 trim.tint(230, 215, 195);

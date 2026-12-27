@@ -338,10 +338,10 @@ impl Build {
     }
 
     /// What is to be set down next, and how it will stand.
-    pub fn ghost<'a>(&self, world: &'a World) -> Option<(&'a str, PlacementTransform)> {
+    pub fn ghost<'a>(&self, world: &'a World) -> Option<(&'a str, &'a [f32], PlacementTransform)> {
         let Some(Shown::Project(id)) = self.shown.filter(|_| self.open) else { return None };
-        let Action::Place { module, pos, yaw, rot, scale, .. } = world.project(id)?.next_step()?.work.action()? else { return None };
-        Some((module, PlacementTransform::with_rot(*pos, rot.unwrap_or_else(|| euler_quat(*yaw, 0.0, 0.0)), *scale)))
+        let Action::Place { module, pos, yaw, rot, scale, params, .. } = world.project(id)?.next_step()?.work.action()? else { return None };
+        Some((module, params, PlacementTransform::with_rot(*pos, rot.unwrap_or_else(|| euler_quat(*yaw, 0.0, 0.0)), *scale)))
     }
 
     /// What is shown, for the corner of the window.

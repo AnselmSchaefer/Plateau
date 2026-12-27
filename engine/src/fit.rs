@@ -76,10 +76,9 @@ fn clock(k: usize) -> String {
     format!("{} o'clock", if hour == 0 { 12 } else { hour })
 }
 
-/// The solid parts of `scene` that do not move, or all of them if all may.
+/// The solid parts of `scene` that do not move, or all of them if all do.
 fn frame_of(scene: &Scene) -> Option<MeshSdf> {
-    let still = Scene { meshes: scene.meshes.clone(), instances: scene.instances.iter().copied().filter(|i| i.id == 0).collect(), lights: Vec::new() };
-    MeshSdf::from_solid_scene(&still).or_else(|| MeshSdf::from_solid_scene(scene))
+    MeshSdf::from_solid_scene(scene).or_else(|| MeshSdf::from_all_solids(scene))
 }
 
 fn inside(sdf: &MeshSdf, p: [f32; 3]) -> bool {
@@ -91,7 +90,7 @@ fn inside(sdf: &MeshSdf, p: [f32; 3]) -> bool {
 pub fn rim_fit(area: &mut dyn Region, site: &SiteContext, scene: &Scene, tf: PlacementTransform) -> Result<std::result::Result<RimFit, String>> {
     let Some(cavity) = &site.cavity else { return Ok(Err("there is no opening here to fit".into())) };
     let Some(frame) = frame_of(scene) else { return Ok(Err("the element has no solid geometry to fit the opening with".into())) };
-    let whole = MeshSdf::from_solid_scene(scene);
+    let whole = MeshSdf::from_all_solids(scene);
     let mean = cavity.mean_radius();
     // The wall a little in and out of the rim's plane: where in the frame's depth it can meet it.
     let mut walls: Vec<(f32, Vec<Option<f32>>)> = Vec::new();
@@ -215,6 +214,7 @@ impl Rig {
             clips: Vec::new(),
             clip_limits: Vec::new(),
             local_edits: Vec::new(),
+            part_edits: Vec::new(),
             author: None,
             params: params.to_vec(),
             locked: false,

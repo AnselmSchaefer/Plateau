@@ -183,7 +183,7 @@ fn before(body: &Body) -> [f32; 3] {
 fn shown(action: &Action) -> Shown {
     match action {
         Action::Sculpt { edit, .. } => Shown::Sculpts { shape: edit.shape, at: edit.center, material: edit.material },
-        Action::Place { module, pos, yaw, scale, .. } => Shown::Places { module: module.clone(), pos: *pos, rot: euler_quat(*yaw, 0.0, 0.0), scale: *scale },
+        Action::Place { module, pos, yaw, scale, params, .. } => Shown::Places { module: module.clone(), pos: *pos, rot: euler_quat(*yaw, 0.0, 0.0), scale: *scale, params: params.clone() },
         Action::Drop { pos, rot } => Shown::Carries { pos: *pos, rot: *rot },
         _ => Shown::Nothing,
     }

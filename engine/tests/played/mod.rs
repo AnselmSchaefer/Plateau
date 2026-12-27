@@ -102,19 +102,7 @@ impl Region for Native {
             meshes: s
                 .meshes
                 .into_iter()
-                .map(|m| MeshData {
-                    vertices: m
-                        .vertices
-                        .into_iter()
-                        .map(|v| Vertex {
-                            pos: [v.pos.x, v.pos.y, v.pos.z],
-                            normal: [v.normal.x, v.normal.y, v.normal.z],
-                            material: Material::from_number(v.material as u8).unwrap(),
-                            tint: [v.tint_r, v.tint_g, v.tint_b],
-                        })
-                        .collect(),
-                    indices: m.indices,
-                })
+                .map(from_sdk_mesh)
                 .collect(),
             instances: s.instances.into_iter().map(from_sdk_inst).collect(),
             lights: s.lights.into_iter().map(from_sdk_light).collect(),
@@ -147,5 +135,19 @@ fn from_sdk_mesh(m: plateau_sdk::MeshData) -> MeshData {
             })
             .collect(),
         indices: m.indices,
+        fastened: m
+            .fastened
+            .into_iter()
+            .map(|f| plateau_engine::Fastening {
+                first: f.first,
+                at: [f.at.x, f.at.y, f.at.z],
+                to: f.to,
+                how: match f.how {
+                    plateau_sdk::Fixing::Stiff => plateau_engine::Fixing::Stiff,
+                    plateau_sdk::Fixing::Hanging => plateau_engine::Fixing::Hanging,
+                    plateau_sdk::Fixing::Moving => plateau_engine::Fixing::Moving,
+                },
+            })
+            .collect(),
     }
 }

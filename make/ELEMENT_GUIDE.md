@@ -14,7 +14,7 @@ A Plateau **element** is a single Rust file (`element.rs`) that compiles to a st
     `SceneBuilder`.
   - Set `solid: true` on walkable/collidable meshes (bridge decks, trunks, stairs, roofs). Keep
     collision meshes clean and moderate in triangle count; put thin decorative trim (`rails`,
-    `leaves`, `chains`) on separate `solid: false` meshes.
+    `leaves`, `chains`) on separate `solid: false` meshes, each part of them fastened (below).
   - Use `sc.spawn(id, ...)` (`id > 0`) for parts that move, animate, sway, toggle, or should be
     interactive (`F`) or cuttable/relocatable later.
 - **Carvable SDF landform layer (`sdf_bounds() == Some(ElementBounds::new(lo, hi, blend))`)** — use
@@ -79,6 +79,40 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
 - Answer `Some` at every point or `None` at every point, whatever the params.
 - What it opens must be within its bounds, as everything it answers is.
 
+## What is fastened to what (`plateau:region@0.16.0` on; required)
+
+Players saw, carve, fell and carry what you make, and only you know what of it hangs on what. The
+solids that do not move are your element's **body** and say nothing. **Every mesh that is not solid,
+and every solid your script moves, says where it is fastened**: begin each part of it with one call,
+at a point *inside* the solid it sits on (a law checks that it is), then build the part.
+
+```rust
+let mut leaves = MeshBuilder::new();
+for b in &boughs {
+    leaves.stiff(b.tip); // a cluster of leaves: goes with the wood that keeps `tip`
+    leaves.ellipsoid(b.tip, point(0.4, 0.3, 0.4), 8, 6, Material::Leaf);
+    leaves.hanging(b.low); // a strand, built pointing down (-y) from there
+    leaves.ribbon(&[(b.low, 0.01, along), (b.low - point(0.0, 0.6, 0.0), 0.004, along)], Material::Leaf);
+}
+let mut leaf = MeshBuilder::new();
+leaf.moving(point(0.0, 1.0, 0.0)); // a door's leaf: one part, at its hinge, spawned solid with id 1
+leaf.cuboid(point(0.5, 1.0, 0.0), point(0.5, 1.0, 0.04), Material::Wood);
+let mut knob = MeshBuilder::new();
+knob.moving(point(0.0, 1.0, 0.0)).on(1); // moved by your script with the leaf, fastened to it
+```
+
+- `stiff(at)`: moss, trim, stones, clusters of leaves. `hanging(at)`: strands, tassels, a rope's loose
+  end; the engine lets it hang straight down however the element lies or is carried, and lies it along
+  the ground. `moving(at)`: what `SetTransform` moves, the whole mesh as one part.
+- `.on(id)`: fastened to the moving solid of that id instead of the body.
+- A part goes **whole** with the piece that keeps its point, and is gone if the point is carved away.
+  So make many small parts, each at its own twig: not one mesh of leaves fastened at the trunk.
+- A moving solid is carved on its own and goes on moving, its hole with it.
+- Put a part's point well inside the wood (a tube's middle line, a bough's end drawn back by its
+  radius), not on its skin.
+- A mesh you place many times (one leaf, `place`d on every twig) says it once, in its own frame: the
+  point is asked where each instance puts it.
+
 ## Coordinate System & Multi-Scale Design
 
 - Author in **element-local metres** centered around `(0.0, 0.0, 0.0)` with the base resting at
@@ -114,8 +148,8 @@ via `site.frame`.
 
 The numbers in the prompt are also given to your element when it runs, as `params()` (call it once,
 in `new`). Write the element from them, not from numbers copied out of the prompt. Then the same
-element fits every site like the one it was made for: any opening, of any shape and size. When the
-player widens the opening, the engine measures it again and gives the element the new numbers.
+element fits every site like the one it was made for: any opening, of any shape and size. It is
+given them once, when it is placed: an opening dug wider later leaves the element as it is.
 
 `params()` is empty when the element is placed for no site. Then make a sensible default, such as
 the shape the prompt describes. Read each number with `param(&p, index, default)`. Lengths are in
@@ -133,6 +167,7 @@ local metres, like the prompt's:
 | 8 | headroom: how far it is from floor to ceiling inside |
 | 9 | 1 if a 1.7 m tall body walks in through it |
 | 10 to 57 | 48 distances from the middle to the outline, in the rim's plane. The `k`th is at the angle `a = k / 48` of a turn, anticlockwise from straight right, so its point is `(r cos a, middle + r sin a, 0)`. Together they are the same outline as `OPENING` |
+| 58 to 61 | room to swing, in radians: how far a leaf that fills the opening turns before it meets the wall or the ground. Hung at its left edge (seen from outside) inwards and outwards, then hung at its right edge inwards and outwards |
 
 For example, `elements/hobbit-door/element.rs` (below) builds its frame, leaf and trim along these
 48 radii.
@@ -157,9 +192,11 @@ When the site has a measured cavity/opening (such as a carved cave, tunnel, or h
     edge so no light or sightlines leak around the rim when shut (at most 3% keyhole opening in the
     interior, zero gaps beside the rim).
   - On `interact(player)` (`F` with crosshair aimed at the leaf or standing before it), animate the
-    leaf open within **4 seconds** (temporarily setting `solid = false` while swinging so it never
-    shoves the player). If the bare opening is walkable, the open doorway MUST leave clear walkable
-    passage for a `1.7 m` tall (`0.51 m` wide) body. Pressing `F` again must shut it tightly again.
+    leaf open within **4 seconds** (`solid = false` while it swings, so it never shoves the player).
+    It swings away from whoever opens it if there is room on that side, else to the other (params 58
+    to 61), and with room on neither, away from them through the soil: it never just stays shut. If
+    the bare opening is walkable, the open doorway MUST leave clear walkable passage for a `1.7 m`
+    tall (`0.51 m` wide) body. Pressing `F` again must shut it tightly again.
 
 ### Fitting open ground, slopes, and shorelines
 
@@ -716,9 +753,10 @@ element's own metres, at scale one.
   - `{ "wait": SECONDS }` of the world's clock.
   - `{ "carve": { "at": POINT, "radius": R } }`: a ball out of it.
   - `{ "cut": { "at": POINT } }`: sawn through there. What still stands is piece 0 and goes on being
-    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again. The saw
-    goes straight across the longest way of what is solid of it, and no nearer to either end than a
-    seventh of that length. A tree whose wood is wider than it is tall is sawn down its middle.
+    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again. On a limb
+    (a bough, less than half of the whole beyond it), the saw goes across the limb, and only that comes
+    off. Else it goes straight across the longest way of what is solid of it, and no nearer to either
+    end than a seventh of that length: a tree whose wood is wider than it is tall is sawn down its middle.
   - `{ "take": N }`: that piece taken away. A trunk left lying on its stump keeps it from growing, and
     so does each bough that came off as a piece of its own.
   - `{ "press": ID }`: `F` on the instance of that id (`sc.spawn(ID, …)`), from within reach.

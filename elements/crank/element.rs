@@ -44,6 +44,7 @@ impl Element for Crank {
         post.cuboid(SOCKET, point(0.03, 0.03, 0.02), Material::Stone);
         // The handle: an arm off the drum's axle and a grip, turning about x.
         let mut handle = MeshBuilder::new();
+        handle.moving(point(0.0, 0.0, 0.0));
         handle.tint(120, 96, 70);
         handle.cuboid(point(0.14, 0.0, 0.09), point(0.02, 0.02, 0.11), Material::Wood);
         handle.sweep_tube(&[(point(0.14, 0.0, 0.2), 0.022), (point(0.26, 0.0, 0.2), 0.022)], 6, true, Material::Wood);

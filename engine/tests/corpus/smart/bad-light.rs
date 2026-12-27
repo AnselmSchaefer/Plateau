@@ -9,7 +9,7 @@ impl Element for BadLight {
     fn lifecycle(&self) -> Option<&dyn Lifecycle> { Some(self) }
     fn scene(&self) -> Scene {
         let mut mesh = MeshBuilder::new();
-        mesh.cuboid(point(0.0, 0.0, 0.0), point(0.1, 0.1, 0.1), Material::Wood);
+        mesh.stiff(point(0.0, 0.0, 0.0)).cuboid(point(0.0, 0.0, 0.0), point(0.1, 0.1, 0.1), Material::Wood);
         let mut scene = SceneBuilder::new();
         let button = scene.add_mesh(mesh.build());
         scene.spawn(1, button, point(0.0, 0.0, 0.0), Quat::IDENTITY, point(1.0, 1.0, 1.0), false);

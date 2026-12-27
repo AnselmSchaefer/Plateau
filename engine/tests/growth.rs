@@ -533,11 +533,16 @@ fn redoing_the_platform_and_tie_restores_the_higher_contact() {
 
 /// Carve `edit` into the deck (placement 2) as a tiny standing beside it.
 fn carve_deck(w: &mut World, edit: plateau_engine::edit::Edit) {
+    // Between the house and the rope.
+    carve_deck_from(w, [0.02, 0.0], edit);
+}
+
+/// Carves the deck from where a tiny stands on it, `at` from its middle.
+fn carve_deck_from(w: &mut World, at: [f32; 2], edit: plateau_engine::edit::Edit) {
     use plateau_engine::live::SculptTarget;
     use plateau_engine::physics::Tool;
     let [x, y, z] = w.find(2).unwrap().pos;
-    // On the deck, between the house and the rope.
-    let mut tiny = Body::standing(&mut w.combined(), [f64::from(x) + 0.02, f64::from(y) + 0.05, z.into()], 0.017).unwrap();
+    let mut tiny = Body::standing(&mut w.combined(), [(x + at[0]).into(), f64::from(y) + 0.05, (z + at[1]).into()], 0.017).unwrap();
     assert_eq!(tiny.on, Some(Material::Wood));
     let hit = edit.center;
     let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Sculpt { edit, hit, tool: Tool::Saw, target: SculptTarget::Element(2) });
@@ -1261,11 +1266,20 @@ fn raised_by(at: [f32; 3], from: [f32; 3], lift: f32) {
 fn undoing_a_notch_that_tipped_the_rope_puts_it_back_on_the_raised_deck() {
     use plateau_engine::edit::Edit;
     use plateau_engine::graph::Node;
-    let mut w = assembly(garden(), "ann");
-    let rope = w.find(3).unwrap().clone();
+    // Hooked over the end of the deck's walk, 10 cm out to the side: where the notch lets it hang
+    // plumb, its foot swings in under the walk, and not under the bough, which could not grow up
+    // through it.
+    let mut w = platform_with(garden(), Some(7.0), vec![0.1]);
     let [x, y, z] = w.find(2).unwrap().pos;
-    carve_deck(&mut w, Edit::carve(Shape::Sphere { radius: 0.002 }, [x + 0.045, y + 0.014, z], 0.0, None, 0.017));
-    // The notch shook the deck: the rope settled again, tipped, still on it.
+    let (end, long) = (z + 0.144, 0.15);
+    apply(&mut w, Action::Place {
+        module: "elements/modules/hanging-rope.wasm".into(), pos: [x, y + 0.014 - long, end + 0.004], yaw: -std::f32::consts::FRAC_PI_2, rot: None, scale: 1.0,
+        fitted: false, opening: None, seed: Some(3), params: vec![long],
+    });
+    assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
+    let rope = w.find(3).unwrap().clone();
+    carve_deck_from(&mut w, [0.0, 0.11], Edit::carve(Shape::Sphere { radius: 0.003 }, [x, y + 0.014, end - 0.008], 0.0, None, 0.017));
+    // The notch shook the deck: the rope settled again, tipped to hang plumb, still on it.
     let tipped = w.find(3).unwrap().clone();
     assert!(tipped.rot.is_some() && tipped.pos != rope.pos, "{tipped:?}");
     assert_eq!(w.graph.supports_of(3), [Node::Element(2)]);
@@ -1459,15 +1473,15 @@ fn a_save_cannot_give_a_growing_body_more_room_or_take_it_away() {
 }
 
 #[test]
-fn a_box_cut_through_leaves_keeps_the_same_anchor_and_growth_across_reload() {
+fn a_carve_that_takes_leaves_off_keeps_the_same_anchor_and_growth_across_reload() {
     use plateau_engine::edit::Edit;
     let mut w = platform(garden(), Some(7.0));
     let before = w.runtime.local_scene_of(1).unwrap().clone();
     let mut ann = Body::of_size(1.7);
     ann.feet = [20.8, Y.into(), 24.0];
-    // Clip some foliage, well clear of the seat.
+    // The leaves go with the wood they are fastened in, well clear of the seat.
     let cut = Shape::Box { half: [0.011, 0.014, 0.025], round: 0.0 };
-    carve_oak(&mut w, Edit::carve(cut, [20.012, Y + 0.236, 24.0], 0.0, None, 1.7), ann);
+    carve_oak(&mut w, Edit::carve(cut, [20.004, Y + 0.236, 24.0], 0.0, None, 1.7), ann);
     let mut cold = open(WorldSave::from_text(&w.to_save().to_text()).unwrap(), 1.7);
     let cut_scene = cold.runtime.local_scene_of(1).unwrap();
     assert_ne!(cut_scene, &before);

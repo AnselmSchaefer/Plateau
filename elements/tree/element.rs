@@ -70,16 +70,19 @@ impl Element for OakTree {
             let tip_p = point(base_p.x + ca * reach, tip_y, base_p.z + sa * reach);
             trunk.tint(210, 195, 175);
             trunk.sweep_tube(&[(base_p, 0.14), (mid_p, 0.095), (tip_p, 0.055)], 7, true, Material::Wood);
-            crown_pts.push(tip_p);
+            crown_pts.push((tip_p, mid_p + (tip_p - mid_p) * 0.9));
         }
 
         // Mesh 1: lush layered oak foliage clusters in sunlit & shaded greens.
         let mut canopy = MeshBuilder::new();
         canopy.tint(225, 245, 200);
+        // Each cluster sits on its own wood: the crown on the top of the trunk, the rest on a bough's end.
+        canopy.stiff(point(lean_x * 0.97, height * 0.818, lean_z * 0.97));
         canopy.ellipsoid(point(lean_x, height + 0.35, lean_z), point(1.45, 1.05, 1.45), 10, 7, Material::Leaf);
-        for (i, &bp) in crown_pts.iter().enumerate() {
+        for (i, &(bp, wood)) in crown_pts.iter().enumerate() {
             let bright = if i % 2 == 0 { (245, 255, 210) } else { (195, 225, 175) };
             canopy.tint(bright.0, bright.1, bright.2);
+            canopy.stiff(wood);
             let rx = s.next(0.95, 1.35);
             let ry = s.next(0.72, 1.02);
             let rz = s.next(0.95, 1.35);

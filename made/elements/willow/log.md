@@ -9,3 +9,7 @@ Keeps everything it is held to, after 5 rounds, 627 s of the writer's, worth $2.
 | 3 | write | 299 s | $0.74 | breaks: the test "sawn low and wet, its stump sprouts and what was cut off is only wood", the test "the young willow sawn down sprouts from its stump while wet" |
 | 4 | laws | 159 s | $0.66 | breaks: the test "sawn low and wet, its stump sprouts and what was cut off is only wood", the test "the young willow sawn down sprouts from its stump while wet" |
 | 5 | laws | 117 s | $0.46 | keeps every law and 6 tests |
+
+## Adapted by hand
+
+2026-12-27, for `plateau:region@0.16.0`: each strand and cluster of leaves says which wood it is fastened in. Its young twigs, which leaves hang from, are solid now, and the full willow keeps them. All else is as the model wrote it (`rounds/`). The source is now `4cd737ee44bfc8e516e8fa534e28ffa29649236a7caa0743909cdc9081bd09a8`.

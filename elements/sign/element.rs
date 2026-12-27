@@ -50,12 +50,19 @@ impl Element for Sign {
             (point(HALF_W - rim, 0.0, OUT + 0.006), point(rim, HALF_H, 0.006)),
             (point(-HALF_W + rim, 0.0, OUT + 0.006), point(rim, HALF_H, 0.006)),
         ] {
-            trim.cuboid(c, h, Material::Wood);
+            // Each in four lengths, each fastened to the board behind it.
+            let step = if h.x > h.y { point(0.25 * h.x, 0.0, 0.0) } else { point(0.0, 0.25 * h.y, 0.0) };
+            for k in [-3.0f32, -1.0, 1.0, 3.0] {
+                let at = c + step * k;
+                trim.stiff(point(at.x, at.y, middle));
+                trim.cuboid(at, if h.x > h.y { point(step.x, h.y, h.z) } else { point(h.x, step.y, h.z) }, Material::Wood);
+            }
         }
         trim.tint(48, 40, 34);
         for k in 0..3 {
             let y = 0.12 - 0.12 * k as f32;
             let w = s.next(0.22, 0.36);
+            trim.stiff(point(0.0, y, middle));
             trim.cuboid(point(0.0, y, OUT + 0.004), point(w, 0.018, 0.004), Material::Stone);
         }
 

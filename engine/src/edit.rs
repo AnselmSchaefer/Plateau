@@ -1469,7 +1469,7 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// Version 13 keeps the tick a living thing was paused at. Version 14 keeps each operation of a
 /// construction project whole, and not its hash alone. It is the only one read: a save of another
 /// version is refused (no players yet, so none is kept working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 14;
+pub const SAVE_VERSION: u32 = 15;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1527,7 +1527,7 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 14`.
+/// Reads and writes `plateau-world 15`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
@@ -1931,10 +1931,23 @@ impl WorldSave {
                     .chain(returned.iter_mut().map(|(_, e)| e))
                     .find(|e| e.id == id)
                     .ok_or_else(|| wasmtime::format_err!("line {}: el-sdf references unknown element {id}", line_no + 1))?;
-                if edit.cut.is_some_and(|plane| !target.clips.contains(&plane)) {
-                    bail!("line {}: cut mask without matching element clip", line_no + 1);
-                }
                 target.local_edits.push(edit);
+            } else if let Some(rest) = line.strip_prefix("el-part ") {
+                // A stroke on a part its script moves, in that part's frame.
+                let mut tok = rest.splitn(3, char::is_whitespace);
+                let mut number = |what: &str| -> Result<u32> {
+                    tok.next().and_then(|t| t.parse().ok()).ok_or_else(|| wasmtime::format_err!("line {}: bad {what} in el-part", line_no + 1))
+                };
+                let (id, part) = (number("element id")?, number("part")?);
+                let tail = tok.next().ok_or_else(|| wasmtime::format_err!("line {}: missing el-part payload", line_no + 1))?.trim();
+                let (edit, _) = parse_sdf_line(&format!("sdf {tail}"), line_no + 1)?;
+                elements
+                    .iter_mut()
+                    .chain(returned.iter_mut().map(|(_, e)| e))
+                    .find(|e| e.id == id)
+                    .ok_or_else(|| wasmtime::format_err!("line {}: el-part references unknown element {id}", line_no + 1))?
+                    .part_edits
+                    .push(crate::compose::PartEdit { part, edit });
             } else if line.starts_with("relkind ") {
                 let d = crate::graph::Declaration::parse_record(line, line_no + 1)?;
                 if kinds.iter().any(|k: &crate::graph::Declaration| k.name == d.name) {
@@ -2064,6 +2077,9 @@ fn write_element_record(s: &mut String, prefix: &str, el: &PlacedElement) {
     s.push('\n');
     for le in &el.local_edits {
         write_sdf_record(s, &format!("el-sdf {}", el.id), le, None);
+    }
+    for pe in &el.part_edits {
+        write_sdf_record(s, &format!("el-part {} {}", el.id, pe.part), &pe.edit, None);
     }
 }
 
@@ -2471,7 +2487,7 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
             other => bail!("line {line_no}: unknown element field `{other}`"),
         }
     }
-    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, clip_limits, local_edits: Vec::new(), author, params, locked })
+    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, clip_limits, local_edits: Vec::new(), part_edits: Vec::new(), author, params, locked })
 }
 
 fn material_from_name(name: &str) -> Option<Material> {

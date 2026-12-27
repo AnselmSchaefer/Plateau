@@ -191,7 +191,7 @@ struct Ctx<'a> {
     /// as they are not let into it. A boat's bow went 7 cm into the amphibious car between the
     /// car's points, the car stopped at its own (movers line 320, I0).
     solid: Option<Arc<crate::mesh_sdf::MeshSdf>>,
-    others: Vec<([f32; 3], f32)>,
+    others: Vec<([f32; 3], f32, f32)>,
 }
 
 /// The four corners of a tetrahedron about a point, for its distance and the way it falls off.
@@ -606,7 +606,7 @@ impl World {
     fn others_in(ctx: &Ctx<'_>, tf: &PlacementTransform) -> Vec<f32> {
         let Some(solid) = &ctx.solid else { return Vec::new() };
         let inv = 1.0 / tf.scale.most(1e-4);
-        ctx.others.iter().map(|&(p, r)| solid.sample(tf.world_to_local_point(p), r * inv).map_or(0.0, |a| (a.distance * tf.scale - r).least(0.0))).collect()
+        ctx.others.iter().map(|&(p, r, _)| solid.sample(tf.world_to_local_point(p), r * inv).map_or(0.0, |a| (a.distance * tf.scale - r).least(0.0))).collect()
     }
 
     /// Which way a body at `tf` faces at the world point `p` (in it, or near it): out of it.
@@ -846,8 +846,17 @@ impl World {
             // into it (counted after its own).
             let (most, hard) = (PEN_MOST * b.span, PEN_HARD * b.span);
             let own = then.d.len();
+            // Another's point counts by the size of whose it is, if that is smaller: a long rowboat
+            // drifted further over a small sailboat's points than that may be in anything.
             let pairs: Vec<(f32, f32)> = (0..own + then.others.len())
-                .map(|i| if i < own { (then.d[i], now.d[i]) } else { (then.others[i - own], now.others.get(i - own).copied().unwrap_or(0.0)) })
+                .map(|i| {
+                    if i < own {
+                        return (then.d[i], now.d[i]);
+                    }
+                    let i = i - own;
+                    let share = (b.span / ctx.others[i].2.most(1e-4)).most(1.0);
+                    (share * then.others[i], share * now.others.get(i).copied().unwrap_or(0.0))
+                })
                 .collect();
             // Already past `hard` (put there, or carried in), it goes any way that takes its
             // deepest point no deeper: coming out of a slab, its other points may go deeper.
@@ -1055,7 +1064,8 @@ impl World {
                 }
                 let Some(tf) = self.find(other).map(|pl| pl.transform()) else { continue };
                 let Some((local, radii)) = self.body_points(other) else { continue };
-                others.extend(local.iter().zip(&radii).map(|(&p, &r)| (tf.local_to_world_point(p), r)).filter(|(p, _)| len(sub(*p, state.com)) < reach));
+                let span = self.span_of(Mover::Element(other));
+                others.extend(local.iter().zip(&radii).map(|(&p, &r)| (tf.local_to_world_point(p), r, span)).filter(|(p, ..)| len(sub(*p, state.com)) < reach));
             }
         }
         let ctx = Ctx {

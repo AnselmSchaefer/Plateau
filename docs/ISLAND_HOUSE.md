@@ -139,7 +139,7 @@ world's own answer. It ends in a plan that pins every operation, and in what is 
 | `ReviseProject` | Agrees anew to what is left, once the site has changed. What is done stays as it was approved. |
 | `CancelProject` | Gives up the rest and what was held for it. What is built stays. |
 
-The save (`plateau-world 14`) keeps each whole operation with the module's hash, so what was agreed to is
+The save (`plateau-world 15`) keeps each whole operation with the module's hash, so what was agreed to is
 what is done, and the engine needs no design to do it. The design is asked again only to see whether the
 site has changed since. A step its owner did in their own way counts once what it asks for is there, to
 within ten centimetres for a person. Ordinary placements also match the seed and resolved settings.
@@ -214,3 +214,5 @@ are kept apart since, and [a test](../engine/tests/world.rs) holds that.
 To record this fixture again after a change you have looked at, run
 `PLATEAU_KEEP=1 cargo test --release -p plateau-engine --test construction the_half_dug_room` and read what
 changed. `by-hand.jsonl` is not written again: it is what the rest is held to.
+(On 2026-12-27 a site began to say how far a leaf has room to swing: those four numbers were added to the end of its
+door's params, and nothing else.)

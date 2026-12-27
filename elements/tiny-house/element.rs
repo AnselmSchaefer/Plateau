@@ -38,10 +38,12 @@ impl Element for House {
             if s > 0.0 { wood.quad(a, b, c, d) } else { wood.quad(b, a, d, c) };
         }
         let mut paint = MeshBuilder::new();
+        paint.stiff(point(HALF - 0.5 * WALL, 0.011, 0.0));
         paint.tint(92, 58, 34);
         paint.cuboid(point(HALF + 0.0002, 0.011, 0.0), point(0.0003, 0.009, 0.006), Material::Wood);
         paint.tint(255, 226, 150);
         for s in [-1.0, 1.0] {
+            paint.stiff(point(0.0, 0.014, s * (HALF - 0.5 * WALL)));
             paint.cuboid(point(0.0, 0.014, s * (HALF + 0.0002)), point(0.005, 0.004, 0.0003), Material::Wood);
         }
         let mut scene = SceneBuilder::new();

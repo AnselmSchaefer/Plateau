@@ -55,7 +55,7 @@ fn showing(sculpt: &Sculpt, place: &PlaceMode, carry: &CarryState, size: f32, ca
         let op = if carving { Op::Carve } else { Op::Add };
         sculpt.aimed(op, size).map(|(shape, at)| Doing::Sculpts { shape, at, material: (!carving).then(|| sculpt.material()) })
     } else if place.active {
-        place.aimed(size).map(|(elem, tf)| Doing::Places { module: elem.module.clone(), pos: tf.pos, rot: tf.rot, scale: tf.scale })
+        place.aimed(size).map(|(elem, tf)| Doing::Places { module: elem.module.clone(), pos: tf.pos, rot: tf.rot, scale: tf.scale, params: place.params().to_vec() })
     } else {
         None
     };
@@ -94,7 +94,7 @@ struct Hands {
     ghost: Entity,
     held: Entity,
     /// What they carry, and its mesh.
-    carried: Option<(u32, Handle<Mesh>)>,
+    carried: Option<(u32, scene::Posed)>,
     /// Where the ghost is drawn, on its way to where they aim.
     at: Option<[f64; 3]>,
 }
@@ -189,11 +189,13 @@ pub fn hands(
         let held = world.held_by(who).map(|held| held.id);
         if h.carried.as_ref().map(|(id, _)| *id) != held {
             h.carried = held.and_then(|id| {
-                let (mesh, _) = scene::build_merged_mesh(world.runtime.drawn_scene_of(id)?, false)?;
-                Some((id, meshes.add(mesh)))
+                Some((id, scene::Posed::new(world.runtime.drawn_scene_of(id)?, [0.0, 0.0, 0.0, 1.0], &mut meshes)?))
             });
         }
-        let item = h.carried.as_ref().and_then(|(id, mesh)| Some((mesh.clone(), world.find(*id)?.scale, world.physics_of(*id)?)));
+        if let (Some((_, posed)), Some(Doing::Carries { rot, .. })) = (&mut h.carried, shared.online.shown(who).map(|s| &s.doing)) {
+            posed.turn(*rot, &mut meshes);
+        }
+        let item = h.carried.as_ref().and_then(|(id, posed)| Some((posed.mesh.clone(), world.find(*id)?.scale, world.physics_of(*id)?)));
         let doing = shared.online.shown(who).map_or(&Doing::Nothing, |s| &s.doing);
         let ghost = match doing {
             Doing::Nothing => None,
@@ -202,9 +204,9 @@ pub fn hands(
                 Some((mesh, *at, Quat::IDENTITY, reach))
             }
             // Only what the server lets be placed has been fetched, and is in the palette.
-            Doing::Places { module, pos, rot, scale } => {
+            Doing::Places { module, pos, rot, scale, params } => {
                 let elem = place.palette.iter().find(|e| e.module == *module);
-                elem.map(|e| (preview_mesh_for(e, &mut meshes, &mut previews), *pos, Quat::from_array(*rot).normalize(), Vec3::splat(*scale)))
+                elem.map(|e| (preview_mesh_for(e, params, &mut meshes, &mut previews), *pos, Quat::from_array(*rot).normalize(), Vec3::splat(*scale)))
             }
             Doing::Carries { pos, rot } => item.as_ref().map(|(mesh, s, _)| (mesh.clone(), *pos, Quat::from_array(*rot).normalize(), Vec3::splat(*s))),
         };

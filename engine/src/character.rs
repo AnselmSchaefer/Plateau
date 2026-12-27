@@ -867,7 +867,7 @@ impl CompiledCharacter {
                 }
                 let ibytes = d.slice(iptr, ilen, 4)?;
                 let indices: Vec<u32> = ibytes.as_chunks::<4>().0.iter().map(|&b| u32::from_le_bytes(b)).collect();
-                parts.push(Part { joint, pivot, mesh: MeshData { vertices, indices } });
+                parts.push(Part { joint, pivot, mesh: MeshData { vertices, indices, fastened: Vec::new() } });
             }
             BodySpec { name, height, mass, eye, shape, parts }
         };

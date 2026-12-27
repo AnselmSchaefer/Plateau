@@ -19,7 +19,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use plateau_engine::compose::PlacementTransform;
-use plateau_engine::live::FallingElement;
+use plateau_engine::hanging::{self, Ground, Hung};
+use plateau_engine::live::{FallingElement, World};
 use plateau_engine::picture::colour;
 use plateau_engine::scene::{SceneWorld, is_area_owner};
 use plateau_engine::{Instance, Light, Material, MeshData, Scene};
@@ -54,6 +55,12 @@ pub struct StaticSceneMesh {
     pub triangles: usize,
 }
 
+/// What of an element hangs (`plateau_engine::hanging`): one mesh, made again as the element tips.
+#[derive(Component)]
+pub struct HangingMesh {
+    owner: u32,
+}
+
 #[derive(Component)]
 pub struct DynamicInstance {
     pub owner: u32,
@@ -71,6 +78,53 @@ pub struct SceneLight {
 /// A layer's mesh, and how far it reaches from its middle, in metres.
 type LayerMesh = (Handle<Mesh>, f32);
 
+/// What hangs of a layer, and how it was last drawn.
+struct Hanging {
+    hung: Vec<Hung>,
+    sides: Option<Sides>,
+    /// Where its layer was made.
+    made: PlacementTransform,
+    mesh: Handle<Mesh>,
+    drawn: Option<PlacementTransform>,
+    /// The ground it may lie on: of which of the world's revisions, looked for when.
+    ground: Option<(Ground, u64)>,
+    looked: f64,
+}
+
+/// How often at most, in seconds, the ground beneath what hangs is looked for again as the world is
+/// changed, and how far off it is looked for at all.
+const GROUND_AGAIN: f64 = 0.5;
+const GROUND_WITHIN: f64 = 40.0;
+
+/// A thing drawn as one mesh (in the hand, a ghost), what hangs on it hanging however it is held.
+pub struct Posed {
+    /// What it is made of, kept if any of it hangs.
+    scene: Option<Scene>,
+    tilt: [f32; 4],
+    pub mesh: Handle<Mesh>,
+}
+
+impl Posed {
+    /// `scene` turned by `rot`, if there is anything in it to draw.
+    pub fn new(scene: &Scene, rot: [f32; 4], meshes: &mut Assets<Mesh>) -> Option<Posed> {
+        let hangs = hanging::any(scene);
+        let (mesh, _) = if hangs { build_merged_mesh(&hanging::posed(scene, rot), false) } else { build_merged_mesh(scene, false) }?;
+        Some(Posed { scene: hangs.then(|| scene.clone()), tilt: hanging::tilt(rot), mesh: meshes.add(mesh) })
+    }
+
+    /// Turned by `rot` now: its mesh is made again if what hangs on it hangs otherwise.
+    pub fn turn(&mut self, rot: [f32; 4], meshes: &mut Assets<Mesh>) {
+        let Some(scene) = &self.scene else { return };
+        let tilt = hanging::tilt(rot);
+        if hanging::otherwise(self.tilt, tilt) {
+            self.tilt = tilt;
+            if let Some((mesh, _)) = build_merged_mesh(&hanging::posed(scene, rot), false) {
+                self.mesh = meshes.add(mesh);
+            }
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct SceneVisuals {
     /// The surface materials all scene geometry is drawn with.
@@ -78,6 +132,10 @@ pub struct SceneVisuals {
     layer_meshes: HashMap<u32, Vec<Option<LayerMesh>>>,
     layer_entities: HashMap<u32, Vec<Entity>>,
     layer_triangles: HashMap<u32, usize>,
+    /// What hangs of each layer; and from where each of its meshes that is moved and hangs (a
+    /// lantern's head) does, by the mesh.
+    hanging: HashMap<u32, Hanging>,
+    heads: HashMap<(u32, u32), Vec3>,
     /// Optional rigid relocation `(baked_tf, current_tf)` for placed static layers so bobbing,
     /// sailing, and toppling move the existing GPU mesh in-place with zero mesh re-uploads!
     layer_reloc: HashMap<u32, (PlacementTransform, PlacementTransform)>,
@@ -567,6 +625,8 @@ pub fn spawn_areas(
         layer_meshes: HashMap::new(),
         layer_entities: HashMap::new(),
         layer_triangles: HashMap::new(),
+        hanging: HashMap::new(),
+        heads: HashMap::new(),
         layer_reloc: HashMap::new(),
         light_entities: HashMap::new(),
         triangles: 0,
@@ -576,12 +636,13 @@ pub fn spawn_areas(
         paced: None,
     };
     for (owner, scene) in areas {
-        spawn_layer(commands, meshes, &mut visuals, *owner, scene, world);
+        spawn_layer(commands, meshes, &mut visuals, *owner, scene, world, None);
     }
     visuals
 }
 
-/// Uploads and spawns one scene layer (`owner = 0` for base area, `owner > 0` for a placed element).
+/// Uploads and spawns one scene layer (`owner = 0` for base area, `owner > 0` for a placed element,
+/// which stands as `made` in `scene`).
 pub fn spawn_layer(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -589,12 +650,44 @@ pub fn spawn_layer(
     owner: u32,
     scene: &Scene,
     world: &SceneWorld,
+    made: Option<PlacementTransform>,
 ) {
     despawn_layer(commands, visuals, owner);
 
     let mut entities = Vec::new();
     let mut tris = 0usize;
     let is_area = is_area_owner(owner);
+
+    // What hangs is drawn by itself, for it hangs otherwise as the rest is tipped (`hang`).
+    let without;
+    let scene = if let Some(made) = made.filter(|_| !is_area && hanging::any(scene)) {
+        let (rest, hung) = hanging::taken(scene, made);
+        without = rest;
+        if !hung.is_empty() {
+            let mesh = meshes.add(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD));
+            entities.push(
+                commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(visuals.materials.opaque.clone()),
+                        Transform::default(),
+                        Visibility::Hidden,
+                        SceneNode,
+                        HangingMesh { owner },
+                    ))
+                    .id(),
+            );
+            visuals.hanging.insert(owner, Hanging { hung, sides: None, made, mesh, drawn: None, ground: None, looked: f64::NEG_INFINITY });
+        }
+        for (k, m) in without.meshes.iter().enumerate() {
+            if let Some(at) = hanging::hangs(m) {
+                visuals.heads.insert((owner, k as u32), Vec3::from_array(at));
+            }
+        }
+        &without
+    } else {
+        scene
+    };
 
     for batch in build_static_batches(scene, is_area) {
         tris += batch.triangles;
@@ -677,6 +770,8 @@ pub fn despawn_layer(commands: &mut Commands, visuals: &mut SceneVisuals, owner:
         }
     }
     visuals.layer_meshes.remove(&owner);
+    visuals.hanging.remove(&owner);
+    visuals.heads.retain(|k, _| k.0 != owner);
     visuals.layer_reloc.remove(&owner);
     visuals.motion.from.remove(&owner);
     visuals.motion.began.remove(&owner);
@@ -814,7 +909,17 @@ pub fn sync(
             Some((instances, now)) => on_its_way(instances, *now, key, drawn, visuals.moved(di.owner).map(|m| m.1)),
             None => (drawn.pos.map(|c| c as f64), unit(drawn.rot)),
         };
-        let p = shift.map_or(p, |s| s.point(p));
+        let (mut p, mut q) = (shift.map_or(p, |s| s.point(p)), shift.map_or(q, |s| s.rotation(q)));
+        // What hangs is turned back upright about where it hangs from, however its element is tipped.
+        if let Some(at) = visuals.heads.get(&(di.owner, drawn.mesh))
+            && let Some(stands) = shift.map(|s| s.drawn).or_else(|| visuals.moved(di.owner).map(|m| m.1)).or_else(|| world.layer_at(di.owner))
+        {
+            let right = unit(hanging::righted(stands.rot));
+            let off = q * (*at * Vec3::from_array(drawn.scale));
+            let to = off - right * off;
+            p = [p[0] + f64::from(to.x), p[1] + f64::from(to.y), p[2] + f64::from(to.z)];
+            q = right * q;
+        }
         // Cull tiny non-solid moving props (e.g. distant fireflies in far tiles) past sub-pixel distance.
         if !drawn.solid && di.local_radius > 0.0 && di.local_radius < 0.25 {
             let max_sc = drawn.scale[0].abs().max(drawn.scale[1].abs()).max(drawn.scale[2].abs());
@@ -829,7 +934,7 @@ pub fn sync(
         vis.set_if_neq(Visibility::Visible);
         let next_tf = Transform {
             translation: Vec3::new(((p[0] - origin[0]) * scale) as f32, ((p[1] - origin[1]) * scale) as f32, ((p[2] - origin[2]) * scale) as f32),
-            rotation: shift.map_or(q, |s| s.rotation(q)),
+            rotation: q,
             scale: Vec3::from_array(drawn.scale) * s,
         };
         if *tf != next_tf {
@@ -894,6 +999,67 @@ pub fn sync(
     }
 }
 
+/// Draws what hangs of each element as it hangs where the element is drawn, along the ground where
+/// that is nearer than it is long: made again as the element tips, or the ground beneath changes.
+pub fn hang(
+    time: Res<Time>,
+    player: Res<crate::Player>,
+    mut world: NonSendMut<crate::Live>,
+    mut commands: Commands,
+    mut visuals: ResMut<SceneVisuals>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut hanging_q: Query<(&HangingMesh, &mut Transform)>,
+) {
+    let world: &mut World = &mut world.0;
+    let visuals = &mut *visuals;
+    let (now, origin, scale) = (time.elapsed_secs_f64(), player.origin, f64::from(crate::DRAWN_AS / player.body.size));
+    let eye = player.eye.unwrap_or(player.body.eye());
+    let revision = world.composed().revision();
+    let mut looked = false;
+    for (h, mut tf) in hanging_q.iter_mut() {
+        let Some(mut hangs) = visuals.hanging.remove(&h.owner) else { continue };
+        let stands = visuals.moved(h.owner).map_or(hangs.made, |m| m.1);
+        let at = visuals.shift(h.owner).map_or(stands, |s| s.drawn);
+        let near = (0..3).map(|a| (f64::from(at.pos[a]) - eye[a]).powi(2)).sum::<f64>().sqrt() < GROUND_WITHIN;
+        let covered = |g: &Ground, tf| hanging::reach(&hangs.hung, tf).is_none_or(|(lo, hi)| g.covers(lo, hi));
+        let stale = hangs.ground.as_ref().is_none_or(|(g, of)| *of != revision || !covered(g, at));
+        let mut again = false;
+        if near && stale && !looked && now - hangs.looked >= GROUND_AGAIN {
+            // One thing's a frame: in a wood, each in its turn.
+            looked = true;
+            hangs.looked = now;
+            let found = world.ground_under(h.owner, &hangs.hung, &[at, stands]);
+            again = found.as_ref() != hangs.ground.as_ref().map(|(g, _)| g);
+            hangs.ground = found.map(|g| (g, revision));
+        }
+        let moved = |was: PlacementTransform| {
+            let off = (0..3).map(|a| (was.pos[a] - at.pos[a]).powi(2)).sum::<f32>().sqrt();
+            hanging::otherwise(was.rot, at.rot) || was.scale != at.scale || (hangs.ground.is_some() && off > 0.01 * at.scale)
+        };
+        if again || hangs.drawn.is_none_or(moved) {
+            let made = hanging::shown(&hangs.hung, at, hangs.ground.as_ref().map(|(g, _)| g));
+            let sides = hangs.sides.get_or_insert_with(|| Sides::of(&made));
+            let mut acc = BatchAccum::default();
+            acc.push_instance(&made, sides, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE);
+            if let Some(batch) = acc.finish(f64::INFINITY, true) {
+                let first = hangs.drawn.is_none();
+                let _ = meshes.insert(&hangs.mesh, batch.mesh);
+                if first && let Some(entity) = visuals.layer_entities.get(&h.owner).and_then(|e| e.first()) {
+                    commands.entity(*entity).insert(Visibility::Visible);
+                }
+            }
+            hangs.drawn = Some(at);
+        }
+        let next = Transform {
+            translation: Vec3::from_array([0, 1, 2].map(|a| ((f64::from(at.pos[a]) - origin[a]) * scale) as f32)),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::splat(scale as f32),
+        };
+        tf.set_if_neq(next);
+        visuals.hanging.insert(h.owner, hangs);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,6 +1081,8 @@ mod tests {
             layer_meshes: HashMap::new(),
             layer_entities: HashMap::new(),
             layer_triangles: HashMap::new(),
+            hanging: HashMap::new(),
+            heads: HashMap::new(),
             layer_reloc: HashMap::new(),
             light_entities: HashMap::new(),
             triangles: 0,

@@ -5,7 +5,7 @@
 ///
 /// An area is 64 m square: x and z from 0 to 64, y up, in metres, the ground about y = 0. North is
 /// the edge at z = 0, east at x = 64, south at z = 64, west at x = 0.
-package plateau:region@0.15.0;
+package plateau:region@0.16.0;
 
 interface types {
     /// A point in the area, in metres.
@@ -57,10 +57,41 @@ interface types {
         tint-b: u8,
     }
 
-    /// A raw procedural triangle mesh built in WASM.
+    /// How a part of a mesh sits where it is fastened (`0.16.0`).
+    enum fixing {
+        /// It goes with what it is fastened to, just as it is: moss, trim, a round cluster of leaves.
+        stiff,
+        /// It hangs from there: made pointing down (-y), it points down in the world however its
+        /// element lies, is carried or falls, and lies along the ground where that is nearer than it
+        /// is long. A strand of leaves, a tassel, the loose end of a rope. Only to look at.
+        hanging,
+        /// The element's script moves it about there: a door's leaf on its hinge, a wheel on its
+        /// axle. If solid it keeps a solid of its own, carved in its own frame, and goes on moving.
+        moving,
+    }
+
+    /// Where a part of a mesh is fastened, and how (`0.16.0`). An element is cut, carved, felled and
+    /// carried, and only it knows what of it hangs on what. A part goes whole with the piece that
+    /// keeps the point `at`; if that point is carved away, it is gone too.
+    record fastening {
+        /// The first of the mesh's `indices` that is this part's: it goes on to the next one's
+        /// `first`, or to the end. A multiple of three; the first part's is 0.
+        first: u32,
+        /// Where: a point inside the solid it is fastened to, in this mesh's own frame.
+        at: point,
+        /// To which instance: 0 for the element's body (every solid that does not move), or the `id`
+        /// of a solid instance that moves (the planks of a door, fastened to its leaf).
+        to: u32,
+        how: fixing,
+    }
+
+    /// A raw procedural triangle mesh built in WASM. In an element, each mesh that is not solid says
+    /// of all of it where it is fastened, and one that is solid and moves says so once; the rest of
+    /// what is solid is its body and says nothing. An area need not say (nothing of it is cut).
     record mesh-data {
         vertices: list<vertex>,
         indices: list<u32>,
+        fastened: list<fastening>,
     }
 
     /// One placed instance of a mesh in the area: static when `id == 0`, dynamic (controllable

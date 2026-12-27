@@ -405,6 +405,7 @@ fn the_wilds_come_to_the_same_on_every_machine() {
             promoted: None,
             clips: Vec::new(), clip_limits: Vec::new(),
             local_edits: Vec::new(),
+            part_edits: Vec::new(),
             author: None,
             params: Vec::new(),
             locked: false,

@@ -178,7 +178,7 @@
       "work": {
         "place": {
           "module": "elements/modules/lantern.wasm",
-          "sha256": "830afbfecb2d944d8fde1895e5b48425199945e46b7db2de7723f8c89f4f16a4",
+          "sha256": "46bda0dba835cc77ea43a8f43962a9c955af0bf4513d7a8735c42c4ffcd9b7e2",
           "at": [
             -850,
             0,

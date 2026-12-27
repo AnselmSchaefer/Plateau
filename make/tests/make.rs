@@ -285,12 +285,13 @@ fn make_element_at_cavity_holds_element_to_cavity_fit_and_shows_pictures() {
     assert!(guide_text.contains("### Fitting an opening") && guide_text.contains("struct HobbitDoor"));
 
     // The carried door makes itself for the site it is given (`host.params`, the site's measures):
-    // as it is, it fits. Round 1: its frame made to stop short of the outline -> leaves a gap
+    // as it is, it fits. Round 1: made as if the opening were four fifths as wide -> leaves a gap
     // round the opening's rim -> breaks `cavity fit`.
     let base_door = std::fs::read_to_string(root.join("elements/hobbit-door/element.rs")).unwrap();
-    assert!(base_door.contains("const BEYOND: f32 = 0.08;"));
+    let reads = "*r = params[P_RADII + k];";
+    assert!(base_door.contains(reads));
     let fitted_door = base_door.clone();
-    let too_small_door = base_door.replace("const BEYOND: f32 = 0.08;", "const BEYOND: f32 = -0.25;");
+    let too_small_door = base_door.replace(reads, "*r = 0.8 * params[P_RADII + k];");
 
     let site = Site { context, world: None, law: FitLaw::Auto };
     let dir = root.join("target/plateau-make-tests/element-cavity-fit");

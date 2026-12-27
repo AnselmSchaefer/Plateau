@@ -93,11 +93,9 @@ fn piece_retains_point(pl: &PlacedElement, local_scene: &Scene, sdf: Option<&Mes
 /// geometry on separation, revision and cold open.
 pub(super) fn check_light_fragment(pl: &PlacedElement, raw: &Scene, light: u32) -> Result<()> {
     let clipped = clip_scene_scoped(raw, &pl.clips, &pl.clip_limits);
-    let scene = if pl.is_promoted() && pl.local_edits.iter().any(crate::cut::masks_decoration) {
-        let phys = crate::cut::ObjectPhysics::compute(&clipped, pl.scale);
-        crate::cut::cull_non_solid_by_mask(&clipped, &pl.local_edits, phys.local_lo, phys.local_hi)
-    } else {
-        clipped
+    let scene = match MeshSdf::from_solid_scene(&clipped) {
+        Some(sdf) if pl.is_promoted() => crate::fastened::carve_parts(&clipped, &sdf, &pl.local_edits).unwrap_or(clipped),
+        _ => clipped,
     };
     if !scene.lights.iter().any(|l| l.id == light) || !scene.instances.iter().any(|i| i.id == light) {
         bail!("cut light fragment #{} lacks switch or bulb for active form", pl.id);

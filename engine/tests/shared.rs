@@ -278,6 +278,7 @@ fn wilderness() -> Wild {
         promoted: None,
         clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
+        part_edits: Vec::new(),
         author: None,
         params: Vec::new(),
         locked: false,
@@ -828,7 +829,7 @@ fn a_redo_that_cannot_be_finished_changes_nothing() {
     // A second part that cannot be done: its element is gone.
     let edit = Edit::carve(Shape::Sphere { radius: 0.1 }, [0.0; 3], 0.0, None, PERSON);
     let top = std::sync::Arc::make_mut(world.history.redo_of(ANN).last_mut().unwrap());
-    top.action = WorldAction::Many(vec![top.action.clone(), WorldAction::ElementSdfEdit { id: 999, edit, newly_promoted: None }]);
+    top.action = WorldAction::Many(vec![top.action.clone(), WorldAction::ElementSdfEdit { id: 999, edit: Some(edit), newly_promoted: None, parts: Vec::new() }]);
     for _ in 0..2 {
         assert!(!act(&mut world, ANN, &mut ann, Action::Redo).is_done());
         assert_eq!(world.edits.len(), 0);

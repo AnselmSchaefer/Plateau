@@ -40,6 +40,7 @@ impl Element for Rope {
         );
         // The spliced eye at its end, only to look at.
         let mut eye = MeshBuilder::new();
+        eye.stiff(point(0.6, r, 0.0));
         eye.tint(198, 172, 122);
         let knots: Vec<(Point, f32)> = (0..=10)
             .map(|k| {

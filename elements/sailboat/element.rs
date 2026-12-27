@@ -48,10 +48,13 @@ impl Element for Sailboat {
         // The mast, and the rudder's blade under the stern (shown).
         let mut rig = MeshBuilder::new();
         rig.tint(138, 102, 70);
+        rig.stiff(point(0.0, 0.03, MAST_Z));
         rig.capsule(point(0.0, 0.06, MAST_Z), point(0.0, 3.25, MAST_Z), 0.04, 6, Material::Wood);
+        rig.stiff(point(0.0, 0.05, 1.42));
         rig.cuboid(point(0.0, -0.12, 1.5), point(0.015, 0.18, 0.12), Material::Wood);
         // The sail, about its mast.
         let mut sail = MeshBuilder::new();
+        sail.moving(point(0.0, 0.03, 0.0));
         sail.tint(244, 240, 224);
         sail.cuboid(point(0.0, 1.75, 0.0), point(0.9, 1.25, 0.012), Material::Leaf);
         let mut sc = SceneBuilder::new();

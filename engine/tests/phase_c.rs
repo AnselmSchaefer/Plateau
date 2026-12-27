@@ -53,6 +53,7 @@ fn placed(id: u32, element: &CompiledElement, tf: PlacementTransform, size: f32)
         promoted: None,
         clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
+        part_edits: Vec::new(),
         author: None,
         params: Vec::new(),
         locked: false,
@@ -167,11 +168,12 @@ fn a_site_file_keeps_every_bit_and_refuses_what_is_not_one() {
     assert_eq!(SiteContext::from_text(&pond.to_text()).unwrap(), pond);
 
     for (from, to) in [
-        ("plateau-site 1", "plateau-site 2"),
+        ("plateau-site 2", "plateau-site 1"),
         ("contour ", "contour -1 "),
         ("wall wood", "wall jelly"),
         ("target ", "target NaN "),
         ("walkable 1", "walkable 1 7"),
+        ("swing ", "swing -"),
         ("ground ", "grounds "),
         ("scale ", "scale -"),
     ] {

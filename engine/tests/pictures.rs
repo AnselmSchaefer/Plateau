@@ -99,7 +99,7 @@ impl Region for Sand {
 #[test]
 fn a_leaf_is_in_the_picture_and_shades_the_ground_though_it_is_not_solid() {
     let corner = |x: f32, z: f32| Vertex { pos: [x, 0.0, z], normal: [0.0, 1.0, 0.0], material: Material::Leaf, tint: [0; 3] };
-    let leaf = MeshData { vertices: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], indices: vec![0, 1, 2, 0, 2, 3] };
+    let leaf = MeshData { vertices: vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], indices: vec![0, 1, 2, 0, 2, 3], fastened: Vec::new() };
     let hung = Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: false };
     let mut world = SceneWorld::default();
     world.add_layer(1, &Scene { meshes: vec![leaf], instances: vec![hung], lights: Vec::new() }, Some(PlacementTransform::with_rot([0.0, 2.0, 0.0], [0.0, 0.0, 0.0, 1.0], 1.0)));

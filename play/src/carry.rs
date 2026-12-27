@@ -50,7 +50,8 @@ pub struct CarriedItem {
     /// from there it comes to stand, or why it cannot; and what was asked, and when it is asked again.
     pub there: Result<Vec3, String>,
     pub asked: Option<(PlacementTransform, Instant)>,
-    pub mesh: Handle<Mesh>,
+    /// How it is drawn, if there is anything to draw.
+    pub posed: Option<crate::scene::Posed>,
 }
 
 impl CarriedItem {
@@ -146,7 +147,8 @@ pub fn spawn_visuals(
 /// Positions the in-hand carried mesh and the 1:1 translucent landing ghost each frame.
 #[allow(clippy::type_complexity)]
 pub fn sync_visuals(
-    carry: Res<CarryState>,
+    mut carry: ResMut<CarryState>,
+    mut meshes: ResMut<Assets<Mesh>>,
     player: Res<crate::Player>,
     mut assets: ResMut<CarryAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -156,7 +158,7 @@ pub fn sync_visuals(
     let Ok((mut held_tf, mut held_vis, mut held_mesh)) = held_q.single_mut() else { return };
     let Ok((mut ghost_tf, mut ghost_vis, mut ghost_mesh)) = ghost_q.single_mut() else { return };
 
-    let Some(item) = &carry.held else {
+    let Some(item) = &mut carry.bypass_change_detection().held else {
         held_vis.set_if_neq(Visibility::Hidden);
         ghost_vis.set_if_neq(Visibility::Hidden);
         return;
@@ -170,8 +172,15 @@ pub fn sync_visuals(
     let q_rot = Quat::from_array(target_rot).normalize();
 
     // 1. In-hand preview mesh positioned cleanly at lower-right of view without blocking crosshair.
-    if held_mesh.0 != item.mesh {
-        held_mesh.0 = item.mesh.clone();
+    let mesh = item.posed.as_mut().map_or_else(
+        || assets.fallback.clone(),
+        |p| {
+            p.turn(target_rot, &mut meshes);
+            p.mesh.clone()
+        },
+    );
+    if held_mesh.0 != mesh {
+        held_mesh.0 = mesh.clone();
     }
     let world_r = item.physics.world_radius(item.scale).max(1e-4);
     let compact = (player_size * 0.34 / world_r).min(1.0);
@@ -194,8 +203,8 @@ pub fn sync_visuals(
 
     // 2. Full 1:1 translucent landing ghost at aimed world point.
     if let Some(aim) = item.aim {
-        if ghost_mesh.0 != item.mesh {
-            ghost_mesh.0 = item.mesh.clone();
+        if ghost_mesh.0 != mesh {
+            ghost_mesh.0 = mesh;
         }
         let mut tf = item.target_transform(aim);
         // Where it will stand: a little out of what it is held in. Red where it has no room.

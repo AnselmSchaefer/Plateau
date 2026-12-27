@@ -21,7 +21,8 @@ use std::sync::Arc;
 use plateau_engine::atlas::Atlas;
 use plateau_engine::body::{self, Body};
 use plateau_engine::compose::{Composed, ComposedLog, SdfElementEntry, euler_quat, quat_rotate};
-use plateau_engine::cut::{clip_scene, cull_non_solid_by_mask, placement_pos_for_aim};
+use plateau_engine::cut::{clip_scene, placement_pos_for_aim};
+use plateau_engine::fastened::carve_parts;
 use plateau_engine::edit::{Edit, EditLog, SavedTile, Shape, WorldSave};
 use plateau_engine::graph::{Data, Node, Relation};
 use plateau_engine::laws;
@@ -821,9 +822,8 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     for pl in &world_o.placed {
         let raw = native_element_scene(&pl.module, pl.seed);
         let clipped = clip_scene(&raw, &pl.clips);
-        let phys = plateau_engine::cut::ObjectPhysics::compute(&clipped, pl.scale);
         let local_scene = if pl.is_promoted() && !pl.local_edits.is_empty() {
-            cull_non_solid_by_mask(&clipped, &pl.local_edits, phys.local_lo, phys.local_hi)
+            MeshSdf::from_solid_scene(&clipped).and_then(|s| carve_parts(&clipped, &s, &pl.local_edits)).unwrap_or_else(|| clipped.clone())
         } else {
             clipped.clone()
         };
@@ -872,8 +872,9 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    bounds and mass for carved/masked descendants, keeping the action log identical. I4 bumped
     //    the header twice (`plateau-world 14`), and with the old one the save's hash is the old one.
     //    Made again 2026-12-27 (hand test, group 2): pieces come to rest elsewhere, so all four
-    //    differ (the SDF and the chunks are asked with the pieces in them); the lawn's stayed.
-    const KEPT_SAVE_SHA: &str = "bf18f3e538dd84a8e7d5689287076679e0790536b2958fb3e7460102eb00667a";
+    //    differ (the SDF and the chunks are asked with the pieces in them); the lawn's stayed. Group 3 bumped the
+    //    header (`plateau-world 15`), and with the old one the save's hash is the old one.
+    const KEPT_SAVE_SHA: &str = "17874d37aa6849d048b13f9967a11d550691190147bc162dc8fdcda789e6350b";
     const KEPT_LOG_SHA: &str = "d1a101a572d542ce085f4fd0e633bead1636a32ad3f62dca29731788e0a82cd4";
     const KEPT_SDF: [u64; 8] = [
         0x32c1_d54e_4e47_c675,

@@ -90,6 +90,7 @@ fn shape(seed: u64, revision: u32) -> Scene {
         if base == 1 {
             leaves.tint(154, 209, 67);
             for side in [-1.0, 1.0] {
+                leaves.stiff(point(0.0, 0.22 + side * 0.012, 0.0));
                 leaves.ellipsoid(point(0.052 * side, 0.229 + side * 0.02, 0.0), point(0.056, 0.022, 0.033), 8, 5, Material::Leaf);
             }
         } else {
@@ -113,9 +114,11 @@ fn shape(seed: u64, revision: u32) -> Scene {
                     (point(0.0, y, 0.0), 0.074), (point(0.42 * x, y + 0.2, 0.42 * z), 0.052), (tip, 0.021),
                 ], 8, true, Material::Wood);
                 leaves.tint(112, 160 + i * 13, 61);
+                leaves.stiff(point(0.8 * x, y + 0.59, 0.8 * z));
                 leaves.ellipsoid(tip + point(0.0, 0.21, 0.0), point(0.71, 0.5, 0.68), 10, 6, Material::Leaf);
             }
             leaves.tint(175, 215, 91);
+            leaves.stiff(point(0.0, 2.95, 0.0));
             leaves.ellipsoid(point(0.0, 3.05, 0.0), point(0.95, 0.65, 0.96), 12, 8, Material::Leaf);
             add(wood, true);
         }
@@ -133,6 +136,7 @@ fn shape(seed: u64, revision: u32) -> Scene {
         add(sprout, true);
         let mut fresh = MeshBuilder::new();
         fresh.tint(148, 212, 72);
+        fresh.stiff(point(0.236, 0.505, 0.0));
         fresh.ellipsoid(point(0.24, 0.56, 0.0), point(0.14, 0.09, 0.14), 8, 5, Material::Leaf);
         add(fresh, false);
     }

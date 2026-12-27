@@ -12,7 +12,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimit
 
 use crate::check::{self, HOST, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
-use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, ClimbOffer, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
+use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, ClimbOffer, Command, ControlOffer, Description, Edge, ElementBounds, Fastening, Fixing, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +39,8 @@ pub const FUEL_TO_ASK: u64 = 2_000;
 pub const MOST_MESHES: usize = 256;
 pub const MOST_VERTICES: usize = 200_000;
 pub const MOST_INDICES: usize = 600_000;
+/// How many parts an element's meshes may say of where they are fastened, in all.
+pub const MOST_FASTENED: usize = 8_192;
 pub const MOST_INSTANCES: usize = 16_384;
 pub const MOST_LIGHTS: usize = 64;
 pub const MOST_COMMANDS: usize = 256;
@@ -1033,12 +1035,12 @@ impl Region for Wasm {
         }
         let mut out = Vec::with_capacity(len);
         for k in 0..len as u32 {
-            // A `scatter` is its mesh (16 bytes) and eight numbers of four.
-            let base = ptr + k * 48;
-            d.slice(base, 12, 4)?;
+            // A `scatter` is its mesh (24 bytes) and eight numbers of four.
+            let base = ptr + k * 56;
+            d.slice(base, 14, 4)?;
             let mesh = read_mesh(&d, base)?;
             let f = |o: u32| d.f32(base + o);
-            let s = Scatter { mesh, density: f(16)?, on: d.u32(base + 20)?, upright: f(24)?, seen: [f(28)?, f(32)?], lean: f(36)?, vary: f(40)?, sway: f(44)? };
+            let s = Scatter { mesh, density: f(24)?, on: d.u32(base + 28)?, upright: f(32)?, seen: [f(36)?, f(40)?], lean: f(44)?, vary: f(48)?, sway: f(52)? };
             s.check()?;
             out.push(s);
         }
@@ -1138,10 +1140,11 @@ fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
 
     let mut total_verts = 0usize;
     let mut total_indices = 0usize;
+    let mut total_parts = 0usize;
     let mut meshes = Vec::with_capacity(meshes_len);
-    d.slice(meshes_ptr, meshes_len, 16)?;
+    d.slice(meshes_ptr, meshes_len, 24)?;
     for m in 0..meshes_len as u32 {
-        let mesh = read_mesh(&d, meshes_ptr + m * 16)?;
+        let mesh = read_mesh(&d, meshes_ptr + m * 24)?;
         total_verts = total_verts.saturating_add(mesh.vertices.len());
         total_indices = total_indices.saturating_add(mesh.indices.len());
         if total_verts > MOST_VERTICES {
@@ -1149,6 +1152,10 @@ fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
         }
         if total_indices > MOST_INDICES {
             return Err(format_err!("the area's mesh indices are invalid or exceed {MOST_INDICES}"));
+        }
+        total_parts += mesh.fastened.len();
+        if total_parts > MOST_FASTENED {
+            return Err(format_err!("the meshes say of more than {MOST_FASTENED} parts where they are fastened"));
         }
         meshes.push(mesh);
     }
@@ -1169,7 +1176,8 @@ fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
     Ok(Scene { meshes, instances, lights })
 }
 
-/// A `mesh-data` at `base`: its vertices (28 bytes each) and indices, every one checked.
+/// A `mesh-data` at `base`: its vertices (28 bytes each), indices, and where its parts are fastened
+/// (24 bytes each), every one checked.
 fn read_mesh(d: &Bytes<'_>, base: u32) -> Result<MeshData> {
     let (vptr, vlen) = (d.u32(base)?, d.u32(base + 4)? as usize);
     let (iptr, ilen) = (d.u32(base + 8)?, d.u32(base + 12)? as usize);
@@ -1197,7 +1205,31 @@ fn read_mesh(d: &Bytes<'_>, base: u32) -> Result<MeshData> {
         }
         indices.push(idx);
     }
-    Ok(MeshData { vertices, indices })
+    let (fptr, flen) = (d.u32(base + 16)?, d.u32(base + 20)? as usize);
+    if flen > MOST_FASTENED {
+        return Err(format_err!("a mesh says of {flen} parts where they are fastened, at most {MOST_FASTENED}"));
+    }
+    let raw_f = d.slice(fptr, flen, 24)?;
+    let mut fastened: Vec<Fastening> = Vec::with_capacity(flen);
+    for b in raw_f.as_chunks::<24>().0 {
+        let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let (first, at, to) = (u(0), [u(4), u(8), u(12)].map(f32::from_bits), u(16));
+        let how = match b[20] {
+            0 => Fixing::Stiff,
+            1 => Fixing::Hanging,
+            2 => Fixing::Moving,
+            n => return Err(format_err!("a part is fastened in the way {n}, which is none of the engine's")),
+        };
+        let after = fastened.last().map_or(first == 0, |f| first > f.first);
+        if !after || !first.is_multiple_of(3) || first as usize >= ilen {
+            return Err(format_err!("a mesh of {ilen} indices has a part that begins at {first}: the first begins at 0, and each at a triangle after the last's"));
+        }
+        if !at.iter().all(|v| v.is_finite() && v.abs() <= 256.0) {
+            return Err(format_err!("a part is fastened at a non-finite or out-of-range point"));
+        }
+        fastened.push(Fastening { first, at, to, how });
+    }
+    Ok(MeshData { vertices, indices, fastened })
 }
 
 fn read_instance(b: &[u8; 52], meshes_len: usize) -> Result<Instance> {

@@ -278,11 +278,13 @@ pub struct LiveInstance {
     /// what it is placed from again when its owner moves, so a wheel turned or a door opened stays
     /// so however far its element goes, and nothing drifts however often it goes.
     pub local: Instance,
+    /// Whether it is a part its element's script moves (`MeshData::moves`), not of its body.
+    pub moves: bool,
 }
 
 impl LiveInstance {
-    fn new(owner: u32, local: Instance, instance: Instance, bounds: &MeshBounds) -> LiveInstance {
-        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0, shown: None, local };
+    fn new(owner: u32, local: Instance, instance: Instance, bounds: &MeshBounds, moves: bool) -> LiveInstance {
+        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0, shown: None, local, moves };
         live.recompute_aabb(bounds);
         live
     }
@@ -316,7 +318,7 @@ impl LiveInstance {
 
 /// A solid in mesh coordinates, shared by every pose of its instances.
 fn solid_mesh(mesh: &MeshData) -> Option<MeshSdf> {
-    MeshSdf::from_solid_scene(&Scene {
+    MeshSdf::from_all_solids(&Scene {
         meshes: vec![mesh.clone()],
         instances: vec![Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: true }],
         lights: Vec::new(),
@@ -468,7 +470,7 @@ impl SceneWorld {
         let mut solid_static = Vec::new();
         let mut placed_static = Vec::new();
         for &raw in &scene.instances {
-            if skip_solid && raw.solid {
+            if skip_solid && scene.is_body(&raw) {
                 continue;
             }
             let Some(b) = bounds.get(raw.mesh as usize) else { continue };
@@ -479,7 +481,7 @@ impl SceneWorld {
                 Some(tf) => tf.transform_instance(raw),
                 None => raw,
             };
-            let live = LiveInstance::new(owner, raw, inst, b);
+            let live = LiveInstance::new(owner, raw, inst, b, scene.moves(&raw));
             if inst.id > 0 {
                 self.dynamic.insert((owner, inst.id), live);
             } else if inst.solid {
@@ -560,7 +562,7 @@ impl SceneWorld {
         let mut solid_static = Vec::new();
         let mut placed_static = Vec::new();
         for &raw in &local_scene.instances {
-            if skip_solid && raw.solid {
+            if skip_solid && local_scene.is_body(&raw) {
                 continue;
             }
             let Some(b) = bounds.get(raw.mesh as usize) else { continue };
@@ -579,12 +581,12 @@ impl SceneWorld {
                         existing.recompute_aabb(b);
                     }
                 } else {
-                    self.dynamic.insert((owner, inst.id), LiveInstance::new(owner, raw, inst, b));
+                    self.dynamic.insert((owner, inst.id), LiveInstance::new(owner, raw, inst, b, local_scene.moves(&raw)));
                 }
             } else if inst.solid {
-                solid_static.push(LiveInstance::new(owner, raw, inst, b));
+                solid_static.push(LiveInstance::new(owner, raw, inst, b, local_scene.moves(&raw)));
             } else if !is_area_owner(owner) {
-                placed_static.push(LiveInstance::new(owner, raw, inst, b));
+                placed_static.push(LiveInstance::new(owner, raw, inst, b, local_scene.moves(&raw)));
             }
         }
         // Its lights, as they were last set (where, how bright, what colour), go with it.
@@ -742,7 +744,7 @@ impl SceneWorld {
             let Some(b) = self.bounds.get(&owner).and_then(|v| v.get(old.local.mesh as usize)) else { continue };
             let at = transform.transform_instance(old.local);
             live.local = old.local;
-            live.instance = Instance { solid: old.instance.solid && !skip_solid, ..at };
+            live.instance = Instance { solid: old.instance.solid && (!skip_solid || scene.is_moving_solid(&old.local)), ..at };
             live.visible = old.visible;
             live.shown = None;
             live.recompute_aabb(b);
@@ -1032,6 +1034,17 @@ impl SceneWorld {
     /// than `best`.
     pub fn distance_to_solids_of(&self, owner: u32, p: [f32; 3], best: f32) -> Option<f32> {
         self.nearest_of(&self.solids_of(owner), p, best)
+    }
+
+    /// `distance_to_solids_of` its body alone: not what its script moves.
+    pub fn distance_to_body_of(&self, owner: u32, p: [f32; 3], best: f32) -> Option<f32> {
+        let solids: Vec<&LiveInstance> = self.solids_of(owner).into_iter().filter(|l| !l.moves).collect();
+        self.nearest_of(&solids, p, best)
+    }
+
+    /// Where the placed layer `owner` is, if there is one.
+    pub fn layer_at(&self, owner: u32) -> Option<PlacementTransform> {
+        self.placed_at.get(&owner).copied()
     }
 
     /// The solid instances of the layer `owner`, to ask many points of (`nearest_of`).

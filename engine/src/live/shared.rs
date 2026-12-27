@@ -58,9 +58,8 @@ impl World {
     fn reach_into(&mut self, action: &WorldAction, out: &mut Reach) {
         match action {
             WorldAction::SdfEdit { edit, .. } => out.boxes.push(edit.influence_bounds()),
-            WorldAction::ElementSdfEdit { id, edit, .. } => {
-                if let Some(pl) = self.find(*id).cloned() {
-                    let w = crate::cut::local_edit_to_world(edit, pl.transform());
+            WorldAction::ElementSdfEdit { id, edit, parts, .. } => {
+                if let Some(w) = self.element_stroke(*id, edit.as_ref(), parts) {
                     out.boxes.push(w.influence_bounds());
                 }
             }
@@ -75,7 +74,7 @@ impl World {
                     out.boxes.push(corners_box(*after, lo, hi));
                 }
             }
-            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
+            WorldAction::Fell { before, after, .. } => {
                 out.boxes.extend(self.placed_box(before));
                 out.boxes.extend(self.placed_box(after));
             }
@@ -182,7 +181,7 @@ impl World {
     }
 
     /// Why `who` may not undo or redo `action` because of another's held plot, respecting any
-    /// `Edit::spare` carried by an `SdfEdit`. With `skip_settled`, `Fell` and `Refit` are passed
+    /// `Edit::spare` carried by an `SdfEdit`. With `skip_settled`, `Fell` is passed
     /// over (redo checks the swept path of every fall separately).
     pub(super) fn staked_off_action(&mut self, who: &str, action: &WorldAction, skip_settled: bool) -> Option<String> {
         if self.stakes.is_empty() {
@@ -193,7 +192,7 @@ impl World {
                 self.staked_off_sparing(who, &edit.influence_bounds(), edit.spare.as_ref().map(|sp| (sp, edit.blend)))
             }
             WorldAction::Many(all) => all.iter().find_map(|a| self.staked_off_action(who, a, skip_settled)),
-            WorldAction::Fell { .. } | WorldAction::Refit { .. } if skip_settled => None,
+            WorldAction::Fell { .. } if skip_settled => None,
             WorldAction::Become { .. } | WorldAction::Related => None,
             other => {
                 let mut reach = Reach::default();
@@ -311,17 +310,16 @@ impl World {
                 }
                 None
             }
-            WorldAction::ElementSdfEdit { id, edit, .. } => {
-                let pl = self.find(*id)?.clone();
+            WorldAction::ElementSdfEdit { id, edit, parts, .. } => {
+                let world = self.element_stroke(*id, edit.as_ref(), parts)?;
                 if let Some(why) = self.in_use(*id, author).or_else(|| self.seat_in_use(*id)) {
                     return Some(why);
                 }
-                if edit.op == crate::edit::Op::Carve
+                if world.op == crate::edit::Op::Carve
                     && let Some(why) = self.others_rest_on(author, *id)
                 {
                     return Some(why);
                 }
-                let world = crate::cut::local_edit_to_world(edit, pl.transform());
                 self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id), locked: self.is_locked(*id) })
                     .err()
                     .map(|d| d.reason)
@@ -378,7 +376,7 @@ impl World {
             }
             WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
             // An upgrade is worked out again as it is redone, its owner asked first (`upgrade`).
-            WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
+            WorldAction::Fell { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
         }
     }
 

@@ -42,7 +42,8 @@ fn sources(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).unwrap().flatten().flat_map(|e| if e.path().is_dir() { sources(&e.path()) } else { vec![e.path()] }).filter(|p| p.extension().is_some_and(|x| x == "rs")).collect()
 }
 
-/// What is kept is the model's last answer, byte for byte, the module that answer builds to on any
+/// What is kept is the model's last answer, byte for byte (or as its log says it was adapted by hand
+/// since, to a later contract), the module that answer builds to on any
 /// machine, and the report on it. The engine and what elements are written against know nothing of
 /// willows.
 #[test]
@@ -53,11 +54,13 @@ fn each_is_as_the_model_wrote_it_and_nothing_else_knows_of_willows() {
         let dir = made(name);
         let rounds = read(&dir.join("rounds/rounds.jsonl")).lines().count();
         let source = read(&dir.join("element.rs"));
-        assert_eq!(source, read(&dir.join(format!("rounds/{rounds}.rs"))), "{name}");
+        let log = read(&dir.join("log.md"));
+        let adapted = log.split_once("## Adapted by hand").is_some_and(|(_, how)| how.contains(&sha256_hex(source.as_bytes())));
+        assert!(adapted || source == read(&dir.join(format!("rounds/{rounds}.rs"))), "{name}");
         let module = std::fs::read(dir.join("element.wasm")).unwrap();
         assert!(builder.build_element(&source, &work.join(name)).unwrap() == module, "{name} builds to other bytes");
         assert!(read(&dir.join("report.md")).contains(&sha256_hex(&module)), "{name}");
-        assert!(read(&dir.join("log.md")).contains(&format!("Keeps everything it is held to, after {rounds} rounds")), "{name}");
+        assert!(log.contains(&format!("Keeps everything it is held to, after {rounds} rounds")), "{name}");
     }
     for source in ["engine/src", "sdk/src", "play/src", "net/src"].iter().flat_map(|d| sources(&repo().join(d))) {
         assert!(!read(&source).to_lowercase().contains("willow"), "{}", source.display());

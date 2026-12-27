@@ -46,7 +46,8 @@ mod setting;
 mod near;
 mod objects;
 mod partition;
-mod refit;
+mod openings;
+mod parts;
 pub mod relations;
 mod rights;
 pub mod room;
@@ -967,6 +968,9 @@ impl World {
             // What carves it now: its own strokes and the terrain's since it was promoted.
             let edits = if pl.is_promoted() { self.carving_of(&pl).map_or_else(|| pl.local_edits.clone(), |c| c.edits) } else { Vec::new() };
             out.push(crate::physics::NearSolid { tf: pl.transform(), sdf, edits, promoted: pl.is_promoted() });
+            for (_, (tf, sdf, edits, _)) in self.part_brushes(id, edit) {
+                out.push(crate::physics::NearSolid { tf, sdf, edits, promoted: false });
+            }
         }
         out
     }
@@ -1221,7 +1225,7 @@ impl World {
     }
 
     /// Draws the element `id` as it is now carved (its layer made again if that changed).
-    fn sync_carving(&mut self, id: u32) {
+    pub(super) fn sync_carving(&mut self, id: u32) {
         let Some(pl) = self.find(id).cloned() else { return };
         let carving = self.carving_of(&pl);
         if let Some(scene) = self.runtime.set_carving(&pl, carving, &mut self.scene) {
@@ -1439,15 +1443,10 @@ impl World {
             candidates.push(owner);
         }
         let (mut promoted, mut bounds_list, mut names) = (Vec::new(), Vec::new(), Vec::new());
-        // Conservative bounding-sphere radius of `edit` around `edit.center`: an element with no
-        // solid triangle within this reach only overlapped by AABB (e.g. a fallen tree's boughs
-        // behind a stump) and is not touched by the carve.
-        let reach = match edit.shape {
-            crate::edit::Shape::Sphere { radius } => radius,
-            crate::edit::Shape::Box { half, .. } => (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt(),
-            crate::edit::Shape::Cylinder { radius, half_height, .. } => (radius * radius + half_height * half_height).sqrt(),
-        } + edit.blend
-            + 1e-3;
+        // An element with no solid triangle of its body within this reach is only overlapped by its
+        // box (e.g. a fallen tree's boughs behind a stump), or reached at a part its script moves,
+        // which is carved on its own (`part_strokes`).
+        let reach = parts::brush_reach(edit);
         for id in candidates {
             // An element wholly inside the box this stroke spares is not touched by it, and must
             // not be promoted into voxels (`WORLD_PLAN.md`, V: a brush beside a tiny's reserve).
@@ -1460,7 +1459,8 @@ impl World {
             if (self.floating.contains_key(&id) || self.is_vehicle(id)) && aimed != Some(id) {
                 continue;
             }
-            if aimed != Some(id) && self.scene.distance_to_solids_of(id, edit.center, reach).is_none() {
+            let near = self.scene.distance_to_body_of(id, edit.center, reach).is_some();
+            if !near && (aimed != Some(id) || !self.part_brushes(id, edit).is_empty()) {
                 continue;
             }
             let Some(pos) = self.index_of(id) else { continue };

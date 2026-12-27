@@ -307,7 +307,7 @@ fn two_build_huts_side_by_side_and_see_each_other_work() {
 
     // Ann aims the next; bea sees what, and where.
     let at = ann.body.feet.map(|c| c as f32);
-    let aims = Showing { tool: Tool::Saw, doing: Doing::Places { module: LANTERN.into(), pos: at, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0 } };
+    let aims = Showing { tool: Tool::Saw, doing: Doing::Places { module: LANTERN.into(), pos: at, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, params: Vec::new() } };
     let until = Instant::now() + Duration::from_secs(5);
     while bea.online.shown("ann") != Some(&aims) {
         assert!(Instant::now() < until, "bea sees {:?}", bea.online.shown("ann"));

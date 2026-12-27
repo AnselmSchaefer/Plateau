@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use plateau_engine::body::Body;
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
+use plateau_engine::graph::Node;
 use plateau_engine::live::{Action, ActionLog, Actor, Driven, MOST_DRIVE_TICKS, Moved, Outcome, SETTLE_TICKS, World, replay};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::rules::{Strengths};
@@ -458,16 +459,23 @@ fn a_plane_flies_through_a_cloud_and_not_through_rock() {
     // carried, in the way beyond it.
     let plane = place(&mut world, &mut body, "elements/modules/plane.wasm", [15.0, 0.5, RUNWAY], -FRAC_PI_2);
     let cloud = place(&mut world, &mut body, "elements/modules/cloud.wasm", [44.5, -1.1, RUNWAY], 0.0);
-    let _rock = place_scaled(&mut world, &mut body, "elements/modules/pillar.wasm", [51.5, 0.0, RUNWAY], 0.0, 3.0);
+    let rock = place_scaled(&mut world, &mut body, "elements/modules/pillar.wasm", [51.5, 0.0, RUNWAY], 0.0, 3.0);
     assert_eq!(world.medium_at([44.5, 2.0, RUNWAY], 1.7), Medium::Cloud, "the cloud is cloud");
     assert_eq!(world.footing(cloud), Some(plateau_engine::live::Footing::Ground));
     sit(&mut world, &mut body, plane, 0);
+    // How high it came by its wings, before the cloud slowed it and the rock threw it back.
     let mut flew = 0.0f32;
     let mut through_cloud: Option<f32> = None;
     let mut after_cloud = 0.0f32;
+    let mut fastest = 0.0f32;
+    let mut at_last = 0.0f32;
     let steps = fly(&mut world, &mut body, plane, 420, 2.5, |w, _| {
         let p = pos(w, plane);
-        flew = flew.max(above_ground(w, plane));
+        if through_cloud.is_none() {
+            flew = flew.max(above_ground(w, plane));
+        }
+        fastest = fastest.max(speed(w, plane));
+        at_last = speed(w, plane);
         let middle = w.find(plane).unwrap().transform().local_to_world_point([0.0, 1.0, -0.4]);
         if w.medium_at(middle, 1.7) == Medium::Cloud {
             through_cloud.get_or_insert(p[0]);
@@ -476,13 +484,12 @@ fn a_plane_flies_through_a_cloud_and_not_through_rock() {
             after_cloud = after_cloud.max(p[0] - x);
         }
     });
-    let to = pos(&world, plane);
-    assert!(flew > 1.0, "it flew: its wheels {flew} m above the ground at most");
+    assert!(flew > 0.4, "it flew: its wheels {flew} m above the ground at most");
     assert!(through_cloud.is_some(), "it flew into the cloud");
     assert!(after_cloud > 3.0, "and on through it: {after_cloud} m on");
     assert!(steps.driven.iter().any(|d| d.within == "cloud"), "in cloud, as the world says");
-    assert!(to[0] < 51.5, "the rock stopped it: {to:?}");
-    assert!(steps.moved.iter().any(|m| m.met.is_some()), "it met something");
+    assert!(steps.moved.iter().any(|m| m.met == Some(Node::Element(rock))), "it met the rock");
+    assert!(at_last < 0.2 * fastest, "and the rock stopped it: {at_last} m/s at last, {fastest} at most");
     laws_hold(&mut world);
 }
 

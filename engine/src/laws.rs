@@ -18,6 +18,7 @@
 //! | `materials_go_down` | Below every solid surface reached, thin surface coats (grass, moss, leaf) give way to subsoil or core material (soil, mud, sand, stone, wood) |
 //! | `sketch_materials` | Blue is water, grey is stone rock/cliff, brown is land (not water), within a tolerance |
 //! | `sketch_places` | Every orange mark is reached by the tiny alone |
+//! | `fastened` | Every part of an element that is not its body is fastened at a point inside its body, or inside the moving part it goes with, as it is made, and, what moves or hangs, as its script moves it; what hangs hangs below that point |
 //! | `borders_match` | Ground height, water level, and surface material are continuous along a shared edge with a neighbouring area |
 //!
 //! And those a live world's graph keeps (`WORLD_PLAN.md`, phase F; `world_graph` asks them all):
@@ -2278,6 +2279,104 @@ pub fn body_clear(area: &mut dyn Region, body: &crate::body::Body) -> Result<Ver
     } else {
         Ok(Err(format!("body of height {:.3} m at {} is inside a solid", body.size, at(body.feet.map(|c| c as f32), body.size))))
     }
+}
+
+/// How far inside a solid a fastening's point is to be, at least: more than a rounding.
+pub const FASTENED_WITHIN: f32 = 1e-4;
+
+/// Every part of an element that is not its body is fastened inside what it says it is fastened to
+/// (`fastened`), given `params`, at every stage of its life if it has one, as it is made and after its
+/// script has moved it about, used and left alone; and what hangs is made hanging down.
+pub fn fastened(element: &crate::compose::CompiledElement, seed: u64, params: &[f32]) -> Result<Verdict> {
+    if !element.definition.staged {
+        return fastened_at(element, seed, params);
+    }
+    let given = element.definition.parameters(params)?;
+    for revision in 0..element.definition.forms.len() {
+        let mut params = given.clone();
+        params[0] = revision as f32;
+        if let Err(why) = fastened_at(element, seed, &params)? {
+            return Ok(Err(format!("as {}: {why}", element.definition.forms[revision].name)));
+        }
+    }
+    Ok(Ok(()))
+}
+
+fn fastened_at(element: &crate::compose::CompiledElement, seed: u64, params: &[f32]) -> Result<Verdict> {
+    let mut guest = element.compiled.instantiate_with(seed, params)?;
+    let mut scene = guest.scene()?;
+    if let Err(e) = scene.check_fastened() {
+        return Ok(Err(format!("{e:#}")));
+    }
+    let bounds = element.sdf_bounds_for(params);
+    if let Err(why) = fastened_in(&scene, bounds.is_some(), &mut guest, false)? {
+        return Ok(Err(why));
+    }
+    // Used by someone before it, then left to itself for two seconds.
+    let mut who = crate::PlayerState { feet: [0.0, 0.0, 2.0], eye: [0.0, 1.5, 2.0], look: [0.0, 0.0, -1.0], size: 1.7, grounded: true, aim: [0.0, 1.0, 0.0], ..Default::default() };
+    who.target = scene.instances.iter().map(|i| i.id).find(|&id| id > 0).unwrap_or(0);
+    let mut told = guest.interact(1.0, &who, &[who])?;
+    for k in 0..120 {
+        told.extend(guest.tick(1.0 / 60.0, 1.0 + k as f32 / 60.0, &[who])?);
+        if k % 30 != 29 {
+            continue;
+        }
+        for c in told.drain(..) {
+            if let crate::Command::SetTransform(to) = c {
+                for i in scene.instances.iter_mut().filter(|i| i.id == to.id) {
+                    *i = crate::Instance { mesh: i.mesh, solid: i.solid, ..to };
+                }
+            }
+        }
+        if let Err(why) = fastened_in(&scene, bounds.is_some(), &mut guest, true)? {
+            return Ok(Err(format!("once used, after {:.1} s: {why}", (k + 1) as f32 / 60.0)));
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// Of a scene its script has `moved`, only what moves or hangs is asked: that is moved about its point,
+/// while what is stiff may shiver (a crown of leaves in the wind).
+fn fastened_in(scene: &crate::Scene, is_sdf: bool, guest: &mut crate::wasm::Wasm, moved: bool) -> Result<Verdict> {
+    use crate::mesh_sdf::MeshSdf;
+    let body = MeshSdf::from_solid_scene(scene);
+    let mut moving = std::collections::BTreeMap::new();
+    let mut answers = Vec::new();
+    for (k, inst) in scene.instances.iter().enumerate() {
+        let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
+        for (n, (f, range)) in mesh.parts().enumerate() {
+            if moved && f.how == crate::Fixing::Stiff {
+                continue;
+            }
+            let at = crate::scene::instance_local_to_world(f.at, inst);
+            let solid = if f.to == 0 { body.as_ref() } else { moving.get(&f.to) };
+            let mut far = solid.and_then(|s: &MeshSdf| s.sample(at, f32::INFINITY)).map_or(f32::INFINITY, |a| a.distance);
+            if f.to == 0 && is_sdf {
+                guest.sample(&[at], crate::Size::Person.height(), &mut answers)?;
+                far = far.least(answers[0].distance);
+            }
+            let part = || format!("part {n} of mesh {} (instance {k}, id {})", inst.mesh, inst.id);
+            if far > -FASTENED_WITHIN {
+                let to = if f.to == 0 { "the element's body".to_string() } else { format!("the moving part {}", f.to) };
+                let off = if far.is_finite() { format!("{} outside it, or on its surface", length(far.most(0.0))) } else { "there is none".to_string() };
+                return Ok(Err(format!("{} is fastened at ({:.3}, {:.3}, {:.3}), which is not inside {to}: {off}. Name a point inside the solid it sits on, and put a solid there if there is none", part(), at[0], at[1], at[2])));
+            }
+            if f.how == crate::Fixing::Hanging {
+                let ys = mesh.indices[range].iter().map(|&i| mesh.vertices[i as usize].pos[1]);
+                let (sum, count) = ys.fold((0.0f32, 0u32), |(s, c), y| (s + y, c + 1));
+                if count > 0 && sum / count as f32 > f.at[1] {
+                    return Ok(Err(format!("{} hangs from ({:.3}, {:.3}, {:.3}) but is made above it: what hangs is made pointing down", part(), at[0], at[1], at[2])));
+                }
+            }
+        }
+        if scene.is_moving_solid(inst) {
+            let alone = crate::Scene { meshes: scene.meshes.clone(), instances: vec![*inst], lights: Vec::new() };
+            if let Some(s) = MeshSdf::from_all_solids(&alone) {
+                moving.insert(inst.id, s);
+            }
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// Phase L law: a character module evaluates bit-identically with and without NaN canonicalization.

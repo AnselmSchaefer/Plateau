@@ -489,6 +489,7 @@ impl crate::compose::CompiledElement {
             }
         }
         let scene = super::read_scene(d, ret + 4)?;
+        scene.check_fastened()?;
         guest.finish_life("describe-body", ret)?;
         let ends = ends.into_iter().flat_map(|(low, high)| [low, high]).collect();
         Ok(ProposedBody { scene, anchors, ends, climbs: offers.climbs })

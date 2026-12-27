@@ -570,7 +570,7 @@ impl World {
             return self.lives.stage(previous.value.clone(), previous.kept(), generation, previous.refusal, site).map(Some);
         }
         // A split cannot reproduce the parent's initial state on every fragment.
-        if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
+        if !pl.clips.is_empty() || !pl.local_edits.is_empty() || !pl.part_edits.is_empty() {
             return Ok(None);
         }
         pl.params = el.definition.parameters(&pl.params)?;

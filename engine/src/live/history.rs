@@ -14,18 +14,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::Material;
 use crate::math::Exact;
-use crate::compose::{PlacedElement, PlacementTransform};
+use crate::compose::{PartEdit, PlacedElement, PlacementTransform};
 use crate::edit::Edit;
 use crate::graph::GraphDelta;
 
 /// One change, as undo and redo need it.
+#[allow(clippy::large_enum_variant)] // few are kept, each behind the `Arc` of what was done
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum WorldAction {
     /// A stamp on the terrain, made at `index` in the edit log, and the scene elements it promoted
     /// (id, edit index). A carve that takes only some materials keeps its field, to be done again.
-    SdfEdit { edit: Edit, index: usize, promoted_ids: Vec<(u32, usize)>, mask: Option<Arc<crate::edit::MaskField>> },
-    /// A stamp on a placed element, in its frame, and whether it promoted it (at that edit index).
-    ElementSdfEdit { id: u32, edit: Edit, newly_promoted: Option<usize> },
+    /// And what it did to the moving parts of elements it reached (id, stroke).
+    SdfEdit { edit: Edit, index: usize, promoted_ids: Vec<(u32, usize)>, mask: Option<Arc<crate::edit::MaskField>>, parts: Vec<(u32, PartEdit)> },
+    /// A stamp on a placed element: on its body, in its frame, if it reached that, and whether it
+    /// promoted it (at that edit index); and on each part its script moves that it reached.
+    ElementSdfEdit { id: u32, edit: Option<Edit>, newly_promoted: Option<usize>, parts: Vec<PartEdit> },
     PlaceElement(PlacedElement),
     RemoveElement(PlacedElement),
     /// An element chopped into a lower and an upper piece.
@@ -41,9 +44,6 @@ pub enum WorldAction {
     /// into it its own, if it was promoted).
     /// Keep each swept box even on open ground. A new plot can exist by redo.
     Fell { before: PlacedElement, after: PlacedElement, sweeps: Vec<super::shared::Box3> },
-    /// An element fitted again to the opening it fills, once a change reached it (phase I): as it
-    /// was, and as it was made for the opening as it is now (new params, where the new site is).
-    Refit { before: PlacedElement, after: PlacedElement },
     /// An element given another version of its module (`upgrade`): as it was and as it was made,
     /// the bytes of each version (SHA-256), and the life it had, if it lived.
     Upgrade {
@@ -100,7 +100,7 @@ impl WorldAction {
                     element(pl, to);
                 }
             }
-            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
+            WorldAction::Fell { before, after, .. } => {
                 element(before, to);
                 element(after, to);
             }
@@ -147,10 +147,6 @@ impl WorldAction {
                     }
                 }
             }
-            WorldAction::Refit { before, after } => {
-                f(before.id, &mut before.pos, When::Before);
-                f(after.id, &mut after.pos, When::After);
-            }
             WorldAction::Upgrade { before, after, .. } => {
                 f(before.id, &mut before.pos, When::Before);
                 f(after.id, &mut after.pos, When::After);
@@ -193,12 +189,12 @@ impl WorldAction {
 
     fn elements_into(&self, out: &mut Vec<u32>) {
         match self {
-            WorldAction::SdfEdit { promoted_ids, .. } => out.extend(promoted_ids.iter().map(|&(id, _)| id)),
+            WorldAction::SdfEdit { promoted_ids, parts, .. } => out.extend(promoted_ids.iter().map(|&(id, _)| id).chain(parts.iter().map(|&(id, _)| id))),
             WorldAction::ElementSdfEdit { id, .. } | WorldAction::RelocateElement { id, .. } => out.push(*id),
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => out.push(pl.id),
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => out.push(pl.id),
             WorldAction::CutElement { original, lower, upper } => out.extend([original.id, lower.id, upper.id]),
-            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => out.extend([before.id, after.id]),
+            WorldAction::Fell { before, after, .. } => out.extend([before.id, after.id]),
             WorldAction::Upgrade { before, .. } => out.push(before.id),
             WorldAction::Many(all) => {
                 for a in all {
@@ -216,7 +212,7 @@ impl WorldAction {
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => vec![pl],
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => vec![pl],
             WorldAction::CutElement { original, lower, upper } => vec![original, lower, upper],
-            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => vec![before, after],
+            WorldAction::Fell { before, after, .. } => vec![before, after],
             WorldAction::Upgrade { before, after, .. } => vec![before, after],
             WorldAction::Many(all) => return all.iter().for_each(|a| a.modules_into(out)),
             WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => vec![],
@@ -281,7 +277,7 @@ impl Done {
                         shift_promoted(pl, shift);
                     }
                 }
-                WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
+                WorldAction::Fell { before, after, .. } => {
                     shift_promoted(before, shift);
                     shift_promoted(after, shift);
                 }
@@ -408,7 +404,7 @@ impl History {
                         }
                     }
                 }
-                WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
+                WorldAction::Fell { before, after, .. } => {
                     for pl in [before, after] {
                         if pl.id == id && pl.clips.len() == limits.len() {
                             pl.clip_limits = limits.to_vec();

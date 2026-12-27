@@ -1552,7 +1552,7 @@ pub fn capture(world: &mut World, who: &str, (lo, hi): ([f32; 3], [f32; 3]), sit
             Some("it is being carried")
         } else if world.life(pl.id).is_some() {
             Some("it lives, and would begin again elsewhere")
-        } else if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
+        } else if !pl.clips.is_empty() || !pl.local_edits.is_empty() || !pl.part_edits.is_empty() {
             Some("it was cut or carved, and only whole things are set down again")
         } else {
             None
