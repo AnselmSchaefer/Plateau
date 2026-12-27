@@ -14,6 +14,7 @@
 
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
+pub mod asked;
 pub mod atlas;
 pub mod blueprint;
 pub mod body;
@@ -27,6 +28,7 @@ pub mod edit;
 pub mod fastened;
 pub mod fit;
 pub mod gallery;
+pub mod ghost;
 pub mod hanging;
 pub mod gait;
 pub mod pose;

@@ -17,7 +17,7 @@ use crate::shows::Showing;
 
 /// How this is spoken: both sides must speak the same, and their engines be the same too, or their
 /// worlds would come apart.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// How often each side says it is there, if it has nothing else to say.
 const HERE_EVERY: Duration = Duration::from_secs(2);
 /// How long a side hears nothing before the other is taken to be gone.

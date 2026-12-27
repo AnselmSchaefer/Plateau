@@ -15,9 +15,12 @@
 //! - **The work** (`next`): the next step of a project, as its plan has it, if that is there already,
 //!   or is still what its design comes to on the site as it is now. It needs the design from the
 //!   Gallery and nothing else: no model, no network.
+//! - **The change** (`change`): something built by one design made into what another one is, only what
+//!   differs taken down and built. Another design is another version of the first, or that without
+//!   some of its steps (`Blueprint::without`).
 //! - **Capture** (`capture`): what a player built by hand in a box of the world, as a design of its
 //!   own: theirs alone, without who and where they were.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -29,7 +32,8 @@ use crate::fit::fit_to_site;
 use crate::gallery::{Gallery, Kind};
 use crate::graph::Opening;
 use crate::laws::length;
-use crate::live::projects::{Cost, MAX_STEPS, MAX_TICKS, MAX_UNITS, Missing, Plan, Probe, Step as Approved, Work as Pinned};
+use crate::live::projects::{Cost, MAX_STEPS, MAX_TICKS, MAX_UNITS, Missing, Plan, Probe, Step as Approved, Then, Work as Pinned};
+use crate::live::shared::Box3;
 use crate::live::{Action, Actor, Outcome, SculptTarget, World};
 use crate::math::Exact;
 use crate::modules::{ModuleCheck, exact_bytes, locate, relative_to_root, sha256_hex};
@@ -407,6 +411,29 @@ impl Blueprint {
         Ok(design)
     }
 
+    /// It without the steps `out`, and without the checks `unkept`, which are not so without them.
+    /// `Err`: there is no such step, or it is one of a design this one builds, which goes as a whole.
+    pub fn without(&self, out: &[String], unkept: &[String]) -> Result<Blueprint, String> {
+        if let Some(name) = out.iter().find(|n| !self.steps.iter().any(|s| s.id == **n)) {
+            return Err(match name.split_once('.').filter(|(of, _)| self.steps.iter().any(|s| s.id == *of)) {
+                Some((of, _)) => format!("{name} is a step of {of}, which is left out whole or not at all"),
+                None => format!("it has no step {name:?}"),
+            });
+        }
+        let mut left = self.clone();
+        left.steps.retain(|s| !out.contains(&s.id));
+        left.checks.retain(|c| !unkept.contains(&c.name));
+        if !out.is_empty() {
+            let (named, counted) = (format!("{} without {}", self.name, out.join(", ")), format!(" without {} of its steps", out.len()));
+            // As many of its own words as leave room to say so.
+            let fits = |own: &&str| own.len() + counted.len() <= 80;
+            let own = self.name.char_indices().map(|(i, c)| &self.name[..i + c.len_utf8()]).take_while(fits).last().unwrap_or_default();
+            left.name = if named.len() <= 80 { named } else { format!("{own}{counted}") };
+        }
+        left.check()?;
+        Ok(left)
+    }
+
     /// As it is kept: what its hash is of.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
@@ -531,6 +558,17 @@ struct Whole {
 }
 
 impl Whole {
+    /// It with its steps in the order they have in `plan`: what a project had done before it was made
+    /// into this comes first there.
+    fn in_order_of(mut self, plan: &Plan) -> Result<Whole, String> {
+        let at = |s: &Flat| plan.steps.iter().position(|p| p.name == s.name);
+        if self.steps.len() != plan.steps.len() || self.steps.iter().any(|s| at(s).is_none()) {
+            return Err("its design is not the one it was planned by".into());
+        }
+        self.steps.sort_by_key(at);
+        Ok(self)
+    }
+
     /// Check the actual fitted or configured component, including visible details
     /// and landforms. Both the kept boxes and the component are in world axes.
     fn check_piece(&self, world_: &World, site: Site, id: u32) -> Result<(), String> {
@@ -618,6 +656,17 @@ impl Designs {
         let parts: Vec<String> = design.steps.iter().filter_map(|s| if let Work::Build { blueprint, .. } = &s.work { Some(blueprint.clone()) } else { None }).collect();
         self.0.insert(sha256.to_string(), design);
         parts.iter().try_for_each(|p| self.take(gallery, p, depth + 1))
+    }
+
+    /// The design `sha256` without some of its steps and checks (`Blueprint::without`): its hash, and it
+    /// with what it still builds.
+    pub fn without(&self, sha256: &str, out: &[String], unkept: &[String]) -> Result<(String, Designs), String> {
+        let left = self.get(sha256).ok_or("no such blueprint")?.without(out, unkept)?;
+        let sha = sha256_hex(left.to_json().as_bytes());
+        let mut designs = self.clone();
+        designs.0.remove(sha256);
+        designs.0.insert(sha.clone(), left);
+        Ok((sha, designs))
     }
 
     pub fn get(&self, sha256: &str) -> Option<&Blueprint> {
@@ -711,6 +760,36 @@ impl Designs {
     /// The steps of the whole, each as it would be written by itself, in the design's own axes.
     pub fn steps(&self, sha256: &str) -> Result<Vec<Step>, String> {
         Ok(self.expand(sha256)?.steps.into_iter().map(|s| Step { id: s.name, work: s.work }).collect())
+    }
+
+    /// Every step of the whole as it lies at `site`, and the stroke it makes, if it makes one.
+    pub(crate) fn at(&self, sha256: &str, site: Site) -> Result<Vec<(Work, Option<Edit>)>, String> {
+        let whole = self.expand(sha256)?.turned(site.turn)?;
+        let size = whole.builder as f32 / 1000.0;
+        Ok(whole.steps.into_iter().map(|s| { let edit = s.stroke(&site, size); (s.work, edit) }).collect())
+    }
+
+    /// About what building it takes, wherever that is: every stroke as if nothing of it were there, and
+    /// what is set down as if it weighed nothing.
+    pub fn about(&self, sha256: &str) -> Result<Cost, String> {
+        let site = Site { origin: [0; 3], turn: 0 };
+        let mut sum = Cost::default();
+        for (work, edit) in self.at(sha256, site)? {
+            let volume = edit.as_ref().map_or(0.0, volume_of);
+            let (dug, put, piece) = match &work {
+                Work::Dig(_) => (volume, 0.0, None),
+                Work::Add { .. } => (0.0, volume, None),
+                Work::Place { .. } | Work::Fit { .. } => (0.0, 0.0, Some(0.0)),
+                Work::Survey(_) | Work::Build { .. } => continue,
+            };
+            sum.ticks += labour(dug, put, piece);
+            if let Work::Add { of, .. } = &work {
+                let of = material(of)?;
+                let (timber, stone) = supplies(&[(of, volume * material_props(of).density_kg_m3)]);
+                (sum.timber, sum.stone) = (sum.timber + timber, sum.stone + stone);
+            }
+        }
+        Ok(sum)
     }
 
     /// The steps of the whole as they would lie at `site`, whether or not they can be done there.
@@ -1038,8 +1117,16 @@ pub struct Estimate {
     pub trouble: Vec<String>,
     /// What can be built, and will not look as it was meant to.
     pub notes: Vec<String>,
-    /// The checks it keeps when it is done.
+    /// The checks it keeps when it is done, and those it does not (what is wrong is in `trouble`).
     pub kept: Vec<String>,
+    pub unkept: Vec<String>,
+}
+
+impl Cost {
+    /// In words: the time it takes, and what it uses up.
+    pub fn told(&self) -> String {
+        format!("{:.1} s of work{}{}", self.ticks as f32 / 60.0, units(self.timber, "timber"), units(self.stone, "stone"))
+    }
 }
 
 impl Estimate {
@@ -1062,11 +1149,11 @@ impl Estimate {
         let kg = |of: &[(Material, f32)]| of.iter().map(|(m, kg)| format!("{} of {}", crate::cut::format_mass(*kg), m.name())).collect::<Vec<_>>().join(", ");
         let mut out: Vec<String> = self.steps.iter().map(|s| {
             let state = if s.done { "done  " } else if s.there { "there " } else { "to do " };
-            let cost = if s.cost == Cost::default() { String::new() } else { format!("  ({:.1} s of work{}{})", s.cost.ticks as f32 / 60.0, units(s.cost.timber, "timber"), units(s.cost.stone, "stone")) };
+            let cost = if s.cost == Cost::default() { String::new() } else { format!("  ({})", s.cost.told()) };
             format!("{state} {}: {}{cost}", s.name, s.says)
         }).collect();
         let t = self.total();
-        out.push(format!("in all {:.1} s of work{}{}", t.ticks as f32 / 60.0, units(t.timber, "timber"), units(t.stone, "stone")));
+        out.push(format!("in all {}", t.told()));
         for (what, of) in [("puts down", &self.needs), ("digs up", &self.yields)] {
             if !of.is_empty() {
                 out.push(format!("{what} about {}", kg(of)));
@@ -1120,7 +1207,10 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
         None => None,
     };
     let (design, site) = prior.as_ref().map_or((design.to_string(), site), |p| (p.plan.blueprint.clone(), Site { origin: p.plan.origin, turn: p.plan.turn }));
-    let whole = designs.expand(&design)?.turned(site.turn)?;
+    let mut whole = designs.expand(&design)?.turned(site.turn)?;
+    if let Some(p) = &prior {
+        whole = whole.in_order_of(&p.plan)?;
+    }
     let size = whole.builder as f32 / 1000.0;
     let done = prior.as_ref().map_or(0, |p| p.completed());
     let mut body = by.body.clone();
@@ -1129,7 +1219,7 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
             id: prior.as_ref().map_or_else(|| world.next_project_id(), |p| p.plan.id),
             blueprint: design, origin: site.origin, turn: site.turn, size_mm: whole.builder, timber: 0, stone: 0, steps: Vec::new(),
         },
-        steps: Vec::new(), needs: Vec::new(), yields: Vec::new(), pieces: Vec::new(), trouble: Vec::new(), notes: Vec::new(), kept: Vec::new(),
+        steps: Vec::new(), needs: Vec::new(), yields: Vec::new(), pieces: Vec::new(), trouble: Vec::new(), notes: Vec::new(), kept: Vec::new(), unkept: Vec::new(),
     };
     if body.size != size {
         out.trouble.push(format!("it is built by someone {} tall, and you are {}", length(size), length(body.size)));
@@ -1260,7 +1350,10 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
         world.restore(&finished).map_err(words)?;
         match keeps(&mut world, who, check, &site, size) {
             Ok(()) => out.kept.push(check.name.clone()),
-            Err(why) => out.trouble.push(format!("{}: {why}", check.name)),
+            Err(why) => {
+                out.trouble.push(format!("{}: {why}", check.name));
+                out.unkept.push(check.name.clone());
+            }
         }
     }
     world.restore(&finished).map_err(words)?;
@@ -1274,6 +1367,168 @@ pub fn estimate(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &s
     world.restore(&finished).map_err(words)?;
     look(&mut world);
     Ok(out)
+}
+
+/// `design` without the steps `out`, as `tried` finds it: it as it is then (its hash, and it with every
+/// design in it), and what it comes to. A check that is kept with those steps and not without them is
+/// left out with them, and that is told; one that is not kept either way still speaks against it.
+fn lessened<T>(
+    designs: &Designs, design: &str, out: &[String], comes: fn(&mut T) -> &mut Estimate, tried: &mut dyn FnMut(&Designs, &str) -> Result<T, String>,
+) -> Result<(String, Designs, T), String> {
+    if out.is_empty() {
+        return Ok((design.to_string(), designs.clone(), tried(designs, design)?));
+    }
+    let without = |unkept: &[String], tried: &mut dyn FnMut(&Designs, &str) -> Result<T, String>| -> Result<(String, Designs, T), String> {
+        let (sha256, left) = designs.without(design, out, unkept)?;
+        let is = tried(&left, &sha256)?;
+        Ok((sha256, left, is))
+    };
+    let mut first = without(&[], tried)?;
+    let e = comes(&mut first.2);
+    let unkept = e.unkept.clone();
+    if unkept.is_empty() || unkept.len() < e.trouble.len() {
+        return Ok(first);
+    }
+    let mut with = tried(designs, design)?;
+    let lost: Vec<String> = unkept.into_iter().filter(|c| comes(&mut with).kept.contains(c)).collect();
+    if lost.is_empty() {
+        return Ok(first);
+    }
+    let mut left = without(&lost, tried)?;
+    comes(&mut left.2).notes.extend(lost.iter().map(|c| format!("without {} it is not held to this any more: {c}", out.join(", "))));
+    Ok(left)
+}
+
+/// `design` without the steps `out`, tried at `site`.
+pub fn estimate_without(save: WorldSave, by: &Builder<'_>, designs: &Designs, design: &str, out: &[String], site: Site, look: &mut dyn FnMut(&mut World)) -> Result<(String, Designs, Estimate), String> {
+    lessened(designs, design, out, |e| e, &mut |of, sha256| estimate(save.clone(), by, of, sha256, site, None, look))
+}
+
+#[allow(clippy::too_many_arguments)]
+/// What the project `id` built, by what is in `was`, made into what `design` without the steps `out` is.
+pub fn change_without(save: WorldSave, by: &Builder<'_>, was: &Designs, now: &Designs, design: &str, out: &[String], id: u32, look: &mut dyn FnMut(&mut World)) -> Result<(String, Designs, Changed), String> {
+    lessened(now, design, out, |c: &mut Changed| &mut c.estimate, &mut |of, sha256| change(save.clone(), by, was, of, sha256, id, look))
+}
+
+/// What it takes to make what a project built into what another design is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changed {
+    /// The steps of it that are taken down, in order; what they had cost; and those that only looked.
+    pub down: Vec<String>,
+    pub back: Cost,
+    looked: Vec<String>,
+    /// What of them stays all the same, in words: it was there before, or was made by hand.
+    pub stays: Option<String>,
+    /// The other design on what is left, in which all of that is there already.
+    pub estimate: Estimate,
+    /// What the project goes on by: what is left of it first, and then what is new.
+    pub plan: Plan,
+    left: usize,
+}
+
+impl Changed {
+    /// What is taken down, and what comes back of what it had cost, in a line; if anything is.
+    pub fn down_told(&self) -> Option<String> {
+        let down: Vec<&str> = self.down.iter().filter(|n| !self.looked.contains(n)).map(String::as_str).collect();
+        (!down.is_empty()).then(|| format!("taken down first: {} ({} given back)", down.join(", "), self.back.told()))
+    }
+
+    /// What is asked of the world for it. What is new is done without its owner where `delegated` says.
+    pub fn asked(&self, delegated: impl Fn(&str) -> bool) -> Action {
+        let mut plan = self.plan.clone();
+        plan.steps[self.left..].iter_mut().for_each(|s| s.delegated = delegated(&s.name));
+        Action::TakeDown { project: plan.id, steps: self.down.clone(), then: Then::Into(plan.into()) }
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.down_told().into_iter().chain(self.stays.clone()).collect();
+        out.extend(self.estimate.lines());
+        out
+    }
+}
+
+/// Which of `was` and `now` are the same step, in the same order: the most that can be.
+fn alike_in(was: &[Flat], now: &[Flat]) -> Vec<(usize, usize)> {
+    let (n, m) = (was.len(), now.len());
+    let mut most = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            most[i][j] = if was[i].work == now[j].work { 1 + most[i + 1][j + 1] } else { most[i + 1][j].max(most[i][j + 1]) };
+        }
+    }
+    let (mut out, mut i, mut j) = (Vec::new(), 0, 0);
+    while i < n && j < m {
+        if was[i].work == now[j].work {
+            out.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if most[i + 1][j] >= most[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// What it would take to make what the project `id` built, finished or not, into what `design` is, at the
+/// same site: which of its steps are taken down again, those that are not in the new design and what was
+/// done over them, and what is then built. Tried on a copy of `save`, as `estimate` does. `was` holds the
+/// design it was built by.
+pub fn change(save: WorldSave, by: &Builder<'_>, was: &Designs, now: &Designs, design: &str, id: u32, look: &mut dyn FnMut(&mut World)) -> Result<Changed, String> {
+    let open = || World::open(save.clone(), None, by.root, Limits::default(), ModuleCheck::Strict, by.body.size).map(|(w, _)| w).map_err(|e| format!("the copy could not be opened: {e:#}"));
+    let world = open()?;
+    let p = world.project(id).cloned().ok_or_else(|| format!("there is no project {id} here"))?;
+    let site = Site { origin: p.plan.origin, turn: p.plan.turn };
+    let (old, new) = (was.expand(&p.plan.blueprint)?.turned(site.turn)?.in_order_of(&p.plan)?, now.expand(design)?.turned(site.turn)?);
+    if old.builder != new.builder {
+        return Err(format!("it was built by someone {} mm tall, and the other design is for someone {} mm", old.builder, new.builder));
+    }
+    let done = p.completed();
+    let same = alike_in(&old.steps[..done], &new.steps);
+    let laid = now.laid(design, site)?;
+    let mut gone: BTreeSet<usize> = (0..done).filter(|i| !same.iter().any(|(k, _)| k == i)).collect();
+    loop {
+        // What is new goes in before the next that is there: what was done after that, where it reaches,
+        // was done without it.
+        let stays = |j: usize| same.iter().any(|(i, k)| *k == j && !gone.contains(i));
+        let also: Vec<(usize, Box3)> = laid.iter().enumerate().filter(|(j, l)| l.does != Does::Look && !stays(*j)).map(|(j, l)| {
+            let before = same.iter().find(|(_, k)| *k > j).map_or(done, |(i, _)| *i);
+            (before, (l.bounds[0], l.bounds[1]))
+        }).collect();
+        gone = world.resting_on(id, &gone, &also);
+        let steps: Vec<&Approved> = gone.iter().map(|&i| &p.plan.steps[i]).collect();
+        let down: Vec<String> = steps.iter().map(|s| s.name.clone()).collect();
+        let (mut copy, mut body, mut notes) = (open()?, by.body.clone(), Vec::new());
+        let stay = match copy.apply_settled(Actor { id: by.who, body: &mut body }, Action::TakeDown { project: id, steps: down.clone(), then: Then::Over }) {
+            Outcome::Done(s) => {
+                if !s.fell.is_empty() {
+                    notes.push(format!("{} would fall as it is taken down", s.fell.iter().map(|&f| copy.element_name(f)).collect::<Vec<_>>().join(" and ")));
+                }
+                s.said.as_ref().and_then(|s| s.split_once("; ")).map(|(_, stays)| stays.to_string())
+            }
+            other => return Err(other.said().unwrap_or("it cannot be taken down").to_string()),
+        };
+        let mut estimate = estimate(copy.to_save(), by, now, design, site, None, look)?;
+        // What was changed since by hand is built again, with what was done over it.
+        let left: Vec<(usize, usize)> = same.iter().filter(|(i, _)| !gone.contains(i)).copied().collect();
+        let spoilt: Vec<usize> = left.iter().filter(|(_, j)| estimate.steps.get(*j).is_some_and(|s| !s.there && s.action.is_some())).map(|(i, _)| *i).collect();
+        if !spoilt.is_empty() {
+            gone.extend(spoilt);
+            continue;
+        }
+        let kept = left.iter().map(|&(i, j)| Approved { name: new.steps[j].name.clone(), ..p.plan.steps[i].clone() });
+        let rest = estimate.plan.steps.iter().enumerate().filter(|(j, _)| !left.iter().any(|(_, k)| k == j)).map(|(_, s)| s.clone());
+        let steps_now: Vec<Approved> = kept.chain(rest).collect();
+        let sum = |of: &mut dyn Iterator<Item = &Approved>| of.fold(Cost::default(), |t, s| Cost { ticks: t.ticks + s.cost.ticks, timber: t.timber + s.cost.timber, stone: t.stone + s.cost.stone });
+        let (all, back) = (sum(&mut steps_now.iter()), sum(&mut steps.iter().copied()));
+        if all.ticks > MAX_TICKS || all.timber + all.stone > MAX_UNITS {
+            estimate.trouble.push(format!("with what is there already it takes {} ticks of work and {} units of timber and stone, and one project is given at most {MAX_TICKS} and {MAX_UNITS}", all.ticks, all.timber + all.stone));
+        }
+        estimate.notes.splice(0..0, notes);
+        let looked = steps.iter().filter(|s| s.work.action().is_none()).map(|s| s.name.clone()).collect();
+        let plan = Plan { id, blueprint: design.into(), timber: all.timber, stone: all.stone, steps: steps_now, ..estimate.plan.clone() };
+        return Ok(Changed { down, back, looked, stays: stay, estimate, plan, left: left.len() });
+    }
 }
 
 /// Whether the finished work is as `check` says.
@@ -1395,8 +1650,8 @@ pub fn next(world: &mut World, root: &Path, designs: &Designs, id: u32, how: How
     } else if how == How::Found {
         return Err("a survey is made, not found".into());
     }
-    let whole = designs.expand(&p.plan.blueprint)?.turned(p.plan.turn)?;
-    let flat = whole.steps.get(at).filter(|f| f.name == step.name && whole.steps.len() == p.plan.steps.len()).ok_or("its design is not the one it was planned by")?;
+    let whole = designs.expand(&p.plan.blueprint)?.turned(p.plan.turn)?.in_order_of(&p.plan)?;
+    let flat = &whole.steps[at];
     let changed = |why: String| format!("the site has changed since {:?} was approved: {why}", step.name);
     let tool = if let Some(Action::Sculpt { tool, .. }) = step.work.action() { Some(*tool) } else { None };
     let r = resolve(world, root, flat, &Site { origin: p.plan.origin, turn: p.plan.turn }, size, tool, false).map_err(changed)?;

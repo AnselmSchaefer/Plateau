@@ -54,6 +54,7 @@ pub mod room;
 pub mod shared;
 pub mod stakes;
 pub mod state;
+mod taken;
 pub mod upgrade;
 pub mod vehicles;
 

@@ -190,11 +190,17 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   price, and with what is wrong. `StartProject` begins the approved plan for its owner at a site;
   `BuildStep` checks the next step and runs the normal sculpt or placement path, or finds the step done
   by hand (`found`); `ReviseProject` agrees anew to what is left when the site has changed, and
-  `CancelProject` gives it up. A receipt joins its operation's undo entry. Spent costs and what is held
+  `CancelProject` gives it up. `TakeDown` takes a project's steps back from the last on, each as its
+  receipt says, also after a restart, and returns what they cost (`live::taken`); the project then
+  begins again from there, is over, or goes on by another plan (`Then`). `blueprint::change` works that
+  plan out for another design of the same building: what differs, and what rests on it, is taken down,
+  and the rest stays as done. `ghost::of` makes the shapes of a design to be seen before any of it is
+  built. A receipt joins its operation's undo entry. Spent costs and what is held
   follow from the completed prefix. A placement's receipt names its element ID, and the live graph
   records the actual connections. `blueprint::capture` goes the other way: what a player built by hand in
   a box of the world, as a design without who or where they were. `make/src/design.rs` has a model draw
-  one up for a site; nothing after that asks a model.
+  one up for a site, first roughly for the player to agree to, then exactly, and otherwise in their words;
+  what they asked is kept beside it (`asked`), where the window finds it. Building it asks no model.
 - **Another version of one thing** (`live::upgrade`, I4). `Action::Upgrade` gives one placement of the
   actor's, or the character they are, another version of its module, by the hashes of both.
   `World::try_upgrade` works the whole of it out first and changes nothing. A version with the same

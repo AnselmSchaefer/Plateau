@@ -58,6 +58,7 @@ impl World {
     fn reach_into(&mut self, action: &WorldAction, out: &mut Reach) {
         match action {
             WorldAction::SdfEdit { edit, .. } => out.boxes.push(edit.influence_bounds()),
+            WorldAction::Unstroke(u) => out.boxes.push(u.edit.influence_bounds()),
             WorldAction::ElementSdfEdit { id, edit, parts, .. } => {
                 if let Some(w) = self.element_stroke(*id, edit.as_ref(), parts) {
                     out.boxes.push(w.influence_bounds());
@@ -176,6 +177,11 @@ impl World {
             WorldAction::SdfEdit { edit, index, .. } if edit.op == crate::edit::Op::Carve => self.buries_but(super::buried::Change::Unstroke(edit, *index), &[], &moved),
             WorldAction::PlaceElement(pl) if self.find(pl.id).is_some() => self.buries_but(super::buried::Change::Lift(pl.id), &[], &moved),
             WorldAction::RemoveElement(pl) => self.buries_but(super::buried::Change::Lay(pl), &[], &moved),
+            WorldAction::Unstroke(_) | WorldAction::Many(_) => {
+                let mut back = Vec::new();
+                done.action.strokes_out(&mut back);
+                back.iter().filter(|u| u.edit.op == crate::edit::Op::Add && u.mask.is_none()).find_map(|u| self.buries_but(super::buried::Change::Stroke(&u.edit), &[caller], &moved))
+            }
             _ => None,
         }
     }
@@ -374,7 +380,17 @@ impl World {
                 }
                 self.put_back_refused(author, size, pl)
             }
-            WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
+            WorldAction::Unstroke(_) | WorldAction::Many(_) => {
+                // What it takes away with a stroke is not buried by that.
+                let (mut out, gone) = (Vec::new(), action.elements());
+                action.strokes_out(&mut out);
+                let buried = out.iter().filter(|u| u.edit.op == crate::edit::Op::Carve).find_map(|u| {
+                    let at = self.stroke_at(&u.edit, u.author.as_deref(), self.edits.len())?;
+                    self.buries_but(super::buried::Change::Unstroke(&u.edit, at), &[], &gone)
+                });
+                let WorldAction::Many(all) = action else { return buried };
+                buried.or_else(|| all.iter().filter(|a| !matches!(a, WorldAction::Unstroke(_))).find_map(|a| self.redo_refused(author, size, a)))
+            }
             // An upgrade is worked out again as it is redone, its owner asked first (`upgrade`).
             WorldAction::Fell { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
         }

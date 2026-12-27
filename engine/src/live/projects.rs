@@ -7,7 +7,8 @@
 //! the receipt if it is what the step would have made, or what the strokes after it
 //! leave of that (`World::found`). Of the steps still to do, the owner may change
 //! the operations, the costs and who does them (`Action::ReviseProject`), or give
-//! all of them up (`Action::CancelProject`). What was done stays as it is either way.
+//! all of them up (`Action::CancelProject`). What was done stays as it is either way, until its
+//! owner has it taken down again (`Action::TakeDown`, `taken`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -226,6 +227,25 @@ impl Project {
         self.completed.len()
     }
 
+    /// The names of its steps done from `from` on, a step or a design it builds, or all of them: what is
+    /// taken down with them (`Action::TakeDown`). `Err`: there is no such step, or it is not done.
+    pub fn steps_from(&self, from: Option<&str>) -> std::result::Result<Vec<String>, String> {
+        let is = |step: &Step, name: &str| step.name.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        let first = match from {
+            None => 0,
+            Some(name) => self.plan.steps.iter().position(|s| is(s, name)).ok_or_else(|| format!("it has no step {name:?}: {}", self.plan.steps.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))?,
+        };
+        match self.plan.steps[..self.completed()].get(first..) {
+            Some(done) if from.is_none() || !done.is_empty() => Ok(done.iter().map(|s| s.name.clone()).collect()),
+            _ => Err(format!("{} is not done yet: there is nothing of it to take down", from.unwrap_or("it"))),
+        }
+    }
+
+    /// What the step `index` set down, if it is done and set something down.
+    pub fn component(&self, index: usize) -> Option<u32> {
+        *self.completed.get(index)?
+    }
+
     pub fn components(&self) -> impl Iterator<Item = (&str, u32)> {
         self.plan.steps.iter().zip(&self.completed).filter_map(|(s, id)| id.map(|id| (s.name.as_str(), id)))
     }
@@ -299,6 +319,19 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     crate::math::dot3(d, d).sqrt()
 }
 
+/// What becomes of a project of which something is taken down.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Then {
+    /// It is to be done again: what was done after a step goes with it.
+    #[default]
+    Again,
+    /// The project is over, and what else it built stays.
+    Over,
+    /// It goes on by another plan, for the same place: what is left of it comes first in that, as it was
+    /// done and for what it cost, whatever its steps are called now.
+    Into(Arc<Plan>),
+}
+
 /// Attached to the same history entry as the native edit or placement.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change {
@@ -312,6 +345,8 @@ pub enum Change {
     },
     Revise { from: Arc<Plan>, to: Arc<Plan> },
     Cancel(Arc<Project>),
+    /// Steps of it taken down: it as it was, and as it is, if it goes on.
+    TakeDown { from: Arc<Project>, to: Option<Arc<Project>> },
 }
 
 /// What of a step's result is not there, and where.
@@ -732,6 +767,38 @@ impl World {
                 }
                 Ok(Some(Change::Cancel(p)))
             }
+            Action::TakeDown { project, steps, then } => {
+                let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
+                if p.owner != actor.id {
+                    return Err(deny("only the project owner can take it down"));
+                }
+                let named: BTreeSet<&str> = steps.iter().map(String::as_str).collect();
+                let done = &p.plan.steps[..p.completed()];
+                let here: Vec<bool> = done.iter().map(|s| named.contains(s.name.as_str())).collect();
+                let many = here.iter().filter(|h| **h).count();
+                if many != steps.len() || (many == 0 && *then == Then::Again) {
+                    return Err(deny("name steps that are done, each once"));
+                }
+                let left = done.len() - many;
+                let to = match then {
+                    Then::Again if here[..left].contains(&true) => return Err(deny("what was done after a step goes with it")),
+                    Then::Again => Some(Project { completed: p.completed[..left].to_vec(), ..(*p).clone() }),
+                    Then::Over => None,
+                    Then::Into(plan) => {
+                        let stays: Vec<usize> = (0..done.len()).filter(|&i| !here[i]).collect();
+                        let same = (p.plan.id, p.plan.origin, p.plan.turn, p.plan.size_mm) == (plan.id, plan.origin, plan.turn, plan.size_mm);
+                        let kept = plan.steps.len() >= left && stays.iter().zip(&plan.steps).all(|(&i, s)| (&done[i].work, done[i].cost) == (&s.work, s.cost));
+                        if !same || !kept {
+                            return Err(deny("what is left of it comes first in what it is made into, as it was done"));
+                        }
+                        wrong_size(plan)?;
+                        let to = Project { plan: plan.clone(), completed: stays.iter().map(|&i| p.completed[i]).collect(), ..(*p).clone() };
+                        to.validate().map_err(|e| Refused::Denied(e.to_string()))?;
+                        Some(to)
+                    }
+                }.map(Arc::new);
+                Ok(Some(Change::TakeDown { from: p, to }))
+            }
             Action::BuildStep { project, step, delegated, found } => {
                 let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
                 if p.owner != actor.id {
@@ -807,8 +874,9 @@ impl World {
             Change::Start(p) | Change::Cancel(p) => &p.plan,
             Change::Revise { to, .. } => to,
             Change::Step { id, .. } => &self.project(*id).ok_or("unknown project")?.plan,
+            Change::TakeDown { from, .. } => &from.plan,
         };
-        if let Some(why) = wrong_size(plan, size).filter(|_| !matches!(change, Change::Cancel(_))) {
+        if let Some(why) = wrong_size(plan, size).filter(|_| !matches!(change, Change::Cancel(_) | Change::TakeDown { .. })) {
             return Err(why);
         }
         if let Change::Step { id, index, component, found } = change {
@@ -833,6 +901,9 @@ impl World {
                 self.project(has.id).is_some_and(|p| p.plan == *has)
             }
             Change::Cancel(p) if forward => self.project(p.plan.id) == Some(p),
+            Change::TakeDown { from, .. } if forward => self.project(from.plan.id) == Some(from),
+            Change::TakeDown { to: Some(to), .. } => self.project(to.plan.id) == Some(to),
+            Change::TakeDown { from, to: None } => self.project(from.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
             Change::Cancel(p) => self.project(p.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
             Change::Step { id, index, .. } => self.project(*id).is_some_and(|p| {
                 (!forward || self.mode == p.mode) && p.completed() == index + usize::from(!forward)
@@ -847,6 +918,12 @@ impl World {
             Change::Start(p) => { self.projects.0.remove(&p.plan.id); }
             Change::Cancel(p) if forward => { self.projects.0.remove(&p.plan.id); }
             Change::Cancel(p) => { self.projects.0.insert(p.plan.id, p.clone()); }
+            Change::TakeDown { from, to } => {
+                match if forward { to.as_ref() } else { Some(from) } {
+                    Some(p) => self.projects.0.insert(from.plan.id, p.clone()),
+                    None => self.projects.0.remove(&from.plan.id),
+                };
+            }
             Change::Revise { from, to } => {
                 let plan = if forward { to } else { from };
                 Arc::make_mut(self.projects.0.get_mut(&plan.id).expect("checked project")).plan = plan.clone();

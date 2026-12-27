@@ -1,7 +1,14 @@
-//! A design drawn up in words (ISLAND_PLAN.md, I4): `plateau design "<words>" --save WORLD --at X,Y,Z`.
-//! Whoever asks is given a blueprint for that site (`plateau_engine::blueprint`), and nothing is
-//! built. With `--around REF` it is made around a design that is built there already, such as a
-//! staircase captured from the ground (`plateau blueprint capture`): what that made stays.
+//! A design drawn up in words (ISLAND_PLAN.md, I4; docs/BUILD_BY_DESIGN.md): `plateau design "<words>"
+//! --save WORLD --at X,Y,Z`. Whoever asks is given a blueprint for that site
+//! (`plateau_engine::blueprint`), and nothing is built. With `--around REF` it is made around a design
+//! that is built there already, such as a staircase captured from the ground (`plateau blueprint
+//! capture`): what that made stays. With `--from REF` it is that design, made otherwise as the words say.
+//!
+//! First comes a rough one, its main shapes only and asked for once, for whoever asked to agree to
+//! (`--on NAME --approve`) or to say what is to be otherwise (`--on NAME "<words>"`). Then it is drawn
+//! up exactly. That too can be made otherwise in words as often as they like, and once it is built it
+//! is looked at as it stands and mended (`--project N --save WORLD`, with words or without). With
+//! `--exact` there is no rough one.
 //!
 //! The writer is told the ground about the site in the design's own axes (`survey`), what there is to
 //! set down (`pieces`), and the design it goes around. It names those by their names, and never by a
@@ -10,19 +17,21 @@
 //! back to it, at most `MOST_FIXES` times. Once it keeps everything it is shown it from outside and
 //! within, to make it better, and may put that right once more.
 //!
-//! In `made/blueprints/NAME/`: `blueprint.json`, only while it keeps everything, else `draft.json`,
-//! to be changed by hand (`plateau design --on NAME` judges it again and goes on from it);
-//! `asked.json` and `site.plateau`, what was asked and the world it was asked in; `report.md`,
+//! In `made/blueprints/NAME/`: `rough.json`; `blueprint.json`, only while it keeps everything, else
+//! `draft.json`, to be changed by hand (`plateau design --on NAME` judges it again and goes on from
+//! it); `was.json`, what it was before it was last made otherwise; `asked.json` and `site.plateau`, what was asked and the world it was asked in; `report.md`,
 //! `log.md`, `rounds/` and `pictures/` as `workshop` keeps them. The model is not asked again for
 //! anything that is done with the design: `plateau blueprint preview`, `start`, `build`.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use plateau_engine::blueprint::{Blueprint, Estimate, Site, Work};
+pub use plateau_engine::asked::Asked;
+use plateau_engine::asked::{FOLDER, ROUGH, WAS};
+use plateau_engine::blueprint::{Blueprint, Site, Work};
 use plateau_engine::body;
 use plateau_engine::edit::{Edit, WorldSave};
-use plateau_engine::gallery::{Gallery, Kind, observe};
+use plateau_engine::gallery::{Gallery, Kind, Lineage, Relation, observe};
 use plateau_engine::laws::length;
 use plateau_engine::live::{Action, World};
 use plateau_engine::compose::CompiledElement;
@@ -30,37 +39,21 @@ use plateau_engine::modules::sha256_hex;
 use plateau_engine::revision::GROUND;
 use plateau_engine::trial::goes_out;
 use plateau_engine::{Limits, Region, Size};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::blueprint::{Ground, LOCAL, Named, pictures, pictures_before, site_from, whole};
-use crate::gallery::{BLUEPRINT, everything, find, flag, named, remix_dir};
+use crate::blueprint::{Ground, LOCAL, Named, begun, pictures, pictures_as_built, pictures_before, site_from, slug, whole};
+use crate::gallery::{BLUEPRINT, LINEAGE, everything, find, flag, named, plain, remix_dir};
 use crate::workshop::{Came, go_round, log, write};
 use crate::{Made, SEED, Writer, block_of};
 
 pub const DRAFT: &str = "draft.json";
-pub const ASKED: &str = "asked.json";
+/// The most steps of a rough design, besides those of what it goes around.
+pub const MOST_ROUGH: usize = 16;
 const SITE: &str = "site.plateau";
 /// How far about the site the ground is told, in metres: to either side, into it and before it.
 const ACROSS: i32 = 8;
 const BEHIND: i32 = 16;
 const BEFORE: i32 = 7;
-
-/// What was asked, and where, kept to go on from.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Asked {
-    pub words: String,
-    /// The design it is made around, by its hash.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub around: Option<String>,
-    /// Its origin in the world, in millimetres, and how many quarters it is turned.
-    pub origin: [i32; 3],
-    pub turn: u8,
-    pub player: String,
-    /// How tall whoever builds it is, in millimetres.
-    pub builder: u32,
-}
 
 /// Something there is to set down: what a design calls it, where it lies, and what it is, in a line.
 struct Piece {
@@ -224,9 +217,19 @@ impl Wrong {
 
     /// For whoever drew it up.
     fn told(&self) -> String {
-        let opening = if self.stands { "It can be built there, and would not look as it is meant to" } else { "It cannot be built there as it is" };
-        format!("{opening}: {}\n\nAnswer with the whole blueprint again, put right, in one ```json block.", self.why.trim_end())
+        format!("{}\n\nAnswer with the whole blueprint again, put right, in one ```json block.", self.why())
     }
+
+    fn why(&self) -> String {
+        let opening = if self.stands { "It can be built there, and would not look as it is meant to" } else { "It cannot be built there as it is" };
+        format!("{opening}: {}", self.why.trim_end())
+    }
+}
+
+/// What was built already by a design that is to be made better: the project, and that design.
+struct Standing {
+    project: u32,
+    was: Named,
 }
 
 /// A design to be drawn up, and all that is known of where it goes.
@@ -236,6 +239,9 @@ pub struct Job<'a> {
     pub dir: &'a Path,
     pub asked: &'a Asked,
     pub around: Option<Named>,
+    /// The designs a step may build besides: those it does already.
+    known: Vec<String>,
+    standing: Option<Standing>,
     ground: Ground<'a>,
     site: Site,
     pieces: Vec<Piece>,
@@ -244,27 +250,35 @@ pub struct Job<'a> {
     stays: Vec<(String, Action, Option<String>, Vec<Edit>)>,
 }
 
-impl Asked {
-    /// What `words` ask for at the site `args` name (`--at`, `--turn`), by `--player`, `--around` a
-    /// design, and as tall as whoever builds that, or `--size`.
-    pub fn from_args(root: &Path, words: &str, args: &[String]) -> Result<Asked, String> {
-        let site = site_from(args)?;
-        let around = flag(args, "--around")?.map(|r| crate::blueprint::find(root, &r)).transpose()?;
-        if let Some(d) = around.as_ref().filter(|d| !Gallery::at(root).has(&d.sha256)) {
-            return Err(format!("{} is not in the Gallery, and what is made around it names it by its hash: plateau gallery publish it first", d.name));
-        }
-        let builder = match (&around, flag(args, "--size")?) {
-            (Some(d), _) => d.designs.get(&d.sha256).map_or(0, |d| d.builder),
-            (None, size) => (f64::from(size_of(size.as_deref())?) * 1000.0).round() as u32,
-        };
-        Ok(Asked { words: words.into(), around: around.map(|d| d.sha256), origin: site.origin, turn: site.turn, player: flag(args, "--player")?.unwrap_or_else(|| LOCAL.into()), builder })
+/// What `words` ask for at the site `args` name (`--at`, `--turn`), by `--player`, `--around` a design,
+/// and as tall as whoever builds that, or `--size`; first a rough one, unless `--exact`.
+pub fn asked_from(root: &Path, words: &str, args: &[String]) -> Result<Asked, String> {
+    let site = site_from(args)?;
+    let around = flag(args, "--around")?.map(|r| crate::blueprint::find(root, &r)).transpose()?;
+    if let Some(d) = around.as_ref().filter(|d| !Gallery::at(root).has(&d.sha256)) {
+        return Err(format!("{} is not in the Gallery, and what is made around it names it by its hash: plateau gallery publish it first", d.name));
     }
+    let builder = match (&around, flag(args, "--size")?) {
+        (Some(d), _) => d.designs.get(&d.sha256).map_or(0, |d| d.builder),
+        (None, size) => (f64::from(size_of(size.as_deref())?) * 1000.0).round() as u32,
+    };
+    let rough = !args.iter().any(|a| a == "--exact");
+    let player = flag(args, "--player")?.unwrap_or_else(|| LOCAL.into());
+    Ok(Asked { around: around.map(|d| d.sha256), rough, ..Asked::of(words, site, &player, builder) })
+}
 
-    /// For whom it is, and where it goes.
-    pub fn told(&self) -> String {
-        let [x, y, z] = self.origin.map(|c| c as f32 / 1000.0);
-        format!("by someone {} tall, at {x},{y},{z}, turned {}", length(self.builder as f32 / 1000.0), self.turn)
-    }
+/// For whom what was `asked` for is, and where it goes.
+pub fn whose(asked: &Asked) -> String {
+    let [x, y, z] = asked.origin.map(|c| c as f32 / 1000.0);
+    format!("by someone {} tall, at {x},{y},{z}, turned {}", length(asked.builder as f32 / 1000.0), asked.turn)
+}
+
+/// All that was said of it, for whoever draws it up: what is answered, and what is not yet.
+fn said(asked: &Asked) -> String {
+    let said = if asked.said.is_empty() { String::new() } else { format!("Since then they said, and it is still so:\n\n{}\n", list(&asked.said)) };
+    said + &asked.open.as_ref().map_or_else(String::new, |w| {
+        format!("## What is to be otherwise now\n\nWhoever asked has seen it, and says:\n\n> {}\n\nDo that, and leave the rest of it as it is, but for what has to change with it.\n\n", w.replace('\n', "\n> "))
+    })
 }
 
 /// How tall `size` says: `tiny`, `person` (as if nothing is said), or so many metres.
@@ -281,33 +295,122 @@ pub fn size_of(size: Option<&str>) -> Result<f32, String> {
 pub fn begin(root: &Path, name: &str, asked: &Asked, save: &Path) -> Result<(), String> {
     named(name)?;
     let dir = &remix_dir(root, Kind::Blueprint, name);
-    for there in [BLUEPRINT, DRAFT, ASKED] {
-        if dir.join(there).exists() {
-            return Err(format!("{} is there already: give the new one another --name, or go on with it with --on", dir.join(there).display()));
-        }
+    if Asked::is_in(dir) || [BLUEPRINT, DRAFT, ROUGH].iter().any(|f| dir.join(f).exists()) {
+        return Err(format!("{} is there already: give the new one another --name, or go on with it with --on", dir.display()));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut world = WorldSave::load(save).map_err(|e| format!("{}: {e:#}", save.display()))?;
     world.save_sealed(&dir.join(SITE), root).map_err(|e| format!("{e:#}"))?;
-    write(&dir.join(ASKED), serde_json::to_string_pretty(asked).map_err(|e| e.to_string())? + "\n")
+    Asked { world: world.area.clone(), ..asked.clone() }.keep(dir)
+}
+
+/// What a command asks to be drawn up: its name, and the world and project it stands in, if it is one
+/// that was built already.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wanted {
+    pub name: String,
+    pub built: Option<(PathBuf, u32)>,
+}
+
+/// What follows `plateau design` in `args`, kept in its folder: something new, what is said or agreed
+/// of one begun before, or a building to be looked at and mended.
+pub fn wanted(root: &Path, args: &[String]) -> Result<Wanted, String> {
+    const VALUED: &[&str] = &["--save", "--at", "--turn", "--player", "--around", "--from", "--name", "--size", "--on", "--project", "--writer", "--script", "--model"];
+    let words = plain(args, VALUED).into_iter().next().filter(|w| !w.trim().is_empty());
+    if let Some(name) = flag(args, "--on")? {
+        let dir = remix_dir(root, Kind::Blueprint, &name);
+        let mut asked = Asked::read(&dir)?;
+        let approved = args.iter().any(|a| a == "--approve");
+        if approved && !dir.join(ROUGH).exists() {
+            return Err(format!("there is no rough design of {name} to agree to"));
+        }
+        asked.rough &= !approved;
+        asked.open = words.or(asked.open);
+        asked.keep(&dir)?;
+        return Ok(Wanted { name, built: None });
+    }
+    let save = PathBuf::from(flag(args, "--save")?.ok_or("in which world? --save WORLD.plateau")?);
+    if let Some(id) = flag(args, "--project")? {
+        let id: u32 = id.trim_start_matches('#').parse().map_err(|e| format!("--project {id}: {e}"))?;
+        return standing(root, &save, id, words, flag(args, "--name")?);
+    }
+    let words = words.ok_or("what is wanted? say it in words")?;
+    let name = flag(args, "--name")?.unwrap_or_else(|| slug(&words));
+    let mut asked = asked_from(root, &words, args)?;
+    let from = flag(args, "--from")?.map(|r| crate::blueprint::find(root, &r)).transpose()?;
+    if let Some(d) = &from {
+        let does = d.designs.get(&d.sha256).ok_or("no such design")?;
+        asked = Asked { words: does.does.clone(), builder: does.builder, rough: false, open: Some(words), ..asked };
+    }
+    begin(root, &name, &asked, &save)?;
+    if let Some(d) = &from {
+        made_from(root, &remix_dir(root, Kind::Blueprint, &name), d)?;
+    }
+    Ok(Wanted { name, built: None })
+}
+
+/// `d` as what is there in the new folder `dir`, and that it is where that comes from.
+fn made_from(root: &Path, dir: &Path, d: &Named) -> Result<(), String> {
+    write(&dir.join(BLUEPRINT), d.designs.get(&d.sha256).ok_or("no such design")?.to_json())?;
+    if Gallery::at(root).has(&d.sha256) {
+        let lineage = Lineage { relation: Relation::Remix, parent: Some(d.sha256.clone()) };
+        write(&dir.join(LINEAGE), serde_json::to_string_pretty(&lineage).map_err(|e| e.to_string())? + "\n")?;
+    }
+    Ok(())
+}
+
+/// The building of the project `id` in the world `save`, to be made better: in the folder its design was
+/// drawn up in for that place, or in a new one.
+fn standing(root: &Path, save: &Path, id: u32, words: Option<String>, name: Option<String>) -> Result<Wanted, String> {
+    let ground = Ground { root, path: save.to_path_buf(), who: LOCAL.into() };
+    let (d, site, owner) = begun(&ground, id)?;
+    let made = root.join(FOLDER);
+    let is_of = |dir: &Path| {
+        let asked = Asked::read(dir).ok().filter(|a| a.origin == site.origin && a.turn == site.turn && !a.rough)?;
+        [BLUEPRINT, WAS].iter().any(|f| std::fs::read(dir.join(f)).is_ok_and(|b| sha256_hex(&b) == d.sha256)).then_some(asked)
+    };
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&made).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    dirs.sort();
+    let (name, asked) = match dirs.iter().find_map(|dir| Some((dir.file_name()?.to_str()?.to_string(), is_of(dir)?))).filter(|(of, _)| name.as_ref().is_none_or(|n| n == of)) {
+        Some(found) => found,
+        None => {
+            let design = d.designs.get(&d.sha256).ok_or("no such design")?;
+            let first = name.unwrap_or_else(|| slug(&d.name));
+            let free = (1..).map(|n| if n == 1 { first.clone() } else { format!("{first}-{n}") }).find(|n| !made.join(n).exists()).ok_or("no name is left")?;
+            let asked = Asked::of(&design.does, site, &owner, design.builder);
+            begin(root, &free, &asked, save)?;
+            made_from(root, &made.join(&free), &d)?;
+            let asked = Asked::read(&made.join(&free))?;
+            (free, asked)
+        }
+    };
+    let dir = made.join(&name);
+    Asked { open: words.or(asked.open.clone()), mends: Some(d.sha256), ..asked }.keep(&dir)?;
+    Ok(Wanted { name, built: Some((save.to_path_buf(), id)) })
 }
 
 impl<'a> Job<'a> {
-    /// What was begun in `dir`, and the design it goes around found where it is to be.
-    pub fn open(root: &'a Path, dir: &'a Path, asked: &'a Asked) -> Result<Job<'a>, String> {
-        let site = Site { origin: asked.origin, turn: asked.turn };
-        let ground = Ground { root, path: dir.join(SITE), who: asked.player.clone() };
+    /// What was begun in `dir`, and the design it goes around found where it is to be; `built` already in
+    /// a world, by a project of it, if it was.
+    pub fn open(root: &'a Path, dir: &'a Path, asked: &'a Asked, built: Option<&(PathBuf, u32)>) -> Result<Job<'a>, String> {
+        let site = asked.site();
+        let ground = Ground { root, path: built.map_or_else(|| dir.join(SITE), |(save, _)| save.clone()), who: asked.player.clone() };
+        let standing = built.map(|(_, id)| begun(&ground, *id).map(|(was, _, _)| Standing { project: *id, was })).transpose()?;
+        let builds = |d: &Blueprint| d.steps.iter().filter_map(|s| if let Work::Build { blueprint, .. } = &s.work { Some(blueprint.clone()) } else { None }).collect::<Vec<_>>();
+        let there = [DRAFT, BLUEPRINT].iter().filter_map(|f| Blueprint::parse(&std::fs::read(dir.join(f)).ok()?).ok());
+        let known = there.chain(standing.iter().filter_map(|s| s.was.designs.get(&s.was.sha256).cloned())).flat_map(|d| builds(&d)).collect();
         let around = asked.around.as_deref().map(|sha| crate::blueprint::find(root, sha)).transpose()?;
         let mut stays = Vec::new();
         if let Some(d) = &around {
             let e = ground.estimate(d, site, None, &mut |_| {})?;
-            if let Some(missing) = e.steps.iter().find(|s| s.action.is_some() && !s.there) {
+            // Of what was built since, some of it may have been changed on purpose.
+            if let Some(missing) = e.steps.iter().find(|s| s.action.is_some() && !s.there && standing.is_none()) {
                 return Err(format!("{} is not built there: {} is missing. Say with --at and --turn where its origin is", d.name, missing.name));
             }
             let after = |i: usize| e.steps[i + 1..].iter().filter_map(|s| if let Some(Action::Sculpt { edit, .. }) = &s.action { Some(*edit) } else { None }).collect();
-            stays = e.steps.iter().enumerate().filter_map(|(i, s)| Some((s.name.clone(), s.action.clone()?, e.plan.steps[i].work.module_sha256().map(str::to_string), after(i)))).collect();
+            stays = e.steps.iter().enumerate().filter(|(_, s)| s.there).filter_map(|(i, s)| Some((s.name.clone(), s.action.clone()?, e.plan.steps[i].work.module_sha256().map(str::to_string), after(i)))).collect();
         }
-        Ok(Job { root, dir, asked, around, ground, site, pieces: pieces(root), stays })
+        Ok(Job { root, dir, asked, around, known, standing, ground, site, pieces: pieces(root), stays })
     }
 
     fn size(&self) -> f32 {
@@ -315,10 +418,15 @@ impl<'a> Job<'a> {
     }
 
     /// What is asked first: the site and how it `looks`, what there is to build with, and what is there
-    /// to go around; and a draft that is there already, with what is wrong with it.
+    /// to go around; and what there is of it already (`begun`), with what is wrong with it or wanted of it.
     fn first(&self, looks: &str, begun: Option<&str>) -> Result<String, String> {
         let mut world = self.ground.world(self.size())?;
-        let mut s = format!("Draw up a Plateau blueprint: {}\n\nIt is built by someone {} mm tall (`builder`).\n\n## The site\n\n", self.asked.words, self.asked.builder);
+        let what = match (&self.standing, self.asked.rough) {
+            (Some(_), _) => "Make this better, which is built already by a Plateau blueprint of yours",
+            (None, true) => "Draw up a rough design first, for a Plateau blueprint",
+            (None, false) => "Draw up a Plateau blueprint",
+        };
+        let mut s = format!("{what}: {}\n\nIt is built by someone {} mm tall (`builder`).\n\n## The site\n\n", self.asked.words, self.asked.builder);
         s += &survey(&mut world, self.site, &self.asked.player, self.size())?;
         if let Some(d) = &self.around {
             let does = d.designs.get(&d.sha256).map_or("", |d| d.does.as_str());
@@ -330,11 +438,25 @@ impl<'a> Job<'a> {
             );
         }
         s += &format!("\n## What there is to set down or fit\n\nBy these names, and nothing else:\n\n{}\n\n{looks}", self.pieces.iter().map(|p| p.told.as_str()).collect::<Vec<_>>().join("\n"));
-        if let Some(said) = begun {
-            // It ends with what to answer with.
-            return Ok(s + said);
+        let rough = std::fs::read_to_string(self.dir.join(ROUGH)).ok().filter(|_| !self.asked.rough && self.standing.is_none());
+        if let Some(rough) = rough {
+            s += &format!(
+                "## The rough design they agreed to\n\n```json\n{}\n```\n\nThey have seen its shapes where they are to stand. Keep to it: the same rooms and openings in the same places, about as large. \
+                 What it leaves out is yours to work out now, and everything has to be exact.\n\n",
+                rough.trim_end()
+            );
         }
-        Ok(s + "Answer with the whole blueprint in one ```json block.")
+        s += begun.unwrap_or_default();
+        s += &said(self.asked);
+        if self.asked.rough {
+            return Ok(s + &rough_told());
+        }
+        Ok(s + if begun.is_some() { WHOLE_AGAIN } else { "Answer with the whole blueprint in one ```json block." })
+    }
+
+    /// What there is of it, with what is said of that.
+    fn begun(&self, text: &str, said: &str) -> String {
+        format!("## What there is of it\n\n```json\n{}\n```\n\n{said}\n\n", text.trim_end())
     }
 
     /// Pictures of the site as it is, and what to say of them.
@@ -361,8 +483,9 @@ impl<'a> Job<'a> {
                     }
                     "build" => {
                         let name = of.get("blueprint").and_then(Value::as_str).unwrap_or_default();
-                        let d = self.around.as_ref().filter(|d| d.name == name || d.sha256 == name).ok_or_else(|| format!("the step {id:?}: there is no blueprint {name:?} to build"))?;
-                        of.insert("blueprint".into(), d.sha256.clone().into());
+                        let around = self.around.as_ref().filter(|d| d.name == name || d.sha256 == name).map(|d| &d.sha256);
+                        let sha256 = around.or_else(|| self.known.iter().find(|k| *k == name)).cloned().ok_or_else(|| format!("the step {id:?}: there is no blueprint {name:?} to build"))?;
+                        of.insert("blueprint".into(), sha256.into());
                     }
                     _ => {}
                 }
@@ -382,15 +505,21 @@ impl<'a> Job<'a> {
         {
             out.push(format!("it does not build {} at its own origin", d.name));
         }
+        if self.asked.rough {
+            if design.steps.len() > MOST_ROUGH {
+                out.push(format!("it has {} steps, and a rough design at most {MOST_ROUGH}: the main shapes alone", design.steps.len()));
+            }
+            return out;
+        }
         if !design.checks.iter().any(|c| c.walk.as_ref().is_some_and(|w| w.size == self.asked.builder)) {
             out.push(format!("no check walks through it: name one with a `walk` by someone {} mm tall, from outside to the farthest place in it anyone is to go", self.asked.builder));
         }
         out
     }
 
-    /// `text` judged: what it comes to, or what is wrong with it. If it is as it should be, it is kept
-    /// in the folder, with its report and its pictures.
-    fn judge(&self, text: &str) -> Result<Result<(String, Estimate), Wrong>, String> {
+    /// `text` judged: it as it is kept, and what it comes to in a few words; or what is wrong with it. If
+    /// it is as it should be, it is kept in the folder, with its report and its pictures.
+    fn judge(&self, text: &str) -> Result<Result<(String, String), Wrong>, String> {
         let json = match self.read(text) {
             Ok(json) => json,
             Err(why) => return Ok(Err(Wrong::of(why))),
@@ -403,40 +532,71 @@ impl<'a> Job<'a> {
         let mut wrong = self.lacks(&design);
         let named = Named { name: design.name.clone(), sha256, designs };
         let mut built = None;
-        let e = self.ground.estimate(&named, self.site, None, &mut |world| {
-            for (name, action, sha, after) in &self.stays {
-                if let Err(m) = world.found(&self.asked.player, self.size(), action, sha.as_deref(), after) {
-                    wrong.push(format!("{name} of what it goes around is no longer as it was: {} at {:?}", m.what, self.site.of(m.at)));
+        let mut look = |world: &mut World| {
+            if !self.asked.rough {
+                for (name, action, sha, after) in &self.stays {
+                    if let Err(m) = world.found(&self.asked.player, self.size(), action, sha.as_deref(), after) {
+                        wrong.push(format!("{name} of what it goes around is no longer as it was: {} at {:?}", m.what, self.site.of(m.at)));
+                    }
                 }
             }
             built = Some(world.to_save());
-        })?;
+        };
+        // What is built already is changed where it stands.
+        let (e, lines) = match &self.standing {
+            Some(s) => match self.ground.change(&s.was, &named, &[], s.project, &mut look)? {
+                Ok((_, c)) => {
+                    let lines = c.lines();
+                    (c.estimate, lines)
+                }
+                Err(why) => return Ok(Err(Wrong::of(why))),
+            },
+            None => {
+                let e = self.ground.estimate(&named, self.site, None, &mut look)?;
+                let lines = e.lines();
+                (e, lines)
+            }
+        };
+        let rough = self.asked.rough;
         let stands = wrong.is_empty() && e.trouble.is_empty();
-        wrong.splice(0..0, e.trouble.iter().chain(&e.notes).cloned());
-        if !wrong.is_empty() {
-            let done = if e.trouble.is_empty() { String::new() } else { format!("\n\nUp to there it came to:\n\n{}", list(e.lines().iter().filter(|l| !l.starts_with("CANNOT") && !l.starts_with("note")))) };
-            return Ok(Err(Wrong { stands, why: format!("\n\n{}{done}", list(&wrong)) }));
+        if !rough {
+            wrong.splice(0..0, e.trouble.iter().chain(&e.notes).cloned());
         }
-        write(&self.dir.join(BLUEPRINT), json.clone())?;
-        std::fs::remove_file(self.dir.join(DRAFT)).ok();
+        if !wrong.is_empty() {
+            let done = if e.trouble.is_empty() { String::new() } else { format!("\n\nUp to there it came to:\n\n{}", list(lines.iter().filter(|l| !l.starts_with("CANNOT") && !l.starts_with("note")))) };
+            return Ok(Err(Wrong { stands: stands && !rough, why: format!("\n\n{}{done}", list(&wrong)) }));
+        }
+        write(&self.dir.join(if rough { ROUGH } else { BLUEPRINT }), json.clone())?;
+        if !rough {
+            std::fs::remove_file(self.dir.join(DRAFT)).ok();
+        }
         let folder = self.dir.join("pictures");
         std::fs::remove_dir_all(&folder).ok();
-        let built = self.ground.opened(built.ok_or("it was built, and not shown")?, self.size())?;
-        let shown = pictures(self.ground.world(self.size())?, Some(&built), &design, &e, self.site, &folder)?;
-        write(&self.dir.join("report.md"), report(&named, &e, &shown))?;
-        Ok(Ok((json, e)))
+        // One that could not be built yet is seen as a ghost, in the world (`plateau_engine::ghost`).
+        let built = built.map(|save| self.ground.opened(save, self.size())).transpose()?;
+        let shown = pictures(self.ground.world(self.size())?, built.as_ref(), &design, &e, self.site, &folder)?;
+        let about = if rough { Some(named.designs.about(&named.sha256)?.told()) } else { None };
+        write(&self.dir.join("report.md"), report(&named, about.as_deref(), &lines, &shown))?;
+        let said = match about {
+            Some(about) => format!("a rough design: {} steps, about {about}", design.steps.len()),
+            None => format!("it can be built there: {} steps, {} checks kept", e.steps.len(), e.kept.len()),
+        };
+        Ok(Ok((json, said)))
     }
 
     fn came(&self, text: &str, looked: bool) -> Result<Came, String> {
         Ok(match self.judge(text)? {
-            Ok((source, e)) => {
-                let said = format!("it can be built there: {} steps, {} checks kept", e.steps.len(), e.kept.len());
-                let look = if looked { None } else { Some(self.look(&e)?) };
+            Ok((source, said)) => {
+                let look = if looked || self.asked.rough { None } else { Some(self.look()?) };
                 Came::Kept { source, said, look }
             }
             Err(wrong) => Came::Broke {
                 source: Some(text.to_string()),
-                said: format!("{}: {}", if wrong.stands { "it would not look as it is meant to" } else { "it cannot be built there" }, wrong.first()),
+                said: match (self.asked.rough, wrong.stands) {
+                    (true, _) => format!("it is no rough design: {}", wrong.first()),
+                    (_, true) => format!("it would not look as it is meant to: {}", wrong.first()),
+                    (_, false) => format!("it cannot be built there: {}", wrong.first()),
+                },
                 next: "mend",
                 words: wrong.told(),
             },
@@ -444,46 +604,78 @@ impl<'a> Job<'a> {
     }
 
     /// Its pictures, for the one look it is given once it can be built.
-    fn look(&self, e: &Estimate) -> Result<(PathBuf, String), String> {
+    fn look(&self) -> Result<(PathBuf, String), String> {
         let folder = self.dir.join("pictures");
         let report = std::fs::read_to_string(self.dir.join("report.md")).map_err(|e| e.to_string())?;
         let shown: String = report.lines().filter(|l| l.starts_with("- `pictures/")).map(|l| l.replace("`pictures/", &format!("`{}/", folder.display())) + "\n").collect();
+        let comes: String = report.split("## What it comes to there\n\n").nth(1).and_then(|r| r.split("\n## ").next()).unwrap_or_default().to_string();
         let words = format!(
-            "It can be built there, and every check is kept:\n\n{}\nThese are pictures of the site as it is, and with it built, as the engine draws them (read them with your Read tool). Within, \
+            "It can be built there, and every check is kept:\n\n{comes}\nThese are pictures of the site as it is, and with it built, as the engine draws them (read them with your Read tool). Within, \
              everything is drawn as if it were lit; in the game it is only as bright as its lights and windows make it:\n\n{shown}\nLook at them as the one who asked would. Is it what was asked for? Does it look made for \
              that hill, and is it a good place to be in: is anything missing, bare, crooked, in the way, or cut off by the ground? Then answer with the whole blueprint again, made better, in one ```json \
-             block. If it is already as good as you can make it, answer with it unchanged.",
-            list(e.lines())
+             block. If it is already as good as you can make it, answer with it unchanged."
         );
         Ok((folder, words))
     }
 
+    /// What was built, as it stands: its design, and what one is to look at.
+    fn as_built(&self, s: &Standing) -> Result<(PathBuf, String), String> {
+        let folder = self.dir.join("pictures");
+        std::fs::remove_dir_all(&folder).ok();
+        let shown = pictures_as_built(&mut self.ground.world(self.size())?, &s.was, self.site, &folder)?;
+        let text = s.was.designs.get(&s.was.sha256).ok_or("no such design")?.to_json();
+        let said = format!(
+            "It is built, and stands as this says. These are pictures of it as it is now, with whatever they did there since (read them with your Read tool, before you answer):\n\n{}\n\
+             What you change of it is taken down and built again, with what was done over it, and nothing else: change what makes it better, and leave every other step exactly as it is.",
+            listed(&folder, &shown)
+        );
+        let look = "## What to look for\n\nLook at it as the one who lives there. Is anything missing, bare, crooked, dark, in the way, or cut off by the ground? Mend what is worth it. If nothing is, answer with it unchanged.\n\n";
+        Ok((folder, self.begun(&text, &said) + if self.asked.open.is_none() { look } else { "" }))
+    }
+
     /// Asks for it until it keeps everything and was looked at, or was sent back often enough: what
-    /// was kept is in the folder. A draft that is there already is judged first, and gone on from.
+    /// was kept is in the folder. A draft that is there already is judged first, and gone on from; and so
+    /// is what is there already and is to be otherwise. A rough design is asked for until it is one.
     pub fn work(&self, writer: &mut dyn Writer, say: &mut dyn FnMut(&str)) -> Result<Made, String> {
         let started = Instant::now();
         std::fs::create_dir_all(self.dir.join("rounds")).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let mut made = Made { kept: None, rounds: Vec::new(), fixes: 0, looked: false, seconds: 0.0, last: None };
+        let there = |file: &str| std::fs::read_to_string(self.dir.join(file)).ok().map(|text| (file.to_string(), text));
+        let kept = if self.asked.rough { ROUGH } else { BLUEPRINT };
+        let before = there(kept).map(|(_, text)| text);
+        let draft = if self.asked.rough { there(ROUGH) } else { there(DRAFT).or_else(|| there(BLUEPRINT)) }.filter(|_| self.standing.is_none());
         let mut begun = None;
-        let draft = [DRAFT, BLUEPRINT].into_iter().find_map(|f| std::fs::read_to_string(self.dir.join(f)).ok());
-        if let Some(text) = &draft {
+        if let Some((file, text)) = &draft {
             match self.judge(text)? {
-                Ok((json, _)) => {
-                    say("what is there can be built as it is");
+                Ok((json, _)) if self.asked.open.is_none() => {
+                    say(if self.asked.rough { "a rough design is there: agree to it, or say what is to be otherwise" } else { "what is there can be built as it is" });
                     made.kept = Some(json);
                 }
+                Ok(_) => begun = Some(self.begun(text, if self.asked.rough { "It is a rough design." } else { "It can be built as it is." })),
                 Err(wrong) => {
                     say(&format!("what is there is not as it should be ({}): going on from it", wrong.first()));
                     // Whatever becomes of the asking, it is there to go on from.
-                    write(&self.dir.join(DRAFT), text.clone())?;
-                    std::fs::remove_file(self.dir.join(BLUEPRINT)).ok();
-                    begun = Some(format!("## What there is of it\n\n```json\n{}\n```\n\n{}", text.trim_end(), wrong.told()));
+                    if !self.asked.rough {
+                        write(&self.dir.join(DRAFT), text.clone())?;
+                        if file == BLUEPRINT {
+                            std::fs::remove_file(self.dir.join(BLUEPRINT)).ok();
+                        }
+                    }
+                    begun = Some(self.begun(text, &wrong.why()));
                 }
             }
         }
         if made.kept.is_none() {
-            let (folder, looks) = self.seen()?;
-            let first = (self.first(&looks, begun.as_deref())?, Some(folder));
+            let first = match &self.standing {
+                Some(s) => {
+                    let (folder, begun) = self.as_built(s)?;
+                    (self.first("", Some(&begun))?, Some(folder))
+                }
+                None => {
+                    let (folder, looks) = self.seen()?;
+                    (self.first(&looks, begun.as_deref())?, Some(folder))
+                }
+            };
             let mut judge = |answer: &str, n: usize, looked: bool| {
                 let Some(text) = block_of(answer, "json") else {
                     return Ok(Came::Broke { source: None, said: "no blueprint".into(), next: "mend", words: "There is no ```json block in your answer. Answer with the whole blueprint in one ```json block.".into() });
@@ -491,16 +683,42 @@ impl<'a> Job<'a> {
                 std::fs::write(self.dir.join(format!("rounds/{n}.json")), &text).ok();
                 self.came(&text, looked)
             };
-            // Nothing could be built: the last draft is there to be gone on with, and no blueprint.
-            if let Some(last) = go_round(writer, self.dir, first, &mut made, &mut judge, say)?.or(draft).filter(|_| made.kept.is_none()) {
+            // Nothing could be built: the last draft is there to be gone on with, and no blueprint but
+            // the one before, if there was one.
+            let last = go_round(writer, self.dir, first, &mut made, &mut judge, say)?.or(draft.map(|(_, text)| text));
+            if let Some(last) = last.filter(|_| made.kept.is_none() && !self.asked.rough) {
                 write(&self.dir.join(DRAFT), last)?;
             }
         }
+        if let Some(json) = &made.kept {
+            if let Some(before) = before.filter(|b| b != json) {
+                write(&self.dir.join(WAS), before)?;
+            }
+            if let Some(words) = &self.asked.open {
+                let said = self.asked.said.iter().chain([words]).cloned().collect();
+                Asked { said, open: None, ..self.asked.clone() }.keep(self.dir)?;
+            }
+        }
         made.seconds = started.elapsed().as_secs_f64();
-        let state = if made.kept.is_some() { "It can be built where it was asked for" } else { "It cannot be built where it was asked for yet" };
+        let state = match (self.asked.rough, made.kept.is_some()) {
+            (true, true) => "A rough design is there to be agreed to",
+            (true, false) => "There is no rough design yet",
+            (false, true) => "It can be built where it was asked for",
+            (false, false) => "It cannot be built where it was asked for yet",
+        };
         write(&self.dir.join("log.md"), log(&self.asked.words, self.dir, state, made.last.as_deref()))?;
         Ok(made)
     }
+}
+
+const WHOLE_AGAIN: &str = "Answer with the whole blueprint again, as it is to be, in one ```json block.";
+
+/// What to answer with when only a rough design is asked for.
+fn rough_told() -> String {
+    format!(
+        "Answer with a **rough design** in one ```json block (\"A rough design first\" in your guide): a blueprint of the main shapes alone, at most {MOST_ROUGH} steps. Whoever asked sees it see-through \
+         where it is to stand, with its steps beside it, and agrees to it or says what is to be otherwise. After that you work it out exactly."
+    )
 }
 
 /// A step as whoever draws one up writes it: what it sets down by its name alone.
@@ -524,18 +742,16 @@ fn list<S: AsRef<str>>(of: impl IntoIterator<Item = S>) -> String {
     of.into_iter().map(|l| format!("- {}\n", l.as_ref())).collect()
 }
 
-/// What it came to where it was asked for, and its pictures. None of it is the prompt.
-fn report(design: &Named, e: &Estimate, shown: &[(String, String)]) -> String {
+/// What it came to where it was asked for, and its pictures; `about` what it takes, if it is a rough one.
+/// None of it is the prompt.
+fn report(design: &Named, about: Option<&str>, lines: &[String], shown: &[(String, String)]) -> String {
     let does = design.designs.get(&design.sha256).map(|d| d.does.clone()).unwrap_or_default();
     let shown: String = shown.iter().map(|(file, what)| format!("- `pictures/{file}`: {what}\n")).collect();
-    format!("# {}\n\nBlueprint `{}`.\n\n{does}\n\n## What it comes to there\n\n{}\n## Pictures\n\n{shown}", design.name, design.sha256, list(e.lines()))
-}
-
-/// What a draft in the folder `dir` was asked for.
-pub fn asked_in(dir: &Path) -> Result<Asked, String> {
-    let path = dir.join(ASKED);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    let is = match about {
+        Some(about) => format!("A rough design, `{}`: about {about}. What it is held to there is worked out once it is agreed to.", design.sha256),
+        None => format!("Blueprint `{}`.", design.sha256),
+    };
+    format!("# {}\n\n{is}\n\n{does}\n\n## What it comes to there\n\n{}\n## Pictures\n\n{shown}", design.name, list(lines))
 }
 
 /// The guide whoever draws up a design is given.

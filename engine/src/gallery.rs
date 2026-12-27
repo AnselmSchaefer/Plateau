@@ -534,6 +534,21 @@ impl Gallery {
         self.fetch(sha256).is_some()
     }
 
+    /// Keeps the design `text` (`Blueprint::to_json`) by `author`, read from `from`, made from the entry
+    /// `parent`, if that is given and its author lets it be. If it is there already, it is as it was.
+    pub fn add_design(&self, text: &str, author: &str, from: Option<String>, parent: Option<&str>) -> std::result::Result<Manifest, String> {
+        let design = crate::blueprint::Blueprint::parse(text.as_bytes())?;
+        if let Some(m) = parent.and_then(|p| self.manifest(p).ok())
+            && m.authored.reuse != Reuse::Remix
+        {
+            return Err(format!("{}'s author allows it to be used, not changed", m.authored.name));
+        }
+        let lineage = parent.map_or(Lineage::NEW, |p| Lineage { relation: Relation::Remix, parent: Some(p.to_string()) });
+        let authored = Authored { name: design.name, description: design.does, tags: vec![], author: author.into(), license: "unspecified".into(), reuse: Reuse::Remix, tests: Tests::default() };
+        let intake = Intake { kind: Kind::Blueprint, stem: "blueprint".into(), authored, lineage, source: None, pictures: vec![], prompt: None, imported_from: from, toolchain: "none".into() };
+        self.add(text.as_bytes(), intake).map(|(m, _)| m).map_err(|e| format!("{e:#}"))
+    }
+
     /// Keeps `bytes` as an entry, observed (`observe`) and checked against this engine's contract.
     /// If the entry is there already it is kept as it is, and `false` says so.
     pub fn add(&self, bytes: &[u8], intake: Intake) -> Result<(Manifest, bool)> {

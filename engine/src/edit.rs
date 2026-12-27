@@ -1042,6 +1042,27 @@ impl EditLog {
         Some(removed)
     }
 
+    /// Puts an edit back in at `index` (one `remove` took out from among the others), with its field if
+    /// it takes only some materials, bumping `revision`. Those from there on move one place up.
+    pub fn insert(&mut self, index: usize, edit: Edit, field: Option<Arc<MaskField>>) -> Result<u64> {
+        if index > self.edits.len() || edit.only.is_some() != field.is_some() {
+            bail!("an edit goes back in where it was, with its field if it has one");
+        }
+        edit.validate()?;
+        self.edits.insert(index, edit);
+        let masks = std::mem::take(&mut self.masks);
+        self.masks = masks.into_iter().map(|(i, m)| (if i >= index { i + 1 } else { i }, m)).chain(field.map(|f| (index, f))).collect();
+        self.spatial = Spatial::default();
+        for e in &self.edits {
+            self.spatial.push(e);
+        }
+        self.revision += 1;
+        if self.bake.as_ref().is_some_and(|b| b.upto > index) {
+            self.bake = None;
+        }
+        Ok(self.revision)
+    }
+
     /// Clears all edits, bumping `revision` if non-empty.
     pub fn clear(&mut self) {
         if !self.edits.is_empty() {

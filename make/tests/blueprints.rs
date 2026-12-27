@@ -14,7 +14,7 @@ use plateau_engine::modules::ModuleCheck;
 use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::rules::AreaPolicy;
 use plateau_engine::{Limits, Material, SIZES};
-use plateau_make::design::{Asked, Job, asked_in, begin, blueprint_guide};
+use plateau_make::design::{Asked, Job, asked_from, begin, blueprint_guide, wanted};
 use plateau_make::{Made, Scripted, blueprint, gallery};
 
 const PERSON: f32 = SIZES[1].1;
@@ -103,18 +103,30 @@ impl Bank {
         said
     }
 
-    /// A design asked for in the words `words`, begun as `name`, and what came of the script's answers.
+    /// An exact design asked for in the words `words`, begun as `name`, and what came of the script's
+    /// answers.
     fn drawn(&self, name: &str, words: &str, at: &str, script: &mut Scripted) -> Result<Made, String> {
-        let args: Vec<String> = at.split_whitespace().map(String::from).collect();
-        let asked = Asked::from_args(&self.root, words, &args)?;
+        let args: Vec<String> = at.split_whitespace().chain(["--exact"]).map(String::from).collect();
+        let asked = asked_from(&self.root, words, &args)?;
         begin(&self.root, name, &asked, &self.save)?;
         self.on(name, script)
     }
 
+    /// What `plateau design` does with `words` and `args`: the design's name, and what came of it.
+    fn asks(&self, words: &str, args: &str, script: &mut Scripted) -> Result<(String, Made), String> {
+        let args = args.replace("SAVE", &format!("--save {}", self.save.display()));
+        let args: Vec<String> = [words].into_iter().filter(|w| !w.is_empty()).chain(args.split_whitespace()).map(String::from).collect();
+        let wanted = wanted(&self.root, &args)?;
+        let dir = self.root.join("made/blueprints").join(&wanted.name);
+        let asked = Asked::read(&dir)?;
+        let made = Job::open(&self.root, &dir, &asked, wanted.built.as_ref())?.work(script, &mut |_| {})?;
+        Ok((wanted.name, made))
+    }
+
     fn on(&self, name: &str, script: &mut Scripted) -> Result<Made, String> {
         let dir = self.root.join("made/blueprints").join(name);
-        let asked = asked_in(&dir)?;
-        Job::open(&self.root, &dir, &asked)?.work(script, &mut |_| {})
+        let asked = Asked::read(&dir)?;
+        Job::open(&self.root, &dir, &asked, None)?.work(script, &mut |_| {})
     }
 }
 
@@ -154,12 +166,105 @@ fn came(made: &Made) -> Vec<(&str, &str)> {
     made.rounds.iter().map(|r| (r.asked, r.came.as_str())).collect()
 }
 
+fn example() -> String {
+    let guide = blueprint_guide(repo()).unwrap();
+    guide.split("## The example").nth(1).and_then(|s| s.split("```json\n").nth(1)).and_then(|s| s.split("```").next()).unwrap().to_string()
+}
+
+/// The way BUILD_BY_DESIGN.md has it: a rough design seen first, and agreed to once it is as wanted; the
+/// exact one; that made otherwise in words; built, looked at as it stands and mended, the difference alone
+/// built again; and taken down.
+#[test]
+fn a_rough_design_is_agreed_to_made_exact_built_and_made_better_in_words() {
+    let bank = Bank::new("rough");
+    let dir = bank.root.join("made/blueprints/store");
+    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+    let before = bank.text();
+    let shapes = |window: i32, more: usize| {
+        let box_of = |id: &str, lo: [i32; 3], hi: [i32; 3]| format!(r#"{{"id": "{id}", "work": {{"dig": {{"box": {{"lo": {lo:?}, "hi": {hi:?}}}}}}}}}"#);
+        let mut steps = vec![box_of("way-in", [-600, 0, -1700], [600, 2150, 200]), box_of("room", [-1700, 0, -4700], [1700, 2400, -1500]), box_of("window", [window, 1100, -1600], [window + 500, 1600, 200])];
+        steps.extend((0..more).map(|n| box_of(&format!("nook-{n}"), [-1900, 1000, -4000], [-1600, 1300, -3700])));
+        json(&format!(r#"{{"name": "a store", "does": "A room in the bank, with a shelf.", "builder": 1700, "steps": [{}]}}"#, steps.join(", ")))
+    };
+
+    // First its main shapes, and no more than that; nothing of it is held to be exact.
+    let mut script = Scripted::new([shapes(950, 14), shapes(950, 0)]);
+    let (name, made) = bank.asks("a store in the bank", "SAVE --at 32,0,49.2 --player ann --name store", &mut script).unwrap();
+    assert_eq!((name.as_str(), came(&made)[0]), ("store", ("write", "it is no rough design: it has 17 steps, and a rough design at most 16: the main shapes alone")));
+    assert!(came(&made)[1].1.starts_with("a rough design: 3 steps, about ") && !made.looked, "{:?}", came(&made));
+    assert!(script.asked[0].0.starts_with("Draw up a rough design first, for a Plateau blueprint: a store in the bank") && script.asked[0].0.contains("Answer with a **rough design**"));
+    assert!(dir.join("rough.json").exists() && !dir.join("blueprint.json").exists() && read("report.md").contains("A rough design, `") && read("asked.json").contains("The walled garden"));
+    // It waits for whoever asked, who says what is to be otherwise, and then agrees to it.
+    assert!(bank.asks("", "--on store", &mut Scripted::default()).unwrap().1.kept.is_some());
+    let mut script = Scripted::new([shapes(-1450, 0)]);
+    bank.asks("the window to the left", "--on store", &mut script).unwrap();
+    assert!(script.asked[0].0.contains("## What there is of it") && script.asked[0].0.contains("> the window to the left") && read("rough.json").contains("-1450") && read("was.json").contains("950"));
+    let example = example().replace("[950, 1100, -1600]", "[-1450, 1100, -1600]").replace("[1450, 1600, 200]", "[-950, 1600, 200]").replace("[1200, 1350, -800]", "[-1200, 1350, -800]");
+    let mut script = Scripted::new([json(&example), json(&example)]);
+    let (_, made) = bank.asks("", "--on store --approve", &mut script).unwrap();
+    assert_eq!(came(&made)[1], ("look", "it can be built there: 9 steps, 3 checks kept"));
+    let asked = &script.asked[0].0;
+    assert!(asked.starts_with("Draw up a Plateau blueprint: ") && asked.contains("## The rough design they agreed to") && asked.contains("- the window to the left") && !asked.contains("to be otherwise now"), "{asked}");
+    assert_eq!(bank.text(), before);
+
+    // What can be built already is made otherwise in words. While that cannot be built, the one before stays.
+    let lower = example.replace("[-1700, 900, -4800], \"hi\": [1700, 1050, -4350]", "[-1700, 700, -4800], \"hi\": [1700, 850, -4350]").replace("[1200, 1050, -4550]", "[1200, 850, -4550]");
+    assert_ne!(lower, example);
+    let was = read("blueprint.json");
+    let floating = lower.replace("[1200, 850, -4550]", "[1200, 1050, -4550]");
+    let (_, made) = bank.asks("a lower shelf", "--on store", &mut Scripted::new(vec![json(&floating); 4])).unwrap();
+    assert!(made.kept.is_none() && read("blueprint.json") == was && dir.join("draft.json").exists());
+    let mut script = Scripted::new([json(&lower), json(&lower)]);
+    let (_, made) = bank.asks("", "--on store", &mut script).unwrap();
+    assert!(made.kept.is_some() && script.asked[0].0.contains("> a lower shelf") && script.asked[0].0.contains("It cannot be built there as it is"), "{}", script.asked[0].0);
+    assert!(read("was.json") == was && !dir.join("draft.json").exists());
+    assert_eq!(Asked::read(&dir).unwrap().said, ["the window to the left", "a lower shelf"]);
+
+    // Built without the bench, from the Gallery; and what is only so with it is no longer asked.
+    bank.publish("made/blueprints/store");
+    let said = bank.did("preview made/blueprints/store SAVE --at 32,0,49.2 --without bench");
+    assert!(said.starts_with("a store in the bank without bench (") && !said.contains("CANNOT") && !said.contains("bench:"), "{said}");
+    assert!(bank.did("preview made/blueprints/store SAVE --at 32,0,49.2 --without shelf").contains("CANNOT the step \"lantern\": once it is done, nothing holds the Post Lantern up"));
+    assert!(bank.did("start made/blueprints/store SAVE --at 32,0,49.2 --without bench --delegate all").contains("8 steps, 0 of them yours"));
+    assert!(bank.did("build SAVE --project 1").contains("it is finished"));
+    let built = bank.open().edits.len();
+
+    // Looked at as it stands: a bench again, and a longer shelf. Only that is built, and what is on it.
+    let better = lower.replace("[-1350, 0, -3000]", "[-1350, 0, -3300]");
+    let mut script = Scripted::new([json(&better), json(&better)]);
+    let (name, made) = bank.asks("something to sit on", "SAVE --project 1", &mut script).unwrap();
+    assert_eq!((name.as_str(), came(&made)[0].1), ("a-store-in-the", "it can be built there: 9 steps, 3 checks kept"));
+    let (asked, pictures) = &script.asked[0];
+    assert!(asked.starts_with("Make this better, which is built already") && asked.contains("> something to sit on") && asked.contains("standing-outside.png"), "{asked}");
+    assert!(pictures.is_some() && bank.root.join("made/blueprints/a-store-in-the/lineage.json").exists());
+    let change = "change made/blueprints/a-store-in-the SAVE --project 1 --delegate all";
+    assert!(bank.run(change).unwrap_err().contains("is not in the Gallery"));
+    bank.publish("made/blueprints/a-store-in-the");
+    let text = bank.text();
+    let said = bank.did(change);
+    assert!(said.contains("to do  bench") && said.contains("there  room") && said.contains("with --yes it is") && !said.contains("taken down first") && bank.text() == text, "{said}");
+    bank.did(&format!("{change} --yes"));
+    assert!(bank.did("build SAVE --project 1").contains("bench: done"));
+    // No words: the writer looks for itself, and may find nothing.
+    let mut script = Scripted::new([json(&better), json(&better)]);
+    bank.asks("", "SAVE --project 1", &mut script).unwrap();
+    assert!(script.asked[0].0.contains("## What to look for") && !script.asked[0].0.contains("to be otherwise now"));
+
+    // Taken down from the shelf on, and then all of it.
+    assert!(bank.run("down SAVE --project 1 --from attic").unwrap_err().contains("it has no step \"attic\""));
+    let said = bank.did("down SAVE --project 1 --from shelf");
+    assert!(said.starts_with("4 steps taken down") && said.contains("5 of 9 steps done, next is shelf"), "{said}");
+    assert_eq!(bank.open().edits.len(), built - 1);
+    assert!(bank.run("down SAVE --project 1 --from door").unwrap_err().contains("not done yet"));
+    assert!(bank.did("down SAVE --project 1").contains("Project 1 is over"));
+    assert_eq!((bank.open().edits.len(), bank.open().placed.len()), (1, 0));
+}
+
 /// What is shown to whoever draws up a design is a design, and a good one: it goes the whole way a
 /// writer's answer goes, at the site the guide says it is for.
 #[test]
 fn the_guides_example_is_built_and_walked_through() {
-    let guide = blueprint_guide(repo()).unwrap();
-    let example = guide.split("## The example").nth(1).and_then(|s| s.split("```json\n").nth(1)).and_then(|s| s.split("```").next()).unwrap();
+    let example = &example();
     let bank = Bank::new("example");
     let before = bank.text();
     let mut script = Scripted::new([json(example), json(example)]);
@@ -323,7 +428,7 @@ fn one_that_never_can_be_is_left_as_a_draft_to_be_gone_on_with() {
     assert!(log.starts_with("# a room\n\nIt cannot be built where it was asked for yet, after 4 rounds") && log.contains("no longer as it was"), "{log}");
     // It is nothing to publish or build, is not begun over, and changed nothing.
     assert!(gallery::run(&bank.root, &["publish".into(), dir.display().to_string()]).unwrap_err().contains("blueprint.json in it"));
-    let asked = asked_in(&dir).unwrap();
+    let asked = Asked::read(&dir).unwrap();
     assert!(begin(&bank.root, "room", &asked, &bank.save).unwrap_err().contains("is there already"));
     assert_eq!(bank.text(), before);
 

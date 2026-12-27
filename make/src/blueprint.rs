@@ -19,6 +19,13 @@
 //!   one is their owner's to do, or something has changed.
 //! - `step …`: the next step done by its owner as it was planned. `look …`: the next step was done by
 //!   hand: if it is what was planned, it counts.
+//! - `down --save WORLD --project N [--from STEP]`: what the project built taken down again, from the
+//!   step on, or all of it, which ends it. What it cost comes back; what was there before stays.
+//! - `change REF|PATH --save WORLD --project N [--delegate …]`: what it built, finished or not, made into
+//!   what this design is: only what differs is taken down, and then built. Without `--yes` it is only
+//!   said what that comes to.
+//! - `--without STEP,STEP…` with `preview`, `start` and `change`: the design without those steps, which
+//!   is kept in the Gallery as a design of its own once it is begun.
 //! - `approve … [--delegate all|none|STEP,STEP…]`: what is left of it worked out again on the site as
 //!   it is now, and agreed to anew. `cancel …`: given up; what is built stays.
 //! - `status --save WORLD [--project N]`: how far each is, and what is left to do and to pay.
@@ -28,10 +35,11 @@
 
 use std::path::{Path, PathBuf};
 
-use plateau_engine::blueprint::{self, Blueprint, Builder, Designs, Estimate, How, Site};
+use plateau_engine::blueprint::{self, Blueprint, Builder, Changed, Designs, Does, Estimate, How, Site};
 use plateau_engine::body::{Body, look};
 use plateau_engine::edit::WorldSave;
 use plateau_engine::gallery::Gallery;
+use plateau_engine::live::projects::Then;
 use plateau_engine::live::{Action, Actor, Outcome, World};
 use plateau_engine::modules::{ModuleCheck, exact_bytes, locate};
 use plateau_engine::picture::{Camera, picture};
@@ -69,6 +77,12 @@ pub struct Named {
     pub designs: Designs,
 }
 
+impl Named {
+    pub(crate) fn of(sha256: String, designs: Designs) -> Named {
+        Named { name: designs.get(&sha256).map(|d| d.name.clone()).unwrap_or_default(), sha256, designs }
+    }
+}
+
 /// The design `reference` names: a made folder or its file, or a Gallery entry.
 pub fn find(root: &Path, reference: &str) -> Result<Named, String> {
     let on_disk = [PathBuf::from(reference), root.join(reference)].into_iter().find(|p| p.exists());
@@ -84,8 +98,7 @@ pub fn find(root: &Path, reference: &str) -> Result<Named, String> {
         }
     };
     let (sha256, designs) = whole(root, &bytes)?;
-    let name = designs.get(&sha256).map(|d| d.name.clone()).unwrap_or_default();
-    Ok(Named { name, sha256, designs })
+    Ok(Named::of(sha256, designs))
 }
 
 /// A world opened to be built in by `who`.
@@ -115,6 +128,16 @@ impl Ground<'_> {
         Body::standing(&mut world.combined(), [x as f64, (y + 4.0 * size) as f64, z as f64], size).map_err(|e| format!("{e:#}"))
     }
 
+    /// `design` without the steps `out`, tried at `site`: it as it is then, and what it comes to.
+    fn estimate_without(&self, design: &Named, out: &[String], site: Site, look: &mut dyn FnMut(&mut World)) -> Result<(Named, Estimate), String> {
+        let size = design.designs.get(&design.sha256).ok_or("no such design")?.builder as f32 / 1000.0;
+        let mut world = self.world(size)?;
+        let body = self.builder(&mut world, site, size)?;
+        let by = Builder { root: self.root, who: &self.who, body: &body };
+        let (sha256, designs, e) = blueprint::estimate_without(self.load()?, &by, &design.designs, &design.sha256, out, site, look)?;
+        Ok((Named::of(sha256, designs), e))
+    }
+
     /// `design` tried at `site`, or what is left of the project `id`. `look` is shown the copy when it
     /// is built.
     pub fn estimate(&self, design: &Named, site: Site, id: Option<u32>, look: &mut dyn FnMut(&mut World)) -> Result<Estimate, String> {
@@ -122,6 +145,18 @@ impl Ground<'_> {
         let mut world = self.world(size)?;
         let body = self.builder(&mut world, site, size)?;
         blueprint::estimate(self.load()?, &Builder { root: self.root, who: &self.who, body: &body }, &design.designs, &design.sha256, site, id, look)
+    }
+
+    /// What was built by `was`, the project `id`, made into what `now` is without the steps `out`
+    /// (`blueprint::change`), if it can be. `look` is shown the copy when it is built.
+    pub fn change(&self, was: &Named, now: &Named, out: &[String], id: u32, look: &mut dyn FnMut(&mut World)) -> Result<Result<(Named, Changed), String>, String> {
+        let world = self.world(SIZES[1].1)?;
+        let p = world.project(id).ok_or_else(|| format!("there is no project {id}"))?;
+        let (site, size) = (Site { origin: p.plan.origin, turn: p.plan.turn }, p.plan.size_mm as f32 / 1000.0);
+        let mut world = self.world(size)?;
+        let body = self.builder(&mut world, site, size)?;
+        let by = Builder { root: self.root, who: &self.who, body: &body };
+        Ok(blueprint::change_without(self.load()?, &by, &was.designs, &now.designs, &now.sha256, out, id, look).map(|(sha256, designs, c)| (Named::of(sha256, designs), c)))
     }
 
     /// Asks `action` of the saved world, and saves what came of it: what was said.
@@ -224,6 +259,18 @@ pub fn pictures(mut before: World, built: Option<&World>, design: &Blueprint, es
     Ok(out)
 }
 
+/// Pictures into `dir` of what was built by `design` as it stands: from the two places about it, and along
+/// every walk of its checks.
+pub fn pictures_as_built(world: &mut World, design: &Named, site: Site, dir: &Path) -> Result<Shown, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let o = site.origin.map(|c| c as f32 / 1000.0);
+    let laid = design.designs.laid(&design.sha256, site)?;
+    let reach = laid.iter().filter(|l| l.does != Does::Look).flat_map(|l| l.bounds).flat_map(|p| [0, 2].map(|k| (p[k] - o[k]).abs())).fold(2.0, f32::max);
+    let mut views = about(world, site, reach)?.to_vec();
+    views.extend(design.designs.get(&design.sha256).into_iter().flat_map(|d| walked(d, site)));
+    taken(world, &views, "standing", dir)
+}
+
 pub(crate) fn slug(s: &str) -> String {
     let s: String = s.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     s.split('-').filter(|w| !w.is_empty()).take(4).collect::<Vec<_>>().join("-")
@@ -256,6 +303,25 @@ fn approving(asked: Option<&str>, steps: &[blueprint::Planned]) -> Result<Approv
     }
 }
 
+/// The steps left out (`--without`).
+fn without(args: &[String]) -> Result<Vec<String>, String> {
+    Ok(flag(args, "--without")?.map(|l| l.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()).unwrap_or_default())
+}
+
+/// `d` is in the Gallery, from where it is gone on with once it is begun; there now, if it is the entry
+/// `from` without some of its steps.
+fn in_gallery(root: &Path, d: &Named, from: &Named, who: &str) -> Result<(), String> {
+    let gallery = Gallery::at(root);
+    if !gallery.has(&from.sha256) {
+        return Err(format!("{} is not in the Gallery, and what is built of it is gone on with from there: plateau gallery publish it first", from.name));
+    }
+    if !gallery.has(&d.sha256) {
+        let text = d.designs.get(&d.sha256).ok_or("no such design")?.to_json();
+        gallery.add_design(&text, who, None, Some(&from.sha256))?;
+    }
+    Ok(())
+}
+
 fn number<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>, String>
 where
     T::Err: std::fmt::Display,
@@ -279,7 +345,7 @@ fn lines(of: impl IntoIterator<Item = String>) -> String {
 
 /// `plateau blueprint ARGS…` under `root`: what to print.
 pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
-    const VALUED: &[&str] = &["--save", "--at", "--turn", "--player", "--pictures", "--delegate", "--project", "--steps", "--from", "--to", "--name", "--size"];
+    const VALUED: &[&str] = &["--save", "--at", "--turn", "--player", "--pictures", "--delegate", "--project", "--steps", "--from", "--to", "--name", "--size", "--without"];
     let rest = args.get(1..).unwrap_or_default();
     let design = || -> Result<Named, String> { find(root, plain(rest, VALUED).first().ok_or("which design? name a Gallery entry, or a made folder")?) };
     match args.first().map(String::as_str) {
@@ -312,18 +378,17 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
         }
         Some("preview") => {
             let (d, ground, site) = (design()?, ground_from(root, rest)?, site_from(rest)?);
-            preview(&d, &ground, site, flag(rest, "--pictures")?.map(PathBuf::from).as_deref()).map(|(out, _)| out)
+            preview(&d, &without(rest)?, &ground, site, flag(rest, "--pictures")?.map(PathBuf::from).as_deref()).map(|(out, _)| out)
         }
         Some("start") => {
-            let (d, ground, site) = (design()?, ground_from(root, rest)?, site_from(rest)?);
-            if !Gallery::at(root).has(&d.sha256) {
-                return Err(format!("{} is not in the Gallery, and what is built of it is gone on with from there: plateau gallery publish it first", d.name));
-            }
-            let e = ground.estimate(&d, site, None, &mut |_| {})?;
+            let (whole, ground, site) = (design()?, ground_from(root, rest)?, site_from(rest)?);
+            in_gallery(root, &whole, &whole, &ground.who)?;
+            let (d, e) = ground.estimate_without(&whole, &without(rest)?, site, &mut |_| {})?;
             let told = lines(e.lines());
             if !e.trouble.is_empty() {
                 return Err(format!("{} cannot be built there as it is:\n{told}", d.name));
             }
+            in_gallery(root, &d, &whole, &ground.who)?;
             let plan = e.approved(approving(flag(rest, "--delegate")?.as_deref(), &e.steps)?);
             let (id, yours) = (plan.id, plan.steps.iter().filter(|s| !s.delegated).count());
             let size = plan.size_mm as f32 / 1000.0;
@@ -331,6 +396,37 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
             let mut body = ground.builder(&mut world, site, size)?;
             ground.ask(&mut world, &mut body, Action::StartProject { plan: plan.into() })?;
             Ok(format!("project {id}: {} at {:?}, {} steps, {yours} of them yours to do\n{told}", d.name, site.origin, e.steps.len()))
+        }
+        Some("down") => {
+            let (ground, id) = (ground_from(root, rest)?, project_from(rest)?);
+            let mut world = ground.world(SIZES[1].1)?;
+            let p = world.project(id).ok_or_else(|| format!("there is no project {id}"))?;
+            let (site, size) = (Site { origin: p.plan.origin, turn: p.plan.turn }, p.plan.size_mm as f32 / 1000.0);
+            let from = flag(rest, "--from")?;
+            let steps = p.steps_from(from.as_deref())?;
+            let mut body = ground.builder(&mut world, site, size)?;
+            let said = ground.ask(&mut world, &mut body, Action::TakeDown { project: id, steps, then: if from.is_none() { Then::Over } else { Then::Again } })?;
+            Ok(if from.is_none() { format!("{said}. Project {id} is over\n") } else { format!("{said}\n{}", told(&world, id)?) })
+        }
+        Some("change") => {
+            let (whole, ground, id) = (design()?, ground_from(root, rest)?, project_from(rest)?);
+            in_gallery(root, &whole, &whole, &ground.who)?;
+            let (was, site, _) = begun(&ground, id)?;
+            let (d, c) = ground.change(&was, &whole, &without(rest)?, id, &mut |_| {})??;
+            let told = lines(c.lines());
+            if !c.estimate.trouble.is_empty() {
+                return Err(format!("it cannot be made into {}:\n{told}", d.name));
+            }
+            if !rest.iter().any(|a| a == "--yes") {
+                return Ok(format!("{told}nothing was changed: with --yes it is\n"));
+            }
+            in_gallery(root, &d, &whole, &ground.who)?;
+            let approved = approving(flag(rest, "--delegate")?.as_deref(), &c.estimate.steps)?;
+            let size = c.plan.size_mm as f32 / 1000.0;
+            let mut world = ground.world(size)?;
+            let mut body = ground.builder(&mut world, site, size)?;
+            ground.ask(&mut world, &mut body, c.asked(approved))?;
+            Ok(format!("{told}{}", self::told(&world, id)?))
         }
         Some("build") => {
             let most = number::<usize>(rest, "--steps")?.unwrap_or(usize::MAX);
@@ -340,7 +436,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
         Some("look") => work(root, rest, How::Found, 1),
         Some("approve") => {
             let (ground, id) = (ground_from(root, rest)?, project_from(rest)?);
-            let (d, site) = begun(&ground, id)?;
+            let (d, site, _) = begun(&ground, id)?;
             let e = ground.estimate(&d, site, Some(id), &mut |_| {})?;
             if !e.trouble.is_empty() {
                 return Err(format!("it cannot be gone on with as it is:\n{}", lines(e.lines())));
@@ -370,15 +466,15 @@ fn project_from(args: &[String]) -> Result<u32, String> {
     number(args, "--project")?.ok_or("which one? --project N".to_string())
 }
 
-/// `design` tried at `site`: what it comes to in words, and as it is.
-pub fn preview(design: &Named, ground: &Ground<'_>, site: Site, into: Option<&Path>) -> Result<(String, Estimate), String> {
-    let plain = design.designs.get(&design.sha256).ok_or("no such design")?.clone();
+/// `design` tried at `site`, without the steps `out`: what it comes to in words, and as it is.
+pub fn preview(design: &Named, out: &[String], ground: &Ground<'_>, site: Site, into: Option<&Path>) -> Result<(String, Estimate), String> {
     let mut shown = Vec::new();
     let mut built = None;
-    let e = ground.estimate(design, site, None, &mut |world| built = Some(world.to_save()))?;
+    let (design, e) = ground.estimate_without(design, out, site, &mut |world| built = Some(world.to_save()))?;
     if let Some(dir) = into {
+        let plain = design.designs.get(&design.sha256).ok_or("no such design")?;
         let built = built.map(|save| ground.opened(save, SIZES[1].1)).transpose()?;
-        shown = pictures(ground.world(SIZES[1].1)?, built.as_ref(), &plain, &e, site, dir)?;
+        shown = pictures(ground.world(SIZES[1].1)?, built.as_ref(), plain, &e, site, dir)?;
         shown.iter_mut().for_each(|(file, _)| *file = dir.join(&*file).display().to_string());
     }
     let told = lines(e.lines());
@@ -386,20 +482,19 @@ pub fn preview(design: &Named, ground: &Ground<'_>, site: Site, into: Option<&Pa
     Ok((format!("{} ({}) at {:?}, turned {}\n{told}{pictured}nothing was changed\n", design.name, &design.sha256[..12], site.origin, site.turn), e))
 }
 
-/// The design and site of the project `id`.
-fn begun(ground: &Ground<'_>, id: u32) -> Result<(Named, Site), String> {
+/// The design, site and owner of the project `id`.
+pub(crate) fn begun(ground: &Ground<'_>, id: u32) -> Result<(Named, Site, String), String> {
     let world = ground.world(SIZES[1].1)?;
     let p = world.project(id).ok_or_else(|| format!("there is no project {id} in {}", ground.path.display()))?;
     let sha256 = p.plan.blueprint.clone();
     let designs = Designs::read(ground.root, &sha256)?;
-    let name = designs.get(&sha256).map(|d| d.name.clone()).unwrap_or_default();
-    Ok((Named { name, sha256, designs }, Site { origin: p.plan.origin, turn: p.plan.turn }))
+    Ok((Named::of(sha256, designs), Site { origin: p.plan.origin, turn: p.plan.turn }, p.owner.clone()))
 }
 
 /// Up to `most` steps of a project done, one after another, each saved before the next.
 fn work(root: &Path, args: &[String], how: How, most: usize) -> Result<String, String> {
     let (ground, id) = (ground_from(root, args)?, project_from(args)?);
-    let (d, site) = begun(&ground, id)?;
+    let (d, site, _) = begun(&ground, id)?;
     let size = d.designs.get(&d.sha256).ok_or("no such design")?.builder as f32 / 1000.0;
     let mut world = ground.world(size)?;
     let mut body = ground.builder(&mut world, site, size)?;
@@ -444,7 +539,7 @@ fn status(root: &Path, ground: &Ground<'_>, id: Option<u32>) -> Result<String, S
     drop(world);
     // As its owner would find it, whoever asks.
     let ground = Ground { root, path: ground.path.clone(), who: owner };
-    let (d, site) = begun(&ground, id)?;
+    let (d, site, _) = begun(&ground, id)?;
     let e = ground.estimate(&d, site, Some(id), &mut |_| {})?;
     let yours = if mine.is_empty() { String::new() } else { format!("  its owner's to do: {}\n", mine.join(", ")) };
     Ok(format!("{line}{}{yours}", lines(e.lines())))
@@ -453,9 +548,11 @@ fn status(root: &Path, ground: &Ground<'_>, id: Option<u32>) -> Result<String, S
 pub const USAGE: &str = "plateau blueprint check REF|PATH\n\
      plateau blueprint capture --save WORLD.plateau --from X,Y,Z --to X,Y,Z --at X,Y,Z [--turn QUARTERS] --name NAME [--player P]\n\
      plateau blueprint survey --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--size tiny|person|METRES] [--player P]: the ground there, in a design's axes\n\
-     plateau blueprint preview REF|PATH --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--pictures DIR] [--player P]\n\
-     plateau blueprint start REF --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--delegate all|STEP,STEP…] [--player P]\n\
+     plateau blueprint preview REF|PATH --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--pictures DIR] [--without STEP,STEP…] [--player P]\n\
+     plateau blueprint start REF --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--delegate all|STEP,STEP…] [--without STEP,STEP…] [--player P]\n\
      plateau blueprint build --save WORLD.plateau --project N [--steps K] [--player P]: what is approved, until a step is its owner's\n\
      plateau blueprint step | look --save WORLD.plateau --project N [--player P]: the next step by its owner, or found done by hand\n\
      plateau blueprint approve --save WORLD.plateau --project N [--delegate all|none|STEP,STEP…] | cancel … | status …\n\
+     plateau blueprint down --save WORLD.plateau --project N [--from STEP]: what it built taken down again, from that step on, or all\n\
+     plateau blueprint change REF|PATH --save WORLD.plateau --project N [--without STEP,STEP…] [--delegate …] [--yes]: made into what that design is\n\
      REF: a Gallery entry; PATH: a made folder, or its blueprint.json; --at: where its origin is; --turn: 0 to 3 quarters";

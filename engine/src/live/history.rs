@@ -38,6 +38,9 @@ pub enum WorldAction {
     SendBack { pl: Box<PlacedElement>, to: String },
     /// What was sent back to `from` put down again by them, as it now stands.
     PutBack { pl: Box<PlacedElement>, from: String },
+    /// A stroke of a project's taken out of the ground again (`Action::TakeDown`), wherever it was in
+    /// the edit log.
+    Unstroke(Box<Unstroke>),
     /// An element moved: carried and set down (`dropped`), or shoved.
     RelocateElement { id: u32, before: PlacementTransform, after: PlacementTransform, dropped: bool },
     /// An element fallen (phase G): as it was, and as it came to rest (with the terrain's carves
@@ -70,6 +73,43 @@ pub enum WorldAction {
     Related,
 }
 
+/// A stroke taken out from among the others, and all it takes to put it back.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Unstroke {
+    pub edit: Edit,
+    pub index: usize,
+    /// What the changes that name the stroke call it while it is out (`PARKED`).
+    pub parked: usize,
+    pub author: Option<String>,
+    pub mask: Option<Arc<crate::edit::MaskField>>,
+    /// The elements that were promoted by it.
+    pub promoted: Vec<u32>,
+    /// The elements set down after it: those next to its place in the log were not before it.
+    pub later: Vec<u32>,
+    pub parts: Vec<(u32, PartEdit)>,
+}
+
+/// From here on a place in the edit log is no place, but the name of a stroke that is out of it and
+/// may come back (`Unstroke::parked`).
+pub const PARKED: usize = 1 << 30;
+
+/// What a place in the edit log is to whoever names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The stroke there.
+    Stroke,
+    /// The place between two, where this element was set down.
+    After(u32),
+}
+
+/// A stroke taken out of the edit log.
+#[derive(Clone, Copy, Debug)]
+pub struct Gone {
+    pub at: usize,
+    /// It may come back: what names it goes on doing so, by this.
+    pub parked: Option<usize>,
+}
+
 /// Whether a pose an action names is where the element stood before it, or stands after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
@@ -80,19 +120,19 @@ pub enum When {
 impl WorldAction {
     /// Every place in the edit log it names (an edit's, or where an element begins to be carved)
     /// renumbered by `to`.
-    pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize) {
-        fn element(pl: &mut PlacedElement, to: &dyn Fn(usize) -> usize) {
-            pl.after_edits = to(pl.after_edits);
-            pl.promoted = pl.promoted.map(to);
+    pub fn renumber_edits(&mut self, to: &dyn Fn(Place, usize) -> usize) {
+        fn element(pl: &mut PlacedElement, to: &dyn Fn(Place, usize) -> usize) {
+            pl.renumber_edits(to);
         }
         match self {
             WorldAction::SdfEdit { index, promoted_ids, .. } => {
-                *index = to(*index);
+                *index = to(Place::Stroke, *index);
                 for (_, i) in promoted_ids {
-                    *i = to(*i);
+                    *i = to(Place::Stroke, *i);
                 }
             }
-            WorldAction::ElementSdfEdit { newly_promoted, .. } => *newly_promoted = newly_promoted.map(to),
+            WorldAction::Unstroke(out) => out.index = to(Place::Stroke, out.index),
+            WorldAction::ElementSdfEdit { newly_promoted, .. } => *newly_promoted = newly_promoted.map(|i| to(Place::Stroke, i)),
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => element(pl, to),
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => element(pl, to),
             WorldAction::CutElement { original, lower, upper } => {
@@ -156,7 +196,7 @@ impl WorldAction {
                 f(*id, &mut after.pos, When::After);
             }
             WorldAction::Many(all) => all.iter_mut().for_each(|a| a.visit_poses(f)),
-            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+            WorldAction::SdfEdit { .. } | WorldAction::Unstroke(_) | WorldAction::ElementSdfEdit { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
         }
     }
 
@@ -190,6 +230,7 @@ impl WorldAction {
     fn elements_into(&self, out: &mut Vec<u32>) {
         match self {
             WorldAction::SdfEdit { promoted_ids, parts, .. } => out.extend(promoted_ids.iter().map(|&(id, _)| id).chain(parts.iter().map(|&(id, _)| id))),
+            WorldAction::Unstroke(u) => out.extend(u.promoted.iter().copied().chain(u.parts.iter().map(|&(id, _)| id))),
             WorldAction::ElementSdfEdit { id, .. } | WorldAction::RelocateElement { id, .. } => out.push(*id),
             WorldAction::PlaceElement(pl) | WorldAction::RemoveElement(pl) => out.push(pl.id),
             WorldAction::SendBack { pl, .. } | WorldAction::PutBack { pl, .. } => out.push(pl.id),
@@ -215,7 +256,7 @@ impl WorldAction {
             WorldAction::Fell { before, after, .. } => vec![before, after],
             WorldAction::Upgrade { before, after, .. } => vec![before, after],
             WorldAction::Many(all) => return all.iter().for_each(|a| a.modules_into(out)),
-            WorldAction::SdfEdit { .. } | WorldAction::ElementSdfEdit { .. } | WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => vec![],
+            WorldAction::SdfEdit { .. } | WorldAction::Unstroke(_) | WorldAction::ElementSdfEdit { .. } | WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => vec![],
         };
         out.extend(all.into_iter().map(|pl| pl.module.clone()));
     }
@@ -244,10 +285,11 @@ pub struct Done {
 
 impl Done {
     /// Every place in the edit log it names renumbered by `to`, in what it did and in its graph
-    /// delta; what its delta says of the edit `gone` (taken out) is dropped.
-    pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize, gone: Option<usize>) {
+    /// delta; what its delta says of the edit `gone` (taken out for good) is dropped.
+    pub fn renumber_edits(&mut self, to: &dyn Fn(Place, usize) -> usize, gone: Option<Gone>) {
         self.action.renumber_edits(to);
-        self.graph.renumber_edits(&|i| (Some(i as usize) != gone).then(|| to(i as usize) as u32));
+        let dropped = gone.filter(|g| g.parked.is_none()).map(|g| g.at);
+        self.graph.renumber_edits(&|i| (Some(i as usize) != dropped).then(|| to(Place::Stroke, i as usize) as u32));
     }
 
     /// Moves `done`'s own undone terrain edit from `old` to `now` (at the end of the edit log on
@@ -290,7 +332,7 @@ impl Done {
                         retarget_action(a, shift);
                     }
                 }
-                WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
+                WorldAction::Unstroke(_) | WorldAction::RelocateElement { .. } | WorldAction::Become { .. } | WorldAction::Related => {}
             }
         }
         retarget_action(&mut self.action, &shift);
@@ -310,6 +352,9 @@ pub struct History {
     pub(super) dormant: BTreeMap<u32, super::lives::Record>,
     pub undo: Vec<Arc<Done>>,
     pub redo: BTreeMap<String, Vec<Arc<Done>>>,
+    /// How many strokes were taken out that may come back, ever: what the next is called.
+    #[serde(default)]
+    pub(super) parks: usize,
     /// Changes pushed, ever: so `World::apply` knows whether the action it applied pushed one, to
     /// give it the action's graph delta.
     pub pushed: u64,
@@ -367,7 +412,7 @@ impl History {
     /// A redo entry that made a terrain edit at `own` (and any `continues` entry below it) is
     /// already undone: if `gone >= own`, the removed edit was made after it and cannot be anything
     /// it names (`gone == own` is another player's edit shifted into its old slot, not its own).
-    pub fn renumber_edits(&mut self, to: &dyn Fn(usize) -> usize, gone: Option<usize>) {
+    pub fn renumber_edits(&mut self, to: &dyn Fn(Place, usize) -> usize, gone: Option<Gone>) {
         for d in &mut self.undo {
             Arc::make_mut(d).renumber_edits(to, gone);
         }
@@ -377,7 +422,7 @@ impl History {
                 if !d.continues {
                     group_own = d.action.terrain_edit();
                 }
-                if let (Some(g), Some(own)) = (gone, group_own)
+                if let (Some(g), Some(own)) = (gone.map(|g| g.at), group_own)
                     && g >= own
                 {
                     continue;
@@ -446,9 +491,6 @@ impl History {
 
 /// The edit-log place `i` once the edit at `gone` is taken out: those after it one place down (a
 /// place between edits, where an element begins to be carved, at `gone` stays).
-pub fn without_edit(gone: usize) -> impl Fn(usize) -> usize {
-    move |i| match i.cmp(&gone) {
-        std::cmp::Ordering::Greater => i - 1,
-        _ => i,
-    }
+pub fn without_edit(gone: usize) -> impl Fn(Place, usize) -> usize {
+    move |_, i| if i > gone && i < PARKED { i - 1 } else { i }
 }

@@ -68,6 +68,14 @@ pub enum Action {
     ReviseProject { plan: Arc<super::projects::Plan> },
     /// A project given up: what it held is free again, and what was built stays.
     CancelProject { project: u32 },
+    /// What these steps of a project made taken away again, the last first, and what they cost given
+    /// back; and what becomes of the project `then`.
+    TakeDown {
+        project: u32,
+        steps: Vec<String>,
+        #[serde(default)]
+        then: super::projects::Then,
+    },
     /// One brush stamp, `edit` in world space, made at `hit` (where the tool meets the surface)
     /// with `tool`.
     Sculpt { edit: Edit, hit: [f32; 3], tool: Tool, target: SculptTarget },
@@ -268,6 +276,7 @@ impl Action {
             Action::BuildStep { .. } => "build_step",
             Action::ReviseProject { .. } => "revise_project",
             Action::CancelProject { .. } => "cancel_project",
+            Action::TakeDown { .. } => "take_down",
             Action::Sculpt { .. } => "sculpt",
             Action::Place { .. } => "place",
             Action::Remove { .. } => "remove",
@@ -754,12 +763,22 @@ impl World {
             || self.rules.areas.iter().any(|a| a.policy_of(&id).is_some_and(|p| !crate::rules::size_allowed(p.place_max, size))));
         let guard = (boundaries || excavation || (physical && planned_carve))
             .then_some(super::falls::Guard { who: &id, size, excavation, boundaries });
-        let rollback = guard.map(|_| {
+        let rollback = (guard.is_some() || matches!(action, Action::TakeDown { .. })).then(|| {
             let c = &self.changes;
             (self.state(), self.dirty, (c.composed.len(), c.layers.len(), c.said.len(), c.told.len(), c.falls.len()))
         });
         let mut refused = None;
         let mut outcome = match action {
+            // All of it or none.
+            Action::TakeDown { steps, .. } => match &prepared {
+                Ok(Some(super::projects::Change::TakeDown { from, .. })) => self.take_down(actor, &from.clone(), steps).unwrap_or_else(|why| {
+                    refused = Some(why.clone());
+                    Outcome::Denied(why)
+                }),
+                Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
+                Err(Refused::Denied(why)) => Outcome::Denied(why.clone()),
+                Ok(_) => Outcome::Denied("unknown project".into()),
+            },
             Action::StartProject { .. } | Action::BuildStep { .. } | Action::ReviseProject { .. } | Action::CancelProject { .. } => match &prepared {
                 Err(Refused::Unchanged(why)) => Outcome::Unchanged(why.clone()),
                 Err(Refused::Denied(why)) => Outcome::Denied(why.clone()),
@@ -1504,32 +1523,35 @@ impl World {
 
     fn remove(&mut self, actor: &Actor<'_>, id: u32) -> Outcome {
         let Some(pl) = self.find(id) else { return Outcome::Denied(format!("no element #{id} to remove")) };
-        if let Some(why) = self.in_use(id, actor.id) {
+        let at = pl.pos;
+        if let Err(why) = self.take_away(actor.id, id, at) {
             return Outcome::Denied(why);
         }
-        if let Err(denial) = self.check_rule(actor.id, &Rule::RemoveElement { at: pl.pos, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }) {
-            return Outcome::Denied(denial.reason);
+        let mut summary = self.summary(format!("removed element #{id}"));
+        summary.removed = vec![id];
+        Outcome::Done(summary)
+    }
+
+    /// Takes the element `id` at `at` out of the world for `who`, if they may: kept for undo.
+    pub(super) fn take_away(&mut self, who: &str, id: u32, at: [f32; 3]) -> std::result::Result<(), String> {
+        if let Some(why) = self.in_use(id, who) {
+            return Err(why);
         }
+        self.check_rule(who, &Rule::RemoveElement { at, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }).map_err(|d| d.reason)?;
         // A plot held about it first, then whose it is (V: another's goes back after notice), then
         // what rests on it.
-        if let Some(why) = self.staked_off_thing(actor.id, id).or_else(|| self.anothers_kept(actor.id, id)).or_else(|| self.others_rest_on(actor.id, id)).or_else(|| self.common_crossing(id)) {
-            return Outcome::Denied(why);
+        if let Some(why) = self.staked_off_thing(who, id).or_else(|| self.anothers_kept(who, id)).or_else(|| self.others_rest_on(who, id)).or_else(|| self.common_crossing(id)) {
+            return Err(why);
         }
         // What a landform held back (a lake's ground) buries no one and nothing when it goes (I2).
         if let Some(why) = self.buries(super::buried::Change::Lift(id), &[]) {
-            return Outcome::Denied(why);
+            return Err(why);
         }
         self.shaken(id);
         self.unrelate_leaving(id);
-        match self.remove_placed(id) {
-            Some(removed) => {
-                self.history.push(WorldAction::RemoveElement(removed));
-                let mut summary = self.summary(format!("removed element #{id}"));
-                summary.removed = vec![id];
-                Outcome::Done(summary)
-            }
-            None => Outcome::Denied(format!("no element #{id} to remove")),
-        }
+        let removed = self.remove_placed(id).ok_or_else(|| format!("no element #{id} to remove"))?;
+        self.history.push(WorldAction::RemoveElement(removed));
+        Ok(())
     }
 
     /// The save can omit trailing anonymous authors. Fill their slots before
@@ -1542,7 +1564,7 @@ impl World {
 
     /// Water made again from the base areas and the edits, after an edit that may have flooded
     /// was undone or redone: the bounds that changed.
-    fn rebuild_water(&mut self) -> Option<([f32; 3], [f32; 3])> {
+    pub(super) fn rebuild_water(&mut self) -> Option<([f32; 3], [f32; 3])> {
         let rebuilt = WaterLog::recompute_from_edits(&mut self.region.region, &self.edits).ok()?;
         let diff = self.water.diff_bounds(&rebuilt);
         if rebuilt.bodies() != self.water.bodies() {
@@ -1551,7 +1573,7 @@ impl World {
         diff
     }
 
-    fn lift(&mut self, body: &mut Body, max_lift: f64) {
+    pub(super) fn lift(&mut self, body: &mut Body, max_lift: f64) {
         let _ = body.surface_from_solid(&mut self.combined(), max_lift);
     }
 
@@ -1709,7 +1731,7 @@ impl World {
             // A stroke taken out from among others: the graph names those after it one place down.
             if let Some(gone) = self.gone_edit.take() {
                 let to = super::history::without_edit(gone);
-                self.graph.renumber_edits(&|i| (i as usize != gone).then(|| to(i as usize) as u32));
+                self.graph.renumber_edits(&|i| (i as usize != gone).then(|| to(super::history::Place::Stroke, i as usize) as u32));
             }
             undone.push(done);
         }
@@ -1732,11 +1754,8 @@ impl World {
                 // Taken out from among others' strokes (R1): every place after it, one down.
                 if !last {
                     let to = super::history::without_edit(index);
-                    for pl in &mut self.placed {
-                        pl.after_edits = to(pl.after_edits);
-                        pl.promoted = pl.promoted.map(&to);
-                    }
-                    self.history.renumber_edits(&to, Some(index));
+                    self.placed.iter_mut().for_each(|pl| pl.renumber_edits(&to));
+                    self.history.renumber_edits(&to, Some(super::history::Gone { at: index, parked: None }));
                     self.gone_edit = Some(index);
                 }
                 self.dirty = true;
@@ -1749,6 +1768,10 @@ impl World {
                     self.refresh_all_buoyancy();
                 }
                 format!("undo sculpt ({} edits)", self.edits.len())
+            }
+            WorldAction::Unstroke(out) => {
+                self.stroke_in(&out, body).map_err(|e| Refused::Denied(format!("undo failed: {e:#}")))?;
+                "undo taking down".into()
             }
             WorldAction::ElementSdfEdit { id, edit, newly_promoted, parts } => {
                 let Some(pos) = self.index_of(id) else {
@@ -1817,10 +1840,16 @@ impl World {
                 "undo character".into()
             }
             WorldAction::Related => "undo relation".into(),
-            WorldAction::Many(actions) => {
+            WorldAction::Many(mut actions) => {
                 let mut said = String::new();
-                for a in actions.into_iter().rev() {
+                while let Some(a) = actions.pop() {
+                    // Each names its places as they are after all of them: with one stroke back, the
+                    // rest of them move.
+                    let back = if let WorldAction::Unstroke(out) = &a { Some(out.clone()) } else { None };
                     said = self.undo_one(a, body)?;
+                    if let Some(out) = back {
+                        actions.iter_mut().for_each(|a| a.renumber_edits(&|place, i| out.back(place, i)));
+                    }
                 }
                 said
             }
@@ -1938,6 +1967,12 @@ impl World {
                     self.lift(body, max_lift);
                 }
                 format!("redo sculpt ({} edits)", self.edits.len())
+            }
+            WorldAction::Unstroke(out) => {
+                // Done again it may lie elsewhere among the strokes.
+                let index = self.stroke_at(&out.edit, out.author.as_deref(), self.edits.len()).ok_or_else(|| Refused::Unchanged("nothing to redo".into()))?;
+                self.stroke_out(index, Some(out.parked));
+                "redo taking down".into()
             }
             WorldAction::ElementSdfEdit { id, edit, newly_promoted, parts } => {
                 let Some(pos) = self.index_of(id) else {

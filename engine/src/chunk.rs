@@ -138,7 +138,7 @@ pub struct Mesh {
 
 impl Mesh {
     /// Adds all of `other`'s triangles, `by` so much further on.
-    fn append_at(&mut self, other: &Mesh, by: [f32; 3]) {
+    pub(crate) fn append_at(&mut self, other: &Mesh, by: [f32; 3]) {
         let first = self.positions.len() as u32;
         self.positions.extend(other.positions.iter().map(|p| [0, 1, 2].map(|a| p[a] + by[a])));
         self.normals.extend(&other.normals);
