@@ -1718,7 +1718,7 @@ impl World {
     /// after `edit`, which may have flooded, was undone or redone: the bounds that changed.
     pub(super) fn rebuild_water(&mut self, edit: &Edit) -> Option<([f32; 3], [f32; 3])> {
         let given = self.water.given(&self.edits, edit);
-        let rebuilt = WaterLog::recompute_from_edits(&mut self.region.region, given, &self.edits).ok()?;
+        let rebuilt = WaterLog::recompute_from_edits(&mut self.region.region, given, &self.edits, &self.edit_authors).ok()?;
         let diff = self.water.diff_bounds(&rebuilt);
         if rebuilt.bodies() != self.water.bodies() {
             self.water = Arc::new(rebuilt);

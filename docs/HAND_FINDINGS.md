@@ -91,7 +91,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fixed:** who stands on what bobs has been carried with it already, so figure and eye are drawn moved only from where it is shown (`World::bobbed`, `riding`); falls
   and what the clock moves as before. `engine/tests/window.rs`, `a_tiny_on_a_bobbing_log_goes_as_far_as_the_log`.
 
-### G5. A tiny walking over water to floating wood sinks under it — open
+### G5. A tiny walking over water to floating wood sinks under it — fixed 2026-12-27
 
 - **Step:** as G4. **Seen:** 2026-12-24, pictures `1798112751.png`, `1798112752.png`, `1798112755.png`;
   `target/hand/2.jsonl`, seq 43210 to 44170 and earlier (from 37321, down to 15 cm deep).
@@ -106,6 +106,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   without the 3 cm). A test that walks a tiny from open water to a log, and one that a person still
   stands on a sunken deck. Look also at lily pads, piers and boats, which the same line serves.
   Movement changes, so recorded hashes may too.
+- **Fixed:** for whom the water holds up, a solid in it answers only where it is nearer than the water's
+  surface (`Combined::sample`); whoever wades stands on a sunken deck as before. Test:
+  `a_tiny_walks_over_the_water_to_a_floating_log` (`engine/tests/water.rs`).
 
 ### G6. `K` on a bough saws the whole tree through at that height — fixed 2026-12-27, see R1
 
@@ -271,7 +274,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fixed:** `C` means the seat of what is aimed at, else the nearest before one or within arm's length, never one further off behind (`World::seats_meant`); else what is at knee
   height. What was decided while fixing: so narrow a strip offers no seat of its own. `the_seat_meant_is_aimed_at_or_before_one`.
 
-### G15. The pond stands inside the amphibious car, and in the rowboat when it tips — open
+### G15. The pond stands inside the amphibious car, and in the rowboat when it tips — fixed 2026-12-27
 
 - **Step:** 3.6. **Seen:** 2026-12-24, picture `1798114568.png`; `target/hand/3.jsonl`, `Place` at seq 48345,
   nobody in it. The rowboat beside it is dry.
@@ -287,6 +290,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted, to be decided:** take the water out of what a hull encloses, for drawing and for `sample` (a
   passenger wades else), which serves every boat a player makes; or only lift this car's floor over its
   water line, which is quick but helps neither the tipped rowboat nor the next hull.
+- **Fixed:** the first. What a hull's walls and floor enclose is found from its element's solid, within its
+  `Part::hull` (`engine/src/hull.rs`): no water stands there for who sits in it (`Combined::sample`), and none
+  is drawn there (`play/src/surface.wesl`, the four nearest hulls), however it tips. Test over every element
+  that has a hull: `no_water_stands_in_a_hull` (`engine/tests/water.rs`).
 
 ### G16. Oars and rotor blades pass through things — made so, to be decided, low priority
 
@@ -450,7 +457,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fixed:** undo and redo begin from the water that no stroke made (`WaterLog::given`, `engine/src/water.rs`). Test:
   `undoing_a_stroke_leaves_the_puddles_it_did_not_make`.
 
-### G26. Dug beside a puddle on a slope, the water spreads and stands above the lawn like a block — open
+### G26. Dug beside a puddle on a slope, the water spreads and stands above the lawn like a block — fixed 2026-12-27
 
 - **Step:** 5.7. **Seen:** 2026-12-24, picture `1798124144.png`; `target/hand/5.jsonl`, seq 128337: a stroke of
   34 cm meant for the oak's trunk met the ground at the puddle's edge.
@@ -464,6 +471,12 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   a level box set into a slope.
 - **Fix wanted:** a basin holds water only up to the lowest ground on its rim. Not looked into: whether an
   outlet dug from the garden's pond down a slope does the same.
+- **Fixed:** each stroke holds water only up to the lowest ground on its rim, or to the water in the hole it
+  runs over into (`WaterLog::flood_from_seed`, `levels` in `engine/src/water.rs`), so an outlet dug down a
+  slope holds a lower pool at each stroke. Water still flows nowhere: a pond keeps its level however much is
+  let out. The trial's puddle (S3) is dug into the ground, its water level with the lowest of its edge; it had
+  also been measured from 100 m up, up to 10 cm too high. Test:
+  `a_hole_dug_beside_a_puddle_on_a_slope_holds_water_to_its_lower_edge` (`engine/tests/water.rs`).
 
 ### G27. For a second a trial says "growth needs a rooted body" of an oak that is rooted — fixed 2026-12-27
 
@@ -578,7 +591,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   that is stopped is not the end: the piece is asked again without it, so nothing stays leaning in the air. Test:
   `a_sawn_oak_goes_over_with_what_lies_on_its_boughs`.
 
-### G34. A lake placed on a slope leaves the turf hanging over its bank like a roof — open
+### G34. A lake placed on a slope leaves the turf hanging over its bank like a roof — fixed 2026-12-27
 
 - **Step:** 6.2, as a tiny. **Seen:** 2026-12-25, pictures `1798218585.png` and `1798218607.png`;
   `target/hand/6.jsonl`, seq 17968: a lake at 0.01x at 34.461, 46.199.
@@ -597,8 +610,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   1 m and knows no scale) and turn. Where even the highest bank (12) does not reach the grass: refuse. A test:
   a lake at 0.01x on sloping lawn, no ground above air about it.
 - **To try again:** `target/hand/keep/g34-lake.rs` and `g34-lake.jsonl`.
+- **Fixed:** so, for a lake or a river laid by hand at any scale and turn (`World::lay_open`); where the highest
+  bank would not reach the grass the game says so and lays nothing. Test:
+  `a_lake_laid_on_a_slope_is_open_to_the_sky` (`engine/tests/water.rs`).
 
-### G35. A gap runs all round a lake between its water and its sand — open
+### G35. A gap runs all round a lake between its water and its sand — fixed 2026-12-27
 
 - **Step:** beside 6.3, as a tiny. **Seen:** 2026-12-25, pictures `1798219209.png` and `1798219258.png`: the
   water ends in an upright side, a dark crack between it and the sand (lake at 0.25x, seq 27781).
@@ -613,6 +629,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   not tried. Rivers have their own shape (`channel.exact`), not measured: look at them too. A test: at the water's level, no air
   between water and shore.
 - **To try again:** `target/hand/keep/g35-gap.rs`.
+- **Fixed:** a lake's water runs on a metre past its rim, into its sand, as a river's always has (no gap there).
+  Test: `the_water_of_a_lake_and_a_river_reaches_its_sand` (`engine/tests/water.rs`).
 
 ### G36. The ghost of a fitted door shows the door as it is for no hole: too small, not where it will be — fixed 2026-12-27
 
@@ -1330,7 +1348,7 @@ To be put right in `docs/HAND_TEST.html` and printed to the PDF again.
   from about 17 kg). Seen only without a window. **Confirmed at 3.3: G12.**
 - **S2, step 2.2** (fixed 2026-12-27: all the window writes goes through `beside::plain`, which has "deg" for it and "-" for a dash)**:** the degree sign after "yaw" shows as a box. **Confirmed:** picture `1798114250.png`, after yaw and tilt. The `PACK`
   line has the same box for its long dash (`play/src/main.rs:2748`), picture `1798115917.png` (3.14).
-- **S3:** the trial's puddle looks like a blue slab lying on the ground (`engine/src/trial.rs:429`). See G26.
+- **S3** (fixed 2026-12-27, see G26)**:** the trial's puddle looks like a blue slab lying on the ground (`engine/src/trial.rs:429`). See G26.
 - **S4** (fixed 2026-12-27: the text stands on a dark ground, with a shadow)**:** the white text at the top left is hard to read over pale rock.
 - **S5:** fine slanting stripes on the shaded facets of an oak's leaves, seen in picture
   `1798112450.png` (2026-12-24), much like the shadow lines PR #53 cleared from coarse ground. Not

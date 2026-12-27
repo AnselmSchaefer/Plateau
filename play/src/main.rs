@@ -1514,10 +1514,18 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 let was_fitted = opening.is_some();
                 // What opens the ground (a lake, a river: phase S) is laid with its water below the
                 // lowest the ground is about it, wherever it was aimed.
-                let laid = (!was_fitted && elem.compiled.opens()).then(|| ctx.world.0.lay_open(&elem.module, at[0], at[2], yaw, scale, params.clone())).flatten();
-                let place = laid.unwrap_or(live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params });
-                if ctx.apply(player, place).is_done() {
-                    ctx.place.placed();
+                let place = if !was_fitted && elem.compiled.opens() {
+                    ctx.world.0.lay_open(&elem.module, at[0], at[2], yaw, scale, params)
+                } else {
+                    Ok(live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params })
+                };
+                match place {
+                    Ok(place) => {
+                        if ctx.apply(player, place).is_done() {
+                            ctx.place.placed();
+                        }
+                    }
+                    Err(why) => player.say(why),
                 }
             }
         }
@@ -2575,6 +2583,8 @@ fn draw(
     let origin = player.origin;
     chunks.materials.sync_eye(&mut surface_materials, origin, scale);
     chunks.materials.sync_pushers(&mut surface_materials, &pushers, origin, scale);
+    let hulls = world.scene.hulls().filter_map(|(id, dry, _)| Some((dry, world.bobbed(id)?))).collect();
+    chunks.materials.sync_hulls(&mut surface_materials, hulls, player.body.feet, origin, scale);
     {
         let _span = bevy::log::info_span!("chunks_update").entered();
         chunks.update(seen, origin, look_dir, seen_size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);

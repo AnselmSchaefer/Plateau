@@ -16,6 +16,10 @@ struct SurfaceParams {
     eye_mod: vec4<f32>,
     // The bodies that bow blades (`bent`): xyz = feet, w = height, in renderer units.
     pushers: array<vec4<f32>, 4>,
+    // What the nearest hulls keep dry (`plateau_engine::hull::Dry`), 43 each: three rows that take a
+    // point (renderer units) to how far along, up and across it is, then where its walls are across,
+    // two to each: 16 along at each of 5 heights.
+    hulls: array<vec4<f32>, 172>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -83,6 +87,38 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
     return out;
+}
+
+// Whether `p` (renderer units) is within what a hull keeps dry: no water is drawn there, as none
+// stands there (`scene::Combined`; hand test, G15). As `hull::Dry::within`.
+fn dry(p: vec3<f32>) -> bool {
+    for (var h = 0u; h < 4u; h++) {
+        let first = h * 43u;
+        let up = dot(surface.hulls[first + 1u], vec4<f32>(p, 1.0));
+        if up < 0.0 || up > 4.0 {
+            continue;
+        }
+        let along = dot(surface.hulls[first], vec4<f32>(p, 1.0));
+        if along < 0.0 || along > 15.0 {
+            continue;
+        }
+        let across = dot(surface.hulls[first + 2u], vec4<f32>(p, 1.0));
+        let i = min(u32(along), 14u);
+        let j = min(u32(up), 3u);
+        let u = along - f32(i);
+        let low = mix(walls(first, j * 16u + i), walls(first, j * 16u + i + 1u), u);
+        let high = mix(walls(first, j * 16u + i + 16u), walls(first, j * 16u + i + 17u), u);
+        let sides = mix(low, high, up - f32(j));
+        if across > sides.x && across < sides.y {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn walls(first: u32, k: u32) -> vec2<f32> {
+    let pair = surface.hulls[first + 3u + k / 2u];
+    return select(pair.zw, pair.xy, k % 2u == 0u);
 }
 
 fn bayer4(xy: vec2<f32>) -> f32 {
@@ -257,6 +293,13 @@ fn fragment(
         }
     } else if mode < -0.5 {
         if bayer4(vertex_output.position.xy) < surface.fade_mode.x {
+            discard;
+        }
+    }
+
+    // `Material::Water`.
+    @if(VERTEX_UVS_B) {
+        if abs(vertex_output.uv_b.x - 8.0) < 0.5 && dry(vertex_output.world_position.xyz) {
             discard;
         }
     }

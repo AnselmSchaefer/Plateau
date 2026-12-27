@@ -20,6 +20,8 @@ pub const FREEBOARD: f32 = 0.15;
 pub const MOST_COURSE_POINTS: usize = 20;
 /// How far apart the ground is measured along a course.
 const STEP: f32 = 1.0;
+/// And from its banks outward: closer than a wall is thick.
+const BANK_STEP: f32 = 0.25;
 /// How many cells across an opening element's bounds its rim is looked for on.
 const RIM_GRID: usize = 64;
 /// How far out from a feature's rim, or either side of a river, the ground its water must stand below
@@ -36,36 +38,66 @@ const ACROSS_STEP: f32 = 0.5;
 pub const BANK_SLOPE: f32 = 2.0;
 /// The highest a feature's banks are cut back (its params' clamp).
 pub const HIGHEST_BANK: f32 = 12.0;
+/// How much higher they are cut back than the ground needs: what the top of what an element opens is
+/// rounded by (`BLEND` in `elements/lake`), and a little.
+const SPARE: f32 = 1.0;
+/// A lake's params and a river's up to its bank, as either takes them if none are given.
+const FEATURES: [&[f32]; 2] = [&[7.0, 5.0, 1.6, 4.0], &[4.0, 1.0, 3.0]];
 
 impl World {
     /// A lake of `module` (a lake's params) centred at `(x, z)`, `half` its half length along x and
     /// half width along z, `depth` its deepest, laid as any element that opens is (`lay_open`).
-    /// Its banks are cut back as high as the ground about it needs (`bank_to_ground`).
     pub fn lake_at(&mut self, module: &str, x: f32, z: f32, half: [f32; 2], depth: f32) -> Option<Action> {
-        let (level, rim) = self.open_rim(module, x, z, 0.0, 1.0, &[half[0], half[1], depth])?;
-        let mut bank: f32 = 1.0;
-        for r in rim {
-            let out = [r[0] - x, r[1] - z];
-            let len = run([0.0, 0.0], out).most(1e-3);
-            bank = bank.most(self.bank_to_ground(r, [out[0] / len, out[1] / len], level)?);
-        }
-        Some(place(module, [x, level, z], vec![half[0], half[1], depth, bank]))
+        let laid = self.lay_open(module, x, z, 0.0, 1.0, vec![half[0], half[1], depth]).ok()?;
+        Some(match laid {
+            Action::Place { pos, params, .. } => place(module, pos, params),
+            _ => return None,
+        })
     }
 
     /// An element of `module` that opens what it is placed on (`Region::opens`), given `params`,
     /// placed at `(x, z)`, turned by `yaw`, `scale` times its size: its origin, where its water
     /// stands, set `FREEBOARD` (times its scale) below the lowest the ground is about the rim of
     /// what it opens at its origin's height (out to `SHORE` across from it), so its water stands within its banks and spills
-    /// nowhere. The rim is found on a grid of `RIM_GRID` cells across its bounds. `None` if it
-    /// opens nothing, cannot be asked, or the ground is not found about it.
-    pub fn lay_open(&mut self, module: &str, x: f32, z: f32, yaw: f32, scale: f32, params: Vec<f32>) -> Option<Action> {
-        let (level, _) = self.open_rim(module, x, z, yaw, scale, &params)?;
-        Some(Action::Place { module: module.to_string(), pos: [x, level, z], yaw, rot: None, scale, fitted: false, opening: None, seed: None, params })
+    /// nowhere. The rim is found on a grid of `RIM_GRID` cells across its bounds. Its banks are cut
+    /// back as high as the ground about it needs (`bank_to_ground`), if its params are a lake's or a
+    /// river's and do not say how high. `Err` says why it cannot be laid there: it opens nothing,
+    /// there is no ground about it, or that rises higher than any bank is cut.
+    pub fn lay_open(&mut self, module: &str, x: f32, z: f32, yaw: f32, scale: f32, mut params: Vec<f32>) -> Result<Action, String> {
+        let (level, rim) = self.open_rim(module, x, z, yaw, scale, &params).ok_or("there is no ground about it to lay it in")?;
+        let mut bank: f32 = 1.0;
+        for (at, out) in rim {
+            bank = bank.most(self.bank_to_ground(at, out, level, scale).ok_or("the ground about it rises too steeply: its banks would not reach the grass")?);
+        }
+        if let Some(full) = self.with_bank(module, &params, bank) {
+            params = full;
+        }
+        Ok(Action::Place { module: module.to_string(), pos: [x, level, z], yaw, rot: None, scale, fitted: false, opening: None, seed: None, params })
     }
 
-    /// Where an element that opens, placed so, has its water (`lay_open`), and the points of the
-    /// world about its rim it was measured at.
-    fn open_rim(&mut self, module: &str, x: f32, z: f32, yaw: f32, scale: f32, params: &[f32]) -> Option<(f32, Vec<[f32; 2]>)> {
+    /// `params`, those left out as `module` takes them, with its banks cut back to `bank`: for one
+    /// whose params are a lake's or a river's (its bounds tell which), if they do not say yet.
+    fn with_bank(&mut self, module: &str, params: &[f32], bank: f32) -> Option<Vec<f32>> {
+        let element = self.catalog.get_or_load(module).ok()?;
+        let as_given = element.sdf_bounds_for(params)?;
+        FEATURES.iter().filter(|f| params.len() < f.len()).find_map(|usual| {
+            let mut full = params.to_vec();
+            full.extend(&usual[params.len()..]);
+            let same = element.sdf_bounds_for(&full).is_some_and(|b| b.lo == as_given.lo && b.hi == as_given.hi);
+            *full.last_mut()? = bank;
+            let higher = |by: f32| {
+                let mut raised = full.clone();
+                raised[usual.len() - 1] = by;
+                element.sdf_bounds_for(&raised).map(|b| b.hi[1])
+            };
+            (same && higher(2.0) < higher(3.0)).then_some(full)
+        })
+    }
+
+    /// Where an element that opens, placed so, has its water (`lay_open`), and points of the
+    /// world just outside its rim, each with the way out of what it opens there.
+    #[allow(clippy::type_complexity)]
+    fn open_rim(&mut self, module: &str, x: f32, z: f32, yaw: f32, scale: f32, params: &[f32]) -> Option<(f32, Vec<([f32; 2], [f32; 2])>)> {
         let element = self.catalog.get_or_load(module).ok()?;
         if !element.compiled.opens() {
             return None;
@@ -91,7 +123,19 @@ impl World {
             }
             let w = tf.local_to_world_point(*p);
             lowest = lowest.least(self.ground_height(w[0], w[2])?);
-            rim.push([w[0], w[2]]);
+            // Its banks are measured from the innermost of them, the way what it opens is left
+            // behind fastest.
+            if opened[k] > RIM_REACH * cell[0].most(cell[1]) * 1.5 {
+                continue;
+            }
+            let (i, j) = (k % RIM_GRID, k / RIM_GRID);
+            let rise = |a: usize, b: usize, across: f32| (opened[b] - opened[a]) / across;
+            let slope = [
+                rise(k - i.min(1), k + (i + 1 < RIM_GRID) as usize, cell[0]),
+                rise(k - j.min(1) * RIM_GRID, k + (j + 1 < RIM_GRID) as usize * RIM_GRID, cell[1]),
+            ];
+            let to = tf.local_to_world_point([p[0] + slope[0], 0.0, p[2] + slope[1]]);
+            rim.push(([w[0], w[2]], direction([w[0], w[2]], [to[0], to[2]])));
         }
         if !lowest.is_finite() {
             return None;
@@ -100,19 +144,20 @@ impl World {
     }
 
     /// How high a bank rising from `from` along `out` (a unit across the ground) at one in
-    /// `BANK_SLOPE` above water at `level` climbs before it is above the ground: what it must be
-    /// cut back to so it meets the grass, with half a metre to spare, at most `HIGHEST_BANK`.
-    /// `None` if the ground is not found.
-    pub fn bank_to_ground(&mut self, from: [f32; 2], out: [f32; 2], level: f32) -> Option<f32> {
-        let mut d = 0.0;
-        while d < BANK_SLOPE * HIGHEST_BANK {
-            let ground = self.ground_height(from[0] + out[0] * d, from[1] + out[1] * d)?;
-            if ground - level <= d / BANK_SLOPE {
-                break;
+    /// `BANK_SLOPE` above water at `level` climbs before it is above the ground for good: what it must
+    /// be cut back to so it meets the grass, with `SPARE` to spare. In metres of a feature `scale`
+    /// times its size. `None` if the ground is not found, or stands higher than `HIGHEST_BANK` reaches.
+    pub fn bank_to_ground(&mut self, from: [f32; 2], out: [f32; 2], level: f32, scale: f32) -> Option<f32> {
+        let (mut d, mut under) = (0.0, 0.0);
+        while d <= under + BANK_SLOPE * SPARE {
+            let ground = self.ground_height(from[0] + out[0] * d * scale, from[1] + out[1] * d * scale)?;
+            d += BANK_STEP;
+            if (ground - level) / scale > (d - BANK_STEP) / BANK_SLOPE {
+                under = d;
             }
-            d += STEP;
         }
-        Some((d / BANK_SLOPE + 0.5).least(HIGHEST_BANK))
+        let bank = under / BANK_SLOPE + SPARE;
+        (bank <= HIGHEST_BANK).then_some(bank)
     }
 
     /// The lowest the ground is across a course at each of `at`, from `reach` on its one side to
@@ -203,7 +248,7 @@ impl World {
                 for side in [1.0, -1.0] {
                     let out = [across[0] * side, across[1] * side];
                     let from = [c[0] + out[0] * width * 0.5, c[1] + out[1] * width * 0.5];
-                    bank = bank.most(self.bank_to_ground(from, out, level)?);
+                    bank = bank.most(self.bank_to_ground(from, out, level, 1.0)?);
                 }
             }
         }

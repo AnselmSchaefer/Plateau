@@ -724,10 +724,10 @@ impl World {
     /// The basins water has come into since `before`, as (water body, the terrain edit whose carve
     /// it fills: the last carve of that shape there).
     pub(super) fn newly_flooded(&self, before: &WaterLog) -> Vec<(u32, u32)> {
-        let had = |basin: &WaterBasin| before.bodies().iter().any(|b| b.basins.contains(basin));
+        let had = |id: u32, basin: &WaterBasin| before.bodies().iter().any(|b| b.id == id && b.basins.contains(basin));
         let mut out = BTreeSet::new();
         for body in self.water.bodies() {
-            for basin in body.basins.iter().filter(|b| !had(b)) {
+            for basin in body.basins.iter().filter(|b| !had(body.id, b)) {
                 if let Some(i) = self.edits.edits().iter().rposition(|e| e.op == Op::Carve && WaterBasin::from_edit(e) == *basin) {
                     out.insert((body.id, i as u32));
                 }

@@ -1775,6 +1775,7 @@ impl ElementRuntime {
         let tf = placed.transform();
         world.add_layer_filtered(placed.id, &local_scene, Some(tf), skip_solid);
         world.set_holds(placed.id, &affordances.climbs);
+        world.set_hulls(placed.id, &local_scene, &parts);
         // Spawned again as it was (an undo, a reload), it shows what it drew until made again.
         let prev = self.take_live(placed.id);
         let meanwhile = match self.meanwhile.remove(&placed.id) {
@@ -2097,6 +2098,7 @@ impl ElementRuntime {
         self.take_live(id);
         world.remove_layer(id);
         world.set_holds(id, &[]);
+        world.set_hulls(id, &Scene::default(), &crate::Parts::default());
         if let Some(w) = &mut self.worker {
             w.forget(id);
         }
@@ -2109,6 +2111,7 @@ impl ElementRuntime {
         for l in self.live.drain(..) {
             world.remove_layer(l.placed.id);
             world.set_holds(l.placed.id, &[]);
+            world.set_hulls(l.placed.id, &Scene::default(), &crate::Parts::default());
             if let Some(w) = &mut self.worker {
                 w.forget(l.placed.id);
             }

@@ -414,28 +414,42 @@ impl Drop for Room {
     }
 }
 
+/// How wide a puddle is from its middle, and how deep, in metres.
+const PUDDLE: (f32, f32) = (0.6, 0.05);
+
 /// A world of open ground, the area `ground` under `root`, with a puddle a few centimetres deep about
-/// each of `wet`: as it is saved, and where the ground is at each of `sites`.
+/// each of `wet`, its water level with the lowest of the ground about it: as it is saved, and where
+/// the ground is at each of `sites`.
 fn grounds(root: &Path, ground: &str, wet: &[[f32; 2]], sites: &[[f32; 2]]) -> Result<(WorldSave, Vec<[f32; 3]>), String> {
     let mut save = WorldSave::new("A trial", SEED, Vec::new());
     save.tiles.push(SavedTile { at: [0, 0], module: ground.into(), seed: SEED });
     let mut world = open(save.clone(), root)?;
     // The ground itself, not a foot sunk into its grass.
-    let mut floor = |[x, z]: [f32; 2]| {
-        let hit = crate::body::look(&mut world.combined(), [x as f64, 100.0, z as f64], [0.0, -1.0, 0.0], person(), 200.0).map_err(words)?;
-        hit.map(|p| p.map(|c| c as f32)).ok_or("there is no ground to try it on".to_string())
-    };
+    let floor = |world: &mut World, [x, z]: [f32; 2]| world.ground_height(x, z).map(|y| [x, y, z]).ok_or("there is no ground to try it on".to_string());
+    let (wide, deep) = PUDDLE;
     for (i, &at) in wet.iter().enumerate() {
-        let at = floor(at)?;
+        let mut level = floor(&mut world, at)?[1];
+        for [x, z] in crate::water::around(32) {
+            for r in [wide, wide + 0.04] {
+                level = level.least(floor(&mut world, [at[0] + r * x, at[1] + r * z])?[1]);
+            }
+        }
+        // Dug out of the ground, from its floor to well over the highest grass about it.
+        let half_height = 0.5 * (deep + 1.0);
+        let center = [at[0], level - deep + half_height, at[1]];
+        save.edits.push(Edit::carve(Shape::Cylinder { radius: wide, half_height, round: 0.03 }, center, 0.0, None, person()));
         save.water.push(WaterBody {
             id: i as u32 + 1,
-            level: at[1] + 0.05,
-            seed_point: [at[0], at[1] + 0.03, at[2]],
-            basins: vec![WaterBasin { center: at, shape: Shape::Box { half: [0.5, 0.3, 0.5], round: 0.0 }, pad: 0.0 }],
+            level,
+            seed_point: [at[0], level - 0.5 * deep, at[1]],
+            basins: vec![WaterBasin { center, shape: Shape::Cylinder { radius: wide, half_height, round: 0.0 }, pad: 0.01 }],
             author: None,
         });
     }
-    let sites = sites.iter().map(|&at| floor(at)).collect::<Result<_, _>>()?;
+    if !wet.is_empty() {
+        world = open(save.clone(), root)?;
+    }
+    let sites = sites.iter().map(|&at| floor(&mut world, at)).collect::<Result<_, _>>()?;
     Ok((save, sites))
 }
 

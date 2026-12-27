@@ -47,8 +47,9 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
   say); then adds what `sample` answers, **not** blended: the water in the space it opened, a
   ring of sand at the water's edge. Answer the water as an area does, last, its own shape told
   apart from the sand under it (`Answer::new(sand, Material::Sand).with_water(water)`, `0.12.0`):
-  below its level, within your rim, and down into what your sand coats, no farther
-  (`max(max(outside_rim, p.y - level), opened - SAND_DEEP)`), so it never stands in the air or
+  below its level, out a metre past your rim into your sand (what you open is rounded there, and no
+  air is to stand between), and down into what your sand coats, no farther
+  (`max(max(outside_rim - 1.0, p.y - level), opened - SAND_DEEP)`), so it never stands in the air or
   inside the ground under your sand.
 - Above its water, open the banks back at a slope (one in two: a cone,
   `(outside_rim - 2.0 * p.y) / 5f32.sqrt()`), cut off a little below the water (half the depth:
@@ -74,8 +75,8 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
   about its rim (`World::lake_at`, params `[rx, rz, depth, bank]`), and a river along a course
   measured from the ground, each point no higher than the one before and flowing downhill
   (`World::river_along`, params `[width, depth, bank, x, y, z, ...]`, up to 20 points within 63 m of
-  its origin). Any other element that opens is placed by `World::lay_open`, which finds its rim from
-  its own `opens`. See `elements/lake` and `elements/river`.
+  its origin). Any element that opens, laid by hand too, is placed by `World::lay_open`, which finds its rim from
+  its own `opens`, and gives a lake's or a river's params their `bank`. See `elements/lake` and `elements/river`.
 - Answer `Some` at every point or `None` at every point, whatever the params.
 - What it opens must be within its bounds, as everything it answers is.
 
@@ -272,6 +273,8 @@ boats; never fake motion with `SetTransform` of the whole thing. What each part 
   ground, as far as that ground's grip allows (no wheel climbs a wall, none pushes on water).
 - `Part::hull(middle, half_extents)`: a closed volume; water floats it as much as it displaces.
   Without a hull, only the solid of your meshes displaces (a wooden car with an iron motor sinks).
+  What its walls and floor enclose stays dry, however it tips: give it a floor, sides and both ends
+  of solid mesh about the middle of the box.
 - `Part::paddle(blade, area)`: pushed by whoever works the element, as strong as they are; much in
   water, next to nothing in air. `Part::propeller(at, axis, radius)` and `Part::rotor(at, axis,
   radius)` push as hard as the medium's density lets them (a small water propeller barely pushes

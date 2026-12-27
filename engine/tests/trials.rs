@@ -272,7 +272,7 @@ fn undoing_a_stroke_leaves_the_puddles_it_did_not_make() {
     let puddles = world.water.bodies().to_vec();
     assert_eq!(puddles.len(), 2);
     // In the air, then at the puddle's edge, which lets it into the hole.
-    let puddle = puddles[0].basins[0].center;
+    let puddle = puddles[0].seed_point;
     for (at, floods) in [([puddle[0], puddle[1] + 3.0, puddle[2]], false), ([puddle[0] + 0.5, puddle[1], puddle[2]], true)] {
         dig(&mut world, &mut body, at, 0.2);
         let dug = world.water.bodies().to_vec();

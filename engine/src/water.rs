@@ -331,96 +331,126 @@ impl WaterLog {
         let Some((level, seed_point)) = detect_connected_water(world_before, new_edit)? else {
             return Ok(None);
         };
-        Ok(self.flood_from_seed(level, seed_point, edits, new_edit, author))
+        self.flood_from_seed(world_before, level, seed_point, edits, new_edit, author)
     }
 
+    /// Lets water standing at `level` into `new_edit`, not yet in `edits`, and into what it opens onto.
+    /// Each stroke holds it up to the lowest ground on its rim (`levels`): a hole dug by a puddle on
+    /// a slope fills to its lower edge, and no water stands over the lawn like a block.
     fn flood_from_seed(
         &mut self,
+        world_before: &mut dyn Region,
         level: f32,
         seed_point: [f32; 3],
         edits: &EditLog,
         new_edit: &Edit,
         author: Option<String>,
-    ) -> Option<([f32; 3], [f32; 3])> {
-        let (elo, _) = new_edit.influence_bounds();
-        if elo[1] >= level {
-            return None;
+    ) -> Result<Option<([f32; 3], [f32; 3])>> {
+        if new_edit.influence_bounds().0[1] >= level || self.stands_all_over(new_edit, level) {
+            return Ok(None);
         }
+        let mut hollows = vec![Hollow::new(world_before, new_edit, self.level_in(new_edit), level)?];
+        // What water already stands in at this level leads no further: only if the new stroke drains it.
+        let mut onward = vec![0];
+        let levels = loop {
+            self.join_hollows(world_before, level, edits, &mut hollows, onward)?;
+            let levels = levels(&hollows);
+            onward = (0..hollows.len()).filter(|&i| !hollows[i].led && hollows[i].had.is_some_and(|had| levels[i].is_none_or(|l| l < had - SAME_LEVEL))).collect();
+            if onward.is_empty() {
+                break levels;
+            }
+        };
 
-        // Collect all `Op::Carve` edits transitively connected to `new_edit` below `level`,
-        // so digging a dry basin first and then breaching the pond bank floods the entire basin!
-        let all_edits = edits.edits();
-        let mut visited = vec![false; all_edits.len()];
-        let mut queue: VecDeque<Edit> = VecDeque::new();
-        let mut connected: Vec<Edit> = Vec::new();
-        queue.push_back(*new_edit);
-        connected.push(*new_edit);
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        let mut changed = false;
+        for (hollow, stands) in hollows.iter().zip(levels) {
+            let basin = hollow.basin;
+            let stands = stands.filter(|&l| l > basin.bounds(f32::INFINITY).0[1]);
+            if hollow.had == stands || hollow.had.zip(stands).is_some_and(|(a, b)| (a - b).abs() <= SAME_LEVEL) {
+                continue;
+            }
+            for body in self.bodies.iter_mut().filter(|b| b.basins.contains(&basin)) {
+                body.basins.retain(|b| *b != basin);
+            }
+            if let Some(stands) = stands {
+                // Joined to a body only at the very same height, so distinct pools at different
+                // elevations (e.g. a tiny grotto pool 9.8 cm above the main pond!) never merge or
+                // lift one another; and what is held in by its rim to none that stands above that.
+                let over = if stands < level { 1e-4 } else { SAME_LEVEL };
+                let same = self.bodies.iter().position(|b| b.level - stands <= over && stands - b.level <= SAME_LEVEL);
+                let at = same.unwrap_or_else(|| {
+                    let seed_point = if stands < level { [basin.center[0], stands, basin.center[2]] } else { seed_point };
+                    self.bodies.push(WaterBody { id: self.next_id(), level: stands, seed_point, basins: Vec::new(), author: author.clone() });
+                    self.bodies.len() - 1
+                });
+                self.bodies[at].basins.push(basin);
+            }
+            let (blo, bhi) = basin.bounds(max_f32(hollow.had.unwrap_or(f32::NEG_INFINITY), stands.unwrap_or(f32::NEG_INFINITY)));
+            for a in 0..3 {
+                lo[a] = min_f32(lo[a], blo[a]);
+                hi[a] = max_f32(hi[a], bhi[a]);
+            }
+            changed = true;
+        }
+        if !changed {
+            return Ok(None);
+        }
+        self.revision += 1;
+        self.rebuild_bounds();
+        Ok(Some((lo, hi)))
+    }
 
-        while let Some(cur) = queue.pop_front() {
+    /// Whether these waters stand to `level` wherever `edit` digs already, so that it lets none in.
+    fn stands_all_over(&self, edit: &Edit, level: f32) -> bool {
+        let reach = WaterBasin { shape: edit.shape, center: edit.center, pad: edit.blend };
+        let (lo, hi) = reach.bounds(level);
+        self.bodies.iter().filter(|b| b.level >= level - SAME_LEVEL).any(|body| {
+            let under = |p: [f32; 3]| body.basins.iter().any(|b| b.distance(p, f32::INFINITY) < 0.0);
+            [lo[1], 0.5 * (lo[1] + hi[1]), hi[1]].into_iter().all(|y| around(16).all(|dir| under(reach.edge(dir, y))))
+        })
+    }
+
+    /// How high water stands in what `edit` dug, if it let any in.
+    fn level_in(&self, edit: &Edit) -> Option<f32> {
+        let basin = WaterBasin::from_edit(edit);
+        self.bodies.iter().filter(|b| b.basins.contains(&basin)).map(|b| b.level).reduce(max_f32)
+    }
+
+    /// Adds to `hollows` every stroke in `edits` that joins one of those at `onward` below `level`, and,
+    /// through those not yet filled to it, every stroke that joins them, so digging a dry basin first
+    /// and then breaching the pond's bank floods the whole of it.
+    fn join_hollows(&self, world: &mut dyn Region, level: f32, edits: &EditLog, hollows: &mut Vec<Hollow>, onward: Vec<usize>) -> Result<()> {
+        let mut queue: VecDeque<usize> = onward.into();
+        while let Some(at) = queue.pop_front() {
+            hollows[at].led = true;
+            let cur = hollows[at].edit;
             let (clo, chi) = cur.influence_bounds();
             let cur_pad = max_f32(0.08 * cur.shape.radius(), 0.002);
-            for (idx, candidate) in all_edits.iter().enumerate() {
-                if visited[idx] || candidate.op != Op::Carve {
+            for (idx, candidate) in edits.edits().iter().enumerate() {
+                if candidate.op != Op::Carve || hollows.iter().any(|h| h.index == Some(idx)) {
                     continue;
                 }
                 let (alo, ahi) = candidate.influence_bounds();
                 if alo[1] >= level {
                     continue;
                 }
-                // Check overlap in 3D below `level`.
                 let overlap_x = ahi[0] + cur_pad >= clo[0] && alo[0] - cur_pad <= chi[0];
                 let overlap_z = ahi[2] + cur_pad >= clo[2] && alo[2] - cur_pad <= chi[2];
                 let lo_y = max_f32(alo[1], clo[1]);
                 let hi_y = min_f32(min_f32(ahi[1], chi[1]), level);
                 if overlap_x && overlap_z && hi_y + cur_pad >= lo_y {
-                    visited[idx] = true;
-                    connected.push(*candidate);
-                    queue.push_back(*candidate);
-                }
-            }
-        }
-
-        // Merge into an existing WaterBody only if it has the exact same hydrostatic level
-        // (within 5 mm; bisection is sub-0.02 mm accurate), so distinct pools at different
-        // elevations (e.g. a tiny grotto pool 9.8 cm above the main pond!) never merge or lift
-        // one water body to another's height!
-        let body_idx = self.bodies.iter().position(|b| (b.level - level).abs() <= 0.005);
-        let target_idx = match body_idx {
-            Some(i) => i,
-            None => {
-                let id = self.next_id();
-                self.bodies.push(WaterBody { id, level, seed_point, basins: Vec::new(), author });
-                self.bodies.len() - 1
-            }
-        };
-
-        let target_level = self.bodies[target_idx].level;
-        let mut flooded_lo = [f32::INFINITY; 3];
-        let mut flooded_hi = [f32::NEG_INFINITY; 3];
-        let mut added_any = false;
-
-        for e in connected {
-            let basin = WaterBasin::from_edit(&e);
-            if !self.bodies[target_idx].basins.contains(&basin) {
-                let (blo, bhi) = basin.bounds(target_level);
-                if bhi[1] > blo[1] {
-                    for a in 0..3 {
-                        flooded_lo[a] = min_f32(flooded_lo[a], blo[a]);
-                        flooded_hi[a] = max_f32(flooded_hi[a], bhi[a]);
+                    let had = self.level_in(candidate);
+                    let mut hollow = Hollow::new(world, candidate, had, max_f32(level, had.unwrap_or(level)))?;
+                    hollow.index = Some(idx);
+                    hollows.push(hollow);
+                    if had.is_none_or(|had| had < level - SAME_LEVEL) {
+                        queue.push_back(hollows.len() - 1);
                     }
-                    self.bodies[target_idx].basins.push(basin);
-                    added_any = true;
                 }
             }
         }
-
-        if added_any {
-            self.revision += 1;
-            self.rebuild_bounds();
-            Some((flooded_lo, flooded_hi))
-        } else {
-            None
-        }
+        Ok(())
     }
 
     /// What of this water no stroke let in, if `edits` and `another` are those there were: what the
@@ -442,8 +472,8 @@ impl WaterLog {
 
     /// Recomputes water expansions deterministically from the water no edit made (`given`), given
     /// `base_region` and an `EditLog` (used on undo/redo so undoing a pond breach cleanly recedes
-    /// the water).
-    pub fn recompute_from_edits(base_region: &mut dyn Region, given: WaterLog, edits: &EditLog) -> Result<WaterLog> {
+    /// the water). `authors` are the strokes', in their order.
+    pub fn recompute_from_edits(base_region: &mut dyn Region, given: WaterLog, edits: &EditLog, authors: &[Option<String>]) -> Result<WaterLog> {
         let mut water = given;
         let mut replay = EditLog::new();
         for (i, &edit) in edits.edits().iter().enumerate() {
@@ -453,7 +483,10 @@ impl WaterLog {
                     detect_connected_water(&mut view, &edit)?
                 };
                 if let Some((level, seed_point)) = detected {
-                    let _ = water.flood_from_seed(level, seed_point, &replay, &edit, None);
+                    // What stood before the stroke is what the strokes before it let in.
+                    let before = water.clone();
+                    let mut view = ReplayView { base: base_region, edits: &replay, water: &before };
+                    water.flood_from_seed(&mut view, level, seed_point, &replay, &edit, authors.get(i).cloned().flatten())?;
                 }
             }
             if let Some(mask) = edits.mask(i) {
@@ -572,6 +605,181 @@ impl WaterLog {
         basin.validate()?;
         Ok((id, basin))
     }
+}
+
+/// Water within this of one height, in metres, is one body's.
+const SAME_LEVEL: f32 = 0.005;
+
+/// `n` directions across the ground, as `[x, z]` of length one.
+pub(crate) fn around(n: usize) -> impl Iterator<Item = [f32; 2]> {
+    (0..n).map(move |k| {
+        let a = k as f32 * (std::f32::consts::TAU / n as f32);
+        [crate::math::cos(a), crate::math::sin(a)]
+    })
+}
+
+/// A stroke that water may stand in, and what of its rim is not ground.
+struct Hollow {
+    edit: Edit,
+    /// Where it is among the strokes, if it is one of them yet.
+    index: Option<usize>,
+    basin: WaterBasin,
+    /// How high water stood in it, if any did, and how high it could: all water about it.
+    had: Option<f32>,
+    most: f32,
+    /// Whether the strokes that join it were asked after.
+    led: bool,
+    /// Points of its rim (the edge of its basin) below `most`, and what the world is there.
+    rim: Vec<([f32; 3], Rim)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Rim {
+    Ground,
+    Water,
+    Air,
+}
+
+impl Hollow {
+    fn new(world: &mut dyn Region, edit: &Edit, had: Option<f32>, most: f32) -> Result<Hollow> {
+        let basin = WaterBasin::from_edit(edit);
+        let size = max_f32(edit.stamp_size, 0.017).least(crate::LARGEST);
+        let rim = basin.rim(world, most, size)?;
+        Ok(Hollow { edit: *edit, index: None, basin, had, most, led: false, rim })
+    }
+}
+
+impl WaterBasin {
+    /// Where the edge of this basin lies from its middle at the height `y`, along `[x, z]` (of length
+    /// one): its shapes are upright and bulge nowhere inward, so it is crossed once.
+    fn edge(&self, dir: [f32; 2], y: f32) -> [f32; 3] {
+        let h = self.shape.half_extents();
+        let (mut inside, mut outside) = (0.0, (h[0] + h[2]) + 2.0 * self.pad);
+        let along = |t: f32| [self.center[0] + dir[0] * t, y, self.center[2] + dir[1] * t];
+        for _ in 0..24 {
+            let mid = 0.5 * (inside + outside);
+            if self.distance(along(mid), f32::INFINITY) < 0.0 { inside = mid } else { outside = mid }
+        }
+        along(outside)
+    }
+
+    /// Its rim up to `level` in `world`: in 32 directions at 12 heights, and, where ground gives way to
+    /// air or water between two of them, just there.
+    fn rim(&self, world: &mut dyn Region, level: f32, size: f32) -> Result<Vec<([f32; 3], Rim)>> {
+        const AROUND: usize = 32;
+        const HEIGHTS: usize = 12;
+        let (lo, hi) = self.bounds(level);
+        if hi[1] <= lo[1] {
+            return Ok(Vec::new());
+        }
+        let dirs: Vec<[f32; 2]> = around(AROUND).collect();
+        let height = |k: usize| lo[1] + (hi[1] - lo[1]) * (k as f32 + 0.5) / HEIGHTS as f32;
+        let mut out = Vec::new();
+        let mut ask = |points: &[[f32; 3]]| -> Result<Vec<Rim>> {
+            chunk::sample(world, points, size, &mut out)?;
+            Ok(out
+                .iter()
+                .map(|a| match a.material {
+                    _ if a.distance > 0.0 => Rim::Air,
+                    Material::Water => Rim::Water,
+                    m if m.is_solid() => Rim::Ground,
+                    _ => Rim::Air,
+                })
+                .collect())
+        };
+        let points: Vec<[f32; 3]> = dirs.iter().flat_map(|&d| (0..HEIGHTS).map(move |k| (d, k))).map(|(d, k)| self.edge(d, height(k))).collect();
+        let is = ask(&points)?;
+        // The height the ground reaches, between the two it was asked at.
+        let mut sills: Vec<([f32; 2], f32, f32, Rim)> = Vec::new();
+        for (i, &d) in dirs.iter().enumerate() {
+            for k in 1..HEIGHTS {
+                if is[i * HEIGHTS + k - 1] == Rim::Ground && is[i * HEIGHTS + k] != Rim::Ground {
+                    sills.push((d, height(k - 1), height(k), is[i * HEIGHTS + k]));
+                }
+            }
+            if is[(i + 1) * HEIGHTS - 1] == Rim::Ground {
+                sills.push((d, height(HEIGHTS - 1), hi[1], Rim::Ground));
+            }
+        }
+        for _ in 0..8 {
+            let mids: Vec<[f32; 3]> = sills.iter().map(|&(d, a, b, _)| self.edge(d, 0.5 * (a + b))).collect();
+            if mids.is_empty() {
+                break;
+            }
+            for ((_, a, b, over), is) in sills.iter_mut().zip(ask(&mids)?) {
+                let mid = 0.5 * (*a + *b);
+                if is == Rim::Ground {
+                    *a = mid;
+                } else {
+                    (*b, *over) = (mid, is);
+                }
+            }
+        }
+        let mut rim: Vec<_> = points.into_iter().zip(is).collect();
+        rim.extend(sills.into_iter().map(|(d, _, b, over)| (self.edge(d, b), over)));
+        Ok(rim)
+    }
+}
+
+/// How high water stands in each of `hollows` once it stands still, the first of them just opened onto
+/// it: no higher than the lowest place on its rim where it would run out, or over into another that
+/// stands lower; `None` where it does not get to.
+fn levels(hollows: &[Hollow]) -> Vec<Option<f32>> {
+    let new = &hollows[0].edit;
+    // Each hollow's ways out: at what height, and into which others (none: out onto the ground).
+    let ways: Vec<Vec<(f32, Vec<usize>)>> = hollows
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let mut ways = Vec::new();
+            for &(p, is) in &h.rim {
+                let from = new.center;
+                if i != 0 && new.shape.distance([p[0] - from[0], p[1] - from[1], p[2] - from[2]]) < 0.0 {
+                    ways.push((p[1], vec![0]));
+                } else if is != Rim::Ground {
+                    let into: Vec<usize> = (0..hollows.len()).filter(|&j| j != i && hollows[j].basin.distance(p, f32::INFINITY) < 0.0).collect();
+                    // Water no stroke let in stands where it stood.
+                    if !into.is_empty() || is == Rim::Air {
+                        ways.push((p[1], into));
+                    }
+                }
+            }
+            ways
+        })
+        .collect();
+    let mut level: Vec<f32> = hollows.iter().map(|h| h.most).collect();
+    for _ in 0..=hollows.len() {
+        let mut still = true;
+        for (i, ways) in ways.iter().enumerate() {
+            // A film as thin as this over the edge is not seen to stand.
+            let film = max_f32(0.01 * hollows[i].edit.shape.radius(), 0.001);
+            for (sill, into) in ways {
+                let there = into.iter().map(|&j| level[j]).reduce(max_f32);
+                let low = max_f32(*sill, there.unwrap_or(*sill));
+                if low < level[i] - film {
+                    level[i] = low;
+                    still = false;
+                }
+            }
+        }
+        if still {
+            break;
+        }
+    }
+    // Which of them the new stroke's water gets to.
+    let mut fed = vec![false; hollows.len()];
+    fed[0] = true;
+    let mut queue = VecDeque::from([0]);
+    while let Some(i) = queue.pop_front() {
+        let over = |from: usize, to: usize| ways[from].iter().any(|(sill, into)| *sill < level[i] && into.contains(&to));
+        for (j, fed) in fed.iter_mut().enumerate().filter(|(_, fed)| !**fed) {
+            if over(i, j) || over(j, i) {
+                *fed = true;
+                queue.push_back(j);
+            }
+        }
+    }
+    (0..hollows.len()).map(|i| if fed[i] { Some(level[i]) } else { hollows[i].had.map(|had| min_f32(had, level[i])) }).collect()
 }
 
 /// Probes deterministic vertical columns across and just outside `edit` to find if it touches

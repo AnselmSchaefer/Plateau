@@ -358,6 +358,8 @@ pub struct SceneWorld {
     /// placed where its layer is (`placed_at`), so they go with it, and none while it has none
     /// (carried, taken away).
     holds: BTreeMap<u32, Vec<crate::ClimbOffer>>,
+    /// What the hulls of each placed owner keep dry, in its own frame: as `holds`, where its layer is.
+    dry: BTreeMap<u32, Vec<crate::hull::Dry>>,
 }
 
 /// What scripts and moves have made of the layers' dynamic instances and lights since the layers were
@@ -429,6 +431,40 @@ impl SceneWorld {
         } else {
             self.holds.insert(owner, climbs.to_vec());
         }
+    }
+
+    /// What the hulls among `parts` of `owner`, whose layer was added of `scene`, keep dry from now on.
+    pub fn set_hulls(&mut self, owner: u32, scene: &Scene, parts: &crate::Parts) {
+        let hulls: Vec<_> = parts.parts.iter().filter(|p| p.kind == crate::PartKind::Hull).collect();
+        let bounds = self.bounds.get(&owner).filter(|_| !hulls.is_empty());
+        let dry: Vec<_> = bounds.map_or(Vec::new(), |bounds| {
+            let walls: Vec<_> = scene.instances.iter().filter(|i| i.solid && i.id == 0).filter_map(|i| Some((i, bounds.get(i.mesh as usize)?))).collect();
+            let hit = |from: [f32; 3], way: [f32; 3]| {
+                let mut best = f32::INFINITY;
+                for (i, b) in &walls {
+                    if let Some((t, _)) = b.raycast_local(world_to_local(from, i), world_dir_to_local(way, i), best) {
+                        best = t;
+                    }
+                }
+                best.is_finite().then_some(best)
+            };
+            hulls.iter().filter_map(|h| crate::hull::Dry::of(h.at, h.size, &hit)).collect()
+        });
+        if dry.is_empty() {
+            self.dry.remove(&owner);
+        } else {
+            self.dry.insert(owner, dry);
+        }
+    }
+
+    /// What every hull keeps dry, and where its element is.
+    pub fn hulls(&self) -> impl Iterator<Item = (u32, &crate::hull::Dry, PlacementTransform)> {
+        self.dry.iter().filter_map(|(owner, dry)| self.placed_at.get(owner).map(|at| (*owner, dry, *at))).flat_map(|(owner, dry, at)| dry.iter().map(move |d| (owner, d, at)))
+    }
+
+    /// How far `p` is inside what a hull keeps dry, at least, if it is.
+    pub fn dry_at(&self, p: [f32; 3]) -> Option<f32> {
+        self.hulls().find_map(|(_, dry, at)| dry.holds(p, at))
     }
 
     /// The holds whose run, widened by its reach, meets the box from `lo` to `hi`, in the world,
@@ -1256,7 +1292,15 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
         if !self.world.has_solids() {
             return Ok(());
         }
+        let hulls = !self.world.dry.is_empty();
         for (&p, ans) in points.iter().zip(out.iter_mut()) {
+            // No water stands in a hull: the nearest is outside it.
+            if hulls
+                && ans.material == Material::Water
+                && let Some(within) = self.world.dry_at(p)
+            {
+                ans.distance = within.most(1e-4);
+            }
             if ans.distance > 0.0 {
                 if let Some(hit) = self.world.distance_to_solids(p, ans.distance) {
                     *ans = hit;
@@ -1264,8 +1308,10 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
             } else if !ans.material.is_solid() {
                 // Solid procedural geometry (boat hulls, floating logs, submerged piers, sunken
                 // stone) displaces liquid water so wading players stand cleanly on submerged decks.
-                let reach = (size * 0.08).most(0.03);
-                if let Some(hit) = self.world.distance_to_solids(p, reach) {
+                // Whom the water holds up it holds up to the solid itself: that answers only where
+                // it is nearer than the water's surface.
+                let least = if size < crate::body::FLOATS_BELOW { -ans.distance } else { 0.03 };
+                if let Some(hit) = self.world.distance_to_solids(p, least.least((size * 0.08).most(0.03))) {
                     *ans = hit;
                 }
             }
