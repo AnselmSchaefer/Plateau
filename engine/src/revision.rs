@@ -31,9 +31,14 @@ pub const GROUND: &str = "areas/modules/ground.wasm";
 /// How long an upgrade is watched on a copy of the world (seconds of its clock).
 pub const WATCHED: f32 = 10.0;
 
+/// What `looks` marks of a thing, in its order.
+const SHAPE: &str = "its shape";
+const COLOURS: &str = "its colours";
+
 /// What a fact is about, in the order a change is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum About {
+    Look,
     Property,
     Part,
     Action,
@@ -43,6 +48,7 @@ pub enum About {
 impl About {
     pub fn name(self) -> &'static str {
         match self {
+            About::Look => "looks",
             About::Property => "property",
             About::Part => "part",
             About::Action => "action",
@@ -71,6 +77,10 @@ impl std::fmt::Display for Change {
         // What a test asks is in its file: its name says what it is for.
         let said = |v: &str| if self.about == About::Test || v.is_empty() { String::new() } else { format!(": {v}") };
         match (&self.from, &self.to) {
+            (Some(from), Some(to)) if self.about == About::Look => {
+                let other: Vec<&str> = [SHAPE, COLOURS].into_iter().zip(from.split(' ').zip(to.split(' '))).filter(|(_, (a, b))| a != b).map(|(what, _)| what).collect();
+                write!(f, "looks different: {}", other.join(" and "))?
+            }
             (None, Some(to)) => write!(f, "adds {what} {name}{}", said(to))?,
             (Some(from), None) => write!(f, "removes {what} {name}{}", said(from))?,
             (Some(from), Some(to)) if self.about != About::Test => write!(f, "replaces {what} {name}: {from} -> {to}")?,
@@ -88,7 +98,7 @@ pub fn facts(bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<Fact
     let seen = observe(bytes, kind, stem)?;
     let mut out = Facts::new();
     let mut put = |about, name: String, value: String| drop(out.insert((about, name), value));
-    use About::{Action, Part, Property, Test};
+    use About::{Action, Look, Part, Property, Test};
     put(Property, "name".into(), seen.name);
     put(Property, "for".into(), seen.fits.join(", "));
     for c in &seen.capabilities {
@@ -131,6 +141,8 @@ pub fn facts(bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<Fact
                 let mesh = Scene { meshes: vec![p.mesh.clone()], ..Scene::default() };
                 put(Part, format!("{:?}", p.joint).to_lowercase(), format!("{} at {:.3?}", drawn(&mesh), p.pivot));
             }
+            let meshes = b.parts.iter().map(|p| p.mesh.clone()).collect();
+            put(Look, String::new(), looks(&Scene { meshes, ..Scene::default() }));
             for a in &spec.abilities {
                 put(Action, format!("{:?}", a.name), match a.verb {
                     AbilityVerb::Climb(v) => format!("climbs, grip {v:.2}"),
@@ -156,6 +168,7 @@ pub fn facts(bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<Fact
             }
             if !scene.instances.is_empty() {
                 put(Part, "body".into(), format!("{} pieces, {}", scene.instances.len(), drawn(scene)));
+                put(Look, String::new(), looks(scene));
             }
             for i in scene.instances.iter().filter(|i| i.id > 0) {
                 put(Part, format!("piece {}", i.id), format!("{} at {:.3?}", if i.solid { "solid" } else { "not solid" }, i.pos));
@@ -200,6 +213,23 @@ pub fn facts(bytes: &[u8], kind: Kind, stem: &str, tests: &Tests) -> Result<Fact
 
 /// How much `scene` draws, with a mark that is another for any other drawing.
 fn drawn(scene: &Scene) -> String {
+    let (bytes, triangles) = shape(scene);
+    format!("{triangles} triangles, {}", &crate::modules::sha256_hex(&bytes)[..8])
+}
+
+/// How `scene` looks : a mark of its shape and one of its colours, another for any other (hand test, G52, a version in other colours alone was told by its name
+/// alone).
+fn looks(scene: &Scene) -> String {
+    let mut colours = Vec::new();
+    for v in scene.meshes.iter().flat_map(|m| &m.vertices) {
+        colours.extend(v.material.name().bytes());
+        colours.extend(v.tint);
+    }
+    [shape(scene).0, colours].map(|bytes| crate::modules::sha256_hex(&bytes)[..8].to_string()).join(" ")
+}
+
+/// The bytes that are another for any other shape of `scene`, and how many triangles it has.
+fn shape(scene: &Scene) -> (Vec<u8>, usize) {
     let mut bytes = Vec::new();
     let mut triangles = 0;
     for i in &scene.instances {
@@ -212,10 +242,9 @@ fn drawn(scene: &Scene) -> String {
         bytes.extend(m.indices.iter().flat_map(|i| i.to_le_bytes()));
         for v in &m.vertices {
             bytes.extend(v.pos.iter().flat_map(|c| c.to_bits().to_le_bytes()));
-            bytes.extend(v.material.name().bytes());
         }
     }
-    format!("{triangles} triangles, {}", &crate::modules::sha256_hex(&bytes)[..8])
+    (bytes, triangles)
 }
 
 /// What of `from` is otherwise in `to`, held to `tests`.
@@ -333,6 +362,23 @@ mod tests {
     fn case(name: &str, wait: f32) -> Case {
         let expect = Expect { can: vec!["solid".into()], ..Expect::default() };
         Case { name: name.into(), wet: false, size: 1.7, scale: 1.0, params: BTreeMap::new(), steps: vec![Step::Wait(wait), Step::Expect(expect)] }
+    }
+
+    /// Another colour or another shape is told as one; the same twice is no change (G52).
+    #[test]
+    fn a_version_in_other_colours_looks_different() {
+        use crate::{Material, MeshData, Vertex};
+        let made = |x: f32, tint: [u8; 3]| {
+            let vertex = |pos| Vertex { pos, normal: [0.0, 1.0, 0.0], material: Material::Leaf, tint };
+            let mesh = MeshData { vertices: vec![vertex([0.0; 3]), vertex([x, 0.0, 0.0]), vertex([0.0, 0.0, 1.0])], indices: vec![0, 1, 2], fastened: vec![] };
+            Facts::from([((About::Look, String::new()), looks(&Scene { meshes: vec![mesh], ..Scene::default() }))])
+        };
+        let (green, rusty, wide) = (made(1.0, [255; 3]), made(1.0, [200, 90, 40]), made(2.0, [200, 90, 40]));
+        let told = |a: &Facts, b: &Facts| changes(a, b, &Tests::default()).iter().map(Change::to_string).collect::<Vec<_>>();
+        assert_eq!(told(&green, &rusty), ["looks different: its colours"]);
+        assert_eq!(told(&rusty, &wide), ["looks different: its shape"]);
+        assert_eq!(told(&green, &wide), ["looks different: its shape and its colours"]);
+        assert!(told(&green, &green).is_empty());
     }
 
     #[test]

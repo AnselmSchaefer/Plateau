@@ -40,6 +40,7 @@ Why so:
 - **G67:** everyone comes back where they last stood.
 - **G31:** the trunk grows into the ground: a rooted tree may grow into the solid ground beneath it, but never into a tunnel, a body or
   another thing. For every tree that grows, not the oak alone.
+- **G16:** oars and rotor blades do not pass through things, but through what gives way: water, cloud, leaves and the like.
 - **I2:** things are built by a design of steps that can be approved, reversed, adjusted and refined, which the AI drives alone. Not by
   digging with `B`.
 - **The rough design** the player approves is a see-through ghost of the whole building where it is to stand, with its steps listed
@@ -47,7 +48,7 @@ Why so:
 
 ## Still to be decided, before the group is begun
 
-- **7:** G16, whether oars and rotor blades may pass through things.
+- Nothing.
 
 ## How a group is done
 

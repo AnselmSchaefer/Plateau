@@ -46,6 +46,11 @@ pub struct Trial {
     began: Option<u64>,
     /// How far each may grow, in words, if they do.
     bounds: Option<String>,
+    /// What each of `stands` is by now, as the things there are: itself, or once it was sawn or came
+    /// apart, its pieces, the one that stands where it stood first.
+    pieces: Vec<Vec<u32>>,
+    /// Where everything there was when last asked.
+    there: BTreeMap<u32, (String, [f32; 3])>,
     /// What each living thing was when last asked, once they were.
     was: Option<BTreeMap<u32, String>>,
     now: Vec<String>,
@@ -76,14 +81,14 @@ pub fn set_out(here: &Path, path: &Path, who: &str) -> Result<(Trial, PathBuf, O
     save.save_sealed(&file, here).map_err(|e| format!("{}: {e:#}", file.display()))?;
     // What grows waits to be watched.
     let speed = usize::from(!stands.iter().any(|s| s.set == "under a stone"));
-    let trial = Trial { name, stands, speed, first: speed, began: None, bounds: None, was: None, now: Vec::new(), happened: VecDeque::new(), asked: None };
+    let trial = Trial { name, stands, speed, first: speed, began: None, bounds: None, pieces: Vec::new(), there: BTreeMap::new(), was: None, now: Vec::new(), happened: VecDeque::new(), asked: None };
     Ok((trial, file, (kind == Kind::Character).then_some(whole)))
 }
 
 impl Trial {
-    /// What is set out.
+    /// What is set out, and what is left of it.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.stands.iter().map(|s| s.id)
+        self.pieces.iter().flatten().copied()
     }
 
     /// How many times the clock runs on in a frame.
@@ -101,6 +106,37 @@ impl Trial {
         self.speed = self.first;
         (self.began, self.was, self.asked) = (None, None, None);
         self.happened.clear();
+        (self.pieces, self.there) = (Vec::new(), BTreeMap::new());
+    }
+
+    /// Follows what was set out into its pieces: a cut makes new things with new numbers of what was
+    /// one, each of the same module and where it was (hand test, G45: a tree whose stump stood in
+    /// the puddle still was told as gone). Those that came apart since last asked.
+    fn follow(&mut self, world: &World) -> Vec<usize> {
+        if self.pieces.is_empty() {
+            self.pieces = self.stands.iter().map(|s| vec![s.id]).collect();
+        }
+        let mut new: Vec<_> = world.placed.iter().filter(|p| !self.there.is_empty() && !self.there.contains_key(&p.id)).collect();
+        let mut apart = Vec::new();
+        let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>();
+        for (i, pieces) in self.pieces.iter_mut().enumerate() {
+            let gone: Vec<u32> = pieces.extract_if(.., |id| world.find(*id).is_none()).collect();
+            for (module, at) in gone.iter().filter_map(|id| self.there.get(id)) {
+                // Of two that came apart at once, each piece is of the one that stood nearer.
+                let others: Vec<[f32; 3]> = self.there.iter().filter(|(id, (m, p))| m == module && p != at && world.find(**id).is_none()).map(|(_, (_, p))| *p).collect();
+                let of = new.extract_if(.., |p| p.module == *module && others.iter().all(|o| far(p.pos, *at) <= far(p.pos, *o)));
+                let mut of: Vec<_> = of.collect();
+                of.sort_by(|a, b| far(a.pos, *at).total_cmp(&far(b.pos, *at)).then(a.id.cmp(&b.id)));
+                pieces.extend(of.iter().map(|p| p.id));
+                if !of.is_empty() && !apart.contains(&i) {
+                    apart.push(i);
+                }
+            }
+            // What lives, if anything does, is what it is called by.
+            pieces.sort_by_key(|id| world.life(*id).is_none());
+        }
+        self.there = world.placed.iter().map(|p| (p.id, (p.module.clone(), p.pos))).collect();
+        apart
     }
 
     /// Asks every living thing what it is, and takes down what is otherwise than it was.
@@ -113,8 +149,11 @@ impl Trial {
             let Some(r) = world.reading(id, None) else { continue };
             is.insert(id, r.held().map_or_else(|| r.stage.clone(), |why| format!("{}, {why}", r.stage)));
         }
-        let called = |id: u32| match self.stands.iter().find(|s| s.id == id) {
-            Some(s) => s.set.to_string(),
+        let before = self.pieces.clone();
+        let apart = self.follow(world);
+        let set_of = |pieces: &[Vec<u32>], id: u32| pieces.iter().position(|p| p.contains(&id));
+        let called = |id: u32| match set_of(&self.pieces, id).or_else(|| set_of(&before, id)) {
+            Some(i) => self.stands[i].set.to_string(),
             None => format!("{} #{id}", world.element_name(id)),
         };
         if let Some(was) = &self.was {
@@ -122,20 +161,30 @@ impl Trial {
                 self.happened.push_back(format!("{at:.1} s  {}: {now}", called(id)));
             }
             for (&id, then) in was.iter().filter(|(id, _)| !is.contains_key(id)) {
-                self.happened.push_back(format!("{at:.1} s  {}: lives no more, it was {then}", called(id)));
+                let how = if set_of(&before, id).is_some_and(|i| apart.contains(&i)) { "came apart" } else { "lives no more" };
+                self.happened.push_back(format!("{at:.1} s  {}: {how}, it was {then}", called(id)));
             }
             while self.happened.len() > MOST_TOLD {
                 self.happened.pop_front();
             }
         }
-        self.bounds = self.stands.iter().find_map(|s| world.bounds(s.id)).map(|b| b.told());
+        self.bounds = self.pieces.iter().flatten().find_map(|&id| world.bounds(id)).map(|b| b.told());
         self.now = self
             .stands
             .iter()
-            .map(|s| match (world.find(s.id), is.get(&s.id)) {
-                (None, _) => format!("{}: gone", s.set),
-                (_, Some(now)) => format!("{}: {now}", s.set),
-                (_, None) => format!("{}: as it was placed", s.set),
+            .zip(&self.pieces)
+            .map(|(s, pieces)| {
+                let now = pieces.first().and_then(|id| is.get(id));
+                let whole = pieces.first() == Some(&s.id);
+                match (pieces.len(), now) {
+                    (0, _) => format!("{}: gone", s.set),
+                    (_, Some(now)) if whole => format!("{}: {now}", s.set),
+                    (_, None) if whole => format!("{}: as it was placed", s.set),
+                    (1, Some(now)) => format!("{}: what is left of it is {now}", s.set),
+                    (1, None) => format!("{}: a piece is left of it", s.set),
+                    (n, Some(now)) => format!("{}: in {n} pieces, one is {now}", s.set),
+                    (n, None) => format!("{}: in {n} pieces", s.set),
+                }
             })
             .collect();
         self.was = Some(is);
@@ -211,8 +260,16 @@ mod tests {
         assert!(world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Cut { id: wet, hit, dir: [1.0, 0.0, 0.0], tool, material: None }).is_done());
         trial.ask(&mut world);
         let lines = trial.lines(world.clock);
-        for said in ["TRIAL of growing-oak: 4.0 s, the clock stopped", "each may grow to 3.7 m tall, 1.56 m out and 0.2 m deep, the size its author gave it", "in a puddle: gone", ": oak stump", "in a puddle: lives no more, it was mature oak"] {
+        for said in ["TRIAL of growing-oak: 4.0 s, the clock stopped", "each may grow to 3.7 m tall, 1.56 m out and 0.2 m deep, the size its author gave it", "in a puddle: in 2 pieces, one is oak stump", "in a puddle: oak stump", "in a puddle: came apart, it was mature oak"] {
             assert!(lines.contains(said), "no {said:?} in\n{lines}");
+        }
+        // Its trunk taken away, its stump is what is left; that too, and it is gone.
+        for (left, said) in [(1, "in a puddle: what is left of it is oak stump"), (0, "in a puddle: gone")] {
+            let id = *trial.pieces[1].last().unwrap();
+            assert!(world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Remove { id }).is_done());
+            trial.ask(&mut world);
+            assert_eq!(trial.pieces[1].len(), left);
+            assert!(trial.now[1].starts_with(said), "{:?}", trial.now);
         }
         // Set out again, nothing has happened yet, and it waits as when it was first set out.
         (0..9).for_each(|_| trial.turn(true));
@@ -227,7 +284,7 @@ mod tests {
 
     #[test]
     fn the_clock_is_slowed_to_a_stop_and_hurried() {
-        let mut trial = Trial { name: String::new(), stands: vec![], speed: 1, first: 1, began: None, bounds: None, was: None, now: vec![], happened: VecDeque::new(), asked: None };
+        let mut trial = Trial { name: String::new(), stands: vec![], speed: 1, first: 1, began: None, bounds: None, pieces: vec![], there: BTreeMap::new(), was: None, now: vec![], happened: VecDeque::new(), asked: None };
         let mut turned = |faster: bool, n: usize| {
             (0..n).for_each(|_| trial.turn(faster));
             trial.times()

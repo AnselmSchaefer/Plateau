@@ -6,7 +6,8 @@
 //! module asks for later. What limits it is told in the corner. A room reserves nothing: what stands in
 //! it when the thing would grow there stops it.
 //!
-//! And what a design digs, puts down and sets down where it is shown (`build`).
+//! And what a design digs, puts down and sets down where it is shown (`build`), and the frame about
+//! another version of a thing that is only looked at (`refine`).
 use bevy::prelude::*;
 use plateau_engine::live::World;
 use plateau_engine::live::room::Room;
@@ -14,6 +15,7 @@ use plateau_engine::live::room::Room;
 use crate::beside::{drawn_at, edges_of};
 use crate::build::Build;
 use crate::place::PlaceMode;
+use crate::refine::Refine;
 use crate::trial::Trial;
 use crate::{DRAWN_AS, Live, Player};
 
@@ -65,6 +67,7 @@ pub fn show(
     player: Res<Player>,
     place: Res<PlaceMode>,
     build: Res<Build>,
+    refine: Res<Refine>,
     trial: Option<Res<Trial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -74,6 +77,7 @@ pub fn show(
     let size = player.body.size;
     let mut wanted = rooms(&world.0, &place, trial.as_deref(), size);
     wanted.extend(build.boxes(&world.0));
+    wanted.extend(refine.frame());
     let Drawn { boxes: there, paints } = &mut *drawn;
     for (_, _, e) in there.drain(wanted.len().min(there.len())..) {
         commands.entity(e).despawn();

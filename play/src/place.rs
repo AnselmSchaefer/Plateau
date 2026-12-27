@@ -44,6 +44,8 @@ pub struct FittedSnap {
     pub opening: Option<Opening>,
     /// What it is given to fit it (`host.params`): the site's, if it makes itself for them.
     pub params: Vec<f32>,
+    /// Whether it may be turned where it is (about the anchor it is mounted at).
+    pub turns: bool,
 }
 
 /// Take the nearest stable support on the aimed body. The ghost and the
@@ -58,6 +60,7 @@ pub fn anchor_snap(world: &World, host: u32, hit: [f32; 3], module: &str, yaw: f
         summary: format!("anchor #{id} on {}", world.element_name(host)),
         opening: None,
         params: Vec::new(),
+        turns: true,
     })
 }
 
@@ -243,6 +246,27 @@ impl PlaceMode {
             self.selected = (self.selected + 1) % self.palette.len();
             self.fitted = None;
         }
+    }
+
+    /// Turned by `by`: about the anchor it is mounted at, if it is; what is fitted to an opening or a
+    /// wall otherwise is let go of.
+    pub fn turn(&mut self, by: f32) {
+        self.yaw += by;
+        match &mut self.fitted {
+            Some(snap) if snap.turns => snap.transform = PlacementTransform::new(snap.transform.pos, self.yaw, snap.transform.scale),
+            fitted => *fitted = None,
+        }
+    }
+
+    /// How far it is turned, in whole degrees.
+    pub fn yaw_deg(&self) -> i32 {
+        self.yaw.to_degrees().rem_euclid(360.0).round() as i32
+    }
+
+    /// Placed: whatever it was fitted to has it, and the next follows the aim again (hand test, G41:
+    /// after a sign was hung a second click hung another inside it).
+    pub fn placed(&mut self) {
+        self.fitted = None;
     }
 
     pub fn adjust_scale(&mut self, factor: f32, player_size: f32) {
@@ -443,7 +467,6 @@ pub fn clear_preview_cache(assets: &mut PreviewAssets) {
 #[allow(clippy::too_many_arguments)]
 pub fn place_ghost(
     place: Res<PlaceMode>,
-    refine: Res<crate::refine::Refine>,
     build: Res<crate::build::Build>,
     world: NonSend<crate::Live>,
     player: Res<crate::Player>,
@@ -453,11 +476,7 @@ pub fn place_ghost(
     mut ghost_q: Query<(&mut Transform, &mut Visibility, &mut Mesh3d), With<ElementGhost>>,
 ) {
     let Ok((mut tf, mut vis, mut mesh3d)) = ghost_q.single_mut() else { return };
-    let shown = if let Some((mesh, stf)) = refine.ghost() {
-        // A version looked at, where the thing stands: a hair larger, so it is seen over it.
-        let stf = PlacementTransform { scale: stf.scale * 1.004, ..stf };
-        Some((mesh, stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
-    } else if let Some((module, params, stf)) = build.ghost(&world.0) {
+    let shown = if let Some((module, params, stf)) = build.ghost(&world.0) {
         let elem = place.palette.iter().find(|e| e.module == module);
         elem.map(|e| (preview_mesh_for(e, params, &mut meshes, &mut assets), stf, (Color::srgba(0.60, 0.92, 0.72, 0.36), LinearRgba::rgb(0.14, 0.36, 0.22))))
     } else {
@@ -549,6 +568,29 @@ mod tests {
         // Made once for each.
         assert_eq!(preview_mesh_for(&door, &params, &mut meshes, &mut assets), fitted);
         assert_eq!(preview_mesh_for(&door, &[], &mut meshes, &mut assets), plain);
+    }
+
+    /// What is mounted at an anchor is turned about it (G29); any other fit is let go of by turning, and
+    /// every one by placing it (G41: a sign hung on a wall kept its snap).
+    #[test]
+    fn a_snap_is_turned_about_its_anchor_and_let_go_of_once_placed() {
+        let snap = |turns| FittedSnap { module: "m".into(), transform: PlacementTransform::new([1.0, 2.0, 3.0], 0.0, 0.5), summary: String::new(), opening: None, params: vec![], turns };
+        let mut pm = PlaceMode {
+            active: true, palette: Vec::new(), selected: 0, extra_paths: Vec::new(), yaw: 0.0, scale_mult: 1.0, aim: None, fitted: Some(snap(true)), last_site: None,
+            root: PathBuf::new(), rows: None, typing: None, searched: String::new(), found: Vec::new(), lacks: Vec::new(), most: None,
+        };
+        (0..2).for_each(|_| pm.turn(15f32.to_radians()));
+        let at = pm.fitted.as_ref().expect("still at its anchor").transform;
+        assert_eq!((at.pos, at.scale, pm.yaw_deg()), ([1.0, 2.0, 3.0], 0.5, 30));
+        assert_eq!(at.rot, PlacementTransform::new([0.0; 3], pm.yaw, 1.0).rot);
+        for turns in [true, false] {
+            pm.fitted = Some(snap(turns));
+            pm.placed();
+            assert!(pm.fitted.is_none());
+        }
+        pm.fitted = Some(snap(false));
+        pm.turn(0.1);
+        assert!(pm.fitted.is_none(), "turned, a sign follows the aim again");
     }
 
     /// `/`, words, `Enter`: the palette goes to what the Gallery finds, and `Tab` through those alone.

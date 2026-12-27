@@ -70,7 +70,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   weight (`engine/src/live/afloat.rs`). A log lying so in water can still be paddled off. What floats free is not turned. Tests:
   `a_crown_laid_in_the_pond_does_not_stand_on_one_bough` (any way round), `a_log_aground_is_paddled_off`.
 
-### G4. On floating wood, a tiny's figure bobs twice as far as the wood — open
+### G4. On floating wood, a tiny's figure bobs twice as far as the wood — fixed 2026-12-27
 
 - **Step:** beside 2.10 to 2.13 (not in the list). **Seen:** 2026-12-24, pictures `1798112726.png` and
   `1798112729.png` (above the wood), `1798112727.png` (waist deep in it); `target/hand/2.jsonl`, seq
@@ -84,6 +84,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   where the wood rests to where it is drawn. `island-i5` has the same code.
 - **Fix wanted:** shift the figure only by what the body has not been moved by already. Falls and what
   the clock moves need the shift as it is; only bobbing is doubled. A test with a tiny on a bobbing log.
+- **Fixed:** who stands on what bobs has been carried with it already, so figure and eye are drawn moved only from where it is shown (`World::bobbed`, `riding`); falls
+  and what the clock moves as before. `engine/tests/window.rs`, `a_tiny_on_a_bobbing_log_goes_as_far_as_the_log`.
 
 ### G5. A tiny walking over water to floating wood sinks under it — open
 
@@ -246,7 +248,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   only when it does not sit (`b.seat.is_none()`, `play/src/figure.rs:546`).
 - **Fix wanted:** fit the feet to the ground when sitting too. Only looks. Can go with G10.
 
-### G14. `C` always takes the board on the ground, never the seat on legs next to it — open, low priority
+### G14. `C` always takes the board on the ground, never the seat on legs next to it — fixed 2026-12-27
 
 - **Step:** after 3.5. **Seen:** 2026-12-24, picture `1798114423.png`: seat piece 4 sawn again (seq 32683)
   into 6 (two legs with a strip of seat 19.5 cm wide, 5 kg) and 7 (a board 57 cm wide, no legs).
@@ -259,6 +261,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
     is none sits down on what is at knee height. Neither the aim nor what one stands at counts.
 - **To be decided:** whether so narrow a strip should be a seat. Whichever way, `C` should prefer what is
   aimed at, or nearest in front, and not carry the player 1.6 m to a board behind them.
+- **Fixed:** `C` means the seat of what is aimed at, else the nearest before one or within arm's length, never one further off behind (`World::seats_meant`); else what is at knee
+  height. What was decided while fixing: so narrow a strip offers no seat of its own. `the_seat_meant_is_aimed_at_or_before_one`.
 
 ### G15. The pond stands inside the amphibious car, and in the rowboat when it tips — open
 
@@ -388,13 +392,14 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   `put_back_it_lies_as_it_did_or_falls_if_what_held_it_has_gone`,
   `a_felled_tree_sawn_to_pieces_leaves_nothing_hanging`, `taken_up_as_it_fell_and_undone_it_falls_on`; the kept `island.jsonl` is recorded again.
 
-### G22. Taking a picture wipes the line one wanted to picture — open, low priority
+### G22. Taking a picture wipes the line one wanted to picture — fixed 2026-12-27
 
 - **Step:** 4.1. **Seen:** 2026-12-24, picture `1798121544.png`: only `screenshot: …` at the top left.
 - **Cause:** `F12` tells its path with `player.say` (`play/src/main.rs:2854`), and there is room for one
   message only, so it replaces the reading of `Shift+I`, which stays 4 s, before the picture is taken.
 - **Fix wanted:** print the path to the terminal, or say it after the picture is taken, under the other line.
 - **Seen again at 7.3 (2026-12-25):** `Shift+I` at the willow, then `F12`: picture `1798222331.png` shows no reading.
+- **Fixed:** the path is said once the picture is taken, below what is read then, and printed in the terminal; the picture shows the reading (`Player::note`).
 
 ### G23. A wick taken out of the pond goes on soaking while it is carried — open, low priority
 
@@ -474,7 +479,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** beginning again sets the speed to what it is on opening.
 - **Fixed:** `F9` sets the clock's speed back to what it was when the trial was opened (`Trial::again`, `play/src/trial.rs`). Tested there.
 
-### G29. `R` after `O` does not turn the platform, it loses its fit — open, low priority
+### G29. `R` after `O` does not turn the platform, it loses its fit — fixed 2026-12-27
 
 - **Step:** 5.14. **Seen:** 2026-12-24, pictures `1798124711.png` and `1798124928.png`, both decks alike;
   `target/hand/5.jsonl`, the second placed at seq 217386 without any turn.
@@ -483,6 +488,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   does nothing to it, and `R` after `O` throws the fit away (`play/src/main.rs:1340`).
 - **Fix wanted:** `R` and `T` turn a fitted deck about its anchor, and the line says by how much. Fitted, it does not
   show the turn now.
+- **Fixed:** `R` and `T` turn what is mounted at an anchor about it, and the line shows the turn (`PlaceMode::turn`); what is fitted to an opening or hung on a wall is let go of by them,
+  as before. `a_snap_is_turned_about_its_anchor_and_let_go_of_once_placed`.
 
 ### G30. The oak does not grow while anyone stands anywhere under its crown to be — fixed 2026-12-27
 
@@ -709,7 +716,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   comes loose and falls (`World::comes_off`). Tests: `a_door_keeps_its_shape_and_place_when_its_doorway_is_widened`,
   `widening_a_doorway_keeps_the_hole_carved_in_its_door`, `a_door_that_touches_nothing_any_more_falls` (`engine/tests/fit_params.rs`).
 
-### G41. After a sign is hung on a wall with `O`, its ghost stays there and no longer follows the cursor — open, small
+### G41. After a sign is hung on a wall with `O`, its ghost stays there and no longer follows the cursor — fixed 2026-12-27
 
 - **Step:** 6.14. **Seen:** 2026-12-25, pictures `1798220684.png` and `1798220689.png`; `target/hand/6.jsonl`, seq
   120586 and 122250.
@@ -723,6 +730,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Till then:** `R` then `T`, or the wheel, let go of it. The tester found `O` a second time does too: that hangs it anew
   where one now aims, and lets go only where nothing can hang.
 - **Fix wanted:** let go of any snap once it is placed. A test beside those of `PlaceMode`.
+- **Fixed:** any snap is let go of once it is placed (`PlaceMode::placed`); the same test.
 
 ### G42. Sawn low, the willow stays upright on its stump and bits of its crown fall off instead — fixed 2026-12-27, see R2
 
@@ -776,13 +784,15 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   along the ground where it is nearer than their length (`engine/src/hanging.rs`; for looks only). So does a lantern's head.
   Test: `what_hangs_hangs_down_however_its_tree_lies` (`engine/tests/parts.rs`).
 
-### G45. A trial says "in a puddle: gone" of a tree whose stump still stands in the puddle — open, small
+### G45. A trial says "in a puddle: gone" of a tree whose stump still stands in the puddle — fixed 2026-12-27
 
 - **Step:** 7.3. **Seen:** 2026-12-25, picture `1798222331.png`: "in a puddle: gone", while further down
   "Weeping willow #42: a willow stump, stopped: unsupported attachment" tells of the same tree's stump.
 - **Cause:** a cut makes new things with new numbers. `Trial::ask` (`play/src/trial.rs:140`) knows only the number of what was set out
   and calls it gone; the pieces are told by number, not by where they stand. A test there wants it so.
 - **Fix wanted:** follow what was set out into its pieces: "in a puddle: sawn, its stump is a willow stump, stopped: ...".
+- **Fixed:** what is set out is followed into its pieces: "in a puddle: in 2 pieces, one is oak stump", "what is left of it is …", and "gone" only when nothing of it is left.
+  Its box about it goes with the piece that lives. `a_thing_is_set_out_and_what_becomes_of_it_is_told`.
 
 ### G46. A trunk laid with one end over a puddle floats on it, in the air — fixed 2026-12-27, see R2
 
@@ -801,7 +811,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fixed:** the points of its wood are asked whether they are in water, not five of its box; water that does not carry all of it bears its
   share, and the ground the rest (`engine/src/live/afloat.rs`). Tests: `a_trunk_half_over_a_puddle_lies_down`, `a_log_in_the_pond_floats`.
 
-### G47. `F` at a lamp that cannot shine, or beside its switch, does nothing and says nothing — open, small
+### G47. `F` at a lamp that cannot shine, or beside its switch, does nothing and says nothing — fixed 2026-12-27
 
 - **Step:** 7.7. **Seen:** 2026-12-25, picture `1798223465.png`; `target/hand/7b.jsonl`. The tester pressed `F` many times on four lamps cut
   in two (first at seq 6198) and thought the lamps broken. No word came.
@@ -814,6 +824,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Seen beside it:** a cut at the switch's height leaves half a red switch on both pieces. Solved by R1 (a part goes whole).
 - **Fix wanted:** `F` always answers: "its bulb is cut off", "no energy in this part", "aim at the red switch". Not
   for the lamp alone: whatever is used and cannot do anything says why. A lamp may also take `F` anywhere on it.
+- **Fixed:** a press that nothing answers is answered by the world (`World::why_no_use`): what is aimed at is now something that can no longer be used, a piece that does nothing by itself,
+  a handle a step off, or that there is nothing here to use. What has a switch takes `F` wherever it is aimed at (`World::would_use`). `a_press_is_always_answered`.
 
 ### G48. A sawn log hangs in the air, held up by two small pieces that hang on it — fixed 2026-12-27, see R2
 
@@ -848,12 +860,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fixed:** a name means the entry that can be used, if there is only one; the old one goes by its hash, and is marked "needs rebuilding" where
   several are named (`engine/src/gallery.rs`). Test: `a_name_means_the_entry_that_can_be_used_and_the_old_one_goes_by_its_hash`.
 
-### G50. A review says "kept test" of tests it has just called new — open, small
+### G50. A review says "kept test" of tests it has just called new — fixed 2026-12-27
 
 - **Step:** 8.1. **Seen:** the tester's terminal, 2026-12-25: `plateau gallery review de12293ef313` lists four tests under "adds test" and
   the same four again under "kept test", beside three "removes test".
 - **Cause:** "kept" is meant as "the thing passes it", but beside "adds" and "removes" it reads as "was there before".
 - **Fix wanted:** "passes test", or "passes all 7 of its tests" in one line; the window (8.2) says it so already.
+- **Fixed:** "passes test …", and in the window "it passes all 4 of its tests".
 
 ### G51. A plant placed in water stands on the water, not in it, and so never grows — fixed 2026-12-27
 
@@ -876,7 +889,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   rooted, not by name. And what grows and has a dry foot says so: "it grows with its foot in water, and that is dry". Tests:
   `what_is_planted_in_water_stands_on_its_floor_and_what_floats_lies_on_it`, `what_waits_for_water_says_so`.
 
-### G52. A new version that differs in colour only cannot be told from the old one before `Enter` — open
+### G52. A new version that differs in colour only cannot be told from the old one before `Enter` — fixed 2026-12-27
 
 - **Step:** 8.12. **Seen:** 2026-12-25, picture `1798225488.png`: "VERSION 1 of 2: Oak Tree to my-oak", and the tester looks for the
   rusty top in vain.
@@ -885,6 +898,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   name; that its shape or colours changed is said nowhere, there nor in `plateau gallery review`.
 - **Fix wanted:** while a version is looked at, the thing itself is shown as it would be, in its colours, with the old one
   hidden (and a sign that it is only looked at). The review says "looks different: colours" or "shape" when the meshes are not the same.
+- **Fixed:** the version is drawn in its own colours where the thing stands, which is not drawn meanwhile, in a green frame that says it is only looked at (`refine::show`; one that was
+  carved is drawn with the ground, and the version over it). The review begins with "looks different: its shape", "its colours" or both. `a_version_in_other_colours_looks_different`.
 
 ### G53. Searched by the very name it shows, a thing does not come first — fixed 2026-12-27
 
@@ -1281,7 +1296,7 @@ To be put right in `docs/HAND_TEST.html` and printed to the PDF again.
 
 ## Open questions
 
-- **Q1, plain `Z` / `Y`:** the bottom help line says "Z/Y undo/redo" without "only with a tool out",
+- **Q1, plain `Z` / `Y`** (fixed 2026-12-27: they always work, as the help line says)**:** the bottom help line says "Z/Y undo/redo" without "only with a tool out",
   which misled the tester. Either say it there, or let plain `Z` / `Y` always work. Still to be
   confirmed: that plain `Z` does work with the SCULPT line showing (`play/src/main.rs:1814`).
 
@@ -1306,10 +1321,10 @@ To be put right in `docs/HAND_TEST.html` and printed to the PDF again.
 
 - **S1, step 3.5:** a sawn bench half, sawn again, may give a piece heavier than itself (33 to 35 kg
   from about 17 kg). Seen only without a window. **Confirmed at 3.3: G12.**
-- **S2, step 2.2:** the degree sign after "yaw" shows as a box. **Confirmed:** picture `1798114250.png`, after yaw and tilt. The `PACK`
+- **S2, step 2.2** (fixed 2026-12-27: all the window writes goes through `beside::plain`, which has "deg" for it and "-" for a dash)**:** the degree sign after "yaw" shows as a box. **Confirmed:** picture `1798114250.png`, after yaw and tilt. The `PACK`
   line has the same box for its long dash (`play/src/main.rs:2748`), picture `1798115917.png` (3.14).
 - **S3:** the trial's puddle looks like a blue slab lying on the ground (`engine/src/trial.rs:429`). See G26.
-- **S4:** the white text at the top left is hard to read over pale rock.
+- **S4** (fixed 2026-12-27: the text stands on a dark ground, with a shadow)**:** the white text at the top left is hard to read over pale rock.
 - **S5:** fine slanting stripes on the shaded facets of an oak's leaves, seen in picture
   `1798112450.png` (2026-12-24), much like the shadow lines PR #53 cleared from coarse ground. Not
   looked into.

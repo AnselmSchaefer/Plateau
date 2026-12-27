@@ -169,6 +169,20 @@ impl World {
         out
     }
 
+    /// The seats one standing at `feet` and looking along `look` means, best first: of what they aim
+    /// at (`aimed`), then those before them or within `at_hand` of their feet, nearest first. One
+    /// further off behind them is not meant, though it be the only one (hand test, G14: `C` took who
+    /// stood on one piece of a bench to another, 1.6 m behind them).
+    pub fn seats_meant(&self, feet: [f64; 3], look: [f32; 3], aimed: Option<u32>, far: f32, at_hand: f32) -> Vec<(u32, u32, f32)> {
+        let mut near = self.seats_near(feet, far);
+        near.retain(|&(id, k, d)| {
+            let before = || self.seat_place(id, k).is_some_and(|p| (p.at[0] - feet[0] as f32) * look[0] + (p.at[2] - feet[2] as f32) * look[2] > 0.0);
+            aimed == Some(id) || d <= at_hand || before()
+        });
+        near.sort_by_key(|&(id, ..)| aimed != Some(id));
+        near
+    }
+
     /// The controls a body standing at `feet` might work without a seat, nearest first, within
     /// `far`: `(element, control, how far)`.
     pub fn controls_near(&self, feet: [f64; 3], far: f32) -> Vec<(u32, u32, f32)> {

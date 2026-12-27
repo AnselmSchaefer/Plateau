@@ -1782,6 +1782,16 @@ impl World {
         }
     }
 
+    /// Where the element `id` is as it is shown, bobbing about its rest: where who stands on it has
+    /// been carried to (`animate`).
+    pub fn bobbed(&self, id: u32) -> Option<PlacementTransform> {
+        let mut tf = self.find(id)?.transform();
+        if let Some(&y) = self.shown.get(&id) {
+            tf.pos[1] = y;
+        }
+        Some(tf)
+    }
+
     /// What is only shown, for `dt`: floating elements bobbing about their rest, a rider's weight
     /// pressing a boat down (or under), and `body` carried up and down with what it stands on. No
     /// saved transform moves.

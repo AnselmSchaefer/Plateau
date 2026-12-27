@@ -679,7 +679,12 @@ pub fn plain(text: &str) -> String {
             'ñ' => out.push('n'),
             '‘' | '’' => out.push('\''),
             '“' | '”' | '„' => out.push('"'),
-            '–' | '—' => out.push('-'),
+            '°' => out.push_str(" deg"),
+            '×' => out.push('x'),
+            '→' => out.push_str("->"),
+            '²' => out.push('2'),
+            '³' => out.push('3'),
+            '–' | '—' | '−' | '·' => out.push('-'),
             '…' => out.push_str("..."),
             _ => out.push('?'),
         }

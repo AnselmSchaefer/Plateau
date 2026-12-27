@@ -32,7 +32,7 @@ use super::{Footing, World};
 use crate::body::{Body, RADIUS, STEP};
 use crate::compose::{PlacementTransform, quat_conj, quat_mul, quat_normalize, quat_rotate};
 use crate::graph::{Node, Relation};
-use crate::scene::Applied;
+use crate::scene::{Applied, BASE_OWNER};
 use crate::{Instance, LARGEST, PlayerState, SMALLEST, math};
 
 /// How often the world runs its scripts, a second.
@@ -340,6 +340,15 @@ fn drawn_to(was: Pose, from_at: Option<[f32; 3]>, to: [f32; 3], len: f32) -> Opt
     }
     let k = (dist - len) / dist;
     Some(Pose { pos: [0, 1, 2].map(|i| was.pos[i] + d[i] * k), ..was })
+}
+
+/// `name` with its article, unless it has one.
+fn an(name: &str) -> String {
+    if ["a ", "an ", "the "].iter().any(|a| name.starts_with(a)) {
+        return name.into();
+    }
+    let a = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+    format!("{a} {name}")
 }
 
 impl World {
@@ -1185,7 +1194,80 @@ impl World {
         for a in answers {
             self.note_asked(a, &mut ran);
         }
-        self.after_scripts(actor, ran)
+        let body = actor.body.clone();
+        let mut effects = self.after_scripts(actor, ran);
+        if effects.is_empty() {
+            effects.push(Applied { owner: hit_owner, said: Some(self.why_no_use(&body, ps, hit_owner)), ..Applied::default() });
+        }
+        effects
+    }
+
+    /// What a press of `F` that nothing answered is answered with: what is aimed at and why it does
+    /// nothing, a handle a step off, or that there is nothing (hand test, G47: a lamp sawn in two was
+    /// pressed again and again, and nothing was said).
+    fn why_no_use(&mut self, body: &Body, ps: &PlayerState, hit_owner: u32) -> String {
+        let far = body.reach_distance().most(4.0 * body.size);
+        let aimed = if self.find(hit_owner).is_some() { Some(hit_owner) } else { self.aimed_at(ps.eye.map(f64::from), ps.look, body.size, far) };
+        if let Some(pl) = aimed.and_then(|id| self.find(id)) {
+            let name = self.element_name(pl.id);
+            let el = self.catalog.get(&pl.module);
+            if let Some((el, form)) = el.zip(self.life(pl.id).map(|r| r.value.form)) {
+                // Named for what it is by now, if it could be used as something else.
+                let now = el.definition.form(form).ok().filter(|f| !f.use_item);
+                if let Some(now) = now.filter(|_| el.definition.forms.iter().any(|f| f.use_item)) {
+                    return format!("{name} is {} now: it can no longer be used", an(&now.name));
+                }
+            }
+            if !pl.clips.is_empty() {
+                return format!("this piece of {name} does nothing by itself");
+            }
+        }
+        if let Some(&(id, control, d)) = self.controls_near(body.feet, 3.0 * body.size.most(0.6)).first() {
+            let what = self.control_place(id, control).map_or_else(String::new, |c| c.offer.name);
+            return format!("{}'s {what} is {d:.1} m away: stand at it and press F to take hold", self.element_name(id));
+        }
+        match aimed {
+            Some(id) => format!("{} does nothing when it is used", self.element_name(id)),
+            None => "there is nothing here to use".into(),
+        }
+    }
+
+    /// The placed element one `size` tall sees from `from` along `dir`, within `far`.
+    fn aimed_at(&mut self, from: [f64; 3], dir: [f32; 3], size: f32, far: f32) -> Option<u32> {
+        let drawn = self.scene.raycast_placed_surface(from.map(|c| c as f32), dir, far).map(|(id, t, _)| (id, t));
+        let carved = self.raycast_placed_sdf(from, dir, size, far);
+        drawn.into_iter().chain(carved).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(id, _)| id)
+    }
+
+    /// What one `size` tall who looks from `from` along `dir` would use (`Gaze::hit`): the moving
+    /// thing that is first there, by whose it is and its number, if nothing of the SDF is before it.
+    /// What has one switch is used by it wherever it is aimed at (hand test, G47: aimed at the post of
+    /// a lamp, 9 cm from its switch, `F` did nothing).
+    pub fn would_use(&mut self, from: [f64; 3], dir: [f32; 3], size: f32) -> (u32, u32) {
+        let from32 = from.map(|c| c as f32);
+        let far = size * 12.0;
+        let moving = self.scene.raycast_dynamic_owned(from32, dir, far);
+        let switched = self.placed.iter().any(|p| self.has_switch(p.id));
+        let placed = if switched { self.scene.raycast_placed_surface(from32, dir, far).filter(|h| self.has_switch(h.0)) } else { None };
+        let hit = match (moving, placed) {
+            (Some(m), Some((id, t, _))) if m.0 == id || t < m.2 => Some((id, 0, t)),
+            (None, Some((id, t, _))) => Some((id, 0, t)),
+            (m, _) => m,
+        };
+        // Something moving behind the SDF layer (a carved trunk, the ground) is not what is aimed at:
+        // the oak's own triangles, drawn carved, are still whole for this ray.
+        let Some((owner, id, t)) = hit else { return (BASE_OWNER, 0) };
+        let before = crate::body::look(&mut self.region, from, dir, size, t).ok().flatten().map(|h| {
+            let d = [0, 1, 2].map(|a| h[a] - from[a]);
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
+        });
+        if before.is_some_and(|d| d < t - size * 0.05) {
+            return (BASE_OWNER, 0);
+        }
+        match self.switch_of(owner) {
+            Some(switch) => (owner, switch),
+            None => (owner, id),
+        }
     }
 
     /// What scripts asked to become solid again (`Applied::solidify`): made so where it is clear of

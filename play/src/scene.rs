@@ -150,6 +150,8 @@ pub struct SceneVisuals {
     /// rider) jumped against it (played by hand, 2026-12-04: a quadcopter's rider shook in its seat
     /// and sank through its floor going down).
     pub motion: Motion,
+    /// The element not drawn, since another version of it is looked at where it stands (`refine`).
+    pub away: Option<u32>,
     /// How a shared world's moves are drawn (`Paced`); one's own is drawn by its clock (`Motion`).
     pub paced: Option<Paced>,
 }
@@ -270,6 +272,11 @@ fn between(a: PlacementTransform, b: PlacementTransform, t: f32) -> PlacementTra
 }
 
 impl SceneVisuals {
+    /// What scene geometry is painted with.
+    pub fn paint(&self) -> &Materials {
+        &self.materials
+    }
+
     /// Moves an already-spawned static layer from its baked `spawn_tf` to `cur_tf` on the GPU
     /// without despawning entities or re-uploading vertex buffers; `ticked` if the world's clock
     /// moved it (drawn between its ticks, `Motion`).
@@ -622,6 +629,7 @@ pub fn spawn_areas(
 ) -> SceneVisuals {
     let mut visuals = SceneVisuals {
         materials,
+        away: None,
         layer_meshes: HashMap::new(),
         layer_entities: HashMap::new(),
         layer_triangles: HashMap::new(),
@@ -840,7 +848,7 @@ pub fn sync(
         } else {
             f64::NEG_INFINITY
         };
-        let show = out < 0.0;
+        let show = out < 0.0 && visuals.away != Some(sm.owner);
         if show {
             let want = if out > -1.0 { visuals.materials.outgoing((1.0 + out) as f32) } else { &visuals.materials.opaque };
             if material.0 != *want {
@@ -899,7 +907,7 @@ pub fn sync(
             vis.set_if_neq(Visibility::Hidden);
             continue;
         };
-        if !live.visible {
+        if !live.visible || visuals.away == Some(di.owner) {
             vis.set_if_neq(Visibility::Hidden);
             continue;
         }
@@ -1077,6 +1085,7 @@ mod tests {
 
     fn visuals() -> SceneVisuals {
         SceneVisuals {
+            away: None,
             materials: Materials::new(&mut Assets::default()),
             layer_meshes: HashMap::new(),
             layer_entities: HashMap::new(),

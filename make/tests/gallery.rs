@@ -498,7 +498,7 @@ fn one_carved_oak_is_shown_its_upgrade_then_given_it() {
     assert!(g.descendants(&spreading.sha256).is_empty());
 
     let review = gallery(&root, &["review", "spreading-oak"]).unwrap();
-    for line in ["replaces property name: Oak Tree -> Spreading oak", "adds property `grows`", "adds property form 2: an oak with a new bough", "adds test \"over wet ground it puts out a bough\"", "kept test \"a bite out of its trunk stays open\""] {
+    for line in ["replaces property name: Oak Tree -> Spreading oak", "adds property `grows`", "adds property form 2: an oak with a new bough", "adds test \"over wet ground it puts out a bough\"", "passes test \"a bite out of its trunk stays open\""] {
         assert!(review.contains(line), "no {line:?} in\n{review}");
     }
 
@@ -534,7 +534,7 @@ fn one_carved_oak_is_shown_its_upgrade_then_given_it() {
 
     // Shown, and nothing changed.
     let shown = gallery(&root, &["upgrade", "spreading-oak", "--save", file, "--element", "1"]).unwrap();
-    for line in ["adds property `grows`", "kept test \"it grows on around a bite\"", "on a copy: what was carved and cut of it stays", "on a copy: 10 s on it is an oak with a new bough", "on a copy: taken back it is what it was", "nothing was changed: --commit makes it so"] {
+    for line in ["adds property `grows`", "passes test \"it grows on around a bite\"", "on a copy: what was carved and cut of it stays", "on a copy: 10 s on it is an oak with a new bough", "on a copy: taken back it is what it was", "nothing was changed: --commit makes it so"] {
         assert!(shown.contains(line), "no {line:?} in\n{shown}");
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);

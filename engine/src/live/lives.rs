@@ -629,6 +629,11 @@ impl World {
         self.catalog.get(&self.find(id)?.module)?.definition.switch
     }
 
+    /// The number of the instance `id` is switched by, if it has a switch it can be used by.
+    pub(super) fn switch_of(&self, id: u32) -> Option<u32> {
+        self.has_switch(id).then(|| self.switch(id).map(|s| s.light.id)).flatten()
+    }
+
     /// Whether a press on this placement belongs to the lifecycle input phase.
     pub fn has_switch(&self, id: u32) -> bool {
         let Some(record) = self.life(id) else { return false };
@@ -808,17 +813,17 @@ impl World {
             return Outcome::Denied(format!("{} is paused", self.element_name(id)));
         }
         let Some(instance) = self.scene.dynamic.get(&hit).filter(|i| i.visible && anchor == switch.light.id) else {
-            return Outcome::Denied("aim at the switch".into());
+            return Outcome::Denied(format!("aim at the switch of {}", self.element_name(id)));
         };
         let eye = actor.body.eye();
         let delta = [0, 1, 2].map(|a| (instance.world_lo[a] + instance.world_hi[a]) * 0.5 - eye[a] as f32);
         let distance = crate::math::dot3(delta, delta).sqrt();
         if !(distance > 0.0 && distance <= actor.body.reach_distance()) {
-            return Outcome::Denied("switch out of reach".into());
+            return Outcome::Denied(format!("the switch of {} is out of reach", self.element_name(id)));
         }
         let dir = delta.map(|v| v / distance);
         if !matches!(crate::body::look(&mut self.combined(), eye, dir, actor.body.size, distance), Ok(None)) {
-            return Outcome::Denied("switch obstructed".into());
+            return Outcome::Denied(format!("the switch of {} is obstructed: come round to where it is seen", self.element_name(id)));
         }
         match self.transition(id, Some(anchor as u16)) {
             Err(error) => Outcome::Denied(error.to_string()),

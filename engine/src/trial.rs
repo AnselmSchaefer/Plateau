@@ -251,7 +251,7 @@ impl Tried {
     /// How it went, in lines: what broke it, and then what was seen on the way there.
     pub fn told(&self) -> Vec<String> {
         let mut out = vec![match &self.broke {
-            None => format!("kept test {:?}", self.name),
+            None => format!("passes test {:?}", self.name),
             Some(why) => format!("BROKE test {:?}: {why}", self.name),
         }];
         if self.broke.is_some() {
