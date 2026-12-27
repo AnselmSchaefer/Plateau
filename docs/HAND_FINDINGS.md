@@ -217,7 +217,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   slope where that is gentle, else on its highest foot, then let fall as a dropped thing is. The ghost
   shows the same. A test that places a bench on a slope and measures under each leg.
 
-### G12. A cut level with a face leaves that face on the other piece as a flat sheet, which weighs 27 kg — open
+### G12. A cut level with a face leaves that face on the other piece as a flat sheet, which weighs 27 kg — fixed 2026-12-27
 
 - **Step:** 3.3. **Seen:** 2026-12-24, picture `1798114096.png`; `target/hand/3.jsonl`, second cut at seq
   14727 (`Settle` to 14735): bench sawn through the middle, then one half (2) sawn again, aimed at the seat.
@@ -243,6 +243,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** keep nothing of a part that has nothing beyond the plane, and faces in the plane only
   with the piece they close. A test that cuts a box in its top face, and one that the pieces of any cut
   weigh together what the whole did. Then look again whether the pieces still end up in each other.
+- **Fixed:** a face level with the cut stays with the piece whose solid it closes, and what has nothing
+  beyond the plane leaves nothing there (`clip_component_one_plane`, `nothing_beyond` in `engine/src/cut.rs`).
+  Replayed, the pieces weigh 16.17 kg together, as the half did, and share no wood. The test over every element
+  (`the_pieces_of_any_cut_weigh_what_the_whole_did`, `engine/tests/cuts.rs`: cut level with its faces and between
+  them) found more, mended too: a ring sawn across had its hole filled (the round door's frame came out 340 kg
+  heavier), a wheel's tyre was left open, and pieces under a cubic centimetre were weighed by their box. The
+  bench: `a_bench_sawn_level_with_its_seat_leaves_the_seat_with_its_legs`.
 
 ### G13. Sitting on a low seat, the feet go through the floor (boat, tipped bench) — open
 
