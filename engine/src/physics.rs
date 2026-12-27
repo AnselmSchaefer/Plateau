@@ -391,7 +391,7 @@ pub enum BrushCheck {
     Refused { blocked: Material, reason: String },
     /// Brush hit disallowed solid `blocked`, and takes all the rest of what it reaches: `edit`
     /// takes only what the tool may (`Edit::only`; `WORLD_PLAN.md`, phases H and J).
-    Masked { edit: Edit, blocked: Material, yield_kg: [f32; Material::ALL.len()] },
+    Masked { edit: Edit, blocked: Option<Material>, yield_kg: [f32; Material::ALL.len()] },
 }
 
 const BRUSH_GRID: usize = 5;
@@ -579,6 +579,25 @@ fn thin_blocked(tool: Tool, edit: &Edit, mut solid: impl FnMut([f32; 3]) -> Opti
     None
 }
 
+/// Whether `edit`, with its blend, reaches anything of `target` that `tool` may not carve.
+fn rim_blocked(tool: Tool, edit: &Edit, target: &mut BrushTarget<'_>) -> Result<bool> {
+    if edit.blend <= 0.0 {
+        return Ok(false);
+    }
+    let half = edit.shape.half_extents().map(|h| h + edit.blend);
+    let mut points = Vec::with_capacity(THIN_GRID * THIN_GRID * THIN_GRID);
+    for k in 0..THIN_GRID * THIN_GRID * THIN_GRID {
+        let i = [k % THIN_GRID, k / THIN_GRID % THIN_GRID, k / (THIN_GRID * THIN_GRID)];
+        let p = [0, 1, 2].map(|a| edit.center[a] + (-1.0 + (2.0 * i[a] as f32 + 1.0) / THIN_GRID as f32) * half[a]);
+        if edit.distance(p) <= edit.blend {
+            points.push(p);
+        }
+    }
+    let mut out = Vec::new();
+    target.sample(&points, edit.stamp_size, &mut out)?;
+    Ok(out.iter().any(|a| a.distance <= 0.0 && a.material.is_solid() && tool.can_carve(a.material).is_err()))
+}
+
 /// What a carve of `edit` yields from `target` (kg per material), without any tool check.
 pub fn carve_yield_kg(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<[f32; Material::ALL.len()]> {
     Ok(probe_carve_volume(Tool::All, edit, target)?.2)
@@ -616,9 +635,10 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
 
     // 2. Check the full brush volume.
     let (blocked, _, yield_kg) = probe_carve_volume(tool, &edit, target)?;
-    let Some(blocked_mat) = blocked else {
+    // Nor is what only its soft rim reaches lowered with the rest.
+    if blocked.is_none() && !(may_mask && rim_blocked(tool, &edit, target)?) {
         return Ok(BrushCheck::Ok { yield_kg });
-    };
+    }
 
     // 3. Take what the tool may of what it reaches, if the stroke allows it.
     if may_mask && matches!(target, BrushTarget::World { .. }) {
@@ -630,8 +650,11 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
         for ans in out.iter().filter(|a| a.distance <= 0.0 && a.material.is_solid() && only.has(a.material)) {
             yield_kg[ans.material as usize] += per_cell_vol * material_props(ans.material).density_kg_m3;
         }
-        return Ok(BrushCheck::Masked { edit: masked, blocked: blocked_mat, yield_kg });
+        return Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg });
     }
+    let Some(blocked_mat) = blocked else {
+        return Ok(BrushCheck::Ok { yield_kg });
+    };
 
     // 4. Try shrinking the brush toward `hit` until only allowed materials lie inside it.
     let min_radius = max_f32(0.05 * edit.stamp_size, 0.003);

@@ -941,3 +941,77 @@ fn without_the_economy_material_is_not_counted_but_tools_still_are() {
     assert!(text.contains("economy on\n"));
     assert!(WorldSave::from_text(&text).unwrap().rules.economy);
 }
+
+/// A person's shovel at `at` on the garden's lawn, where the ground is by now.
+fn shovel(world: &mut World, body: &mut Body, x: f32, z: f32, radius: f32) {
+    let top = body::look(&mut world.region, [x.into(), 6.0, z.into()], [0.0, -1.0, 0.0], PERSON, 20.0).unwrap().unwrap();
+    let hit = top.map(|c| c as f32);
+    let edit = Edit::carve(Shape::Sphere { radius }, hit, 0.35 * radius, None, PERSON);
+    act(world, body, Action::Sculpt { edit, hit, tool: Tool::Shovel, target: SculptTarget::Terrain { aimed: None } });
+}
+
+/// Hand test, G1: over stone laid bare, each stroke of the shovel took a little more of it: 0.76 m by
+/// eight strokes with the smaller of these brushes, 1.68 m with the larger. Stone stays.
+#[test]
+fn a_shovel_leaves_stone_whole_however_often_it_digs_there() {
+    for radius in [1.275, 2.19] {
+        let mut world = open(garden_save(WorldMode::Workshop));
+        let mut body = person(&mut world);
+        let mut points = Vec::new();
+        for i in -12..=12 {
+            for k in -12..=12 {
+                points.extend((0..80).map(|j| [LAWN[0] + 0.16 * i as f32, 0.2 - 0.04 * j as f32, LAWN[2] + 0.16 * k as f32]));
+            }
+        }
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        world.region.sample(&points, PERSON, &mut before).unwrap();
+        for k in 0..12 {
+            let (dx, dz) = [(0.0, 0.0), (0.5, 0.2), (-0.4, 0.4)][k % 3];
+            shovel(&mut world, &mut body, LAWN[0] + dx, LAWN[2] + dz, radius);
+        }
+        world.region.sample(&points, PERSON, &mut after).unwrap();
+        let dug = before.iter().zip(&after).filter(|(b, a)| b.distance < 0.0 && b.material == Material::Soil && a.distance > 0.0).count();
+        assert!(dug > 400, "the soil is dug: {dug} points");
+        // How far into what was stone it is open now, down each column.
+        let deepest = (0..points.len()).filter(|&i| before[i].distance < 0.0 && before[i].material == Material::Stone && after[i].distance > 0.0).map(|i| {
+            let mut top = i;
+            while top % 80 > 0 && before[top - 1].distance < 0.0 && before[top - 1].material == Material::Stone { top -= 1 }
+            points[top][1] - points[i][1] + 0.04
+        }).fold(0.0f32, f32::max);
+        assert!(deepest < 0.03, "brush {radius}: {deepest} m of stone taken");
+    }
+}
+
+/// Hand test, G9: the pebbles in the lawn hung in the air where the shovel had lowered it. Stones much
+/// smaller than the brush go with the soil they lie in; none is left over air.
+#[test]
+fn no_pebble_hangs_where_the_shovel_lowered_the_lawn() {
+    let mut world = open(garden_save(WorldMode::Workshop));
+    let mut body = person(&mut world);
+    // The tester's own stroke, and one more beside it.
+    for x in [44.947723, 45.6] {
+        let hit = [x, -0.019526964, 40.719105];
+        let edit = Edit::carve(Shape::Sphere { radius: 0.91784805 }, hit, 0.3212468, None, PERSON);
+        assert!(act(&mut world, &mut body, Action::Sculpt { edit, hit, tool: Tool::Shovel, target: SculptTarget::Terrain { aimed: None } }).is_done());
+    }
+    // The rim of the ditch, in columns 3 mm apart: open, then stone, then open.
+    let (step, up) = (0.003f32, 60usize);
+    let mut hanging = Vec::new();
+    for i in 0..200 {
+        let x = 44.4 + step * i as f32;
+        let mut points = Vec::new();
+        for k in 0..200 {
+            let z = 39.5 + step * k as f32;
+            points.extend((0..up).map(|j| [x, 0.12 - 0.003 * j as f32, z]));
+        }
+        let mut out = Vec::new();
+        world.region.sample(&points, TINY, &mut out).unwrap();
+        for (c, column) in out.chunks(up).enumerate() {
+            let top = column.iter().position(|a| a.distance < 0.0 && a.material == Material::Stone);
+            if let Some(top) = top && column[top..].iter().any(|a| a.distance > 0.0005) {
+                hanging.push(points[c * up + top]);
+            }
+        }
+    }
+    assert!(hanging.is_empty(), "{} columns of stone over air, one at {:?}", hanging.len(), hanging[0]);
+}

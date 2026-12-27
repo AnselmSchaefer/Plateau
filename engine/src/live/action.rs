@@ -1279,7 +1279,7 @@ impl World {
                 Ok(BrushCheck::Ok { yield_kg }) => yields[k] = yield_kg,
                 // A reduced stroke is useful by hand, but cannot earn a
                 // receipt for the entire approved excavation.
-                Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked, .. }) if planned => {
+                Ok(BrushCheck::Shrunk { blocked, .. } | BrushCheck::Masked { blocked: Some(blocked), .. }) if planned => {
                     return Err(format!("the {} does not dig the {} that is there, and it is all to be dug", tool.short_name(), blocked.name()));
                 }
                 Ok(BrushCheck::Shrunk { edit: shrunk, blocked, yield_kg }) => {
@@ -1300,7 +1300,9 @@ impl World {
                 Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg }) => {
                     strokes[k] = masked;
                     yields[k] = yield_kg;
-                    note = Some(format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
+                    if let Some(blocked) = blocked {
+                        note = Some(format!("{} leaves the {} and takes the rest", tool.short_name(), blocked.name()));
+                    }
                 }
                 Ok(BrushCheck::Refused { reason, .. }) => return Err(reason),
                 Err(e) => return Err(format!("tool check failed: {e}")),

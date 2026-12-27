@@ -356,7 +356,11 @@ impl Edit {
                     Some(m) if cur.material.is_solid() && -d > cur.distance => m,
                     _ => cur.material,
                 };
-                let dist = if self.blend > 0.0 { smooth_cut(cur.distance, d, self.blend) } else { max_f32(cur.distance, -d) };
+                let mut dist = if self.blend > 0.0 { smooth_cut(cur.distance, d, self.blend) } else { max_f32(cur.distance, -d) };
+                // No such stone was found where it carves: it is one its maker cannot see.
+                if cur.material == Material::Stone && self.tool.can_carve(Material::Stone).is_err() {
+                    dist = loosened(cur.distance, dist);
+                }
                 // What is carved is open, not drawn full of the water about it (smooth-cut when
                 // blended, matching `distance` so the fillet matches physics).
                 let water = if cur.water < 0.5 * crate::DRY {
@@ -377,16 +381,45 @@ impl Edit {
     /// so is their intersection, and the carve of it: no distance too long at the boundary between
     /// what it takes and what it leaves, as taking where the material is allowed point by point
     /// would give.
+    ///
+    /// The carve's edge is rounded where it goes through what it may take, and what it may not take
+    /// is put back whole: rounded along with the region, a stroke over bare stone took a quarter of
+    /// its blend from it, again and again (hand test, G1: 1.7 m by eight strokes).
     pub fn apply_masked(&self, p: [f32; 3], cur: Answer, field: &MaskField) -> Answer {
-        let taken = max_f32(self.distance(p), field.sample(p));
-        let dist = if self.blend > 0.0 { smooth_cut(cur.distance, taken, self.blend) } else { max_f32(cur.distance, -taken) };
-        let water = if cur.water < 0.5 * crate::DRY {
-            if self.blend > 0.0 { smooth_cut(cur.water, taken, self.blend) } else { max_f32(cur.water, -taken) }
-        } else {
-            cur.water
+        let (shape, may) = (self.distance(p), field.sample(p));
+        let cut = |of: f32| {
+            let open = if self.blend > 0.0 { smooth_cut(of, shape, self.blend) } else { max_f32(of, -shape) };
+            min_f32(open, max_f32(of, -may))
         };
+        let mut dist = cut(cur.distance);
+        let only = self.only.unwrap_or_default();
+        if cur.material.is_solid() && !only.has(cur.material) {
+            if may < -field.cell {
+                dist = loosened(cur.distance, dist);
+            } else if cur.distance < 0.0 {
+                // The field is asked between its points: what may not be taken is not, to the point.
+                dist = min_f32(dist, -0.01 * field.cell);
+            } else {
+                dist = min_f32(dist, cur.distance);
+            }
+        }
+        let water = if cur.water < 0.5 * crate::DRY { cut(cur.water) } else { cur.water };
         Answer { distance: dist, material: cur.material, water }
     }
+}
+
+/// How much sooner than the ground about it a loose stone is taken: one sunk by a third of its radius
+/// or more is gone before the ground is lowered past it.
+const LOOSE: f32 = 3.0;
+
+/// What is left of a stone too small for whoever carves to have seen, at a point where it was `cur` deep
+/// (negative) and the ground about it is lowered to `open`: it goes with the soil it lies in. Lowered
+/// only as the ground is, a pebble half sunk in a lawn hung in the air where the carve's soft rim had
+/// taken the soil from under it (hand test, G9). Where it was is open as far as its own side, so no
+/// distance is too long.
+fn loosened(cur: f32, open: f32) -> f32 {
+    let lowered = open - cur;
+    if lowered <= 0.0 { open } else { max_f32(open, min_f32(cur + LOOSE * lowered, -cur)) }
 }
 
 /// Where a carve that takes only some materials may take (`Edit::only`): on a grid over its
@@ -437,6 +470,48 @@ const MASK_POINTS: usize = 33;
 /// Halvings of a grid edge to find where the material changes along it.
 const MASK_STEPS: usize = 8;
 
+/// A lump of stone on a `MaskField`'s grid: its points, and one of them from the grid's origin.
+struct Lump {
+    points: Vec<usize>,
+    mid: [f32; 3],
+}
+
+/// The lumps of stone among the points not `inside`, wholly within the grid and no more than `most`
+/// cells wide any way.
+fn small_lumps(inside: &[bool], answers: &[Answer], dims: [usize; 3], most: usize) -> Vec<Lump> {
+    let mut seen = vec![false; inside.len()];
+    let mut out = Vec::new();
+    let of = |k: usize| [k / (dims[1] * dims[2]), k / dims[2] % dims[1], k % dims[2]];
+    for start in 0..inside.len() {
+        if seen[start] || inside[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut points, mut lo, mut hi, mut whole) = (vec![start], of(start), of(start), true);
+        let mut next = 0;
+        while let Some(&k) = points.get(next) {
+            next += 1;
+            let at = of(k);
+            whole &= answers[k].material == Material::Stone && (0..3).all(|a| at[a] > 0 && at[a] + 1 < dims[a]);
+            (lo, hi) = ([0, 1, 2].map(|a| lo[a].min(at[a])), [0, 1, 2].map(|a| hi[a].max(at[a])));
+            for n in 0..27usize {
+                let to = [n % 3, n / 3 % 3, n / 9].iter().zip(at).map(|(d, c)| (c + d).wrapping_sub(1)).collect::<Vec<_>>();
+                if (0..3).all(|a| to[a] < dims[a]) {
+                    let j = (to[0] * dims[1] + to[1]) * dims[2] + to[2];
+                    if !seen[j] && !inside[j] {
+                        seen[j] = true;
+                        points.push(j);
+                    }
+                }
+            }
+        }
+        if whole && (0..3).all(|a| hi[a] - lo[a] < most) {
+            out.push(Lump { mid: of(points[points.len() / 2]).map(|c| c as f32), points });
+        }
+    }
+    out
+}
+
 impl MaskField {
     /// The field of `edit` (its `only`), from `region` as it was before it (asked at the edit's
     /// stamp size): open space or an allowed material is where it may take, anything else where it
@@ -465,7 +540,27 @@ impl MaskField {
         let may = |a: &Answer| a.distance >= 0.0 || !a.material.is_solid() || mask.has(a.material);
         let mut out = Vec::new();
         region.sample(&points, size, &mut out)?;
-        let inside: Vec<bool> = out.iter().map(may).collect();
+        let mut inside: Vec<bool> = out.iter().map(may).collect();
+        // Stones much smaller than the brush go with the soil they lie in.
+        let stones = small_lumps(&inside, &out, dims, (0.25 * edit.shape.radius() / cell) as usize);
+        if !stones.is_empty() {
+            // Not what is thin but long (a wall, a slab), which the grid meets here and there.
+            let far = 0.25 * edit.shape.radius();
+            let ways: Vec<[f32; 3]> = (0..27usize).filter(|&w| w != 13).map(|w| {
+                let v = [w % 3, w / 3 % 3, w / 9].map(|c| c as f32 - 1.0);
+                let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|c| c / n)
+            }).collect();
+            const ALONG: usize = 4;
+            let along: Vec<[f32; 3]> = stones.iter().flat_map(|s| ways.iter().flat_map(move |w| (1..=ALONG).map(move |k| [0, 1, 2].map(|a| s.mid[a] * cell + w[a] * far * k as f32 / ALONG as f32)))).map(|p| [0, 1, 2].map(|a| origin[a] + p[a])).collect();
+            let mut met = Vec::new();
+            region.sample(&along, size, &mut met)?;
+            for (s, met) in stones.iter().zip(met.chunks(ways.len() * ALONG)) {
+                if met.chunks(ALONG).all(|ray| ray.iter().filter(|a| !may(a)).count() + 1 < ALONG) {
+                    s.points.iter().for_each(|&i| inside[i] = true);
+                }
+            }
+        }
         // Where the material changes along each grid edge, by halving: every edge halved at once,
         // a batch a step. Asked a point at a time, a tiny's stroke across a boundary (some 3,000
         // edges, 8 steps each) stopped the world for 5 to 9 s (played by hand, 2026-11-29); the
@@ -720,7 +815,11 @@ impl BakeBrick {
         }
         let near = Self::index([0, 1, 2].map(|k| (u[k] + 0.5).floor() as usize).map(|v| v.min(BAKE_CELLS)));
         let changed = self.made[near].to_bits() != self.base[near].to_bits();
-        let distance = a.distance + change;
+        let mut distance = a.distance + change;
+        // A stone where whoever carved saw none goes with the soil it lies in, as it did unbaked.
+        if a.material == Material::Stone && self.materials[near] != Material::Stone && change <= 0.5 * self.cell {
+            distance = loosened(a.distance, distance);
+        }
         // Where they carved, what they opened is not drawn full of the water about it.
         let water = if change > 0.0 { max_f32(a.water, distance) } else { a.water };
         Answer { distance, material: if changed { self.materials[near] } else { a.material }, water }

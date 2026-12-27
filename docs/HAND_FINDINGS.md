@@ -14,7 +14,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 
 ## Faults in the game
 
-### G1. The shovel eats into stone, a little more with each stroke — open
+### G1. The shovel eats into stone, a little more with each stroke — fixed 2026-12-27
 
 - **Step:** 1.11. **Seen:** 2026-12-24, pictures `1798111186.png` and `1798111344.png`; strokes in
   `target/hand/1.jsonl`, seq 54521 to 57678.
@@ -30,6 +30,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** round edges in the soil as now, but nothing beyond the mask. A test that repeats
   overlapping strokes over a stone layer, with both brush sizes. Recorded hashes may change
   (`engine/tests/machines.rs`, `PLATEAU_KEEP=1`), as may kept saves with masked strokes.
+- **Fixed:** the stroke is cut round first, and what its carver cannot take is put back after
+  (`Edit::apply_masked`), so nothing beyond the mask is blended away. The strokes of the session take 0 m³ of
+  stone now, where they took 22.5. Stone once bare refuses the shovel in words. Test:
+  `a_shovel_leaves_stone_whole_however_often_it_digs_there` (`engine/tests/tools.rs`), both brush sizes.
 
 ### G2. A felled oak is on the ground at once instead of tipping over — fixed 2026-12-27
 
@@ -168,7 +172,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   how level a face is, is now asked. And a piece could slide into its neighbour, because only the ground was asked on the way. Tests:
   `a_trunk_sawn_over_a_ditch_goes_down_with_who_stands_on_it`, `what_lay_on_someone_falls_as_they_walk_off`.
 
-### G9. Pebbles stay hanging in the air where the shovel lowered the lawn — open
+### G9. Pebbles stay hanging in the air where the shovel lowered the lawn — fixed 2026-12-27
 
 - **Step:** 2.22, as a tiny at the edge of the ditch. **Seen:** 2026-12-24, picture `1798113554.png`: three
   pebbles over the lawn, each with its shadow below it. A tuft of grass at the edge of the ditch seems to
@@ -181,6 +185,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   the brush (`blend`, here 32 cm wide) lowers the lawn under them. Loose terrain does not fall.
 - **Fix wanted, to be decided:** a shovel takes stones much smaller than its brush along with the soil.
   To be done together with G1: once the shovel leaves stone whole, more and larger pebbles would hang.
+- **Fixed:** so decided. A stone no wider than a quarter of the brush, with no rock under it, goes with the
+  soil it lies in (`small_lumps`, `loosened` in `engine/src/edit.rs`). Test:
+  `no_pebble_hangs_where_the_shovel_lowered_the_lawn` (`engine/tests/tools.rs`).
 
 ### G10. Sitting, the thighs come through the t-shirt — open, low priority
 
