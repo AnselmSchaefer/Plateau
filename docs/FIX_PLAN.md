@@ -38,6 +38,8 @@ Why so:
 - **G66:** a fence and its guests are still there after a restart of the server. There are two kinds, one for a while and one for good; the
   player chooses: `Shift` with the fence key makes it one for good, its posts look different, and the same key from inside lets it go.
 - **G67:** everyone comes back where they last stood.
+- **G31:** the trunk grows into the ground: a rooted tree may grow into the solid ground beneath it, but never into a tunnel, a body or
+  another thing. For every tree that grows, not the oak alone.
 - **I2:** things are built by a design of steps that can be approved, reversed, adjusted and refined, which the AI drives alone. Not by
   digging with `B`.
 - **The rough design** the player approves is a see-through ghost of the whole building where it is to stand, with its steps listed
@@ -45,7 +47,6 @@ Why so:
 
 ## Still to be decided, before the group is begun
 
-- **6:** G31, three ways for the trunk to reach the ground, the first of them recommended.
 - **7:** G16, whether oars and rotor blades may pass through things.
 
 ## How a group is done
@@ -67,3 +68,26 @@ Why so:
 - its findings say **fixed**, with how, and the table above says **done**;
 - it is committed on `hand-test-fixes`, not pushed;
 - the user has a short list of what to try by hand. (Decided 2026-12-26: all of it is tried at the end, not between the groups.)
+
+## To try by hand at the end
+
+What each group left to be tried in the window, once group 7 is done.
+
+- **1:** grow in the gap by the stairs and in a covered hole; the bed's lamp (0.45x) on the low shelf, its red ghost and the words; a log's end in a
+  wall lies beside it; become tiny while `F3` builds, and grow back; `P` on the Spreading oak says "0.6x, as large as it may be".
+- **2:** a crown and a log in the pond and in a puddle, a log aground paddled off; felling an oak (seen tipping over); sawing over a ditch while
+  standing on the trunk; sawing a felled tree to pieces; an oak with deck, rope and house sawn; a willow sawn low; undo while something
+  falls; `Return` of a thing after what it held up fell.
+- **3:** a willow felled, carried and laid down, its strands hang; `K` on a bough or its leaves; a hole sawn in a door's leaf, open and shut; a
+  doorway widened, then dug free; a round door opened from outside and inside; the ghost and the placed door from different aims; a
+  lantern's head hangs when it is tilted.
+- **4:** the lintel seen from 10 to 40 m and while walking closer (grass, digging by a house, frame rate near much building); three stacked blocks
+  kept with `Shift+F2` from the side and the top, and built again; the same kept twice says so; a block 10 cm off counts; a design that takes
+  away wood; something small asked for in words (`F2`, `/`), its ghost looked at outside and from above, changed in words, agreed to; one step left
+  out, built; taken down from a step on, once also after closing the game; the shelf of a finished house changed; `/` and `Enter` without
+  words on a finished building.
+- **5:** a fence for good (`Shift+4`: how it looks, the words, twice lets go), its guests, both after the server was started again; everyone back where
+  they stood; the server stopped and started while someone digs (the window stays, comes back, says what is kept or lost); alone, too, one starts
+  where one last saved; "red oak" and "seed" searched alone and together; dug beside a log or bench over stone (as large as the ball, the thing
+  whole, what is undercut falls); the ball smaller on a mossy hill with stone; `F2` in a shared world: try, begin, `F3`, words with `/`, keep with
+  `Shift+F2`, two building at once; a design that takes away something set down.

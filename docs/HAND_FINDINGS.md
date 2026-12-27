@@ -495,6 +495,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **To be decided, asked on 2026-12-21 and not answered:** (1, recommended) a rooted tree may grow into the solid
   ground beneath it, never into a tunnel, a body or another thing; (2) a tiny may climb a hold within reach without
   touching the wood; (3) bury the full trunk's foot from the planting on.
+- **Decided by the user, 2026-12-27:** (1).
 - **Test wanted:** a tiny on the ground climbs the grown trunk.
 
 ### G32. A tiny has to meet a rope to about a millimetre, or slides past it — open, important
