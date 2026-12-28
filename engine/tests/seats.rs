@@ -364,3 +364,65 @@ fn a_handcart_stops_at_whoever_stands_in_its_way() {
     assert!(into < 0.05, "{into} into {of:?}");
     laws_hold(&mut world);
 }
+
+/// Where the sole of a seated body's foot `i` is, in the world.
+fn sole(build: &plateau_engine::pose::Build, motion: &plateau_engine::pose::Motion, body: &Body, turned: [f32; 4], i: usize) -> [f64; 3] {
+    let p = plateau_engine::pose::pose(build, motion);
+    let leg = &build.legs[i];
+    let (ahead, below) = plateau_engine::gait::leg_foot(p.hip[i], p.knee[i], leg.thigh, leg.shin);
+    let side = if i == 0 { -0.07 } else { 0.07 };
+    let from = plateau_engine::compose::quat_rotate(turned, [side, leg.hip + p.lift - below, -ahead]);
+    let seat = body.seat.unwrap().at;
+    [0, 1, 2].map(|a| seat[a] + (from[a] * body.size) as f64)
+}
+
+/// The findings G13: on a rower's seat 25 cm over the boards, the shoes went through them. Whoever sits,
+/// built-in or made, has both soles on the floor under them, or hanging over it, never in it.
+#[test]
+fn the_feet_of_one_who_sits_low_stand_on_the_floor() {
+    use plateau_engine::pose::{Build, Motion};
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 44.0], PERSON).unwrap();
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [32.0, 0.0, 42.0], 0.0);
+    let bench = place(&mut world, &mut body, "elements/modules/bench.wasm", [36.0, 0.0, 44.0], 0.0);
+    let mut builds = vec![("the person".to_string(), PERSON, Build::person())];
+    for name in ["strong-person", "plain-person"] {
+        let bytes = std::fs::read(repo().join(format!("characters/modules/{name}.wasm"))).unwrap();
+        let spec = plateau_engine::character::CompiledCharacter::load(name, &bytes, Limits::default()).unwrap().eval(1, &[]).unwrap();
+        builds.push((name.into(), spec.body.height, Build::of(&spec.body)));
+    }
+    for (id, low) in [(boat, true), (bench, false)] {
+        let seat = world.seat_place(id, 0).unwrap();
+        // Both stand level.
+        let half = 0.5 * seat.facing;
+        let turned = [0.0, half.sin(), 0.0, half.cos()];
+        for (name, size, build) in &builds {
+            let mut body = Body::standing(&mut world.combined(), [32.0, 5.0, 46.0], *size).unwrap();
+            let at = seat.at.map(f64::from);
+            body.feet = at;
+            body.seat = Some(plateau_engine::body::Seat { at, stood: at, element: Some((id, 0)), facing: Some(seat.facing) });
+            let mut motion = Motion { sitting: 1.0, ..Motion::default() };
+            let before = sole(build, &motion, &body, turned, 0);
+            for _ in 0..120 {
+                motion.follow_floor(&mut world.combined(), build, &body, turned, 1.0 / 60.0);
+            }
+            for i in 0..2 {
+                let foot = sole(build, &motion, &body, turned, i);
+                // The floor straight under it, found from its seat's height.
+                let from = [foot[0] as f32, seat.at[1] + 0.02, foot[2] as f32];
+                let floor = match world.scene.raycast_placed_surface(from, [0.0, -1.0, 0.0], 2.0) {
+                    Some((_, t, _)) if low => from[1] - t,
+                    _ => Body::standing(&mut world.combined(), [foot[0], 5.0, foot[2]], 0.1).unwrap().feet[1] as f32,
+                };
+                let over = foot[1] as f32 - floor;
+                eprintln!("{name} on {id}: foot {i} {over:.3} over the floor, before {:.3}", before[1] as f32 - floor);
+                if low {
+                    assert!(before[1] as f32 - floor < -0.1, "the boat's boards are where the feet hung: {before:?}");
+                    assert!(over.abs() < 0.03, "{name}: foot {i} is {over:.3} m over the boards");
+                } else {
+                    assert!(over > -0.03, "{name}: foot {i} is {over:.3} m over the lawn");
+                }
+            }
+        }
+    }
+}

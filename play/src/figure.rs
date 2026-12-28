@@ -42,6 +42,9 @@ const OWN: Of = Of(0);
 /// How far off, in renderer units (metres to a person), another's name is still shown.
 const NAMED_TO: f32 = 120.0;
 
+/// How far off, in heights, where another's feet rest as they sit is looked for.
+const FEET_SEEN: f32 = 20.0;
+
 /// The figure's root: its feet, on the ground, facing -z.
 #[derive(Component)]
 pub struct Figure;
@@ -116,14 +119,30 @@ enum RigJoint {
     Wrist(usize),
     Finger(f32),
     Toe(usize),
+    /// The t-shirt's hem over a thigh (`play/figure/lap.py`).
+    Lap(usize),
+}
+
+/// How far forward the hem hangs over a thigh turned `hip`: straight down while the thigh is clear of
+/// it, then lying on the thigh. The hinge it hangs from is this far before and over the hip, the
+/// thigh and the cloth on it this thick, the hem this long (metres, as `lap.py` has them).
+fn lap(hip: f32) -> f32 {
+    const AHEAD: f32 = 0.149;
+    const OVER: f32 = 0.135;
+    const THICK: f32 = 0.141;
+    const LONG: f32 = 0.17;
+    let clear = AHEAD * hip.cos() + OVER * hip.sin() - THICK;
+    (hip - (clear / LONG).clamp(-0.5, 1.0).asin()).max(0.0)
 }
 
 impl RigJoint {
     fn rotation(self, pose: &Pose, leg_roll: [f32; 2]) -> Quat {
         match self {
-            Self::Wrist(i) => Quat::from_rotation_x(pose.wrist[i]),
+            // The forearm takes part of the hand's roll, so the wrist is not wrung.
+            Self::Wrist(i) => Quat::from_rotation_y(0.6 * pose.roll[i]) * Quat::from_rotation_x(pose.wrist[i]),
             Self::Finger(side) => Quat::from_rotation_z(side * pose.curl),
             Self::Toe(i) => Quat::from_rotation_x(pose.toe[i]),
+            Self::Lap(i) => Quat::from_rotation_x(lap(pose.hip[i])),
             Self::Body(joint) => {
                 // In the .glb the thigh already points 0.090 rad forward and the
                 // calf 0.075 back. IK starts straight. Undo the rest bend down the
@@ -138,6 +157,7 @@ impl RigJoint {
                 let rotation = Quat::from_rotation_x(offset * bend) * quat(pose::turn(joint, pose));
                 match joint {
                     CharJoint::Hip(i) => Quat::from_rotation_z(leg_roll[i as usize]) * rotation,
+                    CharJoint::Elbow(i) => rotation * Quat::from_rotation_y(0.4 * pose.roll[i as usize]),
                     CharJoint::Ankle(i) => {
                         // Undo the hip roll in the pitched shin's frame. The sole
                         // keeps its own heel-to-toe and terrain angles.
@@ -165,6 +185,7 @@ fn joint_of(bone: &str) -> Option<RigJoint> {
         (name, Some(i)) if matches!(name.split_once('_'), Some(("index" | "middle" | "ring" | "pinky", "01" | "02" | "03"))) => {
             return Some(RigJoint::Finger(if i == 0 { 1.0 } else { -1.0 }));
         }
+        ("lap", Some(i)) => return Some(RigJoint::Lap(i as usize)),
         ("ball", Some(i)) => return Some(RigJoint::Toe(i as usize)),
         ("spine_01", None) => CharJoint::Chest,
         ("neck_01", None) => CharJoint::Neck,
@@ -412,6 +433,23 @@ impl Figured {
         g.motion.turning += (rate.clamp(-4.0, 4.0) - g.motion.turning) * ease(8.0);
     }
 
+    /// Find the floor under the feet of one who sits, in the frame its seat leans in.
+    fn sits(&mut self, world: &mut World, b: &Body, dt: f32) {
+        let leaning = self.leaning(world, b);
+        let build = self.mesh.build.as_ref().unwrap_or(&PERSON);
+        let turned = leaning * Quat::from_rotation_y(self.gait.facing);
+        self.gait.motion.follow_floor(&mut world.combined(), build, b, turned.to_array(), dt);
+    }
+
+    /// How what it sits in leans.
+    fn leaning(&self, world: &World, b: &Body) -> Quat {
+        b.seat.and_then(|s| s.element).and_then(|(id, _)| world.find(id)).map_or(Quat::IDENTITY, |pl| {
+            let q = Quat::from_array(pl.transform().rot).normalize();
+            let leaning = Quat::from_rotation_arc(Vec3::Y, (q * Vec3::Y).normalize());
+            if leaning.is_finite() { leaning } else { Quat::IDENTITY }
+        })
+    }
+
     /// Pose the figure after finding the ground under this frame's stride.
     fn stands(&mut self, world: &World, seen: &Seen, player: &Player) -> Stands {
         let Seen { body: b, seat, riding, .. } = *seen;
@@ -428,12 +466,8 @@ impl Figured {
         let at = Vec3::new(((seat[0] - eye[0]) * scale) as f32, ((seat[1] - eye[1]) * scale) as f32, ((seat[2] - eye[2]) * scale) as f32);
         // Sat in an element, it leans as its seat does, about its seat (drawn upright, its legs went
         // through a quadcopter's floor as it pitched).
-        let leaning = b.seat.and_then(|s| s.element).and_then(|(id, _)| world.find(id)).map_or(Quat::IDENTITY, |pl| {
-            let q = Quat::from_array(pl.transform().rot).normalize();
-            let leaning = Quat::from_rotation_arc(Vec3::Y, (q * Vec3::Y).normalize());
-            let leaning = riding.map_or(leaning, |s| s.rotation(leaning));
-            if leaning.is_finite() { leaning } else { Quat::IDENTITY }
-        });
+        let leaning = self.leaning(world, b);
+        let leaning = if b.seat.is_some_and(|s| s.element.is_some()) { riding.map_or(leaning, |s| s.rotation(leaning)) } else { leaning };
         // The sneaker soles extend 18 mm below the exported rig's origin.
         let sole = if self.mesh.build.is_none() { 0.018 * (1.0 - g.motion.sitting) } else { 0.0 };
         let at = at + leaning * (Vec3::Y * (pose.lift * DRAWN_AS + sole) * size);
@@ -546,11 +580,24 @@ pub fn animate(
     if shown && made.is_none() && b.on.is_some() && b.seat.is_none() {
         let g = &mut figures.own.gait;
         g.motion.follow_ground(&mut world.0.combined(), b, g.facing, dt);
+    } else if shown && b.seat.is_some() {
+        figures.own.sits(&mut world.0, b, dt);
     } else if !shown {
         figures.own.gait.motion.ground = default();
     }
     let stands = figures.own.stands(&world.0, &own, &player);
     all.insert(OWN, (stands, shown, made));
+
+    // The floor under the feet of the others who sit near enough for it to be seen.
+    let near = f64::from(FEET_SEEN * b.size);
+    let seated: Vec<(String, Body)> = world.0.shared().map_or_else(Vec::new, |s| {
+        s.others().filter(|(_, o)| o.seat.is_some_and(|s| (0..3).all(|a| (s.at[a] - b.feet[a]).abs() < near.max(f64::from(FEET_SEEN * o.size))))).map(|(who, o)| (who.clone(), o.clone())).collect()
+    });
+    for (who, b) in &seated {
+        if let Some(f) = figures.others.get_mut(who) {
+            f.sits(&mut world.0, b, dt);
+        }
+    }
 
     if let Some(shared) = world.0.shared() {
         let here = |who: &str| who != me && world.0.players.contains_key(who);
@@ -729,6 +776,27 @@ fn rebuild_custom_parts(commands: &mut Commands, root: Entity, of: Of, meshes: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The findings G10: the hem hung straight down as he sat, and his thighs came out through it.
+    #[test]
+    fn the_hem_lies_on_the_lap_and_hangs_down_when_he_stands() {
+        assert_eq!(lap(0.0), 0.0);
+        assert_eq!(lap(-0.5), 0.0, "a leg going back leaves it hanging");
+        for k in 0..=40 {
+            let hip = k as f32 * 0.04;
+            let turned = lap(hip);
+            // Its lower edge, from the hip, and how far that is out from the middle of the thigh.
+            let (ahead, over) = (0.149 + 0.17 * turned.sin(), 0.135 - 0.17 * turned.cos());
+            let out = ahead * hip.cos() + over * hip.sin();
+            assert!(out > 0.129, "at {hip} the hem is {out} m from the middle of the thigh, which is 0.129 thick");
+            assert!(turned <= hip + 0.1, "no further than the thigh: {turned} at {hip}");
+        }
+        // Every bone of it is in the figure.
+        let glb = include_bytes!("figure.glb");
+        for bone in ["\"lap_l\"", "\"lap_r\""] {
+            assert!(glb.windows(bone.len()).any(|w| w == bone.as_bytes()), "play/figure/lap.py has not been run on it: no {bone}");
+        }
+    }
 
     #[test]
     fn bringing_the_legs_in_keeps_the_soles_on_their_ground_planes() {

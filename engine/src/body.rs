@@ -867,6 +867,26 @@ impl Body {
         }))
     }
 
+    /// How far below each of `under` (body heights from `seat`, in the frame turned as `turned`) there
+    /// is something to stand on, in body heights, looking no further than `far`: what is under the
+    /// feet of one who sits. Something at the seat's own height already is 0 below it.
+    pub(crate) fn floors<const N: usize>(&self, area: &mut dyn Region, seat: [f64; 3], turned: [f32; 4], under: [[f32; 3]; N], far: f32) -> Result<[Option<f32>; N]> {
+        const OVER: f32 = 0.02;
+        let h = self.size as f64;
+        let turn = |v: [f32; 3]| crate::compose::quat_rotate(turned, v).map(f64::from);
+        let along = turn([0.0, -1.0, 0.0]);
+        let rays = under.map(|[x, y, z]| {
+            let from = turn([x, y + OVER, z]);
+            Ray { from: [0, 1, 2].map(|a| seat[a] + from[a] * h), along, length: (far + OVER) as f64 * h }
+        });
+        let hits = self.cast(area, &rays)?;
+        Ok(std::array::from_fn(|i| match hits[i] {
+            Hit::At(t, m) => Some((t as f32 + sinks(m, self.size)) / self.size - OVER),
+            Hit::Inside(_) => Some(0.0),
+            Hit::Miss => None,
+        }))
+    }
+
     /// The rays, together: each stepped as far as the area says is clear (through water it does
     /// not float on, a twentieth of the body at a time, since there the answers say nothing of the
     /// floor), and brought back to the surface by halving if it stepped into a solid.

@@ -39,12 +39,62 @@ pub struct Build {
     pub arms: usize,
     /// How far it is lowered to sit, in its heights.
     pub seat_drop: f32,
+    /// What it lays its hands on its lap by: none for a body whose arms bend at no elbow.
+    pub arm: Option<Arm>,
+}
+
+/// An arm as it hangs at rest, in the body's own heights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arm {
+    /// How high the shoulder stands above the ground.
+    pub shoulder: f32,
+    /// Shoulder to elbow, and elbow to the wrist.
+    pub upper: f32,
+    pub lower: f32,
+    /// How far over the middle of the thigh the wrist is with the hand lying on it.
+    pub over: f32,
+    /// How far the forearm turns in, to bring the hand over the thigh.
+    pub inward: f32,
+    /// How far forward the forearm hangs at rest (radians).
+    pub tilt: f32,
+}
+
+impl Arm {
+    pub const PERSON: Arm = Arm { shoulder: 1.299 / 1.7, upper: 0.252 / 1.7, lower: 0.243 / 1.7, over: 0.148 / 1.7, inward: 0.42, tilt: 0.116 };
+
+    /// A made character's, from its arm parts and the thickness of its thighs.
+    fn of(body: &BodySpec) -> Option<Arm> {
+        let of = |j: Joint| body.parts.iter().filter(move |p| p.joint == j);
+        let (shoulder, elbow, hip) = (of(Joint::Shoulder(0)).next()?.pivot, of(Joint::Elbow(0)).next()?.pivot, of(Joint::Hip(0)).next()?.pivot);
+        let hand = of(Joint::Elbow(0)).flat_map(|p| p.mesh.vertices.iter().map(|v| v.pos[1])).reduce(f32::least)?;
+        let front = of(Joint::Hip(0)).flat_map(|p| p.mesh.vertices.iter().map(|v| hip[2] - v.pos[2])).reduce(f32::most)?;
+        let h = body.height;
+        let (upper, all) = ((shoulder[1] - elbow[1]) / h, (elbow[1] - hand) / h);
+        // The hand is the forearm's last quarter; it lies flat, so its wrist is a little over the lap.
+        let lower = 0.75 * all;
+        let inward = math::atan2((shoulder[0] - hip[0]).abs(), lower * h).least(0.5);
+        (upper > 1e-3 && lower > 1e-3).then_some(Arm { shoulder: shoulder[1] / h, upper, lower, over: front / h + 0.015, inward, tilt: 0.0 })
+    }
+
+    /// The shoulder's and the elbow's turn with the hand laid on the thigh of `leg`, turned `hip`,
+    /// the chest leaning back by `lean`.
+    fn on_lap(self, leg: &Leg, hip: f32, lean: f32) -> (f32, f32) {
+        // Along the thigh, as far as is reached with the elbow well bent, and over it.
+        let along = 0.5 * leg.thigh;
+        let (s, c) = (math::sin(hip), math::cos(hip));
+        let high = self.shoulder - leg.hip;
+        let ahead = along * s + self.over * c + lean * high;
+        let below = high + along * c - self.over * s;
+        // An arm bends the other way than a leg does.
+        let (shoulder, elbow) = gait::leg_ik(-ahead, below, self.upper, self.lower);
+        (-shoulder - lean, -elbow - self.tilt)
+    }
 }
 
 impl Build {
     /// The built-in person's.
     pub fn person() -> Build {
-        Build { legs: vec![Leg::PERSON; 2], arms: 2, seat_drop: 0.5 }
+        Build { legs: vec![Leg::PERSON; 2], arms: 2, seat_drop: 0.5, arm: Some(Arm::PERSON) }
     }
 
     /// A made character's.
@@ -53,7 +103,7 @@ impl Build {
             Joint::Shoulder(i) | Joint::Elbow(i) => Some(i as usize + 1),
             _ => None,
         });
-        Build { legs: body.legs(), arms: arms.fold(0, usize::max).min(LIMBS), seat_drop: body.seat_drop() }
+        Build { legs: body.legs(), arms: arms.fold(0, usize::max).min(LIMBS), seat_drop: body.seat_drop(), arm: Arm::of(body) }
     }
 
     fn shortest_leg(&self) -> f32 {
@@ -63,7 +113,18 @@ impl Build {
     fn quadruped(&self) -> bool {
         self.legs.len() == MOST_LEGS
     }
+
+    /// Where a seated foot is with the floor `rise` nearer its seat than it hangs: how far ahead of
+    /// the hip, and how far below it.
+    fn seated_foot(leg: &Leg, rise: f32) -> (f32, f32) {
+        let (ahead, below) = gait::leg_foot(SEATED[0], SEATED[1], leg.thigh, leg.shin);
+        // On a low seat the feet go forward, the knees up.
+        (ahead + 0.5 * rise.most(0.0), below - rise)
+    }
 }
+
+/// A seated leg's turn at the hip and the knee, its foot hanging or on a floor just there.
+const SEATED: [f32; 2] = [1.5, -1.45];
 
 /// Ground at the built-in person's two shoes. Filtering each local plane lets the
 /// downhill ankle follow its changing height without lag, even at a run.
@@ -95,6 +156,9 @@ pub struct Motion {
     /// Through the stride: a whole turn is two steps.
     pub phase: f32,
     pub ground: Ground,
+    /// How much nearer its seat the floor under each foot is than the foot hangs, sitting, in its
+    /// heights (`follow_floor`).
+    pub floor: [f32; 2],
     /// Eased yaw rate (radians per second, positive turning left).
     pub turning: f32,
     /// How much it walks (0 to 1), how much of that is running, how much it is in the air, how
@@ -211,6 +275,30 @@ impl Motion {
         }
     }
 
+    /// Finds the floor under each foot of a body that sits: turned as `turned` says (its seat's lean,
+    /// and which way it faces), straight down from its seat. Its feet then stand on that floor, the
+    /// knees higher on a low seat; they hang over a floor too far below. Looks only.
+    pub fn follow_floor(&mut self, area: &mut dyn Region, build: &Build, body: &Body, turned: [f32; 4], dt: f32) {
+        let ease = 1.0 - math::exp2(-16.0 * dt * std::f32::consts::LOG2_E);
+        let Some(seat) = body.seat.filter(|_| build.legs.len() == 2) else {
+            self.floor = [0.0; 2];
+            return;
+        };
+        for i in 0..2 {
+            let leg = &build.legs[i];
+            let hangs = Build::seated_foot(leg, 0.0);
+            // How far below the seat its sole hangs.
+            let drop = hangs.1 - (leg.hip - build.seat_drop);
+            let ahead = Build::seated_foot(leg, self.floor[i]).0;
+            let side = if i == 0 { -0.07 } else { 0.07 };
+            let under = [hangs.0 - 0.035, hangs.0 + 0.075, ahead - 0.035, ahead + 0.075].map(|z| [side, 0.0, -z]);
+            let floors = body.floors(area, seat.at, turned, under, drop + 0.02).unwrap_or([None; 4]);
+            let nearest = floors.into_iter().flatten().reduce(f32::least);
+            let rise = nearest.map_or(0.0, |d| (drop - d).clamp(-0.02, drop.most(0.0)));
+            self.floor[i] += (rise - self.floor[i]) * ease;
+        }
+    }
+
     /// The motion `dt` seconds on, as `body` moved: walking and running against its own paces, the
     /// stride turned as far as the body went over the ground.
     pub fn advance(&mut self, build: &Build, body: Moving, dt: f32) {
@@ -257,6 +345,8 @@ pub struct Pose {
     /// Inward sweep of the forearm (y) and wrist follow-through (x) on a skinned hand.
     pub inward: [f32; LIMBS],
     pub wrist: [f32; LIMBS],
+    /// The palm turned down (y, along the forearm), from facing the body.
+    pub roll: [f32; LIMBS],
     /// Extra finger curl as the hands close loosely for a run.
     pub curl: f32,
     /// Each leg at the hip, knee and ankle (x).
@@ -285,6 +375,7 @@ impl Pose {
             elbow: m4(self.elbow, o.elbow),
             inward: m4(self.inward, o.inward),
             wrist: m4(self.wrist, o.wrist),
+            roll: m4(self.roll, o.roll),
             curl: m(self.curl, o.curl),
             bank: m4(self.bank, o.bank),
             toe: m4(self.toe, o.toe),
@@ -416,16 +507,29 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
             seated.ankle[i] = -(seated.hip[i] + seated.knee[i]);
         }
     } else {
-        for i in 0..n_legs {
-            seated.hip[i] = 1.5;
-            seated.knee[i] = -1.45;
-            seated.ankle[i] = -0.05;
+        for (i, leg) in legs.iter().enumerate() {
+            let rise = motion.floor.get(i).copied().unwrap_or(0.0);
+            [seated.hip[i], seated.knee[i]] = SEATED;
+            if rise != 0.0 && leg.knee {
+                let (ahead, below) = Build::seated_foot(leg, rise);
+                (seated.hip[i], seated.knee[i]) = gait::leg_ik(ahead, below, leg.thigh, leg.shin);
+            }
+            seated.ankle[i] = -(seated.hip[i] + seated.knee[i]);
         }
     }
     for i in 0..build.arms.min(LIMBS) {
         let out = if i % 2 == 0 { -1.0 } else { 1.0 };
         seated.shoulder[i] = [0.45, out * 0.05];
         seated.elbow[i] = 0.7;
+        if let (Some(arm), Some(leg)) = (build.arm, legs.get(i).filter(|_| n_legs == 2)) {
+            let (shoulder, elbow) = arm.on_lap(leg, seated.hip[i], 0.05);
+            seated.shoulder[i][0] = shoulder;
+            seated.elbow[i] = elbow;
+            seated.inward[i] = out * arm.inward;
+            // The hand lies as the thigh under it does.
+            seated.wrist[i] = (seated.hip[i] - shoulder - elbow - arm.tilt).clamp(-0.6, 1.2);
+            seated.roll[i] = out * 1.3;
+        }
     }
     let mut pose = walking.mix(air, motion.air.clamp(0.0, 1.0)).mix(seated, motion.sitting.clamp(0.0, 1.0));
     // Holding a handle before it: both arms reach forward to it, a little bent, as the legs go on
@@ -437,6 +541,7 @@ pub fn pose(build: &Build, motion: &Motion) -> Pose {
             pose.shoulder[i] = [pose.shoulder[i][0] + (0.95 - pose.shoulder[i][0]) * hold, pose.shoulder[i][1] + (out * 0.08 - pose.shoulder[i][1]) * hold];
             pose.inward[i] *= 1.0 - hold;
             pose.wrist[i] *= 1.0 - hold;
+            pose.roll[i] *= 1.0 - hold;
             pose.elbow[i] += (0.45 - pose.elbow[i]) * hold;
         }
         pose.curl *= 1.0 - hold;
