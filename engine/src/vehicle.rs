@@ -37,6 +37,11 @@ pub const WHEEL_REST: f32 = 0.06;
 /// The most cells a body is made of for what it displaces, and points it touches by.
 pub const MOST_POINTS: usize = 512;
 
+/// How many points the rim of a blade's disc is asked at.
+const BLADE_RIM: usize = 24;
+/// How many points there are of each disc (`blades`).
+pub const DISC_POINTS: usize = BLADE_RIM + BLADE_RIM / 2;
+
 /// What a point is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Medium {
@@ -144,6 +149,8 @@ pub struct Build {
     pub faces: Vec<Option<[f32; 3]>>,
     /// How many of `points`, the last, are who rides it (`carrying`).
     pub riders: usize,
+    /// How many of `points` are its blades' (`blades`), before its riders'.
+    pub blades: usize,
     /// Points all over its solid surface, closer by, in its own frame, and which way it faces there:
     /// what another body is not to close over (`live::vehicles`). None: not worked out (`build`), or
     /// carved.
@@ -187,6 +194,12 @@ impl Build {
         Build { mass: total, com, inertia, ..self.clone() }
     }
 
+    /// Which of `points` are its blades'.
+    pub fn blade_points(&self) -> std::ops::Range<usize> {
+        let end = self.points.len() - self.riders;
+        end - self.blades..end
+    }
+
     /// It with `riders` among the points it touches by (each in its own frame, unscaled, and which way
     /// they face there): who rides it goes where it goes, and is stopped where it is stopped.
     pub fn carrying(mut self, riders: &[([f32; 3], [f32; 3])]) -> Build {
@@ -196,6 +209,24 @@ impl Build {
         self.riders += riders.len();
         self
     }
+}
+
+/// Points of the discs the blades of `parts` sweep, a rotor's and a propeller's, in their element's own
+/// frame, and which way each faces, out from its hub: what they are solid as to what is about them,
+/// however fast they turn.
+pub fn blades(parts: &Parts) -> Vec<SkinPoint> {
+    let mut out = Vec::new();
+    for p in parts.parts.iter().filter(|p| matches!(p.kind, PartKind::Rotor | PartKind::Propeller)) {
+        let (u, v) = across(unit(p.axis));
+        for (n, share) in [(BLADE_RIM, 1.0), (BLADE_RIM / 2, 0.55)] {
+            for k in 0..n {
+                let a = std::f32::consts::TAU * k as f32 / n as f32;
+                let way = [0, 1, 2].map(|i| math::cos(a) * u[i] + math::sin(a) * v[i]);
+                out.push(([0, 1, 2].map(|i| p.at[i] + share * p.size[0] * way[i]), Some(way)));
+            }
+        }
+    }
+    out
 }
 
 /// Where the mass of `scene`'s solid meshes (all of them, if none is solid) is, in its own frame:
@@ -348,7 +379,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     // What it shows to what it moves through, as its solid's volume does (a thin wing shows its
     // edge, not its face, and lifts and drags by itself: `wing_push`).
     let frontal = 2.0 * math::pow((volume.most(0.0) * s3).most(1e-9 * s3), 2.0 / 3.0);
-    Build { mass: total, com, inertia, points, faces: Vec::new(), riders: 0, skin: Default::default(), cells, hulled, span, frontal, scale: s }
+    Build { mass: total, com, inertia, points, faces: Vec::new(), riders: 0, blades: 0, skin: Default::default(), cells, hulled, span, frontal, scale: s }
 }
 
 /// Where a body is and how it moves: its centre of mass and turn in the world, its velocity and its

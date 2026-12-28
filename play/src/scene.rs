@@ -136,6 +136,8 @@ pub struct SceneVisuals {
     /// lantern's head) does, by the mesh.
     hanging: HashMap<u32, Hanging>,
     heads: HashMap<(u32, u32), Vec3>,
+    /// How each oar with something in its way is turned about its oarlock (`World::oars_aside`).
+    pub oars: std::collections::BTreeMap<(u32, u32), [f32; 4]>,
     /// Optional rigid relocation `(baked_tf, current_tf)` for placed static layers so bobbing,
     /// sailing, and toppling move the existing GPU mesh in-place with zero mesh re-uploads!
     layer_reloc: HashMap<u32, (PlacementTransform, PlacementTransform)>,
@@ -635,6 +637,7 @@ pub fn spawn_areas(
         layer_triangles: HashMap::new(),
         hanging: HashMap::new(),
         heads: HashMap::new(),
+        oars: Default::default(),
         layer_reloc: HashMap::new(),
         light_entities: HashMap::new(),
         triangles: 0,
@@ -918,6 +921,9 @@ pub fn sync(
             None => (drawn.pos.map(|c| c as f64), unit(drawn.rot)),
         };
         let (mut p, mut q) = (shift.map_or(p, |s| s.point(p)), shift.map_or(q, |s| s.rotation(q)));
+        if let Some(turn) = visuals.oars.get(&key) {
+            q = Quat::from_array(*turn) * q;
+        }
         // What hangs is turned back upright about where it hangs from, however its element is tipped.
         if let Some(at) = visuals.heads.get(&(di.owner, drawn.mesh))
             && let Some(stands) = shift.map(|s| s.drawn).or_else(|| visuals.moved(di.owner).map(|m| m.1)).or_else(|| world.layer_at(di.owner))
@@ -1092,6 +1098,7 @@ mod tests {
             layer_triangles: HashMap::new(),
             hanging: HashMap::new(),
             heads: HashMap::new(),
+            oars: Default::default(),
             layer_reloc: HashMap::new(),
             light_entities: HashMap::new(),
             triangles: 0,

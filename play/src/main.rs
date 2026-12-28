@@ -1042,6 +1042,7 @@ fn show_world_changes(
     }
     visuals.falls_shown(changes.falls, &world.falling, &|id| world.find(id).map(|pl| pl.transform()));
     visuals.moves_shown(world.clock, world.tick_fraction());
+    visuals.oars = world.oars_aside(player.body.feet.map(|c| c as f32), OARS_SEEN);
     // Riding what is drawn moving, the eye goes with it as it is drawn, not eased (an eye eased up a
     // step at a time fell behind a climbing quadcopter and caught up by jumps).
     player.riding = riding(world, &sculpt.player_id, &player.body, &visuals);
@@ -1066,6 +1067,9 @@ fn riding(world: &World, player: &str, body: &Body, visuals: &SceneVisuals) -> O
         _ => None,
     }
 }
+
+/// How far off an oar in something is seen to be.
+const OARS_SEEN: f32 = 40.0;
 
 /// What the player asks this frame, and from where they look: for the modes' handlers.
 #[derive(Clone, Copy)]

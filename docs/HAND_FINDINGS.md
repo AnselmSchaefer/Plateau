@@ -308,7 +308,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   is drawn there (`play/src/surface.wesl`, the four nearest hulls), however it tips. Test over every element
   that has a hull: `no_water_stands_in_a_hull` (`engine/tests/water.rs`).
 
-### G16. Oars and rotor blades pass through things — made so, to be decided, low priority
+### G16. Oars and rotor blades pass through things — fixed 2026-12-28
 
 - **Step:** 3.7. **Seen:** 2026-12-24, picture `1798114615.png`: the port oar's blade reaches into the
   stern of the amphibious car.
@@ -316,8 +316,14 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   car's wheels and propeller. Only the hulls bump. The copter's rotor blades go through the garden wall in
   the same way (3.10, `1798115070.png`).
 - **To be decided:** leave it, or let an oar lift or fold where something is in its way (only looks).
+- **Fixed:** decided by the user (2026-12-27): they do not, but through water, cloud and leaves. The disc a
+  rotor or a propeller sweeps is of its body as to what is about it (`vehicle::blades`): it stops at a
+  wall, and one put down through something presses itself out. An oar gives way: with anything solid in
+  its way it is shown lifted or swung about its oarlock by as little as clears it
+  (`World::oars_aside`, `engine/src/live/oars.rs`); its boat goes where its hull goes, as before. Tests
+  `a_rotor_stops_at_a_wall`, `an_oar_gives_way_to_what_is_in_its_way` (`engine/tests/vehicles.rs`).
 
-### G17. A boat that runs into another craft stops dead and does not move it — open
+### G17. A boat that runs into another craft stops dead and does not move it — fixed 2026-12-28
 
 - **Step:** 3.7. **Seen:** 2026-12-24, picture `1798114690.png`; `target/hand/3.jsonl`, rowing from about seq
   61094: the boat reaches the side of the amphibious car at about seq 61700 and stands still at
@@ -332,6 +338,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** hand the push taken away to the other body by their masses, at the point of contact (so it
   turns too), and wake it; the same for what floats and is no craft (a log). It changes what recordings
   give: `engine/tests/machines.rs` is recorded again. Whose craft it is may matter in shared worlds (V).
+- **Fixed:** what a body of parts goes toward and meets is given its share of the push where they meet, by
+  how heavy the two are, turns with it, and wakes (`Struck`, `World::push_struck`); what is afloat and no
+  craft (a log) drifts on and slows. It is a wall as before to one who may not carry it off (locked,
+  another's where that is kept), and to what goes away from it. Replayed, the tester's boat goes from
+  0.72 to 0.32 m/s and the car is pushed 0.66 m. Tests `a_boat_pushes_off_the_craft_it_runs_into`,
+  `a_boat_pushes_off_a_log_afloat`, `a_locked_craft_is_not_pushed_off`. The recordings of
+  `engine/tests/machines.rs` are made again.
 
 ### G18. The amphibious car driven into the rowboat is stuck in it for good — fixed 2026-12-27
 

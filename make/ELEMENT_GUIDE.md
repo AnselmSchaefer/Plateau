@@ -278,7 +278,11 @@ boats; never fake motion with `SetTransform` of the whole thing. What each part 
 - `Part::paddle(blade, area)`: pushed by whoever works the element, as strong as they are; much in
   water, next to nothing in air. `Part::propeller(at, axis, radius)` and `Part::rotor(at, axis,
   radius)` push as hard as the medium's density lets them (a small water propeller barely pushes
-  in air). `Part::jet(at, axis)`: only where it breathes (air, cloud).
+  in air). `Part::jet(at, axis)`: only where it breathes (air, cloud). The disc a propeller or a
+  rotor sweeps is solid to what is about it (ground, walls, boughs; not water, cloud or leaves):
+  hold it clear of the ground it stands on. An oar is what your script turns nearest its paddle,
+  an instance of its own with its oarlock as its origin: with something in its way it is shown
+  lifted or swung about that.
 - `Part::wing(at, up, span, chord)` lifts only moving through air (or cloud; a hydrofoil in water);
   `.steers` turns its flap (aileron, elevator, rudder: a fin's `up` is across). Tilt `up` back a
   little for incidence (a rudder is a fin in the water: a wing whose `up` is across). `Part::sail(at,

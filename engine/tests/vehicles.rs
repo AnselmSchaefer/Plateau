@@ -915,3 +915,157 @@ fn a_placed_vehicle_settles_within_budget_and_finishes_on_the_clock() {
     assert_eq!(again.rot.map(f32::to_bits), at.rot.map(f32::to_bits));
     laws_hold(&mut world);
 }
+
+/// A row of `axes` that keeps a rowboat rowed ahead.
+fn rowed(_: &mut World, _: u32) -> Vec<f32> {
+    vec![1.0, 0.0]
+}
+
+/// Rowed into an empty amphibious car afloat (the tester's: G17), a boat does not stop at it as at a
+/// wall: the car is pushed off, the two go on together by how heavy they are, and nothing is gained.
+#[test]
+fn a_boat_pushes_off_the_craft_it_runs_into() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 20.0, 46.0], PERSON).unwrap();
+    let car = place(&mut world, &mut body, "elements/modules/amphibian.wasm", [22.0, LEVEL - 0.1, 34.0], FRAC_PI_2);
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, LEVEL - 0.1, 39.0], 0.0);
+    sit(&mut world, &mut body, boat, 0);
+    let from = pos(&world, car);
+    let (mut fastest, mut met) = (0.0f32, None);
+    let steps = drive_for(&mut world, &mut body, boat, 420, rowed, |w, k| {
+        if met.is_none() {
+            fastest = fastest.max(speed(w, boat));
+            if speed(w, car) > 0.02 {
+                met = Some((k, 0.0, 0.0));
+            }
+        } else if let Some(m) = met.as_mut().filter(|m| m.0 + 20 == k) {
+            (m.1, m.2) = (speed(w, boat), speed(w, car));
+        }
+    });
+    let (at, boat_then, car_then) = met.expect("the car never moved");
+    println!("met at {at}: {fastest} m/s, then {boat_then} and {car_then}; car from {from:?} to {:?}", pos(&world, car));
+    assert!(boat_then < 0.75 * fastest && boat_then > 0.1 * fastest, "the boat loses some of its speed: {boat_then} of {fastest}");
+    assert!(car_then < fastest, "none is gained: {car_then} of {fastest}");
+    assert!(from[2] - pos(&world, car)[2] > 0.3, "pushed on: {from:?} to {:?}", pos(&world, car));
+    let last = pos(&world, boat);
+    assert!(39.0 - last[2] > 1.5, "the boat goes on: {last:?}");
+    assert!(steps.moved.iter().any(|m| m.what == Node::Element(boat) && m.pushed.contains(&Node::Element(car))));
+    // Let be, both come to rest.
+    settle_for(&mut world, &mut body, boat, 900);
+    laws_hold(&mut world);
+}
+
+/// A log afloat, run into at its end, is pushed off and turned, and stops in the water by itself.
+#[test]
+fn a_boat_pushes_off_a_log_afloat() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 20.0, 46.0], PERSON).unwrap();
+    let log = place(&mut world, &mut body, "elements/modules/log.wasm", [22.6, LEVEL + 0.1, 35.5], 0.0);
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, LEVEL - 0.1, 39.0], 0.0);
+    sit(&mut world, &mut body, boat, 0);
+    let (from, turned) = (pos(&world, log), world.find(log).unwrap().transform().rot);
+    drive_for(&mut world, &mut body, boat, 420, rowed, |_, _| {});
+    let to = world.find(log).unwrap().transform();
+    println!("log {from:?} {turned:?} to {to:?}; boat {:?}", pos(&world, boat));
+    assert!(from[2] - to.pos[2] > 0.3, "pushed on: {from:?} to {to:?}");
+    assert!((from[1] - to.pos[1]).abs() < 0.1, "it floats as it did");
+    laws_hold(&mut world);
+}
+
+/// Another's craft, in a world where that may not be taken, is a wall to who rows into it.
+#[test]
+fn a_locked_craft_is_not_pushed_off() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 20.0, 46.0], PERSON).unwrap();
+    let theirs = Action::Place { module: "elements/modules/amphibian.wasm".into(), pos: [22.0, LEVEL - 0.1, 34.0], yaw: FRAC_PI_2, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: vec![] };
+    let car = match act(&mut world, "ann", &mut body, theirs) {
+        Outcome::Done(s) => s.added[0],
+        other => panic!("{other:?}"),
+    };
+    settle_on_the_clock(&mut world, &mut body);
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, LEVEL - 0.1, 39.0], 0.0);
+    let o = act(&mut world, "ann", &mut body, Action::Lock { id: car, locked: true });
+    assert!(o.is_done(), "{o:?}");
+    sit(&mut world, &mut body, boat, 0);
+    let from = pos(&world, car);
+    drive_for(&mut world, &mut body, boat, 420, rowed, |_, _| {});
+    assert!((from[2] - pos(&world, car)[2]).abs() < 0.05, "{from:?} to {:?}", pos(&world, car));
+}
+
+/// A quadcopter's rotors are as solid as the discs they sweep: flown at the garden's wall, they stop at
+/// it (they went a metre into it: G16), and through a cloud or leaves they go.
+#[test]
+fn a_rotor_stops_at_a_wall() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 20.0, 46.0], PERSON).unwrap();
+    let copter = place(&mut world, &mut body, "elements/modules/copter.wasm", [50.0, 0.3, 40.0], -FRAC_PI_2);
+    sit(&mut world, &mut body, copter, 0);
+    let parts = world.runtime.parts_of(copter).unwrap().clone();
+    let discs = plateau_engine::vehicle::blades(&parts);
+    let mut farthest = f32::MIN;
+    let mut deepest = 0.0f32;
+    fly_for(&mut world, &mut body, copter, 90, [1.0, 0.0, 0.0], |_| {});
+    fly_for(&mut world, &mut body, copter, 22, [-1.0, 0.0, 0.0], |_| {});
+    fly_for(&mut world, &mut body, copter, 600, [0.0, 0.0, -0.4], |w| {
+        let tf = w.find(copter).unwrap().transform();
+        let pts: Vec<[f32; 3]> = discs.iter().map(|p| tf.local_to_world_point(p.0)).collect();
+        farthest = pts.iter().fold(farthest, |m, p| m.max(p[0]));
+        let mut out = Vec::new();
+        plateau_engine::Region::sample(&mut w.region, &pts, PERSON, &mut out).unwrap();
+        deepest = out.iter().filter(|a| a.material.is_solid()).fold(deepest, |m, a| m.min(a.distance));
+    });
+    println!("as far as {farthest}, {deepest} in; at {:?}", pos(&world, copter));
+    assert!((EAST_WALL - 0.4..EAST_WALL + 0.2).contains(&farthest), "it came to the wall and no further: {farthest}");
+    assert!(deepest > -0.08, "its rotors went {deepest} into it");
+    let up = |w: &World, id: u32| w.find(id).unwrap().transform().local_to_world_dir([0.0, 1.0, 0.0])[1];
+    assert!(up(&world, copter) > 0.9, "it does not tumble over it: {}", up(&world, copter));
+    // Put down with its rotors against the summerhouse's wall (the tester's, G19), it rises from there.
+    let mut body = Body::standing(&mut world.combined(), [22.0, 20.0, 27.0], PERSON).unwrap();
+    let by = place(&mut world, &mut body, "elements/modules/copter.wasm", [18.38972, 0.0461, 23.884964], 0.0);
+    println!("by the wall it stands at {:?}, up {}", pos(&world, by), up(&world, by));
+    sit(&mut world, &mut body, by, 0);
+    let from = pos(&world, by);
+    fly_for(&mut world, &mut body, by, 100, [1.0, 0.0, 0.0], |_| {});
+    fly_for(&mut world, &mut body, by, 120, [0.0, 0.0, 0.0], |_| {});
+    let to = pos(&world, by);
+    println!("then {to:?}, up {}", up(&world, by));
+    assert!(to[1] > from[1] + 0.5 && up(&world, by) > 0.9, "{from:?} to {to:?}");
+}
+
+/// An oar goes through nothing (G16): with its boat beside another craft or at the bank it is lifted or
+/// swung clear of it, and over open water it is as it is rowed.
+#[test]
+fn an_oar_gives_way_to_what_is_in_its_way() {
+    let mut world = open(garden());
+    let mut body = Body::standing(&mut world.combined(), [36.0, 20.0, 46.0], PERSON).unwrap();
+    let boat = place(&mut world, &mut body, "elements/modules/boat.wasm", [22.0, LEVEL - 0.1, 37.0], 0.0);
+    let at = pos(&world, boat);
+    assert!(world.oars_aside(at, 30.0).is_empty(), "over open water: {:?}", world.oars_aside(at, 30.0));
+    let car = place(&mut world, &mut body, "elements/modules/amphibian.wasm", [24.1, LEVEL - 0.1, 37.0], 0.0);
+    world.clock += 60;
+    let began = std::time::Instant::now();
+    let aside = world.oars_aside(at, 30.0);
+    println!("{aside:?} in {:?}", began.elapsed());
+    assert_eq!(aside.keys().copied().collect::<Vec<_>>(), [(boat, 2)], "the starboard one alone, over #{car}");
+    // Turned so, no point of it is in the car.
+    let live = &world.scene.dynamic[&(boat, 2)];
+    let oar = live.instance;
+    let mesh = world.runtime.local_scene_of(boat).unwrap().meshes[oar.mesh as usize].clone();
+    let points = |turn: [f32; 4]| -> Vec<[f32; 3]> {
+        let rot = plateau_engine::compose::quat_mul(turn, oar.rot);
+        // Along each of its faces' edges, too: a hull is thin.
+        let at = |i: u32| plateau_engine::compose::PlacementTransform::with_rot(oar.pos, rot, 1.0).local_to_world_point(mesh.vertices[i as usize].pos);
+        mesh.indices.chunks(3).flat_map(|t| (0..=60).map(move |k| k as f32 / 60.0).map(move |s| [0, 1, 2].map(|a| at(t[0])[a] * (1.0 - s) + at(t[1])[a] * s))).collect()
+    };
+    let within = |world: &mut World, pts: &[[f32; 3]]| {
+        let mut out = Vec::new();
+        plateau_engine::Region::sample(&mut world.combined(), pts, PERSON, &mut out).unwrap();
+        out.iter().filter(|a| a.distance < 0.0 && a.material.is_solid()).count()
+    };
+    let (as_rowed, turned) = (points([0.0, 0.0, 0.0, 1.0]), points(aside[&(boat, 2)]));
+    let tf = world.find(car).unwrap().transform();
+    let solid = world.catalog.mesh_sdf_of(&world.find(car).unwrap().clone()).unwrap().unwrap();
+    let in_car = |pts: &[[f32; 3]]| pts.iter().filter(|p| solid.sample(tf.world_to_local_point(**p), 1.0).is_some_and(|a| a.distance < 0.0)).count();
+    assert!(in_car(&as_rowed) > 0 && in_car(&turned) == 0, "{} of its points in the car, turned {}", in_car(&as_rowed), in_car(&turned));
+    assert_eq!(within(&mut world, &turned), 0);
+}

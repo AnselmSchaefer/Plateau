@@ -46,6 +46,7 @@ pub mod moves;
 mod seats;
 mod setting;
 mod near;
+mod oars;
 mod objects;
 mod partition;
 mod openings;
@@ -382,6 +383,8 @@ pub struct World {
     /// Bodies made of parts the world steps (`vehicles`, phase N), by id: how each moves, what its
     /// parts were asked, whether it is awake. Not saved: a body saved is at rest.
     vehicles: BTreeMap<u32, vehicles::Vehicle>,
+    /// How each oar was last found to be clear of what is about it (`oars`): only shown.
+    oars: BTreeMap<(u32, u32), oars::Asked>,
     /// The graph's `declared_revision` the elements were last shown their relations at (phase O).
     relations_shown: Option<u64>,
     /// The terrain edit an undo took out from among others (R1), for the graph to be renumbered
@@ -571,6 +574,7 @@ impl World {
             characters,
             char_catalog,
             vehicles: BTreeMap::new(),
+            oars: BTreeMap::new(),
             relations_shown: None,
             gone_edit: None,
             players: BTreeMap::new(),
