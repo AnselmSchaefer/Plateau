@@ -250,6 +250,10 @@ pub struct Manifest {
     /// Where it was taken from, as it was then named under the root: a note, never looked up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<String>,
+    /// Why this engine cannot run its bytes, whatever contract it names: looked at whenever the
+    /// manifest is read, never kept.
+    #[serde(skip)]
+    pub unfit: Option<String>,
 }
 
 impl Manifest {
@@ -272,17 +276,16 @@ impl Manifest {
         }
     }
 
-    /// Why this engine cannot run it, if it cannot: built for another contract.
+    /// Why this engine cannot run it, if it cannot: built for another contract, or with one of the
+    /// same number that was another then.
     pub fn refusal(&self) -> Option<String> {
         let now = Manifest::current_contract(self.kind);
-        (self.contract != now).then(|| {
-            format!(
-                "{} ({}) was built for {}, and this engine runs {now}: build it again from its source and publish the new entry",
-                self.authored.name,
-                &self.sha256[..12],
-                self.contract
-            )
-        })
+        let why = if self.contract != now {
+            format!("was built for {}, and this engine runs {now}", self.contract)
+        } else {
+            format!("is not a module this engine runs ({})", self.unfit.as_ref()?)
+        };
+        Some(format!("{} ({}) {why}: build it again from its source and publish the new entry", self.authored.name, &self.sha256[..12]))
     }
 }
 
@@ -453,7 +456,7 @@ impl Query {
     }
 
     /// Those of `rows` that answer it, best first: what answers every word comes before what
-    /// answers only some of them, however well.
+    /// answers only some of them, however well, and what this engine refuses after all it runs.
     pub fn rank(&self, rows: &[Row]) -> Vec<Hit> {
         let asked = terms(&self.words).len();
         let mut hits: Vec<Hit> = rows.iter().filter_map(|r| self.score(r)).collect();
@@ -461,7 +464,8 @@ impl Query {
         // Of two that answer it as well, the one called that and nothing else.
         let called = |h: &Hit| words(&h.row.name).len();
         hits.sort_by(|a, b| {
-            (lacks(a).cmp(&lacks(b)))
+            (a.row.refused.is_some().cmp(&b.row.refused.is_some()))
+                .then(lacks(a).cmp(&lacks(b)))
                 .then(b.score.cmp(&a.score))
                 .then(b.matched.len().cmp(&a.matched.len()))
                 .then(called(a).cmp(&called(b)))
@@ -525,7 +529,7 @@ impl Gallery {
         if !is_sha256(sha256) {
             bail!("{sha256:?} is not a SHA-256");
         }
-        let m: Manifest = read_json(&self.entry_dir(sha256).join(MANIFEST))?;
+        let mut m: Manifest = read_json(&self.entry_dir(sha256).join(MANIFEST))?;
         if m.format != FORMAT {
             bail!("entry {sha256}: manifest format {} (this engine reads {FORMAT})", m.format);
         }
@@ -535,6 +539,8 @@ impl Gallery {
         if !plain_file(&m.module) || !m.module.ends_with(m.kind.ending()) {
             bail!("entry {sha256}: its module is named {:?}", m.module);
         }
+        // Bytes that are missing or not its own are told by `read_module`.
+        m.unfit = self.read_module(&m).and_then(|(_, bytes)| unfit(m.kind, &bytes));
         Ok(m)
     }
 
@@ -638,6 +644,7 @@ impl Gallery {
             source,
             pictures,
             imported_from: intake.imported_from,
+            unfit: None,
         };
         write_json(&part.join(MANIFEST), &manifest)?;
         if dir.exists() {
@@ -848,6 +855,17 @@ impl Gallery {
         }
         wrong
     }
+}
+
+/// Why this engine does not run `bytes` as a `kind`, if it does not.
+fn unfit(kind: Kind, bytes: &[u8]) -> Option<String> {
+    match kind {
+        Kind::Character => crate::character::check_character(bytes),
+        Kind::Element | Kind::Area => crate::check::check(bytes),
+        Kind::Blueprint => Ok(()),
+    }
+    .err()
+    .map(|why| why.join("; "))
 }
 
 fn check_authored(a: &Authored, kind: Kind) -> Result<()> {

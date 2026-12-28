@@ -693,3 +693,33 @@ fn a_name_means_the_entry_that_can_be_used_and_the_old_one_goes_by_its_hash() {
     let why = g.resolve("lantern").unwrap_err().to_string();
     assert!(why.contains("2 Gallery entries") && why.contains(&new.sha256[..12]) && !why.contains(&old.sha256[..12]), "{why}");
 }
+
+/// The number of a contract does not say everything: a build from while it was still being changed
+/// names the same one and is refused all the same, and stood in the way of the one that runs.
+#[test]
+fn a_name_does_not_mean_a_module_the_engine_refuses_though_it_names_the_same_contract() {
+    let root = imported("same-number");
+    let g = Gallery::at(&root);
+    let good = g.resolve("lantern").unwrap();
+    // The same, but giving something under a name the engine does not know.
+    let name = b"affordances";
+    let bytes = std::fs::read(repo().join("elements/modules/lantern.wasm")).unwrap();
+    let at: Vec<usize> = (0..bytes.len() - name.len()).filter(|&i| &bytes[i..i + name.len()] == name).collect();
+    assert!(!at.is_empty(), "the lantern no longer gives {}", String::from_utf8_lossy(name));
+    let mut other = bytes.clone();
+    at.iter().for_each(|&i| other[i] = b'x');
+    let sha = plateau_engine::modules::sha256_hex(&other);
+    let dir = g.entry_dir(&sha);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lantern.wasm"), &other).unwrap();
+    let manifest = std::fs::read_to_string(g.entry_dir(&good.sha256).join("manifest.json")).unwrap();
+    std::fs::write(dir.join("manifest.json"), manifest.replace(&good.sha256, &sha)).unwrap();
+
+    let old = g.manifest(&sha).unwrap();
+    assert_eq!(old.contract, good.contract);
+    assert!(old.refusal().is_some_and(|why| why.contains("which the engine does not use")), "{:?}", old.refusal());
+    assert_eq!(g.resolve("lantern").unwrap().sha256, good.sha256);
+    let found = gallery(&root, &["search", "lantern"]).unwrap();
+    assert!(found.lines().next().unwrap().contains(&good.sha256[..12]), "{found}");
+    assert!(found.lines().last().is_some_and(|l| l.contains(&sha[..12]) && l.contains("needs rebuilding")), "{found}");
+}
