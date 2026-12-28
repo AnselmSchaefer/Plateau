@@ -560,7 +560,7 @@ and exercise proposed changes in reference models. I1 starts the live implementa
   checkpoint and check physical consistency after settling. Track the known
   boat/car overlap and quadcopter penetration with isolated reproductions.
   Fail on new violations.
-- [x] Reproduce a [refit](engine/src/live/refit.rs) erasing a local carve, a hill
+- [x] Reproduce a refit (`live/refit.rs`, taken out on 2026-12-27) erasing a local carve, a hill
   burying a bench and a removed lake restoring ground around an occupant. Specify
   the I2 rule for refits, growth and native edits, including indirect falls
   across a boundary.
@@ -1239,10 +1239,12 @@ now refuse the whole change, and the fourth keeps the work.
   lean. A tip is made a few steps at a time, so the rest would otherwise land
   in a later Settle. Sweeping into another's plot puts the world back
   (`World::restore`) and refuses: *Oak Tree would fall into another's plot*.
-- [Refit](engine/src/live/refit.rs). A door made again for its widened
+- Refit. A door made again for its widened
   doorway keeps its local carving where it was made in the world, in its new
   frame, and enters the field after the widening stroke, so that stroke does
   not cut it. A stroke that cannot be carried leaves the door unchanged.
+  (Superseded on 2026-12-27: a door is made for its doorway once and is not
+  made again, `docs/HAND_FINDINGS.md`, G40.)
 
 Results. `a_hill_that_would_bury_a_bench_is_refused`,
 `a_lake_is_not_taken_away_from_round_a_tiny_in_it`,
@@ -1329,7 +1331,7 @@ builder’s tiny house on the bank also received credit as the house fell 40 cm.
   [Support tests](engine/tests/support.rs) include crossing a boundary with
   and without permission, a cascade past its limit and a failed WASM sample
   during a burial check.
-- [Door refits](engine/src/live/refit.rs) refuse the triggering edit when
+- (Superseded on 2026-12-27, as above.) Door refits refuse the triggering edit when
   measuring, mapping, fitting or rebuilding fails. The scale-only door in
   [the refit test](engine/tests/fit_params.rs) used to leave a 42.7 cm gap
   after widening. The doorway and its door now keep the original world hash.
@@ -1760,6 +1762,10 @@ for a draft broken on purpose and one that never comes right. CI runs both, with
 
 ### I5 · An ecosystem of independently authored objects
 
+**To be looked at again before it is begun (2026-12-26):** things are built by a design the AI draws up
+and the player approves and changes in words ([how](docs/BUILD_BY_DESIGN.md)), not dug by hand. What
+follows about excavating with a held shovel was planned before that decision.
+
 Depends on I3 and I4. Use the Workshop for authoring trials. Introduce observations and physical
 interactions in small increments, each with a working producer and consumer.
 
@@ -1903,7 +1909,7 @@ A matching screenshot alone cannot establish that an object is still usable.
 
 ### Contract and save changes
 
-I4 uses `plateau:region@0.15.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and `plateau-world 14`. While the single-contract rule applies, replace
+The engine gives `plateau:region@0.16.0`, `plateau:character@0.2.0`, `plateau:blueprint@1` and reads `plateau-world 16`. While the single-contract rule applies, replace
 a changed contract or format and bump its version in the same change. Update WIT, `check::HOST`, SDK
 bindings, host decoding, save readers and writers, tools, fixtures and documentation
 as applicable. Reject an old version with a rebuild message. No compatibility shim.

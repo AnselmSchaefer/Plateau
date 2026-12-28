@@ -12,7 +12,9 @@
 //!   in turn, so many a second and for so much of the server's time; their elements' scripts have so
 //!   much fuel a tick (in the world itself: `wasm::FUEL_PER_PLAYER_TICK`).
 //! - **A connection lost** is taken up again where it was, if soon enough (`Session::resume`); if not,
-//!   the player leaves the world, what they carried put down.
+//!   the player leaves the world, what they carried put down. A client that comes in again asks once
+//!   more for what the server never answered, or lost as it broke down, and says what is lost all the
+//!   same (`left`).
 //! - **What players show each other** (`shows`): the tool in hand, what they aim, what they say. It is
 //!   no part of the world, and goes beside its lines.
 //!
@@ -20,6 +22,7 @@
 
 pub mod client;
 pub mod files;
+pub mod left;
 pub mod server;
 pub mod shows;
 pub mod spans;

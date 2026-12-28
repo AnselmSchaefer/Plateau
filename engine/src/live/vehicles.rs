@@ -13,10 +13,18 @@
 //!   reckoned in its own frame. Its springs ring as fast, and its steps hold them, at every size.
 //! - **Nothing enters a solid.** It meets the terrain and every element as falls do
 //!   (`World::solid_distances`): a step that would leave a point of it deeper in something than
-//!   `PEN_MOST` of its size, and deeper than it was, is not taken, and what it was moving into it with
-//!   is taken away; nor one that takes its deepest point deeper past `PEN_HARD`. Another body of
+//!   `PEN_MOST` of its size, and deeper than it was, is not taken, nor one that takes its deepest
+//!   point deeper past `PEN_HARD`: what it was moving into it with is taken away, and it goes on with
+//!   what is left, so it slides along what it touches and can always leave the way it came. Another body of
 //!   parts is met both ways: its points are asked of this one's solid as this one's are of it. A
 //!   step is cut shorter where a point would cross more than the room it has.
+//! - **What it runs into goes with it**, if that is a body of parts too, or afloat (`Struck`): what it
+//!   was moving into it with is shared by how heavy the two are, where they meet, so the other is
+//!   pushed off and turned, and wakes. It is a wall still to one who may not move it (`rules`), and
+//!   to what stands on it. What is afloat and no craft keeps how fast it goes with what pushed it.
+//! - **Its blades meet things too** (`vehicle::blades`): a rotor or a propeller is as solid as the disc
+//!   it sweeps, and stops its body; water, cloud and leaves it goes through. An oar gives way: it is
+//!   turned about its oarlock until it is clear (`World::oars_aside`), and only shown so.
 //! - **Logged.** `Action::Drive { ticks }` steps every body awake (`World::tick` asks it each frame,
 //!   for the ticks the clock ran), so a session replays bit for bit without the window; what parts
 //!   were asked comes from `Action::Work`. A body still for `STILL_TICKS` with nothing asked of its
@@ -64,11 +72,34 @@ pub const PEN_MOST: f32 = 0.012;
 /// slipping out from under a log it left at a bar rides its stern's corner 1.6 % into the log, and
 /// stuck there below this. A body deeper already may go any way that takes it no deeper.
 const PEN_HARD: f32 = 0.019;
+/// A blade's point deeper than this share of its body's size in something did not come there turning: it
+/// neither holds it nor is held.
+const LODGED: f32 = 1.1 * PEN_HARD;
+/// How hard it is pressed out of what a blade is through, as a share of its weight.
+const OUT_OF_IT: f32 = 0.3;
 /// A point within this share of its size of something is touching it: its step is not shortened
 /// for it (its contact holds it).
 const NEAR: f32 = 0.01;
+/// How far apart the points all over a body are that another is not let over, as a share of its size,
+/// and the most of them. By the 512 it touches by, a boat's stern went 22 cm into a car between them
+/// (hand test, G18).
+const SKIN_GAP: f32 = 0.04;
+const MOST_SKIN: usize = 2048;
+/// How far to either side of a point the way out of what it is in is asked, as a share of the body's
+/// size: a hull is thin, and a little further through it the way out is the other.
+const CLOSE_BY: f32 = 3e-4;
+/// Two surfaces that face one another no more than this (the cosine between the ways they face) are
+/// not the two that met (`met`).
+const FACING: f32 = -0.5;
+/// Two that face as much the same way as this do not press on one another at all.
+const ALIKE: f32 = 0.1;
 /// The most of a body's points asked which way the surface they are in faces, each step.
 const MOST_NORMALS: usize = 32;
+/// How often a step refused is tried again with what it moved into things with taken away, and how
+/// often all that stops it is gone over each time: two surfaces it is between each turn it into the
+/// other.
+const MOST_TRIES: usize = 5;
+const STOP_SWEEPS: usize = 12;
 /// The most of a turn about a body's middle its wheels and legs together stop in a step, holding it
 /// against sliding. Stopping all of it or more, a turn came back the other way each step, as fast,
 /// for ever: a tiny car on the lawn's bumps, three wheels down and the fourth touching every other
@@ -113,6 +144,10 @@ pub struct Vehicle {
     /// What rested on it and was left behind (stopped going with it): no longer its cargo, but in
     /// its way, for as long as it still rests on it.
     dropped: std::collections::BTreeSet<u32>,
+    /// How fast what it ran into goes that is afloat and no body of parts: over the ground, and
+    /// turning about the upright.
+    #[serde(default)]
+    drifting: BTreeMap<u32, Drift>,
     owed: u32,
     #[serde(skip)]
     build: Option<(BuildKey, Arc<Build>)>,
@@ -149,6 +184,69 @@ pub struct Driven {
     pub within: String,
 }
 
+/// How fast a thing afloat goes that was run into: over the ground (x, z), and turning (radians a
+/// second about the upright).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Drift {
+    v: [f32; 2],
+    turn: f32,
+}
+
+/// How much of its speed what drifts loses to the water each second, and how slow it stops (m/s,
+/// times its size).
+const DRIFT_SLOWS: f32 = 0.8;
+const DRIFT_STOPS: f32 = 0.01;
+/// What is asked nothing of its parts wakes no other with less than this (m/s, times its scale): two
+/// boats lying side by side sleep.
+const WAKES: f32 = 0.02;
+/// The way out of what a body meets is no steeper than this where it pushes it on: it stands on what
+/// is under it.
+const ASIDE: f32 = 0.5;
+
+/// Where a body presses on something: the point, the way out, how deep, and the element it is, if one.
+type Pressed = ([f32; 3], [f32; 3], f32, Option<u32>);
+
+/// What a body may run into and push on: as it moves, and how heavy it is.
+#[derive(Clone, Debug)]
+struct Struck {
+    state: State,
+    was: State,
+    mass: f32,
+    inertia: [f32; 3],
+    /// It is afloat, and no body of parts: it goes over the water, and turns about the upright.
+    drifts: bool,
+}
+
+impl Struck {
+    /// Whether a body in `state` goes toward it: going from it, it is held by it as by a wall, and slides
+    /// off (hooked over a boat's side, a car took it along backwards and never came off: G18).
+    fn ahead_of(&self, state: &State) -> bool {
+        let to = sub(self.state.com, state.com);
+        to[0] * state.v[0] + to[2] * state.v[2] > 0.0
+    }
+
+    /// How heavy it is at `at` along `way`, as what one over it.
+    fn lightness(&self, at: [f32; 3], way: [f32; 3]) -> f32 {
+        let r = sub(at, self.state.com);
+        1.0 / self.mass.most(1e-18) + dot(way, cross(turns(self.inertia, self.state.rot, cross(r, way)), r))
+    }
+
+    /// Given the push `j` (newton seconds) at `at`.
+    fn kick(&mut self, at: [f32; 3], j: [f32; 3]) {
+        let j = if self.drifts { [j[0], 0.0, j[2]] } else { j };
+        let r = sub(at, self.state.com);
+        self.state.v = add(self.state.v, scale(j, 1.0 / self.mass.most(1e-18)));
+        let w = turns(self.inertia, self.state.rot, cross(r, j));
+        self.state.w = add(self.state.w, if self.drifts { [0.0, w[1], 0.0] } else { w });
+    }
+}
+
+/// What a body of `inertia` turned by `rot` turns by for a torque `x`, in the world.
+fn turns(inertia: [f32; 3], rot: [f32; 4], x: [f32; 3]) -> [f32; 3] {
+    let l = quat_rotate(quat_conj(rot), x);
+    quat_rotate(rot, [0, 1, 2].map(|a| l[a] / inertia[a].most(1e-24)))
+}
+
 /// What the world answers about a body where it is, for one step.
 struct Query {
     /// Each touching point's distance to what is solid, and what that is.
@@ -169,6 +267,22 @@ struct Query {
     middle: Answer,
     /// How far each of the other bodies' points (`Ctx::others`) is in this one: nought if it is not.
     others: Vec<f32>,
+    /// Which way the deepest of them push this one, by point: into it where they are.
+    others_push: Vec<(usize, [f32; 3])>,
+    /// Which of its blades' points are through something since it began, and so held by it nowhere.
+    through: std::collections::BTreeSet<usize>,
+}
+
+/// A point of another body of parts, in the world.
+struct Other {
+    at: [f32; 3],
+    /// It is a ball so wide (a carved one's cells), or a point.
+    r: f32,
+    /// What it is of, and how big that is.
+    of: u32,
+    span: f32,
+    /// Which way that one's surface faces there, if known.
+    faces: Option<[f32; 3]>,
 }
 
 /// What stays the same over a body's steps in one `Drive`.
@@ -191,11 +305,42 @@ struct Ctx<'a> {
     /// as they are not let into it. A boat's bow went 7 cm into the amphibious car between the
     /// car's points, the car stopped at its own (movers line 320, I0).
     solid: Option<Arc<crate::mesh_sdf::MeshSdf>>,
-    others: Vec<([f32; 3], f32)>,
+    others: Vec<Other>,
 }
 
 /// The four corners of a tetrahedron about a point, for its distance and the way it falls off.
 const TETRA: [[f32; 3]; 4] = [[0.57735, 0.57735, 0.57735], [0.57735, -0.57735, -0.57735], [-0.57735, 0.57735, -0.57735], [-0.57735, -0.57735, 0.57735]];
+
+/// Which way a body is pushed where a point of it and something else meet: `out`, the nearest way out
+/// of the one the other is in, if their two surfaces face one another there (`cos`, between the ways
+/// they face) or they are no deeper than things rest (`depth`, as a share of the body's size). If not,
+/// the point is in so far that another surface is nearer than the one it came in by, and the body goes
+/// back the way the point's own surface says (`back`), if that is towards its middle (`middle`, from
+/// the point). Else, or if the two face the same way, none: a hull is thin, and it has come through it
+/// to its far side. (Pushed the nearest way out, a car's bonnet was pressed further through a boat's
+/// side, against its motor; pushed by both sides of a plank, it was held between them.)
+fn met(cos: f32, depth: f32, out: [f32; 3], back: [f32; 3], middle: [f32; 3]) -> Option<[f32; 3]> {
+    if cos > ALIKE {
+        return None;
+    }
+    if cos <= FACING || depth <= 2.0 * vehicle::REST_DEPTH {
+        return Some(out);
+    }
+    (dot(back, middle) > 0.0).then_some(back)
+}
+
+/// Which way the surface of `solid` faces at `p`, in its own frame, asked `h` to either side.
+fn faces_at(solid: &crate::mesh_sdf::MeshSdf, p: [f32; 3], h: f32) -> Option<[f32; 3]> {
+    let [lo, hi] = [solid.lo(), solid.hi()];
+    let far = 4.0 * h + len(sub(hi, lo));
+    let g = [0, 1, 2].map(|a| {
+        let (mut l, mut r) = (p, p);
+        l[a] -= h;
+        r[a] += h;
+        solid.sample(r, far).zip(solid.sample(l, far)).map_or(0.0, |(r, l)| r.distance - l.distance)
+    });
+    (len(g) > 1e-9).then(|| unit(g))
+}
 
 impl World {
     /// Whether the element `id` is a body of parts the world steps: it has parts, is not carried,
@@ -369,12 +514,30 @@ impl World {
         let mid = [0, 1, 2].map(|a| 0.5 * (phys.local_lo[a] + phys.local_hi[a]));
         let centre = vehicle::mass_centre(&scene).filter(|c| (0..3).all(|a| c[a] >= phys.local_lo[a] - 1e-3 && c[a] <= phys.local_hi[a] + 1e-3)).unwrap_or(mid);
         let mut b = vehicle::build(&parts, pl.scale, &solid, centre, phys.local_lo, phys.local_hi, phys.local_volume_m3, phys.world_mass_kg, &inside);
+        if !pl.is_promoted() {
+            // What lies deep in another piece of it is met by nothing.
+            let mut skin = super::relations::skin_points(&scene, SKIN_GAP * b.span / pl.scale.most(1e-6), MOST_SKIN);
+            skin.retain(|p| sdf.as_ref().and_then(|m| m.sample(*p, 0.0)).is_none_or(|a| a.distance > -PEN_MOST * b.span / pl.scale.most(1e-6)));
+            let h = CLOSE_BY * b.span / pl.scale.most(1e-6);
+            let faces = |p: [f32; 3]| sdf.as_ref().and_then(|m| faces_at(m, p, h));
+            b.faces = b.points.iter().map(|&p| faces(p)).collect();
+            b.skin = Arc::new(skin.into_iter().map(|p| (p, faces(p))).collect());
+        }
         // Carved, it touches by what of its surface is left.
         if let Some(keep) = self.carved_keeps(id, &b.points, 0.02) {
             let kept: Vec<[f32; 3]> = b.points.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect();
             if !kept.is_empty() {
                 b.points = kept;
             }
+        }
+        // Its blades meet things as the discs they sweep.
+        let blades = vehicle::blades(&parts);
+        b.faces.resize(b.points.len(), None);
+        b.blades = blades.len();
+        b.faces.extend(blades.iter().map(|p| p.1));
+        b.points.extend(blades.iter().map(|p| p.0));
+        if !b.skin.is_empty() {
+            b.skin = Arc::new(b.skin.iter().copied().chain(blades).collect());
         }
         let b = Arc::new(b);
         self.vehicles.entry(id).or_default().build = Some((key, b.clone()));
@@ -454,7 +617,9 @@ impl World {
     /// What the world answers about a body in `state`: its points' distances to what is solid (and,
     /// for those in it or touching it, which way it faces), its ground parts' contacts, and what its
     /// cells, its driven parts and its middle are in. The points it asked.
-    fn query(&mut self, ctx: &Ctx<'_>, state: &State, h: f32) -> (Query, usize) {
+    ///
+    /// Of its blades, those `through` something as it began (found here, if not given) are not in it.
+    fn query(&mut self, ctx: &Ctx<'_>, state: &State, h: f32, through: Option<&std::collections::BTreeSet<usize>>) -> (Query, usize) {
         let b = ctx.build;
         let tf = Self::transform_of(b, state);
         let size = b.span.clamp(SMALLEST, LARGEST);
@@ -479,17 +644,42 @@ impl World {
         // bots' placed solids 17.4 s in 40 s, 2.9 s since; 2026-12-12.)
         let reach = ground.iter().map(|&k| 2.0 * ctx.parts.parts[k].size[0] * b.scale).fold(2.0 * NEAR * b.span, f32::most);
         let far = reach.most(4.0 * speed * h);
-        let (d, nodes, gave) = self.solid_distances_marked(&pts, size, far, far, Some(far), &ctx.ex, &ctx.bodies);
+        let (mut d, mut nodes, mut gave) = self.solid_distances_marked(&pts, size, far, far, Some(far), &ctx.ex, &ctx.bodies);
         let mut spent = pts.len();
+        // Its blades turn over who stands by it: a player is in the way of its body alone.
+        let blades = b.blade_points();
+        let over: Vec<usize> = blades.clone().filter(|&i| matches!(nodes[i], Node::Player(_))).collect();
+        if !over.is_empty() {
+            let there: Vec<[f32; 3]> = over.iter().map(|&i| pts[i]).collect();
+            spent += there.len();
+            let (od, on, og) = self.solid_distances_marked(&there, size, far, far, Some(far), &ctx.ex, &[]);
+            for (((&i, d1), n1), g1) in over.iter().zip(od).zip(on).zip(og) {
+                (d[i], nodes[i], gave[i]) = (d1, n1, g1);
+            }
+        }
         // Which way the surface faces where a point is in it, or touching it: the deepest first. A
         // point in water (or cloud) touches nothing there: its answer is how far the water's surface
         // is.
         let near = NEAR * b.span;
         let mut touching: Vec<usize> = (0..n_body).filter(|&i| d[i] < near && !gave[i]).collect();
         touching.sort_by(|&i, &j| d[i].total_cmp(&d[j]).then(i.cmp(&j)));
-        touching.truncate(MOST_NORMALS);
+        // Its blades are stopped by what they meet, and press on nothing (`pushes`).
+        let (mut turning, mut body): (Vec<usize>, Vec<usize>) = touching.into_iter().partition(|i| b.blade_points().contains(i));
+        body.truncate(MOST_NORMALS);
+        turning.truncate(MOST_NORMALS / 2);
+        let mut touching = [body, turning].concat();
         let mut normals = BTreeMap::new();
         if !touching.is_empty() {
+            // One in something is asked close by: a hull is thin (`faces_there`).
+            let inside: Vec<usize> = touching.iter().copied().filter(|&i| d[i] < 0.0).collect();
+            touching.retain(|&i| d[i] >= 0.0);
+            let there: Vec<[f32; 3]> = inside.iter().map(|&i| pts[i]).collect();
+            spent += 6 * there.len();
+            for (i, n) in inside.iter().zip(self.faces_there(ctx, &there)) {
+                if let Some(n) = n {
+                    normals.insert(*i, n);
+                }
+            }
             let hg = (0.01 * b.span).most(1e-3);
             let mut gp = Vec::with_capacity(touching.len() * 3);
             for &i in &touching {
@@ -507,6 +697,21 @@ impl World {
                     normals.insert(i, (unit(g), len(g).clamp(0.3, 1.5)));
                 }
             }
+        }
+        // A disc its blades sweep that is through something as it begins (put down so, or turned over
+        // there: far in it, or nearer its far side) is held by it nowhere until it is out of it: what of
+        // it is in there presses toward its hub, so it comes out (`pushes`).
+        let first = blades.start;
+        let disc = |i: usize| (i - first) / vehicle::DISC_POINTS;
+        let inside: Vec<usize> = blades.clone().filter(|&i| d[i] < 0.0 && !gave[i]).collect();
+        let far_in = |i: &usize| d[*i] < -LODGED * b.span || normals.get(i).zip(b.faces[*i]).is_none_or(|((n, _), way)| dot(*n, tf.local_to_world_dir(way)) > -FACING);
+        let discs: std::collections::BTreeSet<usize> = match through {
+            Some(was) => was.iter().map(|&i| disc(i)).collect(),
+            None => inside.iter().filter(|i| far_in(i)).map(|&i| disc(i)).collect(),
+        };
+        let through: std::collections::BTreeSet<usize> = inside.into_iter().filter(|&i| discs.contains(&disc(i))).collect();
+        for i in blades.filter(|&i| discs.contains(&disc(i))) {
+            d[i] = far;
         }
         // The ground parts' contacts, from the distances about each hub; in water (where the area
         // answers only how far the water's surface is), from the ground straight below the hub.
@@ -598,35 +803,44 @@ impl World {
         }
         let middle = out[out.len() - 1];
         let others = Self::others_in(ctx, &tf);
-        spent += others.len();
-        (Query { d: d[..n_body].to_vec(), nodes: nodes[..n_body].to_vec(), wet: gave[..n_body].to_vec(), normals, contacts, cells, at_parts, middle, others }, spent)
+        let mut within: Vec<usize> = (0..others.len()).filter(|&i| others[i] < 0.0).collect();
+        within.sort_by(|&i, &j| others[i].total_cmp(&others[j]).then(i.cmp(&j)));
+        within.truncate(MOST_NORMALS);
+        spent += others.len() + 6 * within.len();
+        let others_push = within
+            .into_iter()
+            .filter_map(|i| {
+                let out = Self::facing_out(ctx, &tf, ctx.others[i].at)?;
+                let o = &ctx.others[i];
+                let push = scale(out, -1.0);
+                let push = match o.faces {
+                    Some(f) => met(dot(f, out), -others[i] / o.span.least(b.span), push, f, sub(state.com, o.at))?,
+                    None => push,
+                };
+                Some((i, push))
+            })
+            .collect();
+        (Query { d: d[..n_body].to_vec(), nodes: nodes[..n_body].to_vec(), wet: gave[..n_body].to_vec(), normals, contacts, cells, at_parts, middle, others, others_push, through }, spent)
     }
 
     /// How far each of the other bodies' points is in a body at `tf`: nought where it is not.
     fn others_in(ctx: &Ctx<'_>, tf: &PlacementTransform) -> Vec<f32> {
         let Some(solid) = &ctx.solid else { return Vec::new() };
         let inv = 1.0 / tf.scale.most(1e-4);
-        ctx.others.iter().map(|&(p, r)| solid.sample(tf.world_to_local_point(p), r * inv).map_or(0.0, |a| (a.distance * tf.scale - r).least(0.0))).collect()
+        ctx.others.iter().map(|o| solid.sample(tf.world_to_local_point(o.at), o.r * inv).map_or(0.0, |a| (a.distance * tf.scale - o.r).least(0.0))).collect()
     }
 
     /// Which way a body at `tf` faces at the world point `p` (in it, or near it): out of it.
     fn facing_out(ctx: &Ctx<'_>, tf: &PlacementTransform, p: [f32; 3]) -> Option<[f32; 3]> {
         let solid = ctx.solid.as_ref()?;
         let local = tf.world_to_local_point(p);
-        let h = (0.01 * ctx.build.span / tf.scale.most(1e-4)).most(1e-3);
-        let far = 4.0 * h + ctx.build.span;
-        let at = |q: [f32; 3]| solid.sample(q, far).map(|a| a.distance);
-        let d0 = at(local)?;
-        let g = [0, 1, 2].map(|a| {
-            let mut q = local;
-            q[a] += h;
-            at(q).map_or(0.0, |d| d - d0)
-        });
-        (len(g) > 1e-9).then(|| tf.local_to_world_dir(unit(g)))
+        let h = CLOSE_BY * ctx.build.span / tf.scale.most(1e-4);
+        faces_at(solid, local, h).map(|n| tf.local_to_world_dir(n))
     }
 
     /// What pushes a body in `state` with `q` answered about it, over a step `h`.
-    fn pushes(ctx: &Ctx<'_>, state: &State, q: &Query, h: f32) -> Pushes {
+    /// What it presses on that it may push on (`struck`) is given as much the other way.
+    fn pushes(ctx: &Ctx<'_>, state: &State, q: &Query, h: f32, struck: &mut BTreeMap<u32, Struck>) -> Pushes {
         let b = ctx.build;
         let s = b.scale;
         // What its parts push, reckoned in its own frame (speeds `1 / s` as fast, its parts as made,
@@ -688,18 +902,38 @@ impl World {
         }
         // The rest of it, where its points are in something.
         let pts: Vec<[f32; 3]> = b.points.iter().map(|&p| tf.local_to_world_point(p)).collect();
-        let n_expect = (pts.len() as f32 / 4.0).most(4.0);
+        let n_expect = ((pts.len() - b.blades) as f32 / 4.0).most(4.0);
         let stiff = m * g.most(s) / (n_expect * vehicle::REST_DEPTH * b.span);
         let damp = 2.0 * 0.7 * (stiff * m / n_expect).sqrt();
-        let pressed: Vec<usize> = q.normals.keys().copied().filter(|&i| q.d[i] < 0.0).collect();
+        let ours = q.normals.iter().filter(|&(&i, _)| q.d[i] < 0.0 && !b.blade_points().contains(&i)).filter_map(|(&i, &(n, rate))| {
+            // Ground is no thin thing, and a body dug into it comes out the nearest way; but not
+            // who rides it (a bar of stone at their head).
+            let faces = b.faces.get(i).copied().flatten().filter(|_| q.nodes[i] != Node::Terrain || i + b.riders >= b.points.len());
+            let depth = -q.d[i] / rate;
+            let n = match faces.map(|f| tf.local_to_world_dir(f)) {
+                Some(f) => met(dot(f, n), depth / b.span, n, scale(f, -1.0), sub(state.com, pts[i]))?,
+                None => n,
+            };
+            Some((pts[i], n, depth, q.nodes[i].clone().element()))
+        });
+        // And where another body's points are in it: what they are of stands as firm as the ground.
+        // (Only kept from going deeper there, a car the water lifts under a boat was pinned on the
+        // boat's edge, as deep in it as anything may be: hand test, G18.)
+        let theirs = q.others_push.iter().map(|&(i, n)| {
+            let o = &ctx.others[i];
+            (o.at, n, -q.others[i] * (b.span / o.span.most(1e-4)).most(1.0), Some(o.of))
+        });
+        let pressed: Vec<Pressed> = ours.chain(theirs).collect();
         let share = m / (pressed.len().max(1) as f32);
-        let mu = 0.5 * ctx.strengths.grip;
-        for &i in &pressed {
-            let (n, rate) = q.normals[&i];
-            let depth = (-q.d[i] / rate).least(0.1 * b.span);
-            let v = state.velocity_at(pts[i]);
+        // Under water what it touches is slippery (wet wood on wood).
+        let mu = if Medium::of(q.middle) == Medium::Water { 0.2 } else { 0.5 } * ctx.strengths.grip;
+        for (at, n, depth, of) in pressed {
+            let met = of.filter(|_| n[1].abs() < ASIDE).and_then(|e| struck.get_mut(&e)).filter(|s| s.ahead_of(state));
+            // As fast as it goes over what it meets, and no harder than would stop the lighter of them.
+            let v = met.as_ref().map_or(state.velocity_at(at), |s| sub(state.velocity_at(at), s.state.velocity_at(at)));
+            let share_of_two = met.as_ref().map_or(1.0, |s| s.mass / (s.mass + m));
             let vn = dot(v, n);
-            let press = (stiff * depth - damp * vn).most(0.0);
+            let press = (share_of_two * (stiff * depth.least(0.1 * b.span) - damp * vn)).most(0.0);
             if press <= 0.0 {
                 continue;
             }
@@ -710,7 +944,18 @@ impl World {
             let want = add(scale(sub(v, scale(n, vn)), 0.5 * share / h), scale(gt, bears));
             let t = len(want);
             let fric = if t > 1e-18 { (mu * press).least(t) / t } else { 0.0 };
-            out.push(state, pts[i], sub(scale(n, press), scale(want, fric)), By::Contact);
+            let force = sub(scale(n, press), scale(want, fric * share_of_two));
+            out.push(state, at, force, By::Contact);
+            if let Some(s) = met {
+                s.kick(at, scale(force, -h));
+            }
+        }
+        // A disc its blades sweep that is through something comes out of it, as slowly as it is let.
+        let (into, n) = q.through.iter().fold(([0.0; 3], 0), |(sum, n), &i| (add(sum, b.faces[i].map_or([0.0; 3], |f| tf.local_to_world_dir(f))), n + 1));
+        if n > 0 && len(into) > 1e-6 {
+            let way = scale(unit(into), -1.0);
+            let press = m * (OUT_OF_IT * g - 2.0 * dot(state.v, way)).most(0.0);
+            out.push(state, state.com, scale(way, press), By::Contact);
         }
         // What displaces water: held up as much as it displaces, slowed as it goes through it.
         for (c, (top, middle)) in b.cells.iter().zip(&q.cells) {
@@ -777,8 +1022,7 @@ impl World {
 
     /// What a body in `state` turns by for a torque `x` (its inverse inertia, in the world).
     fn turns_by(ctx: &Ctx<'_>, state: &State, x: [f32; 3]) -> [f32; 3] {
-        let l = quat_rotate(quat_conj(state.rot), x);
-        quat_rotate(state.rot, [0, 1, 2].map(|a| l[a] / ctx.inertia[a].most(1e-24)))
+        turns(ctx.inertia, state.rot, x)
     }
 
     /// How heavy a body in `state` is at the world point `at` along `way` (a unit): what a push there
@@ -788,10 +1032,29 @@ impl World {
         1.0 / (1.0 / ctx.mass.most(1e-18) + dot(way, cross(Self::turns_by(ctx, state, cross(r, way)), r))).most(1e-18)
     }
 
+    /// Which way the surface faces that each of `pts`, points of a body, is in, and how fast its
+    /// distance grows that way.
+    fn faces_there(&mut self, ctx: &Ctx<'_>, pts: &[[f32; 3]]) -> Vec<Option<([f32; 3], f32)>> {
+        let b = ctx.build;
+        let h = CLOSE_BY * b.span;
+        let mut asked = Vec::with_capacity(6 * pts.len());
+        for p in pts {
+            for a in 0..3 {
+                for s in [-h, h] {
+                    let mut q = *p;
+                    q[a] += s;
+                    asked.push(q);
+                }
+            }
+        }
+        let (d, _) = self.solid_distances(&asked, b.span.clamp(SMALLEST, LARGEST), 0.1 * b.span, &ctx.ex, &ctx.bodies);
+        d.as_chunks::<6>().0.iter().map(|d| [d[1] - d[0], d[3] - d[2], d[5] - d[4]]).map(|g| (len(g) > 1e-9).then(|| (unit(g), (len(g) / (2.0 * h)).clamp(0.3, 1.5)))).collect()
+    }
+
     /// Takes away what a body in `state` moves into the surface facing `n` with, at the world point
-    /// `at` (an impact: it does not bounce).
-    fn stop_into(ctx: &Ctx<'_>, state: &mut State, at: [f32; 3], n: [f32; 3]) {
-        let vn = dot(state.velocity_at(at), n);
+    /// `at` (an impact: it does not bounce), and has it go out of it there at `out` (m/s) at least.
+    fn stop_into(ctx: &Ctx<'_>, state: &mut State, at: [f32; 3], n: [f32; 3], out: f32) {
+        let vn = dot(state.velocity_at(at), n) - out;
         if vn >= 0.0 {
             return;
         }
@@ -801,15 +1064,67 @@ impl World {
         let j = -vn / k.most(1e-18);
         state.v = add(state.v, scale(n, j / ctx.mass.most(1e-18)));
         state.w = add(state.w, Self::turns_by(ctx, state, scale(rn, j)));
-        state.w = scale(state.w, 0.5);
+    }
+
+    /// `stop_into` what gives way (`struck`): the two go on together there, each by how heavy it is.
+    fn stop_against(ctx: &Ctx<'_>, state: &mut State, struck: &mut Struck, at: [f32; 3], n: [f32; 3]) {
+        let vn = dot(sub(state.velocity_at(at), struck.state.velocity_at(at)), n);
+        if vn >= 0.0 {
+            return;
+        }
+        let j = -vn / (1.0 / Self::mass_at(ctx, state, at, n) + struck.lightness(at, n)).most(1e-18);
+        state.v = add(state.v, scale(n, j / ctx.mass.most(1e-18)));
+        state.w = add(state.w, Self::turns_by(ctx, state, scale(cross(sub(at, state.com), n), j)));
+        struck.kick(at, scale(n, -j));
+    }
+
+    /// Where a step from `now` to `then` would take a body too deep into something: each point of it
+    /// (or, counted after its own, of another body in it) deeper than `PEN_MOST` of its size and
+    /// deeper than it was, the deepest first.
+    fn too_deep(ctx: &Ctx<'_>, now: &Query, then: &Query) -> Vec<usize> {
+        let b = ctx.build;
+        let (most, hard) = (PEN_MOST * b.span, PEN_HARD * b.span);
+        let own = then.d.len();
+        // Another's point counts by the size of whose it is, if that is smaller: a long rowboat
+        // drifted further over a small sailboat's points than that may be in anything.
+        let pairs: Vec<(f32, f32)> = (0..own + then.others.len())
+            .map(|i| {
+                if i < own {
+                    return (then.d[i], now.d[i]);
+                }
+                let i = i - own;
+                let share = (b.span / ctx.others[i].span.most(1e-4)).most(1.0);
+                (share * then.others[i], share * now.others.get(i).copied().unwrap_or(0.0))
+            })
+            .collect();
+        // Already past `hard` (put there, or carried in), it goes any way that takes its deepest
+        // point no deeper: coming out of a slab, its other points may go deeper.
+        let deepest = |k: usize| pairs.iter().map(|p| if k == 0 { p.0 } else { p.1 }).fold(0.0f32, f32::least);
+        let lodged = deepest(1) < -hard;
+        let deeper = deepest(0) < -hard && deepest(0) < deepest(1);
+        let mut over: Vec<usize> = (0..pairs.len())
+            .filter(|&i| {
+                let (t, n) = pairs[i];
+                t < -most && ((t < n - 0.05 * most && !lodged) || (deeper && t < n))
+            })
+            .collect();
+        over.sort_by(|&i, &j| pairs[i].0.total_cmp(&pairs[j].0).then(i.cmp(&j)));
+        over.truncate(MOST_NORMALS);
+        over
     }
 
     /// Steps a body `h` seconds from `state` (with `q` answered there, if known): in shorter steps
-    /// where a point of it would cross more than the room it has; a step that would leave a point
-    /// deeper than `PEN_MOST` of its size in something, and deeper than it was, not taken, and what
-    /// it moved into it with taken away. What its parts and its medium gave it (joules), and the
-    /// points it asked.
-    fn advance(&mut self, ctx: &Ctx<'_>, state: &mut State, q: &mut Option<Query>, h: f32) -> ((f32, f32), usize) {
+    /// where a point of it would cross more than the room it has. A step that would take it too deep
+    /// into something (`too_deep`) is not taken: what it moved into it with there is taken away, at
+    /// every point that came to be too deep at once, and it goes with what is left, sliding along
+    /// what it touches, or tipping off it. (One point stopped each step, two at odds held a car
+    /// under a boat's side and a copter on a wall for good, against its motor and its weight: hand
+    /// test, G18, G19.) If that too is refused, however often it is tried, it stands still. What its
+    /// parts and its medium gave it (joules), and the points it asked.
+    ///
+    /// Stopped by what it may push on (`struck`), it comes no further into it this step, as at a wall;
+    /// but the two go on together (`stop_against`), and the other moves when it is stepped.
+    fn advance(&mut self, ctx: &Ctx<'_>, state: &mut State, q: &mut Option<Query>, h: f32, struck: &mut BTreeMap<u32, Struck>) -> ((f32, f32), usize) {
         let b = ctx.build;
         let (mut left, mut spent, mut gave) = (h, 0usize, (0.0f32, 0.0f32));
         for round in 0..8 {
@@ -819,7 +1134,7 @@ impl World {
             let now = match q.take() {
                 Some(now) => now,
                 None => {
-                    let (now, n) = self.query(ctx, state, left);
+                    let (now, n) = self.query(ctx, state, left, None);
                     spent += n;
                     now
                 }
@@ -836,57 +1151,77 @@ impl World {
                 }
             }
             let step = if round == 7 { left } else { left.least(safe.most(h / 8.0)) };
-            let pushes = Self::pushes(ctx, state, &now, step);
-            let next = vehicle::integrate(*state, &pushes, ctx.mass, ctx.inertia, step);
-            // Asked as far as a whole step's way: what is answered here is read again as the room
-            // of the next round, or of the next step, up to `h` on.
-            let (then, n) = self.query(ctx, &next, h);
-            spent += n;
-            // The deepest point it would go too deep into something, or something's point too deep
-            // into it (counted after its own).
-            let (most, hard) = (PEN_MOST * b.span, PEN_HARD * b.span);
-            let own = then.d.len();
-            let pairs: Vec<(f32, f32)> = (0..own + then.others.len())
-                .map(|i| if i < own { (then.d[i], now.d[i]) } else { (then.others[i - own], now.others.get(i - own).copied().unwrap_or(0.0)) })
-                .collect();
-            // Already past `hard` (put there, or carried in), it goes any way that takes its
-            // deepest point no deeper: coming out of a slab, its other points may go deeper.
-            let deepest = |k: usize| pairs.iter().map(|p| if k == 0 { p.0 } else { p.1 }).fold(0.0f32, f32::least);
-            let lodged = deepest(1) < -hard;
-            let deeper = deepest(0) < -hard && deepest(0) < deepest(1);
-            let worst = pairs
-                .iter()
-                .enumerate()
-                .filter(|&(_, &(t, n))| t < -most && ((t < n - 0.05 * most && !lodged) || deeper))
-                .min_by(|(i, (a, _)), (j, (c, _))| a.total_cmp(c).then(i.cmp(j)))
-                .map(|(i, _)| i);
-            match worst {
-                Some(i) if i < own => {
-                    let ntf = Self::transform_of(b, &next);
-                    let at = ntf.local_to_world_point(b.points[i]);
-                    let n = then.normals.get(&i).map(|n| n.0).unwrap_or_else(|| unit(sub(tf.local_to_world_point(b.points[i]), at)));
-                    let mut kept = State { v: next.v, w: next.w, ..*state };
-                    Self::stop_into(ctx, &mut kept, tf.local_to_world_point(b.points[i]), n);
-                    *state = kept;
-                    *q = Some(now);
-                }
-                Some(i) => {
-                    // Another's point it would close over: what it moved there with, the way out
-                    // of it there, is taken away.
-                    let p = ctx.others[i - own].0;
-                    let mut kept = State { v: next.v, w: next.w, ..*state };
-                    if let Some(out) = Self::facing_out(ctx, &Self::transform_of(b, &next), p) {
-                        Self::stop_into(ctx, &mut kept, p, scale(out, -1.0));
-                    }
-                    *state = kept;
-                    *q = Some(now);
-                }
-                None => {
+            let pushes = Self::pushes(ctx, state, &now, step, struck);
+            let pushed = vehicle::integrate(*state, &pushes, ctx.mass, ctx.inertia, step);
+            let mut next = pushed;
+            // What stops it: which point, where, which way that faces, and how fast it is to go out.
+            let mut stops: Vec<(usize, [f32; 3], [f32; 3], f32)> = Vec::new();
+            // And what that is, if it gives way.
+            let mut by: BTreeMap<usize, u32> = BTreeMap::new();
+            let mut slowed = 1.0;
+            for tried in 0..=MOST_TRIES {
+                // Asked as far as a whole step's way: what is answered here is read again as the
+                // room of the next round, or of the next step, up to `h` on.
+                let (then, n) = self.query(ctx, &next, h, Some(&now.through));
+                spent += n;
+                let over = Self::too_deep(ctx, &now, &then);
+                if over.is_empty() {
                     gave.0 += pushes.parts * step;
                     gave.1 += pushes.medium * step;
                     *state = next;
+                    if !by.is_empty() {
+                        let mut on = State { v: pushed.v, w: scale(pushed.w, slowed), ..next };
+                        for _ in 0..STOP_SWEEPS {
+                            for &(i, at, n, out) in &stops {
+                                match by.get(&i).and_then(|e| struck.get_mut(e)) {
+                                    Some(s) => Self::stop_against(ctx, &mut on, s, at, n),
+                                    None => Self::stop_into(ctx, &mut on, at, n, out),
+                                }
+                            }
+                        }
+                        *state = on;
+                    }
                     *q = Some(then);
+                    break;
                 }
+                if tried == MOST_TRIES {
+                    *state = State { v: [0.0; 3], w: [0.0; 3], ..*state };
+                    *q = Some(now);
+                    break;
+                }
+                let ntf = Self::transform_of(b, &next);
+                let own = then.d.len();
+                for i in over {
+                    let (at, facing, deeper) = if i < own {
+                        let (from, to) = (tf.local_to_world_point(b.points[i]), ntf.local_to_world_point(b.points[i]));
+                        (from, then.normals.get(&i).map_or_else(|| unit(sub(from, to)), |n| n.0), now.d[i] - then.d[i])
+                    } else {
+                        // Another's point it would close over: the way out of it there.
+                        let p = ctx.others[i - own].at;
+                        let Some(out) = Self::facing_out(ctx, &ntf, p) else { continue };
+                        (p, scale(out, -1.0), now.others[i - own] - then.others[i - own])
+                    };
+                    let of = if i < own { then.nodes[i].clone().element() } else { Some(ctx.others[i - own].of) };
+                    if let Some(e) = of.filter(|e| facing[1].abs() < ASIDE && struck.get(e).is_some_and(|s| s.ahead_of(&pushed))) {
+                        by.insert(i, e);
+                    }
+                    match stops.iter_mut().find(|s| s.0 == i) {
+                        // Stopped there already, it went deeper still, by a rounding or round a corner.
+                        Some(s) => (s.2, s.3) = (facing, s.3 + (deeper.most(0.0) + 1e-5 * b.span) / step),
+                        None => stops.push((i, at, facing, 0.0)),
+                    }
+                }
+                // Hitting it hard, it loses half its spin.
+                if tried == 0 && stops.iter().any(|&(_, at, n, _)| dot(pushed.velocity_at(at), n) < -STILL_SPEED * b.scale) {
+                    slowed = 0.5;
+                }
+                let mut kept = State { v: pushed.v, w: scale(pushed.w, slowed), ..*state };
+                for _ in 0..STOP_SWEEPS {
+                    for &(_, at, n, out) in &stops {
+                        Self::stop_into(ctx, &mut kept, at, n, out);
+                    }
+                }
+                next = vehicle::going(kept, step);
             }
             left -= step;
         }
@@ -1045,17 +1380,37 @@ impl World {
         // solid is its cells, not a mesh's: those it is not yet kept out of).
         let solid = self.find(id).filter(|pl| !pl.is_promoted()).cloned().and_then(|pl| self.catalog.mesh_sdf_of(&pl).ok().flatten());
         let mut others = Vec::new();
-        if solid.is_some() {
+        if let Some(mesh) = &solid {
+            // As far about it as it may come in `n` ticks.
             let t = n as f32 / TICK_HZ;
             let g = self.rules.strengths_at(state.com).gravity.abs();
-            let reach = 2.0 * b.span + (len(state.v) + len(state.w) * b.span + 4.0 * g * t) * t;
-            for other in self.runtime.with_parts() {
-                if other == id || ex.elements.contains(&other) || !self.is_vehicle(other) {
+            let near = (0.1 * b.span + (len(state.v) + len(state.w) * b.span + 4.0 * g * t) * t) / b.scale.most(1e-6);
+            let (lo, hi) = (mesh.lo().map(|c| c - near), mesh.hi().map(|c| c + near));
+            let here = Self::transform_of(&b, &state);
+            // And what is afloat, which it may push on (`may_strike`).
+            let afloat: Vec<u32> = self.floating.iter().filter(|(e, c)| !c.aground && !self.is_vehicle(**e)).map(|(&e, _)| e).collect();
+            let with_parts: Vec<u32> = self.runtime.with_parts().into_iter().filter(|&e| self.is_vehicle(e)).collect();
+            for other in with_parts.into_iter().chain(afloat) {
+                if other == id || ex.elements.contains(&other) || self.is_held(other) {
                     continue;
                 }
                 let Some(tf) = self.find(other).map(|pl| pl.transform()) else { continue };
-                let Some((local, radii)) = self.body_points(other) else { continue };
-                others.extend(local.iter().zip(&radii).map(|(&p, &r)| (tf.local_to_world_point(p), r)).filter(|(p, _)| len(sub(*p, state.com)) < reach));
+                let span = self.span_of(Mover::Element(other));
+                if len(sub(tf.pos, state.com)) > 2.0 * (b.span + span) + near * b.scale {
+                    continue;
+                }
+                let skin = self.is_vehicle(other).then(|| self.build_of(other)).flatten().map(|o| o.skin.clone()).filter(|s| !s.is_empty());
+                let (local, radii) = match skin {
+                    Some(skin) => (skin.to_vec(), vec![0.0; skin.len()]),
+                    None => match self.body_points(other) {
+                        Some((points, radii)) => (points.into_iter().map(|p| (p, None)).collect(), radii),
+                        None => continue,
+                    },
+                };
+                others.extend(local.iter().zip(&radii).map(|(&(p, f), &r)| Other { at: tf.local_to_world_point(p), r, of: other, span, faces: f.map(|f| tf.local_to_world_dir(f)) }).filter(|o| {
+                    let q = here.world_to_local_point(o.at);
+                    (0..3).all(|a| q[a] + o.r >= lo[a] && q[a] - o.r <= hi[a])
+                }));
             }
         }
         let ctx = Ctx {
@@ -1072,7 +1427,7 @@ impl World {
             bodies,
             pace,
         };
-        let pushed = Vec::new();
+        let mut struck = self.may_strike(id, who.as_ref().map(|(w, ..)| w.as_str()), &ctx, &state, n);
         let g = ctx.strengths.gravity;
         let e0 = vehicle::energy(&state, ctx.mass, ctx.inertia, g);
         let asks = inputs.iter().any(|i| i.throttle != 0.0) || self.in_the_wind(id);
@@ -1093,7 +1448,7 @@ impl World {
             }
             let began = (state.com, state.rot);
             for _ in 0..vehicle::STEPS_PER_TICK {
-                let ((p, m), used) = self.advance(&ctx, &mut state, &mut q, h);
+                let ((p, m), used) = self.advance(&ctx, &mut state, &mut q, h, &mut struck);
                 gave_parts += p;
                 gave_medium += m;
                 *spent += used;
@@ -1134,7 +1489,7 @@ impl World {
             let v = self.vehicles.entry(id).or_default();
             let (rest_com, rest_rot) = *v.rest.get_or_insert((state.com, state.rot));
             let moved = len(sub(state.com, rest_com)) + 0.5 * b.span * turn_between(rest_rot, state.rot);
-            if slow && !asks && moved < STILL_SHARE * b.span {
+            if slow && !asks && moved < STILL_SHARE * b.span && v.drifting.is_empty() {
                 v.still += 1;
             } else {
                 v.still = 0;
@@ -1158,6 +1513,7 @@ impl World {
                 v.awake = true;
             }
         }
+        let pushed = self.push_struck(id, struck, asks, b.scale, done, summary);
         let to = Self::transform_of(&b, &state);
         // Asleep, it is owed nothing.
         let undone = if asleep { 0 } else { n - done };
@@ -1177,6 +1533,104 @@ impl World {
             summary.moved.push(super::Moved { what: Node::Element(id), from: from.pos, to: to.pos, met, carried, left, pushed });
         }
         undone
+    }
+
+    /// What the body `id`, stepped as `ctx` says from `state` for `n` ticks, may run into and push on: the
+    /// other bodies of parts and what is afloat near it, but what stands on it or it stands on, and what
+    /// `who` works it (or, with no one, whoever owns it) may not move.
+    fn may_strike(&mut self, id: u32, who: Option<&str>, ctx: &Ctx<'_>, state: &State, n: u32) -> BTreeMap<u32, Struck> {
+        let mut out = BTreeMap::new();
+        let who = who.filter(|w| self.worker_of(id).as_deref() == Some(w)).map(str::to_string).or_else(|| self.worker_of(id)).or_else(|| self.owner_of(id).map(|o| o.to_string()));
+        let near = (len(state.v) + len(state.w) * ctx.build.span) * n as f32 / TICK_HZ + 0.1 * ctx.build.span;
+        let mut ids = self.runtime.with_parts();
+        ids.extend(self.floating.iter().filter(|(_, c)| !c.aground).map(|(&e, _)| e));
+        ids.sort_unstable();
+        ids.dedup();
+        for e in ids {
+            if e == id || ctx.ex.elements.contains(&e) || self.is_held(e) || self.graph.supports_of(id).contains(&Node::Element(e)) || self.graph.supports_of(e).contains(&Node::Element(id)) {
+                continue;
+            }
+            let (Some(tf), Some(phys)) = (self.find(e).map(|p| p.transform()), self.physics_of(e)) else { continue };
+            let (lo, hi) = self.world_box(e).unwrap_or((tf.pos, tf.pos));
+            let about = 0.5 * len(sub(hi, lo)) + near + ctx.build.span;
+            if len(sub(scale(add(lo, hi), 0.5), state.com)) > about || !self.may_push(who.as_deref(), e) {
+                continue;
+            }
+            let struck = if self.is_vehicle(e) {
+                let Some(b) = self.build_of(e) else { continue };
+                let b = b.loaded(&self.aboard_at(e, None));
+                let Some(state) = self.state_of(e, &b) else { continue };
+                Struck { state, was: state, mass: b.mass, inertia: b.inertia, drifts: false }
+            } else {
+                let ext = [0, 1, 2].map(|a| (phys.local_hi[a] - phys.local_lo[a]) * tf.scale);
+                let m = phys.world_mass_kg.most(1e-6);
+                let round = m / 12.0 * (ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]);
+                let d = self.vehicles.get(&id).and_then(|v| v.drifting.get(&e)).copied().unwrap_or_default();
+                let state = State { com: tf.local_to_world_point(phys.local_center), rot: tf.rot, v: [d.v[0], 0.0, d.v[1]], w: [0.0, d.turn, 0.0] };
+                Struck { state, was: state, mass: m, inertia: [round; 3], drifts: true }
+            };
+            out.insert(e, struck);
+        }
+        out
+    }
+
+    /// Whether `who` may push the element `id` on by running into it: whoever may carry it off may.
+    fn may_push(&mut self, who: Option<&str>, id: u32) -> bool {
+        let Some(who) = who else { return !self.is_locked(id) };
+        let Some(at) = self.find(id).map(|p| p.pos) else { return false };
+        self.check_rule(who, &crate::rules::Action::CutOrCarry { at, owner: self.owner_of(id), given: &self.given_of(id), locked: self.is_locked(id) }).is_ok() && self.staked_off_thing(who, id).is_none()
+    }
+
+    /// Gives what the body `id` ran into over `ticks` ticks (`struck`) what it was given: a body of parts
+    /// wakes and goes on by itself; what is afloat goes as far as its speed takes it, and slows. What
+    /// was pushed.
+    fn push_struck(&mut self, id: u32, struck: BTreeMap<u32, Struck>, asks: bool, size: f32, ticks: u32, summary: &mut Summary) -> Vec<Node> {
+        let mut pushed = Vec::new();
+        let dt = ticks as f32 / TICK_HZ;
+        for (e, s) in struck {
+            let more = len(sub(s.state.v, s.was.v));
+            if s.drifts {
+                let mut d = Drift { v: [s.state.v[0], s.state.v[2]], turn: s.state.w[1] };
+                if more > 0.0 {
+                    pushed.push(Node::Element(e));
+                }
+                let slow = (1.0 - DRIFT_SLOWS * dt).most(0.0);
+                let going = (d.v[0] * d.v[0] + d.v[1] * d.v[1]).sqrt();
+                let gone = going + d.turn.abs() * self.span_of(Mover::Element(e)) < DRIFT_STOPS * size;
+                if !gone && let Some(at) = self.pose_of(Mover::Element(e)) {
+                    // Turned about its middle.
+                    let turn = crate::compose::yaw_quat(d.turn * dt);
+                    let arm = sub(at.pos, s.state.com);
+                    let shift = sub(quat_rotate(turn, arm), arm);
+                    let to = Pose { pos: [at.pos[0] + d.v[0] * dt + shift[0], at.pos[1], at.pos[2] + d.v[1] * dt + shift[2]], rot: crate::compose::quat_normalize(crate::compose::quat_mul(turn, at.rot)), ..at };
+                    match self.move_solid(Mover::Element(e), to, None, true) {
+                        Ok(m) => {
+                            if m.met.is_some() {
+                                d = Drift::default();
+                            }
+                            summary.moved.push(m);
+                            self.refloat(e);
+                        }
+                        Err(_) => d = Drift::default(),
+                    }
+                }
+                let Some(v) = self.vehicles.get_mut(&id) else { continue };
+                if gone || d == Drift::default() {
+                    v.drifting.remove(&e);
+                } else {
+                    v.drifting.insert(e, Drift { v: d.v.map(|c| c * slow), turn: d.turn * slow });
+                }
+            } else if more > if asks || self.vehicles.get(&e).is_some_and(|v| v.awake) { 0.0 } else { WAKES * size } {
+                let v = self.vehicles.entry(e).or_default();
+                v.v = s.state.v;
+                v.w = s.state.w;
+                if !v.awake {
+                    self.wake(e);
+                }
+                pushed.push(Node::Element(e));
+            }
+        }
+        pushed
     }
 
     /// Lets the body `id` settle where it was put (placed, set down): stepped until it sleeps, at

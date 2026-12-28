@@ -307,7 +307,7 @@ fn two_build_huts_side_by_side_and_see_each_other_work() {
 
     // Ann aims the next; bea sees what, and where.
     let at = ann.body.feet.map(|c| c as f32);
-    let aims = Showing { tool: Tool::Saw, doing: Doing::Places { module: LANTERN.into(), pos: at, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0 } };
+    let aims = Showing { tool: Tool::Saw, doing: Doing::Places { module: LANTERN.into(), pos: at, rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, params: Vec::new() } };
     let until = Instant::now() + Duration::from_secs(5);
     while bea.online.shown("ann") != Some(&aims) {
         assert!(Instant::now() < until, "bea sees {:?}", bea.online.shown("ann"));
@@ -521,7 +521,7 @@ fn raw_hello(at: SocketAddr, name: &str) -> (Ear, Vec<File>) {
         }))
         .unwrap();
     let files = match ear.word::<Told>().unwrap() {
-        Told::Files(files) => files,
+        Told::Files { files, .. } => files,
         other => panic!("expected Files, got {other:?}"),
     };
     (ear, files)
@@ -603,5 +603,185 @@ fn bad_requests_and_floods_end_the_connection() {
     settle(&mut [&mut bea]);
     assert_eq!(*bea.online.standing(), Standing::Here);
     all_same(&server, &mut [&mut bea]);
+    server.stop().unwrap();
+}
+
+/// G65 to G67: a server started again. Fences stand, everyone is where they were, and what the server
+/// never answered, or had answered and lost as it broke down, is done once more; what cannot be is
+/// said.
+#[test]
+fn a_server_started_again_has_the_plots_the_players_and_what_was_done_meanwhile() {
+    use plateau_engine::edit::{Edit, Shape};
+    use plateau_engine::live::SculptTarget;
+    use plateau_net::left::Left;
+    let dir = scratch("again");
+    let kept = dir.join("world.plateau");
+    let mut save = garden();
+    save.rules.set_area(AreaPolicy { visitor_policy: RolePolicy::full(), border_guard: 0.0, spawn_guard: 0.0, ..AreaPolicy::owned([0, 0], "cal") });
+    let mut server = Server::start(server::Options { save, ..options(&dir) }).unwrap();
+    let at = server.at;
+    let again = |dir: &std::path::Path| {
+        let save = WorldSave::load(&dir.join("world.plateau")).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            match Server::start(server::Options { listen: at.to_string(), save: save.clone(), ..options(dir) }) {
+                Ok(server) => return server,
+                Err(why) => assert!(Instant::now() < until, "{why}"),
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let mut ann = Playing::join(who(at, &dir, "ann"), [37.0, 48.0], 11, false);
+    let mut bea = Playing::join(who(at, &dir, "bea"), [47.0, 48.0], 23, false);
+    let set = |feet: [f64; 3], x: f32| Action::Place { module: LANTERN.into(), pos: [feet[0] as f32 + x, feet[1] as f32, feet[2] as f32 - 2.0], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: Vec::new() };
+    let dig = |feet: [f64; 3], x: f32| {
+        let hit = [feet[0] as f32 + x, feet[1] as f32, feet[2] as f32 + 1.0];
+        Action::Sculpt { edit: Edit::carve(Shape::Sphere { radius: 0.3 }, hit, 0.05, None, 1.7), hit, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }
+    };
+    let stake = stake_at(&ann.body, None);
+    ann.online.act(&mut ann.body, stake);
+    ann.online.act(&mut ann.body, Action::Fence);
+    let first = set(ann.body.feet, -1.0);
+    ann.online.act(&mut ann.body, first);
+    settle(&mut [&mut ann, &mut bea]);
+    let gone = |all: &mut [&mut Playing]| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while all.iter().any(|p| *p.online.standing() == Standing::Here) {
+            assert!(Instant::now() < until, "they do not notice");
+            all.iter_mut().for_each(|p| p.frame(false));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // What a window does then: it hands on what it has, and another comes in as the same player.
+    let come_in_again = |mut p: Playing, dir: &std::path::Path| -> (Playing, Option<String>) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !matches!(p.online.poll(), Standing::Over { again: true, .. }) {
+            assert!(Instant::now() < until, "{:?}", p.online.standing());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let note = dir.join("left.json");
+        Left::of(&p.online, &p.body).keep_at(&note).unwrap();
+        let left = Left::take_from(&note).unwrap();
+        let name = p.online.replica.me().to_string();
+        let mut online = Online::join(who(at, dir, &name), &mut |_| {}).unwrap();
+        online.replica.world.runtime.leave_undrawn(true);
+        let mut body = stand(&mut online.replica, p.home[0], p.home[1]);
+        let said = online.take_up(left, &mut body);
+        online.act(&mut body, Action::Join);
+        (Playing { online, body, home: p.home, wanderer: p.wanderer }, said)
+    };
+
+    // Stopped as one stops it. Meanwhile ann digs twice, takes the lantern away and sets down another,
+    // which she takes away too; and bea, who has walked off, digs one hole there and one in ann's plot.
+    server.stop().unwrap();
+    gone(&mut [&mut ann, &mut bea]);
+    let lantern = ann.online.replica.world.placed[0].id;
+    for x in [0.0, 1.2] {
+        let dug = dig(ann.body.feet, x);
+        assert!(matches!(ann.online.act(&mut ann.body, dug), Some(Outcome::Done(_))));
+    }
+    ann.online.act(&mut ann.body, Action::Remove { id: lantern });
+    let second = set(ann.body.feet, 1.0);
+    let Some(Outcome::Done(made)) = ann.online.act(&mut ann.body, second) else { panic!("she sees it at once") };
+    ann.online.act(&mut ann.body, Action::Remove { id: made.added[0] });
+    let third = set(ann.body.feet, 0.0);
+    ann.online.act(&mut ann.body, third);
+    bea.body = Body::standing(&mut bea.online.replica.world.combined(), [47.0, 40.0, 54.0], 1.7).unwrap();
+    let dug = dig(bea.body.feet, 0.0);
+    bea.online.act(&mut bea.body, dug);
+    let (was_ann, was_bea) = (ann.body.feet, bea.body.feet);
+    server = again(&dir);
+    let (a, said) = come_in_again(ann, &dir);
+    ann = a;
+    assert_eq!(said.as_deref(), Some("kept of what you did while the server was gone: 2 strokes dug, 2 things taken away, 2 things set down"));
+    let (b, said) = come_in_again(bea, &dir);
+    bea = b;
+    assert_eq!(said.as_deref(), Some("kept of what you did while the server was gone: 1 stroke dug"));
+    settle(&mut [&mut ann, &mut bea]);
+    all_same(&server, &mut [&mut ann, &mut bea]);
+    let world = &ann.online.replica.world;
+    assert_eq!((world.edits.len(), world.placed.len()), (3, 1));
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.05);
+    assert!(near(ann.body.feet, was_ann) && near(bea.body.feet, was_bea), "{:?} {:?}", ann.body.feet, bea.body.feet);
+    assert!(world.stakes_of("ann").next().is_some_and(|s| s.is_for_good()), "her fence stands");
+    let into = dig(was_ann, 0.5);
+    let mut over = Body { feet: [was_ann[0] + 1.5, was_ann[1], was_ann[2]], ..bea.body.clone() };
+    assert!(matches!(bea.online.act(&mut over, into), Some(Outcome::Denied(_))));
+
+    // Broken down: it had answered this, and not saved it.
+    settle(&mut [&mut ann, &mut bea]);
+    server.stop().unwrap();
+    let before = std::fs::read(&kept).unwrap();
+    server = again(&dir);
+    let ((a, none), (b, _)) = (come_in_again(ann, &dir), come_in_again(bea, &dir));
+    (ann, bea) = (a, b);
+    assert_eq!(none, None, "nothing was done meanwhile");
+    let (holes, things) = (ann.online.replica.world.edits.len(), ann.online.replica.world.placed.len());
+    let last = ann.online.replica.world.placed[0].id;
+    play(&mut [&mut ann, &mut bea], 0.5);
+    let action = dig(ann.body.feet, -0.9);
+    ann.online.act(&mut ann.body, action);
+    ann.online.act(&mut ann.body, Action::Remove { id: last });
+    settle(&mut [&mut ann, &mut bea]);
+    server.stop().unwrap();
+    std::fs::write(&kept, before).unwrap();
+    gone(&mut [&mut ann, &mut bea]);
+    // What she was to take away is not there any more: that is said.
+    let mut save = WorldSave::load(&kept).unwrap();
+    save.elements.clear();
+    save.relations.retain(|r| r.from.clone().element().is_none() && r.to.clone().element().is_none());
+    save.lives = Default::default();
+    save.save(&kept).unwrap();
+    server = again(&dir);
+    let (a, said) = come_in_again(ann, &dir);
+    ann = a;
+    let said = said.expect("there is something to say");
+    assert!(said.starts_with("LOST of what you did while the server was gone: 1 thing taken away (") && said.ends_with("; kept of what you did while the server was gone: 1 stroke dug"), "{said}");
+    assert_eq!((ann.online.replica.world.edits.len(), things), (holes + 1, 1));
+    drop(bea);
+    server.stop().unwrap();
+}
+
+/// Whoever joins has only the world's files, not the Gallery they came from: the server says what its
+/// Gallery says of them, so a thing is found there by the same names as where it was made.
+#[test]
+fn what_may_be_placed_is_found_by_the_same_words_together() {
+    use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Query, Reuse};
+    let dir = scratch("search");
+    let root = dir.join("root");
+    for path in ["areas/modules/garden.wasm", "elements/modules/seed.wasm", LANTERN] {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::copy(repo().join(path), root.join(path)).unwrap();
+    }
+    let gallery = Gallery::at(&root);
+    for name in ["seed", "lantern"] {
+        let bytes = std::fs::read(root.join(format!("elements/modules/{name}.wasm"))).unwrap();
+        let authored =
+            Authored { name: name.into(), description: String::new(), tags: Vec::new(), author: "test".into(), license: "test".into(), reuse: Reuse::Remix, tests: Default::default() };
+        let intake = Intake {
+            kind: Kind::Element,
+            stem: name.into(),
+            authored,
+            lineage: Lineage::NEW,
+            source: None,
+            pictures: Vec::new(),
+            prompt: None,
+            imported_from: None,
+            toolchain: "test".into(),
+        };
+        gallery.add(&bytes, intake).unwrap();
+    }
+    let mut options = options(&dir);
+    options.root = root;
+    let server = Server::start(options).unwrap();
+    let online = Online::join(who(server.at, &dir, "bea"), &mut |_| {}).unwrap();
+    for words in ["seed", "acorn", "light"] {
+        let query = Query { words: words.into(), kind: Some(Kind::Element), ..Query::default() };
+        let alone = gallery.search(&query).unwrap();
+        assert!(!alone.is_empty(), "{words}");
+        assert_eq!(query.rank(&online.rows), alone, "{words}");
+    }
+    assert_ne!(online.rows.iter().find(|r| r.name == "seed").unwrap().shown.to_lowercase(), "seed", "it calls itself otherwise");
+    drop(online);
     server.stop().unwrap();
 }

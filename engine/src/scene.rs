@@ -278,11 +278,13 @@ pub struct LiveInstance {
     /// what it is placed from again when its owner moves, so a wheel turned or a door opened stays
     /// so however far its element goes, and nothing drifts however often it goes.
     pub local: Instance,
+    /// Whether it is a part its element's script moves (`MeshData::moves`), not of its body.
+    pub moves: bool,
 }
 
 impl LiveInstance {
-    fn new(owner: u32, local: Instance, instance: Instance, bounds: &MeshBounds) -> LiveInstance {
-        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0, shown: None, local };
+    fn new(owner: u32, local: Instance, instance: Instance, bounds: &MeshBounds, moves: bool) -> LiveInstance {
+        let mut live = LiveInstance { owner, instance, visible: true, world_lo: [0.0; 3], world_hi: [0.0; 3], min_scale: 1.0, shown: None, local, moves };
         live.recompute_aabb(bounds);
         live
     }
@@ -316,7 +318,7 @@ impl LiveInstance {
 
 /// A solid in mesh coordinates, shared by every pose of its instances.
 fn solid_mesh(mesh: &MeshData) -> Option<MeshSdf> {
-    MeshSdf::from_solid_scene(&Scene {
+    MeshSdf::from_all_solids(&Scene {
         meshes: vec![mesh.clone()],
         instances: vec![Instance { id: 0, mesh: 0, pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], solid: true }],
         lights: Vec::new(),
@@ -356,6 +358,8 @@ pub struct SceneWorld {
     /// placed where its layer is (`placed_at`), so they go with it, and none while it has none
     /// (carried, taken away).
     holds: BTreeMap<u32, Vec<crate::ClimbOffer>>,
+    /// What the hulls of each placed owner keep dry, in its own frame: as `holds`, where its layer is.
+    dry: BTreeMap<u32, Vec<crate::hull::Dry>>,
 }
 
 /// What scripts and moves have made of the layers' dynamic instances and lights since the layers were
@@ -429,6 +433,40 @@ impl SceneWorld {
         }
     }
 
+    /// What the hulls among `parts` of `owner`, whose layer was added of `scene`, keep dry from now on.
+    pub fn set_hulls(&mut self, owner: u32, scene: &Scene, parts: &crate::Parts) {
+        let hulls: Vec<_> = parts.parts.iter().filter(|p| p.kind == crate::PartKind::Hull).collect();
+        let bounds = self.bounds.get(&owner).filter(|_| !hulls.is_empty());
+        let dry: Vec<_> = bounds.map_or(Vec::new(), |bounds| {
+            let walls: Vec<_> = scene.instances.iter().filter(|i| i.solid && i.id == 0).filter_map(|i| Some((i, bounds.get(i.mesh as usize)?))).collect();
+            let hit = |from: [f32; 3], way: [f32; 3]| {
+                let mut best = f32::INFINITY;
+                for (i, b) in &walls {
+                    if let Some((t, _)) = b.raycast_local(world_to_local(from, i), world_dir_to_local(way, i), best) {
+                        best = t;
+                    }
+                }
+                best.is_finite().then_some(best)
+            };
+            hulls.iter().filter_map(|h| crate::hull::Dry::of(h.at, h.size, &hit)).collect()
+        });
+        if dry.is_empty() {
+            self.dry.remove(&owner);
+        } else {
+            self.dry.insert(owner, dry);
+        }
+    }
+
+    /// What every hull keeps dry, and where its element is.
+    pub fn hulls(&self) -> impl Iterator<Item = (u32, &crate::hull::Dry, PlacementTransform)> {
+        self.dry.iter().filter_map(|(owner, dry)| self.placed_at.get(owner).map(|at| (*owner, dry, *at))).flat_map(|(owner, dry, at)| dry.iter().map(move |d| (owner, d, at)))
+    }
+
+    /// How far `p` is inside what a hull keeps dry, at least, if it is.
+    pub fn dry_at(&self, p: [f32; 3]) -> Option<f32> {
+        self.hulls().find_map(|(_, dry, at)| dry.holds(p, at))
+    }
+
     /// The holds whose run, widened by its reach, meets the box from `lo` to `hi`, in the world,
     /// in order of their owners and then as each offers them.
     pub fn holds_near(&self, lo: [f32; 3], hi: [f32; 3]) -> Vec<crate::Hold> {
@@ -468,7 +506,7 @@ impl SceneWorld {
         let mut solid_static = Vec::new();
         let mut placed_static = Vec::new();
         for &raw in &scene.instances {
-            if skip_solid && raw.solid {
+            if skip_solid && scene.is_body(&raw) {
                 continue;
             }
             let Some(b) = bounds.get(raw.mesh as usize) else { continue };
@@ -479,7 +517,7 @@ impl SceneWorld {
                 Some(tf) => tf.transform_instance(raw),
                 None => raw,
             };
-            let live = LiveInstance::new(owner, raw, inst, b);
+            let live = LiveInstance::new(owner, raw, inst, b, scene.moves(&raw));
             if inst.id > 0 {
                 self.dynamic.insert((owner, inst.id), live);
             } else if inst.solid {
@@ -560,7 +598,7 @@ impl SceneWorld {
         let mut solid_static = Vec::new();
         let mut placed_static = Vec::new();
         for &raw in &local_scene.instances {
-            if skip_solid && raw.solid {
+            if skip_solid && local_scene.is_body(&raw) {
                 continue;
             }
             let Some(b) = bounds.get(raw.mesh as usize) else { continue };
@@ -579,12 +617,12 @@ impl SceneWorld {
                         existing.recompute_aabb(b);
                     }
                 } else {
-                    self.dynamic.insert((owner, inst.id), LiveInstance::new(owner, raw, inst, b));
+                    self.dynamic.insert((owner, inst.id), LiveInstance::new(owner, raw, inst, b, local_scene.moves(&raw)));
                 }
             } else if inst.solid {
-                solid_static.push(LiveInstance::new(owner, raw, inst, b));
+                solid_static.push(LiveInstance::new(owner, raw, inst, b, local_scene.moves(&raw)));
             } else if !is_area_owner(owner) {
-                placed_static.push(LiveInstance::new(owner, raw, inst, b));
+                placed_static.push(LiveInstance::new(owner, raw, inst, b, local_scene.moves(&raw)));
             }
         }
         // Its lights, as they were last set (where, how bright, what colour), go with it.
@@ -645,6 +683,16 @@ impl SceneWorld {
     /// it and what falls rests on it.
     pub fn area_solid_gives_way(&self, s: &AreaSolid) -> bool {
         self.bounds.get(&s.owner).and_then(|v| v.get(s.instance.mesh as usize)).is_some_and(|b| b.gives_way)
+    }
+
+    /// Whether the area's solid `s` gives way to something `span` across let down on it: leaves, to what
+    /// is larger than they are (a lily pad carries a tiny's acorn, not a crown).
+    pub fn area_solid_gives_way_to(&self, s: &AreaSolid, span: f32) -> bool {
+        self.area_solid_gives_way(s)
+            && self.bounds.get(&s.owner).and_then(|v| v.get(s.instance.mesh as usize)).is_some_and(|b| {
+                let own = [0, 1, 2].map(|a| (b.hi[a] - b.lo[a]) * s.instance.scale[a].abs());
+                span > own[0].most(own[1]).most(own[2])
+            })
     }
 
     /// Signed distance from `p` to the area's solid `s`, if nearer than `far` (or inside it).
@@ -732,7 +780,7 @@ impl SceneWorld {
             let Some(b) = self.bounds.get(&owner).and_then(|v| v.get(old.local.mesh as usize)) else { continue };
             let at = transform.transform_instance(old.local);
             live.local = old.local;
-            live.instance = Instance { solid: old.instance.solid && !skip_solid, ..at };
+            live.instance = Instance { solid: old.instance.solid && (!skip_solid || scene.is_moving_solid(&old.local)), ..at };
             live.visible = old.visible;
             live.shown = None;
             live.recompute_aabb(b);
@@ -1024,6 +1072,17 @@ impl SceneWorld {
         self.nearest_of(&self.solids_of(owner), p, best)
     }
 
+    /// `distance_to_solids_of` its body alone: not what its script moves.
+    pub fn distance_to_body_of(&self, owner: u32, p: [f32; 3], best: f32) -> Option<f32> {
+        let solids: Vec<&LiveInstance> = self.solids_of(owner).into_iter().filter(|l| !l.moves).collect();
+        self.nearest_of(&solids, p, best)
+    }
+
+    /// Where the placed layer `owner` is, if there is one.
+    pub fn layer_at(&self, owner: u32) -> Option<PlacementTransform> {
+        self.placed_at.get(&owner).copied()
+    }
+
     /// The solid instances of the layer `owner`, to ask many points of (`nearest_of`).
     pub fn solids_of(&self, owner: u32) -> Vec<&LiveInstance> {
         let statics = self.solid_static.get(&owner).into_iter().flatten();
@@ -1233,7 +1292,15 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
         if !self.world.has_solids() {
             return Ok(());
         }
+        let hulls = !self.world.dry.is_empty();
         for (&p, ans) in points.iter().zip(out.iter_mut()) {
+            // No water stands in a hull: the nearest is outside it.
+            if hulls
+                && ans.material == Material::Water
+                && let Some(within) = self.world.dry_at(p)
+            {
+                ans.distance = within.most(1e-4);
+            }
             if ans.distance > 0.0 {
                 if let Some(hit) = self.world.distance_to_solids(p, ans.distance) {
                     *ans = hit;
@@ -1241,13 +1308,19 @@ impl<R: Region + ?Sized> Region for Combined<'_, R> {
             } else if !ans.material.is_solid() {
                 // Solid procedural geometry (boat hulls, floating logs, submerged piers, sunken
                 // stone) displaces liquid water so wading players stand cleanly on submerged decks.
-                let reach = (size * 0.08).most(0.03);
-                if let Some(hit) = self.world.distance_to_solids(p, reach) {
+                // Whom the water holds up it holds up to the solid itself: that answers only where
+                // it is nearer than the water's surface.
+                let least = if size < crate::body::FLOATS_BELOW { -ans.distance } else { 0.03 };
+                if let Some(hit) = self.world.distance_to_solids(p, least.least((size * 0.08).most(0.03))) {
                     *ans = hit;
                 }
             }
         }
         Ok(())
+    }
+
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.region.built(lo, hi)
     }
 
     fn describe(&mut self) -> Result<Description> {

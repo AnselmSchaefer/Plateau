@@ -113,30 +113,41 @@ impl Element for WoodenBoat {
             hull.cuboid(point(0.0, floor_h + 0.22, z), point(w, 0.025, 0.14), Material::Wood);
         }
 
-        // Mesh 1: Curved gunwale trim rails + stowed wooden oars along the sides (non-solid visual detail).
+        // Mesh 1: Curved gunwale trim rails along the sides (non-solid visual detail).
         let mut trim = MeshBuilder::new();
         for side in [-1.0f32, 1.0] {
-            let mut gunwale = Vec::new();
-            for k in 0..=14 {
+            // The rail on top of each piece of the side, fastened to that piece.
+            let rail = |k: usize| {
                 let u = k as f32 / 14.0;
                 let z = mix(-len * 0.5 + 0.03, len * 0.5 - 0.03, u);
                 let x = side * max(half_beam(u) * 0.95, 0.07);
                 let sheer = 0.05 * (1.0 - 4.0 * (u - 0.5) * (u - 0.5));
                 let y = floor_h + (wall_h - sheer) * 0.96;
-                gunwale.push((point(x, y, z), 0.045));
-            }
+                (point(x, y, z), 0.045)
+            };
             trim.tint(232, 206, 170);
-            trim.sweep_tube(&gunwale, 6, true, Material::Wood);
+            for k in 0..14 {
+                let (u0, u1) = (k as f32 / 14.0, (k + 1) as f32 / 14.0);
+                let wall = max(0.46 * (half_beam(u0) + half_beam(u1)), 0.09);
+                trim.stiff(point(side * wall, floor_h + 0.8 * wall_h, mix(-len * 0.5, len * 0.5, 0.5 * (u0 + u1))));
+                trim.sweep_tube(&[rail(k), rail(k + 1)], 6, true, Material::Wood);
+            }
 
-            // The oarlock on the gunwale beside the rower.
+            // The oarlock on the gunwale beside the rower: a low block on the side, solid, which the oar
+            // turns in, and its pin (shown only: so thin a post would let what bumps into it in).
+            let lock = point(side * OARLOCK.0, OARLOCK.1 - 0.02, ROWER_Z);
+            hull.tint(90, 80, 70);
+            hull.capsule(lock - point(0.0, 0.0, 0.06), lock + point(0.0, 0.0, 0.06), 0.03, 6, Material::Stone);
             trim.tint(90, 80, 70);
-            trim.capsule(point(side * OARLOCK.0, OARLOCK.1 - 0.03, ROWER_Z), point(side * OARLOCK.0, OARLOCK.1 + 0.05, ROWER_Z), 0.02, 6, Material::Stone);
+            trim.stiff(lock);
+            trim.capsule(lock, point(side * OARLOCK.0, OARLOCK.1 + 0.05, ROWER_Z), 0.02, 6, Material::Stone);
         }
 
         // Meshes 2 and 3: the oars, each about its oarlock (its loom inboard, its blade outboard
         // and a little aft), turned as it is rowed (ids 1 and 2: shown only, never solid).
         let oar = |side: f32| {
             let mut m = MeshBuilder::new();
+            m.moving(point(0.0, 0.0, 0.0));
             m.tint(224, 198, 162);
             m.sweep_tube(&[(point(-side * 0.42, 0.10, 0.0), 0.022), (point(0.0, 0.0, 0.0), 0.026), (point(side * 1.25, -0.30, 0.0), 0.022)], 6, true, Material::Wood);
             m.tint(236, 212, 176);

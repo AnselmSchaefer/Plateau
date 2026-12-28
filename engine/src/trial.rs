@@ -251,7 +251,7 @@ impl Tried {
     /// How it went, in lines: what broke it, and then what was seen on the way there.
     pub fn told(&self) -> Vec<String> {
         let mut out = vec![match &self.broke {
-            None => format!("kept test {:?}", self.name),
+            None => format!("passes test {:?}", self.name),
             Some(why) => format!("BROKE test {:?}: {why}", self.name),
         }];
         if self.broke.is_some() {
@@ -414,28 +414,42 @@ impl Drop for Room {
     }
 }
 
+/// How wide a puddle is from its middle, and how deep, in metres.
+const PUDDLE: (f32, f32) = (0.6, 0.05);
+
 /// A world of open ground, the area `ground` under `root`, with a puddle a few centimetres deep about
-/// each of `wet`: as it is saved, and where the ground is at each of `sites`.
+/// each of `wet`, its water level with the lowest of the ground about it: as it is saved, and where
+/// the ground is at each of `sites`.
 fn grounds(root: &Path, ground: &str, wet: &[[f32; 2]], sites: &[[f32; 2]]) -> Result<(WorldSave, Vec<[f32; 3]>), String> {
     let mut save = WorldSave::new("A trial", SEED, Vec::new());
     save.tiles.push(SavedTile { at: [0, 0], module: ground.into(), seed: SEED });
     let mut world = open(save.clone(), root)?;
     // The ground itself, not a foot sunk into its grass.
-    let mut floor = |[x, z]: [f32; 2]| {
-        let hit = crate::body::look(&mut world.combined(), [x as f64, 100.0, z as f64], [0.0, -1.0, 0.0], person(), 200.0).map_err(words)?;
-        hit.map(|p| p.map(|c| c as f32)).ok_or("there is no ground to try it on".to_string())
-    };
+    let floor = |world: &mut World, [x, z]: [f32; 2]| world.ground_height(x, z).map(|y| [x, y, z]).ok_or("there is no ground to try it on".to_string());
+    let (wide, deep) = PUDDLE;
     for (i, &at) in wet.iter().enumerate() {
-        let at = floor(at)?;
+        let mut level = floor(&mut world, at)?[1];
+        for [x, z] in crate::water::around(32) {
+            for r in [wide, wide + 0.04] {
+                level = level.least(floor(&mut world, [at[0] + r * x, at[1] + r * z])?[1]);
+            }
+        }
+        // Dug out of the ground, from its floor to well over the highest grass about it.
+        let half_height = 0.5 * (deep + 1.0);
+        let center = [at[0], level - deep + half_height, at[1]];
+        save.edits.push(Edit::carve(Shape::Cylinder { radius: wide, half_height, round: 0.03 }, center, 0.0, None, person()));
         save.water.push(WaterBody {
             id: i as u32 + 1,
-            level: at[1] + 0.05,
-            seed_point: [at[0], at[1] + 0.03, at[2]],
-            basins: vec![WaterBasin { center: at, shape: Shape::Box { half: [0.5, 0.3, 0.5], round: 0.0 }, pad: 0.0 }],
+            level,
+            seed_point: [at[0], level - 0.5 * deep, at[1]],
+            basins: vec![WaterBasin { center, shape: Shape::Cylinder { radius: wide, half_height, round: 0.0 }, pad: 0.01 }],
             author: None,
         });
     }
-    let sites = sites.iter().map(|&at| floor(at)).collect::<Result<_, _>>()?;
+    if !wet.is_empty() {
+        world = open(save.clone(), root)?;
+    }
+    let sites = sites.iter().map(|&at| floor(&mut world, at)).collect::<Result<_, _>>()?;
     Ok((save, sites))
 }
 
@@ -687,15 +701,12 @@ fn end_of(world: &mut World, id: u32) -> End {
     let Some(r) = world.reading(id, None) else {
         return End { stage: "stand as they were placed".into(), why: String::new(), goes: false };
     };
-    let (why, goes) = match (r.next, r.then) {
-        (Next::Stopped, Some(Err(why))) => (format!("stopped: {why}"), false),
-        (Next::Stopped, _) => ("stopped after a failed step".into(), false),
-        (Next::Paused(_), _) => ("paused".into(), false),
-        (Next::Asleep, _) => ("at rest: it asks for nothing more".into(), false),
-        (Next::Watching, _) => ("waiting for the water to change".into(), false),
-        (Next::Wake(_) | Next::Retry(_), Some(Err(why))) => (format!("waiting: {why}"), true),
-        (Next::Wake(_) | Next::Retry(_), _) => ("still going on".into(), true),
-    };
+    let goes = matches!(r.next, Next::Wake(_) | Next::Retry(_));
+    let why = r.held().unwrap_or_else(|| match r.next {
+        Next::Asleep => "at rest: it asks for nothing more".into(),
+        Next::Watching => "waiting for the water to change".into(),
+        _ => "still going on".into(),
+    });
     End { stage: format!("{:?}", r.stage), why: format!(", {why}"), goes }
 }
 
@@ -943,13 +954,7 @@ impl<'w> Trier<'w> {
             .map(|k| {
                 let Ok(pl) = self.piece(k) else { return "gone".to_string() };
                 let mut said = match self.world.reading(pl.id, None) {
-                    Some(r) => match (r.next, r.then) {
-                        (Next::Stopped, Some(Err(why))) => format!("{:?} (stopped: {why})", r.stage),
-                        (Next::Stopped, _) => format!("{:?} (stopped)", r.stage),
-                        (Next::Paused(_), _) => format!("{:?} (paused)", r.stage),
-                        (_, Some(Err(why))) => format!("{:?} (waits: {why})", r.stage),
-                        _ => format!("{:?}", r.stage),
-                    },
+                    Some(r) => format!("{:?}{}", r.stage, r.held().map_or(String::new(), |why| format!(" ({why})"))),
                     None => "without life".to_string(),
                 };
                 if let Some(top) = self.top(&pl) {
@@ -1121,12 +1126,9 @@ pub fn on_copy(save: WorldSave, root: &Path, who: &str, mut body: Body, id: Opti
     if let Some(id) = id {
         let Some(pl) = world.find(id).cloned() else { return Err(format!("in the copy it was gone after {seconds} s")) };
         if let Some(r) = world.reading(id, None) {
-            let wrong = match (world.life(id).and_then(|l| l.refusal), r.next, r.then) {
-                (Some(Refusal::OutOfRoom), ..) => ", stopped where its room ends".into(),
-                (_, Next::Stopped, Some(Err(why))) => format!(", stopped: {why}"),
-                (_, Next::Stopped, _) => ", stopped after a failed step".into(),
-                (Some(_), _, Some(Err(why))) => format!(", waits: {why}"),
-                _ => String::new(),
+            let wrong = match world.life(id).and_then(|l| l.refusal) {
+                Some(Refusal::OutOfRoom) => ", stopped where its room ends".into(),
+                _ => r.held().map_or(String::new(), |why| format!(", {why}")),
             };
             seen.push(format!("{seconds} s on it is {}{wrong}", r.stage));
         } else if was.as_ref().is_some_and(|w| w.pos != pl.pos || w.rot != pl.rot) {
@@ -1140,7 +1142,7 @@ pub fn on_copy(save: WorldSave, root: &Path, who: &str, mut body: Body, id: Opti
     look(&mut world, true);
     act(&mut world, &mut body, Action::Undo, "taken back")?;
     match (&was, id.and_then(|id| world.find(id))) {
-        (Some(was), Some(now)) if now.module != was.module || now.local_edits != was.local_edits || now.clips != was.clips => {
+        (Some(was), Some(now)) if now.module != was.module || now.local_edits != was.local_edits || now.part_edits != was.part_edits || now.clips != was.clips => {
             return Err("in the copy, taken back, it was not what it had been".into());
         }
         (Some(_), None) => return Err("in the copy, taken back, it was gone".into()),

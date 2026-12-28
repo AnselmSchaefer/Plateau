@@ -356,7 +356,11 @@ impl Edit {
                     Some(m) if cur.material.is_solid() && -d > cur.distance => m,
                     _ => cur.material,
                 };
-                let dist = if self.blend > 0.0 { smooth_cut(cur.distance, d, self.blend) } else { max_f32(cur.distance, -d) };
+                let mut dist = if self.blend > 0.0 { smooth_cut(cur.distance, d, self.blend) } else { max_f32(cur.distance, -d) };
+                // No such stone was found where it carves: it is one its maker cannot see.
+                if cur.material == Material::Stone && self.tool.can_carve(Material::Stone).is_err() {
+                    dist = loosened(cur.distance, dist);
+                }
                 // What is carved is open, not drawn full of the water about it (smooth-cut when
                 // blended, matching `distance` so the fillet matches physics).
                 let water = if cur.water < 0.5 * crate::DRY {
@@ -377,16 +381,45 @@ impl Edit {
     /// so is their intersection, and the carve of it: no distance too long at the boundary between
     /// what it takes and what it leaves, as taking where the material is allowed point by point
     /// would give.
+    ///
+    /// The carve's edge is rounded where it goes through what it may take, and what it may not take
+    /// is put back whole: rounded along with the region, a stroke over bare stone took a quarter of
+    /// its blend from it, again and again (hand test, G1: 1.7 m by eight strokes).
     pub fn apply_masked(&self, p: [f32; 3], cur: Answer, field: &MaskField) -> Answer {
-        let taken = max_f32(self.distance(p), field.sample(p));
-        let dist = if self.blend > 0.0 { smooth_cut(cur.distance, taken, self.blend) } else { max_f32(cur.distance, -taken) };
-        let water = if cur.water < 0.5 * crate::DRY {
-            if self.blend > 0.0 { smooth_cut(cur.water, taken, self.blend) } else { max_f32(cur.water, -taken) }
-        } else {
-            cur.water
+        let (shape, may) = (self.distance(p), field.sample(p));
+        let cut = |of: f32| {
+            let open = if self.blend > 0.0 { smooth_cut(of, shape, self.blend) } else { max_f32(of, -shape) };
+            min_f32(open, max_f32(of, -may))
         };
+        let mut dist = cut(cur.distance);
+        let only = self.only.unwrap_or_default();
+        if cur.material.is_solid() && !only.has(cur.material) {
+            if may < -field.cell {
+                dist = loosened(cur.distance, dist);
+            } else if cur.distance < 0.0 {
+                // The field is asked between its points: what may not be taken is not, to the point.
+                dist = min_f32(dist, -0.01 * field.cell);
+            } else {
+                dist = min_f32(dist, cur.distance);
+            }
+        }
+        let water = if cur.water < 0.5 * crate::DRY { cut(cur.water) } else { cur.water };
         Answer { distance: dist, material: cur.material, water }
     }
+}
+
+/// How much sooner than the ground about it a loose stone is taken: one sunk by a third of its radius
+/// or more is gone before the ground is lowered past it.
+const LOOSE: f32 = 3.0;
+
+/// What is left of a stone too small for whoever carves to have seen, at a point where it was `cur` deep
+/// (negative) and the ground about it is lowered to `open`: it goes with the soil it lies in. Lowered
+/// only as the ground is, a pebble half sunk in a lawn hung in the air where the carve's soft rim had
+/// taken the soil from under it (hand test, G9). Where it was is open as far as its own side, so no
+/// distance is too long.
+fn loosened(cur: f32, open: f32) -> f32 {
+    let lowered = open - cur;
+    if lowered <= 0.0 { open } else { max_f32(open, min_f32(cur + LOOSE * lowered, -cur)) }
 }
 
 /// Where a carve that takes only some materials may take (`Edit::only`): on a grid over its
@@ -437,6 +470,48 @@ const MASK_POINTS: usize = 33;
 /// Halvings of a grid edge to find where the material changes along it.
 const MASK_STEPS: usize = 8;
 
+/// A lump of stone on a `MaskField`'s grid: its points, and one of them from the grid's origin.
+struct Lump {
+    points: Vec<usize>,
+    mid: [f32; 3],
+}
+
+/// The lumps of stone among the points not `inside`, wholly within the grid and no more than `most`
+/// cells wide any way.
+fn small_lumps(inside: &[bool], answers: &[Answer], dims: [usize; 3], most: usize) -> Vec<Lump> {
+    let mut seen = vec![false; inside.len()];
+    let mut out = Vec::new();
+    let of = |k: usize| [k / (dims[1] * dims[2]), k / dims[2] % dims[1], k % dims[2]];
+    for start in 0..inside.len() {
+        if seen[start] || inside[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut points, mut lo, mut hi, mut whole) = (vec![start], of(start), of(start), true);
+        let mut next = 0;
+        while let Some(&k) = points.get(next) {
+            next += 1;
+            let at = of(k);
+            whole &= answers[k].material == Material::Stone && (0..3).all(|a| at[a] > 0 && at[a] + 1 < dims[a]);
+            (lo, hi) = ([0, 1, 2].map(|a| lo[a].min(at[a])), [0, 1, 2].map(|a| hi[a].max(at[a])));
+            for n in 0..27usize {
+                let to = [n % 3, n / 3 % 3, n / 9].iter().zip(at).map(|(d, c)| (c + d).wrapping_sub(1)).collect::<Vec<_>>();
+                if (0..3).all(|a| to[a] < dims[a]) {
+                    let j = (to[0] * dims[1] + to[1]) * dims[2] + to[2];
+                    if !seen[j] && !inside[j] {
+                        seen[j] = true;
+                        points.push(j);
+                    }
+                }
+            }
+        }
+        if whole && (0..3).all(|a| hi[a] - lo[a] < most) {
+            out.push(Lump { mid: of(points[points.len() / 2]).map(|c| c as f32), points });
+        }
+    }
+    out
+}
+
 impl MaskField {
     /// The field of `edit` (its `only`), from `region` as it was before it (asked at the edit's
     /// stamp size): open space or an allowed material is where it may take, anything else where it
@@ -465,7 +540,27 @@ impl MaskField {
         let may = |a: &Answer| a.distance >= 0.0 || !a.material.is_solid() || mask.has(a.material);
         let mut out = Vec::new();
         region.sample(&points, size, &mut out)?;
-        let inside: Vec<bool> = out.iter().map(may).collect();
+        let mut inside: Vec<bool> = out.iter().map(may).collect();
+        // Stones much smaller than the brush go with the soil they lie in.
+        let stones = small_lumps(&inside, &out, dims, (0.25 * edit.shape.radius() / cell) as usize);
+        if !stones.is_empty() {
+            // Not what is thin but long (a wall, a slab), which the grid meets here and there.
+            let far = 0.25 * edit.shape.radius();
+            let ways: Vec<[f32; 3]> = (0..27usize).filter(|&w| w != 13).map(|w| {
+                let v = [w % 3, w / 3 % 3, w / 9].map(|c| c as f32 - 1.0);
+                let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                v.map(|c| c / n)
+            }).collect();
+            const ALONG: usize = 4;
+            let along: Vec<[f32; 3]> = stones.iter().flat_map(|s| ways.iter().flat_map(move |w| (1..=ALONG).map(move |k| [0, 1, 2].map(|a| s.mid[a] * cell + w[a] * far * k as f32 / ALONG as f32)))).map(|p| [0, 1, 2].map(|a| origin[a] + p[a])).collect();
+            let mut met = Vec::new();
+            region.sample(&along, size, &mut met)?;
+            for (s, met) in stones.iter().zip(met.chunks(ways.len() * ALONG)) {
+                if met.chunks(ALONG).all(|ray| ray.iter().filter(|a| !may(a)).count() + 1 < ALONG) {
+                    s.points.iter().for_each(|&i| inside[i] = true);
+                }
+            }
+        }
         // Where the material changes along each grid edge, by halving: every edge halved at once,
         // a batch a step. Asked a point at a time, a tiny's stroke across a boundary (some 3,000
         // edges, 8 steps each) stopped the world for 5 to 9 s (played by hand, 2026-11-29); the
@@ -720,7 +815,11 @@ impl BakeBrick {
         }
         let near = Self::index([0, 1, 2].map(|k| (u[k] + 0.5).floor() as usize).map(|v| v.min(BAKE_CELLS)));
         let changed = self.made[near].to_bits() != self.base[near].to_bits();
-        let distance = a.distance + change;
+        let mut distance = a.distance + change;
+        // A stone where whoever carved saw none goes with the soil it lies in, as it did unbaked.
+        if a.material == Material::Stone && self.materials[near] != Material::Stone && change <= 0.5 * self.cell {
+            distance = loosened(a.distance, distance);
+        }
         // Where they carved, what they opened is not drawn full of the water about it.
         let water = if change > 0.0 { max_f32(a.water, distance) } else { a.water };
         Answer { distance, material: if changed { self.materials[near] } else { a.material }, water }
@@ -1042,6 +1141,27 @@ impl EditLog {
         Some(removed)
     }
 
+    /// Puts an edit back in at `index` (one `remove` took out from among the others), with its field if
+    /// it takes only some materials, bumping `revision`. Those from there on move one place up.
+    pub fn insert(&mut self, index: usize, edit: Edit, field: Option<Arc<MaskField>>) -> Result<u64> {
+        if index > self.edits.len() || edit.only.is_some() != field.is_some() {
+            bail!("an edit goes back in where it was, with its field if it has one");
+        }
+        edit.validate()?;
+        self.edits.insert(index, edit);
+        let masks = std::mem::take(&mut self.masks);
+        self.masks = masks.into_iter().map(|(i, m)| (if i >= index { i + 1 } else { i }, m)).chain(field.map(|f| (index, f))).collect();
+        self.spatial = Spatial::default();
+        for e in &self.edits {
+            self.spatial.push(e);
+        }
+        self.revision += 1;
+        if self.bake.as_ref().is_some_and(|b| b.upto > index) {
+            self.bake = None;
+        }
+        Ok(self.revision)
+    }
+
     /// Clears all edits, bumping `revision` if non-empty.
     pub fn clear(&mut self) {
         if !self.edits.is_empty() {
@@ -1056,6 +1176,15 @@ impl EditLog {
     /// Whether any edit in this log can affect chunk `key`, as `viewer` sees it (`Edit::affects_chunk`).
     pub fn affects_chunk(&self, key: chunk::Key, viewer: i32) -> bool {
         self.edits.iter().any(|e| e.affects_chunk(key, viewer))
+    }
+
+    /// Whether the bounds of any edit come within the box from `lo` to `hi`.
+    pub fn any_within(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        let mut found = Vec::new();
+        (0..2).any(|kind| {
+            self.spatial.within(kind, lo, hi, 0..self.edits.len(), &mut found);
+            !found.is_empty()
+        })
     }
 
     /// Applies all edits in chronological order to `(points, out)` (`apply_batch_range`).
@@ -1418,6 +1547,10 @@ impl<R: Region, E: Borrow<EditLog>> Region for Edited<R, E> {
         Ok(())
     }
 
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.edits.borrow().any_within(lo, hi)
+    }
+
     fn describe(&mut self) -> Result<Description> {
         self.region.describe()
     }
@@ -1469,7 +1602,7 @@ pub fn surface_normal(area: &mut dyn Region, at: [f64; 3], size: f32) -> Result<
 /// Version 13 keeps the tick a living thing was paused at. Version 14 keeps each operation of a
 /// construction project whole, and not its hash alone. It is the only one read: a save of another
 /// version is refused (no players yet, so none is kept working by a shim: AGENTS.md, "One contract").
-pub const SAVE_VERSION: u32 = 14;
+pub const SAVE_VERSION: u32 = 16;
 
 /// A solid object of an area's own scene moved from where its scene put it (`WORLD_PLAN.md`,
 /// phase P): `object <owner> <id> pos x y z rot qx qy qz qw scale sx sy sz`.
@@ -1527,7 +1660,7 @@ pub struct SavedCharacter {
 
 /// Composable world save & manifest: base area(s) + seed + ownership `RuleBook` + engine-managed
 /// hydrostatic `WaterBody` list + chronological SDF edit log + placed standalone `.wasm` elements.
-/// Reads and writes `plateau-world 14`.
+/// Reads and writes `plateau-world 16`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldSave {
     pub clock: u64,
@@ -1575,6 +1708,11 @@ pub struct WorldSave {
     /// How long each player has played in the world, its clock running (`played <player>
     /// <seconds>`, V: quotas grow with play).
     pub played: Vec<(String, f32)>,
+    /// The plots players hold (`stake <player> <the tick it lapses at|good> <low corner> <high corner>
+    /// <guest>…`, R6).
+    pub stakes: Vec<(String, crate::live::Stake)>,
+    /// Where each player last stood (`stood <player> <x> <y> <z> <yaw> <height>`).
+    pub stood: Vec<(String, crate::live::Stood)>,
 }
 
 /// A land's owner's notice on another's thing, with the seconds of the world's clock it has left.
@@ -1618,6 +1756,8 @@ impl WorldSave {
             returned: Vec::new(),
             lapses: Vec::new(),
             played: Vec::new(),
+            stakes: Vec::new(),
+            stood: Vec::new(),
         }
     }
 
@@ -1647,6 +1787,8 @@ impl WorldSave {
             returned: Vec::new(),
             lapses: Vec::new(),
             played: Vec::new(),
+            stakes: Vec::new(),
+            stood: Vec::new(),
         }
     }
 
@@ -1695,6 +1837,19 @@ impl WorldSave {
         }
         for (player, seconds) in &self.played {
             s.push_str(&format!("played {player} {seconds}\n"));
+        }
+        for (player, stake) in &self.stakes {
+            let ([ax, ay, az], [bx, by, bz]) = (stake.lo, stake.hi);
+            let until = stake.until.map_or("good".to_string(), |t| t.to_string());
+            s.push_str(&format!("stake {player} {until} {ax} {ay} {az} {bx} {by} {bz}"));
+            for guest in &stake.guests {
+                s.push_str(&format!(" {guest}"));
+            }
+            s.push('\n');
+        }
+        for (player, stood) in &self.stood {
+            let [x, y, z] = stood.feet;
+            s.push_str(&format!("stood {player} {x} {y} {z} {} {}\n", stood.yaw, stood.size));
         }
         for d in &self.kinds {
             s.push_str(&d.to_record());
@@ -1767,6 +1922,8 @@ impl WorldSave {
         let mut returned: Vec<(String, PlacedElement)> = Vec::new();
         let mut lapses: Vec<([i32; 2], f32)> = Vec::new();
         let mut played: Vec<(String, f32)> = Vec::new();
+        let mut stakes: Vec<(String, crate::live::Stake)> = Vec::new();
+        let mut stood: Vec<(String, crate::live::Stood)> = Vec::new();
         for (line_no, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -1909,6 +2066,21 @@ impl WorldSave {
                     bail!("line {}: `played {who}` written twice", line_no + 1);
                 }
                 played.push((who, seconds));
+            } else if line.starts_with("stake ") {
+                let (who, stake) = parse_stake_line(line).ok_or_else(|| wasmtime::format_err!("line {}: expected `stake <player> <tick|good> <low corner> <high corner> <guest>…`", line_no + 1))?;
+                if stake.until.is_some() && stakes.iter().any(|(p, s)| *p == who && s.until.is_some()) {
+                    bail!("line {}: {who} holds one plot for a while at a time", line_no + 1);
+                }
+                if stake.until.is_none() && stakes.iter().filter(|(p, s)| *p == who && s.until.is_none()).count() >= crate::live::MOST_FENCED {
+                    bail!("line {}: {who} holds more plots for good than one may", line_no + 1);
+                }
+                stakes.push((who, stake));
+            } else if line.starts_with("stood ") {
+                let (who, at) = parse_stood_line(line).ok_or_else(|| wasmtime::format_err!("line {}: expected `stood <player> <x> <y> <z> <yaw> <height>`", line_no + 1))?;
+                if stood.iter().any(|(p, _)| *p == who) {
+                    bail!("line {}: `stood {who}` written twice", line_no + 1);
+                }
+                stood.push((who, at));
             } else if line.starts_with("element ") {
                 let el = parse_element_line(line, line_no + 1)?;
                 el.validate()?;
@@ -1931,10 +2103,23 @@ impl WorldSave {
                     .chain(returned.iter_mut().map(|(_, e)| e))
                     .find(|e| e.id == id)
                     .ok_or_else(|| wasmtime::format_err!("line {}: el-sdf references unknown element {id}", line_no + 1))?;
-                if edit.cut.is_some_and(|plane| !target.clips.contains(&plane)) {
-                    bail!("line {}: cut mask without matching element clip", line_no + 1);
-                }
                 target.local_edits.push(edit);
+            } else if let Some(rest) = line.strip_prefix("el-part ") {
+                // A stroke on a part its script moves, in that part's frame.
+                let mut tok = rest.splitn(3, char::is_whitespace);
+                let mut number = |what: &str| -> Result<u32> {
+                    tok.next().and_then(|t| t.parse().ok()).ok_or_else(|| wasmtime::format_err!("line {}: bad {what} in el-part", line_no + 1))
+                };
+                let (id, part) = (number("element id")?, number("part")?);
+                let tail = tok.next().ok_or_else(|| wasmtime::format_err!("line {}: missing el-part payload", line_no + 1))?.trim();
+                let (edit, _) = parse_sdf_line(&format!("sdf {tail}"), line_no + 1)?;
+                elements
+                    .iter_mut()
+                    .chain(returned.iter_mut().map(|(_, e)| e))
+                    .find(|e| e.id == id)
+                    .ok_or_else(|| wasmtime::format_err!("line {}: el-part references unknown element {id}", line_no + 1))?
+                    .part_edits
+                    .push(crate::compose::PartEdit { part, edit });
             } else if line.starts_with("relkind ") {
                 let d = crate::graph::Declaration::parse_record(line, line_no + 1)?;
                 if kinds.iter().any(|k: &crate::graph::Declaration| k.name == d.name) {
@@ -2005,7 +2190,7 @@ impl WorldSave {
         }
         let clock = clock.unwrap_or(0);
         lives.validate(clock, &elements, &returned)?;
-        Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played })
+        Ok(WorldSave { clock, lives, projects, area, seed, mode, tiles, landscape, modules, rules, water, edits, edit_authors, elements, kinds, relations, inventories, objects, characters, bodies, notices, returned, lapses, played, stakes, stood })
     }
 
     /// Writes the save file atomically (write temp file in same directory, then rename).
@@ -2064,6 +2249,9 @@ fn write_element_record(s: &mut String, prefix: &str, el: &PlacedElement) {
     s.push('\n');
     for le in &el.local_edits {
         write_sdf_record(s, &format!("el-sdf {}", el.id), le, None);
+    }
+    for pe in &el.part_edits {
+        write_sdf_record(s, &format!("el-part {} {}", el.id, pe.part), &pe.edit, None);
     }
 }
 
@@ -2132,6 +2320,28 @@ fn parse_character_line(line: &str, line_no: usize) -> Result<SavedCharacter> {
         }
     }
     Ok(SavedCharacter { player, module, sha256, seed, params, own })
+}
+
+fn parse_stake_line(line: &str) -> Option<(String, crate::live::Stake)> {
+    let mut tok = line.split_whitespace().skip(1);
+    let who = tok.next()?.to_string();
+    let until = match tok.next()? {
+        "good" => None,
+        tick => Some(tick.parse().ok()?),
+    };
+    let mut c = [0.0f32; 6];
+    for v in &mut c {
+        *v = tok.next()?.parse().ok()?;
+    }
+    let stake = crate::live::Stake { lo: [c[0], c[1], c[2]], hi: [c[3], c[4], c[5]], until, guests: tok.map(str::to_string).collect() };
+    stake.is_sound().then_some((who, stake))
+}
+
+fn parse_stood_line(line: &str) -> Option<(String, crate::live::Stood)> {
+    let tok: Vec<&str> = line.split_whitespace().collect();
+    let [_, who, x, y, z, yaw, size] = tok.as_slice() else { return None };
+    let stood = crate::live::Stood { feet: [x.parse().ok()?, y.parse().ok()?, z.parse().ok()?], yaw: yaw.parse().ok()?, size: size.parse().ok()? };
+    stood.is_sound().then_some((who.to_string(), stood))
 }
 
 fn parse_body_line(line: &str, line_no: usize) -> Result<SavedBody> {
@@ -2471,7 +2681,7 @@ fn parse_element_line(line: &str, line_no: usize) -> Result<PlacedElement> {
             other => bail!("line {line_no}: unknown element field `{other}`"),
         }
     }
-    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, clip_limits, local_edits: Vec::new(), author, params, locked })
+    Ok(PlacedElement { id, module, seed, pos, yaw, rot, scale, stamp_size, after_edits, promoted, clips, clip_limits, local_edits: Vec::new(), part_edits: Vec::new(), author, params, locked })
 }
 
 fn material_from_name(name: &str) -> Option<Material> {

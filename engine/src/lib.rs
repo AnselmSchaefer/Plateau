@@ -14,6 +14,7 @@
 
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 
+pub mod asked;
 pub mod atlas;
 pub mod blueprint;
 pub mod body;
@@ -24,14 +25,20 @@ pub mod chunk;
 pub mod compose;
 pub mod cut;
 pub mod edit;
+pub mod fastened;
 pub mod fit;
 pub mod gallery;
+pub mod ghost;
+pub mod hanging;
+pub mod hull;
 pub mod gait;
 pub mod pose;
 pub mod look;
+pub mod lost;
 pub mod graph;
 pub mod landscape;
 pub mod laws;
+pub mod limb;
 pub mod live;
 pub mod math;
 pub mod mesh_sdf;
@@ -143,6 +150,11 @@ pub trait Region {
     fn opens(&mut self, _points: &[[f32; 3]], _size: f32, _out: &mut Vec<f32>) -> Result<bool> {
         Ok(false)
     }
+    /// Whether anything a player built or carved comes within the box from `lo` to `hi`: a stroke on
+    /// the ground, not an area's own shape nor an element's (`lost`).
+    fn built(&self, _lo: [f32; 3], _hi: [f32; 3]) -> bool {
+        false
+    }
     /// Whether it says nothing anywhere: every answer a billion metres off and dry. What an element
     /// opens in it opens nothing (`Composed` does not ask).
     fn empty(&self) -> bool {
@@ -163,6 +175,10 @@ impl<R: Region + ?Sized> Region for &mut R {
 
     fn empty(&self) -> bool {
         (**self).empty()
+    }
+
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        (**self).built(lo, hi)
     }
 
     fn describe(&mut self) -> Result<Description> {
@@ -216,6 +232,10 @@ impl<R: Region + ?Sized> Region for &mut R {
 impl<R: Region + ?Sized> Region for Box<R> {
     fn sample(&mut self, points: &[[f32; 3]], size: f32, out: &mut Vec<Answer>) -> Result<()> {
         (**self).sample(points, size, out)
+    }
+
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        (**self).built(lo, hi)
     }
 
     fn describe(&mut self) -> Result<Description> {
@@ -428,6 +448,31 @@ pub struct Vertex {
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Where each part of it is fastened (`fastened`), in order; empty for what is an element's body.
+    pub fastened: Vec<Fastening>,
+}
+
+/// How a part of a mesh sits where it is fastened (`region.wit`'s `fixing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Fixing {
+    /// It goes with what it is fastened to, just as it is.
+    Stiff,
+    /// It hangs from there, down in the world however its element lies (`hang`).
+    Hanging,
+    /// The element's script moves it about there.
+    Moving,
+}
+
+/// Where a part of a mesh is fastened, and how (`region.wit`'s `fastening`): the part is the mesh's
+/// indices from `first` to the next part's.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Fastening {
+    pub first: u32,
+    /// A point inside the solid it is fastened to, in the mesh's own frame.
+    pub at: [f32; 3],
+    /// The moving solid instance it is fastened to, or 0 for the element's body.
+    pub to: u32,
+    pub how: Fixing,
 }
 
 /// One placed instance of a mesh (`id == 0` static, `id > 0` dynamic/controllable).

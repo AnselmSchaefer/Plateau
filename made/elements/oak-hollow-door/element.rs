@@ -417,6 +417,7 @@ fn build_leaf(leaf_world: &[(f32, f32); N], inner_world: &[(f32, f32); N]) -> Me
     let mut m = MeshBuilder::new();
     let leaf_local = to_hinge_poly(leaf_world);
 
+    m.moving(point(0.0, 0.0, 0.0));
     // Base oak door slab sealing the opening completely.
     m.tint(164, 122, 82);
     extrude_xy(&mut m, &leaf_local, -LEAF_HALF_Z, LEAF_HALF_Z, Material::Wood);
@@ -579,7 +580,13 @@ fn build_door_trim(inner_world: &[(f32, f32); N]) -> MeshData {
                 if hi > lo + 0.08 {
                     let cy = 0.5 * (lo + hi) - HINGE.y;
                     let hy = 0.5 * (hi - lo);
-                    m.cuboid(point(xw - HINGE.x, cy, z_face + side * 0.002), point(0.008, hy, 0.005), Material::Wood);
+                    // In eight lengths, each fastened to the leaf behind it.
+                    let half = hy / 8.0;
+                    for n in 0..8 {
+                        let y = cy - hy + half * (2 * n + 1) as f32;
+                        m.stiff(point(xw - HINGE.x, y, 0.0)).on(ID_LEAF);
+                        m.cuboid(point(xw - HINGE.x, y, z_face + side * 0.002), point(0.008, half, 0.005), Material::Wood);
+                    }
                 }
             }
         }
@@ -593,6 +600,7 @@ fn build_door_trim(inner_world: &[(f32, f32); N]) -> MeshData {
 
             m.tint(60, 64, 72);
             for dir in [-1.0f32, 1.0] {
+                m.stiff(point(tip_x - 0.02, y, 0.0)).on(ID_LEAF);
                 let mut knots = Vec::with_capacity(7);
                 for s in 0..7 {
                     let t = s as f32 / 6.0;
@@ -608,6 +616,7 @@ fn build_door_trim(inner_world: &[(f32, f32); N]) -> MeshData {
             m.tint(86, 90, 98);
             for k in 0..4 {
                 let rx = x0 + 0.14 + k as f32 * 0.21;
+                m.stiff(point(rx, y, 0.0)).on(ID_LEAF);
                 m.ellipsoid(point(rx, y, z_h + side * 0.014), point(0.016, 0.016, 0.010), 6, 5, Material::Stone);
             }
         }
@@ -617,6 +626,7 @@ fn build_door_trim(inner_world: &[(f32, f32); N]) -> MeshData {
         let ly = 1.14 - HINGE.y;
         let lz = side * (LEAF_HALF_Z + 0.026);
         m.tint(86, 90, 98);
+        m.stiff(point(lx - 0.025, ly + 0.095, 0.0)).on(ID_LEAF);
         m.cuboid(point(lx - 0.025, ly + 0.095, lz + side * 0.042), point(0.034, 0.010, 0.024), Material::Stone);
     }
 
@@ -626,6 +636,7 @@ fn build_door_trim(inner_world: &[(f32, f32); N]) -> MeshData {
     let kz = LEAF_HALF_Z + 0.044;
     m.tint(255, 234, 144);
     for &(dx, dy) in &[(-0.048, 0.060), (0.048, 0.060), (0.0, 0.098)] {
+        m.stiff(point(kcx + dx, kcy + dy, 0.0)).on(ID_LEAF);
         m.ellipsoid(point(kcx + dx, kcy + dy, kz), point(0.012, 0.012, 0.010), 6, 5, Material::Sand);
     }
 
@@ -651,8 +662,13 @@ fn build_surround_decor(seed: u64, inner: &[(f32, f32); N], outer: &[(f32, f32);
         front_bead.push((point(bx, by, FRAME_Z1 + 0.014), 0.022));
         inner_bead.push((point(bx, by, FRAME_Z0 - 0.012), 0.022));
     }
-    m.sweep_tube(&front_bead, 6, false, Material::Wood);
-    m.sweep_tube(&inner_bead, 6, false, Material::Wood);
+    // In short lengths, each fastened to the frame's own wood behind it.
+    for (bead, z) in [(&front_bead, FRAME_Z1 - 0.02), (&inner_bead, FRAME_Z0 + 0.02)] {
+        for run in bead.windows(3).step_by(2) {
+            m.stiff(point(run[1].0.x, run[1].0.y, z));
+            m.sweep_tube(run, 6, false, Material::Wood);
+        }
+    }
 
     // Carved twisting woodland vine relief creeping up both front oak arch jambs.
     m.tint(176, 134, 92);
@@ -674,7 +690,11 @@ fn build_surround_decor(seed: u64, inner: &[(f32, f32); N], outer: &[(f32, f32);
             let vy = mix(iy, oy, wave);
             vine.push((point(vx, vy, FRAME_Z1 + 0.015), mix(0.016, 0.011, t)));
         }
-        m.sweep_tube(&vine, 5, true, Material::Wood);
+        for run in vine.windows(2) {
+            let at = (run[0].0 + run[1].0) * 0.5;
+            m.stiff(point(at.x, at.y, FRAME_Z1 - 0.02));
+            m.sweep_tube(run, 5, true, Material::Wood);
+        }
     }
 
     // Trailing woodland ivy fronds draping gracefully off the upper mossy stone arch.
@@ -686,6 +706,8 @@ fn build_surround_decor(seed: u64, inner: &[(f32, f32); N], outer: &[(f32, f32);
     ] {
         let lv = s.next(-14.0, 14.0);
         m.tint(tint_u8(92.0 + lv), tint_u8(162.0 + lv), tint_u8(78.0 + lv * 0.6));
+        // It hangs from the stone of the arch behind it.
+        m.hanging(point(0.95 * (sx - MID.x) + MID.x, 0.95 * (sy - MID.y) + MID.y, 0.1));
         let mut knots = Vec::with_capacity(6);
         for i in 0..6 {
             let t = i as f32 / 5.0;
@@ -700,6 +722,7 @@ fn build_surround_decor(seed: u64, inner: &[(f32, f32); N], outer: &[(f32, f32);
 
     // Welcoming weathered outer stepping flagstone seated into the grassy approach.
     m.tint(188, 186, 178);
+    m.stiff(point(0.0, -0.04, 0.16));
     m.cuboid(point(0.0, -0.045, 0.28), point(0.50, 0.085, 0.14), Material::Stone);
 
     m.build()
@@ -709,6 +732,7 @@ fn build_surround_decor(seed: u64, inner: &[(f32, f32); N], outer: &[(f32, f32);
 fn build_lantern() -> MeshData {
     let mut m = MeshBuilder::new();
 
+    m.moving(point(0.0, 0.0, 0.0));
     // Iron hanging ring & chain down from pivot (0, 0, 0).
     m.tint(62, 66, 74);
     m.sweep_tube(&[(point(0.0, 0.0, 0.0), 0.013), (point(0.0, -0.095, 0.0), 0.013)], 6, true, Material::Stone);
@@ -765,6 +789,8 @@ fn build_bracket() -> MeshData {
         true,
         Material::Stone,
     );
+    // The eye at the arm's end, that the lantern hangs in.
+    m.ellipsoid(LANTERN_PIVOT, point(0.02, 0.02, 0.02), 8, 6, Material::Stone);
     // Decorative curved S-brace beneath the arm (all above y = 1.88 m).
     m.sweep_tube(
         &[

@@ -164,7 +164,28 @@ pub struct Reading {
     /// A wake now: the stage it would commit, or why it would be refused.
     /// `None` if it would not run at all: no water edge and no deadline.
     pub then: Option<std::result::Result<String, String>>,
+    /// It grows, and a wake now would leave it as it is with a probe dry that needs water.
+    pub thirsts: bool,
 }
+
+impl Reading {
+    /// What keeps it as it is, in words, and what to do about it. `None`: nothing, or it is as it
+    /// is to stay.
+    pub fn held(&self) -> Option<String> {
+        match (self.next, &self.then) {
+            (Next::Paused(_), _) => Some("paused".into()),
+            (Next::Stopped, Some(Err(why))) => Some(format!("stopped: {why}")),
+            (Next::Stopped, _) if self.thirsts => Some(format!("stopped: {THIRSTS}")),
+            (Next::Stopped, Some(Ok(_))) => Some("stopped, and nothing is in its way now: aim at it and press 0".into()),
+            (Next::Stopped, None) => Some("stopped".into()),
+            (_, Some(Err(why))) => Some(format!("waits: {why}")),
+            _ if self.thirsts => Some(format!("waits: {THIRSTS}")),
+            _ => None,
+        }
+    }
+}
+
+const THIRSTS: &str = "it grows with its foot in water, and that is dry";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
@@ -461,7 +482,7 @@ impl World {
         let pl = self.find(id)?;
         let el = self.catalog.get(&pl.module)?;
         let form = el.definition.form(record.value.form).ok()?;
-        let probes = match self.observations(pl, form) {
+        let probes: Vec<(bool, Option<bool>)> = match self.observations(pl, form) {
             Ok(samples) => form.probes.iter().zip(samples).map(|(p, v)| (p.occupied, v)).collect(),
             Err(_) => form.probes.iter().map(|p| (p.occupied, None)).collect(),
         };
@@ -478,14 +499,18 @@ impl World {
             Next::Wake(at) | Next::Retry(at) => Some(at),
             Next::Stopped => Some(self.clock + 1),
             Next::Watching => None,
-            Next::Asleep | Next::Paused(_) => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then: None }),
+            Next::Asleep | Next::Paused(_) => return Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then: None, thirsts: false }),
         };
-        let then = match self.propose(id, None, due) {
+        let proposed = self.propose(id, None, due);
+        let stays = matches!(&proposed, Ok(Some((next, _))) if next.value.form == record.value.form);
+        let dry = form.probes.iter().zip(&probes).any(|(p, (occupied, wet))| p.required && !occupied && *wet == Some(false));
+        let thirsts = el.definition.staged && stays && dry;
+        let then = match proposed {
             Ok(None) => None,
             Ok(Some((next, _))) => Some(Ok(el.definition.form(next.value.form).map_or_else(|e| e.to_string(), |f| f.name.clone()))),
             Err(error) => Some(Err(format!("{error:#}"))),
         };
-        Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then })
+        Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then, thirsts })
     }
 
     /// Sample once in ID order, at the placement's scale and logical pose.
@@ -495,6 +520,10 @@ impl World {
     pub(super) fn observations(&self, pl: &PlacedElement, form: &Form) -> Result<Vec<Option<bool>>> {
         if form.probes.is_empty() {
             return Ok(Vec::new());
+        }
+        // In the hands it is in no water and against nothing, whatever is where it was picked up.
+        if self.is_held(pl.id) {
+            return Ok(vec![Some(false); form.probes.len()]);
         }
         let tf = pl.transform();
         let mut samples = vec![None; form.probes.len()];
@@ -570,7 +599,7 @@ impl World {
             return self.lives.stage(previous.value.clone(), previous.kept(), generation, previous.refusal, site).map(Some);
         }
         // A split cannot reproduce the parent's initial state on every fragment.
-        if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
+        if !pl.clips.is_empty() || !pl.local_edits.is_empty() || !pl.part_edits.is_empty() {
             return Ok(None);
         }
         pl.params = el.definition.parameters(&pl.params)?;
@@ -602,6 +631,11 @@ impl World {
 
     fn switch(&self, id: u32) -> Option<SwitchedLight> {
         self.catalog.get(&self.find(id)?.module)?.definition.switch
+    }
+
+    /// The number of the instance `id` is switched by, if it has a switch it can be used by.
+    pub(super) fn switch_of(&self, id: u32) -> Option<u32> {
+        self.has_switch(id).then(|| self.switch(id).map(|s| s.light.id)).flatten()
     }
 
     /// Whether a press on this placement belongs to the lifecycle input phase.
@@ -783,17 +817,17 @@ impl World {
             return Outcome::Denied(format!("{} is paused", self.element_name(id)));
         }
         let Some(instance) = self.scene.dynamic.get(&hit).filter(|i| i.visible && anchor == switch.light.id) else {
-            return Outcome::Denied("aim at the switch".into());
+            return Outcome::Denied(format!("aim at the switch of {}", self.element_name(id)));
         };
         let eye = actor.body.eye();
         let delta = [0, 1, 2].map(|a| (instance.world_lo[a] + instance.world_hi[a]) * 0.5 - eye[a] as f32);
         let distance = crate::math::dot3(delta, delta).sqrt();
         if !(distance > 0.0 && distance <= actor.body.reach_distance()) {
-            return Outcome::Denied("switch out of reach".into());
+            return Outcome::Denied(format!("the switch of {} is out of reach", self.element_name(id)));
         }
         let dir = delta.map(|v| v / distance);
         if !matches!(crate::body::look(&mut self.combined(), eye, dir, actor.body.size, distance), Ok(None)) {
-            return Outcome::Denied("switch obstructed".into());
+            return Outcome::Denied(format!("the switch of {} is obstructed: come round to where it is seen", self.element_name(id)));
         }
         match self.transition(id, Some(anchor as u16)) {
             Err(error) => Outcome::Denied(error.to_string()),

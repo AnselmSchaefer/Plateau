@@ -51,12 +51,21 @@ physical objects across scales, and walk seamlessly from one area to the next.
   If an element you own stops after two failed wakes, aim at it and press `0` to retry once.
   `Shift+0` pauses what lives, yours or on your land, and lets it go on.
   Holding something that grows (`P`), you see the most it may ever grow to as a box, and what limits it.
-  `F2` builds by one of the Gallery's designs, first what you are building already (`Tab`: the next).
-  Point at where it goes, `R` turns it, `O` puts it where you have built some of it by hand. `Enter`
-  tries it on a copy of the world and says what it takes; `Enter` again begins it. Then `Enter` does the
-  next step, `F4` looks whether you made it your own way, `F3` has all that is left done one step after
-  another (and stops it again), and `Shift+F3` gives it up; what is built stays. `F2` leaves it, and what
-  goes on by itself goes on. `Shift+F2` at something you built keeps all of it as a design of your own.
+  `F2` builds by a design ([how things are built](docs/BUILD_BY_DESIGN.md)), first what you are building
+  already, then what you asked for, something new, and what the Gallery has (`Tab`: the next). It is
+  seen see-through where it is to stand, its steps listed beside it (`Up` and `Down` choose one).
+  Point at where something is to be, press `/`, say what you want and press `Enter`: Claude draws up a
+  rough design on your own subscription (build `plateau` beside the game for it). `Enter` agrees to it,
+  `/` and words say what is to be otherwise, of all of it or of the step chosen, and then it is drawn
+  up exactly.
+  `R` turns a design, `O` puts it where you have built some of it by hand, `Delete` leaves the step
+  chosen out. `Enter` tries it on a copy of the world and says what it takes; `Enter` again begins it.
+  Then `Enter` does the next step, `F4` looks whether you made it your own way, `F3` has all that is left
+  done one step after another (and stops it again), and `Shift+F3` gives it up; what is built stays.
+  `Delete` twice takes what is built down again from the step chosen on, `Shift+Delete` all of it, and
+  what it cost comes back. `/` and `Enter` have what is built looked at and mended, or made otherwise
+  in your words; only what differs is taken down and built again. `F2` leaves it, and what goes on by
+  itself goes on. `Shift+F2` at something you built keeps all of it as a design of your own.
 - `net/`: playing together — `plateau-server` (one world for everyone who comes in), the window's side
   of it (`plateau-play --connect`), and `plateau-bot` (a player no one plays).
 - `areas/`: carried hand-written areas (`areas/garden/area.rs`, built via `areas/build.sh`).
@@ -135,7 +144,9 @@ cargo run --release -p plateau-net --bin plateau-bot -- potato --name pi
 ```
 
 - `4` holds a plot about you, where no one else builds until ten minutes after you last did (`4` again
-  in it: larger; `Shift+4`: let it go); `5` lets whom you look at build in it, or no longer. In land
+  in it: larger). `Shift+4` in it fences it: it is yours for good (four at most), and `Shift+4` in it
+  twice more lets it go; `Shift+4` outside lets go of the one held for a while. `5` lets whom you look
+  at build in it, or no longer. The server keeps plots, and where each player was, as it is started again. In land
   of your own (your plot, or a plot or tile you own), `Shift+Z` takes back what another last changed
   where you aim. `6` locks a thing of yours, so no one else moves, carries or cuts it (`6` again
   lets it be). On a tile you own, `7` gives whom you look at its `builder` role (they build there as
@@ -156,5 +167,8 @@ cargo run --release -p plateau-net --bin plateau-bot -- potato --name pi
 - `--password <word>` asks for one (`plateau-play --connect … --password <word>`). What is sent is not
   encrypted: keep it to a network you trust, and do not open the port to the internet.
 - Only elements and characters the server has can be placed; after building new ones, start it again.
+  `F2` builds there as it does alone, and brings your own designs along.
+- If the server is gone, the window stays and looks for it. Once it is back, what you did meanwhile is
+  done there, and what could not be is said.
 - A name is kept by the first who comes with it: their key is in `~/.config/plateau/key`.
 - All options: the top of `net/src/bin/server.rs`.

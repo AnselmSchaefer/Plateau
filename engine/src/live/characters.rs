@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use super::action::{Actor, Outcome};
 use super::{World, WorldAction};
-use crate::body::{Body, RADIUS, SEAT_HIGHEST, SEAT_LOWEST};
-use crate::character::{BodyShape, CharacterSpec};
+use crate::body::{Body, SEAT_HIGHEST, SEAT_LOWEST, Way};
+use crate::character::CharacterSpec;
 use crate::compose::PlacementTransform;
 use crate::cut::{check_carry_with_strength, format_mass};
 use crate::edit::SavedCharacter;
@@ -70,6 +70,11 @@ impl ActiveCharacter {
     }
 }
 
+/// Where `body` stands, or would if it stood up.
+fn standing(body: &Body) -> [f64; 3] {
+    body.seat.map_or(body.feet, |s| s.stood)
+}
+
 impl World {
     /// Active character for `player`, if they have adopted one.
     pub fn active_character(&self, player: &str) -> Option<&ActiveCharacter> {
@@ -116,7 +121,8 @@ impl World {
             return None;
         }
         let held = spec != *c.raw;
-        if !self.room_for(body, Some(&spec), spec.body.height).unwrap_or(false) {
+        // Not carried anywhere for it: only where it stands.
+        if self.room_for(body, Some(&spec), spec.body.height).ok().flatten() != Some(Way::default()) {
             return None;
         }
         let name = spec.body.name.clone();
@@ -128,31 +134,37 @@ impl World {
         Some(if held { format!("{name}: held to this area's caps") } else { format!("{name}: no longer held by caps here") })
     }
 
-    /// Whether a body as `body` is, made `to` (a character) or plain `size` tall (`None`), has
-    /// room where it stands (where it would stand up, if it sits). Asked only if it grows wider or
-    /// taller, or takes a shape of balls (a long quadruped is not inside a person's capsule).
-    fn room_for(&mut self, body: &Body, to: Option<&CharacterSpec>, size: f32) -> Result<bool> {
-        let (h, r, balls) = match to {
-            Some(s) => (s.body.height, s.body.shape.radius(), matches!(s.body.shape, BodyShape::Balls(_))),
-            None => (size, RADIUS * size, false),
+    /// Where a body as `body` is, made `to` (a character) or plain `size` tall (`None`), has room, and
+    /// how it gets there: the question growing asks (`Body::room_for`).
+    fn room_for(&mut self, body: &Body, to: Option<&CharacterSpec>, size: f32) -> Result<Option<Way>> {
+        let mut then = Body::of_size(size.clamp(SMALLEST, LARGEST));
+        if let Some(spec) = to {
+            then.apply_character(spec);
+        }
+        body.room_for(&mut self.combined(), &then)
+    }
+
+    /// `body` taken along `way`, asked again if it stood up elsewhere meanwhile (`from`: where it was
+    /// asked). In a seat it stays there.
+    fn taken(&mut self, body: &mut Body, way: Way, from: [f64; 3], to: Option<&CharacterSpec>, size: f32) {
+        if body.seat.is_some() {
+            return;
+        }
+        let first = way;
+        let way = if body.feet == from { Some(way) } else { self.room_for(body, to, size).ok().flatten() };
+        body.feet = match way {
+            Some(way) => way.from(body.feet),
+            // Where it was asked, it has room.
+            None => first.from(from),
         };
-        if h <= body.size + 1e-4 && r <= body.radius() + 1e-4 && !balls {
-            return Ok(true);
-        }
-        let feet = body.seat.map_or(body.feet, |s| s.stood);
-        let mut combined = self.combined();
-        match to {
-            Some(s) => Body::fits_spec(&mut combined, feet, body.yaw, s),
-            None => Body::fits_dimensions(&mut combined, feet, h, r),
-        }
     }
 
     /// Makes `player`'s body `to` (a character) or plain `size` tall: for undo and redo, refused
     /// (and kept to do later) where there is no room.
     pub(super) fn switch_character(&mut self, player: &str, body: &mut Body, to: Option<super::ActiveCharacter>, size: f32) -> std::result::Result<(), String> {
-        if !self.room_for(body, to.as_ref().map(|c| c.spec.as_ref()), size).unwrap_or(false) {
-            return Err("not enough room here".into());
-        }
+        let spec = to.as_ref().map(|c| c.spec.clone());
+        let Some(way) = self.room_for(body, spec.as_deref(), size).ok().flatten() else { return Err("not enough room here".into()) };
+        self.taken(body, way, standing(body), spec.as_deref(), size);
         match to {
             Some(c) => {
                 body.apply_character(&c.spec);
@@ -169,9 +181,26 @@ impl World {
 
     /// What `actor`, about to be `height` tall with `strength` kg of carrying and `mass` kg, can
     /// no longer keep: a seat it no longer fits (it stands), what it carries (set down at its
-    /// feet), a boat it would sink (it lets go). What the player is told.
-    fn refit_to(&mut self, actor: &mut Actor<'_>, height: f32, strength: f32, mass: f32, name: &str) -> Vec<String> {
+    /// feet), a boat it would sink (it lets go). What the player is told; or why it cannot be, with
+    /// nothing changed: there is no room to set down what it carries.
+    fn refit_to(&mut self, actor: &mut Actor<'_>, height: f32, strength: f32, mass: f32, name: &str) -> std::result::Result<Vec<String>, String> {
         let mut notes = Vec::new();
+        let mut set_down = None;
+        if let Some(held) = self.held_by(actor.id) {
+            let can_hold = self.carry_physics(held.id).is_some_and(|phys| {
+                let is_sdf = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
+                check_carry_with_strength(&phys, is_sdf, height, strength, self.carried_pack_kg(actor.id)).is_allowed()
+            });
+            if !can_hold {
+                let feet = actor.body.seat.map_or(actor.body.feet, |s| s.stood).map(|c| c as f32);
+                let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
+                let what = self.element_name(held.id);
+                let tf = self
+                    .place_to_set_down(held.id, PlacementTransform::with_rot(feet, held.from.rot, scale))
+                    .map_err(|why| format!("{what} is too heavy for {name}, and there is {why}"))?;
+                set_down = Some((held.id, tf, what));
+            }
+        }
         // An element's seat it no longer fits, or a control it can no longer work, it leaves.
         if let Some((id, k)) = self.seat_of(actor.id)
             && let Some(p) = self.seat_place(id, k)
@@ -198,27 +227,17 @@ impl World {
                 notes.push("stood up from seat".into());
             }
         }
-        if let Some(held) = self.held_by(actor.id) {
-            let can_hold = self.carry_physics(held.id).is_some_and(|phys| {
-                let is_sdf = self.find(held.id).is_some_and(|pl| self.is_sdf_element(pl));
-                check_carry_with_strength(&phys, is_sdf, height, strength, self.carried_pack_kg(actor.id)).is_allowed()
-            });
-            if !can_hold {
-                let drop_pos = actor.body.feet.map(|c| c as f32);
-                let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
-                let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(drop_pos, held.from.rot, scale));
-                let what = self.element_name(held.id);
-                self.release_held(actor.id, tf, true, Some(&mut *actor.body));
-                self.shaken(held.id);
-                self.unrelate_moved(held.id);
-                if self.physics_of(held.id).is_some_and(|p| p.rooted) && !self.graph.contains(&Relation::uprooted(held.id)) {
-                    self.relate(Relation::uprooted(held.id));
-                }
-                self.settle_relations(held.id);
-                self.pending.mend.insert(held.id);
-                self.pending.unsteady.insert(held.id);
-                notes.push(format!("dropped {what} (too heavy for {name})"));
+        if let Some((id, tf, what)) = set_down {
+            self.release_held(actor.id, tf, true, Some(&mut *actor.body));
+            self.shaken(id);
+            self.unrelate_moved(id);
+            if self.physics_of(id).is_some_and(|p| p.rooted) && !self.graph.contains(&Relation::uprooted(id)) {
+                self.relate(Relation::uprooted(id));
             }
+            self.settle_relations(id);
+            self.pending.mend.insert(id);
+            self.pending.unsteady.insert(id);
+            notes.push(format!("dropped {what} (too heavy for {name})"));
         }
         if let Some(boat_id) = self.piloting.get(actor.id).copied()
             && let (Some(pl), Some(phys)) = (self.find(boat_id).cloned(), self.runtime.physics_of(boat_id))
@@ -230,31 +249,33 @@ impl World {
                 notes.push(format!("dismounted {what} (too heavy)"));
             }
         }
-        notes
+        Ok(notes)
     }
 
     /// The character `module` as `actor` would be it where they stand: loaded and checked, held to
-    /// the caps of the tile the body stands in, refused where it has no room. Nothing changes.
-    pub(super) fn eval_character(&mut self, actor: &Actor<'_>, module: &str, params: &[f32], seed: Option<u64>) -> std::result::Result<ActiveCharacter, String> {
+    /// the caps of the tile the body stands in, and the way to where it has room; refused where it has
+    /// none. Nothing changes.
+    pub(super) fn eval_character(&mut self, actor: &Actor<'_>, module: &str, params: &[f32], seed: Option<u64>) -> std::result::Result<(ActiveCharacter, Way), String> {
         let rel_module = relative_to_root(module, &self.root);
         let compiled = self.char_catalog.get_or_load(&rel_module).map_err(|e| format!("character refused: {e:#}"))?;
         let seed = seed.unwrap_or(self.seed);
         let raw = compiled.eval(seed, params).map(Arc::new).map_err(|e| format!("character invalid: {e:#}"))?;
         let tile = tile_of_point(actor.body.feet.map(|c| c as f32));
         let spec = Arc::new(self.rules.capability_caps(tile).clamp_spec(&raw));
-        match self.room_for(actor.body, Some(&spec), spec.body.height) {
-            Ok(true) => {}
-            Ok(false) => return Err(format!("not enough room to become {} ({:.2} m tall) here", spec.body.name, spec.body.height)),
+        let way = match self.room_for(actor.body, Some(&spec), spec.body.height) {
+            Ok(Some(way)) => way,
+            Ok(None) => return Err(format!("not enough room to become {} ({:.2} m tall) here", spec.body.name, spec.body.height)),
             Err(e) => return Err(format!("room check failed: {e:#}")),
-        }
+        };
         let own = self.characters.get(actor.id).map_or(actor.body.size, |b| b.own);
-        Ok(ActiveCharacter { module: rel_module, sha256: compiled.sha256.clone(), seed, params: params.to_vec(), raw, tile: Some(tile), spec, own })
+        Ok((ActiveCharacter { module: rel_module, sha256: compiled.sha256.clone(), seed, params: params.to_vec(), raw, tile: Some(tile), spec, own }, way))
     }
 
     /// `actor` made `after`: their body, the graph's `plays_as` (`owned_by` stays the player's), and
-    /// what undo needs.
-    pub(super) fn take_on(&mut self, actor: &mut Actor<'_>, after: ActiveCharacter) {
+    /// what undo needs. They go `way` to where they have room (asked where they stood, `from`).
+    pub(super) fn take_on(&mut self, actor: &mut Actor<'_>, after: ActiveCharacter, way: Way, from: [f64; 3]) {
         let before_size = actor.body.size;
+        self.taken(actor.body, way, from, Some(&after.spec), after.spec.body.height);
         actor.body.apply_character(&after.spec);
         let before = self.characters.insert(actor.id.to_string(), after.clone());
         self.unrelate_plays_as(actor.id);
@@ -267,14 +288,18 @@ impl World {
     /// Applies `Action::Become`: checks the character (`eval_character`), refits seats, what the
     /// player carries and boats, then makes them it.
     pub(super) fn become_character(&mut self, actor: &mut Actor<'_>, module: &str, params: &[f32], seed: Option<u64>) -> Outcome {
-        let after = match self.eval_character(actor, module, params, seed) {
+        let from = standing(actor.body);
+        let (after, way) = match self.eval_character(actor, module, params, seed) {
             Ok(after) => after,
             Err(why) => return Outcome::Denied(why),
         };
         let spec = after.spec.clone();
         let clamped = *spec != *after.raw;
-        let mut notes = self.refit_to(actor, spec.body.height, spec.capabilities.strength, spec.body.mass, &spec.body.name);
-        self.take_on(actor, after);
+        let mut notes = match self.refit_to(actor, spec.body.height, spec.capabilities.strength, spec.body.mass, &spec.body.name) {
+            Ok(notes) => notes,
+            Err(why) => return Outcome::Denied(why),
+        };
+        self.take_on(actor, after, way, from);
         let mut msg = format!("became {} ({:.2} m, carry {})", spec.body.name, spec.body.height, format_mass(spec.capabilities.strength));
         if clamped {
             notes.push("held to this area's caps".into());
@@ -291,14 +316,19 @@ impl World {
     pub(super) fn unbecome(&mut self, actor: &mut Actor<'_>) -> Outcome {
         let Some(before) = self.characters.get(actor.id).cloned() else { return Outcome::Unchanged("already yourself".into()) };
         let size = before.own;
-        match self.room_for(actor.body, None, size) {
-            Ok(true) => {}
-            Ok(false) => return Outcome::Denied(format!("not enough room to be yourself ({size:.2} m tall) here")),
+        let from = standing(actor.body);
+        let way = match self.room_for(actor.body, None, size) {
+            Ok(Some(way)) => way,
+            Ok(None) => return Outcome::Denied(format!("not enough room to be yourself ({size:.2} m tall) here")),
             Err(e) => return Outcome::Denied(format!("room check failed: {e:#}")),
-        }
+        };
         let strength = crate::cut::max_carry_mass_kg(size);
-        let notes = self.refit_to(actor, size, strength, crate::physics::player_mass_kg(size), "you");
+        let notes = match self.refit_to(actor, size, strength, crate::physics::player_mass_kg(size), "you") {
+            Ok(notes) => notes,
+            Err(why) => return Outcome::Denied(why),
+        };
         let before_size = actor.body.size;
+        self.taken(actor.body, way, from, None, size);
         actor.body.reset_to_size(size);
         self.characters.remove(actor.id);
         self.unrelate_plays_as(actor.id);

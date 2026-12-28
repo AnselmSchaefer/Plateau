@@ -31,6 +31,9 @@ const SAND_HIGH: f32 = 0.1;
 const SAND_WIDE: f32 = 2.0;
 /// How round the join of the basin and its banks is.
 const JOIN_ROUND: f32 = 0.3;
+/// How far its water runs on past its rim, into its sand: what it opens is rounded out past the rim
+/// where the basin meets its banks (`JOIN_ROUND`), and no air is to stand between water and sand (as a river's does, `Channel`).
+const WATER_PAST: f32 = 1.0;
 /// How round the sand's edges are.
 const SAND_ROUND: f32 = 0.06;
 const BLEND: f32 = 0.8;
@@ -76,9 +79,9 @@ impl Element for Lake {
         // it and stops rays where nothing is.
         let top = max(p.y - SAND_HIGH, self.outside_rim(p) - SAND_WIDE);
         let sand = smooth_max(smooth_max(-(o + SAND_PROUD), o - SAND_DEEP, SAND_ROUND), top, SAND_ROUND);
-        // Its water as its own shape (`Answer::with_water`): below its level within its rim, and on
-        // down into its bed as far as its sand goes (what is under that is the ground's).
-        let water = max(max(self.outside_rim(p), p.y), o - SAND_DEEP);
+        // Its water as its own shape (`Answer::with_water`): below its level, out into the sand past
+        // its rim, and on down into its bed as far as its sand goes (what is under that is the ground's).
+        let water = max(max(self.outside_rim(p) - WATER_PAST, p.y), o - SAND_DEEP);
         Answer::new(sand, Material::Sand).with_water(water)
     }
 

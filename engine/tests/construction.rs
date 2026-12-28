@@ -680,19 +680,14 @@ fn the_fixed_room_is_built_and_extended_by_hand_beside_a_tiny_home() {
         // East, the room may grow up to 5 cm short of her hollow.
         apply(&mut w, "ann", dig([33.55, 0.6, 45.0], [33.9, 2.8, 46.2])).unwrap();
         kept(&mut w);
-        // A sunken alcove through the hollow would take the floor from under
-        // her house. A shovel stops at the house's wood and digs less.
+        // A sunken alcove through the hollow would take the ground from under her house: by the shovel,
+        // which leaves the wood and takes the rest, as by the workshop's tool, which takes the whole
+        // box. Both are refused before the house can fall.
         let sunken = |tool| dig_with(tool, [33.55, 0.3, 45.0], [34.35, 2.8, 46.2]);
-        let out = ask(&mut w, "ann", sunken(Tool::Shovel));
-        assert!(matches!(&out, Outcome::Done(s) if s.fell.is_empty() && s.said.as_deref().is_some_and(|m| m.starts_with("Shovel stopped at wood"))), "{out:?}");
-        kept(&mut w);
-        apply(&mut w, "ann", Action::Undo).unwrap();
-        // The workshop's tool takes the whole box and is refused before
-        // the house can fall.
-        if mode == WorldMode::Workshop {
+        for tool in if mode == WorldMode::Workshop { &[Tool::Shovel, Tool::All][..] } else { &[Tool::Shovel] } {
             let before = w.hash();
             w.take_changes();
-            let out = ask(&mut w, "ann", sunken(Tool::All));
+            let out = ask(&mut w, "ann", sunken(*tool));
             assert!(matches!(&out, Outcome::Denied(s) if s.contains("bea's Tiny house")), "{out:?}");
             assert_eq!(w.hash(), before);
             assert!(w.take_changes().is_empty());
@@ -771,7 +766,7 @@ fn project_redo_requires_the_original_builder_size() {
         let mut tiny = Body::of_size(SIZES[0].1);
         tiny.feet = [32.0, 0.0, 51.0];
         let out = w.apply_settled(Actor { id: "ann", body: &mut tiny }, Action::Redo);
-        assert_eq!(out.said(), Some("project mode or builder size changed"));
+        assert_eq!(out.said(), Some("this was planned for a person 1.70 m tall: grow to that size to go on"));
         assert_eq!(w.to_save(), before);
         apply(&mut w, "ann", Action::Redo).unwrap();
     }

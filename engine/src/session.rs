@@ -598,6 +598,24 @@ struct Waiting {
     held: [f64; 3],
 }
 
+/// A change of the player's own that the session made: what one does over where the session's world was
+/// kept as it was before it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Did {
+    pub tag: u64,
+    /// The world's clock as it was made.
+    pub clock: u64,
+    pub player: LoggedPlayer,
+    /// Its elements by their true ids.
+    pub action: Action,
+    /// The elements it made, by theirs.
+    pub made: Vec<u32>,
+}
+
+/// How long the player's own changes are remembered, in ticks of the world's clock, and how many.
+const DID_FOR: u64 = 5 * 60 * crate::live::TICK_HZ as u64;
+const MOST_DID: usize = 512;
+
 /// What a replica has done, in counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -641,6 +659,8 @@ pub struct Replica {
     /// The player's body before the lines that left it `behind`: kept until those have settled.
     stood: Option<Option<Body>>,
     counts: Counts,
+    /// The player's own changes of late, the newest at the end.
+    did: VecDeque<Did>,
 }
 
 impl Replica {
@@ -664,6 +684,7 @@ impl Replica {
             behind: false,
             stood: None,
             counts: Counts::default(),
+            did: VecDeque::new(),
         };
         for line in &joining.lines {
             // What they asked in an earlier life is answered to no one.
@@ -703,6 +724,29 @@ impl Replica {
     /// What was asked and not yet answered, in order: to send again once a connection is back.
     pub fn unanswered(&self) -> impl Iterator<Item = &Submission> {
         self.waiting.iter().map(|w| &w.asked)
+    }
+
+    /// What was asked and not yet answered, for another session to be asked it: what of it was made by
+    /// something answered since goes by its true id.
+    pub fn left(&self) -> Vec<Submission> {
+        self.unanswered().map(|asked| {
+            let mut asked = asked.clone();
+            let known: BTreeMap<u32, u32> = asked.named.iter().filter_map(|n| Some((n.id, self.made.find(n)?))).collect();
+            asked.action.rename_elements(&mut |id| *id = *known.get(id).unwrap_or(id));
+            asked.named.retain(|n| !known.contains_key(&n.id));
+            asked
+        }).collect()
+    }
+
+    /// The player's own changes that the session made since the world's clock stood at `clock`, of those
+    /// remembered (`DID_FOR`).
+    pub fn did_since(&self, clock: u64) -> impl Iterator<Item = &Did> {
+        self.did.iter().filter(move |d| d.clock > clock)
+    }
+
+    /// The elements the player's change `tag` made, if the session has answered for it lately.
+    pub fn made_by(&self, tag: u64) -> Vec<u32> {
+        self.made.0.iter().find(|(t, _)| *t == tag).map(|(_, ids)| ids.clone()).unwrap_or_default()
     }
 
     /// What changed for a window to show (`World::take_changes`).
@@ -925,10 +969,20 @@ impl Replica {
                 }
             }
             self.answered = line.tag.unwrap_or(self.answered);
+            if line.outcome.is_done() && !matches!(line.action, Action::Walk { .. } | Action::Work { .. } | Action::Steer { .. }) {
+                let clock = self.world.clock;
+                self.did.push_back(Did { tag: self.answered, clock, player: line.player.clone(), action: line.action.clone(), made: Vec::new() });
+                while self.did.len() > MOST_DID || self.did.front().is_some_and(|d| d.clock + DID_FOR < clock) {
+                    self.did.pop_front();
+                }
+            }
         }
         // Its own, and what settled after it.
         if mine || (self.answered > 0 && line.tag.is_none() && line.player.id == self.me && line.epoch == self.epoch) {
             self.made.note(self.answered, made_by(&line.outcome));
+            if let Some(did) = self.did.back_mut().filter(|d| d.tag == self.answered) {
+                did.made.extend_from_slice(made_by(&line.outcome));
+            }
         }
         if let Some(hash) = line.hash {
             // The session's world has none of what is still guessed.

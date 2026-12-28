@@ -37,12 +37,14 @@
 //! - `plateau blueprint …`: something built by hand kept as a design, and a design tried at a site,
 //!   approved, built there and gone on with (`blueprint.rs`). None of it asks a model.
 //! - `plateau design "<words>" --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--around REF]`: a
-//!   design of the words for that site (`design.rs`), into `made/blueprints/NAME/`. Unless `--new`,
-//!   what the Gallery has is offered first. `--around` a design that stands there already, such as
-//!   one captured from what was built by hand: Claude is told it, and must leave it as it is. What it
-//!   draws up is built on a copy of the world, and what cannot be goes back to it. Nothing is built:
-//!   that is `plateau blueprint start`. `--on NAME` judges what is in the folder, changed by hand or
-//!   not, and goes on from it.
+//!   design of the words for that site (`design.rs`), into `made/blueprints/NAME/`: a rough one first,
+//!   to be agreed to (`--on NAME --approve`) or said of what is to be otherwise (`--on NAME "<words>"`),
+//!   then the exact one. Unless `--new`, what the Gallery has is offered first. `--around` a design that
+//!   stands there already, such as one captured from what was built by hand: Claude is told it, and must
+//!   leave it as it is. What it draws up is built on a copy of the world, and what cannot be goes back to
+//!   it. Nothing is built: that is `plateau blueprint start`. `--on NAME` alone judges what is in the
+//!   folder, changed by hand or not, and goes on from it. `--project N` looks at what was built by a
+//!   design as it stands, and makes the design better; `plateau blueprint change` then builds what differs.
 //! - `plateau inspect …`: the inspector (`inspect/`, `WORLD_PLAN.md` phase K): `gen` makes the code
 //!   map; `load`, `why ID`, `trace SEQ`, `owns MODULE`, `serve` are `plateau-inspect`'s.
 //!
@@ -355,9 +357,10 @@ fn usage() -> ! {
          plateau landscape [--seed N] [--reach TILES] [--shape mainland|island] [--out FILE.landscape] [--picture PIXELS]\n\
          plateau inspect gen | load … | why ID | trace SEQ | owns MODULE | serve  (plateau-inspect; `plateau inspect` alone says more)\n\
          plateau gallery import|publish|search|inspect|preview|configure|place|remix|describe|index|verify …  (`plateau gallery` alone says more)\n\
-         plateau design \"<words>\" --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--around REF] [--name NAME] [--size tiny|person|METRES] [--player P] [--new]\n\
-         plateau design --on NAME\n\
-         plateau blueprint check|capture|survey|preview|start|build|step|look|approve|cancel|status …  (`plateau blueprint` alone says more)\n\
+         plateau design \"<words>\" --save WORLD.plateau --at X,Y,Z [--turn QUARTERS] [--around REF | --from REF] [--name NAME] [--size tiny|person|METRES] [--player P] [--new] [--exact]: a rough design first\n\
+         plateau design --on NAME [--approve] [\"<words>\"]: agreed to, or what is to be otherwise\n\
+         plateau design --project N --save WORLD.plateau [\"<words>\"]: what was built looked at, and made better\n\
+         plateau blueprint check|capture|survey|preview|start|build|step|look|approve|cancel|down|change|status …  (`plateau blueprint` alone says more)\n\
          SITE: --site FILE.site | --at X,Y,Z [--save WORLD.plateau] [--area AREA] [--seed N] [--from X,Y,Z] [--size tiny|person|METRES]"
     );
     std::process::exit(2)
@@ -628,46 +631,56 @@ fn make_thing(repo: &Path, kind: Kind, args: &[String]) -> Result<(), String> {
     }
 }
 
-/// `plateau design`: a blueprint drawn up of the words for a site in a saved world, or gone on with
-/// (`--on NAME`). The world is not touched.
+/// `plateau design`: a blueprint drawn up of the words for a site in a saved world, gone on with (`--on
+/// NAME`), or of what was built already (`--project N`). The world is not touched. With `--root DIR` it is
+/// of the modules that are there, and kept there: a shared world's, whose server has no others.
 fn design(repo: &Path, args: &[String]) -> Result<(), String> {
-    use plateau_make::design::{Asked, Job, asked_in, begin, blueprint_guide};
-    let (name, asked) = match flag(args, "--on") {
-        Some(name) => {
-            let asked = asked_in(&remix_dir(repo, Kind::Blueprint, &name))?;
-            (name, asked)
-        }
-        None => {
-            let words = args.get(1).filter(|w| !w.starts_with("--")).cloned().unwrap_or_else(|| usage());
-            if !args.iter().any(|a| a == "--new")
-                && let Some(offer) = plateau_make::gallery::offer(repo, &words, Kind::Blueprint)
-            {
-                print!("{offer}");
-                return Ok(());
-            }
-            let name = flag(args, "--name").unwrap_or_else(|| slug(&words));
-            let asked = Asked::from_args(repo, &words, args)?;
-            let save = flag(args, "--save").ok_or("in which world? --save WORLD.plateau")?;
-            begin(repo, &name, &asked, Path::new(&save))?;
-            (name, asked)
-        }
-    };
-    let dir = remix_dir(repo, Kind::Blueprint, &name);
-    let work = work_dir(repo, Kind::Blueprint, &name);
+    use plateau_make::design::{Asked, Job, blueprint_guide, wanted, whose};
+    let guide_text = blueprint_guide(repo)?;
+    let root = flag(args, "--root").map(PathBuf::from);
+    let repo = root.as_deref().unwrap_or(repo);
+    let begun = args.iter().any(|a| ["--on", "--project", "--from", "--new"].contains(&a.as_str()));
+    if !begun
+        && let Some(words) = args.get(1).filter(|w| !w.starts_with("--"))
+        && let Some(offer) = plateau_make::gallery::offer(repo, words, Kind::Blueprint)
+    {
+        print!("{offer}");
+        return Ok(());
+    }
+    let wanted = wanted(repo, &args[1..])?;
+    let name = &wanted.name;
+    let dir = remix_dir(repo, Kind::Blueprint, name);
+    let asked = Asked::read(&dir)?;
+    let work = work_dir(repo, Kind::Blueprint, name);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let guide = work.join("guide.md");
-    std::fs::write(&guide, blueprint_guide(repo)?).map_err(|e| format!("{}: {e}", guide.display()))?;
+    std::fs::write(&guide, guide_text).map_err(|e| format!("{}: {e}", guide.display()))?;
     let mut writer = make_writer(&guide, &dir, args)?;
-    let made = Job::open(repo, &dir, &asked)?.work(&mut *writer, &mut |line| eprintln!("{name}: {line}"))?;
+    let made = Job::open(repo, &dir, &asked, wanted.built.as_ref())?.work(&mut *writer, &mut |line| eprintln!("{name}: {line}"))?;
     println!("{}", std::fs::read_to_string(dir.join("log.md")).unwrap_or_default());
     let dir = dir.display();
+    if asked.rough {
+        return if made.kept.is_some() {
+            println!(
+                "A rough design to agree to: {dir}/report.md\n  see it where it is to stand: F2 in the window\n  agree to it:           plateau design --on {name} --approve\n  or say what is to be otherwise: plateau design --on {name} \"words\""
+            );
+            Ok(())
+        } else {
+            Err(format!("there is no rough design of {name} yet. Ask again with `plateau design --on {name}`"))
+        };
+    }
     if made.kept.is_none() {
         return Err(format!("{name} cannot be built there after {} fixes. Its last draft is {dir}/draft.json: change it, or go on from it as it is, with `plateau design --on {name}`", made.fixes));
     }
+    let otherwise = format!("make it otherwise: plateau design --on {name} \"words\"");
+    if let Some((save, id)) = wanted.built {
+        println!("What stands can be made into it: {dir}/report.md\n  keep it:   plateau gallery publish {dir}\n  do it:     plateau blueprint change {dir} --save {} --project {id} --player {} --yes", save.display(), asked.player);
+        return Ok(());
+    }
     let [x, y, z] = asked.origin.map(|c| f64::from(c) / 1000.0);
     println!(
-        "It can be built {}: {dir}/report.md\n  keep it:   plateau gallery publish {dir}\n  begin it:  plateau blueprint start {} --save WORLD.plateau --at {x},{y},{z} --turn {} --player {}",
-        asked.told(), dir, asked.turn, asked.player
+        "It can be built {}: {dir}/report.md\n  keep it:   plateau gallery publish {dir}\n  begin it:  plateau blueprint start {} --save WORLD.plateau --at {x},{y},{z} --turn {} --player {}\n  {otherwise}",
+        whose(&asked), dir, asked.turn, asked.player
     );
     Ok(())
 }

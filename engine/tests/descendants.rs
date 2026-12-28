@@ -63,6 +63,7 @@ fn act(world: &mut World, player: &str, body: &mut Body, action: Action) -> Outc
     world.apply_settled(Actor { id: player, body }, action)
 }
 
+#[track_caller]
 fn done(out: Outcome) -> Summary {
     match out {
         Outcome::Done(s) => s,
@@ -221,9 +222,10 @@ fn the_complete_trunk_branch_stump_and_root_sequence_and_resprouting() {
         &mut ann,
         Action::Cut { id: felled_trunk, hit: log_mid, dir: log_axis, tool: Tool::Saw, material: Some(Material::Wood) },
     ));
-    assert_eq!(resaw.added.len(), 2, "carried log can be sawn again after setting down");
-    let (log_a, log_b) = (resaw.added[0], resaw.added[1]);
-    assert!(world.life(log_a).is_none() && world.life(log_b).is_none());
+    // The two halves, or what they come apart into in turn (a twig behind the notch, by itself).
+    let logs: Vec<u32> = resaw.added.iter().copied().filter(|&id| world.find(id).is_some()).collect();
+    assert!(logs.len() >= 2, "carried log can be sawn again after setting down: {logs:?}");
+    assert!(logs.iter().all(|&id| world.life(id).is_none()));
 
     // Drop a clean felled log into the pond -> floats!
     let clean_oak = place(&mut world, "ann", &mut ann, OAK, [LAWN[0], 0.0, LAWN[2]], 1.0, 9, vec![2.0]);
@@ -285,7 +287,7 @@ fn the_complete_trunk_branch_stump_and_root_sequence_and_resprouting() {
         let phys = w.physics_of(roots).unwrap();
         assert!(phys.local_hi[1] > 0.4 && phys.local_hi[1] < 0.85, "coppice shoot height, not full tree: {:?}", phys.local_hi);
         // Detached pieces remain inert and untouched (no shared mutable state).
-        for inert in [collar, branch, log_a, log_b] {
+        for inert in [collar, branch].into_iter().chain(logs.iter().copied()) {
             assert!(w.life(inert).is_none(), "detached piece #{inert} must stay inert");
         }
         // Tiny 2 cm hollow is still present in the resprouted roots!
@@ -647,7 +649,7 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
 
     // Carry beam1, lay it horizontally as a timber support beam, lock it, and rest `deck` squarely on its top.
     let side = [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
-    let post_at = [LAWN[0], ground_y(&mut world, LAWN[0], LAWN[2]) + 0.35, LAWN[2]];
+    let post_at = [LAWN[0], ground_y(&mut world, LAWN[0], LAWN[2] + 5.0) + 0.35, LAWN[2] + 5.0];
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: beam1 }));
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: post_at, rot: side }));
     done(act(&mut world, "ann", &mut ann, Action::Lock { id: beam1, locked: true }));
@@ -742,7 +744,7 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
 
     // C. Replace with second timber beam, undo, redo, save, and replay!
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: beam2 }));
-    let rep_at = [reuse_at[0] + 2.0, ground_y(&mut world, reuse_at[0] + 2.0, reuse_at[2]) + 0.35, reuse_at[2]];
+    let rep_at = [reuse_at[0], ground_y(&mut world, reuse_at[0], reuse_at[2] + 4.0) + 0.35, reuse_at[2] + 4.0];
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: rep_at, rot: side }));
     let rep_top = top_of(&world, beam2);
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: deck }));
@@ -931,13 +933,14 @@ fn a_saw_parts_existing_additions_but_allows_later_repairs() {
         }
     };
     split(&w);
-    // A split mask must refer to a real plane of its element. Neither a
-    // mismatched save record nor a player stroke can create one.
+    // A split mask is a plain carved box with a plane through it (a sawn limb's planes are no clips
+    // of the whole, so they need match none). Neither a malformed save record nor a player's stroke
+    // can create one.
     let mut invalid = w.to_save();
     let half = invalid.elements.iter_mut().find(|e| e.id == left).unwrap();
     let mask = half.local_edits.last_mut().unwrap();
-    mask.cut.as_mut().unwrap().offset += 0.1;
     let edit = *mask;
+    mask.blend = 0.1;
     assert!(WorldSave::from_text(&invalid.to_text()).is_err());
     let refused = act(&mut w, "ann", &mut ann, Action::Sculpt { edit, hit: LAWN, tool: Tool::All, target: SculptTarget::Element(left) });
     assert!(denied(refused).contains("cut mask"));

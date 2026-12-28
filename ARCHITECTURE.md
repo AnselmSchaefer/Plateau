@@ -61,6 +61,13 @@ plan is `WORLD_PLAN.md`.
   still drawn from its own triangles, not by the terrain's chunks (which leave it out,
   `ComposedLog::without_promoted`): `carved` keeps every triangle away from the carves as made and
   dual-contours only the carved surface, sharp-rimmed, in bark and fresh-cut tints.
+- **What is fastened to what** (`fastened`, `plateau:region@0.16.0`): an element's solids that do not
+  move are its **body**; every other part of it (moss, leaves, trim, a door's leaf) says at which point
+  inside a solid it is fastened, and whether it is stiff, hangs or is moved. A part goes whole with the
+  piece that keeps its point, and is gone where that is carved away. What the script moves is a solid
+  of its own, carved in its own frame (`PlacedElement::part_edits`, `live::parts`), so a sawn door goes
+  on swinging. What hangs is posed as its element lies (`hanging`; only seen). A saw on a limb takes
+  off the limb (`limb`, `World::limb_at`), and on a leaf the limb that leaf is on.
 - **Scatter** (`scatter`, phase Q) is the scene layer's thin, repeated detail over the ground:
   blades of grass, tufts, moss sprigs, flowers. An area (or a placed landform) declares as data
   what it scatters (`Region::scatter`, `region.wit`'s `scatter`, since `plateau:region@0.3.0`); the
@@ -132,14 +139,25 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   recorded as `derived_from ... split`, with non-solid trim and lights culled to match) — as two
   new pieces `derived_from` it; where a carve left a cross-section that cannot hold the mass above
   it (overhanging it by more than a quarter of its width), it breaks there.
-  Then every loose element that nothing reaching the ground holds up (`World::grounded`: two pieces
-  resting on each other alone are not), and every piece that may not stand, falls: straight down to
-  the first thing beneath, then over the edge its centre of mass overhangs, turning until it meets
-  something, against the terrain and every other element, then onto water. What rested on it is
-  asked next. At most `World::fall_limit` falls an action (`FALL_LIMIT`, 24); what is left falls
+  Then every loose element that nothing bears, and every piece that may not stand, falls: straight
+  down to the first thing beneath, then over the edge its centre of mass overhangs, turning until it
+  meets something, against the terrain and every other element. A touch bears it only from below, on
+  a face no steeper than 60 degrees, and only if what it touches stands *without it*
+  (`borne_without`): two pieces holding each other up do not, nor does someone standing on it. Water
+  bears what is in it: all of it (it floats), or its share while the ground bears the rest
+  (`live::afloat`). What would stop its fall but does not stand without it is taken along. What
+  rested on it is asked next, and what leaned on a thing as soon as it is picked up. A thing only
+  *placed* stays as placed until something near it changes. The laws over it: `none_unsupported` and
+  `nothing_falls_further` (`laws`), asked in `engine/tests/holds.rs` and `machines.rs`. At most `World::fall_limit` falls an action (`FALL_LIMIT`, 24); what is left falls
   with the next action. One element falls, or runs out of budget falling, at most `MOST_FALLS_OF_ONE`
-  times by one change, however often it settles further (`Action::Settle`), and then stays. A chop (`K`) is a cut and a push the way the player faces: no scripted
+  times by one change, however often it settles further (`Action::Settle`), falls that bring it lower not
+  counted, and then stays. A chop (`K`) is a cut and a push the way the player faces: no scripted
   topple.
+- **Whether it fits** is asked before anything changes, of the thing as it will be, where it will be: the
+  nearest place it is whole in and in nothing solid, with a free way there, or why there is none. Of a
+  body that is to grow or become a character: `Body::room_for` (no sizes in between: the size asked for,
+  or the one it had). Of a thing set down: `World::place_to_set_down` (`live::setting`), which the window
+  asks for the ghost, too. The law over all of it: `engine/tests/fits.rs`.
 - **One way things move** (`live::moves`, phase P): every solid that moves goes through
   `World::move_solid` — a script's `SetTransform` of a solid (an area's raft), a boat paddled, and
   what rides either. It is swept from where it is toward where it is asked against everything solid
@@ -172,11 +190,17 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
   price, and with what is wrong. `StartProject` begins the approved plan for its owner at a site;
   `BuildStep` checks the next step and runs the normal sculpt or placement path, or finds the step done
   by hand (`found`); `ReviseProject` agrees anew to what is left when the site has changed, and
-  `CancelProject` gives it up. A receipt joins its operation's undo entry. Spent costs and what is held
+  `CancelProject` gives it up. `TakeDown` takes a project's steps back from the last on, each as its
+  receipt says, also after a restart, and returns what they cost (`live::taken`); the project then
+  begins again from there, is over, or goes on by another plan (`Then`). `blueprint::change` works that
+  plan out for another design of the same building: what differs, and what rests on it, is taken down,
+  and the rest stays as done. `ghost::of` makes the shapes of a design to be seen before any of it is
+  built. A receipt joins its operation's undo entry. Spent costs and what is held
   follow from the completed prefix. A placement's receipt names its element ID, and the live graph
   records the actual connections. `blueprint::capture` goes the other way: what a player built by hand in
   a box of the world, as a design without who or where they were. `make/src/design.rs` has a model draw
-  one up for a site; nothing after that asks a model.
+  one up for a site, first roughly for the player to agree to, then exactly, and otherwise in their words;
+  what they asked is kept beside it (`asked`), where the window finds it. Building it asks no model.
 - **Another version of one thing** (`live::upgrade`, I4). `Action::Upgrade` gives one placement of the
   actor's, or the character they are, another version of its module, by the hashes of both.
   `World::try_upgrade` works the whole of it out first and changes nothing. A version with the same
@@ -316,6 +340,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Placed element | An element in a world: module, seed, transform, scale, cut planes, its own edits | `compose::PlacedElement` |
 | After-edits | How many edits existed when an element was placed: edits before it are under it, after it cut it | `PlacedElement::after_edits` |
 | Promoted | A scene element turned to an exact SDF by the first carve into it | `mesh_sdf`, `PlacedElement::promoted` |
+| Fastened, body | Where a part of an element that is not of its body (its solids that do not move) is held, and how: stiff, hanging or moving | `sdk::Fastening`, `engine::fastened` |
 | Carved mesh | How a promoted element is drawn: its own triangles, remade only about its carves | `carved::Carver`, `ElementRuntime::drawn_scene_of` |
 | Macro proxy | A promoted element's mesh kept in collisions for viewers far larger than it (whose coarse SDF skips it) | `compose::PROMOTED_SDF_MAX_SIZE_RATIO` |
 | Clip | A plane an element was chopped along: a piece is its scene clipped and capped | `cut::ClipPlane` |
@@ -325,7 +350,7 @@ key, ray, brush  ──Action──▶ apply ─▶ fall under way finished     
 | Site, cavity, opening | A place measured at the player's size; an opening's rim, outline, depth, floor | `engine::site` |
 | Fit | Whether an element meets its site (rim fit, ground fit), and where it goes to | `engine::fit` |
 | Law | A property every area must keep, searched for, never assumed (sizes agree, gates are real, …) | `engine::laws` |
-| World save | `plateau-world 14`: clock and wake sequence (`clock`), durable element records with when each life and its form began, a growing body's room and when it was paused (`life`), construction plans and receipts (`project`), mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow`, `growth-room` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (`locked` if their owner locked them, `clip-at` to limit a cut to earlier instances, `el-sdf` with `cut` to split earlier additions in edit order), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), and how long each has played (`played`) | `edit::WorldSave`, `modules` |
+| World save | `plateau-world 16`: clock and wake sequence (`clock`), durable element records with when each life and its form began, a growing body's room and when it was paused (`life`), construction plans and receipts (`project`), mode, tiles, module hashes, rules (tiles' and plots' named `role`s and a tile's own ` mode`, the world's `cap`, `claims`, `lapse`, `notice-for`, `wild`, `grow`, `growth-room` and `claim-cost`, capability `caps`, and `strengths`), bodies moving (`body`), water, edits (with `tool`), elements (`locked` if their owner locked them, `clip-at` to limit a cut to earlier instances, `el-sdf` with `cut` to split earlier additions in edit order, `el-part` for a stroke on a part its script moves), declared kinds (`relkind`), relations (`rel`), player inventories (`inv`), areas' objects moved (`object`), active player characters (`character`), notices given (`notice`), things sent back to their owners (`returned`), when claimed tiles lapse (`lapse-left`), how long each has played (`played`), the plots players hold, for a while or for good (`stake`), and where each player last stood (`stood`) | `edit::WorldSave`, `modules` |
 | Declared kind | A kind of relation a module (`rope/tether`) or the rule book (`world/...`) declares: properties the engine keeps (ends, cardinality, holds up, moves with, acyclic, on cut, on removal, on move, numbers), never code | `graph::Declaration`, `live::declared` |
 | World graph, relation | What each element was cut from (`derived_from`), rests on (`rests_on`), is owned by (`owned_by`), is attached to (`attached_to`) and fills (`fills`); what each carve cut (`carved_into`) and let water into (`flooded_by`); which elements lost their roots (`uprooted`); which character each player plays as (`plays_as`) | `engine::graph` |
 | Host | What an opening is in: the terrain or an element, solid just behind its wall | `World::host_at` |

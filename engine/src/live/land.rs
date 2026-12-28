@@ -337,6 +337,7 @@ impl World {
     fn free_tile(&mut self, tile: [i32; 2]) {
         self.rules.areas.retain(|a| a.tile != tile);
         self.keeping.lapses.retain(|(t, _)| *t != tile);
+        self.unfence_tile(tile);
     }
 
     /// `tile`, claimed, is used: it lapses as long again from now, where the rule book says tiles

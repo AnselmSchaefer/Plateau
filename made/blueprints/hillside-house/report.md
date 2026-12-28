@@ -1,6 +1,6 @@
 # a home behind the hill-stairs
 
-Blueprint `268afcef0061f8b78fc3ae43b175db38263b1e96842b280acfc13eee446d33cf`.
+Blueprint `1bddffbc35100c629e3931825e37e668821e910ab32a6456f57eade0a0cd243d`.
 
 Up the steps and over the landing to a stone front with a lintel over a round door, and a window with a sill. A short stone-lined hall with a lantern in a niche leads to one room under the turf: stone floor, a small dome, a raised stone hearth in a niche with a mantel and a flue up to a stone chimney in the grass, a bench by the fire, a box bed with a wooden edge in a low nook, a long shelf on the back wall, and lanterns. Grass over all the rest.
 

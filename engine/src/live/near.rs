@@ -87,7 +87,7 @@ impl World {
             let chain: Vec<String> = lineage.iter().map(|o| format!("#{o}")).collect();
             s += &format!("; a piece cut from {}", chain.join(", itself cut from "));
         }
-        let own = pl.local_edits.len();
+        let own = pl.local_edits.len() + pl.part_edits.len();
         let terrain = self.graph.carves_into(&Node::Element(id));
         if own > 0 || !terrain.is_empty() {
             let mut parts = Vec::new();

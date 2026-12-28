@@ -74,7 +74,7 @@ fn scattered_over(world: &mut World, level: i32, at: [f32; 3], half: f32, viewer
             for dy in -1..=1 {
                 let key = Key::new(level, [cx, cy + dy, cz]);
                 let log = world.composed();
-                let made = chunk::make_scattered(&mut world.region, key, viewer, &world.scatters, Some(&log)).unwrap();
+                let made = chunk::make_scattered(&mut world.region, key, viewer, &world.scatters, Some(&log), None).unwrap();
                 let o = key.origin();
                 for p in made.scattered {
                     let w = [0, 1, 2].map(|a| (o[a] + p.pos[a] as f64) as f32);
@@ -261,7 +261,7 @@ fn what_the_tiny_sees_scattered_is_within_its_budget() {
     let (mut total, mut most) = (0usize, 0usize);
     let mut by_level: BTreeMap<(i32, u16), usize> = BTreeMap::new();
     for key in &keys {
-        let made = chunk::make_scattered(&mut world.region, *key, viewer, &scatters, None).unwrap();
+        let made = chunk::make_scattered(&mut world.region, *key, viewer, &scatters, None, None).unwrap();
         total += made.scattered.len();
         most = most.max(made.scattered.len());
         for p in &made.scattered {

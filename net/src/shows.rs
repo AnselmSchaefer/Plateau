@@ -32,8 +32,8 @@ pub enum Doing {
     Nothing,
     /// A brush at `at`, to add `material`, or to carve.
     Sculpts { shape: Shape, at: [f32; 3], material: Option<Material> },
-    /// An element of `module` about to be placed so.
-    Places { module: String, pos: [f32; 3], rot: [f32; 4], scale: f32 },
+    /// An element of `module` about to be placed so, given `params` to fit where it goes.
+    Places { module: String, pos: [f32; 3], rot: [f32; 4], scale: f32, params: Vec<f32> },
     /// What they carry, about to be set down so.
     Carries { pos: [f32; 3], rot: [f32; 4] },
 }
@@ -53,7 +53,9 @@ impl Showing {
         match &self.doing {
             Doing::Nothing => true,
             Doing::Sculpts { shape, at, .. } => near(at) && shape.half_extents().iter().all(|h| *h > 0.0 && *h <= LARGEST),
-            Doing::Places { module, pos, rot, scale } => module.len() <= 256 && near(pos) && turned(rot) && *scale > 0.0 && *scale <= LARGEST,
+            Doing::Places { module, pos, rot, scale, params } => {
+                module.len() <= 256 && near(pos) && turned(rot) && *scale > 0.0 && *scale <= LARGEST && plateau_engine::wasm::check_params(params).is_ok()
+            }
             Doing::Carries { pos, rot } => near(pos) && turned(rot),
         }
     }
@@ -84,7 +86,7 @@ mod tests {
         assert!(at(ball(0.5, 12.0)));
         assert!(!at(ball(f32::NAN, 12.0)) && !at(ball(0.0, 12.0)) && !at(ball(1e6, 12.0)), "no brush is so");
         assert!(!at(ball(0.5, f32::INFINITY)) && !at(ball(0.5, 5000.0)), "nor there");
-        let log = |rot, scale| Doing::Places { module: "elements/modules/log.wasm".into(), pos: [10.0; 3], rot, scale };
+        let log = |rot, scale| Doing::Places { module: "elements/modules/log.wasm".into(), pos: [10.0; 3], rot, scale, params: Vec::new() };
         assert!(at(log([0.0, 0.0, 0.0, 1.0], 1.0)));
         assert!(!at(log([0.0; 4], 1.0)) && !at(log([0.0, 0.0, 0.0, 1.0], -1.0)));
     }

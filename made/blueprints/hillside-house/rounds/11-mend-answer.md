@@ -13,7 +13,7 @@ This version hasn't been built or checked yet.
     "the hillside behind the room": { "lo": [-2000, 3600, -10000], "hi": [2000, 7000, -9200] }
   },
   "steps": [
-    { "id": "hill-stairs", "work": { "build": { "blueprint": "13aa30ea967dc835da54b2808a84aed6cc60fa07312fd6187b4bf6112a868294", "at": [0, 0, 0] } } },
+    { "id": "hill-stairs", "work": { "build": { "blueprint": "67c4e26cf679e3f4263de57dbc2b48110ca387be1b926ee6caf814ab8664e710", "at": [0, 0, 0] } } },
     { "id": "whole-hill", "work": { "survey": [{ "at": [0, 4000, -8500], "is": "solid" }, { "at": [2600, 2000, -8000], "is": "stone" }] } },
     { "id": "porch-mouth", "work": { "dig": { "box": { "lo": [-1100, 0, -2300], "hi": [1100, 1300, -1910] } } } },
     { "id": "front-ground", "work": { "dig": { "box": { "lo": [-2000, -100, -3200], "hi": [2000, 1300, -2000] } } } },
@@ -47,12 +47,12 @@ This version hasn't been built or checked yet.
     { "id": "mattress", "work": { "add": { "of": "moss", "what": { "box": { "lo": [2000, 350, -8750], "hi": [3050, 450, -6750] } } } } },
     { "id": "bed-edge", "work": { "add": { "of": "wood", "what": { "box": { "lo": [1850, 0, -8800], "hi": [2000, 650, -6700] } } } } },
     { "id": "shelf", "work": { "add": { "of": "wood", "what": { "box": { "lo": [-1700, 1300, -9100], "hi": [1500, 1460, -8600] } } } } },
-    { "id": "bench", "work": { "place": { "module": "elements/modules/bench.wasm", "sha256": "dde304c05cf723fdbe5f32ba06132daa11e5bd4b7ba0c4d51cc1355c7a8715de", "at": [-1000, 0, -6600], "turn": 90.0 } } },
+    { "id": "bench", "work": { "place": { "module": "elements/modules/bench.wasm", "sha256": "c38b64e454ff9f80ccae402389e3c745133411a0abf19264fd74df298f3088c1", "at": [-1000, 0, -6600], "turn": 90.0 } } },
     { "id": "hall-lantern", "work": { "place": { "module": "lantern", "at": [-850, 900, -4100], "turn": 90, "scale": 0.25 } } },
     { "id": "mantel-lantern", "work": { "place": { "module": "lantern", "at": [-1800, 1460, -6600], "turn": 90, "scale": 0.3 } } },
     { "id": "shelf-lantern", "work": { "place": { "module": "lantern", "at": [1100, 1460, -8800], "scale": 0.3 } } },
     { "id": "bed-lantern", "work": { "place": { "module": "lantern", "at": [1600, 0, -6400], "turn": 90, "scale": 0.45 } } },
-    { "id": "door", "work": { "fit": { "module": "elements/modules/hobbit-door.wasm", "sha256": "df36356a6e1cd84129947e1bfdf932bc24c55e034df7fd14b86df86e9bd3fad2", "from": [0, 1600, -1000], "in": [0, 1100, -3000] } } }
+    { "id": "door", "work": { "fit": { "module": "elements/modules/hobbit-door.wasm", "sha256": "bf00d9d346ac9ce4f9f3a8625ad3511759a6c3f4dd735fb70997e27a60c04c09", "from": [0, 1600, -1000], "in": [0, 1100, -3000] } } }
   ],
   "checks": [
     { "name": "one comes up the steps, through the door and to the bedside", "walk": { "size": 1700, "through": [[0, -1000, 2500], [0, 0, -1200], [0, 0, -3000], [0, 0, -6400], [1500, 0, -7600]] } },

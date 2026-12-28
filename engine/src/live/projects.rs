@@ -7,7 +7,8 @@
 //! the receipt if it is what the step would have made, or what the strokes after it
 //! leave of that (`World::found`). Of the steps still to do, the owner may change
 //! the operations, the costs and who does them (`Action::ReviseProject`), or give
-//! all of them up (`Action::CancelProject`). What was done stays as it is either way.
+//! all of them up (`Action::CancelProject`). What was done stays as it is either way, until its
+//! owner has it taken down again (`Action::TakeDown`, `taken`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,8 +19,10 @@ use wasmtime::{Result, bail};
 use super::action::Refused;
 use super::{Action, Actor, SculptTarget, World};
 use crate::edit::{Edit, Op, Shape};
+use crate::laws::length;
 use crate::math::Exact;
 use crate::physics::WorldMode;
+use crate::{SIZES, Size};
 
 const MAX_PROJECTS: usize = 64;
 pub const MAX_STEPS: usize = 64;
@@ -67,11 +70,17 @@ pub enum Work {
     Survey { probes: Vec<Probe> },
     Stroke { action: Box<Action> },
     Place { action: Box<Action>, module_sha256: String },
+    /// `module_sha256`: of what is taken away, if anything stood there (`NO_ONE`, if not).
+    Take { action: Box<Action>, module_sha256: Option<String> },
 }
+
+/// The id no element has: what a step takes away where nothing stood.
+pub const NO_ONE: u32 = 0;
 
 impl Work {
     pub fn resolved(action: &Action, module_sha256: Option<&str>) -> Result<Self> {
         let work = match module_sha256 {
+            of if matches!(action, Action::Remove { .. }) => Self::Take { action: Box::new(action.clone()), module_sha256: of.map(String::from) },
             None => Self::Stroke { action: Box::new(action.clone()) },
             Some(hash) => Self::Place { action: Box::new(action.clone()), module_sha256: hash.into() },
         };
@@ -86,6 +95,11 @@ impl Work {
             Self::Survey { probes } => !probes.is_empty(),
             Self::Stroke { action } => action.is_finite() && matches!(**action, Action::Sculpt { target: SculptTarget::Terrain { aimed: None }, .. }),
             Self::Place { action, module_sha256 } => action.is_finite() && matches!(**action, Action::Place { seed: Some(_), .. }) && valid_hash(module_sha256),
+            Self::Take { action, module_sha256 } => match (&**action, module_sha256) {
+                (Action::Remove { id }, Some(hash)) => *id != NO_ONE && valid_hash(hash),
+                (Action::Remove { id }, None) => *id == NO_ONE,
+                _ => false,
+            },
         }
     }
 
@@ -93,14 +107,14 @@ impl Work {
     pub fn action(&self) -> Option<&Action> {
         match self {
             Self::Survey { .. } => None,
-            Self::Stroke { action } | Self::Place { action, .. } => Some(action),
+            Self::Stroke { action } | Self::Place { action, .. } | Self::Take { action, .. } => Some(action),
         }
     }
 
     pub(crate) fn action_mut(&mut self) -> Option<&mut Action> {
         match self {
             Self::Survey { .. } => None,
-            Self::Stroke { action } | Self::Place { action, .. } => Some(action),
+            Self::Stroke { action } | Self::Place { action, .. } | Self::Take { action, .. } => Some(action),
         }
     }
 
@@ -115,6 +129,7 @@ impl Work {
     pub fn module_sha256(&self) -> Option<&str> {
         match self {
             Self::Place { module_sha256, .. } => Some(module_sha256),
+            Self::Take { module_sha256, .. } => module_sha256.as_deref(),
             _ => None,
         }
     }
@@ -128,6 +143,9 @@ pub struct Step {
     pub cost: Cost,
     pub work: Work,
 }
+
+/// Why a project is not begun whose number another has: two who began one at once.
+pub const ID_IN_USE: &str = "project id in use";
 
 /// The order is the prerequisite chain. Coordinates and size are millimetres.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,7 +206,7 @@ impl Project {
                         bail!("survey exceeds site or sample limit");
                     }
                 }
-                work @ (Work::Stroke { .. } | Work::Place { .. }) if work.valid() => {}
+                work @ (Work::Stroke { .. } | Work::Place { .. } | Work::Take { .. }) if work.valid() => {}
                 _ => bail!("invalid project work"),
             }
             if let Some(component) = self.completed.get(i)
@@ -222,6 +240,25 @@ impl Project {
 
     pub fn completed(&self) -> usize {
         self.completed.len()
+    }
+
+    /// The names of its steps done from `from` on, a step or a design it builds, or all of them: what is
+    /// taken down with them (`Action::TakeDown`). `Err`: there is no such step, or it is not done.
+    pub fn steps_from(&self, from: Option<&str>) -> std::result::Result<Vec<String>, String> {
+        let is = |step: &Step, name: &str| step.name.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        let first = match from {
+            None => 0,
+            Some(name) => self.plan.steps.iter().position(|s| is(s, name)).ok_or_else(|| format!("it has no step {name:?}: {}", self.plan.steps.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))?,
+        };
+        match self.plan.steps[..self.completed()].get(first..) {
+            Some(done) if from.is_none() || !done.is_empty() => Ok(done.iter().map(|s| s.name.clone()).collect()),
+            _ => Err(format!("{} is not done yet: there is nothing of it to take down", from.unwrap_or("it"))),
+        }
+    }
+
+    /// What the step `index` set down, if it is done and set something down.
+    pub fn component(&self, index: usize) -> Option<u32> {
+        *self.completed.get(index)?
     }
 
     pub fn components(&self) -> impl Iterator<Item = (&str, u32)> {
@@ -297,6 +334,19 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     crate::math::dot3(d, d).sqrt()
 }
 
+/// What becomes of a project of which something is taken down.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Then {
+    /// It is to be done again: what was done after a step goes with it.
+    #[default]
+    Again,
+    /// The project is over, and what else it built stays.
+    Over,
+    /// It goes on by another plan, for the same place: what is left of it comes first in that, as it was
+    /// done and for what it cost, whatever its steps are called now.
+    Into(Arc<Plan>),
+}
+
 /// Attached to the same history entry as the native edit or placement.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change {
@@ -310,6 +360,8 @@ pub enum Change {
     },
     Revise { from: Arc<Plan>, to: Arc<Plan> },
     Cancel(Arc<Project>),
+    /// Steps of it taken down: it as it was, and as it is, if it goes on.
+    TakeDown { from: Arc<Project>, to: Option<Arc<Project>> },
 }
 
 /// What of a step's result is not there, and where.
@@ -362,7 +414,9 @@ fn points_within(edit: &Edit, near: f32) -> Vec<[f32; 3]> {
             for k in 0..nz {
                 let d = [along(i, nx, reach[0]), along(j, ny, reach[1]), along(k, nz, reach[2])];
                 let p = [0, 1, 2].map(|a| edit.center[a] + d[a]);
-                if edit.distance(p) <= -(near.least(half[0].least(half[1]).least(half[2]) * 0.5)) {
+                // The outermost of them lie at just that depth: a hair is left for the rounding, which
+                // would else drop a whole side of them.
+                if edit.distance(p) <= -0.99 * near.least(half[0].least(half[1]).least(half[2]) * 0.5) {
                     out.push(p);
                 }
             }
@@ -372,6 +426,22 @@ fn points_within(edit: &Edit, near: f32) -> Vec<[f32; 3]> {
         out.push(edit.center);
     }
     out
+}
+
+/// Why one who is `size` tall now cannot go on with `plan`, if they cannot: each step was measured
+/// at the size it was planned for, and is done at that.
+fn wrong_size(plan: &Plan, size: f32) -> Option<String> {
+    let for_size = plan.size_mm as f32 / 1000.0;
+    let who = SIZES.iter().find(|(_, h)| *h == for_size).map_or("someone", |(s, _)| match s {
+        Size::Tiny => "a tiny",
+        Size::Person => "a person",
+    });
+    let change = if size < for_size { "grow" } else { "shrink" };
+    (size != for_size).then(|| format!("this was planned for {who} {} tall: {change} to that size to go on", length(for_size)))
+}
+
+fn wrong_mode(of: WorldMode) -> String {
+    format!("this was begun in {} mode, and can only go on in it", of.name())
 }
 
 impl World {
@@ -444,7 +514,12 @@ impl World {
                     (Some(id), _) => Ok(Some(id)),
                 }
             }
-            _ => Err(Missing { at: [0.0; 3], what: "only a stroke on the ground or a placement is found done, not what is asked".into() }),
+            // What was to be taken away is, when it is there no more, whoever took it.
+            Action::Remove { id } => match self.find(*id) {
+                None => Ok(None),
+                Some(pl) => Err(Missing { at: pl.pos, what: format!("the {} still stands", self.element_name(*id)) }),
+            },
+            _ => Err(Missing { at: [0.0; 3], what: "only a stroke on the ground, a placement or a taking away is found done, not what is asked".into() }),
         }
     }
 
@@ -546,6 +621,24 @@ impl World {
         };
         let of = edit.material.map_or("what is put", |m| m.name());
         Err(Missing { at: points[at], what: format!("{of} put into solid {} is not seen, and nothing digs that out first", now[at].material.name()) })
+    }
+
+    /// Whether what `edit` puts down is ground that lay there before anyone built, all about it too, so
+    /// that nothing of it is ever seen: what it is of. Not where a stroke of `after` digs into it.
+    pub(crate) fn buried(&mut self, size: f32, edit: &Edit, after: &[Edit]) -> Result<Option<crate::Material>, Missing> {
+        let near = NEAR * size;
+        if edit.op != Op::Add || after.iter().any(|a| a.op == Op::Carve && (0..3).all(|k| (a.center[k] - edit.center[k]).abs() < a.shape.half_extents()[k] + edit.shape.half_extents()[k] + near)) {
+            return Ok(None);
+        }
+        let (lo, hi) = edit.bounds();
+        if self.edits.edits().iter().any(|e| {
+            let (l, h) = e.bounds();
+            e.op == Op::Add && (0..3).all(|k| l[k] < hi[k] && lo[k] < h[k])
+        }) {
+            return Ok(None);
+        }
+        let points = points_within(edit, near);
+        Ok(if self.seen_of(edit, size, &points, &[])?.is_empty() { edit.material } else { None })
     }
 
     /// Where something too thin to be drawn is left within `edit`, all of `points` in it being open, as
@@ -652,19 +745,20 @@ impl World {
 
     pub(super) fn prepare_project(&mut self, actor: &Actor<'_>, request: &Action) -> Result<Option<Change>, Refused> {
         let deny = |why: &str| Refused::Denied(why.into());
-        let same_size = |plan: &Plan| actor.body.size == plan.size_mm as f32 / 1000.0;
+        let wrong_size = |plan: &Plan| wrong_size(plan, actor.body.size).map_or(Ok(()), |why| Err(Refused::Denied(why)));
         match request {
             Action::StartProject { plan } => {
                 if let Some(old) = self.project(plan.id) {
                     return Err(if old.owner == actor.id && old.plan == *plan {
                         Refused::Unchanged("project already started".into())
                     } else {
-                        deny("project id in use")
+                        deny(ID_IN_USE)
                     });
                 }
-                if self.projects.0.len() >= MAX_PROJECTS || !same_size(plan) {
-                    return Err(deny("project limit or wrong builder size"));
+                if self.projects.0.len() >= MAX_PROJECTS {
+                    return Err(deny("too much is being built already: finish something, or give it up"));
                 }
+                wrong_size(plan)?;
                 let p = Project { owner: actor.id.into(), mode: self.mode, plan: plan.clone(), completed: vec![] };
                 p.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                 Ok(Some(Change::Start(Arc::new(p))))
@@ -682,9 +776,7 @@ impl World {
                 if !same || plan.steps.len() < done || plan.steps[..done] != p.plan.steps[..done] {
                     return Err(deny("only what is not done yet can be changed"));
                 }
-                if !same_size(plan) {
-                    return Err(deny("project mode or builder size changed"));
-                }
+                wrong_size(plan)?;
                 Project { plan: plan.clone(), ..(*p).clone() }.validate().map_err(|e| Refused::Denied(e.to_string()))?;
                 Ok(Some(Change::Revise { from: p.plan.clone(), to: plan.clone() }))
             }
@@ -694,6 +786,38 @@ impl World {
                     return Err(deny("only the project owner can give it up"));
                 }
                 Ok(Some(Change::Cancel(p)))
+            }
+            Action::TakeDown { project, steps, then } => {
+                let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
+                if p.owner != actor.id {
+                    return Err(deny("only the project owner can take it down"));
+                }
+                let named: BTreeSet<&str> = steps.iter().map(String::as_str).collect();
+                let done = &p.plan.steps[..p.completed()];
+                let here: Vec<bool> = done.iter().map(|s| named.contains(s.name.as_str())).collect();
+                let many = here.iter().filter(|h| **h).count();
+                if many != steps.len() || (many == 0 && *then == Then::Again) {
+                    return Err(deny("name steps that are done, each once"));
+                }
+                let left = done.len() - many;
+                let to = match then {
+                    Then::Again if here[..left].contains(&true) => return Err(deny("what was done after a step goes with it")),
+                    Then::Again => Some(Project { completed: p.completed[..left].to_vec(), ..(*p).clone() }),
+                    Then::Over => None,
+                    Then::Into(plan) => {
+                        let stays: Vec<usize> = (0..done.len()).filter(|&i| !here[i]).collect();
+                        let same = (p.plan.id, p.plan.origin, p.plan.turn, p.plan.size_mm) == (plan.id, plan.origin, plan.turn, plan.size_mm);
+                        let kept = plan.steps.len() >= left && stays.iter().zip(&plan.steps).all(|(&i, s)| (&done[i].work, done[i].cost) == (&s.work, s.cost));
+                        if !same || !kept {
+                            return Err(deny("what is left of it comes first in what it is made into, as it was done"));
+                        }
+                        wrong_size(plan)?;
+                        let to = Project { plan: plan.clone(), completed: stays.iter().map(|&i| p.completed[i]).collect(), ..(*p).clone() };
+                        to.validate().map_err(|e| Refused::Denied(e.to_string()))?;
+                        Some(to)
+                    }
+                }.map(Arc::new);
+                Ok(Some(Change::TakeDown { from: p, to }))
             }
             Action::BuildStep { project, step, delegated, found } => {
                 let p = self.projects.0.get(project).cloned().ok_or_else(|| deny("unknown project"))?;
@@ -711,9 +835,10 @@ impl World {
                 if *delegated && !s.delegated {
                     return Err(deny("outside approval"));
                 }
-                if self.mode != p.mode || !same_size(&p.plan) {
-                    return Err(deny("project mode or builder size changed"));
+                if self.mode != p.mode {
+                    return Err(Refused::Denied(wrong_mode(p.mode)));
                 }
+                wrong_size(&p.plan)?;
                 // Physical work always takes at least one tick. A zero estimate
                 // only authorizes a receipt for work already present.
                 if !found && s.work.action().is_some() && s.cost.ticks == 0 {
@@ -729,12 +854,22 @@ impl World {
                         return Err(deny("project module changed"));
                     }
                 }
+                if let (false, Some(sha), Some(Action::Remove { id })) = (*found, s.work.module_sha256(), s.work.action())
+                    && self.find(*id).map(|pl| pl.module.clone()).is_some_and(|m| self.catalog.sha256_of(&m) != Some(sha))
+                {
+                    return Err(deny("what stands there is not what was to be taken away"));
+                }
                 self.check_surveys(*project, index).map_err(Refused::Denied)?;
                 let component = if *found { self.found_step(&p, index).map_err(Refused::Denied)? } else { None };
                 Ok(Some(Change::Step { id: *project, index, component, found: *found }))
             }
             _ => Ok(None),
         }
+    }
+
+    /// Why the project `id` cannot go on while its builder is `size` tall, if it cannot: it waits.
+    pub fn project_waits(&self, id: u32, size: f32) -> Option<String> {
+        wrong_size(&self.project(id)?.plan, size)
     }
 
     /// What the step `index` of `p` would make, found there, made by hand: the component it is.
@@ -764,9 +899,10 @@ impl World {
             Change::Start(p) | Change::Cancel(p) => &p.plan,
             Change::Revise { to, .. } => to,
             Change::Step { id, .. } => &self.project(*id).ok_or("unknown project")?.plan,
+            Change::TakeDown { from, .. } => &from.plan,
         };
-        if size != plan.size_mm as f32 / 1000.0 && !matches!(change, Change::Cancel(_)) {
-            return Err("project mode or builder size changed".into());
+        if let Some(why) = wrong_size(plan, size).filter(|_| !matches!(change, Change::Cancel(_) | Change::TakeDown { .. })) {
+            return Err(why);
         }
         if let Change::Step { id, index, component, found } = change {
             self.check_surveys(*id, *index)?;
@@ -790,6 +926,9 @@ impl World {
                 self.project(has.id).is_some_and(|p| p.plan == *has)
             }
             Change::Cancel(p) if forward => self.project(p.plan.id) == Some(p),
+            Change::TakeDown { from, .. } if forward => self.project(from.plan.id) == Some(from),
+            Change::TakeDown { to: Some(to), .. } => self.project(to.plan.id) == Some(to),
+            Change::TakeDown { from, to: None } => self.project(from.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
             Change::Cancel(p) => self.project(p.plan.id).is_none() && self.projects.0.len() < MAX_PROJECTS,
             Change::Step { id, index, .. } => self.project(*id).is_some_and(|p| {
                 (!forward || self.mode == p.mode) && p.completed() == index + usize::from(!forward)
@@ -804,6 +943,12 @@ impl World {
             Change::Start(p) => { self.projects.0.remove(&p.plan.id); }
             Change::Cancel(p) if forward => { self.projects.0.remove(&p.plan.id); }
             Change::Cancel(p) => { self.projects.0.insert(p.plan.id, p.clone()); }
+            Change::TakeDown { from, to } => {
+                match if forward { to.as_ref() } else { Some(from) } {
+                    Some(p) => self.projects.0.insert(from.plan.id, p.clone()),
+                    None => self.projects.0.remove(&from.plan.id),
+                };
+            }
             Change::Revise { from, to } => {
                 let plan = if forward { to } else { from };
                 Arc::make_mut(self.projects.0.get_mut(&plan.id).expect("checked project")).plan = plan.clone();

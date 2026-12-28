@@ -114,7 +114,7 @@ pub fn mass_by_material(scene: &Scene, scale: f32) -> Vec<(Material, f32)> {
             if indices.is_empty() {
                 continue;
             }
-            let part = crate::MeshData { vertices: mesh.vertices.clone(), indices };
+            let part = crate::MeshData { vertices: mesh.vertices.clone(), indices, fastened: Vec::new() };
             let alone = Scene { meshes: vec![part], instances: vec![crate::Instance { mesh: 0, ..*inst }], lights: Vec::new() };
             let kg = ObjectPhysics::compute(&alone, scale).world_mass_kg;
             match out.iter_mut().find(|(o, _)| *o == m) {
@@ -210,7 +210,9 @@ impl ObjectPhysics {
                 solid_triangles += tri_count;
             }
             let vol = abs_f32(signed_vol);
-            if vol > 1e-6 {
+            // What encloses less than a cubic centimetre is weighed by its volume if it encloses it:
+            // a sheet or a ribbon, which encloses none, by the box about it.
+            if vol > 1e-6 || (vol > 0.0 && encloses(mesh)) {
                 total_vol += vol;
                 total_mass_unit += abs_f32(weighted_vol);
             } else if tri_count > 0 {
@@ -300,9 +302,103 @@ impl ObjectPhysics {
                 }
             }
         }
-        let Some(grid) = crate::support::Grid::over(box_lo, box_hi, 32) else {
+        let add_boxes: Vec<([f32; 3], [f32; 3])> = edits.iter().filter(|e| e.op == Op::Add).map(|e| e.influence_bounds()).collect();
+        let Some(all) = Counted::over(box_lo, box_hi, &base, sdf, edits, &add_boxes) else {
             return base;
         };
+        let base_cells = all.base;
+        // A piece masked out of something larger is counted by itself, in cells of its own size: in the
+        // whole's, a twig sawn off a tree was between them and weighed nothing.
+        let (tight_lo, tight_hi) = left_by(edits, box_lo, box_hi);
+        let share = |c: &Counted| c.cell_vol / all.cell_vol;
+        let kept = if (tight_lo, tight_hi) == (box_lo, box_hi) { all } else { Counted::over(tight_lo, tight_hi, &base, sdf, edits, &add_boxes).unwrap_or(all) };
+        let Counted { cell_vol, kept: kept_base, added: added_cells, added_mass: added_mass_unit, lo: elo, hi: ehi, materials: mat_mask, .. } = kept;
+        if base_cells < 8 && added_cells == 0 {
+            return base;
+        }
+        if kept_base == base_cells && cell_vol == all.cell_vol && added_cells == 0 {
+            return base;
+        }
+        if kept_base == 0 && added_cells == 0 {
+            return ObjectPhysics {
+                local_volume_m3: 0.0,
+                world_mass_kg: 0.0,
+                ..base
+            };
+        }
+        let ratio = if base_cells > 0 { kept_base as f32 / base_cells as f32 * share(&kept) } else { 0.0 };
+        let s3 = scale * scale * scale;
+        let local_volume_m3 = base.local_volume_m3 * ratio + added_cells as f32 * cell_vol;
+        let world_mass_kg = base.world_mass_kg * ratio + added_mass_unit * s3;
+        // Tight surviving voxel bounds (each cell already spans `±0.5 * cell` around its center),
+        // clamped to `box_lo..box_hi`. `rooted` stays from the clipped mesh; `roots_hold` +
+        // `Uprooted` tracks whether a promoted/masked piece's roots still reach terrain.
+        let local_lo = [0, 1, 2].map(|a| max_f32(elo[a], box_lo[a]));
+        let local_hi = [0, 1, 2].map(|a| min_f32(ehi[a], box_hi[a]));
+        let local_lo = [0, 1, 2].map(|a| min_f32(local_lo[a], local_hi[a]));
+        let local_center = [(local_lo[0] + local_hi[0]) * 0.5, (local_lo[1] + local_hi[1]) * 0.5, (local_lo[2] + local_hi[2]) * 0.5];
+        let ext = [local_hi[0] - local_lo[0], local_hi[1] - local_lo[1], local_hi[2] - local_lo[2]];
+        let local_span = max_f32(ext[0], max_f32(ext[1], ext[2]));
+        ObjectPhysics {
+            local_lo,
+            local_hi,
+            local_center,
+            local_volume_m3,
+            world_mass_kg,
+            world_span: local_span * scale,
+            rooted: base.rooted,
+            solid_triangles: base.solid_triangles,
+            dominant_material: base.dominant_material,
+            material_mask: mat_mask,
+        }
+    }
+}
+
+/// Cells of a solid counted (`ObjectPhysics::compute_edited`): a cell's volume, how many were in it as
+/// made, how many of those the edits leave and how many they add, what those weigh, and about all.
+#[derive(Clone, Copy)]
+struct Counted {
+    cell_vol: f32,
+    base: u32,
+    kept: u32,
+    added: u32,
+    added_mass: f32,
+    lo: [f32; 3],
+    hi: [f32; 3],
+    materials: u16,
+}
+
+/// The box `lo` to `hi` less what whole boxes carve off its sides.
+fn left_by(edits: &[Edit], mut lo: [f32; 3], mut hi: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    if edits.iter().any(|e| e.op == Op::Add) {
+        return (lo, hi);
+    }
+    for _ in 0..3 {
+        for e in edits.iter().filter(|e| matches!(e.shape, Shape::Box { round: 0.0, .. }) && e.spare.is_none() && e.only.is_none()) {
+            let whole = e.cut.is_none_or(|c| (0..3).map(|a| c.normal[a] * if c.normal[a] > 0.0 { hi[a] } else { lo[a] }).sum::<f32>() < c.offset);
+            let (a, b) = e.bounds();
+            for k in 0..3 {
+                if !whole || (0..3).any(|j| j != k && !(a[j] <= lo[j] && b[j] >= hi[j])) {
+                    continue;
+                }
+                if a[k] <= lo[k] && b[k] > lo[k] {
+                    lo[k] = b[k];
+                }
+                if b[k] >= hi[k] && a[k] < hi[k] {
+                    hi[k] = a[k];
+                }
+                if lo[k] >= hi[k] {
+                    return (lo, lo);
+                }
+            }
+        }
+    }
+    (lo, hi)
+}
+
+impl Counted {
+    fn over(box_lo: [f32; 3], box_hi: [f32; 3], base: &ObjectPhysics, sdf: &crate::mesh_sdf::MeshSdf, edits: &[Edit], add_boxes: &[([f32; 3], [f32; 3])]) -> Option<Counted> {
+        let grid = crate::support::Grid::over(box_lo, box_hi, 32)?;
         let cell = grid.cell;
         let cell_vol = cell * cell * cell;
         let mut base_cells = 0u32;
@@ -316,7 +412,6 @@ impl ObjectPhysics {
         // Hierarchical 4x4x4 block skip for speed without losing determinism.
         const BLOCK: usize = 4;
         let block_reach = 0.866_025_4 * (BLOCK as f32) * cell;
-        let add_boxes: Vec<([f32; 3], [f32; 3])> = edits.iter().filter(|e| e.op == Op::Add).map(|e| e.influence_bounds()).collect();
         for bz in (0..grid.dims[2]).step_by(BLOCK) {
             let z_end = (bz + BLOCK).min(grid.dims[2]);
             for by in (0..grid.dims[1]).step_by(BLOCK) {
@@ -375,44 +470,7 @@ impl ObjectPhysics {
                 }
             }
         }
-        if base_cells < 8 && added_cells == 0 {
-            return base;
-        }
-        if kept_base == base_cells && added_cells == 0 {
-            return base;
-        }
-        if kept_base == 0 && added_cells == 0 {
-            return ObjectPhysics {
-                local_volume_m3: 0.0,
-                world_mass_kg: 0.0,
-                ..base
-            };
-        }
-        let ratio = if base_cells > 0 { kept_base as f32 / base_cells as f32 } else { 0.0 };
-        let s3 = scale * scale * scale;
-        let local_volume_m3 = base.local_volume_m3 * ratio + added_cells as f32 * cell_vol;
-        let world_mass_kg = base.world_mass_kg * ratio + added_mass_unit * s3;
-        // Tight surviving voxel bounds (each cell already spans `±0.5 * cell` around its center),
-        // clamped to `box_lo..box_hi`. `rooted` stays from the clipped mesh; `roots_hold` +
-        // `Uprooted` tracks whether a promoted/masked piece's roots still reach terrain.
-        let local_lo = [0, 1, 2].map(|a| max_f32(elo[a], box_lo[a]));
-        let local_hi = [0, 1, 2].map(|a| min_f32(ehi[a], box_hi[a]));
-        let local_lo = [0, 1, 2].map(|a| min_f32(local_lo[a], local_hi[a]));
-        let local_center = [(local_lo[0] + local_hi[0]) * 0.5, (local_lo[1] + local_hi[1]) * 0.5, (local_lo[2] + local_hi[2]) * 0.5];
-        let ext = [local_hi[0] - local_lo[0], local_hi[1] - local_lo[1], local_hi[2] - local_lo[2]];
-        let local_span = max_f32(ext[0], max_f32(ext[1], ext[2]));
-        ObjectPhysics {
-            local_lo,
-            local_hi,
-            local_center,
-            local_volume_m3,
-            world_mass_kg,
-            world_span: local_span * scale,
-            rooted: base.rooted,
-            solid_triangles: base.solid_triangles,
-            dominant_material: base.dominant_material,
-            material_mask: mat_mask,
-        }
+        Some(Counted { cell_vol, base: base_cells, kept: kept_base, added: added_cells, added_mass: added_mass_unit, lo: elo, hi: ehi, materials: mat_mask })
     }
 }
 
@@ -574,7 +632,9 @@ fn transform_spare(sp: crate::edit::Spare, f: impl Fn([f32; 3]) -> [f32; 3]) -> 
 }
 
 /// Converts a world-space SDF `Edit` into an element's local coordinate frame so carved tunnels
-/// and notches travel and rotate with the element when it is chopped, toppled, or carried.
+/// and notches travel and rotate with the element when it is chopped, toppled, or carried. One that
+/// takes only some materials (`Edit::only`) shapes only things that are all of those where it
+/// reaches, so on a thing it is a carve like any.
 pub fn world_edit_to_local(edit: &Edit, tf: PlacementTransform) -> Edit {
     let inv = 1.0 / max_f32(tf.scale, 1e-5);
     let center = tf.world_to_local_point(edit.center);
@@ -586,7 +646,7 @@ pub fn world_edit_to_local(edit: &Edit, tf: PlacementTransform) -> Edit {
         }
     };
     let spare = edit.spare.map(|sp| transform_spare(sp, |p| tf.world_to_local_point(p)));
-    Edit { shape, center, blend: edit.blend * inv, stamp_size: edit.stamp_size * inv, spare, ..*edit }
+    Edit { shape, center, blend: edit.blend * inv, stamp_size: edit.stamp_size * inv, spare, only: None, ..*edit }
 }
 
 /// Converts an element-local `Edit` back to world space under `tf` (inverse of `world_edit_to_local`).
@@ -687,8 +747,9 @@ pub fn placement_pos_for_aim(phys: &ObjectPhysics, aim_world: [f32; 3], rot: [f3
     ]
 }
 
-/// Clips all meshes, instances, and lights of an element-local `Scene` against `planes`
-/// deterministically, capping cut cross-sections so solid meshes remain watertight.
+/// Clips the body of an element-local `Scene`, and its lights, against `planes` deterministically,
+/// capping cut cross-sections so solid meshes remain watertight. What is fastened to it is not cut:
+/// each part stays whole where its point is kept, and is gone where it is not (`fastened`).
 ///
 /// Preserves original mesh indices for dynamic instances (`id > 0`) so runtime `tick`/`interact`
 /// commands referencing mesh indices continue to match seamlessly; instances whose clipped mesh
@@ -705,12 +766,24 @@ pub fn clip_scene_scoped(scene: &Scene, planes: &[ClipPlane], limits: &[u32]) ->
         return scene.clone();
     }
     let scoped = limits.iter().any(|&l| l > 0);
+    // A point just on a plane is on the side its normal's first part above nought points to, so one
+    // of the two pieces has it, and not both.
+    let keeps = |p: &ClipPlane, at: [f32; 3]| {
+        let d = dot3(p.normal, at) - p.offset;
+        d > 0.0 || (d == 0.0 && p.normal.iter().find(|n| **n != 0.0).is_some_and(|n| *n > 0.0))
+    };
+    let (mut out_meshes, parted) = scene.parts_kept(&|idx, at, to| {
+        to != 0
+            || planes.iter().enumerate().all(|(i, p)| {
+                let lim = if scoped { limits.get(i).copied().unwrap_or(0) } else { 0 };
+                (lim > 0 && idx as u32 >= lim) || keeps(p, at)
+            })
+    });
 
     // Track whether a mesh index has already been written into `out_meshes` at its original index
     // with the same instance transform and active clip mask. For distinct transforms or scopes
     // sharing a mesh, allocate a new slot.
     type TransformKey = ([u32; 3], [u32; 4], [u32; 3], u64);
-    let mut out_meshes: Vec<MeshData> = vec![MeshData::default(); scene.meshes.len()];
     let mut mesh_used_by: Vec<Option<TransformKey>> = vec![None; scene.meshes.len()];
     let mut out_instances = Vec::with_capacity(scene.instances.len());
 
@@ -723,8 +796,12 @@ pub fn clip_scene_scoped(scene: &Scene, planes: &[ClipPlane], limits: &[u32]) ->
         )
     };
 
-    for (idx, &inst) in scene.instances.iter().enumerate() {
-        let Some(orig_mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
+    for (idx, inst) in parted.into_iter().enumerate() {
+        let Some(inst) = inst else { continue };
+        let Some(orig_mesh) = scene.meshes.get(inst.mesh as usize).filter(|m| m.fastened.is_empty()) else {
+            out_instances.push(inst);
+            continue;
+        };
         let mut mask = 0u64;
         let mut local_planes = Vec::with_capacity(planes.len());
         for (i, &p) in planes.iter().enumerate() {
@@ -747,6 +824,7 @@ pub fn clip_scene_scoped(scene: &Scene, planes: &[ClipPlane], limits: &[u32]) ->
         let key = tf_key(&inst, mask);
         let target_idx = match mesh_used_by[inst.mesh as usize] {
             None => {
+                // Of the body, it is as it was until now.
                 out_meshes[inst.mesh as usize] = clipped;
                 mesh_used_by[inst.mesh as usize] = Some(key);
                 inst.mesh
@@ -884,64 +962,6 @@ pub fn revalidate_affordances(
     out
 }
 
-pub(crate) fn masks_decoration(e: &Edit) -> bool {
-    e.cut.is_none() && e.op == Op::Carve && e.blend == 0.0 && matches!(e.shape, Shape::Box { .. })
-}
-
-/// Removes triangles from non-solid (`solid: false`) decorative meshes (e.g. leaves, bridge rails)
-/// and lights that lie inside any sharp (`blend == 0`) `Op::Carve` box in `edits` (such as a
-/// non-planar component mask). Each query point is clamped into the element's solid AABB
-/// (`solid_lo..solid_hi`) first so decorative parts sitting just above or beside the solid (bridge
-/// handrails above the deck, oak leaves above boughs, moss caps on pillars) follow the solid piece
-/// directly beneath them. Solid meshes are kept untouched so `ObjectPhysics` bounds stay valid even
-/// for completely interior carved plugs.
-pub fn cull_non_solid_by_mask(scene: &Scene, edits: &[Edit], solid_lo: [f32; 3], solid_hi: [f32; 3]) -> Scene {
-    let boxes: Vec<&Edit> = edits.iter().filter(|e| masks_decoration(e)).collect();
-    if boxes.is_empty() {
-        return scene.clone();
-    }
-    let has_bounds = solid_lo.iter().chain(&solid_hi).all(|c| c.is_finite()) && (0..3).all(|a| solid_lo[a] <= solid_hi[a]);
-    let carved = |p: [f32; 3]| {
-        let q = if has_bounds { [0, 1, 2].map(|a| clamp_f32(p[a], solid_lo[a], solid_hi[a])) } else { p };
-        boxes.iter().any(|e| e.distance(q) < 0.0)
-    };
-    let mut out_meshes = scene.meshes.clone();
-    let mut out_instances = Vec::with_capacity(scene.instances.len());
-    for &inst in &scene.instances {
-        if inst.solid {
-            out_instances.push(inst);
-            continue;
-        }
-        let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
-        let xform = |p: [f32; 3]| {
-            let r = quat_rotate(inst.rot, [p[0] * inst.scale[0], p[1] * inst.scale[1], p[2] * inst.scale[2]]);
-            [inst.pos[0] + r[0], inst.pos[1] + r[1], inst.pos[2] + r[2]]
-        };
-        let mut kept = Vec::with_capacity(mesh.indices.len());
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            let a = xform(mesh.vertices[tri[0] as usize].pos);
-            let b = xform(mesh.vertices[tri[1] as usize].pos);
-            let c = xform(mesh.vertices[tri[2] as usize].pos);
-            let mid = [(a[0] + b[0] + c[0]) * (1.0 / 3.0), (a[1] + b[1] + c[1]) * (1.0 / 3.0), (a[2] + b[2] + c[2]) * (1.0 / 3.0)];
-            if !carved(mid) {
-                kept.extend_from_slice(tri);
-            }
-        }
-        if kept.is_empty() {
-            continue;
-        }
-        if kept.len() == mesh.indices.len() {
-            out_instances.push(inst);
-        } else {
-            let idx = out_meshes.len() as u32;
-            out_meshes.push(MeshData { vertices: mesh.vertices.clone(), indices: kept });
-            out_instances.push(Instance { mesh: idx, ..inst });
-        }
-    }
-    let out_lights = scene.lights.iter().copied().filter(|l| !carved(l.pos)).collect();
-    Scene { meshes: out_meshes, instances: out_instances, lights: out_lights }
-}
-
 /// Transforms a `ClipPlane` from element-local space into an instance's mesh-local space.
 fn plane_to_instance_local(plane: ClipPlane, inst: &Instance) -> ClipPlane {
     // Point `p` in mesh-local maps to element-local `w = inst.pos + R * (S * p)`.
@@ -983,7 +1003,7 @@ fn clip_mesh_one_plane(mesh: &MeshData, plane: ClipPlane, cap: bool) -> MeshData
         let mut out_indices = Vec::new();
         let tris: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
         clip_component_one_plane(&mesh.vertices, &tris, plane, false, &mut out_verts, &mut out_indices);
-        return MeshData { vertices: out_verts, indices: out_indices };
+        return MeshData { vertices: out_verts, indices: out_indices, fastened: Vec::new() };
     }
     let groups = split_mesh_components(mesh);
     let mut out_verts = Vec::new();
@@ -991,7 +1011,7 @@ fn clip_mesh_one_plane(mesh: &MeshData, plane: ClipPlane, cap: bool) -> MeshData
     for tris in groups {
         clip_component_one_plane(&mesh.vertices, &tris, plane, true, &mut out_verts, &mut out_indices);
     }
-    MeshData { vertices: out_verts, indices: out_indices }
+    MeshData { vertices: out_verts, indices: out_indices, fastened: Vec::new() }
 }
 
 /// Partitions triangle index triples into vertex-connected components (welding vertices within
@@ -1050,6 +1070,45 @@ pub(crate) fn split_mesh_components(mesh: &MeshData) -> Vec<Vec<[u32; 3]>> {
     groups
 }
 
+/// Whether every edge of `mesh` is between two of its faces, so that it has an inside.
+fn encloses(mesh: &MeshData) -> bool {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for v in &mesh.vertices {
+        for a in 0..3 {
+            (lo[a], hi[a]) = (min_f32(lo[a], v.pos[a]), max_f32(hi[a], v.pos[a]));
+        }
+    }
+    let grain = max_f32(1e-5 * len3(sub3(hi, lo)), 1e-9);
+    let at = |i: u32| mesh.vertices[i as usize].pos.map(|c| (c / grain).round() as i64);
+    let mut edges: BTreeMap<([i64; 3], [i64; 3]), u32> = BTreeMap::new();
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(at);
+        if a == b || b == c || c == a {
+            continue;
+        }
+        for (a, b) in [(a, b), (b, c), (c, a)] {
+            *edges.entry(if a < b { (a, b) } else { (b, a) }).or_default() += 1;
+        }
+    }
+    !edges.is_empty() && edges.values().all(|n| n % 2 == 0)
+}
+
+/// Whether no more of a part than the rounding of its corners is beyond `plane`: a cut level with one
+/// of its faces leaves nothing of it there, not that face as a sheet (hand test, G12).
+fn nothing_beyond(vertices: &[Vertex], tris: &[[u32; 3]], plane: ClipPlane) -> bool {
+    let (mut least, mut most) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for &i in tris.iter().flatten() {
+        let p = vertices[i as usize].pos;
+        let d = dot3(plane.normal, p) - plane.offset;
+        (least, most) = (min_f32(least, d), max_f32(most, d));
+        for a in 0..3 {
+            (lo[a], hi[a]) = (min_f32(lo[a], p[a]), max_f32(hi[a], p[a]));
+        }
+    }
+    most <= 1e-4 * len3(sub3(hi, lo)) && least < -most
+}
+
 fn clip_component_one_plane(
     vertices: &[Vertex],
     tris: &[[u32; 3]],
@@ -1059,7 +1118,9 @@ fn clip_component_one_plane(
     out_indices: &mut Vec<u32>,
 ) {
     let mut cut_edges: Vec<([f32; 3], [f32; 3], Material)> = Vec::new();
-    let mut has_strict_inside = false;
+    if cap && nothing_beyond(vertices, tris, plane) {
+        return;
+    }
 
     let push_tri = |verts: &mut Vec<Vertex>, indices: &mut Vec<u32>, a: Vertex, b: Vertex, c: Vertex| {
         let g = cross3(sub3(b.pos, a.pos), sub3(c.pos, a.pos));
@@ -1085,8 +1146,20 @@ fn clip_component_one_plane(
         let d0 = signed_d(v0.pos);
         let d1 = signed_d(v1.pos);
         let d2 = signed_d(v2.pos);
-        if d0 > 0.0 || d1 > 0.0 || d2 > 0.0 {
-            has_strict_inside = true;
+        // A face in the plane closes the piece whose side its solid is on, and is no part of the
+        // other: where that goes on beyond the plane beside it, the cut is capped round it.
+        if cap && d0 == 0.0 && d1 == 0.0 && d2 == 0.0 {
+            let g = cross3(sub3(v1.pos, v0.pos), sub3(v2.pos, v0.pos));
+            let vn = [0, 1, 2].map(|a| v0.normal[a] + v1.normal[a] + v2.normal[a]);
+            let inward = dot3(g, vn) < 0.0;
+            if (dot3(g, plane.normal) > 0.0) == inward {
+                push_tri(out_verts, out_indices, v0, v1, v2);
+            } else {
+                for (a, b) in [(v0, v1), (v1, v2), (v2, v0)] {
+                    cut_edges.push(if inward { (b.pos, a.pos, v0.material) } else { (a.pos, b.pos, v0.material) });
+                }
+            }
+            continue;
         }
 
         let in0 = d0 >= 0.0;
@@ -1154,7 +1227,7 @@ fn clip_component_one_plane(
         }
     }
 
-    if cap && has_strict_inside && cut_edges.len() >= 3 {
+    if cap && cut_edges.len() >= 3 {
         append_cap_polygons(&cut_edges, plane, out_verts, out_indices);
     }
 }
@@ -1227,6 +1300,7 @@ fn append_cap_polygons(
         }
     }
 
+    let mut loops = Vec::new();
     for start_idx in 0..edges.len() {
         if used[start_idx] {
             continue;
@@ -1297,42 +1371,34 @@ fn append_cap_polygons(
             }
         }
 
+        // Begun in its middle, an outline that does not close goes on before its beginning too.
+        while let Some(i) = (0..edges.len()).find(|&i| !closed && !used[i] && dist2(edges[i].1, ring[0]) <= LOOSE_D2) {
+            used[i] = true;
+            ring.insert(0, edges[i].0);
+        }
         if ring.len() < 3 {
             continue;
         }
-        // Only cap genuinely closed (or nearly closed within 1 mm) contours so open decorative
-        // ribbons don't get spurious fans. Note: when `closed` is true, `ring.pop()` already
-        // removed the duplicate closing vertex, so `ring.last() -> ring[0]` is a real edge!
-        if !closed && dist2(*ring.last().unwrap(), ring[0]) > 1e-6 {
+        // Only cap closed contours, or those a small part of their way round from it (a wheel's tyre
+        // whose two ends do not quite meet), so open decorative ribbons don't get spurious fans.
+        // Note: when `closed` is true, `ring.pop()` already removed the duplicate closing vertex, so
+        // `ring.last() -> ring[0]` is a real edge!
+        let round: f32 = ring.windows(2).map(|w| dist2(w[0], w[1]).sqrt()).sum();
+        if !closed && dist2(*ring.last().unwrap(), ring[0]).sqrt() > max_f32(1e-3, 0.02 * round) {
             continue;
         }
 
-        // Project onto `(u, v)` where CCW triangles have normal `+cap_n`.
-        let origin = ring[0];
-        let mut pts2: Vec<[f32; 2]> = ring
-            .iter()
-            .map(|&p| {
-                let d = sub3(p, origin);
-                [dot3(d, u), dot3(d, v)]
-            })
-            .collect();
+        loops.push(Loop { pts: ring.iter().map(|&p| [dot3(sub3(p, edges[0].0), u), dot3(sub3(p, edges[0].0), v)]).collect(), ring, material: mat });
+    }
 
-        // Ensure CCW winding in (u, v) so triangle cross products align with `cap_n = -plane.normal`.
-        if signed_area_2d(&pts2) < 0.0 {
-            ring.reverse();
-            pts2.reverse();
-        }
-        if abs_f32(signed_area_2d(&pts2)) < 1e-8 {
-            continue;
-        }
-
-        let tint = cut_face_tint(mat);
+    for Loop { ring, pts, material } in with_holes(loops) {
+        let tint = cut_face_tint(material);
         let base = verts.len() as u32;
         for &p in &ring {
-            verts.push(Vertex { pos: p, normal: cap_n, material: mat, tint });
+            verts.push(Vertex { pos: p, normal: cap_n, material, tint });
         }
 
-        let tris = ear_clip_2d(&pts2);
+        let tris = ear_clip_2d(&pts);
         if !tris.is_empty() {
             for [i0, i1, i2] in tris {
                 indices.extend_from_slice(&[base + i0 as u32, base + i1 as u32, base + i2 as u32]);
@@ -1347,13 +1413,87 @@ fn append_cap_polygons(
                 c[2] += p[2];
             }
             let c_idx = verts.len() as u32;
-            verts.push(Vertex { pos: [c[0] / n, c[1] / n, c[2] / n], normal: cap_n, material: mat, tint });
+            verts.push(Vertex { pos: [c[0] / n, c[1] / n, c[2] / n], normal: cap_n, material, tint });
             for i in 0..ring.len() {
                 let j = (i + 1) % ring.len();
                 indices.extend_from_slice(&[c_idx, base + i as u32, base + j as u32]);
             }
         }
     }
+}
+
+/// A closed outline of a cut, in the world and across the cut, seen from outside the piece it closes.
+struct Loop {
+    ring: Vec<[f32; 3]>,
+    pts: Vec<[f32; 2]>,
+    material: Material,
+}
+
+/// The outlines to fill, each counter-clockwise: a hole in another (a ring's or a pipe's inside: the
+/// next smaller within it, going round the other way) cut into it along a bridge, not filled too.
+fn with_holes(loops: Vec<Loop>) -> Vec<Loop> {
+    let mut loops: Vec<(f32, Loop)> = loops.into_iter().map(|l| (signed_area_2d(&l.pts), l)).filter(|(a, _)| abs_f32(*a) >= 1e-8).collect();
+    loops.sort_by(|a, b| abs_f32(b.0).total_cmp(&abs_f32(a.0)));
+    let parent: Vec<Option<usize>> = (0..loops.len()).map(|i| (0..i).rev().find(|&o| loops[i].1.pts.iter().all(|&p| inside_2d(&loops[o].1.pts, p)))).collect();
+    let mut hole = vec![false; loops.len()];
+    for i in 0..loops.len() {
+        hole[i] = parent[i].is_some_and(|o| !hole[o] && (loops[o].0 > 0.0) != (loops[i].0 > 0.0));
+    }
+    let mut out: Vec<Option<Loop>> = Vec::new();
+    for (i, (area, mut l)) in loops.into_iter().enumerate() {
+        // An outline counter-clockwise, a hole clockwise.
+        if (area < 0.0) != hole[i] {
+            l.ring.reverse();
+            l.pts.reverse();
+        }
+        out.push(Some(l));
+    }
+    for i in 0..out.len() {
+        if hole[i] {
+            let (inner, outer) = (out[i].take(), parent[i].and_then(|o| out[o].as_mut()));
+            if let (Some(inner), Some(outer)) = (inner, outer) {
+                bridge(outer, inner);
+            }
+        }
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// Cuts the hole `inner` into `outer`: out and back along the shortest way between two of their corners
+/// that crosses neither.
+fn bridge(outer: &mut Loop, inner: Loop) {
+    let (n, m) = (outer.pts.len(), inner.pts.len());
+    let mut ways: Vec<(f32, usize, usize)> = (0..n).flat_map(|o| (0..m).map(move |i| (o, i))).map(|(o, i)| (dist2_2d(outer.pts[o], inner.pts[i]), o, i)).collect();
+    ways.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    let crossed = |a: [f32; 2], b: [f32; 2]| {
+        let side = |l: &[[f32; 2]]| {
+            (0..l.len()).any(|k| {
+                let (c, d) = (l[k], l[(k + 1) % l.len()]);
+                let apart = |p: [f32; 2], q: [f32; 2]| dist2_2d(p, q) > 1e-12;
+                apart(a, c) && apart(a, d) && apart(b, c) && apart(b, d)
+                    && (cross2(a, b, c) > 0.0) != (cross2(a, b, d) > 0.0)
+                    && (cross2(c, d, a) > 0.0) != (cross2(c, d, b) > 0.0)
+            })
+        };
+        side(&outer.pts) || side(&inner.pts)
+    };
+    let Some(&(_, o, i)) = ways.iter().find(|&&(_, o, i)| !crossed(outer.pts[o], inner.pts[i])) else { return };
+    let round = (0..=m).map(|k| (i + k) % m);
+    let (pts, ring): (Vec<_>, Vec<_>) = round.map(|k| (inner.pts[k], inner.ring[k])).chain([(outer.pts[o], outer.ring[o])]).unzip();
+    outer.pts.splice(o + 1..o + 1, pts);
+    outer.ring.splice(o + 1..o + 1, ring);
+}
+
+/// Whether `p` is within the outline `pts`.
+fn inside_2d(pts: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    for k in 0..pts.len() {
+        let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 /// Deterministic ear-clipping triangulation for a CCW simple 2D polygon (including polygons with

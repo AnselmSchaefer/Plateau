@@ -195,7 +195,7 @@ mod tests {
 
     /// A mesh from flat faces, each with its own vertices and its normal as it is wound.
     fn faces(quads: &[[[f32; 3]; 4]], material: Material) -> MeshData {
-        let mut m = MeshData { vertices: Vec::new(), indices: Vec::new() };
+        let mut m = MeshData::default();
         for q in quads {
             let base = m.vertices.len() as u32;
             let corner = |pos| Vertex { pos, normal: [0.0; 3], material, tint: [255; 3] };

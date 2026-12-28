@@ -73,12 +73,14 @@ fn upper_bough(seed: u64, i: usize) -> Vec<(Point, f32)> {
 }
 
 /// One hanging strand of leaves from `top` down to `bottom`, bowing a little outward. It is
-/// drawn as a two-sided ribbon: a strip facing out and a second strip facing back.
-fn strand(m: &mut MeshBuilder, top: Point, out: Point, bottom: f32, r: &mut Seeds) {
+/// drawn as a two-sided ribbon: a strip facing out and a second strip facing back. It hangs from
+/// `wood`, a point in the bough that carries it.
+fn strand(m: &mut MeshBuilder, wood: Point, top: Point, out: Point, bottom: f32, r: &mut Seeds) {
     let len = max(top.y - bottom, 0.3);
     let bow = r.next(0.05, 0.18);
     let wide = r.next(0.045, 0.07);
     let g = r.next(0.0, 1.0);
+    m.hanging(wood);
     m.tint((120.0 + 50.0 * g) as u8, (175.0 + 40.0 * g) as u8, (70.0 + 30.0 * g) as u8);
     let n = 8;
     let mut front = Vec::with_capacity(n);
@@ -111,7 +113,7 @@ fn curtain(m: &mut MeshBuilder, knots: &[(Point, f32)], count: usize, r: &mut Se
         } else {
             r.next(0.25, 0.75)
         };
-        strand(m, top, out, bottom, r);
+        strand(m, along(knots, min(u, 0.97)).0, top, out, bottom, r);
     }
 }
 
@@ -195,11 +197,14 @@ impl Element for Willow {
                 let (at, _) = along(k, u);
                 let g = lr.next(0.0, 1.0);
                 leaves.tint((110.0 + 40.0 * g) as u8, (165.0 + 35.0 * g) as u8, (70.0 + 25.0 * g) as u8);
+                leaves.stiff(along(k, min(u, 0.97)).0);
                 leaves.ellipsoid(at + point(0.0, 0.15, 0.0), point(size, 0.42, size), 9, 5, Material::Leaf);
             }
         }
         leaves.tint(150, 200, 90);
+        leaves.stiff(point(0.02, 7.0, -0.01));
         leaves.ellipsoid(point(0.0, 7.0, 0.0), point(1.2, 0.7, 1.2), 10, 6, Material::Leaf);
+        leaves.stiff(point(0.05, 5.8, -0.02));
         leaves.ellipsoid(point(0.1, 5.8, -0.05), point(1.4, 0.7, 1.4), 10, 6, Material::Leaf);
         for k in lower.iter() {
             curtain(&mut leaves, k, 26, &mut lr);

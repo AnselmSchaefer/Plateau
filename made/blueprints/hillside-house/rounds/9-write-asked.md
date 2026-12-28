@@ -135,7 +135,7 @@ Read them with your Read tool, before you draw anything up:
       "id": "hill-stairs",
       "work": {
         "build": {
-          "blueprint": "13aa30ea967dc835da54b2808a84aed6cc60fa07312fd6187b4bf6112a868294",
+          "blueprint": "67c4e26cf679e3f4263de57dbc2b48110ca387be1b926ee6caf814ab8664e710",
           "at": [
             0,
             0,
@@ -783,7 +783,7 @@ Read them with your Read tool, before you draw anything up:
       "work": {
         "place": {
           "module": "elements/modules/bench.wasm",
-          "sha256": "dde304c05cf723fdbe5f32ba06132daa11e5bd4b7ba0c4d51cc1355c7a8715de",
+          "sha256": "c38b64e454ff9f80ccae402389e3c745133411a0abf19264fd74df298f3088c1",
           "at": [
             -1000,
             0,
@@ -798,7 +798,7 @@ Read them with your Read tool, before you draw anything up:
       "work": {
         "place": {
           "module": "elements/modules/lamp.wasm",
-          "sha256": "9d30a42d8ce5c5a6d7b6cd6f1375e18d866cf18217d6bf6de00e48ac31565232",
+          "sha256": "22527e7cb5715dd5fc9df7c5973f161841158f3cbdf203b932c375c2a5bb2beb",
           "at": [
             -850,
             900,
@@ -812,7 +812,7 @@ Read them with your Read tool, before you draw anything up:
       "work": {
         "place": {
           "module": "elements/modules/lamp.wasm",
-          "sha256": "9d30a42d8ce5c5a6d7b6cd6f1375e18d866cf18217d6bf6de00e48ac31565232",
+          "sha256": "22527e7cb5715dd5fc9df7c5973f161841158f3cbdf203b932c375c2a5bb2beb",
           "at": [
             -1800,
             1460,
@@ -826,7 +826,7 @@ Read them with your Read tool, before you draw anything up:
       "work": {
         "place": {
           "module": "elements/modules/lamp.wasm",
-          "sha256": "9d30a42d8ce5c5a6d7b6cd6f1375e18d866cf18217d6bf6de00e48ac31565232",
+          "sha256": "22527e7cb5715dd5fc9df7c5973f161841158f3cbdf203b932c375c2a5bb2beb",
           "at": [
             1100,
             1460,
@@ -840,7 +840,7 @@ Read them with your Read tool, before you draw anything up:
       "work": {
         "place": {
           "module": "elements/modules/lamp.wasm",
-          "sha256": "9d30a42d8ce5c5a6d7b6cd6f1375e18d866cf18217d6bf6de00e48ac31565232",
+          "sha256": "22527e7cb5715dd5fc9df7c5973f161841158f3cbdf203b932c375c2a5bb2beb",
           "at": [
             1650,
             0,
@@ -854,7 +854,7 @@ Read them with your Read tool, before you draw anything up:
       "work": {
         "fit": {
           "module": "elements/modules/hobbit-door.wasm",
-          "sha256": "df36356a6e1cd84129947e1bfdf932bc24c55e034df7fd14b86df86e9bd3fad2",
+          "sha256": "bf00d9d346ac9ce4f9f3a8625ad3511759a6c3f4dd735fb70997e27a60c04c09",
           "from": [
             0,
             1600,

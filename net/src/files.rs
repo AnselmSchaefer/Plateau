@@ -6,6 +6,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use plateau_engine::edit::WorldSave;
+use plateau_engine::gallery::{Gallery, Row};
 use plateau_engine::modules::{ModuleCheck, exact_bytes, locate, sha256_hex};
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +106,13 @@ pub fn of_world(save: &WorldSave, root: &Path, cache: &Cache) -> Result<Vec<File
     Ok(files)
 }
 
+/// What the Gallery at `root` says of those of `files` that may be placed or become: whoever joins
+/// searches those, as they have no Gallery of this world's things.
+pub fn rows_of(files: &[File], root: &Path) -> Vec<Row> {
+    let index = Gallery::at(root).index().unwrap_or_default();
+    index.rows.into_iter().filter(|r| files.iter().any(|f| f.placed && f.sha256 == r.sha256)).collect()
+}
+
 /// Files kept by their hash, and folders laid out of them.
 #[derive(Clone, Debug)]
 pub struct Cache(pub PathBuf);
@@ -144,7 +152,8 @@ impl Cache {
         Ok(sha256)
     }
 
-    /// A folder with `files`, all kept, each where it lies, and nothing else: a world's root.
+    /// A folder with `files`, all kept, each where it lies: a world's root. Nothing else is in it but what
+    /// whoever plays made there (designs, `play/src/workshop.rs`).
     pub fn lay_out(&self, files: &[File]) -> std::io::Result<PathBuf> {
         let list: String = files.iter().map(|f| format!("{} {}\n", f.sha256, f.path)).collect();
         let root = self.0.join("worlds").join(&sha256_hex(list.as_bytes())[..32]);

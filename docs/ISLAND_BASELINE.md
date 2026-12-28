@@ -127,7 +127,7 @@ already lodged as the copter is. Keep the isolated poses as collision probes.
 | `removing_a_lake_currently_restores_ground_around_a_tiny` | Removing the lake put the eyes of a tiny in the basin inside solid ground. | [`a_lake_is_not_taken_away_from_round_a_tiny_in_it`](../engine/tests/support.rs) |
 | `a_notched_tree_currently_falls_into_a_neighbours_plot` | A directed saw cut was refused. A notch outside the plot tipped the same trunk into it. | [`a_notch_that_would_tip_a_tree_into_a_neighbours_plot_is_refused`](../engine/tests/support.rs) |
 
-Refits, growth and native edits must pass the same checks before committing.
+Growth and native edits must pass the same checks before committing.
 
 1. Stage the complete change on the composed surface, including what disappears
    when a carving or lake is removed. Reapply local edits in a verified frame.

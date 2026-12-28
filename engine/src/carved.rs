@@ -172,13 +172,13 @@ impl Carver {
     /// Where bricks of two levels meet, skirts hide the seam (`brick`).
     pub fn carve_seen(&mut self, scene: &Scene, carving: &Carving, level: u32, eye: Option<Eye>) -> Scene {
         let _span = tracing::info_span!("carve", edits = carving.edits.len(), level).entered();
-        if !scene.instances.iter().any(|i| i.solid) {
+        if !scene.instances.iter().any(|i| scene.is_body(i)) {
             return scene.clone();
         }
         let solid = self.solid_mesh(scene, carving, level.min(MAX_LEVEL), eye);
         let mut out = Scene {
             meshes: scene.meshes.clone(),
-            instances: scene.instances.iter().filter(|i| !i.solid).copied().collect(),
+            instances: scene.instances.iter().filter(|i| !scene.is_body(i)).copied().collect(),
             lights: scene.lights.clone(),
         };
         if !solid.indices.is_empty() {
@@ -996,11 +996,11 @@ impl Wanted {
 
 }
 
-/// Every solid triangle of `scene`, in its frame.
+/// Every triangle of the body of `scene`, in its frame.
 fn solid_tris(scene: &Scene) -> Vec<Tri> {
     let mut out = Vec::new();
     for inst in &scene.instances {
-        if !inst.solid {
+        if !scene.is_body(inst) {
             continue;
         }
         let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };
@@ -1020,7 +1020,7 @@ fn solid_tris(scene: &Scene) -> Vec<Tri> {
 }
 
 fn to_mesh(tris: &[Tri]) -> MeshData {
-    let mut m = MeshData { vertices: Vec::with_capacity(tris.len() * 3), indices: Vec::with_capacity(tris.len() * 3) };
+    let mut m = MeshData { vertices: Vec::with_capacity(tris.len() * 3), indices: Vec::with_capacity(tris.len() * 3), fastened: Vec::new() };
     for t in tris {
         for v in t {
             m.indices.push(m.vertices.len() as u32);

@@ -75,6 +75,12 @@ struct Live {
     held: BTreeMap<String, Held>,
     /// What floats (how it does is worked out again).
     floating: Vec<u32>,
+    /// What of it lies on the bottom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aground: Vec<u32>,
+    /// `World::fall_limit`, if it is not the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fall_limit: Option<usize>,
     piloting: BTreeMap<String, u32>,
     held_inputs: BTreeMap<String, crate::Inputs>,
     unsettled: Option<Pending>,
@@ -91,7 +97,9 @@ struct Live {
     character_tiles: BTreeMap<String, [i32; 2]>,
     dynamics: Dynamics,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    stakes: BTreeMap<String, super::Stake>,
+    stakes: BTreeMap<String, Vec<super::Stake>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stood: BTreeMap<String, super::Stood>,
     #[serde(default, skip_serializing_if = "super::Keeping::is_empty")]
     keeping: super::Keeping,
 }
@@ -198,7 +206,7 @@ impl State {
 /// Whether `a` and `b` are the same thing in the same form, wherever each is and whatever its
 /// record says of when it was placed: its layer need not be made again.
 pub(super) fn same_form(a: &PlacedElement, b: &PlacedElement) -> bool {
-    a.module == b.module && a.seed == b.seed && a.params == b.params && a.scale == b.scale && a.clips == b.clips && a.clip_limits == b.clip_limits && a.promoted == b.promoted && a.local_edits == b.local_edits
+    a.module == b.module && a.seed == b.seed && a.params == b.params && a.scale == b.scale && a.clips == b.clips && a.clip_limits == b.clip_limits && a.promoted == b.promoted && a.local_edits == b.local_edits && a.part_edits == b.part_edits
 }
 
 impl World {
@@ -215,6 +223,8 @@ impl World {
             next_id: self.next_id,
             held: self.held.clone(),
             floating: self.floating.keys().copied().collect(),
+            aground: self.floating.iter().filter(|(_, c)| c.aground).map(|(&id, _)| id).collect(),
+            fall_limit: (self.fall_limit != super::FALL_LIMIT).then_some(self.fall_limit),
             piloting: self.piloting.clone(),
             held_inputs: self.held_inputs.clone(),
             unsettled: self.unsettled.clone(),
@@ -228,6 +238,7 @@ impl World {
             character_tiles: self.characters.iter().filter_map(|(p, c)| Some((p.clone(), c.tile?))).collect(),
             dynamics: self.scene.dynamics(&at_rest),
             stakes: self.stakes.clone(),
+            stood: self.stood.clone(),
             keeping: self.keeping.clone(),
         }
     }
@@ -472,8 +483,9 @@ impl World {
         }
         self.objects = objects;
         self.unsolid = live.unsolid.iter().cloned().collect();
-        let stale = CachedBuoyancy { state: BuoyancyState::Dry { floor_y: 0.0 }, world_rev: u64::MAX, rider_kg: 0.0 };
-        self.floating = live.floating.iter().map(|&id| (id, stale)).collect();
+        let stale = |aground| CachedBuoyancy { state: BuoyancyState::Dry { floor_y: 0.0 }, aground, world_rev: u64::MAX, rider_kg: 0.0 };
+        self.fall_limit = live.fall_limit.unwrap_or(super::FALL_LIMIT);
+        self.floating = live.floating.iter().map(|&id| (id, stale(live.aground.contains(&id)))).collect();
         self.shown.retain(|id, _| live.floating.binary_search(id).is_ok());
         self.vehicles.clone_from(&live.vehicles);
         for v in self.vehicles.values_mut() {
@@ -498,6 +510,7 @@ impl World {
         self.gazes.clone_from(&live.gazes);
         self.carried.clone_from(&live.carried);
         self.stakes.clone_from(&live.stakes);
+        self.stood.clone_from(&live.stood);
         self.keeping.clone_from(&live.keeping);
         self.moved_bodies.clone_from(&live.moved_bodies);
         self.pending = Pending::default();

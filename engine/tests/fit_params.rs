@@ -151,11 +151,36 @@ fn the_door_made_once_fits_three_openings_by_params_alone_and_again_once_each_is
     }
 }
 
+/// A hole of two balls one behind the other has a rim where they meet, too: the tester's door went to
+/// that one, 1.5 m further in and turned aside, when they aimed at the wall beyond it (G37). It goes to
+/// the first rim on the way in, facing out, wherever in the hole one aims. And there is no room in a
+/// ball for the door to swing inwards (G38); outwards there is.
+#[test]
+fn wherever_in_a_hole_one_aims_the_door_goes_to_its_mouth() {
+    let hole = [[32.0, 1.3, 48.7], [32.25, 1.25, 46.9]].map(|c| Edit::carve(Shape::Sphere { radius: 1.3 }, c, 0.0, None, PERSON));
+    let mut area = garden_with(&[&[block(1.0, PERSON)], &hole[..]].concat());
+    let from = [32.0f32, 1.6, 53.0];
+    let mut seen = Vec::new();
+    for to in [[32.2, 1.3, 46.0], [31.2, 1.0, 47.9], [32.9, 1.6, 47.7], [32.0, 2.4, 48.2], [33.2, 1.3, 46.6]] {
+        let d = [0, 1, 2].map(|a| to[a] - from[a]);
+        let l = d.iter().map(|c| c * c).sum::<f32>().sqrt();
+        let t = body::look(&mut area, from.map(f64::from), d.map(|c| c / l), PERSON, 20.0).unwrap().unwrap();
+        let normal = surface_normal(&mut area, t, PERSON).unwrap();
+        let site = SiteContext::measure(&mut area, &SiteProbe { target: t.map(|c| c as f32), normal, from: Some(from), size: PERSON }).unwrap();
+        let out = site.frame.local_to_world_dir([0.0, 0.0, 1.0]);
+        assert!((site.frame.pos[2] - 49.0).abs() < 0.35 && out[2] > 0.97, "aimed at {to:?}: {:?}, facing {out:?}", site.frame.pos);
+        let p = site.params();
+        let [inwards, outwards] = [p[site::P_SWING], p[site::P_SWING + 1]];
+        assert!(inwards < 1.2 && outwards > 1.55, "aimed at {to:?}: room to swing {inwards} in, {outwards} out");
+        seen.push(site.frame.pos);
+    }
+    assert!(seen.iter().all(|p| (0..3).all(|a| (p[a] - seen[0][a]).abs() < 0.1)), "{seen:?}");
+}
 
 mod in_the_world {
-    //! The same, played: placed through `World::apply` with its site's params, the door is fitted
-    //! again when the doorway it fills is widened (undone and redone with the widening); a door
-    //! placed without params refuses a widening it cannot fit.
+    //! The same, played: placed through `World::apply` with its site's params, the door is made for its
+    //! doorway once. The doorway made wider leaves it as it is (hand test, G40: it grew and moved with
+    //! each stroke beside it), a gap round it where the soil was; with nothing left to touch, it falls.
 
     use super::*;
     use plateau_engine::body::Body;
@@ -211,64 +236,48 @@ mod in_the_world {
         done(world.apply(Actor { id: "local", body }, place)).added[0]
     }
 
-    #[test]
-    fn a_door_given_its_doorway_s_params_is_fitted_again_when_the_doorway_is_widened() {
-        let mut world = open();
+    /// The 2.2 m doorway of the block, 1.2 m wide, and the door in it.
+    fn doorway_with_door(world: &mut World) -> (Body, SiteContext, u32) {
         let mut body = Body::standing(&mut world.combined(), [36.0, 40.0, 54.0], PERSON).unwrap();
         let mut doorway = vec![block(1.0, PERSON)];
         doorway.extend(square(1.2, 2.2, PERSON));
-        sculpt(&mut world, &mut body, &doorway);
-        let from = [32.3, 1.6, 53.0];
-        let before = site(&mut world, from);
-        let id = place_fitted(&mut world, &mut body, &before);
-        let given = world.find(id).unwrap().params.clone();
-        assert_eq!(given, before.params());
+        sculpt(world, &mut body, &doorway);
+        let site = site(world, [32.3, 1.6, 53.0]);
+        let id = place_fitted(world, &mut body, &site);
+        (body, site, id)
+    }
 
-        // Widened by one stroke: fitted again, at once, and nothing to tell.
-        let wider = Edit::carve(Shape::Box { half: [0.8, 1.2, 0.5], round: 0.05 }, [32.0, 1.2, 48.9], 0.0, None, PERSON);
-        let s = sculpt(&mut world, &mut body, &[wider]).remove(0);
-        assert!(s.said.as_deref().is_none_or(|w| !w.contains("no longer fits")), "{:?}", s.said);
+    /// The soil either side of the doorway dug away, from the ground up to over the door, but not the
+    /// door: a stroke to its left, one to its right.
+    fn beside() -> [Edit; 2] {
+        [-1.0, 1.0].map(|side| Edit::carve(Shape::Box { half: [0.3, 1.2, 0.5], round: 0.0 }, [32.0 + side * 0.98, 1.2, 48.9], 0.0, None, PERSON))
+    }
+
+    #[test]
+    fn a_door_keeps_its_shape_and_place_when_its_doorway_is_widened() {
+        let mut world = open();
+        let (mut body, before, id) = doorway_with_door(&mut world);
+        let door = world.find(id).unwrap().clone();
+        assert_eq!(door.params, before.params());
+        let said: Vec<Option<String>> = sculpt(&mut world, &mut body, &beside()).into_iter().map(|s| s.said).collect();
+        assert!(said.iter().flatten().all(|s| !s.contains("fits")), "{said:?}");
         let now = world.find(id).unwrap().clone();
-        assert!(!now.is_promoted() && now.local_edits.is_empty(), "made again whole, not carved by the stroke that widened its doorway");
-        assert!(now.params[site::P_WIDTH] > 1.5 && now.params[site::P_WIDTH] < 1.7, "given {:?}", &now.params[..10]);
-        assert!(now.params[site::P_HEIGHT] > 2.3, "given {:?}", &now.params[..10]);
-        // Measured with the door taken away, the doorway is what it was given.
-        let mut without = world.scene.clone();
-        without.remove_layer(id);
-        let probe = SiteProbe { target: before.target, normal: before.normal, from: None, size: PERSON };
-        let again = SiteContext::measure(&mut plateau_engine::scene::Combined { region: &mut world.region, world: &without }, &probe).unwrap();
-        assert_eq!(now.params, again.params());
-        // Where the new site is (its turn normalised as a placement keeps it).
-        let (a, b) = (now.transform(), again.frame);
-        assert!(a.pos == b.pos && a.scale == b.scale && (0..4).all(|i| (a.rot[i] - b.rot[i]).abs() < 1e-5), "{a:?} {b:?}");
-        let fit = cavity_fit(&mut world.region, &without, &again, &door(), now.seed, &now.params, now.transform()).unwrap();
-        assert!(fit.is_ok_and(|f| f.leaf), "fits the doorway as it is now");
-
-        // Undone, the door is as it was made for the narrower doorway; redone, for the wider.
-        done(world.apply(Actor { id: "local", body: &mut body }, Action::Undo));
-        assert_eq!(world.find(id).unwrap().params, given);
-        done(world.apply(Actor { id: "local", body: &mut body }, Action::Redo));
-        assert_eq!(world.find(id).unwrap().params, now.params);
-
-        // Saved and opened again: the params are the door's.
+        assert_eq!((&now.params, now.transform(), now.seed), (&door.params, door.transform(), door.seed), "made once, and it stands on its sill");
+        // The gap is a gap: someone tiny looks through beside it.
+        let through = body::look(&mut world.combined(), [32.95, 1.0, 50.0], [0.0, 0.0, -1.0], TINY, 1.2).unwrap();
+        assert!(through.is_none(), "{through:?}");
+        // Saved and opened again, so.
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fit-params-door.plateau");
         world.save(&path).unwrap();
         let reopened = World::open(WorldSave::load(&path).unwrap(), None, &world.root.clone(), Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0;
-        assert_eq!(reopened.find(id).unwrap().params, now.params);
+        assert_eq!(reopened.find(id), Some(&now));
     }
 
-    /// I2 (I0's `widening_a_doorway_currently_erases_a_local_carve`): a door made again for its
-    /// widened doorway keeps the hole carved through it, where it was made, and the stroke that
-    /// widened the doorway does not cut the door. Undone and redone, saved and opened again, so.
+    /// I2: the hole carved through a door is where it was made, whatever is dug beside it.
     #[test]
     fn widening_a_doorway_keeps_the_hole_carved_in_its_door() {
         let mut world = open();
-        let mut body = Body::standing(&mut world.combined(), [36.0, 40.0, 54.0], PERSON).unwrap();
-        let mut doorway = vec![block(1.0, PERSON)];
-        doorway.extend(square(1.2, 2.2, PERSON));
-        sculpt(&mut world, &mut body, &doorway);
-        let before = site(&mut world, [32.3, 1.6, 53.0]);
-        let id = place_fitted(&mut world, &mut body, &before);
+        let (mut body, _, id) = doorway_with_door(&mut world);
         let tf = world.find(id).unwrap().transform();
         let (hole, through) = (tf.local_to_world_point([0.0, 1.0, 0.0]), tf.local_to_world_dir([0.0, 0.0, -1.0]));
         // Whether there is wood within 15 cm either side of the door's face at `at`.
@@ -280,51 +289,52 @@ mod in_the_world {
         let edit = Edit::carve(Shape::Sphere { radius: 0.09 }, hole, 0.0, None, TINY);
         let carve = Action::Sculpt { edit, hit: edit.center, tool: Tool::Saw, target: SculptTarget::Element(id) };
         done(world.apply_settled(Actor { id: "local", body: &mut body }, carve));
-        let carved = world.find(id).unwrap().clone();
-        assert_eq!(carved.local_edits.len(), 1);
-        assert!(!wood(&mut world, hole));
-
-        let wider = Edit::carve(Shape::Box { half: [0.8, 1.2, 0.5], round: 0.05 }, [32.0, 1.2, 48.9], 0.0, None, PERSON);
-        sculpt(&mut world, &mut body, &[wider]);
-        let after = world.find(id).unwrap().clone();
-        assert!(after.params[site::P_WIDTH] > carved.params[site::P_WIDTH]);
-        assert_ne!(after.transform(), carved.transform(), "made again where the wider doorway is");
-        assert_eq!(after.local_edits.len(), 1, "its carving kept");
-        assert!(after.promoted.is_some_and(|at| at == world.edits.len()), "after the widening stroke, which does not cut it");
-        let moved = after.local_edits[0];
-        let back = plateau_engine::cut::local_edit_to_world(&moved, after.transform());
-        assert!((0..3).all(|a| (back.center[a] - hole[a]).abs() < 1e-4), "the hole is where it was made: {:?} {hole:?}", back.center);
-        assert!(!wood(&mut world, hole), "a hole through the door still");
-        // Beside the hole, and in the new door's middle, wood.
         let side = [0, 1, 2].map(|a| hole[a] + 0.25 * tf.local_to_world_dir([1.0, 0.0, 0.0])[a]);
-        assert!(wood(&mut world, side));
-        let middle = after.transform().local_to_world_point([0.0, 1.5, 0.0]);
-        assert!(wood(&mut world, middle));
+        assert_eq!((wood(&mut world, hole), wood(&mut world, side)), (false, true));
 
-        done(world.apply_settled(Actor { id: "local", body: &mut body }, Action::Undo));
-        assert_eq!(world.find(id), Some(&carved));
-        assert!(!wood(&mut world, hole));
-        done(world.apply_settled(Actor { id: "local", body: &mut body }, Action::Redo));
-        assert_eq!(world.find(id), Some(&after));
-        assert!(!wood(&mut world, hole));
+        sculpt(&mut world, &mut body, &beside());
+        let after = world.find(id).unwrap().clone();
+        assert_eq!(after.transform(), tf);
+        assert!(!wood(&mut world, hole) && wood(&mut world, side), "a hole through the door still, and no other");
 
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fit-params-carved-door.plateau");
         world.save(&path).unwrap();
         let mut reopened = World::open(WorldSave::load(&path).unwrap(), None, &world.root.clone(), Limits::default(), ModuleCheck::Strict, PERSON).unwrap().0;
         assert_eq!(reopened.find(id), Some(&after));
-        assert!(!wood(&mut reopened, hole));
-        assert!(wood(&mut reopened, side));
+        assert!(!wood(&mut reopened, hole) && wood(&mut reopened, side));
     }
 
+    /// Dug free all round, sill and all, it comes down to what is beneath it.
     #[test]
-    fn a_door_fitted_by_scale_alone_refuses_an_opening_that_outgrows_it() {
+    fn a_door_that_touches_nothing_any_more_falls() {
+        let mut world = open();
+        let (mut body, _, id) = doorway_with_door(&mut world);
+        let was = world.find(id).unwrap().transform();
+        // Each stroke takes the frame's edge that is in the wall with it; the last one what it stands on.
+        let dig = |half, centre| Edit::carve(Shape::Box { half, round: 0.0 }, centre, 0.0, None, PERSON);
+        let all_round = [
+            dig([0.4, 1.4, 0.7], [31.03, 1.3, 48.9]),
+            dig([0.4, 1.4, 0.7], [32.97, 1.3, 48.9]),
+            dig([1.4, 0.3, 0.7], [32.0, 2.46, 48.9]),
+            dig([1.4, 0.5, 0.7], [32.0, -0.49, 48.9]),
+        ];
+        for edit in all_round {
+            done(world.apply_settled(Actor { id: "local", body: &mut body }, Action::Sculpt { edit, hit: edit.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } }));
+        }
+        let now = world.find(id).unwrap().transform();
+        assert!(now.pos[1] < was.pos[1] - 0.3, "{was:?} {now:?}, {:?}", world.graph.out_of(&plateau_engine::graph::Node::Element(id)).collect::<Vec<_>>());
+        assert!(world.unborne().is_empty());
+    }
+
+    /// A door made for no opening, only scaled to one, does not refuse the stroke that outgrows it either.
+    #[test]
+    fn an_opening_may_outgrow_a_door_fitted_by_scale_alone() {
         let mut world = open();
         let mut body = Body::standing(&mut world.combined(), [36.0, 40.0, 54.0], PERSON).unwrap();
         let mut tunnel = vec![block(1.0, PERSON)];
         tunnel.extend(round(1.15, 1.1, PERSON));
         sculpt(&mut world, &mut body, &tunnel);
-        let from = [32.0, 1.3, 53.0];
-        let s = site(&mut world, from);
+        let s = site(&mut world, [32.0, 1.3, 53.0]);
         let door = door();
         let (tf, _) = fit_transform(&mut world.combined(), &SceneWorld::default(), &s, &door.preview_scene).unwrap().unwrap();
         let place = Action::Place {
@@ -339,14 +349,11 @@ mod in_the_world {
             params: Vec::new(),
         };
         let id = done(world.apply(Actor { id: "local", body: &mut body }, place)).added[0];
-        let wider = Edit::carve(Shape::Sphere { radius: 1.5 }, [32.0, 1.4, 48.6], 0.3, None, PERSON);
-        let before = world.hash();
-        let out = world.apply_settled(Actor { id: "local", body: &mut body }, Action::Sculpt {
-            edit: wider, hit: wider.center, tool: Tool::All, target: SculptTarget::Terrain { aimed: None },
-        });
-        assert!(matches!(&out, Outcome::Denied(s) if s.contains("Hobbit Door") && s.contains("no longer fits its opening")), "{out:?}");
-        assert_eq!(world.hash(), before, "the failed fit also rolls back the terrain stroke");
-        assert!(world.find(id).unwrap().params.is_empty() && world.find(id).unwrap().transform() == tf, "it was given nothing, and not moved");
+        done(world.apply_settled(Actor { id: "local", body: &mut body }, Action::Sculpt {
+            edit: Edit::carve(Shape::Sphere { radius: 0.5 }, [32.0, 2.6, 48.9], 0.0, None, PERSON), hit: [32.0, 2.6, 48.9], tool: Tool::All, target: SculptTarget::Terrain { aimed: None },
+        }));
+        let now = world.find(id).unwrap();
+        assert!(now.params.is_empty() && now.transform() == tf, "it was given nothing, and not moved");
     }
 }
 
@@ -364,7 +371,8 @@ fn the_guide_gives_the_params_where_the_engine_puts_them() {
         (site::P_ROUND.to_string(), "roundness"),
         (site::P_HEADROOM.to_string(), "headroom"),
         (site::P_WALKABLE.to_string(), "walks in"),
-        (format!("{} to {}", site::P_RADII, site::PARAMS - 1), &format!("{} distances", site::SPOKES)),
+        (format!("{} to {}", site::P_RADII, site::P_SWING - 1), &format!("{} distances", site::SPOKES)),
+        (format!("{} to {}", site::P_SWING, site::PARAMS - 1), "room to swing"),
     ] {
         assert!(guide.lines().any(|l| l.starts_with(&format!("| {index} |")) && l.contains(words)), "the guide's row {index} ({words})");
     }

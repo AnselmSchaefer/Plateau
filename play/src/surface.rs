@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, Face, ShaderType};
 use bevy::shader::ShaderRef;
 use plateau_engine::Material as AreaMaterial;
+use plateau_engine::compose::PlacementTransform;
+use plateau_engine::hull;
 
 pub const FADE_STEPS: usize = 15;
 pub const FADE_SECONDS: f32 = 0.28;
@@ -13,7 +15,7 @@ const GRAIN_PERIOD: f64 = 16.0;
 
 pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, SurfaceExt>;
 
-#[derive(Clone, Copy, Debug, Default, Reflect, ShaderType)]
+#[derive(Clone, Copy, Debug, Reflect, ShaderType)]
 pub struct SurfaceParams {
     /// x = fade (0..1), y = mode (0 opaque, +1 fade in, -1 fade out),
     /// z = 0.0 solid (backface-culled) / 1.0 thin double-sided foliage,
@@ -24,10 +26,56 @@ pub struct SurfaceParams {
     /// The bodies that bow scattered blades near their feet (`surface.wesl`, `bent`): xyz = feet,
     /// w = height, in renderer units; a height of nought is none (phase W).
     pub pushers: [Vec4; PUSHERS],
+    /// What the nearest hulls keep dry (`surface.wesl`, `dry`).
+    pub hulls: [Vec4; HULLS * HULL_ROWS],
+}
+
+impl Default for SurfaceParams {
+    fn default() -> SurfaceParams {
+        SurfaceParams { fade_mode: Vec4::ZERO, eye_mod: Vec4::ZERO, pushers: [Vec4::ZERO; PUSHERS], hulls: NO_HULLS }
+    }
 }
 
 /// How many bodies bow blades at once: the viewer's own and the nearest others'.
 pub const PUSHERS: usize = 4;
+/// Of how many hulls no water is drawn inside at once: the nearest.
+pub const HULLS: usize = 4;
+const HULL_ROWS: usize = 3 + hull::ALONG * hull::UP / 2;
+
+/// No hull: nothing is as far up as it asks.
+const NO_HULLS: [Vec4; HULLS * HULL_ROWS] = {
+    let mut rows = [Vec4::ZERO; HULLS * HULL_ROWS];
+    let mut k = 0;
+    while k < HULLS {
+        rows[k * HULL_ROWS + 1] = Vec4::new(0.0, 0.0, 0.0, -1.0);
+        k += 1;
+    }
+    rows
+};
+
+/// What `surface.wesl` is told of the hull `dry`, its element at `at`, drawn about `origin` at `scale`.
+fn hull_rows(dry: &hull::Dry, at: PlacementTransform, origin: [f64; 3], scale: f64) -> [Vec4; HULL_ROWS] {
+    // Its element's axes in the renderer's frame, and the point its frame is about.
+    let axis = |a: usize| {
+        let mut one = [0.0; 3];
+        one[a] = 1.0;
+        Vec3::from(at.local_to_world_dir(one)) / (at.scale * scale as f32)
+    };
+    let foot = Vec3::from(std::array::from_fn(|a| ((at.pos[a] as f64 - origin[a]) * scale) as f32));
+    // How far along `a` a point is, `lo` being nought and `hi` `n`.
+    let row = |a: usize, lo: f32, hi: f32, n: f32| {
+        let (way, by) = (axis(a), n / (hi - lo));
+        (way * by).extend((-way.dot(foot) - lo) * by)
+    };
+    let mut rows = [Vec4::ZERO; HULL_ROWS];
+    rows[0] = row(dry.along, dry.lo[dry.along], dry.hi[dry.along], (hull::ALONG - 1) as f32);
+    rows[1] = row(1, dry.lo[1], dry.hi[1], (hull::UP - 1) as f32);
+    rows[2] = row(2 - dry.along, 0.0, 1.0, 1.0);
+    for (to, two) in rows[3..].iter_mut().zip(dry.walls.as_chunks::<2>().0) {
+        *to = Vec4::new(two[0][0], two[0][1], two[1][0], two[1][1]);
+    }
+    rows
+}
 
 #[derive(Asset, AsBindGroup, Reflect, Clone, Debug, Default)]
 pub struct SurfaceExt {
@@ -66,6 +114,7 @@ pub struct Materials {
     last_eye_mod: Vec4,
     last_scale: f32,
     last_pushers: [Vec4; PUSHERS],
+    last_hulls: [Vec4; HULLS * HULL_ROWS],
 }
 
 impl Materials {
@@ -85,6 +134,7 @@ impl Materials {
                         fade_mode: Vec4::new(threshold, mode, 0.0, 0.0),
                         eye_mod: Vec4::new(0.0, 0.0, 0.0, GRAIN_PERIOD as f32),
                         pushers: [Vec4::ZERO; PUSHERS],
+                        hulls: NO_HULLS,
                     },
                 },
             })
@@ -101,6 +151,7 @@ impl Materials {
             last_eye_mod: Vec4::splat(f32::NAN),
             last_scale: f32::NAN,
             last_pushers: [Vec4::ZERO; PUSHERS],
+            last_hulls: NO_HULLS,
         }
     }
 
@@ -136,6 +187,25 @@ impl Materials {
         for handle in [&self.opaque, &self.mirrored].into_iter().chain(&self.fade_in).chain(&self.fade_out) {
             if let Some(mut mat) = assets.get_mut(handle) {
                 mat.extension.params.pushers = pushers;
+            }
+        }
+    }
+
+    /// The hulls no water is drawn in, each where it is shown: the `HULLS` nearest to `eye`.
+    pub fn sync_hulls(&mut self, assets: &mut Assets<SurfaceMaterial>, mut hulls: Vec<(&hull::Dry, PlacementTransform)>, eye: [f64; 3], origin: [f64; 3], scale: f64) {
+        let far = |at: &PlacementTransform| (0..3).map(|a| (at.pos[a] as f64 - eye[a]).powi(2)).sum::<f64>();
+        hulls.sort_by(|a, b| far(&a.1).total_cmp(&far(&b.1)));
+        let mut rows = NO_HULLS;
+        for (to, (dry, at)) in rows.chunks_mut(HULL_ROWS).zip(hulls) {
+            to.copy_from_slice(&hull_rows(dry, at, origin, scale));
+        }
+        if rows == self.last_hulls {
+            return;
+        }
+        self.last_hulls = rows;
+        for handle in [&self.opaque, &self.mirrored].into_iter().chain(&self.fade_in).chain(&self.fade_out) {
+            if let Some(mut mat) = assets.get_mut(handle) {
+                mat.extension.params.hulls = rows;
             }
         }
     }

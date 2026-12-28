@@ -30,6 +30,7 @@ impl Element for Log {
         let mut knots = MeshBuilder::new();
         knots.tint(128, 100, 72);
         let k = s.next(-0.4, 0.4);
+        knots.stiff(point(k, 2.0 * r - 0.04, 0.0));
         knots.capsule(point(k, 2.0 * r - 0.02, 0.0), point(k + 0.06, 2.0 * r + 0.1, 0.04), 0.035, 6, Material::Wood);
         let mut sc = SceneBuilder::new();
         let m_bark = sc.add_mesh(bark.build());

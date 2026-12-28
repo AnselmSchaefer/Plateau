@@ -256,3 +256,105 @@ fn what_is_said_is_heard_by_those_near() {
     assert_eq!(heard.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), [ANN, BEA], "{heard:?}");
     assert_eq!(heard[0].1, heard[1].1);
 }
+
+/// `world`, saved and opened again: as a server is that was started again.
+fn opened_again(world: &mut World) -> World {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("stakes-{:?}.plateau", std::thread::current().id()).replace(['(', ')'], ""));
+    world.save(&path).unwrap();
+    let again = open(WorldSave::load(&path).unwrap());
+    std::fs::remove_file(&path).unwrap();
+    again
+}
+
+/// G66: a plot, whom its player let into it, and how long it has are there when the world is opened
+/// again. One held for a while lapses when it would have; one for good does not, until it is let go.
+#[test]
+fn a_plot_is_there_when_the_world_is_opened_again() {
+    let mut world = garden();
+    let (mut ann, mut bea, mut cal) = (stands(&mut world, 37.0, 48.0), stands(&mut world, 46.0, 48.0), stands(&mut world, 41.5, 40.0));
+    for (who, body) in [(ANN, &mut ann), (BEA, &mut bea), (CAL, &mut cal)] {
+        done(&mut world, who, body, Action::Join);
+    }
+    done(&mut world, ANN, &mut ann, here());
+    done(&mut world, BEA, &mut bea, here());
+    done(&mut world, ANN, &mut ann, Action::Welcome { who: CAL.into(), may: true });
+    done(&mut world, ANN, &mut ann, Action::Fence);
+    assert!(matches!(act(&mut world, ANN, &mut ann, Action::Fence), Outcome::Unchanged(_)));
+    pass(&mut world, 100.0);
+    let left = world.stake_left(world.stake_of(BEA).unwrap()).unwrap();
+    assert!((left - (STAKED_FOR as f32 - 100.0)).abs() < 1.0, "{left}");
+
+    let mut world = opened_again(&mut world);
+    let (anns, beas) = (ground(&mut world, 37.0, 46.0), ground(&mut world, 46.0, 46.0));
+    assert_eq!(world.stake_left(world.stake_of(BEA).unwrap()), Some(left));
+    kept_out(&mut world, BEA, &mut bea, dig(anns, 0.3), ANN);
+    kept_out(&mut world, ANN, &mut ann, dig(beas, 0.3), BEA);
+    let mut over = stands(&mut world, 38.0, 48.0);
+    done(&mut world, CAL, &mut over, dig(anns, 0.3));
+
+    // Long after, only what is held for good is held.
+    pass(&mut world, STAKED_FOR as f32 + 10.0);
+    done(&mut world, ANN, &mut ann, dig(beas, 0.3));
+    let mut world = opened_again(&mut world);
+    kept_out(&mut world, BEA, &mut bea, dig(anns, 0.35), ANN);
+    // It is let go from within it, and by no one but her or whose the land is.
+    let mut away = stands(&mut world, 50.0, 40.0);
+    assert!(matches!(act(&mut world, ANN, &mut away, Action::Unstake { whose: None }), Outcome::Unchanged(_)));
+    let mut within = stands(&mut world, 37.0, 48.0);
+    kept_out(&mut world, BEA, &mut within, Action::Unstake { whose: Some(ANN.into()) }, ANN);
+    done(&mut world, ANN, &mut ann, Action::Unstake { whose: None });
+    done(&mut world, BEA, &mut bea, dig(anns, 0.4));
+}
+
+/// Beside the plots held for good one holds another while one builds; so many for good, and no more.
+#[test]
+fn a_few_plots_are_held_for_good_and_one_while_building() {
+    use plateau_engine::live::MOST_FENCED;
+    let mut world = garden();
+    let mut at: Vec<Body> = (0..=MOST_FENCED).map(|i| stands(&mut world, 22.0 + 4.0 * i as f64, 40.0)).collect();
+    let small = |b: &Body| stake_at(b, Some(1.75));
+    for b in &mut at[..MOST_FENCED] {
+        done(&mut world, ANN, b, small(b));
+        done(&mut world, ANN, b, Action::Fence);
+    }
+    let last = &mut at[MOST_FENCED];
+    done(&mut world, ANN, last, small(last));
+    assert!(matches!(act(&mut world, ANN, last, Action::Fence), Outcome::Denied(_)));
+    assert_eq!(world.stakes_of(ANN).count(), MOST_FENCED + 1);
+    // Staked again within one held for good, it is that one, larger or smaller, and still for good.
+    let first = &mut at[0];
+    done(&mut world, ANN, first, stake_at(first, Some(1.9)));
+    assert_eq!(world.stakes_of(ANN).filter(|s| s.is_for_good()).count(), MOST_FENCED);
+    assert!((world.stake_meant(ANN, at[0].feet).unwrap().half() - 1.9).abs() < 1e-3);
+    // Not over another of one's own.
+    let wide = stake_at(&at[0], Some(6.0));
+    assert!(matches!(act(&mut world, ANN, &mut at[0], wide), Outcome::Denied(_)));
+}
+
+/// G67: who comes back stands where they last stood, as tall as they were; if someone built there
+/// meanwhile, as near to it as there is room.
+#[test]
+fn who_comes_back_stands_where_they_last_stood() {
+    let mut world = garden();
+    let mut ann = stands(&mut world, 37.0, 48.0);
+    let mut bea = Body { yaw: 1.25, ..Body::standing(&mut world.combined(), [44.0, 40.0, 48.0], 0.017).unwrap() };
+    done(&mut world, ANN, &mut ann, Action::Join);
+    done(&mut world, BEA, &mut bea, Action::Join);
+    assert!(world.back_where_they_stood(CAL).is_none(), "never here");
+    // One left before the world was saved, one was still in it.
+    done(&mut world, ANN, &mut ann, Action::Depart);
+    let mut world = opened_again(&mut world);
+    let back = world.back_where_they_stood(ANN).expect("room where she stood");
+    assert_eq!((back.feet, back.yaw, back.size), (ann.feet, ann.yaw, ann.size));
+    let back = world.back_where_they_stood(BEA).expect("room where she stood");
+    assert_eq!((back.feet, back.yaw, back.size), (bea.feet, bea.yaw, bea.size));
+
+    // A block of stone about where ann stood: beside it, or on it.
+    let mut cal = stands(&mut world, 37.0, 52.0);
+    let feet = ann.feet.map(|c| c as f32);
+    let block = Edit::add(Shape::Box { half: [1.0, 1.2, 1.0], round: 0.05 }, [feet[0], feet[1] + 1.0, feet[2]], 0.0, Material::Stone, PERSON);
+    done(&mut world, CAL, &mut cal, Action::Sculpt { edit: block, hit: feet, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+    let back = world.back_where_they_stood(ANN).expect("room beside it");
+    let off = (0..3).map(|k| (back.feet[k] - ann.feet[k]).powi(2)).sum::<f64>().sqrt();
+    assert!(back.is_clear(&mut world.combined()).unwrap() && (1.0..3.5).contains(&off), "{off} m off");
+}

@@ -58,6 +58,9 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
+/// How many rows of points someone seated is touched by, from their head down to their chest.
+const ROWS: usize = 5;
+
 impl World {
     /// Seat `seat` of the element `id` as it is now, if it offers it (not carried, not cut apart).
     pub fn seat_place(&self, id: u32, seat: u32) -> Option<SeatPlace> {
@@ -73,12 +76,13 @@ impl World {
         })
     }
 
-    /// The outside of whoever sits in `id` (at scale `scale`), as points of its own frame
-    /// (unscaled): each sitter upright from their seat to the top of their head (`SITTING` of their
-    /// height), as wide as their body (`body::RADIUS`), the head's top and sides and the chest's
-    /// sides. A body of parts touches by them as by its own: an arch too low for its rower stops the
-    /// boat. `actor`, if they sit in it, is as tall as their body; others as the world keeps theirs.
-    pub(super) fn sitters_points(&self, id: u32, actor: Option<(&str, f32)>, scale: f32) -> Vec<[f32; 3]> {
+    /// The outside of whoever sits in `id` (at scale `scale`), as points of its own frame (unscaled),
+    /// each with the way it faces: each sitter upright from their seat to the top of their head
+    /// (`SITTING` of their height), as wide as their body (`body::RADIUS`), the head's top, and their
+    /// sides from there down to the chest, so close that no bar passes between two. A body of parts
+    /// touches by them as by its own: an arch too low for its rower stops the boat. `actor`, if they
+    /// sit in it, is as tall as their body; others as the world keeps theirs.
+    pub(super) fn sitters_points(&self, id: u32, actor: Option<(&str, f32)>, scale: f32) -> Vec<([f32; 3], [f32; 3])> {
         let Some(seats) = self.runtime.affordances_of(id).map(|a| &a.seats) else { return Vec::new() };
         let inv = 1.0 / scale.most(1e-6);
         let mut out = Vec::new();
@@ -92,10 +96,11 @@ impl World {
             let (h, w) = (size * inv, crate::body::RADIUS * size * inv);
             let top = seat.at[1] + SITTING * h;
             let (head, chest) = (top - w, seat.at[1] + 0.5 * (SITTING * h));
-            out.push([seat.at[0], top, seat.at[2]]);
-            for y in [head, chest] {
-                for (dx, dz) in [(w, 0.0), (-w, 0.0), (0.0, w), (0.0, -w)] {
-                    out.push([seat.at[0] + dx, y, seat.at[2] + dz]);
+            out.push(([seat.at[0], top, seat.at[2]], [0.0, 1.0, 0.0]));
+            for row in 0..ROWS {
+                let y = head + (chest - head) * row as f32 / (ROWS - 1) as f32;
+                for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    out.push(([seat.at[0] + x * w, y, seat.at[2] + z * w], [x, 0.0, z]));
                 }
             }
         }
@@ -162,6 +167,20 @@ impl World {
         }
         out.sort_by(|a, b| a.2.total_cmp(&b.2));
         out
+    }
+
+    /// The seats one standing at `feet` and looking along `look` means, best first: of what they aim
+    /// at (`aimed`), then those before them or within `at_hand` of their feet, nearest first. One
+    /// further off behind them is not meant, though it be the only one (hand test, G14: `C` took who
+    /// stood on one piece of a bench to another, 1.6 m behind them).
+    pub fn seats_meant(&self, feet: [f64; 3], look: [f32; 3], aimed: Option<u32>, far: f32, at_hand: f32) -> Vec<(u32, u32, f32)> {
+        let mut near = self.seats_near(feet, far);
+        near.retain(|&(id, k, d)| {
+            let before = || self.seat_place(id, k).is_some_and(|p| (p.at[0] - feet[0] as f32) * look[0] + (p.at[2] - feet[2] as f32) * look[2] > 0.0);
+            aimed == Some(id) || d <= at_hand || before()
+        });
+        near.sort_by_key(|&(id, ..)| aimed != Some(id));
+        near
     }
 
     /// The controls a body standing at `feet` might work without a seat, nearest first, within
@@ -278,7 +297,7 @@ impl World {
         }
         let Some(place) = self.seat_place(id, seat) else { return Outcome::Denied(format!("{name} has no seat there")) };
         let what = format!("{name}'s {}", place.offer.name);
-        if !pl.clips.is_empty() || !pl.local_edits.is_empty() {
+        if !pl.clips.is_empty() || !pl.local_edits.is_empty() || !pl.part_edits.is_empty() {
             let up = crate::compose::quat_rotate(pl.transform().rot, [0.0, 1.0, 0.0]);
             if up[1] < 0.7 {
                 return Outcome::Denied(format!("{what} is tipped over and cannot be sat on"));
@@ -587,6 +606,7 @@ impl World {
             }
             let rider = rides.then_some((actor.id, &mut *actor.body));
             let moved = self.move_solid(Mover::Element(id), Pose::of_transform(new_tf), rider, true);
+            self.paddled(id, &buoy);
             return moved.into_iter().collect();
         }
         // On the ground: turned, then slid along its forward over the ground (`slide`).

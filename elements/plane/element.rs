@@ -70,6 +70,8 @@ impl Element for Plane {
         frame.cuboid(point(SEAT.x, SEAT.y + 0.3, SEAT.z + 0.28), point(0.24, 0.3, 0.03), Material::Wood);
         frame.tint(80, 76, 72);
         frame.cuboid(point(0.0, 0.95, -1.95), point(0.16, 0.14, 0.18), Material::Leaf);
+        // The propeller's shaft.
+        frame.capsule(point(0.0, PROP.y, -1.95), PROP, 0.03, 6, Material::Wood);
         // The fabric: wings, tailplane, fin (thin, and light).
         let mut fabric = MeshBuilder::new();
         fabric.tint(236, 226, 196);
@@ -90,6 +92,7 @@ impl Element for Plane {
         }
         // The propeller (shown, spinning).
         let mut prop = MeshBuilder::new();
+        prop.moving(point(0.0, 0.0, 0.0));
         prop.tint(190, 150, 96);
         for k in 0..2 {
             let a = PI * k as f32;

@@ -26,11 +26,14 @@
 //! them, and saved.
 
 pub mod action;
+mod afloat;
 mod buried;
 pub mod characters;
+mod clearance;
 pub mod clock;
 mod declared;
 mod falls;
+pub mod feet;
 mod growth;
 pub mod features;
 pub mod history;
@@ -41,16 +44,21 @@ mod routes;
 pub mod log;
 pub mod moves;
 mod seats;
+mod setting;
 mod near;
+mod oars;
 mod objects;
 mod partition;
-mod refit;
+mod openings;
+mod parts;
 pub mod relations;
 mod rights;
 pub mod room;
 pub mod shared;
 pub mod stakes;
+pub mod stood;
 pub mod state;
+mod taken;
 pub mod upgrade;
 pub mod vehicles;
 
@@ -67,25 +75,27 @@ use crate::body::Body;
 use crate::carved::Carving;
 use crate::character::CharacterCatalog;
 use crate::compose;
-use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
+use crate::compose::{Composed, ComposedLog, ElementCatalog, ElementRuntime, Marked, NO_ELEMENT, PlacedElement, PlacementTransform, SdfElementEntry, quat_normalize};
 use crate::cut::{ObjectPhysics, check_carry_with_strength, world_edit_to_local};
 use crate::edit::{Edit, EditLog, Edited, MaskField, Op, SavedTile, Shape, WorldSave};
 use crate::MeshSdf;
 use crate::graph::{Graph, GraphDelta, Node, Relation};
 use crate::modules::{ModuleCheck, SavedModule, relative_to_root};
-use crate::physics::{BuoyancyState, Inventory, Tool, WorldMode, compute_buoyancy};
+use crate::physics::{BuoyancyState, Inventory, LEAST_DEPTH, Tool, WorldMode, compute_buoyancy};
 use crate::rules::RuleBook;
 use crate::scene::{Combined, SceneWorld, ray_aabb};
 use crate::water::{WaterLog, bounds_affect_chunk};
 use crate::{Compiled, ElementBounds, Limits, Material, Result, Scene, Wasm, chunk, math};
 
+use afloat::Afloat;
 pub use action::{Action, Actor, Outcome, SculptTarget, Summary};
 pub use characters::ActiveCharacter;
 pub use clock::{EARSHOT, Gaze, MOST_TICKS, Told};
 pub use land::{Keeping, Notice};
 pub use lives::Refusal;
 pub use rights::{Land, RuleChange};
-pub use stakes::{LEAST_STAKE, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
+pub use stakes::{LEAST_STAKE, MOST_FENCED, MOST_STAKE, STAKED_FOR, Stake, USUAL_STAKE, stake_at};
+pub use stood::Stood;
 pub use state::{Checkpoint, State};
 pub use history::{History, WorldAction};
 pub use log::{ActionLog, Carried, LoggedPlayer, LOG_VERSION, Logged, replay, verify_save_edits};
@@ -170,7 +180,7 @@ pub struct Changes {
     /// What scripts did to players while a session's clock ran (`clock`): each player's window does
     /// its own.
     pub told: Vec<Told>,
-    /// What began to fall. In a shared world the next line ends every fall (`finish_all_falls`), so a
+    /// What began to fall, or goes on falling further (from where it began). In a shared world the next line ends every fall (`finish_all_falls`), so a
     /// window there draws them by itself.
     pub falls: Vec<FallingElement>,
 }
@@ -194,6 +204,8 @@ pub struct FallingElement {
     pub elapsed: f32,
     pub duration: f32,
     pub pivot: Option<[f32; 3]>,
+    /// What it falls with, if not by itself.
+    pub with: Option<u32>,
 }
 
 impl FallingElement {
@@ -231,12 +243,20 @@ impl FallingElement {
 pub struct Held {
     pub id: u32,
     pub from: PlacementTransform,
+    /// It was still falling there: put back, it falls on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub falling: bool,
+    /// Something has changed there since: put back, it is asked how it stands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shaken: bool,
 }
 
 /// A floating element's buoyancy, kept while nothing about it changes, so still boats ask nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct CachedBuoyancy {
     pub state: BuoyancyState,
+    /// It lies on the bottom, in water it can be paddled off in: held up as anything loose is.
+    pub aground: bool,
     pub world_rev: u64,
     pub rider_kg: f32,
 }
@@ -363,6 +383,8 @@ pub struct World {
     /// Bodies made of parts the world steps (`vehicles`, phase N), by id: how each moves, what its
     /// parts were asked, whether it is awake. Not saved: a body saved is at rest.
     vehicles: BTreeMap<u32, vehicles::Vehicle>,
+    /// How each oar was last found to be clear of what is about it (`oars`): only shown.
+    oars: BTreeMap<(u32, u32), oars::Asked>,
     /// The graph's `declared_revision` the elements were last shown their relations at (phase O).
     relations_shown: Option<u64>,
     /// The terrain edit an undo took out from among others (R1), for the graph to be renumbered
@@ -380,8 +402,10 @@ pub struct World {
     carried: BTreeMap<String, Carried>,
     /// What each player last said they look at (`Action::Walk`, `Action::Press`).
     gazes: BTreeMap<String, Gaze>,
-    /// The plots players hold while they build (`stakes`, R6), by whose they are.
-    stakes: BTreeMap<String, Stake>,
+    /// The plots players hold (`stakes`, R6), by whose they are.
+    stakes: BTreeMap<String, Vec<Stake>>,
+    /// Where each player who left stood last (`stood`).
+    stood: BTreeMap<String, Stood>,
     /// Notices on others' things, what was sent back to whom, when claimed tiles lapse (`land`).
     keeping: land::Keeping,
     /// What came of the actions applied as part of one other (`clock::together`), while it is.
@@ -550,6 +574,7 @@ impl World {
             characters,
             char_catalog,
             vehicles: BTreeMap::new(),
+            oars: BTreeMap::new(),
             relations_shown: None,
             gone_edit: None,
             players: BTreeMap::new(),
@@ -557,6 +582,7 @@ impl World {
             carried: BTreeMap::new(),
             gazes: BTreeMap::new(),
             stakes: BTreeMap::new(),
+            stood: save.stood.iter().cloned().collect(),
             keeping: land::Keeping::default(),
             within: None,
             in_clock: false,
@@ -573,6 +599,7 @@ impl World {
                 world.history.dormant.insert(pl.id, record);
             }
         }
+        world.keep_stakes_from_save(&save.stakes);
         world.keep_from_save(&save.notices, &save.returned, &save.lapses, &save.played);
         for pl in save.elements {
             world.spawn_layer_for(pl)?;
@@ -595,6 +622,12 @@ impl World {
         let mut save = WorldSave::with_elements(self.area_name.clone(), self.seed, self.edits.edits().to_vec(), self.placed.clone());
         save.clock = self.clock;
         save.lives = self.lives.clone();
+        // A save has no hands: what is carried lies where it was picked up, and feels that again.
+        for id in self.held_ids() {
+            if let Some(site) = save.lives.records.get_mut(&id).filter(|r| r.refusal.is_none() && r.paused.is_none()).and_then(|r| r.immersion.as_mut()) {
+                site.check_at = Some(self.clock + 1);
+            }
+        }
         save.projects = self.projects.clone();
         save.mode = self.mode;
         save.tiles = self.tiles.clone();
@@ -610,6 +643,8 @@ impl World {
         save.characters = self.characters.iter().map(|(player, c)| c.saved(player)).collect();
         save.bodies = self.moving_bodies();
         (save.notices, save.returned, save.lapses, save.played) = self.saved_keeping();
+        save.stakes = self.stakes().map(|(p, s)| (p.to_string(), s.clone())).collect();
+        save.stood = self.stood.iter().map(|(p, s)| (p.clone(), *s)).collect();
         for (_, pl) in &save.returned {
             if let Some(record) = self.history.dormant.get(&pl.id) {
                 save.lives.records.insert(pl.id, record.clone());
@@ -624,7 +659,8 @@ impl World {
             wasmtime::bail!("finish the current tick before saving");
         }
         self.finish_all_falls(None);
-        let save = self.sealed_save()?;
+        let mut save = self.sealed_save()?;
+        save.stood = self.all_stood();
         save.save(path)?;
         self.modules = save.modules;
         self.dirty = false;
@@ -669,7 +705,8 @@ impl World {
         self.pending = falls::Pending::default();
         self.moved_bodies.clear();
         self.gazes.clear();
-        self.stakes.clear();
+        self.keep_stakes_from_save(&saved.stakes);
+        self.stood = saved.stood.iter().cloned().collect();
         self.carried.clear();
         self.gone_edit = None;
         self.inv_journal.clear();
@@ -953,7 +990,10 @@ impl World {
             let Ok(Some(sdf)) = self.catalog.mesh_sdf_of(&pl) else { continue };
             // What carves it now: its own strokes and the terrain's since it was promoted.
             let edits = if pl.is_promoted() { self.carving_of(&pl).map_or_else(|| pl.local_edits.clone(), |c| c.edits) } else { Vec::new() };
-            out.push(crate::physics::NearSolid { tf: pl.transform(), sdf, edits, promoted: pl.is_promoted() });
+            out.push(crate::physics::NearSolid { id, tf: pl.transform(), sdf, edits, promoted: pl.is_promoted() });
+            for (_, (tf, sdf, edits, _)) in self.part_brushes(id, edit) {
+                out.push(crate::physics::NearSolid { id, tf, sdf, edits, promoted: false });
+            }
         }
         out
     }
@@ -1017,19 +1057,38 @@ impl World {
         None
     }
 
-    /// The nearest placed SDF element (native or promoted) whose world bounds the ray meets.
-    pub fn raycast_placed_sdf(&self, origin: [f32; 3], dir: [f32; 3], max_dist: f32) -> Option<(u32, f32)> {
-        let mut best_t = max_dist;
-        let mut best_id = None;
-        for pl in &self.placed {
-            let Some(bounds) = self.sdf_bounds_of(pl) else { continue };
-            let (lo, hi) = pl.transform().world_bounds(bounds);
-            if let Some(t) = ray_aabb(origin, dir, lo, hi, best_t) {
-                best_t = t;
-                best_id = Some(pl.id);
-            }
-        }
-        best_id.map(|id| (id, best_t))
+    /// The placed SDF element (native, or carved: promoted) that is the first thing of the SDF a viewer
+    /// `size` tall sees from `from` along `dir`, and how far off: whose own the surface is, not whose
+    /// box is met first, which the pieces of a tree that came apart have in common (hand test, G43).
+    pub fn raycast_placed_sdf(&mut self, from: [f64; 3], dir: [f32; 3], size: f32, far: f32) -> Option<(u32, f32)> {
+        let from32 = from.map(|c| c as f32);
+        // Asked only where there is one to be met.
+        let meets = |pl: &PlacedElement| {
+            let (lo, hi) = pl.transform().world_bounds(self.sdf_bounds_of(pl)?);
+            ray_aabb(from32, dir, lo, hi, far)
+        };
+        self.placed.iter().find_map(meets)?;
+        let mut marked = Marked { skip: &[], water: true, who: Vec::new() };
+        let mut out = Vec::new();
+        let hit = crate::body::look_with(from, dir, size, far, false, &mut |p| {
+            self.region.sample_marked(&[p], size, &mut out, &mut marked)?;
+            Ok(out[0])
+        });
+        let hit = hit.ok().flatten()?;
+        let who = *marked.who.first().filter(|&&id| id != NO_ELEMENT)?;
+        let d = [0, 1, 2].map(|k| (hit[k] - from[k]) as f32);
+        Some((who, crate::math::dot3(d, d).sqrt()))
+    }
+
+    /// Where `el` is put by one `size` tall who aims from `from` along `dir`, up to `far` off, and the way
+    /// out of what is there. What is rooted stands on the floor of the water it is aimed at, where its
+    /// foot is wet; all else on the water (hand test, G51).
+    pub fn aimed_for(&mut self, el: &crate::compose::CompiledElement, from: [f64; 3], dir: [f32; 3], size: f32, far: f32) -> Option<([f64; 3], [f32; 3])> {
+        let mut all = self.combined();
+        let look = if el.rooted { crate::body::look_through } else { crate::body::look };
+        let hit = look(&mut all, from, dir, size, far).ok().flatten()?;
+        let normal = crate::edit::surface_normal(&mut all, hit, size).unwrap_or([0.0, 1.0, 0.0]);
+        Some((hit, normal))
     }
 
     /// The SDF as it is (the edits, water and every placed SDF element not carried or falling), but
@@ -1168,6 +1227,21 @@ impl World {
         Some(Carving { source: Carving::source_of(&pl.module, pl.seed, &pl.params), sdf, clips: pl.clips.clone(), edits })
     }
 
+    /// The ground's carves from the `from`th on that shape what stands in the box `about`, alone: one
+    /// that takes only some materials reached it only if its solid there is of those (else it leaves
+    /// it alone, `kept_from_next`), so it cuts that as any does.
+    pub(super) fn carves_since(&self, from: usize, about: &shared::Box3) -> Vec<Edit> {
+        let (blo, bhi) = about;
+        self.edits.edits()[from.min(self.edits.len())..]
+            .iter()
+            .filter(|e| {
+                let (lo, hi) = e.influence_bounds();
+                e.op == Op::Carve && (e.only.is_none() || (0..3).all(|a| hi[a] >= blo[a] && lo[a] <= bhi[a]))
+            })
+            .map(|e| Edit { only: None, ..*e })
+            .collect()
+    }
+
     /// The edits that shape the promoted `pl`, in its own frame and in order: its own, then the
     /// terrain's carves since it was promoted that reach it.
     pub(super) fn edits_shaping(&self, pl: &PlacedElement) -> Vec<Edit> {
@@ -1208,7 +1282,7 @@ impl World {
     }
 
     /// Draws the element `id` as it is now carved (its layer made again if that changed).
-    fn sync_carving(&mut self, id: u32) {
+    pub(super) fn sync_carving(&mut self, id: u32) {
         let Some(pl) = self.find(id).cloned() else { return };
         let carving = self.carving_of(&pl);
         if let Some(scene) = self.runtime.set_carving(&pl, carving, &mut self.scene) {
@@ -1409,32 +1483,29 @@ impl World {
         bounds_list
     }
 
-    /// Promotes every solid scene element `edit` reaches (and `aimed`), before it is applied at
+    /// Promotes every solid scene element `edit` reaches (and `aimed`, but none of `left`), before it is applied at
     /// `edit_idx`, so the carve cuts them: their ids, bounds, and names.
     pub fn promote_overlapping_scene_elements(
         &mut self,
         edit: &Edit,
         aimed: Option<u32>,
+        left: &[u32],
         edit_idx: usize,
     ) -> Promoted {
         let _span = info_span!("promote").entered();
         let (elo, ehi) = edit.influence_bounds();
         let mut candidates = self.scene.solid_placed_overlapping(elo, ehi);
+        candidates.retain(|id| !left.contains(id));
         if let Some(owner) = aimed
             && !candidates.contains(&owner)
         {
             candidates.push(owner);
         }
         let (mut promoted, mut bounds_list, mut names) = (Vec::new(), Vec::new(), Vec::new());
-        // Conservative bounding-sphere radius of `edit` around `edit.center`: an element with no
-        // solid triangle within this reach only overlapped by AABB (e.g. a fallen tree's boughs
-        // behind a stump) and is not touched by the carve.
-        let reach = match edit.shape {
-            crate::edit::Shape::Sphere { radius } => radius,
-            crate::edit::Shape::Box { half, .. } => (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt(),
-            crate::edit::Shape::Cylinder { radius, half_height, .. } => (radius * radius + half_height * half_height).sqrt(),
-        } + edit.blend
-            + 1e-3;
+        // An element with no solid triangle of its body within this reach is only overlapped by its
+        // box (e.g. a fallen tree's boughs behind a stump), or reached at a part its script moves,
+        // which is carved on its own (`part_strokes`).
+        let reach = parts::brush_reach(edit);
         for id in candidates {
             // An element wholly inside the box this stroke spares is not touched by it, and must
             // not be promoted into voxels (`WORLD_PLAN.md`, V: a brush beside a tiny's reserve).
@@ -1447,7 +1518,8 @@ impl World {
             if (self.floating.contains_key(&id) || self.is_vehicle(id)) && aimed != Some(id) {
                 continue;
             }
-            if aimed != Some(id) && self.scene.distance_to_solids_of(id, edit.center, reach).is_none() {
+            let near = self.scene.distance_to_body_of(id, edit.center, reach).is_some();
+            if !near && (aimed != Some(id) || !self.part_brushes(id, edit).is_empty()) {
                 continue;
             }
             let Some(pos) = self.index_of(id) else { continue };
@@ -1489,7 +1561,9 @@ impl World {
         let sdf_bounds = self.sdf_bounds_of(&pl);
         self.runtime.set_held(id, true, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
-        self.held.insert(player.to_string(), Held { id, from: pl.transform() });
+        self.held.insert(player.to_string(), Held { id, from: pl.transform(), falling: self.unsettled.as_ref().is_some_and(|p| p.unsteady.contains(&id)), shaken: false });
+        // It feels at once that it was taken out of the water.
+        self.check_immersion(id);
         // Carried, no one sits in it or works it (phase M), and it is no body the world steps.
         self.unseat_from(id);
         self.forget_vehicle(id);
@@ -1504,7 +1578,7 @@ impl World {
     /// Sets what `player` carries down at `tf`: back in collisions and the SDF, settled on water;
     /// the move recorded for undo if `undoable`; `body`, if given, lifted out of it.
     pub fn release_held(&mut self, player: &str, tf: PlacementTransform, undoable: bool, body: Option<&mut Body>) -> Option<u32> {
-        let Held { id, from } = self.held.remove(player)?;
+        let Held { id, from, .. } = self.held.remove(player)?;
         let sdf_bounds = self.find(id).and_then(|pl| self.sdf_bounds_of(pl));
         let scale = self.find(id).map_or(1.0, |pl| pl.scale);
         if let Some(pos) = self.index_of(id) {
@@ -1669,10 +1743,32 @@ impl World {
         {
             buoy = BuoyancyState::Dry { floor_y: old_tf.pos[1] };
         }
+        // Where the bottom or the bank is in its way, it is not afloat: it lies there, or falls.
+        let mut aground = false;
+        match &mut buoy {
+            BuoyancyState::Floating { target_y, aground: shallow, bob_amplitude, water_y, bed_y, .. } => match self.how_afloat(id, old_tf, *target_y, *shallow) {
+                Afloat::Free => {}
+                // In hardly any, it just lies there.
+                Afloat::Aground if *water_y - *bed_y < LEAST_DEPTH * old_tf.scale => buoy = BuoyancyState::Dry { floor_y: old_tf.pos[1] },
+                Afloat::Aground => (aground, *target_y, *bob_amplitude) = (true, old_tf.pos[1], 0.0),
+                Afloat::Not => {
+                    self.pending.mend.insert(id);
+                    self.pending.unsteady.insert(id);
+                    buoy = BuoyancyState::Dry { floor_y: old_tf.pos[1] };
+                }
+            },
+            // Lying on the bottom, it has sunk.
+            BuoyancyState::Sinking { target_y, .. } if !self.contacts_at(id, old_tf).is_empty() => *target_y = old_tf.pos[1],
+            _ => {}
+        }
         match buoy {
             BuoyancyState::Floating { target_y, .. } | BuoyancyState::Sinking { target_y, .. } => {
                 if buoy.is_floating() {
-                    self.floating.insert(id, CachedBuoyancy { state: buoy, world_rev, rider_kg: extra_load_kg });
+                    // Off the bottom, or on it, it rests on something else now.
+                    if self.floating.get(&id).is_some_and(|c| c.aground) != aground {
+                        self.pending.mend.insert(id);
+                    }
+                    self.floating.insert(id, CachedBuoyancy { state: buoy, aground, world_rev, rider_kg: extra_load_kg });
                 } else {
                     self.floating.remove(&id);
                     self.piloting.retain(|_, p| *p != id);
@@ -1697,6 +1793,16 @@ impl World {
         for id in ids {
             let _ = self.settle_buoyancy_for(id, 0.0);
         }
+    }
+
+    /// Where the element `id` is as it is shown, bobbing about its rest: where who stands on it has
+    /// been carried to (`animate`).
+    pub fn bobbed(&self, id: u32) -> Option<PlacementTransform> {
+        let mut tf = self.find(id)?.transform();
+        if let Some(&y) = self.shown.get(&id) {
+            tf.pos[1] = y;
+        }
+        Some(tf)
     }
 
     /// What is only shown, for `dt`: floating elements bobbing about their rest, a rider's weight
@@ -1739,14 +1845,13 @@ impl World {
             if phys.rooted {
                 continue;
             }
-            // Resting on another element (a log on a bridge over water), a rider's weight does not
-            // press it down through what holds it.
-            if !self.floating.contains_key(&id) && self.graph.supports_of(id).iter().any(|n| matches!(n, Node::Element(_))) {
-                continue;
-            }
             let rest = pl.transform();
             let load = if standing == Some(id) { rider_kg } else { 0.0 };
             let buoy = match self.floating.get(&id).copied() {
+                // Resting on something (the bottom, a bridge over water), a rider's weight does not
+                // press it down through what holds it.
+                None => Some(BuoyancyState::Dry { floor_y: rest.pos[1] }),
+                Some(c) if c.aground => Some(BuoyancyState::Dry { floor_y: rest.pos[1] }),
                 Some(c) if c.world_rev == world_rev && (c.rider_kg - load).abs() <= 1e-2 => Some(c.state),
                 _ => compute_buoyancy(&phys, rest, &mut self.region, load).ok(),
             };
@@ -1755,7 +1860,7 @@ impl World {
                 BuoyancyState::Floating { target_y, bob_amplitude, .. } => {
                     // Only what floats is kept so: showing it changes nothing the world knows.
                     if let Some(c) = self.floating.get_mut(&id) {
-                        *c = CachedBuoyancy { state: buoy, world_rev, rider_kg: load };
+                        *c = CachedBuoyancy { state: buoy, aground: false, world_rev, rider_kg: load };
                     }
                     (target_y + math::sin(self.float_time * 2.2 + id as f32 * 1.13) * bob_amplitude, 6.0)
                 }

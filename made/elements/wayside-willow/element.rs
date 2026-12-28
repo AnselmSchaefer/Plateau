@@ -6,19 +6,20 @@
 //! solid, so you walk through them; only the trunk and the full willow's limbs are solid. Sawn
 //! down low, the rooted stump keeps its root anchors and, at its next step, puts up fresh shoots
 //! from its side below the cut. The piece sawn off keeps no root, so it is only wood. The tiny
-//! can climb the trunk of the young and the full willow, from the root collar to its top.
+//! can climb the trunk of the young and the full willow, from the ground to its top.
 //!
 //! Each stage keeps every earlier instance, unchanged and in order, its leaves included, and adds
 //! its own after them. A stump's new shoots and their leaves come last of all, after every
-//! instance it had when it was sawn. New wood always lies above the ground; only the cutting's
-//! first form reaches below it.
+//! instance it had when it was sawn. The trunk grows into the ground,
+//! so that nothing shows under it on a slope.
 use plateau_sdk::{life::*, *};
 
 struct Willow(u64);
 
-/// The root's lowest point: its bottom cap's centre (anchor 3).
+/// The root's lowest point: its bottom cap's centre (anchor 3, and anchor 1, where the
+/// climb begins).
 const ROOT_TIP: Point = Point { x: 0.0, y: -0.2, z: 0.0 };
-/// The root collar: the root's top cap and the stem's foot (anchor 1, where the climb begins).
+/// The root collar: the root's top cap and the cutting's stem's foot.
 const COLLAR: Point = Point { x: 0.0, y: 0.03, z: 0.0 };
 /// The collar knot's bottom pole (anchor 4): a stump without it has lost its root.
 const NECK: Point = Point { x: 0.0, y: -0.03, z: 0.0 };
@@ -49,8 +50,8 @@ fn wakes(rev: u32) -> bool {
 
 fn trunk(rev: u32) -> Vec<Climb> {
     match rev {
-        1 => vec![Climb::new("trunk", COLLAR, YOUNG_TOP, 0.1, 0.0085, 0.1)],
-        2 => vec![Climb::new("trunk", COLLAR, FULL_TOP, 0.28, 0.0085, 0.1)],
+        1 => vec![Climb::new("trunk", ROOT_TIP, YOUNG_TOP, 0.1, 0.0085, 0.1)],
+        2 => vec![Climb::new("trunk", ROOT_TIP, FULL_TOP, 0.28, 0.0085, 0.1)],
         _ => vec![],
     }
 }
@@ -64,8 +65,10 @@ fn outward(p: Point) -> Point {
     if l < 1e-3 { point(1.0, 0.0, 0.0) } else { point(p.x / l, 0.0, p.z / l) }
 }
 
-/// One hanging strand of leaves: from `top` down `len` metres, drifting a little outward.
-fn strand(m: &mut MeshBuilder, top: Point, len: f32, out: Point, width: f32) {
+/// One hanging strand of leaves: from `top` down `len` metres, drifting a little outward. It hangs
+/// from `wood`, a point in the twig, limb or trunk that carries it.
+fn strand(m: &mut MeshBuilder, wood: Point, top: Point, len: f32, out: Point, width: f32) {
+    m.hanging(wood);
     let n = 6;
     let mut knots = Vec::with_capacity(n + 1);
     for k in 0..=n {
@@ -82,6 +85,7 @@ fn leaf(m: &mut MeshBuilder, at: Point, a: f32, long: f32) {
     let (c, s) = (cos(a), sin(a));
     let dir = point(c * 0.6, 0.8, s * 0.6);
     let n = point(-c * 0.8, 0.6, -s * 0.8);
+    m.stiff(at);
     m.ribbon(&[(at, 0.002, n), (at + dir * (long * 0.5), long * 0.15, n), (at + dir * long, 0.001, n)], Material::Leaf);
 }
 
@@ -102,12 +106,13 @@ fn cutting_wood() -> MeshBuilder {
     m
 }
 
-/// The young willow's solid wood: its trunk alone, one piece however it is sawn.
-fn young_wood() -> MeshBuilder {
+/// The young willow's solid wood: its trunk and its slender twigs.
+fn young_wood(seed: u64) -> MeshBuilder {
     let mut m = MeshBuilder::new();
     m.tint(150, 138, 96);
     m.sweep_tube(
         &[
+            (point(0.0, -0.19, 0.0), 0.075),
             (point(0.0, 0.04, 0.0), 0.07),
             (point(0.006, 0.45, 0.004), 0.055),
             (point(-0.008, 0.9, 0.006), 0.042),
@@ -118,10 +123,14 @@ fn young_wood() -> MeshBuilder {
         true,
         Material::Wood,
     );
+    m.tint(160, 145, 88);
+    for b in young_twigs(seed) {
+        m.sweep_tube(&b, 6, true, Material::Wood);
+    }
     m
 }
 
-/// The young willow's slender twigs: drawn, not solid, as its leaves are.
+/// The young willow's slender twigs, that its leaves hang from: the full willow's lowest.
 fn young_twigs(seed: u64) -> Vec<[(Point, f32); 4]> {
     let mut rng = Seeds::of(seed, 11);
     (0..5)
@@ -164,6 +173,7 @@ fn full_wood(seed: u64) -> MeshBuilder {
     m.tint(128, 112, 90);
     m.sweep_tube(
         &[
+            (point(0.0, -0.19, 0.0), 0.21),
             (point(0.0, 0.05, 0.0), 0.2),
             (point(0.0, 0.3, 0.0), 0.16),
             (point(0.0, 0.9, 0.0), 0.14),
@@ -212,7 +222,7 @@ fn sprout_wood() -> MeshBuilder {
     m
 }
 
-// The leaves and twigs, never solid.
+// The leaves, never solid.
 
 fn cutting_leaves(m: &mut MeshBuilder) {
     m.tint(165, 205, 95);
@@ -223,11 +233,10 @@ fn cutting_leaves(m: &mut MeshBuilder) {
     }
 }
 
-fn young_leaves(m: &mut MeshBuilder, seed: u64) {
+/// The leaves on the young willow's twigs, which the full willow keeps.
+fn twig_leaves(m: &mut MeshBuilder, seed: u64) {
     let mut rng = Seeds::of(seed, 21);
     for b in young_twigs(seed) {
-        m.tint(160, 145, 88);
-        m.sweep_tube(&b, 6, true, Material::Wood);
         for j in 0..6 {
             let seg = j % 3;
             let t = rng.next(0.3, 1.0);
@@ -236,62 +245,78 @@ fn young_leaves(m: &mut MeshBuilder, seed: u64) {
             let g = rng.next(175.0, 215.0) as u8;
             m.tint(140, g, 85);
             if p.y - bottom > 0.1 {
-                strand(m, p, p.y - bottom, outward(p), 0.02);
+                strand(m, p, p, p.y - bottom, outward(p), 0.02);
             }
         }
         m.tint(150, 200, 90);
+        m.stiff(b[2].0);
         m.ellipsoid(b[2].0 + point(0.0, 0.04, 0.0), point(0.14, 0.09, 0.14), 8, 5, Material::Leaf);
     }
+}
+
+fn young_leaves(m: &mut MeshBuilder, seed: u64) {
+    twig_leaves(m, seed);
+    let mut rng = Seeds::of(seed, 22);
     m.tint(160, 205, 95);
+    let top = point(0.0, 1.55, 0.0);
+    m.stiff(top);
     m.ellipsoid(YOUNG_TOP, point(0.2, 0.14, 0.2), 8, 5, Material::Leaf);
     for i in 0..6 {
         let a = i as f32 * TAU / 6.0 + 0.3;
         let p = point(0.12 * cos(a), 1.5, 0.12 * sin(a));
-        strand(m, p, rng.next(0.6, 0.9), outward(p), 0.018);
+        strand(m, top, p, rng.next(0.6, 0.9), outward(p), 0.018);
     }
 }
 
 fn full_leaves(m: &mut MeshBuilder, seed: u64) {
+    twig_leaves(m, seed);
     let mut rng = Seeds::of(seed, 31);
     for l in full_limbs(seed) {
         for j in 0..13 {
             let seg = 1 + j % 3;
             let t = rng.next(0.0, 1.0);
+            let wood = along(l[seg].0, l[seg + 1].0, min(t, 0.95));
             let p = along(l[seg].0, l[seg + 1].0, t) + point(rng.next(-0.06, 0.06), -0.02, rng.next(-0.06, 0.06));
             let bottom = rng.next(0.12, 0.45);
             let width = rng.next(0.018, 0.028);
             let g = rng.next(170.0, 215.0) as u8;
             m.tint(rng.next(125.0, 160.0) as u8, g, 80);
             if p.y - bottom > 0.1 {
-                strand(m, p, p.y - bottom, outward(p), width);
+                strand(m, wood, p, p.y - bottom, outward(p), width);
             }
         }
         m.tint(145, 195, 88);
+        m.stiff(l[2].0);
         m.ellipsoid(l[2].0, point(0.32, 0.2, 0.32), 10, 6, Material::Leaf);
+        m.stiff(l[3].0);
         m.ellipsoid(l[3].0, point(0.26, 0.16, 0.26), 10, 6, Material::Leaf);
     }
     m.tint(160, 205, 95);
+    let top = point(0.0, 2.86, 0.0);
+    m.stiff(top);
     m.ellipsoid(point(0.0, 3.0, 0.0), point(0.45, 0.32, 0.45), 10, 6, Material::Leaf);
     for i in 0..10 {
         let a = i as f32 * TAU / 10.0 + 0.2;
         let p = point(0.3 * cos(a), 2.9, 0.3 * sin(a));
         let bottom = rng.next(0.8, 1.2);
         m.tint(140, rng.next(175.0, 210.0) as u8, 85);
-        strand(m, p, p.y - bottom, outward(p), 0.022);
+        strand(m, top, p, p.y - bottom, outward(p), 0.022);
     }
 }
 
 fn sprout_leaves() -> MeshBuilder {
     let mut m = MeshBuilder::new();
     m.tint(170, 220, 100);
-    let shoots: [(Point, Point); 2] = [
-        (point(0.25, 0.32, 0.02), point(0.33, 0.95, 0.03)),
-        (point(-0.22, 0.34, 0.06), point(-0.27, 0.6, 0.08)),
+    // The upper wood of each shoot, by its knots.
+    let shoots: [[Point; 3]; 2] = [
+        [point(0.25, 0.32, 0.02), point(0.31, 0.62, 0.03), point(0.33, 0.95, 0.03)],
+        [point(-0.22, 0.34, 0.06), point(-0.245, 0.47, 0.07), point(-0.27, 0.6, 0.08)],
     ];
-    for (k, (a, b)) in shoots.iter().enumerate() {
+    for (k, [a, b, c]) in shoots.into_iter().enumerate() {
         for i in 0..6 {
-            let t = 0.15 + 0.16 * i as f32;
-            leaf(&mut m, along(*a, *b, t), i as f32 * 2.3 + k as f32, 0.07);
+            let t = 0.3 + 0.32 * i as f32;
+            let at = if t < 1.0 { along(a, b, t) } else { along(b, c, t - 1.0) };
+            leaf(&mut m, at, i as f32 * 2.3 + k as f32, 0.07);
         }
     }
     m
@@ -306,7 +331,7 @@ fn shape(seed: u64, rev: u32) -> Scene {
     };
     add(cutting_wood(), true);
     if base >= 1 {
-        add(young_wood(), true);
+        add(young_wood(seed), true);
     }
     if base >= 2 {
         add(full_wood(seed), true);
@@ -425,7 +450,7 @@ impl Lifecycle for Willow {
         let climbs = trunk(revision);
         if let Some(c) = climbs.first() {
             let high = c.high;
-            anchors.push(Anchor { id: 1, at: COLLAR, part_id: None });
+            anchors.push(Anchor { id: 1, at: ROOT_TIP, part_id: None });
             anchors.push(Anchor { id: 2, at: high, part_id: None });
         }
         let climb_anchors = climbs.iter().map(|_| (1, 2)).collect();

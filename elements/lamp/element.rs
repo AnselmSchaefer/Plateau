@@ -53,6 +53,7 @@ impl Element for Lamp {
         frame.ellipsoid(BULB, point(0.095, 0.11, 0.095), 16, 10, Material::Sand);
 
         let mut switch = MeshBuilder::new();
+        switch.stiff(point(0.0, -0.05, -0.04));
         switch.tint(200, 46, 28);
         switch.cuboid(point(0.0, 0.0, 0.0), point(0.055, 0.04, 0.045), Material::Wood);
         let mut scene = SceneBuilder::new();

@@ -39,7 +39,7 @@ fn made(key: Key, making: Making) -> (Option<Mesh>, usize) {
 
 #[test]
 fn the_coarse_pass_makes_the_same_surface_asking_far_less() {
-    let plain = Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false };
+    let plain = Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false, finer: false };
     let (mut all, mut fewer, mut meshes) = (0, 0, 0);
     for key in chunks() {
         let (a, n) = made(key, plain);
@@ -1219,4 +1219,38 @@ fn lily_pads_are_flat_on_the_water_at_every_distance() {
     let mut combined = plateau_engine::scene::Combined { region: &mut area, world: &sw };
     let tiny = plateau_engine::body::Body::standing(&mut combined, [pad.pos[0] as f64, 0.0, pad.pos[2] as f64], SIZES[0].1).unwrap();
     assert!((tiny.feet[1] - (-0.3 + 0.008)).abs() < 0.003, "tiny stands on pad at {}, expected ~-0.292", tiny.feet[1]);
+}
+
+/// The hand test's S6: from under the pond its top was a grid of tiles with torn pale strips hanging
+/// between them, the skirts of its chunks. Level water is closed along itself.
+#[test]
+fn nothing_hangs_down_from_level_water() {
+    let mut seen = 0;
+    for level in [-11, -10, -7, -4] {
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (5, 3)] {
+            let mut key = holding([24.0, -0.26, 36.0], level);
+            key.at[0] += dx;
+            key.at[2] += dz;
+            for up in -1..=1 {
+                let key = Key::new(level, [key.at[0], key.at[1] + up, key.at[2]]);
+                let (Some(mesh), _) = made(key, Making::default()) else { continue };
+                for t in mesh.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = t.map(|i| i as usize);
+                    // Where it is only water, not its shore.
+                    if [a, b, c].iter().any(|&i| mesh.materials[i] != Material::Water || mesh.normals[i][1] < 0.99) {
+                        continue;
+                    }
+                    let [p, q, r] = [a, b, c].map(|i| mesh.positions[i]);
+                    let (u, v) = ([0, 1, 2].map(|i| q[i] - p[i]), [0, 1, 2].map(|i| r[i] - p[i]));
+                    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                    let long = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                    if long > 1e-9 {
+                        seen += 1;
+                        assert!(n[1] > 0.9 * long, "{key:?}: a piece of level water faces {:?}", n.map(|c| c / long));
+                    }
+                }
+            }
+        }
+    }
+    assert!(seen > 100, "only {seen} pieces of water");
 }

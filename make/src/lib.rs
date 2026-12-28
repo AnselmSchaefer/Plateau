@@ -613,6 +613,36 @@ pub fn judge_element(module: &[u8], _settings: Settings) -> Judged {
             return judged;
         }
     };
+    // What of it is fastened to what (`region.wit`'s `fastening`), at three seeds.
+    match plateau_engine::compose::CompiledElement::load("element", module, Limits::default()) {
+        Ok(el) => {
+            for seed in [SEED, 2, 77] {
+                match laws::foot_in_the_ground(&el, seed, &[]) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(why)) => {
+                        judged.broken.push(("foot in the ground".into(), format!("seed {seed}: {why}")));
+                        break;
+                    }
+                    Err(e) => {
+                        judged.broken.push(("foot in the ground".into(), format!("{e:#}")));
+                        break;
+                    }
+                }
+                match laws::fastened(&el, seed, &[]) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(why)) => {
+                        judged.broken.push(("parts fastened".into(), format!("seed {seed}: {why}")));
+                        break;
+                    }
+                    Err(e) => {
+                        judged.broken.push(("parts fastened".into(), format!("{e:#}")));
+                        break;
+                    }
+                }
+            }
+        }
+        Err(e) => judged.broken.push(("parts fastened".into(), format!("{e:#}"))),
+    }
     // Smoke-test runtime hooks in local coordinates.
     let ps = PlayerState {
         feet: [0.0, 0.0, 2.0],

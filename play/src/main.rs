@@ -17,6 +17,8 @@
 mod beside;
 mod bounds;
 mod build;
+mod drawing;
+mod ghost;
 mod carry;
 mod chunks;
 mod drive_tour;
@@ -35,6 +37,7 @@ mod sides;
 mod surface;
 mod trace;
 mod trial;
+mod workshop;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,9 +51,9 @@ use bevy::log::LogPlugin;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, GlobalAmbientLight};
 use bevy::pbr::{DistanceFog, FogFalloff, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::{CursorGrabMode, CursorOptions, PresentMode, PrimaryWindow};
-use carry::{CarriedItem, CarryAssets, CarryGhost, CarryState, HeldVisual};
+use carry::{CarriedItem, CarryGhost, CarryState, HeldVisual};
 use chunks::Chunks;
 use place::{ElementGhost, FittedSnap, PlaceMode, PreviewAssets};
 use plateau_engine::atlas::{CompiledAtlas, Side};
@@ -63,7 +66,7 @@ use plateau_engine::laws::length;
 use plateau_engine::live::{self, ActionLog, Actor, Gaze, LayerChange, Outcome, SculptTarget, World};
 use plateau_engine::modules::{self, ModuleCheck};
 use plateau_engine::physics::WorldMode;
-use plateau_engine::scene::{Applied, BASE_OWNER, SceneWorld};
+use plateau_engine::scene::{Applied, SceneWorld};
 use plateau_engine::site::{SiteContext, SiteProbe};
 use plateau_engine::{Limits, PlayerState, Region, SIZES, START, Scene, WIDTH, rings};
 use scene::SceneVisuals;
@@ -81,6 +84,8 @@ const DRAWN_AS: f32 = 1.7;
 /// Renderer units (a person's height is 1.7 of them) the eye goes from what the world is drawn
 /// about before it is drawn about the eye again (`Player::recentre`).
 const RECENTRE: f64 = 64.0;
+/// How long what is said to the player stays.
+const SAID_FOR: Duration = Duration::from_secs(4);
 /// How far ahead, in seconds, the chunks where the player is going are made.
 const AHEAD: f32 = 1.25;
 /// How long a size asked for waits at most for its chunks to be made before it begins (phase W):
@@ -408,6 +413,7 @@ fn main() {
     let save_path = save_arg.unwrap_or_else(|| here.join("target/saves").join(format!("{stem}-seed{seed}.plateau")));
 
     let mut place_mode = PlaceMode::new(extra_elements, &mut world);
+    place_mode.rows = world.shared().map(|s| s.online.rows.clone());
     // Asked of a copy: a shared world's own scripts run only as its server's do.
     let mut asked = world.atlas.instantiate().expect("the areas, opened once already");
     let tile_names: Vec<([i32; 2], String)> = asked.describe_tiles().expect("the areas described").into_iter().map(|(at, d)| (at, d.name)).collect();
@@ -426,7 +432,10 @@ fn main() {
         .or_else(|| described.places.iter().map(|p| p.at[1] as f64 + 10.0).reduce(f64::max))
         .unwrap_or(40.0)
         .max(40.0);
-    let mut body = came_in.unwrap_or_else(|| Body::standing(&mut world.combined(), [START[0], spawn_y, START[1]], SIZES[1].1).expect("the area asked"));
+    // Alone too one is where one was last; a tour, a trial and a picture begin where they always do.
+    let by_hand = tour.is_none() && trial.is_none() && replay_arg.is_none();
+    let back = if came_in.is_none() && by_hand { world.back_where_they_stood(&player_id) } else { None };
+    let mut body = came_in.or(back).unwrap_or_else(|| Body::standing(&mut world.combined(), [START[0], spawn_y, START[1]], SIZES[1].1).expect("the area asked"));
     let mut char_palette = CharacterPalette::discover(&root, &extra_characters);
     if let Some(shared) = world.shared() {
         let may = &shared.online.placed;
@@ -446,7 +455,10 @@ fn main() {
     } else if let Some(active) = world.active_character(&player_id).cloned() {
         body.apply_character(&active.spec);
     }
-    let came_to = world.shared().map(|s| (s.standing(), Instant::now() + Duration::from_secs(6)));
+    let came_to = world.shared_mut().map(|s| match s.taken_up.take() {
+        Some(said) => (said, Instant::now() + Duration::from_secs(20)),
+        None => (s.standing(), Instant::now() + Duration::from_secs(6)),
+    });
     let changed_note = came_to.or_else(|| (!world.changed_modules.is_empty())
         .then(|| (format!("changed since saved, loaded anyway: {}", world.changed_modules.join(", ")), Instant::now() + Duration::from_secs(10))));
 
@@ -492,6 +504,7 @@ fn main() {
             eye: None,
             focus: None,
             said: changed_note,
+            noted: None,
             intent: Intent::default(),
             owed: 0.0,
             third: tour.is_none() || behind || world_is_shared,
@@ -504,6 +517,7 @@ fn main() {
             riding: None,
             gathering: None,
             held: None,
+            lets_go: None,
         })
         .insert_non_send(Live(world))
         .add_systems(Startup, setup)
@@ -511,7 +525,7 @@ fn main() {
         .add_systems(First, || hang::at("between frames (Bevy: windows, input, rendering the last)"))
         .add_systems(
             Update,
-            (look_and_ask, step, show_world_changes, frame, draw, far::place, sculpt::place_ghost, place::place_ghost, carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
+            (look_and_ask, step, show_world_changes, frame, (draw, scene::hang).chain(), far::place, sculpt::place_ghost, (place::place_ghost, refine::show).chain(), carry::sync_visuals, figure::animate, (beside::show, beside::hands, beside::plots, beside::reserves, beside::sayings, bounds::show, ghost::show).chain(), figure::names, figure::tiny_marks, flags::place, joins::place, hud, after_hud).chain(),
         );
     if let Some(trial) = trial {
         app.insert_resource(trial).add_systems(Update, trial::watch.after(step).before(hud));
@@ -604,6 +618,8 @@ struct Player {
     eye: Option<[f64; 3]>,
     focus: Option<[f64; 3]>,
     said: Option<(String, Instant)>,
+    /// What is said below that (`Player::note`).
+    noted: Option<(String, Instant)>,
     intent: Intent,
     owed: f32,
     third: bool,
@@ -627,6 +643,8 @@ struct Player {
     /// While the body changes size, the size the chunks are shown for and the eye they are about,
     /// as they were when it began (`seen`).
     held: Option<(f32, [f64; 3])>,
+    /// When they were told that a plot of theirs, held for good, is let go by the same key again.
+    lets_go: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -637,9 +655,12 @@ struct Gathering {
 
 impl Player {
     fn say(&mut self, what: impl Into<String>) {
-        // The HUD's font has no dash: what the engine says with one is shown with a hyphen.
-        let what = what.into().replace('—', "-");
-        self.said = Some((what, Instant::now() + Duration::from_secs(4)));
+        self.said = Some((what.into(), Instant::now() + SAID_FOR));
+    }
+
+    /// Said below what was, which stays.
+    fn note(&mut self, what: impl Into<String>) {
+        self.noted = Some((what.into(), Instant::now() + SAID_FOR));
     }
 
     /// Draws the world about the eye again once the eye has gone `RECENTRE` renderer units from
@@ -684,12 +705,13 @@ impl Player {
         }
     }
 
-    /// Begins growing or shrinking to `to`, the chunks held as they are shown (`seen`).
-    fn begin_change(&mut self, to: f32) {
+    /// Begins growing or shrinking to `to`, the chunks held as they are shown (`seen`); if there is no
+    /// room for it any more, it is said (`step`).
+    fn begin_change(&mut self, area: &mut dyn Region, to: f32) {
         let s = self.body.size.min(to);
         // Growing, the chunks shown until now, about the eye they are shown about.
         self.held = Some(if s == self.body.size { (s, self.eye.unwrap_or(self.body.eye())) } else { (s, self.eye_at(s)) });
-        self.body.grow_to(to);
+        self.body.grow_to(area, to).expect("the area asked");
     }
 
     fn looking(&self) -> Vec3 {
@@ -785,15 +807,17 @@ fn setup(
         Transform::default(),
     ));
     let text = |size: f32| TextFont { font_size: bevy::text::FontSize::Px(size), ..default() };
-    commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(10.0), left: px(12.0), ..default() }, Hud));
+    commands.spawn((Text::new(""), text(18.0), TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, top: px(6.0), left: px(6.0), padding: UiRect::axes(px(6.0), px(4.0)), ..default() }, legible(), Hud));
     let help = (
         Text::new(
             "W A S D walk  /  Shift run  /  Space jump  /  F interact  /  K chop  /  G grab & carry (H flat, R/T turn, Wheel tilt)  /  B sculpt  /  P place (O fit cavity)  /  I measure site  /  Shift+I read element  /  L give it another version (Shift+L yourself)  /  0 retry a failed wake (Shift+0 pause it)\n\
-             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design (Shift+F2 keep what you built as one)  /  F12 shot\n\
-             shared worlds: 4 hold a plot (Shift+4 let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
+             1 2 tiny, person  /  Q E shrink, grow  /  J character  /  X shove  /  C sit (W/S A/D work its oars)  /  F take a handle  /  3 tie (Shift+3 untie)  /  Z/Y undo/redo  /  Ctrl+S save  /  Ctrl+L load  /  N tool  /  U mode  /  V view  /  M flags  /  F2 build by a design, or ask for one in words (Shift+F2 keep what you built as one)  /  F12 shot\n\
+             shared worlds: 4 hold a plot (Shift+4 for good, again twice let go)  /  5 let someone build in it  /  6 lock what is yours  /  7 give building on your tile (Shift+7 open it to all)  /  Shift+Z take back  /  Enter talk",
         ),
         text(14.0),
-        TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
+        TextColor(Color::srgba(1.0, 1.0, 1.0, 0.9)),
+        Node { padding: UiRect::axes(px(6.0), px(4.0)), ..default() },
+        legible(),
     );
     let corner = Node { position_type: PositionType::Absolute, bottom: px(10.0), left: px(12.0), flex_direction: FlexDirection::Column, row_gap: px(8.0), ..default() };
     commands.spawn((corner, children![beside::sayings_text(), help]));
@@ -888,9 +912,9 @@ struct EditCtx<'w> {
     build: ResMut<'w, build::Build>,
     characters: ResMut<'w, CharacterPalette>,
     carry: ResMut<'w, CarryState>,
-    carry_assets: Res<'w, CarryAssets>,
     live: ResMut<'w, LiveScene>,
     world: NonSendMut<'w, Live>,
+    trial: Option<ResMut<'w, trial::Trial>>,
 }
 
 impl EditCtx<'_> {
@@ -910,8 +934,7 @@ impl EditCtx<'_> {
     fn take_up(&mut self, player: &Player, id: u32) {
         let world: &World = &self.world.0;
         let (Some(pl), Some(phys)) = (world.find(id), world.physics_of(id)) else { return };
-        let merged = world.runtime.drawn_scene_of(id).and_then(|sc| scene::build_merged_mesh(sc, false));
-        let mesh = merged.map_or_else(|| self.carry_assets.fallback.clone(), |(m, _)| self.meshes.add(m));
+        let posed = world.runtime.drawn_scene_of(id).and_then(|sc| scene::Posed::new(sc, pl.transform().rot, &mut self.meshes));
         self.carry.held = Some(CarriedItem {
             name: world.element_name(id),
             scale: pl.scale,
@@ -921,7 +944,9 @@ impl EditCtx<'_> {
             pitch: 0.0,
             flat: CarriedItem::is_rot_horizontal(pl.transform().rot),
             aim: None,
-            mesh,
+            there: Ok(Vec3::ZERO),
+            asked: None,
+            posed,
         });
     }
 
@@ -953,9 +978,21 @@ impl EditCtx<'_> {
 /// Shows a placed element's scene layer changes (`World::take_changes`): every layer is drawn
 /// whole (a promoted element's solid is in it, carved; the chunks do not draw it).
 fn show_layers(commands: &mut Commands, meshes: &mut Assets<Mesh>, visuals: &mut SceneVisuals, world: &SceneWorld, layers: Vec<LayerChange>) {
-    for change in layers {
+    // Where each stood as it was made: moved since, that says from where.
+    let since: Vec<_> = (0..layers.len())
+        .map(|k| match &layers[k] {
+            LayerChange::Spawn { owner, .. } => layers[k + 1..].iter().find_map(|c| match c {
+                LayerChange::Moved { owner: o, from, .. } if o == owner => Some(*from),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect();
+    for (change, since) in layers.into_iter().zip(since) {
         match change {
-            LayerChange::Spawn { owner, scene } => scene::spawn_layer(commands, meshes, visuals, owner, &scene, world),
+            LayerChange::Spawn { owner, scene } => {
+                scene::spawn_layer(commands, meshes, visuals, owner, &scene, world, since.or_else(|| world.layer_at(owner)));
+            }
             LayerChange::Despawn { owner } => scene::despawn_layer(commands, visuals, owner),
             LayerChange::DespawnAllPlaced => scene::despawn_placed_layers(commands, visuals),
             LayerChange::Moved { owner, from, to, ticked } => visuals.set_layer_reloc(owner, from, to, ticked),
@@ -1005,6 +1042,7 @@ fn show_world_changes(
     }
     visuals.falls_shown(changes.falls, &world.falling, &|id| world.find(id).map(|pl| pl.transform()));
     visuals.moves_shown(world.clock, world.tick_fraction());
+    visuals.oars = world.oars_aside(player.body.feet.map(|c| c as f32), OARS_SEEN);
     // Riding what is drawn moving, the eye goes with it as it is drawn, not eased (an eye eased up a
     // step at a time fell behind a climbing quadcopter and caught up by jumps).
     player.riding = riding(world, &sculpt.player_id, &player.body, &visuals);
@@ -1016,18 +1054,22 @@ fn show_world_changes(
 /// What `body` goes with (sits in, works on foot, or stands on) where that is drawn elsewhere than
 /// the world has it (between the clock's ticks, falling, bobbing), and how it is drawn moved.
 fn riding(world: &World, player: &str, body: &Body, visuals: &SceneVisuals) -> Option<scene::Shift> {
-    let on = world.seat_of(player).map(|(id, _)| id).or_else(|| world.work_of(player).map(|(id, _)| id));
-    let on = on.or_else(|| {
-        if body.seat.is_some() || body.on.is_none() || !visuals.any_moved() {
-            return None;
-        }
-        match world.standing_on(body.feet, body.size) {
-            Some(live::Mover::Element(id)) => Some(id),
-            _ => None,
-        }
-    })?;
-    visuals.shown_from(on, world.find(on)?.transform())
+    if let Some((on, _)) = world.seat_of(player).or_else(|| world.work_of(player)) {
+        return visuals.shown_from(on, world.find(on)?.transform());
+    }
+    if body.seat.is_some() || body.on.is_none() || !visuals.any_moved() {
+        return None;
+    }
+    match world.standing_on(body.feet, body.size) {
+        // Who stands on what bobs has been carried up and down with it already (`animate`): only from
+        // there are they drawn moved (hand test, G4: a tiny's figure bobbed twice as far as the log).
+        Some(live::Mover::Element(id)) => visuals.shown_from(id, world.bobbed(id)?),
+        _ => None,
+    }
 }
+
+/// How far off an oar in something is seen to be.
+const OARS_SEEN: f32 = 40.0;
 
 /// What the player asks this frame, and from where they look: for the modes' handlers.
 #[derive(Clone, Copy)]
@@ -1124,6 +1166,7 @@ fn element_reading(world: &mut World, id: u32, solo: Option<(&str, &plateau_engi
         }
     }
     match &r.then {
+        Some(Ok(_)) if r.thirsts => reading.push_str(&r.held().map_or(String::new(), |why| format!(", {why}"))),
         Some(Ok(stage)) if *stage == r.stage => reading.push_str(&format!(", then stays {stage}")),
         Some(Ok(stage)) => reading.push_str(&format!(", then {stage}")),
         // Parked, it waits for nothing: a step out of its room, or a second failure.
@@ -1256,6 +1299,19 @@ fn sculpt_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             (hit, normal)
         };
         ctx.sculpt.aim = hit.zip(normal);
+        // Sculpting straight onto a placed scene element (promoted or not) keeps the stroke in its own
+        // frame, so a carved tunnel travels with it when it is chopped or carried; anything else goes on
+        // the terrain. Ask the exact surface at the point hit so a nearby piece's wider AABB (e.g. a
+        // fallen trunk behind a stump) never hijacks a stroke aimed at the stump or the grass beside it.
+        let h32 = hit.unwrap_or_default().map(|c| c as f32);
+        let target = match ctx.world.0.scene_element_at(h32, psize) {
+            Some(id) if hit.is_some() => SculptTarget::Element(id),
+            _ => SculptTarget::Terrain { aimed: None },
+        };
+        ctx.sculpt.carved = ctx.sculpt.aim.and_then(|(h, n)| {
+            let edit = ctx.sculpt.edit_on(target, Op::Carve, psize, h, n);
+            ctx.world.0.stroke_shown(&ctx.sculpt.player_id, psize, &edit, h32, ctx.sculpt.tool, target)
+        });
         let add_just = buttons.just_pressed(MouseButton::Left);
         let carve_just = buttons.just_pressed(MouseButton::Right) || keys.just_pressed(KeyCode::KeyX);
         let add_held = buttons.pressed(MouseButton::Left);
@@ -1294,22 +1350,7 @@ fn sculpt_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                         d2 >= min_step * min_step
                     });
                 if spacing_ok {
-                    // Sculpting straight onto a placed scene element (promoted or not) keeps the
-                    // stroke in its own frame, so a carved tunnel travels with it when it is
-                    // chopped or carried; anything else goes on the terrain. Ask the exact surface
-                    // at `h` so a nearby piece's wider AABB (e.g. a fallen trunk behind a stump)
-                    // never hijacks a stroke aimed at the stump or the grass beside it.
-                    let h32 = [h[0] as f32, h[1] as f32, h[2] as f32];
-                    let target = match ctx.world.0.scene_element_at(h32, psize) {
-                        Some(id) => SculptTarget::Element(id),
-                        None => SculptTarget::Terrain { aimed: None },
-                    };
-                    // Keep object carves crisp so `smooth_cut` matches the visible brush ghost
-                    // instead of melting a large fillet across a small trunk or stump.
-                    let mut edit = edit;
-                    if matches!(target, SculptTarget::Element(_)) && op == Op::Carve {
-                        edit.blend = edit.blend.min(ctx.sculpt.radius(psize) * 0.06);
-                    }
+                    let edit = ctx.sculpt.edit_on(target, op, psize, h, n);
                     let tool = ctx.sculpt.tool;
                     match ctx.apply(player, live::Action::Sculpt { edit, hit: h32, tool, target }) {
                         Outcome::Done(_) => {
@@ -1338,27 +1379,21 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             }
         }
         if !ctrl && keys.just_pressed(KeyCode::KeyR) {
-            ctx.place.yaw -= std::f32::consts::FRAC_PI_6 * 0.5; // -15 deg
-            ctx.place.fitted = None;
+            ctx.place.turn(-std::f32::consts::FRAC_PI_6 * 0.5); // -15 deg
         }
         if keys.just_pressed(KeyCode::KeyT) {
-            ctx.place.yaw += std::f32::consts::FRAC_PI_6 * 0.5; // +15 deg
-            ctx.place.fitted = None;
+            ctx.place.turn(std::f32::consts::FRAC_PI_6 * 0.5); // +15 deg
         }
         if scroll.delta.y > 0.0 || keys.just_pressed(KeyCode::BracketRight) {
-            ctx.place.adjust_scale(1.15);
+            ctx.place.adjust_scale(1.15, psize);
         } else if scroll.delta.y < 0.0 || keys.just_pressed(KeyCode::BracketLeft) {
-            ctx.place.adjust_scale(1.0 / 1.15);
+            ctx.place.adjust_scale(1.0 / 1.15, psize);
         }
+        ctx.place.ask_most(&ctx.world.0);
         let reach = a.reach * 45.0;
-        let aim_hit = {
-            let mut combined = ctx.world.0.combined();
-            body::look(&mut combined, pivot, dir, psize, reach).ok().flatten().map(|h| {
-                let n = surface_normal(&mut combined, h, psize).unwrap_or([0.0, 1.0, 0.0]);
-                (h, n)
-            })
-        };
+        let aim_hit = ctx.place.current().cloned().and_then(|el| ctx.world.0.aimed_for(&el, pivot, dir, psize, reach));
         ctx.place.aim = aim_hit;
+        ctx.place.ask_stand(&mut ctx.world.0, psize);
 
         // `O`: auto-fit / snap selected element to aimed carved opening (or its authored `element.site`).
         if !ctrl && keys.just_pressed(KeyCode::KeyO)
@@ -1399,6 +1434,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                         summary: summary.clone(),
                         opening: Some(opening),
                         params: fitted.params,
+                        turns: false,
                     });
                     player.say(format!(
                         "fitted {} ({} to {} into rim) — LMB to place",
@@ -1420,6 +1456,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                                 summary: format!("hung on the wall: {}", site.summary()),
                                 opening: None,
                                 params: Vec::new(),
+                                turns: false,
                             });
                             player.say(format!("hung {} on the wall — LMB to place", elem.name));
                         }
@@ -1456,6 +1493,7 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                             summary,
                             opening: saved_site.cavity.is_some().then_some(Opening { target: saved_site.target, normal: saved_site.normal, size: saved_site.size }),
                             params: saved_site.params(),
+                            turns: false,
                         });
                         player.say(format!("snapped {} to the site it was made for — LMB to place", elem.name));
                     } else {
@@ -1473,24 +1511,34 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             let placement = if let Some(snap) = fitted_snap {
                 Some((snap.transform.pos, 0.0, Some(snap.transform.rot), snap.transform.scale, snap.opening, snap.params))
             } else {
-                ctx.place.aim.map(|(h, _)| {
-                    ([h[0] as f32, h[1] as f32, h[2] as f32], ctx.place.yaw, None, ctx.place.placement_scale(psize), None, Vec::new())
+                // As its ghost stands: turned with the ground, if it is.
+                ctx.place.aimed(psize).map(|(_, tf)| {
+                    let turned = !plateau_engine::compose::quat_is_yaw_only(tf.rot);
+                    (tf.pos, ctx.place.yaw, turned.then_some(tf.rot), tf.scale, None, Vec::new())
                 })
             };
             if let Some((at, yaw, rot, scale, opening, params)) = placement {
                 let was_fitted = opening.is_some();
                 // What opens the ground (a lake, a river: phase S) is laid with its water below the
                 // lowest the ground is about it, wherever it was aimed.
-                let laid = (!was_fitted && elem.compiled.opens()).then(|| ctx.world.0.lay_open(&elem.module, at[0], at[2], yaw, scale, params.clone())).flatten();
-                let place = laid.unwrap_or(live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params });
-                if ctx.apply(player, place).is_done() && (was_fitted || elem.kinds.iter().any(|d| d.mounts_at_anchor())) {
-                    ctx.place.fitted = None;
+                let place = if !was_fitted && elem.compiled.opens() {
+                    ctx.world.0.lay_open(&elem.module, at[0], at[2], yaw, scale, params)
+                } else {
+                    Ok(live::Action::Place { module: elem.module.clone(), pos: at, yaw, rot, scale, fitted: was_fitted, opening, seed: None, params })
+                };
+                match place {
+                    Ok(place) => {
+                        if ctx.apply(player, place).is_done() {
+                            ctx.place.placed();
+                        }
+                    }
+                    Err(why) => player.say(why),
                 }
             }
         }
 
         if grabbed && (buttons.just_pressed(MouseButton::Right) || keys.just_pressed(KeyCode::KeyX)) {
-            match raycast_placed_id(ctx, pivot, dir, reach, false) {
+            match raycast_placed_id(ctx, pivot, dir, a.psize, reach, false) {
                 Some(id) => {
                     ctx.apply(player, live::Action::Remove { id });
                 }
@@ -1502,18 +1550,18 @@ fn place_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 }
 
 /// Nearest placed element hit along `(pivot, dir)` within `reach`, checking both scene and SDF layers.
-fn raycast_placed_id(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: f32, exact_surface: bool) -> Option<u32> {
-    raycast_placed_hit(ctx, pivot, dir, reach, exact_surface).map(|(id, _)| id)
+fn raycast_placed_id(ctx: &mut EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], size: f32, reach: f32, exact_surface: bool) -> Option<u32> {
+    raycast_placed_hit(ctx, pivot, dir, size, reach, exact_surface).map(|(id, _)| id)
 }
 
-fn raycast_placed_hit(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: f32, exact_surface: bool) -> Option<(u32, f32)> {
+fn raycast_placed_hit(ctx: &mut EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], size: f32, reach: f32, exact_surface: bool) -> Option<(u32, f32)> {
     let piv32 = pivot.map(|c| c as f32);
     let scene_hit = if exact_surface {
         ctx.world.0.scene.raycast_placed_surface(piv32, dir, reach).map(|(o, t, _)| (o, t)).or_else(|| ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach))
     } else {
         ctx.world.0.scene.raycast_placed_owner(piv32, dir, reach)
     };
-    let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach);
+    let sdf_hit = ctx.world.0.raycast_placed_sdf(pivot, dir, size, reach);
     match (scene_hit, sdf_hit) {
         (Some((x, tx)), Some((y, ty))) => Some(if tx <= ty { (x, tx) } else { (y, ty) }),
         (Some(h), None) | (None, Some(h)) => Some(h),
@@ -1522,9 +1570,9 @@ fn raycast_placed_hit(ctx: &EditCtx<'_>, pivot: [f64; 3], dir: [f32; 3], reach: 
 }
 
 /// The placed element aimed at within `reach`, and where on it.
-fn aimed_element(ctx: &EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, [f32; 3])> {
+fn aimed_element(ctx: &mut EditCtx<'_>, a: &Asking<'_>, reach: f32) -> Option<(u32, [f32; 3])> {
     let piv32 = a.pivot.map(|c| c as f32);
-    let (id, t) = raycast_placed_hit(ctx, a.pivot, a.dir, reach, true)?;
+    let (id, t) = raycast_placed_hit(ctx, a.pivot, a.dir, a.psize, reach, true)?;
     Some((id, [0, 1, 2].map(|k| piv32[k] + a.dir[k] * t)))
 }
 
@@ -1687,14 +1735,7 @@ fn chop_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let reach = a.reach * 10.0;
         let piv32 = pivot.map(|c| c as f32);
         let scene_hit = ctx.world.0.scene.raycast_placed_surface_material(piv32, dir, reach);
-        let sdf_hit = ctx.world.0.raycast_placed_sdf(piv32, dir, reach).map(|(id, t)| {
-            let exact = {
-                let mut combined = ctx.world.0.combined();
-                body::look(&mut combined, pivot, dir, psize, reach).ok().flatten()
-            };
-            let hit_p = exact.map_or([piv32[0] + dir[0] * t, piv32[1] + dir[1] * t, piv32[2] + dir[2] * t], |h| [h[0] as f32, h[1] as f32, h[2] as f32]);
-            (id, t, hit_p, None)
-        });
+        let sdf_hit = ctx.world.0.raycast_placed_sdf(pivot, dir, psize, reach).map(|(id, t)| (id, t, [0, 1, 2].map(|k| piv32[k] + dir[k] * t), None));
         let target_hit = match (scene_hit, sdf_hit) {
             (Some((a, ta, pa, ma)), Some((b, tb, pb, mb))) => Some(if ta <= tb { (a, pa, Some(ma)) } else { (b, pb, mb) }),
             (Some((a, _, pa, ma)), None) => Some((a, pa, Some(ma))),
@@ -1724,7 +1765,7 @@ fn shove_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         return;
     }
     let reach = a.reach * 10.0;
-    match raycast_placed_id(ctx, pivot, dir, reach, true) {
+    match raycast_placed_id(ctx, pivot, dir, a.psize, reach, true) {
         Some(id) => {
             let way = [dir[0], dir[2]];
             ctx.apply(player, live::Action::Shove { id, way });
@@ -1764,6 +1805,11 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
                 item.pitch = (item.pitch - 10.0f32.to_radians()).clamp(-50.0f32.to_radians(), 50.0f32.to_radians());
             }
         }
+        if let Some(held) = ctx.world.0.held_by(&ctx.sculpt.player_id)
+            && let Some(item) = &mut ctx.carry.held
+        {
+            item.ask(&mut ctx.world.0, held.id);
+        }
         if keys.just_pressed(KeyCode::KeyG) || (grabbed && buttons.just_pressed(MouseButton::Left)) {
             if let Some(target_aim) = ctx.carry.held.as_ref().and_then(|h| h.aim) {
                 ctx.drop_carried_at(target_aim, player);
@@ -1778,7 +1824,7 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         ctx.place.aim = None;
         ctx.place.fitted = None;
         let reach = a.reach * 10.0;
-        match raycast_placed_id(ctx, pivot, dir, reach, true) {
+        match raycast_placed_id(ctx, pivot, dir, a.psize, reach, true) {
             Some(id) => {
                 if ctx.apply(player, live::Action::Grab { id }).is_done() {
                     ctx.take_up(player, id);
@@ -1792,9 +1838,9 @@ fn carry_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
 
 /// Undo and redo; saving and loading the world.
 fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
-    let Asking { keys, ctrl, tool_active, .. } = *a;
+    let Asking { keys, ctrl, .. } = *a;
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyZ) && shift {
+    if keys.just_pressed(KeyCode::KeyZ) && shift {
         // Shift: take back another's latest change where one aims, in land of one's own (V).
         let at = aimed_element(ctx, a, a.reach * 10.0)
             .map(|(_, at)| at)
@@ -1811,11 +1857,11 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
             }
             None => player.say("aim at what another made in your land to take it back (Shift+Z)"),
         }
-    } else if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyZ) {
+    } else if keys.just_pressed(KeyCode::KeyZ) {
         ctx.cancel_carry(player, false);
         ctx.apply(player, live::Action::Undo);
     }
-    if (tool_active || ctrl) && keys.just_pressed(KeyCode::KeyY) {
+    if keys.just_pressed(KeyCode::KeyY) {
         ctx.cancel_carry(player, false);
         ctx.apply(player, live::Action::Redo);
     }
@@ -1832,6 +1878,8 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let path = ctx.sculpt.save_path.clone();
         let world: &mut World = &mut ctx.world.0;
         world.finish_all_falls(Some(&mut player.body));
+        // They stand where they walked to since they last did anything.
+        world.players.insert(ctx.sculpt.player_id.clone(), player.body.clone());
         let msg = match world.save(&path) {
             Ok(()) => format!("saved {} edits & {} elements to {}", world.edits.len(), world.placed.len(), path.display()),
             Err(e) => format!("save failed: {e:#}"),
@@ -1843,6 +1891,9 @@ fn history_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
         let path = ctx.sculpt.save_path.clone();
         let msg = match ctx.world.0.reload(&path) {
             Ok((edits_n, elems_n)) => {
+                if let Some(trial) = &mut ctx.trial {
+                    trial.again();
+                }
                 ctx.carry.held = None;
                 ctx.carry.tying = None;
                 ctx.live.working = None;
@@ -2030,6 +2081,7 @@ fn look_and_ask(
             player.say(format!("sculpt mode: {} / {}", ctx.sculpt.preset.name(), ctx.sculpt.material().name()));
         } else {
             ctx.sculpt.aim = None;
+            ctx.sculpt.carved = None;
             player.say("sculpt mode off");
         }
     }
@@ -2090,14 +2142,7 @@ fn look_and_ask(
                 ctx.place.aim = None;
             }
         } else {
-            // A handle a step or two off: say where it is, and still use what is in front.
-            if seated.is_none()
-                && let Some(&(id, control, d)) = ctx.world.0.controls_near(player.body.feet, 3.0 * player.body.size.max(0.6)).first()
-            {
-                let name = ctx.world.0.element_name(id);
-                let what = ctx.world.0.control_place(id, control).map_or_else(String::new, |c| c.offer.name);
-                player.say(format!("{name}'s {what} is {d:.1} m away: stand at it and press F to take hold"));
-            }
+            // What is in front is used; if that comes to nothing, why is said (`World::interact`).
             let at = player.body.feet.map(|c| c as f32);
             if ctx.apply(&mut player, live::Action::Interact { at }).is_done() {
                 ctx.live.interact_pressed = true;
@@ -2147,8 +2192,7 @@ fn look_and_ask(
         match ctx.world.0.active_character(&ctx.sculpt.player_id) {
             Some(c) => player.say(format!("you are {} ({:.2} m): J changes character, back to yourself after the last", c.spec.body.name, c.spec.body.height)),
             None => {
-                let mut combined = ctx.world.0.combined();
-                change_size(&mut player, &mut combined, to);
+                change_size(&mut player, &mut ctx.world.0.walking(&ctx.sculpt.player_id), to);
             }
         }
     }
@@ -2171,12 +2215,15 @@ fn look_and_ask(
             player.body.feet = stood;
             player.body.seat = None;
         } else {
-            // The nearest seat an element offers that takes the player (phase M); else whatever is
-            // at knee height (the ground, a rock, a ledge).
+            // The seat the player means that takes them (phase M: of what they aim at, else the
+            // nearest before them or at hand); else whatever is at knee height (the ground, a rock).
             // Looked for a little way off whatever the player's size, so a tiny beside a bench is told
             // it is too small for it (`Sit` says why before it asks for reach), not that there is
             // nothing to sit on.
-            let near = ctx.world.0.seats_near(player.body.feet, player.body.size.max(1.2));
+            let (feet, look) = (player.body.feet, player.looking().to_array());
+            let (pivot, reach) = (player.pivot(), player.body.reach_distance());
+            let aimed = raycast_placed_id(&mut ctx, pivot, look, player.body.size, reach.max(2.0), true);
+            let near = ctx.world.0.seats_meant(feet, look, aimed, player.body.size.max(1.2), 0.6 * player.body.size);
             let mut refused = None;
             let mut sat = false;
             for (id, seat, _) in near {
@@ -2205,7 +2252,6 @@ fn look_and_ask(
     }
 }
 
-/// Starts growing or shrinking to `to`, keeping in view the point looked at.
 /// `J`: the next in the ring of characters (yourself, each module, yourself again).
 fn character_input(ctx: &mut EditCtx<'_>, player: &mut Player) {
     if ctx.characters.modules.is_empty() {
@@ -2225,11 +2271,22 @@ fn character_input(ctx: &mut EditCtx<'_>, player: &mut Player) {
     }
 }
 
+/// What one is told who has no room to be `size` tall.
+fn no_space(size: f32) -> String {
+    let to = if size == SIZES[1].1 { "normal size".into() } else { size_name(size) };
+    format!("not enough space to grow to {to}")
+}
+
 /// Asks to grow or shrink to `to`, keeping in view the point looked at. It begins once the chunks
 /// of that size are made (`draw`, `GATHER_AT_MOST`).
 fn change_size(player: &mut Player, area: &mut dyn Region, to: f32) {
     if to == player.body.size && player.body.change.is_none() {
         player.gathering = None;
+        return;
+    }
+    // Asked before anything is made ready for it: it grows to that, or not at all.
+    if player.body.room_for(area, &Body::of_size(to)).expect("the area asked").is_none() {
+        player.say(no_space(to));
         return;
     }
     let (eye, size) = (player.body.eye(), player.body.size);
@@ -2271,18 +2328,7 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
     // eyes, which look past it).
     let from64 = player.pivot();
     let from = from64.map(|c| c as f32);
-    // A scene object behind the SDF layer (a carved trunk, the ground) is not what the `+` is on:
-    // the oak's own triangles, drawn carved, are still whole for this ray.
-    let (hit_owner, hit_id) = match world.scene.raycast_dynamic_owned(from, look_dir, size * 12.0) {
-        Some((o, id, t)) => {
-            let before = body::look(&mut world.region, from64, look_dir, size, t).ok().flatten().map(|h| {
-                let d = [0, 1, 2].map(|a| h[a] - from64[a]);
-                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
-            });
-            if before.is_some_and(|d| d < t - size * 0.05) { (BASE_OWNER, 0) } else { (o, id) }
-        }
-        None => (BASE_OWNER, 0),
-    };
+    let (hit_owner, hit_id) = world.would_use(from64, look_dir, size);
     let aim = {
         let mut combined = world.combined();
         match body::look(&mut combined, from64, look_dir, size, size * 30.0) {
@@ -2368,7 +2414,7 @@ fn step(time: Res<Time>, mut player: ResMut<Player>, mut live: ResMut<LiveScene>
     }
     if player.body.blocked {
         player.body.blocked = false;
-        player.say("no room to grow here");
+        player.say(no_space(SIZES[1].1));
     }
     // A character walked into another area is held to that area's caps (`World::hold_to_caps`); in a
     // shared world as they are told to have walked there.
@@ -2459,6 +2505,7 @@ fn draw(
     mut visuals: ResMut<SceneVisuals>,
     mut player: ResMut<Player>,
     mut world: NonSendMut<Live>,
+    sculpt: Res<Sculpt>,
     mut open_cache: Local<OpenCache>,
     mut transforms: Placed,
     mut static_q: Query<
@@ -2543,6 +2590,8 @@ fn draw(
     let origin = player.origin;
     chunks.materials.sync_eye(&mut surface_materials, origin, scale);
     chunks.materials.sync_pushers(&mut surface_materials, &pushers, origin, scale);
+    let hulls = world.scene.hulls().filter_map(|(id, dry, _)| Some((dry, world.bobbed(id)?))).collect();
+    chunks.materials.sync_hulls(&mut surface_materials, hulls, player.body.feet, origin, scale);
     {
         let _span = bevy::log::info_span!("chunks_update").entered();
         chunks.update(seen, origin, look_dir, seen_size, scale, here, &ahead, time.delta_secs(), &mut commands, &mut meshes);
@@ -2552,7 +2601,7 @@ fn draw(
         && (chunks.gathered() || g.since.elapsed() >= GATHER_AT_MOST)
     {
         player.gathering = None;
-        player.begin_change(g.to);
+        player.begin_change(&mut world.walking(&sculpt.player_id), g.to);
     }
     {
         let _span = bevy::log::info_span!("chunks_place").entered();
@@ -2759,6 +2808,9 @@ fn hud(
             format_mass(item.physics.world_mass_kg),
             speed_pct
         );
+        if let Err(why) = &item.there {
+            s += &format!("\n{why}");
+        }
     } else if sculpt.active {
         let r = sculpt.radius(b.size);
         let r_str = plateau_engine::laws::length(r);
@@ -2769,6 +2821,7 @@ fn hud(
         } else {
             ""
         };
+        let less = sculpt.carves_less(b.size).map(|r| format!("  [{} takes {} here]", sculpt.tool.short_name(), length(r))).unwrap_or_default();
         let mat = sculpt.material();
         let stock = if here == WorldMode::World {
             format!(" [have {}]", format_mass(inv.get(mat)))
@@ -2776,7 +2829,7 @@ fn hud(
             String::new()
         };
         s += &format!(
-            "\nSCULPT: {}  /  {}{stock}  /  radius {r_str}{hint}  (LMB add, RMB/X carve, Tab shape, R mat, Wheel size, Ctrl+S save)",
+            "\nSCULPT: {}  /  {}{stock}  /  radius {r_str}{less}{hint}  (LMB add, RMB/X carve, Tab shape, R mat, Wheel size, Ctrl+S save)",
             sculpt.preset.name(),
             mat.name()
         );
@@ -2791,15 +2844,14 @@ fn hud(
         if let Some(el) = place.current() {
             let kind = if el.is_sdf() { "SDF" } else { "Scene" };
             if let Some(snap) = place.fitted.as_ref().filter(|s| s.module == el.module) {
-                s += &format!(
-                    "\nPLACE: {} [FITTED {:.3}x]  /  {}  (LMB place, O again, R/T or Wheel free)",
-                    el.name, snap.transform.scale, snap.summary
-                );
+                let keys = if snap.turns { format!("  /  yaw {}°  (LMB place, O again, R/T turn it, Wheel free)", place.yaw_deg()) } else { "  (LMB place, O again, R/T or Wheel free)".into() };
+                s += &format!("\nPLACE: {} [FITTED {:.3}x]  /  {}{keys}", el.name, snap.transform.scale, snap.summary);
             } else {
                 let sc = place.placement_scale(b.size);
-                let deg = (place.yaw.to_degrees().rem_euclid(360.0)).round() as i32;
+                let most = if place.is_most(b.size) { ", as large as it may be" } else { "" };
+                let deg = place.yaw_deg();
                 s += &format!(
-                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, / find, R/T rotate, Wheel scale, Ctrl+R rescan)",
+                    "\nPLACE: {} [{kind}]  /  scale {sc:.2}x{most}  /  yaw {deg}°{hint}  (LMB place, O fit opening or hang on wall, RMB/X remove, Tab next, / find, R/T rotate, Wheel scale, Ctrl+R rescan)",
                     el.name
                 );
             }
@@ -2842,17 +2894,38 @@ fn hud(
     {
         s += &format!("\n{said}");
     }
-    text.0 = s;
+    if let Some((noted, until)) = &player.noted
+        && Instant::now() < *until
+    {
+        s += &format!("\n{noted}");
+    }
+    text.0 = shown(&s);
 }
 
-fn screenshot(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, mut player: ResMut<Player>) {
+/// `text`, line for line, as the window's font can show it: it has no degree sign and no dash (hand
+/// test, S2: a box was seen for each).
+fn shown(text: &str) -> String {
+    text.split('\n').map(beside::plain).collect::<Vec<_>>().join("\n")
+}
+
+/// Behind text over the world, and beneath it: read over pale rock and snow as over dark water (hand
+/// test, S4).
+fn legible() -> impl Bundle {
+    (BackgroundColor(Color::srgba(0.04, 0.05, 0.07, 0.42)), TextShadow { offset: Vec2::splat(1.0), color: Color::srgba(0.0, 0.0, 0.0, 0.9) })
+}
+
+fn screenshot(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>) {
     if keys.just_pressed(KeyCode::F12) {
         let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
         std::fs::create_dir_all(&folder).ok();
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let path = folder.join(format!("{since}.png"));
-        player.say(format!("screenshot: {}", path.display()));
-        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        println!("screenshot: {}", path.display());
+        // Said once the picture is taken, below what is read just then: that is what it is taken of
+        // (hand test, G22: the line took the reading's place, in the picture too).
+        let said = format!("screenshot: {}", path.display());
+        let tell = move |_: On<ScreenshotCaptured>, mut player: ResMut<Player>| player.note(said.clone());
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path)).observe(tell);
     }
 }
 
@@ -3531,7 +3604,7 @@ mod tests {
         let save = WorldSave::load(&root.join("engine/tests/corpus/smart/garden-gauges.plateau")).unwrap();
         let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, 1.7).unwrap();
         let before = world.hash();
-        assert_eq!(element_reading(&mut world, 1, None).as_deref(), Some("Water gauge - wet since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now 8 of 16 wet, then stays wet"));
+        assert_eq!(element_reading(&mut world, 1, None).as_deref(), Some("Water gauge - wet since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now 7 of 16 wet, then stays wet"));
         assert_eq!(element_reading(&mut world, 2, None).as_deref(), Some("Water gauge - dry since tick 0, 119 ticks old, updated 59 ticks ago (tick 60), next wake at 120, now dry, then stays dry"));
         assert_eq!(element_reading(&mut world, 3, None), None);
         assert_eq!(world.hash(), before);
@@ -3585,6 +3658,11 @@ mod tests {
         }
         let reading = element_reading(&mut world, 1, None).unwrap();
         assert!(reading.starts_with("Growing oak - sapling since tick 60, 120 ticks old, stopped, now wet, now space clear, refused: Growing oak would grow to 3.7 m. Its room here is 3.69 m, the room it was planted with, anchor"), "{reading}");
+    }
+
+    #[test]
+    fn the_hud_says_only_what_its_font_has() {
+        assert_eq!(shown("yaw 30° tilt −5° — 2 m²\nPACK: 3 kg"), "yaw 30 deg tilt -5 deg - 2 m2\nPACK: 3 kg");
     }
 
     #[test]

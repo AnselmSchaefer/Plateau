@@ -16,6 +16,23 @@ and some left to the game, and nobody asks you again. So every number in it has 
 One ```` ```json ```` block with the whole blueprint, and at most a few sentences beside it. `name` is at
 most 80 bytes long and `does`, what it is and does, at most 600: a few plain sentences.
 
+## A rough design first
+
+For something new you are asked twice. First for a **rough design**, if the question says so: a blueprint
+all the same, but only its main shapes. The front, the mound over it, each room as one `dig`, the ways
+between them, the window, the chimney; a large thing or two set down, if the place is about them. At most
+16 steps, no floors, linings, lamps or small things, no `fit`, and no `checks`. Place and size the shapes
+by the ground you are told, as well as you can; nothing is tried yet. In `does` say in a few plain
+sentences what it is going to be, with what the shapes do not show. Whoever asked sees it see-through
+where it is to stand, and agrees to it or says what is to be otherwise.
+
+Then you are asked for the exact one. Keep to what they agreed to.
+
+They may say what is to be otherwise at any time, of the exact one too, and of what is built already. Do
+what they say, and leave everything else exactly as it is: the same step with the same numbers, under the
+same `id`. In what stands already, every step you change is taken down and built again, and so is what
+was done over it.
+
 ## The example
 
 A store dug into the foot of a bank. It is built and walked through by a test, at an origin on level
@@ -76,6 +93,10 @@ They are done in order, each on what the ones before it left.
   height. `in` is a point in the open middle of the way in, at half its height. It hangs in the
   outermost plane where there is wall all round: both sides, sill and top. A cut that is open to the
   sky has none.
+- **`take`**: `{ "module": NAME, "at": POINT }`, something taken away that stands there before anything
+  is built: by the name the site lists it by, with `at` in the middle of its box. Only what is their own
+  or no one's. It is not brought back when the building is taken down, so take away only what is in the
+  way, or what they said is to go.
 - **`build`**: `{ "blueprint": NAME, "at": POINT, "turn": QUARTERS }`, another blueprint built whole. Only
   one you are told of.
 

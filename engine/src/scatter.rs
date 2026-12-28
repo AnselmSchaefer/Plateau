@@ -465,7 +465,7 @@ mod tests {
     fn blade() -> Scatter {
         let v = |x: f32, y: f32| Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], material: Material::Grass, tint: [90, 160, 70] };
         Scatter {
-            mesh: MeshData { vertices: vec![v(-0.001, 0.0), v(0.001, 0.0), v(0.0, 0.01)], indices: vec![0, 1, 2] },
+            mesh: MeshData { vertices: vec![v(-0.001, 0.0), v(0.001, 0.0), v(0.0, 0.01)], indices: vec![0, 1, 2], fastened: Vec::new() },
             density: 40_000.0,
             on: 1 << Material::Grass as u32,
             upright: 0.5,

@@ -391,6 +391,7 @@ fn what_stands_in_a_river_anyone_moves_aside() {
         promoted: None,
         clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
+        part_edits: Vec::new(),
         author: Some(BEA.into()),
         params: Vec::new(),
         locked: true,

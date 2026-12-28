@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use plateau_engine::edit::{Edit, Op, Shape};
+use plateau_engine::live::SculptTarget;
 use plateau_engine::physics::{Tool, WorldMode};
 use plateau_engine::picture::colour;
 use plateau_engine::Material;
@@ -87,6 +88,8 @@ pub struct Sculpt {
     pub save_path: PathBuf,
     /// Latest aimed surface `(point, normal)` while sculpt mode is active.
     pub aim: Option<([f64; 3], [f32; 3])>,
+    /// The stroke a carve there would be, as the world makes it (`World::stroke_shown`), if it would be one.
+    pub carved: Option<Edit>,
     /// Cooldown timer for continuous hold-to-sculpt/dig strokes.
     pub hold_timer: f32,
     /// Center of the last stamped edit, to space out continuous strokes cleanly.
@@ -105,6 +108,7 @@ impl Sculpt {
             player_id,
             save_path,
             aim: None,
+            carved: None,
             hold_timer: 0.0,
             last_stamp: None,
         }
@@ -138,11 +142,31 @@ impl Sculpt {
         (self.radius_mult * player_size).max(0.003)
     }
 
-    /// The brush as it is aimed, to do `op`: its shape, and where its middle is.
+    /// The brush as it is aimed, to do `op`: its shape, and where its middle is. A carve is shown as
+    /// large as it will be.
     pub fn aimed(&self, op: Op, player_size: f32) -> Option<(Shape, [f32; 3])> {
         let (hit, normal) = self.aim?;
+        if let Some(e) = self.carved.filter(|_| op == Op::Carve) {
+            return Some((e.shape, e.center));
+        }
         let r = self.radius(player_size);
         Some((self.preset.shape_and_blend(r).0, self.preset.placement_center(op, hit, normal, r)))
+    }
+
+    /// What a carve there would be, if smaller than the brush: its radius.
+    pub fn carves_less(&self, player_size: f32) -> Option<f32> {
+        let asked = self.preset.shape_and_blend(self.radius(player_size)).0.radius();
+        self.carved.map(|e| e.shape.radius()).filter(|r| *r < 0.99 * asked)
+    }
+
+    /// `make_edit` as it is made on `target`: on a placed element carves are crisp, so that they match
+    /// the brush shown instead of melting a large fillet across a small trunk or stump.
+    pub fn edit_on(&self, target: SculptTarget, op: Op, player_size: f32, hit: [f64; 3], normal: [f32; 3]) -> Edit {
+        let mut edit = self.make_edit(op, player_size, hit, normal);
+        if matches!(target, SculptTarget::Element(_)) && op == Op::Carve {
+            edit.blend = edit.blend.min(self.radius(player_size) * 0.06);
+        }
+        edit
     }
 
     pub fn make_edit(&self, op: Op, player_size: f32, hit: [f64; 3], normal: [f32; 3]) -> Edit {

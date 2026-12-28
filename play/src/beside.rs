@@ -2,8 +2,10 @@
 //! aim it (their brush, what they are about to place, what they carry), the plots players hold, and
 //! what those near say.
 //!
-//! - **`4`**: hold a plot about oneself; in one's own plot, a larger one; **`Shift+4`**: let it go, or
-//!   end the plot one stands in on one's own land
+//! - **`4`**: hold a plot about oneself for as long as one builds; in one's own plot, a larger one
+//! - **`Shift+4`**: in it, fence it: it is one's own for good, until one lets it go: `Shift+4` in it again,
+//!   pressed twice. In another's plot on one's own land, end that; anywhere else, let go of the one
+//!   held for a while
 //! - **`5`**: let who is looked at (or is nearest) build in one's plot, or no longer
 //! - holding a tool, the plots one may not sculpt in at one's size (a tiny's reserve) are drawn as
 //!   boxes
@@ -42,6 +44,8 @@ const SAYINGS: usize = 6;
 const FOLLOWS: f32 = 18.0;
 /// How much larger a plot staked again in itself is.
 const LARGER: f32 = 1.4;
+/// How soon the same key again lets go of a plot held for good.
+const SURE_WITHIN: Duration = Duration::from_secs(4);
 /// How often at most a plot's rope is laid again over ground that was changed.
 const LAID_AGAIN: Duration = Duration::from_secs(2);
 
@@ -55,7 +59,7 @@ fn showing(sculpt: &Sculpt, place: &PlaceMode, carry: &CarryState, size: f32, ca
         let op = if carving { Op::Carve } else { Op::Add };
         sculpt.aimed(op, size).map(|(shape, at)| Doing::Sculpts { shape, at, material: (!carving).then(|| sculpt.material()) })
     } else if place.active {
-        place.aimed(size).map(|(elem, tf)| Doing::Places { module: elem.module.clone(), pos: tf.pos, rot: tf.rot, scale: tf.scale })
+        place.aimed(size).map(|(elem, tf)| Doing::Places { module: elem.module.clone(), pos: tf.pos, rot: tf.rot, scale: tf.scale, params: place.params().to_vec() })
     } else {
         None
     };
@@ -94,7 +98,7 @@ struct Hands {
     ghost: Entity,
     held: Entity,
     /// What they carry, and its mesh.
-    carried: Option<(u32, Handle<Mesh>)>,
+    carried: Option<(u32, scene::Posed)>,
     /// Where the ghost is drawn, on its way to where they aim.
     at: Option<[f64; 3]>,
 }
@@ -112,7 +116,8 @@ struct Plot {
 #[derive(Resource)]
 pub struct Beside {
     hands: BTreeMap<String, Hands>,
-    plots: BTreeMap<String, Plot>,
+    /// By whose they are, and which of theirs.
+    plots: BTreeMap<(String, usize), Plot>,
     /// The reserves drawn, by the rule book's plot id: the box, as drawn, and what draws it.
     reserves: BTreeMap<u32, (Box3, Entity)>,
     /// Shared `(edge, fill)` materials for reserve boxes, created on first use.
@@ -189,11 +194,13 @@ pub fn hands(
         let held = world.held_by(who).map(|held| held.id);
         if h.carried.as_ref().map(|(id, _)| *id) != held {
             h.carried = held.and_then(|id| {
-                let (mesh, _) = scene::build_merged_mesh(world.runtime.drawn_scene_of(id)?, false)?;
-                Some((id, meshes.add(mesh)))
+                Some((id, scene::Posed::new(world.runtime.drawn_scene_of(id)?, [0.0, 0.0, 0.0, 1.0], &mut meshes)?))
             });
         }
-        let item = h.carried.as_ref().and_then(|(id, mesh)| Some((mesh.clone(), world.find(*id)?.scale, world.physics_of(*id)?)));
+        if let (Some((_, posed)), Some(Doing::Carries { rot, .. })) = (&mut h.carried, shared.online.shown(who).map(|s| &s.doing)) {
+            posed.turn(*rot, &mut meshes);
+        }
+        let item = h.carried.as_ref().and_then(|(id, posed)| Some((posed.mesh.clone(), world.find(*id)?.scale, world.physics_of(*id)?)));
         let doing = shared.online.shown(who).map_or(&Doing::Nothing, |s| &s.doing);
         let ghost = match doing {
             Doing::Nothing => None,
@@ -202,9 +209,9 @@ pub fn hands(
                 Some((mesh, *at, Quat::IDENTITY, reach))
             }
             // Only what the server lets be placed has been fetched, and is in the palette.
-            Doing::Places { module, pos, rot, scale } => {
+            Doing::Places { module, pos, rot, scale, params } => {
                 let elem = place.palette.iter().find(|e| e.module == *module);
-                elem.map(|e| (preview_mesh_for(e, &mut meshes, &mut previews), *pos, Quat::from_array(*rot).normalize(), Vec3::splat(*scale)))
+                elem.map(|e| (preview_mesh_for(e, params, &mut meshes, &mut previews), *pos, Quat::from_array(*rot).normalize(), Vec3::splat(*scale)))
             }
             Doing::Carries { pos, rot } => item.as_ref().map(|(mesh, s, _)| (mesh.clone(), *pos, Quat::from_array(*rot).normalize(), Vec3::splat(*s))),
         };
@@ -257,7 +264,11 @@ pub fn hands(
 /// Draws the plots players hold.
 pub fn plots(mut commands: Commands, mut world: NonSendMut<Live>, player: Res<Player>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut beside: ResMut<Beside>, mut ropes: Query<(&mut Transform, &mut Mesh3d), With<Rope>>) {
     let world: &mut World = &mut world.0;
-    let held: Vec<(String, Stake)> = world.stakes().map(|(p, s)| (p.to_string(), s.clone())).collect();
+    let mut held: Vec<((String, usize), Stake)> = Vec::new();
+    for (who, stake) in world.stakes() {
+        let which = held.iter().filter(|((p, _), _)| p == who).count();
+        held.push(((who.to_string(), which), stake.clone()));
+    }
     beside.plots.retain(|who, p| {
         let stays = held.iter().any(|(h, _)| h == who);
         if !stays {
@@ -271,15 +282,15 @@ pub fn plots(mut commands: Commands, mut world: NonSendMut<Live>, player: Res<Pl
         let placed = Transform { translation: drawn_at(&player, middle), scale: Vec3::splat(DRAWN_AS / player.body.size), ..default() };
         match beside.plots.get_mut(&who) {
             None => {
-                let [r, g, b, _] = colour_of(&who).to_linear().to_f32_array();
-                let paint = materials.add(StandardMaterial { base_color: colour_of(&who), emissive: LinearRgba::rgb(r * 0.5, g * 0.5, b * 0.5), double_sided: true, cull_mode: None, ..default() });
+                let [r, g, b, _] = colour_of(&who.0).to_linear().to_f32_array();
+                let paint = materials.add(StandardMaterial { base_color: colour_of(&who.0), emissive: LinearRgba::rgb(r * 0.5, g * 0.5, b * 0.5), double_sided: true, cull_mode: None, ..default() });
                 let mesh = meshes.add(rope_about(&mut world.combined(), &stake));
                 let rope = commands.spawn((Rope, Mesh3d(mesh), MeshMaterial3d(paint), placed)).id();
                 beside.plots.insert(who, Plot { rope, stake, edits, laid: Instant::now() });
             }
             Some(plot) => {
                 let Ok((mut t, mut mesh)) = ropes.get_mut(plot.rope) else { continue };
-                let moved = (plot.stake.lo, plot.stake.hi) != (stake.lo, stake.hi);
+                let moved = (plot.stake.lo, plot.stake.hi, plot.stake.is_for_good()) != (stake.lo, stake.hi, stake.is_for_good());
                 if moved || (plot.edits != edits && plot.laid.elapsed() > LAID_AGAIN) {
                     mesh.0 = meshes.add(rope_about(&mut world.combined(), &stake));
                     (plot.edits, plot.laid) = (edits, Instant::now());
@@ -405,16 +416,17 @@ pub(crate) fn edges_of(half: Vec3, thick: f32) -> Mesh {
 }
 
 /// Posts about `stake`, each on the ground there is, and a rope from each to the next: in metres about
-/// its middle.
+/// its middle. About one held for good, a fence: thicker posts, twice as many, and two rails.
 fn rope_about(area: &mut dyn Region, stake: &Stake) -> Mesh {
-    const A_SIDE: usize = 4;
+    let fence = stake.is_for_good();
+    let a_side: usize = if fence { 8 } else { 4 };
     let (half, middle) = (stake.half(), stake.middle());
-    let (tall, thick) = (0.13 * half, 0.008 * half);
-    let mut tops = Vec::with_capacity(4 * A_SIDE);
+    let (tall, thick) = (0.13 * half, if fence { 0.012 } else { 0.008 } * half);
+    let mut tops = Vec::with_capacity(4 * a_side);
     let mut bars = Bars::default();
-    for k in 0..4 * A_SIDE {
-        let along = 2.0 * half * (k % A_SIDE) as f32 / A_SIDE as f32 - half;
-        let (x, z) = [(along, -half), (half, along), (-along, half), (-half, -along)][k / A_SIDE];
+    for k in 0..4 * a_side {
+        let along = 2.0 * half * (k % a_side) as f32 / a_side as f32 - half;
+        let (x, z) = [(along, -half), (half, along), (-along, half), (-half, -along)][k / a_side];
         // Looked for from knee height first, so that it runs under a bench or a bough and not over it;
         // up a slope, from higher. In a rock there is no telling: it stands as high as the middle.
         let y = [0.15, 1.0].into_iter().find_map(|up| {
@@ -427,7 +439,12 @@ fn rope_about(area: &mut dyn Region, stake: &Stake) -> Mesh {
         tops.push(Vec3::new(x, y + 0.9 * tall, z));
     }
     for (k, a) in tops.iter().enumerate() {
-        bars.add(*a, tops[(k + 1) % tops.len()], 0.7 * thick);
+        let b = tops[(k + 1) % tops.len()];
+        bars.add(*a, b, 0.7 * thick);
+        if fence {
+            let down = Vec3::Y * (0.45 * tall);
+            bars.add(*a - down, b - down, 0.7 * thick);
+        }
     }
     bars.mesh()
 }
@@ -473,17 +490,29 @@ pub(crate) fn plot_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<
     let me = ctx.sculpt.player_id.clone();
     let feet = player.body.feet.map(|c| c as f32);
     let world: &World = &shared.online.replica.world;
-    let own = world.stake_of(&me);
+    let own = world.stake_meant(&me, player.body.feet);
     let action = if guest {
         let looked_at = looked_at(shared.others().map(|(who, b)| (who.as_str(), b.eye())), a.pivot, a.dir);
         let Some(who) = looked_at else { return player.say("no one is near to let build here (5)") };
         Action::Welcome { who: who.to_string(), may: !own.is_some_and(|s| s.guests.contains(who)) }
     } else if a.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-        let anothers = world.stakes().find(|(who, s)| *who != me && s.contains(feet)).map(|(who, _)| who.to_string());
-        Action::Unstake { whose: anothers }
+        let here = world.stakes().find(|(_, s)| s.contains(feet));
+        match here {
+            Some((who, s)) if who == me && !s.is_for_good() => Action::Fence,
+            // Held for good, it is not let go by one press too many.
+            Some((who, _)) if who == me => {
+                if player.lets_go.take().is_none_or(|asked| asked.elapsed() > SURE_WITHIN) {
+                    player.lets_go = Some(Instant::now());
+                    return player.say("this plot is yours for good: Shift+4 again lets it go");
+                }
+                Action::Unstake { whose: None }
+            }
+            Some((who, _)) => Action::Unstake { whose: Some(who.to_string()) },
+            None => Action::Unstake { whose: None },
+        }
     } else {
         match own.filter(|s| s.contains(feet)) {
-            Some(s) if s.half() >= 0.999 * MOST_STAKE * player.body.size => return player.say("your plot is as large as one may be (Shift+4 lets it go)"),
+            Some(s) if s.half() >= 0.999 * MOST_STAKE * player.body.size => return player.say("your plot is as large as one may be"),
             Some(s) => Action::Stake { at: s.middle(), half: (LARGER * s.half()).min(MOST_STAKE * player.body.size) },
             None => stake_at(&player.body, None),
         }
@@ -542,20 +571,31 @@ pub fn plots_near(world: &World, me: &str, feet: [f64; 3]) -> String {
     let at = feet.map(|c| c as f32);
     let mut s = String::new();
     for (who, stake) in world.stakes() {
-        let left = (world.stake_left(stake) / 60.0).ceil();
-        if who == me {
-            let with = if stake.guests.is_empty() { String::new() } else { format!(" with {}", stake.guests.iter().map(String::as_str).collect::<Vec<_>>().join(", ")) };
-            s += &format!("\nyour plot{with}: {} wide, {left:.0} min more unless you build  (4 larger, Shift+4 let go, 5 let someone build)", plateau_engine::laws::length(2.0 * stake.half()));
-            continue;
-        }
+        let left = world.stake_left(stake).map(|left| (left / 60.0).ceil());
         let middle = stake.middle();
         let far = (middle[0] - at[0]).hypot(middle[2] - at[2]);
+        if who == me {
+            let here = stake.contains(at);
+            // One held for good far off is no news.
+            if left.is_none() && !here && far > 4.0 * stake.half() {
+                continue;
+            }
+            let with = if stake.guests.is_empty() { String::new() } else { format!(" with {}", stake.guests.iter().map(String::as_str).collect::<Vec<_>>().join(", ")) };
+            let wide = plateau_engine::laws::length(2.0 * stake.half());
+            s += &match left {
+                Some(left) if here => format!("\nyour plot{with}: {wide} wide, {left:.0} min more unless you build  (4 larger, Shift+4 yours for good, 5 let someone build)"),
+                Some(left) => format!("\nyour plot{with}: {wide} wide, {left:.0} min more unless you build  (Shift+4 lets it go)"),
+                None if here => format!("\nyour plot{with}, for good: {wide} wide  (4 larger, Shift+4 twice lets it go, 5 let someone build)"),
+                None => format!("\nyour plot{with}, for good: {far:.0} m {}", crate::flags::compass(feet, middle.map(f64::from))),
+            };
+            continue;
+        }
         if far > 4.0 * stake.half() {
             continue;
         }
         let may = if stake.guests.contains(me) { "you may build in it" } else { "only they build in it" };
         let place = if stake.contains(at) { "here".to_string() } else { format!("{far:.0} m {}", crate::flags::compass(feet, middle.map(f64::from))) };
-        s += &format!("\n{who}'s plot, {place}: {may}, {left:.0} min more");
+        s += &format!("\n{who}'s plot, {place}: {may}, {}", left.map_or("theirs for good".to_string(), |left| format!("{left:.0} min more")));
     }
     s
 }
@@ -618,7 +658,7 @@ impl Talk {
 }
 
 /// What the window's font, which has no letters but the plain ones, can show of `text`.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -639,7 +679,12 @@ fn plain(text: &str) -> String {
             'ñ' => out.push('n'),
             '‘' | '’' => out.push('\''),
             '“' | '”' | '„' => out.push('"'),
-            '–' | '—' => out.push('-'),
+            '°' => out.push_str(" deg"),
+            '×' => out.push('x'),
+            '→' => out.push_str("->"),
+            '²' => out.push('2'),
+            '³' => out.push('3'),
+            '–' | '—' | '−' | '·' => out.push('-'),
             '…' => out.push_str("..."),
             _ => out.push('?'),
         }
@@ -650,14 +695,19 @@ fn plain(text: &str) -> String {
 /// Route text input before movement or tools see it. Search also works offline.
 pub fn type_words(
     mut typed: MessageReader<KeyboardInput>, mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut talk: ResMut<Talk>, mut place: ResMut<PlaceMode>, refine: Res<crate::refine::Refine>, mut world: NonSendMut<Live>,
+    mut talk: ResMut<Talk>, mut place: ResMut<PlaceMode>, refine: Res<crate::refine::Refine>, mut build: ResMut<crate::build::Build>, mut world: NonSendMut<Live>,
 ) {
     if !place.active {
         place.typing = None;
     }
     let mut shared = world.0.shared_mut();
-    let mut mine = talk.typing.is_some() || place.typing.is_some();
+    let mut mine = talk.typing.is_some() || place.typing.is_some() || build.is_typing();
     for k in typed.read().filter(|k| k.state.is_pressed()) {
+        // What is said of what is built by a design (`F2`).
+        if talk.typing.is_none() && !place.active && build.bypass_change_detection().press(&k.logical_key, k.text.as_deref(), k.repeat) {
+            mine = true;
+            continue;
+        }
         // While a version of something is looked at, `Enter` takes it: it begins no talk.
         let talks = shared.is_some() && (talk.typing.is_some() || !refine.is_showing());
         let (used, said) = talk.route(&mut place, talks, &k.logical_key, k.text.as_deref(), k.repeat);

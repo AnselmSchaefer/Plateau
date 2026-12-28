@@ -21,7 +21,7 @@ t-shirt is its own material (`shirt`), dyed the player's colour in a shared worl
 MPFB_DATA=~/.config/blender/5.3/extensions/.user/blender_org/mpfb/data
 blender -b --python play/figure/clean_shirt.py -- $MPFB_DATA/clothes/male_casualsuit06/male_casualsuit06_diffuse.png /tmp/figure/shirt.png
 blender -b --python play/figure/make_figure.py -- /tmp/figure /tmp/figure/shirt.png
-cp /tmp/figure/figure.glb play/src/figure.glb
+python3 play/figure/lap.py /tmp/figure/figure.glb play/src/figure.glb
 ```
 
 `make_figure.py` also writes `figure.blend`, to change him by hand. What it does, in order: the body
@@ -30,3 +30,6 @@ clothes (`male_casualsuit06`, the t-shirt split from the jeans) and shoes (`shoe
 brought down from MakeHuman's A-pose, the legs straight under the hips and the fingers relaxed, taken
 as the rest pose (the game's pose turns the limbs from hanging straight down); plain materials of one
 texture each, at most 1024 pixels; scaled to 1.72 m; exported as one `.glb`, its textures inside.
+
+`lap.py` (python3 with numpy) then gives the t-shirt's hem two bones of its own, `lap_l` and `lap_r`, which
+`figure.rs` turns up over the thighs, so the hem lies on his lap when he sits.

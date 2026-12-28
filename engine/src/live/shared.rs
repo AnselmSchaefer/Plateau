@@ -58,9 +58,9 @@ impl World {
     fn reach_into(&mut self, action: &WorldAction, out: &mut Reach) {
         match action {
             WorldAction::SdfEdit { edit, .. } => out.boxes.push(edit.influence_bounds()),
-            WorldAction::ElementSdfEdit { id, edit, .. } => {
-                if let Some(pl) = self.find(*id).cloned() {
-                    let w = crate::cut::local_edit_to_world(edit, pl.transform());
+            WorldAction::Unstroke(u) => out.boxes.push(u.edit.influence_bounds()),
+            WorldAction::ElementSdfEdit { id, edit, parts, .. } => {
+                if let Some(w) = self.element_stroke(*id, edit.as_ref(), parts) {
                     out.boxes.push(w.influence_bounds());
                 }
             }
@@ -75,7 +75,7 @@ impl World {
                     out.boxes.push(corners_box(*after, lo, hi));
                 }
             }
-            WorldAction::Fell { before, after, .. } | WorldAction::Refit { before, after } => {
+            WorldAction::Fell { before, after, .. } => {
                 out.boxes.extend(self.placed_box(before));
                 out.boxes.extend(self.placed_box(after));
             }
@@ -177,12 +177,17 @@ impl World {
             WorldAction::SdfEdit { edit, index, .. } if edit.op == crate::edit::Op::Carve => self.buries_but(super::buried::Change::Unstroke(edit, *index), &[], &moved),
             WorldAction::PlaceElement(pl) if self.find(pl.id).is_some() => self.buries_but(super::buried::Change::Lift(pl.id), &[], &moved),
             WorldAction::RemoveElement(pl) => self.buries_but(super::buried::Change::Lay(pl), &[], &moved),
+            WorldAction::Unstroke(_) | WorldAction::Many(_) => {
+                let mut back = Vec::new();
+                done.action.strokes_out(&mut back);
+                back.iter().filter(|u| u.edit.op == crate::edit::Op::Add && u.mask.is_none()).find_map(|u| self.buries_but(super::buried::Change::Stroke(&u.edit), &[caller], &moved))
+            }
             _ => None,
         }
     }
 
     /// Why `who` may not undo or redo `action` because of another's held plot, respecting any
-    /// `Edit::spare` carried by an `SdfEdit`. With `skip_settled`, `Fell` and `Refit` are passed
+    /// `Edit::spare` carried by an `SdfEdit`. With `skip_settled`, `Fell` is passed
     /// over (redo checks the swept path of every fall separately).
     pub(super) fn staked_off_action(&mut self, who: &str, action: &WorldAction, skip_settled: bool) -> Option<String> {
         if self.stakes.is_empty() {
@@ -193,7 +198,7 @@ impl World {
                 self.staked_off_sparing(who, &edit.influence_bounds(), edit.spare.as_ref().map(|sp| (sp, edit.blend)))
             }
             WorldAction::Many(all) => all.iter().find_map(|a| self.staked_off_action(who, a, skip_settled)),
-            WorldAction::Fell { .. } | WorldAction::Refit { .. } if skip_settled => None,
+            WorldAction::Fell { .. } if skip_settled => None,
             WorldAction::Become { .. } | WorldAction::Related => None,
             other => {
                 let mut reach = Reach::default();
@@ -218,9 +223,7 @@ impl World {
             let w = crate::WIDTH;
             out.push(([tile[0] as f32 * w, f32::MIN, tile[1] as f32 * w], [(tile[0] + 1) as f32 * w, f32::MAX, (tile[1] + 1) as f32 * w]));
         }
-        if let Some(s) = self.stake_of(player)
-            && s.contains(at)
-        {
+        if let Some(s) = self.stakes_of(player).find(|s| s.contains(at)) {
             out.push((s.lo, s.hi));
         }
         out
@@ -311,17 +314,16 @@ impl World {
                 }
                 None
             }
-            WorldAction::ElementSdfEdit { id, edit, .. } => {
-                let pl = self.find(*id)?.clone();
+            WorldAction::ElementSdfEdit { id, edit, parts, .. } => {
+                let world = self.element_stroke(*id, edit.as_ref(), parts)?;
                 if let Some(why) = self.in_use(*id, author).or_else(|| self.seat_in_use(*id)) {
                     return Some(why);
                 }
-                if edit.op == crate::edit::Op::Carve
+                if world.op == crate::edit::Op::Carve
                     && let Some(why) = self.others_rest_on(author, *id)
                 {
                     return Some(why);
                 }
-                let world = crate::cut::local_edit_to_world(edit, pl.transform());
                 self.check_rule(author, &Rule::SculptElement { at: world.center, player_size: size, owner: self.owner_of(*id), given: &self.given_of(*id), locked: self.is_locked(*id) })
                     .err()
                     .map(|d| d.reason)
@@ -376,9 +378,19 @@ impl World {
                 }
                 self.put_back_refused(author, size, pl)
             }
-            WorldAction::Many(all) => all.iter().find_map(|a| self.redo_refused(author, size, a)),
+            WorldAction::Unstroke(_) | WorldAction::Many(_) => {
+                // What it takes away with a stroke is not buried by that.
+                let (mut out, gone) = (Vec::new(), action.elements());
+                action.strokes_out(&mut out);
+                let buried = out.iter().filter(|u| u.edit.op == crate::edit::Op::Carve).find_map(|u| {
+                    let at = self.stroke_at(&u.edit, u.author.as_deref(), self.edits.len())?;
+                    self.buries_but(super::buried::Change::Unstroke(&u.edit, at), &[], &gone)
+                });
+                let WorldAction::Many(all) = action else { return buried };
+                buried.or_else(|| all.iter().filter(|a| !matches!(a, WorldAction::Unstroke(_))).find_map(|a| self.redo_refused(author, size, a)))
+            }
             // An upgrade is worked out again as it is redone, its owner asked first (`upgrade`).
-            WorldAction::Fell { .. } | WorldAction::Refit { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
+            WorldAction::Fell { .. } | WorldAction::Upgrade { .. } | WorldAction::Become { .. } | WorldAction::Related => None,
         }
     }
 
@@ -476,7 +488,7 @@ impl World {
     /// Whether `owner` has let `player` build among their things: into the plot they hold, or as a
     /// player given a role in a plot or a tile of theirs.
     pub(super) fn has_leave(&self, owner: &str, player: &str) -> bool {
-        self.stake_of(owner).is_some_and(|s| s.guests.contains(player))
+        self.stakes_of(owner).any(|s| s.guests.contains(player))
             || self.rules.plots.iter().any(|plot| plot.is_owner(owner) && (plot.is_owner(player) || plot.is_member(player)))
             || self.rules.areas.iter().any(|a| a.is_owner(owner) && (a.is_owner(player) || a.role_of(player) == crate::rules::Role::Member))
     }
@@ -553,7 +565,18 @@ impl World {
             body.seat = kept.seat;
             body.velocity = kept.velocity;
         }
-        self.players.insert(id.to_string(), body.clone());
+        let was = self.players.insert(id.to_string(), body.clone());
+        // Gone from under it since, whatever they do now or if they only walked: it is asked with the
+        // next thing done, or settled further (hand test, G8: it hung there until something else was
+        // done near it).
+        if was.is_some_and(|w| (w.feet, w.size) != (body.feet, body.size)) {
+            let on = self.resting_on_player(id);
+            if !on.is_empty() {
+                let left = self.unsettled.get_or_insert_default();
+                left.mend.extend(&on);
+                left.unsteady.extend(on);
+            }
+        }
     }
 
     /// `player`'s body as the world knows it, if they are in it.
@@ -599,8 +622,8 @@ impl World {
     }
 
     /// `Action::Depart`: the actor leaves the world. What they carry is put down where they are and
-    /// falls as anything falls (or returned to where they picked it up if putting it down here is
-    /// refused by rules or a route); they get up from their seat and let go of what they work (a
+    /// falls as anything falls (or returned to where they picked it up if there is no room for it here,
+    /// or rules or a route refuse it); they get up from their seat and let go of what they work (a
     /// vehicle they drive stops where it is); they let go of a helm. Nothing they made changes
     /// hands.
     pub(super) fn depart(&mut self, actor: &mut super::Actor<'_>) -> super::Outcome {
@@ -608,8 +631,10 @@ impl World {
         if let Some(held) = self.held_by(actor.id) {
             let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
             let at = actor.body.feet.map(|c| c as f32);
-            let tf = self.lifted_clear(held.id, crate::compose::PlacementTransform::with_rot(at, held.from.rot, scale));
-            let may_drop = self.check_rule(actor.id, &crate::rules::Action::PlaceElement { at: tf.pos, player_size: actor.body.size }).is_ok()
+            let there = self.place_to_set_down(held.id, crate::compose::PlacementTransform::with_rot(at, held.from.rot, scale)).ok();
+            let tf = there.unwrap_or(held.from);
+            let may_drop = there.is_some()
+                && self.check_rule(actor.id, &crate::rules::Action::PlaceElement { at: tf.pos, player_size: actor.body.size }).is_ok()
                 && self.find(held.id).cloned().is_none_or(|mut pl| {
                     pl.set_transform(tf);
                     self.drop_refused(actor.id, &pl, held.from.pos).or_else(|| self.staked_off_at(actor.id, &pl)).is_none()
@@ -642,6 +667,8 @@ impl World {
         if self.players.remove(actor.id).is_none() && said.is_empty() {
             return super::Outcome::Unchanged("not in the world".into());
         }
+        self.stood.insert(actor.id.to_string(), super::Stood::of(actor.body));
+        self.dirty = true;
         said.push("left the world".into());
         super::Outcome::Done(self.summary(said.join("; ")))
     }
@@ -669,6 +696,10 @@ impl<R: crate::Region> crate::Region for AmongBodies<R> {
             }
         }
         Ok(())
+    }
+
+    fn built(&self, lo: [f32; 3], hi: [f32; 3]) -> bool {
+        self.region.built(lo, hi)
     }
 
     fn describe(&mut self) -> crate::Result<crate::Description> {

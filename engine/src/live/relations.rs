@@ -30,6 +30,10 @@ const CONTACT_POINTS: usize = 512;
 /// A contact is within this share of the smaller object's size.
 pub const CONTACT_TOLERANCE: f32 = 0.05;
 
+/// A face at least this level (the up of its way out) holds up what lies on it: steeper than 60
+/// degrees, it slides off.
+pub(super) const LEVEL: f32 = 0.5;
+
 /// How an element is held up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Footing {
@@ -37,7 +41,7 @@ pub enum Footing {
     Ground,
     /// Rooted in what it stands on (roots or a foundation below its origin).
     Rooted,
-    /// Afloat.
+    /// Afloat (aground, it is loose).
     Floating,
     /// Carried.
     Held,
@@ -89,6 +93,38 @@ impl Region for Within<'_> {
 /// more across the faces (`moves::surface_points`), so a log whose only corners are at its ends
 /// still touches the gunwales it lies across (`WORLD_PLAN.md`, phase P).
 pub(super) fn solid_points(scene: &Scene, tf: PlacementTransform) -> Vec<[f32; 3]> {
+    let (pts, tris) = solid_faces(scene, tf);
+    if pts.len() >= CONTACT_POINTS {
+        let step = pts.len().div_ceil(CONTACT_POINTS);
+        return pts.into_iter().step_by(step).collect();
+    }
+    super::moves::surface_points(&tris, CONTACT_POINTS)
+}
+
+/// Points all over `scene`'s solid meshes, in its own frame, none of its corners, edges or faces
+/// further than about `gap` from one, at most `most` (wider apart, if that is too many): one in each
+/// cell half so wide, so that no edge is left bare between two.
+pub(super) fn skin_points(scene: &Scene, mut gap: f32, most: usize) -> Vec<[f32; 3]> {
+    let (_, tris) = solid_faces(scene, PlacementTransform::with_rot([0.0; 3], [0.0, 0.0, 0.0, 1.0], 1.0));
+    loop {
+        let cell = 0.5 * gap.most(1e-4);
+        let mut taken = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        super::moves::split_faces(&tris, gap, &mut |p| {
+            if taken.insert(p.map(|c| (c / cell).floor() as i32)) {
+                out.push(p);
+            }
+        });
+        if out.len() <= most {
+            return out;
+        }
+        gap *= 1.25;
+    }
+}
+
+/// The corners, and the faces, of `scene`'s solid meshes (all its meshes if none is solid) at `tf`.
+#[allow(clippy::type_complexity)]
+pub(super) fn solid_faces(scene: &Scene, tf: PlacementTransform) -> (Vec<[f32; 3]>, Vec<[[f32; 3]; 3]>) {
     let has_solid = scene.instances.iter().any(|i| i.solid);
     let mut pts = Vec::new();
     let mut tris = Vec::new();
@@ -111,11 +147,7 @@ pub(super) fn solid_points(scene: &Scene, tf: PlacementTransform) -> Vec<[f32; 3
             }
         }
     }
-    if pts.len() >= CONTACT_POINTS {
-        let step = pts.len().div_ceil(CONTACT_POINTS);
-        return pts.into_iter().step_by(step).collect();
-    }
-    super::moves::surface_points(&tris, CONTACT_POINTS)
+    (pts, tris)
 }
 
 fn overlaps(lo: [f32; 3], hi: [f32; 3], blo: [f32; 3], bhi: [f32; 3]) -> bool {
@@ -137,7 +169,7 @@ impl World {
             Some((r, pl, log)) if *r == rev && *pl == entry.placed => log.clone(),
             _ => {
                 let from = entry.placed.sdf_after_edits().min(self.edits.len());
-                let carves: Vec<Edit> = self.edits.edits()[from..].iter().filter(|e| e.op == Op::Carve).copied().collect();
+                let carves = self.carves_since(from, &(entry.world_lo, entry.world_hi));
                 let mut first = entry.clone();
                 first.placed.after_edits = 0;
                 if first.placed.promoted.is_some() {
@@ -181,10 +213,18 @@ impl World {
     /// and which element answered each point (`compose::NO_ELEMENT`: the terrain). What is not solid
     /// (a cloud) holds nothing up and stops nothing: a point in it is as far as its surface, at least.
     pub(super) fn field_distances(&mut self, pts: &[[f32; 3]], size: f32, skip: &[u32]) -> Option<(Vec<f32>, Vec<u32>)> {
+        self.field_marked(pts, size, skip).map(|(d, who, _)| (d, who))
+    }
+
+    /// `field_distances`, and which points are nearest something that is not solid (the top of an
+    /// area's own water): that says nothing is met there, not how far what is solid is.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn field_marked(&mut self, pts: &[[f32; 3]], size: f32, skip: &[u32]) -> Option<(Vec<f32>, Vec<u32>, Vec<bool>)> {
         let mut left_out = skip.to_vec();
         left_out.extend(self.held_ids());
         let (out, who) = self.solid_field(pts, size, &left_out)?;
-        Some((out.iter().map(|a| if a.material.is_solid() { a.distance } else { a.distance.abs() }).collect(), who))
+        let open: Vec<bool> = out.iter().map(|a| !a.material.is_solid()).collect();
+        Some((out.iter().zip(&open).map(|(a, &open)| if open { a.distance.abs() } else { a.distance }).collect(), who, open))
     }
 
     /// Distances from `pts` to the terrain as the world has it: the areas, their sculpting, and what
@@ -278,7 +318,7 @@ impl World {
         // Rooted by its shape, unless its roots were found to hold in nothing (`uprooted`).
         Some(if phys.rooted && !self.graph.contains(&Relation::uprooted(id)) {
             Footing::Rooted
-        } else if self.floating.contains_key(&id) {
+        } else if self.floating.get(&id).is_some_and(|c| !c.aground) {
             Footing::Floating
         } else {
             Footing::Loose
@@ -292,22 +332,23 @@ impl World {
     pub fn contacts_at(&mut self, id: u32, tf: PlacementTransform) -> Vec<Node> {
         let _span = tracing::info_span!("contacts").entered();
         if let Some((pts, radii)) = self.carved_body(id, tf) {
-            return self.touching(id, &pts, Some(&radii), CONTACT_TOLERANCE, 1e-4).0;
+            return self.touching(id, &pts, Some(&radii), CONTACT_TOLERANCE, 1e-4, LEVEL).into_keys().collect();
         }
         let Some(scene) = self.runtime.local_scene_of(id).cloned() else { return Vec::new() };
         let pts = solid_points(&scene, tf);
-        self.touching(id, &pts, None, CONTACT_TOLERANCE, 1e-4).0
+        self.touching(id, &pts, None, CONTACT_TOLERANCE, 1e-4, LEVEL).into_keys().collect()
     }
 
     /// What the points `pts` of the element `id` (each a ball of its `radii`, if given) touch from
-    /// above, within `share` of the smaller one's size (and at least `least`), and which of them
-    /// touch anything.
-    pub(super) fn touching(&mut self, id: u32, pts: &[[f32; 3]], radii: Option<&[f32]>, share: f32, least: f32) -> (Vec<Node>, Vec<bool>) {
+    /// above, on a face at least as level as `level` (`LEVEL`: not too steep to lie on), within `share`
+    /// of the smaller one's size (and at least `least`), and which of them touch each.
+    pub(super) fn touching(&mut self, id: u32, pts: &[[f32; 3]], radii: Option<&[f32]>, share: f32, least: f32, level: f32) -> BTreeMap<Node, Vec<bool>> {
         let _span = tracing::info_span!("touching").entered();
         let mut touched = vec![false; pts.len()];
-        let Some(phys) = self.physics_of(id) else { return (Vec::new(), touched) };
+        let mut found: BTreeMap<Node, Vec<bool>> = BTreeMap::new();
+        let Some(phys) = self.physics_of(id) else { return found };
         if pts.is_empty() {
-            return (Vec::new(), touched);
+            return found;
         }
         let span = phys.world_span.most(1e-4);
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
@@ -323,22 +364,27 @@ impl World {
         // down by that reach (its ball and the tolerance): beside a wall it is not, and a carved
         // field, which says less than the distance near the carve's lip, is not taken at its word.
         let lowered = |which: &[usize], tol: f32| which.iter().map(|&i| [pts[i][0], pts[i][1] - tol - radii.map_or(0.0, |r| r[i]), pts[i][2]]).collect::<Vec<_>>();
-        let in_it = |which: &[usize], low: &[f32]| {
+        // Nearer by less than `level` of the way it is let down, the face is too steep to lie on, but
+        // for a point further in than the tolerance: which way it is out of there says little.
+        let ball = |i: usize| radii.map_or(0.0, |r| r[i]);
+        let in_it = |which: &[usize], d: &[f32], low: &[f32], tol: f32| {
             let mut mask = vec![false; pts.len()];
             for (&i, &l) in which.iter().zip(low) {
-                mask[i] = l <= 0.0;
+                mask[i] = l <= 0.0 && (d[i] < -tol || d[i] + ball(i) - l >= level * (tol + ball(i)));
             }
             mask
         };
-        let mut found = BTreeSet::new();
         let less = |d: Vec<f32>| match radii {
             Some(r) => d.into_iter().zip(r).map(|(d, r)| d - r).collect(),
             None => d,
         };
         let mut note = |node: Node, mask: Vec<bool>, touched: &mut Vec<bool>| {
             if mask.iter().any(|&m| m) {
-                found.insert(node);
-                for (t, m) in touched.iter_mut().zip(mask) {
+                for (t, m) in touched.iter_mut().zip(&mask) {
+                    *t |= m;
+                }
+                let of = found.entry(node).or_insert_with(|| vec![false; mask.len()]);
+                for (t, m) in of.iter_mut().zip(mask) {
                     *t |= m;
                 }
             }
@@ -355,7 +401,7 @@ impl World {
             if !within.is_empty()
                 && let Some(low) = self.terrain_field(&lowered(&within, tol), size)
             {
-                note(Node::Terrain, in_it(&within, &low), &mut touched);
+                note(Node::Terrain, in_it(&within, d, &low, tol), &mut touched);
             }
         }
 
@@ -374,17 +420,33 @@ impl World {
             let tol = (share * span.least(other_span)).most(least);
             let far = 4.0 * tol + depth;
             let its = self.scene.solids_of(other);
-            let ball = |i: usize| radii.map_or(0.0, |r| r[i]);
-            // Beneath a point within `tol` of it, if it is further off from that point raised by as much.
+            // Its solid, signed: how much further off a point within `tol` of it is a little higher, and how
+            // much nearer a little lower, says how level it is there. Both are asked: at the upper rim of a
+            // face that stands upright only the first is so (the two halves of a trunk sawn over a ditch
+            // held each other up by their sawn faces; hand test, G8).
+            let sdf = self.find(other).cloned().and_then(|pl| Some((pl.transform(), self.catalog.mesh_sdf_of(&pl).ok()??)));
             let mask = pts.iter().enumerate().map(|(i, &p)| {
                 let Some(d) = self.scene.nearest_of(&its, p, far.least(2.0 * (tol + ball(i)))) else { return false };
-                d - ball(i) <= tol && d - ball(i) >= -depth && self.scene.nearest_of(&its, [p[0], p[1] + tol, p[2]], far).unwrap_or(far) - ball(i) - (d - ball(i)) >= 0.5 * tol
+                if d - ball(i) > tol || d - ball(i) < -depth {
+                    return false;
+                }
+                let up = |y: f32| [p[0], p[1] + y, p[2]];
+                let Some((tf, sdf)) = &sdf else {
+                    return self.scene.nearest_of(&its, up(tol), far).unwrap_or(far) - d >= level * tol;
+                };
+                let signed = |q: [f32; 3]| sdf.sample(tf.world_to_local_point(q), f32::INFINITY).map_or(far, |a| a.distance * tf.scale);
+                let h = 0.25 * d.most(0.1 * tol);
+                let here = signed(p);
+                (signed(up(h)) - here).least(here - signed(up(-h))) >= level * h
             });
             note(Node::Element(other), mask.collect(), &mut touched);
         }
         // The areas' own solids: a dynamic one (the pond's raft) is a node of its own, a static one
         // is the area's, as the terrain is. Signed, as fields are.
         for s in self.scene.area_solids_overlapping(qlo, qhi, &[]) {
+            if self.scene.area_solid_gives_way_to(&s, span) {
+                continue;
+            }
             let tol = (share * span).most(least);
             let far = 4.0 * tol + depth;
             let d = less(pts.iter().map(|&p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect());
@@ -394,13 +456,12 @@ impl World {
             }
             let low: Vec<f32> = lowered(&within, tol).into_iter().map(|p| self.scene.area_solid_distance(&s, p, far).unwrap_or(far)).collect();
             let node = if s.id == 0 { Node::Terrain } else { Node::Object(s.owner, s.id) };
-            note(node, in_it(&within, &low), &mut touched);
+            note(node, in_it(&within, &d, &low, tol), &mut touched);
         }
-        // The players' bodies, signed, as fields are: what falls onto someone rests on them, and
-        // what leans on someone from the side is held up by them too (when they move, it is
-        // shaken: `World::shake_off`). Someone standing on it holds none of it up: a point they
-        // touch counts unless, let down, it is further from them (a tiny on a deck she was carving
-        // was once what the deck rested on, I2).
+        // The players' bodies, signed, as fields are: what falls onto someone rests on them (when they
+        // move, it is shaken: `World::shake_off`). Someone standing on it holds none of it up: a point
+        // they touch counts only if, let down, it is nearer to their middle (a tiny on a deck she was
+        // carving was once what the deck rested on, I2; a person on a sawn trunk what it hung from).
         let near_bodies: Vec<String> = self
             .players
             .iter()
@@ -413,16 +474,16 @@ impl World {
         for p in near_bodies {
             let tol = (share * span).most(least);
             let far = 4.0 * tol + depth;
-            let raw = self.body_distances(pts, Some(&p), far).0;
+            let raw = self.body_distances(pts, |who| who == p, far).0;
             let d = less(raw.clone());
             let within: Vec<usize> = (0..pts.len()).filter(|&i| d[i] <= tol && d[i] >= -depth).collect();
             if within.is_empty() {
                 continue;
             }
-            let low = self.body_distances(&lowered(&within, tol), Some(&p), 2.0 * far).0;
+            let low = self.body_distances(&lowered(&within, tol), |who| who == p, 2.0 * far).0;
             let mut mask = vec![false; pts.len()];
             for (&i, &l) in within.iter().zip(&low) {
-                mask[i] = l - raw[i] < 0.5 * tol;
+                mask[i] = raw[i] - l >= level * (tol + ball(i));
             }
             note(Node::Player(p), mask, &mut touched);
         }
@@ -447,7 +508,6 @@ impl World {
             }
             let asked: Vec<[f32; 3]> = near.iter().map(|&i| pts[i]).collect();
             // Further than a little past its reach, it makes no matter how far.
-            let ball = |i: usize| radii.map_or(0.0, |r| r[i]);
             let reaches: Vec<f32> = near.iter().map(|&i| 2.0 * (tol + ball(i))).collect();
             let Some(d) = self.entry_distances(&entry, &asked, size, Some(&reaches)) else { continue };
             // Of those, the ones within reach are asked again, let down.
@@ -457,7 +517,11 @@ impl World {
             }
             let shallow = vec![tol; within.len()];
             if let Some(low) = self.entry_distances(&entry, &lowered(&within, tol), size, Some(&shallow)) {
-                note(Node::Element(entry.placed.id), in_it(&within, &low), &mut touched);
+                let mut its = vec![f32::INFINITY; pts.len()];
+                for (&i, d) in near.iter().zip(&d) {
+                    its[i] = d - ball(i);
+                }
+                note(Node::Element(entry.placed.id), in_it(&within, &its, &low, tol), &mut touched);
             }
         }
         // What only the whole field has: where a hill is blended into the lawn, the crease between
@@ -486,13 +550,18 @@ impl World {
             if has_nearby_sdf {
                 let asked: Vec<[f32; 3]> = rest.iter().map(|&i| pts[i]).collect();
                 if let Some((d, _)) = self.field_distances(&asked, size, &[id]) {
-                    let within: Vec<usize> = rest.iter().zip(&d).filter(|&(&i, &d)| d - radii.map_or(0.0, |r| r[i]) <= tol).map(|(&i, _)| i).collect();
+                    let mut its = vec![f32::INFINITY; pts.len()];
+                    for (&i, d) in rest.iter().zip(&d) {
+                        its[i] = d - ball(i);
+                    }
+                    let within: Vec<usize> = rest.iter().copied().filter(|&i| its[i] <= tol).collect();
                     if !within.is_empty()
                         && let Some((low, who)) = self.field_distances(&lowered(&within, tol), size, &[id])
                     {
                         let mut by: BTreeMap<Node, Vec<bool>> = BTreeMap::new();
+                        let lies = in_it(&within, &its, &low, tol);
                         for (k, &i) in within.iter().enumerate() {
-                            if low[k] <= 0.0 {
+                            if lies[i] {
                                 let node = if who[k] == crate::compose::NO_ELEMENT { Node::Terrain } else { Node::Element(who[k]) };
                                 by.entry(node).or_insert_with(|| vec![false; pts.len()])[i] = true;
                             }
@@ -507,11 +576,11 @@ impl World {
                 if !within.is_empty()
                     && let Some(low) = self.terrain_field(&lowered(&within, tol), size)
                 {
-                    note(Node::Terrain, in_it(&within, &low), &mut touched);
+                    note(Node::Terrain, in_it(&within, d, &low, tol), &mut touched);
                 }
             }
         }
-        (found.into_iter().collect(), touched)
+        found
     }
 
     /// Writes what the element `id` rests on where it now is: its real contacts if it is loose,
@@ -628,7 +697,7 @@ impl World {
     /// What the terrain carve `edit`, about to be the edit log's `index`th, carves into: the terrain
     /// if there was any within it, and every SDF element (landform or promoted) it reaches inside,
     /// with `promoted` (those it promotes now, not yet in the SDF).
-    pub(super) fn carved_by_edit(&mut self, edit: &Edit, promoted: &[u32]) -> Vec<Node> {
+    pub(super) fn carved_by_edit(&mut self, edit: &Edit, promoted: &[u32], left: &[u32]) -> Vec<Node> {
         if edit.op != Op::Carve {
             return Vec::new();
         }
@@ -641,7 +710,7 @@ impl World {
         }
         let (lo, hi) = edit.influence_bounds();
         for entry in self.sdf_entries_near(lo, hi, None) {
-            if edit.spare.is_some_and(|sp| sp.holds_grown(entry.world_lo, entry.world_hi, edit.blend)) {
+            if left.contains(&entry.placed.id) || edit.spare.is_some_and(|sp| sp.holds_grown(entry.world_lo, entry.world_hi, edit.blend)) {
                 continue;
             }
             if self.entry_distances(&entry, &[edit.center], size, None).is_some_and(|d| d[0] < reach) {
@@ -655,10 +724,10 @@ impl World {
     /// The basins water has come into since `before`, as (water body, the terrain edit whose carve
     /// it fills: the last carve of that shape there).
     pub(super) fn newly_flooded(&self, before: &WaterLog) -> Vec<(u32, u32)> {
-        let had = |basin: &WaterBasin| before.bodies().iter().any(|b| b.basins.contains(basin));
+        let had = |id: u32, basin: &WaterBasin| before.bodies().iter().any(|b| b.id == id && b.basins.contains(basin));
         let mut out = BTreeSet::new();
         for body in self.water.bodies() {
-            for basin in body.basins.iter().filter(|b| !had(b)) {
+            for basin in body.basins.iter().filter(|b| !had(body.id, b)) {
                 if let Some(i) = self.edits.edits().iter().rposition(|e| e.op == Op::Carve && WaterBasin::from_edit(e) == *basin) {
                     out.insert((body.id, i as u32));
                 }

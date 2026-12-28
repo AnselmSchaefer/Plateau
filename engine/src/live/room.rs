@@ -53,6 +53,10 @@ fn turned(tf: PlacementTransform, (lo, hi): ([f32; 3], [f32; 3])) -> Room {
 /// What `scene`, as `pl`'s own shape, reaches from its position: every instance, solid or not,
 /// by the corners of its mesh's box. `None` for a scene with nothing in it, or a bad mesh index.
 pub(crate) fn reach(pl: &PlacedElement, scene: &Scene) -> Option<Room> {
+    reach_at(pl.transform(), scene)
+}
+
+fn reach_at(tf: PlacementTransform, scene: &Scene) -> Option<Room> {
     let mut local = EMPTY;
     for inst in &scene.instances {
         let mesh = scene.meshes.get(inst.mesh as usize)?;
@@ -69,7 +73,7 @@ pub(crate) fn reach(pl: &PlacedElement, scene: &Scene) -> Option<Room> {
             grow(&mut local, [0, 1, 2].map(|a| r[a] + inst.pos[a]));
         }
     }
-    (local[0][0] <= local[1][0]).then(|| turned(pl.transform(), (local[0], local[1])))
+    (local[0][0] <= local[1][0]).then(|| turned(tf, (local[0], local[1])))
 }
 
 /// The room `pl` is planted with: its author's `mature` size, no further than the engine's
@@ -82,6 +86,20 @@ fn planted_at(tf: PlacementTransform, mature: ([f32; 3], [f32; 3]), world_cm: Op
     let most = world_cm.map_or(MOST_ROOM, |cm| (cm as f32 / 100.0).least(MOST_ROOM));
     let [lo, hi] = turned(tf, mature);
     [lo.map(|v| v.most(-most)), hi.map(|v| v.least(most))]
+}
+
+/// The largest scale at which `scene`, turned by `yaw`, is within the room it would be planted with
+/// (`planted`, `fits`). `None`: none is, for it is larger than its author's own `mature` size.
+pub(crate) fn most_scale(scene: &Scene, yaw: f32, mature: ([f32; 3], [f32; 3]), world_cm: Option<u32>) -> Option<f32> {
+    let one = PlacementTransform::new([0.0; 3], yaw, 1.0);
+    let ([lo, hi], [least, most]) = (reach_at(one, scene)?, turned(one, mature));
+    if (0..3).any(|a| lo[a] < least[a] || hi[a] > most[a]) {
+        return None;
+    }
+    let far = lo.iter().chain(&hi).fold(0.0f32, |far, v| far.most(v.abs()));
+    // A hair less, so rounding does not take it over.
+    let room = world_cm.map_or(MOST_ROOM, |cm| (cm as f32 / 100.0).least(MOST_ROOM));
+    (far > 0.0).then(|| 0.999 * room / far)
 }
 
 /// What a side of a room was cut to.

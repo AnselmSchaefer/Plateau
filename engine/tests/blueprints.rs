@@ -7,7 +7,7 @@ use plateau_engine::blueprint::{self, Block, Blueprint, Builder, Captured, Check
 use plateau_engine::body::Body;
 use plateau_engine::edit::{Edit, Op, SavedTile, Shape, WorldSave};
 use plateau_engine::gallery::{Authored, Gallery, Intake, Kind, Lineage, Reuse};
-use plateau_engine::live::projects::Cost;
+use plateau_engine::live::projects::{Cost, Then};
 use plateau_engine::live::{Action, Actor, Outcome, SculptTarget, World};
 use plateau_engine::modules::{ModuleCheck, sha256_hex};
 use plateau_engine::physics::{Tool, WorldMode};
@@ -427,9 +427,9 @@ fn an_estimate_says_what_is_wrong_and_leaves_the_world_as_it_was() {
         e.trouble
     };
     let room = |lo, hi, checks| Blueprint { checks, ..design("a room", vec![dig("room", lo, hi)]) };
-    // Dug up to the floor of someone's locked house.
+    // Dug from under someone's locked house, which the shovel leaves standing on nothing.
     let trouble = try_(&w, &room([-1500, 0, -4500], [1500, 3200, 200], vec![]));
-    assert!(trouble.len() == 1 && trouble[0].starts_with("the step \"room\": once it is done, there is still soil at [") && trouble[0].contains("(Shovel stopped at wood"), "{trouble:?}");
+    assert_eq!(trouble, ["the step \"room\": would remove support from bea's Tiny house"]);
     // The way in is too low for a person, and nothing leads up to it.
     let way = walked("a person walks in", 1700, &[[0, -800, 2000], [0, 0, -2000]]);
     let trouble = try_(&w, &room([-1500, 0, -3500], [1500, 1500, 200], vec![way.clone()]));
@@ -751,4 +751,372 @@ fn a_placement_matches_its_seed_and_effective_parameters() {
     assert!(matches(5, vec![60.0]));
     assert!(!matches(5, vec![3600.0]));
     assert!(!matches(6, vec![60.0]));
+}
+
+/// Three stones of a hand's breadth each, as one sets them with the brush: one on the lawn, one beside
+/// it, one on top (hand test, G60).
+fn stones(world: &mut World, who: &str, [x, y, z]: [f32; 3]) -> [Edit; 3] {
+    let (half, r) = ([0.289; 3], 0.34f32);
+    [[x, y + 0.65 * r, z], [x + 1.5 * r, y + 0.2, z], [x, y + 2.15 * r, z]].map(|at| {
+        let edit = Edit::add(Shape::Box { half, round: 0.02 }, at, 0.0, Material::Stone, PERSON);
+        assert!(ask(world, who, Action::Sculpt { edit, hit: at, tool: Tool::Pickaxe, target: SculptTarget::Terrain { aimed: None } }).is_done());
+        edit
+    })
+}
+
+/// What one built is the same design wherever on it one points, and it stands on the ground as high
+/// when it is built again (hand test, G60: its origin was the point aimed at, 1.4 m up, and it went
+/// into the ground by as much).
+#[test]
+fn what_is_kept_stands_on_the_ground_wherever_on_it_one_points() {
+    let mut w = bank(WorldMode::World);
+    let lawn = plateau_engine::body::look(&mut w.combined(), [32.0, 2.0, 53.0], [0.0, -1.0, 0.0], PERSON, 5.0).unwrap().unwrap()[1] as f32;
+    let [_, _, top] = stones(&mut w, "ann", [32.0, lawn, 53.0]);
+    let mut kept = |at: [f32; 3], turn: u8| {
+        let about = blueprint::together(&w, "ann", at, PERSON).unwrap();
+        let site = blueprint::standing(&mut w, "ann", about, PERSON, turn);
+        (blueprint::capture(&mut w, "ann", about, site, "stones").unwrap().design, site)
+    };
+    let foot = kept([32.0, lawn, 53.289], 0);
+    assert!((foot.1.origin[1] as f32 / 1000.0 - lawn).abs() < 0.01, "{foot:?} on the lawn at {lawn}");
+    for at in [[31.711, lawn + 0.3, 53.0], [32.0, top.center[1] + 0.289, 53.0], [32.79, lawn + 0.2, 53.1]] {
+        assert_eq!(kept(at, 0), foot, "from {at:?}");
+    }
+    // From another side it is into it the other way, and the same but for that.
+    let side = kept([31.711, lawn + 0.3, 53.0], 3).0;
+    assert!(side != foot.0 && side.alike(&foot.0) && foot.0.alike(&side));
+    let mut other = foot.0.clone();
+    other.steps.pop();
+    assert!(!other.alike(&foot.0));
+
+    // Built again on the lawn it is all there to be built, and stands as high.
+    let (sha, designs) = Shelf::new("stones").design(&foot.0);
+    let there = [26.0, plateau_engine::body::look(&mut w.combined(), [26.0, 2.0, 55.0], [0.0, -1.0, 0.0], PERSON, 5.0).unwrap().unwrap()[1] as f32, 55.0];
+    let e = tried(&w, "ann", &designs, &sha, Site::at(there, 1));
+    assert_eq!((e.trouble.len(), e.notes.len()), (0, 0), "{:#?}", e.lines());
+    assert!(e.steps.iter().all(|s| !s.there), "{:#?}", e.lines());
+    let (stands, stood) = (e.steps[2].bounds[1][1] - there[1], top.center[1] + 0.289 - lawn);
+    assert!((stands - stood).abs() < 0.02, "it stands {stands} m high, and stood {stood}");
+    // Dug into a hill, it is set down by the ground over it, and is as deep in another.
+    let rock = [32_000, -2_500, 58_000];
+    let e = tried(&w, "ann", &designs, &sha, Site { origin: rock, turn: 0 });
+    let told: Vec<&String> = e.notes.iter().filter(|n| n.contains("wholly underground")).collect();
+    let deep = e.steps.iter().filter(|s| s.there).count();
+    assert_eq!(told.len(), deep, "{:#?}", e.lines());
+    assert!(deep > 0 || !e.trouble.is_empty(), "a design in the rock is said to be as it should: {:#?}", e.lines());
+}
+
+/// What is dug into a hill keeps the ground above it for its origin, which was there before it.
+#[test]
+fn what_is_dug_into_a_hill_is_set_down_by_the_hill() {
+    let mut w = bank(WorldMode::World);
+    staircase(&mut w);
+    let about = blueprint::together(&w, "ann", [32.5, 0.6, 49.3], PERSON).unwrap();
+    // Its middle lies at the foot of the bank, whose front is at z = 49.
+    let site = blueprint::standing(&mut w, "ann", about, PERSON, 0);
+    let middle = 0.5 * (about.0[2] + about.1[2]);
+    let bank = if middle < 49.0 { 4.0 } else { 0.0 };
+    assert!((site.origin[1] as f32 / 1000.0 - bank).abs() < 0.12, "{site:?} of {about:?}");
+}
+
+/// A design in World mode that takes away a wooden shelf and nothing else: it is sawn (hand test, G59).
+#[test]
+fn a_design_takes_away_wood() {
+    let mut w = bank(WorldMode::World);
+    let shelf = Edit::add(Shape::Box { half: [0.6, 0.03, 0.2], round: 0.0 }, [32.0, 1.0, 53.0], 0.0, Material::Wood, PERSON);
+    let post = Edit::add(Shape::Box { half: [0.1, 0.6, 0.1], round: 0.0 }, [32.0, 0.5, 53.0], 0.0, Material::Wood, PERSON);
+    for edit in [post, shelf] {
+        assert!(ask(&mut w, "ann", Action::Sculpt { edit, hit: edit.center, tool: Tool::Saw, target: SculptTarget::Terrain { aimed: None } }).is_done());
+    }
+    let away = design("no shelf", vec![dig("shelf", [-650, 950, -250], [650, 1200, 250])]);
+    let (sha, designs) = Shelf::new("shelf").design(&away);
+    let e = tried(&w, "ann", &designs, &sha, Site { origin: [32_000, 0, 53_000], turn: 0 });
+    assert_eq!(e.trouble, Vec::<String>::new());
+    assert!(matches!(e.steps[0].action, Some(Action::Sculpt { tool: Tool::Saw, .. })), "{:?}", e.steps[0]);
+    done(&mut w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+    built(&mut w, "ann", &designs, e.plan.id, How::Delegated);
+    let seen = w.survey_points(&[[32.4, 1.0, 53.0], [32.0, 0.6, 53.0]], PERSON).unwrap();
+    assert!(seen[0].distance > 0.0 && seen[1].distance < 0.0 && seen[1].material == Material::Wood, "{seen:?}");
+}
+
+/// A block set by hand counts as the one asked for up to ten centimetres off, and not beyond, on every
+/// side alike and wherever on the grid it lies (hand test, G58).
+#[test]
+fn a_block_counts_as_near_as_the_rule_says_wherever_it_lies() {
+    use plateau_engine::live::projects::NEAR;
+    let near = NEAR * PERSON;
+    for k in 0..6 {
+        let mut w = bank(WorldMode::World);
+        let r = k as f32;
+        let at = [28.0 + 0.373 * r, 6.0 + 0.117 * r, 53.0 + 0.219 * r];
+        let half = [0.289, 0.289 - 0.02 * r, 0.289 + 0.05 * r];
+        let block = |at: [f32; 3]| {
+            let edit = Edit::add(Shape::Box { half, round: 0.02 }, at, 0.0, Material::Stone, PERSON);
+            Action::Sculpt { edit, hit: at, tool: Tool::Pickaxe, target: SculptTarget::Terrain { aimed: None } }
+        };
+        done(&mut w, "ann", block(at));
+        for a in 0..3 {
+            for way in [-1.0f32, 1.0] {
+                for off in [0.0f32, 0.3, 0.6, 0.9, 0.97, 1.05, 1.1, 1.2, 1.4, 1.6, 1.8, 2.5] {
+                    let mut asked = at;
+                    asked[a] += way * off * near;
+                    let found = w.found("ann", PERSON, &block(asked), None, &[]);
+                    assert_eq!(found.is_ok(), off < 1.0, "asked for {:.3} m off along {a} of {at:?}: {found:?}", way * off * near);
+                }
+            }
+        }
+    }
+}
+
+/// The ground and what stands there, as a save tells it, without who is building what.
+fn standing(world: &World) -> (Vec<Edit>, Vec<plateau_engine::PlacedElement>) {
+    let save = world.to_save();
+    (save.edits, save.elements)
+}
+
+fn take_down(world: &mut World, who: &str, project: u32, steps: &[&str], end: bool) -> Outcome {
+    ask(world, who, Action::TakeDown { project, steps: steps.iter().map(|s| s.to_string()).collect(), then: if end { Then::Over } else { Then::Again } })
+}
+
+/// The room with a wooden shelf in it at `high`, and a lantern on the shelf.
+fn furnished(stairs: &str, high: i32) -> Blueprint {
+    let mut d = room(stairs);
+    d.steps.push(step("shelf", Work::Add { of: "wood".into(), what: Volume::Box { lo: [-1500, high, -4800], hi: [1500, high + 150, -4400], round: 0, blend: 0 } }));
+    let lantern = Work::Place { module: LANTERN.into(), sha256: sha_of(LANTERN), at: [900, high + 150, -4600], turn: 0.0, rot: None, scale: 0.3, seed: 1, params: vec![] };
+    d.steps.push(step("lantern", lantern));
+    d.steps.push(step("bench", Work::Add { of: "stone".into(), what: Volume::Box { lo: [-1500, -100, -3600], hi: [-1000, 450, -2600], round: 0, blend: 0 } }));
+    d
+}
+
+#[test]
+fn what_a_project_built_is_taken_down_again_from_any_step_on_and_after_a_restart() {
+    let mut w = bank(WorldMode::World);
+    staircase(&mut w);
+    let shelf = Shelf::new("taken-down");
+    let stairs = shelf.keep(&captured(&mut w, "ann", "stairs").design);
+    let (sha, designs) = shelf.design(&furnished(&stairs, 1000));
+    let e = tried(&w, "ann", &designs, &sha, Site::at(LANDING, 0));
+    assert_eq!(e.trouble, Vec::<String>::new());
+    let id = e.plan.id;
+    let before = standing(&w);
+    done(&mut w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+    let mut after = Vec::new();
+    while w.project(id).unwrap().next_step().is_some() {
+        after.push(standing(&w));
+        let step = blueprint::next(&mut w, root(), &designs, id, How::Delegated).unwrap();
+        done(&mut w, "ann", step);
+        // Someone else goes on digging elsewhere meanwhile: their strokes lie among hers.
+        if after.len() == 8 {
+            assert!(hand(&mut w, "bea", None, [20.0, -0.4, 20.0], [21.0, 0.6, 21.0]).is_done());
+        }
+    }
+    let built = standing(&w);
+    let steps: Vec<String> = w.project(id).unwrap().plan.steps.iter().map(|s| s.name.clone()).collect();
+    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+    assert_eq!(steps[6..], ["passage", "room", "door", "shelf", "lantern", "bench"]);
+    // The game is closed and opened again: there is nothing to undo any more.
+    let kept = w.to_save().to_text();
+    let mut w = open(WorldSave::from_text(&kept).unwrap());
+    assert!(!ask(&mut w, "ann", Action::Undo).is_done());
+
+    let denied = |out: Outcome, why: &str| assert!(matches!(&out, Outcome::Denied(w) if w.contains(why)), "{out:?}");
+    denied(take_down(&mut w, "bea", id, &steps[8..], false), "only the project owner");
+    denied(take_down(&mut w, "ann", id, &steps[7..8], false), "what was done after a step goes with it");
+    denied(take_down(&mut w, "ann", id, &["cellar"], false), "name steps that are done");
+    // Not while she stands in what would be filled: all of it or none.
+    let mut inside = Body::standing(&mut w.combined(), [32.0, 1.2, 45.5], PERSON).unwrap();
+    let all = Action::TakeDown { project: id, steps: steps[6..].iter().map(|s| s.to_string()).collect(), then: Then::Again };
+    denied(w.apply_settled(Actor { id: "ann", body: &mut inside }, all), "room: undoing it would bury ann");
+    assert_eq!((standing(&w), w.project(id).unwrap().completed()), (built.clone(), 12));
+
+    // From the shelf on: what was built before stays, and what it cost is hers again.
+    let spent = w.project(id).unwrap().spent();
+    let down = take_down(&mut w, "ann", id, &steps[9..], false);
+    assert_eq!(down.said(), Some("3 steps taken down"));
+    assert_eq!(standing(&w), after[9]);
+    assert_eq!(w.project(id).unwrap().completed(), 9);
+    assert!(w.project(id).unwrap().spent().timber < spent.timber);
+    // Undone it is all as it was, and redone it is down again; and it is built again.
+    done(&mut w, "ann", Action::Undo);
+    assert_eq!(standing(&w).0, built.0);
+    assert_eq!(standing(&w).1, built.1);
+    assert_eq!(w.to_save().projects, WorldSave::from_text(&kept).unwrap().projects);
+    done(&mut w, "ann", Action::Redo);
+    assert_eq!((standing(&w).1, w.project(id).unwrap().completed()), (after[9].1.clone(), 9));
+    while w.project(id).unwrap().next_step().is_some() {
+        let step = blueprint::next(&mut w, root(), &designs, id, How::Delegated).unwrap();
+        done(&mut w, "ann", step);
+    }
+    assert_eq!(standing(&w).0.len(), built.0.len());
+    // All of it, and the project with it: the stairs she built before it stay.
+    let down = take_down(&mut w, "ann", id, &steps, true);
+    assert_eq!(down.said(), Some("12 steps taken down; what was there before, or was made by hand, stays: stairs.dig-1, stairs.put-2, stairs.put-3, stairs.put-4, stairs.put-5, stairs.lantern-6"));
+    assert_eq!(w.edits.len(), before.0.len() + 1);
+    assert!(before.0.iter().all(|e| w.edits.edits().contains(e)));
+    assert_eq!(standing(&w).1, before.1);
+    assert!(w.project(id).is_none());
+    // One after another it all comes back, and goes back to where she began.
+    let edits = w.edits.len();
+    for _ in 0..5 {
+        done(&mut w, "ann", Action::Undo);
+    }
+    assert_eq!((w.project(id).unwrap().completed(), standing(&w)), (12, built));
+    for _ in 0..5 {
+        done(&mut w, "ann", Action::Redo);
+    }
+    assert_eq!((w.edits.len(), standing(&w).1), (edits, before.1));
+}
+
+#[test]
+fn a_finished_building_is_changed_by_taking_down_and_building_only_what_differs() {
+    let mut w = bank(WorldMode::World);
+    staircase(&mut w);
+    let shelf = Shelf::new("changed");
+    let stairs = shelf.keep(&captured(&mut w, "ann", "stairs").design);
+    let site = Site::at(LANDING, 0);
+    let (was, high) = shelf.design(&furnished(&stairs, 1000));
+    let (now, low) = shelf.design(&furnished(&stairs, 700));
+    let unbuilt = w.to_save();
+    let mut fresh = open(unbuilt.clone());
+    let begin = |w: &mut World, designs: &Designs, sha: &str| {
+        let e = tried(w, "ann", designs, sha, site);
+        assert_eq!(e.trouble, Vec::<String>::new());
+        done(w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+        built(w, "ann", designs, e.plan.id, How::Delegated);
+        e.plan.id
+    };
+    let id = begin(&mut w, &high, &was);
+    let mut w = open(w.to_save());
+    let edits = w.edits.len();
+    let body = body();
+    let by = Builder { root: root(), who: "ann", body: &body };
+    let c = blueprint::change(w.to_save(), &by, &high, &low, &now, id, &mut |_| {}).unwrap();
+    assert_eq!(c.down, ["shelf", "lantern"]);
+    assert!(c.back.timber > 0 && c.estimate.trouble.is_empty(), "{:#?}", c.lines());
+    let to_do: Vec<&str> = c.estimate.steps.iter().filter(|s| !s.there).map(|s| s.name.as_str()).collect();
+    assert_eq!(to_do, ["shelf", "lantern"]);
+    // Taken back whole.
+    let (before, high_up) = (standing(&w), w.project(id).cloned());
+    done(&mut w, "ann", c.asked(|_| true));
+    done(&mut w, "ann", Action::Undo);
+    assert_eq!((standing(&w), w.project(id).cloned()), (before, high_up));
+    done(&mut w, "ann", c.asked(|_| true));
+    // It goes on with what is new: what stays is done already, and is still what it cost.
+    let p = w.project(id).unwrap();
+    assert_eq!((p.completed(), p.next_step().map(|s| s.name.as_str()), p.plan.steps[7].cost.ticks > 0), (10, Some("shelf"), true));
+    built(&mut w, "ann", &low, id, How::Delegated);
+    assert_eq!((w.projects().count(), w.edits.len()), (1, edits));
+    // It is what it would have been, had it been built so from the first.
+    begin(&mut fresh, &low, &now);
+    let points: Vec<[f32; 3]> = (0..12 * 12 * 14).map(|k| [30.2 + 0.3 * (k % 12) as f32, 0.5 + 0.25 * (k / 12 % 12) as f32, 43.9 + 0.4 * (k / 144) as f32]).collect();
+    assert_eq!(w.survey_points(&points, PERSON).unwrap(), fresh.survey_points(&points, PERSON).unwrap());
+
+    // Without a step: what rests on it has to go as well, and what is only so with it is said.
+    let without = |out: &[&str]| furnished(&stairs, 700).without(&out.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]);
+    assert_eq!(without(&["stairs.put-2"]).unwrap_err(), "stairs.put-2 is a step of stairs, which is left out whole or not at all");
+    let (bare, of) = shelf.design(&without(&["shelf", "lantern"]).unwrap());
+    let c = blueprint::change(w.to_save(), &by, &low, &of, &bare, w.projects().next().unwrap().plan.id, &mut |_| {}).unwrap();
+    assert!(c.estimate.trouble.is_empty() && c.estimate.steps.iter().all(|s| s.there), "{:#?}", c.lines());
+    // Tried without it from the first, it is not held to what is so only with it, and says so; without
+    // the shelf alone the lantern has nothing to stand on, and that is no check of the design's.
+    let mut held = furnished(&stairs, 700);
+    held.checks.push(Check { name: "there is a shelf".into(), is: vec![Point { at: [0, 780, -4600], is: "wood".into() }], walk: None });
+    let (held, of) = shelf.design(&held);
+    let bared = |out: &[&str]| blueprint::estimate_without(unbuilt.clone(), &by, &of, &held, &out.iter().map(|s| s.to_string()).collect::<Vec<_>>(), site, &mut |_| {}).unwrap();
+    assert!(!bared(&["shelf"]).2.trouble.is_empty());
+    let (sha, left, e) = bared(&["shelf", "lantern"]);
+    assert_eq!((e.trouble.len(), e.notes.last().map(String::as_str)), (0, Some("without shelf, lantern it is not held to this any more: there is a shelf")));
+    let left = left.get(&sha).unwrap();
+    assert!(left.name.ends_with(" without shelf, lantern") && left.checks.len() + 1 == of.get(&held).unwrap().checks.len(), "{}", left.name);
+    assert_eq!(bared(&[]).0, held);
+    // A deeper room is dug before all that is in it, which goes and comes again.
+    let mut deep = furnished(&stairs, 700);
+    deep.steps[2] = dig("room", [-1500, 0, -4700], [1500, 2400, -2200]);
+    let (deep, of) = shelf.design(&deep);
+    let c = blueprint::change(w.to_save(), &by, &low, &of, &deep, w.projects().next().unwrap().plan.id, &mut |_| {}).unwrap();
+    assert_eq!(c.down, ["room", "bench", "shelf", "lantern"]);
+    assert!(c.estimate.trouble.is_empty() && c.estimate.steps[..7].iter().all(|s| s.there), "{:#?}", c.lines());
+}
+
+/// Before it is built one sees it: what is put down with the holes dug through it, the room there will
+/// be in the ground, and what stands there; the same wherever it goes, turned as it is to lie.
+#[test]
+fn a_design_is_seen_before_it_is_built() {
+    let mut w = bank(WorldMode::World);
+    staircase(&mut w);
+    let shelf = Shelf::new("seen");
+    let stairs = shelf.keep(&captured(&mut w, "ann", "stairs").design);
+    let (sha, designs) = shelf.design(&furnished(&stairs, 1000));
+    let seen = plateau_engine::ghost::of(&designs, &sha, 0).unwrap();
+    let bounds = |m: &plateau_engine::chunk::Mesh| [0, 1, 2].map(|a| m.positions.iter().fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], p| [lo.min(p[a]), hi.max(p[a])]));
+    let near = |is: [[f32; 2]; 3], want: [[f32; 2]; 3]| assert!((0..3).all(|a| (0..2).all(|k| (is[a][k] - want[a][k]).abs() < 0.07)), "{is:?} for {want:?}");
+    // The shelf at the back of the room, the treads before it; the room, and the landing cut open.
+    near(bounds(&seen.put), [[-1.5, 1.5], [-1.0, 1.15], [-4.8, 1.3]]);
+    near(bounds(&seen.dug), [[-1.5, 1.5], [0.0, 2.3], [-4.7, 0.1]]);
+    assert_eq!(seen.set.iter().map(|s| (s.step, s.module.as_str())).collect::<Vec<_>>(), [(5, LANTERN), (10, LANTERN)]);
+    let turned = plateau_engine::ghost::of(&designs, &sha, 1).unwrap();
+    near(bounds(&turned.dug), [[-4.7, 0.1], [0.0, 2.3], [-1.5, 1.5]]);
+    // About what it takes is no less than what it does take where nothing is there yet.
+    let e = tried(&w, "ann", &designs, &sha, Site::at(LANDING, 0));
+    let about = designs.about(&sha).unwrap();
+    assert!(about.ticks > e.total().ticks && about.stone >= e.total().stone && about.timber > 0, "{}", about.told());
+}
+
+/// A design takes away something that stood there before anything of it, by the name it shows or that
+/// of its module, and only what is the builder's own. It is done where nothing of the kind stands, and
+/// what is taken down does not bring it back.
+#[test]
+fn a_design_takes_away_what_was_set_down() {
+    let mut w = bank(WorldMode::World);
+    let at = |x: f32| [x, 0.0, 52.0];
+    let own = done(&mut w, "ann", place(LANTERN, at(31.0), 0.0))[0];
+    let other = done(&mut w, "ann", place(LANTERN, at(33.0), 0.0))[0];
+    let beas = done(&mut w, "bea", place("elements/modules/bench.wasm", [36.0, 0.0, 52.0], 0.0))[0];
+    let site = Site { origin: [32_000, 0, 52_000], turn: 1 };
+    // Turned a quarter, what is at -X of the site is before it in the design.
+    let take = |what: &str, p: [f32; 3]| step("away", Work::Take { module: what.into(), at: site.of(p) });
+    let pad = step("pad", Work::Add { of: "stone".into(), what: Volume::Box { lo: [-300, -100, -1300], hi: [300, 100, -700], round: 0, blend: 0 } });
+    let name = w.element_name(own);
+    let shelf = Shelf::new("takes");
+    for called in [name.as_str(), "lantern", LANTERN] {
+        let (sha, designs) = shelf.design(&design("in its place", vec![take(called, [31.0, 0.2, 52.0]), pad.clone()]));
+        let e = tried(&w, "ann", &designs, &sha, site);
+        assert_eq!((e.trouble.clone(), e.notes.clone()), (vec![], vec![]), "{called}");
+        assert!(matches!(e.steps[0].action, Some(Action::Remove { id }) if id == own), "{:?}", e.steps[0]);
+        assert_eq!((e.steps[0].cost.timber, e.steps[0].cost.stone), (0, 0));
+    }
+    // Another's is not taken.
+    let (sha, designs) = shelf.design(&design("hers", vec![take("bench", [36.0, 0.2, 52.0])]));
+    let why = tried(&w, "ann", &designs, &sha, site).trouble;
+    assert!(why.len() == 1 && why[0].contains("bea"), "{why:?}");
+    // Where nothing of the kind is, there is nothing to do, and that is told.
+    let (sha, designs) = shelf.design(&design("nothing", vec![take("lantern", [32.0, 0.2, 55.0])]));
+    let e = tried(&w, "ann", &designs, &sha, site);
+    assert!(e.trouble.is_empty() && e.steps[0].there && e.notes.len() == 1, "{:#?}", e.lines());
+
+    let (sha, designs) = shelf.design(&design("in its place", vec![take("lantern", [31.0, 0.2, 52.0]), pad.clone()]));
+    let e = tried(&w, "ann", &designs, &sha, site);
+    let id = e.plan.id;
+    done(&mut w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+    let next = blueprint::next(&mut w, root(), &designs, id, How::Delegated).unwrap();
+    done(&mut w, "ann", next);
+    assert!(w.find(own).is_none() && w.find(other).is_some() && w.find(beas).is_some());
+    done(&mut w, "ann", Action::Undo);
+    assert!(w.find(own).is_some() && w.project(id).unwrap().completed() == 0);
+    done(&mut w, "ann", Action::Redo);
+    // Saved with it done, and gone on with.
+    let mut w = open(WorldSave::from_text(&w.to_save().to_text()).unwrap());
+    built(&mut w, "ann", &designs, id, How::Delegated);
+    let left = left_of(&w, "ann", &designs, id);
+    assert!(left.steps.iter().all(|s| s.done) && left.trouble.is_empty(), "{:#?}", left.lines());
+    let down = ask(&mut w, "ann", Action::TakeDown { project: id, steps: vec!["away".into(), "pad".into()], then: Then::Over });
+    assert_eq!(down.said(), Some("2 steps taken down; what was taken away stays away: away"));
+    assert!(w.find(own).is_none() && w.edits.len() == 1);
+
+    // Taken by hand meanwhile, it is as good as done.
+    let e = tried(&w, "ann", &shelf.design(&design("other", vec![take("lantern", [33.0, 0.2, 52.0])])).1, &shelf.design(&design("other", vec![take("lantern", [33.0, 0.2, 52.0])])).0, site);
+    done(&mut w, "ann", Action::StartProject { plan: e.approved(|_| true).into() });
+    done(&mut w, "ann", Action::Remove { id: other });
+    let (_, designs) = shelf.design(&design("other", vec![take("lantern", [33.0, 0.2, 52.0])]));
+    assert!(matches!(blueprint::next(&mut w, root(), &designs, e.plan.id, How::Delegated), Ok(Action::BuildStep { found: true, .. })));
 }

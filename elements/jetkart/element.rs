@@ -52,8 +52,14 @@ impl Element for JetKart {
         // The jet at its tail: a stone pod.
         body.tint(86, 84, 82);
         body.capsule(point(0.0, 0.52, 0.78), point(0.0, 0.52, 1.12), 0.13, 10, Material::Stone);
+        // The struts down to its three hubs.
+        for k in 0..3u32 {
+            let hub = JetKart::wheel_at(k);
+            body.capsule(point(0.76 * hub.x, 0.3, hub.z), hub, 0.03, 6, Material::Stone);
+        }
         let wheel = {
             let mut w = MeshBuilder::new();
+            w.moving(point(0.0, 0.0, 0.0));
             w.tint(54, 50, 48);
             w.capsule(point(-0.05, 0.0, 0.0), point(0.05, 0.0, 0.0), WHEEL, 10, Material::Wood);
             w.build()

@@ -55,8 +55,13 @@ impl Element for Strider {
         body.cuboid(point(0.0, 1.02, -0.86), point(0.16, 0.14, 0.14), Material::Wood);
         body.tint(110, 52, 40);
         body.cuboid(point(0.0, 1.0, 0.1), point(0.24, 0.04, 0.26), Material::Wood);
+        // Its hips: what its legs swing on.
+        for k in 0..4u32 {
+            body.ellipsoid(Strider::hip(k), point(0.08, 0.08, 0.08), 8, 6, Material::Wood);
+        }
         let leg = {
             let mut m = MeshBuilder::new();
+            m.moving(point(0.0, 0.0, 0.0));
             m.tint(96, 72, 50);
             m.capsule(point(0.0, 0.0, 0.0), point(0.0, -REACH + 0.06, 0.0), 0.06, 6, Material::Wood);
             m.build()

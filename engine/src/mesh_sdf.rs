@@ -291,12 +291,22 @@ impl ComponentSdf {
 }
 
 impl MeshSdf {
-    /// Builds a `MeshSdf` from the exact union of all connected closed `solid: true` sub-parts
-    /// in `scene` (in the scene's own local space). Returns `None` if no solid triangles exist.
+    /// Builds a `MeshSdf` from the exact union of all connected closed sub-parts of the body of
+    /// `scene`: what is solid and does not move (`Scene::is_body`), in the scene's own local space.
+    /// Returns `None` if no solid triangles exist.
     pub fn from_solid_scene(scene: &Scene) -> Option<MeshSdf> {
+        MeshSdf::of_instances(scene, &|inst| scene.is_body(inst))
+    }
+
+    /// `from_solid_scene` with what is solid and moves, too, where it stands at first.
+    pub fn from_all_solids(scene: &Scene) -> Option<MeshSdf> {
+        MeshSdf::of_instances(scene, &|inst| inst.solid)
+    }
+
+    fn of_instances(scene: &Scene, wanted: &dyn Fn(&Instance) -> bool) -> Option<MeshSdf> {
         let mut components = Vec::new();
         for inst in &scene.instances {
-            if !inst.solid {
+            if !wanted(inst) {
                 continue;
             }
             let Some(mesh) = scene.meshes.get(inst.mesh as usize) else { continue };

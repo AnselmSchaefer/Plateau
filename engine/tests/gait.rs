@@ -248,8 +248,8 @@ mod pose {
 
     #[test]
     fn every_pose_is_finite() {
-        let quad = Build { legs: vec![Leg::from_pivots([0.07, 0.17, -0.11], Some([0.07, 0.095, -0.11]), 0.4); 4], arms: 0, seat_drop: 0.2 };
-        let legless = Build { legs: Vec::new(), arms: 2, seat_drop: 0.0 };
+        let quad = Build { legs: vec![Leg::from_pivots([0.07, 0.17, -0.11], Some([0.07, 0.095, -0.11]), 0.4); 4], arms: 0, seat_drop: 0.2, arm: None };
+        let legless = Build { legs: Vec::new(), arms: 2, seat_drop: 0.0, arm: None };
         for build in [Build::person(), quad, legless] {
             for k in 0..32 {
                 let phase = TAU * k as f32 / 32.0;

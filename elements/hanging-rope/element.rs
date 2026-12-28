@@ -29,6 +29,7 @@ impl Element for Rope {
         line.sweep_tube(&[(point(0.0, top + R, 0.0), R), (point(-HOOK, top + R, 0.0), R)], 6, true, Material::Wood);
         // A knot at the foot to hold, only to look at.
         let mut knot = MeshBuilder::new();
+        knot.stiff(point(0.0, 0.004, 0.0));
         knot.tint(198, 172, 122);
         knot.ellipsoid(point(0.0, 0.004, 0.0), point(1.8 * R, 2.4 * R, 1.8 * R), 8, 5, Material::Wood);
         let mut scene = SceneBuilder::new();

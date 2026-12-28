@@ -21,7 +21,8 @@ use std::sync::Arc;
 use plateau_engine::atlas::Atlas;
 use plateau_engine::body::{self, Body};
 use plateau_engine::compose::{Composed, ComposedLog, SdfElementEntry, euler_quat, quat_rotate};
-use plateau_engine::cut::{clip_scene, cull_non_solid_by_mask, placement_pos_for_aim};
+use plateau_engine::cut::{clip_scene, placement_pos_for_aim};
+use plateau_engine::fastened::carve_parts;
 use plateau_engine::edit::{Edit, EditLog, SavedTile, Shape, WorldSave};
 use plateau_engine::graph::{Data, Node, Relation};
 use plateau_engine::laws;
@@ -421,11 +422,12 @@ fn a_cascade_stops_at_its_limit_and_goes_on_with_the_next_action() {
     assert!(matches!(&out, Outcome::Denied(s) if s.contains("support budget")), "{out:?}");
     assert_eq!(world.hash(), before);
     world.rules.plots.clear();
-    let s = done(act(&mut world, &mut body, Action::Remove { id: bridge }));
+    let s = done(world.apply(Actor { id: "local", body: &mut body }, Action::Remove { id: bridge }));
     assert_eq!(s.fell.len(), 2, "two fall with the bridge: {:?}", s.fell);
     let left = laws::none_unsupported(&world);
     assert!(left.as_ref().is_err_and(|e| e.contains("rests on nothing")), "one is left standing on nothing: {left:?}");
-    // The next action, whatever it is, lets the last one fall.
+    // It is not forgotten: the next action, whatever it is, lets the last one fall.
+    assert!(world.unsettled());
     let s = done(act(&mut world, &mut body, Action::Interact { at: SPAN }));
     assert_eq!(s.fell.len(), 1);
     for p in &pillars {
@@ -820,9 +822,8 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     for pl in &world_o.placed {
         let raw = native_element_scene(&pl.module, pl.seed);
         let clipped = clip_scene(&raw, &pl.clips);
-        let phys = plateau_engine::cut::ObjectPhysics::compute(&clipped, pl.scale);
         let local_scene = if pl.is_promoted() && !pl.local_edits.is_empty() {
-            cull_non_solid_by_mask(&clipped, &pl.local_edits, phys.local_lo, phys.local_hi)
+            MeshSdf::from_solid_scene(&clipped).and_then(|s| carve_parts(&clipped, &s, &pl.local_edits)).unwrap_or_else(|| clipped.clone())
         } else {
             clipped.clone()
         };
@@ -870,19 +871,23 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    same. I1 and I2 bumped the save header; I3 (`plateau-world 12`) computes surviving edited
     //    bounds and mass for carved/masked descendants, keeping the action log identical. I4 bumped
     //    the header twice (`plateau-world 14`), and with the old one the save's hash is the old one.
-    const KEPT_SAVE_SHA: &str = "f5f46061bf921ae0a1569da3d1effbc7cab434e800cc7d67d63f1cb29567fd74";
-    const KEPT_LOG_SHA: &str = "c8675407d17a2a97ea3e98c97e43f91dd2126ae341e752ac076163b736fd5ea8";
+    //    Made again 2026-12-27 (hand test, group 2): pieces come to rest elsewhere, so all four
+    //    differ (the SDF and the chunks are asked with the pieces in them); the lawn's stayed. Group 3 bumped the
+    //    header (`plateau-world 15`), and with the old one the save's hash is the old one. So did group 5
+    //    (`plateau-world 16`).
+    const KEPT_SAVE_SHA: &str = "93d60b1ae2f9f3106fca5cd5879c7d9819a24b7a18744df5c6b0daa6d49d7717";
+    const KEPT_LOG_SHA: &str = "d1a101a572d542ce085f4fd0e633bead1636a32ad3f62dca29731788e0a82cd4";
     const KEPT_SDF: [u64; 8] = [
         0x32c1_d54e_4e47_c675,
         0x82f1_7464_6986_74ba,
-        0x1bb1_95e5_b42a_2092,
-        0x5ef4_8b99_1a6c_3431,
-        0x458a_c3b1_6ce6_04a5,
-        0x14d4_ea32_bf9a_9a15,
-        0x397b_0619_887c_9eb0,
-        0x12d1_51fa_e82e_053c,
+        0x3516_e82f_2e51_1482,
+        0xb5f4_58fc_dacb_46e3,
+        0xad22_e1d9_c1a5_30a9,
+        0x7730_4848_da99_720f,
+        0xe870_93cc_06d6_c299,
+        0x0035_6a75_70f2_4c7d,
     ];
-    const KEPT_CHUNKS: [u64; 2] = [0x2212_77b8_7f0a_b692, 0x1d7d_ea01_dde4_ce63];
+    const KEPT_CHUNKS: [u64; 2] = [0x2212_77b8_7f0a_b692, 0x703b_62d9_b438_6afa];
 
     let save_sha = sha256_hex(save_o.as_bytes());
     let log_sha = sha256_hex(log_o.as_bytes());
@@ -1280,7 +1285,12 @@ fn pieces_that_tip_each_other_over_come_to_rest() {
         settles += 1;
         assert!(settles < 4 * plateau_engine::live::MOST_FALLS_OF_ONE, "still settling");
     }
-    assert!(settles > 4, "they did tip on ({settles})");
+    assert_eq!(world.unborne(), [], "nothing the ground bears holds these");
+    // The rest of the pile was left as an older engine let it lie: asked once, it too is at rest.
+    for _ in 0..4 {
+        world.ask_all_again();
+    }
+    assert_eq!(world.ask_all_again(), [], "asked again, these went on falling");
     if let Err(e) = laws::world_graph(&mut world).unwrap() {
         panic!("{e}");
     }
@@ -1302,7 +1312,8 @@ fn a_piece_that_asks_more_than_the_budget_comes_to_rest() {
         settles += 1;
         assert!(settles < 4 * plateau_engine::live::MOST_FALLS_OF_ONE, "still settling");
     }
-    assert!(settles > 4, "it did ask again ({settles})");
+    assert_eq!(world.unborne(), [], "nothing the ground bears holds these");
+    assert_eq!(world.ask_all_again(), [], "asked again, these went on falling");
     if let Err(e) = laws::world_graph(&mut world).unwrap() {
         panic!("{e}");
     }
@@ -1510,7 +1521,8 @@ fn the_same_bench_parted_by_a_saw_and_by_a_mask() {
                 pl.local_edits.iter().fold(wood, |a, e| e.apply(p, a)).distance < 0.0
             });
             let phys = world.physics_of(id).unwrap();
-            let displacement = effective_displacement_m3(&phys, pl.transform().rot, pl.scale);
+            // As the bench stood, however the piece came to lie: a hull is told by how it lies.
+            let displacement = effective_displacement_m3(&phys, tf.rot, pl.scale);
             (phys.world_mass_kg, displacement, offers.seats.len(), anchors)
         };
         let whole = measure(&world, bench);

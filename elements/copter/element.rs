@@ -114,6 +114,7 @@ impl Element for Copter {
         }
         let blades = {
             let mut m = MeshBuilder::new();
+            m.moving(point(0.0, 0.0, 0.0));
             m.tint(60, 58, 56);
             m.cuboid(point(0.0, 0.0, 0.0), point(ROTOR, 0.012, 0.06), Material::Wood);
             m.build()

@@ -19,6 +19,9 @@
 //!   cave, or a crack, that a level's viewer sees as solid, or its voxels are too coarse for, stops
 //!   at the line between that level and the finer one, and there is no surface there to hang a skirt
 //!   from. So a chunk draws its own solid on its faces wherever the next finer level has air.
+//! - **Nothing built is lost between the corners** (`lost`): where a player's strokes left something
+//!   too thin for the chunk's cells to show, the chunk is made of parts with finer cells
+//!   (`make_or_finer`), which end at its faces as the finer level itself would.
 //! - **Only near the surface.** A distance says nothing is nearer than it (it is never too long),
 //!   so a block of corners whose middle is further from any surface than its corners are from the
 //!   middle is all inside or all outside, and is not asked: first the chunk, then its eighths, down
@@ -50,6 +53,10 @@ const ROUGH_TURN: f32 = 0.95;
 const SMALLEST_BLOCK: usize = 4;
 /// Points asked down each end of a skirt for where the solid beneath it is deepest (`skirt`).
 const SKIRT_STEPS: usize = 8;
+/// Water is level where its normal is at least so upright (cos), and its strip runs so far beneath it,
+/// of the strip's own depth.
+const LEVEL_WATER: f32 = 0.95;
+const WATER_SEAM: f32 = 0.01;
 /// A voxel is a twentieth of the height of the viewer the chunk is asked for (POC_PLAN.md,
 /// "Detail per size").
 pub const VOXELS_A_HEIGHT: f32 = 20.0;
@@ -134,6 +141,16 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Adds all of `other`'s triangles, `by` so much further on.
+    pub(crate) fn append_at(&mut self, other: &Mesh, by: [f32; 3]) {
+        let first = self.positions.len() as u32;
+        self.positions.extend(other.positions.iter().map(|p| [0, 1, 2].map(|a| p[a] + by[a])));
+        self.normals.extend(&other.normals);
+        self.materials.extend(&other.materials);
+        self.open.extend(&other.open);
+        self.indices.extend(other.indices.iter().map(|i| first + i));
+    }
+
     /// Adds all of `other`'s triangles, with their own vertices.
     fn append(&mut self, other: Mesh) {
         let first = self.positions.len() as u32;
@@ -144,6 +161,11 @@ impl Mesh {
         self.indices.extend(other.indices.iter().map(|i| first + i));
     }
 }
+
+/// How thick, in cells of its own, what a player built must be for a chunk to be made of finer ones where
+/// it would lose it (`lost`): three to seven pixels where the chunks of a level are. Cells of a quarter
+/// of its own are the finest that takes.
+const WORTH: f32 = 0.4;
 
 /// A chunk made: its surface, if it has one, and how many points the area was asked.
 #[derive(Clone, Debug)]
@@ -169,11 +191,13 @@ pub struct Making {
     pub shade: Option<i32>,
     /// Whether flat stretches are drawn with fewer triangles (`simplify`).
     pub simplify: bool,
+    /// Whether it is made of finer chunks where it would lose something a player built (`lost`).
+    pub finer: bool,
 }
 
 impl Default for Making {
     fn default() -> Self {
-        Making { coarse: true, skirts: true, shading: true, shade: None, simplify: true }
+        Making { coarse: true, skirts: true, shading: true, shade: None, simplify: true, finer: true }
     }
 }
 
@@ -192,14 +216,15 @@ pub fn make_for(area: &mut dyn Region, key: Key, viewer: i32) -> Result<Made> {
 
 /// The chunk `key` of `area`, shaded for the viewer whose finest level is `viewer`, with what
 /// `scatters` and the landforms placed in `log` scatter on it for that viewer, but where `log`'s
-/// edits dug (`scatter::place`, `WORLD_PLAN.md` phase Q).
-pub fn make_scattered(area: &mut dyn Region, key: Key, viewer: i32, scatters: &crate::scatter::Scatters, log: Option<&crate::compose::ComposedLog>) -> Result<Made> {
+/// edits dug (`scatter::place`, `WORLD_PLAN.md` phase Q). `finer`: where what it is made of is kept,
+/// if it is made of finer ones (`lost`), with `log`'s revision.
+pub fn make_scattered(area: &mut dyn Region, key: Key, viewer: i32, scatters: &crate::scatter::Scatters, log: Option<&crate::compose::ComposedLog>, finer: Option<&crate::lost::Finer>) -> Result<Made> {
     let _span = tracing::info_span!("chunk", level = key.level).entered();
     let started = std::time::Instant::now();
     crate::spent::take();
     let kinds = crate::scatter::kinds_for(scatters, key, log);
     let carves = log.map_or(&[][..], |l| l.edits.edits());
-    let mut made = make_timed(area, key, Making { shade: Some(viewer), ..Making::default() }, Some((&kinds, viewer, carves)))?;
+    let mut made = make_timed(area, key, Making { shade: Some(viewer), ..Making::default() }, Some((&kinds, viewer, carves)), Finely { worth: worth_of(key), kept: finer.zip(log).map(|(f, l)| (f, l.revision(), viewer)) }, None)?;
     made.scatter_kinds = kinds;
     let mut spent = crate::spent::take();
     spent.meshing = started.elapsed().saturating_sub(spent.area + spent.edits + spent.elements);
@@ -210,7 +235,7 @@ pub fn make_scattered(area: &mut dyn Region, key: Key, viewer: i32, scatters: &c
 pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made> {
     let started = std::time::Instant::now();
     crate::spent::take();
-    let mut made = make_timed(area, key, making, None)?;
+    let mut made = make_timed(area, key, making, None, Finely { worth: worth_of(key), kept: None }, None)?;
     // A region that is not `Composed` does not tell its asking apart: it counts as meshing.
     let mut spent = crate::spent::take();
     spent.meshing = started.elapsed().saturating_sub(spent.area + spent.edits + spent.elements);
@@ -218,7 +243,62 @@ pub fn make_with(area: &mut dyn Region, key: Key, making: Making) -> Result<Made
     Ok(made)
 }
 
-fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(&[crate::scatter::Kind], i32, &[crate::edit::Edit])>) -> Result<Made> {
+/// What the chunk `key` is made finer for must be so thick, in metres.
+fn worth_of(key: Key) -> f32 {
+    WORTH * key.voxel() as f32
+}
+
+/// How a chunk is made of finer ones, if it is.
+#[derive(Clone, Copy)]
+struct Finely<'a> {
+    /// How thick what is lost must be (`worth_of`), for all of them alike.
+    worth: f32,
+    /// Where they are kept, the world's revision, and whose finest level they are for.
+    kept: Option<(&'a crate::lost::Finer, u64, i32)>,
+}
+
+/// The chunk `key` made of the eight within it, each as fine as it needs to be (`lost`): what is
+/// built there keeps its shape, and the chunk its place among the others. Its surface before it is
+/// simplified goes to `surface` too.
+fn made_of_finer(area: &mut dyn Region, key: Key, making: Making, finely: Finely<'_>, mut surface: Option<&mut Mesh>) -> Result<Made> {
+    use crate::lost::Part;
+    let (mut all, mut samples) = (Mesh::default(), 0);
+    for child in key.children() {
+        let child = child.capped(key.asked);
+        let by = [0, 1, 2].map(|a| (child.origin()[a] - key.origin()[a]) as f32);
+        let mut take = |mesh: Option<&Mesh>, bare: &Mesh| {
+            mesh.into_iter().for_each(|m| all.append_at(m, by));
+            if let Some(surface) = &mut surface {
+                surface.append_at(bare, by);
+            }
+        };
+        let kept = finely.kept.and_then(|(finer, revision, viewer)| finer.get(child, viewer, revision));
+        if let Some(Part::Whole(part)) = &kept {
+            take(part.0.as_ref(), &part.1);
+            continue;
+        }
+        let mut bare = Mesh::default();
+        let of_finer = matches!(kept, Some(Part::OfFiner));
+        let (made, of_finer) = if of_finer { (made_of_finer(area, child, making, finely, Some(&mut bare))?, true) } else { make_or_finer(area, child, making, None, finely, Some(&mut bare))? };
+        samples += made.samples;
+        take(made.mesh.as_ref(), &bare);
+        if let Some((finer, revision, viewer)) = finely.kept {
+            finer.put(child, viewer, revision, if of_finer { Part::OfFiner } else { Part::Whole(std::sync::Arc::new((made.mesh, bare))) });
+        }
+    }
+    let mesh = (!all.indices.is_empty()).then_some(all);
+    Ok(Made { mesh, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() })
+}
+
+/// What stands on a chunk: the kinds it may hold, whose finest level it is for, and the world's edits.
+type OnIt<'a> = Option<(&'a [crate::scatter::Kind], i32, &'a [crate::edit::Edit])>;
+
+fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: OnIt<'_>, finely: Finely<'_>, surface: Option<&mut Mesh>) -> Result<Made> {
+    make_or_finer(area, key, making, scatter, finely, surface).map(|(made, _)| made)
+}
+
+/// `make_timed`, and whether it was made of finer ones.
+fn make_or_finer(area: &mut dyn Region, key: Key, making: Making, scatter: OnIt<'_>, finely: Finely<'_>, surface: Option<&mut Mesh>) -> Result<(Made, bool)> {
     let size = key.size();
     let origin = key.origin();
     let voxel = key.voxel();
@@ -298,6 +378,27 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
         distance[index(i)] = out[k].drawn();
         material[index(i)] = out[k].material;
     }
+    let far = point([CELLS as f64; 3]);
+    if making.finer && voxel as f32 > finely.worth && area.built(origin.map(|c| c as f32), far) {
+        let _span = tracing::info_span!("chunk_lost").entered();
+        let corners = crate::lost::Corners { side: CORNERS, at: &corner_point, distance: &distance, cell: voxel as f32 };
+        let (lost, asked) = crate::lost::between(area, &corners, &ask, size, finely.worth)?;
+        samples += asked;
+        if lost {
+            let mut bare = Mesh::default();
+            let mut made = made_of_finer(area, key, making, finely, (scatter.is_some() || surface.is_some()).then_some(&mut bare))?;
+            made.samples += samples;
+            // What is scattered is as dense as on the chunks beside it: this one's own.
+            if let Some((kinds, viewer, carves)) = scatter {
+                let (placed, asked) = crate::scatter::place_counted(area, kinds, key, viewer, &bare, carves)?;
+                (made.scattered, made.samples) = (placed, made.samples + asked);
+            }
+            if let Some(surface) = surface {
+                surface.append_at(&bare, [0.0; 3]);
+            }
+            return Ok((made, true));
+        }
+    }
     drop(sampling);
 
     let meshing = tracing::info_span!("chunk_mesh").entered();
@@ -313,7 +414,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     }
     if quads.is_empty() {
         let mesh = (!lids.indices.is_empty()).then_some(lids);
-        return Ok(Made { mesh, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() });
+        return Ok((Made { mesh, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() }, false));
     }
     let shading = tracing::info_span!("chunk_shade").entered();
     let (asked_sharp, mut world_pos, steps) = sharpen(area, &mut mesh, &mut slopes, &cell_of, &locals_init, &non_linear, &distance, origin, size, voxel as f32)?;
@@ -334,7 +435,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
     // different LOD levels meet flush with zero gap and zero overlap.
     clip_to_box(&mut mesh, &mut world_pos, &mut slopes, &mut is_crease, &mut collar, origin, (CELLS as f64) * voxel, voxel as f32);
     if mesh.indices.is_empty() && collar.is_empty() && lids.indices.is_empty() {
-        return Ok(Made { mesh: None, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() });
+        return Ok((Made { mesh: None, scattered: Vec::new(), scatter_kinds: Vec::new(), samples, spent: Spent::default() }, false));
     }
     // Refine mixed-material boundaries down to half the viewer's finest voxel size so thin surface
     // coats and patches (such as moss at the foot of a stone wall) stay smooth and keep the same
@@ -352,6 +453,9 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
         }
         None => Vec::new(),
     };
+    if let Some(surface) = surface {
+        surface.append_at(&mesh, [0.0; 3]);
+    }
     if making.simplify {
         let _span = tracing::info_span!("chunk_simplify").entered();
         simplify(&mut mesh, &mut collar, voxel as f32);
@@ -362,7 +466,7 @@ fn make_timed(area: &mut dyn Region, key: Key, making: Making, scatter: Option<(
         samples += add_collar(area, &mut mesh, &collar, COLLAR_RECESS * voxel as f32, origin, size)?;
     }
     mesh.append(lids);
-    Ok(Made { mesh: Some(mesh), scattered, scatter_kinds: Vec::new(), samples, spent: Spent::default() })
+    Ok((Made { mesh: Some(mesh), scattered, scatter_kinds: Vec::new(), samples, spent: Spent::default() }, false))
 }
 
 const CUBE: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
@@ -2473,7 +2577,9 @@ fn shade(
 /// metre) and stood out of its far side, its normals facing away, as dark lines along the chunks'
 /// edges that went when one came near (played by hand, 2026-11-29). Read from the chunk's own
 /// corners instead, the depth was no better than a voxel can tell, and a slab thinner than one still
-/// showed a line. Gives how many points it asked.
+/// showed a line. From an edge of level water it goes on along the water instead, a hair beneath it:
+/// water is seen from below too, and there the strips hung down from its top as pale torn bands
+/// about every chunk (hand test, S6). Gives how many points it asked.
 fn skirt(area: &mut dyn Region, mesh: &mut Mesh, depth: f32, origin: [f64; 3], size: f32) -> Result<usize> {
     // Key edges by exact endpoint position bits so sharp internal step creases (two distinct vertex
     // indices with different normals sharing exact positions) are recognized as interior edges and
@@ -2510,31 +2616,63 @@ fn skirt(area: &mut dyn Region, mesh: &mut Mesh, depth: f32, origin: [f64; 3], s
     let mut ends: Vec<u32> = open.iter().flat_map(|&(a, b)| [a, b]).collect();
     ends.sort_unstable();
     ends.dedup();
-    let mut points = Vec::with_capacity(ends.len() * SKIRT_STEPS);
-    for &v in &ends {
+    // Which way each end's strip goes: outward along level water, else into the solid.
+    let level = |v: u32| mesh.materials[v as usize] == Material::Water && mesh.normals[v as usize][1] > LEVEL_WATER;
+    let mut out_from = vec![[0.0f32; 3]; ends.len()];
+    let at = |v: u32| ends.binary_search(&v).expect("an end of an edge");
+    for &(a, b) in &open {
+        let (pa, pb) = (mesh.positions[a as usize], mesh.positions[b as usize]);
+        let along = [0, 1, 2].map(|i| pb[i] - pa[i]);
+        for v in [a, b] {
+            if level(v) {
+                let o = crate::math::cross3(along, mesh.normals[v as usize]);
+                let len = crate::math::dot3(o, o).sqrt().most(1e-12);
+                let sum = &mut out_from[at(v)];
+                *sum = [0, 1, 2].map(|i| sum[i] + o[i] / len);
+            }
+        }
+    }
+    // As a step of a whole strip's depth, and how far beneath the surface it begins.
+    let ways: Vec<([f32; 3], f32)> = ends
+        .iter()
+        .zip(&out_from)
+        .map(|(&v, &o)| {
+            let len = crate::math::dot3(o, o).sqrt();
+            if level(v) && len > 1e-3 { (o.map(|c| c / len), WATER_SEAM * depth) } else { (mesh.normals[v as usize].map(|c| -c), 0.0) }
+        })
+        .collect();
+    let end = |v: u32, (way, under): ([f32; 3], f32), t: f32| -> [f32; 3] {
         let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
+        [0, 1, 2].map(|i| p[i] + way[i] * t - n[i] * under)
+    };
+    let mut points = Vec::with_capacity(ends.len() * SKIRT_STEPS);
+    for (&v, &way) in ends.iter().zip(&ways) {
         for k in 1..=SKIRT_STEPS {
-            let t = depth * k as f32 / SKIRT_STEPS as f32;
-            points.push([0, 1, 2].map(|a| (origin[a] + (p[a] - n[a] * t) as f64) as f32));
+            let p = end(v, way, depth * k as f32 / SKIRT_STEPS as f32);
+            points.push([0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32));
         }
     }
     let mut out = Vec::new();
     sample(area, &points, size, &mut out)?;
     let mut lowered = vec![u32::MAX; mesh.positions.len()];
+    let mut hung = Vec::with_capacity(ends.len());
     for (e, &v) in ends.iter().enumerate() {
         let (mut best, mut lowest) = (0.0, f32::INFINITY);
+        let beside = ways[e].1 > 0.0;
         for k in 1..=SKIRT_STEPS {
             let d = out[e * SKIRT_STEPS + k - 1].drawn();
             if d >= 0.0 {
                 break;
             }
-            if d < lowest {
+            if d < lowest || beside {
                 (best, lowest) = (depth * k as f32 / SKIRT_STEPS as f32, d);
             }
         }
-        let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
-        mesh.positions.push([0, 1, 2].map(|i| p[i] - n[i] * best));
-        mesh.normals.push(n);
+        hung.push(end(v, ways[e], best));
+    }
+    for (p, &v) in hung.into_iter().zip(&ends) {
+        mesh.positions.push(p);
+        mesh.normals.push(mesh.normals[v as usize]);
         mesh.materials.push(mesh.materials[v as usize]);
         mesh.open.push(mesh.open[v as usize]);
         lowered[v as usize] = mesh.positions.len() as u32 - 1;

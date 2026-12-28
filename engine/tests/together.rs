@@ -127,9 +127,10 @@ fn what_a_tiny_s_house_rests_on_is_moved_only_with_their_leave() {
         visitor_policy: None,
     });
     assert!(act(&mut world, CAL, &mut cal, Action::Grab { id: spare_plinth }).is_done(), "cal has leave as builder of bea's plot");
+    // Her house came down when it was taken up; put back, it would stand on it.
+    done(&mut world, BEA, &mut bea, Action::Remove { id: on_spare });
     done(&mut world, CAL, &mut cal, Action::Return);
     world.rules.plots.retain(|p| p.id != 9);
-    done(&mut world, BEA, &mut bea, Action::Remove { id: on_spare });
 
     // Bea holds a plot a step off (none is held about another's things) and lets ann build in it:
     // then ann may.

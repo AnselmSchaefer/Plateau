@@ -24,11 +24,12 @@ pub fn is_rot_horizontal(rot: [f32; 4]) -> bool {
 }
 
 impl World {
-    /// Chops the element `id` where `hit` is, with `tool`, across its longest axis, into two new
-    /// elements, each `derived_from` the original and owned by its owner (not the cutter), both
-    /// where it stood (a lying one's upper piece nudged apart along the cut). Then the support
-    /// check (`falls`): what stood upright is pushed over along `dir` and falls where it falls, onto
-    /// whatever is there; each comes to rest on what it touches.
+    /// Chops the element `id` where `hit` is, with `tool`, into two new elements: across the limb hit
+    /// there, which comes off by itself (`limb_at`), or else across its longest axis; each
+    /// `derived_from` the original and owned by its owner (not the cutter), both where it stood (a
+    /// lying one's upper piece nudged apart along the cut). Then the support check (`falls`): what
+    /// stood upright is pushed over along `dir`, a limb away from what it was sawn off, and falls
+    /// where it falls, onto whatever is there; each comes to rest on what it touches.
     pub(super) fn cut(&mut self, actor: &mut Actor<'_>, id: u32, hit: [f32; 3], dir: [f32; 3], tool: Tool, material: Option<Material>) -> Outcome {
         let Some(original) = self.find(id).cloned() else { return Outcome::Denied("aim at a placed object within reach to chop (K)".into()) };
         if self.mode_at(actor.id, original.pos, original.pos) == WorldMode::World && tool == Tool::All {
@@ -57,9 +58,17 @@ impl World {
             return Outcome::Denied(reason);
         }
         let orig_tf = original.transform();
-        let Some(plane) = choose_cut_plane(&phys, orig_tf.world_to_local_point(hit)) else { return Outcome::Denied("too small to cut cleanly".into()) };
+        let at = orig_tf.world_to_local_point(hit);
+        let Some(plane) = choose_cut_plane(&phys, at) else { return Outcome::Denied("too small to cut cleanly".into()) };
+        let limb = match self.limb_at(id, at, plane, actor.body.size / original.scale) {
+            Ok(limb) => limb,
+            Err(why) => return Outcome::Denied(why),
+        };
+        // Which way a limb goes over: away from what it was sawn off.
+        let away = limb.as_ref().map(|l| orig_tf.local_to_world_dir(l.plane.normal));
+        let off = limb.is_some();
         let upright = !is_rot_horizontal(orig_tf.rot);
-        let nudge = if !upright {
+        let nudge = if !upright && !off {
             // Lying, the pieces are nudged apart along the cut, so it is seen.
             let wn = orig_tf.local_to_world_dir(plane.normal);
             let gap = (0.14 * original.scale).most(0.01);
@@ -67,7 +76,11 @@ impl World {
         } else {
             None
         };
-        let res = match self.partition_element(id, PartitionCut::Plane { plane, nudge }, false, Some(&mut *actor.body)) {
+        let cut = match limb {
+            Some(l) => PartitionCut::Mask { for_rest: l.for_rest, for_part: l.for_part, grid: l.grid, labels: l.labels, part: crate::limb::PART },
+            None => PartitionCut::Plane { plane, nudge },
+        };
+        let res = match self.partition_element(id, cut, false, Some(&mut *actor.body)) {
             Ok(res) => res,
             Err(why) => return Outcome::Denied(why),
         };
@@ -76,12 +89,17 @@ impl World {
             self.pending.reshaped.insert(piece);
             self.pending.unsteady.insert(piece);
         }
-        if upright {
+        if let Some(n) = away {
+            let level = (n[0] * n[0] + n[2] * n[2]).sqrt();
+            if level > 1e-3 {
+                self.pending.pushed.insert(upper_id, ([n[0] / level, n[2] / level], None));
+            }
+        } else if upright {
             let flen = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt();
             let (fx, fz) = if flen > 1e-3 { (dir[0] / flen, dir[2] / flen) } else { (-math::sin(actor.body.yaw), -math::cos(actor.body.yaw)) };
             self.pending.pushed.insert(upper_id, ([fx, fz], None));
         }
-        let mut summary = self.summary(format!("chopped {name} — press G to carry"));
+        let mut summary = self.summary(if off { format!("sawed a piece off {name} — press G to carry") } else { format!("chopped {name} — press G to carry") });
         summary.added = vec![lower_id, upper_id];
         summary.removed = vec![id];
         Outcome::Done(summary)
@@ -112,6 +130,9 @@ impl World {
             CarryDecision::Blocked(reason) => Outcome::Denied(reason),
             CarryDecision::Allowed { .. } => {
                 self.take_held(actor.id, id);
+                // What leaned on it, or lay on it, is asked now: once it is set down elsewhere, nothing
+                // near it says what it stood by (hand test, G21: a crown stayed up on one bough).
+                self.shaken(id);
                 let name = self.element_name(id);
                 Outcome::Done(self.summary(format!("carrying {name} ({}) — H flat, R/T turn, Wheel tilt, LMB/G place", format_mass(phys.world_mass_kg))))
             }
@@ -130,8 +151,11 @@ impl World {
             return Outcome::Denied(denial.reason);
         }
         let scale = self.find(held.id).map_or(held.from.scale, |pl| pl.scale);
-        // Set down out of whatever the ghost was in, on it.
-        let tf = self.lifted_clear(held.id, PlacementTransform::with_rot(pos, rot, scale));
+        // Set down out of whatever the ghost was in, on it or beside it; else it stays in the hand.
+        let tf = match self.place_to_set_down(held.id, PlacementTransform::with_rot(pos, rot, scale)) {
+            Ok(tf) => tf,
+            Err(why) => return Outcome::Denied(why),
+        };
         // In the wilderness, within the quota (if brought in from outside) and out of every route (R1);
         // nowhere in another's plot (R6).
         if let Some(mut pl) = self.find(held.id).cloned() {
@@ -160,13 +184,20 @@ impl World {
     /// Puts what `player` carries back where it was picked up.
     pub(super) fn return_held(&mut self, player: &str) -> Outcome {
         let Some(held) = self.held_by(player) else { return Outcome::Unchanged(String::new()) };
+        // What it held up may lie there by now: then beside it, or on it.
+        let from = self.place_to_set_down(held.id, held.from).unwrap_or(held.from);
         if let Some(mut pl) = self.find(held.id).cloned() {
-            pl.set_transform(held.from);
+            pl.set_transform(from);
             if let Some(why) = self.staked_off_at(player, &pl) {
                 return Outcome::Denied(why);
             }
         }
-        self.release_held(player, held.from, false, None);
+        self.release_held(player, from, from != held.from, None);
+        // What held it there may have gone meanwhile. (With nothing changed there, it lies as it did.)
+        if held.falling || held.shaken || from != held.from {
+            self.pending.mend.insert(held.id);
+            self.pending.unsteady.insert(held.id);
+        }
         let name = self.element_name(held.id);
         Outcome::Done(self.summary(format!("returned {name}")))
     }
@@ -229,6 +260,7 @@ impl World {
         // what rests on it) carried.
         self.dirty = true;
         let moved = self.move_solid(super::Mover::Element(id), super::Pose::of_transform(new_tf), Some((actor.id, &mut *body)), true);
+        self.paddled(id, &buoy);
         Outcome::Done(Summary { edits: self.edits.len(), elements: self.placed.len(), moved: moved.into_iter().collect(), ..Summary::default() })
     }
 
@@ -314,6 +346,7 @@ impl World {
             });
         }
         let after = self.find(id).map_or(before, |p| p.transform());
+        self.refloat(id);
         self.settle_relations(id);
         self.pending.mend.insert(id);
         self.pending.unsteady.insert(id);

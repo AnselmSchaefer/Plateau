@@ -134,19 +134,19 @@ fn raise_hill_and_dig_tiny_cave_and_walk() {
     );
 
     // Growing to person size inside the tiny cave must be blocked by the cave roof!
-    in_cave.grow_to(person);
+    in_cave.grow_to(&mut edited, person).unwrap();
     for _ in 0..60 {
         in_cave.step(&mut edited, Intent::default(), 1.0 / 60.0).unwrap();
     }
-    assert!(in_cave.blocked || in_cave.size < 0.1, "tiny must not grow to person inside tiny cave, size={}", in_cave.size);
+    assert!(in_cave.blocked && in_cave.size == tiny, "tiny must not grow to person inside tiny cave, size={}", in_cave.size);
 
     // Coarse chunk pass must produce the exact same surface as full grid at the tiny cave's floor & altar!
     let level = rings::finest(tiny);
     let side = 2f64.powi(level) * chunk::CELLS as f64;
     let floor_pt = [chamber[0] as f64, (chamber[1] - 0.03) as f64, chamber[2] as f64];
     let key = Key::new(level, [0, 1, 2].map(|a| (floor_pt[a] / side).floor() as i32));
-    let coarse = chunk::make_with(&mut edited, key, Making { coarse: true, skirts: false, shading: false, shade: None, simplify: false }).unwrap();
-    let full = chunk::make_with(&mut edited, key, Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false }).unwrap();
+    let coarse = chunk::make_with(&mut edited, key, Making { coarse: true, skirts: false, shading: false, shade: None, simplify: false, finer: false }).unwrap();
+    let full = chunk::make_with(&mut edited, key, Making { coarse: false, skirts: false, shading: false, shade: None, simplify: false, finer: false }).unwrap();
     assert!(coarse.mesh.is_some(), "tiny cave floor chunk must produce visible geometry");
     assert_eq!(coarse.mesh, full.mesh, "coarse pass must match full grid inside carved cave");
 

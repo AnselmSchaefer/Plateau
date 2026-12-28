@@ -8,22 +8,28 @@
 //!
 //! What the version changes, how it does in its tests and what comes of it on a copy of the world
 //! (`plateau_engine::revision::propose`) is worked out beside the window, which goes on meanwhile;
-//! until it is there, and where a test broke or the copy refused it, `Enter` does nothing. The ghost
-//! is the thing as it stood in that copy after its clock had run.
+//! until it is there, and where a test broke or the copy refused it, `Enter` does nothing. What is seen
+//! meanwhile is the thing as it stood in that copy after its clock had run, in its own colours, in a
+//! green frame; the one that stands there is not drawn (hand test, G52: drawn over it as a green
+//! ghost, a version in other colours could not be told from it).
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use bevy::prelude::*;
-use plateau_engine::Scene;
 use plateau_engine::body::Body;
-use plateau_engine::compose::PlacementTransform;
+use plateau_engine::compose::{PlacementTransform, quat_rotate};
 use plateau_engine::gallery::{Gallery, Manifest};
 use plateau_engine::live::{Action, World};
 use plateau_engine::revision::{Change, Proposal, propose};
 
-use crate::scene::build_merged_mesh;
-use crate::{Asking, EditCtx, Player, aimed_element};
+use plateau_engine::{Instance, Scene};
 
+use crate::bounds::{Boxed, Tint};
+use crate::scene::{Posed, SceneVisuals};
+use crate::{Asking, EditCtx, Live, Player, aimed_element};
+
+/// The frame about a version that is only looked at.
+const LOOKED_AT: Tint = Tint { color: [0.45, 0.95, 0.60], fill: 0.0 };
 /// The most changes told at once.
 const MOST_TOLD: usize = 8;
 
@@ -161,8 +167,8 @@ impl Refine {
                     None => {
                         out += &match p.tried.len() {
                             0 => "\n  it has no tests".to_string(),
-                            1 => "\n  it kept its test".to_string(),
-                            n => format!("\n  it kept all {n} of its tests"),
+                            1 => "\n  it passes its test".to_string(),
+                            n => format!("\n  it passes all {n} of its tests"),
                         };
                         if let Ok(o) = &p.outlook {
                             for l in o.upgrade.notes.iter().chain(&o.seen) {
@@ -176,17 +182,30 @@ impl Refine {
         Some(out)
     }
 
-    /// The ghost of it: its mesh and where it stands in the world.
-    pub fn ghost(&self) -> Option<(Handle<Mesh>, PlacementTransform)> {
+    /// The version looked at: of which element, its mesh and where it stands in the world.
+    pub fn seen(&self) -> Option<(u32, Handle<Mesh>, PlacementTransform)> {
         let shown = self.0.as_ref()?;
-        Some((shown.mesh.clone()?, shown.ghost.as_ref()?.1))
+        Some((shown.id?, shown.mesh.clone()?, shown.ghost.as_ref()?.1))
+    }
+
+    /// The box about it, that it is only looked at.
+    pub fn frame(&self) -> Option<Boxed> {
+        self.seen()?;
+        let (scene, tf) = self.0.as_ref()?.ghost.as_ref()?;
+        let at = |i: &Instance, v: [f32; 3]| {
+            let turned = quat_rotate(i.rot, [0, 1, 2].map(|k| v[k] * i.scale[k]));
+            tf.local_to_world_point([0, 1, 2].map(|k| i.pos[k] + turned[k]))
+        };
+        let points = scene.instances.iter().filter_map(|i| Some((i, scene.meshes.get(i.mesh as usize)?))).flat_map(|(i, m)| m.vertices.iter().map(move |v| at(i, v.pos)));
+        let (lo, hi) = points.fold(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k]))));
+        (lo[0] <= hi[0]).then(|| ([0, 1, 2].map(|k| 0.5 * f64::from(lo[k] + hi[k])), Vec3::from_array([0, 1, 2].map(|k| 0.52 * (hi[k] - lo[k]))), LOOKED_AT))
     }
 }
 
 /// `L`, `Enter` and `Esc`, and what was worked out since.
 pub fn refine_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) {
     if ctx.refine.is_showing() && ctx.refine.poll() && let Some(shown) = &mut ctx.refine.0 {
-        shown.mesh = shown.ghost.as_ref().and_then(|(scene, _)| build_merged_mesh(scene, false)).map(|(mesh, _)| ctx.meshes.add(mesh));
+        shown.mesh = shown.ghost.as_ref().and_then(|(scene, tf)| Posed::new(scene, tf.rot, &mut ctx.meshes)).map(|p| p.mesh);
     }
     // Gone, or another version by now: there is nothing to decide.
     let me = ctx.sculpt.player_id.clone();
@@ -226,6 +245,53 @@ pub fn refine_input(ctx: &mut EditCtx<'_>, player: &mut Player, a: &Asking<'_>) 
     };
     if let Some(said) = ctx.refine.turn(&ctx.world.0, &me, &player.body, id) {
         player.say(said);
+    }
+}
+
+/// The version looked at, drawn as it would stand.
+#[derive(Component)]
+pub struct LookedAt;
+
+/// Draws the version looked at in the place of the thing that stands there, which is not drawn
+/// meanwhile.
+#[allow(clippy::type_complexity)]
+pub fn show(
+    mut commands: Commands,
+    refine: Res<Refine>,
+    world: NonSend<Live>,
+    player: Res<Player>,
+    mut visuals: ResMut<SceneVisuals>,
+    mut drawn: Query<(Entity, &mut Mesh3d, &mut Transform), With<LookedAt>>,
+) {
+    let seen = refine.seen();
+    let away = seen.as_ref().map(|s| s.0);
+    if visuals.away != away {
+        visuals.away = away;
+    }
+    let Some((id, mesh, mut at)) = seen else {
+        for (e, ..) in &drawn {
+            commands.entity(e).despawn();
+        }
+        return;
+    };
+    // One that was carved is drawn with the ground: over it, a hair larger.
+    if world.0.find(id).is_some_and(|pl| pl.is_promoted()) {
+        at.scale *= 1.004;
+    }
+    let scale = f64::from(crate::DRAWN_AS / player.body.size);
+    let tf = Transform {
+        translation: Vec3::from_array([0, 1, 2].map(|k| ((f64::from(at.pos[k]) - player.origin[k]) * scale) as f32)),
+        rotation: Quat::from_array(at.rot).normalize(),
+        scale: Vec3::splat(at.scale * scale as f32),
+    };
+    match drawn.single_mut() {
+        Ok((_, mut was, mut placed)) => {
+            if was.0 != mesh {
+                was.0 = mesh;
+            }
+            placed.set_if_neq(tf);
+        }
+        Err(_) => drop(commands.spawn((LookedAt, Mesh3d(mesh), MeshMaterial3d(visuals.paint().opaque.clone()), tf, Visibility::Visible))),
     }
 }
 
@@ -298,7 +364,7 @@ mod tests {
         assert_eq!(refine.turn(&world, "ann", &body, Some(1)), None);
         answered(&mut refine);
         let lines = refine.lines().unwrap();
-        for said in ["VERSION 2 of 2: Oak Tree to spreading-oak", "Enter makes it so", "it kept its test", "on a copy: it begins as an old oak"] {
+        for said in ["VERSION 2 of 2: Oak Tree to spreading-oak", "Enter makes it so", "it passes its test", "on a copy: it begins as an old oak"] {
             assert!(lines.contains(said), "no {said:?} in\n{lines}");
         }
         assert!(refine.0.as_ref().unwrap().ghost.is_some());

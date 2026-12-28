@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use plateau_engine::character::CharacterCatalog;
 use plateau_engine::edit::WorldSave;
+use plateau_engine::gallery::Row;
 use plateau_engine::live::{Action, ActionLog, MOST_TICKS, TICK_HZ, World};
 use plateau_engine::modules::{ModuleCheck, relative_to_root, sha256_hex};
 use plateau_engine::session::{Session, Submission};
@@ -147,6 +148,8 @@ impl Server {
         let door = Door {
             events: events.clone(),
             id: String::new(),
+            life: talk::secret(),
+            began: options.save.clock,
             world: String::new(),
             password: options.password.clone(),
             open: Arc::new(AtomicUsize::new(0)),
@@ -234,6 +237,9 @@ impl Server {
 struct Door {
     events: Sender<Event>,
     id: String,
+    life: String,
+    /// Where the world's clock stood as it was opened.
+    began: u64,
     world: String,
     password: Option<String>,
     /// Connections there are, and may be.
@@ -287,6 +293,8 @@ impl Door {
             version: talk::VERSION,
             engine: talk::ENGINE.into(),
             id: self.id.clone(),
+            life: self.life.clone(),
+            began: self.began,
             world: self.world.clone(),
             salt: salt.clone(),
             password: self.password.is_some(),
@@ -356,6 +364,8 @@ struct Hall {
     options: Options,
     session: Session,
     files: Vec<File>,
+    /// What the Gallery says of those that may be placed or become.
+    rows: Vec<Row>,
     id: String,
     keys: BTreeMap<String, String>,
     guests: BTreeMap<u64, Guest>,
@@ -390,6 +400,7 @@ impl Hall {
             l.wild = relative_to_root(&l.wild, &options.root);
         }
         let files = files::of_world(&save, &options.root, &options.cache)?;
+        let rows = files::rows_of(&files, &options.root);
         let root = options.cache.lay_out(&files).map_err(|e| format!("{}: {e}", options.cache.0.display()))?;
         let (mut world, _) = World::open(save, None, &root, Limits::default(), ModuleCheck::Strict, SIZES[1].1).map_err(|e| format!("{e:#}"))?;
         if world.area_name.is_empty() {
@@ -413,7 +424,7 @@ impl Hall {
             session.watch();
         }
         let (id, keys) = Hall::names(&options.save_to)?;
-        Ok(Hall { options, session, files, id, keys, guests: BTreeMap::new(), players: BTreeMap::new(), told: 0, next: 0 })
+        Ok(Hall { options, session, files, rows, id, keys, guests: BTreeMap::new(), players: BTreeMap::new(), told: 0, next: 0 })
     }
 
     /// The file beside the save that says who the server is, and whose each name is.
@@ -567,7 +578,7 @@ impl Hall {
                 eprintln!("{name} is back");
             }
             None => {
-                mouth.say(written(&Told::Files(self.files.clone())));
+                mouth.say(written(&Told::Files { files: self.files.clone(), rows: self.rows.clone() }));
             }
         }
         self.guests.insert(conn, Guest { name, mouth, given: BTreeSet::new(), joined });

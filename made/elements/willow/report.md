@@ -1,6 +1,6 @@
 # Judged
 
-Module `90653daf06c3d0aa72619a2b842d348eeac4b7c029b47eeaabb49ee80a733e0f`, 83661 bytes.
+Module `c0b038bacd36944d4b482c765a9cee978d9793a13fb9a0c60dd561d7e6b84e37`, 87550 bytes.
 
 A willow cutting planted in the ground. While its foot stands in water it grows one step at a time, first into a slender young willow and then into a full weeping willow about 3.6 m tall. Its long leafy branches hang almost to the ground. You can walk through them; only the wood is solid. In dry ground it waits where it is. If it is sawn down low, its rooted stump puts up fresh shoots once its foot is wet. What was sawn off is only wood. A tiny can climb the trunk of the young willow and the full willow.
 
@@ -24,38 +24,38 @@ In the game, `Shift+0` pauses the one aimed at and lets it go on, and `P`, then 
 
 ### in dry ground the cutting waits: kept
 
-- placed: "a cutting", 0.360 m tall
-- step 2, 12 s pass: "a cutting", 0.360 m tall
+- placed: "a cutting" (waits: it grows with its foot in water, and that is dry), 0.360 m tall
+- step 2, 12 s pass: "a cutting" (waits: it grows with its foot in water, and that is dry), 0.360 m tall
 
 ### with its foot in water it grows into a young willow, then a weeping willow: kept
 
 - placed: "a cutting", 0.360 m tall
-- step 2, 3 s pass: "a young willow", 1.600 m tall
+- step 2, 3 s pass: "a young willow", 1.656 m tall
 - step 4, 3 s pass: "a weeping willow", 3.145 m tall
 - step 6, 6 s pass: "a weeping willow", 3.145 m tall
 
 ### a young willow in dry ground grows no further: kept
 
-- placed: "a young willow", 1.600 m tall
-- step 2, 12 s pass: "a young willow", 1.600 m tall
+- placed: "a young willow" (waits: it grows with its foot in water, and that is dry), 1.656 m tall
+- step 2, 12 s pass: "a young willow" (waits: it grows with its foot in water, and that is dry), 1.656 m tall
 
 ### sawn low and wet, its stump sprouts and what was cut off is only wood: kept
 
 - placed: "a weeping willow", 3.145 m tall
-- step 2, it is sawn through at [0.0, 0.3, 0.0]: "a willow stump" (waits: growth space occupied), 0.300 m tall; piece 1 without life, 3.145 m tall
+- step 2, it is sawn through at [0.0, 0.3, 0.0]: "a willow stump" (waits: unsupported attachment), 0.300 m tall; piece 1 without life, 3.145 m tall
 - step 5, its piece 1 is taken away: "a willow stump", 0.300 m tall; gone
 - step 6, 4 s pass: "a sprouting stump", 0.950 m tall; gone
 
 ### sawn low in dry ground, its stump waits: kept
 
 - placed: "a weeping willow", 3.145 m tall
-- step 1, it is sawn through at [0.0, 0.3, 0.0]: "a willow stump", 0.300 m tall; piece 1 without life, 3.145 m tall
-- step 4, its piece 1 is taken away: "a willow stump", 0.300 m tall; gone
-- step 5, 4 s pass: "a willow stump", 0.300 m tall; gone
+- step 1, it is sawn through at [0.0, 0.3, 0.0]: "a willow stump" (waits: it grows with its foot in water, and that is dry), 0.300 m tall; piece 1 without life, 3.145 m tall
+- step 4, its piece 1 is taken away: "a willow stump" (waits: it grows with its foot in water, and that is dry), 0.300 m tall; gone
+- step 5, 4 s pass: "a willow stump" (waits: it grows with its foot in water, and that is dry), 0.300 m tall; gone
 
 ### the young willow sawn down sprouts from its stump while wet: kept
 
-- placed: "a young willow", 1.600 m tall
-- step 1, it is sawn through at [0.0, 0.15, 0.0]: "a willow stump" (waits: growth space occupied), 0.150 m tall; piece 1 without life, 1.600 m tall
+- placed: "a young willow", 1.656 m tall
+- step 1, it is sawn through at [0.0, 0.15, 0.0]: "a willow stump" (waits: unsupported attachment), 0.150 m tall; piece 1 without life, 1.656 m tall
 - step 4, its piece 1 is taken away: "a willow stump", 0.150 m tall; gone
 - step 5, 4 s pass: "a sprouting stump", 0.950 m tall; gone

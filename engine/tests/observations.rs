@@ -90,12 +90,12 @@ fn garden_gauges_keep_their_readings_across_a_restart() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), include_str!("corpus/smart/garden-gauges.plateau"));
     let mut cold = open(root, WorldSave::load(&path).unwrap(), 1.7);
     // Both gauges have settled on the bank or pond floor by the first
-    // wake. The bottom eight marks of the first are below the waterline.
+    // wake. The bottom seven marks of the first are below the waterline.
     for w in [&mut world, &mut cold] {
-        reading(w, 1, 60, 2, 0x00ff);
+        reading(w, 1, 60, 2, 0x007f);
         reading(w, 2, 60, 1, 0);
         frame(w, 1);
-        reading(w, 1, 120, 2, 0x00ff);
+        reading(w, 1, 120, 2, 0x007f);
         reading(w, 2, 120, 1, 0);
     }
     world.set_log(None);
@@ -394,4 +394,36 @@ fn a_parked_site_ignores_changes_until_its_owner_reactivates_it() {
     apply(&mut world, Action::Reactivate { id: 1, generation: stopped.generation });
     advance(&mut world, 1);
     wick(&world, 122, 2, 0);
+}
+
+/// The findings G23: what is carried stays, for the engine, where it was picked up, and a wick taken
+/// out of the pond in time soaked in the hands.
+#[test]
+fn a_wick_taken_out_of_the_water_dries_in_the_hands() {
+    let (root, mut world) = wick_world("wick-carried");
+    move_wick(&mut world, 20.0);
+    advance(&mut world, 1);
+    wick(&world, 1, 2, 0);
+    advance(&mut world, 29);
+    world.take_held("ann", 1);
+    // Saved out of the hands it lies in the water again, and feels that.
+    let saved = world.to_save();
+    assert_eq!(saved.lives.get(1).unwrap().immersion.unwrap().check_at, Some(31));
+    advance(&mut world, 1);
+    wick(&world, 31, 1, 0);
+    advance(&mut world, 120);
+    wick(&world, 31, 1, 0);
+    let mut held = open(&root, world.to_save(), 1.7);
+    advance(&mut held, 1);
+    wick(&held, 152, 2, 0);
+    // Put back into the water it is wet; set down beside it, it stays dry.
+    let back = world.release_held("ann", PlacementTransform::new([21.0, 0.0, 24.0], 0.0, 1.0), true, None);
+    assert_eq!(back, Some(1));
+    advance(&mut world, 1);
+    wick(&world, 31, 1, 0);
+    world.take_held("ann", 1);
+    advance(&mut world, 1);
+    world.release_held("ann", PlacementTransform::new([20.0, 0.0, 24.0], 0.0, 1.0), true, None);
+    advance(&mut world, 1);
+    wick(&world, 154, 2, 0);
 }

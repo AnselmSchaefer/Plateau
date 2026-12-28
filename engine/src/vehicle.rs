@@ -37,6 +37,11 @@ pub const WHEEL_REST: f32 = 0.06;
 /// The most cells a body is made of for what it displaces, and points it touches by.
 pub const MOST_POINTS: usize = 512;
 
+/// How many points the rim of a blade's disc is asked at.
+const BLADE_RIM: usize = 24;
+/// How many points there are of each disc (`blades`).
+pub const DISC_POINTS: usize = BLADE_RIM + BLADE_RIM / 2;
+
 /// What a point is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Medium {
@@ -123,6 +128,9 @@ pub fn wet_share(top: Answer, middle: Answer, half_height: f32) -> f32 {
     (0.5 - middle.distance / (2.0 * half_height.most(1e-4))).clamp(0.0, 1.0)
 }
 
+/// A point of a solid's surface, and which way it faces there, if known.
+pub type SkinPoint = ([f32; 3], Option<[f32; 3]>);
+
 /// A body made of parts, as the world steps it (`build`): its mass and where its middle is, how it
 /// turns, the points it touches by, and the cells that displace what it is in.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +144,17 @@ pub struct Build {
     /// The points it touches by, in its own frame (unscaled): its solid surface, but what is inside
     /// a wheel or a leg (those touch by their own contacts), and the top half of each wheel's rim.
     pub points: Vec<[f32; 3]>,
+    /// Which way its surface faces at each of `points`, in its own frame, where that is known (not:
+    /// carved, or not worked out: `build`).
+    pub faces: Vec<Option<[f32; 3]>>,
+    /// How many of `points`, the last, are who rides it (`carrying`).
+    pub riders: usize,
+    /// How many of `points` are its blades' (`blades`), before its riders'.
+    pub blades: usize,
+    /// Points all over its solid surface, closer by, in its own frame, and which way it faces there:
+    /// what another body is not to close over (`live::vehicles`). None: not worked out (`build`), or
+    /// carved.
+    pub skin: std::sync::Arc<Vec<SkinPoint>>,
     /// What displaces water: its hulls' cells, or, if it has none, its solid's.
     pub cells: Vec<Cell>,
     /// Whether `cells` are hulls'.
@@ -175,12 +194,39 @@ impl Build {
         Build { mass: total, com, inertia, ..self.clone() }
     }
 
-    /// It with `riders` among the points it touches by (each in its own frame, unscaled): who
-    /// rides it goes where it goes, and is stopped where it is stopped.
-    pub fn carrying(mut self, riders: &[[f32; 3]]) -> Build {
-        self.points.extend_from_slice(riders);
+    /// Which of `points` are its blades'.
+    pub fn blade_points(&self) -> std::ops::Range<usize> {
+        let end = self.points.len() - self.riders;
+        end - self.blades..end
+    }
+
+    /// It with `riders` among the points it touches by (each in its own frame, unscaled, and which way
+    /// they face there): who rides it goes where it goes, and is stopped where it is stopped.
+    pub fn carrying(mut self, riders: &[([f32; 3], [f32; 3])]) -> Build {
+        self.faces.resize(self.points.len(), None);
+        self.points.extend(riders.iter().map(|r| r.0));
+        self.faces.extend(riders.iter().map(|r| Some(r.1)));
+        self.riders += riders.len();
         self
     }
+}
+
+/// Points of the discs the blades of `parts` sweep, a rotor's and a propeller's, in their element's own
+/// frame, and which way each faces, out from its hub: what they are solid as to what is about them,
+/// however fast they turn.
+pub fn blades(parts: &Parts) -> Vec<SkinPoint> {
+    let mut out = Vec::new();
+    for p in parts.parts.iter().filter(|p| matches!(p.kind, PartKind::Rotor | PartKind::Propeller)) {
+        let (u, v) = across(unit(p.axis));
+        for (n, share) in [(BLADE_RIM, 1.0), (BLADE_RIM / 2, 0.55)] {
+            for k in 0..n {
+                let a = std::f32::consts::TAU * k as f32 / n as f32;
+                let way = [0, 1, 2].map(|i| math::cos(a) * u[i] + math::sin(a) * v[i]);
+                out.push(([0, 1, 2].map(|i| p.at[i] + share * p.size[0] * way[i]), Some(way)));
+            }
+        }
+    }
+    out
 }
 
 /// Where the mass of `scene`'s solid meshes (all of them, if none is solid) is, in its own frame:
@@ -333,7 +379,7 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     // What it shows to what it moves through, as its solid's volume does (a thin wing shows its
     // edge, not its face, and lifts and drags by itself: `wing_push`).
     let frontal = 2.0 * math::pow((volume.most(0.0) * s3).most(1e-9 * s3), 2.0 / 3.0);
-    Build { mass: total, com, inertia, points, cells, hulled, span, frontal, scale: s }
+    Build { mass: total, com, inertia, points, faces: Vec::new(), riders: 0, blades: 0, skin: Default::default(), cells, hulled, span, frontal, scale: s }
 }
 
 /// Where a body is and how it moves: its centre of mass and turn in the world, its velocity and its
@@ -631,11 +677,14 @@ pub fn integrate(state: State, pushes: &Pushes, mass: f32, inertia: [f32; 3], h:
     let mut w = add(state.w, quat_rotate(state.rot, dw_local));
     // A little spin is lost to what it turns in (bearings, the air close about it).
     w = scale(w, 1.0 / (1.0 + 0.3 * h));
-    let com = add(state.com, scale(v, h));
-    let q = [w[0], w[1], w[2], 0.0];
-    let dq = quat_mul(q, state.rot);
-    let rot = quat_normalize([0, 1, 2, 3].map(|i| state.rot[i] + 0.5 * h * dq[i]));
-    State { com, rot, v, w }
+    going(State { v, w, ..state }, h)
+}
+
+/// A body in `state` after `h` seconds, as it goes and turns.
+pub fn going(state: State, h: f32) -> State {
+    let State { com, rot, v, w } = state;
+    let dq = quat_mul([w[0], w[1], w[2], 0.0], rot);
+    State { com: add(com, scale(v, h)), rot: quat_normalize([0, 1, 2, 3].map(|i| rot[i] + 0.5 * h * dq[i])), v, w }
 }
 
 /// Its energy: moving, turning, and its height (joules), under gravity `g`.

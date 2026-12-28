@@ -12,6 +12,10 @@ struct SurfaceParams {
     fade_mode: vec4<f32>,
     eye_mod: vec4<f32>,
     pushers: array<vec4<f32>, 4>,
+    // What the nearest hulls keep dry (`plateau_engine::hull::Dry`), 43 each: three rows that take a
+    // point (renderer units) to how far along, up and across it is, then where its walls are across,
+    // two to each: 16 along at each of 5 heights.
+    hulls: array<vec4<f32>, 172>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -96,6 +100,39 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 }
 
 // As in `surface.wesl`: the two must drop the same pixels.
+// Whether `p` (renderer units) is within what a hull keeps dry: no water is drawn there, as none
+// stands there (`scene::Combined`; hand test, G15). As `hull::Dry::within`.
+fn dry(p: vec3<f32>) -> bool {
+    for (var h = 0u; h < 4u; h++) {
+        let first = h * 43u;
+        let up = dot(surface.hulls[first + 1u], vec4<f32>(p, 1.0));
+        if up < 0.0 || up > 4.0 {
+            continue;
+        }
+        let along = dot(surface.hulls[first], vec4<f32>(p, 1.0));
+        if along < 0.0 || along > 15.0 {
+            continue;
+        }
+        let across = dot(surface.hulls[first + 2u], vec4<f32>(p, 1.0));
+        let i = min(u32(along), 14u);
+        let j = min(u32(up), 3u);
+        let u = along - f32(i);
+        let low = mix(walls(first, j * 16u + i), walls(first, j * 16u + i + 1u), u);
+        let high = mix(walls(first, j * 16u + i + 16u), walls(first, j * 16u + i + 17u), u);
+        let sides = mix(low, high, up - f32(j));
+        if across > sides.x && across < sides.y {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn walls(first: u32, k: u32) -> vec2<f32> {
+    let pair = surface.hulls[first + 3u + k / 2u];
+    return select(pair.zw, pair.xy, k % 2u == 0u);
+}
+
+// As in `surface.wesl`, too.
 fn bayer4(xy: vec2<f32>) -> f32 {
     let p = vec2<u32>(floor(xy)) & vec2<u32>(3u);
     let idx = p.y * 4u + p.x;
@@ -125,6 +162,11 @@ fn faded_out(position: vec4<f32>) {
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
     faded_out(in.position);
+@if(VERTEX_UVS_B) {
+    if abs(in.uv_b.x - 8.0) < 0.5 && dry(in.world_position.xyz) {
+        discard;
+    }
+}
     var out: FragmentOutput;
 
 @if(NORMAL_PREPASS)

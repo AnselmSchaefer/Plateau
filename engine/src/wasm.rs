@@ -12,7 +12,7 @@ use wasmtime::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimit
 
 use crate::check::{self, HOST, MOST_MEMORY};
 use crate::graph::{Cardinality, Declaration, KindName, Lasting, MOST_KINDS_A_MODULE, MOST_VALUES, OnCut};
-use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, ClimbOffer, Command, ControlOffer, Description, Edge, ElementBounds, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
+use crate::{Affordances, PartInput, PartKind, PartSpec, Parts, Answer, Borders, ClimbOffer, Command, ControlOffer, Description, Edge, ElementBounds, Fastening, Fixing, Inputs, Instance, FARTHEST, Light, Material, MeshData, Place, PlayerState, Region, Result, SMALLEST, Scatter, Scene, SeatOffer, Size, Vertex};
 
 /// How a module is run.
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +39,8 @@ pub const FUEL_TO_ASK: u64 = 2_000;
 pub const MOST_MESHES: usize = 256;
 pub const MOST_VERTICES: usize = 200_000;
 pub const MOST_INDICES: usize = 600_000;
+/// How many parts an element's meshes may say of where they are fastened, in all.
+pub const MOST_FASTENED: usize = 8_192;
 pub const MOST_INSTANCES: usize = 16_384;
 pub const MOST_LIGHTS: usize = 64;
 pub const MOST_COMMANDS: usize = 256;
@@ -69,7 +71,6 @@ impl Default for Limits {
 /// An area's module checked and compiled, ready to be instantiated: once for each thread that
 /// samples it.
 pub struct Compiled {
-    engine: Engine,
     module: Module,
     limits: Limits,
     /// Whether it opens what it is placed on (`opens`, phase S), once asked.
@@ -92,7 +93,7 @@ impl Compiled {
         config.wasm_simd(false);
         let engine = Engine::new(&config)?;
         let module = Module::new(&engine, bytes)?;
-        Ok(Compiled { engine, module, limits, opens: std::sync::OnceLock::new() })
+        Ok(Compiled { module, limits, opens: std::sync::OnceLock::new() })
     }
 
     /// Whether an element of it takes away from what it is placed on (its `opens`, WORLD_PLAN.md phase S), asked once at its middle (whatever its params: the
@@ -122,18 +123,26 @@ impl Compiled {
     /// host's `landscape`, WORLD_PLAN.md phase T), if it lies in one.
     pub fn instantiate_in(&self, seed: u64, params: &[f32], land: Option<std::sync::Arc<crate::landscape::Window>>) -> Result<Wasm> {
         check_params(params)?;
-        let ctx = Ctx { seed, params: params.to_vec(), relations: Vec::new(), land, limits: StoreLimitsBuilder::new().memory_size(self.limits.memory).instances(1).build() };
-        let mut store = Store::new(&self.engine, ctx);
+        Wasm::make(&self.module, self.limits, Given { seed, params: params.to_vec(), relations: Vec::new(), land })
+    }
+}
+
+impl Wasm {
+    /// An instance of `module` that has not run yet, given `given`.
+    fn make(module: &Module, limits: Limits, given: Given) -> Result<Wasm> {
+        let engine = module.engine();
+        let ctx = Ctx { given, limits: StoreLimitsBuilder::new().memory_size(limits.memory).instances(1).build() };
+        let mut store = Store::new(engine, ctx);
         store.limiter(|ctx| &mut ctx.limits);
-        if self.limits.fuel_per_sample.is_some() {
+        if limits.fuel_per_sample.is_some() {
             store.set_fuel(FUEL_PER_CALL)?;
         }
-        let mut linker = Linker::new(&self.engine);
-        linker.func_wrap(HOST, "seed", |caller: Caller<'_, Ctx>| caller.data().seed as i64)?;
+        let mut linker = Linker::new(engine);
+        linker.func_wrap(HOST, "seed", |caller: Caller<'_, Ctx>| caller.data().given.seed as i64)?;
         linker.func_wrap(HOST, "params", give_params)?;
         linker.func_wrap(HOST, "relations", give_relations)?;
         linker.func_wrap(HOST, "landscape", give_landscape)?;
-        let instance = linker.instantiate(&mut store, &self.module)?;
+        let instance = linker.instantiate(&mut store, module)?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| format_err!("the area has no memory"))?;
         let scene = match (instance.get_typed_func(&mut store, "scene"), instance.get_typed_func(&mut store, "cabi_post_scene")) {
             (Ok(f), Ok(p)) => Some((f, p)),
@@ -191,20 +200,28 @@ impl Compiled {
             opens,
             store,
             memory,
-            fuel_per_sample: self.limits.fuel_per_sample,
+            module: module.clone(),
+            limits,
+            fuel_per_sample: limits.fuel_per_sample,
             stopped: false,
             spent: 0,
         })
     }
 }
 
-struct Ctx {
+/// What an instance is made with, besides its module.
+#[derive(Clone)]
+struct Given {
     seed: u64,
     params: Vec<f32>,
     /// What `host.relations` answers: those of declared kinds it is an end of (`Wasm::see_relations`).
     relations: Vec<crate::Related>,
     /// What `host.landscape` answers: the part of the landscape the area lies in, if any.
     land: Option<std::sync::Arc<crate::landscape::Window>>,
+}
+
+struct Ctx {
+    given: Given,
     limits: StoreLimits,
 }
 
@@ -222,7 +239,7 @@ pub fn check_params(params: &[f32]) -> Result<()> {
 /// `host.params`: the list written into room the module gives (its `cabi_realloc`, as the
 /// canonical ABI lowers a list it is to own), its pointer and length at `ret`.
 fn give_params(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
-    let params = caller.data().params.clone();
+    let params = caller.data().given.params.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let at = if params.is_empty() {
         // An empty list owns nothing: any pointer aligned for f32 will do.
@@ -250,7 +267,7 @@ fn give_params(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
 /// kind, whether it is the `from`, the other end, its numbers) and each string and list in room the
 /// module gives (its `cabi_realloc`), the list's pointer and length at `ret`.
 fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
-    let relations = caller.data().relations.clone();
+    let relations = caller.data().given.relations.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let realloc = caller
         .get_export("cabi_realloc")
@@ -300,7 +317,7 @@ fn give_relations(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()>
 /// ways'), each list in room the module gives, as
 /// the canonical ABI lays them out for a 32-bit module.
 fn give_landscape(mut caller: Caller<'_, Ctx>, ret: u32) -> wasmtime::Result<()> {
-    let land = caller.data().land.clone();
+    let land = caller.data().given.land.clone();
     let memory = caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| format_err!("the module has no memory"))?;
     let Some(land) = land else {
         let data = memory.data_mut(&mut caller);
@@ -396,6 +413,9 @@ type Tick = TypedFunc<(f32, f32, u32, u32), u32>;
 /// An area's module, made and running. After an error (a trap, fuel run out, an answer the engine
 /// cannot read) it is not to be asked again: its memory may be anything.
 pub struct Wasm {
+    /// What it was made of, to make it anew (`set_memory`).
+    module: Module,
+    limits: Limits,
     instance: wasmtime::Instance,
     store: Store<Ctx>,
     memory: Memory,
@@ -550,8 +570,16 @@ impl Wasm {
     }
 
     /// Goes on from `kept`, another instance's of the same module, seed and params.
+    ///
+    /// A memory only ever grows, by the most it was asked at once, and how much that was depends on
+    /// who asked: a world opened from a save asks more at once than one played on. So where this
+    /// one's is already the larger, it is made anew first. (Left larger, the two would not grow
+    /// alike from here on.)
     pub fn set_memory(&mut self, kept: &ScriptMemory) -> Result<()> {
         const PAGE: usize = 1 << 16;
+        if self.memory.data_size(&self.store) > kept.len {
+            *self = Wasm::make(&self.module, self.limits, self.store.data().given.clone())?;
+        }
         let len = self.memory.data_size(&self.store);
         if kept.len > len {
             self.memory.grow(&mut self.store, (kept.len - len).div_ceil(PAGE) as u64)?;
@@ -597,7 +625,7 @@ impl Wasm {
 
     /// What `host.relations` answers from now on: the relations of declared kinds it is an end of.
     pub fn see_relations(&mut self, relations: Vec<crate::Related>) {
-        self.store.data_mut().relations = relations;
+        self.store.data_mut().given.relations = relations;
     }
 
     /// The kinds of relation it declares (WORLD_PLAN.md phase O), each
@@ -1007,12 +1035,12 @@ impl Region for Wasm {
         }
         let mut out = Vec::with_capacity(len);
         for k in 0..len as u32 {
-            // A `scatter` is its mesh (16 bytes) and eight numbers of four.
-            let base = ptr + k * 48;
-            d.slice(base, 12, 4)?;
+            // A `scatter` is its mesh (24 bytes) and eight numbers of four.
+            let base = ptr + k * 56;
+            d.slice(base, 14, 4)?;
             let mesh = read_mesh(&d, base)?;
             let f = |o: u32| d.f32(base + o);
-            let s = Scatter { mesh, density: f(16)?, on: d.u32(base + 20)?, upright: f(24)?, seen: [f(28)?, f(32)?], lean: f(36)?, vary: f(40)?, sway: f(44)? };
+            let s = Scatter { mesh, density: f(24)?, on: d.u32(base + 28)?, upright: f(32)?, seen: [f(36)?, f(40)?], lean: f(44)?, vary: f(48)?, sway: f(52)? };
             s.check()?;
             out.push(s);
         }
@@ -1112,10 +1140,11 @@ fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
 
     let mut total_verts = 0usize;
     let mut total_indices = 0usize;
+    let mut total_parts = 0usize;
     let mut meshes = Vec::with_capacity(meshes_len);
-    d.slice(meshes_ptr, meshes_len, 16)?;
+    d.slice(meshes_ptr, meshes_len, 24)?;
     for m in 0..meshes_len as u32 {
-        let mesh = read_mesh(&d, meshes_ptr + m * 16)?;
+        let mesh = read_mesh(&d, meshes_ptr + m * 24)?;
         total_verts = total_verts.saturating_add(mesh.vertices.len());
         total_indices = total_indices.saturating_add(mesh.indices.len());
         if total_verts > MOST_VERTICES {
@@ -1123,6 +1152,10 @@ fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
         }
         if total_indices > MOST_INDICES {
             return Err(format_err!("the area's mesh indices are invalid or exceed {MOST_INDICES}"));
+        }
+        total_parts += mesh.fastened.len();
+        if total_parts > MOST_FASTENED {
+            return Err(format_err!("the meshes say of more than {MOST_FASTENED} parts where they are fastened"));
         }
         meshes.push(mesh);
     }
@@ -1143,7 +1176,8 @@ fn read_scene(d: Bytes<'_>, ret: u32) -> Result<Scene> {
     Ok(Scene { meshes, instances, lights })
 }
 
-/// A `mesh-data` at `base`: its vertices (28 bytes each) and indices, every one checked.
+/// A `mesh-data` at `base`: its vertices (28 bytes each), indices, and where its parts are fastened
+/// (24 bytes each), every one checked.
 fn read_mesh(d: &Bytes<'_>, base: u32) -> Result<MeshData> {
     let (vptr, vlen) = (d.u32(base)?, d.u32(base + 4)? as usize);
     let (iptr, ilen) = (d.u32(base + 8)?, d.u32(base + 12)? as usize);
@@ -1171,7 +1205,31 @@ fn read_mesh(d: &Bytes<'_>, base: u32) -> Result<MeshData> {
         }
         indices.push(idx);
     }
-    Ok(MeshData { vertices, indices })
+    let (fptr, flen) = (d.u32(base + 16)?, d.u32(base + 20)? as usize);
+    if flen > MOST_FASTENED {
+        return Err(format_err!("a mesh says of {flen} parts where they are fastened, at most {MOST_FASTENED}"));
+    }
+    let raw_f = d.slice(fptr, flen, 24)?;
+    let mut fastened: Vec<Fastening> = Vec::with_capacity(flen);
+    for b in raw_f.as_chunks::<24>().0 {
+        let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let (first, at, to) = (u(0), [u(4), u(8), u(12)].map(f32::from_bits), u(16));
+        let how = match b[20] {
+            0 => Fixing::Stiff,
+            1 => Fixing::Hanging,
+            2 => Fixing::Moving,
+            n => return Err(format_err!("a part is fastened in the way {n}, which is none of the engine's")),
+        };
+        let after = fastened.last().map_or(first == 0, |f| first > f.first);
+        if !after || !first.is_multiple_of(3) || first as usize >= ilen {
+            return Err(format_err!("a mesh of {ilen} indices has a part that begins at {first}: the first begins at 0, and each at a triangle after the last's"));
+        }
+        if !at.iter().all(|v| v.is_finite() && v.abs() <= 256.0) {
+            return Err(format_err!("a part is fastened at a non-finite or out-of-range point"));
+        }
+        fastened.push(Fastening { first, at, to, how });
+    }
+    Ok(MeshData { vertices, indices, fastened })
 }
 
 fn read_instance(b: &[u8; 52], meshes_len: usize) -> Result<Instance> {

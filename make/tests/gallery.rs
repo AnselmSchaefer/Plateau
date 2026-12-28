@@ -129,6 +129,20 @@ fn the_fixtures_are_found_by_what_they_are_and_what_they_do() {
     let oak = g.search(&Query::words("oak")).unwrap();
     assert!(["tree", "oak-hollow-door", "growing-oak"].iter().all(|n| names(&oak).contains(n)), "{:?}", names(&oak));
 
+    // By the name it shows, as much as by its entry's; and first what answers every word.
+    let mut rows = g.index().unwrap().rows;
+    let mut mine = rows.iter().find(|r| r.name == "tree").unwrap().clone();
+    (mine.name, mine.shown) = ("my-oak".into(), "Red Oak".into());
+    rows.push(mine);
+    let red_oak = Query::words("red oak").rank(&rows);
+    assert_eq!(names(&red_oak).first(), Some(&"my-oak"), "{:?}", names(&red_oak));
+    assert!(red_oak.len() > 1 && red_oak[1].matched == ["oak"], "{red_oak:?}");
+    let mut plain = rows[0].clone();
+    (plain.name, plain.shown, plain.description) = ("wall".into(), "Wall".into(), "of red brick, by an oak".into());
+    rows.retain(|r| r.name != "my-oak");
+    rows.push(plain);
+    assert_eq!(names(&Query::words("red oak").rank(&rows)).first(), Some(&"wall"), "all the words, though only in passing");
+
     // By kind, capability, size and license.
     let characters = g.search(&Query { kind: Some(Kind::Character), ..Query::default() }).unwrap();
     assert_eq!(names(&characters), ["badger", "nimble-tiny"]);
@@ -484,7 +498,7 @@ fn one_carved_oak_is_shown_its_upgrade_then_given_it() {
     assert!(g.descendants(&spreading.sha256).is_empty());
 
     let review = gallery(&root, &["review", "spreading-oak"]).unwrap();
-    for line in ["replaces property name: Oak Tree -> Spreading oak", "adds property `grows`", "adds property form 2: an oak with a new bough", "adds test \"over wet ground it puts out a bough\"", "kept test \"a bite out of its trunk stays open\""] {
+    for line in ["replaces property name: Oak Tree -> Spreading oak", "adds property `grows`", "adds property form 2: an oak with a new bough", "adds test \"over wet ground it puts out a bough\"", "passes test \"a bite out of its trunk stays open\""] {
         assert!(review.contains(line), "no {line:?} in\n{review}");
     }
 
@@ -520,7 +534,7 @@ fn one_carved_oak_is_shown_its_upgrade_then_given_it() {
 
     // Shown, and nothing changed.
     let shown = gallery(&root, &["upgrade", "spreading-oak", "--save", file, "--element", "1"]).unwrap();
-    for line in ["adds property `grows`", "kept test \"it grows on around a bite\"", "on a copy: what was carved and cut of it stays", "on a copy: 10 s on it is an oak with a new bough", "on a copy: taken back it is what it was", "nothing was changed: --commit makes it so"] {
+    for line in ["adds property `grows`", "passes test \"it grows on around a bite\"", "on a copy: what was carved and cut of it stays", "on a copy: 10 s on it is an oak with a new bough", "on a copy: taken back it is what it was", "nothing was changed: --commit makes it so"] {
         assert!(shown.contains(line), "no {line:?} in\n{shown}");
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -643,4 +657,69 @@ fn duplicate_bytes_keep_the_published_tests_until_explicitly_revised() {
     let changed = g.manifest(&entry.sha256).unwrap();
     assert_eq!(changed.revision, entry.revision + 1);
     assert_eq!(changed.authored.tests, revised);
+}
+
+/// After a change of the contract an old build is kept beside the new one, and every command that named
+/// the thing asked for a hash (hand test, G49).
+#[test]
+fn a_name_means_the_entry_that_can_be_used_and_the_old_one_goes_by_its_hash() {
+    let root = imported("old-beside-new");
+    let g = Gallery::at(&root);
+    let old = g.resolve("lantern").unwrap();
+    // Built for another contract, as it was before the change.
+    let manifest = g.entry_dir(&old.sha256).join("manifest.json");
+    let then = std::fs::read_to_string(&manifest).unwrap().replacen(&old.contract, "plateau:region@0.1.0", 1);
+    std::fs::write(&manifest, then).unwrap();
+    std::fs::remove_file(g.dir().join("index.json")).unwrap();
+    // Alone it still goes by its name.
+    assert_eq!(g.resolve("lantern").unwrap().sha256, old.sha256);
+    assert!(g.resolve("lantern").unwrap().refusal().is_some());
+
+    // Built again to other bytes: here the same with a note (a custom section) after it.
+    let module = root.join("elements/modules/lantern.wasm");
+    let build = |note: u8| {
+        let bytes = [&std::fs::read(repo().join("elements/modules/lantern.wasm")).unwrap()[..], &[0, 3, 1, b'n', note]].concat();
+        std::fs::write(&module, bytes).unwrap();
+        gallery(&root, &["import", "elements/modules/lantern.wasm"]).unwrap();
+    };
+    build(1);
+    let new = g.resolve("lantern").unwrap();
+    assert!(new.sha256 != old.sha256 && new.refusal().is_none());
+    assert_eq!(g.resolve(&old.sha256[..12]).unwrap().sha256, old.sha256);
+    assert!(gallery(&root, &["inspect", "lantern"]).unwrap().contains(&new.sha256[..12]));
+
+    // Two that can be used are two, and only they are named.
+    build(2);
+    let why = g.resolve("lantern").unwrap_err().to_string();
+    assert!(why.contains("2 Gallery entries") && why.contains(&new.sha256[..12]) && !why.contains(&old.sha256[..12]), "{why}");
+}
+
+/// The number of a contract does not say everything: a build from while it was still being changed
+/// names the same one and is refused all the same, and stood in the way of the one that runs.
+#[test]
+fn a_name_does_not_mean_a_module_the_engine_refuses_though_it_names_the_same_contract() {
+    let root = imported("same-number");
+    let g = Gallery::at(&root);
+    let good = g.resolve("lantern").unwrap();
+    // The same, but giving something under a name the engine does not know.
+    let name = b"affordances";
+    let bytes = std::fs::read(repo().join("elements/modules/lantern.wasm")).unwrap();
+    let at: Vec<usize> = (0..bytes.len() - name.len()).filter(|&i| &bytes[i..i + name.len()] == name).collect();
+    assert!(!at.is_empty(), "the lantern no longer gives {}", String::from_utf8_lossy(name));
+    let mut other = bytes.clone();
+    at.iter().for_each(|&i| other[i] = b'x');
+    let sha = plateau_engine::modules::sha256_hex(&other);
+    let dir = g.entry_dir(&sha);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lantern.wasm"), &other).unwrap();
+    let manifest = std::fs::read_to_string(g.entry_dir(&good.sha256).join("manifest.json")).unwrap();
+    std::fs::write(dir.join("manifest.json"), manifest.replace(&good.sha256, &sha)).unwrap();
+
+    let old = g.manifest(&sha).unwrap();
+    assert_eq!(old.contract, good.contract);
+    assert!(old.refusal().is_some_and(|why| why.contains("which the engine does not use")), "{:?}", old.refusal());
+    assert_eq!(g.resolve("lantern").unwrap().sha256, good.sha256);
+    let found = gallery(&root, &["search", "lantern"]).unwrap();
+    assert!(found.lines().next().unwrap().contains(&good.sha256[..12]), "{found}");
+    assert!(found.lines().last().is_some_and(|l| l.contains(&sha[..12]) && l.contains("needs rebuilding")), "{found}");
 }

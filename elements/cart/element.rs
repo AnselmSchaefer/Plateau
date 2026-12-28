@@ -78,7 +78,7 @@ impl Element for Cart {
         body.sweep_tube(&tyre, 6, false, Material::Wood);
         // The axle under the bed.
         body.tint(90, 84, 80);
-        body.capsule(point(-0.40, WHEEL, AXLE_Z), point(0.40, WHEEL, AXLE_Z), 0.025, 6, Material::Stone);
+        body.capsule(point(-0.45, WHEEL, AXLE_Z), point(0.45, WHEEL, AXLE_Z), 0.025, 6, Material::Stone);
         // The rims: what it rolls on (round, so the same however far they have turned).
         body.tint(98, 70, 46);
         for side in [-1.0f32, 1.0] {
@@ -100,6 +100,7 @@ impl Element for Cart {
         // A wheel's hub and eight spokes, about its own axle (x): they turn as it goes.
         let wheel = || {
             let mut w = MeshBuilder::new();
+            w.moving(point(0.0, 0.0, 0.0));
             w.tint(120, 92, 66);
             for k in 0..8 {
                 let a = TAU * k as f32 / 8.0;

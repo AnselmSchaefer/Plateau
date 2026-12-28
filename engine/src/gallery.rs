@@ -250,6 +250,10 @@ pub struct Manifest {
     /// Where it was taken from, as it was then named under the root: a note, never looked up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_from: Option<String>,
+    /// Why this engine cannot run its bytes, whatever contract it names: looked at whenever the
+    /// manifest is read, never kept.
+    #[serde(skip)]
+    pub unfit: Option<String>,
 }
 
 impl Manifest {
@@ -272,17 +276,16 @@ impl Manifest {
         }
     }
 
-    /// Why this engine cannot run it, if it cannot: built for another contract.
+    /// Why this engine cannot run it, if it cannot: built for another contract, or with one of the
+    /// same number that was another then.
     pub fn refusal(&self) -> Option<String> {
         let now = Manifest::current_contract(self.kind);
-        (self.contract != now).then(|| {
-            format!(
-                "{} ({}) was built for {}, and this engine runs {now}: build it again from its source and publish the new entry",
-                self.authored.name,
-                &self.sha256[..12],
-                self.contract
-            )
-        })
+        let why = if self.contract != now {
+            format!("was built for {}, and this engine runs {now}", self.contract)
+        } else {
+            format!("is not a module this engine runs ({})", self.unfit.as_ref()?)
+        };
+        Some(format!("{} ({}) {why}: build it again from its source and publish the new entry", self.authored.name, &self.sha256[..12]))
     }
 }
 
@@ -309,6 +312,8 @@ pub struct Row {
     pub sha256: String,
     pub kind: Kind,
     pub name: String,
+    /// What the thing calls itself, which is what a window shows (`Observed::name`).
+    pub shown: String,
     pub description: String,
     pub tags: Vec<String>,
     pub capabilities: Vec<String>,
@@ -336,6 +341,7 @@ impl Row {
             sha256: m.sha256.clone(),
             kind: m.kind,
             name: m.authored.name.clone(),
+            shown: m.observed.name.clone(),
             description: m.authored.description.clone(),
             tags: m.authored.tags.clone(),
             capabilities: m.observed.capabilities.clone(),
@@ -430,7 +436,7 @@ impl Query {
             return Some(Hit { row: row.clone(), score: 0, matched: Vec::new() });
         }
         let fields: [(u32, Vec<String>); 6] = [
-            (8, words(&row.name)),
+            (8, words(&row.name).into_iter().chain(words(&row.shown)).collect()),
             (6, row.tags.iter().flat_map(|t| words(t)).collect()),
             (5, row.capabilities.iter().flat_map(|c| words(c)).chain([row.kind.name().to_string()]).collect()),
             (2, row.description.split_whitespace().flat_map(words).collect()),
@@ -447,6 +453,25 @@ impl Query {
             }
         }
         (!matched.is_empty()).then(|| Hit { row: row.clone(), score, matched })
+    }
+
+    /// Those of `rows` that answer it, best first: what answers every word comes before what
+    /// answers only some of them, however well, and what this engine refuses after all it runs.
+    pub fn rank(&self, rows: &[Row]) -> Vec<Hit> {
+        let asked = terms(&self.words).len();
+        let mut hits: Vec<Hit> = rows.iter().filter_map(|r| self.score(r)).collect();
+        let lacks = |h: &Hit| h.matched.len() < asked;
+        // Of two that answer it as well, the one called that and nothing else.
+        let called = |h: &Hit| words(&h.row.name).len();
+        hits.sort_by(|a, b| {
+            (a.row.refused.is_some().cmp(&b.row.refused.is_some()))
+                .then(lacks(a).cmp(&lacks(b)))
+                .then(b.score.cmp(&a.score))
+                .then(b.matched.len().cmp(&a.matched.len()))
+                .then(called(a).cmp(&called(b)))
+                .then(a.row.name.cmp(&b.row.name))
+        });
+        hits
     }
 }
 
@@ -504,7 +529,7 @@ impl Gallery {
         if !is_sha256(sha256) {
             bail!("{sha256:?} is not a SHA-256");
         }
-        let m: Manifest = read_json(&self.entry_dir(sha256).join(MANIFEST))?;
+        let mut m: Manifest = read_json(&self.entry_dir(sha256).join(MANIFEST))?;
         if m.format != FORMAT {
             bail!("entry {sha256}: manifest format {} (this engine reads {FORMAT})", m.format);
         }
@@ -514,6 +539,8 @@ impl Gallery {
         if !plain_file(&m.module) || !m.module.ends_with(m.kind.ending()) {
             bail!("entry {sha256}: its module is named {:?}", m.module);
         }
+        // Bytes that are missing or not its own are told by `read_module`.
+        m.unfit = self.read_module(&m).and_then(|(_, bytes)| unfit(m.kind, &bytes));
         Ok(m)
     }
 
@@ -532,6 +559,21 @@ impl Gallery {
 
     pub fn has(&self, sha256: &str) -> bool {
         self.fetch(sha256).is_some()
+    }
+
+    /// Keeps the design `text` (`Blueprint::to_json`) by `author`, read from `from`, made from the entry
+    /// `parent`, if that is given and its author lets it be. If it is there already, it is as it was.
+    pub fn add_design(&self, text: &str, author: &str, from: Option<String>, parent: Option<&str>) -> std::result::Result<Manifest, String> {
+        let design = crate::blueprint::Blueprint::parse(text.as_bytes())?;
+        if let Some(m) = parent.and_then(|p| self.manifest(p).ok())
+            && m.authored.reuse != Reuse::Remix
+        {
+            return Err(format!("{}'s author allows it to be used, not changed", m.authored.name));
+        }
+        let lineage = parent.map_or(Lineage::NEW, |p| Lineage { relation: Relation::Remix, parent: Some(p.to_string()) });
+        let authored = Authored { name: design.name, description: design.does, tags: vec![], author: author.into(), license: "unspecified".into(), reuse: Reuse::Remix, tests: Tests::default() };
+        let intake = Intake { kind: Kind::Blueprint, stem: "blueprint".into(), authored, lineage, source: None, pictures: vec![], prompt: None, imported_from: from, toolchain: "none".into() };
+        self.add(text.as_bytes(), intake).map(|(m, _)| m).map_err(|e| format!("{e:#}"))
     }
 
     /// Keeps `bytes` as an entry, observed (`observe`) and checked against this engine's contract.
@@ -602,6 +644,7 @@ impl Gallery {
             source,
             pictures,
             imported_from: intake.imported_from,
+            unfit: None,
         };
         write_json(&part.join(MANIFEST), &manifest)?;
         if dir.exists() {
@@ -726,7 +769,8 @@ impl Gallery {
     }
 
     /// The entry `reference` names: its whole hash, at least `SHORTEST_PREFIX` digits of it, or
-    /// its name, if only one entry has it.
+    /// its name, if only one entry has it. A name means the one this engine can run: an entry it
+    /// refuses goes by its name only while no other has it, and by its hash always.
     pub fn resolve(&self, reference: &str) -> Result<Manifest> {
         if is_sha256(reference) {
             return self.manifest(reference).map_err(|e| format_err!("no Gallery entry {reference} in {}: {e:#}", self.dir.display()));
@@ -739,25 +783,22 @@ impl Gallery {
             .iter()
             .filter(|r| if by_hash { r.sha256.starts_with(&lower) } else { r.name.to_lowercase() == lower })
             .collect();
+        let usable: Vec<&Row> = found.iter().copied().filter(|r| r.refused.is_none()).collect();
+        let found = if by_hash || usable.is_empty() { found } else { usable };
         match found.as_slice() {
             [one] => self.manifest(&one.sha256),
             [] => bail!("no Gallery entry is named {reference:?} in {}", self.dir.display()),
             many => bail!(
                 "{} Gallery entries answer to {reference:?}: name one by its hash ({})",
                 many.len(),
-                many.iter().map(|r| &r.sha256[..12]).collect::<Vec<_>>().join(", ")
+                many.iter().map(|r| format!("{}{}", &r.sha256[..12], if r.refused.is_some() { ", needs rebuilding" } else { "" })).collect::<Vec<_>>().join("; ")
             ),
         }
     }
 
     /// The entries that answer `query`, best first.
     pub fn search(&self, query: &Query) -> Result<Vec<Hit>> {
-        let index = self.index()?;
-        let mut hits: Vec<Hit> = index.rows.iter().filter_map(|r| query.score(r)).collect();
-        // Of two that answer it as well, the one called that and nothing else.
-        let called = |h: &Hit| words(&h.row.name).len();
-        hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.matched.len().cmp(&a.matched.len())).then(called(a).cmp(&called(b))).then(a.row.name.cmp(&b.row.name)));
-        Ok(hits)
+        Ok(query.rank(&self.index()?.rows))
     }
 
     /// The entries made from the entry `sha256`, or from one made from it, and which this engine
@@ -814,6 +855,17 @@ impl Gallery {
         }
         wrong
     }
+}
+
+/// Why this engine does not run `bytes` as a `kind`, if it does not.
+fn unfit(kind: Kind, bytes: &[u8]) -> Option<String> {
+    match kind {
+        Kind::Character => crate::character::check_character(bytes),
+        Kind::Element | Kind::Area => crate::check::check(bytes),
+        Kind::Blueprint => Ok(()),
+    }
+    .err()
+    .map(|why| why.join("; "))
 }
 
 fn check_authored(a: &Authored, kind: Kind) -> Result<()> {
@@ -997,6 +1049,7 @@ pub fn observe(bytes: &[u8], kind: Kind, stem: &str) -> Result<Observed> {
                         capabilities.insert("fits");
                         needs.insert(sha256.clone());
                     }
+                    Work::Take { .. } => drop(capabilities.insert("takes")),
                     Work::Build { blueprint, .. } => {
                         capabilities.insert("nests");
                         needs.insert(blueprint.clone());

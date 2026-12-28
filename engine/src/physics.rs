@@ -111,7 +111,7 @@ impl Tool {
         }
     }
 
-    /// Stable lowercase token used in `plateau-world 14` save files (`tool <name>`).
+    /// Stable lowercase token used in `plateau-world 16` save files (`tool <name>`).
     pub fn save_name(self) -> &'static str {
         match self {
             Tool::All => "all",
@@ -391,7 +391,7 @@ pub enum BrushCheck {
     Refused { blocked: Material, reason: String },
     /// Brush hit disallowed solid `blocked`, and takes all the rest of what it reaches: `edit`
     /// takes only what the tool may (`Edit::only`; `WORLD_PLAN.md`, phases H and J).
-    Masked { edit: Edit, blocked: Material, yield_kg: [f32; Material::ALL.len()] },
+    Masked { edit: Edit, blocked: Option<Material>, yield_kg: [f32; Material::ALL.len()] },
 }
 
 const BRUSH_GRID: usize = 5;
@@ -447,6 +447,7 @@ impl BrushTarget<'_> {
 /// since it was promoted, as `World::carving_of` has them; none unless `promoted`). A promoted
 /// element is already in the SDF layer; an unpromoted one is not.
 pub struct NearSolid {
+    pub id: u32,
     pub tf: PlacementTransform,
     pub sdf: Arc<MeshSdf>,
     pub edits: Vec<crate::edit::Edit>,
@@ -454,6 +455,11 @@ pub struct NearSolid {
 }
 
 impl NearSolid {
+    /// The first material of it `edit` reaches, however little, that `tool` may not carve.
+    pub fn blocks(&self, tool: Tool, edit: &Edit) -> Option<Material> {
+        thin_blocked(tool, edit, |p| self.answer(p))
+    }
+
     /// Its solid at the world point `p`, as carved: a distance bound (exact if uncarved).
     pub fn answer(&self, p: [f32; 3]) -> Option<Answer> {
         let lp = self.tf.world_to_local_point(p);
@@ -573,6 +579,25 @@ fn thin_blocked(tool: Tool, edit: &Edit, mut solid: impl FnMut([f32; 3]) -> Opti
     None
 }
 
+/// Whether `edit`, with its blend, reaches anything of `target` that `tool` may not carve.
+fn rim_blocked(tool: Tool, edit: &Edit, target: &mut BrushTarget<'_>) -> Result<bool> {
+    if edit.blend <= 0.0 {
+        return Ok(false);
+    }
+    let half = edit.shape.half_extents().map(|h| h + edit.blend);
+    let mut points = Vec::with_capacity(THIN_GRID * THIN_GRID * THIN_GRID);
+    for k in 0..THIN_GRID * THIN_GRID * THIN_GRID {
+        let i = [k % THIN_GRID, k / THIN_GRID % THIN_GRID, k / (THIN_GRID * THIN_GRID)];
+        let p = [0, 1, 2].map(|a| edit.center[a] + (-1.0 + (2.0 * i[a] as f32 + 1.0) / THIN_GRID as f32) * half[a]);
+        if edit.distance(p) <= edit.blend {
+            points.push(p);
+        }
+    }
+    let mut out = Vec::new();
+    target.sample(&points, edit.stamp_size, &mut out)?;
+    Ok(out.iter().any(|a| a.distance <= 0.0 && a.material.is_solid() && tool.can_carve(a.material).is_err()))
+}
+
 /// What a carve of `edit` yields from `target` (kg per material), without any tool check.
 pub fn carve_yield_kg(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<[f32; Material::ALL.len()]> {
     Ok(probe_carve_volume(Tool::All, edit, target)?.2)
@@ -584,7 +609,8 @@ pub fn carve_yield_kg(edit: &Edit, target: &mut BrushTarget<'_>) -> Result<[f32;
 /// refuses the stroke with a message naming the blocking material. `edit` and `hit` are in
 /// `target`'s frame.
 ///
-/// With `may_mask` (a terrain stroke with nothing placed in its reach), a brush that hits a
+/// With `may_mask` (a terrain stroke, where nothing placed but what the tool may cut is in its
+/// reach), a brush that hits a
 /// disallowed solid is not shrunk: it takes everything else it reaches (`BrushCheck::Masked`).
 pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut BrushTarget<'_>, may_mask: bool) -> Result<BrushCheck> {
     if tool == Tool::Hands {
@@ -609,12 +635,13 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
 
     // 2. Check the full brush volume.
     let (blocked, _, yield_kg) = probe_carve_volume(tool, &edit, target)?;
-    let Some(blocked_mat) = blocked else {
+    // Nor is what only its soft rim reaches lowered with the rest.
+    if blocked.is_none() && !(may_mask && rim_blocked(tool, &edit, target)?) {
         return Ok(BrushCheck::Ok { yield_kg });
-    };
+    }
 
     // 3. Take what the tool may of what it reaches, if the stroke allows it.
-    if may_mask && matches!(target, BrushTarget::World { near, .. } if near.is_empty()) {
+    if may_mask && matches!(target, BrushTarget::World { .. }) {
         let only = tool.may_carve();
         let masked = Edit { only: Some(only), ..edit };
         let (_pts, out, total) = brush_cells(&masked, target)?;
@@ -623,8 +650,11 @@ pub fn check_carve_brush(tool: Tool, edit: Edit, hit: [f32; 3], target: &mut Bru
         for ans in out.iter().filter(|a| a.distance <= 0.0 && a.material.is_solid() && only.has(a.material)) {
             yield_kg[ans.material as usize] += per_cell_vol * material_props(ans.material).density_kg_m3;
         }
-        return Ok(BrushCheck::Masked { edit: masked, blocked: blocked_mat, yield_kg });
+        return Ok(BrushCheck::Masked { edit: masked, blocked, yield_kg });
     }
+    let Some(blocked_mat) = blocked else {
+        return Ok(BrushCheck::Ok { yield_kg });
+    };
 
     // 4. Try shrinking the brush toward `hit` until only allowed materials lie inside it.
     let min_radius = max_f32(0.05 * edit.stamp_size, 0.003);
@@ -726,8 +756,10 @@ pub enum BuoyancyState {
         water_y: f32,
         bed_y: f32,
         /// Resting `PlacementTransform::pos[1]` so the hull sits at its Archimedes draft
-        /// (clamped above `bed_y` in shallow water).
+        /// (clamped above `bed_y` in shallow water: `aground`).
         target_y: f32,
+        /// The bed is nearer than the water it needs to float free.
+        aground: bool,
         /// Fraction `[0.15, 0.92]` of the object's vertical height submerged beneath `water_y`.
         submerged_fraction: f32,
         /// Gentle deterministic bobbing amplitude proportional to object scale.
@@ -881,8 +913,11 @@ pub fn compute_buoyancy(
     let target_y = max_f32(float_y, seat_on_bed_y);
     let bob_amplitude = clamp_f32(0.014 * scale, 0.0005, 0.20);
 
-    Ok(BuoyancyState::Floating { water_y, bed_y, target_y, submerged_fraction, bob_amplitude })
+    Ok(BuoyancyState::Floating { water_y, bed_y, target_y, aground: seat_on_bed_y > float_y, submerged_fraction, bob_amplitude })
 }
+
+/// The least water a floating thing is paddled over, times its scale.
+pub const LEAST_DEPTH: f32 = 0.04;
 
 /// Advances a piloted floating object (e.g. a wooden rowboat or felled log raft) smoothly across
 /// water for one tick `dt`, turning by `turn_rate` (rad/s) and paddling forward at `forward_speed`
@@ -931,7 +966,7 @@ pub fn step_floating_move(
     let can_advance = match cand_buoy {
         BuoyancyState::Floating { water_y, bed_y, .. } => {
             // Require at least a shallow water cushion AND open space (no solid wall) at bow!
-            let enough_depth = (water_y - bed_y) >= 0.04 * scale;
+            let enough_depth = (water_y - bed_y) >= LEAST_DEPTH * scale;
             let bow_clear = if abs_f32(forward_speed) > 1e-4 {
                 let sign = if forward_speed >= 0.0 { 1.0 } else { -1.0 };
                 let bow_dist = max_f32((phys.local_hi[2] - phys.local_lo[2]) * 0.52 * scale, 0.25 * scale);
@@ -964,6 +999,8 @@ pub fn step_floating_move(
     candidate_pos[0] = final_xz[0];
     candidate_pos[2] = final_xz[1];
     candidate_pos[1] = match buoy {
+        // Over the bottom it scrapes along no lower than it lies.
+        BuoyancyState::Floating { target_y, aground: true, .. } => max_f32(target_y, cur_tf.pos[1]),
         BuoyancyState::Floating { target_y, bob_amplitude, .. } => {
             let bob = math::sin(elapsed_time * 2.2) * bob_amplitude;
             target_y + bob

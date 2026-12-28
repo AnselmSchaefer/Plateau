@@ -2,15 +2,16 @@
 //! everything riding it, follows that support as one assembly after the
 //! complete translation of every member has been checked.
 use super::{Footing, LayerChange, World};
+use super::clearance::Wood;
 use super::shared::{Box3, corners_box};
-use crate::compose::{Composed, Marked, PlacedElement};
+use crate::compose::PlacedElement;
 use crate::edit::Op;
 use crate::cut::ObjectPhysics;
 use crate::mesh_sdf::MeshSdf;
 use crate::{ClimbOffer, ElementBounds};
 use std::sync::Arc;
 use crate::graph::{Kind, Node, Relation};
-use crate::math::{Exact, dot3};
+use crate::math::Exact;
 use crate::wasm::life::{Anchors, Life};
 use super::history::{Done, When};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,23 +19,9 @@ use crate::{Instance, MeshData, Region, Result, Scene};
 use wasmtime::{bail, format_err};
 
 impl World {
-    /// Conservative scene and player occupancy. Use logical placement bounds,
-    /// independent of the window's carving proxy and fall animation.
+    /// Whether anyone or anything but the element `id` is in the box from `lo` to `hi`.
     pub(super) fn occupied(&self, id: u32, lo: [f32; 3], hi: [f32; 3]) -> bool {
-        self.occupied_except(id, &[], lo, hi)
-    }
-
-    fn occupied_except(&self, id: u32, riders: &[u32], lo: [f32; 3], hi: [f32; 3]) -> bool {
-        let overlaps = |(a, b): Box3| (0..3).all(|k| a[k] <= hi[k] && b[k] >= lo[k]);
-        self.players.values().any(|body| {
-            let [x, y, z] = body.feet.map(|p| p as f32);
-            let r = body.radius();
-            overlaps(([x - r, y, z - r], [x + r, y + body.size, z + r]))
-        }) || !self.scene.area_solids_overlapping(lo, hi, &[]).is_empty()
-            || self.runtime.solid_bounds_except(id, riders).any(overlaps)
-            || self.region.log.sdf_elements.iter().any(|entry| {
-                entry.placed.id != id && !riders.contains(&entry.placed.id) && entry.placed.is_promoted() && overlaps((entry.world_lo, entry.world_hi))
-            })
+        self.in_way(id, &[], (lo, hi), None).is_some()
     }
 
     /// How far the growing element `id` may ever reach from where it was planted, and what limits it
@@ -49,6 +36,30 @@ impl World {
     /// they plant it. It reserves nothing.
     pub fn bounds_if_planted(&self, el: &crate::compose::CompiledElement, tf: crate::compose::PlacementTransform) -> Option<super::room::Bounds> {
         super::room::Bounds::if_planted(el, tf, self.rules.growth_room)
+    }
+
+    /// The seed the next thing placed gets, if none is asked for.
+    pub fn next_seed(&self) -> u64 {
+        self.seed_for(self.next_id)
+    }
+
+    pub(super) fn seed_for(&self, id: u32) -> u64 {
+        self.seed.wrapping_mul(31).wrapping_add(id as u64)
+    }
+
+    /// The largest scale at which `el` could be planted next, turned by `yaw`, in this world as it is
+    /// now, wherever it stands: larger, it would begin outside the room anything may have (`room`).
+    /// `None`: it does not grow, and may be any size.
+    pub fn most_scale(&self, el: &crate::compose::CompiledElement, yaw: f32) -> Option<f32> {
+        let mature = el.definition.mature?;
+        let params = el.definition.parameters(&[]).ok()?;
+        let form = el.definition.forms.first()?;
+        let form = if el.definition.staged { el.definition.forms.get(*params.first()? as usize)? } else { form };
+        let stock = el.definition.switch.map_or(0, |_| crate::wasm::life::SwitchedLight::CAPACITY);
+        // As in the open: dry, and nothing in its way.
+        let value = el.initial(self.next_seed(), &params, form.id, self.clock, stock, &vec![Some(false); form.probes.len()]).ok()?;
+        let body = el.proposed_body(self.next_seed(), &params, &value).ok()?;
+        super::room::most_scale(&body.scene, yaw, mature, self.rules.growth_room)
     }
 
     /// What the whole shape of the growing body `id` reaches now from where it was planted,
@@ -356,9 +367,12 @@ impl World {
             if (m == child && (lo[1] != seat[1] || end.0[1] != at[1]))
                 || (0..3).any(|i| !sweep.0[i].is_finite() || !sweep.1[i].is_finite() || sweep.1[i] - sweep.0[i] > 4.0)
                 || solids.kept.iter().any(|b| penetrates(*b, sweep)) || solids.added.iter().any(|b| penetrates(*b, end))
-                || self.occupied_except(host, moving, sweep.0, sweep.1) || !self.route_points(sweep.0, sweep.1).is_empty()
+                || !self.route_points(sweep.0, sweep.1).is_empty()
             {
                 bail!("blocked anchor motion");
+            }
+            if let Some(why) = self.in_way(host, moving, sweep, None) {
+                bail!("{why}");
             }
             self.growth_rights(pl, sweep)?;
             plan.push((m, to.pos, sweep));
@@ -373,7 +387,10 @@ impl World {
     /// branch stays as it was cut.
     pub(super) fn plan_growth(&self, id: u32, next: &Life) -> Result<Growth> {
         let mut pl = self.find(id).ok_or_else(|| format_err!("missing placement"))?.clone();
-        if self.footing(id) != Some(Footing::Rooted) || pl.locked || self.unsettled()
+        if self.unsettled() {
+            bail!("something is still falling or coming to rest");
+        }
+        if self.footing(id) != Some(Footing::Rooted) || pl.locked
             || self.runtime.parts_of(id).is_some() || self.runtime.affordances_of(id).is_none_or(|a| !a.only_climbs())
         {
             bail!("growth needs a rooted body");
@@ -399,7 +416,7 @@ impl World {
         let bounds = self.bounds(id).ok_or_else(|| format_err!("a growing body has no room"))?;
         let reach = super::room::reach(&pl, &clipped).ok_or_else(|| format_err!("a growing body needs a shape"))?;
         super::room::fits(&el.name, &bounds, &reach)?;
-        let mut solids = added_solids(&old_raw, &body.scene, &pl)?;
+        let solids = added_solids(&old_raw, &body.scene, &pl)?;
         if self.graph.parent_of(id).is_some() {
             // A dormant stump can be cut or carved again before its wake.
             // At least one vertex of the new wood must still meet old material.
@@ -437,8 +454,10 @@ impl World {
         if let Some(why) = self.solid_in_route(&pl, &sdf) {
             bail!("{why}");
         }
-        if self.occupied_except(id, &moving, lo, hi) {
-            bail!("growth space occupied");
+        let kept = old_raw.instances.iter().filter(|i| i.solid).count();
+        let wood = Wood::new(&body.scene, kept, &pl).ok_or_else(|| format_err!("growth needs a solid"))?;
+        if let Some(why) = self.in_way(id, &moving, (lo, hi), Some(&wood)) {
+            bail!("{why}");
         }
         let mut movement = Vec::new();
         for (k, lift) in lifts.iter().enumerate() {
@@ -449,20 +468,8 @@ impl World {
         if assemblies_cross(&movement.iter().map(|&(k, (_, _, sweep))| (k, sweep)).collect::<Vec<_>>()) {
             bail!("blocked anchor motion");
         }
-        let sweeps: Vec<Box3> = movement.iter().map(|&(_, (_, _, sweep))| sweep).collect();
-        let whole = solids.added.len();
-        solids.added.extend(&sweeps);
-        if let Err(why) = self.clear_ground(&pl, &moving, solids.added) {
-            // One box about a trunk and its crown is low and wide where neither is: what hangs
-            // together is looked at by itself.
-            let kept = old_raw.instances.iter().filter(|i| i.solid).count();
-            let mut pieces = solid_pieces(&body.scene, kept, &pl);
-            if pieces.len() == whole {
-                return Err(why);
-            }
-            pieces.extend(sweeps);
-            self.clear_ground(&pl, &moving, pieces)?;
-        }
+        let ways: Vec<Box3> = movement.iter().map(|&(_, (_, _, sweep))| sweep).collect();
+        self.clear_ground(&pl, &moving, &wood, &ways)?;
         let moves = movement.into_iter().map(|(_, (m, to, _))| (m, to)).collect();
         Ok(Growth { placed: pl, local: clipped, climbs: body.climbs, physics, moves, solid: (sdf, old_bounds) })
     }
@@ -514,48 +521,6 @@ impl World {
             self.commit(super::Invalidation::Some { edits: Vec::new(), bounds, water: None });
         }
         self.dirty = true;
-    }
-
-    /// Cover each added solid's box with SDF distance balls. Bisect only
-    /// inconclusive boxes. Missing ground or running out of probes blocks
-    /// growth, even if all the points queried so far were in air.
-    fn clear_ground(&self, pl: &PlacedElement, moving: &[u32], mut boxes: Vec<Box3>) -> Result<()> {
-        let mut budget = 2048usize;
-        while !boxes.is_empty() {
-            budget = budget.checked_sub(boxes.len()).ok_or_else(|| format_err!("growth probe budget exceeded"))?;
-            let points: Vec<_> = boxes.iter().map(|(lo, hi)| [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5)).collect();
-            if self.atlas.land().is_none() && boxes.iter().any(|(lo, hi)| {
-                [lo[0], hi[0]].into_iter().any(|x| [lo[2], hi[2]].into_iter().any(|z| self.region.region.tile_index_at(x.into(), z.into()).is_none()))
-            }) {
-                bail!("growth outside the atlas");
-            }
-            let atlas = self.atlas.for_probes(&self.region.region, &points)?;
-            let mut field = Composed::new(atlas, self.composed());
-            let skip: Vec<u32> = std::iter::once(pl.id).chain(moving.iter().copied()).collect();
-            let mut marked = Marked { skip: &skip, water: false, who: Vec::new() };
-            let mut answers = Vec::new();
-            field.sample_marked(&points, crate::SMALLEST, &mut answers, &mut marked)?;
-            let mut pending = Vec::new();
-            for (((lo, hi), p), answer) in boxes.into_iter().zip(points).zip(answers) {
-                let half = [0, 1, 2].map(|i| (p[i] - lo[i]).most(hi[i] - p[i]));
-                if !answer.distance.is_finite() || answer.distance <= 0.0 {
-                    bail!("growth meets terrain");
-                }
-                if answer.distance > dot3(half, half).sqrt() {
-                    continue;
-                }
-                let axis = (0..3).max_by(|&a, &b| half[a].total_cmp(&half[b])).unwrap();
-                if p[axis] <= lo[axis] || p[axis] >= hi[axis] {
-                    bail!("growth clearance uncertain");
-                }
-                let (mut left, mut right) = (hi, lo);
-                left[axis] = p[axis];
-                right[axis] = p[axis];
-                pending.extend([(lo, left), (right, hi)]);
-            }
-            boxes = pending;
-        }
-        Ok(())
     }
 }
 
@@ -658,15 +623,6 @@ fn box_of(mesh: &MeshData, indices: &[u32], inst: &Instance, pl: &PlacedElement)
         }
     }
     (lo, hi)
-}
-
-/// A box about each connected piece of the solids past the first `kept`.
-fn solid_pieces(shape: &Scene, kept: usize, pl: &PlacedElement) -> Vec<Box3> {
-    let added = shape.instances.iter().filter(|i| i.solid).skip(kept);
-    added.flat_map(|inst| {
-        let mesh = &shape.meshes[inst.mesh as usize];
-        crate::cut::split_mesh_components(mesh).into_iter().map(move |piece| box_of(mesh, piece.as_flattened(), inst, pl))
-    }).collect()
 }
 
 #[cfg(test)]

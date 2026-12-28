@@ -14,7 +14,7 @@ A Plateau **element** is a single Rust file (`element.rs`) that compiles to a st
     `SceneBuilder`.
   - Set `solid: true` on walkable/collidable meshes (bridge decks, trunks, stairs, roofs). Keep
     collision meshes clean and moderate in triangle count; put thin decorative trim (`rails`,
-    `leaves`, `chains`) on separate `solid: false` meshes.
+    `leaves`, `chains`) on separate `solid: false` meshes, each part of them fastened (below).
   - Use `sc.spawn(id, ...)` (`id > 0`) for parts that move, animate, sway, toggle, or should be
     interactive (`F`) or cuttable/relocatable later.
 - **Carvable SDF landform layer (`sdf_bounds() == Some(ElementBounds::new(lo, hi, blend))`)** — use
@@ -47,8 +47,9 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
   say); then adds what `sample` answers, **not** blended: the water in the space it opened, a
   ring of sand at the water's edge. Answer the water as an area does, last, its own shape told
   apart from the sand under it (`Answer::new(sand, Material::Sand).with_water(water)`, `0.12.0`):
-  below its level, within your rim, and down into what your sand coats, no farther
-  (`max(max(outside_rim, p.y - level), opened - SAND_DEEP)`), so it never stands in the air or
+  below its level, out a metre past your rim into your sand (what you open is rounded there, and no
+  air is to stand between), and down into what your sand coats, no farther
+  (`max(max(outside_rim - 1.0, p.y - level), opened - SAND_DEEP)`), so it never stands in the air or
   inside the ground under your sand.
 - Above its water, open the banks back at a slope (one in two: a cone,
   `(outside_rim - 2.0 * p.y) / 5f32.sqrt()`), cut off a little below the water (half the depth:
@@ -74,10 +75,44 @@ fn opens(&self, p: Point, _view: &View) -> Option<f32> {
   about its rim (`World::lake_at`, params `[rx, rz, depth, bank]`), and a river along a course
   measured from the ground, each point no higher than the one before and flowing downhill
   (`World::river_along`, params `[width, depth, bank, x, y, z, ...]`, up to 20 points within 63 m of
-  its origin). Any other element that opens is placed by `World::lay_open`, which finds its rim from
-  its own `opens`. See `elements/lake` and `elements/river`.
+  its origin). Any element that opens, laid by hand too, is placed by `World::lay_open`, which finds its rim from
+  its own `opens`, and gives a lake's or a river's params their `bank`. See `elements/lake` and `elements/river`.
 - Answer `Some` at every point or `None` at every point, whatever the params.
 - What it opens must be within its bounds, as everything it answers is.
+
+## What is fastened to what (`plateau:region@0.16.0` on; required)
+
+Players saw, carve, fell and carry what you make, and only you know what of it hangs on what. The
+solids that do not move are your element's **body** and say nothing. **Every mesh that is not solid,
+and every solid your script moves, says where it is fastened**: begin each part of it with one call,
+at a point *inside* the solid it sits on (a law checks that it is), then build the part.
+
+```rust
+let mut leaves = MeshBuilder::new();
+for b in &boughs {
+    leaves.stiff(b.tip); // a cluster of leaves: goes with the wood that keeps `tip`
+    leaves.ellipsoid(b.tip, point(0.4, 0.3, 0.4), 8, 6, Material::Leaf);
+    leaves.hanging(b.low); // a strand, built pointing down (-y) from there
+    leaves.ribbon(&[(b.low, 0.01, along), (b.low - point(0.0, 0.6, 0.0), 0.004, along)], Material::Leaf);
+}
+let mut leaf = MeshBuilder::new();
+leaf.moving(point(0.0, 1.0, 0.0)); // a door's leaf: one part, at its hinge, spawned solid with id 1
+leaf.cuboid(point(0.5, 1.0, 0.0), point(0.5, 1.0, 0.04), Material::Wood);
+let mut knob = MeshBuilder::new();
+knob.moving(point(0.0, 1.0, 0.0)).on(1); // moved by your script with the leaf, fastened to it
+```
+
+- `stiff(at)`: moss, trim, stones, clusters of leaves. `hanging(at)`: strands, tassels, a rope's loose
+  end; the engine lets it hang straight down however the element lies or is carried, and lies it along
+  the ground. `moving(at)`: what `SetTransform` moves, the whole mesh as one part.
+- `.on(id)`: fastened to the moving solid of that id instead of the body.
+- A part goes **whole** with the piece that keeps its point, and is gone if the point is carved away.
+  So make many small parts, each at its own twig: not one mesh of leaves fastened at the trunk.
+- A moving solid is carved on its own and goes on moving, its hole with it.
+- Put a part's point well inside the wood (a tube's middle line, a bough's end drawn back by its
+  radius), not on its skin.
+- A mesh you place many times (one leaf, `place`d on every twig) says it once, in its own frame: the
+  point is asked where each instance puts it.
 
 ## Coordinate System & Multi-Scale Design
 
@@ -114,8 +149,8 @@ via `site.frame`.
 
 The numbers in the prompt are also given to your element when it runs, as `params()` (call it once,
 in `new`). Write the element from them, not from numbers copied out of the prompt. Then the same
-element fits every site like the one it was made for: any opening, of any shape and size. When the
-player widens the opening, the engine measures it again and gives the element the new numbers.
+element fits every site like the one it was made for: any opening, of any shape and size. It is
+given them once, when it is placed: an opening dug wider later leaves the element as it is.
 
 `params()` is empty when the element is placed for no site. Then make a sensible default, such as
 the shape the prompt describes. Read each number with `param(&p, index, default)`. Lengths are in
@@ -133,6 +168,7 @@ local metres, like the prompt's:
 | 8 | headroom: how far it is from floor to ceiling inside |
 | 9 | 1 if a 1.7 m tall body walks in through it |
 | 10 to 57 | 48 distances from the middle to the outline, in the rim's plane. The `k`th is at the angle `a = k / 48` of a turn, anticlockwise from straight right, so its point is `(r cos a, middle + r sin a, 0)`. Together they are the same outline as `OPENING` |
+| 58 to 61 | room to swing, in radians: how far a leaf that fills the opening turns before it meets the wall or the ground. Hung at its left edge (seen from outside) inwards and outwards, then hung at its right edge inwards and outwards |
 
 For example, `elements/hobbit-door/element.rs` (below) builds its frame, leaf and trim along these
 48 radii.
@@ -157,9 +193,11 @@ When the site has a measured cavity/opening (such as a carved cave, tunnel, or h
     edge so no light or sightlines leak around the rim when shut (at most 3% keyhole opening in the
     interior, zero gaps beside the rim).
   - On `interact(player)` (`F` with crosshair aimed at the leaf or standing before it), animate the
-    leaf open within **4 seconds** (temporarily setting `solid = false` while swinging so it never
-    shoves the player). If the bare opening is walkable, the open doorway MUST leave clear walkable
-    passage for a `1.7 m` tall (`0.51 m` wide) body. Pressing `F` again must shut it tightly again.
+    leaf open within **4 seconds** (`solid = false` while it swings, so it never shoves the player).
+    It swings away from whoever opens it if there is room on that side, else to the other (params 58
+    to 61), and with room on neither, away from them through the soil: it never just stays shut. If
+    the bare opening is walkable, the open doorway MUST leave clear walkable passage for a `1.7 m`
+    tall (`0.51 m` wide) body. Pressing `F` again must shut it tightly again.
 
 ### Fitting open ground, slopes, and shorelines
 
@@ -235,10 +273,16 @@ boats; never fake motion with `SetTransform` of the whole thing. What each part 
   ground, as far as that ground's grip allows (no wheel climbs a wall, none pushes on water).
 - `Part::hull(middle, half_extents)`: a closed volume; water floats it as much as it displaces.
   Without a hull, only the solid of your meshes displaces (a wooden car with an iron motor sinks).
+  What its walls and floor enclose stays dry, however it tips: give it a floor, sides and both ends
+  of solid mesh about the middle of the box.
 - `Part::paddle(blade, area)`: pushed by whoever works the element, as strong as they are; much in
   water, next to nothing in air. `Part::propeller(at, axis, radius)` and `Part::rotor(at, axis,
   radius)` push as hard as the medium's density lets them (a small water propeller barely pushes
-  in air). `Part::jet(at, axis)`: only where it breathes (air, cloud).
+  in air). `Part::jet(at, axis)`: only where it breathes (air, cloud). The disc a propeller or a
+  rotor sweeps is solid to what is about it (ground, walls, boughs; not water, cloud or leaves):
+  hold it clear of the ground it stands on. An oar is what your script turns nearest its paddle,
+  an instance of its own with its oarlock as its origin: with something in its way it is shown
+  lifted or swung about that.
 - `Part::wing(at, up, span, chord)` lifts only moving through air (or cloud; a hydrofoil in water);
   `.steers` turns its flap (aileron, elevator, rudder: a fin's `up` is across). Tilt `up` back a
   little for incidence (a rudder is a fin in the water: a wing whose `up` is across). `Part::sail(at,
@@ -514,10 +558,16 @@ body is sawn. A cut is kept against the instances there were when the body next
 grows: it trims whatever stands in one of those places of the list, new wood too.
 So a stump that sprouts keeps every instance it had, its leaves included (the cut
 has already taken them off), and adds the new wood and leaves after them all.
+A trunk stands in the ground: begin it at least half as deep under `y = 0` as it is
+wide to one side, or 18 cm (the oak's, 17 cm to each side, at -0.19), at every stage, or on a
+slope its underside shows and nobody small meets its wood; `check-element` asks that
+(`foot in the ground`). New wood may grow into the solid ground under the body, never
+into a tunnel there, into ground beside or above it, or into anyone or anything else.
 Use static instances, no lights, switches, parts, seats, controls, commands
 or births. Holds to climb by are allowed: give each one's two anchors in
 `climb_anchors`, in the same order as `offers.climbs`, with its low and
-high ends exactly at those anchors, and offer the same holds from
+high ends exactly at those anchors (a trunk's low end at its foot in the ground, to be
+taken from downhill too), and offer the same holds from
 `affordances` for the same parameters. The trial permits 24,576 indices across instances, a 4 m solid
 span and 2,048 terrain probes per revision.
 
@@ -716,9 +766,10 @@ element's own metres, at scale one.
   - `{ "wait": SECONDS }` of the world's clock.
   - `{ "carve": { "at": POINT, "radius": R } }`: a ball out of it.
   - `{ "cut": { "at": POINT } }`: sawn through there. What still stands is piece 0 and goes on being
-    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again. The saw
-    goes straight across the longest way of what is solid of it, and no nearer to either end than a
-    seventh of that length. A tree whose wood is wider than it is tall is sawn down its middle.
+    "it"; each part that comes off is the next piece. `"piece": N` saws one of those again. On a limb
+    (a bough, less than half of the whole beyond it), the saw goes across the limb, and only that comes
+    off. Else it goes straight across the longest way of what is solid of it, and no nearer to either
+    end than a seventh of that length: a tree whose wood is wider than it is tall is sawn down its middle.
   - `{ "take": N }`: that piece taken away. A trunk left lying on its stump keeps it from growing, and
     so does each bough that came off as a piece of its own.
   - `{ "press": ID }`: `F` on the instance of that id (`sc.spawn(ID, …)`), from within reach.

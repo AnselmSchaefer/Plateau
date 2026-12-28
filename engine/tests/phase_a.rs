@@ -321,7 +321,7 @@ fn pond_expansion_fills_carved_channel_supports_tiny_and_person_physics_and_resp
     // 6. Undoing the breach edit (`WaterLog::recompute_from_edits`) recedes the water cleanly!
     let mut edits_undone = edits.clone();
     edits_undone.pop(); // remove breach
-    let receded = WaterLog::recompute_from_edits(&mut base, &edits_undone).unwrap();
+    let receded = WaterLog::recompute_from_edits(&mut base, WaterLog::default(), &edits_undone, &[]).unwrap();
     assert!(receded.is_empty(), "undoing the pond breach must recede the expanded water");
 
     // 7. SDF distance laws still hold on the expanded pond!
@@ -333,7 +333,7 @@ fn pond_expansion_fills_carved_channel_supports_tiny_and_person_physics_and_resp
 #[test]
 fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
     // 1. A save of only edits and elements parses cleanly with default empty tiles/rules/water.
-    let bare = "plateau-world 14\narea The walled garden\nseed 7\n\
+    let bare = "plateau-world 16\narea The walled garden\nseed 7\n\
                   sdf add sphere 32 0 48 1.5 blend 0.3 mat soil size 1.7\n\
                   element 1 elements/modules/tree.wasm seed 7 pos 32 0 48 yaw 0.5 scale 1 size 1.7 after 1\n";
     let parsed_bare = WorldSave::from_text(bare).unwrap();
@@ -393,6 +393,7 @@ fn world_save_phase_a_manifest_round_trips_bit_exactly_and_a_bare_save_loads() {
         promoted: None,
         clips: Vec::new(), clip_limits: Vec::new(),
         local_edits: Vec::new(),
+        part_edits: Vec::new(),
         author: Some("eve".into()),
         params: Vec::new(),
         locked: false,

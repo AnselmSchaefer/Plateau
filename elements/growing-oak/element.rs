@@ -11,11 +11,13 @@ fn tip(revision: u32) -> Point {
     point(0.3125, if revision == 1 { 0.1875 } else { 1.125 }, 0.0)
 }
 
-// The trunk is a hold for the tiny from the root collar (anchor 1, the
-// root's top cap) up to where the bough leaves it (anchor 2, the bough's
-// first cap), which rises as the oak grows. Anchor 3 marks the living root
-// tip underground so only a viable rooted piece can resprout after a cut.
-// Anchors lie on the surface.
+// The trunk is a hold for the tiny from its foot in the ground (anchor 1),
+// so that whoever stands beside it, downhill too, can take it, up to where
+// the bough leaves it (anchor 2, the bough's first cap), which rises as the
+// oak grows. Anchor 3 marks the living root tip underground so only a viable
+// rooted piece can resprout after a cut. Anchors lie on the surface: the
+// hold's foot is the root's lowest cap too.
+/// The root's top cap.
 const COLLAR: Point = Point { x: 0.0, y: 0.04, z: 0.0 };
 // Bottom of the collar ellipsoid. Even a well-anchored root cannot
 // sprout if the entire collar was sawn away.
@@ -49,7 +51,7 @@ fn trunk(revision: u32) -> Vec<Climb> {
         return vec![];
     }
     let reach = if base == 1 { 0.05 } else { 0.2 };
-    vec![Climb::new("trunk", COLLAR, fork(base), reach, 0.0085, 0.1)]
+    vec![Climb::new("trunk", ROOT_TIP, fork(base), reach, 0.0085, 0.1)]
 }
 
 fn bough(revision: u32) -> MeshBuilder {
@@ -83,20 +85,25 @@ fn shape(seed: u64, revision: u32) -> Scene {
     if base >= 1 {
         let mut shoot = MeshBuilder::new();
         shoot.tint(172, 129, 68);
-        shoot.sweep_tube(&[(point(0.0, 0.04, 0.0), 0.023), (point(0.0, 0.25, 0.0), 0.012)], 10, true, Material::Wood);
+        // From in the ground, and wider than the acorn's cup: a tiny climbs past that.
+        shoot.sweep_tube(&[
+            (point(0.0, -0.19, 0.0), 0.05), (point(0.0, 0.08, 0.0), 0.046), (point(0.0, 0.13, 0.0), 0.021), (point(0.0, 0.25, 0.0), 0.012),
+        ], 10, true, Material::Wood);
         add(shoot, true);
         add(bough(1), true);
         let mut leaves = MeshBuilder::new();
         if base == 1 {
             leaves.tint(154, 209, 67);
             for side in [-1.0, 1.0] {
+                leaves.stiff(point(0.0, 0.22 + side * 0.012, 0.0));
                 leaves.ellipsoid(point(0.052 * side, 0.229 + side * 0.02, 0.0), point(0.056, 0.022, 0.033), 8, 5, Material::Leaf);
             }
         } else {
             let mut wood = MeshBuilder::new();
             wood.tint(168, 130, 97);
             wood.sweep_tube(&[
-                (point(0.0, 0.055, 0.0), 0.17), (point(0.0, 0.6, 0.0), 0.13),
+                // From in the ground, which it grows into: on a slope nothing shows under it.
+                (point(0.0, -0.19, 0.0), 0.18), (point(0.0, 0.055, 0.0), 0.17), (point(0.0, 0.6, 0.0), 0.13),
                 (point(0.0, 1.75, 0.0), 0.1), (point(0.0, 3.0, 0.0), 0.04),
             ], 12, true, Material::Wood);
             add(wood, true);
@@ -113,9 +120,11 @@ fn shape(seed: u64, revision: u32) -> Scene {
                     (point(0.0, y, 0.0), 0.074), (point(0.42 * x, y + 0.2, 0.42 * z), 0.052), (tip, 0.021),
                 ], 8, true, Material::Wood);
                 leaves.tint(112, 160 + i * 13, 61);
+                leaves.stiff(point(0.8 * x, y + 0.59, 0.8 * z));
                 leaves.ellipsoid(tip + point(0.0, 0.21, 0.0), point(0.71, 0.5, 0.68), 10, 6, Material::Leaf);
             }
             leaves.tint(175, 215, 91);
+            leaves.stiff(point(0.0, 2.95, 0.0));
             leaves.ellipsoid(point(0.0, 3.05, 0.0), point(0.95, 0.65, 0.96), 12, 8, Material::Leaf);
             add(wood, true);
         }
@@ -133,6 +142,7 @@ fn shape(seed: u64, revision: u32) -> Scene {
         add(sprout, true);
         let mut fresh = MeshBuilder::new();
         fresh.tint(148, 212, 72);
+        fresh.stiff(point(0.236, 0.505, 0.0));
         fresh.ellipsoid(point(0.24, 0.56, 0.0), point(0.14, 0.09, 0.14), 8, 5, Material::Leaf);
         add(fresh, false);
     }
@@ -222,7 +232,7 @@ impl Lifecycle for Oak {
         ];
         let climbs = trunk(revision);
         if !climbs.is_empty() {
-            anchors.push(Anchor { id: 1, at: COLLAR, part_id: None });
+            anchors.push(Anchor { id: 1, at: ROOT_TIP, part_id: None });
             anchors.push(Anchor { id: 2, at: fork(base), part_id: None });
         }
         if matches!(revision, 1 | 2) {

@@ -548,7 +548,7 @@ fn preview_world(gallery: &Gallery, m: &Manifest, area: &Path, ground: [f32; 3],
     let placed = PlacedElement {
         id: 1, module: module.clone(), seed: SEED, pos: ground, yaw: 0.0, rot: None, scale: 1.0,
         stamp_size: size, after_edits: 0, promoted: None, clips: Vec::new(), clip_limits: Vec::new(),
-        local_edits: Vec::new(), author: None, params, locked: false,
+        local_edits: Vec::new(), part_edits: Vec::new(), author: None, params, locked: false,
     };
     let mut save = WorldSave::with_elements("", SEED, Vec::new(), vec![placed]);
     save.modules.push(SavedModule { path: module, sha256: m.sha256.clone() });
@@ -837,7 +837,7 @@ pub fn best_offer(gallery: &Gallery, words: &str, kind: Kind) -> Option<plateau_
     let asked = plateau_engine::gallery::terms(words).len();
     let query = Query { words: words.to_string(), kind: Some(kind), ..Query::default() };
     gallery.search(&query).ok()?.into_iter().find(|hit| {
-        let own = plateau_engine::gallery::words(&format!("{} {}", hit.row.name, hit.row.tags.join(" ")));
+        let own = plateau_engine::gallery::words(&format!("{} {} {}", hit.row.name, hit.row.shown, hit.row.tags.join(" ")));
         hit.row.refused.is_none() && 2 * hit.matched.len() >= asked && hit.matched.iter().any(|m| own.iter().any(|w| plateau_engine::gallery::names(m, w)))
     })
 }

@@ -3,16 +3,16 @@
 //! **Given a site's params** (`make/ELEMENT_GUIDE.md`, "Params"), it makes
 //! itself for that opening, whatever its shape: its frame follows the outline the params give, a
 //! little into the wall all round, and its leaf fills it. Placed where the site is
-//! (`plateau_engine::fit::fit_to_site`), it fits as it is, and fits again when the opening changes
-//! and it is given the new one's.
+//! (`plateau_engine::fit::fit_to_site`), it fits as it is. It is made for its opening once: dug wider,
+//! that leaves a gap round the door.
 //!
 //! **Given none**, it is round, made for no opening in particular, to fit any round one
 //! (`plateau_engine::fit::fit_transform` turns and scales it until its frame goes a little into the
 //! wall all round): the frame's outer edge is a circle about `MIDDLE`.
 //!
 //! The rim's plane is z = 0, outside is +Z, the sill at the origin. The green leaf hangs from a hinge
-//! at the left of the frame and swings away from whoever opens it with `F`; a small lamp inside is
-//! lit while it stands open.
+//! at the left of the frame and swings away from whoever opens it with `F`, or towards them where only
+//! that side has room for it (the site's params say); a small lamp inside is lit while it stands open.
 //!
 //! Pure procedural `Scene` (`sdf_bounds() == None`): the frame is static and solid, the leaf (`id = 1`)
 //! solid but while it swings (so it never shoves anyone), its planks, straps and knob (`id = 2`) and
@@ -28,15 +28,21 @@ const MIDDLE: f32 = 1.05;
 const BEYOND: f32 = 0.08;
 const WITHIN_RIM: f32 = 0.10;
 const LEAF_IN: f32 = 0.065;
+/// How far into the frame, from its inner edge, the leaf's hinge is.
+const HINGE_IN: f32 = 0.02;
 /// How far the frame goes in and out of the rim's plane.
 const WITHIN: f32 = -0.20;
 const OUT: f32 = 0.12;
 /// The leaf's half thickness.
 const THICK: f32 = 0.045;
-/// How far it swings, in radians, and how long it takes, in seconds.
+/// How far it swings, in radians, if there is room, how far at least for its way to be free, and how
+/// long it takes, in seconds.
 const SWING: f32 = 1.75;
+const ENOUGH: f32 = 1.55;
 const SECONDS: f32 = 1.1;
 const SIDES: usize = 48;
+/// How many lengths each joint between its planks is in.
+const JOINT: usize = 8;
 /// The site's params this door reads (`plateau_engine::site`'s `P_*`): whether there is an opening,
 /// how high its middle is above the sill, how deep it goes, and the first of `SPOKES` radii from
 /// the middle to the outline, anticlockwise from straight right.
@@ -45,6 +51,8 @@ const P_MIDDLE: usize = 3;
 const P_DEPTH: usize = 4;
 const P_RADII: usize = 10;
 const SPOKES: usize = 48;
+/// How far a leaf hung at the left has room to swing: inwards, and next outwards.
+const P_SWING: usize = P_RADII + SPOKES;
 
 /// The opening the door is made for: how high its middle is above the sill, and how far its outline
 /// is from the middle at each of `SPOKES` angles.
@@ -53,13 +61,15 @@ struct Opening {
     middle: f32,
     radii: [f32; SPOKES],
     depth: f32,
+    /// How far the leaf has room to swing inwards and outwards.
+    room: [f32; 2],
     /// Made for no opening in particular.
     round: bool,
 }
 
 impl Opening {
     fn round() -> Opening {
-        Opening { middle: MIDDLE, radii: [MIDDLE; SPOKES], depth: 2.0, round: true }
+        Opening { middle: MIDDLE, radii: [MIDDLE; SPOKES], depth: 2.0, room: [SWING; 2], round: true }
     }
 
     /// The opening `params` give, or the round one if they give none (or none it can use).
@@ -76,7 +86,7 @@ impl Opening {
         if !radii.iter().all(|&r| sane(r)) || !sane(middle) {
             return Opening::round();
         }
-        Opening { middle, radii, depth: max(params[P_DEPTH], 0.1), round: false }
+        Opening { middle, radii, depth: max(params[P_DEPTH], 0.1), room: [0, 1].map(|k| param(params, P_SWING + k, SWING)), round: false }
     }
 
     /// How large it is against the round one: what every measure across it is scaled by.
@@ -104,10 +114,10 @@ struct HobbitDoor {
     opening: Opening,
     /// Where the leaf hangs.
     hinge: Point,
-    /// Whether it is to be open, how far it is (0 to 1), and which way (1 inwards, -1 outwards).
+    /// Whether it is to be open, how far it is (0 to 1), and how far it swings (inwards above nought).
     open: bool,
     done: f32,
-    way: f32,
+    swing: f32,
     moving: bool,
 }
 
@@ -178,7 +188,7 @@ fn disc(m: &mut MeshBuilder, c: Point, r: &dyn Fn(usize) -> f32, half: f32, mate
 impl HobbitDoor {
     fn turn(&self) -> Quat {
         let t = self.done * self.done * (3.0 - 2.0 * self.done);
-        Quat::from_y(self.way * SWING * t)
+        Quat::from_y(self.swing * t)
     }
 
     fn leaf(&self) -> Vec<Command> {
@@ -201,8 +211,8 @@ impl Element for HobbitDoor {
     fn new(seed: u64) -> Self {
         let opening = Opening::of(&params());
         let k = opening.scale();
-        let hinge = point(-(opening.at(SIDES / 2) - WITHIN_RIM * k), opening.middle, 0.0);
-        HobbitDoor { seed, opening, hinge, open: false, done: 0.0, way: 1.0, moving: false }
+        let hinge = point(-(opening.at(SIDES / 2) - (WITHIN_RIM - HINGE_IN) * k), opening.middle, 0.0);
+        HobbitDoor { seed, opening, hinge, open: false, done: 0.0, swing: SWING, moving: false }
     }
 
     fn name(&self) -> &str {
@@ -230,11 +240,13 @@ impl Element for HobbitDoor {
         // Mesh 1: the leaf, about its hinge (so it turns there).
         let centre = middle - self.hinge;
         let mut leaf = MeshBuilder::new();
+        leaf.moving(point(0.0, 0.0, 0.0));
         leaf.tint(88, 236, 128);
         disc(&mut leaf, centre, &leaf_r, THICK, Material::Wood);
 
         // Mesh 2: its trim: plank joints, a rail round its edge, strap hinges, and the knob in its
-        // very middle, on both sides.
+        // very middle, on both sides. All in short lengths, each fastened to the leaf's own wood where
+        // it is, so that a hole made in the leaf takes the trim over it and no more.
         let (top, bottom) = (leaf_r(SIDES / 4), leaf_r(3 * SIDES / 4));
         let (left, right) = (leaf_r(SIDES / 2), leaf_r(0));
         let mut trim = MeshBuilder::new();
@@ -252,16 +264,30 @@ impl Element for HobbitDoor {
                 }
                 let (up, down) = (q * top * reach.sqrt(), q * bottom * reach.sqrt());
                 let mid = 0.5 * (up - down);
-                trim.cuboid(centre + point(x, mid, z), point(0.010, 0.5 * (up + down), 0.006), Material::Wood);
+                let half = 0.5 * (up + down) / JOINT as f32;
+                for n in 0..JOINT {
+                    let y = mid - 0.5 * (up + down) + half * (2 * n + 1) as f32;
+                    trim.stiff(centre + point(x, y, 0.0)).on(1);
+                    trim.cuboid(centre + point(x, y, z), point(0.010, half, 0.006), Material::Wood);
+                }
             }
             trim.tint(70, 190, 100);
             let (z0, z1) = if side > 0.0 { (z - 0.01, z + 0.022) } else { (z - 0.022, z + 0.01) };
-            ring(&mut trim, centre, &|i| leaf_r(i) - 0.185 * k, &|i| leaf_r(i) - 0.055 * k, z0, z1, 0, SIDES, false, Material::Wood);
+            for q in 0..SIDES / 2 {
+                let (x, y) = way(2 * q + 1);
+                let r = leaf_r(2 * q + 1) - 0.12 * k;
+                trim.stiff(centre + point(r * x, r * y, 0.0)).on(1);
+                ring(&mut trim, centre, &|i| leaf_r(i) - 0.185 * k, &|i| leaf_r(i) - 0.055 * k, z0, z1, 2 * q, 2, false, Material::Wood);
+            }
             trim.tint(96, 96, 104);
             for y in [-0.42f32, 0.42] {
-                trim.cuboid(point(0.52 * k, y * k, z + side * 0.018), point(0.40 * k, 0.040 * k, 0.012), Material::Stone);
+                for x in [0.20f32, 0.36, 0.52, 0.68, 0.84] {
+                    trim.stiff(point(x * k, y * k, 0.0)).on(1);
+                    trim.cuboid(point(x * k, y * k, z + side * 0.018), point(0.08 * k, 0.040 * k, 0.012), Material::Stone);
+                }
             }
             trim.tint(255, 214, 96);
+            trim.stiff(centre).on(1);
             trim.ellipsoid(centre + point(0.0, 0.0, z + side * 0.07), point(0.075, 0.075, 0.06), 12, 8, Material::Sand);
             trim.sweep_tube(&[(centre + point(0.0, 0.0, z), 0.03), (centre + point(0.0, 0.0, z + side * 0.06), 0.03)], 8, true, Material::Sand);
         }
@@ -273,6 +299,9 @@ impl Element for HobbitDoor {
             stones.tint((204.0 + shade) as u8, (200.0 + shade) as u8, (190.0 + shade) as u8);
             let out = s.next(0.115, 0.15);
             let wide = s.next(0.09, 0.14);
+            let (x, y) = way(q * 3 + 1);
+            let r = o.at(q * 3 + 1);
+            stones.stiff(middle + point(r * x, r * y, 0.5 * (WITHIN + OUT)));
             ring(&mut stones, middle, &|i| outer(i) - 0.03 * k, &|i| outer(i) + wide * k, WITHIN * 0.3, out, q * 3, 3, true, Material::Stone);
         }
 
@@ -315,8 +344,13 @@ impl Element for HobbitDoor {
         }
         self.open = !self.open;
         if self.open && self.done <= 0.0 {
-            // Away from whoever opens it.
-            self.way = if p.feet.z >= 0.0 { 1.0 } else { -1.0 };
+            // Away from whoever opens it, if it has room there; else to the other side, if it has room
+            // there; and through whatever is in its way only if it has none at all.
+            let away = usize::from(p.feet.z < 0.0);
+            let free = |side: usize| self.opening.room[side] >= ENOUGH;
+            let side = if free(away) || !free(1 - away) { away } else { 1 - away };
+            let far = if free(side) { min(self.opening.room[side], SWING) } else { SWING };
+            self.swing = if side == 0 { far } else { -far };
         }
         self.moving = true;
         let mut commands = self.leaf();

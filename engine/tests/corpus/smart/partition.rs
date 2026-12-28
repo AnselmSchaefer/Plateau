@@ -14,7 +14,10 @@ fn block(tall: bool) -> Scene {
     scene.place(wood, point(0.0, 0.0, 0.0), Quat::IDENTITY, unit, true);
     if LIGHT {
         let button = point(0.0, 0.2, 0.2);
-        scene.spawn(1, wood, button, Quat::IDENTITY, point(0.1, 0.1, 0.1), false);
+        let mut knob = MeshBuilder::new();
+        knob.stiff(point(0.0, 0.0, -0.5)).cuboid(point(0.0, height, 0.0), point(0.2, height, 0.2), Material::Wood);
+        let knob = scene.add_mesh(knob.build());
+        scene.spawn(1, knob, button, Quat::IDENTITY, point(0.1, 0.1, 0.1), false);
         scene.light(1, button, [1.0; 3], 10.0, 1.0);
     }
     scene.build()
