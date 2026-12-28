@@ -521,6 +521,10 @@ impl World {
         if form.probes.is_empty() {
             return Ok(Vec::new());
         }
+        // In the hands it is in no water and against nothing, whatever is where it was picked up.
+        if self.is_held(pl.id) {
+            return Ok(vec![Some(false); form.probes.len()]);
+        }
         let tf = pl.transform();
         let mut samples = vec![None; form.probes.len()];
         let mut points = Vec::new();

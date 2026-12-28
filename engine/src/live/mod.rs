@@ -622,6 +622,12 @@ impl World {
         let mut save = WorldSave::with_elements(self.area_name.clone(), self.seed, self.edits.edits().to_vec(), self.placed.clone());
         save.clock = self.clock;
         save.lives = self.lives.clone();
+        // A save has no hands: what is carried lies where it was picked up, and feels that again.
+        for id in self.held_ids() {
+            if let Some(site) = save.lives.records.get_mut(&id).filter(|r| r.refusal.is_none() && r.paused.is_none()).and_then(|r| r.immersion.as_mut()) {
+                site.check_at = Some(self.clock + 1);
+            }
+        }
         save.projects = self.projects.clone();
         save.mode = self.mode;
         save.tiles = self.tiles.clone();
@@ -1556,6 +1562,8 @@ impl World {
         self.runtime.set_held(id, true, &mut self.scene);
         self.changes.layers.push(LayerChange::Despawn { owner: id });
         self.held.insert(player.to_string(), Held { id, from: pl.transform(), falling: self.unsettled.as_ref().is_some_and(|p| p.unsteady.contains(&id)), shaken: false });
+        // It feels at once that it was taken out of the water.
+        self.check_immersion(id);
         // Carried, no one sits in it or works it (phase M), and it is no body the world steps.
         self.unseat_from(id);
         self.forget_vehicle(id);
