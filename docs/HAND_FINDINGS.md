@@ -192,7 +192,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   soil it lies in (`small_lumps`, `loosened` in `engine/src/edit.rs`). Test:
   `no_pebble_hangs_where_the_shovel_lowered_the_lawn` (`engine/tests/tools.rs`).
 
-### G10. Sitting, the thighs come through the t-shirt — open, low priority
+### G10. Sitting, the thighs come through the t-shirt — fixed 2026-12-28
 
 - **Step:** 3.1. **Seen:** 2026-12-24, picture `1798113927.png`, a person on the garden bench: the hem hangs
   straight down as when standing, runs in between the thighs, and the jeans stick out through it. The
@@ -202,6 +202,10 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   thighs, in the skin weights of `play/src/figure.glb` (made by `play/figure/make_figure.py`).
 - **Fix wanted:** give the hem part of the thighs' weights, or a shape for sitting. Only looks: nothing in
   the world's state changes.
+- **Fixed:** the t-shirt has two bones of its own at its hem (`play/figure/lap.py`, run on `figure.glb` after
+  `make_figure.py`), turned up as far as the thigh under each holds the cloth (`figure::lap`), and a seated
+  body's hands are laid on its thighs, palms down, wherever the thighs are (`pose::Arm::on_lap`, for made
+  characters from their own arms). Test: `the_hem_lies_on_the_lap_and_hangs_down_when_he_stands`; pictures.
 
 ### G11. A bench placed on uneven lawn hovers at one end and is sunk in at the other — fixed 2026-12-28
 
@@ -257,7 +261,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   heavier), a wheel's tyre was left open, and pieces under a cubic centimetre were weighed by their box. The
   bench: `a_bench_sawn_level_with_its_seat_leaves_the_seat_with_its_legs`.
 
-### G13. Sitting on a low seat, the feet go through the floor (boat, tipped bench) — open
+### G13. Sitting on a low seat, the feet go through the floor (boat, tipped bench) — fixed 2026-12-28
 
 - **Step:** 3.4. **Seen:** 2026-12-24, pictures `1798114336.png` (one foot in the lawn) and
   `1798114347.png` (both), a person on each half of the sawn bench. A half has two legs left and lies
@@ -270,6 +274,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Cause:** the figure leans with its seat (`play/src/figure.rs:431`), and its feet are fitted to the ground
   only when it does not sit (`b.seat.is_none()`, `play/src/figure.rs:546`).
 - **Fix wanted:** fit the feet to the ground when sitting too. Only looks. Can go with G10.
+- **Fixed:** whoever sits has the floor under each foot looked for from their seat down, in the frame the seat
+  leans in (`pose::Motion::follow_floor`, `Body::floors`): the feet stand on it, a little further out and
+  the knees higher the lower the seat is, and hang over one too far below. For made characters and the
+  other players too. Rower's seat: soles 17 cm in the boards before, on them now. Test:
+  `the_feet_of_one_who_sits_low_stand_on_the_floor` (three bodies, boat and bench).
 
 ### G14. `C` always takes the board on the ground, never the seat on legs next to it — fixed 2026-12-27
 
@@ -441,7 +450,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Seen again at 7.3 (2026-12-25):** `Shift+I` at the willow, then `F12`: picture `1798222331.png` shows no reading.
 - **Fixed:** the path is said once the picture is taken, below what is read then, and printed in the terminal; the picture shows the reading (`Player::note`).
 
-### G23. A wick taken out of the pond goes on soaking while it is carried — open, low priority
+### G23. A wick taken out of the pond goes on soaking while it is carried — fixed 2026-12-28
 
 - **Step:** 4.8. **Seen:** in the recording only, `target/hand/4.jsonl`, wick 11: placed at tick 35471, picked
   up half a second later (35502), put down on the lawn at 35577.
@@ -451,6 +460,9 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Cause:** what is carried stays at its old place for the engine until it is set down. G21 has to do with
   the same: what leaned on it hears of it only then.
 - **Fix wanted, to be decided:** a carried thing senses nothing, or senses where it is held.
+- **Fixed:** what is carried is in no water and against nothing, whatever is where it was picked up
+  (`World::observations`), and hears of it the tick it is picked up; a save, which has no hands, has it
+  feel again where it lies. Test: `a_wick_taken_out_of_the_water_dries_in_the_hands`.
 
 ### G24. With the stone dug away the oak still does not grow: "growth probe budget exceeded" — fixed 2026-12-27
 
@@ -1194,6 +1206,17 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fixed:** so (`stood` in the save, `engine/src/live/stood.rs`). It holds for whoever left and comes back, too, and for a game alone.
   Tests: `who_comes_back_stands_where_they_last_stood` (`engine/tests/stakes.rs`), and the one of G65.
 
+### G68. The Gallery offers builds the engine refuses, and the commands that name them fail — fixed 2026-12-28
+
+- **Step:** 8.1. **Seen:** 2026-12-28, going through the document's own commands: `plateau gallery leave willow` and
+  `review wayside-willow` said "the area's module is refused: it gives workings, which the engine does not use".
+- **Cause:** the Gallery on this machine holds builds from a time when the contract was still being changed: they name
+  the same `plateau:region@0.16.0` and give a function this engine does not know. `Manifest::refusal` looked only at the name.
+- **Fixed:** the bytes themselves are looked at whenever a manifest is read (`gallery::unfit`), so such an entry
+  "needs rebuilding", and a name, the palette and `L` pass it over. A search shows what works here first. Test
+  `a_name_does_not_mean_a_module_the_engine_refuses_though_it_names_the_same_contract` (`make/tests/gallery.rs`).
+  `plateau gallery import --all` was run here, so the Gallery has the builds of today beside the old ones.
+
 ## Common causes
 
 The user, 2026-12-25: these are to be solved **in a lasting way, not one by one**. So where findings share
@@ -1269,7 +1292,10 @@ and takes whatever comes out.
 
 ## Mistakes in the hand-test document
 
-To be put right in `docs/HAND_TEST.html` and printed to the PDF again.
+All (D1 to D29) put right in `docs/HAND_TEST.html` on 2026-12-28 and printed to the PDF again: where a finding
+below was worked around in a step and has since been fixed, the step says what is seen now. New there: session 11,
+what was mended, and in "Set up once" the line that takes what is built into the Gallery (G68). The copter's lever (D11)
+is as it was, and the step says so.
 
 - **D1, step 1.9:** `J` goes through **five**: Nimble Tiny, Plain Person, Strong Person, **Badger**
   (`made/characters/badger`), yourself. The Badger stays in the game.
@@ -1376,10 +1402,10 @@ To be put right in `docs/HAND_TEST.html` and printed to the PDF again.
   line has the same box for its long dash (`play/src/main.rs:2748`), picture `1798115917.png` (3.14).
 - **S3** (fixed 2026-12-27, see G26)**:** the trial's puddle looks like a blue slab lying on the ground (`engine/src/trial.rs:429`). See G26.
 - **S4** (fixed 2026-12-27: the text stands on a dark ground, with a shadow)**:** the white text at the top left is hard to read over pale rock.
-- **S5:** fine slanting stripes on the shaded facets of an oak's leaves, seen in picture
+- **S5** (fixed 2026-12-28: a crown's few flat faces are lit as the round thing they stand for but shaded each other as flat ones; where one turns from the sun its shadow is now asked at the round thing's skin, `surface.wesl`; before and after compared in pictures)**:** fine slanting stripes on the shaded facets of an oak's leaves, seen in picture
   `1798112450.png` (2026-12-24), much like the shadow lines PR #53 cleared from coarse ground. Not
   looked into.
-- **S6:** from under water, a tiny sees the pond's surface as a grid of dark tiles with torn strips
+- **S6** (fixed 2026-12-28: they were the chunks' skirts; from level water a chunk's edge now goes on along the water, `chunk::skirt`; test `nothing_hangs_down_from_level_water`. Still so: under water only its top is drawn, not the pond's floor, so below there is the sky's colour)**:** from under water, a tiny sees the pond's surface as a grid of dark tiles with torn strips
   hanging between them, pictures `1798112751.png` and `1798112755.png`, and in the trial's
   puddle `1798125478.png` and `1798125493.png`. Perhaps the edges (skirts) of
   the water's chunks. Not looked into.

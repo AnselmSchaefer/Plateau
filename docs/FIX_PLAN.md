@@ -16,7 +16,7 @@ fixed, and what "done" means. One session per group, one after another: many of 
 | 4 | Building by design | G57, G59, G60, G58; `BUILD_BY_DESIGN.md`, "What is still missing" | done 2026-12-27 |
 | 5 | Shared worlds | G64, G65, G66, G67, G61, G53; left over from 4: a step that takes away, designs in a shared world | done 2026-12-27 |
 | 6 | Other important ones | G51, G24, G31, G25, G28, G49, G20, G32, G43, G18, G19; beside them G27, G30 | done 2026-12-27 |
-| 7 | Small ones, and the hand test itself | G1, G4, G5, G9–G17, G22, G23, G26, G29, G34, G35, G41, G45, G47, G50, G52, Q1, S2–S6, D1–D29 | open |
+| 7 | Small ones, and the hand test itself | G1, G4, G5, G9–G17, G22, G23, G26, G29, G34, G35, G41, G45, G47, G50, G52, Q1, S2–S6, D1–D29; beside them G68 | done 2026-12-28 |
 
 Why so:
 
@@ -97,3 +97,10 @@ What each group left to be tried in the window, once group 7 is done.
   `0`; standing under the crown to be while it grows; the grown oak on a slope, climbed by a tiny from the lawn; a tunnel dug under a sapling (it
   does not grow, and says why); a tiny on the rope, not aiming well; `F9` in a trial at 64x; undo of a stroke in a trial with puddles; the
   island recording to its end, then walking; a tree sawn apart, each piece aimed at with `K`; `plateau gallery inspect willow`.
+- **7:** session 11 of `HAND_TEST.pdf` goes through these and those above. Of this group: the shovel over stone (left whole) and through
+  pebbles (gone with the soil); a bench on a slope, and on one too steep to lean with; a bench, a rowboat and a sawn-off seat sat on, looked at
+  from the front (feet on what is under them, the shirt's hem on the lap, the hands on the thighs); a rowboat rowed along the amphibious car
+  (the oars give way) and into a floating log (it is pushed off); the copter's rotor against the wall and into a crown (stopped, let through); a
+  tiny walking over the pond to floating wood; a hull that tips, dry inside; a lake on a gentle slope and on a steep one (refused, with why);
+  a wick taken out of the pond, dry in the hands; the pond from below (a tiny let rise in the deep); a crown's shaded side; `Z` and `Y` with
+  nothing in hand; `F12` (the words stay); `F` at a lamp that cannot shine; `L` on an oak whose version differs only in colour.
