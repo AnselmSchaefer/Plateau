@@ -53,6 +53,10 @@ const ROUGH_TURN: f32 = 0.95;
 const SMALLEST_BLOCK: usize = 4;
 /// Points asked down each end of a skirt for where the solid beneath it is deepest (`skirt`).
 const SKIRT_STEPS: usize = 8;
+/// Water is level where its normal is at least so upright (cos), and its strip runs so far beneath it,
+/// of the strip's own depth.
+const LEVEL_WATER: f32 = 0.95;
+const WATER_SEAM: f32 = 0.01;
 /// A voxel is a twentieth of the height of the viewer the chunk is asked for (POC_PLAN.md,
 /// "Detail per size").
 pub const VOXELS_A_HEIGHT: f32 = 20.0;
@@ -2573,7 +2577,9 @@ fn shade(
 /// metre) and stood out of its far side, its normals facing away, as dark lines along the chunks'
 /// edges that went when one came near (played by hand, 2026-11-29). Read from the chunk's own
 /// corners instead, the depth was no better than a voxel can tell, and a slab thinner than one still
-/// showed a line. Gives how many points it asked.
+/// showed a line. From an edge of level water it goes on along the water instead, a hair beneath it:
+/// water is seen from below too, and there the strips hung down from its top as pale torn bands
+/// about every chunk (hand test, S6). Gives how many points it asked.
 fn skirt(area: &mut dyn Region, mesh: &mut Mesh, depth: f32, origin: [f64; 3], size: f32) -> Result<usize> {
     // Key edges by exact endpoint position bits so sharp internal step creases (two distinct vertex
     // indices with different normals sharing exact positions) are recognized as interior edges and
@@ -2610,31 +2616,63 @@ fn skirt(area: &mut dyn Region, mesh: &mut Mesh, depth: f32, origin: [f64; 3], s
     let mut ends: Vec<u32> = open.iter().flat_map(|&(a, b)| [a, b]).collect();
     ends.sort_unstable();
     ends.dedup();
-    let mut points = Vec::with_capacity(ends.len() * SKIRT_STEPS);
-    for &v in &ends {
+    // Which way each end's strip goes: outward along level water, else into the solid.
+    let level = |v: u32| mesh.materials[v as usize] == Material::Water && mesh.normals[v as usize][1] > LEVEL_WATER;
+    let mut out_from = vec![[0.0f32; 3]; ends.len()];
+    let at = |v: u32| ends.binary_search(&v).expect("an end of an edge");
+    for &(a, b) in &open {
+        let (pa, pb) = (mesh.positions[a as usize], mesh.positions[b as usize]);
+        let along = [0, 1, 2].map(|i| pb[i] - pa[i]);
+        for v in [a, b] {
+            if level(v) {
+                let o = crate::math::cross3(along, mesh.normals[v as usize]);
+                let len = crate::math::dot3(o, o).sqrt().most(1e-12);
+                let sum = &mut out_from[at(v)];
+                *sum = [0, 1, 2].map(|i| sum[i] + o[i] / len);
+            }
+        }
+    }
+    // As a step of a whole strip's depth, and how far beneath the surface it begins.
+    let ways: Vec<([f32; 3], f32)> = ends
+        .iter()
+        .zip(&out_from)
+        .map(|(&v, &o)| {
+            let len = crate::math::dot3(o, o).sqrt();
+            if level(v) && len > 1e-3 { (o.map(|c| c / len), WATER_SEAM * depth) } else { (mesh.normals[v as usize].map(|c| -c), 0.0) }
+        })
+        .collect();
+    let end = |v: u32, (way, under): ([f32; 3], f32), t: f32| -> [f32; 3] {
         let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
+        [0, 1, 2].map(|i| p[i] + way[i] * t - n[i] * under)
+    };
+    let mut points = Vec::with_capacity(ends.len() * SKIRT_STEPS);
+    for (&v, &way) in ends.iter().zip(&ways) {
         for k in 1..=SKIRT_STEPS {
-            let t = depth * k as f32 / SKIRT_STEPS as f32;
-            points.push([0, 1, 2].map(|a| (origin[a] + (p[a] - n[a] * t) as f64) as f32));
+            let p = end(v, way, depth * k as f32 / SKIRT_STEPS as f32);
+            points.push([0, 1, 2].map(|a| (origin[a] + p[a] as f64) as f32));
         }
     }
     let mut out = Vec::new();
     sample(area, &points, size, &mut out)?;
     let mut lowered = vec![u32::MAX; mesh.positions.len()];
+    let mut hung = Vec::with_capacity(ends.len());
     for (e, &v) in ends.iter().enumerate() {
         let (mut best, mut lowest) = (0.0, f32::INFINITY);
+        let beside = ways[e].1 > 0.0;
         for k in 1..=SKIRT_STEPS {
             let d = out[e * SKIRT_STEPS + k - 1].drawn();
             if d >= 0.0 {
                 break;
             }
-            if d < lowest {
+            if d < lowest || beside {
                 (best, lowest) = (depth * k as f32 / SKIRT_STEPS as f32, d);
             }
         }
-        let (p, n) = (mesh.positions[v as usize], mesh.normals[v as usize]);
-        mesh.positions.push([0, 1, 2].map(|i| p[i] - n[i] * best));
-        mesh.normals.push(n);
+        hung.push(end(v, ways[e], best));
+    }
+    for (p, &v) in hung.into_iter().zip(&ends) {
+        mesh.positions.push(p);
+        mesh.normals.push(mesh.normals[v as usize]);
         mesh.materials.push(mesh.materials[v as usize]);
         mesh.open.push(mesh.open[v as usize]);
         lowered[v as usize] = mesh.positions.len() as u32 - 1;

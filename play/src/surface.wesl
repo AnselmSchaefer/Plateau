@@ -385,6 +385,29 @@ fn fragment(
         }
     }
 
+    // A crown, a stone or a hull of few flat faces is lit as the round thing it stands for, but its
+    // flat faces cast its shadow. Where one turns from the sun it lies in that shadow, or just at it,
+    // while the round thing there is still lit: stripes, and dark steps along the faces' edges (hand
+    // test, S5). So there its shadow is asked where the round thing's skin would be: out along the
+    // normal by the most a face of a thing so round lies within it, how round it is told by how fast
+    // its normal turns from pixel to pixel.
+    @if(VERTEX_UVS_B) {
+        if in.uv_b.y == 0.0 && lights.n_directional_lights > 0u {
+            let to_sun = normalize(lights.directional_lights[0].direction_to_light);
+            let px = dpdx(in.world_position.xyz);
+            let py = dpdy(in.world_position.xyz);
+            let n = normalize(in.world_normal);
+            var face = normalize(cross(px, py));
+            face = select(-face, face, dot(face, n) >= 0.0);
+            let turns = max(length(dpdx(n)) / max(length(px), 1e-6), length(dpdy(n)) / max(length(py), 1e-6));
+            let away = 1.0 - smoothstep(0.25, 0.6, dot(face, to_sun));
+            let within = min(0.06 / max(turns, 0.05), 0.25);
+            let round = smoothstep(0.05, 0.1, turns);
+            pbr_input.world_position = vec4<f32>(pbr_input.world_position.xyz + n * (within * away * round), pbr_input.world_position.w);
+            pbr_input.world_normal *= 1.0 + 2.0 * away;
+        }
+    }
+
     // Water: subtle distance-attenuated surface ripples; the sky in it is laid on once it is lit.
     let is_water = rough < 0.2;
     var open_sky = 1.0;
