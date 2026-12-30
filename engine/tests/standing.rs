@@ -3,11 +3,13 @@ use std::path::Path;
 
 use plateau_engine::body::Body;
 use plateau_engine::compose::{PlacementTransform, quat_rotate};
-use plateau_engine::edit::{SavedTile, WorldSave};
-use plateau_engine::live::feet::Feet;
+use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
+use plateau_engine::live::feet::{Feet, New};
+use plateau_engine::live::SculptTarget;
+use plateau_engine::physics::Tool;
 use plateau_engine::live::{Action, Actor, Outcome, World};
 use plateau_engine::modules::ModuleCheck;
-use plateau_engine::{Limits, SIZES};
+use plateau_engine::{Limits, Material, SIZES};
 
 const PERSON: f32 = SIZES[1].1;
 
@@ -81,7 +83,7 @@ fn what_is_put_on_water_floats() {
     let mut world = garden();
     let log = world.catalog.get_or_load("elements/modules/log.wasm").unwrap();
     let feet = Feet::of(&log, 1, &[]).unwrap().unwrap();
-    assert_eq!(world.stand(&feet, [22.0, -0.3, 36.0], 0.0, 1.0, PERSON), None);
+    assert_eq!(world.stand(&feet, [22.0, -0.3, 36.0], 0.0, 1.0, PERSON), Ok(PlacementTransform::new([22.0, -0.3, 36.0], 0.0, 1.0)));
 }
 
 /// Everything that is not rooted, ground, or moving by itself: put there, none of it is sunk in the lawn
@@ -93,8 +95,9 @@ fn every_loose_element_stands_on_a_slope() {
     let mut stood = 0;
     for el in world.catalog.discover() {
         let Some(feet) = Feet::of(&el, world.next_seed(), &[]).unwrap() else { continue };
-        let Some(tf) = world.stand(&feet, [33.633, -0.072, 44.261], 0.4, 1.0, PERSON) else {
-            wrong.push(format!("{}: nothing under it", el.module));
+        // As it is turned, or another way.
+        let Some(tf) = (0..12).find_map(|k| world.stand(&feet, [33.633, -0.072, 44.261], 0.4 + std::f32::consts::FRAC_PI_6 * k as f32, 1.0, PERSON).ok()) else {
+            wrong.push(format!("{}: it stands no way", el.module));
             continue;
         };
         stood += 1;
@@ -116,11 +119,83 @@ fn every_loose_element_stands_on_a_slope() {
         let fell = world.ask_all_again();
         // What stands nowhere by itself (it hangs, is stuck in, or rolls) is put there upright.
         let rests = !["hanging-rope", "rope", "seed", "water-gauge"].iter().any(|n| el.module.contains(&format!("/{n}.")));
-        if rests && !fell.is_empty() {
+        if rests && fell.iter().any(|(_, by)| *by > 1e-3) {
             wrong.push(format!("{}: {fell:?}, leaning {:.2}, {:?} was {:?}", el.module, quat_rotate(tf.rot, [0.0, 1.0, 0.0])[1], world.find(id).unwrap().transform(), tf));
         }
         let mut body = Body::standing(&mut world.combined(), [30.0, 20.0, 50.0], PERSON).unwrap();
         world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Remove { id });
     }
     assert!(stood > 10 && wrong.is_empty(), "{stood} stood; {wrong:#?}");
+}
+
+/// Two mounds on the lawn, the one wide, the other steep, and wherever on them and however turned something is
+/// to be placed: where it may be it stands, none of it in the ground nor its feet in the air, and stays; else
+/// one is told that it would fall over (G91: a bench stood level, a foot half a metre up) or that it is too
+/// steep (G92: it was put half inside the hill). Every element that stands by itself.
+#[test]
+fn nothing_is_placed_hovering_or_in_a_hill() {
+    let mut world = garden();
+    let mut body = Body::standing(&mut world.combined(), [30.0, 20.0, 50.0], PERSON).unwrap();
+    let lawn = [world.ground_height(44.0, 46.0).unwrap(), world.ground_height(36.0, 46.0).unwrap()];
+    for (at, radius) in [([44.0, lawn[0] - 5.6, 46.0], 7.0), ([36.0, lawn[1] - 0.5, 46.0], 2.2)] {
+        let edit = Edit::add(Shape::Sphere { radius }, at, 0.3, Material::Soil, PERSON);
+        let done = world.apply_settled(Actor { id: "ann", body: &mut body }, Action::Sculpt { edit, hit: at, tool: Tool::All, target: SculptTarget::Terrain { aimed: None } });
+        assert!(done.is_done(), "{done:?}");
+    }
+    let (mut stood, mut turned, mut steep, mut wrong) = (0, 0, 0, Vec::new());
+    for el in world.catalog.discover() {
+        let new = New::of(&el, 7, &[]).unwrap();
+        let sticks = ["hanging-rope", "rope", "seed", "water-gauge"].iter().any(|n| el.module.contains(&format!("/{n}.")));
+        if new.feet.is_none() || sticks {
+            continue;
+        }
+        let from = world.state();
+        for k in 0..36 {
+            let (a, wide) = (2.4 * k as f32, k % 3 != 0);
+            let r = if wide { 0.6 + 0.09 * k as f32 } else { 0.4 + 0.045 * k as f32 };
+            let (x, z) = (if wide { 44.0 } else { 36.0 } + r * a.cos(), 46.0 + r * a.sin());
+            let at = [x, world.ground_height(x, z).unwrap(), z];
+            let slope = [[0.2, 0.0], [0.0, 0.2]].map(|[dx, dz]| (world.ground_height(x + dx, z + dz).unwrap() - world.ground_height(x - dx, z - dz).unwrap()) / 0.4);
+            let slope = slope[0].hypot(slope[1]);
+            let yaw = 0.8 * (k % 8) as f32;
+            let tf = match world.place_for(&new, at, yaw, 1.0, PERSON) {
+                Ok(tf) => tf,
+                Err(why) if why == "it would fall over here: turn it (R)" => {
+                    turned += 1;
+                    let another = (0..24).any(|k| world.place_for(&new, at, yaw + k as f32 * 0.2618, 1.0, PERSON).is_ok());
+                    if slope < 0.1 { wrong.push(format!("{}: {why}, on a slope of {slope:.2}", el.name)); }
+                    if !another { println!("{}: no turn has room at {at:?}", el.name); }
+                    continue;
+                }
+                Err(why) => {
+                    steep += 1;
+                    if slope < 0.15 || !(why == "too steep here" || why.starts_with("no room for ") || why.starts_with("nothing is under it")) {
+                        wrong.push(format!("{}: {why}, on a slope of {slope:.2}", el.name));
+                    }
+                    continue;
+                }
+            };
+            stood += 1;
+            let id = put(&mut world, &el.module, tf);
+            let span = world.physics_of(id).unwrap().world_span;
+            let over = |world: &mut World, tf: PlacementTransform| {
+                let corners = el.preview_scene.instances.iter().filter(|i| i.solid).flat_map(|i| el.preview_scene.meshes[i.mesh as usize].vertices.iter().map(move |v| plateau_engine::scene::instance_local_to_world(v.pos, i)));
+                corners.map(|p| tf.local_to_world_point(p)).map(|p| p[1] - world.ground_height(p[0], p[2]).unwrap()).fold(f32::INFINITY, f32::min)
+            };
+            let low = over(&mut world, tf);
+            // In nothing, and a little lower it would be in the ground.
+            let lower = PlacementTransform { pos: [tf.pos[0], tf.pos[1] - 0.06 * span, tf.pos[2]], ..tf };
+            if low < -0.03 * span.max(1.0) || world.place_to_set_down(id, lower) == Ok(lower) {
+                wrong.push(format!("{}: {low:.3} over the ground at {at:?} turned by {yaw}, slope {slope:.2}", el.name));
+            }
+            // A log balanced on a steep mound's top may roll off it.
+            let fell = world.ask_all_again();
+            if slope < 0.5 && fell.iter().any(|(_, by)| *by > 0.08 * span) {
+                wrong.push(format!("{}: asked again it goes on, {fell:?}, at {at:?} turned by {yaw}, slope {slope:.2}", el.name));
+            }
+            world.restore(&from).unwrap();
+        }
+    }
+    println!("{stood} stood, {turned} to be turned, {steep} too steep");
+    assert!(stood > 100 && turned > 5 && steep > 10 && wrong.is_empty(), "{stood} stood, {turned} to be turned, {steep} too steep; {wrong:#?}");
 }

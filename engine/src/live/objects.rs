@@ -94,7 +94,8 @@ impl World {
             if level > 1e-3 {
                 self.pending.pushed.insert(upper_id, ([n[0] / level, n[2] / level], None));
             }
-        } else if upright {
+        } else if upright && orig_tf.local_to_world_dir(plane.normal)[1].abs() > 0.5 {
+            // What stands on the cut goes over the way it was sawn; the half of a bench stands beside it.
             let flen = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt();
             let (fx, fz) = if flen > 1e-3 { (dir[0] / flen, dir[2] / flen) } else { (-math::sin(actor.body.yaw), -math::cos(actor.body.yaw)) };
             self.pending.pushed.insert(upper_id, ([fx, fz], None));

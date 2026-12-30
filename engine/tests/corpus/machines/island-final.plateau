@@ -14,9 +14,9 @@ policy 21 10 owners ann visitor none,none,none,own border 2 spawn 3 role builder
 element 2 elements/modules/tree.wasm seed 5 pos 1352 -22.874153 656 yaw 0 scale 1 size 1.85 after 0 promoted 0 clip -0 -1 -0 -0.8500004 author ann
 el-sdf 2 carve sphere 0 0.8450012 0 0.01 blend 0 mat none size 0.017 tool saw mode world
 element 4 elements/modules/tree.wasm seed 5 pos 1387.0034 -24.038034 654.75 yaw 0 scale 1 size 1.85 after 0 rot 0.70710677 0 0 0.7071068 clip 0 1 0 0.8500004 clip -0 -1 -0 -1.6500444 author ann
-element 5 elements/modules/tree.wasm seed 5 pos 1351.5983 -23.19253 655.65295 yaw 0 scale 1 size 1.85 after 0 rot 0.29802087 0.18428238 -0.5044381 0.7891551 clip 0 1 0 0.8500004 clip 0 1 0 1.6500444 author ann
-element 7 elements/modules/bench.wasm seed 5 pos 1348.3192 -23.228748 659.96094 yaw 0 scale 1 size 1.85 after 0 rot 0.047447506 0.014700498 -0.315173 0.9477334 clip -1 -0 -0 -0 author ann
-element 8 elements/modules/bench.wasm seed 5 pos 1348.605 -22.19013 660.1197 yaw 0 scale 1 size 1.85 after 0 rot 0.060795147 0.054981623 -0.6550437 0.75113165 clip 1 0 0 0 author ann
+element 5 elements/modules/tree.wasm seed 5 pos 1351.6464 -23.18094 655.63556 yaw 0 scale 1 size 1.85 after 0 rot 0.2952842 0.18169083 -0.50843453 0.7882196 clip 0 1 0 0.8500004 clip 0 1 0 1.6500444 author ann
+element 7 elements/modules/bench.wasm seed 5 pos 1347.9769 -23.210354 659.9695 yaw 0 scale 1 size 1.85 after 0 rot 0.0420679 0.012653648 -0.3051421 0.95129305 clip -1 -0 -0 -0 author ann
+element 8 elements/modules/bench.wasm seed 5 pos 1348.0258 -22.568785 659.9024 yaw 0 scale 1 size 1.85 after 0 rot 0 0 -0.24388476 0.9698042 clip 1 0 0 0 author ann
 played ann 0.4
 played bea 0.4
 stood ann 1348 -22.940248768776655 661 0 1.85

@@ -116,7 +116,7 @@ fn a_tiles_owner_sets_its_mode() {
     let mut world = open(garden_save(WorldMode::World, RolePolicy::builder()));
     let [mut ann, mut bea, mut cal] = three(&mut world);
     let lawn = ann.feet[1] as f32;
-    let spot = |x: f32| [x, lawn, 54.0];
+    let spot = |x: f32| [x, lawn, 52.0];
 
     refused(&mut world, CAL, &mut cal, dig(spot(42.0)), "only available in workshop mode");
     refused(&mut world, ANN, &mut ann, rule(RuleChange::Mode(Some(WorldMode::Workshop))), "only its owners");
@@ -158,7 +158,7 @@ fn the_lands_owner_sends_anothers_thing_back_after_notice() {
     let mut world = open(garden_save(WorldMode::Workshop, RolePolicy::builder()));
     let [mut ann, mut bea, mut cal] = three(&mut world);
     let lawn = ann.feet[1] as f32;
-    let log = done(&mut world, ANN, &mut ann, place(LOG, [40.0, lawn + 0.3, 54.0]))[0];
+    let log = done(&mut world, ANN, &mut ann, place(LOG, [40.0, lawn + 0.3, 52.0]))[0];
 
     // Not outright, by no one but its owner.
     refused(&mut world, CAL, &mut cal, Action::Remove { id: log }, "give notice");
@@ -452,7 +452,7 @@ fn what_an_owner_takes_back_is_kept_for_its_maker() {
     let mut world = open(garden_save(WorldMode::Workshop, RolePolicy::builder()));
     let [mut ann, mut bea, mut cal] = three(&mut world);
     let lawn = ann.feet[1] as f32;
-    let at = [42.0, lawn + 0.3, 54.0];
+    let at = [42.0, lawn + 0.3, 52.0];
     let log = done(&mut world, BEA, &mut bea, place(LOG, at))[0];
     let on = world.find(log).unwrap().pos;
     done(&mut world, CAL, &mut cal, Action::TakeBack { at: on });

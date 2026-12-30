@@ -39,7 +39,8 @@ fn place_as(world: &mut World, body: &mut Body, owner: &str, name: &str, params:
     let id = world.next_id;
     let action = Action::Place {
         module: format!("elements/modules/{name}.wasm"),
-        pos: [27.0 + id as f32 * 0.2, 0.0, 48.0],
+        // Side by side: past the first, lamps and seeds each in a row of their own.
+        pos: [27.0 + id as f32 * 0.2, 0.0, match name { "lamp" if id > 1 => 48.8, "seed" if id > 1 => 48.4, _ => 48.0 }],
         yaw: 0.0,
         rot: None,
         scale: 1.0,

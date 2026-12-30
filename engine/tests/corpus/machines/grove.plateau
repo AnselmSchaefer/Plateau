@@ -7,7 +7,7 @@ life 2 {"value":{"form":1,"state":[1,0,0],"last":60,"stock":0,"wake_at":120},"bo
 life 3 {"value":{"form":3,"state":[1,184,11],"last":0,"stock":0,"wake_at":null},"born":0,"since":0,"generation":1,"sequence":null,"refusal":null,"room":[[-1.56,-0.2,-1.53],[1.56,3.7,1.53]]}
 tile 0 0 areas/modules/garden.wasm seed 1
 module areas/modules/garden.wasm sha256 5164d81a4c660af62020a071f8a679d172865d172d69a402a235ab29fb6efbb9
-module elements/modules/branch-platform.wasm sha256 2550bc6ff047c2ff6b8a851ba1ce2ca86b70711cb4219dfe040b71624236e991
+module elements/modules/branch-platform.wasm sha256 f8a74d80aac8aef3c8ea6af012bdc1f4965b3296023c8e61d83d6852a691e37e
 module elements/modules/growing-oak.wasm sha256 8944c0cb5cb564d5e071473a7faab2208bcac723314a43b00f3d4730f62c3f40
 module elements/modules/hanging-rope.wasm sha256 664abdfacccd61f1d01b7b8eba269c4498109ea0faecbd6b47f6bec4ba1fce4b
 module elements/modules/tiny-house.wasm sha256 578f6c2830d2b067e81be32234121dfc7a373bfbff6deb66a7eb71912996973b
@@ -20,7 +20,7 @@ element 4 elements/modules/branch-platform.wasm seed 5 pos 20.3125 0.2575 24 yaw
 element 5 elements/modules/hanging-rope.wasm seed 5 pos 20.3715 0.0765 24 yaw 0 scale 1 size 1.7 after 0 author ann params 1 0.195
 element 6 elements/modules/tiny-house.wasm seed 5 pos 20.2825 0.2715 24 yaw 0 scale 1 size 1.7 after 0 author ann
 stood ann 20 0 26 0 1.7
-relkind branch-platform/mount from element to element one_per_from holds_up moves_with acyclic cut ends remove ends move ends values 1
+relkind branch-platform/mount from element to element one_per_from holds_up moves_with acyclic cut anchor remove ends move ends values 1
 rel rests_on 4 1
 rel rests_on 5 4
 rel rests_on 6 4

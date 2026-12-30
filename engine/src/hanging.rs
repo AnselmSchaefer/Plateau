@@ -4,7 +4,8 @@
 //!
 //! Only how it looks: nothing here is solid, and no rule or save hangs on it. The tree's own frame is
 //! turned back upright about each strand's point (its yaw kept, so it hangs on the side it was made
-//! on), and what then reaches below the ground (`Ground`) is laid along it, outwards.
+//! on), and what then reaches below the ground (`Ground`) is laid along it, outwards: a strand bent over it,
+//! what is stiff in itself (a lantern's head) turned about its point until it lies on it, on its side.
 
 use crate::compose::{PlacementTransform, quat_conj, quat_mul, quat_normalize, quat_rotate};
 use crate::math::Exact;
@@ -28,6 +29,8 @@ pub struct Hung {
     /// How far down it reaches, and which way along the ground it goes on from there.
     long: f32,
     along: [f32; 2],
+    /// Stiff in itself: it does not bend over the ground, but lies on it (`laid`).
+    stiff: bool,
 }
 
 /// `rot` without what tilts it: its turn about the upright alone.
@@ -84,7 +87,56 @@ pub fn taken(scene: &Scene, tf: PlacementTransform) -> (Scene, Vec<Hung>) {
     (left, hung)
 }
 
+/// How far what is stiff is turned at each try until it lies, and into how many ways along the ground.
+const TURNED: usize = 20;
+const WAYS: usize = 8;
+
 impl Hung {
+    /// All of `mesh`, if it hangs from one point (`hangs`) and is moved as a whole, as `inst` of an element standing
+    /// as `tf`.
+    pub fn whole(mesh: &MeshData, inst: &Instance, tf: PlacementTransform) -> Option<Hung> {
+        Some(Hung { stiff: true, ..Hung::of(mesh, hangs(mesh)?, &mesh.indices, inst, tf, 0) })
+    }
+
+    /// How it, stiff in itself, lies on `ground` with its element standing as `tf`: turned so about its point from
+    /// how it hangs free, and lifted by so much, that none of it is in the ground. `None` where it hangs free.
+    /// It goes over away from its element, if it comes to lie as low that way as any.
+    pub fn laid(&self, tf: PlacementTransform, ground: &Ground) -> Option<([f32; 4], f32)> {
+        let turn = upright(tf.rot);
+        let world = tf.local_to_world_point(self.at);
+        let hangs: Vec<[f32; 3]> = self.vertices.iter().map(|v| quat_rotate(turn, v.pos.map(|c| c * tf.scale))).collect();
+        let hair = 0.01 * self.long * tf.scale;
+        // How much it has to be lifted, turned by `rot`.
+        let sunk = |rot: [f32; 4]| {
+            let each = hangs.iter().map(|&o| quat_rotate(rot, o)).filter_map(|p| Some(ground.height(world[0] + p[0], world[2] + p[2])? + hair - world[1] - p[1]));
+            each.fold(0.0f32, f32::most)
+        };
+        if sunk([0.0, 0.0, 0.0, 1.0]) <= 0.0 {
+            return None;
+        }
+        let away = [world[0] - tf.pos[0], world[2] - tf.pos[2]];
+        let first = if away[0] * away[0] + away[1] * away[1] > 1e-12 { crate::math::atan2(away[1], away[0]) } else { 0.0 };
+        let mut best: Option<([f32; 4], f32)> = None;
+        for way in 0..WAYS {
+            let a = first + way as f32 * (2.0 * std::f32::consts::PI / WAYS as f32);
+            let (x, z) = (crate::math::cos(a), crate::math::sin(a));
+            for k in 1..=TURNED {
+                // About the level line across that way, its lower end going out along it.
+                let half = 0.5 * k as f32 * (0.55 * std::f32::consts::PI / TURNED as f32);
+                let (s, c) = (crate::math::sin(half), crate::math::cos(half));
+                let rot = [-z * s, 0.0, x * s, c];
+                let up = sunk(rot);
+                if best.is_none_or(|(_, least)| up < least - 0.02 * self.long * tf.scale) {
+                    best = Some((rot, up));
+                }
+                if up <= 0.0 {
+                    break;
+                }
+            }
+        }
+        best
+    }
+
     fn of(mesh: &MeshData, at: [f32; 3], indices: &[u32], inst: &Instance, tf: PlacementTransform, number: usize) -> Hung {
         let pivot = tf.world_to_local_point(instance_local_to_world(at, inst));
         let mut new = std::collections::BTreeMap::new();
@@ -113,7 +165,7 @@ impl Hung {
             let a = 2.399_963 * number as f32;
             [crate::math::cos(a), crate::math::sin(a)]
         };
-        Hung { at: pivot, vertices, indices, long, along }
+        Hung { at: pivot, vertices, indices, long, along, stiff: false }
     }
 }
 
@@ -190,7 +242,7 @@ pub fn reach(hung: &[Hung], tf: PlacementTransform) -> Option<([f32; 3], [f32; 3
         let wide = h.vertices.iter().fold(h.long, |m, v| m.most((v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]).sqrt())) * tf.scale;
         for a in 0..3 {
             lo[a] = lo[a].least(p[a] - wide);
-            hi[a] = hi[a].most(if a == 1 { p[a] + 0.05 * wide } else { p[a] + wide });
+            hi[a] = hi[a].most(if a == 1 { p[a] + if h.stiff { 0.4 } else { 0.05 } * wide } else { p[a] + wide });
         }
     }
     (!hung.is_empty()).then_some((lo, hi))

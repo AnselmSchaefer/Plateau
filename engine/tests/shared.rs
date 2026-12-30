@@ -502,7 +502,7 @@ fn redo_invalidates_conflicting_redo_stacks_and_rechecks_wilderness_rules() {
     let mut ann = Body::standing(&mut world.combined(), [38.0, 40.0, 50.0], PERSON).unwrap();
     let mut bea = Body::standing(&mut world.combined(), [44.0, 40.0, 50.0], PERSON).unwrap();
     let _tree = placed(&mut world, ANN, &mut ann, TREE, [38.0, 0.0, 44.0], 0.0);
-    let _lantern = placed(&mut world, BEA, &mut bea, "elements/modules/lantern.wasm", [38.2, 0.0, 44.0], 0.0);
+    let _lantern = placed(&mut world, BEA, &mut bea, "elements/modules/lantern.wasm", [39.2, 0.0, 44.0], 0.0);
     done(&mut world, BEA, &mut bea, Action::Undo);
     done(&mut world, ANN, &mut ann, Action::Undo);
     assert!(world.history.can_redo(ANN) && world.history.can_redo(BEA));

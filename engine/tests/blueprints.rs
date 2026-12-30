@@ -102,7 +102,7 @@ fn place(module: &str, pos: [f32; 3], yaw: f32) -> Action {
 fn staircase(world: &mut World) {
     let stone = Some(Material::Stone);
     let mut put = |of, lo, hi| assert!(hand(world, "ann", of, lo, hi).is_done());
-    put(None, [31.1, 0.5, 47.8], [32.9, 3.0, 49.1]);
+    put(None, [31.1, 0.5, 47.8], [32.9, 3.2, 49.1]);
     put(stone, [31.1, 0.4, 47.8], [32.9, 0.8, 49.1]);
     for (n, top) in [0.6, 0.4, 0.2].into_iter().enumerate() {
         let z = 49.1 + 0.4 * n as f32;
@@ -166,7 +166,7 @@ fn a_staircase_built_by_hand_is_kept_as_a_design_and_found_again_where_it_stands
     assert_eq!(design.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["dig-1", "put-2", "put-3", "put-4", "put-5", "lantern-6"]);
     assert_eq!(design.builder, 1700);
     let Work::Dig(Volume::Box { lo, hi, .. }) = design.steps[0].work else { panic!("{:?}", design.steps[0]) };
-    assert_eq!((lo, hi), ([-900, -300, -1200], [900, 2200, 100]));
+    assert_eq!((lo, hi), ([-900, -300, -1200], [900, 2400, 100]));
     // Nothing says whose it is or where; what was left out is said, with why.
     let text = design.to_json();
     for private in ["ann", "bea", "garden", "49", "32"] {
@@ -1052,10 +1052,10 @@ fn a_design_is_seen_before_it_is_built() {
     let near = |is: [[f32; 2]; 3], want: [[f32; 2]; 3]| assert!((0..3).all(|a| (0..2).all(|k| (is[a][k] - want[a][k]).abs() < 0.07)), "{is:?} for {want:?}");
     // The shelf at the back of the room, the treads before it; the room, and the landing cut open.
     near(bounds(&seen.put), [[-1.5, 1.5], [-1.0, 1.15], [-4.8, 1.3]]);
-    near(bounds(&seen.dug), [[-1.5, 1.5], [0.0, 2.3], [-4.7, 0.1]]);
+    near(bounds(&seen.dug), [[-1.5, 1.5], [0.0, 2.4], [-4.7, 0.1]]);
     assert_eq!(seen.set.iter().map(|s| (s.step, s.module.as_str())).collect::<Vec<_>>(), [(5, LANTERN), (10, LANTERN)]);
     let turned = plateau_engine::ghost::of(&designs, &sha, 1).unwrap();
-    near(bounds(&turned.dug), [[-4.7, 0.1], [0.0, 2.3], [-1.5, 1.5]]);
+    near(bounds(&turned.dug), [[-4.7, 0.1], [0.0, 2.4], [-1.5, 1.5]]);
     // About what it takes is no less than what it does take where nothing is there yet.
     let e = tried(&w, "ann", &designs, &sha, Site::at(LANDING, 0));
     let about = designs.about(&sha).unwrap();

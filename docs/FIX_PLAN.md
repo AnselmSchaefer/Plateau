@@ -3,7 +3,9 @@
 The findings are in [HAND_FINDINGS.md](HAND_FINDINGS.md) (G1–G67, common causes R1–R3). This file says in which order they are
 fixed, and what "done" means. One session per group, one after another: many of the fixes touch the same files of the engine.
 
-**To start a session:** "Do group 1 of `docs/FIX_PLAN.md`."
+The first round (groups 0 to 7) is done. **What is to be done now is the second round, groups 8 to 13: at the end of this file.**
+
+**To start a session:** "Do group 8 of `docs/FIX_PLAN.md`."
 
 ## Order
 
@@ -104,3 +106,78 @@ What each group left to be tried in the window, once group 7 is done.
   tiny walking over the pond to floating wood; a hull that tips, dry inside; a lake on a gentle slope and on a steep one (refused, with why);
   a wick taken out of the pond, dry in the hands; the pond from below (a tiny let rise in the deep); a crown's shaded side; `Z` and `Y` with
   nothing in hand; `F12` (the words stay); `F` at a lamp that cannot shine; `L` on an oak whose version differs only in colour.
+
+# Second round (groups 8 to 13)
+
+Written 2026-12-30, at the end of the user's second round of testing, for a session that knows nothing of it. The user went through all 13 sessions of
+`docs/HAND_TEST_FIXES.html` (step numbers as "8.4" mean that list) on `main` at `9dc367e`. Most of the first round's fixes hold. What was found is in
+[HAND_FINDINGS.md](HAND_FINDINGS.md), **G69 to G106** (next free: G107), each with what was seen, measured, its cause where known, and the fix wanted; the table under
+"Second round" there says how each step went. Nothing of it is fixed. No engine or window code was changed in the test.
+
+## Order
+
+| Group | What | Findings | State |
+|---|---|---|---|
+| 8 | What holds and what falls; whether there is room | G96, G95, G90, G83, G91, G92, G88, G87 | done 2026-12-30, and tried by the user the same day: good, but for G76 (group 10) |
+| 9 | Sawing | G72, G75 | open |
+| 10 | Water and what floats | G77, G73, G69, G78, G79, G71, G76, G82, G81, G89, G94 | open |
+| 11 | People, and what moves by them | G85, G80, G93, G105, G106 (G70 done 2026-12-30) | open |
+| 12 | How ground and plants look | G102, G97, G98, G84, G74 | open |
+| 13 | Saving, names and messages | G100, G86, G99, G104, G103, G101 | open |
+
+- **8 and 9 first** (proposed to the user, who did not object): the most noticeable in play, and the standards for categories (I5) build on them.
+- **What likely shares a cause:** G96, G90 and G83 (`falls.rs` takes what touches one steep face for wedged); G91, G92, G88 and G87 (what is *placed* is not asked for room and
+  footing as what is *carried* is); G72 and G75 (`limb.rs`); G71 and G76 (what gives way on the water). To be made sure of, not taken for granted.
+- **G74 weighs least:** it is about the brush `B`, which goes from players (I4). G102 stays worth it: the steps of a design carve with the same code.
+
+## Decided by the user in the second round
+
+In the findings too, at each number.
+
+- **G96:** what is mounted stays mounted as long as the piece it is mounted on keeps that place: the deck goes down with its bough, really fastened, and comes off when that
+  bough is sawn off or it is untied. What was only laid on falls off. Nothing hangs in the air in any case.
+- **G91:** nothing is placed hovering. The ghost is red and says "it would fall over here: turn it (R)" or "too steep here". So step 3.6 of the list changes (the bench on
+  the small steep mound is refused, no longer set upright): change it there, in `.html` and `.pdf`. This takes the place of what was decided with G11.
+- **G88:** no trunk in a wall; only solid wood counts, leaves may touch it. What is meant to be in the ground (roots, a foot, a fitted door) does not count.
+- **G85:** a door opens only until it reaches a person; once they have stepped aside the next `F` opens it fully. The same as it shuts. If they still stand there at the next `F`,
+  it goes back the other way. For every door, gate and lid; `make/GUIDE.md` changes with it.
+- **G71, G76:** lily pads drift aside as a boat comes, and still carry a tiny. A person goes through. A rule for all that floats, not for this garden.
+- **G81:** who shrinks in deep water does not go under. Step 4.9 of the list changes.
+- **G70:** the shirt should wrinkle at the waist as one sits. Done 2026-12-30.
+- **Soil on a door** stays on it as a lump: not to be mended.
+
+**Told to the user, who did not object:** each element is offered at its own size, not at the scale left from the one before (small, beside G88).
+
+**Still open with the user, not in the way:** G104, whether bea was gone from ann's window or only stood elsewhere. Mend it as written there either way.
+
+## How it is done
+
+As in the first round ("How a group is done", "A group is done when" above), with these differences:
+
+1. On the branch **`hand-test-fixes-2`**, made from `main` on 2026-12-30, not `hand-test-fixes`. These notes and `docs/HAND_TEST_FIXES.html`/`.pdf` are its first commit.
+   `sketches/build.html` in the working tree is not of this work: leave it.
+2. Recordings: `target/hand/fixN*.jsonl`. If `fixN.jsonl` was there already the window took `fixN-2.jsonl`; the finding names the right one. They start from
+   `target/hand-fixes/N.plateau` (session 7 and the trials: `target/trials/<name>.plateau`).
+3. What was measured is in `target/hand/keep/r2-*.rs`, named at each finding. Copied to `engine/tests/zz_<name>.rs` (`r2-g104-down.rs`: `net/tests/`), run with
+   `LOGF=$PWD/target/hand/<recording>.jsonl cargo test --release -p plateau-engine --test zz_<name> -- --nocapture`, and removed again. `r2-tool-sum2.py <recording>` lists what
+   was done in a recording but walking and the clock.
+4. The test first: it fails as the user saw it, over **every** element it can be asked of, not the oak or the bench alone.
+5. **Never `cargo clean`** until group 13 is done: recordings, pictures and measurements are in `target/`, and not in git.
+
+Not run in the test: the whole test suite. Run it once on the branch before the first change, to know where it stands.
+
+## To try by hand after the second round
+
+- **8:** a bench on the wide mound, turned with `R` until it is red and until it is not (3.5), and on the small steep one (3.6); an oak aimed at the foot of a wall and beside it, its leaves in it; the wheel turned down for a lake,
+  then `Tab` to an oak (its own size); a bench sawn in two (3.2); the oak with deck, rope and house felled from several sides (8.4), its bough sawn off, the deck untied with `Shift+3`; the copter flown into the wall's top and left
+  there (4.12), and turned over beside it (its rotors go into the grass); the strider on its back; the lantern laid on the shelf (5.8) and on a slope: its head lies beside the arm's end; the middle oak of the trial cut (7.7). The deck of `fix 8` is of before: the grown oak with a new one is `fix g8-oak`, a strider and a
+  copter on their backs `fix g8-tip` (`target/hand-fixes/scenes-g8.rs` makes both).
+
+## Afterwards
+
+To be talked about with the user before anything of it is planned or built; all in `HAND_FINDINGS.md`, "Ideas and questions from the test":
+
+- **I4:** `B` goes from players, `K` stays; digging by an outline, done by the AI.
+- **I3:** an AI that tidies up what looks untidy.
+- **I5:** agreed standards for categories of things. The user's own rules for a house: a size that suits who lives there, one or more owners, a roof that lets no rain in. They grow step by
+  step, by consensus, and nobody has to update what exists.

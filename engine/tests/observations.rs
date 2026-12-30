@@ -190,7 +190,7 @@ fn wilderness_supplies_readings_without_any_nearby_made_tile() {
         wild: "ground.wasm".into(),
     });
     let mut world = open(&root, save, 1.7);
-    apply(&mut world, place("gauge.wasm", [96.0, 0.0, 24.0], 0.0, 1.0));
+    apply(&mut world, place("gauge.wasm", [96.0, 0.08, 24.0], 0.0, 1.0));
     let (_, work) = measure(|| advance(&mut world, 60));
     assert_eq!(work.sample_points, 16);
     reading(&world, 1, 60, 1, 0);

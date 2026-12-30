@@ -508,7 +508,14 @@ impl World {
         let then = match proposed {
             Ok(None) => None,
             Ok(Some((next, _))) => Some(Ok(el.definition.form(next.value.form).map_or_else(|e| e.to_string(), |f| f.name.clone()))),
-            Err(error) => Some(Err(format!("{error:#}"))),
+            Err(error) => Some(Err(match format!("{error:#}") {
+                // What a probe of its is in, by name.
+                why if why == crate::wasm::life::OCCUPIED => {
+                    let taken = form.probes.iter().zip(&probes).filter(|(p, (_, v))| p.occupied && *v == Some(true)).map(|(p, _)| pl.transform().local_to_world_point(p.at));
+                    taken.map(|p| self.in_way(id, &[], (p, p), None).unwrap_or_else(|| "the ground is where it will grow".into())).next().unwrap_or(why)
+                }
+                why => why,
+            })),
         };
         Some(Reading { stage: form.name.clone(), born: record.born, since: record.since, updated: record.value.last, probes, next, then, thirsts })
     }

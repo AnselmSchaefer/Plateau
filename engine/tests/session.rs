@@ -1116,7 +1116,12 @@ fn heap(layers: usize) -> (World, Action) {
     let ann = LoggedPlayer { id: NAMES[0].into(), feet: [44.0, 0.0, 50.0], size: PERSON, yaw: 0.0, carried: None };
     for k in 0..80 * layers {
         let at = [38.0 + (k % 8) as f32 * 0.7, 0.5 * (k / 80) as f32, 40.0 + ((k / 8) % 10) as f32 * 0.5];
-        world.apply_as(&ann, place(LOG, at, 0.4 * k as f32));
+        // Laid into one another, as what is fitted may be.
+        let mut lay = place(LOG, at, 0.4 * k as f32);
+        if let Action::Place { fitted, .. } = &mut lay {
+            *fitted = true;
+        }
+        world.apply_as(&ann, lay);
         while world.unsettled() {
             world.apply_as(&ann, Action::Settle);
         }

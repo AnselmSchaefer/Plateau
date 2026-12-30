@@ -329,3 +329,39 @@ fn everything_carried_is_set_down_whole_or_kept_in_the_hand() {
     }
     assert!(carried >= 8 && set > 30 && kept > 5, "{carried} carried, {set} set down, {kept} kept");
 }
+
+/// What is newly placed is asked the same (G88: an oak could be placed with its trunk in a wall): every element
+/// that is rooted, its trunk in a block's side, is refused in the same words, and nothing has changed. Beside
+/// the block its leaves may touch that.
+#[test]
+fn no_trunk_is_placed_in_a_wall() {
+    let mut l = Lawn::new();
+    let y = l.y(32.0, 32.0);
+    l.hew(Some(Material::Stone), [28.0, y - 1.0, 28.0], [32.0, y + 2.5, 36.0]);
+    let (mut trees, mut leaves) = (0, 0);
+    for el in l.world.catalog.discover().into_iter().filter(|e| e.rooted && !e.is_sdf()) {
+        let from = l.world.state();
+        // Clear of it on the lawn, on it, in its side, and wholly in it.
+        let Some(id) = l.place(&el.module, [40.0, y, 32.0], 1.0) else { continue };
+        let phys = l.world.physics_of(id).unwrap();
+        let wide = (phys.local_hi[0] - phys.local_lo[0]).max(phys.local_hi[2] - phys.local_lo[2]);
+        trees += 1;
+        l.world.restore(&from).unwrap();
+        for x in [32.0, 31.0] {
+            let before = l.world.to_save();
+            let place = Action::Place { module: el.module.clone(), pos: [x, y, 32.0], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: vec![] };
+            match l.act(place) {
+                Outcome::Denied(why) => assert!(why.starts_with(&format!("no room for {} there: ", el.name)), "{why}"),
+                other => panic!("{} at {x}: {other:?}", el.name),
+            }
+            assert_eq!(l.world.to_save(), before);
+        }
+        // As near as its wood allows, its leaves in the wall.
+        let near = (0..200).map(|k| 32.0 + 0.02 * k as f32).find(|&x| l.place(&el.module, [x, y, 32.0], 1.0).is_some()).unwrap();
+        assert!(near - 32.0 < 0.6 * wide + 0.05, "{}: {near}, {wide} wide", el.name);
+        let reaches = el.preview_scene.instances.iter().filter(|i| !i.solid).flat_map(|i| el.preview_scene.meshes[i.mesh as usize].vertices.iter().map(move |v| plateau_engine::scene::instance_local_to_world(v.pos, i)));
+        leaves += usize::from(reaches.map(|p| near + p[0]).fold(f32::INFINITY, f32::min) < 31.95);
+        l.world.restore(&from).unwrap();
+    }
+    assert!(trees > 3 && leaves > 0, "{trees} trees, {leaves} with leaves in the wall");
+}

@@ -69,7 +69,7 @@ impl Bank {
     /// lantern.
     fn with_stairs(self) -> Bank {
         let stone = Some(Material::Stone);
-        let mut all = vec![stroke(None, [31.1, 0.5, 47.8], [32.9, 3.0, 49.1]), stroke(stone, [31.1, 0.4, 47.8], [32.9, 0.8, 49.1])];
+        let mut all = vec![stroke(None, [31.1, 0.5, 47.8], [32.9, 3.2, 49.1]), stroke(stone, [31.1, 0.4, 47.8], [32.9, 0.8, 49.1])];
         all.extend([0.6, 0.4, 0.2].into_iter().enumerate().map(|(n, top)| {
             let z = 49.1 + 0.4 * n as f32;
             stroke(stone, [31.2, -0.2, z], [32.8, top, z + 0.4])

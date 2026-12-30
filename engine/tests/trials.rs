@@ -121,7 +121,7 @@ fn a_cut_tree_is_asked_piece_by_piece_and_what_can_grow_again_does() {
     // Its own trunk left lying on it, it stops after a second try.
     let t = went("growing-oak", r#""wet": true, "params": {"body revision": 2}, "steps": [{"cut": {"at": [0, 0.55, 0]}}, {"wait": 3}, {"expect": {"form": "oak stump"}}]"#);
     assert_eq!(t.broke, None);
-    assert!(t.saw[2].contains("(stopped: unsupported attachment)"), "{:?}", t.saw);
+    assert!(t.saw[2].contains("(stopped: Growing oak lies on it)"), "{:?}", t.saw);
     // The same in dry ground: it lives, and does not sprout.
     let t = went("growing-oak", r#""params": {"body revision": 2}, "steps": [{"cut": {"at": [0, 0.55, 0]}}, {"take": 1}, {"wait": 5}, {"expect": {"form": "resprouted oak"}}]"#);
     assert_eq!(t.broke.as_deref(), Some("step 4: it is \"oak stump\", not \"resprouted oak\""));
@@ -299,7 +299,7 @@ fn an_oak_grows_where_a_stone_was_carved_away_by_hand() {
     let stone = *world.edits.edits().last().unwrap();
     pass(&mut world, &mut body, 4);
     let under = world.reading(oak, None).unwrap();
-    assert_eq!((under.stage.as_str(), under.held().unwrap().as_str()), ("sapling", "stopped: something is in its way (occupied)"));
+    assert_eq!((under.stage.as_str(), under.held().unwrap().as_str()), ("sapling", "stopped: the ground is where it will grow"));
     for from in [[-0.575, -0.045, 0.921], [-0.058, 0.113, -0.011]] {
         dig(&mut world, &mut body, [0, 1, 2].map(|k| stone.center[k] + from[k]), 1.083);
     }

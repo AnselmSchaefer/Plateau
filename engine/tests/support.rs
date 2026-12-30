@@ -403,8 +403,9 @@ fn a_cascade_stops_at_its_limit_and_goes_on_with_the_next_action() {
     // Three stone pillars stood on the deck.
     let mut pillars = Vec::new();
     for dz in [-1.5, 0.0, 1.5] {
-        let on = top_at(&mut world, SPAN[0], SPAN[2] + dz);
-        let p = place(&mut world, &mut body, PILLAR, on, 0.0);
+        // Its deck is an arch: on the highest of it under the pillar's foot.
+        let on = [-0.3, -0.15, 0.0, 0.15, 0.3].map(|d| top_at(&mut world, SPAN[0], SPAN[2] + dz + d)).into_iter().fold([0.0f32, f32::MIN, 0.0], |a, b| if b[1] > a[1] { b } else { a });
+        let p = place(&mut world, &mut body, PILLAR, [SPAN[0], on[1] + 0.045, SPAN[2] + dz], 0.0);
         assert_eq!(world.graph.supports_of(p), vec![Node::Element(bridge)], "pillar #{p} stands on the bridge");
         pillars.push(p);
     }
@@ -874,16 +875,17 @@ fn falls_and_hashes_match_natively_as_modules_and_across_o_and_o0() {
     //    Made again 2026-12-27 (hand test, group 2): pieces come to rest elsewhere, so all four
     //    differ (the SDF and the chunks are asked with the pieces in them); the lawn's stayed. Group 3 bumped the
     //    header (`plateau-world 15`), and with the old one the save's hash is the old one. So did group 5
-    //    (`plateau-world 16`).
-    const KEPT_SAVE_SHA: &str = "93d60b1ae2f9f3106fca5cd5879c7d9819a24b7a18744df5c6b0daa6d49d7717";
+    //    (`plateau-world 16`). Made again 2026-12-30 (hand test, group 8): what falls slides and tips otherwise,
+    //    so the save and what is asked about two of the pieces differ; the log and the chunks are the same.
+    const KEPT_SAVE_SHA: &str = "6ce921669034987ff14bdd31eabd2dbaa73cae90782353d9fb8e2b00a93d5985";
     const KEPT_LOG_SHA: &str = "d1a101a572d542ce085f4fd0e633bead1636a32ad3f62dca29731788e0a82cd4";
     const KEPT_SDF: [u64; 8] = [
         0x32c1_d54e_4e47_c675,
         0x82f1_7464_6986_74ba,
         0x3516_e82f_2e51_1482,
         0xb5f4_58fc_dacb_46e3,
-        0xad22_e1d9_c1a5_30a9,
-        0x7730_4848_da99_720f,
+        0xb893_d4bc_a087_582d,
+        0x972e_b194_03d9_1cc4,
         0xe870_93cc_06d6_c299,
         0x0035_6a75_70f2_4c7d,
     ];
@@ -1329,7 +1331,7 @@ fn what_stood_where_a_lake_is_laid_floats_or_sinks_into_it() {
     let mut world = open(garden_save());
     let mut body = Body::standing(&mut world.combined(), [34.0, 5.0, 46.0], PERSON).unwrap();
     let lawn = world.ground_height(42.0, 44.0).unwrap();
-    let log = place(&mut world, &mut body, "elements/modules/log.wasm", [41.0, lawn + 0.5, 44.0], 0.0);
+    let log = place(&mut world, &mut body, "elements/modules/log.wasm", [41.0, lawn + 0.5, 45.2], 0.0);
     let pillar = place(&mut world, &mut body, PILLAR, [44.0, lawn, 44.0], 0.0);
     let tree = place(&mut world, &mut body, TREE, [42.0, lawn, 44.0], 0.0);
     assert_eq!(world.footing(log), Some(Footing::Loose), "the log lies on the lawn");

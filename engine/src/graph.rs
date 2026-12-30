@@ -434,11 +434,12 @@ impl<'de> Deserialize<'de> for KindName {
 
 impl Declaration {
     /// A rigid, single-support tie that can carry a stable body anchor ID
-    /// when its declaring element sits on a growing placement.
+    /// when its declaring element sits on a growing placement. Of the pieces either is cut into, the one
+    /// that keeps the place it is mounted at keeps the tie.
     pub fn mounts_at_anchor(&self) -> bool {
         self.from == Ends::ELEMENT && self.to == Ends::ELEMENT && self.cardinality == Cardinality::OnePerFrom
             && self.holds_up && self.moves_with && self.acyclic && !self.length && self.values == 1
-            && self.on_cut == OnCut::Ends && self.on_move == Lasting::Ends && self.on_remove == Lasting::Ends
+            && self.on_cut == OnCut::Anchor && self.on_move == Lasting::Ends && self.on_remove == Lasting::Ends
     }
 
     /// Whether its properties make sense together.
@@ -1142,6 +1143,12 @@ impl Graph {
         self.declaration(kind).is_some_and(|d| d.moves_with)
     }
 
+    /// Whether `kind` is a mount (`Declaration::mounts_at_anchor`): fastened there, its `from` goes wherever its
+    /// `to` does, falling too.
+    pub fn mounts(&self, kind: Kind) -> bool {
+        self.declaration(kind).is_some_and(Declaration::mounts_at_anchor)
+    }
+
     /// The declared relations `node` is an end of, in order: reads only `Kind::Declared` entries
     /// touching `node` (never scanning `RestsOn` or other engine relations on high-degree nodes
     /// such as `Node::Terrain`).
@@ -1346,6 +1353,26 @@ impl Graph {
     pub fn attached_of(&self, id: u32) -> Vec<Node> {
         let from = Node::Element(id);
         self.from_node(Kind::AttachedTo, &from).map(|r| r.to).collect()
+    }
+
+    /// What the element `id` is fastened to: attached, or mounted.
+    pub fn fastened_to(&self, id: u32) -> Vec<Node> {
+        let from = Node::Element(id);
+        self.out_of(&from).filter(|r| r.kind == Kind::AttachedTo || self.mounts(r.kind)).map(|r| r.to).collect()
+    }
+
+    /// What is fastened to the element `id`, or to one that is, nearest first.
+    pub fn tied_to(&self, id: u32) -> Vec<u32> {
+        let mut tied = vec![id];
+        let mut k = 0;
+        while k < tied.len() {
+            let on = Node::Element(tied[k]);
+            let more: Vec<u32> = self.into_node(&on).filter(|r| r.kind == Kind::AttachedTo || self.mounts(r.kind)).filter_map(|r| r.from.element()).filter(|e| !tied.contains(e)).collect();
+            tied.extend(more);
+            k += 1;
+        }
+        tied.remove(0);
+        tied
     }
 
     /// What is attached to, or fills an opening in, `node`, in order.

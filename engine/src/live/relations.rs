@@ -52,6 +52,18 @@ pub enum Footing {
     Body,
 }
 
+/// How far a point is let down to see whether it comes into what it touches, in tolerances past its ball.
+const LET_DOWN: [f32; 5] = [0.1, 0.3, 0.7, 1.4, 2.0];
+
+/// Whether a ball (or a point, `ball` nought) let down comes into what is `away` from it so far down, on a face as
+/// level as `level`: somewhere on the way it is in it, and goes in as fast. Flat against an upright face, a
+/// point just over its rim does not: by such points a deck hung in the air, on a bough's sawn end (hand
+/// test, G96).
+fn comes_in(ball: f32, tol: f32, level: f32, mut away: impl FnMut(f32) -> f32) -> bool {
+    let d = LET_DOWN.map(|k| away(ball + k * tol));
+    (1..d.len()).any(|k| d[k] < 0.0 && d[k - 1] - d[k] >= level * (LET_DOWN[k] - LET_DOWN[k - 1]) * tol)
+}
+
 /// A region with nothing in it, for asking one SDF element alone.
 pub(super) struct Nothing;
 
@@ -346,6 +358,8 @@ impl World {
         let _span = tracing::info_span!("touching").entered();
         let mut touched = vec![false; pts.len()];
         let mut found: BTreeMap<Node, Vec<bool>> = BTreeMap::new();
+        // What it stands on, not only what it touches, more loosely.
+        let strict = level > 0.0 && share < CONTACT_TOLERANCE;
         let Some(phys) = self.physics_of(id) else { return found };
         if pts.is_empty() {
             return found;
@@ -437,7 +451,7 @@ impl World {
                 let signed = |q: [f32; 3]| sdf.sample(tf.world_to_local_point(q), f32::INFINITY).map_or(far, |a| a.distance * tf.scale);
                 let h = 0.25 * d.most(0.1 * tol);
                 let here = signed(p);
-                (signed(up(h)) - here).least(here - signed(up(-h))) >= level * h
+                (signed(up(h)) - here).least(here - signed(up(-h))) >= level * h && (!strict || comes_in(ball(i), tol, level, |down| signed(up(-down))))
             });
             note(Node::Element(other), mask.collect(), &mut touched);
         }
@@ -521,7 +535,19 @@ impl World {
                 for (&i, d) in near.iter().zip(&d) {
                     its[i] = d - ball(i);
                 }
-                note(Node::Element(entry.placed.id), in_it(&within, &its, &low, tol), &mut touched);
+                let mut mask = in_it(&within, &its, &low, tol);
+                let over: Vec<usize> = (0..pts.len()).filter(|&i| mask[i] && strict && its[i] >= -tol).collect();
+                let steps: Vec<Vec<f32>> = LET_DOWN.iter().filter_map(|k| {
+                    let there: Vec<[f32; 3]> = over.iter().map(|&i| [pts[i][0], pts[i][1] - ball(i) - k * tol, pts[i][2]]).collect();
+                    self.entry_distances(&entry, &there, size, None)
+                }).collect();
+                if steps.len() == LET_DOWN.len() {
+                    for (j, &i) in over.iter().enumerate() {
+                        let mut k = 0;
+                        mask[i] = comes_in(ball(i), tol, level, |_| { k += 1; steps[k - 1][j] });
+                    }
+                }
+                note(Node::Element(entry.placed.id), mask, &mut touched);
             }
         }
         // What only the whole field has: where a hill is blended into the lawn, the crease between
@@ -583,11 +609,22 @@ impl World {
         found
     }
 
-    /// Writes what the element `id` rests on where it now is: its real contacts if it is loose,
-    /// nothing if it is rooted, afloat or ground. Returns what it rests on.
+    /// Writes what the element `id` rests on where it now is: its real contacts if it is loose, and those of what
+    /// is fastened to it (they are one body; it does not rest on that itself), nothing if it is rooted, afloat or
+    /// ground. Returns what it rests on.
     pub fn settle_relations(&mut self, id: u32) -> Vec<Node> {
         let Some(tf) = self.find(id).map(|pl| pl.transform()) else { return Vec::new() };
-        let supports = if self.footing(id) == Some(Footing::Loose) { self.contacts_at(id, tf) } else { Vec::new() };
+        let mut supports = if self.footing(id) == Some(Footing::Loose) { self.contacts_at(id, tf) } else { Vec::new() };
+        let tied = if self.footing(id) == Some(Footing::Loose) { self.graph.tied_to(id) } else { Vec::new() };
+        if !tied.is_empty() {
+            for &e in &tied {
+                let Some(at) = self.find(e).map(|pl| pl.transform()) else { continue };
+                supports.extend(self.contacts_at(e, at));
+            }
+            supports.retain(|on| on.clone().element().is_none_or(|on| on != id && !tied.contains(&on)));
+            supports.sort();
+            supports.dedup();
+        }
         self.rest_on(id, &supports);
         supports
     }

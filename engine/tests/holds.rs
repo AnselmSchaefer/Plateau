@@ -7,11 +7,12 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::path::PathBuf;
 
 use plateau_engine::body::{Body, look};
-use plateau_engine::compose::euler_quat;
+use plateau_engine::compose::{PlacementTransform, euler_quat};
 use plateau_engine::physics::Tool;
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
 use plateau_engine::graph::Node;
 use plateau_engine::laws;
+use plateau_engine::live::feet::Feet;
 use plateau_engine::live::{Action, Actor, Footing, Outcome, SculptTarget, Summary, World};
 use plateau_engine::modules::ModuleCheck;
 use plateau_engine::{Limits, Material};
@@ -267,8 +268,8 @@ fn saw(world: &mut World, body: &mut Body, tree: u32, up: f32, dir: [f32; 3]) ->
 fn a_sawn_oak_goes_over_with_what_lies_on_its_boughs() {
     let (mut world, mut body, tree, lawn) = with_tree("elements/modules/tree.wasm");
     let mut light = Vec::new();
-    for k in 0..24 {
-        let (r, a) = (0.5 + 0.03 * k as f32, 2.4 * k as f32);
+    for k in 0..48 {
+        let (r, a) = (0.5 + 0.015 * k as f32, 2.4 * k as f32);
         let at = [42.0 + r * a.cos(), 0.0, 44.0 + r * a.sin()];
         let top = top_at(&mut world, at[0], at[2]);
         if top[1] < lawn + 1.0 {
@@ -442,4 +443,139 @@ fn what_is_planted_in_water_stands_on_its_floor_and_what_floats_lies_on_it() {
             assert!(up[1] > 0.5, "{module}: {up:?}");
         }
     }
+}
+
+/// The box in the world about the solid of the element `id`.
+fn boxed(world: &World, id: u32) -> Option<([f32; 3], [f32; 3])> {
+    let phys = world.physics_of(id)?;
+    Some(world.find(id)?.transform().world_bounds(plateau_engine::ElementBounds { lo: phys.local_lo, hi: phys.local_hi, blend: 0.0 }))
+}
+
+/// Whether the element `id`, at rest, is held by nothing: free as it is, it is as free a little lower.
+fn hangs(world: &mut World, id: u32) -> bool {
+    let Some(Footing::Loose) = world.footing(id) else { return false };
+    if !world.graph.fastened_to(id).is_empty() {
+        return false;
+    }
+    let (at, span) = (world.find(id).unwrap().transform(), world.physics_of(id).unwrap().world_span);
+    // In steps, for what it lies on may be thinner than that; and a hair aside, for a hook may be over a tip's edge.
+    let ways = [0.01, 0.02, 0.03, 0.045, 0.06].into_iter().flat_map(|by| [[0.0, 0.0], [0.01, 0.0], [-0.01, 0.0], [0.0, 0.01], [0.0, -0.01]].map(|a| [a[0], -by, a[1]]));
+    ways.into_iter().all(|by| {
+        let lower = PlacementTransform { pos: [0, 1, 2].map(|a| at.pos[a] + by[a] * span), ..at };
+        world.place_to_set_down(id, lower) == Ok(lower)
+    })
+}
+
+/// Every element there is, sawn through the middle where it stands on the lawn (G90): each half ends where it
+/// lies, about where it stood, and what was side by side is not one over the other.
+#[test]
+fn what_is_sawn_through_the_middle_lies_where_it_stood() {
+    let mut wrong = Vec::new();
+    let mut sawn = 0;
+    let modules: Vec<String> = open().catalog.discover().iter().map(|e| e.module.clone()).collect();
+    for module in modules {
+        let mut world = open();
+        let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+        let lawn = world.ground_height(42.0, 44.0).unwrap();
+        let feet = world.catalog.get_or_load(&module).ok().and_then(|e| Feet::of(&e, 7, &[]).unwrap());
+        let at = feet.and_then(|f| world.stand(&f, [42.0, lawn, 44.0], 0.0, 1.0, PERSON).ok()).unwrap_or(PlacementTransform::new([42.0, lawn, 44.0], 0.0, 1.0));
+        let action = Action::Place { module: module.clone(), pos: at.pos, yaw: 0.0, rot: Some(at.rot), scale: 1.0, fitted: false, opening: None, seed: Some(7), params: Vec::new() };
+        let Outcome::Done(put) = act(&mut world, &mut body, action) else { continue };
+        let id = put.added[0];
+        let Some(phys) = world.physics_of(id) else { continue };
+        let was = world.find(id).unwrap().transform();
+        let hit = was.local_to_world_point([0, 1, 2].map(|a| 0.5 * (phys.local_lo[a] + phys.local_hi[a])));
+        let Outcome::Done(cut) = act(&mut world, &mut body, Action::Cut { id, hit, dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: None }) else { continue };
+        sawn += 1;
+        let long = [0, 1, 2].map(|a| phys.local_hi[a] - phys.local_lo[a]);
+        let beside = |n: usize| n == 2 && long[1] < 0.95 * long[0].max(long[2]);
+        println!("{module}: {long:.2?}");
+        let pieces: Vec<u32> = cut.added.iter().copied().filter(|p| world.find(*p).is_some()).collect();
+        for &piece in &pieces {
+            let (now, half) = (world.find(piece).unwrap().transform(), world.physics_of(piece).unwrap());
+            let (a, b) = (was.local_to_world_point(half.local_center), now.local_to_world_point(half.local_center));
+            let off = (b[0] - a[0]).hypot(b[2] - a[2]);
+            let on: Vec<Node> = world.graph.supports_of(piece);
+            println!("   #{piece} went {off:.2} m aside, {:.2} down, leans {:.0}, on {on:?}, span {:.2}, hangs {}", a[1] - b[1], lean(&world, piece), half.world_span, hangs(&mut world, piece));
+            // (A plane comes to a tangle of more.)
+            if pieces.len() < 4 && hangs(&mut world, piece) {
+                wrong.push(format!("{module}: #{piece} hangs in the air"));
+            }
+            // Not by a third of its height: a rope's end lies a centimetre up on the other.
+            let up = boxed(&world, piece).map(|(lo, hi)| (lo[1] - world.ground_height(b[0], b[2]).unwrap()) / (hi[1] - lo[1])).unwrap();
+            if beside(pieces.len()) && up > 0.3 {
+                wrong.push(format!("{module}: #{piece} lies on the other"));
+            }
+            if beside(pieces.len()) && off > if lean(&world, piece) < 10.0 { 0.05 } else { 0.5 } * half.world_span {
+                wrong.push(format!("{module}: #{piece} went {off:.2} m aside"));
+            }
+        }
+        everything_is_borne(&mut world, &module);
+    }
+    assert!(sawn > 10 && wrong.is_empty(), "{sawn} sawn; {wrong:#?}");
+}
+
+/// Everything that can be mounted at a body's anchor or laid on it, and that body felled eight ways (G96): each
+/// is borne from below, and the deck, really fastened, stays with the piece that keeps its place whichever way
+/// that falls: it comes off with its bough, or once it is untied. Nothing hangs in the air.
+#[test]
+fn what_is_on_what_is_felled_goes_with_it_or_comes_down() {
+    let (mut kept, mut bodies) = (0, 0);
+    let names: Vec<_> = open().catalog.discover();
+    let decks: Vec<_> = names.iter().filter(|e| e.kinds.iter().any(|k| k.mounts_at_anchor())).collect();
+    for (host, stage) in names.iter().filter(|e| e.grows()).flat_map(|e| [1.0, 2.0].map(|stage| (e, stage))) {
+        let mut world = open();
+        let mut body = Body::standing(&mut world.combined(), [36.0, 5.0, 46.0], PERSON).unwrap();
+        let lawn = world.ground_height(42.0, 44.0).unwrap();
+        let with = |module: &str, pos: [f32; 3], yaw: f32, params: Vec<f32>| Action::Place { module: module.into(), pos, yaw, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(7), params };
+        let Outcome::Done(put) = act(&mut world, &mut body, with(&host.module, [42.0, lawn, 44.0], 0.0, vec![stage])) else { continue };
+        let tree = put.added[0];
+        let Some(&at) = world.body_anchors(tree).ok().and_then(|a| a.into_values().next()).as_ref() else { continue };
+        bodies += 1;
+        for deck in &decks {
+            let grown = world.state();
+            let id = done(act(&mut world, &mut body, with(&deck.module, at, 0.0, Vec::new()))).added[0];
+            let tie = world.tie(&Node::Element(id), at, &Node::Element(tree), at).expect("it can be mounted there");
+            done(act(&mut world, &mut body, tie));
+            let top = at[1] + 0.014;
+            let laid = [
+                done(act(&mut world, &mut body, with("elements/modules/hanging-rope.wasm", [at[0] + 0.059, top - 0.195, at[2]], 0.0, vec![0.195]))).added[0],
+                done(act(&mut world, &mut body, with("elements/modules/tiny-house.wasm", [at[0] - 0.03, top, at[2]], 0.0, Vec::new()))).added[0],
+            ];
+            let from = world.state();
+            for k in 0..8 {
+                world.restore(&from).unwrap();
+                let a = k as f32 * FRAC_PI_4;
+                let (deck_was, tree_was) = (world.find(id).unwrap().transform(), world.find(tree).unwrap().transform());
+                let trunk = *saw(&mut world, &mut body, tree, 0.12, [a.cos(), 0.0, a.sin()]).iter().max().unwrap();
+                everything_is_borne(&mut world, "felled with its deck");
+                for thing in [id, laid[0], laid[1]] {
+                    assert!(!hangs(&mut world, thing), "{k}: #{thing} hangs in the air at {:?}", world.find(thing).unwrap().transform());
+                }
+                let on = world.graph.fastened_to(id);
+                // Whichever way it falls, onto the deck too (hand test, round 2: it came off by which side was sawn).
+                kept += 1;
+                assert_eq!(on, [Node::Element(trunk)], "{}, {k}", host.name);
+                let (deck_is, trunk_is) = (world.find(id).unwrap().transform(), world.find(trunk).unwrap().transform());
+                let (was, is) = (tree_was.world_to_local_point(deck_was.pos), trunk_is.world_to_local_point(deck_is.pos));
+                assert!((0..3).all(|a| (was[a] - is[a]).abs() < 1e-3), "{k}: from {was:?} to {is:?} on its bough");
+                // Untied, it comes down.
+                let felled = world.state();
+                done(act(&mut world, &mut body, Action::Unrelate { kind: deck.kinds[0].name.to_string(), from: Node::Element(id), to: Node::Element(trunk) }));
+                everything_is_borne(&mut world, "untied");
+                assert!(!hangs(&mut world, id), "{k}: untied it hangs in the air");
+                // Its bough sawn off, it goes with that.
+                world.restore(&felled).unwrap();
+                let below = trunk_is.local_to_world_point([was[0], was[1] - 0.06, was[2]]);
+                if let Outcome::Done(cut) = act(&mut world, &mut body, Action::Cut { id: trunk, hit: below, dir: [1.0, 0.0, 0.0], tool: Tool::Saw, material: Some(Material::Wood) }) {
+                    let on = world.graph.fastened_to(id);
+                    assert!(on.iter().all(|n| cut.added.iter().any(|p| *n == Node::Element(*p))), "{k}: on {on:?} of {:?}", cut.added);
+                    everything_is_borne(&mut world, "its bough sawn off");
+                    assert!(!hangs(&mut world, id), "{k}: its bough sawn off it hangs in the air");
+                }
+            }
+            world.restore(&grown).unwrap();
+        }
+    }
+    assert!(bodies > 0 && kept >= 8, "{bodies} bodies, {kept} felled");
 }

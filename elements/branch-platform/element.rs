@@ -9,7 +9,7 @@ impl Element for Deck {
 
     fn declares(&self) -> Vec<RelationKind> {
         vec![RelationKind::new("mount", ends::ELEMENT, ends::ELEMENT)
-            .cardinality(Cardinality::OnePerFrom).acyclic().holds_up().moves_with().values(1)]
+            .cardinality(Cardinality::OnePerFrom).acyclic().holds_up().moves_with().on_cut(OnCut::Anchor).values(1)]
     }
 
     fn scene(&self) -> Scene {

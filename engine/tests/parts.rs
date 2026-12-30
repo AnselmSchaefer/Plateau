@@ -386,6 +386,47 @@ fn what_hangs_hangs_down_however_its_tree_lies() {
     assert!(strands.vertices.iter().all(|v| plateau_engine::compose::quat_rotate(rot, v.pos)[1] <= highest + 0.2));
 }
 
+/// What hangs stiff in itself (a lantern's head) is in nothing under it (G87: laid on a shelf, the lantern's
+/// was 18 cm in the stone): it lies on its side by where it hangs from, however its element lies; and high up
+/// it hangs free. Every element that has such a part.
+#[test]
+fn a_stiff_part_that_hangs_lies_on_what_is_under_it() {
+    let mut world = open();
+    let lawn = world.ground_height(42.0, 44.0).unwrap();
+    let mut heads = 0;
+    for el in world.catalog.discover() {
+        let made = PlacementTransform::new([0.0; 3], 0.0, 1.0);
+        for inst in el.preview_scene.instances.iter().filter(|i| i.id != 0) {
+            let mesh = &el.preview_scene.meshes[inst.mesh as usize];
+            let Some(head) = hanging::Hung::whole(mesh, inst, made) else { continue };
+            heads += 1;
+            for (pitch, roll) in [(1.57, 0.0), (-1.57, 0.4), (0.0, 1.57), (0.3, -1.4), (3.1, 0.0)] {
+                for (up, scale) in [(0.02f32, 0.5), (0.1, 1.0), (6.0, 1.0)] {
+                    let lying = PlacementTransform::from_euler([42.0, 0.0, 44.0], 0.7, pitch, roll, scale);
+                    // Its point so far over the lawn.
+                    let tf = PlacementTransform { pos: [42.0, lawn + up - lying.local_to_world_point(head.at)[1], 44.0], ..lying };
+                    let one = std::slice::from_ref(&head);
+                    let (lo, hi) = hanging::reach(one, tf).unwrap();
+                    let ground = hanging::Ground::under(&mut world.region, lo, hi, PERSON).unwrap();
+                    let (from, free) = (tf.local_to_world_point(head.at), hanging::shown(one, tf, None));
+                    let corners: Vec<[f32; 3]> = free.vertices.iter().map(|v| [0, 1, 2].map(|a| v.pos[a] + tf.pos[a] - from[a])).collect();
+                    let laid = head.laid(tf, &ground);
+                    assert_eq!(laid.is_none(), up > 5.0, "{}: {pitch} {roll}, {up} up", el.name);
+                    let Some((turn, lift)) = laid else { continue };
+                    let long = corners.iter().map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()).fold(0.0, f32::max);
+                    assert!(lift < 0.6 * long, "{}: lifted {lift} of {long}", el.name);
+                    for p in corners.iter().map(|&p| plateau_engine::compose::quat_rotate(turn, p)) {
+                        let at = [from[0] + p[0], from[1] + p[1] + lift, from[2] + p[2]];
+                        let under = world.ground_height(at[0], at[2]).unwrap();
+                        assert!(at[1] > under - 0.03 * long, "{}: {pitch} {roll}, {up} up: {} in the ground", el.name, under - at[1]);
+                    }
+                }
+            }
+        }
+    }
+    assert!(heads > 0, "a lantern has one");
+}
+
 /// Two pieces a carve parts keep the box of what they were, and the aim took the one whose box it met
 /// first: `K` on the standing trunk sawed a twig in the crown (G43).
 #[test]

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use plateau_engine::body::Body;
 use plateau_engine::edit::{Edit, SavedTile, Shape, WorldSave};
 use plateau_engine::graph::{Kind, Node, Relation};
+use plateau_engine::live::feet::New;
 use plateau_engine::live::lives::Refusal;
 use plateau_engine::live::{Action, Actor, Footing, Gaze, Outcome, SculptTarget, Summary, World};
 use plateau_engine::modules::ModuleCheck;
@@ -235,7 +236,16 @@ fn the_complete_trunk_branch_stump_and_root_sequence_and_resprouting() {
     assert!(world.floating.contains_key(&clean_trunk), "felled unpromoted log floats in pond");
 
     // Tiny can carry a tiny-scale wood piece (carrying at both sizes: 0.025 scale bench weighs ~0.5 g < 1.4 g limit).
-    let tiny_bench = place(&mut world, "ann", &mut tiny, BENCH, [WET[0] + 2.2, 0.0, WET[2] + 1.5], 0.025, 3, vec![]);
+    // Where it stands on the bumps a tiny sees.
+    let new = New::of(&world.catalog.get_or_load(BENCH).unwrap(), 3, &[]).unwrap();
+    let on = |k: usize| [WET[0] + 2.2 + 0.02 * k as f32, 0.0, WET[2] + 1.5];
+    let bench_at = (0..40).find_map(|k| {
+        let [x, _, z] = on(k);
+        let hit = plateau_engine::body::look(&mut world.region, [x.into(), 0.5, z.into()], [0.0, -1.0, 0.0], TINY, 2.0).unwrap()?;
+        world.place_for(&new, hit.map(|c| c as f32), 0.0, 0.025, TINY).ok()
+    });
+    let bench_at = bench_at.expect("somewhere it stands");
+    let tiny_bench = done(act(&mut world, "ann", &mut tiny, Action::Place { module: BENCH.into(), pos: bench_at.pos, yaw: 0.0, rot: Some(bench_at.rot), scale: 0.025, fitted: false, opening: None, seed: Some(3), params: vec![] })).added[0];
     done(act(&mut world, "ann", &mut tiny, Action::Grab { id: tiny_bench }));
     let ty = ground_y(&mut world, WET[0] + 2.3, WET[2] + 1.5);
     done(act(&mut world, "ann", &mut tiny, Action::Drop { pos: [WET[0] + 2.3, ty + 0.03, WET[2] + 1.5], rot: [0.0, 0.0, 0.0, 1.0] }));
@@ -353,8 +363,8 @@ fn pulling_roots_checks_size_strength_permissions_and_stops_resprout() {
     done(act(&mut world, "ann", &mut ann, Action::Become { module: STRONG.into(), params: vec![], seed: Some(1) }));
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: heavy_stump }));
     assert!(world.is_held(heavy_stump), "strong character pulls up and carries heavy stump");
-    let hy = ground_y(&mut world, LAWN[0] + 3.0, LAWN[2]);
-    done(act(&mut world, "ann", &mut ann, Action::Drop { pos: [LAWN[0] + 3.0, hy + 0.4, LAWN[2]], rot: [0.0, 0.0, 0.0, 1.0] }));
+    let hy = ground_y(&mut world, LAWN[0], LAWN[2] + 5.0);
+    done(act(&mut world, "ann", &mut ann, Action::Drop { pos: [LAWN[0], hy + 0.4, LAWN[2] + 5.0], rot: [0.0, 0.0, 0.0, 1.0] }));
     assert!(world.graph.contains(&Relation::uprooted(heavy_stump)), "dropped heavy stump stays uprooted");
     assert_eq!(world.footing(heavy_stump), Some(Footing::Loose));
 
@@ -654,11 +664,13 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: post_at, rot: side }));
     done(act(&mut world, "ann", &mut ann, Action::Lock { id: beam1, locked: true }));
 
+    // Over the middle of its trunk, where its wood is.
     let top_of = |w: &World, id: u32| -> [f32; 3] {
-        let tf = w.find(id).unwrap().transform();
-        let p = w.physics_of(id).unwrap();
-        let (lo, hi) = tf.world_bounds(plateau_engine::ElementBounds { lo: p.local_lo, hi: p.local_hi, blend: 0.0 });
-        [(lo[0] + hi[0]) * 0.5, hi[1], (lo[2] + hi[2]) * 0.5]
+        let pl = w.find(id).unwrap();
+        let (tf, wood) = (pl.transform(), w.catalog.cached_mesh_sdf_of(pl).unwrap());
+        let at = tf.local_to_world_point([0.0, 0.8, 0.0]);
+        let up = (0..500).map(|k| 0.5 - 0.001 * k as f32).find(|up| wood.sample(tf.world_to_local_point([at[0], at[1] + up, at[2]]), 9.0).is_some_and(|a| a.distance <= 0.0)).unwrap();
+        [at[0], at[1] + up, at[2]]
     };
     let beam1_top = top_of(&world, beam1);
     let deck = done(act(
@@ -723,12 +735,13 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
     assert_eq!(world.graph.supports_of(deck), vec![Node::Terrain], "relocating dismantled beam drops deck onto terrain");
     assert!(world.find(deck).unwrap().pos[1] < deck_y_before - 0.02, "deck settled lower after beam relocated");
     let reuse_top = top_of(&world, beam1);
+    ann.feet = [reuse_top[0] as f64, ann.feet[1], reuse_top[2] as f64 + 1.5];
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: deck }));
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: [reuse_top[0], reuse_top[1] + 0.01, reuse_top[2]], rot: [0.0, 0.0, 0.0, 1.0] }));
     done(act(&mut world, "ann", &mut ann, mount(beam1)));
     assert!(world.is_held_up(deck) && has_mount(&world, beam1), "reused beam supports the platform again");
 
-    // B. Break part (`Action::Cut`): splits beam1 into two descendants, mass conserved, joint ends!
+    // B. Break part (`Action::Cut`): splits beam1 into two descendants, mass conserved, the piece at the joint keeps it!
     let break_tf = world.find(beam1).unwrap().transform();
     let break_hit = break_tf.local_to_world_point([0.0, 1.0, 0.0]);
     let break_axis = break_tf.local_to_world_dir([0.0, 1.0, 0.0]);
@@ -736,7 +749,8 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
     assert!(broke.added.len() >= 2);
     let (b_lo, b_hi) = (broke.added[0], broke.added[1]);
     assert!(world.find(beam1).is_none(), "breaking a part replaces it with descendants");
-    assert!(!has_mount(&world, beam1) && !has_mount(&world, b_lo) && !has_mount(&world, b_hi), "OnCut::Ends removes mount");
+    // The piece that keeps the place it is mounted at keeps the deck (G96).
+    assert!(!has_mount(&world, beam1) && has_mount(&world, b_lo) != has_mount(&world, b_hi), "one of them keeps the mount");
     assert_eq!(world.graph.parent_of(b_lo).map(|(p, _)| p), Some(beam1));
     assert_eq!(world.graph.parent_of(b_hi).map(|(p, _)| p), Some(beam1));
     let broken_mass = world.physics_of(b_lo).unwrap().world_mass_kg + world.physics_of(b_hi).unwrap().world_mass_kg;
@@ -747,6 +761,7 @@ fn felled_timber_support_dismantle_recover_reuse_and_break_vs_unrelate() {
     let rep_at = [reuse_at[0], ground_y(&mut world, reuse_at[0], reuse_at[2] + 4.0) + 0.35, reuse_at[2] + 4.0];
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: rep_at, rot: side }));
     let rep_top = top_of(&world, beam2);
+    ann.feet = [rep_top[0] as f64, ann.feet[1], rep_top[2] as f64 + 1.5];
     done(act(&mut world, "ann", &mut ann, Action::Grab { id: deck }));
     done(act(&mut world, "ann", &mut ann, Action::Drop { pos: [rep_top[0], rep_top[1] + 0.01, rep_top[2]], rot: [0.0, 0.0, 0.0, 1.0] }));
     done(act(&mut world, "ann", &mut ann, mount(beam2)));
