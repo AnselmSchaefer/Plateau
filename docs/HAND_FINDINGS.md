@@ -1927,6 +1927,8 @@ is as it was, and the step says so.
 
 ## Ideas and questions from the test
 
+The numbers I1 to I5 here are ideas, not the milestones I1 to I5 of `ISLAND_PLAN.md`.
+
 - **I1, plants that clone themselves (2026-12-24, at 4.1):** a strawberry sends out runners, each roots as a
   new plant, and one clone could cover the whole floor. Read in `island-i5` (not merged), not tried:
   - Bounded: 24 living of one family, 32 m at most from its first, 48 seeded things on a tile, half the
@@ -1962,6 +1964,8 @@ is as it was, and the step says so.
     it is approved. Not to be done during the test.
   - **Digging stays possible, but otherwise (the user's idea, to be discussed after the test):** not with a few geometric shapes, which can leave soil hanging.
     Perhaps a tool with which the player **outlines** the dig, and the AI is responsible for the digging itself. The same for caves and tunnels.
+  - **Decided by the user (2026-12-30):** the held shovel of the island plan's milestone I5 digs only for the steps of a design, never freely. Digging by an outline comes
+    after the fixes and before the shared Gallery (`ISLAND_PLAN.md`, "Where it stands and what comes next").
   - **To be asked then:** how one outlines a cave or a tunnel, which has no outline on the ground (its mouth, its way, its end?); whether every dig needs the
     AI, or the engine works out a plain pit from its outline and depth; the check that no ground is left hanging, which either needs; what a tiny
     outlines at its size; whether the workshop mode (`U`) keeps `B`.
