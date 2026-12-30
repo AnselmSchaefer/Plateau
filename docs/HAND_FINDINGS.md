@@ -1341,6 +1341,8 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Cause:** a body stands on every solid of the scene, whoever it is (`Combined::sample`, `engine/src/scene.rs`). For what falls there is
   a rule already: leaves carry only what is no larger than they are (`area_solid_gives_way_to`). A player's body is not asked by it.
 - **Fix wanted:** that one rule for a body too, and with G71: what is larger than a pad moves it aside.
+- **Seen again:** 2026-12-30 by the user, while trying group 8, pictures `target/hand/keep/r2-g76-on-leaf.png` (a person "on leaf" at 25.941, -0.280, 38.610, both feet on one pad) and
+  `r2-g76-beside.png` (wading at 26.202, 35.221, a pad against the hip that does not move): a person can stand on the pads as a tiny can, and cannot push them aside.
 
 ### G77. A floating log that a car touches is no longer afloat: it stands still in the water, and goes through the car — open (second round)
 
@@ -1420,9 +1422,11 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   goes to sleep that nothing bears from below: a check over all elements, together with the one of G77.
 - **Fixed:** what only its blades hold lets go of them (`advance`, `borne`, `engine/src/live/vehicles.rs`): where every way it is pushed is refused, or it is still and neither a wheel, a
   corner of it nor water bears it from below, the discs that stop it are for that step as those it has gone through (`LODGED`), and press it out softly. So it slips off within a second or two, and held so it
-  never falls asleep. A blade still stops it going further in. The same check found a second one: a strider on its back stood 60 cm over the ground, for a leg held in every direction; now it reaches down only.
+  never falls asleep. A blade still stops it going further in. The same check found a second one: a strider on its back stood 60 cm over the ground, for a leg held in every direction; now it reaches down only, and
+  has no ring of points about its hip as a wheel has (with it, it still stood 3 cm over the ground).
   The recording, played on with the fix, went otherwise earlier on, so the place itself is kept as a world.
-  Tests: `a_copter_caught_by_a_rotors_rim_slips_off_the_wall` (`engine/tests/machines.rs`), `nothing_hangs_at_a_wall_by_its_blades` (`engine/tests/vehicles.rs`: every body of parts thrown at the wall, 84 throws). The half that belongs to G77 is group 10.
+  Tests: `a_copter_caught_by_a_rotors_rim_slips_off_the_wall` (`engine/tests/machines.rs`), `nothing_hangs_at_a_wall_by_its_blades` (`engine/tests/vehicles.rs`: every body of parts thrown at the wall, 84 throws), `turned_over_a_vehicle_lies_on_its_own_solid`
+  (every one on its back and on either side). The half that belongs to G77 is group 10.
 
 ### G84. A door fitted into a round hole looks untidy at its edge — open, only looks (second round)
 

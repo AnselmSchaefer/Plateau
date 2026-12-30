@@ -170,7 +170,8 @@ Not run in the test: the whole test suite. Run it once on the branch before the 
 
 - **8:** a bench on the wide mound, turned with `R` until it is red and until it is not (3.5), and on the small steep one (3.6); an oak aimed at the foot of a wall and beside it, its leaves in it; the wheel turned down for a lake,
   then `Tab` to an oak (its own size); a bench sawn in two (3.2); the oak with deck, rope and house felled from several sides (8.4), its bough sawn off, the deck untied with `Shift+3`; the copter flown into the wall's top and left
-  there (4.12), and turned over beside it (its rotors go into the grass); the strider on its back; the lantern laid on the shelf (5.8) and on a slope: its head lies beside the arm's end; the middle oak of the trial cut (7.7).
+  there (4.12), and turned over beside it (its rotors go into the grass); the strider on its back; the lantern laid on the shelf (5.8) and on a slope: its head lies beside the arm's end; the middle oak of the trial cut (7.7). The deck of `fix 8` is of before: the grown oak with a new one is `fix g8-oak`, a strider and a
+  copter on their backs `fix g8-tip` (`target/hand-fixes/scenes-g8.rs` makes both).
 
 ## Afterwards
 

@@ -37,6 +37,8 @@ pub const WHEEL_REST: f32 = 0.06;
 /// The most cells a body is made of for what it displaces, and points it touches by.
 pub const MOST_POINTS: usize = 512;
 
+/// How far about a leg what is below its hip is taken for the leg, as a share of its reach.
+const LEG_WIDE: f32 = 0.25;
 /// How many points the rim of a blade's disc is asked at.
 const BLADE_RIM: usize = 24;
 /// How many points there are of each disc (`blades`).
@@ -299,18 +301,24 @@ pub fn build(parts: &Parts, scale: f32, solid: &[[f32; 3]], centre: [f32; 3], lo
     }
     let least = total * (0.05 * ext[0].most(ext[1]).most(ext[2])).powi(2);
     let inertia = inertia.map(|i| i.most(least));
-    // What it touches by: its surface, but inside its wheels and legs, and their rims' upper halves.
+    // What it touches by: its surface, but inside its wheels and about its legs below their hips, and its wheels'
+    // rims' upper halves. (With a ring about its hip as well, a strider on its back stood on its legs' reach.)
     let ground: Vec<&PartSpec> = parts.parts.iter().filter(|p| p.kind.touches_ground()).collect();
     let mut points: Vec<[f32; 3]> = solid
         .iter()
         .copied()
-        .filter(|q| ground.iter().all(|w| dist(*q, w.at) > 1.08 * w.size[0]))
+        .filter(|q| {
+            ground.iter().all(|w| match w.kind {
+                PartKind::Leg => q[1] > w.at[1] || dist([q[0], w.at[1], q[2]], w.at) > LEG_WIDE * w.size[0],
+                _ => dist(*q, w.at) > 1.08 * w.size[0],
+            })
+        })
         .collect();
     if points.len() > MOST_POINTS {
         let step = points.len().div_ceil(MOST_POINTS);
         points = points.into_iter().step_by(step).collect();
     }
-    for w in &ground {
+    for w in ground.iter().filter(|w| w.kind != PartKind::Leg) {
         let axle = unit(w.axis);
         let (u, v) = across(axle);
         for k in 0..8 {

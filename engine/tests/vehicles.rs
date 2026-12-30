@@ -1070,6 +1070,66 @@ fn an_oar_gives_way_to_what_is_in_its_way() {
     assert_eq!(within(&mut world, &turned), 0);
 }
 
+/// Turned over on the lawn, or laid on a side, a vehicle lies on its own solid (or a wheel's rim), not on what its
+/// parts would reach the other way up: a strider on its back stood 4 cm over the grass on its legs' reach.
+#[test]
+fn turned_over_a_vehicle_lies_on_its_own_solid() {
+    let mut world = open(garden());
+    let mut body = Body::of_size(PERSON);
+    body.feet = [30.0, 0.0, 44.0];
+    let (mut turned, mut wrong) = (0, Vec::new());
+    for el in world.catalog.discover() {
+        let put = Action::Place { module: el.module.clone(), pos: [44.0, 0.3, 40.0], yaw: 0.0, rot: None, scale: 1.0, fitted: false, opening: None, seed: Some(5), params: vec![] };
+        let Outcome::Done(put) = act(&mut world, LOCAL_PLAYER, &mut body, put) else { continue };
+        let id = put.added[0];
+        let save = world.to_save();
+        let vehicle = world.is_vehicle(id);
+        let span = world.physics_of(id).map_or(0.0, |p| p.world_span);
+        act(&mut world, LOCAL_PLAYER, &mut body, Action::Remove { id });
+        if !vehicle {
+            continue;
+        }
+        for lean in [std::f32::consts::PI, 0.5 * std::f32::consts::PI, -0.5 * std::f32::consts::PI] {
+            let mut save = save.clone();
+            save.bodies = vec![plateau_engine::SavedBody { id, v: [0.0, -0.1, 0.0], w: [0.0; 3] }];
+            let (s, c) = (f32::sin(0.5 * lean), f32::cos(0.5 * lean));
+            save.elements.iter_mut().find(|e| e.id == id).unwrap().set_transform(plateau_engine::compose::PlacementTransform::with_rot([44.0, 0.2 + 0.8 * span, 40.0], [0.0, 0.0, -s, c], 1.0));
+            let mut w = open(save);
+            w.wake(id);
+            for _ in 0..1800 / MOST_DRIVE_TICKS {
+                act(&mut w, LOCAL_PLAYER, &mut body, Action::Drive { ticks: MOST_DRIVE_TICKS });
+                if !w.vehicle(id).unwrap().awake {
+                    break;
+                }
+            }
+            turned += 1;
+            let at = w.find(id).unwrap().transform();
+            // Over each face of its solid, round the rim of each wheel, and at each foot.
+            let scene = w.runtime.local_scene_of(id).unwrap().clone();
+            let mut pts = Vec::new();
+            for i in scene.instances.iter().filter(|i| i.solid) {
+                let mesh = &scene.meshes[i.mesh as usize];
+                for t in mesh.indices.as_chunks::<3>().0 {
+                    let q = t.map(|k| at.local_to_world_point(plateau_engine::scene::instance_local_to_world(mesh.vertices[k as usize].pos, i)));
+                    pts.extend((0..=8).flat_map(|a| (0..=8 - a).map(move |b| (a as f32 / 8.0, b as f32 / 8.0))).map(|(a, b)| [0, 1, 2].map(|k| q[0][k] + a * (q[1][k] - q[0][k]) + b * (q[2][k] - q[0][k]))));
+                }
+            }
+            for p in w.runtime.parts_of(id).unwrap().parts.iter().filter(|p| p.kind == PartKind::Wheel) {
+                let hub = at.local_to_world_point(p.at);
+                pts.extend((0..16).map(|k| at.local_to_world_dir([0.0, f32::cos(k as f32 * std::f32::consts::FRAC_PI_8), f32::sin(k as f32 * std::f32::consts::FRAC_PI_8)])).map(|d| [0, 1, 2].map(|a| hub[a] + p.size[0] * d[a])));
+            }
+            pts.extend(w.runtime.parts_of(id).unwrap().parts.iter().filter(|p| p.kind == PartKind::Leg).map(|p| at.local_to_world_point([p.at[0], p.at[1] - p.size[0], p.at[2]])));
+            let mut there = Vec::new();
+            plateau_engine::Region::sample(&mut w.region, &pts, PERSON, &mut there).unwrap();
+            let gap = there.iter().map(|a| a.distance).fold(f32::INFINITY, f32::min);
+            if gap > 0.004 * span {
+                wrong.push(format!("{} turned {lean:.2}: {:.1} cm over the ground ({:.1} % of it), up {:.2}, awake {}", el.name, 100.0 * gap, 100.0 * gap / span, upright(&w, id), w.vehicle(id).unwrap().awake));
+            }
+        }
+    }
+    assert!(turned > 20 && wrong.is_empty(), "{turned} turned over; {wrong:#?}");
+}
+
 /// Thrown at the garden's wall any way round, every body that moves by its parts comes to rest, borne from
 /// below: none hangs there by what its blades sweep (G83), nor in the air.
 #[test]
