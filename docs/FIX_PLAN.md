@@ -111,7 +111,7 @@ What each group left to be tried in the window, once group 7 is done.
 
 Written 2026-12-30, at the end of the user's second round of testing, for a session that knows nothing of it. The user went through all 13 sessions of
 `docs/HAND_TEST_FIXES.html` (step numbers as "8.4" mean that list) on `main` at `9dc367e`. Most of the first round's fixes hold. What was found is in
-[HAND_FINDINGS.md](HAND_FINDINGS.md), **G69 to G105** (next free: G106), each with what was seen, measured, its cause where known, and the fix wanted; the table under
+[HAND_FINDINGS.md](HAND_FINDINGS.md), **G69 to G106** (next free: G107), each with what was seen, measured, its cause where known, and the fix wanted; the table under
 "Second round" there says how each step went. Nothing of it is fixed. No engine or window code was changed in the test.
 
 ## Order
@@ -121,7 +121,7 @@ Written 2026-12-30, at the end of the user's second round of testing, for a sess
 | 8 | What holds and what falls; whether there is room | G96, G95, G90, G83, G91, G92, G88, G87 | done 2026-12-30 |
 | 9 | Sawing | G72, G75 | open |
 | 10 | Water and what floats | G77, G73, G69, G78, G79, G71, G76, G82, G81, G89, G94 | open |
-| 11 | People, and what moves by them | G85, G80, G93, G105, G70 | open |
+| 11 | People, and what moves by them | G85, G80, G93, G105, G106 (G70 done 2026-12-30) | open |
 | 12 | How ground and plants look | G102, G97, G98, G84, G74 | open |
 | 13 | Saving, names and messages | G100, G86, G99, G104, G103, G101 | open |
 
@@ -143,7 +143,7 @@ In the findings too, at each number.
   it goes back the other way. For every door, gate and lid; `make/GUIDE.md` changes with it.
 - **G71, G76:** lily pads drift aside as a boat comes, and still carry a tiny. A person goes through. A rule for all that floats, not for this garden.
 - **G81:** who shrinks in deep water does not go under. Step 4.9 of the list changes.
-- **G70:** the shirt should wrinkle at the waist as one sits.
+- **G70:** the shirt should wrinkle at the waist as one sits. Done 2026-12-30.
 - **Soil on a door** stays on it as a lump: not to be mended.
 
 **Told to the user, who did not object:** each element is offered at its own size, not at the scale left from the one before (small, beside G88).

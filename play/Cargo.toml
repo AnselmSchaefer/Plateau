@@ -12,6 +12,9 @@ bevy = { version = "=0.20.1", default-features = false, features = ["3d", "bevy_
 plateau-engine = { path = "../engine" }
 plateau-net = { path = "../net" }
 
+[dev-dependencies]
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+
 # The chunk threads are given a lower priority than the frame (`chunks::work`): Linux only.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2.191"

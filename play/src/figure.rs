@@ -18,6 +18,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
+use bevy::mesh::morph::MorphWeights;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
@@ -119,20 +120,42 @@ enum RigJoint {
     Wrist(usize),
     Finger(f32),
     Toe(usize),
-    /// The t-shirt's hem over a thigh (`play/figure/lap.py`).
-    Lap(usize),
 }
 
-/// How far forward the hem hangs over a thigh turned `hip`: straight down while the thigh is clear of
-/// it, then lying on the thigh. The hinge it hangs from is this far before and over the hip, the
-/// thigh and the cloth on it this thick, the hem this long (metres, as `lap.py` has them).
-fn lap(hip: f32) -> f32 {
-    const AHEAD: f32 = 0.149;
-    const OVER: f32 = 0.135;
-    const THICK: f32 = 0.141;
-    const LONG: f32 = 0.17;
-    let clear = AHEAD * hip.cos() + OVER * hip.sin() - THICK;
-    (hip - (clear / LONG).clamp(-0.5, 1.0).asin()).max(0.0)
+/// How far a thigh is turned forward in each of the t-shirt's shapes, but as it hangs (0): the figure
+/// has two of each, its left side's and its right side's (`play/figure/hem.py`, which has the same).
+const HEMS: [f32; 7] = [-0.6, 0.4, 0.8, 1.2, 1.6, 2.0, 2.4];
+
+/// The figure's t-shirt, shown in its shapes as the thighs are turned.
+#[derive(Component)]
+pub struct Hem;
+
+/// How much of each of its shapes the t-shirt shows with the thighs in `pose`: on each side the two
+/// next to how the thigh is turned. So the hem gathers at the waist as one sits, and lies off the jeans.
+fn hem(pose: &Pose) -> [f32; 2 * HEMS.len()] {
+    let mut shown = [0.0; 2 * HEMS.len()];
+    for i in 0..2 {
+        let turned = pose.hip[i] + THIGH_REST * bend(pose, i);
+        // As it hangs is between the first and the others.
+        let at = |k: usize| if k == 1 { 0.0 } else { HEMS[k - (k > 1) as usize] };
+        let turned = turned.clamp(at(0), at(HEMS.len()));
+        let k = (0..HEMS.len() - 1).find(|&k| turned < at(k + 1)).unwrap_or(HEMS.len() - 1);
+        let over = (turned - at(k)) / (at(k + 1) - at(k));
+        for (k, share) in [(k, 1.0 - over), (k + 1, over)] {
+            if k != 1 {
+                shown[2 * (k - (k > 1) as usize) + i] = share;
+            }
+        }
+    }
+    shown
+}
+
+/// What of the thigh's bend at rest is undone for a bent leg.
+const THIGH_REST: f32 = -0.090;
+
+/// How far a leg is bent, for undoing what its bones are bent at rest.
+fn bend(pose: &Pose, leg: usize) -> f32 {
+    (-pose.knee[leg] / 0.25).clamp(0.0, 1.0)
 }
 
 impl RigJoint {
@@ -142,18 +165,17 @@ impl RigJoint {
             Self::Wrist(i) => Quat::from_rotation_y(0.6 * pose.roll[i]) * Quat::from_rotation_x(pose.wrist[i]),
             Self::Finger(side) => Quat::from_rotation_z(side * pose.curl),
             Self::Toe(i) => Quat::from_rotation_x(pose.toe[i]),
-            Self::Lap(i) => Quat::from_rotation_x(lap(pose.hip[i])),
             Self::Body(joint) => {
                 // In the .glb the thigh already points 0.090 rad forward and the
                 // calf 0.075 back. IK starts straight. Undo the rest bend down the
                 // chain, keeping the sole angle and a little give when standing.
                 let offset = match joint {
-                    CharJoint::Hip(_) => -0.090,
+                    CharJoint::Hip(_) => THIGH_REST,
                     CharJoint::Knee(_) => 0.165,
                     CharJoint::Ankle(_) => -0.075,
                     _ => 0.0,
                 };
-                let bend = joint.limb_index().map_or(0.0, |i| (-pose.knee[i as usize] / 0.25).clamp(0.0, 1.0));
+                let bend = joint.limb_index().map_or(0.0, |i| bend(pose, i as usize));
                 let rotation = Quat::from_rotation_x(offset * bend) * quat(pose::turn(joint, pose));
                 match joint {
                     CharJoint::Hip(i) => Quat::from_rotation_z(leg_roll[i as usize]) * rotation,
@@ -185,7 +207,6 @@ fn joint_of(bone: &str) -> Option<RigJoint> {
         (name, Some(i)) if matches!(name.split_once('_'), Some(("index" | "middle" | "ring" | "pinky", "01" | "02" | "03"))) => {
             return Some(RigJoint::Finger(if i == 0 { 1.0 } else { -1.0 }));
         }
-        ("lap", Some(i)) => return Some(RigJoint::Lap(i as usize)),
         ("ball", Some(i)) => return Some(RigJoint::Toe(i as usize)),
         ("spine_01", None) => CharJoint::Chest,
         ("neck_01", None) => CharJoint::Neck,
@@ -311,6 +332,7 @@ fn dress(
     mut commands: Commands,
     dressed: Query<(&Dressed, &Transform)>,
     children: Query<&Children>,
+    shaped: Query<(), With<MorphWeights>>,
     nodes: Query<(Option<&Name>, &Transform, Option<&GltfMaterialName>, Option<&MeshMaterial3d<StandardMaterial>>)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -322,6 +344,9 @@ fn dress(
         let Ok((name, t, material_name, material)) = nodes.get(e) else { continue };
         if let Some(joint) = name.and_then(|n| joint_of(n.as_str())) {
             commands.entity(e).insert((Bone { joint, about, rest: t.rotation }, of));
+        }
+        if shaped.contains(e) {
+            commands.entity(e).insert((Hem, of));
         }
         if let (Some(material_name), Some(material)) = (material_name, material) {
             match material_name.0.as_str() {
@@ -558,6 +583,7 @@ pub fn animate(
     mut custom: Query<Root, (With<CustomFigure>, Without<Figure>, Without<Bone>)>,
     mut bones: Query<(&Bone, &Of, &mut Transform), (Without<Figure>, Without<CustomFigure>)>,
     mut custom_joints: Query<(&CustomJoint, &Of, &mut Transform), (Without<Figure>, Without<CustomFigure>, Without<Bone>)>,
+    mut hems: Query<(&Of, &mut MorphWeights), With<Hem>>,
 ) {
     let dt = time.delta_secs().min(0.1);
     let figures = &mut *figures;
@@ -649,6 +675,11 @@ pub fn animate(
     for (bone, of, mut t) in &mut bones {
         if let Some((s, ..)) = all.get(of) {
             t.rotation = bone.turned(bone.joint.rotation(&s.pose, s.leg_roll));
+        }
+    }
+    for (of, mut shapes) in &mut hems {
+        if let Some((s, ..)) = all.get(of) {
+            shapes.weights_mut().copy_from_slice(&hem(&s.pose));
         }
     }
     // A made character's joints turn by the same pose, so its legs and hands move for real.
@@ -777,25 +808,42 @@ fn rebuild_custom_parts(commands: &mut Commands, root: Entity, of: Of, meshes: &
 mod tests {
     use super::*;
 
-    /// The findings G10: the hem hung straight down as he sat, and his thighs came out through it.
+    /// The findings G10 and G70: the thighs came through the t-shirt as one sat, then its hem lay out
+    /// along them. It has a shape for how each thigh is turned.
     #[test]
-    fn the_hem_lies_on_the_lap_and_hangs_down_when_he_stands() {
-        assert_eq!(lap(0.0), 0.0);
-        assert_eq!(lap(-0.5), 0.0, "a leg going back leaves it hanging");
-        for k in 0..=40 {
-            let hip = k as f32 * 0.04;
-            let turned = lap(hip);
-            // Its lower edge, from the hip, and how far that is out from the middle of the thigh.
-            let (ahead, over) = (0.149 + 0.17 * turned.sin(), 0.135 - 0.17 * turned.cos());
-            let out = ahead * hip.cos() + over * hip.sin();
-            assert!(out > 0.129, "at {hip} the hem is {out} m from the middle of the thigh, which is 0.129 thick");
-            assert!(turned <= hip + 0.1, "no further than the thigh: {turned} at {hip}");
+    fn the_hem_goes_from_shape_to_shape_as_the_thighs_turn() {
+        let shown = |left: f32, right: f32| {
+            let mut pose = Pose::default();
+            (pose.hip[0], pose.hip[1]) = (left, right);
+            hem(&pose)
+        };
+        assert_eq!(shown(0.0, 0.0), [0.0; 2 * HEMS.len()], "standing it hangs");
+        for (k, by) in HEMS.into_iter().enumerate() {
+            let mut one = [0.0; 2 * HEMS.len()];
+            one[2 * k] = 1.0;
+            assert_eq!(shown(by, 0.0), one, "the left thigh turned {by}");
+            one.swap(2 * k, 2 * k + 1);
+            assert_eq!(shown(0.0, by), one, "the right thigh turned {by}");
         }
-        // Every bone of it is in the figure.
+        assert_eq!(shown(-2.0, 3.0), { let mut s = [0.0; 2 * HEMS.len()]; (s[0], s[2 * HEMS.len() - 1]) = (1.0, 1.0); s }, "no further than the last");
+        // Between two it is as much of both as it is near them: how far it is said to be turned is how far it is.
+        for k in -12..=48 {
+            let by = k as f32 * 0.05;
+            let is: f32 = shown(by, 0.0).iter().step_by(2).zip(HEMS).map(|(s, at)| s * at).sum();
+            assert!((is - by).abs() < 1e-5, "{by}: {is}");
+        }
+    }
+
+    /// The t-shirt in `figure.glb` has the shapes `hem` shows of it.
+    #[test]
+    fn the_figure_has_every_shape_of_the_hem() {
         let glb = include_bytes!("figure.glb");
-        for bone in ["\"lap_l\"", "\"lap_r\""] {
-            assert!(glb.windows(bone.len()).any(|w| w == bone.as_bytes()), "play/figure/lap.py has not been run on it: no {bone}");
-        }
+        let long = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + long]).unwrap();
+        let shaped: Vec<_> = doc["meshes"].as_array().unwrap().iter().filter(|m| m.get("weights").is_some()).collect();
+        assert_eq!(shaped.len(), 1, "play/figure/hem.py has not been run on it");
+        assert_eq!(shaped[0]["weights"].as_array().unwrap().len(), 2 * HEMS.len());
+        assert_eq!(shaped[0]["extras"]["keys"].as_array().unwrap().iter().map(|k| k.as_f64().unwrap() as f32).collect::<Vec<_>>(), HEMS);
     }
 
     #[test]

@@ -3085,7 +3085,8 @@ impl Tour {
     }
 
     /// The seats tour (`--seats-tour`, phase M): sitting on a bench, rowing the boat on the garden's
-    /// pond, pushing a handcart over the lawn, each seen from behind and to the side.
+    /// pond, pushing a handcart over the lawn, each seen from behind and to the side; and those who sit from
+    /// all round.
     fn seats(folder: PathBuf) -> Tour {
         let person = sizes()[1];
         let stop = |name: &'static str, at: [f64; 2], yaw: f32, walk: Option<(f32, bool)>, seat: SeatStop| Stop {
@@ -3105,6 +3106,12 @@ impl Tour {
             stop("sitting-on-the-bench", [32.0, 44.0], 2.4, None, SeatStop::Bench),
             stop("rowing-the-boat", [22.0, 36.0], 0.6, Some((2.5, false)), SeatStop::Boat),
             stop("pushing-the-cart", [36.0, 48.0], 0.5, Some((2.5, false)), SeatStop::Cart),
+            // How the clothes lie on one who sits: before them, beside them and over them, on a common seat and a low one.
+            stop("on-the-bench-from-the-front", [28.0, 46.0], 3.4, None, SeatStop::Bench),
+            stop("on-the-bench-from-the-side", [31.0, 49.0], 1.5, None, SeatStop::Bench),
+            Stop { pitch: -1.2, ..stop("on-the-bench-from-above", [36.0, 53.0], 3.4, None, SeatStop::Bench) },
+            stop("in-the-boat-from-the-front", [23.0, 39.5], -1.3, None, SeatStop::Boat),
+            Stop { pitch: -1.2, ..stop("in-the-boat-from-above", [26.0, 38.0], -1.3, None, SeatStop::Boat) },
         ];
         Tour { folder, stops, next: 0, phase: Phase::Arrive, written: String::new(), working: None, watch: None }
     }

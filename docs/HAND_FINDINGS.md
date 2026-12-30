@@ -5,7 +5,7 @@ What was found while going through `docs/HAND_TEST.pdf`, kept so that any sessio
 - **Tested:** `main` at `807cebf` (PRs #53 and #54 in), release build of 2026-12-24.
 - **Agreed:** nothing is fixed until the test round is over. It was over on 2026-12-26. In which order
   things are fixed: [FIX_PLAN.md](FIX_PLAN.md).
-- **Second round:** 2026-12-28 to 2026-12-30, on `main` at `9dc367e`, by `docs/HAND_TEST_FIXES.html`: G69 to G105, all open. Their order, and all a new session needs: FIX_PLAN.md,
+- **Second round:** 2026-12-28 to 2026-12-30, on `main` at `9dc367e`, by `docs/HAND_TEST_FIXES.html`: G69 to G106. Their order, and all a new session needs: FIX_PLAN.md,
   "Second round".
 - **Evidence:** recordings in `target/hand/<session>.jsonl`, pictures in `target/shots/`. Neither is
   in git: no `cargo clean` before the findings are dealt with.
@@ -1240,7 +1240,7 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** a rule for any body against any loose thing, not for this pair (see G18): a hull is never passed through, and what
   is in it can always leave.
 
-### G70. Sitting, the t-shirt and the jeans go through each other, and its hem reaches to the hands — open (second round), looks
+### G70. Sitting, the t-shirt and the jeans go through each other, and its hem reaches to the hands — fixed 2026-12-30 (second round), looks
 
 - **Step:** beside session 1 (belongs to 3.1). **Seen:** 2026-12-28 by the user, in the amphibious car, from the side; picture
   `target/hand/keep/r2-g70-shirt.png`. The hem lies on the lap since G10, but its front end looks cut off, a pale jagged strip, and
@@ -1260,6 +1260,13 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
   109) 21 over it. The test of G10 (`the_hem_lies_on_the_lap_and_hangs_down_when_he_stands`) asks "no further than the thigh" only up to 92 degrees.
 - **Fix wanted, by the user:** as a real t-shirt does, it wrinkles at the waist when one sits: the hem stays near the hip, in folds, not out on the thigh. So a shape of its own for
   sitting (blended in as the hip bends) rather than a flap. Checked from the front, the side and above, at every seat height: no jeans outside the shirt, no shirt in the hands.
+
+- **Seen again:** 2026-12-30 by the user in the quadcopter's seat (`target/hand/keep/r2-g70-quad-side.png`, `r2-g70-quad-side2.png`): "it should just curl at the waist, not go along the legs".
+- **Fixed:** the hem has no hinges any more. It goes with the pelvis alone, and the t-shirt has a shape (a morph target) for each of seven turns of a thigh, on each side, made by
+  `play/figure/hem.py` (which takes the place of `lap.py`): what hangs lower than the thigh lets it is pushed up and lies in folds round the waist, 6 mm off the jeans. `figure::hem` shows
+  the two shapes next to how each thigh is turned, so it gathers as one sits down and hangs again as one stands. Tests: `the_hem_goes_from_shape_to_shape_as_the_thighs_turn`,
+  `the_figure_has_every_shape_of_the_hem`. Looked at from the front, the side and above on the bench and in the rowboat (its seat is low), in `--seats-tour`, which has these views now;
+  `target/hand/keep/r2-g70-fixed.png`. Not seen in the game: hips bent beyond about 115 degrees (in the model the hem stands a little off the thigh there).
 
 ### G71. Lily pads show inside a craft that floats over them — open, small, for later (second round)
 
@@ -1749,6 +1756,14 @@ Status: **open**, **fixed** (with the commit), or **no fault**.
 - **Fix wanted:** the same call for every figure near enough for its feet to be seen (`FEET_SEEN`, as for those who sit), so one rule for all figures. Six places are
   looked at for each figure and frame, so what it costs with many players near is to be measured. Player-made characters are not fitted at all today,
   not even one's own: to be done with it, if their legs allow.
+
+### G106. Looking up while sitting, the camera is inside one's own body — open (second round), small, looks
+
+- **Seen:** 2026-12-30 in a picture of the user's from the quadcopter's seat (`target/hand/keep/r2-g70-quad-inside.png`), sent without a word about it: the t-shirt from within, the hole of its
+  neck and the inside of the head.
+- **Cause, by the code (not tried):** in third person the camera goes back along the look (`frame`, `play/src/main.rs`), so looking up it comes down behind the eye, and in a seat that is into the
+  trunk. One's own figure is hidden by the distance alone (`player.back > 0.6`, `figure::animate`), not by whether the camera is in it.
+- **Fix wanted:** hide it whenever the camera is inside the body's own room, or keep the camera out of that. Belongs to group 11.
 
 ## Common causes
 
